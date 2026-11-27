@@ -213,6 +213,74 @@ describe('single use: the one successful completion consumes the grant and turns
     });
 });
 
+describe('crash before consumption, revoke mid-execution, and retries (review asks, 11-27)', () => {
+    const lock = (u: string, r: string, e: string) => one('SELECT public._account_completion_lock_v1($1,$2,$3,$4)', [u, r, e, scope]);
+    it('switch left on after a crash: the unconsumed grant authorizes no other account or request, even with an issued execution', async () => {
+        const a = await pendingAccount(); await statusCapability(a);
+        await grant(a);
+        const exec = (await claim(a))?.executionId as string;
+        expect((await stage(a, exec, 'begin', 'retain_trial'))?.phase).toBe('dispatch');
+        // The run "crashes" here: no revoke. Completion stays enabled for this scope.
+        expect(await config()).toEqual([{ enabled: true, scope_digest: scope }]);
+        const b = await pendingAccount(); await statusCapability(b);
+        // Another account: no claim, and A's already-issued execution cannot be used for B's account or request.
+        expect(await claim(b)).toEqual({ outcome: 'pending' });
+        expect(await lock(b.user, b.request, exec)).toBe(false);
+        expect(await lock(a.user, b.request, exec)).toBe(false);
+        expect(await lock(b.user, a.request, exec)).toBe(false);
+        expect(await one('SELECT begin_account_completion_stage_v1($1,$2,$3,$4,$5)', [b.user, b.request, exec, scope, 'retain_trial'], 'service_role')).toBeNull();
+        expect(await one('SELECT complete_account_pending_completion_v1($1,$2,$3,$4)', [b.user, b.request, exec, scope], 'service_role')).toBeNull();
+        // Another request for the same account: refused.
+        expect(await lock(a.user, 'a9119999-0000-4000-8000-000000000000', exec)).toBe(false);
+        // A second claim for A (a retry) issues nothing new: one execution per account.
+        expect(await claim(a)).toBeNull();
+        // Positive control: only A's own request and execution are covered.
+        expect(await lock(a.user, a.request, exec)).toBe(true);
+    });
+    it('an exact revoke mid-execution denies every irreversible path while finish(unknown) still records the in-flight action', async () => {
+        const a = await pendingAccount(); await statusCapability(a);
+        const g = await grant(a);
+        const exec = (await claim(a))?.executionId as string;
+        expect((await stage(a, exec, 'begin', 'retain_trial'))?.phase).toBe('dispatch');
+        expect((await revoke(RUN, g.grantId)).outcome).toBe('revoked');
+        expect(await lock(a.user, a.request, exec)).toBe(false);
+        expect(await stage(a, exec, 'begin', 'remove_storage')).toBeNull();
+        expect(await stage(a, exec, 'finish', 'retain_trial', 'completed')).toBeNull();
+        expect(await one('SELECT inspect_account_pending_completion_v1($1,$2,$3,$4)', [a.user, a.request, exec, scope], 'service_role')).toBeNull();
+        expect(await complete(a, exec)).toBeNull();
+        await expect(one('SELECT settle_account_completion_billing_v1($1,$2,$3,$4,$5::jsonb)', [a.user, a.request, exec, scope, '[]'], 'service_role'))
+            .rejects.toThrow(/completion settlement unavailable/);
+        expect(await claim(a)).toBeNull();
+        expect((await stage(a, exec, 'finish', 'retain_trial', 'unknown'))?.phase).toBe('unknown');
+    });
+    it('after consumption every irreversible path is denied, and a retry of the same request cannot repeat a settled action', async () => {
+        const a = await pendingAccount(); await statusCapability(a);
+        await grant(a);
+        const exec = (await claim(a))?.executionId as string;
+        // Before completion: a repeated begin of an already-completed stage is NOT a new dispatch.
+        expect((await stage(a, exec, 'begin', 'retain_trial'))?.phase).toBe('dispatch');
+        await db.exec(`SET ROLE closure_owner; SELECT preserve_account_trial_email('${a.user}'); RESET ROLE;`);
+        expect((await stage(a, exec, 'finish', 'retain_trial'))?.phase).toBe('completed');
+        expect((await stage(a, exec, 'begin', 'retain_trial'))?.phase).toBe('completed');
+        for (const key of ['remove_storage', 'delete_auth']) {
+            expect((await stage(a, exec, 'begin', key))?.phase).toBe('dispatch');
+            if (key === 'delete_auth') await rows('DELETE FROM auth.users WHERE id=$1', [a.user]);
+            expect((await stage(a, exec, 'finish', key))?.phase).toBe('completed');
+        }
+        expect((await complete(a, exec))?.phase).toBe('completed');
+        // Retries of the same request after consumption: nothing dispatches, completes, settles or claims again.
+        expect(await lock(a.user, a.request, exec)).toBe(false);
+        for (const key of ['retain_trial', 'remove_storage', 'delete_auth', 'settle_billing']) expect(await stage(a, exec, 'begin', key)).toBeNull();
+        expect(await complete(a, exec)).toBeNull();
+        await expect(one('SELECT settle_account_completion_billing_v1($1,$2,$3,$4,$5::jsonb)', [a.user, a.request, exec, scope, '[]'], 'service_role'))
+            .rejects.toThrow(/completion settlement unavailable/);
+        expect(await claim(a)).toBeNull();
+        // Nothing is in flight after a completed execution, so there is no unknown to record.
+        expect(await stage(a, exec, 'finish', 'retain_trial', 'unknown')).toBeNull();
+        expect(await one('SELECT count(*)::int FROM account_completion_executions WHERE user_id=$1', [a.user])).toBe(1);
+    });
+});
+
 describe('revoke: bound to the exact run and grant', () => {
     it('revokes only with the exact run and grant, reads back the state it leaves, and is idempotent', async () => {
         const a = await pendingAccount();
