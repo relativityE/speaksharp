@@ -5,7 +5,8 @@
 // lock is present in source and the one-live-grant index is exercised directly as the backstop.
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { PGlite } from '@electric-sql/pglite';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { completionBootstrap } from './account-completion-fixture.mjs';
 
 const MIG = 'backend/supabase/migrations';
@@ -71,9 +72,24 @@ async function cleanSlate() {
     await rows('UPDATE account_completion_configuration SET enabled=false,scope_digest=NULL');
 }
 
-beforeAll(async () => { db = new PGlite(); await applyChain(db); await db.exec(candidate()); }, 60_000);
+const sha = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
+let consumed: { file: string; sha256: string; beforeSha256: string; afterSha256: string } | null = null;
+beforeAll(async () => {
+    db = new PGlite(); await applyChain(db);
+    // The exact candidate bytes are executed, unchanged across execution (native SQL evidence witness).
+    const bytes = readFileSync(CANDIDATE); const beforeSha256 = sha(bytes);
+    await db.exec(`SET ROLE closure_owner; ${bytes.toString('utf8')} RESET ROLE;`);
+    const afterSha256 = sha(readFileSync(CANDIDATE));
+    if (afterSha256 !== beforeSha256) throw new Error('SQL bytes changed across actual execution');
+    consumed = { file: CANDIDATE, sha256: beforeSha256, beforeSha256, afterSha256 };
+}, 60_000);
 beforeEach(cleanSlate);
-afterAll(async () => { await db?.close(); });
+afterAll(async () => {
+    await db?.close();
+    const binding = JSON.parse(process.env.TEST_EFFICACY_BINDING ?? 'null');
+    if (binding?.sql && consumed) writeFileSync(binding.sql.witnessFile, JSON.stringify({ schemaVersion: 1, phaseId: binding.phaseId,
+        bindingSha256: sha(JSON.stringify(binding)), consumer: 'tests/db/account-completion-qualification.integration.test.ts', consumed: [consumed] }));
+});
 
 describe('apply: schema only, fail closed', () => {
     it('refuses to apply while completion is enabled, and turns every existing coverage row into an already-expired one', async () => {

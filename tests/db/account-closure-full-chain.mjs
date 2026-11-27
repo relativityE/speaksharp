@@ -1016,7 +1016,10 @@ const SAVE_JOURNAL_PROFILE='main-save-journal-cleanup-135';
 // out of version order (--include-all), its version sorting inside the applied history. Not a plan stage: the plan's
 // stages are version-sorted, so 129 is applied after them by its own exact step and checked against the derived ledger.
 const SETTLEMENT_PROFILE='main-completion-settlement-136';
-const FROM_SAVE_JOURNAL=[SAVE_JOURNAL_PROFILE,SETTLEMENT_PROFILE];
+// #1643 completion qualification expiry: the full settlement rehearsal (136), then 20261127100000 alone by its own exact
+// step, then its real-schema oracle. Like 129, it stays out of the version-sorted stages and is checked against the ledger.
+const QUALIFICATION_PROFILE='main-completion-qualification-137';
+const FROM_SAVE_JOURNAL=[SAVE_JOURNAL_PROFILE,SETTLEMENT_PROFILE,QUALIFICATION_PROFILE];
 const FROM_REPEAT_TIP=[REPEAT_TIP_PROFILE,...FROM_SAVE_JOURNAL];
 const FROM_PRACTICE_PRIVACY=[PRACTICE_PRIVACY_PROFILE,...FROM_REPEAT_TIP];
 const FROM_PAYMENT_WALL=[PAYMENT_WALL_PROFILE,...FROM_PRACTICE_PRIVACY];
@@ -1176,7 +1179,8 @@ export function runMainClosureProof() {
   const completeT2=T2_PROFILES.includes(args.profile);
   const billingT2=args.profile===BILLING_PROFILE;
   const saveJournalT2=FROM_SAVE_JOURNAL.includes(args.profile);
-  const settlementT2=args.profile===SETTLEMENT_PROFILE;
+  const qualificationT2=args.profile===QUALIFICATION_PROFILE;
+  const settlementT2=args.profile===SETTLEMENT_PROFILE||qualificationT2;
   const repeatTipT2=FROM_REPEAT_TIP.includes(args.profile);
   const practicePrivacyT2=args.profile===PRACTICE_PRIVACY_PROFILE||repeatTipT2;
   const paymentWallT2=args.profile===PAYMENT_WALL_PROFILE||practicePrivacyT2;
@@ -1658,9 +1662,32 @@ export function runMainClosureProof() {
       const after=assertCompletionSettlementSnapshot(completionSettlementContract(sourceRoot,'after',version),read(),beforeSnapshot);
       writeFileSync(join(evidence,'completion-settlement-installed-catalog.json'),JSON.stringify({before,after},null,2));
     }
-    assert.deepEqual(history(),settlementT2 ? [...plan.stages.at(-1).versions,MAIN_COMPLETION_BILLING_MIGRATION.version].sort()
+    if(qualificationT2) {
+      // After the exact post-129 ledger: 20261127100000 alone, then its real-schema oracle (expiry crossing refused at the next
+      // irreversible step, finish(unknown) open, exact-run revoke / wrong-run refusal), rolled back. This migration deliberately
+      // re-declares three pinned completion functions, so it is not run through the unchanged-T2-inventory observer; its native
+      // two-session race is tests/db/account-completion-qualification-realpg.test.mjs.
+      const qualification=COMPLETION_QUALIFICATION_MIGRATION;
+      cpSync(join(root,qualification.name),join(directory,'migrations',qualification.name));
+      cli(['migration','up','--local','--include-all']);
+      assert.deepEqual(history(),[...plan.stages.at(-1).versions,MAIN_COMPLETION_BILLING_MIGRATION.version,qualification.version].sort(),
+        'qualification installed ledger differs');
+      const result=sql(readFileSync('tests/db/account-completion-qualification-full-chain-invariants.sql','utf8'));
+      assert.ok(result.includes('ACCOUNT COMPLETION QUALIFICATION REAL-SCHEMA INVARIANTS PASSED'),'completion qualification oracle incomplete');
+      assert.equal(sql('SELECT NOT enabled AND scope_digest IS NULL FROM public.account_completion_configuration;'),'t',
+        'qualification proof must restore disabled unbound configuration');
+      assert.equal(sql('SELECT count(*) FROM public.account_completion_qualification_grants;'),'0','synthetic grant escaped rollback');
+      writeFileSync(join(evidence,'completion-qualification-catalog.json'),JSON.stringify({profile:args.profile,migration:qualification,
+        oraclePassed:true,completionDisabled:true,
+        scope:'real-chain sequential SQL/ACL/replay; native race separate; no apply allowlist, production run or rollout'},null,2));
+      console.log('ACCOUNT COMPLETION QUALIFICATION FULL-CHAIN CATALOG PASSED');
+    }
+    assert.deepEqual(history(),qualificationT2
+      ? [...plan.stages.at(-1).versions,MAIN_COMPLETION_BILLING_MIGRATION.version,COMPLETION_QUALIFICATION_MIGRATION.version].sort()
+      : settlementT2 ? [...plan.stages.at(-1).versions,MAIN_COMPLETION_BILLING_MIGRATION.version].sort()
       : plan.stages.at(-1).versions,'historical final ledger differs from replay profile');
-    for(const row of plan.withheld) if(!(settlementT2 && row.name===MAIN_COMPLETION_BILLING_MIGRATION.name))
+    for(const row of plan.withheld) if(!(settlementT2 && row.name===MAIN_COMPLETION_BILLING_MIGRATION.name)
+      && !(qualificationT2 && row.name===COMPLETION_QUALIFICATION_MIGRATION.name))
       assert.equal(existsSync(join(directory,'migrations',row.name)),false,'withheld migration was staged');
     if(!retirementT2) assert.equal(sql(`SELECT NOT EXISTS(SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
       WHERE n.nspname='public' AND p.proname IN ('finish_account_coaching_local_v1','fence_account_coaching_expired_v1'))

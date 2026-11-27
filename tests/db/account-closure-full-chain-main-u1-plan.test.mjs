@@ -602,7 +602,7 @@ test('existing workflow collects Node tests and explicitly selects the exact129 
   const collection = workflow.indexOf('run: node --test tests/db/account-closure-full-chain-main-u1-plan.test.mjs');
   assert.ok(collection > workflow.indexOf('actions/setup-node@v6'));
   assert.ok(collection < workflow.indexOf('- name: Install pinned Supabase CLI (bounded, verified)'));
-  assert.ok(workflow.includes('profile: [main-completion-billing-129, main-coaching-retirement-129, main-start-abandonment-130, main-feedback-fence-131, main-payment-wall-132, main-practice-privacy-133, main-repeat-tip-134, main-save-journal-cleanup-135, main-completion-settlement-136]'));
+  assert.ok(workflow.includes('profile: [main-completion-billing-129, main-coaching-retirement-129, main-start-abandonment-130, main-feedback-fence-131, main-payment-wall-132, main-practice-privacy-133, main-repeat-tip-134, main-save-journal-cleanup-135, main-completion-settlement-136, main-completion-qualification-137]'));
   assert.ok(workflow.includes('run: node tests/db/account-closure-full-chain.mjs --profile=${{ matrix.profile }}'));
   assert.ok(workflow.includes('run: node tests/db/account-closure-full-chain.mjs --cleanup --profile=${{ matrix.profile }}'));
   assert.ok(!workflow.includes('--profile=main-t2-retention-128'),'the billing file makes retention128 refuse the real tree');
@@ -752,4 +752,23 @@ test('completion qualification is pinned withheld inventory: no historical profi
     assert.throws(() => buildMainU1ReplayPlan(repositoryPhysical.map(row => row.name === COMPLETION_QUALIFICATION.name
       ? {...row, sha256:'0'.repeat(64)} : row), profile), /withheld migration digest changed/, profile);
   }
+});
+
+test('main-completion-qualification-137 replays the settlement rehearsal, keeps 20261127100000 out of the version-sorted stages, and runs its oracle and native race', () => {
+  const plan = buildMainU1ReplayPlan(repositoryPhysical, 'main-completion-qualification-137');
+  const settlement = buildMainU1ReplayPlan(repositoryPhysical, 'main-completion-settlement-136');
+  assert.deepEqual(plan.stages, settlement.stages, 'the qualification profile replays exactly the settlement rehearsal stages');
+  assert.deepEqual(plan.replayFiles, settlement.replayFiles);
+  assert.ok(plan.withheld.some(row => row.name === COMPLETION_QUALIFICATION.name && row.status === 'NOT REPLAYED'));
+  assert.ok(plan.stages.every(stage => !stage.versions.includes(COMPLETION_QUALIFICATION.version)));
+  const source = read('tests/db/account-closure-full-chain.mjs');
+  const step = source.slice(source.indexOf('if(qualificationT2) {'), source.indexOf("console.log('ACCOUNT COMPLETION QUALIFICATION FULL-CHAIN CATALOG PASSED');"));
+  assert.ok(step.indexOf("cli(['migration','up','--local','--include-all'])") > 0);
+  assert.ok(step.indexOf("readFileSync('tests/db/account-completion-qualification-full-chain-invariants.sql','utf8')") > step.indexOf("'qualification installed ledger differs'"));
+  assert.ok(source.indexOf('if(qualificationT2) {') > source.indexOf('if(settlementT2) {'), 'qualification applies after 129');
+  const workflow = read('.github/workflows/account-closure-full-chain-proof.yml');
+  assert.ok(workflow.includes('node --test tests/db/account-completion-qualification-realpg.test.mjs'));
+  assert.ok(workflow.indexOf('node --test tests/db/account-completion-qualification-realpg.test.mjs') > workflow.indexOf('[ "$actual_head" = "$PROOF_HEAD_SHA" ]'));
+  for (const file of ['tests/db/account-completion-qualification-full-chain-invariants.sql', 'tests/db/account-completion-qualification-realpg.test.mjs'])
+    assert.ok(workflow.includes("- '" + file + "'"), 'missing qualification proof trigger: ' + file);
 });
