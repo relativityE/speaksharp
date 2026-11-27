@@ -93,14 +93,11 @@ export function seedSql({ attestationId, record, validation, completionScopeDige
  * says so. Bound to exactly that user's pending closure attempt, its pending billing fence for the same request, and the
  * scope this run's grant enabled; anything else inserts nothing, and the caller requires exactly one row.
  */
-/** The disposable leg's coverage window: inside the qualification cap (900 s), longer than one execution grant (300 s). */
-export const COVERAGE_TTL_SECONDS = 900;
 export function coverageSql(userId) {
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(String(userId))) throw new Error('coverage: the user id must be a uuid');
     return [
-        'INSERT INTO public.account_completion_coverage(user_id,request_id,scope_digest,legacy_producer_evidence,portal_settlement_evidence,expires_at)',
-        // Coverage has a hard server-side expiry (20261127100000); the disposable run's covers its own leg's window only.
-        `  SELECT a.user_id, a.request_id, cfg.scope_digest, '${COVERAGE_EVIDENCE.legacy}', '${COVERAGE_EVIDENCE.portal}', clock_timestamp() + interval '${COVERAGE_TTL_SECONDS} seconds'`,
+        'INSERT INTO public.account_completion_coverage(user_id,request_id,scope_digest,legacy_producer_evidence,portal_settlement_evidence)',
+        `  SELECT a.user_id, a.request_id, cfg.scope_digest, '${COVERAGE_EVIDENCE.legacy}', '${COVERAGE_EVIDENCE.portal}'`,
         '  FROM public.account_closure_attempts a',
         "  JOIN public.account_billing_fences f ON f.user_id=a.user_id AND f.request_id=a.request_id AND f.phase='pending'",
         '  CROSS JOIN public.account_completion_configuration cfg',

@@ -147,10 +147,10 @@ const SAVE_JOURNAL_CLEANUP=Object.freeze({name:'20261119200000_deleted_account_s
   version:'20261119200000',sha256:'48088287571cca34007a42018a67df6ccd702bddcda1579ec85f208daaef834c'});
 const COACHING_READINESS=Object.freeze({name:'20261126005433_coaching_model_readiness.sql',version:'20261126005433',
   sha256:'fa07703cef9764d346621e6a2a2543606a1e3eb5b24fa1e1265bd0f24e243079'});
-// #1643 completion qualification expiry: account-deletion authority, so withheld (never REVIEWED_UNRELATED) from every
+// #1643 completion qualification (single use): account-deletion authority, so withheld (never REVIEWED_UNRELATED) from every
 // historical profile; main-completion-qualification-137 stages it after 129.
-const COMPLETION_QUALIFICATION=Object.freeze({name:'20261127100000_account_completion_qualification_expiry.sql',version:'20261127100000',
-  sha256:'c458d9453286207d9247dd7eef4f6020f472eccb6bb026d1813e23e5674699f1'});
+const COMPLETION_QUALIFICATION=Object.freeze({name:'20261127100000_account_completion_qualification_single_use.sql',version:'20261127100000',
+  sha256:'2fff5b0b84657bb1afaa8b5ae53b88f46524ec3f739f084b0137501ce2742495'});
 const physical=repositoryPhysical.filter(row=>![WITHHELD.name,START_ABANDONMENT.name,REFUND.name,FEEDBACK_FENCE.name,PAYMENT_WALL.name,PRACTICE_PRIVACY.name,REPEAT_TIP.name,SAVE_JOURNAL_CLEANUP.name,COACHING_READINESS.name,COMPLETION_QUALIFICATION.name].includes(row.name));
 const main = physical.filter(row => ![U1.name, ANALYTICS.name, ...ACCOUNT.map(row=>row.name), FENCE.name, RETENTION.name, BILLING.name].includes(row.name));
 const receiving = [...main, U1].sort((a, b) => a.name.localeCompare(b.name, 'en'));
@@ -777,6 +777,7 @@ test('profile 137 judges the post-129 inventory with an exact change map: pendin
   const keys = Object.keys(QUALIFICATION_T2_CHANGES).sort();
   assert.deepEqual(keys, ['function:public._account_completion_lock_v1(uuid, uuid, uuid, text)',
     'function:public.claim_account_pending_completion_v1(uuid, uuid, text)',
+    'function:public.complete_account_pending_completion_v1(uuid, uuid, uuid, text)',
     'function:public.read_account_completion_status_v1(uuid, text, text)', 'table:public.account_completion_coverage']);
   const previous = { ledger: ['20261027192550', '20261119200000'],
     expected: Object.fromEntries([...keys, 'function:public.get_analytics_summary(uuid)'].map((k, i) => [k, `old${i}`])) };

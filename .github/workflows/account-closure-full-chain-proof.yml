@@ -53,7 +53,7 @@ on:
       - 'tests/db/account-coaching-admission-invariants.sql'
       - 'tests/db/account-completion-full-chain-invariants.sql'
       - 'tests/db/account-completion-billing-full-chain-invariants.sql'
-      # #1643 completion qualification expiry: its real-schema oracle and native race proof (the migration is under migrations/**).
+      # #1643 completion qualification (single use): its real-schema oracle and native race proof (the migration is under migrations/**).
       - 'tests/db/account-completion-qualification-full-chain-invariants.sql'
       - 'tests/db/account-completion-qualification-realpg.test.mjs'
       # #1643 UNKNOWN-coaching fence: its native and PGlite proofs and every source they consume, so a test-only or
@@ -148,7 +148,7 @@ jobs:
           node tests/db/account-coaching-admission-realpg.mjs
           node tests/db/account-completion-realpg.test.mjs
           node tests/db/account-recording-admission-realpg.mjs
-          # #1643 completion qualification expiry: native expiry, exact-run revoke and the two-session grant race.
+          # #1643 completion qualification (single use): native single use, exact-run revoke and the two-session grant race.
           node --test tests/db/account-completion-qualification-realpg.test.mjs
       - name: Replay actual baseline and closure migration; prove invariants
         run: node tests/db/account-closure-full-chain.mjs --profile=${{ matrix.profile }}

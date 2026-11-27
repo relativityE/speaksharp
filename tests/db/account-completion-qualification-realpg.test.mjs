@@ -1,7 +1,7 @@
 // Native, owned disposable PostgreSQL. No hosted database, provider, or model calls.
-// Account-completion qualification (20261127100000) on its actual predecessor chain: every current coverage reader, applied in
-// order, then the candidate. Proves on real PostgreSQL what WASM cannot: two sessions racing a grant serialize on the
-// qualification lock and exactly one wins. Also re-proves, natively, the expiry and revoke gates the WASM suite covers.
+// Account-completion qualification (20261127100000, single use, no clock) on its actual predecessor chain: every current
+// coverage reader, applied in order, then the candidate. Proves on real PostgreSQL what WASM cannot: two sessions racing a
+// grant serialize on the qualification lock and exactly one wins. Also re-proves, natively, single-use consumption and revoke.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
@@ -17,13 +17,13 @@ const MIG = 'backend/supabase/migrations';
 const CHAIN = ['20261020230653_account_pending_completion_journal_1643.sql', '20260810120000_retention_purge_ai_suggestions.sql',
   '20261024083000_account_coaching_unknown_fence_1643.sql', '20261027192550_account_completion_billing_settlement.sql',
   '20261110173548_account_coaching_local_retirement.sql'];
-const CANDIDATE = `${MIG}/20261127100000_account_completion_qualification_expiry.sql`;
+const CANDIDATE = `${MIG}/20261127100000_account_completion_qualification_single_use.sql`;
 const scope = 'b'.repeat(64);
 const RUN = '45999999999-1';
 const EVIDENCE = "'native qualification legacy ref','native qualification portal ref'";
 const service = text => `SET ROLE service_role; ${text}`;
 
-test('account-completion qualification: native expiry, exact-run revoke and serialized grants', async t => {
+test('account-completion qualification: native single use, exact-run revoke and serialized grants', async t => {
   const names = ['initdb', 'pg_ctl', 'psql'];
   let bin;
   for (const directory of [...(process.env.PATH ?? '').split(delimiter), '/usr/lib/postgresql/17/bin', '/usr/lib/postgresql/16/bin', '/usr/lib/postgresql/18/bin']) {
@@ -61,19 +61,16 @@ test('account-completion qualification: native expiry, exact-run revoke and seri
     sql('UPDATE account_completion_configuration SET enabled=false,scope_digest=NULL');
     return a;
   }
-  const grantSql = (a, run = RUN, ttl = 600) => `SELECT grant_account_completion_qualification_v1('${run}','${a.user}','${a.request}','${scope}',${ttl},${EVIDENCE})`;
-  const grant = (a, run, ttl) => json(grantSql(a, run, ttl));
+  const grantSql = (a, run = RUN) => `SELECT grant_account_completion_qualification_v1('${run}','${a.user}','${a.request}','${scope}',${EVIDENCE})`;
+  const grant = (a, run) => json(grantSql(a, run));
   const revoke = (run, id) => json(`SELECT revoke_account_completion_qualification_v1('${run}','${id}')`);
   const g4 = (a, e) => `'${a.user}','${a.request}','${e}','${scope}'`;
   const claim = a => json(service(`SELECT claim_account_pending_completion_v1('${a.user}','${a.request}','${scope}')`));
   const begin = (a, e, key) => json(service(`SELECT begin_account_completion_stage_v1(${g4(a, e)},'${key}')`));
   const finish = (a, e, key, outcome) => json(service(`SELECT finish_account_completion_stage_v1(${g4(a, e)},'${key}','${outcome}')`));
-  const expire = id => sql(`WITH g AS (UPDATE account_completion_qualification_grants SET granted_at=clock_timestamp()-interval '10 minutes',
-    expires_at=clock_timestamp()-interval '1 second' WHERE grant_id='${id}' RETURNING *)
-    UPDATE account_completion_coverage c SET expires_at=g.expires_at FROM g WHERE c.user_id=g.user_id AND c.request_id=g.request_id`);
   const config = () => sql('SELECT enabled::text||\'|\'||coalesce(scope_digest,\'null\') FROM account_completion_configuration');
   const clean = () => {
-    for (const row of sql('SELECT run_ref||\' \'||grant_id FROM account_completion_qualification_grants WHERE revoked_at IS NULL').split('\n').filter(Boolean)) {
+    for (const row of sql('SELECT run_ref||\' \'||grant_id FROM account_completion_qualification_grants WHERE ended_at IS NULL').split('\n').filter(Boolean)) {
       const [run, id] = row.split(' '); revoke(run, id);
     }
     sql('UPDATE account_completion_configuration SET enabled=false,scope_digest=NULL');
@@ -107,29 +104,47 @@ test('account-completion qualification: native expiry, exact-run revoke and seri
       sql(`SET ROLE closure_owner;\n${readFileSync(CANDIDATE, 'utf8')}\nRESET ROLE;`);
       assert.equal(config(), 'false|null');
       for (const role of ['anon', 'authenticated', 'service_role']) {
-        for (const fn of ['grant_account_completion_qualification_v1(text,uuid,uuid,text,integer,text,text)', 'revoke_account_completion_qualification_v1(text,uuid)'])
+        for (const fn of ['grant_account_completion_qualification_v1(text,uuid,uuid,text,text,text)', 'revoke_account_completion_qualification_v1(text,uuid)'])
           assert.equal(sql(`SELECT has_function_privilege('${role}','public.${fn}','EXECUTE')`), 'f', `${role} ${fn}`);
         for (const privilege of ['SELECT', 'INSERT', 'UPDATE', 'DELETE'])
           assert.equal(sql(`SELECT has_table_privilege('${role}','public.account_completion_qualification_grants','${privilege}')`), 'f');
       }
     });
 
-    await t.test('an already-issued grant is refused at the next irreversible step after expiry; finish(unknown) stays available', () => {
+    await t.test('single use: one real completion consumes coverage and grant and turns completion off; nothing else can then be claimed', () => {
       clean();
       const a = account(); const g = grant(a);
       assert.equal(g.outcome, 'granted', JSON.stringify(g));
-      const e = claim(a)?.executionId; assert.ok(e, 'claimed while live');
+      const e = claim(a)?.executionId; assert.ok(e, 'claimed under the grant');
+      for (const key of ['retain_trial', 'remove_storage', 'delete_auth']) {
+        assert.equal(begin(a, e, key)?.phase, 'dispatch', key);
+        if (key === 'retain_trial') sql(`SET ROLE closure_owner; SELECT preserve_account_trial_email('${a.user}'); RESET ROLE;`);
+        if (key === 'delete_auth') sql(`DELETE FROM auth.users WHERE id='${a.user}'`);
+        assert.equal(finish(a, e, key, 'completed')?.phase, 'completed', key);
+      }
+      assert.equal(json(service(`SELECT complete_account_pending_completion_v1(${g4(a, e)})`))?.phase, 'completed');
+      assert.equal(sql(`SELECT consumed_at IS NOT NULL FROM account_completion_coverage WHERE user_id='${a.user}'`), 't');
+      assert.equal(sql(`SELECT end_reason FROM account_completion_qualification_grants WHERE grant_id='${g.grantId}'`), 'consumed');
+      assert.equal(config(), 'false|null');
+      assert.equal(sql(`SELECT public._account_completion_lock_v1(${g4(a, e)})`), 'f');
+      const b = account();
+      assert.equal(claim(b), null);
+      assert.deepEqual(revoke(RUN, g.grantId), {outcome: 'already_ended', grantCoverageRows: 0, liveGrants: 0, completionEnabled: false});
+    });
+
+    await t.test('consumed coverage refuses every irreversible step of an issued execution; finish(unknown) stays available', () => {
+      clean();
+      const a = account(); grant(a);
+      const e = claim(a)?.executionId; assert.ok(e);
       assert.equal(begin(a, e, 'retain_trial')?.phase, 'dispatch');
-      // Positive control on the same execution, before expiry.
       assert.equal(sql(`SELECT public._account_completion_lock_v1(${g4(a, e)})`), 't');
-      expire(g.grantId);
+      sql(`UPDATE account_completion_coverage SET consumed_at=clock_timestamp() WHERE user_id='${a.user}'`);
       assert.equal(sql(`SELECT public._account_completion_lock_v1(${g4(a, e)})`), 'f');
       assert.equal(begin(a, e, 'remove_storage'), null);
       assert.equal(finish(a, e, 'retain_trial', 'completed'), null);
       assert.equal(json(service(`SELECT complete_account_pending_completion_v1(${g4(a, e)})`)), null);
       assert.equal(json(service(`SELECT inspect_account_pending_completion_v1(${g4(a, e)})`)), null);
       assert.equal(finish(a, e, 'retain_trial', 'unknown')?.phase, 'unknown');
-      assert.equal(sql(`SELECT phase FROM account_completion_stages WHERE execution_id='${e}' AND key='retain_trial'`), 'unknown');
     });
 
     await t.test('revoke: a wrong run is refused and changes nothing; the exact run revokes and reads back; a repeat is idempotent', () => {
@@ -138,20 +153,21 @@ test('account-completion qualification: native expiry, exact-run revoke and seri
       assert.equal(g.outcome, 'granted');
       assert.deepEqual(revoke('45000000000-1', g.grantId), {outcome: 'not_found'});
       assert.equal(config(), `true|${scope}`);
-      assert.equal(sql("SELECT count(*) FROM account_completion_coverage WHERE expires_at>clock_timestamp()"), '1');
+      assert.equal(sql("SELECT count(*) FROM account_completion_coverage WHERE consumed_at IS NULL"), '1');
       assert.deepEqual(revoke(RUN, g.grantId), {outcome: 'revoked', grantCoverageRows: 0, liveGrants: 0, completionEnabled: false});
       assert.equal(config(), 'false|null');
-      assert.deepEqual(revoke(RUN, g.grantId), {outcome: 'already_revoked', grantCoverageRows: 0, liveGrants: 0, completionEnabled: false});
+      assert.deepEqual(revoke(RUN, g.grantId), {outcome: 'already_ended', grantCoverageRows: 0, liveGrants: 0, completionEnabled: false});
     });
 
-    await t.test('a late revoke for a retired expired grant cannot disable or delete the newer grant', () => {
+    await t.test('a late revoke for an ended grant cannot disable or delete the newer grant', () => {
       clean();
-      const old = grant(account()); expire(old.grantId);
+      const old = grant(account());
+      assert.equal(revoke(RUN, old.grantId).outcome, 'revoked');
       const b = account(); const newer = grant(b);
       assert.equal(newer.outcome, 'granted', JSON.stringify(newer));
-      assert.equal(revoke(RUN, old.grantId).outcome, 'already_revoked');
+      assert.equal(revoke(RUN, old.grantId).outcome, 'already_ended');
       assert.equal(config(), `true|${scope}`);
-      assert.equal(sql("SELECT user_id FROM account_completion_coverage WHERE expires_at>clock_timestamp()"), b.user);
+      assert.equal(sql("SELECT user_id FROM account_completion_coverage WHERE consumed_at IS NULL"), b.user);
     });
 
     await t.test('two sessions racing a grant: the second waits on the first and is refused; exactly one live grant', async () => {
@@ -167,8 +183,8 @@ test('account-completion qualification: native expiry, exact-run revoke and seri
       assert.equal(r1.code, 0, r1.stderr); assert.equal(r2.code, 0, r2.stderr);
       assert.equal(JSON.parse(r1.stdout.trim().split('\n').filter(l => l.startsWith('{')).at(-1)).outcome, 'granted');
       assert.deepEqual(JSON.parse(r2.stdout.trim().split('\n').at(-1)), {outcome: 'refused', reason: 'grant_active'});
-      assert.equal(sql('SELECT count(*) FROM account_completion_qualification_grants WHERE revoked_at IS NULL'), '1');
-      assert.equal(sql("SELECT count(*) FROM account_completion_coverage WHERE expires_at>clock_timestamp()"), '1');
+      assert.equal(sql('SELECT count(*) FROM account_completion_qualification_grants WHERE ended_at IS NULL'), '1');
+      assert.equal(sql("SELECT count(*) FROM account_completion_coverage WHERE consumed_at IS NULL"), '1');
     });
   } finally {
     for (const c of clients) { try { c.child.kill('SIGKILL'); } catch { /* already exited */ } }

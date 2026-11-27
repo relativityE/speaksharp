@@ -1,41 +1,40 @@
 BEGIN;
 
--- Account-completion qualification: a HARD server-side expiry on completion coverage, plus a grant/revoke pair limited to one
--- marked disposable account and one pending request. Schema and functions only: it must not activate completion, reuse an old
--- scope, or add any stay-on path. Customer-wide activation is a separate, later decision.
+-- Account-completion qualification: SINGLE-USE coverage (PO 11-27: nothing time-based) and a grant/revoke pair limited to
+-- one marked disposable account and one pending request. Schema and functions only: it must not activate completion, reuse
+-- an old scope, or add any stay-on path. Customer-wide activation is a separate, later decision.
 DO $guard$
 BEGIN
   PERFORM 1 FROM public.account_completion_configuration
     WHERE singleton AND NOT enabled AND scope_digest IS NULL FOR UPDATE;
-  IF NOT FOUND THEN RAISE EXCEPTION 'completion must remain disabled before qualification-expiry apply'; END IF;
+  IF NOT FOUND THEN RAISE EXCEPTION 'completion must remain disabled before qualification apply'; END IF;
 END;
 $guard$;
 
--- 1. Coverage expires. Every existing row becomes already-expired (fail closed) and every new row must name its own expiry.
-ALTER TABLE public.account_completion_coverage ADD COLUMN expires_at timestamptz NOT NULL DEFAULT '-infinity';
-ALTER TABLE public.account_completion_coverage ALTER COLUMN expires_at DROP DEFAULT;
+-- 1. Coverage is single use. The one successful completion consumes it; consumed coverage covers nothing. Any row that
+--    already exists is treated as consumed (fail closed): only coverage written after this migration can be used.
+ALTER TABLE public.account_completion_coverage ADD COLUMN consumed_at timestamptz;
+UPDATE public.account_completion_coverage SET consumed_at = clock_timestamp() WHERE consumed_at IS NULL;
 
--- 2. One row per qualification grant, bound to the run that made it. At most one unrevoked grant can exist (index), and grant and
---    revoke also serialize on one advisory lock, so two concurrent requests cannot both win.
+-- 2. One row per qualification grant, bound to the run that made it. At most one live grant (index), and grant and revoke
+--    also serialize on one advisory lock, so two concurrent requests cannot both win. A grant ends exactly once: revoked by
+--    its own run, or consumed by its one completion.
 CREATE TABLE public.account_completion_qualification_grants (
   grant_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   run_ref text NOT NULL CHECK (run_ref ~ '^[0-9]{1,20}-[0-9]{1,3}$'),
   user_id uuid NOT NULL, request_id uuid NOT NULL,
   scope_digest text NOT NULL CHECK (scope_digest ~ '^[a-f0-9]{64}$'),
   granted_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-  expires_at timestamptz NOT NULL,
-  revoked_at timestamptz,
-  revoke_reason text CHECK (revoke_reason IN ('revoked','expired')),
-  CHECK (expires_at > granted_at AND expires_at <= granted_at + interval '900 seconds'),
-  CHECK ((revoked_at IS NULL) = (revoke_reason IS NULL))
+  ended_at timestamptz,
+  end_reason text CHECK (end_reason IN ('revoked','consumed')),
+  CHECK ((ended_at IS NULL) = (end_reason IS NULL))
 );
 CREATE UNIQUE INDEX account_completion_qualification_one_live ON public.account_completion_qualification_grants ((true))
-  WHERE revoked_at IS NULL;
+  WHERE ended_at IS NULL;
 ALTER TABLE public.account_completion_qualification_grants ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.account_completion_qualification_grants FROM PUBLIC, anon, authenticated, service_role;
 
--- 3. The three coverage readers, unchanged except that coverage counts only while unexpired. The claim also requires the
---    coverage to outlive the execution grant it issues, as it already requires of the status capability.
+-- 3. The three coverage readers, unchanged except that consumed coverage counts as no coverage.
 CREATE OR REPLACE FUNCTION public._account_completion_lock_v1(p_user_id uuid,p_request_id uuid,p_execution_id uuid,p_scope_digest text)
 RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
 BEGIN
@@ -53,9 +52,9 @@ BEGIN
     AND (EXISTS(SELECT 1 FROM auth.users WHERE id=p_user_id)
       OR EXISTS(SELECT 1 FROM public.account_completion_stages WHERE execution_id=p_execution_id AND key='delete_auth' AND phase IN ('started','completed')))
     AND EXISTS(SELECT 1 FROM public.account_billing_fences WHERE user_id=p_user_id AND request_id=p_request_id AND phase='closing')
-    -- Hard server-side expiry: re-read at every irreversible step, so a grant issued before expiry is refused after it.
+    -- Single use: re-read at every irreversible step; consumed coverage covers nothing.
     AND EXISTS(SELECT 1 FROM public.account_completion_coverage WHERE user_id=p_user_id AND request_id=p_request_id AND scope_digest=p_scope_digest
-      AND expires_at>clock_timestamp())
+      AND consumed_at IS NULL)
     AND EXISTS(SELECT 1 FROM public.account_completion_executions WHERE execution_id=p_execution_id AND expires_at>clock_timestamp());
 END $$;
 
@@ -80,9 +79,9 @@ BEGIN
     AND lower(btrim(email))=a.claimed_email AND a.claimed_email=t.email_normalized) THEN RETURN NULL; END IF;
   -- One deadline, captured after every lock, bounds the execution grant and is what the status capability must outlive.
   execution_deadline:=clock_timestamp()+interval '5 minutes';
-  -- Coverage must be unexpired and outlive the execution grant, as the status capability must.
+  -- Single use: consumed coverage cannot issue an execution.
   IF NOT EXISTS(SELECT 1 FROM public.account_completion_coverage WHERE user_id=p_user_id AND request_id=p_request_id AND scope_digest=p_scope_digest
-      AND expires_at>execution_deadline)
+      AND consumed_at IS NULL)
     OR EXISTS(SELECT 1 FROM public.account_checkout_operations WHERE user_id=p_user_id AND phase<>'settled')
     OR EXISTS(SELECT 1 FROM public.account_coaching_operations WHERE user_id=p_user_id AND phase NOT IN ('completed','refused','fenced_unknown','fenced_expired','fenced_local'))
     OR EXISTS(SELECT 1 FROM public.account_save_obligations WHERE user_id=p_user_id AND phase<>'completed')
@@ -132,9 +131,9 @@ BEGIN
     ELSE result:=jsonb_build_object('outcome','processing','requestId',c.request_id,'canRetry',false); END IF;
   ELSIF a.phase='pending' AND EXISTS(SELECT 1 FROM public.account_billing_fences WHERE user_id=c.user_id AND request_id=c.request_id AND phase='pending')
     AND EXISTS(SELECT 1 FROM auth.users WHERE id=c.user_id AND email_confirmed_at IS NOT NULL AND lower(btrim(email))=a.claimed_email) THEN
-    -- Expired coverage is no coverage.
+    -- Consumed coverage is no coverage.
     IF NOT EXISTS(SELECT 1 FROM public.account_completion_coverage WHERE user_id=c.user_id AND request_id=c.request_id AND scope_digest=c.scope_digest
-        AND expires_at>clock_timestamp())
+        AND consumed_at IS NULL)
       THEN reason:='coverage_unverified';
     ELSIF EXISTS(SELECT 1 FROM public.account_checkout_operations WHERE user_id=c.user_id AND phase<>'settled') THEN reason:='checkout_unsettled';
     ELSIF EXISTS(SELECT 1 FROM public.account_save_obligations WHERE user_id=c.user_id AND phase<>'completed')
@@ -150,31 +149,59 @@ BEGIN
   RETURN result||jsonb_build_object('expiresAt',floor(extract(epoch FROM c.expires_at)*1000));
 END $$;
 
--- 4. Retire expired grants: each one's own coverage and the enablement it made. Never touches an unexpired grant. Caller holds
---    the qualification lock.
-CREATE FUNCTION public._account_completion_qualification_retire_expired_v1()
-RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
-DECLARE g public.account_completion_qualification_grants;
+-- 4. The completion step consumes its coverage (single use) and ends a qualification grant with it.
+CREATE OR REPLACE FUNCTION public.complete_account_pending_completion_v1(p_user_id uuid,p_request_id uuid,p_execution_id uuid,p_scope_digest text)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
+DECLARE required text[]:=ARRAY['retain_trial','remove_storage','delete_auth']; claimed_email text;
 BEGIN
-  FOR g IN SELECT * FROM public.account_completion_qualification_grants
-      WHERE revoked_at IS NULL AND expires_at<=clock_timestamp() FOR UPDATE LOOP
-    DELETE FROM public.account_completion_coverage WHERE user_id=g.user_id AND request_id=g.request_id AND scope_digest=g.scope_digest
-      AND expires_at=g.expires_at;
-    UPDATE public.account_completion_configuration SET enabled=false,scope_digest=NULL WHERE singleton AND scope_digest=g.scope_digest;
-    UPDATE public.account_completion_qualification_grants SET revoked_at=clock_timestamp(),revoke_reason='expired' WHERE grant_id=g.grant_id;
-  END LOOP;
+  IF NOT public._account_completion_lock_v1(p_user_id,p_request_id,p_execution_id,p_scope_digest) THEN RETURN NULL; END IF;
+  SELECT a.claimed_email INTO claimed_email FROM public.account_closure_attempts a
+    WHERE a.user_id=p_user_id AND a.request_id=p_request_id;
+  IF EXISTS(SELECT 1 FROM public.account_completion_executions WHERE execution_id=p_execution_id AND customer_id IS NOT NULL) THEN
+    required:=required||ARRAY['settle_billing','delete_customer']; END IF;
+  IF EXISTS(SELECT 1 FROM unnest(required) AS r(key) WHERE NOT EXISTS(SELECT 1 FROM public.account_completion_stages s
+    WHERE s.execution_id=p_execution_id AND s.key=r.key AND s.phase='completed'))
+    OR EXISTS(SELECT 1 FROM public.account_completion_stages WHERE execution_id=p_execution_id AND phase<>'completed')
+    OR EXISTS(SELECT 1 FROM auth.users WHERE id=p_user_id)
+    OR EXISTS(SELECT 1 FROM public.user_profiles WHERE id=p_user_id)
+    OR EXISTS(SELECT 1 FROM public.sessions WHERE user_id=p_user_id)
+    OR EXISTS(SELECT 1 FROM public.account_save_obligations WHERE user_id=p_user_id AND phase<>'completed')
+    OR EXISTS(SELECT 1 FROM public.account_checkout_operations WHERE user_id=p_user_id AND phase<>'settled')
+    OR NOT EXISTS(SELECT 1 FROM public.trial_entitlements t WHERE t.email=claimed_email AND t.user_id IS NULL)
+    OR EXISTS(SELECT 1 FROM public.list_account_closure_storage(p_user_id))
+    OR EXISTS(SELECT 1 FROM storage.objects WHERE name LIKE p_user_id::text||'/%')
+    THEN RETURN NULL; END IF;
+  -- Only terminal, account-bound identity rows may be cleaned up. Keep this in
+  -- the same statement as canonical residue verification so any future FK or
+  -- unsupported reference aborts and rolls back fence/journal changes together.
+  DELETE FROM public.account_checkout_operations WHERE user_id=p_user_id AND phase='settled';
+  DELETE FROM public.account_billing_fences WHERE user_id=p_user_id AND request_id=p_request_id;
+  DELETE FROM public.account_save_obligations WHERE user_id=p_user_id AND phase='completed';
+  IF public.verify_account_closure_residue(p_user_id,claimed_email) IS DISTINCT FROM true THEN
+    RAISE EXCEPTION 'account completion residue remains' USING ERRCODE='55000';
+  END IF;
+  UPDATE public.account_completion_executions SET phase='completed' WHERE execution_id=p_execution_id;
+  UPDATE public.account_closure_attempts SET phase='completed',updated_at=clock_timestamp() WHERE user_id=p_user_id AND request_id=p_request_id;
+  -- Single use: the one successful completion consumes its coverage, and a qualification grant ends with it. Completion
+  -- turns back off in the same transaction. No clock: what remains cannot complete anything else.
+  UPDATE public.account_completion_coverage SET consumed_at=clock_timestamp()
+   WHERE user_id=p_user_id AND request_id=p_request_id AND scope_digest=p_scope_digest AND consumed_at IS NULL;
+  UPDATE public.account_completion_qualification_grants SET ended_at=clock_timestamp(),end_reason='consumed'
+   WHERE user_id=p_user_id AND request_id=p_request_id AND scope_digest=p_scope_digest AND ended_at IS NULL;
+  IF FOUND THEN
+    UPDATE public.account_completion_configuration SET enabled=false,scope_digest=NULL WHERE singleton AND scope_digest=p_scope_digest;
+  END IF;
+  RETURN public._account_completion_receipt_v1(p_user_id,p_request_id,p_execution_id,p_scope_digest,'completion','completed');
 END $$;
 
--- 5. Grant: one marked disposable account (`acq-<run>-…`, confirmed, no billing), its one pending request, a TTL of 1..900 s.
---    Refused, with nothing changed, when anything else is live: another grant, another enablement, or any unexpired coverage.
+
+-- 5. Grant: one marked disposable account (`acq-<run>-…`, confirmed, no billing) and its one pending request.
+--    Refused, with nothing changed, when anything else is live: another grant, another enablement, or any unconsumed coverage.
 CREATE FUNCTION public.grant_account_completion_qualification_v1(p_run_ref text,p_user_id uuid,p_request_id uuid,p_scope_digest text,
-  p_ttl_seconds integer,p_legacy_evidence text,p_portal_evidence text)
+  p_legacy_evidence text,p_portal_evidence text)
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
 DECLARE g public.account_completion_qualification_grants; cfg public.account_completion_configuration; account_email text;
-  deadline timestamptz;
 BEGIN
-  IF p_ttl_seconds IS NULL OR p_ttl_seconds<=0 OR p_ttl_seconds>900 THEN
-    RETURN jsonb_build_object('outcome','refused','reason','ttl_invalid'); END IF;
   IF p_run_ref IS NULL OR p_run_ref !~ '^[0-9]{1,20}-[0-9]{1,3}$' THEN RETURN jsonb_build_object('outcome','refused','reason','run_ref_invalid'); END IF;
   IF p_scope_digest IS NULL OR p_scope_digest !~ '^[a-f0-9]{64}$' THEN RETURN jsonb_build_object('outcome','refused','reason','scope_invalid'); END IF;
   IF p_user_id IS NULL OR p_request_id IS NULL THEN RETURN jsonb_build_object('outcome','refused','reason','target_invalid'); END IF;
@@ -183,14 +210,13 @@ BEGIN
     RETURN jsonb_build_object('outcome','refused','reason','evidence_invalid'); END IF;
   -- Every grant and revoke, project-wide, one at a time.
   PERFORM pg_advisory_xact_lock(hashtextextended('account-completion-qualification',0));
-  PERFORM public._account_completion_qualification_retire_expired_v1();
-  IF EXISTS(SELECT 1 FROM public.account_completion_qualification_grants WHERE revoked_at IS NULL) THEN
+  IF EXISTS(SELECT 1 FROM public.account_completion_qualification_grants WHERE ended_at IS NULL) THEN
     RETURN jsonb_build_object('outcome','refused','reason','grant_active'); END IF;
   SELECT * INTO cfg FROM public.account_completion_configuration WHERE singleton FOR UPDATE;
   -- Never take over, widen or extend an enablement this operation did not make.
   IF NOT FOUND OR cfg.enabled OR cfg.scope_digest IS NOT NULL THEN
     RETURN jsonb_build_object('outcome','refused','reason','completion_not_disabled'); END IF;
-  IF EXISTS(SELECT 1 FROM public.account_completion_coverage WHERE expires_at>clock_timestamp()) THEN
+  IF EXISTS(SELECT 1 FROM public.account_completion_coverage WHERE consumed_at IS NULL) THEN
     RETURN jsonb_build_object('outcome','refused','reason','coverage_active'); END IF;
   SELECT lower(btrim(u.email)) INTO account_email FROM auth.users u WHERE u.id=p_user_id AND u.email_confirmed_at IS NOT NULL;
   IF account_email IS NULL OR account_email NOT LIKE 'acq-'||p_run_ref||'-%@%' THEN
@@ -201,21 +227,19 @@ BEGIN
   IF NOT EXISTS(SELECT 1 FROM public.account_closure_attempts a WHERE a.user_id=p_user_id AND a.request_id=p_request_id
       AND a.phase='pending' AND a.claimed_email=account_email) THEN
     RETURN jsonb_build_object('outcome','refused','reason','request_not_pending'); END IF;
-  deadline:=clock_timestamp()+make_interval(secs=>p_ttl_seconds);
-  INSERT INTO public.account_completion_qualification_grants(run_ref,user_id,request_id,scope_digest,granted_at,expires_at)
-    VALUES(p_run_ref,p_user_id,p_request_id,p_scope_digest,clock_timestamp(),deadline) RETURNING * INTO g;
-  -- An expired row for this exact key (from an earlier, retired grant) would otherwise collide on the key.
+  INSERT INTO public.account_completion_qualification_grants(run_ref,user_id,request_id,scope_digest)
+    VALUES(p_run_ref,p_user_id,p_request_id,p_scope_digest) RETURNING * INTO g;
+  -- A consumed row for this exact key (from an earlier, ended grant) would otherwise collide on the key.
   DELETE FROM public.account_completion_coverage WHERE user_id=p_user_id AND request_id=p_request_id AND scope_digest=p_scope_digest
-    AND expires_at<=clock_timestamp();
-  INSERT INTO public.account_completion_coverage(user_id,request_id,scope_digest,legacy_producer_evidence,portal_settlement_evidence,expires_at)
-    VALUES(p_user_id,p_request_id,p_scope_digest,p_legacy_evidence,p_portal_evidence,g.expires_at);
+    AND consumed_at IS NOT NULL;
+  INSERT INTO public.account_completion_coverage(user_id,request_id,scope_digest,legacy_producer_evidence,portal_settlement_evidence)
+    VALUES(p_user_id,p_request_id,p_scope_digest,p_legacy_evidence,p_portal_evidence);
   UPDATE public.account_completion_configuration SET enabled=true,scope_digest=p_scope_digest WHERE singleton;
-  RETURN jsonb_build_object('outcome','granted','grantId',g.grant_id,'runRef',g.run_ref,
-    'expiresAt',floor(extract(epoch FROM g.expires_at)*1000));
+  RETURN jsonb_build_object('outcome','granted','grantId',g.grant_id,'runRef',g.run_ref);
 END $$;
 
--- 6. Revoke: only the exact run's exact grant. A late or repeated cleanup for an older grant changes nothing (it can never disable
---    or delete a newer grant). Returns a readback of the state it leaves.
+-- 6. Revoke: only the exact run's exact grant. A late or repeated cleanup for an ended grant changes nothing (it can never
+--    disable or delete a newer grant). Returns a readback of the state it leaves.
 CREATE FUNCTION public.revoke_account_completion_qualification_v1(p_run_ref text,p_grant_id uuid)
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
 DECLARE g public.account_completion_qualification_grants; outcome text;
@@ -223,22 +247,21 @@ BEGIN
   PERFORM pg_advisory_xact_lock(hashtextextended('account-completion-qualification',0));
   SELECT * INTO g FROM public.account_completion_qualification_grants WHERE grant_id=p_grant_id AND run_ref=p_run_ref FOR UPDATE;
   IF NOT FOUND THEN RETURN jsonb_build_object('outcome','not_found'); END IF;
-  IF g.revoked_at IS NULL THEN
+  IF g.ended_at IS NULL THEN
     DELETE FROM public.account_completion_coverage WHERE user_id=g.user_id AND request_id=g.request_id AND scope_digest=g.scope_digest
-      AND expires_at=g.expires_at;
+      AND consumed_at IS NULL;
     UPDATE public.account_completion_configuration SET enabled=false,scope_digest=NULL WHERE singleton AND scope_digest=g.scope_digest;
-    UPDATE public.account_completion_qualification_grants SET revoked_at=clock_timestamp(),revoke_reason='revoked' WHERE grant_id=g.grant_id;
+    UPDATE public.account_completion_qualification_grants SET ended_at=clock_timestamp(),end_reason='revoked' WHERE grant_id=g.grant_id;
     outcome:='revoked';
-  ELSE outcome:='already_revoked'; END IF;
+  ELSE outcome:='already_ended'; END IF;
   RETURN jsonb_build_object('outcome',outcome,
     'grantCoverageRows',(SELECT count(*) FROM public.account_completion_coverage WHERE user_id=g.user_id AND request_id=g.request_id
-      AND scope_digest=g.scope_digest AND expires_at=g.expires_at),
-    'liveGrants',(SELECT count(*) FROM public.account_completion_qualification_grants WHERE revoked_at IS NULL),
+      AND scope_digest=g.scope_digest AND consumed_at IS NULL),
+    'liveGrants',(SELECT count(*) FROM public.account_completion_qualification_grants WHERE ended_at IS NULL),
     'completionEnabled',(SELECT enabled FROM public.account_completion_configuration WHERE singleton));
 END $$;
 
-REVOKE ALL ON FUNCTION public._account_completion_qualification_retire_expired_v1(),
-  public.grant_account_completion_qualification_v1(text,uuid,uuid,text,integer,text,text),
+REVOKE ALL ON FUNCTION public.grant_account_completion_qualification_v1(text,uuid,uuid,text,text,text),
   public.revoke_account_completion_qualification_v1(text,uuid)
   FROM PUBLIC,anon,authenticated,service_role;
 -- No grant to service_role or any client role: only the database owner (a protected operator path, part 3) may call these.

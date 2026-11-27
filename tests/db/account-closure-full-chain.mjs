@@ -147,13 +147,15 @@ function observeSuccessorReleaseCatalog({ sql, root, apply, retain, from, to, mu
   }
 }
 
-// #1643 completion qualification expiry (profile 137): it deliberately re-declares three inventoried completion functions and
-// adds coverage.expires_at, so the post-129 T2 inventory changes in EXACTLY these keys, to exactly these native digests. Every
-// other observed object and every other snapshot row must stay identical. The grant/revoke functions and the grants table are
-// outside the T2 inventory (no addition is observed). A pending pin retains its native observation and still fails.
+// #1643 completion qualification, single use (profile 137): it deliberately re-declares four inventoried completion functions
+// (the three coverage readers, and the completion step that consumes coverage) and adds coverage.consumed_at, so the post-129
+// T2 inventory changes in EXACTLY these keys, to exactly these native digests. Every other observed object and every other
+// snapshot row must stay identical. The grant/revoke functions and the grants table are outside the T2 inventory (no addition
+// is observed). A pending pin retains its native observation and still fails.
 export const QUALIFICATION_T2_CHANGES = Object.freeze({
   'function:public._account_completion_lock_v1(uuid, uuid, uuid, text)': PENDING_NATIVE_PIN,
   'function:public.claim_account_pending_completion_v1(uuid, uuid, text)': PENDING_NATIVE_PIN,
+  'function:public.complete_account_pending_completion_v1(uuid, uuid, uuid, text)': PENDING_NATIVE_PIN,
   'function:public.read_account_completion_status_v1(uuid, text, text)': PENDING_NATIVE_PIN,
   'table:public.account_completion_coverage': PENDING_NATIVE_PIN,
 });
@@ -178,7 +180,7 @@ export function assertQualificationDrift(previous, before, after, changes = QUAL
   return changed;
 }
 export function observeQualificationReleaseCatalog({ sql, root, apply, retain }) {
-  const receipt = { status: 'INCOMPLETE', profile: 'post-qualification-expiry', negatives: [] };
+  const receipt = { status: 'INCOMPLETE', profile: 'post-qualification-single-use', negatives: [] };
   const save = () => retain(globalThis.structuredClone(receipt));
   const ledger = () => sql(`BEGIN READ ONLY; ${t2ReleaseLedgerQuery()} COMMIT;`);
   try {
@@ -1083,7 +1085,7 @@ const SAVE_JOURNAL_PROFILE='main-save-journal-cleanup-135';
 // out of version order (--include-all), its version sorting inside the applied history. Not a plan stage: the plan's
 // stages are version-sorted, so 129 is applied after them by its own exact step and checked against the derived ledger.
 const SETTLEMENT_PROFILE='main-completion-settlement-136';
-// #1643 completion qualification expiry: the full settlement rehearsal (136), then 20261127100000 alone by its own exact
+// #1643 completion qualification (single use): the full settlement rehearsal (136), then 20261127100000 alone by its own exact
 // step, then its real-schema oracle. Like 129, it stays out of the version-sorted stages and is checked against the ledger.
 const QUALIFICATION_PROFILE='main-completion-qualification-137';
 const FROM_SAVE_JOURNAL=[SAVE_JOURNAL_PROFILE,SETTLEMENT_PROFILE,QUALIFICATION_PROFILE];
@@ -1145,10 +1147,10 @@ const REPEAT_TIP_MIGRATION=Object.freeze({name:'20261119120000_repeat_practised_
 // functions and changes no closure, admission or completion behavior, so no historical profile replays, stages or records it.
 const SAVE_JOURNAL_CLEANUP_MIGRATION=Object.freeze({name:'20261119200000_deleted_account_save_journal_cleanup_1643.sql',
   version:'20261119200000',sha256:'48088287571cca34007a42018a67df6ccd702bddcda1579ec85f208daaef834c'});
-// #1643 account-completion qualification expiry: changes account-deletion authority (coverage expiry + one-account grant),
+// #1643 account-completion qualification (single use): changes account-deletion authority (single-use coverage + one-account grant),
 // so it is NOT reviewed-unrelated. Withheld by every historical profile; main-completion-qualification-137 stages it after 129.
-export const COMPLETION_QUALIFICATION_MIGRATION=Object.freeze({name:'20261127100000_account_completion_qualification_expiry.sql',
-  version:'20261127100000',sha256:'c458d9453286207d9247dd7eef4f6020f472eccb6bb026d1813e23e5674699f1'});
+export const COMPLETION_QUALIFICATION_MIGRATION=Object.freeze({name:'20261127100000_account_completion_qualification_single_use.sql',
+  version:'20261127100000',sha256:'2fff5b0b84657bb1afaa8b5ae53b88f46524ec3f739f084b0137501ce2742495'});
 const COMMON_WITHHELD_MIGRATIONS=Object.freeze([
   PAYMENT_WALL_MIGRATION,
   ...REVIEWED_UNRELATED_MIGRATIONS,
@@ -1731,8 +1733,8 @@ export function runMainClosureProof() {
     }
     if(qualificationT2) {
       // After the exact post-129 ledger: 20261127100000 alone, observed against the post-129 T2 inventory with its exact
-      // expected-change map (QUALIFICATION_T2_CHANGES), then its real-schema oracle (expiry crossing refused at the next
-      // irreversible step, finish(unknown) open, exact-run revoke / wrong-run refusal), rolled back. Its native two-session
+      // expected-change map (QUALIFICATION_T2_CHANGES), then its real-schema oracle (one real completion consumes the grant and
+      // turns completion off; nothing else can then be claimed; exact-run revoke / wrong-run refusal), rolled back. Its native two-session
       // race is tests/db/account-completion-qualification-realpg.test.mjs.
       const qualification=COMPLETION_QUALIFICATION_MIGRATION;
       observeQualificationReleaseCatalog({ sql, root: process.cwd(),

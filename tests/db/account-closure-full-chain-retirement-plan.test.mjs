@@ -33,7 +33,7 @@ const repeatTip = '20261119120000';
 const saveJournalCleanup = '20261119200000';
 // #1977 has its own schema/ACL proof. Keep these account profiles unchanged.
 const coachingReadiness = '20261126005433';
-// #1643 completion qualification expiry: account-deletion authority, withheld from every historical profile (own stage 137).
+// #1643 completion qualification (single use): account-deletion authority, withheld from every historical profile (own stage 137).
 const qualification = '20261127100000';
 
 test('successor delta covers every source-defined function and changed table exactly', () => {
