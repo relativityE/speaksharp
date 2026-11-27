@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { MAIN_MIGRATION_SNAPSHOT, buildMainU1ReplayPlan, parseMainProofArguments,
-  observeC1ReleaseCatalog } from './account-closure-full-chain.mjs';
+  observeC1ReleaseCatalog, QUALIFICATION_T2_CHANGES, assertQualificationDrift } from './account-closure-full-chain.mjs';
 import { T2_VERSIONS, t2ReleaseContract } from '../../scripts/lib/t2MigrationPostflight.mjs';
 import { c1CatalogQuery } from '../../scripts/lib/c1MigrationPostflight.mjs';
 
@@ -771,4 +771,30 @@ test('main-completion-qualification-137 replays the settlement rehearsal, keeps 
   assert.ok(workflow.indexOf('node --test tests/db/account-completion-qualification-realpg.test.mjs') > workflow.indexOf('[ "$actual_head" = "$PROOF_HEAD_SHA" ]'));
   for (const file of ['tests/db/account-completion-qualification-full-chain-invariants.sql', 'tests/db/account-completion-qualification-realpg.test.mjs'])
     assert.ok(workflow.includes("- '" + file + "'"), 'missing qualification proof trigger: ' + file);
+});
+
+test('profile 137 judges the post-129 inventory with an exact change map: pending fails, exact passes, any other drift fails', () => {
+  const keys = Object.keys(QUALIFICATION_T2_CHANGES).sort();
+  assert.deepEqual(keys, ['function:public._account_completion_lock_v1(uuid, uuid, uuid, text)',
+    'function:public.claim_account_pending_completion_v1(uuid, uuid, text)',
+    'function:public.read_account_completion_status_v1(uuid, text, text)', 'table:public.account_completion_coverage']);
+  const previous = { ledger: ['20261027192550', '20261119200000'],
+    expected: Object.fromEntries([...keys, 'function:public.get_analytics_summary(uuid)'].map((k, i) => [k, `old${i}`])) };
+  const tail = ['true', 'true', '{"checks":[]}', 'true', '{"functions":[]}'];
+  const before = [JSON.stringify(previous.ledger), JSON.stringify(previous.expected), ...tail];
+  const observed = { ...previous.expected, ...Object.fromEntries(keys.map((k, i) => [k, `new${i}`])) };
+  const after = [JSON.stringify([...previous.ledger, '20261127100000'].sort()), JSON.stringify(observed), ...tail];
+  const exact = Object.fromEntries(keys.map((k, i) => [k, `new${i}`]));
+  // A pending pin retains its observation and still fails.
+  assert.throws(() => assertQualificationDrift(previous, before, after), /qualification catalog mismatch/);
+  assert.deepEqual(assertQualificationDrift(previous, before, after, exact), exact);
+  const drift = [after[0], JSON.stringify({ ...observed, 'function:public.get_analytics_summary(uuid)': 'drift' }), ...tail];
+  assert.throws(() => assertQualificationDrift(previous, before, drift, exact), /drift outside the expected change map/);
+  const unchangedFn = [after[0], JSON.stringify({ ...observed, [keys[0]]: previous.expected[keys[0]] }), ...tail];
+  assert.throws(() => assertQualificationDrift(previous, before, unchangedFn, exact), /drift outside the expected change map/);
+  assert.throws(() => assertQualificationDrift(previous, before, [after[0], after[1], 'false', ...tail.slice(1)], exact), /non-catalog evidence changed/);
+  assert.throws(() => assertQualificationDrift(previous, before, [JSON.stringify(previous.ledger), after[1], ...tail], exact), /ledger mismatch/);
+  const source = read('tests/db/account-closure-full-chain.mjs');
+  const step = source.slice(source.indexOf('if(qualificationT2) {'), source.indexOf("console.log('ACCOUNT COMPLETION QUALIFICATION FULL-CHAIN CATALOG PASSED');"));
+  assert.ok(step.indexOf('observeQualificationReleaseCatalog({') >= 0 && step.indexOf('observeQualificationReleaseCatalog({') < step.indexOf("cli(['migration','up','--local','--include-all'])"));
 });

@@ -20,6 +20,7 @@ import { T2_INVENTORY, T2_VERSIONS, t2CatalogQuery, t2ExpectedCatalog, assertT2C
 import { retirementContract, retirementSnapshotQuery, assertRetirementSnapshot } from '../../scripts/lib/retirementMigrationPostflight.mjs';
 import { saveJournalCleanupContract, saveJournalCleanupSnapshotQuery, assertSaveJournalCleanupSnapshot } from '../../scripts/lib/saveJournalCleanupMigrationPostflight.mjs';
 import { completionSettlementContract, completionSettlementSnapshotQuery, assertCompletionSettlementSnapshot } from '../../scripts/lib/completionSettlementMigrationPostflight.mjs';
+import { PENDING_NATIVE_PIN } from '../../scripts/lib/paymentWallPrivacyT2CatalogPins.mjs';
 
 // Installed successor evidence is separate from every historical replay. The
 // operational pre/post verifier is used unchanged, including its before receipt.
@@ -140,6 +141,72 @@ function observeSuccessorReleaseCatalog({ sql, root, apply, retain, from, to, mu
     const restored = sql(t2ReleaseSnapshotQuery(contract)).trim().split('\n');
     assertT2ReleaseSnapshot(contract, restored);
     assert.deepEqual(restored, receipt.after, `${to} catalog negative controls did not restore`);
+    receipt.status = 'PASS'; receipt.restored = true; save(); return receipt;
+  } catch (error) {
+    receipt.status = 'FAIL'; receipt.reason = error.message; save(); throw error;
+  }
+}
+
+// #1643 completion qualification expiry (profile 137): it deliberately re-declares three inventoried completion functions and
+// adds coverage.expires_at, so the post-129 T2 inventory changes in EXACTLY these keys, to exactly these native digests. Every
+// other observed object and every other snapshot row must stay identical. The grant/revoke functions and the grants table are
+// outside the T2 inventory (no addition is observed). A pending pin retains its native observation and still fails.
+export const QUALIFICATION_T2_CHANGES = Object.freeze({
+  'function:public._account_completion_lock_v1(uuid, uuid, uuid, text)': PENDING_NATIVE_PIN,
+  'function:public.claim_account_pending_completion_v1(uuid, uuid, text)': PENDING_NATIVE_PIN,
+  'function:public.read_account_completion_status_v1(uuid, text, text)': PENDING_NATIVE_PIN,
+  'table:public.account_completion_coverage': PENDING_NATIVE_PIN,
+});
+/** The post-129 snapshot after 20261127100000, judged against the predecessor contract plus the exact change map. */
+export function assertQualificationDrift(previous, before, after, changes = QUALIFICATION_T2_CHANGES) {
+  if (!Array.isArray(after) || after.length !== before.length) throw new Error('qualification snapshot shape changed');
+  const ledger = JSON.parse(after[0]);
+  if (JSON.stringify(ledger) !== JSON.stringify([...previous.ledger, COMPLETION_QUALIFICATION_MIGRATION.version].sort())) {
+    throw new Error('qualification ledger mismatch');
+  }
+  const observed = JSON.parse(after[1]);
+  const changed = Object.fromEntries(Object.keys({ ...previous.expected, ...observed })
+    .filter(key => observed[key] !== previous.expected[key]).sort().map(key => [key, observed[key] ?? null]));
+  if (JSON.stringify(Object.keys(changed)) !== JSON.stringify(Object.keys(changes).sort())) {
+    throw new Error('qualification catalog drift outside the expected change map: ' + JSON.stringify(Object.keys(changed)));
+  }
+  for (const [key, value] of Object.entries(changes)) {
+    if (changed[key] !== value) throw new Error('qualification catalog mismatch: ' + key);
+  }
+  // Disabled completion, admission, C1, known-absent and the post-129 settlement rows are unchanged.
+  if (JSON.stringify(after.slice(2)) !== JSON.stringify(before.slice(2))) throw new Error('qualification non-catalog evidence changed');
+  return changed;
+}
+export function observeQualificationReleaseCatalog({ sql, root, apply, retain }) {
+  const receipt = { status: 'INCOMPLETE', profile: 'post-qualification-expiry', negatives: [] };
+  const save = () => retain(globalThis.structuredClone(receipt));
+  const ledger = () => sql(`BEGIN READ ONLY; ${t2ReleaseLedgerQuery()} COMMIT;`);
+  try {
+    const previous = t2ReleaseContract(root, ledger(), { catalogContext: 'native-replay' });
+    assert.equal(previous.profile, 'post-129-completion-settlement', 'qualification must follow the installed post-129 ledger');
+    receipt.before = sql(t2ReleaseSnapshotQuery(previous)).trim().split('\n');
+    assertT2ReleaseSnapshot(previous, receipt.before);
+    receipt.referenceVerified = true; save();
+    apply();
+    receipt.after = sql(t2ReleaseSnapshotQuery(previous)).trim().split('\n');
+    const observed = JSON.parse(receipt.after[1]);
+    receipt.changedFromPredecessor = Object.fromEntries(Object.keys({ ...previous.expected, ...observed })
+      .filter(key => observed[key] !== previous.expected[key]).sort().map(key => [key, observed[key] ?? null]));
+    save();
+    receipt.result = assertQualificationDrift(previous, receipt.before, receipt.after);
+    assert.throws(() => assertT2ReleaseSnapshot(previous, receipt.after), /ledger changed/);
+    const snapshot = t2ReleaseSnapshotQuery(previous).replace(/^BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;/, '').replace(/COMMIT;\s*$/, '');
+    for (const [name, mutation] of [
+      // Drift in an unchanged object, and extra drift in one of the three expected functions, must both be refused.
+      ['analytics-wrapper-anon-execute', 'GRANT EXECUTE ON FUNCTION public.get_analytics_summary(uuid) TO anon;'],
+      ['completion-lock-authenticated-execute', 'GRANT EXECUTE ON FUNCTION public._account_completion_lock_v1(uuid,uuid,uuid,text) TO authenticated;'],
+    ]) {
+      const changed = sql(`BEGIN; ${mutation}\n${snapshot}\nROLLBACK;`).trim().split('\n');
+      assert.throws(() => assertQualificationDrift(previous, receipt.before, changed), /qualification catalog (drift|mismatch)/);
+      receipt.negatives.push({ name, refused: true, rollback: true }); save();
+    }
+    const restored = sql(t2ReleaseSnapshotQuery(previous)).trim().split('\n');
+    assert.deepEqual(restored, receipt.after, 'qualification catalog negative controls did not restore');
     receipt.status = 'PASS'; receipt.restored = true; save(); return receipt;
   } catch (error) {
     receipt.status = 'FAIL'; receipt.reason = error.message; save(); throw error;
@@ -1663,15 +1730,19 @@ export function runMainClosureProof() {
       writeFileSync(join(evidence,'completion-settlement-installed-catalog.json'),JSON.stringify({before,after},null,2));
     }
     if(qualificationT2) {
-      // After the exact post-129 ledger: 20261127100000 alone, then its real-schema oracle (expiry crossing refused at the next
-      // irreversible step, finish(unknown) open, exact-run revoke / wrong-run refusal), rolled back. This migration deliberately
-      // re-declares three pinned completion functions, so it is not run through the unchanged-T2-inventory observer; its native
-      // two-session race is tests/db/account-completion-qualification-realpg.test.mjs.
+      // After the exact post-129 ledger: 20261127100000 alone, observed against the post-129 T2 inventory with its exact
+      // expected-change map (QUALIFICATION_T2_CHANGES), then its real-schema oracle (expiry crossing refused at the next
+      // irreversible step, finish(unknown) open, exact-run revoke / wrong-run refusal), rolled back. Its native two-session
+      // race is tests/db/account-completion-qualification-realpg.test.mjs.
       const qualification=COMPLETION_QUALIFICATION_MIGRATION;
-      cpSync(join(root,qualification.name),join(directory,'migrations',qualification.name));
-      cli(['migration','up','--local','--include-all']);
-      assert.deepEqual(history(),[...plan.stages.at(-1).versions,MAIN_COMPLETION_BILLING_MIGRATION.version,qualification.version].sort(),
-        'qualification installed ledger differs');
+      observeQualificationReleaseCatalog({ sql, root: process.cwd(),
+        apply: () => {
+          cpSync(join(root,qualification.name),join(directory,'migrations',qualification.name));
+          cli(['migration','up','--local','--include-all']);
+          assert.deepEqual(history(),[...plan.stages.at(-1).versions,MAIN_COMPLETION_BILLING_MIGRATION.version,qualification.version].sort(),
+            'qualification installed ledger differs');
+        },
+        retain: receipt => writeFileSync(join(evidence,'completion-qualification-installed-t2.json'),JSON.stringify(receipt,null,2)) });
       const result=sql(readFileSync('tests/db/account-completion-qualification-full-chain-invariants.sql','utf8'));
       assert.ok(result.includes('ACCOUNT COMPLETION QUALIFICATION REAL-SCHEMA INVARIANTS PASSED'),'completion qualification oracle incomplete');
       assert.equal(sql('SELECT NOT enabled AND scope_digest IS NULL FROM public.account_completion_configuration;'),'t',
