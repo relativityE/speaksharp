@@ -8,7 +8,7 @@ import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { PGlite } from '@electric-sql/pglite';
 import { readFileSync } from 'node:fs';
 import { completionBootstrap } from '../db/account-completion-fixture.mjs';
-import { COVERAGE_EVIDENCE, closurePhaseSql, coverageSql, localDbUrl } from '../billing/user-journey/accountDeletionLocalStack.mjs';
+import { COVERAGE_EVIDENCE, COVERAGE_TTL_SECONDS, closurePhaseSql, coverageSql, localDbUrl } from '../billing/user-journey/accountDeletionLocalStack.mjs';
 
 const scope = 'd'.repeat(64);
 let db: PGlite; let serial = 0;
@@ -36,8 +36,13 @@ const seed = async (user: string) => (await db.query<{ request_id: string }>(cov
 
 beforeAll(async () => {
     db = new PGlite(); await db.exec(completionBootstrap());
-    await db.exec(readFileSync('backend/supabase/migrations/20261020230653_account_pending_completion_journal_1643.sql', 'utf8'));
-}, 30_000);
+    // Every current coverage reader, then the coverage expiry: the seed must satisfy the chain the stack actually migrates.
+    await db.exec('ALTER ROLE closure_owner BYPASSRLS');
+    for (const f of ['20261020230653_account_pending_completion_journal_1643.sql', '20260810120000_retention_purge_ai_suggestions.sql',
+        '20261024083000_account_coaching_unknown_fence_1643.sql', '20261110173548_account_coaching_local_retirement.sql',
+        '20261127100000_account_completion_qualification_expiry.sql'])
+        await db.exec(`SET ROLE closure_owner; ${readFileSync(`backend/supabase/migrations/${f}`, 'utf8')} RESET ROLE;`);
+}, 60_000);
 beforeEach(async () => { await one('UPDATE account_completion_configuration SET enabled=true,scope_digest=$1', [scope]); });
 
 describe('disposable completion coverage for one pending request', () => {
@@ -49,6 +54,16 @@ describe('disposable completion coverage for one pending request', () => {
         expect(await one('SELECT count(*)::int FROM account_completion_coverage WHERE user_id=$1 AND request_id=$2 AND scope_digest=$3', [user, request, scope])).toBe(1);
         expect(await reason()).toBe('ready');
         expect(await one('SELECT legacy_producer_evidence FROM account_completion_coverage WHERE user_id=$1', [user])).toBe(COVERAGE_EVIDENCE.legacy);
+    });
+    it('the seeded coverage expires on its own within the cap, and the status reader then refuses it', async () => {
+        const { user, request } = await pendingUser();
+        const reason = await capability(user, request);
+        await seed(user);
+        const window = await one("SELECT extract(epoch FROM expires_at-clock_timestamp())::int FROM account_completion_coverage WHERE user_id=$1", [user]) as number;
+        expect(window).toBeGreaterThan(300); expect(window).toBeLessThanOrEqual(COVERAGE_TTL_SECONDS);
+        expect(await reason()).toBe('ready');
+        await one("UPDATE account_completion_coverage SET expires_at=clock_timestamp()-interval '1 second' WHERE user_id=$1", [user]);
+        expect(await reason()).toBe('coverage_unverified');
     });
     it('inserts nothing for a user with no pending request, or while completion is not enabled', async () => {
         const n = ++serial; const idle = `d0110000-0000-4000-8000-${String(n).padStart(12, '0')}`;
