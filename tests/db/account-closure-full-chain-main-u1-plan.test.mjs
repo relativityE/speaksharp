@@ -147,7 +147,11 @@ const SAVE_JOURNAL_CLEANUP=Object.freeze({name:'20261119200000_deleted_account_s
   version:'20261119200000',sha256:'48088287571cca34007a42018a67df6ccd702bddcda1579ec85f208daaef834c'});
 const COACHING_READINESS=Object.freeze({name:'20261126005433_coaching_model_readiness.sql',version:'20261126005433',
   sha256:'fa07703cef9764d346621e6a2a2543606a1e3eb5b24fa1e1265bd0f24e243079'});
-const physical=repositoryPhysical.filter(row=>![WITHHELD.name,START_ABANDONMENT.name,REFUND.name,FEEDBACK_FENCE.name,PAYMENT_WALL.name,PRACTICE_PRIVACY.name,REPEAT_TIP.name,SAVE_JOURNAL_CLEANUP.name,COACHING_READINESS.name].includes(row.name));
+// #1643 completion qualification expiry: account-deletion authority, so withheld (never REVIEWED_UNRELATED) from every
+// historical profile; main-completion-qualification-137 stages it after 129.
+const COMPLETION_QUALIFICATION=Object.freeze({name:'20261127100000_account_completion_qualification_expiry.sql',version:'20261127100000',
+  sha256:'c458d9453286207d9247dd7eef4f6020f472eccb6bb026d1813e23e5674699f1'});
+const physical=repositoryPhysical.filter(row=>![WITHHELD.name,START_ABANDONMENT.name,REFUND.name,FEEDBACK_FENCE.name,PAYMENT_WALL.name,PRACTICE_PRIVACY.name,REPEAT_TIP.name,SAVE_JOURNAL_CLEANUP.name,COACHING_READINESS.name,COMPLETION_QUALIFICATION.name].includes(row.name));
 const main = physical.filter(row => ![U1.name, ANALYTICS.name, ...ACCOUNT.map(row=>row.name), FENCE.name, RETENTION.name, BILLING.name].includes(row.name));
 const receiving = [...main, U1].sort((a, b) => a.name.localeCompare(b.name, 'en'));
 const analyticsReceiving=[...receiving,ANALYTICS].sort((a,b)=>a.name.localeCompare(b.name,'en'));
@@ -176,8 +180,8 @@ test('reviewed withheld retirement is repository inventory, never historical rep
   // Adding the exact withheld pin does not let an old profile accept later applied members.
   assert.throws(()=>buildMainU1ReplayPlan(repositoryPhysical,'main-t2-retention-128'),/unreviewed migration/);
   const plan=buildMainU1ReplayPlan(repositoryPhysical,'main-completion-billing-129');
-  assert.equal(plan.migrations,129);assert.equal(plan.repositoryMigrations,138);
-  assert.deepEqual(plan.withheld.map(row=>row.name),[WITHHELD.name,REFUND.name,START_ABANDONMENT.name,FEEDBACK_FENCE.name,PAYMENT_WALL.name,PRACTICE_PRIVACY.name,REPEAT_TIP.name,SAVE_JOURNAL_CLEANUP.name,COACHING_READINESS.name]);
+  assert.equal(plan.migrations,129);assert.equal(plan.repositoryMigrations,139);
+  assert.deepEqual(plan.withheld.map(row=>row.name),[WITHHELD.name,REFUND.name,START_ABANDONMENT.name,FEEDBACK_FENCE.name,PAYMENT_WALL.name,PRACTICE_PRIVACY.name,REPEAT_TIP.name,SAVE_JOURNAL_CLEANUP.name,COACHING_READINESS.name,COMPLETION_QUALIFICATION.name]);
 });
 // Repository registration is NOT an installed-schema or release attestation.
 test('the feedback fence is pinned and excluded from every profile before main-feedback-fence-131',()=>{
@@ -264,8 +268,8 @@ test('the refund follow-up migration is pinned inventory that no profile replays
     assert.throws(()=>buildMainU1ReplayPlan([...rows,{...REFUND,sha256:'0'.repeat(64)}],profile),/withheld migration digest changed/);
   }
   const plan=buildMainU1ReplayPlan(repositoryPhysical,'main-coaching-retirement-129');
-  assert.equal(plan.migrations,129);assert.equal(plan.repositoryMigrations,138);
-  assert.deepEqual(plan.withheld.map(row=>row.name),[BILLING.name,REFUND.name,START_ABANDONMENT.name,FEEDBACK_FENCE.name,PAYMENT_WALL.name,PRACTICE_PRIVACY.name,REPEAT_TIP.name,SAVE_JOURNAL_CLEANUP.name,COACHING_READINESS.name]);
+  assert.equal(plan.migrations,129);assert.equal(plan.repositoryMigrations,139);
+  assert.deepEqual(plan.withheld.map(row=>row.name),[BILLING.name,REFUND.name,START_ABANDONMENT.name,FEEDBACK_FENCE.name,PAYMENT_WALL.name,PRACTICE_PRIVACY.name,REPEAT_TIP.name,SAVE_JOURNAL_CLEANUP.name,COACHING_READINESS.name,COMPLETION_QUALIFICATION.name]);
 });
 test('the deleted-account save-journal cleanup is digest-pinned inventory that no profile replays',()=>{
   const observed=repositoryPhysical.find(row=>row.name===SAVE_JOURNAL_CLEANUP.name);
@@ -736,4 +740,16 @@ test('coaching readiness is pinned physical inventory but never added to a histo
   assert.ok(plan.stages.every(stage => !stage.versions.includes(COACHING_READINESS.version)));
   assert.throws(() => buildMainU1ReplayPlan(repositoryPhysical.map(row => row.name === COACHING_READINESS.name
     ? {...row, sha256:'0'.repeat(64)} : row), profile), /withheld migration digest changed/);
+});
+
+test('completion qualification is pinned withheld inventory: no historical profile replays, stages or records it', () => {
+  assert.deepEqual(repositoryPhysical.find(row => row.name === COMPLETION_QUALIFICATION.name), COMPLETION_QUALIFICATION);
+  for (const profile of ['main-completion-billing-129', 'main-coaching-retirement-129', 'main-save-journal-cleanup-135', 'main-completion-settlement-136']) {
+    const plan = buildMainU1ReplayPlan(repositoryPhysical, profile);
+    assert.deepEqual(plan.withheld.find(row => row.name === COMPLETION_QUALIFICATION.name), {...COMPLETION_QUALIFICATION, status:'NOT REPLAYED'}, profile);
+    assert.ok(!plan.replayFiles.includes(COMPLETION_QUALIFICATION.name), profile);
+    assert.ok(plan.stages.every(stage => !stage.versions.includes(COMPLETION_QUALIFICATION.version)), profile);
+    assert.throws(() => buildMainU1ReplayPlan(repositoryPhysical.map(row => row.name === COMPLETION_QUALIFICATION.name
+      ? {...row, sha256:'0'.repeat(64)} : row), profile), /withheld migration digest changed/, profile);
+  }
 });
