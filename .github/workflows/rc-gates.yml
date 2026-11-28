@@ -55,6 +55,10 @@ on:
         description: "RWT ONLY (tests/live/rwt-*.live.spec.ts) — the exact acknowledgement RWT-DISPOSABLE-ACCOUNT-WRITES. The first-visit suites create, use and delete one disposable Production account per test; the full journeys file one marked feedback report that product policy RETAINS after account deletion. Empty = the suites HOLD before any write. The SAME input also carries the distinct value RWT-INTERRUPTED-RUN-RECOVERY-DELETE@<the exact 40-hex commit this run executes>, accepted ONLY by tests/live/interrupted-run-recovery.live.spec.ts dispatched from the protected default branch (main): a SEPARATE Production-delete authorization that deletes run-owned accounts older than the gate-3 timeout + margin through the fail-closed cleanup (residue 0); a recovery value bound to any other commit fails before credentials; any other value = detect and HOLD only. The journeys refuse that value, so one dispatch never authorizes both."
         required: false
         default: ''
+      rwt_one_coaching_diagnostic:
+        description: 'Optional J1.b/J3.b single-spec diagnosis: ONE-REAL-COACHING-REQUEST restricts the runner to one live coaching request. No acceptance or write authority.'
+        required: false
+        default: ''
       rwt_j1d_leg:
         description: "RWT ONLY — the exact value J1D-ON-J1A, accepted only with diagnostic_dast_spec tests/live/rwt-open-mic-first-session.live.spec.ts: also runs J1.d (sign out, deep link, sign back in, history preserved) in J1.a's worker on the account J1.a creates in THIS run, with its own J1D receipt. J1.d never signs up. Empty = J1.d stays NOT RUN; any other value fails before the spec."
         required: false
@@ -104,9 +108,19 @@ permissions:
   actions: read
 
 jobs:
+  reject-invalid-one-coaching-gate:
+    name: Refuse incompatible one-request diagnostic
+    if: ${{ github.event.inputs.rwt_one_coaching_diagnostic != '' && (github.event.inputs.gate != 'gate-3-dast' || github.event.inputs.rwt_j8_runner != '') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      - run: |
+          echo '::error::The one-request coaching diagnostic needs standalone Gate 3 with no J8 runner.'
+          exit 1
+
   gate-1-product:
     name: Gate 1 - Product Truth
-    if: ${{ github.event.inputs.gate == 'all' || github.event.inputs.gate == 'gate-1-product' }}
+    if: ${{ github.event.inputs.rwt_one_coaching_diagnostic == '' && (github.event.inputs.gate == 'all' || github.event.inputs.gate == 'gate-1-product') }}
     # Pinned (AHT-01 run 43413270234): ubuntu-latest is rolling to 26.04, where pinned Playwright 1.57 has no Chromium build
     # and setup fails before any gate runs. Remove with the Playwright upgrade (#1840).
     runs-on: ubuntu-24.04
@@ -129,7 +143,7 @@ jobs:
 
   gate-2-sast:
     name: Gate 2 - SAST / OWASP Code Review
-    if: ${{ github.event.inputs.gate == 'all' || github.event.inputs.gate == 'gate-2-sast' }}
+    if: ${{ github.event.inputs.rwt_one_coaching_diagnostic == '' && (github.event.inputs.gate == 'all' || github.event.inputs.gate == 'gate-2-sast') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -147,7 +161,7 @@ jobs:
     environment: trusted-main-credentials
     name: Gate 3 - DAST / Running App
     # The J8 runner selection runs in the J8 job instead, so J8 never runs standalone here.
-    if: ${{ (github.event.inputs.gate == 'all' || github.event.inputs.gate == 'gate-3-dast') && !(github.event.inputs.gate == 'gate-3-dast' && github.event.inputs.rwt_j8_runner != '') }}
+    if: ${{ (github.event.inputs.rwt_one_coaching_diagnostic == '' && (github.event.inputs.gate == 'all' || github.event.inputs.gate == 'gate-3-dast') && !(github.event.inputs.gate == 'gate-3-dast' && github.event.inputs.rwt_j8_runner != '')) || (github.event.inputs.rwt_one_coaching_diagnostic != '' && github.event.inputs.gate == 'gate-3-dast' && github.event.inputs.rwt_j8_runner == '') }}
     # Pinned (AHT-01 run 43413270234): ubuntu-latest is rolling to 26.04, where pinned Playwright 1.57 has no Chromium build
     # and setup fails before any gate runs. Remove with the Playwright upgrade (#1840).
     runs-on: ubuntu-24.04
@@ -174,7 +188,15 @@ jobs:
           SELECTED_GATE: ${{ github.event.inputs.gate }}
           COMPARISON_CELL: ${{ github.event.inputs.comparison_cell }}
           PAID_LAUNCH: ${{ github.event.inputs.paid_launch }}
+          ONE_COACHING_DIAGNOSTIC: ${{ github.event.inputs.rwt_one_coaching_diagnostic }}
+          RWT_PRACTICE_CONSENT: ${{ github.event.inputs.rwt_practice_consent }}
+          RWT_J8_RUNNER: ${{ github.event.inputs.rwt_j8_runner }}
         run: |
+          one_coaching="$(node scripts/rwt-one-coaching-dispatch.mjs)" || exit 1
+          if [ -n "$ONE_COACHING_DIAGNOSTIC" ] && [ "$one_coaching" != '1' ]; then
+            echo '::error::One-request safeguards were not verified; nothing ran.'
+            exit 1
+          fi
           if [[ "$DIAGNOSTIC_SPEC" == tests/live/rwt-* ]]; then
             node tools/cloud-test/scripts/resolve_rwt_served_release.mjs resolve
           else
@@ -416,7 +438,15 @@ jobs:
           RWT_PRACTICE_CONSENT: ${{ github.event.inputs.rwt_practice_consent }}
           LIVE_TEST_EMAIL_DOMAIN: ${{ vars.LIVE_TEST_EMAIL_DOMAIN }}
           RWT_J1D_LEG: ${{ github.event.inputs.rwt_j1d_leg }}
+          ONE_COACHING_DIAGNOSTIC: ${{ github.event.inputs.rwt_one_coaching_diagnostic }}
+          RWT_J8_RUNNER: ${{ github.event.inputs.rwt_j8_runner }}
         run: |
+          RWT_ONE_SAVED_COACHING_DIAGNOSTIC="$(node scripts/rwt-one-coaching-dispatch.mjs)" || exit 1
+          if [ -n "$ONE_COACHING_DIAGNOSTIC" ] && [ "$RWT_ONE_SAVED_COACHING_DIAGNOSTIC" != '1' ]; then
+            echo '::error::One-request safeguards were not verified; nothing ran.'
+            exit 1
+          fi
+          export RWT_ONE_SAVED_COACHING_DIAGNOSTIC
           echo "DIAGNOSTIC_SINGLE_SPEC=true"
           # >>> J1D admission
           # J1.d (Sam 1a, 16 Nov) runs only under a named-runner admission bound to THIS run and attempt, on the account J1.a
@@ -462,7 +492,9 @@ jobs:
             # Same frozen run/attempt/spec/source; deployment drift is HOLD, never a rebind.
             node tools/cloud-test/scripts/resolve_rwt_served_release.mjs verify
           fi
-          if [ -n "$DIAGNOSTIC_DAST_GREP" ]; then
+          if [ "$RWT_ONE_SAVED_COACHING_DIAGNOSTIC" = '1' ]; then
+            VITE_USE_LIVE_DB=true pnpm exec playwright test "$DIAGNOSTIC_DAST_SPEC" --grep "${DIAGNOSTIC_DAST_GREP}$" --config=playwright.deployed-live.config.ts --project=deployed-live-chromium --reporter=line --retries=0 --repeat-each=1 --workers=1
+          elif [ -n "$DIAGNOSTIC_DAST_GREP" ]; then
             VITE_USE_LIVE_DB=true pnpm exec playwright test "$DIAGNOSTIC_DAST_SPEC" --grep "$DIAGNOSTIC_DAST_GREP" --config=playwright.deployed-live.config.ts --project=deployed-live-chromium --reporter=line
           else
             VITE_USE_LIVE_DB=true pnpm exec playwright test "$DIAGNOSTIC_DAST_SPEC" --config=playwright.deployed-live.config.ts --project=deployed-live-chromium --reporter=line
@@ -663,7 +695,7 @@ jobs:
     name: J8 - Parent runner (one run-owned account)
     # Runs whenever J8 is requested, so an incompatible selection (any gate but gate-3-dast) fails loudly in the first step rather
     # than skipping both Gate 3 and J8 (Codex on 6975d161). Gate 3 steps aside only for gate-3-dast with the J8 runner.
-    if: ${{ github.event.inputs.rwt_j8_runner != '' }}
+    if: ${{ github.event.inputs.rwt_one_coaching_diagnostic == '' && github.event.inputs.rwt_j8_runner != '' }}
     # Same runner image as Gate 3 (pinned Playwright 1.57; #1840).
     runs-on: ubuntu-24.04
     # No longer than Gate 3 (rwtInterruptedRunRecovery GATE3_JOB_TIMEOUT_MS), so interrupted-run recovery's minimum account age stays
@@ -817,7 +849,7 @@ jobs:
 
   gate-4-sca:
     name: Gate 4 - SCA / Dependency Review
-    if: ${{ github.event.inputs.gate == 'all' || github.event.inputs.gate == 'gate-4-sca' }}
+    if: ${{ github.event.inputs.rwt_one_coaching_diagnostic == '' && (github.event.inputs.gate == 'all' || github.event.inputs.gate == 'gate-4-sca') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -830,7 +862,7 @@ jobs:
 
   gate-5-ux:
     name: Gate 5 - UX Smoke
-    if: ${{ github.event.inputs.gate == 'all' || github.event.inputs.gate == 'gate-5-ux' }}
+    if: ${{ github.event.inputs.rwt_one_coaching_diagnostic == '' && (github.event.inputs.gate == 'all' || github.event.inputs.gate == 'gate-5-ux') }}
     # Pinned (AHT-01 run 43413270234): ubuntu-latest is rolling to 26.04, where pinned Playwright 1.57 has no Chromium build
     # and setup fails before any gate runs. Remove with the Playwright upgrade (#1840).
     runs-on: ubuntu-24.04
