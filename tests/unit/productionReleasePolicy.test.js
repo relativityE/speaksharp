@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { runInNewContext } from 'node:vm';
 import { load } from 'js-yaml';
-import { authorizeProductionRelease, releaseIntent, verifyServedRelease, REQUIRED_RELEASE_JOBS } from '../../scripts/production-release-policy.mjs';
+import { authorizeProductionRelease, discoverServedRelease, releaseIntent, verifyServedRelease, REQUIRED_RELEASE_JOBS } from '../../scripts/production-release-policy.mjs';
 
 const SHA = 'a'.repeat(40);
 const OTHER = 'b'.repeat(40);
@@ -176,21 +176,59 @@ describe('production workflow admission before production environments and secre
         const wf = workflow('canary');
         expect(wf.on.push).toBeUndefined();
         expect(wf.on.schedule).toHaveLength(2);
-        // Outcome 10: bound to what production serves at run time, confirmed on main; no repository variable.
-        const served = wf.jobs['release-binding'].steps.find((step) => step.id === 'served');
+        const readiness = wf.jobs['migration-readiness'];
+        const served = readiness.steps.find((step) => step.id === 'served');
+        const source = readiness.steps[0];
+        const migrationCheckout = readiness.steps.find((step) => step.name === 'Checkout code');
+        const smoke = wf.jobs['canary-check'];
+        const terminal = wf.jobs['canary-result'];
+        expect(wf.jobs['release-binding']).toBeUndefined();
+        expect(readiness.environment).toBe('production-db');
+        expect(readiness.if).toContain("github.ref == 'refs/heads/main'");
+        expect(readiness.permissions).toEqual({ contents: 'read' });
+        expect(readiness.env).toBeUndefined();
+        expect(source.with).toMatchObject({ ref: '${{ github.sha }}', path: '.canary-binding', 'persist-credentials': false });
+        expect(served['working-directory']).toBe(source.with.path);
         expect(served.run).toBe('node scripts/production-release-policy.mjs discover');
         expect(served.env).toEqual({ GH_TOKEN: '${{ github.token }}' });
-        expect(wf.jobs['release-binding'].permissions).toEqual({ contents: 'read' });
+        expect(readiness.steps.indexOf(served)).toBeLessThan(readiness.steps.indexOf(migrationCheckout));
+        expect(migrationCheckout.with.ref).toBe('${{ steps.served.outputs.release_sha }}');
+        expect(readiness.outputs).toMatchObject({
+            release_sha: '${{ steps.served.outputs.release_sha }}',
+            binding_result: '${{ steps.served.outcome }}',
+            binding_reason: '${{ steps.served.outputs.reason }}',
+            observed_sha: '${{ steps.served.outputs.observed_sha }}',
+        });
+        const fresh = '${{ needs.migration-readiness.outputs.release_sha }}';
+        expect(smoke.needs).toBe('migration-readiness');
+        expect(smoke.if).toContain("needs.migration-readiness.outputs.binding_result == 'success'");
+        expect(smoke.if).toContain("needs.migration-readiness.outputs.release_sha != ''");
+        expect(smoke.steps.find((step) => step.name === 'Checkout code').with.ref).toBe(fresh);
+        const smokeSteps = smoke.steps.filter((step) => step.env?.EXPECTED_RELEASE_SHA);
+        expect(smokeSteps.map((step) => step.env.EXPECTED_RELEASE_SHA)).toEqual([fresh, fresh]);
+        expect(smokeSteps.map((step) => step.run)).toEqual(['pnpm test:deploy:prod', 'pnpm test:deploy:prod']);
+        expect(terminal.needs).toEqual(['migration-readiness', 'canary-check']);
+        expect(terminal.steps[0].env).toMatchObject({
+            BINDING_RESULT: '${{ needs.migration-readiness.outputs.binding_result }}',
+            BINDING_REASON: '${{ needs.migration-readiness.outputs.binding_reason }}',
+            BOUND_RELEASE_SHA: fresh,
+            OBSERVED_SHA: '${{ needs.migration-readiness.outputs.observed_sha }}',
+        });
         expect(JSON.stringify(wf)).not.toContain('PRODUCTION_RELEASE_SHA');
-        // The password-using readiness job stays behind production-db and main-only.
-        expect(wf.jobs['migration-readiness'].environment).toBe('production-db');
-        expect(wf.jobs['migration-readiness'].if).toContain("github.ref == 'refs/heads/main'");
-        for (const name of ['migration-readiness', 'canary-check']) {
-            expect(wf.jobs[name].needs).toContain('release-binding');
-            expect(wf.jobs[name].steps.find((step) => step.uses === 'actions/checkout@v6').with.ref).toBe('${{ needs.release-binding.outputs.release_sha }}');
-        }
-        expect(wf.jobs['canary-check'].steps.find((step) => step.name === 'Run Smoke Test (active-trial product path)').env.EXPECTED_RELEASE_SHA)
-            .toBe('${{ needs.release-binding.outputs.release_sha }}');
+    });
+    it('uses B after a change during approval and still refuses C after binding', async () => {
+        let live = SHA;
+        const fetcher = vi.fn(async () => new Response(`window.__APP_RELEASE__="${live}";`));
+        const compare = vi.fn(async () => ({ status: 'identical', behind_by: 0, base_commit: { sha: OTHER } }));
+        // No release read is issued before the gate by the workflow wiring above.
+        live = OTHER;
+        const fresh = await discoverServedRelease(fetcher, compare);
+        expect(fetcher).toHaveBeenCalledTimes(1);
+        expect(compare).toHaveBeenCalledWith(`/repos/relativityE/speaksharp/compare/${OTHER}...main`);
+        expect(fresh).toMatchObject({ allowed: true, releaseSha: OTHER });
+        expect((await verifyServedRelease(fresh.releaseSha, fetcher)).allowed).toBe(true);
+        live = 'c'.repeat(40);
+        expect((await verifyServedRelease(fresh.releaseSha, fetcher)).allowed).toBe(false);
     });
 });
 
