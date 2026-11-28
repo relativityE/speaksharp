@@ -109,3 +109,17 @@ export async function armOneCoachingProviderBoundary(page: Page, tap: CoachingGe
         return route.continue();
     });
 }
+
+/** Leave the owner-read/review join at the repeat's existing cutoff. A late or stalled read is unobserved, not proof. */
+export async function observeWithinRepeatCutoff<T>(closesAt: number, observe: () => Promise<T>): Promise<T | null> {
+    const remaining = closesAt - Date.now();
+    if (!Number.isFinite(remaining) || remaining <= 0) return null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), remaining); });
+    const work = Promise.resolve().then(observe).then((result) => Date.now() <= closesAt ? result : null, () => null);
+    try {
+        return await Promise.race([work, timeout]);
+    } finally {
+        clearTimeout(timer);
+    }
+}

@@ -119,7 +119,7 @@ import { bindReadbackJourneys, takeStartedAfter, practiceArrivalVerdict, feedbac
 import { productFillerCount } from './helpers/rwtFillerOracle';
 import { corpusRows, crossCheckCounts, fillerAnnotationsOf, hesitationTotals } from './helpers/rwtFillerReference';
 import { CoachingGenerationTap } from './helpers/coachingGenerationTap';
-import { armOneCoachingProviderBoundary, singleCoachingProof } from './helpers/rwtSingleCoachingProof';
+import { armOneCoachingProviderBoundary, observeWithinRepeatCutoff, singleCoachingProof } from './helpers/rwtSingleCoachingProof';
 import { feedbackDiagnosticChainRow } from './helpers/coachingFeedbackAdapter';
 import { capturedTakesDifferVerdict, coachingPromptBindingRow, coachingRequestBudgetRow, createCoachingTakeCapture, readSavedReviewPair, witnessShownTake } from './helpers/rwtCoachingCollector';
 import { answerOrder, deferredLateCoachingSink, latestAnsweredAt, lateCoachingSavedRow, ownerNewerCompletedCounter, ownerSessionReader, reopenWithinCutoff } from './helpers/rwtLateCoaching';
@@ -1106,7 +1106,7 @@ test.describe('RWT — Open Mic first session @live', () => {
                 const appOnlyReopen = async ({ savedSessionId, closesAt }: { savedSessionId: string | null; closesAt: number }) => {
                     if (!savedSessionId || savedSessionId === persistedId || !capturedUid) return;
                     let digest: string | null = null;
-                    const [saved, view] = await Promise.all([
+                    const observations = await observeWithinRepeatCutoff(closesAt, () => Promise.all([
                         lateCoachingDeps(savedSessionId).readSaved(),
                         reopenWithinCutoff({
                             newPage: () => page.context().newPage(),
@@ -1126,7 +1126,9 @@ test.describe('RWT — Open Mic first session @live', () => {
                                     pair: null, coachingRequests: tap.sentCount + tap.readinessSentCount };
                             },
                         }),
-                    ]);
+                    ]));
+                    if (!observations) return;
+                    const [saved, view] = observations;
                     if (Date.now() > closesAt || !saved.ok || !view.renderedSessionId || !view.transcriptDigest) return;
                     const row = saved.row;
                     if (typeof row.transcript === 'string' && row.transcript.trim()) digest = sha256Hex(row.transcript);

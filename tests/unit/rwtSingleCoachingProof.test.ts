@@ -1,7 +1,8 @@
+import { readFileSync } from 'node:fs';
 import type { Page, Route } from '@playwright/test';
 import { describe, expect, it, vi } from 'vitest';
 import { CoachingGenerationTap, type CoachingExchange } from '../live/helpers/coachingGenerationTap';
-import { armOneCoachingProviderBoundary, singleCoachingProof } from '../live/helpers/rwtSingleCoachingProof';
+import { armOneCoachingProviderBoundary, observeWithinRepeatCutoff, singleCoachingProof } from '../live/helpers/rwtSingleCoachingProof';
 
 const x = (status: number, attempts: number, take = 'repeat', product = 'focus_points', requestId = 'request'): CoachingExchange => ({
     status, at: 0, clientMs: 0, suggestions: null, outcome: 'answered',
@@ -98,5 +99,51 @@ describe('browser quota reservation', () => {
         await request();
         tap.exchanges.push(x(425, 0, 'first'));
         expect((await request()).abort).toHaveBeenCalledWith('blockedbyclient');
+    });
+});
+
+describe('app-only interrupted-take reopen has a deadline', () => {
+    it('places both live observations inside the same bounded wait', () => {
+        const spec = readFileSync('tests/live/rwt-open-mic-first-session.live.spec.ts', 'utf8');
+        const start = spec.indexOf('const appOnlyReopen =');
+        const end = spec.indexOf('const again = await practiceAgainEvidence', start);
+        const appOnlyReopen = spec.slice(start, end);
+        expect(appOnlyReopen).toMatch(/await observeWithinRepeatCutoff\(closesAt, \(\) => Promise\.all\(\[\s*lateCoachingDeps\(savedSessionId\)\.readSaved\(\),\s*reopenWithinCutoff\(/);
+        expect(appOnlyReopen).toContain('if (!observations) return;');
+    });
+
+    it('leaves the join even if the owner read never resolves, so cleanup can run', async () => {
+        vi.useFakeTimers();
+        try {
+            const unresolved = new Promise<never>(() => undefined);
+            const cleanup = vi.fn();
+            const result = observeWithinRepeatCutoff(Date.now() + 25,
+                () => Promise.all([unresolved, Promise.resolve('review')])).finally(cleanup);
+            await vi.advanceTimersByTimeAsync(25);
+            await expect(result).resolves.toBeNull();
+            expect(cleanup).toHaveBeenCalledOnce();
+            expect(vi.getTimerCount()).toBe(0);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('admits only in-window observations and treats an unreadable or late result as HOLD', async () => {
+        vi.useFakeTimers();
+        try {
+            const closed = vi.fn(async () => 'must not start');
+            await expect(observeWithinRepeatCutoff(Date.now(), closed)).resolves.toBeNull();
+            expect(closed).not.toHaveBeenCalled();
+            await expect(observeWithinRepeatCutoff(Date.now() + 100, async () => 'observed')).resolves.toBe('observed');
+            await expect(observeWithinRepeatCutoff(Date.now() + 100, async () => { throw Error('unreadable'); })).resolves.toBeNull();
+            expect(vi.getTimerCount()).toBe(0);
+            const pending = observeWithinRepeatCutoff(Date.now() + 20, () => new Promise((_resolve, reject) => {
+                setTimeout(() => reject(Error('late read rejection')), 30);
+            }));
+            await vi.advanceTimersByTimeAsync(35);
+            await expect(pending).resolves.toBeNull();
+        } finally {
+            vi.useRealTimers();
+        }
     });
 });
