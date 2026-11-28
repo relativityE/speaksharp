@@ -138,6 +138,28 @@ describe('Q-08 automated review qualification', () => {
     expect(isSubstantiveImplementationFile('docs/findings/final-release-qualification.md')).toBe(false);
   });
 
+  it('qualifies the exact executable marker oracle but not adjacent executables or generated seals', () => {
+    const oracle = 'tools/cloud-test/harness/draft-adapters/oracles/pure/rwtMarkerObserver.cjs';
+    const seal = 'tools/cloud-test/harness/draft-adapters/SOURCE.sha256.json';
+    const testFile = 'tests/live/helpers/rwtMarkerObserver.ts';
+    const changedFiles = [oracle, seal, testFile];
+    expect(evaluateReviewQualification(complete({ changedFiles }))).toMatchObject({
+      qualified: true, reviewScope: 'implementation', substantiveFiles: [oracle],
+    });
+    for (const files of [[seal], [seal, testFile], [oracle.replace('rwtMarkerObserver', 'otherOracle'), seal, testFile]]) {
+      expect(evaluateReviewQualification(complete({ changedFiles: files }))).toMatchObject({
+        qualified: false, reviewScope: null, reasons: ['no_substantive_implementation'],
+      });
+    }
+    for (const override of [
+      { findingCount: 1 },
+      { reviewedSha: OTHER_SHA },
+      { generatedAt: new Date(Date.now() - 31 * 60 * 1000).toISOString() },
+    ]) {
+      expect(evaluateReviewQualification(complete({ changedFiles, ...override })).qualified).toBe(false);
+    }
+  });
+
   it('qualifies only live GitHub state with a current Codex review and no current unresolved release finding', () => {
     const github = {
       number: 1430,
