@@ -1,5 +1,6 @@
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
+import { runInNewContext } from 'node:vm';
 import { tmpdir } from 'node:os';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
@@ -309,17 +310,18 @@ describe('#1432 PM decisions 5651830241 / 5651842972 — workflow contracts: one
     expect(minting).toEqual(['rc-gates.yml']);
   });
 
-  it('dispatch takes one closed cell, the release and the document — no run id, key, pin or envelope input', () => {
+  it('dispatch takes one closed cell, the release and the document — no comparison run id, key, pin or envelope input', () => {
     const inputsBlock = rcGates.slice(rcGates.indexOf('workflow_dispatch:'), rcGates.indexOf('\npermissions:'));
-    const inputNames = [...inputsBlock.matchAll(/^ {6}([a-z_]+):\s*$/gm)].map((match) => match[1]);
+    const inputNames = [...inputsBlock.matchAll(/^ {6}([a-z0-9_]+):\s*$/gm)].map((match) => match[1]);
     expect(inputNames.filter((name) => name.startsWith('comparison'))).toEqual(['comparison_cell', 'comparison_release_sha', 'comparison_evidence_document_id']);
     // #1258 PO 2026-10-12 added rwt_human_reflex_ms (a closed 500/1000 choice). The exact list, not a count, so any
     // run-id, key, pin or envelope input still fails here. diagnostic_release_sha is the closed single-test diagnostic's
     // exact deployed SHA, validated by validate_rwt_release_binding.cjs before any other step. #1897 added rwt_practice_consent,
     // a closed unset/save_on/save_on_coaching_on/save_off choice (pinned in rwtPracticeConsentWorkflow1897.test.ts).
     expect(inputNames).toEqual([
-      'base_url', 'gate', 'diagnostic_dast_spec', 'diagnostic_dast_grep', 'diagnostic_release_sha', 'comparison_cell', 'rwt_writes_ack',
-      'rwt_canary_claim_ack', 'comparison_release_sha', 'comparison_evidence_document_id', 'paid_launch', 'rwt_human_reflex_ms',
+      'base_url', 'stripe_webhook_secret_sha256', 'stripe_live_webhook_secret_sha256', 'gate',
+      'diagnostic_dast_spec', 'diagnostic_dast_grep', 'diagnostic_release_sha', 'comparison_cell', 'rwt_writes_ack',
+      'rwt_one_coaching_diagnostic', 'rwt_j1d_leg', 'rwt_j8_runner', 'rwt_canary_claim_ack', 'comparison_release_sha', 'comparison_evidence_document_id', 'paid_launch', 'rwt_human_reflex_ms',
       'rwt_practice_consent',
     ]);
     const cellBlock = inputsBlock.slice(inputsBlock.indexOf('comparison_cell:'), inputsBlock.indexOf('comparison_release_sha:'));
@@ -402,7 +404,7 @@ describe('#1432 PM decisions 5651830241 / 5651842972 — workflow contracts: one
     expect(rcGates).toMatch(/options:\n(?: {10}- .+\n)*? {10}- comparison-authorization\n/);
     const authorization = job('comparison-authorization');
     expect(authorization).toContain(`name: ${AUTHORIZATION_JOB_NAME}`);
-    expect(authorization).toContain("if: ${{ github.event.inputs.gate == 'comparison-authorization' }}");
+    expect(authorization).toContain("if: ${{ github.event.inputs.rwt_one_coaching_diagnostic == '' && github.event.inputs.gate == 'comparison-authorization' }}");
     expect(authorization).toMatch(/permissions:\n {6}contents: read\n {4}steps:/);
     expect(authorization).not.toMatch(/secrets\.|id-token|: write|playwright|pnpm/);
     for (const line of MINT_LINES) expect(authorization).toContain(line);
@@ -413,14 +415,30 @@ describe('#1432 PM decisions 5651830241 / 5651842972 — workflow contracts: one
     expect(authorization.indexOf('node scripts/rc-evidence-target-preflight.mjs')).toBeLessThan(authorization.indexOf('node scripts/human-test/mint-model-comparison-authorization.mjs'));
     expect(authorization).toContain('name: model-comparison-authorization-attempt-${{ github.run_attempt }}');
     expect(authorization).toContain('if-no-files-found: error');
-    for (const other of ['gate-1-product', 'gate-2-sast', 'gate-4-sca', 'gate-5-ux']) {
-      expect(job(other)).toMatch(new RegExp(`if: \\$\\{\\{ github\\.event\\.inputs\\.gate == 'all' \\|\\| github\\.event\\.inputs\\.gate == '${other}' \\}\\}`));
+    const executes = (id, gate, selector = '', j8 = '') => {
+      const expr = job(id).match(/^    if: \$\{\{ (.*?) \}\}$/m)?.[1];
+      expect(expr).toBeTruthy();
+      const github = { event: { inputs: { gate, rwt_one_coaching_diagnostic: selector, rwt_j8_runner: j8 } } };
+      return runInNewContext(expr, { github }, { timeout: 100 });
+    };
+    const one = 'ONE-REAL-COACHING-REQUEST';
+    const otherJobs = ['gate-1-product', 'gate-2-sast', 'gate-4-sca', 'gate-5-ux', 'comparison-authorization'];
+    for (const other of otherJobs) {
+      expect(executes(other, other)).toBe(true);
+      expect(executes(other, 'all')).toBe(other !== 'comparison-authorization');
+      expect(executes(other, other, one)).toBe(false);
+      expect(executes(other, 'all', one)).toBe(false);
+      expect(executes('reject-invalid-one-coaching-gate', other, one)).toBe(true);
     }
-    // Gate 3 steps aside only for the J8 runner selection, which runs in its own job (Sam, 23 Nov, #1953).
-    // Codex on 6975d161: Gate 3 steps aside ONLY for gate-3-dast with the J8 runner, and the J8 job runs whenever the runner is
-    // requested, so `gate=all` (or any other gate) with the runner set fails loudly in J8's selection step and never skips both.
-    expect(job('gate-3-dast')).toContain("if: ${{ (github.event.inputs.gate == 'all' || github.event.inputs.gate == 'gate-3-dast') && !(github.event.inputs.gate == 'gate-3-dast' && github.event.inputs.rwt_j8_runner != '') }}");
-    expect(job('j8-runner')).toContain("if: ${{ github.event.inputs.rwt_j8_runner != '' }}");
+    expect(executes('gate-3-dast', 'all')).toBe(true);
+    expect(executes('gate-3-dast', 'gate-3-dast', '', 'J8-PARENT-RUNNER')).toBe(false);
+    expect(executes('j8-runner', 'all', '', 'J8-PARENT-RUNNER')).toBe(true);
+    expect(executes('j8-runner', 'gate-3-dast', one, 'J8-PARENT-RUNNER')).toBe(false);
+    expect(executes('gate-3-dast', 'gate-3-dast', one, 'J8-PARENT-RUNNER')).toBe(false);
+    expect(executes('reject-invalid-one-coaching-gate', 'gate-3-dast', one, 'J8-PARENT-RUNNER')).toBe(true);
+    expect(executes('reject-invalid-one-coaching-gate', 'all', one)).toBe(true);
+    expect(executes('gate-3-dast', 'all', one)).toBe(false);
+    expect(executes('gate-3-dast', 'gate-3-dast', one)).toBe(true);
     const selection = step('Validate the J8 runner selection');
     expect(selection).toContain('SELECTED_GATE: ${{ github.event.inputs.gate }}');
     expect(selection).toContain('if (e.SELECTED_GATE !== "gate-3-dast") { console.error("::error::rwt_j8_runner is accepted only with gate gate-3-dast; nothing ran."); process.exit(1); }');

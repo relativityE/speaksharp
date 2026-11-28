@@ -812,7 +812,7 @@ jobs:
 
   comparison-authorization:
     name: Model Comparison Authorization
-    if: ${{ github.event.inputs.gate == 'comparison-authorization' }}
+    if: ${{ github.event.inputs.rwt_one_coaching_diagnostic == '' && github.event.inputs.gate == 'comparison-authorization' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
