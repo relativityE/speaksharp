@@ -28,7 +28,7 @@ export function verifyOneCoachingConsumers(spec, read = readFileSync, profiles =
   }
   for (const [path, expected] of Object.entries(files)) {
     let actual;
-    try { actual = createHash('sha256').update(read(path)).digest('hex'); } catch {}
+    try { actual = createHash('sha256').update(read(path)).digest('hex'); } catch { actual = null; }
     if (actual !== expected) throw new Error(`ONE_COACHING_DIAGNOSTIC_CONSUMER_DIFFERS: ${path}`);
   }
 }

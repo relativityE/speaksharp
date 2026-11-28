@@ -100,9 +100,9 @@ const INTEGRATION_PINS=Object.freeze({
  'tests/live/rwt-open-mic-first-session.live.spec.ts':'955bef27970a423a0586f069c5ebbeb8eaf1e02ee63d9079695af8ae71ef2de6',
  '.github/workflows/cloud-test.yml':'33a0d4ee002f59946ee3e09c1b3cad9c30e26741ae3ea5a841c7f55a97c5c285',
  // One-request runner and exact source-only workflow contract postimages.
- 'scripts/rwt-one-coaching-dispatch.mjs':'4522bee118f3682ba93a3445acf650bbc6d7d5e43e0b86f85c65a18d9d47cee2',
+ 'scripts/rwt-one-coaching-dispatch.mjs':'4dc0d71598049cd65ec474868e456d727e77c9cc295fac99c3751178ed3debe0',
  'tests/unit/rwtOneCoachingDispatch.test.js':'c4a99f14c374bd34905ef88fe9e2b2f30bbd30e0d1af8ea2925858e4d99543c0',
- 'tests/unit/modelComparisonRunAuthority.test.js':'3a051c7648aa9dbe89112679749e76a9e58cbe8154e2478a2b12f38d98bd23d1',
+ 'tests/unit/modelComparisonRunAuthority.test.js':'8070f4fc0ad7940d9513797c8be9facc0fc63ad38b09449ef9f0acba329a0b1f',
 });
 const SOURCE_PINS=Object.freeze({...TEST_PINS,...INTEGRATION_PINS});
 const SPECS=Object.freeze([

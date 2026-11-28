@@ -416,7 +416,7 @@ describe('#1432 PM decisions 5651830241 / 5651842972 — workflow contracts: one
     expect(authorization).toContain('name: model-comparison-authorization-attempt-${{ github.run_attempt }}');
     expect(authorization).toContain('if-no-files-found: error');
     const executes = (id, gate, selector = '', j8 = '') => {
-      const expr = job(id).match(/^    if: \$\{\{ (.*?) \}\}$/m)?.[1];
+      const expr = job(id).match(/^ {4}if: \$\{\{ (.*?) \}\}$/m)?.[1];
       expect(expr).toBeTruthy();
       const github = { event: { inputs: { gate, rwt_one_coaching_diagnostic: selector, rwt_j8_runner: j8 } } };
       return runInNewContext(expr, { github }, { timeout: 100 });
