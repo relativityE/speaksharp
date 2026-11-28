@@ -1,5 +1,5 @@
 // Native, owned disposable PostgreSQL. No hosted database, provider, or model calls.
-// Account-completion qualification (20261127100000, single use, no clock) on its actual predecessor chain: every current
+// Account-completion qualification (20261128220000, single use, no clock) on its actual predecessor chain: every current
 // coverage reader, applied in order, then the candidate. Proves on real PostgreSQL what WASM cannot: two sessions racing a
 // grant serialize on the qualification lock and exactly one wins. Also re-proves, natively, single-use consumption and revoke.
 import test from 'node:test';
@@ -17,7 +17,7 @@ const MIG = 'backend/supabase/migrations';
 const CHAIN = ['20261020230653_account_pending_completion_journal_1643.sql', '20260810120000_retention_purge_ai_suggestions.sql',
   '20261024083000_account_coaching_unknown_fence_1643.sql', '20261027192550_account_completion_billing_settlement.sql',
   '20261110173548_account_coaching_local_retirement.sql'];
-const CANDIDATE = `${MIG}/20261127100000_account_completion_qualification_single_use.sql`;
+const CANDIDATE = `${MIG}/20261128220000_account_completion_qualification_single_use.sql`;
 const scope = 'b'.repeat(64);
 const RUN = '45999999999-1';
 const EVIDENCE = "'native qualification legacy ref','native qualification portal ref'";

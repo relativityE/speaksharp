@@ -147,11 +147,17 @@ const SAVE_JOURNAL_CLEANUP=Object.freeze({name:'20261119200000_deleted_account_s
   version:'20261119200000',sha256:'48088287571cca34007a42018a67df6ccd702bddcda1579ec85f208daaef834c'});
 const COACHING_READINESS=Object.freeze({name:'20261126005433_coaching_model_readiness.sql',version:'20261126005433',
   sha256:'fa07703cef9764d346621e6a2a2543606a1e3eb5b24fa1e1265bd0f24e243079'});
+<<<<<<< HEAD
 // #1643 completion qualification (single use): account-deletion authority, so withheld (never REVIEWED_UNRELATED) from every
 // historical profile; main-completion-qualification-137 stages it after 129.
-const COMPLETION_QUALIFICATION=Object.freeze({name:'20261127100000_account_completion_qualification_single_use.sql',version:'20261127100000',
+const COMPLETION_QUALIFICATION=Object.freeze({name:'20261128220000_account_completion_qualification_single_use.sql',version:'20261128220000',
   sha256:'2fff5b0b84657bb1afaa8b5ae53b88f46524ec3f739f084b0137501ce2742495'});
 const physical=repositoryPhysical.filter(row=>![WITHHELD.name,START_ABANDONMENT.name,REFUND.name,FEEDBACK_FENCE.name,PAYMENT_WALL.name,PRACTICE_PRIVACY.name,REPEAT_TIP.name,SAVE_JOURNAL_CLEANUP.name,COACHING_READINESS.name,COMPLETION_QUALIFICATION.name].includes(row.name));
+=======
+const COACHING_CHECKS=Object.freeze({name:'20261127144500_coaching_model_selection_checks.sql',version:'20261127144500',sha256:'8698f1aee329f0c64b7342f8b72dd0cf5cb0514684ab90f96f634a0f3e43320d'});
+const FOCUS_PARTIAL=Object.freeze({name:'20261127210000_objective_evidence_partial_coverage.sql',version:'20261127210000',sha256:'ebd84ec68178edc8ece0e91cd5040411c10fe91f5de504e371b4891ae077f33c'});
+const physical=repositoryPhysical.filter(row=>![WITHHELD.name,START_ABANDONMENT.name,REFUND.name,FEEDBACK_FENCE.name,PAYMENT_WALL.name,PRACTICE_PRIVACY.name,REPEAT_TIP.name,SAVE_JOURNAL_CLEANUP.name,COACHING_READINESS.name,COACHING_CHECKS.name,FOCUS_PARTIAL.name].includes(row.name));
+>>>>>>> origin/main
 const main = physical.filter(row => ![U1.name, ANALYTICS.name, ...ACCOUNT.map(row=>row.name), FENCE.name, RETENTION.name, BILLING.name].includes(row.name));
 const receiving = [...main, U1].sort((a, b) => a.name.localeCompare(b.name, 'en'));
 const analyticsReceiving=[...receiving,ANALYTICS].sort((a,b)=>a.name.localeCompare(b.name,'en'));
@@ -180,8 +186,13 @@ test('reviewed withheld retirement is repository inventory, never historical rep
   // Adding the exact withheld pin does not let an old profile accept later applied members.
   assert.throws(()=>buildMainU1ReplayPlan(repositoryPhysical,'main-t2-retention-128'),/unreviewed migration/);
   const plan=buildMainU1ReplayPlan(repositoryPhysical,'main-completion-billing-129');
+<<<<<<< HEAD
   assert.equal(plan.migrations,129);assert.equal(plan.repositoryMigrations,139);
   assert.deepEqual(plan.withheld.map(row=>row.name),[WITHHELD.name,REFUND.name,START_ABANDONMENT.name,FEEDBACK_FENCE.name,PAYMENT_WALL.name,PRACTICE_PRIVACY.name,REPEAT_TIP.name,SAVE_JOURNAL_CLEANUP.name,COACHING_READINESS.name,COMPLETION_QUALIFICATION.name]);
+=======
+  assert.equal(plan.migrations,129);assert.equal(plan.repositoryMigrations,140);
+  assert.deepEqual(plan.withheld.map(row=>row.name),[WITHHELD.name,REFUND.name,START_ABANDONMENT.name,FEEDBACK_FENCE.name,PAYMENT_WALL.name,PRACTICE_PRIVACY.name,REPEAT_TIP.name,SAVE_JOURNAL_CLEANUP.name,COACHING_READINESS.name,COACHING_CHECKS.name,FOCUS_PARTIAL.name]);
+>>>>>>> origin/main
 });
 // Repository registration is NOT an installed-schema or release attestation.
 test('the feedback fence is pinned and excluded from every profile before main-feedback-fence-131',()=>{
@@ -268,8 +279,13 @@ test('the refund follow-up migration is pinned inventory that no profile replays
     assert.throws(()=>buildMainU1ReplayPlan([...rows,{...REFUND,sha256:'0'.repeat(64)}],profile),/withheld migration digest changed/);
   }
   const plan=buildMainU1ReplayPlan(repositoryPhysical,'main-coaching-retirement-129');
+<<<<<<< HEAD
   assert.equal(plan.migrations,129);assert.equal(plan.repositoryMigrations,139);
   assert.deepEqual(plan.withheld.map(row=>row.name),[BILLING.name,REFUND.name,START_ABANDONMENT.name,FEEDBACK_FENCE.name,PAYMENT_WALL.name,PRACTICE_PRIVACY.name,REPEAT_TIP.name,SAVE_JOURNAL_CLEANUP.name,COACHING_READINESS.name,COMPLETION_QUALIFICATION.name]);
+=======
+  assert.equal(plan.migrations,129);assert.equal(plan.repositoryMigrations,140);
+  assert.deepEqual(plan.withheld.map(row=>row.name),[BILLING.name,REFUND.name,START_ABANDONMENT.name,FEEDBACK_FENCE.name,PAYMENT_WALL.name,PRACTICE_PRIVACY.name,REPEAT_TIP.name,SAVE_JOURNAL_CLEANUP.name,COACHING_READINESS.name,COACHING_CHECKS.name,FOCUS_PARTIAL.name]);
+>>>>>>> origin/main
 });
 test('the deleted-account save-journal cleanup is digest-pinned inventory that no profile replays',()=>{
   const observed=repositoryPhysical.find(row=>row.name===SAVE_JOURNAL_CLEANUP.name);
@@ -754,7 +770,7 @@ test('completion qualification is pinned withheld inventory: no historical profi
   }
 });
 
-test('main-completion-qualification-137 replays the settlement rehearsal, keeps 20261127100000 out of the version-sorted stages, and runs its oracle and native race', () => {
+test('main-completion-qualification-137 replays the settlement rehearsal, keeps 20261128220000 out of the version-sorted stages, and runs its oracle and native race', () => {
   const plan = buildMainU1ReplayPlan(repositoryPhysical, 'main-completion-qualification-137');
   const settlement = buildMainU1ReplayPlan(repositoryPhysical, 'main-completion-settlement-136');
   assert.deepEqual(plan.stages, settlement.stages, 'the qualification profile replays exactly the settlement rehearsal stages');
@@ -784,7 +800,7 @@ test('profile 137 judges the post-129 inventory with an exact change map: pendin
   const tail = ['true', 'true', '{"checks":[]}', 'true', '{"functions":[]}'];
   const before = [JSON.stringify(previous.ledger), JSON.stringify(previous.expected), ...tail];
   const observed = { ...previous.expected, ...Object.fromEntries(keys.map((k, i) => [k, `new${i}`])) };
-  const after = [JSON.stringify([...previous.ledger, '20261127100000'].sort()), JSON.stringify(observed), ...tail];
+  const after = [JSON.stringify([...previous.ledger, '20261128220000'].sort()), JSON.stringify(observed), ...tail];
   const exact = Object.fromEntries(keys.map((k, i) => [k, `new${i}`]));
   // A pending pin retains its observation and still fails.
   assert.throws(() => assertQualificationDrift(previous, before, after), /qualification catalog mismatch/);

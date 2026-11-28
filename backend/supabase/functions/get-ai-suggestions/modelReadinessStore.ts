@@ -53,7 +53,7 @@ async function catalogPage(response: Response) {
 
 export async function discoverGeminiReadinessModels(
   apiKey: string, signal: AbortSignal, fetchImpl: typeof fetch = globalThis.fetch,
-): Promise<ReadinessModel[]> {
+): Promise<ReadinessModel[] | null> {
   const models = new Map<string, number[]>();
   const tokens = new Set<string>();
   let token: string | undefined;
@@ -65,10 +65,10 @@ export async function discoverGeminiReadinessModels(
       const response = await fetchImpl(url, { method: 'GET', headers: { 'x-goog-api-key': apiKey }, redirect: 'error', signal });
       if (response.status !== 200) {
         void response.body?.cancel().catch(() => {});
-        return [];
+        return null;
       }
       const page = await catalogPage(response);
-      if (!Array.isArray(page?.models) || page.models.length > 100) return [];
+      if (!Array.isArray(page?.models) || page.models.length > 100) return null;
       for (const item of page.models) {
         const id = typeof item?.name === 'string' && item.name.startsWith('models/') ? item.name.slice(7) : '';
         const order = rank(id);
@@ -76,17 +76,18 @@ export async function discoverGeminiReadinessModels(
           models.set(id, order);
         }
       }
+      if (signal.aborted) return null;
       const next: unknown = page.nextPageToken;
       if (next === undefined || next === '') {
         return [...models.entries()].sort(([a, x], [b, y]) => y[0] - x[0] || y[1] - x[1] || y[2] - x[2] || y[3] - x[3] || a.localeCompare(b))
           .map(([id]) => ({ id, observedVersions: [id] }));
       }
-      if (typeof next !== 'string' || next.length > 2048 || tokens.has(next)) return [];
+      if (typeof next !== 'string' || next.length > 2048 || tokens.has(next)) return null;
       tokens.add(next);
       token = next;
     }
   } catch { /* Unavailable or incomplete catalog cannot select a model. */ }
-  return [];
+  return null;
 }
 
 function state(value: unknown): value is { model: string; revision: number } {
@@ -94,23 +95,24 @@ function state(value: unknown): value is { model: string; revision: number } {
   const x = value as Record<string, unknown>;
   return typeof x.model === 'string' && Number.isSafeInteger(x.revision) && Number(x.revision) > 0;
 }
-export function createReadinessStore(client: SupabaseClient): ReadinessStore {
+export function createReadinessStore(client: SupabaseClient, admin = false): ReadinessStore {
   return {
     async claim() {
-      const { data, error } = await client.rpc('claim_coaching_model_probe_v1', { p_incumbent: contract.model });
+      const { data, error } = await client.rpc('claim_coaching_model_probe_v2', { p_incumbent: contract.model, p_admin: admin });
       if (error || !data) throw Error('coaching_model_selection_unavailable');
       if (data.kind === 'claimed' && state(data.lease?.state)
         && typeof data.lease.token === 'string' && Number.isSafeInteger(data.lease.deadlineMs)) return data as ClaimResult;
       if ((data.kind === 'busy' || data.kind === 'cooldown') && state(data.state)) return data as ClaimResult;
       throw Error('coaching_model_selection_unavailable');
     },
-    async finish(lease, result) {
-      const { data, error } = await client.rpc('finish_coaching_model_probe_v1', {
+    async finish(lease, result, outcome) {
+      const { data, error } = await client.rpc('finish_coaching_model_probe_v2', {
         p_revision: lease.state.revision,
         p_token: lease.token,
         p_verified: result.verified ?? null,
         p_promote_to: result.promoteTo ?? null,
         p_retry_after_ms: result.retryAfterMs ?? null,
+        p_outcome: outcome,
       });
       if (error) throw Error('coaching_model_selection_unavailable');
       return data === true;
@@ -118,31 +120,50 @@ export function createReadinessStore(client: SupabaseClient): ReadinessStore {
   };
 }
 
-/** Report exactly the active row for a fresh request. Do not use a stale or configured candidate while a check is pending. */
-export type CoachingModelReadiness =
-  | { kind: 'ready'; model: string }
-  | { kind: 'pending' | 'unprobed' }
-  | { kind: 'unavailable' };
+export const COACHING_MODEL_SELECTION_FIELDS = 'model,revision,checked,verified,verified_until,probe_deadline,next_probe_at';
+type Selection = { model?: unknown; checked?: unknown; verified?: unknown;
+  verified_until?: unknown; probe_deadline?: unknown; next_probe_at?: unknown };
 
-export async function readReadyCoachingModel(client: SupabaseClient, signal: AbortSignal): Promise<CoachingModelReadiness> {
+/**
+ * What serving uses: the live selection only. A readiness result (unverified, a check's wait, an in-flight or abandoned
+ * check) selects WHICH model serves; it never decides WHETHER serving calls Gemini (PO 11-27: coaching must not refuse users
+ * because of a check's result). Real requests keep their own bounded provider-error handling. Only an unreadable or invalid
+ * selection is unavailable: that is an infrastructure fault, not a check result. Ops Health uses the same selection resolver.
+ */
+export type CoachingServingModel = { kind: 'ready'; model: string } | { kind: 'unprobed' } | { kind: 'unavailable' };
+export function coachingServingModel(data: Selection | null): CoachingServingModel {
+  if (!data) return { kind: 'unprobed' };
+  if (typeof data.model !== 'string' || !geminiReadinessModel(data.model)
+    || typeof data.checked !== 'boolean' || typeof data.verified !== 'boolean') return { kind: 'unavailable' };
+  // A pre-rollout take keeps the established route only while the reviewed default was never checked.
+  if (!data.checked && data.model === contract.model) return { kind: 'unprobed' };
+  return { kind: 'ready', model: data.model };
+}
+
+export async function readReadyCoachingModel(client: SupabaseClient, signal: AbortSignal): Promise<CoachingServingModel> {
+  // An in-flight check may promote a model, but optional polling must never discard a usable selection.
   const deadline = Date.now() + 1500;
-  let probeUntil = 0;
+  const unavailable = { kind: 'unavailable' } as const;
+  let lastUsable: CoachingServingModel | undefined;
   for (;;) {
+    if (signal.aborted) return unavailable;
     const remaining = deadline - Date.now();
-    if (signal.aborted) return { kind: 'unavailable' };
-    if (remaining <= 0) return { kind: probeUntil > Date.now() ? 'pending' : 'unavailable' };
-    const { data, error } = await client.from('coaching_model_selection').select('model,checked,verified,probe_deadline')
-      .eq('single', true).abortSignal(AbortSignal.any([signal, AbortSignal.timeout(Math.min(700, remaining))])).maybeSingle();
-    if (error || signal.aborted) return { kind: 'unavailable' };
-    if (!data) return { kind: 'unprobed' };
-    // Probe-sharing freshness is not a recording duration cap.
-    if (data.probe_deadline === null) {
-      if (data.checked === false && data.model === contract.model) return { kind: 'unprobed' };
-      return data.verified === true && typeof data.model === 'string'
-        ? { kind: 'ready', model: data.model } : { kind: 'unavailable' };
+    if (lastUsable && remaining <= 0) return lastUsable;
+    try {
+      const { data, error } = await client.from('coaching_model_selection').select(COACHING_MODEL_SELECTION_FIELDS)
+        .eq('single', true).abortSignal(AbortSignal.any([signal, AbortSignal.timeout(Math.max(1, Math.min(700, remaining)))])).maybeSingle();
+      if (signal.aborted) return unavailable;
+      if (error) return lastUsable ?? unavailable;
+      const selection = coachingServingModel(data);
+      if (selection.kind === 'unavailable') return lastUsable ?? unavailable;
+      if (lastUsable && !data) return lastUsable;
+      lastUsable = selection;
+      const inFlight = typeof data?.probe_deadline === 'string' && Date.parse(data.probe_deadline) > Date.now();
+      if (!inFlight) return selection;
+    } catch {
+      return signal.aborted ? unavailable : lastUsable ?? unavailable;
     }
-    probeUntil = typeof data.probe_deadline === 'string' ? Date.parse(data.probe_deadline) : NaN;
-    if (!(probeUntil > Date.now())) return { kind: 'unavailable' };
-    await new Promise((resolve) => setTimeout(resolve, Math.min(150, Math.max(0, deadline - Date.now()))));
+    const wait = Math.min(150, Math.max(0, deadline - Date.now()));
+    if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
   }
 }

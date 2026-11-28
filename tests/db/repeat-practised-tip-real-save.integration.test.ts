@@ -22,8 +22,10 @@ const D2 = '20261119120000_repeat_practised_tip.sql';
 const AFTER_D2 = [
     '20261119200000_deleted_account_save_journal_cleanup_1643.sql',
     '20261126005433_coaching_model_readiness.sql',
+    '20261127144500_coaching_model_selection_checks.sql',
+    '20261127210000_objective_evidence_partial_coverage.sql',
     // #1643 completion qualification (single use): account-completion coverage/grant only; no sessions, attempt or coaching object.
-    '20261127100000_account_completion_qualification_single_use.sql',
+    '20261128220000_account_completion_qualification_single_use.sql',
 ];
 
 /** Only what Supabase provides outside the migrations (verbatim from the trial current-chain suite). */

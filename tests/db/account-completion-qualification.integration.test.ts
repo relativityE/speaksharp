@@ -1,5 +1,5 @@
 // @vitest-environment node
-// Account-completion qualification (20261127100000): SINGLE-USE completion coverage (PO 11-27: nothing time-based) and a
+// Account-completion qualification (20261128220000): SINGLE-USE completion coverage (PO 11-27: nothing time-based) and a
 // grant/revoke pair for one marked disposable account and one pending request. Executes the actual migration chain in
 // PostgreSQL WASM. Each gate has a negative control. Native concurrency (two sessions racing a grant) is the realpg proof;
 // here the advisory lock is present in source and the one-live-grant index is exercised directly as the backstop.
@@ -14,7 +14,7 @@ const MIG = 'backend/supabase/migrations';
 const CHAIN = ['20261020230653_account_pending_completion_journal_1643.sql', '20260810120000_retention_purge_ai_suggestions.sql',
     '20261024083000_account_coaching_unknown_fence_1643.sql', '20261027192550_account_completion_billing_settlement.sql',
     '20261110173548_account_coaching_local_retirement.sql'];
-const CANDIDATE = `${MIG}/20261127100000_account_completion_qualification_single_use.sql`;
+const CANDIDATE = `${MIG}/20261128220000_account_completion_qualification_single_use.sql`;
 const scope = 'b'.repeat(64);
 const RUN = '45999999999-1';
 const EVIDENCE = ['qualification legacy drain ref 1', 'qualification portal settlement ref 1'];

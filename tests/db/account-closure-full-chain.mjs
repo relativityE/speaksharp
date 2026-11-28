@@ -159,7 +159,7 @@ export const QUALIFICATION_T2_CHANGES = Object.freeze({
   'function:public.read_account_completion_status_v1(uuid, text, text)': PENDING_NATIVE_PIN,
   'table:public.account_completion_coverage': PENDING_NATIVE_PIN,
 });
-/** The post-129 snapshot after 20261127100000, judged against the predecessor contract plus the exact change map. */
+/** The post-129 snapshot after 20261128220000, judged against the predecessor contract plus the exact change map. */
 export function assertQualificationDrift(previous, before, after, changes = QUALIFICATION_T2_CHANGES) {
   if (!Array.isArray(after) || after.length !== before.length) throw new Error('qualification snapshot shape changed');
   const ledger = JSON.parse(after[0]);
@@ -1085,7 +1085,7 @@ const SAVE_JOURNAL_PROFILE='main-save-journal-cleanup-135';
 // out of version order (--include-all), its version sorting inside the applied history. Not a plan stage: the plan's
 // stages are version-sorted, so 129 is applied after them by its own exact step and checked against the derived ledger.
 const SETTLEMENT_PROFILE='main-completion-settlement-136';
-// #1643 completion qualification (single use): the full settlement rehearsal (136), then 20261127100000 alone by its own exact
+// #1643 completion qualification (single use): the full settlement rehearsal (136), then 20261128220000 alone by its own exact
 // step, then its real-schema oracle. Like 129, it stays out of the version-sorted stages and is checked against the ledger.
 const QUALIFICATION_PROFILE='main-completion-qualification-137';
 const FROM_SAVE_JOURNAL=[SAVE_JOURNAL_PROFILE,SETTLEMENT_PROFILE,QUALIFICATION_PROFILE];
@@ -1134,6 +1134,9 @@ export const REVIEWED_UNRELATED_MIGRATIONS=Object.freeze([
   // #1977 global service-owned readiness; no account rows or closure behavior. The migration has separate SQL/ACL proof.
   Object.freeze({name:'20261126005433_coaching_model_readiness.sql',version:'20261126005433',
     sha256:'fa07703cef9764d346621e6a2a2543606a1e3eb5b24fa1e1265bd0f24e243079'}),
+  Object.freeze({name:'20261127144500_coaching_model_selection_checks.sql',version:'20261127144500',sha256:'8698f1aee329f0c64b7342f8b72dd0cf5cb0514684ab90f96f634a0f3e43320d'}),
+  // Focus Points partial coverage: one optional content-free column + the unguarded finalize body; no closure behavior.
+  Object.freeze({name:'20261127210000_objective_evidence_partial_coverage.sql',version:'20261127210000',sha256:'ebd84ec68178edc8ece0e91cd5040411c10fe91f5de504e371b4891ae077f33c'}),
 ]);
 // #1835 changes session/coaching behavior; withheld from every profile before main-practice-privacy-133, which stages it
 // after the payment wall. Elsewhere this pin recognizes repository presence, not installed privacy behavior.
@@ -1149,8 +1152,8 @@ const SAVE_JOURNAL_CLEANUP_MIGRATION=Object.freeze({name:'20261119200000_deleted
   version:'20261119200000',sha256:'48088287571cca34007a42018a67df6ccd702bddcda1579ec85f208daaef834c'});
 // #1643 account-completion qualification (single use): changes account-deletion authority (single-use coverage + one-account grant),
 // so it is NOT reviewed-unrelated. Withheld by every historical profile; main-completion-qualification-137 stages it after 129.
-export const COMPLETION_QUALIFICATION_MIGRATION=Object.freeze({name:'20261127100000_account_completion_qualification_single_use.sql',
-  version:'20261127100000',sha256:'2fff5b0b84657bb1afaa8b5ae53b88f46524ec3f739f084b0137501ce2742495'});
+export const COMPLETION_QUALIFICATION_MIGRATION=Object.freeze({name:'20261128220000_account_completion_qualification_single_use.sql',
+  version:'20261128220000',sha256:'2fff5b0b84657bb1afaa8b5ae53b88f46524ec3f739f084b0137501ce2742495'});
 const COMMON_WITHHELD_MIGRATIONS=Object.freeze([
   PAYMENT_WALL_MIGRATION,
   ...REVIEWED_UNRELATED_MIGRATIONS,
@@ -1732,7 +1735,7 @@ export function runMainClosureProof() {
       writeFileSync(join(evidence,'completion-settlement-installed-catalog.json'),JSON.stringify({before,after},null,2));
     }
     if(qualificationT2) {
-      // After the exact post-129 ledger: 20261127100000 alone, observed against the post-129 T2 inventory with its exact
+      // After the exact post-129 ledger: 20261128220000 alone, observed against the post-129 T2 inventory with its exact
       // expected-change map (QUALIFICATION_T2_CHANGES), then its real-schema oracle (one real completion consumes the grant and
       // turns completion off; nothing else can then be claimed; exact-run revoke / wrong-run refusal), rolled back. Its native two-session
       // race is tests/db/account-completion-qualification-realpg.test.mjs.
