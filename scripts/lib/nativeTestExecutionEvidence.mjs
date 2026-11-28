@@ -563,6 +563,12 @@ const coachingOneRequestProofProfiles=coachingFocusOmissionGuardProfiles.map(ite
     [coachingTest]:'6b80552ff901061d1b449e0fb0e460b5cc35d5430ec88a5b8f1a69ca7f38f6e8',
   },
 }));
+// The controlled J3.b same-set repeat adds test assertions without changing runtime inputs or permissions.
+const coachingFocusRepeatProofProfiles=coachingOneRequestProofProfiles.map(item=>({
+  id:item.id,files:{...item.files,
+    [coachingTest]:'8f33bb466e5195e3da31fbe11ea1465bf2bdffb0ba664e7f511f0fcd5e7eaf9b',
+  },
+}));
 export function nativeDenoPolicy(file) {
   const billing=isBillingDenoTest(file);
   return {schemaVersion:1,testFile:file,environment:{names:file===coachingTest?['GEMINI_API_KEY']:file===checkoutTest?['STRIPE_SECRET_KEY']:[],
@@ -573,7 +579,7 @@ export function nativeDenoPolicy(file) {
 }
 export function validateSyntheticSource(root,file) {
   if(file!==coachingTest)return null;
-  const profile=[...coachingProfiles,...coachingEfficacyProfiles,...coachingBackoffProfiles,...coachingNeverBlocksProfiles,...coachingTimeoutFallbackProfiles,...coachingFocusOmissionGuardProfiles,...coachingOneRequestProofProfiles].find(candidate=>{
+  const profile=[...coachingProfiles,...coachingEfficacyProfiles,...coachingBackoffProfiles,...coachingNeverBlocksProfiles,...coachingTimeoutFallbackProfiles,...coachingFocusOmissionGuardProfiles,...coachingOneRequestProofProfiles,...coachingFocusRepeatProofProfiles].find(candidate=>{
     try{return Object.entries(candidate.files).every(([entry,digest])=>hash(fs.readFileSync(regular(root,entry)))===digest);}
     catch{return false;}
   });
