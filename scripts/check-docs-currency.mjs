@@ -38,10 +38,12 @@ export function recordedBaseline(markdown) {
 }
 
 /**
- * @param {{ cwd: string, event: string }} input `event` is the GitHub event name; a pull_request or merge_group
- *   is judged as the prospective squash (+1), anything else as the checked-out mainline.
+ * @param {{ cwd: string, ref?: string }} input `ref` is GITHUB_REF. Only a checkout that IS main (`refs/heads/main`:
+ *   a push, schedule or dispatch on main) is judged as-is. Anything else (a pull request, a merge queue, a manual
+ *   full-lane dispatch on a PR branch, or an unknown ref) is judged as the prospective squash (+1), because that is
+ *   the commit it would add (review of #2000 at bddc7cbd: a PR-branch dispatch must not qualify the 5th stale commit).
  */
-export function measureCurrency({ cwd, event }) {
+export function measureCurrency({ cwd, ref }) {
   const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   const baseline = recordedBaseline(readFileSync(path.join(cwd, 'product_release/RELEASE_STATUS.md'), 'utf8'));
   try { git('cat-file', '-e', `${baseline}^{commit}`); }
@@ -55,7 +57,7 @@ export function measureCurrency({ cwd, event }) {
   }
   const behind = Number(git('rev-list', '--count', `${baseline}..${mainline}`));
   if (!Number.isInteger(behind)) throw new Error('unreadable distance');
-  const prospective = event === 'pull_request' || event === 'pull_request_target' || event === 'merge_group';
+  const prospective = ref !== 'refs/heads/main';
   const distance = behind + (prospective ? 1 : 0);
   return { baseline, mainline, behind, prospective, distance, ...stalenessVerdict(distance) };
 }
@@ -76,7 +78,7 @@ export function report(result) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   try {
-    const result = measureCurrency({ cwd: process.cwd(), event: process.env.GITHUB_EVENT_NAME ?? '' });
+    const result = measureCurrency({ cwd: process.cwd(), ref: process.env.GITHUB_REF });
     const { exitCode, line } = report(result);
     console.log(line);
     if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${line.replace(/^::\w+ title=[^:]+::/, '')}\n`);

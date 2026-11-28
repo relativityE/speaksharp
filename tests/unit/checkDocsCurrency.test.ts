@@ -29,7 +29,9 @@ function repo() {
   const publishMain = () => git('update-ref', 'refs/remotes/origin/main', git('rev-parse', 'main'));
   return { dir, git, commit, record, publishMain };
 }
-const measure = (dir: string, event = 'push') => measureCurrency({ cwd: dir, event });
+// `ref` is GITHUB_REF: only a run whose checkout IS main is judged as-is; anything else (a pull request, a merge queue,
+// a manual dispatch on a PR branch) is judged as the squash it would add.
+const measure = (dir: string, ref = 'refs/heads/main') => measureCurrency({ cwd: dir, ref });
 
 describe('release-docs currency CLI on real history', () => {
   it('pins the policy boundaries with literal counts: 0 quiet, 1-4 warn and count down, 5 blocks', () => {
@@ -41,7 +43,7 @@ describe('release-docs currency CLI on real history', () => {
     expect(stalenessVerdict(26).verdict).toBe('block');
   });
 
-  it('measures the checked-out mainline on a push: 0, 1, 4 and 5 commits behind', () => {
+  it('measures the checked-out mainline on main: 0, 1, 4 and 5 commits behind', () => {
     const r = repo();
     const baseline = r.commit('baseline');
     r.record(baseline);
@@ -65,8 +67,11 @@ describe('release-docs currency CLI on real history', () => {
     r.git('checkout', '-q', '-b', 'topic');
     for (const n of [1, 2, 3, 4, 5, 6]) r.commit(`topic ${n}`);
     // 4 behind on main + this PR's one squash = the 5th: blocked BEFORE it lands. Six topic commits do not count.
-    expect(measure(r.dir, 'pull_request')).toMatchObject({ behind: 4, distance: 5, verdict: 'block' });
-    expect(measure(r.dir, 'push')).toMatchObject({ distance: 4, verdict: 'warn' });
+    expect(measure(r.dir, 'refs/pull/7/merge')).toMatchObject({ behind: 4, distance: 5, verdict: 'block' });
+    expect(measure(r.dir, 'refs/heads/main')).toMatchObject({ distance: 4, verdict: 'warn' });
+    // Review of #2000 at bddc7cbd: a manual full-lane dispatch on the PR branch is the same prospective squash.
+    expect(measure(r.dir, 'refs/heads/topic')).toMatchObject({ distance: 5, verdict: 'block' });
+    expect(measure(r.dir, 'refs/heads/gh-readonly-queue/main/pr-7-abc')).toMatchObject({ distance: 5, verdict: 'block' });
   });
 
   it('a docs refresh PR recording the live tip passes with one warning (its own squash), however long its branch', () => {
@@ -77,8 +82,8 @@ describe('release-docs currency CLI on real history', () => {
     r.git('checkout', '-q', '-b', 'refresh');
     r.record(tip);
     for (const n of [1, 2, 3]) r.commit(`refresh ${n}`);
-    expect(measure(r.dir, 'pull_request')).toMatchObject({ behind: 0, distance: 1, verdict: 'warn', remaining: 3 });
-    expect(report(measure(r.dir, 'pull_request')).line).toMatch(/^::warning title=Stale release docs::.*1 commit once this change lands.*warning 1 of 4; 3 left/);
+    expect(measure(r.dir, 'refs/pull/7/merge')).toMatchObject({ behind: 0, distance: 1, verdict: 'warn', remaining: 3 });
+    expect(report(measure(r.dir, 'refs/pull/7/merge')).line).toMatch(/^::warning title=Stale release docs::.*1 commit once this change lands.*warning 1 of 4; 3 left/);
   });
 
   it('fails closed: a baseline that is not a commit, not an ancestor, or unmeasurable without origin/main', () => {
