@@ -1,9 +1,10 @@
  // @vitest-environment node
 import { describe, expect, it } from 'vitest';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { resolve } from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { dirname, resolve } from 'node:path';
+import { createRequire } from 'node:module';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { oneCoachingDiagnostic, verifyOneCoachingConsumers } from '../../scripts/rwt-one-coaching-dispatch.mjs';
 
@@ -51,6 +52,46 @@ describe('closed one-coaching diagnostic selector', () => {
       expect(result.status).toBe(1);
       expect(result.stdout).toBe('');
       expect(result.stderr).toContain('ONE_COACHING_DIAGNOSTIC_CONSUMER_DIFFERS');
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+  it('admits only exact runner postimages against an unchanged served ancestor', () => {
+    const require = createRequire(import.meta.url);
+    const binding = require('../../tools/cloud-test/scripts/validate_rwt_release_binding.cjs');
+    const cwd = mkdtempSync(resolve(tmpdir(), 'one-coaching-served-ancestor-'));
+    const git = (...args) => execFileSync('git', ['-c', 'core.hooksPath=/dev/null',
+      '-c', 'commit.gpgsign=false', '-c', 'user.name=Offline fixture', '-c', 'user.email=fixture@example.invalid', ...args],
+    { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    const write = (path, bytes) => {
+      const f = resolve(cwd, path);
+      mkdirSync(dirname(f), { recursive: true });
+      writeFileSync(f, bytes);
+    };
+    const snapshot = (message) => {
+      git('add', '-A');
+      git('commit', '-qm', message);
+      return git('rev-parse', 'HEAD');
+    };
+    try {
+      git('init', '-q');
+      write('frontend/src/example.ts', '// same product');
+      const base = snapshot('served ancestor');
+      const proofPaths = ['scripts/rwt-one-coaching-dispatch.mjs', 'tests/unit/rwtOneCoachingDispatch.test.js',
+        'tests/unit/modelComparisonRunAuthority.test.js'];
+      for (const path of proofPaths) write(path, readFileSync(path));
+      let head = snapshot('tested runner and contracts');
+      const run = () => binding.verify({ ...selection, DIAGNOSTIC_RELEASE: base, GITHUB_SHA: head }, cwd);
+      expect(run()).toMatchObject({ kind: 'rwt-diagnostic-source-compatible-not-release-qualification', changedProofPaths: 3 });
+      for (const path of proofPaths) {
+        write(path, Buffer.concat([readFileSync(path), Buffer.from('\n// unreviewed bytes\n')]));
+        head = snapshot('drifted proof bytes');
+        expect(run).toThrow('DIAGNOSTIC_TEST_SOURCE_PIN_DIFFERS');
+        git('reset', '--hard', 'HEAD^');
+      }
+      write('frontend/src/example.ts', '// changed product');
+      head = snapshot('changed product');
+      expect(run).toThrow('PRODUCT_OR_LIVE_TEST_SOURCE_DIFFERS');
     } finally {
       rmSync(cwd, { recursive: true, force: true });
     }
