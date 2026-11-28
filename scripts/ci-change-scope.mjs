@@ -21,6 +21,9 @@ export const FULL_LANE_PATTERNS = [
     // test sources outside this pattern; those artifacts cannot establish that a
     // candidate contains substantive implementation by themselves.
     /^tools\/cloud-test\/(?:harness-adapter|harness\/bundle\/harness|report|scripts)\/(?!fixtures?\/)(?!.*\/fixtures?\/).*\.(?:cjs|mjs|js|ts|py|sh)$/,
+    // The sealed J3.b marker oracle is executed by the harness. Its exact path is
+    // implementation; sibling modules and generated configuration stay outside.
+    /^tools\/cloud-test\/harness\/draft-adapters\/oracles\/pure\/rwtMarkerObserver\.cjs$/,
     // The nightly AHT suite's executable code (#1864/#1865): its oracles, budget, cleanup and limits modules and
     // the negative-control runner. Narrowed to `.cjs`, the only language those modules use (Sam's review), so a
     // filename-style Python or shell test can't count. Tests (`tests/`, `__tests__/`, `*.test.cjs`, `*.spec.cjs`),
