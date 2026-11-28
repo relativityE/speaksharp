@@ -39,7 +39,7 @@ describe('canary run-owned trial account wiring (#1826)', () => {
     it('the tooling comes from the WORKFLOW source while the product checkout stays on the served release (Codex P1 on 1a572919)', () => {
         const TOOLING = 'Checkout run-owned account tooling (workflow source)';
         const product = steps.find((s) => s.name === 'Checkout code');
-        expect(product.with.ref).toBe('${{ needs.release-binding.outputs.release_sha }}');
+        expect(product.with.ref).toBe('${{ needs.migration-readiness.outputs.release_sha }}');
         const tooling = step(TOOLING);
         expect(tooling.with).toMatchObject({ ref: '${{ github.sha }}', path: '.canary-tooling', 'persist-credentials': false, 'sparse-checkout-cone-mode': false });
         expect(tooling.with['sparse-checkout'].trim().split('\n').map((l) => l.trim())).toEqual(['scripts/canary-run-owned.ts', 'scripts/lib', 'tests/live/helpers']);
@@ -54,10 +54,12 @@ describe('canary run-owned trial account wiring (#1826)', () => {
         // Nothing else in the job can create: the only step running `setup` is the gated one.
         expect(steps.filter((s) => String(s.run ?? '').includes('canary-run-owned.ts setup')).map((s) => s.name)).toEqual([CREATE]);
     });
-    it('with the gate off, the active-trial lane runs exactly main\'s pre-#1826 read-only steps (only their `if` gains the OFF clause)', () => {
+    it('with the gate off, the active-trial lane runs exactly main\'s pre-#1826 read-only steps (only their `if` and binding source change)', () => {
         for (const name of [LEGACY_PROVISION, LEGACY_SMOKE]) expect(step(name).if).toBe(`matrix.lane == 'active-trial' && ${OFF}`);
         const raw = readFileSync('.github/workflows/canary.yml', 'utf8');
-        const legacy = MAIN_LEGACY_ACTIVE_TRIAL_STEPS;
+        const legacy = MAIN_LEGACY_ACTIVE_TRIAL_STEPS.replace(
+            'needs.release-binding.outputs.release_sha', 'needs.migration-readiness.outputs.release_sha',
+        );
         expect(raw).toContain(legacy.replaceAll("if: matrix.lane == 'active-trial'\n", `if: matrix.lane == 'active-trial' && ${OFF}\n`));
         expect(step(LEGACY_PROVISION).env).not.toHaveProperty('SUPABASE_SERVICE_ROLE_KEY');
     });
