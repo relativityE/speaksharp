@@ -150,7 +150,7 @@ describe('canary terminal-state — executed bash (summary / failure / migration
     const summaryPath = join(dir, 'summary.md');
     writeFileSync(scriptPath, script);
     writeFileSync(summaryPath, '');
-    const res = spawnSync('bash', [scriptPath], { env: { ...process.env, BINDING_RESULT: 'success', GITHUB_STEP_SUMMARY: summaryPath, ...env }, encoding: 'utf8' });
+    const res = spawnSync('bash', [scriptPath], { env: { ...process.env, BINDING_RESULT: 'success', BOUND_RELEASE_SHA: 'a'.repeat(40), GITHUB_STEP_SUMMARY: summaryPath, ...env }, encoding: 'utf8' });
     return { code: res.status, out: (res.stdout ?? '') + (res.stderr ?? ''), summary: readFileSync(summaryPath, 'utf8') };
   };
   const READY = { READINESS_RESULT: 'success', MIGRATION_READY: 'true' };
@@ -171,7 +171,7 @@ describe('canary terminal-state — executed bash (summary / failure / migration
     ['served-not-on-main', { OBSERVED_SHA: 'b'.repeat(40) },
       new RegExp(`production serves ${'b'.repeat(40)}, which GitHub could not confirm is a commit on main`), /only a release of a commit on main/],
     ['production-unreadable', {}, /could not be read/, /production site is up/],
-    ['', {}, /did not report a reason/, /release-binding job log/],
+    ['', {}, /did not report a reason/, /read-only runtime migration readiness job log/],
   ])('binding HOLD reason %j is named in the summary and the error, and still fails', (reason, extra, why, todo) => {
     const r = runTerminal({ ...READY, BINDING_RESULT: 'failure', BINDING_REASON: reason, PRODUCT_LANES_RESULT: 'success', ...extra });
     expect(r.code).toBe(1);
@@ -179,6 +179,13 @@ describe('canary terminal-state — executed bash (summary / failure / migration
     expect(r.summary).toMatch(todo);
     expect(r.out).toMatch(/::error::CANARY HELD/);
     expect(r.out).toMatch(why);
+    expect(r.summary).toContain('NO product qualification ran');
+    expect(r.summary).not.toContain('Canary qualification passed');
+  });
+
+  it.each(['', 'not-a-commit'])('a successful discovery step with unusable SHA %j cannot qualify', (sha) => {
+    const r = runTerminal({ ...READY, BOUND_RELEASE_SHA: sha, PRODUCT_LANES_RESULT: 'success' });
+    expect(r.code).toBe(1);
     expect(r.summary).toContain('NO product qualification ran');
     expect(r.summary).not.toContain('Canary qualification passed');
   });
