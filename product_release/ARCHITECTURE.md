@@ -73,6 +73,13 @@ Each capability has exactly one owning component, so behavior cannot silently di
 - RLS is the per-user isolation boundary on all user tables; new tables ship RLS-enabled (deny-all where only the service role should write).
 - Vendor secrets (Stripe, service-role) live only in Edge Functions / Supabase / CI and MUST NOT be exposed to frontend code.
 
+**Focus Points meaning matcher (#1995).** An on-device natural-language-inference model (`nli-deberta-v3-xsmall`, self-hosted
+under `frontend/public/models/`, every file pinned in `meaningAssetPins.json`) runs in a Web Worker after Stop. It is fetched only
+after the user's explicit opt-in, verified against the pins, and cached; it never calls a server and the transcript never leaves the
+device. The post-Stop verdict uses it only when it is already loaded and finishes within a bounded time; otherwise the keyword
+verdict is saved. A worker still busy at that deadline is retired and reloaded from the cache only, never re-downloaded.
+Flag: `VITE_FOCUS_MEANING_MATCHER_ENABLED` (default off).
+
 ## 5. Transcript & audio storage & retention boundaries
 
 - **Private STT audio never leaves the browser.** Private transcription runs on-device (Transformers.js, same-origin worker/model assets); raw audio is not uploaded.

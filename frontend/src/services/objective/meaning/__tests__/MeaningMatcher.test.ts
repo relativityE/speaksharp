@@ -123,6 +123,51 @@ describe('MeaningMatcher', () => {
         expect(worker.sent.filter((m) => m.type === 'nli').length).toBe(asked);
     });
 
+    it('worker timeout recovery: a question still unanswered at the deadline retires that worker and reloads from cache only', async () => {
+        const workers: FakeMeaningWorker[] = [];
+        const matcher = new MeaningMatcher({ createWorker: () => { const w = createFakeMeaningWorker(); workers.push(w); return w; }, store: memoryStore(), origin: 'https://app.test' });
+        const loading = matcher.ensureLoaded();
+        workers[0].emit({ id: workers[0].last('load').id, type: 'loaded', loadTimeMs: 1 });
+        await loading;
+        vi.useFakeTimers();
+        const first = matcher.match(['Launch in June'], [{ text: 'We launch in June.', startSec: 4 }], { timeoutMs: 3000 });
+        await vi.advanceTimersByTimeAsync(3001);
+        expect(await first).toBeNull();
+        // The busy worker is retired, not left "ready" behind a queue of abandoned questions.
+        expect(workers[0].terminate).toHaveBeenCalled();
+        expect(matcher.isReady()).toBe(false);
+        // A fresh worker reloads from the cache only (never a new download), and the next take uses it.
+        expect(workers).toHaveLength(2);
+        expect(workers[1].last('load').mode).toBe('cache-only');
+        workers[1].emit({ id: workers[1].last('load').id, type: 'loaded', loadTimeMs: 1 });
+        await vi.advanceTimersByTimeAsync(1);
+        expect(matcher.isReady()).toBe(true);
+        const second = matcher.match(['Launch in June'], [{ text: 'We launch in June.', startSec: 4 }], { timeoutMs: 3000 });
+        for (let i = 0; i < 20; i++) {
+            await vi.advanceTimersByTimeAsync(0);
+            const pending = workers[1].sent.filter((m) => m.type === 'nli').slice(i, i + 1)[0];
+            if (!pending) break;
+            workers[1].emit({ id: pending.id, type: 'nli-result', entail: 0.9, contradict: 0.01 });
+        }
+        expect((await second)?.[0].status).toBe('covered');
+        // A late answer from the retired worker changes nothing.
+        expect(() => workers[0].emit({ id: 1, type: 'nli-result', entail: 0.9, contradict: 0.01 })).not.toThrow();
+    });
+
+    it('CONTROL: a run that finishes in time keeps its worker', async () => {
+        const { matcher, worker } = await readyMatcher();
+        const result = matcher.match(['Launch in June'], [{ text: 'We launch in June.', startSec: 4 }], { timeoutMs: 3000 });
+        for (let i = 0; i < 20; i++) {
+            await flush();
+            const pending = worker.sent.filter((m) => m.type === 'nli').slice(i, i + 1)[0];
+            if (!pending) break;
+            worker.emit({ id: pending.id, type: 'nli-result', entail: 0.9, contradict: 0.01 });
+        }
+        await result;
+        expect(worker.terminate).not.toHaveBeenCalled();
+        expect(matcher.isReady()).toBe(true);
+    });
+
     it('match() resolves null when the worker reports an error', async () => {
         const { matcher, worker } = await readyMatcher();
         const result = matcher.match(['Launch in June'], [{ text: 'We launch in June.', startSec: 4 }], { timeoutMs: 3000 });
