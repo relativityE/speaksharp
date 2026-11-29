@@ -590,7 +590,7 @@ test.describe('RWT — Open Mic first session @live', () => {
                 receipt.row('signup', 'PASS', 'fresh account created through the real form; UID, email and profile verified', { signupMs: account.signupMs });
                 // J1.a (Sam on run 45014809858): the receipt establishes the 30-day trial itself, not only that Start was allowed.
                 await trialGrantRow(receipt, admin as never, capturedUid, signupStartedAt);
-                claimed = await markRunOwnedAccountCanary(admin as never, capturedUid, createdEmail);
+                claimed = await markRunOwnedAccountCanary(admin as never, capturedUid, createdEmail, { syntheticFixture: fixture.entry.kind === 'synthetic' });
                 receipt.meta.canaryClaim = claimed;
                 const { signinMs } = await account.signOutAndSignIn();
                 await canaryClaimRow(page, receipt, claimed);
@@ -808,14 +808,17 @@ test.describe('RWT — Open Mic first session @live', () => {
                 openMicCoachingRenderedRow(receipt, { state, coaching, take, parent: coachingParent, rendered, ui, firstSave, coachingMs });
                 // PO 2026-11-29 ("i need the same data for j1.b"): capture this first take's evaluation packet NOW (its transcript
                 // expires when a later take saves), judged advisory-only after the timing-sensitive steps. Never a receipt row.
-                if (openMicReviewRubric && admin && persistedId) {
+                // Review of #2015 (privacy): exact-text review packets only for the checksum-verified SYNTHETIC fixture.
+                if (openMicReviewRubric && fixture.entry.kind === 'synthetic' && admin && persistedId) {
                     // Bounded and aborted (Sam on 343a8696); an unavailable transcript keeps the phrases and provenance (advisory HOLD).
                     // PR 2: a take with NO answer still leaves its packet (inputs, attempts, timing, "no output" with why).
                     const { transcript, status: transcriptStatus } = await readTakeTranscript(admin as never, persistedId, capturedUid);
                     const provenance = exchangeProvenance(takeExchanges, take);
-                    const review = await readReviewEvidence(admin as never, { userId: capturedUid, sessionId: persistedId, product: 'open_mic', runId: evidenceRunId(), provenance });
-                    openMicReview = { well: rendered ? shownWell : '', next: rendered ? shownNext : '', transcript, transcriptStatus, provenance, review,
+                    openMicReview = { well: rendered ? shownWell : '', next: rendered ? shownNext : '', transcript, transcriptStatus, provenance, review: null,
                         noOutputReason: rendered ? null : take.unique ? (take.evidence.reason ?? `http_${take.evidence.httpStatus ?? 'unknown'}`) : `review_state_${state}` };
+                    // Base packet first (review of #2015); the enrichment below can only add to it.
+                    writeOpenMicReview(openMicReviewRubric, openMicReview, 'base');
+                    openMicReview = { ...openMicReview, review: await readReviewEvidence(admin as never, { userId: capturedUid, sessionId: persistedId, product: 'open_mic', runId: evidenceRunId(), provenance }) };
                     // The input and output are written NOW, before the advisory take (finalization overwrites with the judged copy).
                     writeOpenMicReview(openMicReviewRubric, openMicReview, 'base');
                 }

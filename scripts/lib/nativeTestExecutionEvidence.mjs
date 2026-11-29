@@ -599,8 +599,8 @@ const coachingAdapterProfiles=coachingRecheckProfiles.map(item=>{
 // PO 2026-11-29 PR 2: provider-neutral review evidence (guard decision + pre-guard digest; run-bound evidence write) adds
 // reviewEvidence.ts to the closure and changes the handler, its test and the coaching golden. Native permissions unchanged.
 const coachingEvidenceProfiles=coachingAdapterProfiles.map(item=>({id:item.id,files:{...item.files,
-  'backend/supabase/functions/get-ai-suggestions/index.ts':'ed0df27630fcfaa711c96c3596e75442f4bbed97b7c8ee665685057648f5258a',
-  [coachingTest]:'c38be5e0d5e4f3be296c38257a3db6457d59a99b893448d37497024ce6ca46c5',
+  'backend/supabase/functions/get-ai-suggestions/index.ts':'6dc7a9b74523ec1e7071dccdb4d27def49affc82b9e7354cd40ca475fa1a1ee7',
+  [coachingTest]:'592f1b4d6f2f1da500cda3826349b408c4f8ef696611147e2e1fbb39c193240c',
   'backend/supabase/functions/get-ai-suggestions/reviewEvidence.ts':'eb505e4ecaa63b555656c65b70c84cde889a164fe59bd1f8d2740d5501c92437',
   'backend/supabase/functions/get-ai-suggestions/__golden__/coaching-wire.json':'6c39d38d5c5f7f0c6b11dc95e35300d71072eb2694acc5643301682b5fc4c8ee',
   // The readback names the serving provider (registry) and the response bound to that selection.

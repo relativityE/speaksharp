@@ -26,6 +26,8 @@ const AFTER_D2 = [
     '20261127210000_objective_evidence_partial_coverage.sql',
     // #1643 completion qualification (single use): account-completion coverage/grant only; no sessions, attempt or coaching object.
     '20261128220000_account_completion_qualification_single_use.sql',
+    // PR 2: service-role-only synthetic review evidence table; no sessions trigger, attempt column or coaching object changes.
+    '20261129190000_coaching_review_evidence.sql',
 ];
 
 /** Only what Supabase provides outside the migrations (verbatim from the trial current-chain suite). */

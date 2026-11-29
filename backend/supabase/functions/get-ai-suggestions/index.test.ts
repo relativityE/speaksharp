@@ -3385,7 +3385,7 @@ Deno.test('PR 2 review evidence: an authorized synthetic run records the model\'
   const sha = async (pair: { what_worked: string; what_to_try_next: string }) => [...new Uint8Array(await crypto.subtle.digest('SHA-256',
     new TextEncoder().encode(JSON.stringify({ what_worked: pair.what_worked, what_to_try_next: pair.what_to_try_next }))))]
     .map((b) => b.toString(16).padStart(2, '0')).join('');
-  const run = async (meta: Record<string, unknown> | undefined, store: 'ok' | 'error' | 'throw' | 'hang', focus = true) => {
+  const run = async (meta: Record<string, unknown> | undefined, store: 'ok' | 'error' | 'throw' | 'hang', focus = true, persistFails = false) => {
     resetProvider();
     geminiText = OMISSION;
     const mock = mockSupabase(focus ? { session: focusSession(), focus: GOLDEN_FOCUS } : { session: savedSession() });
@@ -3401,6 +3401,8 @@ Deno.test('PR 2 review evidence: an authorized synthetic run records the model\'
       return { ...c,
         rpc: (name: string, args?: Record<string, unknown>) => {
           if (name === 'purge_expired_coaching_review_evidence_v1') { calls.push('purge'); return settle({ error: null }); }
+          if (persistFails && name === 'persist_account_coaching_with_consent_v1') { calls.push('persist'); return Promise.resolve({ data: null, error: { code: '08006' } }); }
+          if (name === 'persist_account_coaching_with_consent_v1') calls.push('persist');
           return c.rpc(name, args);
         },
         from: (table: string) => table === 'coaching_review_evidence'
@@ -3422,7 +3424,7 @@ Deno.test('PR 2 review evidence: an authorized synthetic run records the model\'
   await t.step('authorized run: the guard-rewritten original is recorded, bound to owner, take, request and run', async () => {
     const r = await run(authorized, 'ok');
     assertEquals(r.status, 200);
-    assertEquals(r.calls, ['purge', 'insert'], 'expired rows are purged before the write');
+    assertEquals(r.calls, ['purge', 'insert', 'persist'], 'expired rows are purged, then the evidence is written, then the answer is saved');
     assertEquals(r.inserts.length, 1);
     const row = r.inserts[0];
     assertEquals([row.user_id, row.session_id, row.run_id, row.provider, row.guard_decision],
@@ -3441,7 +3443,7 @@ Deno.test('PR 2 review evidence: an authorized synthetic run records the model\'
   await t.step('controls: an ordinary account, a canary claim without a run, or a malformed run records nothing', async () => {
     for (const meta of [undefined, { canary: true }, { rwt_evidence_run: '46282594793-1' }, { canary: true, rwt_evidence_run: 'run A' }, { canary: 'true', rwt_evidence_run: '46282594793-1' }]) {
       const r = await run(meta, 'ok');
-      assertEquals([r.status, r.inserts.length, r.calls.length], [200, 0, 0], JSON.stringify(meta ?? null));
+      assertEquals([r.status, r.inserts.length, r.calls.filter((c) => c !== 'persist').length], [200, 0, 0], JSON.stringify(meta ?? null));
       assertEquals(r.body.diagnostics.guard_decision, 'replaced_omission_claim', 'the content-free decision is still reported');
     }
   });
@@ -3455,6 +3457,22 @@ Deno.test('PR 2 review evidence: an authorized synthetic run records the model\'
       const outcome = store === 'hang' ? 'timeout' : 'failed';
       assertEquals(r.logged.filter((l) => l.startsWith('AI_COACHING_REVIEW_EVIDENCE')), [`AI_COACHING_REVIEW_EVIDENCE {"outcome":"${outcome}"}`], store);
     }
+  });
+
+  await t.step('review of #2015: a provider answer that then FAILS to save still leaves its evidence; the diagnostic says it answered', async () => {
+    const r = await run(authorized, 'ok', true, true);
+    assertEquals(r.status, 503);
+    assertEquals(r.calls, ['purge', 'insert', 'persist'], 'the evidence is written before the save');
+    assertEquals(r.inserts[0]?.pre_guard, { what_worked: original.what_worked, what_to_try_next: original.what_to_try_next });
+    assertEquals([r.body.diagnostics.reason, r.body.diagnostics.pre_guard_sha256], ['persist_failed', await sha(original)]);
+    // Control: no provider answer at all (503 from the provider) — no digest, no evidence.
+    resetProvider();
+    fetchStatusQueue = [503, 503, 503];
+    providerErrorBody = JSON.stringify({ error: { status: 'UNAVAILABLE' } });
+    const mock = mockSupabase({ session: focusSession(), focus: GOLDEN_FOCUS });
+    const res = await handler(request({ sessionId: 'session-a', product: 'focus_points', accepted_coaching_versions: CAPABLE_CLIENT }), mock.create);
+    const body = await res.json();
+    assertEquals([res.status, body.diagnostics.pre_guard_sha256, body.diagnostics.guard_decision], [502, null, null]);
   });
 
   await t.step('Open Mic: the guard does not apply; the decision says so and the original is the shown pair', async () => {

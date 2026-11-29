@@ -10,7 +10,7 @@ import { describe, expect, it } from 'vitest';
 import {
     FOCUS_COACHING_HELPS_ROW, FOCUS_COACHING_OPEN_POINT_ROW, coachingReviewRecord, coachingRubricFor, discoverMeaningWorkerUrl,
     focusCoachingJudgeRows, judgeFocusCoaching, judgeQuestions, meaningModelPins, phraseGrounding, scoreWithServedMeaningModel, unsupportedDetailCount, writeCoachingReview,
-    OPEN_MIC_REVIEW_ROW, OPEN_MIC_REVIEW_RUBRICS, TRANSCRIPT_READ_MS, evidenceRunId, exchangeProvenance, readReviewEvidence, groundingQuestions, openMicAdvisoryRows, openMicReviewRubricFor, readTakeTranscript,
+    OPEN_MIC_REVIEW_ROW, OPEN_MIC_REVIEW_RUBRICS, TRANSCRIPT_READ_MS, canonicalPairSha256, evidenceRunId, exchangeProvenance, readReviewEvidence, groundingQuestions, openMicAdvisoryRows, openMicReviewRubricFor, readTakeTranscript,
     type FocusCoachingJudgeInput, type NliQuestion, type NliScore,
 } from '../live/helpers/rwtCoachingJudge';
 import { meaningModelResponsePins, meaningModelScope } from '../../frontend/src/services/objective/meaning/meaningAssetPins';
@@ -243,7 +243,9 @@ describe('wiring: the journey records the pair and judges it after the timing-se
         const fn = journey.slice(journey.indexOf('export async function focusCoachingRows('));
         expect(fn).toContain('const { transcript, status: transcriptStatus } = await readTakeTranscript(admin as never, sessionId, uid);');
         expect(fn).not.toContain(".select('transcript')");
-        expect(fn).toContain('request.coachingJudge.record({ well, next, labels: request.openPoints.labels, statuses: request.openPoints.statuses, omission: omission.status, transcript, transcriptStatus, provenance, review });');
+        expect(fn).toContain('const judgeInput = { well, next, labels: request.openPoints.labels, statuses: request.openPoints.statuses, omission: omission.status, transcript, transcriptStatus, provenance };');
+        expect(fn).toContain('request.coachingJudge.record(judgeInput);');
+        expect(fn).toContain('request.coachingJudge.record({ ...judgeInput, review });');
         expect(fn).toContain("const review = await readReviewEvidence(admin as never, { userId: uid, sessionId, product: 'focus_points', runId: evidenceRunId(), provenance });");
         // PR 2: a take with no answer still records its failure packet, before any no-answer return.
         const failure = fn.indexOf('if (!two && request.coachingJudge) {');
@@ -388,7 +390,7 @@ describe('J1.b evaluation packet (PO 2026-11-29: "i need the same data for j1.b"
     });
     it('wiring: J1.b captures the first take\'s packet at the coaching row and judges it in finalization; no receipt row is written', () => {
         const spec = readFileSync(path.resolve(__dirname, '../live/rwt-open-mic-first-session.live.spec.ts'), 'utf8');
-        const capture = spec.indexOf("openMicReview = { well: rendered ? shownWell : '', next: rendered ? shownNext : '', transcript, transcriptStatus, provenance, review,");
+        const capture = spec.indexOf("openMicReview = { well: rendered ? shownWell : '', next: rendered ? shownNext : '', transcript, transcriptStatus, provenance, review: null,");
         expect(capture).toBeGreaterThan(spec.indexOf('openMicCoachingRenderedRow(receipt, {'));
         // Bounded read before; the base packet (input and output) written right after, before any advisory evaluation.
         expect(spec.lastIndexOf('await readTakeTranscript(admin as never, persistedId, capturedUid);', capture)).toBeGreaterThan(spec.indexOf('openMicCoachingRenderedRow(receipt, {'));
@@ -417,12 +419,13 @@ describe('PR 2 review evidence: exact inputs only when the prompt digest matches
     const REQ = '0f8fad5b-d9cb-469f-a165-70867728950e';
     const row = { id: SID, user_id: UID, product: 'open_mic', transcript: 'We shipped the pilot on Friday.', transcript_state: 'available', total_words: 6,
         wpm: 140, filler_counts: { um: 1 }, filler_words: null, next_action_signal: null };
-    const admin = (opts: { session?: Record<string, unknown> | null; rpc?: () => PromiseLike<{ data: unknown; error: unknown }> } = {}) => ({
+    const PAIR_SHA = canonicalPairSha256({ well: 'Orig well', next: 'Orig next' });
+    const admin = (opts: { session?: Record<string, unknown> | null; rpc?: () => PromiseLike<{ data: unknown; error: unknown }>; text?: string } = {}) => ({
         from: () => ({ select: () => ({ eq: () => ({ eq: () => ({ maybeSingle: () => Promise.resolve({ data: opts.session === undefined ? row : opts.session, error: null }) }) }) }) }),
         rpc: (name: string, args: Record<string, unknown>) => {
             expect(name).toBe('read_coaching_review_evidence_v1');
             expect(args).toEqual({ p_user_id: UID, p_session_id: SID, p_run_id: '46282594793-1' });
-            return opts.rpc ? opts.rpc() : Promise.resolve({ data: [{ request_id: REQ, pre_guard: { what_worked: 'Orig well', what_to_try_next: 'Orig next' }, pre_guard_sha256: 'b'.repeat(64) }], error: null });
+            return opts.rpc ? opts.rpc() : Promise.resolve({ data: [{ request_id: REQ, pre_guard: { what_worked: opts.text ?? 'Orig well', what_to_try_next: 'Orig next' }, pre_guard_sha256: PAIR_SHA }], error: null });
         },
     });
     const digest = recomputeCoachingPromptSha256({ sessionId: SID, userId: UID, product: 'open_mic', transcript: row.transcript,
@@ -430,13 +433,18 @@ describe('PR 2 review evidence: exact inputs only when the prompt digest matches
         promptContext: { transcriptState: 'available', focusContext: { kind: 'none' } } } as never);
     const prov = (over: Record<string, unknown> = {}) => ({ requestProduct: 'open_mic', httpStatus: 200, configuredModel: 'm', observedModel: 'm',
         promptSha256: digest, attempts: '1 none/200/1ms', answerSource: 'fresh' as const, provider: 'claude_double', requestId: REQ,
-        guardDecision: 'not_applicable' as const, preGuardSha256: 'b'.repeat(64), ...over });
+        guardDecision: 'not_applicable' as const, preGuardSha256: PAIR_SHA, ...over });
     const take = (over: Record<string, unknown> = {}) => ({ userId: UID, sessionId: SID, product: 'open_mic' as const, runId: '46282594793-1', provenance: prov(), ...over });
 
     it('exact inputs + the model\'s own pair for this run and request', async () => {
         expect(digest).toMatch(/^[0-9a-f]{64}$/);
         const ev = await readReviewEvidence(admin() as never, take() as never);
-        expect(ev).toMatchObject({ promptInputsStatus: 'exact', recomputedPromptSha256: digest, preGuard: { well: 'Orig well', next: 'Orig next' }, preGuardStatus: 'read' });
+        expect(ev).toMatchObject({ promptInputsStatus: 'exact', recomputedPromptSha256: digest, preGuard: { well: 'Orig well', next: 'Orig next' }, preGuardStatus: 'read', providerAnswered: true });
+        // Review of #2015: altered text under an unchanged digest field is refused (the text itself is hashed).
+        const altered = await readReviewEvidence(admin({ text: 'Altered well' }) as never, take() as never);
+        expect([altered.preGuard, altered.preGuardStatus]).toEqual([null, 'digest_mismatch']);
+        // No provider answer at all: no digest in the diagnostic.
+        expect((await readReviewEvidence(admin() as never, take({ provenance: prov({ preGuardSha256: null }) }) as never)).providerAnswered).toBe(false);
         expect(ev.promptInputs?.transcript).toBe(row.transcript);
     });
     it('controls: tampered inputs are unverified; expired inputs say so; another request, a wrong digest, no run, an error or a stall never yield text', async () => {
@@ -466,5 +474,49 @@ describe('PR 2 review evidence: exact inputs only when the prompt digest matches
         const shown = coachingReviewRecord({ suite: 's', release: 'r', fixture: 'f', rubric: OPEN_MIC_REVIEW_RUBRICS.open_mic_tts,
             input: { well: 'w', next: 'n', labels: [], statuses: [], omission: 'PASS', transcript: 't' }, questions: [], scores: null, rows: [] });
         expect(shown.output).toEqual({ shown: true });
+    });
+});
+
+describe('review of #2015 (privacy): exact-text evidence only for a checksum-verified synthetic fixture', () => {
+    const live = (f: string) => readFileSync(path.resolve(__dirname, '..', f), 'utf8');
+    it('the evidence claim is issued only for a synthetic fixture; plain canary telemetry is unchanged', async () => {
+        const { markRunOwnedAccountCanary } = await import('../live/helpers/rwtJourney');
+        const saved = { ack: process.env.RWT_CANARY_CLAIM_ACK, id: process.env.GITHUB_RUN_ID, attempt: process.env.GITHUB_RUN_ATTEMPT };
+        Object.assign(process.env, { RWT_CANARY_CLAIM_ACK: 'RWT-CANARY-CLAIM-RUN-OWNED', GITHUB_RUN_ID: '46282594793', GITHUB_RUN_ATTEMPT: '1' });
+        try {
+            const calls: unknown[] = [];
+            const admin = { auth: { admin: {
+                getUserById: async () => ({ data: { user: { email: 'rwt-x@example.test' } }, error: null }),
+                updateUserById: async (_id: string, attrs: unknown) => { calls.push(attrs); return { error: null }; } } } };
+            const prefix = (await import('../live/helpers/rwtJourney')).RWT_ACCOUNT_PREFIX;
+            const email = `${prefix}x@example.test`;
+            admin.auth.admin.getUserById = async () => ({ data: { user: { email } }, error: null });
+            await markRunOwnedAccountCanary(admin as never, 'uid', email, { syntheticFixture: true });
+            await markRunOwnedAccountCanary(admin as never, 'uid', email, { syntheticFixture: false });
+            await markRunOwnedAccountCanary(admin as never, 'uid', email);
+            expect(calls).toEqual([{ app_metadata: { canary: true, rwt_evidence_run: '46282594793-1' } },
+                { app_metadata: { canary: true } }, { app_metadata: { canary: true } }]);
+        } finally {
+            for (const [k, v] of [['RWT_CANARY_CLAIM_ACK', saved.ack], ['GITHUB_RUN_ID', saved.id], ['GITHUB_RUN_ATTEMPT', saved.attempt]] as const) {
+                if (v === undefined) delete process.env[k]; else process.env[k] = v;
+            }
+        }
+    });
+    it('J1.b and J3.b gate the packet and the claim on the loaded fixture kind (a valid human fixture makes neither)', () => {
+        const spec = live('live/rwt-open-mic-first-session.live.spec.ts');
+        expect(spec).toContain("if (openMicReviewRubric && fixture.entry.kind === 'synthetic' && admin && persistedId) {");
+        expect(spec).toContain("markRunOwnedAccountCanary(admin as never, capturedUid, createdEmail, { syntheticFixture: fixture.entry.kind === 'synthetic' });");
+        const focus = live('live/helpers/rwtFocusPointsJourney.ts');
+        expect(focus).toContain("const coachingRubric = fixture.entry.kind === 'synthetic' ? coachingRubricFor(fixtureKey) : null;");
+        expect(focus).toContain("{ syntheticFixture: fixture.entry.kind === 'synthetic' }");
+        // Every other caller issues plain canary only.
+        for (const f of ['live/rwt-feedback-association-boundaries.live.spec.ts', 'live/rwt-pending-start-navigation.live.spec.ts', 'live/helpers/rwtDisposableAccount.ts']) {
+            expect(live(f)).not.toMatch(/markRunOwnedAccountCanary\([^)]*syntheticFixture/);
+        }
+        // Base packet before enrichment, on both paths.
+        const journey = live('live/helpers/rwtJourney.ts');
+        expect(journey.indexOf('request.coachingJudge.record(judgeInput);')).toBeLessThan(journey.indexOf("const review = await readReviewEvidence(admin as never, { userId: uid, sessionId, product: 'focus_points'"));
+        expect(journey.indexOf('request.coachingJudge.record(failedInput);')).toBeGreaterThan(-1);
+        expect(spec.indexOf("writeOpenMicReview(openMicReviewRubric, openMicReview, 'base');")).toBeLessThan(spec.indexOf("review: await readReviewEvidence(admin as never, { userId: capturedUid"));
     });
 });

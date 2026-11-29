@@ -22,6 +22,7 @@
  * Content-free receipt: rows carry only closed verdicts, the rubric version, criterion ids and scores. The exact input and
  * output go only to the short-lived review artifact (synthetic fixture only; GitHub artifact access follows repository access).
  */
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -176,39 +177,64 @@ export interface ReviewEvidence {
     recomputedPromptSha256: string | null;
     preGuard: { well: string; next: string } | null;
     preGuardStatus: 'read' | 'none' | 'digest_mismatch' | 'not_authorized' | 'error';
+    /** Review of #2015: did the provider return an answer at all (its digest is in the diagnostic), shown or not. */
+    providerAnswered: boolean;
 }
 type ReviewEvidenceAdmin = Parameters<typeof readSavedPromptObservation>[0] & {
-    rpc: (name: 'read_coaching_review_evidence_v1', args: { p_user_id: string; p_session_id: string; p_run_id: string }) => PromiseLike<{ data: unknown; error: unknown }>;
+    rpc: (name: 'read_coaching_review_evidence_v1', args: { p_user_id: string; p_session_id: string; p_run_id: string })
+        => PromiseLike<{ data: unknown; error: unknown }> & { abortSignal?: (s: AbortSignal) => PromiseLike<{ data: unknown; error: unknown }> };
 };
+/** ONE deadline for all enrichment reads (review of #2015): the base packet is already written before this runs. */
 export const REVIEW_EVIDENCE_READ_MS = 5_000;
+/** The canonical pair digest the Edge computes (`reviewEvidence.ts` pairSha256): JSON of the two phrases in fixed order. */
+export function canonicalPairSha256(pair: { well: string; next: string }): string {
+    return createHash('sha256').update(JSON.stringify({ what_worked: pair.well, what_to_try_next: pair.next })).digest('hex');
+}
 export async function readReviewEvidence(admin: ReviewEvidenceAdmin, take: {
     userId: string; sessionId: string; product: 'open_mic' | 'focus_points'; runId: string | null; provenance: CoachingProvenance | null;
 }, ms = REVIEW_EVIDENCE_READ_MS): Promise<ReviewEvidence> {
-    const bounded = <T>(work: PromiseLike<T>, fallback: T) => Promise.race([Promise.resolve(work).catch(() => fallback),
-        new Promise<T>((done) => setTimeout(() => done(fallback), ms))]);
-    const observed = await bounded(readSavedPromptObservation(admin, take.userId, take.sessionId, take.product), { state: 'query_error' } as Awaited<ReturnType<typeof readSavedPromptObservation>>);
-    let promptInputs: ReviewEvidence['promptInputs'] = null;
-    let promptInputsStatus: ReviewEvidence['promptInputsStatus'] = observed.state === 'expired' ? 'expired' : 'unavailable';
-    let recomputed: string | null = null;
-    if (observed.state === 'available') {
-        promptInputs = { transcript: observed.saved.transcript, metrics: observed.saved.metrics, promptContext: observed.saved.promptContext };
-        recomputed = recomputeCoachingPromptSha256({ sessionId: take.sessionId, userId: take.userId, product: take.product, ...observed.saved } as never);
-        promptInputsStatus = recomputed !== null && recomputed === take.provenance?.promptSha256 ? 'exact' : 'unverified';
+    const abort = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<'timeout'>((done) => { timer = setTimeout(() => { abort.abort(); done('timeout'); }, ms); });
+    const within = <T>(work: PromiseLike<T>): Promise<T | 'timeout' | 'error'> =>
+        Promise.race([Promise.resolve(work).catch(() => 'error' as const), deadline]);
+    try {
+        const observed = await within(readSavedPromptObservation(admin, take.userId, take.sessionId, take.product, () => !abort.signal.aborted));
+        let promptInputs: ReviewEvidence['promptInputs'] = null;
+        let promptInputsStatus: ReviewEvidence['promptInputsStatus'] = 'unavailable';
+        let recomputed: string | null = null;
+        if (observed !== 'timeout' && observed !== 'error') {
+            if (observed.state === 'expired') promptInputsStatus = 'expired';
+            if (observed.state === 'available') {
+                promptInputs = { transcript: observed.saved.transcript, metrics: observed.saved.metrics, promptContext: observed.saved.promptContext };
+                recomputed = recomputeCoachingPromptSha256({ sessionId: take.sessionId, userId: take.userId, product: take.product, ...observed.saved } as never);
+                promptInputsStatus = recomputed !== null && recomputed === take.provenance?.promptSha256 ? 'exact' : 'unverified';
+            }
+        }
+        let preGuard: ReviewEvidence['preGuard'] = null;
+        let preGuardStatus: ReviewEvidence['preGuardStatus'] = 'not_authorized';
+        if (take.runId && take.provenance?.requestId) {
+            const query = admin.rpc('read_coaching_review_evidence_v1', { p_user_id: take.userId, p_session_id: take.sessionId, p_run_id: take.runId });
+            const res = await within(typeof query.abortSignal === 'function' ? query.abortSignal(abort.signal) : query);
+            const rows = res !== 'timeout' && res !== 'error' && !res.error && Array.isArray(res.data) ? res.data as Array<Record<string, unknown>> : null;
+            const row = rows?.find((r) => r.request_id === take.provenance?.requestId);
+            const pair = row?.pre_guard as { what_worked?: unknown; what_to_try_next?: unknown } | undefined;
+            if (!rows) preGuardStatus = 'error';
+            else if (!row || typeof pair?.what_worked !== 'string' || typeof pair?.what_to_try_next !== 'string') preGuardStatus = 'none';
+            else {
+                // All three must agree: the stored digest, the request's diagnostic digest, and the digest of the text itself.
+                const text = { well: pair.what_worked, next: pair.what_to_try_next };
+                const digest = canonicalPairSha256(text);
+                if (row.pre_guard_sha256 !== take.provenance?.preGuardSha256 || digest !== take.provenance?.preGuardSha256) preGuardStatus = 'digest_mismatch';
+                else { preGuard = text; preGuardStatus = 'read'; }
+            }
+        }
+        return { promptInputs, promptInputsStatus, recomputedPromptSha256: recomputed, preGuard, preGuardStatus,
+            providerAnswered: typeof take.provenance?.preGuardSha256 === 'string' };
+    } finally {
+        if (timer) clearTimeout(timer);
+        abort.abort();
     }
-    let preGuard: ReviewEvidence['preGuard'] = null;
-    let preGuardStatus: ReviewEvidence['preGuardStatus'] = 'not_authorized';
-    if (take.runId && take.provenance?.requestId) {
-        const res = await bounded(admin.rpc('read_coaching_review_evidence_v1', { p_user_id: take.userId, p_session_id: take.sessionId, p_run_id: take.runId }),
-            { data: null, error: 'timeout' });
-        const rows = !res.error && Array.isArray(res.data) ? res.data as Array<Record<string, unknown>> : null;
-        const row = rows?.find((r) => r.request_id === take.provenance?.requestId);
-        const pair = row?.pre_guard as { what_worked?: unknown; what_to_try_next?: unknown } | undefined;
-        if (!rows) preGuardStatus = 'error';
-        else if (!row || typeof pair?.what_worked !== 'string' || typeof pair?.what_to_try_next !== 'string') preGuardStatus = 'none';
-        else if (row.pre_guard_sha256 !== take.provenance?.preGuardSha256) preGuardStatus = 'digest_mismatch';
-        else { preGuard = { well: pair.what_worked, next: pair.what_to_try_next }; preGuardStatus = 'read'; }
-    }
-    return { promptInputs, promptInputsStatus, recomputedPromptSha256: recomputed, preGuard, preGuardStatus };
 }
 
 /** The authorized run id this job's run-owned account carries (`<GITHUB_RUN_ID>-<GITHUB_RUN_ATTEMPT>`), or null. */

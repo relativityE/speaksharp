@@ -1294,6 +1294,17 @@ export async function handler(
     if (persistEntitlement?.can_start !== true || persistEntitlement?.is_pro !== true) {
       return finish({ error: 'Trial has ended' }, 403);
     }
+    // PR 2: the model's own pair, for an authorized synthetic run's own take only (service role, run-bound, short-lived).
+    // Review of #2015: written BEFORE the save, so a provider answer that then fails to save still leaves its evidence.
+    // Bounded and caught: it can never change this response.
+    const evidenceRun = evidenceRunFor(userData?.user);
+    if (evidenceRun && preGuardPair && preGuardSha256 && guardDecision && observedProviderModel) {
+      const outcome = await recordReviewEvidence(createServiceRoleSupabase() as never, {
+        sessionId, userId, requestId: diagnosticRequestId, runId: evidenceRun, provider: selection.providerId,
+        model: observedProviderModel, guardDecision, preGuard: preGuardPair, preGuardSha256,
+      }, req.signal);
+      console.info('AI_COACHING_REVIEW_EVIDENCE', JSON.stringify({ outcome }));
+    }
     // Persist the coaching value and its provider/quota authority in one service-role transaction.
     // The browser's authenticated client cannot execute this RPC or write the receipt table.
     // A lost commit reply is unknown until the atomic database operation can be reconciled.
@@ -1341,16 +1352,6 @@ export async function handler(
     // Emitted only here, after save verification (Codex r4189408877): a generation that ends in 503 was never served,
     // so it must not enter the served-answer quality measurement.
     console.log('AI coaching quality', JSON.stringify(measureCoachingQuality(savedSuggestions)));
-    // PR 2: the model's own pair, for an authorized synthetic run's own take only (service role, run-bound, short-lived).
-    // Bounded and caught: it can never change this response.
-    const evidenceRun = evidenceRunFor(userData?.user);
-    if (evidenceRun && preGuardPair && preGuardSha256 && guardDecision && observedProviderModel) {
-      const outcome = await recordReviewEvidence(createServiceRoleSupabase() as never, {
-        sessionId, userId, requestId: diagnosticRequestId, runId: evidenceRun, provider: selection.providerId,
-        model: observedProviderModel, guardDecision, preGuard: preGuardPair, preGuardSha256,
-      }, req.signal);
-      console.info('AI_COACHING_REVIEW_EVIDENCE', JSON.stringify({ outcome }));
-    }
     diagnosticPhase = 'complete';
     return finish({ suggestions: forClient(savedSuggestions, focusCapable) }, 200);
 

@@ -274,7 +274,8 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
         coachingJudge?: { record(input: FocusCoachingJudgeInput): void };
     } = { product: null, status: null, requests: 0, acceptedVersions: null, reason: null, reasonRead: null, generations };
     // J3.b (PO 2026-11-29): a fixture with a versioned rubric is judged by the bot from the served meaning model.
-    const coachingRubric = coachingRubricFor(fixtureKey);
+    // Exact-text review packets only for a checksum-verified SYNTHETIC fixture (review of #2015).
+    const coachingRubric = fixture.entry.kind === 'synthetic' ? coachingRubricFor(fixtureKey) : null;
     const judged: { input: FocusCoachingJudgeInput | null; origin: string | null } = { input: null, origin: null };
     if (coachingRubric) {
         coaching.coachingJudge = { record: (input) => {
@@ -567,7 +568,7 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
             owner.uid = account.uid;
             const identity = await runOwnedIdentityFailures(admin as never, owner.uid, owner.email);
             if (identity.length > 0) throw new Error(`FAIL first-visit identity: ${identity.join('; ')}`);
-            claimed = await markRunOwnedAccountCanary(admin as never, owner.uid, owner.email);
+            claimed = await markRunOwnedAccountCanary(admin as never, owner.uid, owner.email, { syntheticFixture: fixture.entry.kind === 'synthetic' });
             receipt.meta.canaryClaim = claimed;
             const { signinMs } = await account.signOutAndSignIn();
             await canaryClaimRow(page, receipt, claimed);
