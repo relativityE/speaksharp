@@ -51,7 +51,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { FINALIZE_SETTLE_MS, FinalizationSteps, OwnedCleanup, aliveReceipt, finalizeOwnedCleanup, JourneyFinalizer, armWatchdog, watchProfileFor } from './helpers/rwtWatchdog';
 import { characterCeilingVerdict, fillerAdviceVerdict } from './helpers/rwtCoachingConsistency';
-import { coachingReviewRecord, exchangeProvenance, openMicAdvisoryRows, openMicReviewRubricFor, writeCoachingReview, type CoachingProvenance } from './helpers/rwtCoachingJudge';
+import { coachingReviewRecord, exchangeProvenance, openMicAdvisoryRows, openMicReviewRubricFor, readTakeTranscript, writeCoachingReview, type CoachingProvenance, type CoachingRubric, type TranscriptReadStatus } from './helpers/rwtCoachingJudge';
 import { transientPrivateDir } from './helpers/rwtTransientFile';
 import { MODEL_COMPARISON_AUTH_KEY } from './helpers/practiceLoopJourney';
 import { canonicalizeForLeakCheck, extractPdfText } from '../helpers/pdfText';
@@ -185,6 +185,16 @@ const normaliseKey = (word: string): string => word.trim().toLowerCase().replace
 const WEBGPU = process.env.RWT_WEBGPU === '1';
 
 const OPEN_MIC_FIXTURE_KEY = 'open_mic_tts';
+type OpenMicReview = { well: string; next: string; transcript: string | null; transcriptStatus: TranscriptReadStatus; provenance: CoachingProvenance };
+/** J1.b's review packet (1-day artifact, synthetic fixture): `base` = input and output only; `judged` adds the lexical advisory take. */
+function writeOpenMicReview(rubric: CoachingRubric, review: OpenMicReview, stage: 'base' | 'judged'): void {
+    const rows = stage === 'judged' ? openMicAdvisoryRows(rubric, review, [], null, 'lexical_only') : [];
+    writeCoachingReview(process.env.RWT_COACHING_REVIEW_DIR, coachingReviewRecord({
+        suite: SUITE, release: expectedReleaseSha() || 'unknown', fixture: OPEN_MIC_FIXTURE_KEY, rubric,
+        input: { well: review.well, next: review.next, labels: [], statuses: [], omission: 'PASS', transcript: review.transcript, transcriptStatus: review.transcriptStatus, provenance: review.provenance },
+        questions: [], scores: null, rows, stage,
+    }), (file, text) => writeFileSync(file, text, { mode: 0o600 }));
+}
 const fixture = loadRwtFixture(OPEN_MIC_FIXTURE_KEY);
 const SUPABASE_URL = process.env.SUPABASE_URL ?? '';
 const SERVICE_ROLE = process.env.SUPABASE_SERVICE_ROLE_KEY ?? '';
@@ -341,7 +351,7 @@ test.describe('RWT — Open Mic first session @live', () => {
         let shownNext = '';
         // J1.b evaluation packet (synthetic fixture only; advisory; to the 1-day review artifact, never the receipt).
         const openMicReviewRubric = openMicReviewRubricFor(OPEN_MIC_FIXTURE_KEY);
-        let openMicReview: { well: string; next: string; transcript: string | null; provenance: CoachingProvenance } | null = null;
+        let openMicReview: OpenMicReview | null = null;
         let savedWell = '';
         let savedNext = '';
         // The Practice-again pass's saved take: the coaching evidence's repeat take.
@@ -507,14 +517,7 @@ test.describe('RWT — Open Mic first session @live', () => {
             // 1-day review artifact. No model step: this spec's Gate 3 envelope has no room for one. Never a result row.
             const review = openMicReview;
             if (openMicReviewRubric && review) {
-                await steps.step('coaching review packet', () => {
-                    const rows = openMicAdvisoryRows(openMicReviewRubric, review, [], null, 'lexical_only');
-                    writeCoachingReview(process.env.RWT_COACHING_REVIEW_DIR, coachingReviewRecord({
-                        suite: SUITE, release: expectedReleaseSha() || 'unknown', fixture: OPEN_MIC_FIXTURE_KEY, rubric: openMicReviewRubric,
-                        input: { well: review.well, next: review.next, labels: [], statuses: [], omission: 'PASS', transcript: review.transcript, provenance: review.provenance },
-                        questions: [], scores: null, rows,
-                    }), (file, text) => writeFileSync(file, text, { mode: 0o600 }));
-                }, 5_000);
+                await steps.step('coaching review packet', () => { writeOpenMicReview(openMicReviewRubric, review, 'judged'); }, 5_000);
             }
             await steps.step('probe saves isolated', async (alive) => {
                 // Takes 1–4 use normal Stop, including the two rapid restart checks: each must save once under its own lease, not
@@ -804,10 +807,11 @@ test.describe('RWT — Open Mic first session @live', () => {
                 // PO 2026-11-29 ("i need the same data for j1.b"): capture this first take's evaluation packet NOW (its transcript
                 // expires when a later take saves), judged advisory-only after the timing-sensitive steps. Never a receipt row.
                 if (openMicReviewRubric && rendered && admin && persistedId) {
-                    const transcript = await admin.from('sessions').select('transcript').eq('id', persistedId).eq('user_id', capturedUid).maybeSingle()
-                        .then(({ data, error: readErr }) => (readErr ? null : typeof (data as { transcript?: unknown } | null)?.transcript === 'string' ? (data as { transcript: string }).transcript : null),
-                            () => null);
-                    openMicReview = { well: shownWell, next: shownNext, transcript, provenance: exchangeProvenance(takeExchanges, take) };
+                    // Bounded and aborted (Sam on 343a8696); an unavailable transcript keeps the phrases and provenance (advisory HOLD).
+                    const { transcript, status: transcriptStatus } = await readTakeTranscript(admin as never, persistedId, capturedUid);
+                    openMicReview = { well: shownWell, next: shownNext, transcript, transcriptStatus, provenance: exchangeProvenance(takeExchanges, take) };
+                    // The input and output are written NOW, before the advisory take (finalization overwrites with the judged copy).
+                    writeOpenMicReview(openMicReviewRubric, openMicReview, 'base');
                 }
                 // PM 6171519534 §4: request provenance is its own row on every path — never waived by an external outcome.
                 const binding = coachingRequestBindingRow(generations, persistedId);

@@ -591,7 +591,8 @@ jobs:
           name: rwt-coaching-review-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/rwt-coaching-review/*.coaching-review.json
           retention-days: 1
-          if-no-files-found: ignore
+          # A missing packet is a visible warning (Sam on 343a8696), never a gate result.
+          if-no-files-found: warn
       # Content-free: repository, run, actor, release, origin, cell, document and nonce. Never a credential or content.
       - name: Upload model-comparison authorization (content-free)
         # One small JSON file; 2 minutes keeps the Gate 3 step envelope inside the 105-minute job with the 1-day coaching review upload.

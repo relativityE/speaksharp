@@ -277,7 +277,14 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
     const coachingRubric = coachingRubricFor(fixtureKey);
     const judged: { input: FocusCoachingJudgeInput | null; origin: string | null } = { input: null, origin: null };
     if (coachingRubric) {
-        coaching.coachingJudge = { record: (input) => { judged.input = input; judged.origin = new URL(page.url()).origin; } };
+        coaching.coachingJudge = { record: (input) => {
+            judged.input = input; judged.origin = new URL(page.url()).origin;
+            // Sam on 343a8696: the input and output go to the review artifact NOW, before any advisory scoring can stall.
+            writeCoachingReview(process.env.RWT_COACHING_REVIEW_DIR, coachingReviewRecord({
+                suite, release: expectedReleaseSha() || 'unknown', fixture: fixtureKey, rubric: coachingRubric, input,
+                questions: { hold: 'advisory_pending' }, scores: null, rows: [], stage: 'base',
+            }), (file, text) => writeFileSync(file, text, { mode: 0o600 }));
+        } };
     }
     page.on('request', (request) => {
         if (!request.url().includes('/functions/v1/get-ai-suggestions') || request.method() !== 'POST') return;

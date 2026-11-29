@@ -107,6 +107,8 @@ export interface FocusCoachingJudgeInput {
     omission: Verdict;
     /** This take's saved transcript (the speech the advice must not contradict); null when it could not be read. */
     transcript: string | null;
+    /** How the bounded transcript read ended (`timeout`/`error`/`empty` = transcript unavailable; advisory HOLD). */
+    transcriptStatus?: TranscriptReadStatus;
     /** The coaching request behind this pair (for the review record only; never read by a verdict). */
     provenance?: CoachingProvenance | null;
 }
@@ -123,6 +125,11 @@ export interface CoachingProvenance {
     observedModel: string | null;
     promptSha256: string | null;
     attempts: string;
+    /**
+     * Where the shown pair came from: `fresh` = this request's own Gemini call; `cache` = a replay of an earlier saved answer,
+     * so `observedModel` is the model that ORIGINALLY generated it and no new Gemini call was made; `unknown` otherwise.
+     */
+    answerSource: 'fresh' | 'cache' | 'unknown';
 }
 const MODEL = /^gemini-[a-z0-9][a-z0-9.-]{0,58}$/;
 export function exchangeProvenance(exchanges: readonly CoachingExchange[], take: { unique: boolean; evidence: CoachingFailureEvidence }): CoachingProvenance {
@@ -137,7 +144,30 @@ export function exchangeProvenance(exchanges: readonly CoachingExchange[], take:
         observedModel: pick(d.observed_model, MODEL),
         promptSha256: pick(d.prompt_sha256, /^[0-9a-f]{64}$/),
         attempts: providerAttemptsSummary(take.evidence.attempts),
+        answerSource: d.source === 'fresh' || d.source === 'cache' ? d.source : 'unknown',
     };
+}
+
+/** Sam on 343a8696: the advisory path's transcript read is bounded and aborted, so it can never consume the live spec budget. */
+export const TRANSCRIPT_READ_MS = 5_000;
+export type TranscriptReadStatus = 'read' | 'empty' | 'error' | 'timeout';
+interface TranscriptReader {
+    from(table: 'sessions'): { select(cols: 'transcript'): { eq(c: 'id', v: string): { eq(c: 'user_id', v: string): {
+        abortSignal(signal: AbortSignal): { maybeSingle(): PromiseLike<{ data: unknown; error: unknown }> } } } } };
+}
+export async function readTakeTranscript(admin: TranscriptReader, sessionId: string, uid: string, ms = TRANSCRIPT_READ_MS): Promise<{ transcript: string | null; status: TranscriptReadStatus }> {
+    const abort = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<{ transcript: null; status: 'timeout' }>((done) => {
+        timer = setTimeout(() => { abort.abort(); done({ transcript: null, status: 'timeout' }); }, ms);
+    });
+    const read = Promise.resolve().then(() => admin.from('sessions').select('transcript').eq('id', sessionId).eq('user_id', uid).abortSignal(abort.signal).maybeSingle())
+        .then(({ data, error }) => {
+            if (error) return { transcript: null, status: 'error' as const };
+            const t = (data as { transcript?: unknown } | null)?.transcript;
+            return typeof t === 'string' && t.trim() !== '' ? { transcript: t, status: 'read' as const } : { transcript: null, status: 'empty' as const };
+        }, () => ({ transcript: null, status: 'error' as const }));
+    try { return await Promise.race([read, timeout]); } finally { if (timer) clearTimeout(timer); }
 }
 
 export type PhraseKey = 'well' | 'next';
@@ -436,10 +466,16 @@ export interface CoachingReviewRecord {
     points: readonly string[];
     statuses: readonly (string | null)[];
     transcript: string | null;
+    transcriptStatus: TranscriptReadStatus | null;
     phrases: { well: string; next: string };
     /** Displayed = saved for this pair (the receipt's visible = saved row); Gemini's pre-guard text is not visible to the client. */
     provenance: CoachingProvenance | null;
     rubricVersion: string;
+    /**
+     * Sam on 343a8696: the input and output are written BEFORE the advisory take runs. `pending` that never became `complete`
+     * means the advisory step did not finish; the input and output above are still the run's real sample.
+     */
+    judgement: 'pending' | 'complete';
     scored: Array<{ kind: string; phrase: string; point: string | null; criterion: string; hypothesis: string; entailment: number | null; contradiction: number | null }>;
     verdicts: Array<{ step: string; verdict: Verdict; detail: string; evidence: JudgeRow['evidence'] }>;
 }
@@ -447,26 +483,38 @@ export interface CoachingReviewRecord {
 export function coachingReviewRecord(args: {
     suite: string; release: string; fixture: string; rubric: CoachingRubric; input: FocusCoachingJudgeInput;
     questions: NliQuestion[] | { hold: string } | { none: true }; scores: readonly NliScore[] | null; rows: JudgeRow[];
+    stage?: 'base' | 'judged';
 }): CoachingReviewRecord {
     const qs = Array.isArray(args.questions) ? args.questions : [];
     const at = (i: number, k: keyof NliScore) => (args.scores && args.scores[i] && typeof args.scores[i][k] === 'number' ? Math.round(args.scores[i][k] * 1000) / 1000 : null);
     return {
         suite: args.suite, release: args.release, fixture: args.fixture,
         points: args.input.labels, statuses: args.input.statuses, transcript: args.input.transcript,
+        transcriptStatus: args.input.transcriptStatus ?? null,
         phrases: { well: args.input.well, next: args.input.next },
         provenance: args.input.provenance ?? null,
         rubricVersion: args.rubric.version,
+        judgement: args.stage === 'base' ? 'pending' : 'complete',
         scored: qs.map((q, i) => ({ kind: q.kind, phrase: q.phrase, point: q.point, criterion: q.criterion, hypothesis: q.hypothesis,
             entailment: at(i, 'entail'), contradiction: at(i, 'contradict') })),
         verdicts: args.rows.map((r) => ({ step: r.step, verdict: r.verdict, detail: r.detail, evidence: r.evidence })),
     };
 }
 
-/** Write the review record (0600) only when the review directory is configured; never throws. */
-export function writeCoachingReview(dir: string | undefined, record: CoachingReviewRecord, write: (file: string, text: string) => void): string | null {
-    if (!dir || !dir.trim()) return null;
-    const file = resolve(dir, `${record.suite}.coaching-review.json`);
-    try { write(file, `${JSON.stringify(record, null, 2)}\n`); return file; } catch { return null; }
+export type ReviewWriteStatus = 'written' | 'dir_unset' | 'write_failed';
+/**
+ * Write the review record (0600) only when the review directory is configured; never throws. The outcome is logged as one
+ * content-free line (Sam on 343a8696: a missing or failed write is visible, separately from acceptance).
+ */
+export function writeCoachingReview(dir: string | undefined, record: CoachingReviewRecord, write: (file: string, text: string) => void,
+    log: (line: string) => void = (line) => console.log(line)): { file: string | null; status: ReviewWriteStatus } {
+    const result = ((): { file: string | null; status: ReviewWriteStatus } => {
+        if (!dir || !dir.trim()) return { file: null, status: 'dir_unset' };
+        const file = resolve(dir, `${record.suite}.coaching-review.json`);
+        try { write(file, `${JSON.stringify(record, null, 2)}\n`); return { file, status: 'written' }; } catch { return { file: null, status: 'write_failed' }; }
+    })();
+    try { log(`[coaching-review] ${record.suite} judgement=${record.judgement} write=${result.status}`); } catch { /* logging never changes a verdict */ }
+    return result;
 }
 
 // ── J1.b (Open Mic): the same evaluation packet, advisory only (PO 2026-11-29: "i need the same data for j1.b") ──────────

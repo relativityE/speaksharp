@@ -28,7 +28,7 @@ import {
     isCoachingUnavailableHeadline, successDependentRow, type CoachingParentVerdict,
 } from './coachingExternal';
 import { type SaveHold, SAVE_HOLD_BUFFER_MS, SAVE_MINIMUM_MS, holdThenStop } from './rwtSaveHold';
-import { FOCUS_COACHING_HELPS_ROW, exchangeProvenance, type FocusCoachingJudgeInput } from './rwtCoachingJudge';
+import { FOCUS_COACHING_HELPS_ROW, exchangeProvenance, readTakeTranscript, type FocusCoachingJudgeInput } from './rwtCoachingJudge';
 import type { CoachingGenerationTap } from './coachingGenerationTap';
 import type { ActionCaptureAttempt, ActionCaptureOutcome } from './rwtOracles';
 import {
@@ -2661,11 +2661,9 @@ export async function focusCoachingRows(
     if (request.coachingJudge && request.openPoints) {
         // J3.b: both judged rows come from the served-model rubric, written later by the judge (the phrases stay in memory).
         // The take's saved transcript is the speech each phrase must not contradict (read once, bounded; unreadable = HOLD).
-        const transcript = await admin.from('sessions').select('transcript').eq('id', sessionId).eq('user_id', uid).maybeSingle()
-            .then(({ data, error: readErr }) => (readErr ? null : typeof (data as { transcript?: unknown } | null)?.transcript === 'string' ? (data as { transcript: string }).transcript : null),
-                () => null);
+        const { transcript, status: transcriptStatus } = await readTakeTranscript(admin as never, sessionId, uid);
         const provenance = exchangeProvenance(takeExchanges, take);
-        request.coachingJudge.record({ well, next, labels: request.openPoints.labels, statuses: request.openPoints.statuses, omission: omission.status, transcript, provenance });
+        request.coachingJudge.record({ well, next, labels: request.openPoints.labels, statuses: request.openPoints.statuses, omission: omission.status, transcript, transcriptStatus, provenance });
     } else {
         receipt.row('Focus coaching refers to an open point', openPoint.status, openPoint.detail);
         humanObservation(receipt, 'focus_coaching_covers_points', 'Product 2 row 5', 'Focus coaching helps cover the chosen points',

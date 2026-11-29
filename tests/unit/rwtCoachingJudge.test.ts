@@ -10,7 +10,7 @@ import { describe, expect, it } from 'vitest';
 import {
     FOCUS_COACHING_HELPS_ROW, FOCUS_COACHING_OPEN_POINT_ROW, coachingReviewRecord, coachingRubricFor, discoverMeaningWorkerUrl,
     focusCoachingJudgeRows, judgeFocusCoaching, judgeQuestions, meaningModelPins, phraseGrounding, scoreWithServedMeaningModel, unsupportedDetailCount, writeCoachingReview,
-    OPEN_MIC_REVIEW_ROW, exchangeProvenance, groundingQuestions, openMicAdvisoryRows, openMicReviewRubricFor,
+    OPEN_MIC_REVIEW_ROW, TRANSCRIPT_READ_MS, exchangeProvenance, groundingQuestions, openMicAdvisoryRows, openMicReviewRubricFor, readTakeTranscript,
     type FocusCoachingJudgeInput, type NliQuestion, type NliScore,
 } from '../live/helpers/rwtCoachingJudge';
 import { meaningModelResponsePins, meaningModelScope } from '../../frontend/src/services/objective/meaning/meaningAssetPins';
@@ -240,8 +240,9 @@ describe('wiring: the journey records the pair and judges it after the timing-se
     const focus = readFileSync(path.join(root, 'tests/live/helpers/rwtFocusPointsJourney.ts'), 'utf8');
     it('focusCoachingRows hands the pair and the saved transcript to the judge instead of writing the human row', () => {
         const fn = journey.slice(journey.indexOf('export async function focusCoachingRows('));
-        expect(fn).toContain("admin.from('sessions').select('transcript').eq('id', sessionId).eq('user_id', uid).maybeSingle()");
-        expect(fn).toContain('request.coachingJudge.record({ well, next, labels: request.openPoints.labels, statuses: request.openPoints.statuses, omission: omission.status, transcript, provenance });');
+        expect(fn).toContain('const { transcript, status: transcriptStatus } = await readTakeTranscript(admin as never, sessionId, uid);');
+        expect(fn).not.toContain(".select('transcript')");
+        expect(fn).toContain('request.coachingJudge.record({ well, next, labels: request.openPoints.labels, statuses: request.openPoints.statuses, omission: omission.status, transcript, transcriptStatus, provenance });');
         expect(fn).toContain('const provenance = exchangeProvenance(takeExchanges, take);');
         expect(fn).toContain('receipt.row(FOCUS_COACHING_HELPS_ROW, judged.verdict, judged.detail);');
     });
@@ -269,14 +270,45 @@ describe('review record (PO 2026-11-29: the bot\'s judgement plus the input and 
         expect(record.verdicts.map((v) => v.verdict)).toEqual(rows.map((r) => r.verdict));
         expect(record.verdicts[1].evidence).toMatchObject({ groundingWell: 'PASS', groundingNext: 'PASS' });
     });
-    it('is written only when the review directory is configured, and a write failure never throws', () => {
+    it('is written only when the review directory is configured; a missing or failed write is a visible status, never a throw', () => {
         const writes: string[] = [];
+        const lines: string[] = [];
+        const log = (l: string) => lines.push(l);
         const rec = coachingReviewRecord({ suite: 'focus-points-partial', release: 'r', fixture: 'f', rubric, input: input('w', 'n'), questions: { none: true }, scores: null, rows: [] });
-        expect(writeCoachingReview(undefined, rec, (f) => writes.push(f))).toBeNull();
-        expect(writeCoachingReview('  ', rec, (f) => writes.push(f))).toBeNull();
-        expect(writeCoachingReview('/tmp/review', rec, (f) => writes.push(f))).toBe('/tmp/review/focus-points-partial.coaching-review.json');
-        expect(writeCoachingReview('/tmp/review', rec, () => { throw new Error('disk'); })).toBeNull();
+        expect(writeCoachingReview(undefined, rec, (f) => writes.push(f), log)).toEqual({ file: null, status: 'dir_unset' });
+        expect(writeCoachingReview('  ', rec, (f) => writes.push(f), log)).toEqual({ file: null, status: 'dir_unset' });
+        expect(writeCoachingReview('/tmp/review', rec, (f) => writes.push(f), log)).toEqual({ file: '/tmp/review/focus-points-partial.coaching-review.json', status: 'written' });
+        expect(writeCoachingReview('/tmp/review', rec, () => { throw new Error('disk'); }, log)).toEqual({ file: null, status: 'write_failed' });
         expect(writes).toEqual(['/tmp/review/focus-points-partial.coaching-review.json']);
+        expect(lines).toEqual(['dir_unset', 'dir_unset', 'written', 'write_failed'].map((w) => `[coaching-review] focus-points-partial judgement=complete write=${w}`));
+        // The base (pre-judgement) copy says so.
+        const base = coachingReviewRecord({ suite: 's', release: 'r', fixture: 'f', rubric, input: input('w', 'n'), questions: { hold: 'advisory_pending' }, scores: null, rows: [], stage: 'base' });
+        expect(base).toMatchObject({ judgement: 'pending', phrases: { well: 'w', next: 'n' }, verdicts: [], scored: [] });
+    });
+    it('Sam on 343a8696: the transcript read is bounded and aborted; a stalled, failed or empty read keeps going as unavailable', async () => {
+        const reader = (maybeSingle: (signal: AbortSignal) => PromiseLike<{ data: unknown; error: unknown }>) => {
+            const seen: { signal: AbortSignal | null; filters: string[] } = { signal: null, filters: [] };
+            const admin = { from: (t: string) => ({ select: (c: string) => ({ eq: (a: string, v: string) => ({ eq: (b: string, w: string) => ({
+                abortSignal: (signal: AbortSignal) => { seen.signal = signal; seen.filters = [t, c, `${a}=${v}`, `${b}=${w}`]; return { maybeSingle: () => maybeSingle(signal) }; } }) }) }) }) };
+            return { admin, seen };
+        };
+        const ok = reader(() => Promise.resolve({ data: { transcript: 'we shipped the pilot' }, error: null }));
+        expect(await readTakeTranscript(ok.admin as never, 'sid', 'uid', 50)).toEqual({ transcript: 'we shipped the pilot', status: 'read' });
+        expect(ok.seen.filters).toEqual(['sessions', 'transcript', 'id=sid', 'user_id=uid']);
+        expect(ok.seen.signal?.aborted).toBe(false);
+        const stalled = reader(() => new Promise(() => {}));
+        const t0 = Date.now();
+        expect(await readTakeTranscript(stalled.admin as never, 'sid', 'uid', 30)).toEqual({ transcript: null, status: 'timeout' });
+        expect(Date.now() - t0).toBeLessThan(1_000);
+        expect(stalled.seen.signal?.aborted).toBe(true);
+        // Negative control: the same stalled read without the bound never settles within the window.
+        const unbounded = await Promise.race([new Promise(() => {}).then(() => 'settled'), new Promise((d) => setTimeout(() => d('pending'), 60))]);
+        expect(unbounded).toBe('pending');
+        expect(await readTakeTranscript(reader(() => Promise.resolve({ data: null, error: { code: 'x' } })).admin as never, 's', 'u', 50)).toEqual({ transcript: null, status: 'error' });
+        expect(await readTakeTranscript(reader(() => Promise.reject(new Error('net'))).admin as never, 's', 'u', 50)).toEqual({ transcript: null, status: 'error' });
+        expect(await readTakeTranscript(reader(() => Promise.resolve({ data: { transcript: '  ' }, error: null })).admin as never, 's', 'u', 50)).toEqual({ transcript: null, status: 'empty' });
+        expect(await readTakeTranscript({ from: () => { throw new Error('sync'); } } as never, 's', 'u', 50)).toEqual({ transcript: null, status: 'error' });
+        expect(TRANSCRIPT_READ_MS).toBe(5_000);
     });
     it('the workflow uploads only the review files, for 1 day, outside the content-free receipt upload', () => {
         const wf = readFileSync(path.resolve(__dirname, '../../.github/workflows/rc-gates.yml'), 'utf8');
@@ -325,20 +357,39 @@ describe('J1.b evaluation packet (PO 2026-11-29: "i need the same data for j1.b"
         const ok = [ex(200, d)];
         const p = exchangeProvenance(ok as never, takeExchangeEvidence(ok as never));
         expect(p).toEqual({ requestProduct: 'open_mic', httpStatus: 200, configuredModel: 'gemini-4-hydrogen', observedModel: 'gemini-4-hydrogen',
-            promptSha256: 'a'.repeat(64), attempts: '1 provider_timeout/none/15002ms → 2 none/200/3064ms' });
+            promptSha256: 'a'.repeat(64), attempts: '1 provider_timeout/none/15002ms → 2 none/200/3064ms', answerSource: 'unknown' });
+        // A cache replay is labelled: the observed model generated it originally; no new Gemini call was made.
+        const fresh = [ex(200, { ...d, source: 'fresh' })];
+        expect(exchangeProvenance(fresh as never, takeExchangeEvidence(fresh as never)).answerSource).toBe('fresh');
+        const cached = [ex(200, { ...d, source: 'cache', provider_attempts: 0 })];
+        expect(exchangeProvenance(cached as never, takeExchangeEvidence(cached as never))).toMatchObject({ answerSource: 'cache', observedModel: 'gemini-4-hydrogen' });
+        const odd = [ex(200, { ...d, source: 'evil' })];
+        expect(exchangeProvenance(odd as never, takeExchangeEvidence(odd as never)).answerSource).toBe('unknown');
         const timedOut = [ex(502, { ...d, observed_model: null, configured_model: 'not a model; drop table' })];
         expect(exchangeProvenance(timedOut as never, takeExchangeEvidence(timedOut as never))).toMatchObject({ observedModel: null, configuredModel: null });
         expect(exchangeProvenance([] as never, takeExchangeEvidence([] as never))).toMatchObject({ httpStatus: null, observedModel: null, attempts: 'none reported' });
     });
     it('wiring: J1.b captures the first take\'s packet at the coaching row and judges it in finalization; no receipt row is written', () => {
         const spec = readFileSync(path.resolve(__dirname, '../live/rwt-open-mic-first-session.live.spec.ts'), 'utf8');
-        const capture = spec.indexOf("openMicReview = { well: shownWell, next: shownNext, transcript, provenance: exchangeProvenance(takeExchanges, take) };");
+        const capture = spec.indexOf("openMicReview = { well: shownWell, next: shownNext, transcript, transcriptStatus, provenance: exchangeProvenance(takeExchanges, take) };");
         expect(capture).toBeGreaterThan(spec.indexOf('openMicCoachingRenderedRow(receipt, {'));
+        // Bounded read before; the base packet (input and output) written right after, before any advisory evaluation.
+        expect(spec.lastIndexOf('await readTakeTranscript(admin as never, persistedId, capturedUid);', capture)).toBeGreaterThan(spec.indexOf('openMicCoachingRenderedRow(receipt, {'));
+        expect(spec.indexOf("writeOpenMicReview(openMicReviewRubric, openMicReview, 'base');", capture)).toBeGreaterThan(capture);
+        expect(spec).not.toContain(".select('transcript').eq('id', persistedId)");
         const stepAt = spec.indexOf("await steps.step('coaching review packet'");
         expect(stepAt).toBeGreaterThan(spec.indexOf("await steps.step('harness parity counts'"));
         const step = spec.slice(stepAt, spec.indexOf('}, 5_000);', stepAt));
-        expect(step).toContain("openMicAdvisoryRows(openMicReviewRubric, review, [], null, 'lexical_only')");
-        expect(step).toContain('writeCoachingReview(process.env.RWT_COACHING_REVIEW_DIR');
+        expect(step).toContain("writeOpenMicReview(openMicReviewRubric, review, 'judged');");
         expect(step).not.toContain('receipt.row(');
+        const writer = spec.slice(spec.indexOf('function writeOpenMicReview('), spec.indexOf('\n}\n', spec.indexOf('function writeOpenMicReview(')));
+        expect(writer).toContain("stage === 'judged' ? openMicAdvisoryRows(rubric, review, [], null, 'lexical_only') : []");
+        expect(writer).toContain('writeCoachingReview(process.env.RWT_COACHING_REVIEW_DIR');
+    });
+    it('wiring: J3.b writes the base packet when the pair is recorded, before the judge step can stall', () => {
+        const focus = readFileSync(path.resolve(__dirname, '../live/helpers/rwtFocusPointsJourney.ts'), 'utf8');
+        const record = focus.slice(focus.indexOf('coaching.coachingJudge = { record: (input) => {'), focus.indexOf('} };', focus.indexOf('coaching.coachingJudge = { record: (input) => {')));
+        expect(record).toContain("questions: { hold: 'advisory_pending' }, scores: null, rows: [], stage: 'base',");
+        expect(record).toContain('writeCoachingReview(process.env.RWT_COACHING_REVIEW_DIR');
     });
 });
