@@ -56,6 +56,20 @@ describe('closed one-coaching diagnostic selector', () => {
       rmSync(cwd, { recursive: true, force: true });
     }
   });
+  it('limits test-only postimages to the two reviewed specs and their exact served frontend', () => {
+    const { acceptedSourcePins } = createRequire(import.meta.url)('../../tools/cloud-test/scripts/validate_rwt_release_binding.cjs');
+    const served = 'b744c061d1c98c8e5f7bb0b63a24c7e0f93647f9';
+    const openMic = 'tests/live/rwt-open-mic-first-session.live.spec.ts';
+    const unrelated = 'tests/billing/user-journey/deletionReceipt.mjs';
+    const approved = '9d459156013f64be5dd41461f5b46b955a79666188fafab32593583eaec645d6';
+    expect(acceptedSourcePins(served, openMic, unrelated)).toEqual([approved]);
+    expect(acceptedSourcePins(served, selection.DIAGNOSTIC_SPEC, unrelated)).toEqual([approved]);
+    expect(acceptedSourcePins(served, openMic, unrelated)).not.toContain('0'.repeat(64));
+    expect(acceptedSourcePins('a'.repeat(40), openMic, unrelated)).toEqual([]);
+    expect(acceptedSourcePins(served, 'tests/live/rwt-products-navigation.live.spec.ts', unrelated)).toEqual([]);
+    expect(acceptedSourcePins(served, openMic, 'frontend/src/example.ts')).toEqual([]);
+    expect(acceptedSourcePins(served, openMic, 'backend/supabase/functions/get-ai-suggestions/index.ts')).toEqual([]);
+  });
   it('admits only exact runner postimages against an unchanged served ancestor', () => {
     const require = createRequire(import.meta.url);
     const binding = require('../../tools/cloud-test/scripts/validate_rwt_release_binding.cjs');

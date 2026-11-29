@@ -101,10 +101,43 @@ const INTEGRATION_PINS=Object.freeze({
  '.github/workflows/cloud-test.yml':'33a0d4ee002f59946ee3e09c1b3cad9c30e26741ae3ea5a841c7f55a97c5c285',
  // One-request runner and exact source-only workflow contract postimages.
  'scripts/rwt-one-coaching-dispatch.mjs':'7680ccdd97f6a70b0083cfb72c4967012152f4c66847508ef52da6cf2ea67b50',
- 'tests/unit/rwtOneCoachingDispatch.test.js':'c4a99f14c374bd34905ef88fe9e2b2f30bbd30e0d1af8ea2925858e4d99543c0',
+ 'tests/unit/rwtOneCoachingDispatch.test.js':'2f9c4c2d7189effc18f30568075d9be5b3582462ef83af7f6c65de3eefb8340f',
  'tests/unit/modelComparisonRunAuthority.test.js':'8070f4fc0ad7940d9513797c8be9facc0fc63ad38b09449ef9f0acba329a0b1f',
 });
 const SOURCE_PINS=Object.freeze({...TEST_PINS,...INTEGRATION_PINS});
+// Exact test-only changes after the verified served frontend, including the reviewed
+// registry variants with and without the J3.b test-only successor. Never shared
+// with other live specs or any other served baseline.
+const REVIEWED_PROOF_REFRESH=Object.freeze({
+ 'backend/supabase/functions/get-ai-suggestions/index.test.ts':Object.freeze(['8f33bb466e5195e3da31fbe11ea1465bf2bdffb0ba664e7f511f0fcd5e7eaf9b']),
+ 'scripts/lib/helperExecutionEvidence.mjs':Object.freeze(['322d5ffa325de4bde083205837c4f2607879f9908886c124ed898bedf4cebf45','d059673af792e226df522c388009518c0ea8693be3ad289806d7a6e435d6a9d3']),
+ 'scripts/lib/nativeTestExecutionEvidence.mjs':Object.freeze(['86b90731adea53f09207e4bd143193d08f921699e66f94203435af0c5db12c2b']),
+ 'scripts/lib/sourceContractEvidence.mjs':Object.freeze(['c4e21ccd77c6147c432266dcdd67fc37f6b3b440a07020db3696307b6e556185','cec2a4d9d55144b2e62677c9ca8f469d99e68ac846080e3012e354008052a1fa']),
+ 'tests/billing/user-journey/account-deletion.billing.spec.ts':Object.freeze(['d150a4d04f3f9a0a7e983f5b6d518ba0bfb5e97c77500689bbcde2773b3b9efe']),
+ 'tests/billing/user-journey/accountDeletionJourney.ts':Object.freeze(['287a05f523db9332fc299a7a682e1f872f169cb23b0aa0529ba18833abc3a621']),
+ 'tests/billing/user-journey/accountDeletionLocalStack.mjs':Object.freeze(['7fb93303654b280f08f1b883199c37e21cf88d16af5b3a8df618d5723a60557a']),
+ 'tests/billing/user-journey/deletionReceipt.mjs':Object.freeze(['9d459156013f64be5dd41461f5b46b955a79666188fafab32593583eaec645d6']),
+ 'tests/billing/user-journey/deletionReceipt.test.ts':Object.freeze(['b68a6fd27e5642e965714aae76842f9f56cc4a2a1aa2d7ec2d1072edf2ece56a']),
+ 'tests/live/helpers/rwtFocusPointsJourney.ts':Object.freeze(['55f7fa1a54c7726b33d6af26487d59f94d8bbe55b88c3ed5514216f0d59f41bc']),
+ 'tests/live/helpers/rwtJourney.ts':Object.freeze(['6538c410ed8dc5b5a22f99863ab8e548fd5539cc906968f846b6cd09b1aa8fee']),
+ 'tests/live/helpers/rwtSavedTakeCoaching.ts':Object.freeze(['7c7ac48847b1b2c19a0ce193b15dd11af98162c6466f16c3061ead6d44f4870e']),
+ 'tests/live/rwt-focus-points-partial.live.spec.ts':Object.freeze(['dc642302c7e3e846506cf49d585673eaa6e123615e2f5c494bf336d5df8fa18e']),
+ 'tests/unit/accountDeletionCoverage.test.ts':Object.freeze(['0c13e377611f6b257b74c1fe9483c6e3ff505cf865f2dab6042778ccf67021ec']),
+ 'tests/unit/accountDeletionJourney.test.ts':Object.freeze(['1159dcf647f34580b926bf8fe576a0e9fc86ebf55b772a0e6d92995bdb56d98b']),
+ 'tests/unit/accountDeletionLocalStack.test.ts':Object.freeze(['a6f33bd51c64e10a13896bc8e8946bce83333890487fa6975db3cda422f16f7e']),
+ 'tests/unit/helperExecutionEvidence.test.js':Object.freeze(['138ce9a0bb99af3736981bb3e2f2166bb0373533ea5715202bf39730e6156fee']),
+ 'tests/unit/rwtCoachingBudgetRows1593.test.ts':Object.freeze(['fec66494ebff0eeaf5224d3c7b2483c65d019c3bf380a3eff87776fe73761134']),
+ 'tests/unit/rwtHarnessFailFast1258.test.ts':Object.freeze(['bc1334f142cd2b3568033cc68f0b3715d3a6b1ae72de604ac1e13da67097977a']),
+ 'tests/unit/rwtSavedTakeCoaching.test.ts':Object.freeze(['932d3d7ae7ce6fc02aa25233ec700eb9356f40b78d3723e6496f2d05b7635556']),
+ 'tests/unit/sourceContractEvidence.test.js':Object.freeze(['47ce2be8ef16173ab18ac8874f146e0544eb989cf714eaa17df6eedcab6e13a1']),
+});
+const PROOF_REFRESH_RELEASE='b744c061d1c98c8e5f7bb0b63a24c7e0f93647f9';
+const PROOF_REFRESH_SPECS=new Set(['tests/live/rwt-open-mic-first-session.live.spec.ts','tests/live/rwt-focus-points-partial.live.spec.ts']);
+function acceptedSourcePins(release,spec,file){
+ const refresh=release===PROOF_REFRESH_RELEASE&&PROOF_REFRESH_SPECS.has(spec)&&Object.hasOwn(REVIEWED_PROOF_REFRESH,file)
+  ? REVIEWED_PROOF_REFRESH[file]:[];
+ return Object.hasOwn(SOURCE_PINS,file)?[SOURCE_PINS[file],...refresh]:refresh;
+}
 const SPECS=Object.freeze([
  'rwt-open-mic-first-session.live.spec.ts','rwt-focus-points-session.live.spec.ts',
  'rwt-focus-points-partial.live.spec.ts','rwt-pending-start-navigation.live.spec.ts',
@@ -124,10 +157,11 @@ function verify(env=process.env,cwd=process.cwd()){
  const paths=git(['diff','--no-renames','--name-only','-z',release,env.GITHUB_SHA,'--']).split('\0').filter(Boolean);
  for(const p of paths){
   if(p==='.github/workflows/rc-gates.yml'||p.startsWith('tools/cloud-test/'))continue;
-  if(!Object.hasOwn(SOURCE_PINS,p))throw Error('PRODUCT_OR_LIVE_TEST_SOURCE_DIFFERS');
-  if(createHash('sha256').update(git(['show',env.GITHUB_SHA+':'+p],true)).digest('hex')!==SOURCE_PINS[p])throw Error('DIAGNOSTIC_TEST_SOURCE_PIN_DIFFERS');
+  const reviewed=acceptedSourcePins(release,env.DIAGNOSTIC_SPEC,p);
+  if(!reviewed.length)throw Error('PRODUCT_OR_LIVE_TEST_SOURCE_DIFFERS');
+  if(!reviewed.includes(createHash('sha256').update(git(['show',env.GITHUB_SHA+':'+p],true)).digest('hex')))throw Error('DIAGNOSTIC_TEST_SOURCE_PIN_DIFFERS');
  }
  return {kind:'rwt-diagnostic-source-compatible-not-release-qualification',workflowSha:env.GITHUB_SHA,servedSha:release,changedProofPaths:paths.length};
 }
 if(require.main===module){try{console.log(JSON.stringify(verify()));}catch(e){console.error('HOLD: '+e.message);process.exitCode=1;}}
-module.exports={SPECS,TEST_PINS,INTEGRATION_PINS,verify};
+module.exports={SPECS,TEST_PINS,INTEGRATION_PINS,acceptedSourcePins,verify};
