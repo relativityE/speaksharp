@@ -4,10 +4,13 @@
 -- 1. The authority receipt accepts `anthropic_claude` as well as `google_gemini` (table CHECK and the inner writer). The
 --    writer's body is otherwise byte-for-byte the 20260910193000 one (tests/db/claude-provider.test.ts diffs them); its owner,
 --    ACL and the later revokes from 20261024083000 are kept by CREATE OR REPLACE.
--- 2. coaching_model_pin: at most one row naming an APPROVED (provider, model) pair. No row = the reviewed default (Gemini).
---    Service-role only. Writing it is a separately approved production action.
--- 3. provider_spend_grants + provider_spend_attempts: a one-time allowance (amount + expiry, never renewed) and one ledger row
---    per OUTBOUND attempt. A reservation (worst case for the whole billed attempt) is taken before the request is sent and is
+-- 2. coaching_model_pin: at most one row naming an APPROVED (provider, model) pair. It applies ONLY to an authorized synthetic run
+--    (the owner's server-issued claim names the run and a grant); every other request ignores it and the reviewed default
+--    (Gemini) serves exactly as before. Service-role only. Writing it is a separately approved production action.
+-- 3. provider_spend_grants + provider_spend_grant_runs + provider_spend_attempts: a one-time allowance (amount, expiry, the
+--    EXACT model and the number of authorized runs; never renewed), the runs it is bound to (each run to one owner, bound on first
+--    use, at most max_runs), and one ledger row per OUTBOUND attempt. A reservation names its grant, run and owner explicitly:
+--    there is no search across grants, so nothing spills into another grant, and ordinary traffic (no run, no grant) never reserves. A reservation (worst case for the whole billed attempt) is taken before the request is sent and is
 --    idempotent per attempt id; settlement records the provider's actual usage and request id. An attempt whose usage is unknown
 --    stays `unsettled` and keeps counting at its reserved amount. Amounts are nano-USD (1e-9 USD). Counts only, never text.
 
@@ -118,6 +121,10 @@ CREATE TABLE IF NOT EXISTS public.provider_spend_grants (
   provider text NOT NULL CHECK (provider = 'anthropic_claude'),
   -- At most 100 USD per grant; the first grant is the PO's one-time 1 USD measuring allowance.
   amount_nano_usd bigint NOT NULL CHECK (amount_nano_usd > 0 AND amount_nano_usd <= 100000000000),
+  -- The exact model the grant pays for (an approved Claude model); any other model is refused.
+  model text NOT NULL CHECK (model IN ('claude-sonnet-5-5', 'claude-haiku-5-5')),
+  -- How many distinct authorized synthetic runs may draw from it (the PO's first grant: J3.b and J1.b).
+  max_runs integer NOT NULL CHECK (max_runs BETWEEN 1 AND 10),
   created_at timestamptz NOT NULL DEFAULT now(),
   expires_at timestamptz NOT NULL,
   CHECK (expires_at > created_at AND expires_at <= created_at + interval '30 days')
@@ -127,11 +134,28 @@ ALTER TABLE public.provider_spend_grants FORCE ROW LEVEL SECURITY;
 REVOKE ALL ON TABLE public.provider_spend_grants FROM PUBLIC, anon, authenticated;
 GRANT SELECT ON TABLE public.provider_spend_grants TO service_role;
 
+-- The runs a grant is bound to: a run (`<GITHUB_RUN_ID>-<attempt>`, the owner's server-issued rwt_evidence_run) is bound to its
+-- run-owned account on first use; the same run with another owner, or a run beyond max_runs, is refused.
+CREATE TABLE IF NOT EXISTS public.provider_spend_grant_runs (
+  grant_id uuid NOT NULL REFERENCES public.provider_spend_grants(grant_id),
+  run_id text NOT NULL CHECK (run_id ~ '^[0-9]{1,20}-[0-9]{1,4}$'),
+  user_id uuid NOT NULL,
+  bound_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (grant_id, run_id)
+);
+ALTER TABLE public.provider_spend_grant_runs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.provider_spend_grant_runs FORCE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.provider_spend_grant_runs FROM PUBLIC, anon, authenticated;
+GRANT SELECT ON TABLE public.provider_spend_grant_runs TO service_role;
+
 CREATE TABLE IF NOT EXISTS public.provider_spend_attempts (
   attempt_id uuid PRIMARY KEY,
   grant_id uuid NOT NULL REFERENCES public.provider_spend_grants(grant_id),
   provider text NOT NULL CHECK (provider = 'anthropic_claude'),
   model text NOT NULL CHECK (model ~ '^[A-Za-z0-9._:-]{1,128}$'),
+  -- The authorized run and owner that drew this attempt.
+  run_id text NOT NULL CHECK (run_id ~ '^[0-9]{1,20}-[0-9]{1,4}$'),
+  user_id uuid NOT NULL,
   -- The coaching request this attempt belongs to (diagnostic request id); several attempts share it.
   request_id uuid NOT NULL,
   reserved_nano_usd bigint NOT NULL CHECK (reserved_nano_usd > 0),
@@ -169,10 +193,12 @@ AS $$
    WHERE a.grant_id = p_grant_id;
 $$;
 
--- Reserve before an outbound attempt. Idempotent per attempt id (a repeated call returns the first outcome and never double
--- counts). Concurrent callers serialize on the grant row. No unexpired grant with room for the whole reservation → refused.
+-- Reserve before an outbound attempt, against EXACTLY the named grant: unexpired, the exact provider and model, the run bound to
+-- this owner (binding the run on first use while fewer than max_runs are bound), and room for the whole reservation. Concurrent
+-- callers serialize on the grant row. A repeated attempt id is refused (`already_reserved`): a replay never authorizes a send.
 CREATE OR REPLACE FUNCTION public.reserve_provider_spend_v1(
-  p_attempt_id uuid, p_provider text, p_model text, p_request_id uuid, p_reserve_nano_usd bigint
+  p_attempt_id uuid, p_grant_id uuid, p_run_id text, p_user_id uuid, p_provider text, p_model text, p_request_id uuid,
+  p_reserve_nano_usd bigint
 )
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -180,36 +206,46 @@ SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $$
 DECLARE
-  v_existing public.provider_spend_attempts%ROWTYPE;
   v_grant public.provider_spend_grants%ROWTYPE;
+  v_bound public.provider_spend_grant_runs%ROWTYPE;
+  v_runs integer;
   v_used bigint;
-  v_any_active boolean := false;
 BEGIN
-  IF p_attempt_id IS NULL OR p_request_id IS NULL OR p_provider IS DISTINCT FROM 'anthropic_claude'
-     OR p_model IS NULL OR p_model !~ '^[A-Za-z0-9._:-]{1,128}$'
+  IF p_attempt_id IS NULL OR p_grant_id IS NULL OR p_user_id IS NULL OR p_request_id IS NULL
+     OR p_run_id IS NULL OR p_run_id !~ '^[0-9]{1,20}-[0-9]{1,4}$'
+     OR p_provider IS DISTINCT FROM 'anthropic_claude' OR p_model IS NULL
      OR p_reserve_nano_usd IS NULL OR p_reserve_nano_usd <= 0 THEN
     RAISE EXCEPTION 'invalid spend reservation' USING ERRCODE = '23514';
   END IF;
-  SELECT * INTO v_existing FROM public.provider_spend_attempts WHERE attempt_id = p_attempt_id;
-  IF FOUND THEN
-    RETURN jsonb_build_object('reserved', true, 'grant_id', v_existing.grant_id, 'replayed', true);
+  SELECT * INTO v_grant FROM public.provider_spend_grants WHERE grant_id = p_grant_id FOR UPDATE;
+  IF NOT FOUND OR v_grant.expires_at <= now() THEN
+    RETURN jsonb_build_object('reserved', false, 'reason', 'no_grant');
   END IF;
-  FOR v_grant IN
-    SELECT * FROM public.provider_spend_grants
-     WHERE provider = p_provider AND expires_at > now()
-     ORDER BY created_at, grant_id
-     FOR UPDATE
-  LOOP
-    v_any_active := true;
-    v_used := public.provider_spend_used_v1(v_grant.grant_id);
-    IF v_used + p_reserve_nano_usd <= v_grant.amount_nano_usd THEN
-      INSERT INTO public.provider_spend_attempts (attempt_id, grant_id, provider, model, request_id, reserved_nano_usd)
-      VALUES (p_attempt_id, v_grant.grant_id, p_provider, p_model, p_request_id, p_reserve_nano_usd);
-      RETURN jsonb_build_object('reserved', true, 'grant_id', v_grant.grant_id,
-        'remaining_nano_usd', v_grant.amount_nano_usd - v_used - p_reserve_nano_usd);
+  IF v_grant.provider <> p_provider OR v_grant.model <> p_model THEN
+    RETURN jsonb_build_object('reserved', false, 'reason', 'wrong_model');
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.provider_spend_attempts WHERE attempt_id = p_attempt_id) THEN
+    RETURN jsonb_build_object('reserved', false, 'reason', 'already_reserved');
+  END IF;
+  SELECT * INTO v_bound FROM public.provider_spend_grant_runs WHERE grant_id = p_grant_id AND run_id = p_run_id;
+  IF FOUND THEN
+    IF v_bound.user_id <> p_user_id THEN
+      RETURN jsonb_build_object('reserved', false, 'reason', 'run_not_authorized');
     END IF;
-  END LOOP;
-  RETURN jsonb_build_object('reserved', false, 'reason', CASE WHEN v_any_active THEN 'exhausted' ELSE 'no_grant' END);
+  ELSE
+    SELECT count(*) INTO v_runs FROM public.provider_spend_grant_runs WHERE grant_id = p_grant_id;
+    IF v_runs >= v_grant.max_runs THEN
+      RETURN jsonb_build_object('reserved', false, 'reason', 'run_not_authorized');
+    END IF;
+    INSERT INTO public.provider_spend_grant_runs (grant_id, run_id, user_id) VALUES (p_grant_id, p_run_id, p_user_id);
+  END IF;
+  v_used := public.provider_spend_used_v1(p_grant_id);
+  IF v_used + p_reserve_nano_usd > v_grant.amount_nano_usd THEN
+    RETURN jsonb_build_object('reserved', false, 'reason', 'exhausted');
+  END IF;
+  INSERT INTO public.provider_spend_attempts (attempt_id, grant_id, provider, model, run_id, user_id, request_id, reserved_nano_usd)
+  VALUES (p_attempt_id, p_grant_id, p_provider, p_model, p_run_id, p_user_id, p_request_id, p_reserve_nano_usd);
+  RETURN jsonb_build_object('reserved', true, 'remaining_nano_usd', v_grant.amount_nano_usd - v_used - p_reserve_nano_usd);
 END;
 $$;
 
@@ -247,7 +283,7 @@ $$;
 
 -- The cost report for one grant (per attempt, content-free), for the measured repricing after the first runs.
 CREATE OR REPLACE FUNCTION public.read_provider_spend_v1(p_grant_id uuid)
-RETURNS TABLE (attempt_id uuid, request_id uuid, model text, state text, cause text, provider_request_id text,
+RETURNS TABLE (attempt_id uuid, run_id text, request_id uuid, model text, state text, cause text, provider_request_id text,
   reserved_nano_usd bigint, settled_nano_usd bigint, input_tokens integer, output_tokens integer,
   cache_creation_input_tokens integer, cache_read_input_tokens integer, reserved_at timestamptz, settled_at timestamptz)
 LANGUAGE sql
@@ -255,7 +291,7 @@ STABLE
 SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $$
-  SELECT a.attempt_id, a.request_id, a.model, a.state, a.cause, a.provider_request_id, a.reserved_nano_usd, a.settled_nano_usd,
+  SELECT a.attempt_id, a.run_id, a.request_id, a.model, a.state, a.cause, a.provider_request_id, a.reserved_nano_usd, a.settled_nano_usd,
          a.input_tokens, a.output_tokens, a.cache_creation_input_tokens, a.cache_read_input_tokens, a.reserved_at, a.settled_at
     FROM public.provider_spend_attempts a
    WHERE a.grant_id = p_grant_id
@@ -263,12 +299,12 @@ AS $$
 $$;
 
 REVOKE ALL ON FUNCTION public.provider_spend_used_v1(uuid) FROM PUBLIC, anon, authenticated;
-REVOKE ALL ON FUNCTION public.reserve_provider_spend_v1(uuid, text, text, uuid, bigint) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.reserve_provider_spend_v1(uuid, uuid, text, uuid, text, text, uuid, bigint) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.settle_provider_spend_v1(uuid, text, text, integer, integer, integer, integer, bigint)
   FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.read_provider_spend_v1(uuid) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.provider_spend_used_v1(uuid) TO service_role;
-GRANT EXECUTE ON FUNCTION public.reserve_provider_spend_v1(uuid, text, text, uuid, bigint) TO service_role;
+GRANT EXECUTE ON FUNCTION public.reserve_provider_spend_v1(uuid, uuid, text, uuid, text, text, uuid, bigint) TO service_role;
 GRANT EXECUTE ON FUNCTION public.settle_provider_spend_v1(uuid, text, text, integer, integer, integer, integer, bigint)
   TO service_role;
 GRANT EXECUTE ON FUNCTION public.read_provider_spend_v1(uuid) TO service_role;

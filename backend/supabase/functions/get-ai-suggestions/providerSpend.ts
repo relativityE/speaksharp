@@ -9,6 +9,21 @@
  *    the reported usage once; it can never change the coaching response.
  */
 export const PIN_READ_MS = 1_500;
+
+const RUN = /^[0-9]{1,20}-[0-9]{1,4}$/;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+/**
+ * Sam on #2018 18ed9df1: the pin and the grant are bound to AUTHORIZED SYNTHETIC RUNS. Only an owner whose server-issued claim
+ * (app_metadata, written by the service role for a run-owned synthetic account) carries canary + rwt_evidence_run + rwt_claude_grant
+ * is eligible; everyone else never reads the pin, never reaches Claude and never reserves.
+ */
+export function authorizedSyntheticGrant(user: { app_metadata?: unknown } | null | undefined): { grantId: string; runId: string } | null {
+  const meta = user?.app_metadata;
+  if (!meta || typeof meta !== 'object') return null;
+  const { canary, rwt_evidence_run: run, rwt_claude_grant: grant } = meta as Record<string, unknown>;
+  return canary === true && typeof run === 'string' && RUN.test(run) && typeof grant === 'string' && UUID.test(grant)
+    ? { grantId: grant.toLowerCase(), runId: run } : null;
+}
 export const SPEND_RPC_MS = 1_500;
 
 export type CoachingPin = { kind: 'none' } | { kind: 'pinned'; provider: string; model: string } | { kind: 'unavailable' };
@@ -37,22 +52,25 @@ export async function readCoachingPin(client: PinClient, callerSignal: AbortSign
 }
 
 type SpendClient = { rpc: (name: string, args: Record<string, unknown>) => { abortSignal: (s: AbortSignal) => PromiseLike<{ data: unknown; error: unknown }> } };
-export type SpendReservation = { reserved: true } | { reserved: false; why: 'no_grant' | 'exhausted' | 'unavailable' };
+export type SpendRefusal = 'no_grant' | 'exhausted' | 'wrong_model' | 'run_not_authorized' | 'already_reserved' | 'unavailable';
+export type SpendReservation = { reserved: true } | { reserved: false; why: SpendRefusal };
+const REFUSALS: ReadonlySet<string> = new Set(['no_grant', 'exhausted', 'wrong_model', 'run_not_authorized', 'already_reserved']);
 
 export async function reserveSpend(client: SpendClient, attempt: {
-  attemptId: string; provider: string; model: string; requestId: string; reserveNano: number;
+  attemptId: string; grantId: string; runId: string; userId: string; provider: string; model: string; requestId: string; reserveNano: number;
 }, callerSignal: AbortSignal, ms = SPEND_RPC_MS): Promise<SpendReservation> {
   if (!Number.isSafeInteger(attempt.reserveNano) || attempt.reserveNano <= 0) return { reserved: false, why: 'unavailable' };
   const signal = AbortSignal.any([callerSignal, AbortSignal.timeout(ms)]);
   try {
     const { data, error } = await client.rpc('reserve_provider_spend_v1', {
-      p_attempt_id: attempt.attemptId, p_provider: attempt.provider, p_model: attempt.model, p_request_id: attempt.requestId,
+      p_attempt_id: attempt.attemptId, p_grant_id: attempt.grantId, p_run_id: attempt.runId, p_user_id: attempt.userId,
+      p_provider: attempt.provider, p_model: attempt.model, p_request_id: attempt.requestId,
       p_reserve_nano_usd: attempt.reserveNano,
     }).abortSignal(signal);
     if (error || !data || typeof data !== 'object') return { reserved: false, why: 'unavailable' };
     const d = data as { reserved?: unknown; reason?: unknown };
     if (d.reserved === true) return { reserved: true };
-    return { reserved: false, why: d.reason === 'no_grant' || d.reason === 'exhausted' ? d.reason : 'unavailable' };
+    return { reserved: false, why: typeof d.reason === 'string' && REFUSALS.has(d.reason) ? d.reason as SpendRefusal : 'unavailable' };
   } catch {
     return { reserved: false, why: 'unavailable' };
   }

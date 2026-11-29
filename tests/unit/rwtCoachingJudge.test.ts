@@ -531,7 +531,19 @@ describe('review of #2015 (privacy): exact-text evidence only for a checksum-ver
             await markRunOwnedAccountCanary(admin as never, 'uid', email);
             expect(calls).toEqual([{ app_metadata: { canary: true, rwt_evidence_run: '46282594793-1' } },
                 { app_metadata: { canary: true } }, { app_metadata: { canary: true } }]);
+            // Claude adapter (Sam on #2018): a dispatch-named grant joins the claim ONLY for a synthetic run; never a human
+            // fixture, and never an id that is not a v4 UUID.
+            calls.length = 0;
+            const GRANT = '7a1c2e3d-4b5f-4a6b-8c7d-9e0f1a2b3c4d';
+            process.env.RWT_CLAUDE_GRANT = GRANT.toUpperCase();
+            await markRunOwnedAccountCanary(admin as never, 'uid', email, { syntheticFixture: true });
+            await markRunOwnedAccountCanary(admin as never, 'uid', email, { syntheticFixture: false });
+            process.env.RWT_CLAUDE_GRANT = 'not-a-grant';
+            await markRunOwnedAccountCanary(admin as never, 'uid', email, { syntheticFixture: true });
+            expect(calls).toEqual([{ app_metadata: { canary: true, rwt_evidence_run: '46282594793-1', rwt_claude_grant: GRANT } },
+                { app_metadata: { canary: true } }, { app_metadata: { canary: true, rwt_evidence_run: '46282594793-1' } }]);
         } finally {
+            delete process.env.RWT_CLAUDE_GRANT;
             for (const [k, v] of [['RWT_CANARY_CLAIM_ACK', saved.ack], ['GITHUB_RUN_ID', saved.id], ['GITHUB_RUN_ATTEMPT', saved.attempt]] as const) {
                 if (v === undefined) delete process.env[k]; else process.env[k] = v;
             }

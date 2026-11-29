@@ -1167,7 +1167,7 @@ export const REVIEWED_UNRELATED_MIGRATIONS=Object.freeze([
   // Claude adapter (PO 2026-11-29): widens the AI-suggestion receipt provider to {google_gemini, anthropic_claude} (table CHECK and
   // the inner writer, body otherwise byte-identical), and adds service-role-only pin, grant and spend tables with no session or
   // account foreign keys. No closure, admission, completion or deletion object changes; the receipt still cascades with its take.
-  Object.freeze({name:'20261129230000_claude_provider.sql',version:'20261129230000',sha256:'ea3ddfec428f6ab14e2415bb62c08fd84a282e4825dca9202f4a9767d7c1d0a0'}),
+  Object.freeze({name:'20261129230000_claude_provider.sql',version:'20261129230000',sha256:'d232d3bf814b4bea99c7233d5384696a191b53bd47454756efdea561a4737f3e'}),
 ]);
 // #1835 changes session/coaching behavior; withheld from every profile before main-practice-privacy-133, which stages it
 // after the payment wall. Elsewhere this pin recognizes repository presence, not installed privacy behavior.

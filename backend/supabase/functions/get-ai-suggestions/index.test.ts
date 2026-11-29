@@ -3505,12 +3505,15 @@ Deno.test('PR 2 review evidence: an authorized synthetic run records the model\'
 
 Deno.test('PO 2026-11-29 Claude: pin beats automatic selection, every attempt is reserved first, failures fail closed, never Gemini', async (t) => {
   const ANTHROPIC_KEY = 'anthropic-test-key';
+  const GRANT = '7a1c2e3d-4b5f-4a6b-8c7d-9e0f1a2b3c4d';
+  // Sam on #2018: only an owner whose server-issued claim names an authorized run AND its grant reaches the pin.
+  const AUTHORIZED = { canary: true, rwt_evidence_run: '46282594793-1', rwt_claude_grant: GRANT };
   const CLAUDE_ANSWER = JSON.stringify({ version: 'gemini_coaching_v1', what_worked: 'Opening with the risk made the decision concrete.',
     what_to_try_next: 'Name the weekend owner before you close.' });
   type Scripted = { status: number; body?: unknown; requestId?: string; retryAfter?: string };
   const run = async (opts: {
     pin?: { data: unknown; error: unknown }; script?: Scripted[]; reserve?: Array<{ data: unknown; error: unknown }>;
-    key?: string | null; session?: Record<string, unknown>; focus?: boolean; authorityReadback?: unknown[];
+    key?: string | null; session?: Record<string, unknown>; focus?: boolean; authorityReadback?: unknown[]; meta?: Record<string, unknown> | null;
   }) => {
     resetProvider();
     const script = [...(opts.script ?? [{ status: 200 }])];
@@ -3538,6 +3541,10 @@ Deno.test('PO 2026-11-29 Claude: pin beats automatic selection, every attempt is
     const mock = mockSupabase({ session: opts.session ?? (opts.focus ? focusSession() : savedSession()), ...(opts.focus ? { focus: GOLDEN_FOCUS } : {}),
       pin: opts.pin ?? { data: { provider: 'anthropic_claude', model: 'claude-haiku-5-5' }, error: null },
       ...(opts.authorityReadback ? { authorityReadback: opts.authorityReadback } : {}) });
+    const meta = opts.meta === undefined ? AUTHORIZED : opts.meta;
+    const userClient = () => { const c = mock.create();
+      return { ...c, auth: { ...c.auth, getUser: () => Promise.resolve({ data: { user: { id: 'pro-user', ...(meta ? { app_metadata: meta } : {}) } }, error: null }) } }; };
+    const pinReads = () => mock.state.fromTables.filter((t) => t === 'coaching_model_pin').length;
     const service = () => {
       const c = mock.create();
       return { ...c, rpc: (name: string, args?: Record<string, unknown>) => {
@@ -3552,8 +3559,8 @@ Deno.test('PO 2026-11-29 Claude: pin beats automatic selection, every attempt is
     };
     try {
       const res = await handler(request({ sessionId: 'session-a', product: opts.focus ? 'focus_points' : 'open_mic', accepted_coaching_versions: CAPABLE_CLIENT }),
-        mock.create, service as never, undefined, { readbackKey: () => undefined, providerKey });
-      return { status: res.status, body: await res.json(), anthropic, reserves, settles, order, geminiCalls: fetchCount, mock };
+        userClient as never, service as never, undefined, { readbackKey: () => undefined, providerKey });
+      return { status: res.status, body: await res.json(), anthropic, reserves, settles, order, geminiCalls: fetchCount, mock, pinReads: pinReads() };
     } finally {
       globalThis.fetch = savedFetch;
     }
@@ -3570,6 +3577,7 @@ Deno.test('PO 2026-11-29 Claude: pin beats automatic selection, every attempt is
     assertEquals('temperature' in sent.body, false);
     assertEquals(r.order, ['reserve', 'send', 'settle'], 'reserved BEFORE the request is sent');
     assertEquals([r.reserves[0].p_provider, r.reserves[0].p_model, r.reserves[0].p_request_id], ['anthropic_claude', 'claude-haiku-5-5', r.body.diagnostics.request_id]);
+    assertEquals([r.reserves[0].p_grant_id, r.reserves[0].p_run_id, r.reserves[0].p_user_id], [GRANT, '46282594793-1', 'pro-user'], 'bound to the claimed grant, run and owner');
     assertEquals(r.settles[0].p_attempt_id, r.reserves[0].p_attempt_id);
     assertEquals([r.settles[0].p_provider_request_id, r.settles[0].p_cause, r.settles[0].p_input_tokens, r.settles[0].p_output_tokens],
       ['req_1', 'answered', 1500, 400]);
@@ -3597,6 +3605,24 @@ Deno.test('PO 2026-11-29 Claude: pin beats automatic selection, every attempt is
     // A pin table not yet installed is "no pin" (no pin can exist without it).
     const noTable = await run({ pin: { data: null, error: { code: '42P01' } } });
     assertEquals([noTable.status, noTable.geminiCalls, noTable.anthropic.length], [200, 1, 0]);
+  });
+
+  await t.step('Sam on #2018: ordinary traffic never reads the pin, never reaches Claude and never reserves — even with a pin set', async () => {
+    for (const meta of [null, { canary: true }, { canary: true, rwt_evidence_run: '46282594793-1' },
+      { canary: false, rwt_evidence_run: '46282594793-1', rwt_claude_grant: GRANT }, { canary: true, rwt_evidence_run: '46282594793-1', rwt_claude_grant: 'not-a-uuid' },
+      { canary: true, rwt_evidence_run: 'not a run', rwt_claude_grant: GRANT }]) {
+      const r = await run({ meta });
+      assertEquals([r.status, r.anthropic.length, r.reserves.length, r.pinReads, r.geminiCalls, r.body.diagnostics.provider],
+        [200, 0, 0, 0, 1, 'google_gemini'], JSON.stringify(meta));
+    }
+    // Control: the authorized claim reads the pin and serves Claude.
+    const authorized = await run({});
+    assertEquals([authorized.pinReads, authorized.anthropic.length, authorized.geminiCalls], [1, 1, 0]);
+    // Every refusal the grant can give (wrong model, unauthorized run, replayed attempt) sends nothing.
+    for (const reason of ['wrong_model', 'run_not_authorized', 'already_reserved']) {
+      const refused = await run({ reserve: [{ data: { reserved: false, reason }, error: null }] });
+      assertEquals([refused.status, refused.anthropic.length, refused.geminiCalls], [429, 0, 0], reason);
+    }
   });
 
   await t.step('a spend-cap 429 stops at once: one attempt, no retry, no Gemini; the evidence says spend_cap', async () => {

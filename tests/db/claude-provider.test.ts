@@ -77,53 +77,73 @@ it('Claude provider migration: receipt, pin and one-time grant, fail closed', as
       for (const table of ['coaching_model_pin', 'provider_spend_grants', 'provider_spend_attempts']) {
         await assert.rejects(pg.query(`SELECT * FROM public.${table}`), /permission denied/, `${role} ${table}`);
       }
-      await assert.rejects(pg.query(`SELECT public.reserve_provider_spend_v1($1, 'anthropic_claude', 'claude-sonnet-5-5', $2, 1)`, [A(9), REQ]), /permission denied/);
+      await assert.rejects(pg.query(`SELECT public.reserve_provider_spend_v1($1, $2, '1-1', $3, 'anthropic_claude', 'claude-sonnet-5-5', $4, 1)`, [A(9), A(9), USER, REQ]), /permission denied/);
       await pg.exec('RESET ROLE');
     }
     await pg.exec('SET ROLE service_role');
     assert.equal((await one<{ model: string }>('SELECT model FROM public.coaching_model_pin'))?.model, 'claude-haiku-5-5');
     await assert.rejects(pg.exec(`UPDATE public.coaching_model_pin SET model = 'claude-sonnet-5-5'`), /permission denied/, 'pin changes are not an Edge capability');
-    await assert.rejects(pg.exec(`INSERT INTO public.provider_spend_grants (provider, amount_nano_usd, expires_at) VALUES ('anthropic_claude', 1, now() + interval '1 day')`), /permission denied/, 'the Edge cannot grant itself money');
+    await assert.rejects(pg.exec(`INSERT INTO public.provider_spend_grants (provider, model, max_runs, amount_nano_usd, expires_at) VALUES ('anthropic_claude', 'claude-sonnet-5-5', 2, 1, now() + interval '1 day')`), /permission denied/, 'the Edge cannot grant itself money');
 
-    // 3. Spend: no grant → refused, nothing recorded.
-    const reserve = async (attempt: string, nano: number) => (await one<{ v: Record<string, unknown> }>(
-      `SELECT public.reserve_provider_spend_v1($1, 'anthropic_claude', 'claude-sonnet-5-5', $2, $3) AS v`, [attempt, REQ, nano]))!.v;
+    // 3. Spend (Sam on #2018): a reservation names its grant, run and owner; there is no search across grants.
+    const RUN_J3B = '46300000001-1', RUN_J1B = '46300000002-1', RUN_OTHER = '46300000003-1';
+    const OWNER_J3B = USER, OWNER_J1B = '55555555-5555-4555-8555-555555555555';
+    let n = 0;
+    const reserve = async (grantId: string, nano: number, o: { run?: string; owner?: string; model?: string; attempt?: string } = {}) => (await one<{ v: Record<string, unknown> }>(
+      `SELECT public.reserve_provider_spend_v1($1, $2, $3, $4, 'anthropic_claude', $5, $6, $7) AS v`,
+      [o.attempt ?? A(100 + ++n), grantId, o.run ?? RUN_J3B, o.owner ?? OWNER_J3B, o.model ?? 'claude-sonnet-5-5', REQ, nano]))!.v;
     const settle = async (attempt: string, tokens: [number, number] | null, nano: number | null, cause = 'answered') => (await one<{ v: boolean }>(
       `SELECT public.settle_provider_spend_v1($1, 'req_011CTest', $2, $3, $4, 0, 0, $5) AS v`,
       [attempt, cause, tokens?.[0] ?? null, tokens?.[1] ?? null, nano]))!.v;
-    assert.deepEqual(await reserve(A(1), DOLLAR / 10), { reserved: false, reason: 'no_grant' });
+    const MISSING = 'ffffffff-ffff-4fff-8fff-ffffffffffff';
+    assert.deepEqual(await reserve(MISSING, DOLLAR / 10), { reserved: false, reason: 'no_grant' });
     await pg.exec('RESET ROLE');
-    const grant = (await one<{ grant_id: string }>(`INSERT INTO public.provider_spend_grants (provider, amount_nano_usd, expires_at)
-      VALUES ('anthropic_claude', ${DOLLAR}, now() + interval '7 days') RETURNING grant_id`))!.grant_id;
+    const newGrant = async (amount: number, maxRuns = 2, model = 'claude-sonnet-5-5') => (await one<{ grant_id: string }>(
+      `INSERT INTO public.provider_spend_grants (provider, model, max_runs, amount_nano_usd, expires_at)
+       VALUES ('anthropic_claude', $1, $2, $3, now() + interval '7 days') RETURNING grant_id`, [model, maxRuns, amount]))!.grant_id;
+    const grant = await newGrant(DOLLAR);
+    const other = await newGrant(DOLLAR); // a second grant with room: must never be drawn by a request naming the first
     await pg.exec('SET ROLE service_role');
-    const used = async () => Number((await one<{ v: string }>('SELECT public.provider_spend_used_v1($1) AS v', [grant]))!.v);
+    const used = async (g = grant) => Number((await one<{ v: string }>('SELECT public.provider_spend_used_v1($1) AS v', [g]))!.v);
 
-    // Reservations never exceed the grant; a repeated attempt id never double counts.
-    assert.equal((await reserve(A(2), 0.6 * DOLLAR)).reserved, true);
-    assert.deepEqual(await reserve(A(3), 0.6 * DOLLAR), { reserved: false, reason: 'exhausted' });
-    assert.equal((await reserve(A(2), 0.6 * DOLLAR)).replayed, true);
-    assert.equal(await used(), 0.6 * DOLLAR);
+    // One grant shared by the two intended runs, each bound to its owner on first use.
+    const first = A(1);
+    assert.equal((await reserve(grant, 0.4 * DOLLAR, { attempt: first })).reserved, true);
+    assert.equal((await reserve(grant, 0.1 * DOLLAR, { run: RUN_J1B, owner: OWNER_J1B })).reserved, true);
+    // A third run, the same run under another owner, the wrong model or a replayed attempt are refused — and send nothing.
+    assert.deepEqual(await reserve(grant, 1_000, { run: RUN_OTHER, owner: OWNER_J1B }), { reserved: false, reason: 'run_not_authorized' });
+    assert.deepEqual(await reserve(grant, 1_000, { run: RUN_J3B, owner: OWNER_J1B }), { reserved: false, reason: 'run_not_authorized' });
+    assert.deepEqual(await reserve(grant, 1_000, { model: 'claude-haiku-5-5' }), { reserved: false, reason: 'wrong_model' });
+    assert.deepEqual(await reserve(grant, 1_000, { attempt: first }), { reserved: false, reason: 'already_reserved' }, 'a replay never authorizes a send');
+    // Hard cap: the grant never over-commits, and nothing spills into the other grant.
+    assert.deepEqual(await reserve(grant, 0.6 * DOLLAR), { reserved: false, reason: 'exhausted' });
+    assert.equal(await used(other), 0, 'no spillover into another grant');
+    assert.equal(await used(), 0.5 * DOLLAR);
     // Settlement records actual usage once; the freed room can then be reserved.
-    assert.equal(await settle(A(2), [1500, 400], 7_000_000), true);
-    assert.equal(await settle(A(2), [9, 9], 9), false, 'settles once');
-    assert.equal(await used(), 7_000_000);
-    assert.equal((await reserve(A(3), 0.6 * DOLLAR)).reserved, true);
-    // Unknown usage (a timeout after send, a stalled body): unsettled, keeps its reservation, keeps the request id and cause.
-    assert.equal(await settle(A(3), null, null, 'timeout'), true);
-    const row = await one<Record<string, unknown>>('SELECT state, cause, provider_request_id, input_tokens FROM public.provider_spend_attempts WHERE attempt_id = $1', [A(3)]);
-    assert.deepEqual(row, { state: 'unsettled', cause: 'timeout', provider_request_id: 'req_011CTest', input_tokens: null });
-    assert.equal(await used(), 7_000_000 + 0.6 * DOLLAR);
-    const report = (await pg.query<{ attempt_id: string; state: string }>('SELECT attempt_id, state FROM public.read_provider_spend_v1($1)', [grant])).rows;
-    assert.deepEqual(report.map((r) => [r.attempt_id, r.state]), [[A(2), 'settled'], [A(3), 'unsettled']]);
-    await assert.rejects(pg.query(`SELECT public.reserve_provider_spend_v1($1, 'anthropic_claude', 'claude-sonnet-5-5', $2, 0)`, [A(4), REQ]), /invalid spend reservation/);
-    await assert.rejects(pg.query(`SELECT public.reserve_provider_spend_v1($1, 'google_gemini', 'claude-sonnet-5-5', $2, 1)`, [A(4), REQ]), /invalid spend reservation/);
+    assert.equal(await settle(first, [1500, 400], 7_000_000), true);
+    assert.equal(await settle(first, [9, 9], 9), false, 'settles once');
+    assert.equal(await used(), 7_000_000 + 0.1 * DOLLAR);
+    const late = A(2);
+    assert.equal((await reserve(grant, 0.6 * DOLLAR, { attempt: late })).reserved, true);
+    // Unknown usage (a timeout after send, a stalled body, an error body): unsettled, keeps its reservation, request id and cause.
+    assert.equal(await settle(late, null, null, 'timeout'), true);
+    const row = await one<Record<string, unknown>>('SELECT state, cause, provider_request_id, input_tokens, run_id, user_id FROM public.provider_spend_attempts WHERE attempt_id = $1', [late]);
+    assert.deepEqual(row, { state: 'unsettled', cause: 'timeout', provider_request_id: 'req_011CTest', input_tokens: null, run_id: RUN_J3B, user_id: OWNER_J3B });
+    assert.equal(await used(), 7_000_000 + 0.7 * DOLLAR);
+    const report = (await pg.query<{ attempt_id: string; run_id: string; state: string }>('SELECT attempt_id, run_id, state FROM public.read_provider_spend_v1($1)', [grant])).rows;
+    assert.deepEqual(report.map((r) => [r.run_id, r.state]).sort(), [[RUN_J1B, 'reserved'], [RUN_J3B, 'settled'], [RUN_J3B, 'unsettled']].sort());
+    await assert.rejects(pg.query(`SELECT public.reserve_provider_spend_v1($1, $2, $3, $4, 'anthropic_claude', 'claude-sonnet-5-5', $5, 0)`, [A(4), grant, RUN_J3B, USER, REQ]), /invalid spend reservation/);
+    await assert.rejects(pg.query(`SELECT public.reserve_provider_spend_v1($1, $2, $3, $4, 'google_gemini', 'claude-sonnet-5-5', $5, 1)`, [A(4), grant, RUN_J3B, USER, REQ]), /invalid spend reservation/);
+    await assert.rejects(pg.query(`SELECT public.reserve_provider_spend_v1($1, $2, 'not a run', $3, 'anthropic_claude', 'claude-sonnet-5-5', $4, 1)`, [A(4), grant, USER, REQ]), /invalid spend reservation/);
     // Expiry: nothing more is reserved; an attempt reserved before expiry still settles against its own row.
-    assert.equal((await reserve(A(5), 1_000)).reserved, true);
+    const before = A(5);
+    assert.equal((await reserve(grant, 1_000, { attempt: before })).reserved, true);
     await pg.exec('RESET ROLE');
-    await pg.exec(`UPDATE public.provider_spend_grants SET created_at = now() - interval '2 days', expires_at = now() - interval '1 second'`);
+    await pg.exec(`UPDATE public.provider_spend_grants SET created_at = now() - interval '2 days', expires_at = now() - interval '1 second' WHERE grant_id = '${grant}'`);
+    await assert.rejects(pg.exec(`INSERT INTO public.provider_spend_grants (provider, model, max_runs, amount_nano_usd, expires_at) VALUES ('anthropic_claude', 'claude-opus-5-5', 2, 1, now() + interval '1 day')`), /check constraint/, 'grants pay for an approved model only');
     await pg.exec('SET ROLE service_role');
-    assert.deepEqual(await reserve(A(6), 1_000), { reserved: false, reason: 'no_grant' });
-    assert.equal(await settle(A(5), [10, 10], 500), true);
+    assert.deepEqual(await reserve(grant, 1_000), { reserved: false, reason: 'no_grant' });
+    assert.equal(await settle(before, [10, 10], 500), true);
     await pg.exec('RESET ROLE');
   } finally { await pg.close(); }
 

@@ -97,6 +97,11 @@ on:
           - save_on
           - save_on_coaching_on
           - save_off
+      rwt_claude_grant:
+        description: "RWT ONLY — the id of a PO-approved one-time Claude spend grant this run may draw from (J3.b / J1.b on Claude). Written into the run-owned synthetic account's server-issued claim; empty = no Claude (Gemini as usual). The grant itself binds the run, owner, model and amount."
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: read
@@ -414,6 +419,7 @@ jobs:
           RWT_HUMAN_REFLEX_MS: ${{ github.event.inputs.rwt_human_reflex_ms }}
           # #1897 Codex P2: the run's Practice consent mode, read only through consentModeFrom (exact keys; anything else = unset).
           RWT_PRACTICE_CONSENT: ${{ github.event.inputs.rwt_practice_consent }}
+          RWT_CLAUDE_GRANT: ${{ github.event.inputs.rwt_claude_grant }}
           LIVE_TEST_EMAIL_DOMAIN: ${{ vars.LIVE_TEST_EMAIL_DOMAIN }}
           RWT_J1D_LEG: ${{ github.event.inputs.rwt_j1d_leg }}
         run: |
@@ -757,6 +763,7 @@ jobs:
           RWT_CANARY_CLAIM_ACK: ${{ github.event.inputs.rwt_canary_claim_ack }}
           RWT_HUMAN_REFLEX_MS: ${{ github.event.inputs.rwt_human_reflex_ms }}
           RWT_PRACTICE_CONSENT: ${{ github.event.inputs.rwt_practice_consent }}
+          RWT_CLAUDE_GRANT: ${{ github.event.inputs.rwt_claude_grant }}
           LIVE_TEST_EMAIL_DOMAIN: ${{ vars.LIVE_TEST_EMAIL_DOMAIN }}
           # The parent's own PostHog readback (j8-live-adapters qualify and coaching), as the Gate 3 readback step reads it.
           POSTHOG_API_HOST: ${{ vars.POSTHOG_API_HOST }}

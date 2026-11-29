@@ -11,7 +11,7 @@ import {
   realProviderRetryRuntime, type ProviderRetryRuntime, type RetryAfter,
 } from './providerRetry.ts';
 import { defaultServingSelection, discoverReadinessModels, PERSISTABLE_PROVIDER_IDS, pinnedServingSelection, readinessModelFor, servingSelectionFor } from './providers/registry.ts';
-import { readCoachingPin, reserveSpend, settleSpend } from './providerSpend.ts';
+import { authorizedSyntheticGrant, readCoachingPin, reserveSpend, settleSpend } from './providerSpend.ts';
 import { runMicStartReadiness, type ProbeResult } from './modelReadiness.ts';
 import { createReadinessStore, readReadyCoachingModel, requestReadinessRecheck } from './modelReadinessStore.ts';
 import { evaluationPrompt, type EvaluationItem } from './evaluation/prompt.ts';
@@ -994,7 +994,10 @@ export async function handler(
     // not-yet-persistable provider is the same configuration failure as a missing key: nothing is admitted, consumed or sent.
     // PO 2026-11-29 + Sam: an explicit pin beats every automatic selection. No pin → exactly the previous path. A pin that cannot
     // be read or used FAILS CLOSED below — never the default provider in its place.
-    const pin = await readCoachingPin(createServiceRoleSupabase() as never, req.signal);
+    // Sam on #2018: ONLY an authorized synthetic run (server-issued claim naming the run and its grant) consults the pin; every
+    // other request never reads it and serves exactly as before.
+    const syntheticGrant = authorizedSyntheticGrant(userData?.user);
+    const pin = syntheticGrant ? await readCoachingPin(createServiceRoleSupabase() as never, req.signal) : { kind: 'none' as const };
     const pinned = pin.kind === 'pinned';
     if (pin.kind === 'unavailable') {
       console.error('The coaching provider pin could not be verified.');
@@ -1109,8 +1112,10 @@ export async function handler(
       let metering: { cause: string; usage: Parameters<typeof settleSpend>[1]['usage'] } | null = null;
       if (selection.metered) {
         spendAttemptId = crypto.randomUUID();
-        const reservation = await reserveSpend(createServiceRoleSupabase() as never, {
-          attemptId: spendAttemptId, provider: selection.providerId, model: selection.model, requestId: diagnosticRequestId,
+        // A metered selection exists only through the pin, which only an authorized synthetic run reaches; refuse otherwise.
+        const reservation = !syntheticGrant ? { reserved: false as const, why: 'no_grant' as const } : await reserveSpend(createServiceRoleSupabase() as never, {
+          attemptId: spendAttemptId, grantId: syntheticGrant.grantId, runId: syntheticGrant.runId, userId,
+          provider: selection.providerId, model: selection.model, requestId: diagnosticRequestId,
           reserveNano: selection.metered.reservationNano(selection.metered.bodyBytes(prompt)),
         }, callerSignal);
         console.info('AI_COACHING_SPEND_RESERVE', JSON.stringify({ attempt: providerAttempt, outcome: reservation.reserved ? 'reserved' : reservation.why }));

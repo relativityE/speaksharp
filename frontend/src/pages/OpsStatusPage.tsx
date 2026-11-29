@@ -39,7 +39,9 @@ type Report = {
 };
 type LiveModel = {
   provider?: string | null; observed?: { provider: string; model: string } | null;
-  model: string; serving: 'configured'; source: 'selection' | 'bootstrap' | 'pin';
+  model: string; serving: 'configured'; source: 'selection' | 'bootstrap';
+  /** Sam on #2018: the run-scoped pin (authorized synthetic runs only); never what serves ordinary traffic. */
+  syntheticRunPin?: { provider: string; model: string } | 'unavailable' | null;
   bootstrapModel: string; readiness: string; providerVersion?: string;
   lastCheckAt?: string; lastCheckOutcome?: string; nextUserCheckAt?: string; providerCheckAfter?: string;
 };
@@ -227,9 +229,12 @@ function checksForDisplay(checks: Check[], live: LiveModel | null): Service[] {
       versionVerified: Boolean(sweepWinner && sweepVersion),
       checkedAt: live?.lastCheckAt ?? generation?.checkedAt ?? gemini?.checkedAt ?? sweep?.checkedAt,
       details: [...(live ? [
-        live.source === 'pin'
-          ? 'Serving state: pinned for coaching (an explicit choice; automatic selection does not change it). If it cannot be used, coaching refuses rather than switching provider.'
-          : 'Serving state: selected for coaching. A readiness result does not block coaching.',
+        'Serving state: selected for coaching. A readiness result does not block coaching.',
+        ...(live.syntheticRunPin === 'unavailable'
+          ? ['Synthetic test-run pin: set but cannot be used (those runs refuse coaching; other traffic is unaffected).']
+          : live.syntheticRunPin && SAFE_MODEL.test(live.syntheticRunPin.model)
+            ? ['Synthetic test-run pin (authorized runs only, not other traffic): ' + (providerName(live.syntheticRunPin.provider) ?? live.syntheticRunPin.provider)
+              + ' ' + live.syntheticRunPin.model + '.'] : []),
         'Last verified in readiness check for this selection: ' + (observed ? (providerName(observed.provider) ?? observed.provider) + ' ' + observed.model
           : 'Not verified yet (this is a readiness check, not proof of which model answered a coaching request)') + '.',
         'Provider version from the last verified check: ' + (live.providerVersion ?? 'Not verified') + '.',
@@ -301,7 +306,7 @@ export const OpsStatusPage: React.FC<{ summaryEndpoint?: string; liveModelEndpoi
       if (!response.ok) throw new Error('model check unavailable');
       const { state, outcome, joinedOutcome } = JSON.parse(await response.text());
       if (!state || !SAFE_MODEL.test(state.model) || !SAFE_MODEL.test(state.bootstrapModel)
-        || state.serving !== 'configured' || !['selection', 'bootstrap', 'pin'].includes(state.source)) throw new Error('invalid model state');
+        || state.serving !== 'configured' || !['selection', 'bootstrap'].includes(state.source)) throw new Error('invalid model state');
       setLiveModel(state);
       if (check) setModelNotice(outcome === 'promoted' ? 'Switched to ' + state.model + '.'
         : outcome === 'healthy' ? 'Current model passed.'

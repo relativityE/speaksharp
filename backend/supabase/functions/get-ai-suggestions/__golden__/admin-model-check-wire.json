@@ -18,7 +18,8 @@
           "model": "gemini-4-hydrogen",
           "basis": "verified_check_of_this_selection"
         },
-        "lastCheckOutcome": "promoted"
+        "lastCheckOutcome": "promoted",
+        "syntheticRunPin": null
       }
     }
   },
@@ -41,7 +42,8 @@
           "model": "gemini-4-hydrogen",
           "basis": "verified_check_of_this_selection"
         },
-        "lastCheckOutcome": "promoted"
+        "lastCheckOutcome": "promoted",
+        "syntheticRunPin": null
       }
     }
   },

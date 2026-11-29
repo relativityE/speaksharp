@@ -357,31 +357,45 @@ it('reads live selection without testing and checks only on Reload', async () =>
   } finally { fetchMock.mockRestore(); }
 });
 
-const pinnedLiveState = (source: string) => ({ provider: 'anthropic_claude', model: 'claude-haiku-5-5', serving: 'configured', source,
-  bootstrapModel: 'gemini-3.6-flash', readiness: 'not_checked', lastCheckOutcome: null, lastCheckAt: null, providerVersion: null, observed: null });
-const renderLive = (source: string) => {
+const pinnedLiveState = (syntheticRunPin: unknown, source = 'selection') => ({ provider: 'google_gemini', model: 'gemini-4-hydrogen',
+  serving: 'configured', source, bootstrapModel: 'gemini-3.6-flash', readiness: 'verified', lastCheckOutcome: 'promoted', lastCheckAt: null,
+  providerVersion: 'gemini-4-hydrogen', observed: null, syntheticRunPin });
+const renderLive = (syntheticRunPin: unknown, source?: string) => {
   const endpoint = '/admin/ops-status/coaching-model';
   const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => jsonResponse(url === endpoint
-    ? { state: pinnedLiveState(source), outcome: 'not_requested' } : payload) as Response);
+    ? { state: pinnedLiveState(syntheticRunPin, source), outcome: 'not_requested' } : payload) as Response);
   const view = render(<OpsStatusPage summaryEndpoint={summaryEndpoint} liveModelEndpoint={endpoint} />, { route: '/admin/ops-status', path: '/admin/ops-status' });
   return { ...view, fetchMock };
 };
 
-it('Claude PR: a PINNED live state names Claude and says it is pinned', async () => {
-  const { unmount, fetchMock } = renderLive('pin');
+it('Claude PR (Sam on #2018): ordinary serving stays Gemini; the run-scoped pin is its own line', async () => {
+  const { unmount, fetchMock } = renderLive({ provider: 'anthropic_claude', model: 'claude-haiku-5-5' });
   try {
-    await screen.findByText('Claude · Selected model: claude-haiku-5-5');
+    await screen.findByText('Gemini · Selected model: gemini-4-hydrogen');
     fireEvent.click(toggle(service('AI Service -- LLM')));
-    expect(panel(service('AI Service -- LLM'))).toHaveTextContent('Serving state: pinned for coaching');
+    expect(panel(service('AI Service -- LLM'))).toHaveTextContent('Synthetic test-run pin (authorized runs only, not other traffic): Claude claude-haiku-5-5.');
   } finally { unmount(); fetchMock.mockRestore(); }
 });
 
+it('Claude PR: an unusable pin is named without changing ordinary serving; no pin adds no line', async () => {
+  for (const [pin, text] of [['unavailable', 'Synthetic test-run pin: set but cannot be used'], [null, null]] as const) {
+    const { unmount, fetchMock } = renderLive(pin);
+    try {
+      await screen.findByText('Gemini · Selected model: gemini-4-hydrogen');
+      fireEvent.click(toggle(service('AI Service -- LLM')));
+      const row = panel(service('AI Service -- LLM'));
+      expect(row.textContent?.includes('Synthetic test-run pin')).toBe(text !== null);
+      expect(row.textContent?.includes(text ?? 'Synthetic test-run pin')).toBe(text !== null);
+    } finally { unmount(); fetchMock.mockRestore(); }
+  }
+});
+
 it('Claude PR control: a live state with an unknown source is refused, never shown as serving', async () => {
-  const { unmount, fetchMock } = renderLive('guess');
+  const { unmount, fetchMock } = renderLive(null, 'pin');
   try {
     await screen.findByText('AI Service -- LLM');
     await new Promise((r) => setTimeout(r, 50));
-    expect(screen.queryByText('Claude · Selected model: claude-haiku-5-5')).toBeNull();
+    expect(screen.queryByText('Gemini · Selected model: gemini-4-hydrogen')).toBeNull();
   } finally { unmount(); fetchMock.mockRestore(); }
 });
 

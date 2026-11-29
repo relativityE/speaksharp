@@ -45,15 +45,18 @@ Deno.test('readback swap: a second provider serves, then Gemini again — servin
   assert.equal(await activeCoachingModelReadback(client(row('unknown-model', 6, true)), true, signal, double), null);
 });
 
-Deno.test('readback with a pin: Ops Health names the PINNED provider and model; an unreadable or unusable pin is refused', async () => {
+Deno.test('readback with a pin (Sam on #2018): ordinary serving is unchanged; the run-scoped pin is reported separately', async () => {
   const pinned = await activeCoachingModelReadback(client(row('gemini-4-hydrogen', 3, true), { data: { provider: 'anthropic_claude', model: 'claude-haiku-5-5' }, error: null }), true, signal);
-  assertEquals([pinned?.provider, pinned?.model, pinned?.source, pinned?.observed], ['anthropic_claude', 'claude-haiku-5-5', 'pin', null]);
-  // The pin wins even with readiness off.
+  assertEquals([pinned?.provider, pinned?.model, pinned?.source, pinned?.syntheticRunPin],
+    ['google_gemini', 'gemini-4-hydrogen', 'selection', { provider: 'anthropic_claude', model: 'claude-haiku-5-5' }]);
   const off = await activeCoachingModelReadback(client(null, { data: { provider: 'anthropic_claude', model: 'claude-sonnet-5-5' }, error: null }), false, signal);
-  assertEquals([off?.provider, off?.model, off?.source], ['anthropic_claude', 'claude-sonnet-5-5', 'pin']);
-  assertEquals(await activeCoachingModelReadback(client(null, { data: null, error: { code: '57014' } }), true, signal), null);
-  assertEquals(await activeCoachingModelReadback(client(null, { data: { provider: 'anthropic_claude', model: 'claude-opus-5-5' }, error: null }), true, signal), null);
-  // Control: no pin row → exactly the previous answer.
+  assertEquals([off?.provider, off?.source, off?.syntheticRunPin], ['google_gemini', 'bootstrap', { provider: 'anthropic_claude', model: 'claude-sonnet-5-5' }]);
+  // An unreadable or unapproved pin is named as such; it never changes or hides what serves ordinary traffic.
+  const unreadable = await activeCoachingModelReadback(client(row('gemini-4-hydrogen', 3, true), { data: null, error: { code: '57014' } }), true, signal);
+  assertEquals([unreadable?.provider, unreadable?.syntheticRunPin], ['google_gemini', 'unavailable']);
+  const unapproved = await activeCoachingModelReadback(client(null, { data: { provider: 'anthropic_claude', model: 'claude-opus-5-5' }, error: null }), true, signal);
+  assertEquals(unapproved?.syntheticRunPin, 'unavailable');
+  // Control: no pin row → exactly the previous answer, with no synthetic pin.
   const none = await activeCoachingModelReadback(client(row('gemini-4-hydrogen', 3, true)), true, signal);
-  assertEquals([none?.provider, none?.model, none?.source], ['google_gemini', 'gemini-4-hydrogen', 'selection']);
+  assertEquals([none?.provider, none?.model, none?.source, none?.syntheticRunPin], ['google_gemini', 'gemini-4-hydrogen', 'selection', null]);
 });
