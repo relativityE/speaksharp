@@ -10,10 +10,9 @@ import {
   attemptTimeoutMs, canAdmitAttempt, isRetryableProviderStatus, MAX_PROVIDER_ATTEMPTS, parseRetryAfter, planNextAttempt,
   realProviderRetryRuntime, type ProviderRetryRuntime, type RetryAfter,
 } from './providerRetry.ts';
-import { GEMINI_API_URL, GEMINI_GENERATION_CONFIG } from './providers/gemini.ts';
-import { PERSISTABLE_PROVIDER_IDS, SELECTED_PROVIDER_ID, selectProvider } from './providers/registry.ts';
+import { defaultServingSelection, discoverReadinessModels, PERSISTABLE_PROVIDER_IDS, readinessModelFor, servingSelectionFor } from './providers/registry.ts';
 import { runMicStartReadiness, type ProbeResult } from './modelReadiness.ts';
-import { createReadinessStore, discoverGeminiReadinessModels, geminiReadinessModel, readinessProvider, readReadyCoachingModel, requestReadinessRecheck } from './modelReadinessStore.ts';
+import { createReadinessStore, readReadyCoachingModel, requestReadinessRecheck } from './modelReadinessStore.ts';
 import { evaluationPrompt, type EvaluationItem } from './evaluation/prompt.ts';
 import { measureGrounding } from './evaluation/evaluator.ts';
 import readinessFixtures from './evaluation/transcripts.json' with { type: 'json' };
@@ -29,7 +28,6 @@ function micStartReadinessEnabled(): boolean {
 
 // Provider-adapter groundwork: the provider call now lives behind `providers/` (types, the Gemini adapter, the reviewed registry).
 // Gemini stays the selected default; its URL, key placement, request body and decoding are unchanged and re-exported here.
-export { GEMINI_API_URL, GEMINI_GENERATION_CONFIG };
 
 // #1416 — the original `gemini-3-flash-preview` endpoint was a PREVIEW channel and could disappear
 // inside a sprint. The selected stable model is pinned in contract.json; runtime URL construction uses
@@ -496,11 +494,10 @@ export async function handler(
     onJoin?: (id: string) => void) {
     const privilegedStore = createReadinessStore(createServiceRoleSupabase(), admin);
     return await runMicStartReadiness({ recordingConfirmed: true, coachingSelected: true }, {
-      modelFor: geminiReadinessModel,
+      modelFor: readinessModelFor,
       discover: async (signal) => {
         if (req.signal.aborted || signal.aborted || !await allowed()) return null;
-        const apiKey = readinessSecrets.providerKey('GEMINI_API_KEY');
-        return apiKey ? await discoverGeminiReadinessModels(apiKey, AbortSignal.any([signal, req.signal])) : null;
+        return await discoverReadinessModels(readinessSecrets.providerKey, AbortSignal.any([signal, req.signal]));
       },
       now: Date.now,
       callerSignal: req.signal,
@@ -518,7 +515,7 @@ export async function handler(
       },
       probe: async (model, product, signal): Promise<ProbeResult> => {
         if (req.signal.aborted || signal.aborted || !await allowed()) return { status: 'failed' };
-        const adapter = readinessProvider(model.id);
+        const adapter = servingSelectionFor(model.id);
         const apiKey = adapter && readinessSecrets.providerKey(adapter.keyVariable);
         const fixture = readinessFixtures.items.find((item) => item.product === product);
         if (!adapter || !apiKey || !fixture) return { status: 'failed' };
@@ -998,17 +995,18 @@ export async function handler(
     const useReadinessModel = liveReadiness && readiness.kind !== 'unprobed';
     const activeModel = readiness.kind === 'ready' ? readiness.model : readiness.kind === 'unprobed' ? coachingContract.model : null;
     configuredProviderModel = activeModel;
-    const expectedModelVersions = useReadinessModel
-      ? geminiReadinessModel(activeModel)?.observedVersions : undefined;
-    const provider = useReadinessModel
-      ? (activeModel ? readinessProvider(activeModel) : null)
-      : selectProvider(SELECTED_PROVIDER_ID);
-    const apiKey = provider ? Deno.env.get(provider.keyVariable) : undefined;
-    if (!provider || !apiKey) {
-      console.error(provider ? `${provider.keyVariable} is not set.` : 'The configured coaching provider is not available.');
+    // ONE serving selection for this request and every retry of it (PO 2026-11-29): provider, model, accepted observed versions,
+    // key NAME and attempt function, frozen here and never re-resolved below.
+    const selection = useReadinessModel
+      ? (activeModel ? servingSelectionFor(activeModel) : null)
+      : defaultServingSelection();
+    const expectedModelVersions = useReadinessModel ? selection?.observedVersions : undefined;
+    const apiKey = selection ? Deno.env.get(selection.keyVariable) : undefined;
+    if (!selection || !apiKey) {
+      console.error(selection ? `${selection.keyVariable} is not set.` : 'The configured coaching provider is not available.');
       return finish({ error: 'AI coaching is unavailable right now. Please try again.', code: 'service_configuration' }, 503);
     }
-    diagnosticProvider = provider.id;
+    diagnosticProvider = selection.providerId;
 
     const operationIdentity = { p_user_id: userId, p_session_id: sessionId, p_operation_id: crypto.randomUUID() };
     const { data: admission, error: admissionError } = await createServiceRoleSupabase().rpc(
@@ -1086,7 +1084,7 @@ export async function handler(
       providerAnswerCodes = null;
       const providerStartedAt = performance.now();
       try {
-        const result = await provider.attempt({
+        const result = await selection.attempt({
           prompt,
           apiKey,
           // The caller's own abort and this attempt's timeout, composed — and told apart below by which one fired.
@@ -1299,7 +1297,7 @@ export async function handler(
         p_session_id: sessionId,
         p_user_id: userId,
         p_suggestions: suggestions,
-        p_provider: provider.id,
+        p_provider: selection.providerId,
         p_model: observedProviderModel,
         p_quota_scope: 'user_utc_day',
         p_quota_utc_date: new Date().toISOString().slice(0, 10),

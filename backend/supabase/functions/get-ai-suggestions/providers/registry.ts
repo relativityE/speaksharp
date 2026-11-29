@@ -1,5 +1,7 @@
-import { type AdapterFamily, PROVIDER_CATALOG, type ProviderDescriptor } from './catalog.ts';
+import type { ReadinessModel } from '../modelReadiness.ts';
+import { type AdapterFamily, parseProviderDescriptor, PROVIDER_CATALOG, type ProviderDescriptor } from './catalog.ts';
 import { createGeminiAdapter } from './gemini.ts';
+import { discoverGeminiReadinessModels, geminiReadinessModel } from './geminiModels.ts';
 import type { CoachingProvider } from './types.ts';
 
 /**
@@ -57,4 +59,77 @@ export function selectProvider(
   if (typeof configured !== 'string' || !Object.hasOwn(providers, configured) || !persistable.has(configured)) return null;
   const provider = providers[configured];
   return provider.id === configured ? provider : null;
+}
+
+// ── MODEL CATALOG AND SELECTION (adapter refactor, PO 2026-11-29) ─────────────────────────────────────────────────────────
+// The shared coaching flow asks THIS module which models are candidates, how to discover them, and which adapter serves a
+// model. It never imports a maker's module itself. Each installed maker contributes its own catalog functions; today only
+// Gemini (moved unchanged from modelReadinessStore.ts), so every answer below is exactly the previous Gemini one.
+
+interface MakerCatalog {
+  readonly descriptor: ProviderDescriptor;
+  /** The model as a coaching candidate (its accepted observed-version aliases), or null when this maker does not offer it. */
+  readonly forId: (id: unknown) => ReadinessModel | null;
+  /** The maker's bounded, ranked model discovery; null when it is unavailable or incomplete. */
+  readonly discover: (apiKey: string, signal: AbortSignal) => Promise<ReadinessModel[] | null>;
+}
+const GEMINI_DESCRIPTOR = PROVIDER_CATALOG.find((d) => d.id === 'google_gemini');
+const MAKERS: readonly MakerCatalog[] = Object.freeze(GEMINI_DESCRIPTOR
+  ? [{ descriptor: GEMINI_DESCRIPTOR, forId: geminiReadinessModel, discover: (key, signal) => discoverGeminiReadinessModels(key, signal) }]
+  : []);
+
+/** The candidate a model id names (the readiness sweep and the selection-row check), or null. */
+export function readinessModelFor(id: unknown): ReadinessModel | null {
+  for (const maker of MAKERS) {
+    const model = maker.forId(id);
+    if (model) return model;
+  }
+  return null;
+}
+
+/** Ranked candidates from every installed maker whose key is configured (Gemini only today: exactly its previous discovery). */
+export async function discoverReadinessModels(
+  keyFor: (variable: string) => string | undefined, signal: AbortSignal,
+): Promise<ReadinessModel[] | null> {
+  const gemini = MAKERS[0];
+  if (!gemini) return null;
+  const apiKey = keyFor(gemini.descriptor.keyVariable);
+  return apiKey ? await gemini.discover(apiKey, signal) : null;
+}
+
+/**
+ * ONE SERVING SELECTION, LOCKED (PO 2026-11-29): the provider, the resolved model, its accepted observed versions, the key NAME
+ * and the attempt function, frozen once. The handler resolves it once per coaching request and every attempt of that request,
+ * including each retry, goes through this same object; nothing re-selects mid-request and nothing fails over to another provider.
+ * (The readiness sweep is deliberately not locked: it visits candidates in turn.)
+ */
+export interface ServingSelection {
+  readonly providerId: string;
+  readonly model: string;
+  readonly keyVariable: string;
+  /** Accepted observed model versions for a selection-row model; undefined for the reviewed default (no alias check). */
+  readonly observedVersions?: readonly string[];
+  readonly attempt: CoachingProvider['attempt'];
+}
+function lock(provider: CoachingProvider, model: string, observedVersions?: readonly string[]): ServingSelection {
+  return Object.freeze({ providerId: provider.id, model, keyVariable: provider.keyVariable,
+    ...(observedVersions ? { observedVersions: Object.freeze([...observedVersions]) } : {}), attempt: provider.attempt });
+}
+
+/** The adapter for a candidate model (selection-row serving and readiness probes), or null when no installed maker offers it. */
+export function servingSelectionFor(id: string): ServingSelection | null {
+  for (const maker of MAKERS) {
+    const model = maker.forId(id);
+    if (!model) continue;
+    const provider = ADAPTERS[maker.descriptor.family](parseProviderDescriptor({ ...maker.descriptor, model: id }));
+    return lock(provider, id, model.observedVersions);
+  }
+  return null;
+}
+
+/** The reviewed default (readiness off, or the bootstrap model): SELECTED_PROVIDER_ID at its catalogue model. */
+export function defaultServingSelection(): ServingSelection | null {
+  const provider = selectProvider(SELECTED_PROVIDER_ID);
+  const descriptor = provider ? PROVIDER_CATALOG.find((d) => d.id === provider.id) : undefined;
+  return provider && descriptor ? lock(provider, descriptor.model) : null;
 }

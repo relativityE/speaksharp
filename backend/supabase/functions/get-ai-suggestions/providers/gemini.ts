@@ -1,7 +1,8 @@
 import coachingContract from '../contract.json' with { type: 'json' };
-import { decodeProviderAnswer, decodeProviderError, readBoundedBody } from '../providerDecode.ts';
+import { readBoundedBody } from '../providerDecode.ts';
+import { decodeProviderAnswer, decodeProviderError } from './geminiDecode.ts';
 import { descriptorUrl, PROVIDER_CATALOG, type ProviderDescriptor } from './catalog.ts';
-import { readGeminiReadinessQuota } from '../readinessQuota.ts';
+import { readGeminiReadinessQuota } from './geminiQuota.ts';
 import { type CoachingProvider, type ProviderAttemptInput, type ProviderAttemptResult, SAFE_MODEL_ID } from './types.ts';
 
 // #1416 — the selected stable model is pinned in contract.json; runtime URL construction uses that single reviewed value

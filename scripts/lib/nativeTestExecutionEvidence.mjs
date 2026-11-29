@@ -577,6 +577,25 @@ const coachingRecheckProfiles=coachingOneRequestProofProfiles.map(item=>({
     'backend/supabase/functions/get-ai-suggestions/modelReadinessStore.ts':'eecf13c77f497ba6213fcaaf8df757c0e25aa3cc888ff037eadd650cee22fbbe',
   },
 }));
+// PO 2026-11-29 adapter refactor: Gemini's wire decoding, quota reading and model catalog move beside its adapter
+// (readinessQuota.ts → providers/geminiQuota.ts byte-for-byte; providers/geminiDecode.ts and providers/geminiModels.ts carved out
+// unchanged), and the handler reaches them only through the registry. Pins the new closure; native permissions unchanged.
+const coachingAdapterProfiles=coachingRecheckProfiles.map(item=>{
+  const files={...item.files};
+  delete files['backend/supabase/functions/get-ai-suggestions/readinessQuota.ts'];
+  return {id:item.id,files:{...files,
+    'backend/supabase/functions/get-ai-suggestions/index.ts':'3eee1596d22d3ad448677d478ef59dc524c81d9a4d0cb8a3b6206b9f4f7f29ae',
+    [coachingTest]:'4b230f5ab24ac7bf0b3db549ddf2b93985a5cbb4251385e9e2f7dc5c8d317a57',
+    'backend/supabase/functions/get-ai-suggestions/__golden__/coaching-wire.json':'3ae6be9dc9a5702771a200a62fd919fef8b0a45e4f8330c3ca35c92b95ce8c03',
+    'backend/supabase/functions/get-ai-suggestions/providerDecode.ts':'7118e817c3aa272e1f75e485249094c832d6f5b6732c5411198953f9f226443d',
+    'backend/supabase/functions/get-ai-suggestions/modelReadinessStore.ts':'daf71b95dc330ddfa8e38907e632f9e60b21d4a70fc904f0c27b8db699485bb1',
+    'backend/supabase/functions/get-ai-suggestions/providers/gemini.ts':'48b7f7785c87a0612fc8c70decf56a7879983a399c179bcfdfba372b3f61411a',
+    'backend/supabase/functions/get-ai-suggestions/providers/registry.ts':'6dd0f19225d4493ce4071607d7999f501b72c18c693cce1645db5d7ebdbbf7ba',
+    'backend/supabase/functions/get-ai-suggestions/providers/geminiDecode.ts':'5f4f44cab8ce4dea6345eeef277b343613a4a00b721bc3fb2a884de77102855f',
+    'backend/supabase/functions/get-ai-suggestions/providers/geminiModels.ts':'07957ea02b8239ca48a7ed5501728aa6d2c31858d6e9e0e5ed4d17bdc0de6f0a',
+    'backend/supabase/functions/get-ai-suggestions/providers/geminiQuota.ts':'8cebc384f62221aa5fcdaadbc2d3cc88233a51fdbc4c2e6eb4a59ac7c2a51b8f',
+  }};
+});
 export function nativeDenoPolicy(file) {
   const billing=isBillingDenoTest(file);
   return {schemaVersion:1,testFile:file,environment:{names:file===coachingTest?['GEMINI_API_KEY']:file===checkoutTest?['STRIPE_SECRET_KEY']:[],
@@ -587,7 +606,7 @@ export function nativeDenoPolicy(file) {
 }
 export function validateSyntheticSource(root,file) {
   if(file!==coachingTest)return null;
-  const profile=[...coachingProfiles,...coachingEfficacyProfiles,...coachingBackoffProfiles,...coachingNeverBlocksProfiles,...coachingTimeoutFallbackProfiles,...coachingFocusOmissionGuardProfiles,...coachingOneRequestProofProfiles,...coachingRecheckProfiles].find(candidate=>{
+  const profile=[...coachingProfiles,...coachingEfficacyProfiles,...coachingBackoffProfiles,...coachingNeverBlocksProfiles,...coachingTimeoutFallbackProfiles,...coachingFocusOmissionGuardProfiles,...coachingOneRequestProofProfiles,...coachingRecheckProfiles,...coachingAdapterProfiles].find(candidate=>{
     try{return Object.entries(candidate.files).every(([entry,digest])=>hash(fs.readFileSync(regular(root,entry)))===digest);}
     catch{return false;}
   });
