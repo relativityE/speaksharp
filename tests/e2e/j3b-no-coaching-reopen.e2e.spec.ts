@@ -66,6 +66,10 @@ test('J3.b: a Focus take whose coaching failed reopens in Analytics with its sav
     expect(wait).toBe('shown');
     // Regression for run 46282594793: the reader refused the canonical route and returned nothing.
     expect(read).toEqual({ rows: POINTS.map((label, i) => ({ ordinal: i + 1, label, status: i === 2 ? 'missing' : 'covered' })) });
+    // Negative control (review of #2014): a visible saved panel that belongs to ANOTHER take is refused, never read.
+    await page.evaluate(() => document.querySelector('[data-testid="saved-review"]')!.setAttribute('data-session-id', 'another-take'));
+    expect(await page.evaluate(readJ3bSavedPanel, sessionId!)).toEqual({ refused: 'review_other_take' });
+    await page.evaluate((id) => document.querySelector('[data-testid="saved-review"]')!.setAttribute('data-session-id', id), sessionId!);
     // Negative control: the same page under the legacy alias path is refused by name, never read as an empty list.
     await page.evaluate(() => history.replaceState(null, '', `/analytics/${document.location.pathname.split('/').pop()}`));
     expect(await page.evaluate(readJ3bSavedPanel, sessionId!)).toEqual({ refused: 'wrong_route' });
