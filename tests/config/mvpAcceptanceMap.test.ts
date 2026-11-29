@@ -130,10 +130,10 @@ describe('bounded MVP acceptance-map contract', () => {
     const offset = source.indexOf(stop);
     expect(offset).toBeGreaterThanOrEqual(0);
     // Re-pinned for the 29 November currency update only: add the verified source and served frontend
-    // (e17647b1, release run 46257175376) rows; date their prior rows and update the CURRENCY-BLOCK identities.
+    // (f6706d74, release run 46282011906) rows; date their prior rows and update the CURRENCY-BLOCK identities.
     // The rest of the retained suffix, including historical evidence and HOLD/acceptance, is unchanged.
     expect(createHash('sha256').update(source.slice(offset)).digest('hex'))
-      .toBe('eeef8981b060b5ab4e2a71e8b5e4e32c9f2cecbcadf7aaa41bb745c2255d5cbf');
+      .toBe('aede42e45541d93db77e8c6123c5a9e0abcfaa3b76f4b8521ecdcfe3f2dd6d7d');
   });
 
   it('preserves ten outcomes, all four stages, inventories and retained source identities', () => {

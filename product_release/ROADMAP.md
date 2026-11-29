@@ -55,9 +55,9 @@ dated source/release receipt and does not independently verify GitHub or Product
 Routing here grants no deployment, activation or acceptance authority.
 
 <!-- CURRENCY-BLOCK
-# 2026-11-29: baseline re-read from GitHub (source only); deployed-release is the separate verified Production frontend identity (release 46257175376, 2026-11-29).
+# 2026-11-29: baseline re-read from GitHub (source only); deployed-release is the separate verified Production frontend identity (release 46282011906, 2026-11-29).
 baseline: f6706d74c8ed99e59f8854e7a5f2ef64633a83c9
-deployed-release: e17647b119b2b1c948d5caa860587c85714ec411
+deployed-release: f6706d74c8ed99e59f8854e7a5f2ef64633a83c9
 verified-on: 2026-11-29
 release-blocker: production-journey-recovery
 retention-campaign: off-critical-path
