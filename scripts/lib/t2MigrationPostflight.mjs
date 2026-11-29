@@ -464,6 +464,14 @@ export function t2ReleaseLedgerQuery() {
     FROM supabase_migrations.schema_migrations WHERE version >= '${T2_VERSIONS[0]}';`;
 }
 
+// PO 2026-11-29 (Claude path): 20261129230000 widens the receipts provider CHECK to anthropic_claude and replaces the
+// persist body's provider check. Exactly these two fingerprinted objects change; every pre-Claude pin stays as it was.
+// Derived from the exact release ledger's checked-in sources (tests/unit/t2MigrationPostflight.test.js proves both ways).
+export const CLAUDE_PROVIDER_CATALOG_DELTA = Object.freeze({
+  "function:public.persist_ai_suggestion_with_authority_v1(uuid, uuid, jsonb, text, text, text, date, integer, integer)": "db77253a8c2f44cf912bf7e3a9f6e0ce",
+  "table:public.ai_suggestion_authority_receipts": "7572482610fe7a602ba7f3ab437b99e8",
+});
+
 export function t2ReleaseContract(root, installed, options = {}) {
   if (!options || typeof options !== 'object' || Array.isArray(options)
     || Object.keys(options).some(key => key !== 'catalogContext')) {
@@ -573,7 +581,7 @@ export function t2ReleaseContract(root, installed, options = {}) {
     stage >= 2 && catalogContext === 'retained-production' ? RETAINED_PRODUCTION_POST128 : {},
     stage >= 3 ? RETIREMENT_CATALOG_DELTA : {}, stage >= 4 ? ABANDONMENT_CATALOG_DELTA : {},
     stage >= 5 ? FEEDBACK_FENCE_CATALOG_DELTA : {}, stage >= 6 ? PAYMENT_WALL_T2_CATALOG_DELTA : {},
-    stage >= 7 ? PRACTICE_PRIVACY_T2_CATALOG_DELTA : {});
+    stage >= 7 ? PRACTICE_PRIVACY_T2_CATALOG_DELTA : {}, claudeProvider ? CLAUDE_PROVIDER_CATALOG_DELTA : {});
   // The independent source-derived C1 checker also refuses future/partial
   // objects and old body/ACL/trigger shapes, even before their ledger entry.
   const c1 = stage >= 2 ? c1Contract(root, 'after', C1_VERSIONS[1])
