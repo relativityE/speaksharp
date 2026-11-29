@@ -210,6 +210,22 @@ export class MeaningMatcher {
         }
     }
 
+    /**
+     * Worker timeout recovery (pre-enable gate on #1995). A question still unanswered at the deadline means the worker is
+     * busy with abandoned work: the next take would queue behind it, or find no worker while the status still says ready.
+     * Retire that worker, drop its questions, and reload the model into a fresh worker from the CACHE ONLY (never a new
+     * download). Until it is ready again, `match()` returns null and the caller keeps the keyword verdict.
+     */
+    private recoverAfterTimeout(): void {
+        if (this.pending.size === 0) return;
+        const error = new Error('MEANING_MATCH_TIMEOUT');
+        [...this.pending.values()].forEach((p) => p.reject(error));
+        this.pending.clear();
+        this.disposeWorker();
+        this.setStatus(this.hasConsent() ? { kind: 'consented' } : { kind: 'absent' });
+        void this.warmFromCache();
+    }
+
     private ask(premise: string, hypothesis: string): Promise<NliScores> {
         const worker = this.worker;
         if (!worker || this.status.kind !== 'ready') return Promise.reject(new Error('MEANING_MODEL_NOT_READY'));
@@ -242,11 +258,13 @@ export class MeaningMatcher {
             ? Promise.reject(new Error('MEANING_MATCH_CANCELLED'))
             : this.ask(premise, hypothesis));
         let timer: ReturnType<typeof setTimeout> | undefined;
+        let timedOut = false;
         const timeout = new Promise<null>((resolve) => {
-            timer = setTimeout(() => { cancelled = true; resolve(null); }, timeoutMs);
+            timer = setTimeout(() => { cancelled = true; timedOut = true; resolve(null); }, timeoutMs);
         });
         try {
             const result = await Promise.race([computeMeaningCoverage(points, segments, nli), timeout]);
+            if (timedOut) this.recoverAfterTimeout();
             return result;
         } catch (err) {
             logger.warn({ code: err instanceof Error ? err.message : 'unknown' }, '[MeaningMatcher] match failed');

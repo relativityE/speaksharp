@@ -89,7 +89,10 @@ describe('FocusPointsRail — topic line + rename (#1046 G6/G7)', () => {
         ]} sessionState="during" />);
 
         const evidence = screen.getByTestId('focus-point-0-covered-at');
-        expect(evidence).toHaveTextContent('Partly detected at 0:12');
+        // Pre-enable gate (PM review): a partial point's time is when SOME evidence was heard, not when the point landed,
+        // and the saved evidence cannot tell a reliable anchor from a weak match, so no time is shown for partial.
+        expect(evidence).toHaveTextContent('Partly detected');
+        expect(evidence).not.toHaveTextContent(/0:12/);
         expect(evidence).toHaveClass('text-signature-text');
         expect(evidence).not.toHaveTextContent(/^Detected at/);
     });
@@ -245,7 +248,8 @@ describe('FocusPointsRail — state colours, legend and pending label (#1258 RWT
     it('every row carries a visible status word in each state (not screen-reader-only)', () => {
         const { unmount } = render(<FocusPointsRail rows={during} sessionState="during" nextIndex={2} />);
         expect(screen.getByTestId('focus-point-0')).toHaveTextContent('Detected at');
-        expect(screen.getByTestId('focus-point-1')).toHaveTextContent('Partly detected at');
+        expect(screen.getByTestId('focus-point-1')).toHaveTextContent('Partly detected');
+        expect(screen.getByTestId('focus-point-1')).not.toHaveTextContent('Partly detected at');
         expect(screen.getByTestId('focus-point-2')).toHaveTextContent('Still to cover');
         expect(screen.getByTestId('focus-point-3')).toHaveTextContent('Not heard yet');
         unmount();

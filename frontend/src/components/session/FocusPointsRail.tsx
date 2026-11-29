@@ -217,7 +217,9 @@ export const FocusPointsRail: React.FC<FocusPointsRailProps> = ({
                                 {row.covered && row.coveredAtSec != null && (
                                     <p className={`mt-0.5 text-[12px] font-semibold ${isPartial ? 'text-signature-text' : 'text-status'}`} data-testid={`focus-point-${i}-covered-at`}>
                                         {isAfter && row.quote ? <span className="italic text-neutral-secondary">&ldquo;…{row.quote.trim()}&rdquo;</span> : null}
-                                        {isAfter && row.quote ? ' · ' : ''}{isPartial ? 'Partly detected' : 'Detected'} at {fmtClock(row.coveredAtSec)}
+                                        {/* A partial point shows no time: it marks when SOME evidence was heard, not when the point
+                                            landed, and the evidence cannot tell a reliable anchor from a weak match (PM review). */}
+                                        {isAfter && row.quote ? ' · ' : ''}{isPartial ? 'Partly detected' : `Detected at ${fmtClock(row.coveredAtSec)}`}
                                     </p>
                                 )}
                                 {isNext && <p className="mt-0.5 text-[12px] font-bold text-focus-points">Still to cover</p>}
