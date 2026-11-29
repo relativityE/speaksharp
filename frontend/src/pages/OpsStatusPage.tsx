@@ -40,6 +40,8 @@ type Report = {
 type LiveModel = {
   provider?: string | null; observed?: { provider: string; model: string } | null;
   model: string; serving: 'configured'; source: 'selection' | 'bootstrap';
+  /** Sam on #2018: the run-scoped pin (authorized synthetic runs only); never what serves ordinary traffic. */
+  syntheticRunPin?: { provider: string; model: string } | 'unavailable' | null;
   bootstrapModel: string; readiness: string; providerVersion?: string;
   lastCheckAt?: string; lastCheckOutcome?: string; nextUserCheckAt?: string; providerCheckAfter?: string;
 };
@@ -104,7 +106,7 @@ const SAFE_MODEL_ID = /^[A-Za-z0-9._:-]{1,128}$/;
 const SAFE_MODEL = { test: (value: unknown): boolean => typeof value === 'string' && SAFE_MODEL_ID.test(value)
   && !/^(unreported|unknown|unverified|none|null|undefined)$/i.test(value) };
 const SAFE_PROVIDER = /^[a-z][a-z0-9_]{0,63}$/;
-const PROVIDER_NAMES: Record<string, string> = { google_gemini: 'Gemini', anthropic: 'Claude', openai: 'OpenAI' };
+const PROVIDER_NAMES: Record<string, string> = { google_gemini: 'Gemini', anthropic_claude: 'Claude', openai: 'OpenAI' };
 const providerName = (id?: string | null) => (id && SAFE_PROVIDER.test(id) ? PROVIDER_NAMES[id] ?? id : undefined);
 function observedVersion(check?: Check) {
   if (check?.status !== 'pass') return undefined;
@@ -228,6 +230,11 @@ function checksForDisplay(checks: Check[], live: LiveModel | null): Service[] {
       checkedAt: live?.lastCheckAt ?? generation?.checkedAt ?? gemini?.checkedAt ?? sweep?.checkedAt,
       details: [...(live ? [
         'Serving state: selected for coaching. A readiness result does not block coaching.',
+        ...(live.syntheticRunPin === 'unavailable'
+          ? ['Synthetic test-run pin: set but cannot be used (those runs refuse coaching; other traffic is unaffected).']
+          : live.syntheticRunPin && SAFE_MODEL.test(live.syntheticRunPin.model)
+            ? ['Synthetic test-run pin (authorized runs only, not other traffic): ' + (providerName(live.syntheticRunPin.provider) ?? live.syntheticRunPin.provider)
+              + ' ' + live.syntheticRunPin.model + '.'] : []),
         'Last verified in readiness check for this selection: ' + (observed ? (providerName(observed.provider) ?? observed.provider) + ' ' + observed.model
           : 'Not verified yet (this is a readiness check, not proof of which model answered a coaching request)') + '.',
         'Provider version from the last verified check: ' + (live.providerVersion ?? 'Not verified') + '.',

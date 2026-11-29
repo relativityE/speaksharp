@@ -11,7 +11,7 @@ const valid = {
 };
 
 Deno.test('the reviewed Gemini descriptor is unchanged by the split: contract.json model, same endpoint and key NAME', () => {
-  assertEquals(PROVIDER_CATALOG.length, 1);
+  assertEquals(PROVIDER_CATALOG.map((d) => d.id), ['google_gemini', 'anthropic_claude']);
   const [gemini] = PROVIDER_CATALOG;
   assertEquals(gemini.model, coachingContract.model);
   assertEquals(descriptorUrl(gemini), `https://generativelanguage.googleapis.com/v1beta/models/${coachingContract.model}:generateContent`);
@@ -50,4 +50,14 @@ Deno.test('every malformed descriptor refuses with a closed code that never echo
     assertEquals(error.message, code, JSON.stringify(input));
     assertEquals(error.message.includes(secretish), false);
   }
+});
+
+Deno.test('Claude descriptor: Anthropic Messages endpoint with NO model placeholder, the key NAME only', () => {
+  const claude = PROVIDER_CATALOG.find((d) => d.id === 'anthropic_claude')!;
+  assertEquals(claude, { id: 'anthropic_claude', family: 'anthropic-messages', model: 'claude-sonnet-5-5',
+    endpoint: 'https://api.anthropic.com/v1/messages', keyVariable: 'ANTHROPIC_API_KEY' });
+  assertEquals(descriptorUrl(claude), 'https://api.anthropic.com/v1/messages');
+  // The endpoint rule is per family: Anthropic takes no placeholder, Gemini exactly one.
+  assertThrows(() => parseProviderDescriptor({ ...claude, endpoint: 'https://api.anthropic.com/v1/{model}/messages' }), InvalidProviderDescriptorError, 'DESCRIPTOR_ENDPOINT_INVALID');
+  assertThrows(() => parseProviderDescriptor({ ...valid, endpoint: 'https://generativelanguage.googleapis.com/v1beta/models:generateContent' }), InvalidProviderDescriptorError, 'DESCRIPTOR_ENDPOINT_INVALID');
 });

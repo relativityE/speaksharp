@@ -339,7 +339,8 @@ function evaluatePromptBinding(take: RwtCoachingTakeEvidence, releaseSha: string
         && take.diagnosticAttemptId === request.attemptId
         && take.diagnosticClientAttempt === request.clientAttempt));
   const responseMatches = response.status === 200 && response.outcome === 'success' && response.reason === 'none'
-    && response.provider === 'google_gemini' && response.source === 'fresh' && response.has_session === true
+    && response.provider === approvedCoachingProvider(String(response.configured_model)) && response.source === 'fresh' && response.has_session === true
+    && response.provider === take.authorityReceipt.provider
     && response.product === take.savedInputReadback.product && response.client_release_id === releaseSha
     && isApprovedCoachingSelection(String(response.configured_model))
     && (take.source !== 'fresh' || response.configured_model === take.configuredModel)
@@ -363,10 +364,21 @@ function evaluatePromptBinding(take: RwtCoachingTakeEvidence, releaseSha: string
   return { verdict: 'PASS' as const, reason: 'recomputed_from_bound_saved_prompt_inputs', recomputedSha256: computed };
 }
 
-export function isApprovedCoachingSelection(id: string): boolean {
-    if (id === coachingContract.model || /^gemini-4-(hydrogen|neon|argon|carbon)$/.test(id)) return true;
+/**
+ * PO 2026-11-29 (Claude adapter; Sam on #2015 32e291b7): the provider that OFFERS an approved coaching model, or null. Each
+ * approved model belongs to exactly one provider, so a binding check can require the provider that actually answered to be
+ * that model's provider (never "any provider"). Gemini: the reviewed families, unchanged. Claude: exactly the two approved
+ * pinnable models (the Edge's providers/claudeModels.ts and the pin table's CHECK), by their exact ids.
+ */
+export const APPROVED_CLAUDE_MODELS: readonly string[] = Object.freeze(['claude-sonnet-5-5', 'claude-haiku-5-5']);
+export function approvedCoachingProvider(id: string): 'google_gemini' | 'anthropic_claude' | null {
+    if (APPROVED_CLAUDE_MODELS.includes(id)) return 'anthropic_claude';
+    if (id === coachingContract.model || /^gemini-4-(hydrogen|neon|argon|carbon)$/.test(id)) return 'google_gemini';
     const match = /^gemini-(\d{1,3})(?:\.(\d{1,3}))?-(?:pro|flash|flash-lite)(?:-\d{3})?$/.exec(id);
-    return !!match && (Number(match[1]) >= 4 || (Number(match[1]) === 3 && Number(match[2] ?? 0) >= 5));
+    return !!match && (Number(match[1]) >= 4 || (Number(match[1]) === 3 && Number(match[2] ?? 0) >= 5)) ? 'google_gemini' : null;
+}
+export function isApprovedCoachingSelection(id: string): boolean {
+    return approvedCoachingProvider(id) !== null;
 }
 
 function validateTake(take: RwtCoachingTakeEvidence, releaseSha: string, label: string): void {
@@ -406,14 +418,14 @@ function validateTake(take: RwtCoachingTakeEvidence, releaseSha: string, label: 
     || !Number.isFinite(take.providerDurationMs) || take.providerDurationMs < 0
     || !Number.isFinite(take.totalDurationMs) || take.totalDurationMs < take.providerDurationMs
     || (take.promptSha256 !== null && !SHA64.test(take.promptSha256))) {
-    if (!isApprovedCoachingSelection(take.configuredModel)) throw new Error(`${label}: configured model is outside the approved Gemini selection`);
+    if (!isApprovedCoachingSelection(take.configuredModel)) throw new Error(`${label}: configured model is outside the approved coaching selection`);
     throw new Error(`${label}: model or timing evidence is incomplete`);
   }
 
   const receipt = take.authorityReceipt;
   const computedSuggestionSha256 = canonicalSuggestionSha256(receipt.ai_suggestions);
   if (receipt.session_id !== take.sessionId || receipt.user_id !== take.userId
-    || receipt.provider !== 'google_gemini' || receipt.provider_request_made !== true
+    || receipt.provider !== approvedCoachingProvider(take.configuredModel) || receipt.provider_request_made !== true
     || !MODEL_ID.test(receipt.model) || !SHA64.test(receipt.receipt_suggestion_sha256)
     || !SHA64.test(receipt.current_suggestion_sha256)
     || receipt.current_suggestion_sha256 !== receipt.receipt_suggestion_sha256) {

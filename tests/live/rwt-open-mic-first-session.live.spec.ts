@@ -590,7 +590,7 @@ test.describe('RWT — Open Mic first session @live', () => {
                 receipt.row('signup', 'PASS', 'fresh account created through the real form; UID, email and profile verified', { signupMs: account.signupMs });
                 // J1.a (Sam on run 45014809858): the receipt establishes the 30-day trial itself, not only that Start was allowed.
                 await trialGrantRow(receipt, admin as never, capturedUid, signupStartedAt);
-                claimed = await markRunOwnedAccountCanary(admin as never, capturedUid, createdEmail, { syntheticFixture: fixture.entry.kind === 'synthetic' });
+                claimed = await markRunOwnedAccountCanary(admin as never, capturedUid, createdEmail, { syntheticFixture: fixture.entry.kind === 'synthetic', claudeJourney: 'J1.b' });
                 receipt.meta.canaryClaim = claimed;
                 const { signinMs } = await account.signOutAndSignIn();
                 await canaryClaimRow(page, receipt, claimed);

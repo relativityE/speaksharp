@@ -320,8 +320,12 @@ describe('#1432 PM decisions 5651830241 / 5651842972 — workflow contracts: one
     expect(inputNames).toEqual([
       'base_url', 'gate', 'diagnostic_dast_spec', 'diagnostic_dast_grep', 'diagnostic_release_sha', 'comparison_cell', 'rwt_writes_ack',
       'rwt_canary_claim_ack', 'comparison_release_sha', 'comparison_evidence_document_id', 'paid_launch', 'rwt_human_reflex_ms',
-      'rwt_practice_consent',
+      'rwt_practice_consent', 'rwt_claude_grant',
     ]);
+    // Claude adapter (PO 2026-11-29, Sam on #2018): rwt_claude_grant names a PO-approved one-time spend grant row (an id, not a
+    // key or credential). It reaches the journey only through env and only the run-owned synthetic account's claim carries it.
+    expect(runBlocks(rcGates)).not.toMatch(/inputs\.rwt_claude_grant/);
+    expect(rcGates.match(/RWT_CLAUDE_GRANT: \$\{\{ github\.event\.inputs\.rwt_claude_grant \}\}/g)).toHaveLength(2);
     const cellBlock = inputsBlock.slice(inputsBlock.indexOf('comparison_cell:'), inputsBlock.indexOf('comparison_release_sha:'));
     expect(cellBlock).toContain('type: choice');
     expect(cellBlock).toContain('default: none');

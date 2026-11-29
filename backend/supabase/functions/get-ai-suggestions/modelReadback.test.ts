@@ -1,4 +1,5 @@
 import { strict as assert } from 'node:assert';
+const assertEquals = (a: unknown, b: unknown) => assert.deepEqual(a, b);
 import contract from './contract.json' with { type: 'json' };
 import { activeCoachingModelReadback, type ReadbackCatalog } from './modelReadback.ts';
 
@@ -8,8 +9,9 @@ import { activeCoachingModelReadback, type ReadbackCatalog } from './modelReadba
  * serves, then Gemini again; the readback names whichever serves, and a previous selection's result never counts as observed.
  */
 const future = new Date(Date.now() + 60_000).toISOString();
-const client = (row: Record<string, unknown> | null) => () => ({
-  from: () => { const q = { select: () => q, eq: () => q, abortSignal: () => q, maybeSingle: async () => ({ data: row, error: null }) }; return q; },
+const client = (row: Record<string, unknown> | null, pin: { data: unknown; error: unknown } = { data: null, error: null }) => () => ({
+  from: (table: string) => { const q = { select: () => q, eq: () => q, abortSignal: () => q,
+    maybeSingle: async () => (table === 'coaching_model_pin' ? pin : { data: row, error: null }) }; return q; },
 }) as never;
 const row = (model: string, revision: number, verified: boolean) => ({ model, revision, checked: true, verified,
   verified_until: future, next_probe_at: future, probe_deadline: null, last_check_at: null, user_next_check_at: null,
@@ -41,4 +43,20 @@ Deno.test('readback swap: a second provider serves, then Gemini again — servin
   assert.deepEqual([back?.provider, back?.model], ['google_gemini', 'gemini-4-hydrogen']);
   // Control: a model no installed provider offers is never reported as serving (the readback refuses instead of guessing).
   assert.equal(await activeCoachingModelReadback(client(row('unknown-model', 6, true)), true, signal, double), null);
+});
+
+Deno.test('readback with a pin (Sam on #2018): ordinary serving is unchanged; the run-scoped pin is reported separately', async () => {
+  const pinned = await activeCoachingModelReadback(client(row('gemini-4-hydrogen', 3, true), { data: { provider: 'anthropic_claude', model: 'claude-haiku-5-5' }, error: null }), true, signal);
+  assertEquals([pinned?.provider, pinned?.model, pinned?.source, pinned?.syntheticRunPin],
+    ['google_gemini', 'gemini-4-hydrogen', 'selection', { provider: 'anthropic_claude', model: 'claude-haiku-5-5' }]);
+  const off = await activeCoachingModelReadback(client(null, { data: { provider: 'anthropic_claude', model: 'claude-sonnet-5-5' }, error: null }), false, signal);
+  assertEquals([off?.provider, off?.source, off?.syntheticRunPin], ['google_gemini', 'bootstrap', { provider: 'anthropic_claude', model: 'claude-sonnet-5-5' }]);
+  // An unreadable or unapproved pin is named as such; it never changes or hides what serves ordinary traffic.
+  const unreadable = await activeCoachingModelReadback(client(row('gemini-4-hydrogen', 3, true), { data: null, error: { code: '57014' } }), true, signal);
+  assertEquals([unreadable?.provider, unreadable?.syntheticRunPin], ['google_gemini', 'unavailable']);
+  const unapproved = await activeCoachingModelReadback(client(null, { data: { provider: 'anthropic_claude', model: 'claude-opus-5-5' }, error: null }), true, signal);
+  assertEquals(unapproved?.syntheticRunPin, 'unavailable');
+  // Control: no pin row → exactly the previous answer, with no synthetic pin.
+  const none = await activeCoachingModelReadback(client(row('gemini-4-hydrogen', 3, true)), true, signal);
+  assertEquals([none?.provider, none?.model, none?.source, none?.syntheticRunPin], ['google_gemini', 'gemini-4-hydrogen', 'selection', null]);
 });

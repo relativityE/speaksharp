@@ -2,7 +2,8 @@ import { timingSafeEqual } from 'node:crypto';
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2';
 import contract from './contract.json' with { type: 'json' };
 import { COACHING_MODEL_SELECTION_FIELDS, coachingServingModel } from './modelReadinessStore.ts';
-import { defaultServingSelection, servingSelectionFor } from './providers/registry.ts';
+import { defaultServingSelection, pinnedServingSelection, servingSelectionFor } from './providers/registry.ts';
+import { readCoachingPin } from './providerSpend.ts';
 
 /** PR 2 (PO 2026-11-29): the provider that serves a model, from the same registry the handler serves through. */
 function providerFor(model: string, bootstrap: boolean): string | null {
@@ -23,9 +24,25 @@ export async function activeCoachingModelReadback(client: () => SupabaseClient, 
   // `provider`/`model` = what SERVES the next request (the live selection the handler reads). `observed` = the last response
   // bound to THIS selection revision (a verified check of this model), else null: a late or cached answer from a previous
   // selection never makes the new one look observed.
-  const bootstrap = { provider: catalog.providerFor(contract.model, true), model: contract.model, revision: null, readiness: 'not_checked',
+  const bootstrap = bootstrapState(catalog);
+  // Sam on #2018: the pin serves ONLY authorized synthetic runs, so it never changes what serves ordinary traffic (reported
+  // above/below as before). It is reported separately: the pinned pair, null (no pin), or 'unavailable' (unreadable/unusable).
+  const pin = await readCoachingPin(client() as never, signal);
+  const pinned = pin.kind === 'pinned' ? pinnedServingSelection(pin) : null;
+  const syntheticRunPin = pin.kind === 'none' ? null
+    : pinned ? { provider: pinned.providerId, model: pinned.model } : 'unavailable' as const;
+  const state = await liveReadback(client, enabled, signal, catalog, bootstrap);
+  return state ? { ...state, syntheticRunPin } : state;
+}
+
+function bootstrapState(catalog: ReadbackCatalog) {
+  return { provider: catalog.providerFor(contract.model, true), model: contract.model, revision: null, readiness: 'not_checked',
     serving: 'configured', source: 'bootstrap', bootstrapModel: contract.model, providerVersion: null, observed: null,
     lastCheckAt: null, nextUserCheckAt: null, providerCheckAfter: null, lastCheckOutcome: null };
+}
+
+async function liveReadback(client: () => SupabaseClient, enabled: boolean, signal: AbortSignal, catalog: ReadbackCatalog,
+  bootstrap: ReturnType<typeof bootstrapState>) {
   if (!enabled) return bootstrap;
   const fields = `${COACHING_MODEL_SELECTION_FIELDS},last_check_at,user_next_check_at,provider_check_after,last_check_outcome` as const;
   const { data, error } = await client().from('coaching_model_selection').select(fields)

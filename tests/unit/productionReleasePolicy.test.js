@@ -283,6 +283,33 @@ describe('PO 2026-11-29: frontend-only releases run in their own main-only envir
         expect(release['release-frontend'].needs).toEqual(['production-policy', 'validate-release', 'verify-frontend-release-environment']);
     });
 
+    it('Claude path (Sam on #2018): the test-grant setup is a production-db, main-gated, fixed-term owner write with no input reaching SQL', () => {
+        const job = release['claude-test-grant'];
+        expect(envOf(job)).toBe('production-db');
+        expect(job.needs).toEqual(['verify-coaching-readiness-release-gate']);
+        expect(job.if).toContain("inputs.operation == 'claude-test-grant'");
+        expect(release['verify-coaching-readiness-release-gate'].if).toContain("inputs.operation == 'claude-test-grant'");
+        expect(job.concurrency.group).toBe('production-database-migrations');
+        // Reviewed constants only: one stable experiment id and the approved Sonnet model; amount/runs/expiry live in the SQL.
+        expect(job.env).toEqual({ CLAUDE_TEST_EXPERIMENT_ID: 'claude-j3b-j1b-20261129', CLAUDE_TEST_MODEL: 'claude-sonnet-5-5' });
+        const names = job.steps.map((step) => step.name).filter(Boolean);
+        // Review of #2018 5ab49cf4: the read-only migration check runs FIRST, then the main recheck, then the single write.
+        expect(names).toEqual(['Require the Claude provider migration (read-only)', 'Recheck exact green main before the production write',
+            'Create (or return) the experiment grant and its run-scoped pin']);
+        const prereq = job.steps.find((step) => step.name === 'Require the Claude provider migration (read-only)').run;
+        expect(prereq).toContain('default_transaction_read_only=on');
+        expect(prereq).toContain("version = '20261129230000'");
+        expect(prereq).not.toContain('setup_claude_test_grant_v1');
+        // No drain invalidation: two data rows, no function, migration or secret change.
+        expect(JSON.stringify(job)).not.toContain('account-closure-invalidate');
+        const write = job.steps.find((step) => step.name === 'Create (or return) the experiment grant and its run-scoped pin').run;
+        expect(write).toContain("SELECT public.setup_claude_test_grant_v1(:'experiment', :'model');");
+        expect(write).not.toMatch(/inputs\.|github\.event/);
+        expect(JSON.stringify(job)).not.toMatch(/\$\{\{\s*(inputs|github\.event)\.[a-z_]+\s*\}\}[^"]*setup_claude/);
+        // No pin-clearing operation in this PR (Sam): expired or exhausted grants already refuse.
+        expect(Object.keys(release)).not.toContain('clear-claude-pin');
+    });
+
     it('negative control: moving an Edge or migration job onto production-frontend is caught by the same rule', () => {
         const mutated = all.map(({ file, wf }) => ({ file, wf: structuredClone(wf) }));
         mutated.find(({ file }) => file === 'production-release.yml').wf.jobs['release-edge'].environment = 'production-frontend';

@@ -568,7 +568,8 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
             owner.uid = account.uid;
             const identity = await runOwnedIdentityFailures(admin as never, owner.uid, owner.email);
             if (identity.length > 0) throw new Error(`FAIL first-visit identity: ${identity.join('; ')}`);
-            claimed = await markRunOwnedAccountCanary(admin as never, owner.uid, owner.email, { syntheticFixture: fixture.entry.kind === 'synthetic' });
+            claimed = await markRunOwnedAccountCanary(admin as never, owner.uid, owner.email, { syntheticFixture: fixture.entry.kind === 'synthetic',
+                ...(fixtureKey === 'focus_points_partial_tts' ? { claudeJourney: 'J3.b' as const } : {}) });
             receipt.meta.canaryClaim = claimed;
             const { signinMs } = await account.signOutAndSignIn();
             await canaryClaimRow(page, receipt, claimed);
