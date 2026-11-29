@@ -24,7 +24,7 @@ const WIRE_SHAPES: ReadonlyArray<[string, RegExp]> = [
     ['Gemini key header', /x-goog-api-key/i],
     ['Gemini endpoint', /generativelanguage\.googleapis\.com/],
     ['key in the query string', /\?key=/],
-    ['request settings', /\bthinkingConfig\b|\bsupportedGenerationMethods\b/],
+    ['request settings', /\bgenerationConfig\b|\bresponseSchema\b|\bthinkingConfig\b|\bsupportedGenerationMethods\b/],
     ['key variable literal', /\bGEMINI_API_KEY\b/],
     ['direct maker import', /from\s+['"][^'"]*providers\/gemini[A-Za-z]*\.ts['"]/],
 ];
@@ -83,6 +83,11 @@ describe('AI Suggestions shared coaching flow carries no provider wire code', ()
             "const key = Deno.env.get('GEMINI_API_KEY');",
             "import { geminiProvider } from './providers/gemini.ts';",
             "if (d['@type'] === 'type.googleapis.com/google.rpc.ErrorInfo') {}",
+            // Review of #2013 c10cea79: building a maker's request settings in shared code was not caught.
+            'export const adapterReviewControl = { generationConfig: { responseSchema: {} } };',
+            'const body = { generationConfig: coachingContract.generationConfig };',
+            'const schema = coachingContract.generationConfig.responseSchema;',
+            'const config = { thinkingConfig: { thinkingLevel: "low" } };',
         ];
         expect(planted.filter((line) => wireViolations('planted.ts', line).length === 0)).toEqual([]);
         const benign = [
