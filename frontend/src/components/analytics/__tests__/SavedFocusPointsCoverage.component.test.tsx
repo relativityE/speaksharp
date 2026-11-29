@@ -27,7 +27,9 @@ describe('SavedFocusPointsCoverage (Analytics session detail)', () => {
         render(<SavedFocusPointsCoverage sessionId="s1" />);
         await waitFor(() => expect(screen.getByTestId('saved-focus-points')).toBeInTheDocument());
         expect(screen.getByTestId('focus-point-0')).toHaveAttribute('data-status', 'partial');
-        expect(screen.getByTestId('focus-point-0-verdict')).toHaveTextContent(/^Partly detected at 0:09$/);
+        // On reopen a partial stays partial (never a definite miss) and shows no time: saved rows cannot tell a reliable
+        // anchor from a weak match, so the time is omitted rather than inferred (pre-enable gate, PM review).
+        expect(screen.getByTestId('focus-point-0-verdict')).toHaveTextContent(/^Partly detected$/);
         expect(screen.getByTestId('focus-point-0')).not.toHaveTextContent('Detected at');
         expect(screen.getByTestId('focus-point-1')).toHaveAttribute('data-status', 'covered');
         expect(screen.getByTestId('focus-point-2')).toHaveAttribute('data-status', 'missing');

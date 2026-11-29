@@ -66,7 +66,8 @@ export const SavedFocusPointsCoverage: React.FC<{ sessionId: string }> = ({ sess
                                 {covered
                                     ? `Detected${point.detectedAtSeconds !== null ? ` at ${fmtDuration(point.detectedAtSeconds)}` : ''}`
                                     : partial
-                                        ? `Partly detected${point.detectedAtSeconds !== null ? ` at ${fmtDuration(point.detectedAtSeconds)}` : ''}`
+                                        // No time for partial: saved rows cannot tell a reliable anchor from a weak match.
+                                        ? 'Partly detected'
                                         : missing ? 'Not detected' : 'Not evaluated'}
                             </p>
                             {missing && (
