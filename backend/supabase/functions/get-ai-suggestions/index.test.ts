@@ -3173,3 +3173,50 @@ Deno.test('live readiness: only the selected model is persisted; a check state n
     }
   }
 });
+
+Deno.test('PO 11-29 + review of #2011: only a TERMINAL 503 for the exact served selection revision asks for a bounded re-check', async () => {
+  const selected = 'gemini-4-hydrogen';
+  const future = new Date(Date.now() + 60_000).toISOString();
+  for (const scenario of ['terminal-503', '503-then-500', '200', '429', 'readiness-off', 'store-error', 'no-revision'] as const) {
+    resetProvider();
+    if (scenario === 'terminal-503' || scenario === 'store-error' || scenario === 'no-revision') fetchStatus = 503;
+    if (scenario === '429') fetchStatus = 429;
+    if (scenario === '503-then-500') fetchStatusQueue = [503, 503, 500];
+    if (scenario === 'readiness-off') { fetchStatus = 503; geminiModelVersion = coachingContract.model; }
+    if (scenario !== 'readiness-off') geminiModelVersion = selected;
+    const mock = mockSupabase();
+    const base = mock.create();
+    const updates: Array<{ values: Record<string, unknown>; filters: string[] }> = [];
+    const from = (name: string) => {
+      if (name !== 'coaching_model_selection') return base.from(name);
+      const read = { select: () => read, eq: () => read, abortSignal: () => read,
+        maybeSingle: async () => ({ data: { model: selected, ...(scenario === 'no-revision' ? {} : { revision: 7 }), checked: true, verified: true,
+          verified_until: future, next_probe_at: future, probe_deadline: null }, error: null }) };
+      return {
+        ...read,
+        update: (values: Record<string, unknown>) => {
+          const entry = { values, filters: [] as string[] };
+          updates.push(entry);
+          const chain: Record<string, unknown> = {};
+          const ts = (v: unknown) => (typeof v === 'string' && /^\d{4}-/.test(v) ? 'ts' : JSON.stringify(v));
+          for (const op of ['eq', 'gt', 'lt', 'in', 'is']) chain[op] = (col: string, v: unknown) => { entry.filters.push(`${op}:${col}:${ts(v)}`); return chain; };
+          chain.select = () => chain;
+          chain.abortSignal = () => chain;
+          chain.then = (resolve: (v: unknown) => void) => resolve(scenario === 'store-error' ? { data: null, error: { message: 'x' } } : { data: [{ single: true }], error: null });
+          return chain;
+        },
+      };
+    };
+    const response = await handler(request(), mock.create, () => ({ ...base, from }), () => scenario !== 'readiness-off');
+    assertEquals(response.status, scenario === '200' ? 200 : 502, scenario);
+    if (scenario === 'terminal-503' || scenario === 'store-error') {
+      assertEquals(updates.length, 1, scenario);
+      assertEquals(Object.keys(updates[0].values), ['user_next_check_at'], 'only the user-check window moves');
+      assertEquals(updates[0].filters, ['eq:single:true', `eq:model:"${selected}"`, 'eq:revision:7', 'gt:user_next_check_at:ts', 'lt:last_check_at:ts',
+        'in:last_check_outcome:["healthy","promoted"]', 'is:probe_deadline:null'], scenario);
+    } else {
+      // success, quota (429), a non-terminal 503 (final 500), readiness off, or an unknown revision: no re-check
+      assertEquals(updates.length, 0, scenario);
+    }
+  }
+});
