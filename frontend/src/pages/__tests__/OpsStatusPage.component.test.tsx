@@ -357,6 +357,34 @@ it('reads live selection without testing and checks only on Reload', async () =>
   } finally { fetchMock.mockRestore(); }
 });
 
+const pinnedLiveState = (source: string) => ({ provider: 'anthropic_claude', model: 'claude-haiku-5-5', serving: 'configured', source,
+  bootstrapModel: 'gemini-3.6-flash', readiness: 'not_checked', lastCheckOutcome: null, lastCheckAt: null, providerVersion: null, observed: null });
+const renderLive = (source: string) => {
+  const endpoint = '/admin/ops-status/coaching-model';
+  const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => jsonResponse(url === endpoint
+    ? { state: pinnedLiveState(source), outcome: 'not_requested' } : payload) as Response);
+  const view = render(<OpsStatusPage summaryEndpoint={summaryEndpoint} liveModelEndpoint={endpoint} />, { route: '/admin/ops-status', path: '/admin/ops-status' });
+  return { ...view, fetchMock };
+};
+
+it('Claude PR: a PINNED live state names Claude and says it is pinned', async () => {
+  const { unmount, fetchMock } = renderLive('pin');
+  try {
+    await screen.findByText('Claude · Selected model: claude-haiku-5-5');
+    fireEvent.click(toggle(service('AI Service -- LLM')));
+    expect(panel(service('AI Service -- LLM'))).toHaveTextContent('Serving state: pinned for coaching');
+  } finally { unmount(); fetchMock.mockRestore(); }
+});
+
+it('Claude PR control: a live state with an unknown source is refused, never shown as serving', async () => {
+  const { unmount, fetchMock } = renderLive('guess');
+  try {
+    await screen.findByText('AI Service -- LLM');
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.queryByText('Claude · Selected model: claude-haiku-5-5')).toBeNull();
+  } finally { unmount(); fetchMock.mockRestore(); }
+});
+
 it('PR 2: the serving provider is named as itself (Claude double), with its observed model unknown until bound, then Gemini again', async () => {
   const now = new Date().toISOString();
   const report = (servingProvider: string, model: string, observed: boolean) => ({ generatedAt: now, summary: { pass: 1, warn: 0, fail: 0, skip: 2 }, checks: [
@@ -365,7 +393,7 @@ it('PR 2: the serving provider is named as itself (Claude double), with its obse
     { name: 'AI Suggestions generation', status: 'skip', checkedAt: now, evidence: 'live_probe_disabled_pending_budget_reservation' },
   ] });
   for (const [provider, model, observed, headline, observedText] of [
-    ['anthropic', 'claude-sonnet-5-5', false, 'Claude · Configured model: claude-sonnet-5-5', 'Not verified yet (this is a readiness check, not proof of which model answered a coaching request)'],
+    ['anthropic_claude', 'claude-sonnet-5-5', false, 'Claude · Configured model: claude-sonnet-5-5', 'Not verified yet (this is a readiness check, not proof of which model answered a coaching request)'],
     ['claude_double', 'second-model-1', true, 'claude_double · Configured model: second-model-1', 'claude_double second-model-1'],
     ['google_gemini', 'gemini-4-hydrogen', true, 'Gemini · Configured model: gemini-4-hydrogen', 'Gemini gemini-4-hydrogen'],
   ] as const) {

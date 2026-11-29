@@ -189,6 +189,22 @@ describe('#1258 coaching → feedback adapter', () => {
         ]);
     });
 
+    it('Claude (Sam on #2015 32e291b7): the J1.b chain accepts an observed approved Claude model; other Claude ids stay unproven', async () => {
+        const rows: Array<{ verdict: string; evidence?: Record<string, unknown> }> = [];
+        const receipt = { rows, row: (_step: string, verdict: 'PASS' | 'FAIL' | 'HOLD', _detail: string, evidence?: Record<string, string | number | boolean | null>) => { rows.push({ verdict, evidence }); } };
+        const admin = { from: () => ({ select: () => ({ eq: () => ({ eq: () => Promise.resolve({ data: [{ id: 'rep-1', session_id: SES, metadata: { coaching_diagnostic_ref: REQ } }], error: null }) }) }) }) };
+        for (const model of ['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5', 'claude-haiku-5-5-20260101'] as const) {
+            await feedbackDiagnosticChainRow({ receipt, admin, userId: 'uid-1', reportId: 'rep-1', currentSessionId: SES,
+                exchanges: [exchange({ diag: { provider: 'anthropic_claude', configured_model: model, observed_model: model } })], product: 'open_mic', acknowledgementVisible: true });
+        }
+        expect(rows).toEqual([
+            { verdict: 'HOLD', evidence: expect.objectContaining({ reasons: 'telemetry_not_received', expectedConfiguredModel: 'claude-haiku-5-5' }) },
+            { verdict: 'HOLD', evidence: expect.objectContaining({ reasons: 'telemetry_not_received', expectedConfiguredModel: 'claude-sonnet-5-5' }) },
+            { verdict: 'HOLD', evidence: { reasons: 'configured_model_not_proven' } },
+            { verdict: 'HOLD', evidence: { reasons: 'configured_model_not_proven' } },
+        ]);
+    });
+
     it('Codex P1 r4247280690: an explicitly observed acknowledgement counts without a core `feedback` row', async () => {
         const rows: Array<{ step: string; verdict: string; detail: string; evidence?: Record<string, unknown> }> = [];
         const receipt = { rows, row: (step: string, verdict: 'PASS' | 'FAIL' | 'HOLD', detail: string, evidence?: Record<string, string | number | boolean | null>) => { rows.push({ step, verdict, detail, evidence }); } };

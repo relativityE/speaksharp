@@ -1164,6 +1164,10 @@ export const REVIEWED_UNRELATED_MIGRATIONS=Object.freeze([
   // PR 2 (PO 2026-11-29): service-role-only, run-bound, short-lived synthetic review evidence; references sessions/user_profiles
   // with ON DELETE CASCADE only, so closure deletes it with the account and no closure, admission or completion behavior changes.
   Object.freeze({name:'20261129190000_coaching_review_evidence.sql',version:'20261129190000',sha256:'1f213b62440c9124e9a5a99b703bf77b9cd4ed47a16874678a6327029ed3e0c7'}),
+  // Claude adapter (PO 2026-11-29): widens the AI-suggestion receipt provider to {google_gemini, anthropic_claude} (table CHECK and
+  // the inner writer, body otherwise byte-identical), and adds service-role-only pin, grant and spend tables with no session or
+  // account foreign keys. No closure, admission, completion or deletion object changes; the receipt still cascades with its take.
+  Object.freeze({name:'20261129230000_claude_provider.sql',version:'20261129230000',sha256:'ea3ddfec428f6ab14e2415bb62c08fd84a282e4825dca9202f4a9767d7c1d0a0'}),
 ]);
 // #1835 changes session/coaching behavior; withheld from every profile before main-practice-privacy-133, which stages it
 // after the payment wall. Elsewhere this pin recognizes repository presence, not installed privacy behavior.

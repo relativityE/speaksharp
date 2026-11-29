@@ -2,7 +2,8 @@ import { timingSafeEqual } from 'node:crypto';
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2';
 import contract from './contract.json' with { type: 'json' };
 import { COACHING_MODEL_SELECTION_FIELDS, coachingServingModel } from './modelReadinessStore.ts';
-import { defaultServingSelection, servingSelectionFor } from './providers/registry.ts';
+import { defaultServingSelection, pinnedServingSelection, servingSelectionFor } from './providers/registry.ts';
+import { readCoachingPin } from './providerSpend.ts';
 
 /** PR 2 (PO 2026-11-29): the provider that serves a model, from the same registry the handler serves through. */
 function providerFor(model: string, bootstrap: boolean): string | null {
@@ -26,6 +27,16 @@ export async function activeCoachingModelReadback(client: () => SupabaseClient, 
   const bootstrap = { provider: catalog.providerFor(contract.model, true), model: contract.model, revision: null, readiness: 'not_checked',
     serving: 'configured', source: 'bootstrap', bootstrapModel: contract.model, providerVersion: null, observed: null,
     lastCheckAt: null, nextUserCheckAt: null, providerCheckAfter: null, lastCheckOutcome: null };
+  // PO 2026-11-29: an explicit pin serves the next request whatever the readiness selection says, so it is what Ops Health names.
+  // An unreadable or unusable pin is refused (null), exactly as the handler refuses to serve it. No readiness check covers a pin,
+  // so `observed` stays null: the journey packet's request-bound response is the proof of what answered.
+  const pin = await readCoachingPin(client() as never, signal);
+  if (pin.kind === 'unavailable') return null;
+  if (pin.kind === 'pinned') {
+    const pinned = pinnedServingSelection(pin);
+    if (!pinned) return null;
+    return { ...bootstrap, provider: pinned.providerId, model: pinned.model, source: 'pin' };
+  }
   if (!enabled) return bootstrap;
   const fields = `${COACHING_MODEL_SELECTION_FIELDS},last_check_at,user_next_check_at,provider_check_after,last_check_outcome` as const;
   const { data, error } = await client().from('coaching_model_selection').select(fields)

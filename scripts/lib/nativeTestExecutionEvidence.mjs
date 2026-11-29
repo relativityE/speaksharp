@@ -52,6 +52,10 @@ export const SQL_CONTRACTS=Object.freeze([
   // binding, expiry, cascade). No live database is involved.
   Object.freeze({consumer:'tests/db/coaching-review-evidence.test.ts',
     files:Object.freeze(['backend/supabase/migrations/20261129190000_coaching_review_evidence.sql'])}),
+  // PO 2026-11-29 Claude adapter: the provider migration (receipt provider, serving pin, one-time spend grant and ledger) executes
+  // in PGlite over the actual receipt migration. No live database is involved.
+  Object.freeze({consumer:'tests/db/claude-provider.test.ts',
+    files:Object.freeze(['backend/supabase/migrations/20261129230000_claude_provider.sql'])}),
   // Focus Points partial coverage: the integration suite executes the exact migration over the full PGlite chain, proves the
   // finalize behavior (and its negative cases) as the owning user, and writes its witness. No live database is involved.
   Object.freeze({consumer:'tests/db/objective-evidence-partial-coverage.integration.test.ts',
@@ -611,6 +615,21 @@ const coachingEvidenceProfiles=coachingAdapterProfiles.map(item=>({id:item.id,fi
   'backend/supabase/functions/get-ai-suggestions/modelReadback.ts':'bca30c7c3a9f31903d70b12262f5468dac142a8138ae6d433c28636e8af4cfe5',
   'backend/supabase/functions/get-ai-suggestions/modelReadinessStore.ts':'70a36a6770db6554661d36eff76e11401c22b1198fbf9ebf3d8db76c53aed22d',
 }}));
+// PO 2026-11-29 Claude adapter: the anthropic-messages family (claude.ts, claudeDecode.ts, claudeModels.ts), the serving pin and
+// the metered-provider spend guard (providerSpend.ts) join the closure; the handler reads the provider key through its injected
+// secret reader, so the test injects the Anthropic key without the environment. Native permissions unchanged (GEMINI_API_KEY only).
+const coachingClaudeProfiles=coachingEvidenceProfiles.map(item=>({id:item.id,files:{...item.files,
+    'backend/supabase/functions/get-ai-suggestions/index.ts':'6fe2d7405e4608418e84b691ac6e7c5665305a56f8a83f9e76c32698418afb64',
+    [coachingTest]:'64fec5344598cd12bcc33bf51e5e3f5f43194bf19652cace8fc9faded1c9e497',
+    'backend/supabase/functions/get-ai-suggestions/modelReadback.ts':'d2ec7cb9487704f6170aeabd06fdd2dd50fed2bb946dd605016ed7ce9fbd7a99',
+    'backend/supabase/functions/get-ai-suggestions/providerSpend.ts':'ca14a7b95ca437fc0721cc15df007fd4a6121e4e8bfe921af341bbeaccf9e9bc',
+    'backend/supabase/functions/get-ai-suggestions/providers/registry.ts':'fa9665519f9bb3bd68c0d2d3f49e07e3d21048bf40953f841b22f3418cb349f5',
+    'backend/supabase/functions/get-ai-suggestions/providers/types.ts':'13c6505250b1dcceba24ff6134e17fcccc289118b7329d271cf4a212f758e495',
+    'backend/supabase/functions/get-ai-suggestions/providers/catalog.ts':'907dd91ca29efeb96d6fd3b11de9bf59c139718eb30339e666ce1b5aae53e677',
+    'backend/supabase/functions/get-ai-suggestions/providers/claude.ts':'8ee7d39aba43472c7c05caf5c61c9218ddd5ec5a3766e132ad4b366eaec25764',
+    'backend/supabase/functions/get-ai-suggestions/providers/claudeDecode.ts':'b99ea8a99bca7148f10b6153a8dcc6ff850e70577ed929e48fda91d75c398588',
+    'backend/supabase/functions/get-ai-suggestions/providers/claudeModels.ts':'877e1d4c02f0beff4ccb4b11aaa50a6dc8f1185bb090109d99c5c15f15ca3e21',
+}}));
 export function nativeDenoPolicy(file) {
   const billing=isBillingDenoTest(file);
   return {schemaVersion:1,testFile:file,environment:{names:file===coachingTest?['GEMINI_API_KEY']:file===checkoutTest?['STRIPE_SECRET_KEY']:[],
@@ -621,7 +640,7 @@ export function nativeDenoPolicy(file) {
 }
 export function validateSyntheticSource(root,file) {
   if(file!==coachingTest)return null;
-  const profile=[...coachingProfiles,...coachingEfficacyProfiles,...coachingBackoffProfiles,...coachingNeverBlocksProfiles,...coachingTimeoutFallbackProfiles,...coachingFocusOmissionGuardProfiles,...coachingOneRequestProofProfiles,...coachingRecheckProfiles,...coachingAdapterProfiles,...coachingEvidenceProfiles].find(candidate=>{
+  const profile=[...coachingProfiles,...coachingEfficacyProfiles,...coachingBackoffProfiles,...coachingNeverBlocksProfiles,...coachingTimeoutFallbackProfiles,...coachingFocusOmissionGuardProfiles,...coachingOneRequestProofProfiles,...coachingRecheckProfiles,...coachingAdapterProfiles,...coachingEvidenceProfiles,...coachingClaudeProfiles].find(candidate=>{
     try{return Object.entries(candidate.files).every(([entry,digest])=>hash(fs.readFileSync(regular(root,entry)))===digest);}
     catch{return false;}
   });

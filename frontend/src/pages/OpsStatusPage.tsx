@@ -39,7 +39,7 @@ type Report = {
 };
 type LiveModel = {
   provider?: string | null; observed?: { provider: string; model: string } | null;
-  model: string; serving: 'configured'; source: 'selection' | 'bootstrap';
+  model: string; serving: 'configured'; source: 'selection' | 'bootstrap' | 'pin';
   bootstrapModel: string; readiness: string; providerVersion?: string;
   lastCheckAt?: string; lastCheckOutcome?: string; nextUserCheckAt?: string; providerCheckAfter?: string;
 };
@@ -104,7 +104,7 @@ const SAFE_MODEL_ID = /^[A-Za-z0-9._:-]{1,128}$/;
 const SAFE_MODEL = { test: (value: unknown): boolean => typeof value === 'string' && SAFE_MODEL_ID.test(value)
   && !/^(unreported|unknown|unverified|none|null|undefined)$/i.test(value) };
 const SAFE_PROVIDER = /^[a-z][a-z0-9_]{0,63}$/;
-const PROVIDER_NAMES: Record<string, string> = { google_gemini: 'Gemini', anthropic: 'Claude', openai: 'OpenAI' };
+const PROVIDER_NAMES: Record<string, string> = { google_gemini: 'Gemini', anthropic_claude: 'Claude', openai: 'OpenAI' };
 const providerName = (id?: string | null) => (id && SAFE_PROVIDER.test(id) ? PROVIDER_NAMES[id] ?? id : undefined);
 function observedVersion(check?: Check) {
   if (check?.status !== 'pass') return undefined;
@@ -227,7 +227,9 @@ function checksForDisplay(checks: Check[], live: LiveModel | null): Service[] {
       versionVerified: Boolean(sweepWinner && sweepVersion),
       checkedAt: live?.lastCheckAt ?? generation?.checkedAt ?? gemini?.checkedAt ?? sweep?.checkedAt,
       details: [...(live ? [
-        'Serving state: selected for coaching. A readiness result does not block coaching.',
+        live.source === 'pin'
+          ? 'Serving state: pinned for coaching (an explicit choice; automatic selection does not change it). If it cannot be used, coaching refuses rather than switching provider.'
+          : 'Serving state: selected for coaching. A readiness result does not block coaching.',
         'Last verified in readiness check for this selection: ' + (observed ? (providerName(observed.provider) ?? observed.provider) + ' ' + observed.model
           : 'Not verified yet (this is a readiness check, not proof of which model answered a coaching request)') + '.',
         'Provider version from the last verified check: ' + (live.providerVersion ?? 'Not verified') + '.',
@@ -299,7 +301,7 @@ export const OpsStatusPage: React.FC<{ summaryEndpoint?: string; liveModelEndpoi
       if (!response.ok) throw new Error('model check unavailable');
       const { state, outcome, joinedOutcome } = JSON.parse(await response.text());
       if (!state || !SAFE_MODEL.test(state.model) || !SAFE_MODEL.test(state.bootstrapModel)
-        || state.serving !== 'configured' || !['selection', 'bootstrap'].includes(state.source)) throw new Error('invalid model state');
+        || state.serving !== 'configured' || !['selection', 'bootstrap', 'pin'].includes(state.source)) throw new Error('invalid model state');
       setLiveModel(state);
       if (check) setModelNotice(outcome === 'promoted' ? 'Switched to ' + state.model + '.'
         : outcome === 'healthy' ? 'Current model passed.'

@@ -41,6 +41,8 @@ const suggestionB = {
 } as const;
 
 interface MockOptions {
+  /** PO 2026-11-29: the `coaching_model_pin` read result (default: no row). */
+  pin?: { data: unknown; error: unknown };
   profile?: 'pro' | 'free' | 'unauthenticated';
   /** Overrides the profile read's error, e.g. a lost table privilege (42501) or a forged-token rejection. */
   profileError?: unknown;
@@ -336,10 +338,13 @@ function mockSupabase(options: MockOptions = {}) {
           if (table === 'objective_brief') return { data: f?.brief ?? null, error: null };
           if (table === 'objective_brief_point') return { data: f?.points ?? [], error: f?.pointsError ?? null };
           if (table === 'objective_evidence') return { data: f?.evidence ?? [], error: null };
+          // PO 2026-11-29: the serving pin. Absent by default (no row): the reviewed default serves, exactly as before.
+          if (table === 'coaching_model_pin') return options.pin ?? { data: null, error: null };
           return { data: null, error: null };
         };
         const query: Record<string, unknown> = {
           eq: (_column: string, _value: unknown) => query,
+          abortSignal: () => query,
           order: () => query,
           limit: () => query,
           maybeSingle: () => Promise.resolve(focusResult()),
@@ -2924,7 +2929,7 @@ Deno.test('LLM evaluator parity: the handler sends exactly the evaluator prompt 
             }, error: null }
               : { data: null, error: null };
           const query: Record<string, unknown> = {
-            eq: () => query, order: () => query, limit: () => query,
+            eq: () => query, abortSignal: () => query, order: () => query, limit: () => query,
             single: () => Promise.resolve(result()), maybeSingle: () => Promise.resolve(result()),
             then: (resolve: (v: unknown) => unknown, reject: (r: unknown) => unknown) => Promise.resolve(result()).then(resolve, reject),
           };
@@ -3495,5 +3500,140 @@ Deno.test('PR 2 review evidence: an authorized synthetic run records the model\'
     assertEquals(r.body.diagnostics.guard_decision, 'not_applicable');
     assertEquals(r.inserts[0]?.guard_decision, 'not_applicable');
     assertEquals(r.body.diagnostics.pre_guard_sha256, await sha(r.persisted as never));
+  });
+});
+
+Deno.test('PO 2026-11-29 Claude: pin beats automatic selection, every attempt is reserved first, failures fail closed, never Gemini', async (t) => {
+  const ANTHROPIC_KEY = 'anthropic-test-key';
+  const CLAUDE_ANSWER = JSON.stringify({ version: 'gemini_coaching_v1', what_worked: 'Opening with the risk made the decision concrete.',
+    what_to_try_next: 'Name the weekend owner before you close.' });
+  type Scripted = { status: number; body?: unknown; requestId?: string; retryAfter?: string };
+  const run = async (opts: {
+    pin?: { data: unknown; error: unknown }; script?: Scripted[]; reserve?: Array<{ data: unknown; error: unknown }>;
+    key?: string | null; session?: Record<string, unknown>; focus?: boolean; authorityReadback?: unknown[];
+  }) => {
+    resetProvider();
+    const script = [...(opts.script ?? [{ status: 200 }])];
+    const reserveScript = [...(opts.reserve ?? [])];
+    const anthropic: Array<{ url: string; headers: Record<string, string>; body: Record<string, unknown> }> = [];
+    const reserves: Array<Record<string, unknown>> = [];
+    const settles: Array<Record<string, unknown>> = [];
+    const order: string[] = [];
+    const savedFetch = globalThis.fetch;
+    // The Anthropic key is injected through the handler's secret reader (the native runner admits only the Gemini variable).
+    const providerKey = (name: string) => name === 'ANTHROPIC_API_KEY' ? (opts.key === null ? undefined : opts.key ?? ANTHROPIC_KEY)
+      : name === 'GEMINI_API_KEY' ? Deno.env.get('GEMINI_API_KEY') : undefined;
+    globalThis.fetch = async (url, init) => {
+      const u = url.toString();
+      if (new URL(u).origin !== 'https://api.anthropic.com') return savedFetch(url, init);
+      order.push('send');
+      anthropic.push({ url: u, headers: Object.fromEntries(new Headers((init as RequestInit).headers).entries()), body: JSON.parse(String((init as RequestInit).body)) });
+      const step = script.length > 1 ? script.shift()! : script[0];
+      const headers = { 'request-id': step.requestId ?? `req_${anthropic.length}`, ...(step.retryAfter ? { 'retry-after': step.retryAfter } : {}) };
+      if (step.status !== 200) return new Response(JSON.stringify(step.body ?? { type: 'error', error: { type: 'api_error', message: 'x' } }), { status: step.status, headers });
+      return Response.json(step.body ?? { model: 'claude-haiku-5-5', stop_reason: 'end_turn',
+        content: [{ type: 'thinking', thinking: '', signature: 's' }, { type: 'text', text: CLAUDE_ANSWER }],
+        usage: { input_tokens: 1500, output_tokens: 400, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } }, { headers });
+    };
+    const mock = mockSupabase({ session: opts.session ?? (opts.focus ? focusSession() : savedSession()), ...(opts.focus ? { focus: GOLDEN_FOCUS } : {}),
+      pin: opts.pin ?? { data: { provider: 'anthropic_claude', model: 'claude-haiku-5-5' }, error: null },
+      ...(opts.authorityReadback ? { authorityReadback: opts.authorityReadback } : {}) });
+    const service = () => {
+      const c = mock.create();
+      return { ...c, rpc: (name: string, args?: Record<string, unknown>) => {
+        if (name === 'reserve_provider_spend_v1') {
+          order.push('reserve'); reserves.push(args ?? {});
+          const next = reserveScript.length > 0 ? reserveScript.shift()! : { data: { reserved: true }, error: null };
+          return { abortSignal: () => Promise.resolve(next) };
+        }
+        if (name === 'settle_provider_spend_v1') { order.push('settle'); settles.push(args ?? {}); return { abortSignal: () => Promise.resolve({ data: true, error: null }) }; }
+        return c.rpc(name, args);
+      } };
+    };
+    try {
+      const res = await handler(request({ sessionId: 'session-a', product: opts.focus ? 'focus_points' : 'open_mic', accepted_coaching_versions: CAPABLE_CLIENT }),
+        mock.create, service as never, undefined, { readbackKey: () => undefined, providerKey });
+      return { status: res.status, body: await res.json(), anthropic, reserves, settles, order, geminiCalls: fetchCount, mock };
+    } finally {
+      globalThis.fetch = savedFetch;
+    }
+  };
+
+  await t.step('pinned Haiku: one reserved attempt to Anthropic (key in a header only), settled with request id and usage, saved as Claude', async () => {
+    const r = await run({});
+    assertEquals(r.status, 200);
+    assertEquals([r.anthropic.length, r.geminiCalls], [1, 0]);
+    const [sent] = r.anthropic;
+    assertEquals(sent.url, 'https://api.anthropic.com/v1/messages');
+    assertEquals([sent.headers['x-api-key'], sent.headers['anthropic-version'], sent.url.includes(ANTHROPIC_KEY)], [ANTHROPIC_KEY, '2026-10-21', false]);
+    assertEquals([sent.body.model, sent.body.max_tokens, (sent.body.output_config as { effort: string }).effort], ['claude-haiku-5-5', 2048, 'low']);
+    assertEquals('temperature' in sent.body, false);
+    assertEquals(r.order, ['reserve', 'send', 'settle'], 'reserved BEFORE the request is sent');
+    assertEquals([r.reserves[0].p_provider, r.reserves[0].p_model, r.reserves[0].p_request_id], ['anthropic_claude', 'claude-haiku-5-5', r.body.diagnostics.request_id]);
+    assertEquals(r.settles[0].p_attempt_id, r.reserves[0].p_attempt_id);
+    assertEquals([r.settles[0].p_provider_request_id, r.settles[0].p_cause, r.settles[0].p_input_tokens, r.settles[0].p_output_tokens],
+      ['req_1', 'answered', 1500, 400]);
+    // Haiku 5.5: 1500 x 100 + 400 x 500 nano-USD.
+    assertEquals(r.settles[0].p_settled_nano_usd, 350_000);
+    assertEquals([r.body.diagnostics.provider, r.body.diagnostics.observed_model, r.body.diagnostics.source], ['anthropic_claude', 'claude-haiku-5-5', 'fresh']);
+    const authority = r.mock.state.authorityArgs as Record<string, unknown>;
+    assertEquals([authority.p_provider, authority.p_model], ['anthropic_claude', 'claude-haiku-5-5']);
+  });
+
+  await t.step('fail closed: an unreadable pin, a missing key, or a refused/unverifiable reservation sends NOTHING to anyone', async () => {
+    const unreadable = await run({ pin: { data: null, error: { code: '57014' } } });
+    assertEquals([unreadable.status, unreadable.body.diagnostics.reason, unreadable.anthropic.length, unreadable.geminiCalls, unreadable.reserves.length], [503, 'service_configuration', 0, 0, 0]);
+    const noKey = await run({ key: null });
+    assertEquals([noKey.status, noKey.anthropic.length, noKey.geminiCalls, noKey.reserves.length], [503, 0, 0, 0]);
+    const noGrant = await run({ reserve: [{ data: { reserved: false, reason: 'no_grant' }, error: null }] });
+    assertEquals([noGrant.status, noGrant.body.diagnostics.reason, noGrant.anthropic.length, noGrant.geminiCalls], [429, 'quota_exceeded', 0, 0]);
+    const exhausted = await run({ reserve: [{ data: { reserved: false, reason: 'exhausted' }, error: null }] });
+    assertEquals([exhausted.status, exhausted.anthropic.length], [429, 0]);
+    const counterDown = await run({ reserve: [{ data: null, error: { code: '08006' } }] });
+    assertEquals([counterDown.status, counterDown.body.diagnostics.reason, counterDown.anthropic.length, counterDown.geminiCalls], [503, 'quota_unavailable', 0, 0]);
+    // Control: no pin row → the reviewed default (Gemini) serves exactly as before, unmetered.
+    const unpinned = await run({ pin: { data: null, error: null } });
+    assertEquals([unpinned.status, unpinned.anthropic.length, unpinned.geminiCalls, unpinned.reserves.length, unpinned.body.diagnostics.provider], [200, 0, 1, 0, 'google_gemini']);
+    // A pin table not yet installed is "no pin" (no pin can exist without it).
+    const noTable = await run({ pin: { data: null, error: { code: '42P01' } } });
+    assertEquals([noTable.status, noTable.geminiCalls, noTable.anthropic.length], [200, 1, 0]);
+  });
+
+  await t.step('a spend-cap 429 stops at once: one attempt, no retry, no Gemini; the evidence says spend_cap', async () => {
+    const r = await run({ script: [{ status: 429, body: { type: 'error', error: { type: 'rate_limit_error', message: 'x', details: { error_code: 'enforced_spend_limit_reached' } } } }] });
+    assertEquals([r.status, r.anthropic.length, r.reserves.length, r.geminiCalls], [502, 1, 1, 0]);
+    assertEquals([r.settles[0].p_cause, r.settles[0].p_input_tokens], ['spend_cap', null], 'no usage on an error: the attempt stays unsettled at its reservation');
+    // Control: an ordinary rate limit IS retried — on Claude, each retry reserved first.
+    const rate = await run({ script: [{ status: 429, body: { type: 'error', error: { type: 'rate_limit_error', message: 'x' } } }, { status: 200 }] });
+    assertEquals([rate.status, rate.anthropic.length, rate.reserves.length, rate.geminiCalls], [200, 2, 2, 0]);
+    assertEquals(rate.order, ['reserve', 'send', 'settle', 'reserve', 'send', 'settle']);
+    assertEquals(rate.settles.map((s) => s.p_cause), ['rate_limit', 'answered']);
+    assertNotEquals(rate.reserves[0].p_attempt_id, rate.reserves[1].p_attempt_id);
+  });
+
+  await t.step('retries stay on Claude: 529 overload x3 ends as a Claude failure, never a Gemini answer', async () => {
+    const r = await run({ script: [{ status: 529, body: { type: 'error', error: { type: 'overloaded_error', message: 'x' } } }] });
+    assertEquals([r.status, r.anthropic.length, r.geminiCalls], [502, 3, 0]);
+    assertEquals(r.settles.map((s) => s.p_cause), ['overloaded', 'overloaded', 'overloaded']);
+    assertEquals([r.body.diagnostics.provider_error_status, r.body.diagnostics.provider], ['UNAVAILABLE', 'anthropic_claude']);
+    // Sam: the normalized code never rewrites the real status — the evidence says 529, not 503 (no scoring change).
+    assertEquals([r.body.diagnostics.provider_status, r.body.diagnostics.reason], [529, 'provider_http_5xx']);
+  });
+
+  await t.step('the answer must report the PINNED model: any other model is refused and nothing is saved', async () => {
+    const r = await run({ script: [{ status: 200, body: { model: 'claude-sonnet-5-5', stop_reason: 'end_turn', content: [{ type: 'text', text: CLAUDE_ANSWER }],
+      usage: { input_tokens: 10, output_tokens: 10 } } }] });
+    assertEquals([r.status, r.body.diagnostics.reason, r.mock.state.updated], [502, 'missing_model_version', null]);
+  });
+
+  await t.step('a previously cached Gemini pair replays as Gemini (no Claude call, no reservation); a regenerated take is fresh Claude', async () => {
+    const cached = await run({ session: savedSession({ ai_suggestions: suggestionA }), authorityReadback: [] });
+    assertEquals([cached.status, cached.anthropic.length, cached.reserves.length, cached.body.diagnostics.source], [200, 0, 0, 'cache']);
+    assertNotEquals(cached.body.diagnostics.provider, 'anthropic_claude');
+    // A Focus take holding a legacy generic Gemini pair is regenerated: that answer is a fresh Claude answer, saved as Claude.
+    const regenerated = await run({ focus: true, session: focusSession({ ai_suggestions: suggestionA }) });
+    assertEquals([regenerated.status, regenerated.anthropic.length, regenerated.body.diagnostics.source, regenerated.body.diagnostics.provider],
+      [200, 1, 'fresh', 'anthropic_claude']);
+    assertEquals((regenerated.mock.state.authorityArgs as Record<string, unknown>).p_provider, 'anthropic_claude');
   });
 });
