@@ -10,11 +10,12 @@ import { describe, expect, it } from 'vitest';
 import {
     FOCUS_COACHING_HELPS_ROW, FOCUS_COACHING_OPEN_POINT_ROW, coachingReviewRecord, coachingRubricFor, discoverMeaningWorkerUrl,
     focusCoachingJudgeRows, judgeFocusCoaching, judgeQuestions, meaningModelPins, phraseGrounding, scoreWithServedMeaningModel, unsupportedDetailCount, writeCoachingReview,
-    OPEN_MIC_REVIEW_ROW, TRANSCRIPT_READ_MS, exchangeProvenance, groundingQuestions, openMicAdvisoryRows, openMicReviewRubricFor, readTakeTranscript,
+    OPEN_MIC_REVIEW_ROW, OPEN_MIC_REVIEW_RUBRICS, TRANSCRIPT_READ_MS, evidenceRunId, exchangeProvenance, readReviewEvidence, groundingQuestions, openMicAdvisoryRows, openMicReviewRubricFor, readTakeTranscript,
     type FocusCoachingJudgeInput, type NliQuestion, type NliScore,
 } from '../live/helpers/rwtCoachingJudge';
 import { meaningModelResponsePins, meaningModelScope } from '../../frontend/src/services/objective/meaning/meaningAssetPins';
 import { takeExchangeEvidence } from '../live/helpers/coachingExternal';
+import { recomputeCoachingPromptSha256 } from '../live/helpers/rwtCoachingEvidence';
 import { requiredAutomatedRows, requiredHumanObservations, validateReceipt, type ReceiptRow } from '../live/helpers/rwtAcceptance';
 
 const rubric = coachingRubricFor('focus_points_partial_tts')!;
@@ -242,7 +243,13 @@ describe('wiring: the journey records the pair and judges it after the timing-se
         const fn = journey.slice(journey.indexOf('export async function focusCoachingRows('));
         expect(fn).toContain('const { transcript, status: transcriptStatus } = await readTakeTranscript(admin as never, sessionId, uid);');
         expect(fn).not.toContain(".select('transcript')");
-        expect(fn).toContain('request.coachingJudge.record({ well, next, labels: request.openPoints.labels, statuses: request.openPoints.statuses, omission: omission.status, transcript, transcriptStatus, provenance });');
+        expect(fn).toContain('request.coachingJudge.record({ well, next, labels: request.openPoints.labels, statuses: request.openPoints.statuses, omission: omission.status, transcript, transcriptStatus, provenance, review });');
+        expect(fn).toContain("const review = await readReviewEvidence(admin as never, { userId: uid, sessionId, product: 'focus_points', runId: evidenceRunId(), provenance });");
+        // PR 2: a take with no answer still records its failure packet, before any no-answer return.
+        const failure = fn.indexOf('if (!two && request.coachingJudge) {');
+        expect(failure).toBeGreaterThan(-1);
+        expect(failure).toBeLessThan(fn.indexOf('    if (!two) {'));
+        expect(fn.slice(failure, fn.indexOf('    if (!two) {'))).toContain('noOutputReason:');
         expect(fn).toContain('const provenance = exchangeProvenance(takeExchanges, take);');
         expect(fn).toContain('receipt.row(FOCUS_COACHING_HELPS_ROW, judged.verdict, judged.detail);');
     });
@@ -357,7 +364,17 @@ describe('J1.b evaluation packet (PO 2026-11-29: "i need the same data for j1.b"
         const ok = [ex(200, d)];
         const p = exchangeProvenance(ok as never, takeExchangeEvidence(ok as never));
         expect(p).toEqual({ requestProduct: 'open_mic', httpStatus: 200, configuredModel: 'gemini-4-hydrogen', observedModel: 'gemini-4-hydrogen',
-            promptSha256: 'a'.repeat(64), attempts: '1 provider_timeout/none/15002ms → 2 none/200/3064ms', answerSource: 'unknown' });
+            promptSha256: 'a'.repeat(64), attempts: '1 provider_timeout/none/15002ms → 2 none/200/3064ms', answerSource: 'unknown',
+            provider: null, requestId: null, guardDecision: null, preGuardSha256: null });
+        // PR 2: provider-neutral — another provider's model id, provider, request id and guard fields are kept; forged values are not.
+        const otherEx = ex(200, { ...d, provider: 'claude_double', configured_model: 'second-model-1', observed_model: 'second-model-1',
+            request_id: '0f8fad5b-d9cb-469f-a165-70867728950e', guard_decision: 'replaced_omission_claim', pre_guard_sha256: 'b'.repeat(64) });
+        const other = [{ ...otherEx, sent: { ...otherEx.sent, requestId: '0f8fad5b-d9cb-469f-a165-70867728950e' } }];
+        expect(exchangeProvenance(other as never, takeExchangeEvidence(other as never))).toMatchObject({ provider: 'claude_double',
+            configuredModel: 'second-model-1', observedModel: 'second-model-1', requestId: '0f8fad5b-d9cb-469f-a165-70867728950e',
+            guardDecision: 'replaced_omission_claim', preGuardSha256: 'b'.repeat(64) });
+        const forged = [ex(200, { ...d, provider: 'Bad Provider', guard_decision: 'rewrote', pre_guard_sha256: 'x' })];
+        expect(exchangeProvenance(forged as never, takeExchangeEvidence(forged as never))).toMatchObject({ provider: null, guardDecision: null, preGuardSha256: null });
         // A cache replay is labelled: the observed model generated it originally; no new Gemini call was made.
         const fresh = [ex(200, { ...d, source: 'fresh' })];
         expect(exchangeProvenance(fresh as never, takeExchangeEvidence(fresh as never)).answerSource).toBe('fresh');
@@ -371,7 +388,7 @@ describe('J1.b evaluation packet (PO 2026-11-29: "i need the same data for j1.b"
     });
     it('wiring: J1.b captures the first take\'s packet at the coaching row and judges it in finalization; no receipt row is written', () => {
         const spec = readFileSync(path.resolve(__dirname, '../live/rwt-open-mic-first-session.live.spec.ts'), 'utf8');
-        const capture = spec.indexOf("openMicReview = { well: shownWell, next: shownNext, transcript, transcriptStatus, provenance: exchangeProvenance(takeExchanges, take) };");
+        const capture = spec.indexOf("openMicReview = { well: rendered ? shownWell : '', next: rendered ? shownNext : '', transcript, transcriptStatus, provenance, review,");
         expect(capture).toBeGreaterThan(spec.indexOf('openMicCoachingRenderedRow(receipt, {'));
         // Bounded read before; the base packet (input and output) written right after, before any advisory evaluation.
         expect(spec.lastIndexOf('await readTakeTranscript(admin as never, persistedId, capturedUid);', capture)).toBeGreaterThan(spec.indexOf('openMicCoachingRenderedRow(receipt, {'));
@@ -391,5 +408,63 @@ describe('J1.b evaluation packet (PO 2026-11-29: "i need the same data for j1.b"
         const record = focus.slice(focus.indexOf('coaching.coachingJudge = { record: (input) => {'), focus.indexOf('} };', focus.indexOf('coaching.coachingJudge = { record: (input) => {')));
         expect(record).toContain("questions: { hold: 'advisory_pending' }, scores: null, rows: [], stage: 'base',");
         expect(record).toContain('writeCoachingReview(process.env.RWT_COACHING_REVIEW_DIR');
+    });
+});
+
+describe('PR 2 review evidence: exact inputs only when the prompt digest matches; the model\'s own pair only for this run', () => {
+    const SID = '22222222-2222-4222-8222-222222222222';
+    const UID = '11111111-1111-4111-8111-111111111111';
+    const REQ = '0f8fad5b-d9cb-469f-a165-70867728950e';
+    const row = { id: SID, user_id: UID, product: 'open_mic', transcript: 'We shipped the pilot on Friday.', transcript_state: 'available', total_words: 6,
+        wpm: 140, filler_counts: { um: 1 }, filler_words: null, next_action_signal: null };
+    const admin = (opts: { session?: Record<string, unknown> | null; rpc?: () => PromiseLike<{ data: unknown; error: unknown }> } = {}) => ({
+        from: () => ({ select: () => ({ eq: () => ({ eq: () => ({ maybeSingle: () => Promise.resolve({ data: opts.session === undefined ? row : opts.session, error: null }) }) }) }) }),
+        rpc: (name: string, args: Record<string, unknown>) => {
+            expect(name).toBe('read_coaching_review_evidence_v1');
+            expect(args).toEqual({ p_user_id: UID, p_session_id: SID, p_run_id: '46282594793-1' });
+            return opts.rpc ? opts.rpc() : Promise.resolve({ data: [{ request_id: REQ, pre_guard: { what_worked: 'Orig well', what_to_try_next: 'Orig next' }, pre_guard_sha256: 'b'.repeat(64) }], error: null });
+        },
+    });
+    const digest = recomputeCoachingPromptSha256({ sessionId: SID, userId: UID, product: 'open_mic', transcript: row.transcript,
+        metrics: { wpm: 140, filler_counts: { um: 1 }, filler_words: null, next_action_signal: null },
+        promptContext: { transcriptState: 'available', focusContext: { kind: 'none' } } } as never);
+    const prov = (over: Record<string, unknown> = {}) => ({ requestProduct: 'open_mic', httpStatus: 200, configuredModel: 'm', observedModel: 'm',
+        promptSha256: digest, attempts: '1 none/200/1ms', answerSource: 'fresh' as const, provider: 'claude_double', requestId: REQ,
+        guardDecision: 'not_applicable' as const, preGuardSha256: 'b'.repeat(64), ...over });
+    const take = (over: Record<string, unknown> = {}) => ({ userId: UID, sessionId: SID, product: 'open_mic' as const, runId: '46282594793-1', provenance: prov(), ...over });
+
+    it('exact inputs + the model\'s own pair for this run and request', async () => {
+        expect(digest).toMatch(/^[0-9a-f]{64}$/);
+        const ev = await readReviewEvidence(admin() as never, take() as never);
+        expect(ev).toMatchObject({ promptInputsStatus: 'exact', recomputedPromptSha256: digest, preGuard: { well: 'Orig well', next: 'Orig next' }, preGuardStatus: 'read' });
+        expect(ev.promptInputs?.transcript).toBe(row.transcript);
+    });
+    it('controls: tampered inputs are unverified; expired inputs say so; another request, a wrong digest, no run, an error or a stall never yield text', async () => {
+        expect((await readReviewEvidence(admin({ session: { ...row, transcript: 'Something else entirely.' } }) as never, take() as never)).promptInputsStatus).toBe('unverified');
+        expect((await readReviewEvidence(admin({ session: { ...row, transcript: null, transcript_state: 'expired' } }) as never, take() as never)).promptInputsStatus).toBe('expired');
+        const other = await readReviewEvidence(admin() as never, take({ provenance: prov({ requestId: '7c9e6679-7425-40de-944b-e07fc1f90ae7' }) }) as never);
+        expect([other.preGuard, other.preGuardStatus]).toEqual([null, 'none']);
+        const mismatch = await readReviewEvidence(admin() as never, take({ provenance: prov({ preGuardSha256: 'c'.repeat(64) }) }) as never);
+        expect([mismatch.preGuard, mismatch.preGuardStatus]).toEqual([null, 'digest_mismatch']);
+        const noRun = await readReviewEvidence({ ...admin(), rpc: () => { throw new Error('must not read without a run'); } } as never, take({ runId: null }) as never);
+        expect([noRun.preGuard, noRun.preGuardStatus]).toEqual([null, 'not_authorized']);
+        const err = await readReviewEvidence(admin({ rpc: () => Promise.resolve({ data: null, error: { code: '42501' } }) }) as never, take() as never);
+        expect([err.preGuard, err.preGuardStatus]).toEqual([null, 'error']);
+        const stalled = await readReviewEvidence(admin({ rpc: () => new Promise(() => {}) }) as never, take() as never, 30);
+        expect([stalled.preGuard, stalled.preGuardStatus]).toEqual([null, 'error']);
+    });
+    it('the run id comes only from this job\'s GitHub run and attempt', () => {
+        expect(evidenceRunId({ GITHUB_RUN_ID: '46282594793', GITHUB_RUN_ATTEMPT: '1' } as never)).toBe('46282594793-1');
+        for (const env of [{}, { GITHUB_RUN_ID: '1' }, { GITHUB_RUN_ID: 'x', GITHUB_RUN_ATTEMPT: '1' }, { GITHUB_RUN_ID: '1', GITHUB_RUN_ATTEMPT: '1;' }]) expect(evidenceRunId(env as never)).toBeNull();
+    });
+    it('a take with no answer still records its packet with an explicit "no output"', () => {
+        const rec = coachingReviewRecord({ suite: 's', release: 'r', fixture: 'f', rubric: OPEN_MIC_REVIEW_RUBRICS.open_mic_tts,
+            input: { well: '', next: '', labels: [], statuses: [], omission: 'HOLD', transcript: 't', provenance: prov() as never, noOutputReason: 'provider_http_4xx' },
+            questions: [], scores: null, rows: [], stage: 'base' });
+        expect(rec.output).toEqual({ none: 'provider_http_4xx' });
+        expect(rec.provenance?.provider).toBe('claude_double');
+        const shown = coachingReviewRecord({ suite: 's', release: 'r', fixture: 'f', rubric: OPEN_MIC_REVIEW_RUBRICS.open_mic_tts,
+            input: { well: 'w', next: 'n', labels: [], statuses: [], omission: 'PASS', transcript: 't' }, questions: [], scores: null, rows: [] });
+        expect(shown.output).toEqual({ shown: true });
     });
 });

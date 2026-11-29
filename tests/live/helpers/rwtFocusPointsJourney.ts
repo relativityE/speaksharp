@@ -478,7 +478,8 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
             parity.startPressRow(aliveReceipt(receipt, alive), startPressBudget);
         });
         // J3.b: the judged coaching rows, scored in an isolated context with the served model after every timing-sensitive step.
-        if (coachingRubric && judged.input) {
+        // A take with no answer has only its failure packet (written at capture); there is nothing to judge.
+        if (coachingRubric && judged.input && !judged.input.noOutputReason) {
             const input: FocusCoachingJudgeInput = judged.input;
             await steps.step('coaching judge (served meaning model)', async (alive) => {
                 const browser = page.context().browser();

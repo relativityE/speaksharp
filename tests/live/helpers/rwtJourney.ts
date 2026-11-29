@@ -28,7 +28,7 @@ import {
     isCoachingUnavailableHeadline, successDependentRow, type CoachingParentVerdict,
 } from './coachingExternal';
 import { type SaveHold, SAVE_HOLD_BUFFER_MS, SAVE_MINIMUM_MS, holdThenStop } from './rwtSaveHold';
-import { FOCUS_COACHING_HELPS_ROW, exchangeProvenance, readTakeTranscript, type FocusCoachingJudgeInput } from './rwtCoachingJudge';
+import { FOCUS_COACHING_HELPS_ROW, evidenceRunId, exchangeProvenance, readReviewEvidence, readTakeTranscript, type FocusCoachingJudgeInput } from './rwtCoachingJudge';
 import type { CoachingGenerationTap } from './coachingGenerationTap';
 import type { ActionCaptureAttempt, ActionCaptureOutcome } from './rwtOracles';
 import {
@@ -342,7 +342,9 @@ export async function markRunOwnedAccountCanary(
     const { data, error } = await admin.auth.admin.getUserById(uid);
     if (error) throw new Error(`UID/email cross-check failed (fail closed): ${error.code ?? 'unknown'}`);
     if ((data.user?.email ?? '').toLowerCase() !== email.toLowerCase()) throw new Error('captured UID does not match the created email (fail closed)');
-    const { error: updateError } = await admin.auth.admin.updateUserById(uid, { app_metadata: { canary: true } });
+    // PR 2: the same server-issued claim names THIS run, so the Edge can bind short-lived review evidence to it (and only it).
+    const run = evidenceRunId();
+    const { error: updateError } = await admin.auth.admin.updateUserById(uid, { app_metadata: { canary: true, ...(run ? { rwt_evidence_run: run } : {}) } });
     if (updateError) throw new Error(`canary claim could not be set (fail closed): ${updateError.code ?? 'unknown'}`);
     return true;
 }
@@ -2616,6 +2618,16 @@ export async function focusCoachingRows(
         ? coachingRequestBindingRow(request.generations, sessionId)
         : { verdict: 'HOLD' as const, detail: 'no coaching request record was attached', bound: null };
     receipt.row('Focus coaching request bound to this take', binding.verdict, binding.detail, { requestBoundToSession: binding.bound });
+    if (!two && request.coachingJudge) {
+        // PR 2 (PO 2026-11-29 / Sam): a take with no answer still leaves its review packet — inputs, attempts, timing and an
+        // explicit "no output" with why — so it can be worked offline. Never a receipt row.
+        const failedProvenance = exchangeProvenance(takeExchanges, take);
+        const { transcript: failedTranscript, status: failedTranscriptStatus } = await readTakeTranscript(admin as never, sessionId, uid);
+        request.coachingJudge.record({ well: '', next: '', labels: request.openPoints?.labels ?? [], statuses: request.openPoints?.statuses ?? [],
+            omission: 'HOLD', transcript: failedTranscript, transcriptStatus: failedTranscriptStatus, provenance: failedProvenance,
+            review: await readReviewEvidence(admin as never, { userId: uid, sessionId, product: 'focus_points', runId: evidenceRunId(), provenance: failedProvenance }),
+            noOutputReason: take.unique ? (take.evidence.reason ?? `http_${take.evidence.httpStatus ?? 'unknown'}`) : `review_state_${state}` });
+    }
     if (!two) {
         if (parent.verdict === 'EXTERNAL') {
             // PM 6173420642 §1: the exact owner/session saved coaching is read BEFORE any row may be "not exercised" — an
@@ -2663,7 +2675,8 @@ export async function focusCoachingRows(
         // The take's saved transcript is the speech each phrase must not contradict (read once, bounded; unreadable = HOLD).
         const { transcript, status: transcriptStatus } = await readTakeTranscript(admin as never, sessionId, uid);
         const provenance = exchangeProvenance(takeExchanges, take);
-        request.coachingJudge.record({ well, next, labels: request.openPoints.labels, statuses: request.openPoints.statuses, omission: omission.status, transcript, transcriptStatus, provenance });
+        const review = await readReviewEvidence(admin as never, { userId: uid, sessionId, product: 'focus_points', runId: evidenceRunId(), provenance });
+        request.coachingJudge.record({ well, next, labels: request.openPoints.labels, statuses: request.openPoints.statuses, omission: omission.status, transcript, transcriptStatus, provenance, review });
     } else {
         receipt.row('Focus coaching refers to an open point', openPoint.status, openPoint.detail);
         humanObservation(receipt, 'focus_coaching_covers_points', 'Product 2 row 5', 'Focus coaching helps cover the chosen points',
