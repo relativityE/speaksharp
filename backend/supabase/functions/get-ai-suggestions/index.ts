@@ -1114,7 +1114,7 @@ export async function handler(
         spendAttemptId = crypto.randomUUID();
         // A metered selection exists only through the pin, which only an authorized synthetic run reaches; refuse otherwise.
         const reservation = !syntheticGrant ? { reserved: false as const, why: 'no_grant' as const } : await reserveSpend(createServiceRoleSupabase() as never, {
-          attemptId: spendAttemptId, grantId: syntheticGrant.grantId, runId: syntheticGrant.runId, userId,
+          attemptId: spendAttemptId, grantId: syntheticGrant.grantId, runId: syntheticGrant.runId, journey: syntheticGrant.journey, userId,
           provider: selection.providerId, model: selection.model, requestId: diagnosticRequestId,
           reserveNano: selection.metered.reservationNano(selection.metered.bodyBytes(prompt)),
         }, callerSignal);

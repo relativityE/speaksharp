@@ -131,6 +131,8 @@ CREATE TABLE IF NOT EXISTS public.provider_spend_grants (
   model text NOT NULL CHECK (model IN ('claude-sonnet-5-5', 'claude-haiku-5-5')),
   -- How many distinct authorized synthetic runs may draw from it (the PO's first grant: J3.b and J1.b).
   max_runs integer NOT NULL CHECK (max_runs BETWEEN 1 AND 10),
+  -- The journey SLOTS it pays for (Sam on #2018 5ab49cf4): one run and owner per verified journey, never a third.
+  journeys text[] NOT NULL CHECK (journeys <@ ARRAY['J3.b', 'J1.b']::text[] AND cardinality(journeys) = max_runs),
   created_at timestamptz NOT NULL DEFAULT now(),
   expires_at timestamptz NOT NULL,
   CHECK (expires_at > created_at AND expires_at <= created_at + interval '30 days')
@@ -147,9 +149,12 @@ GRANT SELECT ON TABLE public.provider_spend_grants TO service_role;
 CREATE TABLE IF NOT EXISTS public.provider_spend_grant_runs (
   grant_id uuid NOT NULL REFERENCES public.provider_spend_grants(grant_id),
   run_id text NOT NULL CHECK (run_id ~ '^[0-9]{1,20}-[0-9]{1,4}$'),
+  -- The verified journey slot this run occupies: at most one run per journey per grant.
+  journey text NOT NULL CHECK (journey IN ('J3.b', 'J1.b')),
   user_id uuid NOT NULL,
   bound_at timestamptz NOT NULL DEFAULT now(),
-  PRIMARY KEY (grant_id, run_id)
+  PRIMARY KEY (grant_id, run_id),
+  UNIQUE (grant_id, journey)
 );
 ALTER TABLE public.provider_spend_grant_runs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.provider_spend_grant_runs FORCE ROW LEVEL SECURITY;
@@ -165,6 +170,7 @@ CREATE TABLE IF NOT EXISTS public.provider_spend_attempts (
   model text NOT NULL CHECK (model ~ '^[A-Za-z0-9._:-]{1,128}$'),
   -- The authorized run and owner that drew this attempt.
   run_id text NOT NULL CHECK (run_id ~ '^[0-9]{1,20}-[0-9]{1,4}$'),
+  journey text NOT NULL CHECK (journey IN ('J3.b', 'J1.b')),
   user_id uuid NOT NULL,
   -- The coaching request this attempt belongs to (diagnostic request id); several attempts share it.
   request_id uuid NOT NULL,
@@ -205,11 +211,12 @@ AS $$
    WHERE a.grant_id = p_grant_id;
 $$;
 
--- Reserve before an outbound attempt, against EXACTLY the named grant: unexpired, the exact provider and model, the run bound to
--- this owner (binding the run on first use while fewer than max_runs are bound), and room for the whole reservation. Concurrent
+-- Reserve before an outbound attempt, against EXACTLY the named grant: unexpired, the exact provider and model, the run's
+-- journey one of the grant's slots and that slot bound to exactly this run and owner (bound on first use; a second run of the
+-- same journey, or one run claiming another slot, is refused), and room for the whole reservation. Concurrent
 -- callers serialize on the grant row. A repeated attempt id is refused (`already_reserved`): a replay never authorizes a send.
 CREATE OR REPLACE FUNCTION public.reserve_provider_spend_v1(
-  p_attempt_id uuid, p_grant_id uuid, p_run_id text, p_user_id uuid, p_provider text, p_model text, p_request_id uuid,
+  p_attempt_id uuid, p_grant_id uuid, p_run_id text, p_journey text, p_user_id uuid, p_provider text, p_model text, p_request_id uuid,
   p_reserve_nano_usd bigint
 )
 RETURNS jsonb
@@ -220,11 +227,10 @@ AS $$
 DECLARE
   v_grant public.provider_spend_grants%ROWTYPE;
   v_bound public.provider_spend_grant_runs%ROWTYPE;
-  v_runs integer;
   v_used bigint;
 BEGIN
   IF p_attempt_id IS NULL OR p_grant_id IS NULL OR p_user_id IS NULL OR p_request_id IS NULL
-     OR p_run_id IS NULL OR p_run_id !~ '^[0-9]{1,20}-[0-9]{1,4}$'
+     OR p_run_id IS NULL OR p_run_id !~ '^[0-9]{1,20}-[0-9]{1,4}$' OR p_journey IS NULL
      OR p_provider IS DISTINCT FROM 'anthropic_claude' OR p_model IS NULL
      OR p_reserve_nano_usd IS NULL OR p_reserve_nano_usd <= 0 THEN
     RAISE EXCEPTION 'invalid spend reservation' USING ERRCODE = '23514';
@@ -239,24 +245,27 @@ BEGIN
   IF EXISTS (SELECT 1 FROM public.provider_spend_attempts WHERE attempt_id = p_attempt_id) THEN
     RETURN jsonb_build_object('reserved', false, 'reason', 'already_reserved');
   END IF;
-  SELECT * INTO v_bound FROM public.provider_spend_grant_runs WHERE grant_id = p_grant_id AND run_id = p_run_id;
+  IF NOT (p_journey = ANY (v_grant.journeys)) THEN
+    RETURN jsonb_build_object('reserved', false, 'reason', 'run_not_authorized');
+  END IF;
+  SELECT * INTO v_bound FROM public.provider_spend_grant_runs WHERE grant_id = p_grant_id AND journey = p_journey;
   IF FOUND THEN
-    IF v_bound.user_id <> p_user_id THEN
+    IF v_bound.run_id <> p_run_id OR v_bound.user_id <> p_user_id THEN
       RETURN jsonb_build_object('reserved', false, 'reason', 'run_not_authorized');
     END IF;
   ELSE
-    SELECT count(*) INTO v_runs FROM public.provider_spend_grant_runs WHERE grant_id = p_grant_id;
-    IF v_runs >= v_grant.max_runs THEN
+    -- One run never holds two slots.
+    IF EXISTS (SELECT 1 FROM public.provider_spend_grant_runs WHERE grant_id = p_grant_id AND run_id = p_run_id) THEN
       RETURN jsonb_build_object('reserved', false, 'reason', 'run_not_authorized');
     END IF;
-    INSERT INTO public.provider_spend_grant_runs (grant_id, run_id, user_id) VALUES (p_grant_id, p_run_id, p_user_id);
+    INSERT INTO public.provider_spend_grant_runs (grant_id, run_id, journey, user_id) VALUES (p_grant_id, p_run_id, p_journey, p_user_id);
   END IF;
   v_used := public.provider_spend_used_v1(p_grant_id);
   IF v_used + p_reserve_nano_usd > v_grant.amount_nano_usd THEN
     RETURN jsonb_build_object('reserved', false, 'reason', 'exhausted');
   END IF;
-  INSERT INTO public.provider_spend_attempts (attempt_id, grant_id, provider, model, run_id, user_id, request_id, reserved_nano_usd)
-  VALUES (p_attempt_id, p_grant_id, p_provider, p_model, p_run_id, p_user_id, p_request_id, p_reserve_nano_usd);
+  INSERT INTO public.provider_spend_attempts (attempt_id, grant_id, provider, model, run_id, journey, user_id, request_id, reserved_nano_usd)
+  VALUES (p_attempt_id, p_grant_id, p_provider, p_model, p_run_id, p_journey, p_user_id, p_request_id, p_reserve_nano_usd);
   RETURN jsonb_build_object('reserved', true, 'remaining_nano_usd', v_grant.amount_nano_usd - v_used - p_reserve_nano_usd);
 END;
 $$;
@@ -295,7 +304,7 @@ $$;
 
 -- The cost report for one grant (per attempt, content-free), for the measured repricing after the first runs.
 CREATE OR REPLACE FUNCTION public.read_provider_spend_v1(p_grant_id uuid)
-RETURNS TABLE (attempt_id uuid, run_id text, request_id uuid, model text, state text, cause text, provider_request_id text,
+RETURNS TABLE (attempt_id uuid, run_id text, journey text, request_id uuid, model text, state text, cause text, provider_request_id text,
   reserved_nano_usd bigint, settled_nano_usd bigint, input_tokens integer, output_tokens integer,
   cache_creation_input_tokens integer, cache_read_input_tokens integer, reserved_at timestamptz, settled_at timestamptz)
 LANGUAGE sql
@@ -303,7 +312,7 @@ STABLE
 SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $$
-  SELECT a.attempt_id, a.run_id, a.request_id, a.model, a.state, a.cause, a.provider_request_id, a.reserved_nano_usd, a.settled_nano_usd,
+  SELECT a.attempt_id, a.run_id, a.journey, a.request_id, a.model, a.state, a.cause, a.provider_request_id, a.reserved_nano_usd, a.settled_nano_usd,
          a.input_tokens, a.output_tokens, a.cache_creation_input_tokens, a.cache_read_input_tokens, a.reserved_at, a.settled_at
     FROM public.provider_spend_attempts a
    WHERE a.grant_id = p_grant_id
@@ -329,8 +338,8 @@ BEGIN
   IF p_experiment_id IS NULL OR p_experiment_id !~ '^[a-z0-9][a-z0-9-]{2,63}$' OR p_model IS NULL THEN
     RAISE EXCEPTION 'invalid Claude test setup' USING ERRCODE = '23514';
   END IF;
-  INSERT INTO public.provider_spend_grants (experiment_id, provider, model, max_runs, amount_nano_usd, expires_at)
-  VALUES (p_experiment_id, 'anthropic_claude', p_model, 2, 1000000000, now() + interval '7 days')
+  INSERT INTO public.provider_spend_grants (experiment_id, provider, model, max_runs, journeys, amount_nano_usd, expires_at)
+  VALUES (p_experiment_id, 'anthropic_claude', p_model, 2, ARRAY['J3.b', 'J1.b']::text[], 1000000000, now() + interval '7 days')
   ON CONFLICT (experiment_id) DO NOTHING;
   v_created := FOUND;
   SELECT * INTO v_grant FROM public.provider_spend_grants WHERE experiment_id = p_experiment_id;
@@ -345,19 +354,19 @@ BEGIN
     RAISE EXCEPTION 'an unrelated coaching model pin is set; refusing to overwrite it' USING ERRCODE = '23514';
   END IF;
   RETURN jsonb_build_object('grant_id', v_grant.grant_id, 'experiment_id', v_grant.experiment_id, 'model', v_grant.model,
-    'amount_nano_usd', v_grant.amount_nano_usd, 'max_runs', v_grant.max_runs, 'expires_at', v_grant.expires_at,
+    'amount_nano_usd', v_grant.amount_nano_usd, 'max_runs', v_grant.max_runs, 'journeys', to_jsonb(v_grant.journeys), 'expires_at', v_grant.expires_at,
     'grant_created', v_created, 'pin_created', v_pin_created);
 END;
 $$;
 REVOKE ALL ON FUNCTION public.setup_claude_test_grant_v1(text, text) FROM PUBLIC, anon, authenticated, service_role;
 
 REVOKE ALL ON FUNCTION public.provider_spend_used_v1(uuid) FROM PUBLIC, anon, authenticated;
-REVOKE ALL ON FUNCTION public.reserve_provider_spend_v1(uuid, uuid, text, uuid, text, text, uuid, bigint) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.reserve_provider_spend_v1(uuid, uuid, text, text, uuid, text, text, uuid, bigint) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.settle_provider_spend_v1(uuid, text, text, integer, integer, integer, integer, bigint)
   FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.read_provider_spend_v1(uuid) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.provider_spend_used_v1(uuid) TO service_role;
-GRANT EXECUTE ON FUNCTION public.reserve_provider_spend_v1(uuid, uuid, text, uuid, text, text, uuid, bigint) TO service_role;
+GRANT EXECUTE ON FUNCTION public.reserve_provider_spend_v1(uuid, uuid, text, text, uuid, text, text, uuid, bigint) TO service_role;
 GRANT EXECUTE ON FUNCTION public.settle_provider_spend_v1(uuid, text, text, integer, integer, integer, integer, bigint)
   TO service_role;
 GRANT EXECUTE ON FUNCTION public.read_provider_spend_v1(uuid) TO service_role;

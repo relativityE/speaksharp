@@ -346,7 +346,7 @@ export async function markRunOwnedAccountCanary(
     admin: { auth: { admin: { getUserById: (id: string) => Promise<{ data: { user: { email?: string | null } | null }; error: { code?: string } | null }>; updateUserById: (id: string, attrs: { app_metadata: Record<string, unknown> }) => Promise<{ error: { code?: string } | null }> } } },
     uid: string,
     email: string,
-    evidence: { syntheticFixture?: boolean } = {},
+    evidence: { syntheticFixture?: boolean; claudeJourney?: 'J3.b' | 'J1.b' } = {},
 ): Promise<boolean> {
     if (!canaryClaimAuthorized()) return false;
     if (!email.startsWith(RWT_ACCOUNT_PREFIX)) throw new Error('refusing to mark an account this run does not own');
@@ -355,10 +355,12 @@ export async function markRunOwnedAccountCanary(
     if ((data.user?.email ?? '').toLowerCase() !== email.toLowerCase()) throw new Error('captured UID does not match the created email (fail closed)');
     // PR 2: the same server-issued claim names THIS run, so the Edge can bind short-lived review evidence to it (and only it).
     const run = evidence.syntheticFixture === true ? evidenceRunId() : null;
-    // Claude adapter (Sam on #2018): a synthetic run dispatched with a PO-approved grant id may draw from that grant (and only it).
-    const grant = run ? claudeGrantId() : null;
+    // Claude adapter (Sam on #2018): a synthetic run dispatched with a PO-approved grant id may draw from that grant (and only it),
+    // and only as the verified journey slot its caller names (J3.b or J1.b); any other synthetic fixture gets no grant claim.
+    const journey = evidence.claudeJourney === 'J3.b' || evidence.claudeJourney === 'J1.b' ? evidence.claudeJourney : null;
+    const grant = run && journey ? claudeGrantId() : null;
     const { error: updateError } = await admin.auth.admin.updateUserById(uid, { app_metadata: { canary: true,
-        ...(run ? { rwt_evidence_run: run } : {}), ...(grant ? { rwt_claude_grant: grant } : {}) } });
+        ...(run ? { rwt_evidence_run: run } : {}), ...(grant ? { rwt_claude_grant: grant, rwt_claude_journey: journey } : {}) } });
     if (updateError) throw new Error(`canary claim could not be set (fail closed): ${updateError.code ?? 'unknown'}`);
     return true;
 }

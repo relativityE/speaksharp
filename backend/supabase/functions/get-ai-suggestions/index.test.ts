@@ -3507,7 +3507,7 @@ Deno.test('PO 2026-11-29 Claude: pin beats automatic selection, every attempt is
   const ANTHROPIC_KEY = 'anthropic-test-key';
   const GRANT = '7a1c2e3d-4b5f-4a6b-8c7d-9e0f1a2b3c4d';
   // Sam on #2018: only an owner whose server-issued claim names an authorized run AND its grant reaches the pin.
-  const AUTHORIZED = { canary: true, rwt_evidence_run: '46282594793-1', rwt_claude_grant: GRANT };
+  const AUTHORIZED = { canary: true, rwt_evidence_run: '46282594793-1', rwt_claude_grant: GRANT, rwt_claude_journey: 'J3.b' };
   const CLAUDE_ANSWER = JSON.stringify({ version: 'gemini_coaching_v1', what_worked: 'Opening with the risk made the decision concrete.',
     what_to_try_next: 'Name the weekend owner before you close.' });
   type Scripted = { status: number; body?: unknown; requestId?: string; retryAfter?: string };
@@ -3577,7 +3577,7 @@ Deno.test('PO 2026-11-29 Claude: pin beats automatic selection, every attempt is
     assertEquals('temperature' in sent.body, false);
     assertEquals(r.order, ['reserve', 'send', 'settle'], 'reserved BEFORE the request is sent');
     assertEquals([r.reserves[0].p_provider, r.reserves[0].p_model, r.reserves[0].p_request_id], ['anthropic_claude', 'claude-haiku-5-5', r.body.diagnostics.request_id]);
-    assertEquals([r.reserves[0].p_grant_id, r.reserves[0].p_run_id, r.reserves[0].p_user_id], [GRANT, '46282594793-1', 'pro-user'], 'bound to the claimed grant, run and owner');
+    assertEquals([r.reserves[0].p_grant_id, r.reserves[0].p_run_id, r.reserves[0].p_journey, r.reserves[0].p_user_id], [GRANT, '46282594793-1', 'J3.b', 'pro-user'], 'bound to the claimed grant, run, journey slot and owner');
     assertEquals(r.settles[0].p_attempt_id, r.reserves[0].p_attempt_id);
     assertEquals([r.settles[0].p_provider_request_id, r.settles[0].p_cause, r.settles[0].p_input_tokens, r.settles[0].p_output_tokens],
       ['req_1', 'answered', 1500, 400]);
@@ -3610,7 +3610,10 @@ Deno.test('PO 2026-11-29 Claude: pin beats automatic selection, every attempt is
   await t.step('Sam on #2018: ordinary traffic never reads the pin, never reaches Claude and never reserves — even with a pin set', async () => {
     for (const meta of [null, { canary: true }, { canary: true, rwt_evidence_run: '46282594793-1' },
       { canary: false, rwt_evidence_run: '46282594793-1', rwt_claude_grant: GRANT }, { canary: true, rwt_evidence_run: '46282594793-1', rwt_claude_grant: 'not-a-uuid' },
-      { canary: true, rwt_evidence_run: 'not a run', rwt_claude_grant: GRANT }]) {
+      { canary: true, rwt_evidence_run: 'not a run', rwt_claude_grant: GRANT, rwt_claude_journey: 'J3.b' },
+      // Sam on #2018 5ab49cf4: a grant claim without a verified journey slot (or an unknown one) never reaches Claude.
+      { canary: true, rwt_evidence_run: '46282594793-1', rwt_claude_grant: GRANT },
+      { canary: true, rwt_evidence_run: '46282594793-1', rwt_claude_grant: GRANT, rwt_claude_journey: 'J3.a' }]) {
       const r = await run({ meta });
       assertEquals([r.status, r.anthropic.length, r.reserves.length, r.pinReads, r.geminiCalls, r.body.diagnostics.provider],
         [200, 0, 0, 0, 1, 'google_gemini'], JSON.stringify(meta));

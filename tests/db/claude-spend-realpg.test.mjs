@@ -54,11 +54,11 @@ test('Claude spend grant: native contention for the last reservation and a racin
   const blocked = (w, h) => sql(`SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE application_name='${w}'
     AND (SELECT pid FROM pg_stat_activity WHERE application_name='${h}')=ANY(pg_blocking_pids(pid)))`) === 't';
   const reserveSql = (id, grant, nano) =>
-    `SET ROLE service_role; SELECT public.reserve_provider_spend_v1('${id}','${grant}','${RUN}','${USER}','anthropic_claude','claude-sonnet-5-5','${REQ}',${nano});`;
+    `SET ROLE service_role; SELECT public.reserve_provider_spend_v1('${id}','${grant}','${RUN}','J3.b','${USER}','anthropic_claude','claude-sonnet-5-5','${REQ}',${nano});`;
   const lastJson = out => JSON.parse(out.trim().split('\n').filter(l => l.startsWith('{')).at(-1));
   let grants = 0;
-  const newGrant = amount => sql(`INSERT INTO public.provider_spend_grants (experiment_id, provider, model, max_runs, amount_nano_usd, expires_at)
-    VALUES ('realpg-${++grants}','anthropic_claude','claude-sonnet-5-5',2,${amount},now()+interval '1 day') RETURNING grant_id`);
+  const newGrant = amount => sql(`INSERT INTO public.provider_spend_grants (experiment_id, provider, model, max_runs, journeys, amount_nano_usd, expires_at)
+    VALUES ('realpg-${++grants}','anthropic_claude','claude-sonnet-5-5',2,'{J3.b,J1.b}',${amount},now()+interval '1 day') RETURNING grant_id`);
   try {
     execFileSync(bin.initdb, ['-D', data, '-U', env.PGUSER, '-A', 'trust', '--no-locale', '--encoding=UTF8'], {encoding: 'utf8'});
     execFileSync(bin.pg_ctl, ['-D', data, '-l', join(root, 'postgres.log'), '-w', 'start', '-o',
@@ -81,7 +81,7 @@ test('Claude spend grant: native contention for the last reservation and a racin
     sql(readFileSync(CANDIDATE, 'utf8'));
 
     await t.test('the Edge principal cannot write the pin, grants or ledger despite inherited default privileges', () => {
-      for (const statement of [`INSERT INTO public.provider_spend_grants (experiment_id, provider, model, max_runs, amount_nano_usd, expires_at) VALUES ('edge-write','anthropic_claude','claude-sonnet-5-5',2,1,now()+interval '1 day')`,
+      for (const statement of [`INSERT INTO public.provider_spend_grants (experiment_id, provider, model, max_runs, journeys, amount_nano_usd, expires_at) VALUES ('edge-write','anthropic_claude','claude-sonnet-5-5',2,'{J3.b,J1.b}',1,now()+interval '1 day')`,
         `INSERT INTO public.coaching_model_pin (provider, model, experiment_id) VALUES ('anthropic_claude','claude-haiku-5-5','edge-write')`,
         'DELETE FROM public.provider_spend_attempts', 'UPDATE public.provider_spend_grant_runs SET run_id = run_id']) {
         assert.throws(() => sql(`SET ROLE service_role; ${statement}`), /permission denied/, statement);

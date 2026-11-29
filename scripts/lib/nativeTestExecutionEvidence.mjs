@@ -619,10 +619,10 @@ const coachingEvidenceProfiles=coachingAdapterProfiles.map(item=>({id:item.id,fi
 // the metered-provider spend guard (providerSpend.ts) join the closure; the handler reads the provider key through its injected
 // secret reader, so the test injects the Anthropic key without the environment. Native permissions unchanged (GEMINI_API_KEY only).
 const coachingClaudeProfiles=coachingEvidenceProfiles.map(item=>({id:item.id,files:{...item.files,
-    'backend/supabase/functions/get-ai-suggestions/index.ts':'cd3c6d640636528ef3245833931878e0035848f3c903235d1ab5c09daf0dddaa',
-    [coachingTest]:'a6a3c32ac5a58baffce584712a94a4159daefdbbd488c49bd4727646f30bd4d5',
+    'backend/supabase/functions/get-ai-suggestions/index.ts':'26cdfb7290b97ba5f76540368969f2d35ae9bfc4fa3a18e61f88fe785b7966c3',
+    [coachingTest]:'56eb90992a77885f945d61cb47adf81532febc6d568fd1d2764306b9fdd7b194',
     'backend/supabase/functions/get-ai-suggestions/modelReadback.ts':'03de155ad8911790a5a396ac339cef3ec03ac652250134b0328bdb1eeb608da1',
-    'backend/supabase/functions/get-ai-suggestions/providerSpend.ts':'a7165016c3da4857930920193cacab7457433e8c80331d36778147b046ceb61c',
+    'backend/supabase/functions/get-ai-suggestions/providerSpend.ts':'bf931f63c817f38330ab9daf1fad9e0bc9eaafb926355a9ca801a3545eae2647',
     'backend/supabase/functions/get-ai-suggestions/providers/registry.ts':'fa9665519f9bb3bd68c0d2d3f49e07e3d21048bf40953f841b22f3418cb349f5',
     'backend/supabase/functions/get-ai-suggestions/providers/types.ts':'13c6505250b1dcceba24ff6134e17fcccc289118b7329d271cf4a212f758e495',
     'backend/supabase/functions/get-ai-suggestions/providers/catalog.ts':'907dd91ca29efeb96d6fd3b11de9bf59c139718eb30339e666ce1b5aae53e677',

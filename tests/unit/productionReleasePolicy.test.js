@@ -293,10 +293,16 @@ describe('PO 2026-11-29: frontend-only releases run in their own main-only envir
         // Reviewed constants only: one stable experiment id and the approved Sonnet model; amount/runs/expiry live in the SQL.
         expect(job.env).toEqual({ CLAUDE_TEST_EXPERIMENT_ID: 'claude-j3b-j1b-20261129', CLAUDE_TEST_MODEL: 'claude-sonnet-5-5' });
         const names = job.steps.map((step) => step.name).filter(Boolean);
-        expect(names.indexOf('Recheck exact green main before the production write')).toBeLessThan(names.indexOf('Create (or return) the experiment grant and its run-scoped pin'));
-        expect(names.indexOf('Invalidate account-deletion drain authority before configuration changes')).toBeLessThan(names.indexOf('Create (or return) the experiment grant and its run-scoped pin'));
+        // Review of #2018 5ab49cf4: the read-only migration check runs FIRST, then the main recheck, then the single write.
+        expect(names).toEqual(['Require the Claude provider migration (read-only)', 'Recheck exact green main before the production write',
+            'Create (or return) the experiment grant and its run-scoped pin']);
+        const prereq = job.steps.find((step) => step.name === 'Require the Claude provider migration (read-only)').run;
+        expect(prereq).toContain('default_transaction_read_only=on');
+        expect(prereq).toContain("version = '20261129230000'");
+        expect(prereq).not.toContain('setup_claude_test_grant_v1');
+        // No drain invalidation: two data rows, no function, migration or secret change.
+        expect(JSON.stringify(job)).not.toContain('account-closure-invalidate');
         const write = job.steps.find((step) => step.name === 'Create (or return) the experiment grant and its run-scoped pin').run;
-        expect(write).toContain("version = '20261129230000'");
         expect(write).toContain("SELECT public.setup_claude_test_grant_v1(:'experiment', :'model');");
         expect(write).not.toMatch(/inputs\.|github\.event/);
         expect(JSON.stringify(job)).not.toMatch(/\$\{\{\s*(inputs|github\.event)\.[a-z_]+\s*\}\}[^"]*setup_claude/);

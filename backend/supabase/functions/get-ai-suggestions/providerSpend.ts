@@ -17,12 +17,15 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-
  * (app_metadata, written by the service role for a run-owned synthetic account) carries canary + rwt_evidence_run + rwt_claude_grant
  * is eligible; everyone else never reads the pin, never reaches Claude and never reserves.
  */
-export function authorizedSyntheticGrant(user: { app_metadata?: unknown } | null | undefined): { grantId: string; runId: string } | null {
+export type ClaudeJourney = 'J3.b' | 'J1.b';
+export function authorizedSyntheticGrant(user: { app_metadata?: unknown } | null | undefined): { grantId: string; runId: string; journey: ClaudeJourney } | null {
   const meta = user?.app_metadata;
   if (!meta || typeof meta !== 'object') return null;
-  const { canary, rwt_evidence_run: run, rwt_claude_grant: grant } = meta as Record<string, unknown>;
+  const { canary, rwt_evidence_run: run, rwt_claude_grant: grant, rwt_claude_journey: journey } = meta as Record<string, unknown>;
+  // Sam on #2018 5ab49cf4: the claim also names the verified journey slot (J3.b or J1.b); the grant binds one run per slot.
   return canary === true && typeof run === 'string' && RUN.test(run) && typeof grant === 'string' && UUID.test(grant)
-    ? { grantId: grant.toLowerCase(), runId: run } : null;
+    && (journey === 'J3.b' || journey === 'J1.b')
+    ? { grantId: grant.toLowerCase(), runId: run, journey } : null;
 }
 export const SPEND_RPC_MS = 1_500;
 
@@ -57,13 +60,13 @@ export type SpendReservation = { reserved: true } | { reserved: false; why: Spen
 const REFUSALS: ReadonlySet<string> = new Set(['no_grant', 'exhausted', 'wrong_model', 'run_not_authorized', 'already_reserved']);
 
 export async function reserveSpend(client: SpendClient, attempt: {
-  attemptId: string; grantId: string; runId: string; userId: string; provider: string; model: string; requestId: string; reserveNano: number;
+  attemptId: string; grantId: string; runId: string; journey: string; userId: string; provider: string; model: string; requestId: string; reserveNano: number;
 }, callerSignal: AbortSignal, ms = SPEND_RPC_MS): Promise<SpendReservation> {
   if (!Number.isSafeInteger(attempt.reserveNano) || attempt.reserveNano <= 0) return { reserved: false, why: 'unavailable' };
   const signal = AbortSignal.any([callerSignal, AbortSignal.timeout(ms)]);
   try {
     const { data, error } = await client.rpc('reserve_provider_spend_v1', {
-      p_attempt_id: attempt.attemptId, p_grant_id: attempt.grantId, p_run_id: attempt.runId, p_user_id: attempt.userId,
+      p_attempt_id: attempt.attemptId, p_grant_id: attempt.grantId, p_run_id: attempt.runId, p_journey: attempt.journey, p_user_id: attempt.userId,
       p_provider: attempt.provider, p_model: attempt.model, p_request_id: attempt.requestId,
       p_reserve_nano_usd: attempt.reserveNano,
     }).abortSignal(signal);

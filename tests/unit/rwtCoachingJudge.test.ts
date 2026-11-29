@@ -514,6 +514,16 @@ describe('PR 2 review evidence: exact inputs only when the prompt digest matches
 
 describe('review of #2015 (privacy): exact-text evidence only for a checksum-verified synthetic fixture', () => {
     const live = (f: string) => readFileSync(path.resolve(__dirname, '..', f), 'utf8');
+    it('Claude slots (Sam on #2018): only the J3.b partial fixture and the J1.b Open Mic spec name a journey slot', () => {
+        const focus = live('live/helpers/rwtFocusPointsJourney.ts');
+        expect(focus).toContain("...(fixtureKey === 'focus_points_partial_tts' ? { claudeJourney: 'J3.b' as const } : {})");
+        expect(live('live/rwt-open-mic-first-session.live.spec.ts')).toContain("claudeJourney: 'J1.b' }");
+        // No other caller names a slot.
+        for (const other of ['live/rwt-feedback-association-boundaries.live.spec.ts', 'live/rwt-pending-start-navigation.live.spec.ts', 'live/helpers/rwtDisposableAccount.ts']) {
+            expect(live(other)).not.toContain('claudeJourney');
+        }
+    });
+
     it('the evidence claim is issued only for a synthetic fixture; plain canary telemetry is unchanged', async () => {
         const { markRunOwnedAccountCanary } = await import('../live/helpers/rwtJourney');
         const saved = { ack: process.env.RWT_CANARY_CLAIM_ACK, id: process.env.GITHUB_RUN_ID, attempt: process.env.GITHUB_RUN_ATTEMPT };
@@ -536,12 +546,18 @@ describe('review of #2015 (privacy): exact-text evidence only for a checksum-ver
             calls.length = 0;
             const GRANT = '7a1c2e3d-4b5f-4a6b-8c7d-9e0f1a2b3c4d';
             process.env.RWT_CLAUDE_GRANT = GRANT.toUpperCase();
+            await markRunOwnedAccountCanary(admin as never, 'uid', email, { syntheticFixture: true, claudeJourney: 'J3.b' });
+            await markRunOwnedAccountCanary(admin as never, 'uid', email, { syntheticFixture: true, claudeJourney: 'J1.b' });
+            // Sam on #2018 5ab49cf4: an unrelated synthetic fixture (no verified journey slot) and a human fixture get no grant.
             await markRunOwnedAccountCanary(admin as never, 'uid', email, { syntheticFixture: true });
-            await markRunOwnedAccountCanary(admin as never, 'uid', email, { syntheticFixture: false });
+            await markRunOwnedAccountCanary(admin as never, 'uid', email, { syntheticFixture: false, claudeJourney: 'J3.b' });
+            await markRunOwnedAccountCanary(admin as never, 'uid', email, { syntheticFixture: true, claudeJourney: 'J3.a' as never });
             process.env.RWT_CLAUDE_GRANT = 'not-a-grant';
-            await markRunOwnedAccountCanary(admin as never, 'uid', email, { syntheticFixture: true });
-            expect(calls).toEqual([{ app_metadata: { canary: true, rwt_evidence_run: '46282594793-1', rwt_claude_grant: GRANT } },
-                { app_metadata: { canary: true } }, { app_metadata: { canary: true, rwt_evidence_run: '46282594793-1' } }]);
+            await markRunOwnedAccountCanary(admin as never, 'uid', email, { syntheticFixture: true, claudeJourney: 'J3.b' });
+            const run = { canary: true, rwt_evidence_run: '46282594793-1' };
+            expect(calls).toEqual([{ app_metadata: { ...run, rwt_claude_grant: GRANT, rwt_claude_journey: 'J3.b' } },
+                { app_metadata: { ...run, rwt_claude_grant: GRANT, rwt_claude_journey: 'J1.b' } },
+                { app_metadata: run }, { app_metadata: { canary: true } }, { app_metadata: run }, { app_metadata: run }]);
         } finally {
             delete process.env.RWT_CLAUDE_GRANT;
             for (const [k, v] of [['RWT_CANARY_CLAIM_ACK', saved.ack], ['GITHUB_RUN_ID', saved.id], ['GITHUB_RUN_ATTEMPT', saved.attempt]] as const) {
@@ -552,10 +568,10 @@ describe('review of #2015 (privacy): exact-text evidence only for a checksum-ver
     it('J1.b and J3.b gate the packet and the claim on the loaded fixture kind (a valid human fixture makes neither)', () => {
         const spec = live('live/rwt-open-mic-first-session.live.spec.ts');
         expect(spec).toContain("if (openMicReviewRubric && fixture.entry.kind === 'synthetic' && admin && persistedId) {");
-        expect(spec).toContain("markRunOwnedAccountCanary(admin as never, capturedUid, createdEmail, { syntheticFixture: fixture.entry.kind === 'synthetic' });");
+        expect(spec).toContain("markRunOwnedAccountCanary(admin as never, capturedUid, createdEmail, { syntheticFixture: fixture.entry.kind === 'synthetic', claudeJourney: 'J1.b' });");
         const focus = live('live/helpers/rwtFocusPointsJourney.ts');
         expect(focus).toContain("const coachingRubric = fixture.entry.kind === 'synthetic' ? coachingRubricFor(fixtureKey) : null;");
-        expect(focus).toContain("{ syntheticFixture: fixture.entry.kind === 'synthetic' }");
+        expect(focus).toContain("{ syntheticFixture: fixture.entry.kind === 'synthetic',");
         // Every other caller issues plain canary only.
         for (const f of ['live/rwt-feedback-association-boundaries.live.spec.ts', 'live/rwt-pending-start-navigation.live.spec.ts', 'live/helpers/rwtDisposableAccount.ts']) {
             expect(live(f)).not.toMatch(/markRunOwnedAccountCanary\([^)]*syntheticFixture/);
