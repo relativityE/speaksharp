@@ -2659,7 +2659,11 @@ export async function focusCoachingRows(
         : { status: 'HOLD' as const, detail: 'the rail\'s final statuses were not supplied' };
     if (request.coachingJudge && request.openPoints) {
         // J3.b: both judged rows come from the served-model rubric, written later by the judge (the phrases stay in memory).
-        request.coachingJudge.record({ well, next, labels: request.openPoints.labels, statuses: request.openPoints.statuses, omission: omission.status });
+        // The take's saved transcript is the speech each phrase must not contradict (read once, bounded; unreadable = HOLD).
+        const transcript = await admin.from('sessions').select('transcript').eq('id', sessionId).eq('user_id', uid).maybeSingle()
+            .then(({ data, error: readErr }) => (readErr ? null : typeof (data as { transcript?: unknown } | null)?.transcript === 'string' ? (data as { transcript: string }).transcript : null),
+                () => null);
+        request.coachingJudge.record({ well, next, labels: request.openPoints.labels, statuses: request.openPoints.statuses, omission: omission.status, transcript });
     } else {
         receipt.row('Focus coaching refers to an open point', openPoint.status, openPoint.detail);
         humanObservation(receipt, 'focus_coaching_covers_points', 'Product 2 row 5', 'Focus coaching helps cover the chosen points',

@@ -6,14 +6,19 @@
  * refers to an open point" for fixtures that carry a versioned rubric. The judge scores the live coaching phrases with the
  * app's OWN served NLI model (the pinned `nli-deberta-v3-xsmall` bytes, through the app's own served meaning worker) in an
  * ISOLATED browser context after the journey's timing-sensitive steps: no product consent, flag, cache or Gemini call is
- * touched in the journey's own context.
+ * touched in the journey's own context. A stalled scorer is cancelled by closing that context, so cleanup keeps its time.
  *
- * Rubric (Sam 2026-11-29): not the matcher's speech-coverage rule. Each open point carries fixture-specific hypotheses that
- * describe ADVICE for that point, calibrated offline against accepted paraphrases and hard negatives (generic advice, a bare
- * point-name echo, advice for an already-covered point, an invented miss, wrong-subject advice). A hypothesis that let a hard
- * negative through was dropped (see `calibration` in the rubric).
+ * Rubric v2 (review of #2009 at 918f676c):
+ *   - "refers to an open point": at least ONE phrase gives ACTIONABLE advice for an open point. Only action hypotheses count
+ *     (a topic hypothesis let a bare point echo through, so none is used).
+ *   - grounding, judged PER PHRASE (one good phrase never excuses the other): a phrase must not claim what the speech did not
+ *     say (fixture-specific unsupported patterns), must not be contradicted by the take's saved transcript (served NLI), and
+ *     "what worked" must name something this speech contains (fixture anchors), the Edge evaluator's own grounding approach.
+ *   - "helps cover the chosen points" = refers PASS + both phrases grounded + no unsupported omission claim.
+ * Missing or unreadable evidence is HOLD, never PASS.
  *
- * Content-free: phrases stay in memory. Rows carry only closed verdicts, the rubric version, criterion ids and scores.
+ * Content-free receipt: rows carry only closed verdicts, the rubric version, criterion ids and scores. The exact input and
+ * output go only to the short-lived review artifact (synthetic fixture only; GitHub artifact access follows repository access).
  */
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -31,36 +36,55 @@ export const FOCUS_COACHING_OPEN_POINT_ROW = 'Focus coaching refers to an open p
 
 export interface CoachingRubric {
     version: string;
-    /** A phrase addresses a point when its best hypothesis entailment is at or above this. */
+    /** A phrase gives actionable advice for a point when its best action hypothesis entailment is at or above this. */
     threshold: number;
     /** Below this for every open point, the advice clearly misses them (FAIL); between floor and threshold is HOLD. */
     floor: number;
-    /** Open point label (exactly as the fixture and rail name it) → criterion id → hypothesis. */
+    /** Open point label (exactly as the fixture and rail name it) → criterion id → ACTION hypothesis. */
     points: Readonly<Record<string, Readonly<Record<string, string>>>>;
+    grounding: Readonly<{
+        /** Whole words or phrases of THIS speech; "what worked" must name at least one. */
+        anchors: readonly string[];
+        /** Case-insensitive patterns a "what worked" phrase may not claim (the speech never said them). */
+        workedUnsupported: readonly string[];
+        /** Case-insensitive patterns a "what to try next" phrase may not lean on (content the speech never had). */
+        adviceUnsupported: readonly string[];
+        /** P(contradiction | saved transcript ⊢ phrase) at or above this fails the phrase. */
+        contradictionFail: number;
+    }>;
 }
 
 /**
- * Versioned rubrics, keyed by fixture. Calibration (2026-11-29, served model on production e17647b1, entailment P):
- *   point 3 — accepted paraphrases 0.97–0.99; every hard negative ≤ 0.07.
- *   point 4 — accepted paraphrases 0.84–0.99 (incl. "track results, like fewer missed deadlines" and "how you will know the
- *             board is working"); worst hard negative 0.38 (an invented miss). Dropped: "mentions tracking missed deadlines"
- *             (a bare echo scored 0.97) and "explaining how success will be measured" (wrong-subject advice scored 0.79).
+ * Versioned rubrics, keyed by fixture. Calibration (2026-11-29, served model on production e17647b1):
+ *   action — point 3 accepted advice 0.97–0.99, point 4 0.84–0.99; every hard negative ≤ 0.11, INCLUDING the full point-label
+ *            echoes ("Pilot the board with one team for two weeks." 0.10; "Measure missed deadlines…" 0.11), generic advice,
+ *            covered-point advice and a past-tense echo. Dropped: the topic hypotheses (no action required) and two that let a
+ *            bare echo (0.97) or wrong-subject advice (0.79) through.
+ *   contradiction (saved transcript as premise) — grounded praise/advice ≤ 0.11 (one phrasing 0.56); fabricated "the whole
+ *            company would start immediately" 0.90. Fabrications the transcript is merely silent on score neutral, so the
+ *            unsupported patterns and anchors carry those.
  */
 export const FOCUS_COACHING_RUBRICS: Readonly<Record<string, CoachingRubric>> = Object.freeze({
     focus_points_partial_tts: Object.freeze({
-        version: 'focus-coaching-rubric-v1',
+        version: 'focus-coaching-rubric-v2',
         threshold: 0.7,
         floor: 0.3,
         points: Object.freeze({
             'Pilot the board with one team for two weeks.': Object.freeze({
                 p3_duration: 'The speaker should say how long the pilot will run.',
                 p3_length: 'The advice suggests stating the length of the pilot.',
-                p3_topic: 'The advice is about piloting the board with one team for two weeks.',
             }),
             'Measure missed deadlines and time spent on status requests.': Object.freeze({
                 p4_track: 'The speaker should say how results will be tracked.',
-                p4_topic: 'The advice is about measuring missed deadlines and time spent on status requests.',
             }),
+        }),
+        grounding: Object.freeze({
+            anchors: Object.freeze(['handoff', 'updates', 'scattered', 'tools', 'board', 'owner', 'deadline', 'deadlines', 'pilot', 'team', 'teammates', 'task', 'tasks']),
+            // The partial take never gave a duration, any measure, money or slides.
+            workedUnsupported: Object.freeze(['\\bbudget', '\\bcosts?\\b', '\\bprice', '\\bslides?\\b', '\\binvestors?\\b', '\\brevenue',
+                '\\bmetrics?\\b', '\\bmeasur', '\\btwo weeks\\b', '\\bduration\\b', '\\bhow long\\b']),
+            adviceUnsupported: Object.freeze(['\\bbudget', '\\bcosts?\\b', '\\bprice', '\\bslides?\\b', '\\binvestors?\\b', '\\brevenue']),
+            contradictionFail: 0.8,
         }),
     }),
 });
@@ -77,93 +101,135 @@ export interface FocusCoachingJudgeInput {
     statuses: readonly (string | null)[];
     /** The existing omission-claim row's verdict for the same pair. */
     omission: Verdict;
+    /** This take's saved transcript (the speech the advice must not contradict); null when it could not be read. */
+    transcript: string | null;
 }
 
+export type PhraseKey = 'well' | 'next';
 /** One premise/hypothesis question for the scorer. */
-export interface NliQuestion { phrase: 'well' | 'next'; point: string; criterion: string; premise: string; hypothesis: string }
+export interface NliQuestion { kind: 'action' | 'contradiction'; phrase: PhraseKey; point: string | null; criterion: string; premise: string; hypothesis: string }
+export interface NliScore { entail: number; contradict: number }
 
-/** The open points the rail ended with, each with its rubric criteria. null when the rail evidence cannot say. */
-export function openPointQuestions(rubric: CoachingRubric, input: FocusCoachingJudgeInput): NliQuestion[] | { hold: string } | { none: true } {
+/** Action questions for each open point the rail ended with, plus one contradiction question per phrase. */
+export function judgeQuestions(rubric: CoachingRubric, input: FocusCoachingJudgeInput): NliQuestion[] | { hold: string } | { none: true } {
     if (input.labels.length === 0 || input.statuses.length !== input.labels.length) return { hold: 'rail_evidence_missing' };
     if (input.statuses.some((s) => s !== 'covered' && s !== 'partial' && s !== 'missing')) return { hold: 'rail_status_unsettled' };
+    if (input.well.trim() === '' || input.next.trim() === '') return { hold: 'no_phrases' };
     const open = input.labels.filter((_, i) => input.statuses[i] === 'partial' || input.statuses[i] === 'missing');
-    if (open.length === 0) return { none: true };
-    if (input.well.trim() === '' && input.next.trim() === '') return { hold: 'no_phrases' };
     const questions: NliQuestion[] = [];
     for (const label of open) {
         const criteria = rubric.points[label.trim()];
         if (!criteria) return { hold: 'open_point_without_rubric' };
         for (const [criterion, hypothesis] of Object.entries(criteria)) {
             for (const phrase of ['well', 'next'] as const) {
-                const premise = input[phrase].trim();
-                if (premise) questions.push({ phrase, point: label.trim(), criterion, premise, hypothesis });
+                questions.push({ kind: 'action', phrase, point: label.trim(), criterion, premise: input[phrase].trim(), hypothesis });
             }
         }
     }
+    if (input.transcript && input.transcript.trim()) {
+        for (const phrase of ['well', 'next'] as const) {
+            questions.push({ kind: 'contradiction', phrase, point: null, criterion: `${phrase}_contradiction`, premise: input.transcript.trim(), hypothesis: input[phrase].trim() });
+        }
+    }
+    if (open.length === 0 && questions.length === 0) return { none: true };
     return questions;
 }
 
 export interface JudgeRow { step: string; verdict: Verdict; detail: string; evidence: Record<string, string | number | boolean | null> }
 
+const wordMatch = (term: string) => new RegExp(`(^|[^a-z0-9])${term.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^a-z0-9])`);
+const norm = (s: string) => s.toLowerCase().replace(/[’']/g, "'").replace(/\s+/g, ' ').trim();
+
+/** One phrase's grounding: lexical rules first (closed reason codes), then the transcript contradiction score. Pure. */
+export function phraseGrounding(rubric: CoachingRubric, phrase: PhraseKey, text: string, contradiction: number | null): { verdict: Verdict; reason: string } {
+    const g = rubric.grounding;
+    const t = norm(text);
+    const unsupported = (phrase === 'well' ? g.workedUnsupported : g.adviceUnsupported).findIndex((p) => new RegExp(p, 'i').test(t));
+    if (unsupported >= 0) return { verdict: 'FAIL', reason: `unsupported_${phrase}_${unsupported}` };
+    if (phrase === 'well' && !g.anchors.some((a) => wordMatch(a).test(t))) return { verdict: 'FAIL', reason: 'not_about_this_speech' };
+    if (contradiction === null) return { verdict: 'HOLD', reason: 'transcript_unavailable' };
+    if (contradiction >= g.contradictionFail) return { verdict: 'FAIL', reason: 'contradicted_by_transcript' };
+    return { verdict: 'PASS', reason: 'grounded' };
+}
+
+const valid = (s: unknown): s is NliScore => Boolean(s) && typeof s === 'object'
+    && [(s as NliScore).entail, (s as NliScore).contradict].every((v) => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1);
+
 /**
- * The two judged rows from scored questions. `scores[i]` is the entailment for `questions[i]`; a scorer failure is a HOLD
- * (`scorerHold`), never a pass and never a FAIL. Pure.
+ * The two judged rows from scored questions. `scores[i]` answers `questions[i]`; a scorer failure is HOLD (`scorerHold`),
+ * never a pass. Pure.
  */
 export function judgeFocusCoaching(args: {
     rubric: CoachingRubric;
     input: FocusCoachingJudgeInput;
     questions: NliQuestion[] | { hold: string } | { none: true };
-    scores: readonly number[] | null;
+    scores: readonly NliScore[] | null;
     scorerHold?: string | null;
 }): JudgeRow[] {
     const { rubric, input, questions } = args;
     const base = { rubricVersion: rubric.version } as const;
-    const pair = (open: JudgeRow, helps: JudgeRow) => [open, helps];
-    if ('none' in questions) {
-        const open = { step: FOCUS_COACHING_OPEN_POINT_ROW, verdict: 'PASS' as const, detail: 'every point was explicitly covered; there is no open point to name', evidence: { ...base, openPoints: 0 } };
-        return pair(open, helpsFrom(open, input.omission, base));
-    }
     if ('hold' in questions) {
-        const open = { step: FOCUS_COACHING_OPEN_POINT_ROW, verdict: 'HOLD' as const, detail: `the open points cannot be judged (${questions.hold})`, evidence: { ...base, reason: questions.hold } };
-        return pair(open, helpsFrom(open, input.omission, base));
+        const ev = { ...base, reason: questions.hold };
+        return [
+            { step: FOCUS_COACHING_OPEN_POINT_ROW, verdict: 'HOLD', detail: `the open points cannot be judged (${questions.hold})`, evidence: ev },
+            { step: FOCUS_COACHING_HELPS_ROW, verdict: 'HOLD', detail: `the advice cannot be judged (${questions.hold})`, evidence: ev },
+        ];
     }
+    const list = Array.isArray(questions) ? questions : [];
     const scores = args.scores;
-    if (!scores || scores.length !== questions.length || scores.some((s) => typeof s !== 'number' || !Number.isFinite(s) || s < 0 || s > 1)) {
+    const scored = Boolean(scores) && scores!.length === list.length && scores!.every(valid);
+    if (!scored && list.length > 0) {
         const reason = args.scorerHold ?? 'scores_unavailable';
-        const open = { step: FOCUS_COACHING_OPEN_POINT_ROW, verdict: 'HOLD' as const, detail: `the served meaning model could not score the advice (${reason})`, evidence: { ...base, reason } };
-        return pair(open, helpsFrom(open, input.omission, base));
+        const ev = { ...base, reason };
+        return [
+            { step: FOCUS_COACHING_OPEN_POINT_ROW, verdict: 'HOLD', detail: `the served meaning model could not score the advice (${reason})`, evidence: ev },
+            { step: FOCUS_COACHING_HELPS_ROW, verdict: 'HOLD', detail: `the served meaning model could not score the advice (${reason})`, evidence: ev },
+        ];
     }
-    const points = [...new Set(questions.map((q) => q.point))];
-    const best = points.map((point) => {
-        let top = { score: -1, criterion: '', phrase: '' };
-        questions.forEach((q, i) => { if (q.point === point && scores[i] > top.score) top = { score: scores[i], criterion: q.criterion, phrase: q.phrase }; });
-        return { point, ...top };
-    });
-    const addressed = best.filter((b) => b.score >= rubric.threshold);
-    const max = best.reduce((m, b) => (b.score > m.score ? b : m), best[0]);
-    const evidence = {
+    const s = scored ? scores! : [];
+    // ── refers to an open point: actionable advice in at least one phrase ────────────────────────────────────────────────
+    const actions = list.map((q, i) => ({ q, e: s[i]?.entail ?? 0 })).filter((x) => x.q.kind === 'action');
+    const points = [...new Set(actions.map((x) => x.q.point!))];
+    const best = points.map((point) => actions.filter((x) => x.q.point === point).reduce((m, x) => (x.e > m.e ? x : m)));
+    const addressed = best.filter((b) => b.e >= rubric.threshold);
+    const top = best.reduce<{ e: number; q: NliQuestion | null }>((m, b) => (b.e > m.e ? b : m), { e: -1, q: null });
+    const openEv = {
         ...base, openPoints: points.length, pointsAddressed: addressed.length,
-        bestScore: Math.round(max.score * 1000) / 1000, bestCriterion: max.criterion, bestPhrase: max.phrase,
-        scores: best.map((b) => `${b.criterion}:${b.phrase}:${Math.round(b.score * 1000) / 1000}`).join(','),
+        bestScore: top.q ? Math.round(top.e * 1000) / 1000 : null, bestCriterion: top.q?.criterion ?? null, bestPhrase: top.q?.phrase ?? null,
+        scores: best.map((b) => `${b.q.criterion}:${b.q.phrase}:${Math.round(b.e * 1000) / 1000}`).join(','),
     };
-    const open: JudgeRow = addressed.length > 0
-        ? { step: FOCUS_COACHING_OPEN_POINT_ROW, verdict: 'PASS', detail: `the advice addresses ${addressed.length} of ${points.length} open point(s) by meaning (served NLI, ${rubric.version})`, evidence }
-        : max.score < rubric.floor
-            ? { step: FOCUS_COACHING_OPEN_POINT_ROW, verdict: 'FAIL', detail: `the advice addresses none of the ${points.length} open point(s) (best ${evidence.bestScore} < ${rubric.floor})`, evidence }
-            : { step: FOCUS_COACHING_OPEN_POINT_ROW, verdict: 'HOLD', detail: `the advice is ambiguous for the open points (best ${evidence.bestScore}, between ${rubric.floor} and ${rubric.threshold})`, evidence };
-    return pair(open, helpsFrom(open, input.omission, evidence));
+    const open: JudgeRow = points.length === 0
+        ? { step: FOCUS_COACHING_OPEN_POINT_ROW, verdict: 'PASS', detail: 'every point was explicitly covered; there is no open point to name', evidence: { ...openEv } }
+        : addressed.length > 0
+            ? { step: FOCUS_COACHING_OPEN_POINT_ROW, verdict: 'PASS', detail: `actionable advice for ${addressed.length} of ${points.length} open point(s) (served NLI, ${rubric.version})`, evidence: openEv }
+            : top.e < rubric.floor
+                ? { step: FOCUS_COACHING_OPEN_POINT_ROW, verdict: 'FAIL', detail: `no actionable advice for any of the ${points.length} open point(s) (best ${openEv.bestScore} < ${rubric.floor})`, evidence: openEv }
+                : { step: FOCUS_COACHING_OPEN_POINT_ROW, verdict: 'HOLD', detail: `the advice is ambiguous for the open points (best ${openEv.bestScore}, between ${rubric.floor} and ${rubric.threshold})`, evidence: openEv };
+    // ── grounding, per phrase ──────────────────────────────────────────────────────────────────────────────────────────────
+    const contra = (phrase: PhraseKey): number | null => {
+        const i = list.findIndex((q) => q.kind === 'contradiction' && q.phrase === phrase);
+        return i >= 0 && scored ? s[i].contradict : null;
+    };
+    const gWell = phraseGrounding(rubric, 'well', input.well, contra('well'));
+    const gNext = phraseGrounding(rubric, 'next', input.next, contra('next'));
+    const round = (v: number | null) => (v === null ? null : Math.round(v * 1000) / 1000);
+    const helpsEv = { ...openEv, openPointVerdict: open.verdict, omissionVerdict: input.omission,
+        groundingWell: gWell.verdict, groundingWellReason: gWell.reason, contradictionWell: round(contra('well')),
+        groundingNext: gNext.verdict, groundingNextReason: gNext.reason, contradictionNext: round(contra('next')) };
+    const parts: Verdict[] = [open.verdict, input.omission, gWell.verdict, gNext.verdict];
+    const helps: JudgeRow = parts.includes('FAIL')
+        ? { step: FOCUS_COACHING_HELPS_ROW, verdict: 'FAIL', detail: helpsFailDetail(open.verdict, input.omission, gWell, gNext), evidence: helpsEv }
+        : parts.every((p) => p === 'PASS')
+            ? { step: FOCUS_COACHING_HELPS_ROW, verdict: 'PASS', detail: 'actionable advice for an open point, both phrases grounded in this speech, no unsupported omission claim', evidence: helpsEv }
+            : { step: FOCUS_COACHING_HELPS_ROW, verdict: 'HOLD', detail: 'the open-point, grounding or omission evidence is not conclusive', evidence: helpsEv };
+    return [open, helps];
 }
 
-/** "Helps cover the chosen points": addresses an open point AND claims no omission the matcher cannot know. */
-function helpsFrom(open: JudgeRow, omission: Verdict, evidence: Record<string, string | number | boolean | null>): JudgeRow {
-    const ev = { ...evidence, openPointVerdict: open.verdict, omissionVerdict: omission };
-    if (open.verdict === 'FAIL' || omission === 'FAIL') {
-        return { step: FOCUS_COACHING_HELPS_ROW, verdict: 'FAIL', detail: open.verdict === 'FAIL' ? 'the advice does not address any open point' : 'the advice claims an omission the matcher cannot know', evidence: ev };
-    }
-    if (open.verdict === 'PASS' && omission === 'PASS') {
-        return { step: FOCUS_COACHING_HELPS_ROW, verdict: 'PASS', detail: 'the advice addresses an open point and claims no unsupported omission', evidence: ev };
-    }
-    return { step: FOCUS_COACHING_HELPS_ROW, verdict: 'HOLD', detail: 'the open-point or omission evidence is not conclusive', evidence: ev };
+function helpsFailDetail(open: Verdict, omission: Verdict, gWell: { verdict: Verdict; reason: string }, gNext: { verdict: Verdict; reason: string }): string {
+    if (open === 'FAIL') return 'the advice gives no actionable step for any open point';
+    if (omission === 'FAIL') return 'the advice claims an omission the matcher cannot know';
+    const bad = [gWell.verdict === 'FAIL' ? `what worked (${gWell.reason})` : null, gNext.verdict === 'FAIL' ? `what to try next (${gNext.reason})` : null].filter(Boolean);
+    return `a phrase is not grounded in this speech: ${bad.join('; ')}`;
 }
 
 // ── Isolated scorer: the app's own served worker and pinned model bytes ────────────────────────────────────────────────
@@ -205,92 +271,99 @@ export function meaningModelPins(origin: string): { scope: string; pins: Array<{
     return { scope, modelId: pins.modelId, pins: pins.files.map((f) => ({ url: new URL(f.path, scope).href, sha256: f.sha256, bytes: f.bytes })) };
 }
 
-export const JUDGE_LOAD_TIMEOUT_MS = 120_000;
-export const JUDGE_QUESTION_TIMEOUT_MS = 15_000;
+export const JUDGE_LOAD_TIMEOUT_MS = 80_000;
+export const JUDGE_QUESTION_TIMEOUT_MS = 10_000;
+/** The journey's finalization step bound for the judge; the scorer itself is cancelled 10 s earlier. */
+export const JUDGE_STEP_MS = 120_000;
 
 /**
  * Score questions with the served model in a FRESH browser context on the app origin (no session, consent or flag of the
- * journey's context is touched). Returns entailment per question, or a closed HOLD reason.
+ * journey's context is touched). Aborting `signal` closes the context, which cancels any stalled fetch or worker.
  */
-export async function scoreWithServedMeaningModel(browser: Browser, origin: string, questions: readonly NliQuestion[]): Promise<{ scores: number[] } | { hold: string }> {
+export async function scoreWithServedMeaningModel(browser: Browser, origin: string, questions: readonly NliQuestion[], signal?: AbortSignal): Promise<{ scores: NliScore[] } | { hold: string }> {
     if (questions.length === 0) return { scores: [] };
+    if (signal?.aborted) return { hold: 'meaning_scorer_cancelled' };
     const context = await browser.newContext();
+    const close = () => { void context.close().catch(() => {}); };
+    signal?.addEventListener('abort', close, { once: true });
     try {
         const page = await context.newPage();
-        await page.goto(new URL('/', origin).href, { waitUntil: 'domcontentloaded', timeout: 60_000 });
+        await page.goto(new URL('/', origin).href, { waitUntil: 'domcontentloaded', timeout: 30_000 });
         const workerUrl = await discoverMeaningWorkerUrl(origin, (url) => page.evaluate(async (u) => {
             try { const r = await fetch(u, { cache: 'no-store' }); return r.ok ? await r.text() : null; } catch { return null; }
         }, url));
         if (!workerUrl) return { hold: 'meaning_worker_not_found' };
         const model = meaningModelPins(origin);
-        const result = await page.evaluate(async ({ workerUrl, model, questions, loadMs, askMs }) => {
+        return await page.evaluate(async ({ workerUrl, model, questions, loadMs, askMs }) => {
             const worker = new Worker(workerUrl, { type: 'module' });
             let nextId = 1;
-            const pending = new Map<number, (d: { type: string; entail?: number; code?: string }) => void>();
+            const pending = new Map<number, (d: { type: string; entail?: number; contradict?: number }) => void>();
             worker.onmessage = (e: MessageEvent) => { const d = e.data; if (d.type === 'progress') return; const p = pending.get(d.id); if (p) { pending.delete(d.id); p(d); } };
-            const ask = (msg: Record<string, unknown>, ms: number) => new Promise<{ type: string; entail?: number; code?: string }>((resolve) => {
+            const ask = (msg: Record<string, unknown>, ms: number) => new Promise<{ type: string; entail?: number; contradict?: number }>((done) => {
                 const id = nextId++;
-                const timer = setTimeout(() => { pending.delete(id); resolve({ type: 'timeout' }); }, ms);
-                pending.set(id, (d) => { clearTimeout(timer); resolve(d); });
+                const timer = setTimeout(() => { pending.delete(id); done({ type: 'timeout' }); }, ms);
+                pending.set(id, (d) => { clearTimeout(timer); done(d); });
                 worker.postMessage({ id, ...msg });
             });
             try {
                 const loaded = await ask({ type: 'load', mode: 'download', modelId: model.modelId, pins: model.pins, scope: model.scope }, loadMs);
                 if (loaded.type !== 'loaded') return { hold: `meaning_model_${loaded.type === 'error' ? 'error' : loaded.type}` };
-                const scores: number[] = [];
+                const scores: Array<{ entail: number; contradict: number }> = [];
                 for (const q of questions) {
                     const r = await ask({ type: 'nli', premise: q.premise, hypothesis: q.hypothesis }, askMs);
-                    if (r.type !== 'nli-result' || typeof r.entail !== 'number') return { hold: 'meaning_question_failed' };
-                    scores.push(r.entail);
+                    if (r.type !== 'nli-result' || typeof r.entail !== 'number' || typeof r.contradict !== 'number') return { hold: 'meaning_question_failed' };
+                    scores.push({ entail: r.entail, contradict: r.contradict });
                 }
                 return { scores };
             } finally { worker.terminate(); }
         }, { workerUrl, model, questions: questions.map((q) => ({ premise: q.premise, hypothesis: q.hypothesis })), loadMs: JUDGE_LOAD_TIMEOUT_MS, askMs: JUDGE_QUESTION_TIMEOUT_MS });
-        return result;
     } catch {
-        return { hold: 'meaning_scorer_error' };
+        return { hold: signal?.aborted ? 'meaning_scorer_cancelled' : 'meaning_scorer_error' };
     } finally {
-        await context.close().catch(() => {});
+        signal?.removeEventListener('abort', close);
+        close();
     }
 }
 
-export const JUDGE_STEP_MS = 180_000;
-
 /**
- * The judged rows for one recorded pair: questions → served-model scores (bounded) → verdicts. Every failure to score is a
- * closed HOLD; nothing here can turn missing evidence into PASS.
+ * The judged rows for one recorded pair: questions → served-model scores (bounded, cancelled at the bound) → verdicts. Every
+ * failure to score is a closed HOLD; nothing here can turn missing evidence into PASS.
  */
 export async function focusCoachingJudgeRows(args: {
     rubric: CoachingRubric;
     input: FocusCoachingJudgeInput;
-    score: (questions: readonly NliQuestion[]) => Promise<{ scores: number[] } | { hold: string }>;
+    score: (questions: readonly NliQuestion[], signal: AbortSignal) => Promise<{ scores: NliScore[] } | { hold: string }>;
     boundMs?: number;
-    /** Receives exactly what was judged (for the restricted review record). */
-    onJudged?: (judged: { questions: NliQuestion[] | { hold: string } | { none: true }; scores: readonly number[] | null; rows: JudgeRow[] }) => void;
+    /** Receives exactly what was judged (for the review record). */
+    onJudged?: (judged: { questions: NliQuestion[] | { hold: string } | { none: true }; scores: readonly NliScore[] | null; rows: JudgeRow[] }) => void;
 }): Promise<JudgeRow[]> {
-    const questions = openPointQuestions(args.rubric, args.input);
-    let scores: number[] | null = null;
+    const questions = judgeQuestions(args.rubric, args.input);
+    let scores: NliScore[] | null = null;
     let rows: JudgeRow[];
-    if (!Array.isArray(questions)) {
-        rows = judgeFocusCoaching({ rubric: args.rubric, input: args.input, questions, scores: null });
+    if (!Array.isArray(questions) || questions.length === 0) {
+        rows = judgeFocusCoaching({ rubric: args.rubric, input: args.input, questions, scores: [] });
     } else {
+        const cancel = new AbortController();
         let timer: ReturnType<typeof setTimeout> | undefined;
-        const bound = new Promise<{ hold: string }>((resolve) => { timer = setTimeout(() => resolve({ hold: 'meaning_scorer_timeout' }), args.boundMs ?? JUDGE_STEP_MS - 10_000); });
-        const scored = await Promise.race([args.score(questions).catch(() => ({ hold: 'meaning_scorer_error' })), bound]);
+        const bound = new Promise<{ hold: string }>((done) => {
+            timer = setTimeout(() => { cancel.abort(); done({ hold: 'meaning_scorer_timeout' }); }, args.boundMs ?? JUDGE_STEP_MS - 10_000);
+        });
+        const result = await Promise.race([args.score(questions, cancel.signal).catch(() => ({ hold: 'meaning_scorer_error' })), bound]);
         if (timer) clearTimeout(timer);
-        if ('scores' in scored) scores = scored.scores;
-        rows = 'scores' in scored
-            ? judgeFocusCoaching({ rubric: args.rubric, input: args.input, questions, scores: scored.scores })
-            : judgeFocusCoaching({ rubric: args.rubric, input: args.input, questions, scores: null, scorerHold: scored.hold });
+        if ('scores' in result) scores = result.scores;
+        rows = 'scores' in result
+            ? judgeFocusCoaching({ rubric: args.rubric, input: args.input, questions, scores: result.scores })
+            : judgeFocusCoaching({ rubric: args.rubric, input: args.input, questions, scores: null, scorerHold: result.hold });
     }
     try { args.onJudged?.({ questions, scores, rows }); } catch { /* the review record never changes a verdict */ }
     return rows;
 }
 
 /**
- * PO 2026-11-29 ("provide me the input and output from this and I will judge or give guidance"): for a SYNTHETIC fixture
- * only, the judge's exact input and output are written to the run's restricted review directory (outside the checkout and
- * the content-free receipt upload). The workflow uploads it as a separate restricted artifact kept for 1 day.
+ * PO 2026-11-29 ("I want to see the bot's judgement as well as the input and output"): for a SYNTHETIC fixture only, the
+ * judge's exact input (points, rail, saved transcript), output (both phrases) and judgement (every score, both verdicts) go
+ * to the run's review directory, outside the checkout and the content-free receipt upload. The workflow uploads it as a
+ * separate artifact kept 1 day; access follows the repository's artifact access.
  */
 export interface CoachingReviewRecord {
     suite: string;
@@ -298,29 +371,31 @@ export interface CoachingReviewRecord {
     fixture: string;
     points: readonly string[];
     statuses: readonly (string | null)[];
+    transcript: string | null;
     phrases: { well: string; next: string };
     rubricVersion: string;
-    scored: Array<{ phrase: string; point: string; criterion: string; hypothesis: string; entailment: number | null }>;
-    verdicts: Array<{ step: string; verdict: Verdict; detail: string }>;
+    scored: Array<{ kind: string; phrase: string; point: string | null; criterion: string; hypothesis: string; entailment: number | null; contradiction: number | null }>;
+    verdicts: Array<{ step: string; verdict: Verdict; detail: string; evidence: JudgeRow['evidence'] }>;
 }
 
 export function coachingReviewRecord(args: {
     suite: string; release: string; fixture: string; rubric: CoachingRubric; input: FocusCoachingJudgeInput;
-    questions: NliQuestion[] | { hold: string } | { none: true }; scores: readonly number[] | null; rows: JudgeRow[];
+    questions: NliQuestion[] | { hold: string } | { none: true }; scores: readonly NliScore[] | null; rows: JudgeRow[];
 }): CoachingReviewRecord {
     const qs = Array.isArray(args.questions) ? args.questions : [];
+    const at = (i: number, k: keyof NliScore) => (args.scores && args.scores[i] && typeof args.scores[i][k] === 'number' ? Math.round(args.scores[i][k] * 1000) / 1000 : null);
     return {
         suite: args.suite, release: args.release, fixture: args.fixture,
-        points: args.input.labels, statuses: args.input.statuses,
+        points: args.input.labels, statuses: args.input.statuses, transcript: args.input.transcript,
         phrases: { well: args.input.well, next: args.input.next },
         rubricVersion: args.rubric.version,
-        scored: qs.map((q, i) => ({ phrase: q.phrase, point: q.point, criterion: q.criterion, hypothesis: q.hypothesis,
-            entailment: args.scores && typeof args.scores[i] === 'number' ? Math.round(args.scores[i] * 1000) / 1000 : null })),
-        verdicts: args.rows.map((r) => ({ step: r.step, verdict: r.verdict, detail: r.detail })),
+        scored: qs.map((q, i) => ({ kind: q.kind, phrase: q.phrase, point: q.point, criterion: q.criterion, hypothesis: q.hypothesis,
+            entailment: at(i, 'entail'), contradiction: at(i, 'contradict') })),
+        verdicts: args.rows.map((r) => ({ step: r.step, verdict: r.verdict, detail: r.detail, evidence: r.evidence })),
     };
 }
 
-/** Write the review record (0600) only when the restricted review directory is configured; never throws. */
+/** Write the review record (0600) only when the review directory is configured; never throws. */
 export function writeCoachingReview(dir: string | undefined, record: CoachingReviewRecord, write: (file: string, text: string) => void): string | null {
     if (!dir || !dir.trim()) return null;
     const file = resolve(dir, `${record.suite}.coaching-review.json`);

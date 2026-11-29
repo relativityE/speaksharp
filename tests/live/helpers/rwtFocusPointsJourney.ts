@@ -478,7 +478,7 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                 const origin = judged.origin;
                 const rows = await focusCoachingJudgeRows({
                     rubric: coachingRubric, input,
-                    score: (questions) => (browser && origin ? scoreWithServedMeaningModel(browser, origin, questions) : Promise.resolve({ hold: 'judge_browser_unavailable' })),
+                    score: (questions, signal) => (browser && origin ? scoreWithServedMeaningModel(browser, origin, questions, signal) : Promise.resolve({ hold: 'judge_browser_unavailable' })),
                     // PO 2026-11-29: the exact judged input and output, to the restricted 1-day review artifact (synthetic fixture only).
                     onJudged: (judgedRun) => {
                         writeCoachingReview(process.env.RWT_COACHING_REVIEW_DIR, coachingReviewRecord({
@@ -489,7 +489,7 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                 for (const r of rows) aliveReceipt(receipt, alive).row(r.step, r.verdict, r.detail, r.evidence);
             }, JUDGE_STEP_MS);
             if (!receipt.rows.some((r) => r.step === FOCUS_COACHING_HELPS_ROW)) {
-                for (const r of judgeFocusCoaching({ rubric: coachingRubric, input, questions: [], scores: null, scorerHold: 'judge_step_timeout' })) {
+                for (const r of judgeFocusCoaching({ rubric: coachingRubric, input, questions: { hold: 'judge_step_timeout' }, scores: null })) {
                     receipt.row(r.step, r.verdict, r.detail, r.evidence);
                 }
             }

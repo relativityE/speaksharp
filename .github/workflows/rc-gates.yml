@@ -459,8 +459,8 @@ jobs:
             RWT_PRIVATE_EVIDENCE_DIR="$(mktemp -d "$RUNNER_TEMP/rwt-private.XXXXXX")"
             chmod 700 "$RWT_PRIVATE_EVIDENCE_DIR"
             export RWT_PRIVATE_EVIDENCE_DIR
-            # PO 2026-11-29: the coaching judge's exact input and output for a SYNTHETIC fixture, uploaded separately as a
-            # restricted artifact kept 1 day (the receipt stays content-free). Outside the checkout and the receipt upload.
+            # PO 2026-11-29: the coaching judge's exact input, output and judgement for a SYNTHETIC fixture, uploaded as a
+            # separate artifact kept 1 day (artifact access follows repository access). The receipt stays content-free.
             RWT_COACHING_REVIEW_DIR="$RUNNER_TEMP/rwt-coaching-review"
             mkdir -p "$RWT_COACHING_REVIEW_DIR" && chmod 700 "$RWT_COACHING_REVIEW_DIR"
             export RWT_COACHING_REVIEW_DIR
@@ -582,13 +582,13 @@ jobs:
             test-results/rwt/*.readback-verdicts.json
           retention-days: 14
           if-no-files-found: error
-      # PO 2026-11-29: the coaching judge's input and output (synthetic fixture only), restricted, kept 1 day.
-      - name: Upload coaching review (restricted, synthetic fixture, 1 day)
+      # PO 2026-11-29: the coaching judge's input, output and judgement (synthetic fixture only), kept 1 day.
+      - name: Upload coaching review (synthetic fixture, 1 day)
         timeout-minutes: 1
         if: ${{ always() && startsWith(github.event.inputs.diagnostic_dast_spec, 'tests/live/rwt-') }}
         uses: actions/upload-artifact@v4
         with:
-          name: rwt-coaching-review-restricted-attempt-${{ github.run_attempt }}
+          name: rwt-coaching-review-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/rwt-coaching-review/*.coaching-review.json
           retention-days: 1
           if-no-files-found: ignore
