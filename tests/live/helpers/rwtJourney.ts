@@ -28,7 +28,7 @@ import {
     isCoachingUnavailableHeadline, successDependentRow, type CoachingParentVerdict,
 } from './coachingExternal';
 import { type SaveHold, SAVE_HOLD_BUFFER_MS, SAVE_MINIMUM_MS, holdThenStop } from './rwtSaveHold';
-import { FOCUS_COACHING_HELPS_ROW, type FocusCoachingJudgeInput } from './rwtCoachingJudge';
+import { FOCUS_COACHING_HELPS_ROW, exchangeProvenance, type FocusCoachingJudgeInput } from './rwtCoachingJudge';
 import type { CoachingGenerationTap } from './coachingGenerationTap';
 import type { ActionCaptureAttempt, ActionCaptureOutcome } from './rwtOracles';
 import {
@@ -2579,7 +2579,8 @@ export async function focusCoachingRows(
     // PM 6173420642 §3: THIS take's own exchange from the request-boundary tap, after a bounded wait for its body. An
     // exchange still unread at the bound is simply absent, so nothing is proved from it.
     // #1474 (Codex r4305107827, Sam 6243698211): read through the tap's own bounded settle; a 5 s cap read early.
-    const take = takeExchangeEvidence(request.generations ? await request.generations.settledForSession(sessionId) : []);
+    const takeExchanges = request.generations ? await request.generations.settledForSession(sessionId) : [];
+    const take = takeExchangeEvidence(takeExchanges);
     // #1258 R3b (run 38308997906 hung 24 min here): read each phrase from the review pair's own test id, bounded. The old
     // heading → div → <p> walk waited without limit when its structure did not resolve. A phrase that is absent reads as
     // '' and the row below FAILs; the rendered-vs-saved check is unchanged.
@@ -2663,7 +2664,8 @@ export async function focusCoachingRows(
         const transcript = await admin.from('sessions').select('transcript').eq('id', sessionId).eq('user_id', uid).maybeSingle()
             .then(({ data, error: readErr }) => (readErr ? null : typeof (data as { transcript?: unknown } | null)?.transcript === 'string' ? (data as { transcript: string }).transcript : null),
                 () => null);
-        request.coachingJudge.record({ well, next, labels: request.openPoints.labels, statuses: request.openPoints.statuses, omission: omission.status, transcript });
+        const provenance = exchangeProvenance(takeExchanges, take);
+        request.coachingJudge.record({ well, next, labels: request.openPoints.labels, statuses: request.openPoints.statuses, omission: omission.status, transcript, provenance });
     } else {
         receipt.row('Focus coaching refers to an open point', openPoint.status, openPoint.detail);
         humanObservation(receipt, 'focus_coaching_covers_points', 'Product 2 row 5', 'Focus coaching helps cover the chosen points',

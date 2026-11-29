@@ -482,7 +482,7 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                     // PO 2026-11-29: the exact judged input and output, to the restricted 1-day review artifact (synthetic fixture only).
                     onJudged: (judgedRun) => {
                         writeCoachingReview(process.env.RWT_COACHING_REVIEW_DIR, coachingReviewRecord({
-                            suite, release: expectedReleaseSha() ?? 'unknown', fixture: fixtureKey, rubric: coachingRubric, input, ...judgedRun,
+                            suite, release: expectedReleaseSha() || 'unknown', fixture: fixtureKey, rubric: coachingRubric, input, ...judgedRun,
                         }), (file, text) => writeFileSync(file, text, { mode: 0o600 }));
                     },
                 });

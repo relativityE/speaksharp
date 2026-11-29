@@ -10,9 +10,11 @@ import { describe, expect, it } from 'vitest';
 import {
     FOCUS_COACHING_HELPS_ROW, FOCUS_COACHING_OPEN_POINT_ROW, coachingReviewRecord, coachingRubricFor, discoverMeaningWorkerUrl,
     focusCoachingJudgeRows, judgeFocusCoaching, judgeQuestions, meaningModelPins, phraseGrounding, scoreWithServedMeaningModel, unsupportedDetailCount, writeCoachingReview,
+    OPEN_MIC_REVIEW_ROW, exchangeProvenance, groundingQuestions, openMicAdvisoryRows, openMicReviewRubricFor,
     type FocusCoachingJudgeInput, type NliQuestion, type NliScore,
 } from '../live/helpers/rwtCoachingJudge';
 import { meaningModelResponsePins, meaningModelScope } from '../../frontend/src/services/objective/meaning/meaningAssetPins';
+import { takeExchangeEvidence } from '../live/helpers/coachingExternal';
 import { requiredAutomatedRows, requiredHumanObservations, validateReceipt, type ReceiptRow } from '../live/helpers/rwtAcceptance';
 
 const rubric = coachingRubricFor('focus_points_partial_tts')!;
@@ -239,7 +241,8 @@ describe('wiring: the journey records the pair and judges it after the timing-se
     it('focusCoachingRows hands the pair and the saved transcript to the judge instead of writing the human row', () => {
         const fn = journey.slice(journey.indexOf('export async function focusCoachingRows('));
         expect(fn).toContain("admin.from('sessions').select('transcript').eq('id', sessionId).eq('user_id', uid).maybeSingle()");
-        expect(fn).toContain('request.coachingJudge.record({ well, next, labels: request.openPoints.labels, statuses: request.openPoints.statuses, omission: omission.status, transcript });');
+        expect(fn).toContain('request.coachingJudge.record({ well, next, labels: request.openPoints.labels, statuses: request.openPoints.statuses, omission: omission.status, transcript, provenance });');
+        expect(fn).toContain('const provenance = exchangeProvenance(takeExchanges, take);');
         expect(fn).toContain('receipt.row(FOCUS_COACHING_HELPS_ROW, judged.verdict, judged.detail);');
     });
     it('the judge step runs after the harness parity counts, passes the cancel signal, and HOLDs if it never wrote', () => {
@@ -282,5 +285,60 @@ describe('review record (PO 2026-11-29: the bot\'s judgement plus the input and 
         expect(wf).toContain('RWT_COACHING_REVIEW_DIR="$RUNNER_TEMP/rwt-coaching-review"');
         const receipts = wf.slice(wf.indexOf('- name: Upload RWT receipts (content-free)'), wf.indexOf('- name: Upload coaching review'));
         expect(receipts).not.toContain('coaching-review');
+    });
+});
+
+describe('J1.b evaluation packet (PO 2026-11-29: "i need the same data for j1.b") — advisory, never a receipt row', () => {
+    const OPEN_MIC = 'Good morning. Today I want to explain a change to how our team schedules work. Um, deadlines live in different places, which makes updates easy to miss. Uh, I propose a shared board showing each task\'s owner and due date. We will pilot it with one team for two weeks. Um, each morning the board will highlight work due soon. You know, that gives us time to ask for help before a deadline passes. Uh, every Friday we will review which reminders helped. Um, success means fewer missed deadlines and less time asking for status. If the pilot works, we will invite a second team. Uh, I will share the results and ask for feedback before expanding. Um, everyone should know what comes next and who can help.';
+    const om = openMicReviewRubricFor('open_mic_tts')!;
+    const pair = { well: 'Your plan to pilot the shared board with one team for two weeks was clear.', next: 'Cut the um and uh fillers before each new point.', transcript: OPEN_MIC };
+    it('grounded pair → advisory PASS with scores; a contradicted or made-up phrase does not pass', () => {
+        const qs = groundingQuestions(pair);
+        expect(qs.map((q) => [q.kind, q.phrase])).toEqual([['contradiction', 'well'], ['contradiction', 'next']]);
+        expect(openMicAdvisoryRows(om, pair, qs, [{ entail: 0, contradict: 0.03 }, { entail: 0, contradict: 0.02 }])[0])
+            .toMatchObject({ step: OPEN_MIC_REVIEW_ROW, verdict: 'PASS', evidence: { groundingWell: 'PASS', groundingNext: 'PASS', scorer: 'served_nli' } });
+        expect(openMicAdvisoryRows(om, pair, qs, [{ entail: 0, contradict: 0.9 }, { entail: 0, contradict: 0.02 }])[0].verdict).toBe('FAIL');
+        const madeUp = { ...pair, well: 'Your colourful slides made the board easy to follow.' };
+        expect(openMicAdvisoryRows(om, madeUp, groundingQuestions(madeUp), [{ entail: 0, contradict: 0.01 }, { entail: 0, contradict: 0.01 }])[0].verdict).toBe('FAIL');
+        const detail = { ...pair, well: 'The board\'s red labels made the schedule clear.' };
+        expect(openMicAdvisoryRows(om, detail, groundingQuestions(detail), [{ entail: 0, contradict: 0.01 }, { entail: 0, contradict: 0.01 }])[0].verdict).toBe('HOLD');
+    });
+    it('lexical-only mode (J1.b, no model step) judges content words and states that contradiction was not scored', () => {
+        const row = openMicAdvisoryRows(om, pair, [], null, 'lexical_only')[0];
+        expect(row).toMatchObject({ verdict: 'PASS', evidence: { scorer: 'lexical_only', contradictionWell: null, contradictionNext: null } });
+        expect(row.detail).toContain('lexical check only; contradiction not scored');
+        expect(openMicAdvisoryRows(om, { ...pair, well: 'The board\'s red labels made the schedule clear.' }, [], null, 'lexical_only')[0].verdict).toBe('HOLD');
+        expect(openMicAdvisoryRows(om, { ...pair, transcript: null }, [], null, 'lexical_only')[0].verdict).toBe('HOLD');
+    });
+    it('no transcript or a scorer HOLD → advisory HOLD, never PASS', () => {
+        const noT = { ...pair, transcript: null };
+        expect(groundingQuestions(noT)).toEqual([]);
+        expect(openMicAdvisoryRows(om, noT, [], null, 'transcript_unavailable')[0].verdict).toBe('HOLD');
+        expect(openMicAdvisoryRows(om, pair, groundingQuestions(pair), null, 'meaning_scorer_timeout')[0]).toMatchObject({ verdict: 'HOLD', evidence: { scorer: 'meaning_scorer_timeout' } });
+        expect(openMicAdvisoryRows(om, { ...pair, next: '' }, [], null)[0]).toMatchObject({ verdict: 'HOLD', evidence: { reason: 'no_phrases' } });
+    });
+    it('provenance comes from the unique terminal exchange: observed model (or unconfirmed), request target, prompt digest, attempts', () => {
+        const ex = (status: number | null, d: Record<string, unknown> | null) => ({ sent: { sessionId: 's', product: 'open_mic', requestId: 'r', attemptId: 'a', clientAttempt: 1, clientReleaseId: null },
+            status, diagnostics: d, suggestions: null, clientMs: 1, at: 1 });
+        const d = { configured_model: 'gemini-4-hydrogen', observed_model: 'gemini-4-hydrogen', prompt_sha256: 'a'.repeat(64), provider_attempts: 2,
+            attempt_1_reason: 'provider_timeout', attempt_1_status: null, attempt_1_ms: 15002, attempt_2_reason: 'none', attempt_2_status: 200, attempt_2_ms: 3064 };
+        const ok = [ex(200, d)];
+        const p = exchangeProvenance(ok as never, takeExchangeEvidence(ok as never));
+        expect(p).toEqual({ requestProduct: 'open_mic', httpStatus: 200, configuredModel: 'gemini-4-hydrogen', observedModel: 'gemini-4-hydrogen',
+            promptSha256: 'a'.repeat(64), attempts: '1 provider_timeout/none/15002ms → 2 none/200/3064ms' });
+        const timedOut = [ex(502, { ...d, observed_model: null, configured_model: 'not a model; drop table' })];
+        expect(exchangeProvenance(timedOut as never, takeExchangeEvidence(timedOut as never))).toMatchObject({ observedModel: null, configuredModel: null });
+        expect(exchangeProvenance([] as never, takeExchangeEvidence([] as never))).toMatchObject({ httpStatus: null, observedModel: null, attempts: 'none reported' });
+    });
+    it('wiring: J1.b captures the first take\'s packet at the coaching row and judges it in finalization; no receipt row is written', () => {
+        const spec = readFileSync(path.resolve(__dirname, '../live/rwt-open-mic-first-session.live.spec.ts'), 'utf8');
+        const capture = spec.indexOf("openMicReview = { well: shownWell, next: shownNext, transcript, provenance: exchangeProvenance(takeExchanges, take) };");
+        expect(capture).toBeGreaterThan(spec.indexOf('openMicCoachingRenderedRow(receipt, {'));
+        const stepAt = spec.indexOf("await steps.step('coaching review packet'");
+        expect(stepAt).toBeGreaterThan(spec.indexOf("await steps.step('harness parity counts'"));
+        const step = spec.slice(stepAt, spec.indexOf('}, 5_000);', stepAt));
+        expect(step).toContain("openMicAdvisoryRows(openMicReviewRubric, review, [], null, 'lexical_only')");
+        expect(step).toContain('writeCoachingReview(process.env.RWT_COACHING_REVIEW_DIR');
+        expect(step).not.toContain('receipt.row(');
     });
 });

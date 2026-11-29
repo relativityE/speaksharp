@@ -27,6 +27,8 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Browser } from '@playwright/test';
 import type { Verdict } from './rwtAcceptance';
+import type { CoachingExchange } from './coachingGenerationTap';
+import { providerAttemptsSummary, type CoachingFailureEvidence } from './coachingExternal';
 
 /** The app's own pin list for the served meaning model (one authority; never copied). */
 const pins = JSON.parse(readFileSync(
@@ -105,6 +107,37 @@ export interface FocusCoachingJudgeInput {
     omission: Verdict;
     /** This take's saved transcript (the speech the advice must not contradict); null when it could not be read. */
     transcript: string | null;
+    /** The coaching request behind this pair (for the review record only; never read by a verdict). */
+    provenance?: CoachingProvenance | null;
+}
+
+/**
+ * PO 2026-11-29 (via PM: model and timing by attempt, the request actually sent): what produced the pair, read from the
+ * take's unique terminal exchange. Closed values only; `observedModel` is the model the provider reported (null = unconfirmed),
+ * `configuredModel` is only the request target.
+ */
+export interface CoachingProvenance {
+    requestProduct: string | null;
+    httpStatus: number | null;
+    configuredModel: string | null;
+    observedModel: string | null;
+    promptSha256: string | null;
+    attempts: string;
+}
+const MODEL = /^gemini-[a-z0-9][a-z0-9.-]{0,58}$/;
+export function exchangeProvenance(exchanges: readonly CoachingExchange[], take: { unique: boolean; evidence: CoachingFailureEvidence }): CoachingProvenance {
+    const terminal = take.unique ? exchanges.filter((e) => e.status !== null && e.status !== 425) : [];
+    const e = terminal.length === 1 ? terminal[0] : null;
+    const d = (e?.diagnostics ?? {}) as Record<string, unknown>;
+    const pick = (v: unknown, re: RegExp) => (typeof v === 'string' && re.test(v) ? v : null);
+    return {
+        requestProduct: e ? pick(e.sent.product, /^(open_mic|focus_points)$/) : null,
+        httpStatus: e?.status ?? null,
+        configuredModel: pick(d.configured_model, MODEL),
+        observedModel: pick(d.observed_model, MODEL),
+        promptSha256: pick(d.prompt_sha256, /^[0-9a-f]{64}$/),
+        attempts: providerAttemptsSummary(take.evidence.attempts),
+    };
 }
 
 export type PhraseKey = 'well' | 'next';
@@ -404,6 +437,8 @@ export interface CoachingReviewRecord {
     statuses: readonly (string | null)[];
     transcript: string | null;
     phrases: { well: string; next: string };
+    /** Displayed = saved for this pair (the receipt's visible = saved row); Gemini's pre-guard text is not visible to the client. */
+    provenance: CoachingProvenance | null;
     rubricVersion: string;
     scored: Array<{ kind: string; phrase: string; point: string | null; criterion: string; hypothesis: string; entailment: number | null; contradiction: number | null }>;
     verdicts: Array<{ step: string; verdict: Verdict; detail: string; evidence: JudgeRow['evidence'] }>;
@@ -419,6 +454,7 @@ export function coachingReviewRecord(args: {
         suite: args.suite, release: args.release, fixture: args.fixture,
         points: args.input.labels, statuses: args.input.statuses, transcript: args.input.transcript,
         phrases: { well: args.input.well, next: args.input.next },
+        provenance: args.input.provenance ?? null,
         rubricVersion: args.rubric.version,
         scored: qs.map((q, i) => ({ kind: q.kind, phrase: q.phrase, point: q.point, criterion: q.criterion, hypothesis: q.hypothesis,
             entailment: at(i, 'entail'), contradiction: at(i, 'contradict') })),
@@ -431,4 +467,62 @@ export function writeCoachingReview(dir: string | undefined, record: CoachingRev
     if (!dir || !dir.trim()) return null;
     const file = resolve(dir, `${record.suite}.coaching-review.json`);
     try { write(file, `${JSON.stringify(record, null, 2)}\n`); return file; } catch { return null; }
+}
+
+// ── J1.b (Open Mic): the same evaluation packet, advisory only (PO 2026-11-29: "i need the same data for j1.b") ──────────
+
+export const OPEN_MIC_REVIEW_ROW = 'coaching is about this speech (bot, advisory)';
+/** Grounding rubrics for Open Mic fixtures. The verdict is advisory: it goes to the review record, never the receipt. */
+export const OPEN_MIC_REVIEW_RUBRICS: Readonly<Record<string, CoachingRubric>> = Object.freeze({
+    open_mic_tts: Object.freeze({
+        version: 'open-mic-review-v1',
+        threshold: 0.7,
+        floor: 0.3,
+        points: Object.freeze({}),
+        grounding: Object.freeze({
+            anchors: Object.freeze(['schedule', 'schedules', 'deadline', 'deadlines', 'updates', 'board', 'owner', 'due', 'pilot', 'team',
+                'reminder', 'reminders', 'friday', 'review', 'status', 'results', 'feedback', 'help', 'morning']),
+            workedUnsupported: Object.freeze(['\\bbudget', '\\bcosts?\\b', '\\bprice', '\\bslides?\\b', '\\binvestors?\\b', '\\brevenue']),
+            adviceUnsupported: Object.freeze(['\\bbudget', '\\bcosts?\\b', '\\bprice', '\\bslides?\\b', '\\binvestors?\\b', '\\brevenue']),
+            contradictionFail: 0.8,
+        }),
+    }),
+});
+export function openMicReviewRubricFor(fixtureKey: string): CoachingRubric | null {
+    return Object.prototype.hasOwnProperty.call(OPEN_MIC_REVIEW_RUBRICS, fixtureKey) ? OPEN_MIC_REVIEW_RUBRICS[fixtureKey] : null;
+}
+
+/** One contradiction question per phrase against the saved transcript (none without a transcript or phrases). */
+export function groundingQuestions(input: { well: string; next: string; transcript: string | null }): NliQuestion[] {
+    if (!input.transcript || !input.transcript.trim() || !input.well.trim() || !input.next.trim()) return [];
+    return (['well', 'next'] as const).map((phrase) => ({ kind: 'contradiction' as const, phrase, point: null, criterion: `${phrase}_contradiction`,
+        premise: input.transcript!.trim(), hypothesis: input[phrase].trim() }));
+}
+
+/** The bot's advisory take on an Open Mic pair: both phrases grounded in this speech. Missing evidence is HOLD. Pure. */
+export function openMicAdvisoryRows(rubric: CoachingRubric, input: { well: string; next: string; transcript: string | null },
+    questions: readonly NliQuestion[], scores: readonly NliScore[] | null, scorerHold?: string | null): JudgeRow[] {
+    const base = { rubricVersion: rubric.version };
+    if (!input.well.trim() || !input.next.trim()) return [{ step: OPEN_MIC_REVIEW_ROW, verdict: 'HOLD', detail: 'no coaching pair to judge', evidence: { ...base, reason: 'no_phrases' } }];
+    const scored = Boolean(scores) && scores!.length === questions.length && questions.length > 0 && scores!.every(valid);
+    // Lexical-only mode (the J1.b spec has no time budget for a model step): contradiction is not scored and says so.
+    const lexicalOnly = scorerHold === 'lexical_only';
+    const contra = (phrase: PhraseKey) => {
+        const i = questions.findIndex((q) => q.phrase === phrase);
+        return lexicalOnly ? 0 : scored && i >= 0 ? scores![i].contradict : null;
+    };
+    const gWell = phraseGrounding(rubric, 'well', input.well, contra('well'), input.transcript);
+    const gNext = phraseGrounding(rubric, 'next', input.next, contra('next'), input.transcript);
+    const round = (v: number | null) => (v === null ? null : Math.round(v * 1000) / 1000);
+    const ev = { ...base, groundingWell: gWell.verdict, groundingWellReason: gWell.reason, contradictionWell: lexicalOnly ? null : round(contra('well')),
+        groundingNext: gNext.verdict, groundingNextReason: gNext.reason, contradictionNext: lexicalOnly ? null : round(contra('next')),
+        unsupportedDetailWords: input.transcript ? unsupportedDetailCount(input.well, input.transcript) : null,
+        scorer: scored ? 'served_nli' : scorerHold ?? 'not_scored' };
+    const parts = [gWell.verdict, gNext.verdict];
+    const verdict: Verdict = parts.includes('FAIL') ? 'FAIL' : parts.every((p) => p === 'PASS') ? 'PASS' : 'HOLD';
+    const mode = lexicalOnly ? ' (lexical check only; contradiction not scored)' : '';
+    const detail = verdict === 'PASS' ? `both phrases are grounded in this speech (advisory)${mode}`
+        : verdict === 'FAIL' ? `a phrase is not grounded in this speech: ${[gWell.verdict === 'FAIL' ? `what worked (${gWell.reason})` : null, gNext.verdict === 'FAIL' ? `what to try next (${gNext.reason})` : null].filter(Boolean).join('; ')}`
+            : 'the grounding evidence is not conclusive (advisory)';
+    return [{ step: OPEN_MIC_REVIEW_ROW, verdict, detail, evidence: ev }];
 }
