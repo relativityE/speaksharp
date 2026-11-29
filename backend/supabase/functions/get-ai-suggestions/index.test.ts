@@ -3199,8 +3199,7 @@ Deno.test('PO 11-29 + review of #2011: only a TERMINAL 503 for the exact served 
           updates.push(entry);
           const chain: Record<string, unknown> = {};
           const ts = (v: unknown) => (typeof v === 'string' && /^\d{4}-/.test(v) ? 'ts' : JSON.stringify(v));
-          for (const op of ['eq', 'gt', 'lt', 'in']) chain[op] = (col: string, v: unknown) => { entry.filters.push(`${op}:${col}:${ts(v)}`); return chain; };
-          chain.or = (expr: string) => { entry.filters.push(`or:${expr.replace(/\d{4}-[0-9T:.Z-]+/g, 'ts')}`); return chain; };
+          for (const op of ['eq', 'gt', 'lt', 'in', 'is']) chain[op] = (col: string, v: unknown) => { entry.filters.push(`${op}:${col}:${ts(v)}`); return chain; };
           chain.select = () => chain;
           chain.abortSignal = () => chain;
           chain.then = (resolve: (v: unknown) => void) => resolve(scenario === 'store-error' ? { data: null, error: { message: 'x' } } : { data: [{ single: true }], error: null });
@@ -3214,7 +3213,7 @@ Deno.test('PO 11-29 + review of #2011: only a TERMINAL 503 for the exact served 
       assertEquals(updates.length, 1, scenario);
       assertEquals(Object.keys(updates[0].values), ['user_next_check_at'], 'only the user-check window moves');
       assertEquals(updates[0].filters, ['eq:single:true', `eq:model:"${selected}"`, 'eq:revision:7', 'gt:user_next_check_at:ts', 'lt:last_check_at:ts',
-        'in:last_check_outcome:["healthy","promoted"]', 'or:probe_deadline.is.null,probe_deadline.lte.ts'], scenario);
+        'in:last_check_outcome:["healthy","promoted"]', 'is:probe_deadline:null'], scenario);
     } else {
       // success, quota (429), a non-terminal 503 (final 500), readiness off, or an unknown revision: no re-check
       assertEquals(updates.length, 0, scenario);

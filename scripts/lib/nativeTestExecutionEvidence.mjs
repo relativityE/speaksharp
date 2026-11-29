@@ -573,8 +573,8 @@ const coachingOneRequestProofProfiles=coachingFocusOmissionGuardProfiles.map(ite
 const coachingRecheckProfiles=coachingOneRequestProofProfiles.map(item=>({
   id:item.id,files:{...item.files,
     'backend/supabase/functions/get-ai-suggestions/index.ts':'0c38173a6ca303d3ae4692f2163e667e34f15f46ffe647cf4c90a10ea966bb37',
-    [coachingTest]:'a02ebeb28c3656f84e14252538840ae88a09e2c18c728b53367f674d39a3a853',
-    'backend/supabase/functions/get-ai-suggestions/modelReadinessStore.ts':'92a432272ec0347123f0cc72701ec16c2344b509d2f598bbae44b9d0fdfb7728',
+    [coachingTest]:'995f4f7d73880bec2268eeb0b63ce87108efcafc363e6eb8c6af63f9b2650045',
+    'backend/supabase/functions/get-ai-suggestions/modelReadinessStore.ts':'eecf13c77f497ba6213fcaaf8df757c0e25aa3cc888ff037eadd650cee22fbbe',
   },
 }));
 export function nativeDenoPolicy(file) {

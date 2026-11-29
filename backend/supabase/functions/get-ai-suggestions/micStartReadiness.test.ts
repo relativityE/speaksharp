@@ -303,8 +303,7 @@ Deno.test('requestReadinessRecheck: exact selection, idle lease, healthy last ch
     assert.equal(table, 'coaching_model_selection');
     const chain: Record<string, unknown> = {};
     chain.update = (v: Record<string, unknown>) => { seen.push(['update', 'user_next_check_at', v.user_next_check_at]); return chain; };
-    for (const op of ['eq', 'gt', 'lt', 'in']) chain[op] = (col: string, v: unknown) => { seen.push([op, col, v]); return chain; };
-    chain.or = (expr: string) => { seen.push(['or', 'probe_deadline', expr]); return chain; };
+    for (const op of ['eq', 'gt', 'lt', 'in', 'is']) chain[op] = (col: string, v: unknown) => { seen.push([op, col, v]); return chain; };
     chain.select = () => chain;
     chain.abortSignal = () => chain;
     chain.then = (resolve: (v: unknown) => void, reject: (e: unknown) => void) => (result instanceof Error ? reject(result) : resolve(result));
@@ -320,7 +319,7 @@ Deno.test('requestReadinessRecheck: exact selection, idle lease, healthy last ch
     ['gt', 'user_next_check_at', '2026-11-29T12:00:00.000Z'],
     ['lt', 'last_check_at', new Date(at - RECHECK_MIN_SPACING_MS).toISOString()],
     ['in', 'last_check_outcome', ['healthy', 'promoted']],
-    ['or', 'probe_deadline', 'probe_deadline.is.null,probe_deadline.lte.2026-11-29T12:00:00.000Z'],
+    ['is', 'probe_deadline', null], // Codex P2: a running OR expired-unfinished claim leaves it set, so no self re-arm
   ]);
   assert.equal(RECHECK_MIN_SPACING_MS, 300_000);
   // Any unmet condition matches no row: another revision or model, an active probe, no pending wait, a recent check, or a

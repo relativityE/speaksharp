@@ -177,7 +177,8 @@ export type RecheckOutcome = 'requested' | 'not_needed' | 'unavailable';
  * with the SELECTED model's terminal provider 503 / UNAVAILABLE, the next opted-in Start may re-check the selection now
  * instead of after the hourly window. Review of #2011 at 443c46f8 — eligibility is bound and finite:
  *   - only the exact selection that failed: same model AND same revision (a stale request from an older selection does nothing);
- *   - never while a check holds the lease (`probe_deadline` in the future);
+ *   - only when the last check FINISHED (`probe_deadline` is null: a finish clears it; a claimed check that is running, or
+ *     whose lease expired unfinished, leaves it set — so an abandoned recovery can never re-arm itself; Codex P2 on 3dc00293);
  *   - only while a user-check wait is pending and the last check is at least `RECHECK_MIN_SPACING_MS` old;
  *   - only after a SUCCESSFUL last check (`healthy` / `promoted`): during a sustained outage the recovery check itself ends
  *     unavailable/inconclusive, which stops further recoveries until a normal check succeeds again.
@@ -196,7 +197,7 @@ export async function requestReadinessRecheck(client: SupabaseClient, failed: { 
       .gt('user_next_check_at', nowIso)
       .lt('last_check_at', new Date(at - RECHECK_MIN_SPACING_MS).toISOString())
       .in('last_check_outcome', ['healthy', 'promoted'])
-      .or(`probe_deadline.is.null,probe_deadline.lte.${nowIso}`)
+      .is('probe_deadline', null)
       .select('single')
       .abortSignal(AbortSignal.any([signal, AbortSignal.timeout(700)]));
     if (error) return 'unavailable';
