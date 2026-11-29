@@ -603,6 +603,9 @@ const coachingEvidenceProfiles=coachingAdapterProfiles.map(item=>({id:item.id,fi
   [coachingTest]:'c38be5e0d5e4f3be296c38257a3db6457d59a99b893448d37497024ce6ca46c5',
   'backend/supabase/functions/get-ai-suggestions/reviewEvidence.ts':'eb505e4ecaa63b555656c65b70c84cde889a164fe59bd1f8d2740d5501c92437',
   'backend/supabase/functions/get-ai-suggestions/__golden__/coaching-wire.json':'6c39d38d5c5f7f0c6b11dc95e35300d71072eb2694acc5643301682b5fc4c8ee',
+  // The readback names the serving provider (registry) and the response bound to that selection.
+  'backend/supabase/functions/get-ai-suggestions/modelReadback.ts':'bca30c7c3a9f31903d70b12262f5468dac142a8138ae6d433c28636e8af4cfe5',
+  'backend/supabase/functions/get-ai-suggestions/modelReadinessStore.ts':'70a36a6770db6554661d36eff76e11401c22b1198fbf9ebf3d8db76c53aed22d',
 }}));
 export function nativeDenoPolicy(file) {
   const billing=isBillingDenoTest(file);
