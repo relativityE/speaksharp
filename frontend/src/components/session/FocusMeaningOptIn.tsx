@@ -23,10 +23,11 @@ export const MEANING_ABOUT_COPY = `Checks your points by meaning after you stop,
 const FocusMeaningOptInControl: React.FC = () => {
     const status = useMeaningMatcherStatus();
 
-    // On by default: set up once on mount (cache first, else one download). A failure waits for the user's retry, never a loop.
+    // On by default: set up once on mount (cache first, else one download). A failure waits for the user's Try again — a remount
+    // never restarts it.
     useEffect(() => { void setUpMeaningDetection(); }, []);
 
-    const retry = () => { void setUpMeaningDetection(); };
+    const retry = () => { void setUpMeaningDetection(undefined, { retry: true }); };
 
     return (
         <section

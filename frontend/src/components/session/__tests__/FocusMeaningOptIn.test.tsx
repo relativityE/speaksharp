@@ -79,6 +79,19 @@ describe('FocusMeaningOptIn', () => {
             expect(screen.getByTestId('focus-meaning-ready')).toBeInTheDocument();
         });
 
+        it('review of #2010: after an async failure a remount starts nothing; only Try again acquires again', async () => {
+            const { workers } = install();
+            const first = render(<FocusMeaningOptIn />);
+            await act(async () => { workers[0].emit({ id: workers[0].last('load').id, type: 'error', code: 'MEANING_MODEL_DOWNLOAD_FAILED' }); });
+            first.unmount();
+            render(<FocusMeaningOptIn />);
+            expect(workers).toHaveLength(1);
+            expect(workers.flatMap((w) => w.sent).filter((m) => m.type === 'load')).toHaveLength(1);
+            expect(screen.getByTestId('focus-meaning-failed')).toBeInTheDocument();
+            fireEvent.click(screen.getByTestId('focus-meaning-retry'));
+            expect(workers).toHaveLength(2);
+        });
+
         it('a browser that loaded it before uses the verified cache first; a cache miss then downloads once', async () => {
             const store = memoryStore();
             recordMeaningConsent(meaningConsentTerms(), 'earlier', store);

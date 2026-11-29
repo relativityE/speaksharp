@@ -51,6 +51,23 @@ describe('MeaningMatcher', () => {
         expect(m.isReady()).toBe(true);
     });
 
+    it('review of #2010: a worker constructor that throws once does not strand the load — Retry creates a fresh worker and loads', async () => {
+        const workers: FakeMeaningWorker[] = [];
+        let calls = 0;
+        const m = new MeaningMatcher({
+            createWorker: () => { calls += 1; if (calls === 1) throw new Error('worker blocked'); const w = createFakeMeaningWorker(); workers.push(w); return w; },
+            store: memoryStore(), origin: 'https://app.test',
+        });
+        await expect(m.ensureLoaded()).rejects.toThrow('worker blocked');
+        expect(m.getStatus().kind).toBe('failed');
+        const retry = m.ensureLoaded();
+        expect(calls).toBe(2);
+        expect(workers).toHaveLength(1);
+        workers[0].emit({ id: workers[0].last('load').id, type: 'loaded', loadTimeMs: 1 });
+        await retry;
+        expect(m.isReady()).toBe(true);
+    });
+
     it('warmFromCache uses cache-only and returns to consented on a cache miss (never downloads)', async () => {
         const worker = createFakeMeaningWorker();
         const store = memoryStore();
