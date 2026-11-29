@@ -14,6 +14,9 @@ export async function setUpMeaningDetection(matcher: MeaningMatcher = getMeaning
     if (kind === 'consented') {
         await matcher.warmFromCache();
         if (matcher.isReady()) return;
+        // Review of #2010 at a7e12c32: only a true cache miss (back to `consented`) may download. A cache read that failed
+        // for any other reason leaves `failed`, and from `failed` only the user's Try again acquires again.
+        if (matcher.getStatus().kind === 'failed' && !options.retry) return;
     }
     await matcher.ensureLoaded().catch(() => {
         // The status already shows the failure and offers a retry.

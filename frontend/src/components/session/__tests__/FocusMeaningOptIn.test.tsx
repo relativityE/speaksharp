@@ -106,6 +106,19 @@ describe('FocusMeaningOptIn', () => {
             expect(downloads).toHaveLength(1);
         });
 
+        it('review of #2010: a cache read that fails for a reason other than a miss stops at failed — no download until Try again', async () => {
+            const store = memoryStore();
+            recordMeaningConsent(meaningConsentTerms(), 'earlier', store);
+            const { workers } = install(store);
+            render(<FocusMeaningOptIn />);
+            expect(workers[0].last('load').mode).toBe('cache-only');
+            await act(async () => { workers[0].emit({ id: workers[0].last('load').id, type: 'error', code: 'MEANING_MODEL_INTEGRITY_FAILED' }); });
+            expect(screen.getByTestId('focus-meaning-failed')).toBeInTheDocument();
+            expect(workers.flatMap((w) => w.sent).some((m) => m.type === 'load' && m.mode === 'download')).toBe(false);
+            fireEvent.click(screen.getByTestId('focus-meaning-retry'));
+            expect(workers.flatMap((w) => w.sent).filter((m) => m.type === 'load' && m.mode === 'download')).toHaveLength(1);
+        });
+
         it('a cached hit is ready with no download at all', async () => {
             const store = memoryStore();
             recordMeaningConsent(meaningConsentTerms(), 'earlier', store);
