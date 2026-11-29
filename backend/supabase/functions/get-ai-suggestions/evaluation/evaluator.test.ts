@@ -1,5 +1,5 @@
 import { assertEquals, assertThrows } from 'https://deno.land/std@0.224.0/assert/mod.ts';
-import { decodeProviderAnswer, decodeProviderError } from '../providerDecode.ts';
+import { decodeProviderAnswer, decodeProviderError } from '../providers/geminiDecode.ts';
 import { geminiProvider } from '../providers/gemini.ts';
 import type { CoachingProvider, ProviderAttemptInput, ProviderAttemptResult } from '../providers/types.ts';
 import evaluationSet from './transcripts.json' with { type: 'json' };

@@ -1,7 +1,10 @@
 import { strict as assert } from 'node:assert';
 import { handler } from './index.ts';
-import { coachingServingModel, discoverGeminiReadinessModels, geminiReadinessModel, readReadyCoachingModel } from './modelReadinessStore.ts';
+import { coachingServingModel, readReadyCoachingModel } from './modelReadinessStore.ts';
+import { discoverGeminiReadinessModels, geminiReadinessModel } from './providers/geminiModels.ts';
 import contract from './contract.json' with { type: 'json' };
+import goldenReadinessWire from './__golden__/readiness-wire.json' with { type: 'json' };
+import goldenAdminCheckWire from './__golden__/admin-model-check-wire.json' with { type: 'json' };
 
 const user = '0da395d5-2ee3-4c84-9200-5ae232b20c00';
 const lease = 'bd63af39-0717-476e-9796-326154d822af';
@@ -146,9 +149,8 @@ Deno.test('real Edge handler: only authenticated matching opt-in and fresh owned
     const stable = (v: unknown): unknown => Array.isArray(v) ? v.map(stable) : v && typeof v === 'object'
       ? Object.fromEntries(Object.entries(v as Record<string, unknown>).filter(([k]) => !VOLATILE.test(k)).map(([k, x]) => [k, stable(x)])) : v;
     const actual = JSON.parse(JSON.stringify({ wire, attempted, completions: stable(completions), catalogCalls, claims }));
-    const goldenFile = new URL('./__golden__/readiness-wire.json', import.meta.url);
-    if (Deno.env.get('WRITE_GOLDEN') === '1') await Deno.writeTextFile(goldenFile, `${JSON.stringify(actual, null, 2)}\n`);
-    else assert.deepEqual(actual, JSON.parse(await Deno.readTextFile(goldenFile)));
+    if (Deno.args.includes('--write-golden')) await Deno.writeTextFile(new URL('./__golden__/readiness-wire.json', import.meta.url), `${JSON.stringify(actual, null, 2)}\n`);
+    else assert.deepEqual(actual, JSON.parse(JSON.stringify(goldenReadinessWire)));
   } finally {
     globalThis.fetch = savedFetch;
   }
@@ -345,7 +347,7 @@ Deno.test('requestReadinessRecheck: exact selection, idle lease, healthy last ch
   assert.equal(await run(new Error('network')), 'unavailable');
 });
 
-Deno.test('adapter refactor: the Ops Health "Run report" check (admin_model_check) probes, discovers and records byte-identically', async () => {
+Deno.test('adapter refactor: the Ops coaching-model check (/admin/coaching-model → admin_model_check) probes, discovers and records byte-identically', async () => {
   const savedFetch = globalThis.fetch;
   const acceptedKey = 'k'.repeat(40);
   const hydrogen = 'gemini-4-hydrogen';
@@ -400,9 +402,8 @@ Deno.test('adapter refactor: the Ops Health "Run report" check (admin_model_chec
     const stable = (v: unknown): unknown => Array.isArray(v) ? v.map(stable) : v && typeof v === 'object'
       ? Object.fromEntries(Object.entries(v as Record<string, unknown>).filter(([k]) => !VOLATILE.test(k)).map(([k, x]) => [k, stable(x)])) : v;
     const actual = JSON.parse(JSON.stringify(stable({ promoted, healthy, wire, completions })));
-    const goldenFile = new URL('./__golden__/ops-run-report-wire.json', import.meta.url);
-    if (Deno.env.get('WRITE_GOLDEN') === '1') await Deno.writeTextFile(goldenFile, `${JSON.stringify(actual, null, 2)}\n`);
-    else assert.deepEqual(actual, JSON.parse(await Deno.readTextFile(goldenFile)));
+    if (Deno.args.includes('--write-golden')) await Deno.writeTextFile(new URL('./__golden__/admin-model-check-wire.json', import.meta.url), `${JSON.stringify(actual, null, 2)}\n`);
+    else assert.deepEqual(actual, JSON.parse(JSON.stringify(goldenAdminCheckWire)));
   } finally {
     globalThis.fetch = savedFetch;
   }

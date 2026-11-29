@@ -1,7 +1,5 @@
 import {
   handler,
-  GEMINI_API_URL,
-  GEMINI_GENERATION_CONFIG,
   COACHING_WORD_TARGET,
   COACHING_CHARACTER_CEILING,
   buildDeliverySignals,
@@ -15,12 +13,14 @@ import {
   COACHING_WORD_TARGET_MIN,
   providerRetryHooks,
 } from './index.ts';
+import { GEMINI_API_URL, GEMINI_GENERATION_CONFIG } from './providers/gemini.ts';
 import { MAX_PROVIDER_ATTEMPTS, PROVIDER_ATTEMPT_CAP_MS, PROVIDER_BUDGET_MS, type ProviderRetryRuntime } from './providerRetry.ts';
 import coachingContract from './contract.json' with { type: 'json' };
 import { classifyOmission, isServableOmissionForm } from './focusOmissionGuard.ts';
 import { assertEquals, assertNotEquals, assertStringIncludes } from 'https://deno.land/std@0.224.0/assert/mod.ts';
 import { type EvaluationItem, evaluationPrompt } from './evaluation/prompt.ts';
 import evaluationSet from './evaluation/transcripts.json' with { type: 'json' };
+import goldenCoachingWire from './__golden__/coaching-wire.json' with { type: 'json' };
 
 const suggestionA = {
   version: 'gemini_coaching_v1',
@@ -3241,7 +3241,6 @@ Deno.test('PO 11-29 + review of #2011: only a TERMINAL 503 for the exact served 
  * fields) and persisted row are compared with the golden captured from the code BEFORE the refactor. Volatile values (ids,
  * durations, timestamps) are dropped; everything else must be identical.
  */
-const GOLDEN_COACHING_WIRE = new URL('./__golden__/coaching-wire.json', import.meta.url);
 const VOLATILE = /(^request_id$|^attempt_id$|operation_id$|_ms$|_at$|duration)/;
 const stable = (value: unknown): unknown => Array.isArray(value) ? value.map(stable)
   : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value as Record<string, unknown>)
@@ -3322,11 +3321,12 @@ async function coachingWireScenarios() {
 }
 Deno.test('adapter refactor: coaching wire, telemetry and persistence are byte-identical to the pre-refactor golden', async () => {
   const actual = JSON.parse(JSON.stringify(await coachingWireScenarios()));
-  if (Deno.env.get('WRITE_GOLDEN') === '1') {
-    await Deno.writeTextFile(GOLDEN_COACHING_WIRE, `${JSON.stringify(actual, null, 2)}\n`);
+  // Regenerate only deliberately, from reviewed pre-change code: deno test --allow-all index.test.ts -- --write-golden
+  if (Deno.args.includes('--write-golden')) {
+    await Deno.writeTextFile(new URL('./__golden__/coaching-wire.json', import.meta.url), `${JSON.stringify(actual, null, 2)}\n`);
     return;
   }
-  const golden = JSON.parse(await Deno.readTextFile(GOLDEN_COACHING_WIRE));
+  const golden = JSON.parse(JSON.stringify(goldenCoachingWire));
   assertEquals(actual, golden);
   // Negative control: one changed body byte, or the key moved from the query to a header, is a different wire.
   const scenario = (golden as Record<string, { wire: Array<{ url: string; body: string | null; headers: Array<[string, string]> }> }>).open_mic_ok;
@@ -3338,4 +3338,43 @@ Deno.test('adapter refactor: coaching wire, telemetry and persistence are byte-i
   moved.wire[0].headers.push(['x-goog-api-key', '<KEY>']);
   assertNotEquals(moved, scenario);
   assertEquals(scenario.wire[0].url.endsWith('?key=<KEY>'), true);
+});
+
+Deno.test('adapter refactor: one provider and model per coaching request — every retry stays on the selection made at the start', async () => {
+  // The live selection changes DURING the request (another check promotes a different model). The request must not follow it.
+  for (const statuses of [[503, 503, 200], [503, 500, 503]]) {
+    resetProvider();
+    fetchStatusQueue = [...statuses];
+    geminiModelVersion = 'gemini-4-hydrogen';
+    providerErrorBody = JSON.stringify({ error: { status: 'UNAVAILABLE' } });
+    const mock = mockSupabase({ session: savedSession() });
+    const base = mock.create();
+    let reads = 0;
+    const future = new Date(Date.now() + 60_000).toISOString();
+    const from = (name: string) => {
+      if (name !== 'coaching_model_selection') return base.from(name);
+      const read = { select: () => read, eq: () => read, abortSignal: () => read,
+        maybeSingle: async () => ({ data: { model: reads++ === 0 ? 'gemini-4-hydrogen' : 'gemini-3.5-flash', revision: 7 + reads, checked: true,
+          verified: true, verified_until: future, next_probe_at: future, probe_deadline: null }, error: null }) };
+      const chain: Record<string, unknown> = {};
+      for (const op of ['eq', 'gt', 'lt', 'in', 'is', 'select', 'abortSignal']) chain[op] = () => chain;
+      chain.then = (resolve: (v: unknown) => void) => resolve({ data: [], error: null });
+      return { ...read, update: () => chain };
+    };
+    const response = await handler(request(), mock.create, () => ({ ...base, from }), () => true);
+    assertEquals(response.status, statuses.at(-1) === 200 ? 200 : 502);
+    const models = wireLog.map((w) => new URL(w.url).pathname);
+    assertEquals(models.length, statuses.length, 'every attempt was sent');
+    assertEquals(new Set(models).size, 1, 'one model for the whole request');
+    assertEquals(models[0], '/v1beta/models/gemini-4-hydrogen:generateContent');
+    // Control: the fixture serves a DIFFERENT model on every later read, so a handler that re-selected per attempt would have
+    // sent attempt 2 to gemini-3.5-flash. The selection was read once, and the next request does pick up the new model.
+    assertEquals(reads, 1, 'the selection is read once per request');
+    const before = wireLog.length;
+    fetchStatusQueue = [];
+    fetchStatus = 200;
+    geminiModelVersion = 'gemini-3.5-flash';
+    assertEquals((await handler(request(), mock.create, () => ({ ...base, from }), () => true)).status, 200);
+    assertEquals(new URL(wireLog[before].url).pathname, '/v1beta/models/gemini-3.5-flash:generateContent', 'the NEXT request uses the new selection');
+  }
 });

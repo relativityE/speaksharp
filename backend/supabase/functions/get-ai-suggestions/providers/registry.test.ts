@@ -46,3 +46,21 @@ Deno.test('a shipped adapter the database cannot persist is refused, and an adap
   assertEquals(selectProvider('offline_double', { offline_double: offline }, new Set(['offline_double'])), offline);
   assertEquals(selectProvider('google_gemini', { google_gemini: offline }, new Set(['google_gemini'])), null, 'id mismatch');
 });
+
+Deno.test('model catalog and selection: one frozen serving selection per model; the default is the reviewed catalogue model', async () => {
+  const { defaultServingSelection, discoverReadinessModels, readinessModelFor, servingSelectionFor } = await import('./registry.ts');
+  const hydrogen = servingSelectionFor('gemini-4-hydrogen');
+  assertEquals(hydrogen && { providerId: hydrogen.providerId, model: hydrogen.model, keyVariable: hydrogen.keyVariable, observedVersions: hydrogen.observedVersions },
+    { providerId: 'google_gemini', model: 'gemini-4-hydrogen', keyVariable: 'GEMINI_API_KEY', observedVersions: ['gemini-4-hydrogen'] });
+  assertEquals(Object.isFrozen(hydrogen) && Object.isFrozen(hydrogen!.observedVersions), true, 'a locked selection cannot be changed mid-request');
+  assertEquals(servingSelectionFor('gemini-3.4-flash'), null, 'not a candidate: below 3.5');
+  assertEquals(servingSelectionFor('claude-haiku-5-5'), null, 'no installed maker offers it (PR 1 adds no provider)');
+  const fallback = defaultServingSelection();
+  assertEquals(fallback && [fallback.providerId, fallback.model, fallback.observedVersions], ['google_gemini', 'gemini-3.6-flash', undefined]);
+  assertEquals(readinessModelFor('gemini-3.5-flash-lite')?.id, 'gemini-3.5-flash-lite');
+  assertEquals(readinessModelFor(42), null);
+  // Discovery asks only for the maker's key NAME and does nothing without a key.
+  const asked: string[] = [];
+  assertEquals(await discoverReadinessModels((name) => { asked.push(name); return undefined; }, new AbortController().signal), null);
+  assertEquals(asked, ['GEMINI_API_KEY']);
+});
