@@ -30,22 +30,28 @@ for(const target of targets) {
     assert.ok(index<job.steps.findIndex(step=>/\bsupabase\s+link\b/.test(step.run??'')));
     assert.equal(guard.if,undefined,'a missing password must not skip the guard');
     assert.equal(guard['continue-on-error'],undefined);
-    assert.equal(guard.env,undefined,'the guard itself never receives its own credential injection');
     if(target.job==='migration-readiness') {
-      // Outcome 10: the daily canary's read-only readiness check is the ONE selected injection path. It is the
-      // existing repository secret by reference, at job level, so the guard above still decides admission.
-      assert.equal(job.env.SUPABASE_DB_PASSWORD,'${{ secrets.SUPABASE_DB_PASSWORD }}');
-      // ...and only on protected main, inside the protected environment every other password consumer uses, so a
-      // branch-dispatched copy of this workflow can never receive it.
+      const password='${{ secrets.SUPABASE_DB_PASSWORD }}';
+      const history=job.steps.find(step=>/\bsupabase\s+link\b/.test(step.run??''));
+      // Keep the existing credentials behind both protections, scoped only to the steps that use them.
+      assert.equal(job.env?.SUPABASE_DB_PASSWORD,undefined);
+      assert.deepEqual(guard.env,{SUPABASE_DB_PASSWORD:password});
+      assert.equal(history.env.SUPABASE_DB_PASSWORD,password);
+      assert.equal(history.env.SUPABASE_ACCESS_TOKEN,'${{ secrets.SUPABASE_ACCESS_TOKEN }}');
+      assert.deepEqual(job.steps.filter(step=>step.env?.SUPABASE_DB_PASSWORD),[guard,history]);
+      assert.deepEqual(job.steps.filter(step=>step.env?.SUPABASE_ACCESS_TOKEN),[history]);
       assert.equal(job.if,"${{ github.ref == 'refs/heads/main' }}");
       assert.equal(job.environment,'production-db');
     } else {
-      assert.equal(job.env?.SUPABASE_DB_PASSWORD,undefined,'manual preflight keeps no injection');
+      assert.equal(guard.env,undefined,'manual preflight does not gain credential injection');
+      assert.equal(job.env?.SUPABASE_DB_PASSWORD,undefined);
     }
     assert.doesNotMatch(guard.run,/\b(?:supabase|curl|wget)\s|set\s+-x/);
     if(target.job==='migration-readiness') {
-      assert.equal(job.needs,'release-binding');
-      assert.equal(job.steps[0].with.ref,'${{ needs.release-binding.outputs.release_sha }}');
+      const discovery=job.steps.findIndex(step=>step.id==='served');
+      const checkout=job.steps.findIndex(step=>step.name==='Checkout code');
+      assert.ok(discovery>=0&&discovery<checkout&&checkout<index);
+      assert.equal(job.steps[checkout].with.ref,'${{ steps.served.outputs.release_sha }}');
     } else {
       assert.ok(Object.hasOwn(document.on,'workflow_dispatch'));
       assert.equal(document.on.schedule,undefined);
