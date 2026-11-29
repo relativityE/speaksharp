@@ -35,7 +35,7 @@ import { recordRunOwnedCleanup } from './rwtAcceptance';
 import { HarnessParityTap, numericComparisonRow, probeSaveIsolationRow, readRepeatEligibility, type NumericResult, type RepeatEligibility, type StartPressBudget } from './rwtHarnessParity';
 import { focusCapturedTakes, focusDesignedSaves } from './rwtFocusSaveIsolation';
 import { CoachingGenerationTap, readSuggestionPair } from './coachingGenerationTap';
-import { runSavedTakeCoaching } from './rwtSavedTakeCoaching';
+import { runSavedTakeCoaching, savedCoachingBudgetEvidence } from './rwtSavedTakeCoaching';
 import { armOneCoachingProviderBoundary } from './rwtSingleCoachingProof';
 import { feedbackDiagnosticChainRow } from './coachingFeedbackAdapter';
 import { coachingPromptBindingRow, coachingRequestBudgetRow, createCoachingTakeCapture, readSavedReviewPair, reopenBoundFocusReviewPair } from './rwtCoachingCollector';
@@ -263,6 +263,7 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
     // #1258 (PM 6114590729): every coaching exchange at the request boundary, in memory only (diagnostic chain + artifact).
     const generations = new CoachingGenerationTap();
     generations.attach(page);
+    let savedRepeatGenerations: CoachingGenerationTap | undefined;
     if (oneSavedCoachingRequest) {
         // Saving-only capture must spend no quota even if the app unexpectedly sends.
         await armOneCoachingProviderBoundary(page, generations, { permit: () => false, blockReadiness: true });
@@ -405,8 +406,12 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
         // #1593 (Sam 1792317800 §6): the WHOLE-SCENARIO coaching request count, from the same request-boundary tap after a
         // bounded settle of every sent exchange, so the campaign's budget admission reads an actual count. An unanswered or
         // unreadable exchange stays HOLD (never a zero or the planned maximum).
-        await steps.step('coaching settle', () => generations.settle(), FINALIZE_SETTLE_MS);
-        await steps.step('coaching budget', () => coachingRequestBudgetRow(receipt, generations, { maximum: coachingMaximum }));
+        await steps.step('coaching settle', () => Promise.all([
+            generations.settle(), savedRepeatGenerations?.settle(),
+        ]), FINALIZE_SETTLE_MS);
+        await steps.step('coaching budget', () => coachingRequestBudgetRow(
+            receipt, savedCoachingBudgetEvidence(generations, savedRepeatGenerations), { maximum: coachingMaximum },
+        ));
         let userJourneys: string[] = [];
         await steps.step('telemetry rows', () => {
             ({ userJourneys } = telemetryClassRows(receipt, tap, claimed));
@@ -1776,6 +1781,7 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
             }
             const tab = await page.context().newPage();
             const live = new CoachingGenerationTap();
+            savedRepeatGenerations = live;
             live.attach(tab);
             try {
                 const result = await runSavedTakeCoaching({ page: tab, tap: live, client: admin as unknown as ChoiceClient, ownerId: owner.uid,

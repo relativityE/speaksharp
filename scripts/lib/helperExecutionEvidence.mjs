@@ -171,7 +171,7 @@ export const HELPER_CONTRACTS = Object.freeze([{
   callables:['sha256Hex','answerOrder','latestAnsweredAt','lateCoachingSavedRow','accessTokenFromAuthStorage','tokenSubject','ownerSessionReader','nonblankParity','classifyTarget','ownerNewerCompletedCounter','deferredLateCoachingSink','reopenWithinCutoff'],
 }, {
   helperFile:'tests/live/helpers/rwtSavedTakeCoaching.ts',testFile:'tests/unit/rwtSavedTakeCoaching.test.ts',
-  callables:['runSavedTakeCoaching'],
+  callables:['runSavedTakeCoaching','savedCoachingBudgetEvidence'],
 }, {
   helperFile:'tests/live/helpers/rwtSingleCoachingProof.ts',testFile:'tests/unit/rwtSingleCoachingProof.test.ts',
   callables:['singleCoachingProof','armOneCoachingProviderBoundary','observeWithinRepeatCutoff'],

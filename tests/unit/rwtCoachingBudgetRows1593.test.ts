@@ -27,15 +27,18 @@ describe('#1593 whole-scenario coaching request budget rows (cases 1–3 and 15)
 
     it('shared Focus journey: the row uses the suite maximum, after settling, in its finalization', () => {
         const f = finalization(src('tests/live/helpers/rwtFocusPointsJourney.ts'));
-        const settle = f.indexOf(SETTLE);
-        const row = f.indexOf('coachingRequestBudgetRow(receipt, generations, { maximum: coachingMaximum })');
+        const settle = f.indexOf("await steps.step('coaching settle', () => Promise.all([");
+        const row = f.indexOf('savedCoachingBudgetEvidence(generations, savedRepeatGenerations), { maximum: coachingMaximum }');
+        expect(f).toMatch(/generations\.settle\(\), savedRepeatGenerations\?\.settle\(\)/);
         expect(settle).toBeGreaterThan(-1);
         expect(row).toBeGreaterThan(settle);
     });
 
     it('full Focus passes 7 and partial Focus passes 4 — the selected campaign maxima, never a planned-max substitute', () => {
         expect(src('tests/live/rwt-focus-points-session.live.spec.ts')).toContain("'focus-points-session', owner, 7, finalizer);");
-        expect(src('tests/live/rwt-focus-points-partial.live.spec.ts')).toContain("'focus-points-partial', owner, 4, finalizer);");
+        expect(src('tests/live/rwt-focus-points-partial.live.spec.ts')).toMatch(
+            /'focus-points-partial', owner, 4, finalizer(?:\s*\)|, \{ oneSavedCoachingRequest: process\.env\.RWT_ONE_SAVED_COACHING_DIAGNOSTIC === '1' \}\))/,
+        );
     });
 
     it('case 15 navigation: the tap is attached before the journey, and maximum 0 is emitted after settling in the finalization', () => {

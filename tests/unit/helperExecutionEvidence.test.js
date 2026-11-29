@@ -18,7 +18,7 @@ assert.ok(contract, 'Synthetic fixture requires the registered rwtMarkerObserver
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 
 const AHT1811_HELPERS=[
-  ['tests/live/helpers/rwtSavedTakeCoaching.ts','tests/unit/rwtSavedTakeCoaching.test.ts',['runSavedTakeCoaching']],
+  ['tests/live/helpers/rwtSavedTakeCoaching.ts','tests/unit/rwtSavedTakeCoaching.test.ts',['runSavedTakeCoaching','savedCoachingBudgetEvidence']],
   ['tests/live/helpers/rwtSingleCoachingProof.ts','tests/unit/rwtSingleCoachingProof.test.ts',['singleCoachingProof','armOneCoachingProviderBoundary','observeWithinRepeatCutoff']],
   ['tests/live/helpers/feedbackAttemptLedger.ts','tests/unit/feedbackBoundedWrites.test.ts',["stableDraftSha","capDecision","isNamedIdempotencyReplay","syntheticRejection","feedbackCapVerdict","feedbackLedgerVerdict","stickyFinalVerdict","writeFeedbackAttemptRows","feedbackLegRecovered","feedbackLegRows","finalIsolationVerdict","withoutFaultLegSubmits"]],
   ['tests/live/helpers/feedbackFence.ts','tests/unit/feedbackFence1811.test.ts',["fenceRunKey","verifyFeedbackFence","openFeedbackFence","closeFeedbackFence","cleanFeedbackFence","cleanAndVerifyFeedbackFence","fenceCleanupVerdict","JourneyFeedbackFence#open","JourneyFeedbackFence#openRow","JourneyFeedbackFence#stopWriter","JourneyFeedbackFence#close","JourneyFeedbackFence#cleanRow"]],

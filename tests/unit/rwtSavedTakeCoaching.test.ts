@@ -2,7 +2,8 @@
 import type { Page, Route } from '@playwright/test';
 import { describe, expect, it, vi } from 'vitest';
 import { CoachingGenerationTap } from '../live/helpers/coachingGenerationTap';
-import { runSavedTakeCoaching } from '../live/helpers/rwtSavedTakeCoaching';
+import { coachingRequestBudgetRow } from '../live/helpers/rwtCoachingCollector';
+import { runSavedTakeCoaching, savedCoachingBudgetEvidence } from '../live/helpers/rwtSavedTakeCoaching';
 import type { ChoiceClient } from '../live/helpers/rwtPracticeConsent';
 
 vi.mock('@playwright/test', () => ({
@@ -72,5 +73,44 @@ describe('saved Focus repeat admission before the first tab navigation', () => {
         await expect(result).resolves.toMatchObject({ outcome: 'HOLD', reason: 'saved_coverage_not_verified',
             proof: { browserPosts: 0, providerAttempts: 0 } });
         expect(h.goto).not.toHaveBeenCalled();
+    });
+});
+
+describe('whole-scenario saved-repeat accounting', () => {
+    it('includes both pages and keeps the legacy evidence unchanged without a diagnostic page', () => {
+        const capture = new CoachingGenerationTap();
+        const repeat = new CoachingGenerationTap();
+        capture.readinessSentCount = 1;
+        repeat.readiness204Count = 1;
+        repeat.sentCount = 1;
+        repeat.exchanges.push({
+            sent: { sessionId: takeId, product: 'focus_points', requestId: 'request', attemptId: 'attempt', clientAttempt: 1, clientReleaseId: null },
+            status: 200, diagnostics: { provider_attempts: 2 }, suggestions: null, clientMs: 10, at: 10, outcome: 'answered',
+        });
+        expect(savedCoachingBudgetEvidence(capture)).toBe(capture);
+        expect(savedCoachingBudgetEvidence(capture, repeat)).toMatchObject({
+            sentCount: 1, readinessSentCount: 1, readiness204Count: 1, exchanges: repeat.exchanges,
+        });
+        const row = vi.fn();
+        coachingRequestBudgetRow({ row }, savedCoachingBudgetEvidence(capture, repeat), { maximum: 4 });
+        expect(row).toHaveBeenCalledWith('coaching request budget', 'PASS', expect.any(String),
+            expect.objectContaining({ browserRequests: 1, providerAttemptsReported: 2 }));
+    });
+
+    it('retains an unanswered repeat request even if it has no terminal exchange', () => {
+        const capture = new CoachingGenerationTap();
+        const repeat = new CoachingGenerationTap();
+        repeat.sentCount = 1;
+        const outstanding = { sent: { sessionId: takeId, product: 'focus_points', requestId: 'request', attemptId: 'attempt', clientAttempt: 1, clientReleaseId: null },
+            sentAt: 10, ageMs: 20, status: null };
+        vi.spyOn(repeat, 'inFlight').mockReturnValue([outstanding]);
+        const budget = savedCoachingBudgetEvidence(capture, repeat);
+        expect(budget.sentCount).toBe(1);
+        expect(budget.exchanges).toEqual([]);
+        expect(budget.inFlight()).toEqual([outstanding]);
+        const row = vi.fn();
+        coachingRequestBudgetRow({ row }, budget, { maximum: 4 });
+        expect(row).toHaveBeenCalledWith('coaching request budget', 'HOLD', expect.any(String),
+            expect.objectContaining({ browserRequests: 1, inFlightAtEnd: 1 }));
     });
 });

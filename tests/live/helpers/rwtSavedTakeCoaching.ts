@@ -8,6 +8,18 @@ import { armOneCoachingProviderBoundary, singleCoachingProof } from './rwtSingle
 const TIMEOUT = 45_000;
 const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/** Snapshot both pages without losing unanswered browser sends or letting them count as zero. */
+export function savedCoachingBudgetEvidence(capture: CoachingGenerationTap, repeat?: CoachingGenerationTap) {
+    if (!repeat) return capture;
+    return {
+        sentCount: capture.sentCount + repeat.sentCount,
+        readinessSentCount: capture.readinessSentCount + repeat.readinessSentCount,
+        readiness204Count: capture.readiness204Count + repeat.readiness204Count,
+        exchanges: [...capture.exchanges, ...repeat.exchanges],
+        inFlight: () => [...capture.inFlight(), ...repeat.inFlight()],
+    };
+}
+
 /**
  * Low-quota hosted probe: record and prove all takes with saving ON and coaching OFF.
  * After all captures finish, opt in through the product's real privacy control, then

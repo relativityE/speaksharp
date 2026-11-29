@@ -70,7 +70,9 @@ describe('wiring — the hang site is guarded, the stop reaches finally, and act
     it('the guarded steps run inside the journey try whose finally writes the receipt and runs cleanup', () => {
         const guard = focus.indexOf('stopIfPageTornDown(receipt, page');
         const tryAt = focus.lastIndexOf('    try {', guard);
-        const finallyAt = focus.indexOf('    } finally {', guard);
+        const outerFinally = /^ {4}\} finally \{/gm;
+        outerFinally.lastIndex = guard;
+        const finallyAt = outerFinally.exec(focus)?.index ?? -1;
         expect(tryAt).toBeGreaterThan(0);
         expect(finallyAt).toBeGreaterThan(guard);
         // #1593 (Sam, #1662 RETURN): the finally runs the journey's ONE owned finalization, which cleans up and writes.
