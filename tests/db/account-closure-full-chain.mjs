@@ -174,10 +174,35 @@ export function assertQualificationDrift(previous, before, after, changes = QUAL
   for (const [key, value] of Object.entries(changes)) {
     if (changed[key] !== value) throw new Error('qualification catalog mismatch: ' + key);
   }
-  // Disabled completion, admission, C1, known-absent and the post-129 settlement rows are unchanged.
-  if (JSON.stringify(after.slice(2)) !== JSON.stringify(before.slice(2))) throw new Error('qualification non-catalog evidence changed');
+  // Disabled completion, admission, C1, known-absent and the post-129 settlement rows are unchanged, except exactly what this
+  // migration must change (proof run 46209603687): the admission checks of the two re-declared reviewed functions flip
+  // true -> false, and the settlement block's ledger gains exactly this version. Anything else is refused.
+  const expectedAfter = before.slice(2).map((row, offset) => {
+    const index = offset + 2;
+    if (index === QUALIFICATION_ADMISSION_INDEX) {
+      const parsed = JSON.parse(row);
+      return JSON.stringify({ ...parsed, checks: parsed.checks.map(check =>
+        QUALIFICATION_ADMISSION_FLIPS.includes(check.name) && check.ok === true ? { ...check, ok: false } : check) });
+    }
+    if (index === QUALIFICATION_SETTLEMENT_INDEX) {
+      const parsed = JSON.parse(row);
+      return JSON.stringify({ ...parsed, ledger: [...parsed.ledger, COMPLETION_QUALIFICATION_MIGRATION.version].sort() });
+    }
+    return row;
+  });
+  const normalize = rows => rows.map((row, offset) => (offset + 2 === QUALIFICATION_ADMISSION_INDEX || offset + 2 === QUALIFICATION_SETTLEMENT_INDEX)
+    ? JSON.stringify(JSON.parse(row)) : row);
+  if (JSON.stringify(normalize(after.slice(2))) !== JSON.stringify(expectedAfter)) throw new Error('qualification non-catalog evidence changed');
   return changed;
 }
+// Snapshot positions (t2ReleaseSnapshotQuery): the admission checks, and the post-129 settlement block that carries a ledger.
+const QUALIFICATION_ADMISSION_INDEX = 4;
+const QUALIFICATION_SETTLEMENT_INDEX = 6;
+// The reviewed functions this migration deliberately re-declares and that the admission checks pin by source.
+const QUALIFICATION_ADMISSION_FLIPS = Object.freeze([
+  'function:public.claim_account_pending_completion_v1(uuid,uuid,text)',
+  'function:public.read_account_completion_status_v1(uuid,text,text)',
+]);
 export function observeQualificationReleaseCatalog({ sql, root, apply, retain }) {
   const receipt = { status: 'INCOMPLETE', profile: 'post-qualification-single-use', negatives: [] };
   const save = () => retain(globalThis.structuredClone(receipt));
@@ -1152,7 +1177,7 @@ const SAVE_JOURNAL_CLEANUP_MIGRATION=Object.freeze({name:'20261119200000_deleted
 // #1643 account-completion qualification (single use): changes account-deletion authority (single-use coverage + one-account grant),
 // so it is NOT reviewed-unrelated. Withheld by every historical profile; main-completion-qualification-137 stages it after 129.
 export const COMPLETION_QUALIFICATION_MIGRATION=Object.freeze({name:'20261128220000_account_completion_qualification_single_use.sql',
-  version:'20261128220000',sha256:'dbcc984944316bdc71f181ae15d63a5d4d29091a8fcb382f8a54c8da5e9436ef'});
+  version:'20261128220000',sha256:'bdedf4d20fa526c5c9db9b2887f0b29b7df37746d855d309a669d7764fbf0ebc'});
 const COMMON_WITHHELD_MIGRATIONS=Object.freeze([
   PAYMENT_WALL_MIGRATION,
   ...REVIEWED_UNRELATED_MIGRATIONS,

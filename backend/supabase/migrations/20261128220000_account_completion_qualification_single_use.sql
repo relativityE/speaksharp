@@ -252,6 +252,10 @@ RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
 DECLARE g public.account_completion_qualification_grants; outcome text;
 BEGIN
   PERFORM pg_advisory_xact_lock(hashtextextended('account-completion-qualification',0));
+  -- Lock order matches completion (review of #2005): the configuration row FIRST, before the grant and its coverage. An overlapping
+  -- final completion holds this row FOR SHARE until it commits, so revoke waits for it instead of locking coverage the
+  -- completion is about to consume, which would deadlock and abort one of them (possibly after Auth deletion).
+  PERFORM 1 FROM public.account_completion_configuration WHERE singleton FOR UPDATE;
   SELECT * INTO g FROM public.account_completion_qualification_grants WHERE grant_id=p_grant_id AND run_ref=p_run_ref FOR UPDATE;
   IF NOT FOUND THEN RETURN jsonb_build_object('outcome','not_found'); END IF;
   IF g.ended_at IS NULL THEN

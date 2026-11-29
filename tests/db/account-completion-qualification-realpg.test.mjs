@@ -186,6 +186,33 @@ test('account-completion qualification: native single use, exact-run revoke and 
       assert.equal(sql('SELECT count(*) FROM account_completion_qualification_grants WHERE ended_at IS NULL'), '1');
       assert.equal(sql("SELECT count(*) FROM account_completion_coverage WHERE consumed_at IS NULL"), '1');
     });
+
+    await t.test('review of #2005: an exact-run revoke overlapping the final completion waits for it and never deadlocks', async () => {
+      clean();
+      const a = account(); const g = grant(a);
+      assert.equal(g.outcome, 'granted', JSON.stringify(g));
+      const e = claim(a)?.executionId; assert.ok(e, 'claimed under the grant');
+      for (const key of ['retain_trial', 'remove_storage', 'delete_auth']) {
+        assert.equal(begin(a, e, key)?.phase, 'dispatch', key);
+        if (key === 'retain_trial') sql(`SET ROLE closure_owner; SELECT preserve_account_trial_email('${a.user}'); RESET ROLE;`);
+        if (key === 'delete_auth') sql(`DELETE FROM auth.users WHERE id='${a.user}'`);
+        assert.equal(finish(a, e, key, 'completed')?.phase, 'completed', key);
+      }
+      // Completion's own lock step holds the configuration row FOR SHARE, as the final transaction does before it writes.
+      const completion = client('qual_complete', `BEGIN; SELECT public._account_completion_lock_v1(${g4(a, e)});`);
+      await waitFor(() => idle('qual_complete'));
+      const revoking = client('qual_revoke', `SELECT revoke_account_completion_qualification_v1('${RUN}','${g.grantId}');`);
+      revoking.child.stdin.end();
+      await waitFor(() => blocked('qual_revoke', 'qual_complete'));
+      completion.child.stdin.end(`SET ROLE service_role; SELECT complete_account_pending_completion_v1(${g4(a, e)}); COMMIT;\n`);
+      const [done, revoked] = await Promise.all([completion.done, revoking.done]);
+      assert.equal(done.code, 0, done.stderr); assert.equal(revoked.code, 0, revoked.stderr);
+      assert.doesNotMatch(done.stderr + revoked.stderr, /deadlock/i);
+      assert.equal(JSON.parse(done.stdout.trim().split('\n').filter(l => l.startsWith('{')).at(-1)).phase, 'completed');
+      assert.deepEqual(JSON.parse(revoked.stdout.trim().split('\n').at(-1)),
+        {outcome: 'already_ended', grantCoverageRows: 0, liveGrants: 0, completionEnabled: false});
+      assert.equal(sql(`SELECT end_reason FROM account_completion_qualification_grants WHERE grant_id='${g.grantId}'`), 'consumed');
+    });
   } finally {
     for (const c of clients) { try { c.child.kill('SIGKILL'); } catch { /* already exited */ } }
     if (started) { try { execFileSync(bin.pg_ctl, ['-D', data, '-m', 'immediate', 'stop'], {encoding: 'utf8'}); } catch { /* reported by the test */ } }

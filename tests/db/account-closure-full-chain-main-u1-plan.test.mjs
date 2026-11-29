@@ -150,7 +150,7 @@ const COACHING_READINESS=Object.freeze({name:'20261126005433_coaching_model_read
 // #1643 completion qualification (single use): account-deletion authority, so withheld (never REVIEWED_UNRELATED) from every
 // historical profile; main-completion-qualification-137 stages it after 129.
 const COMPLETION_QUALIFICATION=Object.freeze({name:'20261128220000_account_completion_qualification_single_use.sql',version:'20261128220000',
-  sha256:'dbcc984944316bdc71f181ae15d63a5d4d29091a8fcb382f8a54c8da5e9436ef'});
+  sha256:'bdedf4d20fa526c5c9db9b2887f0b29b7df37746d855d309a669d7764fbf0ebc'});
 const COACHING_CHECKS=Object.freeze({name:'20261127144500_coaching_model_selection_checks.sql',version:'20261127144500',sha256:'8698f1aee329f0c64b7342f8b72dd0cf5cb0514684ab90f96f634a0f3e43320d'});
 const FOCUS_PARTIAL=Object.freeze({name:'20261127210000_objective_evidence_partial_coverage.sql',version:'20261127210000',sha256:'ebd84ec68178edc8ece0e91cd5040411c10fe91f5de504e371b4891ae077f33c'});
 const physical=repositoryPhysical.filter(row=>![WITHHELD.name,START_ABANDONMENT.name,REFUND.name,FEEDBACK_FENCE.name,PAYMENT_WALL.name,PRACTICE_PRIVACY.name,REPEAT_TIP.name,SAVE_JOURNAL_CLEANUP.name,COACHING_READINESS.name,COACHING_CHECKS.name,FOCUS_PARTIAL.name,COMPLETION_QUALIFICATION.name].includes(row.name));
@@ -783,8 +783,14 @@ test('profile 137 judges the post-129 inventory with an exact change map: pendin
     'function:public.read_account_completion_status_v1(uuid, text, text)', 'table:public.account_completion_coverage']);
   const previous = { ledger: ['20261027192550', '20261119200000'],
     expected: Object.fromEntries([...keys, 'function:public.get_analytics_summary(uuid)'].map((k, i) => [k, `old${i}`])) };
-  const tail = ['true', 'true', '{"checks":[]}', 'true', '{"functions":[]}'];
-  const before = [JSON.stringify(previous.ledger), JSON.stringify(previous.expected), ...tail];
+  // Proof run 46209603687: the admission checks of the two re-declared reviewed functions flip, and the settlement block's
+  // ledger gains exactly 20261128220000. Nothing else outside the catalog may change.
+  const flips = ['function:public.claim_account_pending_completion_v1(uuid,uuid,text)', 'function:public.read_account_completion_status_v1(uuid,text,text)'];
+  const checks = ok => JSON.stringify({ checks: [...flips.map(name => ({ ok, name })), { ok: true, name: 'capture-column' }] });
+  const settlement = ledger => JSON.stringify({ major: 17, ledger, functions: [['f', 'x']] });
+  const tailBefore = ['true', 'true', checks(true), 'true', settlement(previous.ledger)];
+  const tail = ['true', 'true', checks(false), 'true', settlement([...previous.ledger, '20261128220000'].sort())];
+  const before = [JSON.stringify(previous.ledger), JSON.stringify(previous.expected), ...tailBefore];
   const observed = { ...previous.expected, ...Object.fromEntries(keys.map((k, i) => [k, `new${i}`])) };
   const after = [JSON.stringify([...previous.ledger, '20261128220000'].sort()), JSON.stringify(observed), ...tail];
   const exact = Object.fromEntries(keys.map((k, i) => [k, `new${i}`]));
@@ -796,6 +802,15 @@ test('profile 137 judges the post-129 inventory with an exact change map: pendin
   const unchangedFn = [after[0], JSON.stringify({ ...observed, [keys[0]]: previous.expected[keys[0]] }), ...tail];
   assert.throws(() => assertQualificationDrift(previous, before, unchangedFn, exact), /drift outside the expected change map/);
   assert.throws(() => assertQualificationDrift(previous, before, [after[0], after[1], 'false', ...tail.slice(1)], exact), /non-catalog evidence changed/);
+  // Only the two named admission checks may flip, and only true -> false.
+  const otherFlip = JSON.stringify({ checks: [...flips.map(name => ({ ok: false, name })), { ok: false, name: 'capture-column' }] });
+  assert.throws(() => assertQualificationDrift(previous, before, [after[0], after[1], 'true', 'true', otherFlip, 'true', tail[4]], exact), /non-catalog evidence changed/);
+  const oneFlip = JSON.stringify({ checks: [{ ok: false, name: flips[0] }, { ok: true, name: flips[1] }, { ok: true, name: 'capture-column' }] });
+  assert.throws(() => assertQualificationDrift(previous, before, [after[0], after[1], 'true', 'true', oneFlip, 'true', tail[4]], exact), /non-catalog evidence changed/);
+  // The settlement block's ledger gains exactly the qualification version; its functions must not change.
+  assert.throws(() => assertQualificationDrift(previous, before, [...after.slice(0, 6), settlement(previous.ledger)], exact), /non-catalog evidence changed/);
+  assert.throws(() => assertQualificationDrift(previous, before,
+    [...after.slice(0, 6), JSON.stringify({ major: 17, ledger: [...previous.ledger, '20261128220000'].sort(), functions: [['f', 'drift']] })], exact), /non-catalog evidence changed/);
   assert.throws(() => assertQualificationDrift(previous, before, [JSON.stringify(previous.ledger), after[1], ...tail], exact), /ledger mismatch/);
   const source = read('tests/db/account-closure-full-chain.mjs');
   const step = source.slice(source.indexOf('if(qualificationT2) {'), source.indexOf("console.log('ACCOUNT COMPLETION QUALIFICATION FULL-CHAIN CATALOG PASSED');"));
