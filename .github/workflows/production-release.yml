@@ -197,7 +197,7 @@ jobs:
           gh api "repos/$REPOSITORY/environments/production-frontend" |
             jq -e '.deployment_branch_policy.custom_branch_policies == true' >/dev/null
           gh api --paginate --slurp "repos/$REPOSITORY/environments/production-frontend/deployment-branch-policies" |
-            jq -e '[.[].branch_policies[] | [.name, (.type // "branch")]] == [["main", "branch"]]' >/dev/null
+            jq -e '[.[].branch_policies[] | [.name, .type]] == [["main", "branch"]]' >/dev/null
 
   release-frontend:
     needs: [production-policy, validate-release, verify-frontend-release-environment]

@@ -303,5 +303,21 @@ describe('PO 2026-11-29: frontend-only releases run in their own main-only envir
         expect(run(ok, [{ branch_policies: [{ name: 'main', type: 'tag' }] }])).not.toBe(0);
         expect(run(ok, [{ branch_policies: [] }])).not.toBe(0);
         expect(run({ deployment_branch_policy: null }, [{ branch_policies: [{ name: 'main', type: 'branch' }] }])).not.toBe(0);
+        // Review of #2016: a missing or null rule type is never taken as proof of a branch rule.
+        expect(run(ok, [{ branch_policies: [{ name: 'main' }] }])).not.toBe(0);
+        expect(run(ok, [{ branch_policies: [{ name: 'main', type: null }] }])).not.toBe(0);
+    });
+
+    it('the first credentialed step (vercel pull) can only run after the environment check, and upload is re-authorized immediately before', () => {
+        const job = release['release-frontend'];
+        expect(job.needs).toContain('verify-frontend-release-environment');
+        const steps = job.steps;
+        const firstCredentialed = steps.findIndex((step) => JSON.stringify(step.env ?? {}).includes('VERCEL_ACCESS_TOKEN'));
+        expect(steps[firstCredentialed].name).toBe('Prepare the exact production build (no upload)');
+        expect(steps[firstCredentialed].run).toMatch(/vercel@[\d.]+ pull/);
+        const upload = steps.findIndex((step) => step.name === 'Upload one prebuilt production release');
+        expect(steps[upload - 1].run).toContain('node scripts/production-release-policy.mjs authorize');
+        // The check job itself holds no credential beyond the read-only GitHub token.
+        expect(JSON.stringify(release['verify-frontend-release-environment'])).not.toMatch(/VERCEL|SUPABASE|secrets\./);
     });
 });
