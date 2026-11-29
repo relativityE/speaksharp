@@ -1,7 +1,7 @@
 **Status:** Authoritative for the bounded current work routing below; wider canonical reconciliation remains open under #1318.
 **Owner:** Product Owner (relativityE)
 **Last Reviewed:** 2026-10-28 — bounded source/component currency correction; independent review and qualification remain required.
-**Last Verified:** 2026-11-28 — source through main `9d157524` (#2011), read from GitHub (source currency only). The separate observed Production frontend identity is recorded in RELEASE_STATUS; this is not acceptance.
+**Last Verified:** 2026-11-29 — source through main `14cf6c58` (#2014), read from GitHub (source currency only). The separate observed Production frontend identity is recorded in RELEASE_STATUS; this is not acceptance.
 **Applies To:** RWT/Alpha, MVP/Beta sequencing and explicitly deferred SpeakSharp work.
 **Class:** Open gap / risk.
 **Authority:** The source for Now / Next / Later / Declined work and implementation order.
@@ -14,7 +14,7 @@
 ## Receiving and acceptance ownership
 
 The [5 November source reconciliation](./RELEASE_STATUS.md#5-november-2026-source-reconciliation-and-r10-hold)
-is the dated source-currency receipt for the earlier baseline `8f9f9451` (current source baseline `9d157524`; scope and history are in RELEASE_STATUS). It preserves the open
+is the dated source-currency receipt for the earlier baseline `8f9f9451` (current source baseline `14cf6c58`; scope and history are in RELEASE_STATUS). It preserves the open
 acceptance obligations below. Historical queue assignments do not restart writers;
 current file handoffs remain in the owning issue/PR thread.
 
@@ -56,7 +56,7 @@ Routing here grants no deployment, activation or acceptance authority.
 
 <!-- CURRENCY-BLOCK
 # 2026-11-29: baseline re-read from GitHub (source only); deployed-release is the separate verified Production frontend identity (release 46282011906, 2026-11-29).
-baseline: 9d157524759124a637ad9603d80b060a35588a06
+baseline: 14cf6c5846abc0c7c4e631655baaaa8233a8a44d
 deployed-release: f6706d74c8ed99e59f8854e7a5f2ef64633a83c9
 verified-on: 2026-11-29
 release-blocker: production-journey-recovery
