@@ -365,7 +365,7 @@ it('PR 2: the serving provider is named as itself (Claude double), with its obse
     { name: 'AI Suggestions generation', status: 'skip', checkedAt: now, evidence: 'live_probe_disabled_pending_budget_reservation' },
   ] });
   for (const [provider, model, observed, headline, observedText] of [
-    ['anthropic', 'claude-sonnet-5-5', false, 'Claude · Configured model: claude-sonnet-5-5', 'Unknown — no response bound to this selection yet'],
+    ['anthropic', 'claude-sonnet-5-5', false, 'Claude · Configured model: claude-sonnet-5-5', 'Not verified yet (this is a readiness check, not proof of which model answered a coaching request)'],
     ['claude_double', 'second-model-1', true, 'claude_double · Configured model: second-model-1', 'claude_double second-model-1'],
     ['google_gemini', 'gemini-4-hydrogen', true, 'Gemini · Configured model: gemini-4-hydrogen', 'Gemini gemini-4-hydrogen'],
   ] as const) {
@@ -375,7 +375,7 @@ it('PR 2: the serving provider is named as itself (Claude double), with its obse
     const row = service('AI Service -- LLM');
     expect(panel(row)).toHaveTextContent(headline);
     fireEvent.click(toggle(row));
-    expect(panel(row)).toHaveTextContent('Last observed response for this selection: ' + observedText + '.');
+    expect(panel(row)).toHaveTextContent('Last verified in readiness check for this selection: ' + observedText + '.');
     expect(panel(row)).toHaveTextContent('Generation check: Not sent — live probes are off until they can reserve provider budget.');
     unmount();
     fetchMock.mockRestore();

@@ -228,8 +228,8 @@ function checksForDisplay(checks: Check[], live: LiveModel | null): Service[] {
       checkedAt: live?.lastCheckAt ?? generation?.checkedAt ?? gemini?.checkedAt ?? sweep?.checkedAt,
       details: [...(live ? [
         'Serving state: selected for coaching. A readiness result does not block coaching.',
-        'Last observed response for this selection: ' + (observed ? (providerName(observed.provider) ?? observed.provider) + ' ' + observed.model
-          : 'Unknown — no response bound to this selection yet') + '.',
+        'Last verified in readiness check for this selection: ' + (observed ? (providerName(observed.provider) ?? observed.provider) + ' ' + observed.model
+          : 'Not verified yet (this is a readiness check, not proof of which model answered a coaching request)') + '.',
         'Provider version from the last verified check: ' + (live.providerVersion ?? 'Not verified') + '.',
         'Last check: ' + (live.lastCheckOutcome?.replace(/_/g, ' ') ?? 'Not recorded') + ' · ' + (timestamp(live.lastCheckAt) ?? 'No timestamp')
           + (live.lastCheckAt && !currentAge(live.lastCheckAt) ? ' (historical).' : '.'),
@@ -238,8 +238,8 @@ function checksForDisplay(checks: Check[], live: LiveModel | null): Service[] {
         ...(live.source === 'selection' && live.model !== live.bootstrapModel
           ? ['Bootstrap config differs: ' + live.bootstrapModel + ' (not used for serving).'] : []),
         'Diagnostics below are historical and do not select the live model.',
-      ] : [...(observed || servingRow ? ['Last observed response for this selection: ' + (observed ? (providerName(observed.provider) ?? observed.provider) + ' ' + observed.model
-          : 'Unknown — no response bound to this selection yet') + '.'] : [])]),
+      ] : [...(observed || servingRow ? ['Last verified in readiness check for this selection: ' + (observed ? (providerName(observed.provider) ?? observed.provider) + ' ' + observed.model
+          : 'Not verified yet (this is a readiness check, not proof of which model answered a coaching request)') + '.'] : [])]),
         ...(gemini ? ['Model list check (older report): ' + outcomeText(gemini.status) + '.'] : []),
         'Generation check: ' + (generation?.evidence === 'live_probe_disabled_pending_budget_reservation'
           ? 'Not sent — live probes are off until they can reserve provider budget.' : outcomeText(generation?.status ?? 'skip') + '.'),

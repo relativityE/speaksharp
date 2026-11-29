@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { diagnosticEvent } from '../../components/session/AISuggestions';
+import { diagnosticEvent } from '../coachingDiagnosticEvent';
 import { isValidForEventField } from '../telemetryAllowlist';
 
 /**
