@@ -175,7 +175,8 @@ const EXTERNAL_SCOPES: Readonly<Record<string, ExternalScope>> = Object.freeze({
         ]),
     }),
     'focus-points-session': FOCUS_EXTERNAL_SCOPE,
-    'focus-points-partial': FOCUS_EXTERNAL_SCOPE,
+    // J3.b: the bot-judged row is a success-dependent row of the same parent.
+    'focus-points-partial': Object.freeze({ ...FOCUS_EXTERNAL_SCOPE, dependents: Object.freeze([...FOCUS_EXTERNAL_SCOPE.dependents, 'Focus coaching helps cover the chosen points']) }),
 });
 
 /**
@@ -408,8 +409,10 @@ export function requiredHumanObservations(receipt: ReceiptForFinalization): stri
             // Synthetic audio cannot prove "uh"; a human recording's transcript row can (automated).
             return ['open_mic_coaching_relevant', ...(receipt.meta?.fixtureKind === 'synthetic' ? ['open_mic_uh_detected'] : [])];
         case 'focus-points-session':
-        case 'focus-points-partial':
             return ['focus_coaching_covers_points'];
+        // J3.b (PO 2026-11-29): the partial fixture's coaching is judged by the bot (served-model rubric), never a named human.
+        case 'focus-points-partial':
+            return [];
         case 'returning-user-navigation':
             // #1532 Codex P1 r4127572196: the two release-level device checks this suite always emits.
             return ['real_microphone_permission_prompt', 'mobile_stop_confirmation_visible'];
@@ -530,7 +533,7 @@ const FOCUS_PRODUCT_ROWS = Object.freeze([
     'practice privacy choice', 'saved timing matches the take',
 ]);
 /** J3.b (#1904) only: the one repeat take on the same set, saved on its own, against the fixture and reopened. */
-const FOCUS_PARTIAL_ONLY_PRODUCT_ROWS = Object.freeze(['J3.b: repeat take saved and reopened against the fixture']);
+const FOCUS_PARTIAL_ONLY_PRODUCT_ROWS = Object.freeze(['J3.b: repeat take saved and reopened against the fixture', 'Focus coaching helps cover the chosen points']);
 const FOCUS_FULL_ONLY_PRODUCT_ROWS = Object.freeze(['feedback', 'feedback retention', 'feedback outcome (sent)', 'Focus New Set', 'Focus Edit', 'take after switching products is clean',
     'feedback diagnostic chain',
     // AHT-02 only (#1811): Escape keeps the set; the Open Mic take writes no Focus evidence.

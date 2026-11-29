@@ -145,6 +145,10 @@ export const HELPER_CONTRACTS = Object.freeze([{
   helperFile:'tests/evidence/sttReliabilityScore.ts',testFile:'tests/evidence/__tests__/sttReliabilityScore.test.ts',
   callables:['alignTokens','alignTokensPreferringEarlyMatches','findRepetitionLoops','scoreReliabilityCorpus'],
 }, {
+  // J3.b (PO 2026-11-29): the bot's coaching judge — rubric verdicts, open-point questions, worker discovery, review record.
+  helperFile:'tests/live/helpers/rwtCoachingJudge.ts',testFile:'tests/unit/rwtCoachingJudge.test.ts',
+  callables:['coachingRubricFor','judgeQuestions','phraseGrounding','unsupportedDetailCount','scoreWithServedMeaningModel','judgeFocusCoaching','focusCoachingJudgeRows','discoverMeaningWorkerUrl','meaningModelPins','coachingReviewRecord','writeCoachingReview','exchangeProvenance','groundingQuestions','openMicAdvisoryRows','openMicReviewRubricFor','readTakeTranscript'],
+}, {
   helperFile:'tests/live/helpers/coachingExternal.ts',testFile:'tests/unit/rwtCoachingExternal1258.test.ts',
   callables:['provenExternalOutcome','isCoachingUnavailableHeadline','gracefulFailures','coachingParentVerdict','providerAttemptsFrom','providerAttemptsSummary','coachingAttemptsEvidence'],
 }, {

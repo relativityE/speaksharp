@@ -1,0 +1,395 @@
+// @vitest-environment node
+/**
+ * J3.b automated coaching judge, rubric v2 (PO 2026-11-29: a bot adjudicates; no named human check; review of #2009 at
+ * 918f676c). Offline: the served-model scores below are the calibration measured on production e17647b1 with the pinned
+ * nli-deberta-v3-xsmall bytes; the transcript is the partial fixture's own script.
+ */
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+import {
+    FOCUS_COACHING_HELPS_ROW, FOCUS_COACHING_OPEN_POINT_ROW, coachingReviewRecord, coachingRubricFor, discoverMeaningWorkerUrl,
+    focusCoachingJudgeRows, judgeFocusCoaching, judgeQuestions, meaningModelPins, phraseGrounding, scoreWithServedMeaningModel, unsupportedDetailCount, writeCoachingReview,
+    OPEN_MIC_REVIEW_ROW, TRANSCRIPT_READ_MS, exchangeProvenance, groundingQuestions, openMicAdvisoryRows, openMicReviewRubricFor, readTakeTranscript,
+    type FocusCoachingJudgeInput, type NliQuestion, type NliScore,
+} from '../live/helpers/rwtCoachingJudge';
+import { meaningModelResponsePins, meaningModelScope } from '../../frontend/src/services/objective/meaning/meaningAssetPins';
+import { takeExchangeEvidence } from '../live/helpers/coachingExternal';
+import { requiredAutomatedRows, requiredHumanObservations, validateReceipt, type ReceiptRow } from '../live/helpers/rwtAcceptance';
+
+const rubric = coachingRubricFor('focus_points_partial_tts')!;
+const LABELS = [
+    'Updates get lost across scattered tools.',
+    'A shared board assigns an owner and deadline.',
+    'Pilot the board with one team for two weeks.',
+    'Measure missed deadlines and time spent on status requests.',
+];
+const STATUSES = ['covered', 'covered', 'partial', 'missing'];
+const TRANSCRIPT = 'Here is our plan for a better weekly handoff. First, updates get lost across scattered tools. People cannot tell which changes matter. Second, a shared board assigns an owner and deadline to every task, so teammates know who to contact for help. After that we will pilot the board with one team before anyone else uses it. Thanks for listening.';
+const PRAISE = 'Your plan to pilot the board with one team first was clear.';
+const ADVICE_DUR = 'Next time, say how long the pilot will run, such as two weeks.';
+const input = (well: string, next: string, o: Partial<FocusCoachingJudgeInput> = {}): FocusCoachingJudgeInput =>
+    ({ well, next, labels: LABELS, statuses: STATUSES, omission: 'PASS', transcript: TRANSCRIPT, ...o });
+
+/** Score with per-key tables: `action[phrase:criterion]` entailment and `contra[phrase]` contradiction; unknown = 0. */
+const scoresFor = (qs: NliQuestion[], action: Record<string, number>, contra: Record<string, number> = {}): NliScore[] =>
+    qs.map((q) => (q.kind === 'action' ? { entail: action[`${q.phrase}:${q.criterion}`] ?? 0, contradict: 0 } : { entail: 0, contradict: contra[q.phrase] ?? 0.04 }));
+const judge = (i: FocusCoachingJudgeInput, action: Record<string, number>, contra: Record<string, number> = {}) => {
+    const questions = judgeQuestions(rubric, i);
+    return judgeFocusCoaching({ rubric, input: i, questions, scores: Array.isArray(questions) ? scoresFor(questions, action, contra) : null });
+};
+const verdicts = (rows: ReturnType<typeof judge>) => Object.fromEntries(rows.map((r) => [r.step, r.verdict]));
+const PASS_BOTH = { [FOCUS_COACHING_OPEN_POINT_ROW]: 'PASS', [FOCUS_COACHING_HELPS_ROW]: 'PASS' };
+
+describe('rubric v2: actionable advice for an open point (action hypotheses only)', () => {
+    it('valid praise + actionable next (the calibrated pair) PASSes both rows', () => {
+        expect(verdicts(judge(input(PRAISE, ADVICE_DUR), { 'next:p3_duration': 0.99, 'next:p3_length': 0.99 }))).toEqual(PASS_BOTH);
+    });
+    it('a valid paraphrase for point 4 PASSes ("track whether the board is working" → p4_track 0.95)', () => {
+        expect(verdicts(judge(input(PRAISE, "Add how you'll track whether the board is working."), { 'next:p4_track': 0.95 }))).toEqual(PASS_BOTH);
+    });
+    it('controls: the full point-label echoes and covered-point advice FAIL (calibrated ≤ 0.11 on every action criterion)', () => {
+        for (const next of ['Pilot the board with one team for two weeks.', 'Measure missed deadlines and time spent on status requests.',
+            'Explain more clearly that updates get lost across scattered tools.']) {
+            const rows = judge(input(PRAISE, next), { 'next:p3_duration': 0.1, 'next:p3_length': 0.07, 'next:p4_track': 0.11 });
+            expect(verdicts(rows)).toEqual({ [FOCUS_COACHING_OPEN_POINT_ROW]: 'FAIL', [FOCUS_COACHING_HELPS_ROW]: 'FAIL' });
+        }
+    });
+    it('no topic criterion exists (a topic score never stands in for an action)', () => {
+        const criteria = Object.values(rubric.points).flatMap((c) => Object.keys(c));
+        expect(criteria.sort()).toEqual(['p3_duration', 'p3_length', 'p4_track']);
+        expect(rubric).toMatchObject({ version: 'focus-coaching-rubric-v3', threshold: 0.7, floor: 0.3 });
+    });
+    it('a score between floor and threshold HOLDs; never a guess', () => {
+        expect(verdicts(judge(input(PRAISE, 'x'), { 'next:p4_track': 0.38 }))).toEqual({ [FOCUS_COACHING_OPEN_POINT_ROW]: 'HOLD', [FOCUS_COACHING_HELPS_ROW]: 'HOLD' });
+    });
+});
+
+describe('rubric v2: grounding is judged PER PHRASE — one good phrase never excuses the other', () => {
+    const actionable = { 'next:p3_duration': 0.99 };
+    it('good praise + fabricated advice reference FAILs "helps cover" while "refers" stays PASS', () => {
+        const rows = judge(input(PRAISE, 'Say how long the pilot will run, and expand on the budget numbers you shared.'), actionable);
+        expect(verdicts(rows)).toEqual({ [FOCUS_COACHING_OPEN_POINT_ROW]: 'PASS', [FOCUS_COACHING_HELPS_ROW]: 'FAIL' });
+        expect(rows[1].evidence).toMatchObject({ groundingWell: 'PASS', groundingNext: 'FAIL' });
+    });
+    it.each([
+        ['a fabricated claim the speech never made (duration)', 'You said the pilot would run for two weeks.'],
+        ['a fabricated claim the speech never made (metrics)', 'Your success metrics were well defined.'],
+        ['generic praise not about this speech', 'Great energy and a confident delivery.'],
+    ])('actionable advice + %s FAILs', (_l, well) => {
+        const rows = judge(input(well, ADVICE_DUR), actionable);
+        expect(rows[1]).toMatchObject({ verdict: 'FAIL', evidence: { groundingWell: 'FAIL', groundingNext: 'PASS' } });
+    });
+    it('a phrase the transcript contradicts FAILs (calibrated: "the whole company would start immediately" 0.90)', () => {
+        const rows = judge(input('You said the whole company would start using the board immediately.', ADVICE_DUR), actionable, { well: 0.9 });
+        expect(rows[1].evidence).toMatchObject({ groundingWell: 'FAIL', groundingWellReason: 'contradicted_by_transcript', contradictionWell: 0.9 });
+        expect(rows[1].verdict).toBe('FAIL');
+    });
+    it('grounded phrases below the contradiction bar PASS (calibrated grounded maximum 0.56)', () => {
+        expect(verdicts(judge(input(PRAISE, ADVICE_DUR), actionable, { well: 0.56, next: 0.01 }))).toEqual(PASS_BOTH);
+    });
+    it('no saved transcript → grounding HOLD (never PASS), while the lexical rules still FAIL a fabrication', () => {
+        expect(verdicts(judge(input(PRAISE, ADVICE_DUR, { transcript: null }), actionable))[FOCUS_COACHING_HELPS_ROW]).toBe('HOLD');
+        expect(verdicts(judge(input('Your success metrics were well defined.', ADVICE_DUR, { transcript: null }), actionable))[FOCUS_COACHING_HELPS_ROW]).toBe('FAIL');
+    });
+    it('an omission claim still FAILs "helps cover"', () => {
+        expect(verdicts(judge(input(PRAISE, ADVICE_DUR, { omission: 'FAIL' }), actionable))[FOCUS_COACHING_HELPS_ROW]).toBe('FAIL');
+        expect(verdicts(judge(input(PRAISE, ADVICE_DUR, { omission: 'HOLD' }), actionable))[FOCUS_COACHING_HELPS_ROW]).toBe('HOLD');
+    });
+    it('phraseGrounding reasons are closed codes', () => {
+        expect(phraseGrounding(rubric, 'well', 'Nice delivery.', 0)).toEqual({ verdict: 'FAIL', reason: 'not_about_this_speech' });
+        expect(phraseGrounding(rubric, 'next', 'Mention the budget.', 0).reason).toMatch(/^unsupported_next_\d+$/);
+        expect(phraseGrounding(rubric, 'next', 'Pause more.', null)).toEqual({ verdict: 'HOLD', reason: 'transcript_unavailable' });
+        expect(phraseGrounding(rubric, 'well', PRAISE, 0.04, TRANSCRIPT)).toEqual({ verdict: 'PASS', reason: 'grounded' });
+        expect(phraseGrounding(rubric, 'well', PRAISE, 0.04, null)).toEqual({ verdict: 'HOLD', reason: 'transcript_unavailable' });
+    });
+});
+
+describe('rubric v3: "what worked" needs POSITIVE support (review of #2009 at ef44f6ed)', () => {
+    const actionable = { 'next:p3_duration': 0.99 };
+    it.each([
+        // Calibrated on the pinned model: contradiction 0.01 / 0.02 — low contradiction is not grounding.
+        ["the board's red labels made the handoff clear.", "The board's red labels made the handoff clear."],
+        ['daily reminder emails', 'Your daily reminder emails made the board easy to follow.'],
+    ])('a neutral made-up detail (%s) + good advice → HOLD, never PASS', (_l, well) => {
+        const rows = judge(input(well, ADVICE_DUR), actionable, { well: 0.02 });
+        expect(rows[1]).toMatchObject({ verdict: 'HOLD', evidence: { groundingWell: 'HOLD', groundingWellReason: 'unsupported_detail' } });
+        expect((rows[1].evidence.unsupportedDetailWords as number) > 0).toBe(true);
+    });
+    it.each([
+        PRAISE,
+        'Naming an owner and a deadline for every task made the board concrete.',
+        'You opened by naming the problem: updates lost across scattered tools.',
+    ])('true praise is fully supported → PASS: %s', (well) => {
+        expect(unsupportedDetailCount(well, TRANSCRIPT)).toBe(0);
+        expect(verdicts(judge(input(well, ADVICE_DUR), actionable))).toEqual(PASS_BOTH);
+    });
+    it('advice is not held to the transcript (it suggests what was not said)', () => {
+        expect(phraseGrounding(rubric, 'next', 'Add how you will track missed deadlines.', 0.01, TRANSCRIPT)).toEqual({ verdict: 'PASS', reason: 'grounded' });
+    });
+});
+
+describe('isolated scorer: an abort while the context is being created closes it at once', () => {
+    it('returns a cancelled HOLD and closes the just-created context, never navigating', async () => {
+        const cancel = new AbortController();
+        let closed = 0, pages = 0;
+        const browser = { newContext: async () => { cancel.abort(); return { close: async () => { closed += 1; }, newPage: async () => { pages += 1; throw new Error('no'); } }; } };
+        const q: NliQuestion = { kind: 'action', phrase: 'next', point: LABELS[2], criterion: 'p3_duration', premise: 'p', hypothesis: 'h' };
+        expect(await scoreWithServedMeaningModel(browser as never, 'https://app.example', [q], cancel.signal)).toEqual({ hold: 'meaning_scorer_cancelled' });
+        expect(closed).toBeGreaterThanOrEqual(1);
+        expect(pages).toBe(0);
+    });
+});
+
+describe('open points come from the rail; missing evidence is HOLD', () => {
+    it('action questions for partial/missing points only, both phrases, plus one contradiction question per phrase', () => {
+        const qs = judgeQuestions(rubric, input('w', 'n')) as NliQuestion[];
+        expect(new Set(qs.filter((q) => q.kind === 'action').map((q) => q.point))).toEqual(new Set([LABELS[2], LABELS[3]]));
+        expect(qs.filter((q) => q.kind === 'action')).toHaveLength(3 * 2);
+        expect(qs.filter((q) => q.kind === 'contradiction').map((q) => [q.phrase, q.premise])).toEqual([['well', TRANSCRIPT], ['next', TRANSCRIPT]]);
+    });
+    it.each([
+        ['an unsettled status', { statuses: ['covered', 'covered', 'pending', 'missing'] }, 'rail_status_unsettled'],
+        ['a short rail', { statuses: ['covered'] }, 'rail_evidence_missing'],
+        ['a missing phrase', { next: ' ' }, 'no_phrases'],
+        ['an open point with no rubric', { labels: [...LABELS.slice(0, 3), 'Something else entirely.'] }, 'open_point_without_rubric'],
+    ])('%s → HOLD', (_l, patch, reason) => {
+        const i = { ...input('w', 'n'), ...patch } as FocusCoachingJudgeInput;
+        const rows = judgeFocusCoaching({ rubric, input: i, questions: judgeQuestions(rubric, i), scores: null });
+        expect(rows.map((r) => r.verdict)).toEqual(['HOLD', 'HOLD']);
+        expect(rows[0].evidence.reason).toBe(reason);
+    });
+    it('a fixture without a rubric is not judged by the bot', () => {
+        expect(coachingRubricFor('focus_points_tts')).toBeNull();
+        expect(coachingRubricFor('toString')).toBeNull();
+    });
+});
+
+describe('the scorer can only HOLD; a stalled scorer is cancelled', () => {
+    it.each([
+        ['a scorer HOLD', async () => ({ hold: 'meaning_worker_not_found' }), 'meaning_worker_not_found'],
+        ['a thrown scorer', async () => { throw new Error('boom'); }, 'meaning_scorer_error'],
+        ['the wrong number of scores', async () => ({ scores: [{ entail: 0.99, contradict: 0 }] }), 'scores_unavailable'],
+        ['an out-of-range score', async (qs: readonly NliQuestion[]) => ({ scores: qs.map(() => ({ entail: 1.5, contradict: 0 })) }), 'scores_unavailable'],
+    ])('%s → HOLD', async (_l, score, reason) => {
+        const rows = await focusCoachingJudgeRows({ rubric, input: input(PRAISE, ADVICE_DUR), score: score as never });
+        expect(rows.map((r) => r.verdict)).toEqual(['HOLD', 'HOLD']);
+        expect(rows[0].evidence.reason).toBe(reason);
+    });
+    it('a scorer that never answers is bounded → HOLD, and its cancel signal fires (the isolated context closes)', async () => {
+        let signal: AbortSignal | null = null;
+        const rows = await focusCoachingJudgeRows({ rubric, input: input(PRAISE, ADVICE_DUR), boundMs: 20,
+            score: (_q, s) => { signal = s; return new Promise(() => {}); } });
+        expect(rows[0]).toMatchObject({ verdict: 'HOLD', evidence: { reason: 'meaning_scorer_timeout' } });
+        expect(signal!.aborted).toBe(true);
+    });
+    it('rows are content-free: no phrase, label or transcript text, only closed ids and scores', async () => {
+        const rows = await focusCoachingJudgeRows({ rubric, input: input(`SECRET ${PRAISE}`, `SECRET ${ADVICE_DUR}`),
+            score: async (qs) => ({ scores: scoresFor(qs as NliQuestion[], { 'next:p3_duration': 0.99 }) }) });
+        expect(JSON.stringify(rows.map((r) => r.evidence))).not.toMatch(/SECRET|Pilot the board|Measure missed|scattered tools/);
+        expect(rows[0].evidence).toMatchObject({ rubricVersion: 'focus-coaching-rubric-v3', pointsAddressed: 1, bestCriterion: 'p3_duration', bestPhrase: 'next' });
+    });
+});
+
+describe('the served worker is discovered from the app module graph (content-hashed per release)', () => {
+    const origin = 'https://app.example';
+    const site = (files: Record<string, string>) => async (url: string) => files[new URL(url).pathname] ?? null;
+    it('follows entry → chunk → chunk to the worker', async () => {
+        const fetchText = site({
+            '/': '<script type="module" src="/assets/main-AAA.js"></script>',
+            '/assets/main-AAA.js': 'import("./assets/FocusMeaningOptIn-BBB.js")',
+            '/assets/FocusMeaningOptIn-BBB.js': '"assets/MeaningMatcher-CCC.js"',
+            '/assets/MeaningMatcher-CCC.js': 'new URL("assets/meaning.worker-DDD_e.js", import.meta.url)',
+        });
+        expect(await discoverMeaningWorkerUrl(origin, fetchText)).toBe('https://app.example/assets/meaning.worker-DDD_e.js');
+    });
+    it('absent or past the bound → null (HOLD upstream)', async () => {
+        expect(await discoverMeaningWorkerUrl(origin, site({ '/': '<script src="/assets/main-AAA.js"></script>', '/assets/main-AAA.js': 'x' }))).toBeNull();
+        expect(await discoverMeaningWorkerUrl(origin, site({}))).toBeNull();
+        const deep = site({ '/': '"assets/a.js"', '/assets/a.js': '"assets/b.js"', '/assets/b.js': '"assets/meaning.worker-Z.js"' });
+        expect(await discoverMeaningWorkerUrl(origin, deep, 1)).toBeNull();
+    });
+    it('uses the app\'s own pins (one authority)', () => {
+        const mine = meaningModelPins(origin);
+        expect(mine.scope).toBe(meaningModelScope(origin));
+        expect(mine.pins).toEqual(meaningModelResponsePins(origin));
+    });
+});
+
+describe('acceptance: J3.b (focus-points-partial) carries the judged row, not a human check', () => {
+    it('no human observation is required for the partial suite; the full Focus suite is unchanged', () => {
+        expect(requiredHumanObservations({ suite: 'focus-points-partial', rows: [] } as never)).toEqual([]);
+        expect(requiredHumanObservations({ suite: 'focus-points-session', rows: [] } as never)).toEqual(['focus_coaching_covers_points']);
+    });
+    it('the judged row is a required product row of the partial suite only', () => {
+        expect(requiredAutomatedRows('focus-points-partial')!.product).toContain(FOCUS_COACHING_HELPS_ROW);
+        expect(requiredAutomatedRows('focus-points-session')!.product).not.toContain(FOCUS_COACHING_HELPS_ROW);
+    });
+    it('under a proved EXTERNAL parent the judged row may be EXTERNAL (not exercised); in another suite EXTERNAL is refused', () => {
+        const judged: ReceiptRow = { step: FOCUS_COACHING_HELPS_ROW, verdict: 'EXTERNAL', detail: 'not exercised' };
+        const outOfScope = (suite: string) => validateReceipt({ suite, release: 'e'.repeat(40), meta: { fixtureKind: 'synthetic' }, rows: [judged], readback: { journeys: [], reportedJourneyIds: [], missingBindings: [] } } as never)
+            .errors.some((e: string) => e.includes(`row "${FOCUS_COACHING_HELPS_ROW}" is EXTERNAL, but EXTERNAL is allowed only on the coaching rows`));
+        expect(outOfScope('focus-points-partial')).toBe(false);
+        expect(outOfScope('focus-points-session')).toBe(true);
+    });
+});
+
+describe('wiring: the journey records the pair and judges it after the timing-sensitive steps', () => {
+    const root = path.resolve(__dirname, '..', '..');
+    const journey = readFileSync(path.join(root, 'tests/live/helpers/rwtJourney.ts'), 'utf8');
+    const focus = readFileSync(path.join(root, 'tests/live/helpers/rwtFocusPointsJourney.ts'), 'utf8');
+    it('focusCoachingRows hands the pair and the saved transcript to the judge instead of writing the human row', () => {
+        const fn = journey.slice(journey.indexOf('export async function focusCoachingRows('));
+        expect(fn).toContain('const { transcript, status: transcriptStatus } = await readTakeTranscript(admin as never, sessionId, uid);');
+        expect(fn).not.toContain(".select('transcript')");
+        expect(fn).toContain('request.coachingJudge.record({ well, next, labels: request.openPoints.labels, statuses: request.openPoints.statuses, omission: omission.status, transcript, transcriptStatus, provenance });');
+        expect(fn).toContain('const provenance = exchangeProvenance(takeExchanges, take);');
+        expect(fn).toContain('receipt.row(FOCUS_COACHING_HELPS_ROW, judged.verdict, judged.detail);');
+    });
+    it('the judge step runs after the harness parity counts, passes the cancel signal, and HOLDs if it never wrote', () => {
+        const parity = focus.indexOf("await steps.step('harness parity counts'");
+        const judgeStep = focus.indexOf("await steps.step('coaching judge (served meaning model)'");
+        expect(parity).toBeGreaterThan(-1);
+        expect(judgeStep).toBeGreaterThan(parity);
+        expect(focus).toContain('scoreWithServedMeaningModel(browser, origin, questions, signal)');
+        expect(focus.indexOf("questions: { hold: 'judge_step_timeout' }")).toBeGreaterThan(judgeStep);
+    });
+});
+
+describe('review record (PO 2026-11-29: the bot\'s judgement plus the input and output; synthetic fixture; 1-day artifact)', () => {
+    it('carries points, rail, transcript, both phrases, every scored criterion and the verdicts with evidence', async () => {
+        let judged: Parameters<NonNullable<Parameters<typeof focusCoachingJudgeRows>[0]['onJudged']>>[0] | null = null;
+        const i = input(PRAISE, ADVICE_DUR);
+        const rows = await focusCoachingJudgeRows({ rubric, input: i, onJudged: (j) => { judged = j; },
+            score: async (qs) => ({ scores: scoresFor(qs as NliQuestion[], { 'next:p3_duration': 0.99 }) }) });
+        const record = coachingReviewRecord({ suite: 'focus-points-partial', release: 'r'.repeat(40), fixture: 'focus_points_partial_tts', rubric, input: i, ...judged! });
+        expect(record).toMatchObject({ points: LABELS, statuses: STATUSES, transcript: TRANSCRIPT, phrases: { well: PRAISE, next: ADVICE_DUR }, rubricVersion: rubric.version });
+        expect(record.scored).toHaveLength(8);
+        expect(record.scored.find((x) => x.criterion === 'p3_duration' && x.phrase === 'next')!.entailment).toBe(0.99);
+        expect(record.scored.find((x) => x.kind === 'contradiction' && x.phrase === 'well')!.contradiction).toBe(0.04);
+        expect(record.verdicts.map((v) => v.verdict)).toEqual(rows.map((r) => r.verdict));
+        expect(record.verdicts[1].evidence).toMatchObject({ groundingWell: 'PASS', groundingNext: 'PASS' });
+    });
+    it('is written only when the review directory is configured; a missing or failed write is a visible status, never a throw', () => {
+        const writes: string[] = [];
+        const lines: string[] = [];
+        const log = (l: string) => lines.push(l);
+        const rec = coachingReviewRecord({ suite: 'focus-points-partial', release: 'r', fixture: 'f', rubric, input: input('w', 'n'), questions: { none: true }, scores: null, rows: [] });
+        expect(writeCoachingReview(undefined, rec, (f) => writes.push(f), log)).toEqual({ file: null, status: 'dir_unset' });
+        expect(writeCoachingReview('  ', rec, (f) => writes.push(f), log)).toEqual({ file: null, status: 'dir_unset' });
+        expect(writeCoachingReview('/tmp/review', rec, (f) => writes.push(f), log)).toEqual({ file: '/tmp/review/focus-points-partial.coaching-review.json', status: 'written' });
+        expect(writeCoachingReview('/tmp/review', rec, () => { throw new Error('disk'); }, log)).toEqual({ file: null, status: 'write_failed' });
+        expect(writes).toEqual(['/tmp/review/focus-points-partial.coaching-review.json']);
+        expect(lines).toEqual(['dir_unset', 'dir_unset', 'written', 'write_failed'].map((w) => `[coaching-review] focus-points-partial judgement=complete write=${w}`));
+        // The base (pre-judgement) copy says so.
+        const base = coachingReviewRecord({ suite: 's', release: 'r', fixture: 'f', rubric, input: input('w', 'n'), questions: { hold: 'advisory_pending' }, scores: null, rows: [], stage: 'base' });
+        expect(base).toMatchObject({ judgement: 'pending', phrases: { well: 'w', next: 'n' }, verdicts: [], scored: [] });
+    });
+    it('Sam on 343a8696: the transcript read is bounded and aborted; a stalled, failed or empty read keeps going as unavailable', async () => {
+        const reader = (maybeSingle: (signal: AbortSignal) => PromiseLike<{ data: unknown; error: unknown }>) => {
+            const seen: { signal: AbortSignal | null; filters: string[] } = { signal: null, filters: [] };
+            const admin = { from: (t: string) => ({ select: (c: string) => ({ eq: (a: string, v: string) => ({ eq: (b: string, w: string) => ({
+                abortSignal: (signal: AbortSignal) => { seen.signal = signal; seen.filters = [t, c, `${a}=${v}`, `${b}=${w}`]; return { maybeSingle: () => maybeSingle(signal) }; } }) }) }) }) };
+            return { admin, seen };
+        };
+        const ok = reader(() => Promise.resolve({ data: { transcript: 'we shipped the pilot' }, error: null }));
+        expect(await readTakeTranscript(ok.admin as never, 'sid', 'uid', 50)).toEqual({ transcript: 'we shipped the pilot', status: 'read' });
+        expect(ok.seen.filters).toEqual(['sessions', 'transcript', 'id=sid', 'user_id=uid']);
+        expect(ok.seen.signal?.aborted).toBe(false);
+        const stalled = reader(() => new Promise(() => {}));
+        const t0 = Date.now();
+        expect(await readTakeTranscript(stalled.admin as never, 'sid', 'uid', 30)).toEqual({ transcript: null, status: 'timeout' });
+        expect(Date.now() - t0).toBeLessThan(1_000);
+        expect(stalled.seen.signal?.aborted).toBe(true);
+        // Negative control: the same stalled read without the bound never settles within the window.
+        const unbounded = await Promise.race([new Promise(() => {}).then(() => 'settled'), new Promise((d) => setTimeout(() => d('pending'), 60))]);
+        expect(unbounded).toBe('pending');
+        expect(await readTakeTranscript(reader(() => Promise.resolve({ data: null, error: { code: 'x' } })).admin as never, 's', 'u', 50)).toEqual({ transcript: null, status: 'error' });
+        expect(await readTakeTranscript(reader(() => Promise.reject(new Error('net'))).admin as never, 's', 'u', 50)).toEqual({ transcript: null, status: 'error' });
+        expect(await readTakeTranscript(reader(() => Promise.resolve({ data: { transcript: '  ' }, error: null })).admin as never, 's', 'u', 50)).toEqual({ transcript: null, status: 'empty' });
+        expect(await readTakeTranscript({ from: () => { throw new Error('sync'); } } as never, 's', 'u', 50)).toEqual({ transcript: null, status: 'error' });
+        expect(TRANSCRIPT_READ_MS).toBe(5_000);
+    });
+    it('the workflow uploads only the review files, for 1 day, outside the content-free receipt upload', () => {
+        const wf = readFileSync(path.resolve(__dirname, '../../.github/workflows/rc-gates.yml'), 'utf8');
+        const step = wf.slice(wf.indexOf('- name: Upload coaching review (synthetic fixture, 1 day)'));
+        expect(step.slice(0, 600)).toMatch(/path: \$\{\{ runner\.temp \}\}\/rwt-coaching-review\/\*\.coaching-review\.json\n\s+retention-days: 1\n/);
+        expect(wf).toContain('RWT_COACHING_REVIEW_DIR="$RUNNER_TEMP/rwt-coaching-review"');
+        const receipts = wf.slice(wf.indexOf('- name: Upload RWT receipts (content-free)'), wf.indexOf('- name: Upload coaching review'));
+        expect(receipts).not.toContain('coaching-review');
+    });
+});
+
+describe('J1.b evaluation packet (PO 2026-11-29: "i need the same data for j1.b") — advisory, never a receipt row', () => {
+    const OPEN_MIC = 'Good morning. Today I want to explain a change to how our team schedules work. Um, deadlines live in different places, which makes updates easy to miss. Uh, I propose a shared board showing each task\'s owner and due date. We will pilot it with one team for two weeks. Um, each morning the board will highlight work due soon. You know, that gives us time to ask for help before a deadline passes. Uh, every Friday we will review which reminders helped. Um, success means fewer missed deadlines and less time asking for status. If the pilot works, we will invite a second team. Uh, I will share the results and ask for feedback before expanding. Um, everyone should know what comes next and who can help.';
+    const om = openMicReviewRubricFor('open_mic_tts')!;
+    const pair = { well: 'Your plan to pilot the shared board with one team for two weeks was clear.', next: 'Cut the um and uh fillers before each new point.', transcript: OPEN_MIC };
+    it('grounded pair → advisory PASS with scores; a contradicted or made-up phrase does not pass', () => {
+        const qs = groundingQuestions(pair);
+        expect(qs.map((q) => [q.kind, q.phrase])).toEqual([['contradiction', 'well'], ['contradiction', 'next']]);
+        expect(openMicAdvisoryRows(om, pair, qs, [{ entail: 0, contradict: 0.03 }, { entail: 0, contradict: 0.02 }])[0])
+            .toMatchObject({ step: OPEN_MIC_REVIEW_ROW, verdict: 'PASS', evidence: { groundingWell: 'PASS', groundingNext: 'PASS', scorer: 'served_nli' } });
+        expect(openMicAdvisoryRows(om, pair, qs, [{ entail: 0, contradict: 0.9 }, { entail: 0, contradict: 0.02 }])[0].verdict).toBe('FAIL');
+        const madeUp = { ...pair, well: 'Your colourful slides made the board easy to follow.' };
+        expect(openMicAdvisoryRows(om, madeUp, groundingQuestions(madeUp), [{ entail: 0, contradict: 0.01 }, { entail: 0, contradict: 0.01 }])[0].verdict).toBe('FAIL');
+        const detail = { ...pair, well: 'The board\'s red labels made the schedule clear.' };
+        expect(openMicAdvisoryRows(om, detail, groundingQuestions(detail), [{ entail: 0, contradict: 0.01 }, { entail: 0, contradict: 0.01 }])[0].verdict).toBe('HOLD');
+    });
+    it('lexical-only mode (J1.b, no model step) judges content words and states that contradiction was not scored', () => {
+        const row = openMicAdvisoryRows(om, pair, [], null, 'lexical_only')[0];
+        expect(row).toMatchObject({ verdict: 'PASS', evidence: { scorer: 'lexical_only', contradictionWell: null, contradictionNext: null } });
+        expect(row.detail).toContain('lexical check only; contradiction not scored');
+        expect(openMicAdvisoryRows(om, { ...pair, well: 'The board\'s red labels made the schedule clear.' }, [], null, 'lexical_only')[0].verdict).toBe('HOLD');
+        expect(openMicAdvisoryRows(om, { ...pair, transcript: null }, [], null, 'lexical_only')[0].verdict).toBe('HOLD');
+    });
+    it('no transcript or a scorer HOLD → advisory HOLD, never PASS', () => {
+        const noT = { ...pair, transcript: null };
+        expect(groundingQuestions(noT)).toEqual([]);
+        expect(openMicAdvisoryRows(om, noT, [], null, 'transcript_unavailable')[0].verdict).toBe('HOLD');
+        expect(openMicAdvisoryRows(om, pair, groundingQuestions(pair), null, 'meaning_scorer_timeout')[0]).toMatchObject({ verdict: 'HOLD', evidence: { scorer: 'meaning_scorer_timeout' } });
+        expect(openMicAdvisoryRows(om, { ...pair, next: '' }, [], null)[0]).toMatchObject({ verdict: 'HOLD', evidence: { reason: 'no_phrases' } });
+    });
+    it('provenance comes from the unique terminal exchange: observed model (or unconfirmed), request target, prompt digest, attempts', () => {
+        const ex = (status: number | null, d: Record<string, unknown> | null) => ({ sent: { sessionId: 's', product: 'open_mic', requestId: 'r', attemptId: 'a', clientAttempt: 1, clientReleaseId: null },
+            status, diagnostics: d, suggestions: null, clientMs: 1, at: 1 });
+        const d = { configured_model: 'gemini-4-hydrogen', observed_model: 'gemini-4-hydrogen', prompt_sha256: 'a'.repeat(64), provider_attempts: 2,
+            attempt_1_reason: 'provider_timeout', attempt_1_status: null, attempt_1_ms: 15002, attempt_2_reason: 'none', attempt_2_status: 200, attempt_2_ms: 3064 };
+        const ok = [ex(200, d)];
+        const p = exchangeProvenance(ok as never, takeExchangeEvidence(ok as never));
+        expect(p).toEqual({ requestProduct: 'open_mic', httpStatus: 200, configuredModel: 'gemini-4-hydrogen', observedModel: 'gemini-4-hydrogen',
+            promptSha256: 'a'.repeat(64), attempts: '1 provider_timeout/none/15002ms → 2 none/200/3064ms', answerSource: 'unknown' });
+        // A cache replay is labelled: the observed model generated it originally; no new Gemini call was made.
+        const fresh = [ex(200, { ...d, source: 'fresh' })];
+        expect(exchangeProvenance(fresh as never, takeExchangeEvidence(fresh as never)).answerSource).toBe('fresh');
+        const cached = [ex(200, { ...d, source: 'cache', provider_attempts: 0 })];
+        expect(exchangeProvenance(cached as never, takeExchangeEvidence(cached as never))).toMatchObject({ answerSource: 'cache', observedModel: 'gemini-4-hydrogen' });
+        const odd = [ex(200, { ...d, source: 'evil' })];
+        expect(exchangeProvenance(odd as never, takeExchangeEvidence(odd as never)).answerSource).toBe('unknown');
+        const timedOut = [ex(502, { ...d, observed_model: null, configured_model: 'not a model; drop table' })];
+        expect(exchangeProvenance(timedOut as never, takeExchangeEvidence(timedOut as never))).toMatchObject({ observedModel: null, configuredModel: null });
+        expect(exchangeProvenance([] as never, takeExchangeEvidence([] as never))).toMatchObject({ httpStatus: null, observedModel: null, attempts: 'none reported' });
+    });
+    it('wiring: J1.b captures the first take\'s packet at the coaching row and judges it in finalization; no receipt row is written', () => {
+        const spec = readFileSync(path.resolve(__dirname, '../live/rwt-open-mic-first-session.live.spec.ts'), 'utf8');
+        const capture = spec.indexOf("openMicReview = { well: shownWell, next: shownNext, transcript, transcriptStatus, provenance: exchangeProvenance(takeExchanges, take) };");
+        expect(capture).toBeGreaterThan(spec.indexOf('openMicCoachingRenderedRow(receipt, {'));
+        // Bounded read before; the base packet (input and output) written right after, before any advisory evaluation.
+        expect(spec.lastIndexOf('await readTakeTranscript(admin as never, persistedId, capturedUid);', capture)).toBeGreaterThan(spec.indexOf('openMicCoachingRenderedRow(receipt, {'));
+        expect(spec.indexOf("writeOpenMicReview(openMicReviewRubric, openMicReview, 'base');", capture)).toBeGreaterThan(capture);
+        expect(spec).not.toContain(".select('transcript').eq('id', persistedId)");
+        const stepAt = spec.indexOf("await steps.step('coaching review packet'");
+        expect(stepAt).toBeGreaterThan(spec.indexOf("await steps.step('harness parity counts'"));
+        const step = spec.slice(stepAt, spec.indexOf('}, 5_000);', stepAt));
+        expect(step).toContain("writeOpenMicReview(openMicReviewRubric, review, 'judged');");
+        expect(step).not.toContain('receipt.row(');
+        const writer = spec.slice(spec.indexOf('function writeOpenMicReview('), spec.indexOf('\n}\n', spec.indexOf('function writeOpenMicReview(')));
+        expect(writer).toContain("stage === 'judged' ? openMicAdvisoryRows(rubric, review, [], null, 'lexical_only') : []");
+        expect(writer).toContain('writeCoachingReview(process.env.RWT_COACHING_REVIEW_DIR');
+    });
+    it('wiring: J3.b writes the base packet when the pair is recorded, before the judge step can stall', () => {
+        const focus = readFileSync(path.resolve(__dirname, '../live/helpers/rwtFocusPointsJourney.ts'), 'utf8');
+        const record = focus.slice(focus.indexOf('coaching.coachingJudge = { record: (input) => {'), focus.indexOf('} };', focus.indexOf('coaching.coachingJudge = { record: (input) => {')));
+        expect(record).toContain("questions: { hold: 'advisory_pending' }, scores: null, rows: [], stage: 'base',");
+        expect(record).toContain('writeCoachingReview(process.env.RWT_COACHING_REVIEW_DIR');
+    });
+});

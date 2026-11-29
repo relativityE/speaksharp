@@ -25,9 +25,10 @@ import { RWT_BROWSER_IDENTITY_ARGS } from './rwtBrowserIdentity';
 import { documentTrackerOf } from './rwtDocumentIdentity';
 import {
     coachingAttemptsEvidence, coachingFailureReason, coachingParentVerdict, coachingRequestBindingRow, focusExternalDependentRows, providerStatusFrom, takeExchangeEvidence,
-    isCoachingUnavailableHeadline, type CoachingParentVerdict,
+    isCoachingUnavailableHeadline, successDependentRow, type CoachingParentVerdict,
 } from './coachingExternal';
 import { type SaveHold, SAVE_HOLD_BUFFER_MS, SAVE_MINIMUM_MS, holdThenStop } from './rwtSaveHold';
+import { FOCUS_COACHING_HELPS_ROW, exchangeProvenance, readTakeTranscript, type FocusCoachingJudgeInput } from './rwtCoachingJudge';
 import type { CoachingGenerationTap } from './coachingGenerationTap';
 import type { ActionCaptureAttempt, ActionCaptureOutcome } from './rwtOracles';
 import {
@@ -2561,6 +2562,11 @@ export async function focusCoachingRows(
         generations?: CoachingGenerationTap;
         /** #1258 R4: the set's labels and the rail's final statuses, so the advice can be checked against an open point. */
         openPoints?: { labels: readonly string[]; statuses: readonly (string | null)[] };
+        /**
+         * J3.b (PO 2026-11-29): a fixture with a versioned coaching rubric is judged by the bot, not a named human. The pair
+         * is handed over in memory and the judged rows are written after the timing-sensitive steps.
+         */
+        coachingJudge?: { record(input: FocusCoachingJudgeInput): void };
     },
 ): Promise<SavedCoaching | null> {
     const card = page.getByTestId('ai-suggestions-card');
@@ -2573,7 +2579,8 @@ export async function focusCoachingRows(
     // PM 6173420642 §3: THIS take's own exchange from the request-boundary tap, after a bounded wait for its body. An
     // exchange still unread at the bound is simply absent, so nothing is proved from it.
     // #1474 (Codex r4305107827, Sam 6243698211): read through the tap's own bounded settle; a 5 s cap read early.
-    const take = takeExchangeEvidence(request.generations ? await request.generations.settledForSession(sessionId) : []);
+    const takeExchanges = request.generations ? await request.generations.settledForSession(sessionId) : [];
+    const take = takeExchangeEvidence(takeExchanges);
     // #1258 R3b (run 38308997906 hung 24 min here): read each phrase from the review pair's own test id, bounded. The old
     // heading → div → <p> walk waited without limit when its structure did not resolve. A phrase that is absent reads as
     // '' and the row below FAILs; the rendered-vs-saved check is unchanged.
@@ -2620,8 +2627,14 @@ export async function focusCoachingRows(
             }, // Codex P1 r4277621600: a bounded tri-state read of the shared review-pair nodes — unreadable is never absence.
             visibleCoachingAbsence(await observeCoachingPhrase(card, 'review-what-went-well'), await observeCoachingPhrase(card, 'review-try-next')));
             for (const r of rows) receipt.row(r.step, r.verdict, r.detail, r.evidence);
-            humanObservation(receipt, 'focus_coaching_covers_points', 'Product 2 row 5', 'Focus coaching helps cover the chosen points',
-                'both phrases address covering THESE points (placement, signposting or pace) supported by this speech; no invented miss');
+            if (request.coachingJudge) {
+                // No answer exists to judge: the judged row is "not exercised" under its proved EXTERNAL parent.
+                const judged = successDependentRow(parent, { verdict: 'FAIL', detail: 'no coaching answer' });
+                receipt.row(FOCUS_COACHING_HELPS_ROW, judged.verdict, judged.detail);
+            } else {
+                humanObservation(receipt, 'focus_coaching_covers_points', 'Product 2 row 5', 'Focus coaching helps cover the chosen points',
+                    'both phrases address covering THESE points (placement, signposting or pace) supported by this speech; no invented miss');
+            }
         }
         return null;
     }
@@ -2645,9 +2658,17 @@ export async function focusCoachingRows(
     const openPoint = request.openPoints
         ? openPointReferenceVerdict({ well, next, labels: request.openPoints.labels, statuses: request.openPoints.statuses })
         : { status: 'HOLD' as const, detail: 'the rail\'s final statuses were not supplied' };
-    receipt.row('Focus coaching refers to an open point', openPoint.status, openPoint.detail);
-    humanObservation(receipt, 'focus_coaching_covers_points', 'Product 2 row 5', 'Focus coaching helps cover the chosen points',
-        'both phrases address covering THESE points (placement, signposting or pace) supported by this speech; no invented miss');
+    if (request.coachingJudge && request.openPoints) {
+        // J3.b: both judged rows come from the served-model rubric, written later by the judge (the phrases stay in memory).
+        // The take's saved transcript is the speech each phrase must not contradict (read once, bounded; unreadable = HOLD).
+        const { transcript, status: transcriptStatus } = await readTakeTranscript(admin as never, sessionId, uid);
+        const provenance = exchangeProvenance(takeExchanges, take);
+        request.coachingJudge.record({ well, next, labels: request.openPoints.labels, statuses: request.openPoints.statuses, omission: omission.status, transcript, transcriptStatus, provenance });
+    } else {
+        receipt.row('Focus coaching refers to an open point', openPoint.status, openPoint.detail);
+        humanObservation(receipt, 'focus_coaching_covers_points', 'Product 2 row 5', 'Focus coaching helps cover the chosen points',
+            'both phrases address covering THESE points (placement, signposting or pace) supported by this speech; no invented miss');
+    }
 
     const { data: row, error } = await admin.from('sessions').select('ai_suggestions').eq('id', sessionId).eq('user_id', uid).single();
     if (error) throw new Error(`saved coaching read failed (fail closed): ${error.code ?? 'unknown'}`);

@@ -4,7 +4,7 @@ import { injectAlignedFixtureAudio, playFixtureAudioOnce, readFixturePlaybackSta
  * (`rwt-focus-points-session.live.spec.ts`) and the partial Dev fixture (`rwt-focus-points-partial.live.spec.ts`).
  * Each spec owns its browser (the fake microphone file is a launch option), account, receipt and cleanup.
  */
-import { readdirSync } from 'node:fs';
+import { readdirSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { resolve as resolvePath } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -105,6 +105,7 @@ import { FOCUS_EDIT_CANCEL_ROW, editCancelVerdict, type BriefSnapshot, type Edit
 import { OPEN_MIC_ISOLATION_ROW, openMicIsolationVerdict, type FocusEvidenceSnapshot } from './rwtFocusOpenMicIsolation';
 import { observeActive } from './rwtNumericActive';
 import { FOCUS_PRESENTATION_ROW, FOCUS_SIGN_IN_ROW, focusPresentationRow, focusSignInRow } from './rwtFocusPresentation';
+import { FOCUS_COACHING_HELPS_ROW, JUDGE_STEP_MS, coachingReviewRecord, coachingRubricFor, focusCoachingJudgeRows, judgeFocusCoaching, scoreWithServedMeaningModel, writeCoachingReview, type FocusCoachingJudgeInput } from './rwtCoachingJudge';
 import { FOCUS_SAME_TARGET_ROW, focusSameTargetVerdict, readTargetInPage, type FocusSet, type SessionRow, type TargetRead } from './rwtFocusSameTarget';
 import {
     LEGACY_PHRASE, PROGRESS_FORMULA, REPEAT_METRIC_ROW, pressLinkage, repeatMetricPrerequisites, repeatMetricWordingVerdict,
@@ -270,7 +271,21 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
         product: string | null; status: number | null; requests: number; acceptedVersions: unknown; reason: string | null; reasonRead: Promise<void> | null;
         generations: CoachingGenerationTap;
         openPoints?: { labels: readonly string[]; statuses: readonly (string | null)[] };
+        coachingJudge?: { record(input: FocusCoachingJudgeInput): void };
     } = { product: null, status: null, requests: 0, acceptedVersions: null, reason: null, reasonRead: null, generations };
+    // J3.b (PO 2026-11-29): a fixture with a versioned rubric is judged by the bot from the served meaning model.
+    const coachingRubric = coachingRubricFor(fixtureKey);
+    const judged: { input: FocusCoachingJudgeInput | null; origin: string | null } = { input: null, origin: null };
+    if (coachingRubric) {
+        coaching.coachingJudge = { record: (input) => {
+            judged.input = input; judged.origin = new URL(page.url()).origin;
+            // Sam on 343a8696: the input and output go to the review artifact NOW, before any advisory scoring can stall.
+            writeCoachingReview(process.env.RWT_COACHING_REVIEW_DIR, coachingReviewRecord({
+                suite, release: expectedReleaseSha() || 'unknown', fixture: fixtureKey, rubric: coachingRubric, input,
+                questions: { hold: 'advisory_pending' }, scores: null, rows: [], stage: 'base',
+            }), (file, text) => writeFileSync(file, text, { mode: 0o600 }));
+        } };
+    }
     page.on('request', (request) => {
         if (!request.url().includes('/functions/v1/get-ai-suggestions') || request.method() !== 'POST') return;
         coaching.requests += 1;
@@ -462,6 +477,30 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
             parity.noCloudSttRow(aliveReceipt(receipt, alive));
             parity.startPressRow(aliveReceipt(receipt, alive), startPressBudget);
         });
+        // J3.b: the judged coaching rows, scored in an isolated context with the served model after every timing-sensitive step.
+        if (coachingRubric && judged.input) {
+            const input: FocusCoachingJudgeInput = judged.input;
+            await steps.step('coaching judge (served meaning model)', async (alive) => {
+                const browser = page.context().browser();
+                const origin = judged.origin;
+                const rows = await focusCoachingJudgeRows({
+                    rubric: coachingRubric, input,
+                    score: (questions, signal) => (browser && origin ? scoreWithServedMeaningModel(browser, origin, questions, signal) : Promise.resolve({ hold: 'judge_browser_unavailable' })),
+                    // PO 2026-11-29: the exact judged input and output, to the restricted 1-day review artifact (synthetic fixture only).
+                    onJudged: (judgedRun) => {
+                        writeCoachingReview(process.env.RWT_COACHING_REVIEW_DIR, coachingReviewRecord({
+                            suite, release: expectedReleaseSha() || 'unknown', fixture: fixtureKey, rubric: coachingRubric, input, ...judgedRun,
+                        }), (file, text) => writeFileSync(file, text, { mode: 0o600 }));
+                    },
+                });
+                for (const r of rows) aliveReceipt(receipt, alive).row(r.step, r.verdict, r.detail, r.evidence);
+            }, JUDGE_STEP_MS);
+            if (!receipt.rows.some((r) => r.step === FOCUS_COACHING_HELPS_ROW)) {
+                for (const r of judgeFocusCoaching({ rubric: coachingRubric, input, questions: { hold: 'judge_step_timeout' }, scores: null })) {
+                    receipt.row(r.step, r.verdict, r.detail, r.evidence);
+                }
+            }
+        }
         // probe-save-isolation (catalog AHT-02 / AHT-03), against #1812's helper with Focus's OWN design: two no-save probes, so
         // the helper's all-saved default is never used, and the captured ids are the saved takes in press order.
         await steps.step('probe saves isolated', async (alive) => {

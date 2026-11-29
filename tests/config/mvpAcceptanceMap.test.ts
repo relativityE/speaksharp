@@ -133,7 +133,7 @@ describe('bounded MVP acceptance-map contract', () => {
     // (e17647b1, release run 46257175376) rows; date their prior rows and update the CURRENCY-BLOCK identities.
     // The rest of the retained suffix, including historical evidence and HOLD/acceptance, is unchanged.
     expect(createHash('sha256').update(source.slice(offset)).digest('hex'))
-      .toBe('5beec697a788331306d4a39a0edd1e96e5faac9ba114a7362d0c65c08ce25830');
+      .toBe('eeef8981b060b5ab4e2a71e8b5e4e32c9f2cecbcadf7aaa41bb745c2255d5cbf');
   });
 
   it('preserves ten outcomes, all four stages, inventories and retained source identities', () => {
