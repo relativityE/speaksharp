@@ -178,11 +178,31 @@ jobs:
           supabase secrets set COACHING_MODEL_READINESS_ENABLED=true --project-ref "$SUPABASE_PROJECT_ID"
           echo 'Supabase acknowledged the readiness flag write; app behavior remains unverified.' >> "$GITHUB_STEP_SUMMARY"
 
-  release-frontend:
+  # PO 2026-11-29 ("I do not want any clicks"): frontend-only releases run in their own `production-frontend` environment
+  # with no required reviewer. It may ONLY ever run from main and only this job uses it, so it can never run an Edge or
+  # migration operation (those stay on the reviewed `production-db`). This read-only check fails closed before any upload if
+  # the environment is missing or allows any branch other than main. A machine-checkable approval record is the follow-up.
+  verify-frontend-release-environment:
     needs: [production-policy, validate-release]
     if: ${{ inputs.deploy_production == true && needs.production-policy.outputs.allowed == 'true' && inputs.operation == 'frontend' }}
-    # Reuse the existing protected mutation environment; do not create an unprotected release environment.
-    environment: production-db
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Require the existing main-only frontend release environment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$REPOSITORY/environments/production-frontend" |
+            jq -e '.deployment_branch_policy.custom_branch_policies == true' >/dev/null
+          gh api --paginate --slurp "repos/$REPOSITORY/environments/production-frontend/deployment-branch-policies" |
+            jq -e '[.[].branch_policies[] | [.name, (.type // "branch")]] == [["main", "branch"]]' >/dev/null
+
+  release-frontend:
+    needs: [production-policy, validate-release, verify-frontend-release-environment]
+    if: ${{ inputs.deploy_production == true && needs.production-policy.outputs.allowed == 'true' && inputs.operation == 'frontend' }}
+    environment: production-frontend
     concurrency:
       group: production-database-migrations
       cancel-in-progress: false

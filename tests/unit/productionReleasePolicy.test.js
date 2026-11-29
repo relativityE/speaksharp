@@ -1,6 +1,8 @@
 // @vitest-environment node
 import { describe, it, expect, vi } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { runInNewContext } from 'node:vm';
 import { load } from 'js-yaml';
@@ -261,5 +263,45 @@ describe('scheduled health and release receipts cannot borrow unserved main iden
     });
     it('a valid intent by itself never implies qualification', () => {
         expect(releaseIntent(intent)).toEqual({ allowed: true, state: 'INTENT' });
+    });
+});
+
+describe('PO 2026-11-29: frontend-only releases run in their own main-only environment; nothing else can use it', () => {
+    const dir = new URL('../../.github/workflows/', import.meta.url);
+    const all = readdirSync(dir).filter((f) => f.endsWith('.yml')).map((f) => ({ file: f, wf: load(readFileSync(new URL(f, dir), 'utf8')) }));
+    const envOf = (job) => (typeof job.environment === 'string' ? job.environment : job.environment?.name);
+    const release = all.find(({ file }) => file === 'production-release.yml').wf.jobs;
+
+    it('only release-frontend uses production-frontend; every other production mutation stays on production-db', () => {
+        const users = all.flatMap(({ file, wf }) => Object.entries(wf.jobs ?? {}).filter(([, job]) => envOf(job) === 'production-frontend').map(([name]) => `${file}:${name}`));
+        expect(users).toEqual(['production-release.yml:release-frontend']);
+        // Direct mutation jobs keep the reviewed environment; the Edge/migration releases call reusable workflows whose own jobs
+        // are on production-db (and the rule above proves no job anywhere else uses production-frontend).
+        expect(envOf(release['enable-coaching-readiness'])).toBe('production-db');
+        const reviewed = all.flatMap(({ wf }) => Object.values(wf.jobs ?? {})).filter((job) => envOf(job) === 'production-db').length;
+        expect(reviewed).toBeGreaterThan(3);
+        expect(release['release-frontend'].needs).toEqual(['production-policy', 'validate-release', 'verify-frontend-release-environment']);
+    });
+
+    it('negative control: moving an Edge or migration job onto production-frontend is caught by the same rule', () => {
+        const mutated = all.map(({ file, wf }) => ({ file, wf: structuredClone(wf) }));
+        mutated.find(({ file }) => file === 'production-release.yml').wf.jobs['release-edge'].environment = 'production-frontend';
+        const users = mutated.flatMap(({ file, wf }) => Object.entries(wf.jobs ?? {}).filter(([, job]) => envOf(job) === 'production-frontend').map(([name]) => `${file}:${name}`));
+        expect(users).not.toEqual(['production-release.yml:release-frontend']);
+    });
+
+    it('the environment check fails closed unless production-frontend allows exactly the main branch', () => {
+        const script = release['verify-frontend-release-environment'].steps[0].run;
+        const bin = mkdtempSync(join(tmpdir(), 'gh-double-'));
+        const run = (env, policies) => {
+            writeFileSync(join(bin, 'gh'), `#!/bin/bash\nif [[ "$*" == *deployment-branch-policies* ]]; then echo '${JSON.stringify(policies)}'; else echo '${JSON.stringify(env)}'; fi\n`, { mode: 0o755 });
+            return spawnSync('bash', ['-c', script], { env: { PATH: `${bin}:/usr/bin:/bin`, REPOSITORY: 'relativityE/speaksharp', GH_TOKEN: 'x' }, encoding: 'utf8', timeout: 5000 }).status;
+        };
+        const ok = { deployment_branch_policy: { custom_branch_policies: true, protected_branches: false }, protection_rules: [{ type: 'branch_policy' }] };
+        expect(run(ok, [{ branch_policies: [{ name: 'main', type: 'branch' }] }])).toBe(0);
+        expect(run(ok, [{ branch_policies: [{ name: 'main', type: 'branch' }, { name: 'release/*', type: 'branch' }] }])).not.toBe(0);
+        expect(run(ok, [{ branch_policies: [{ name: 'main', type: 'tag' }] }])).not.toBe(0);
+        expect(run(ok, [{ branch_policies: [] }])).not.toBe(0);
+        expect(run({ deployment_branch_policy: null }, [{ branch_policies: [{ name: 'main', type: 'branch' }] }])).not.toBe(0);
     });
 });
