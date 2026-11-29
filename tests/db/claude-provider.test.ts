@@ -53,7 +53,9 @@ it('Claude provider migration: receipt, pin and one-time grant, fail closed', as
       INSERT INTO public.sessions (id, user_id) VALUES ('${SESSION}', '${USER}');
       INSERT INTO public.ai_suggestion_usage_daily VALUES ('${USER}', '2026-11-29', 2);
       GRANT SELECT, UPDATE ON public.sessions TO service_role; GRANT UPDATE ON public.sessions TO authenticated;
-      GRANT SELECT ON public.user_profiles, public.ai_suggestion_usage_daily TO service_role;`);
+      GRANT SELECT ON public.user_profiles, public.ai_suggestion_usage_daily TO service_role;
+      -- Codex P1 on #2018: the real chain's 20251219150000 grants service_role ALL on every NEW table by default.
+      ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO service_role;`);
     await pg.exec(receipt);
     await pg.exec(migration);
     const one = async <T,>(sql: string, values: unknown[] = []) => (await pg.query<T>(sql, values)).rows[0];
@@ -83,6 +85,14 @@ it('Claude provider migration: receipt, pin and one-time grant, fail closed', as
     await pg.exec('SET ROLE service_role');
     assert.equal((await one<{ model: string }>('SELECT model FROM public.coaching_model_pin'))?.model, 'claude-haiku-5-5');
     await assert.rejects(pg.exec(`UPDATE public.coaching_model_pin SET model = 'claude-sonnet-5-5'`), /permission denied/, 'pin changes are not an Edge capability');
+    // Despite the inherited default privileges, the Edge principal can only READ the pin, grants and ledger.
+    await assert.rejects(pg.exec(`DELETE FROM public.coaching_model_pin`), /permission denied/, 'pin delete');
+    await assert.rejects(pg.exec(`INSERT INTO public.coaching_model_pin (provider, model) VALUES ('anthropic_claude', 'claude-sonnet-5-5')`), /permission denied/, 'pin insert');
+    for (const table of ['provider_spend_grants', 'provider_spend_grant_runs', 'provider_spend_attempts']) {
+      await assert.rejects(pg.exec(`UPDATE public.${table} SET grant_id = grant_id`), /permission denied/, `${table} update`);
+      await assert.rejects(pg.exec(`DELETE FROM public.${table}`), /permission denied/, `${table} delete`);
+      await assert.rejects(pg.exec(`TRUNCATE public.${table}`), /permission denied/, `${table} truncate`);
+    }
     await assert.rejects(pg.exec(`INSERT INTO public.provider_spend_grants (provider, model, max_runs, amount_nano_usd, expires_at) VALUES ('anthropic_claude', 'claude-sonnet-5-5', 2, 1, now() + interval '1 day')`), /permission denied/, 'the Edge cannot grant itself money');
 
     // 3. Spend (Sam on #2018): a reservation names its grant, run and owner; there is no search across grants.

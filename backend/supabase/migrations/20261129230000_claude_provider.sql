@@ -112,7 +112,9 @@ CREATE TABLE IF NOT EXISTS public.coaching_model_pin (
 );
 ALTER TABLE public.coaching_model_pin ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.coaching_model_pin FORCE ROW LEVEL SECURITY;
-REVOKE ALL ON TABLE public.coaching_model_pin FROM PUBLIC, anon, authenticated;
+-- Codex P1 on #2018: revoke the service_role privileges inherited from ALTER DEFAULT PRIVILEGES (20251219150000) too;
+-- the Edge principal may only READ this table (writes are owner-run, separately approved operations or SECURITY DEFINER RPCs).
+REVOKE ALL ON TABLE public.coaching_model_pin FROM PUBLIC, anon, authenticated, service_role;
 GRANT SELECT ON TABLE public.coaching_model_pin TO service_role;
 
 -- ── 3. One-time spend grants and the per-attempt ledger ──────────────────────────────────────────────────────────────────
@@ -131,7 +133,9 @@ CREATE TABLE IF NOT EXISTS public.provider_spend_grants (
 );
 ALTER TABLE public.provider_spend_grants ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.provider_spend_grants FORCE ROW LEVEL SECURITY;
-REVOKE ALL ON TABLE public.provider_spend_grants FROM PUBLIC, anon, authenticated;
+-- Codex P1 on #2018: revoke the service_role privileges inherited from ALTER DEFAULT PRIVILEGES (20251219150000) too;
+-- the Edge principal may only READ this table (writes are owner-run, separately approved operations or SECURITY DEFINER RPCs).
+REVOKE ALL ON TABLE public.provider_spend_grants FROM PUBLIC, anon, authenticated, service_role;
 GRANT SELECT ON TABLE public.provider_spend_grants TO service_role;
 
 -- The runs a grant is bound to: a run (`<GITHUB_RUN_ID>-<attempt>`, the owner's server-issued rwt_evidence_run) is bound to its
@@ -145,7 +149,9 @@ CREATE TABLE IF NOT EXISTS public.provider_spend_grant_runs (
 );
 ALTER TABLE public.provider_spend_grant_runs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.provider_spend_grant_runs FORCE ROW LEVEL SECURITY;
-REVOKE ALL ON TABLE public.provider_spend_grant_runs FROM PUBLIC, anon, authenticated;
+-- Codex P1 on #2018: revoke the service_role privileges inherited from ALTER DEFAULT PRIVILEGES (20251219150000) too;
+-- the Edge principal may only READ this table (writes are owner-run, separately approved operations or SECURITY DEFINER RPCs).
+REVOKE ALL ON TABLE public.provider_spend_grant_runs FROM PUBLIC, anon, authenticated, service_role;
 GRANT SELECT ON TABLE public.provider_spend_grant_runs TO service_role;
 
 CREATE TABLE IF NOT EXISTS public.provider_spend_attempts (
@@ -177,7 +183,9 @@ CREATE TABLE IF NOT EXISTS public.provider_spend_attempts (
 CREATE INDEX IF NOT EXISTS provider_spend_attempts_grant_idx ON public.provider_spend_attempts (grant_id);
 ALTER TABLE public.provider_spend_attempts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.provider_spend_attempts FORCE ROW LEVEL SECURITY;
-REVOKE ALL ON TABLE public.provider_spend_attempts FROM PUBLIC, anon, authenticated;
+-- Codex P1 on #2018: revoke the service_role privileges inherited from ALTER DEFAULT PRIVILEGES (20251219150000) too;
+-- the Edge principal may only READ this table (writes are owner-run, separately approved operations or SECURITY DEFINER RPCs).
+REVOKE ALL ON TABLE public.provider_spend_attempts FROM PUBLIC, anon, authenticated, service_role;
 GRANT SELECT ON TABLE public.provider_spend_attempts TO service_role;
 
 -- What a grant has used: settled attempts at their actual cost, every other attempt at its reserved (worst-case) amount.

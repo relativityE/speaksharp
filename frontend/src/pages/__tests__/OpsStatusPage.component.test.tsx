@@ -390,6 +390,20 @@ it('Claude PR: an unusable pin is named without changing ordinary serving; no pi
   }
 });
 
+it('Codex P2 on #2018: a Reload check result is attributed to the automatic selection it checked, never to the run-scoped pin', async () => {
+  const endpoint = '/admin/ops-status/coaching-model';
+  const state = pinnedLiveState({ provider: 'anthropic_claude', model: 'claude-haiku-5-5' });
+  const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, options) => jsonResponse(url === endpoint
+    ? { state, outcome: options?.method === 'POST' ? 'promoted' : 'not_requested' } : payload) as Response);
+  const { unmount } = render(<OpsStatusPage summaryEndpoint={summaryEndpoint} liveModelEndpoint={endpoint} />, { route: '/admin/ops-status', path: '/admin/ops-status' });
+  try {
+    await screen.findByText('Gemini · Selected model: gemini-4-hydrogen');
+    fireEvent.click(screen.getByRole('button', { name: 'Reload report' }));
+    expect(await screen.findByText('Switched to gemini-4-hydrogen.')).toBeVisible();
+    expect(screen.queryByText(/Switched to claude|Claude · Selected model/)).toBeNull();
+  } finally { unmount(); fetchMock.mockRestore(); }
+});
+
 it('Claude PR control: a live state with an unknown source is refused, never shown as serving', async () => {
   const { unmount, fetchMock } = renderLive(null, 'pin');
   try {

@@ -156,7 +156,7 @@ const FOCUS_PARTIAL=Object.freeze({name:'20261127210000_objective_evidence_parti
 // PR 2 (PO 2026-11-29): service-role-only synthetic review evidence (ON DELETE CASCADE only): reviewed-unrelated inventory.
 const REVIEW_EVIDENCE=Object.freeze({name:'20261129190000_coaching_review_evidence.sql',version:'20261129190000',sha256:'1f213b62440c9124e9a5a99b703bf77b9cd4ed47a16874678a6327029ed3e0c7'});
 // Claude adapter (PO 2026-11-29): receipt provider widened + service-role pin/grant/spend tables: reviewed-unrelated inventory.
-const CLAUDE_PROVIDER=Object.freeze({name:'20261129230000_claude_provider.sql',version:'20261129230000',sha256:'d232d3bf814b4bea99c7233d5384696a191b53bd47454756efdea561a4737f3e'});
+const CLAUDE_PROVIDER=Object.freeze({name:'20261129230000_claude_provider.sql',version:'20261129230000',sha256:'89e0d98a4523716a022967575fdb4f97855152d2cb160cd02be1904effc33cd3'});
 const physical=repositoryPhysical.filter(row=>![WITHHELD.name,START_ABANDONMENT.name,REFUND.name,FEEDBACK_FENCE.name,PAYMENT_WALL.name,PRACTICE_PRIVACY.name,REPEAT_TIP.name,SAVE_JOURNAL_CLEANUP.name,COACHING_READINESS.name,COACHING_CHECKS.name,FOCUS_PARTIAL.name,COMPLETION_QUALIFICATION.name,REVIEW_EVIDENCE.name,CLAUDE_PROVIDER.name].includes(row.name));
 const main = physical.filter(row => ![U1.name, ANALYTICS.name, ...ACCOUNT.map(row=>row.name), FENCE.name, RETENTION.name, BILLING.name].includes(row.name));
 const receiving = [...main, U1].sort((a, b) => a.name.localeCompare(b.name, 'en'));

@@ -73,9 +73,19 @@ test('Claude spend grant: native contention for the last reservation and a racin
         request_count integer NOT NULL, PRIMARY KEY (user_id, usage_date));
       GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;
       GRANT SELECT, UPDATE ON public.sessions TO service_role; GRANT UPDATE ON public.sessions TO authenticated;
-      GRANT SELECT ON public.user_profiles, public.ai_suggestion_usage_daily TO service_role;`);
+      GRANT SELECT ON public.user_profiles, public.ai_suggestion_usage_daily TO service_role;
+      -- The real chain's 20251219150000 default privileges (Codex P1 on #2018): the migration must still leave the Edge read-only.
+      ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO service_role;`);
     sql(readFileSync(RECEIPT, 'utf8'));
     sql(readFileSync(CANDIDATE, 'utf8'));
+
+    await t.test('the Edge principal cannot write the pin, grants or ledger despite inherited default privileges', () => {
+      for (const statement of [`INSERT INTO public.provider_spend_grants (provider, model, max_runs, amount_nano_usd, expires_at) VALUES ('anthropic_claude','claude-sonnet-5-5',2,1,now()+interval '1 day')`,
+        `INSERT INTO public.coaching_model_pin (provider, model) VALUES ('anthropic_claude','claude-haiku-5-5')`,
+        'DELETE FROM public.provider_spend_attempts', 'UPDATE public.provider_spend_grant_runs SET run_id = run_id']) {
+        assert.throws(() => sql(`SET ROLE service_role; ${statement}`), /permission denied/, statement);
+      }
+    });
 
     await t.test('two sessions contend for the final reservation: exactly one reserves; the grant is never over-committed', async () => {
       const grant = newGrant(DOLLAR);
