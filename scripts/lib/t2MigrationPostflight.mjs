@@ -4,7 +4,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync, lstatSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
-import { COACHING_CHECKS_MIGRATION, COACHING_READINESS_MIGRATION, EXACT_MIGRATION_ALLOWLIST, FOCUS_PARTIAL_MIGRATION, resolveExactMigrationConfig } from './exactMigrationGate.mjs';
+import { CLAUDE_PROVIDER_MIGRATION, COACHING_CHECKS_MIGRATION, COACHING_READINESS_MIGRATION, EXACT_MIGRATION_ALLOWLIST, FOCUS_PARTIAL_MIGRATION, resolveExactMigrationConfig, REVIEW_EVIDENCE_MIGRATION } from './exactMigrationGate.mjs';
 import { completionSettlementContract, completionSettlementSnapshotQuery } from './completionSettlementMigrationPostflight.mjs';
 import { C1_VERSIONS, c1Contract, c1CatalogQuery, functionDefinitions } from './c1MigrationPostflight.mjs';
 import { RETIREMENT_CATALOG_DELTA } from './retirementCatalogPins.mjs';
@@ -473,9 +473,28 @@ export function t2ReleaseContract(root, installed, options = {}) {
   if (!['native-replay', 'retained-production'].includes(catalogContext)) {
     throw new Error('T2 release catalog context unknown');
   }
-  const observed = typeof installed === 'string' ? JSON.parse(installed) : installed;
+  const ledgerIn = typeof installed === 'string' ? JSON.parse(installed) : installed;
+  // PO 2026-11-29 (Claude path): the review evidence table (20261129190000) follows Focus partial coverage, and the Claude
+  // provider migration (20261129230000) follows it. Each is admitted only with its predecessor and its exact reviewed bytes.
+  const exactSource = (migration, message) => {
+    const file = join(root, 'backend/supabase/migrations', migration.file);
+    if (!lstatSync(file).isFile() || realpathSync(file) !== file
+      || createHash('sha256').update(readFileSync(file)).digest('hex') !== migration.sha256) throw new Error(message);
+  };
+  const claudeProvider = Array.isArray(ledgerIn) && ledgerIn.at(-1) === CLAUDE_PROVIDER_MIGRATION.version;
+  const beforeClaude = claudeProvider ? ledgerIn.slice(0, -1) : ledgerIn;
+  const reviewEvidence = Array.isArray(beforeClaude) && beforeClaude.at(-1) === REVIEW_EVIDENCE_MIGRATION.version;
+  if (claudeProvider) {
+    if (!reviewEvidence) throw new Error('T2 Claude provider migration source or predecessor mismatch');
+    exactSource(CLAUDE_PROVIDER_MIGRATION, 'T2 Claude provider migration source or predecessor mismatch');
+  }
+  const observed = reviewEvidence ? beforeClaude.slice(0, -1) : beforeClaude;
   // Focus Points partial coverage (20261127210000) sits after the coaching checks on the production ledger.
   const focusPartial = Array.isArray(observed) && observed.at(-1) === FOCUS_PARTIAL_MIGRATION.version;
+  if (reviewEvidence) {
+    if (!focusPartial) throw new Error('T2 review evidence migration source or predecessor mismatch');
+    exactSource(REVIEW_EVIDENCE_MIGRATION, 'T2 review evidence migration source or predecessor mismatch');
+  }
   const beforePartial = focusPartial ? observed.slice(0, -1) : observed;
   const coachingChecks = Array.isArray(beforePartial) && beforePartial.at(-1) === COACHING_CHECKS_MIGRATION.version;
   if (focusPartial) {
@@ -582,7 +601,8 @@ export function t2ReleaseContract(root, installed, options = {}) {
     : stage === 3 ? 'post-128-retirement' : `post-${126 + stage}`;
   // Post-129 the settle family is no longer known-absent: it must be present and exact, with completion OFF/unbound.
   const settlement = settled ? completionSettlementContract(root, 'after', NEXT_RELEASE_SOURCE.version).expectedFunction : null;
-  return { profile, catalogContext, stage, ledger: [...observed], pins, inventory, expected, c1, settlement, ...readiness && { readiness }, ...coachingChecks && { coachingChecks }, ...focusPartial && { focusPartial },
+  return { profile, catalogContext, stage, ledger: [...ledgerIn], pins, inventory, expected, c1, settlement, ...readiness && { readiness }, ...coachingChecks && { coachingChecks }, ...focusPartial && { focusPartial },
+    ...reviewEvidence && { reviewEvidence }, ...claudeProvider && { claudeProvider },
     knownAbsent: { ...NEXT_RELEASE_SOURCE, families: [...absentFamilies, ...(stage < 3 ? RETIREMENT_FUNCTIONS : []),
       ...(stage < 4 ? ABANDONMENT_FUNCTIONS : []), ...(stage < 5 ? FEEDBACK_FENCE_FUNCTIONS : [])],
       tables: [...(stage < 3 ? RETIREMENT_TABLES : []), ...(stage < 4 ? ABANDONMENT_TABLES : []),
@@ -616,12 +636,12 @@ export function assertT2ReleaseSnapshot(contract, rows) {
   // The ledger row is judged first, so another stage's rows (post-129 adds a settlement row) read as a ledger change.
   const ledger = JSON.parse(rows[0]);
   if (JSON.stringify(ledger) !== JSON.stringify(contract.ledger)) throw new Error('T2 release ledger changed');
-  if (rows.length !== 6 + Number(Boolean(contract.settlement)) + Number(Boolean(contract.readiness)) + Number(Boolean(contract.coachingChecks))
-    + Number(Boolean(contract.focusPartial))) throw new Error('incomplete T2 release evidence');
-  const tail = Number(Boolean(contract.focusPartial));
-  if (contract.focusPartial && rows.at(-1) !== 'true') throw new Error('T2 Focus Points partial coverage catalog or ACL mismatch');
-  if (contract.coachingChecks && rows.at(-1 - tail) !== 'true') throw new Error('T2 coaching checks catalog or ACL mismatch');
-  if (contract.readiness && rows.at((contract.coachingChecks ? -2 : -1) - tail) !== 'true') throw new Error('T2 coaching readiness catalog or ACL mismatch');
+  // The coaching chain's catalog rows trail the snapshot in ledger order, one per installed member.
+  const chain = [['readiness', 'T2 coaching readiness catalog or ACL mismatch'], ['coachingChecks', 'T2 coaching checks catalog or ACL mismatch'],
+    ['focusPartial', 'T2 Focus Points partial coverage catalog or ACL mismatch'], ['reviewEvidence', 'T2 review evidence catalog or ACL mismatch'],
+    ['claudeProvider', 'T2 Claude provider catalog or ACL mismatch']].filter(([key]) => contract[key]);
+  if (rows.length !== 6 + Number(Boolean(contract.settlement)) + chain.length) throw new Error('incomplete T2 release evidence');
+  chain.forEach(([, message], index) => { if (rows.at(index - chain.length) !== 'true') throw new Error(message); });
   if (rows[5] !== 'true') throw new Error('T2 release known129 function family must be absent');
   if (contract.settlement) {
     const settlement = JSON.parse(rows[6]);
@@ -707,6 +727,43 @@ export function focusPartialCatalogQuery() {
   ) IS TRUE)::text AS ok;`;
 }
 
+/** 20261129190000: the synthetic-run review evidence table — RLS on, no client access, service-role reader/purge only. */
+export function reviewEvidenceCatalogQuery() {
+  return `SELECT ((
+    1 = (SELECT count(*) FROM pg_class WHERE oid = to_regclass('public.coaching_review_evidence') AND relrowsecurity)
+    AND NOT has_table_privilege('anon', 'public.coaching_review_evidence', 'SELECT')
+    AND NOT has_table_privilege('authenticated', 'public.coaching_review_evidence', 'SELECT')
+    AND NOT has_table_privilege('authenticated', 'public.coaching_review_evidence', 'INSERT')
+    AND has_table_privilege('service_role', 'public.coaching_review_evidence', 'INSERT')
+    AND has_function_privilege('service_role', to_regprocedure('public.read_coaching_review_evidence_v1(uuid,uuid,text)'), 'EXECUTE')
+    AND NOT has_function_privilege('authenticated', to_regprocedure('public.read_coaching_review_evidence_v1(uuid,uuid,text)'), 'EXECUTE')
+    AND NOT has_function_privilege('anon', to_regprocedure('public.purge_expired_coaching_review_evidence_v1()'), 'EXECUTE')
+  ) IS TRUE)::text AS ok;`;
+}
+
+/** 20261129230000: the Claude provider — receipt provider widened, the pin and spend tables READ-ONLY to the service role
+ * (no inherited writes), the reserve/settle/read RPCs service-role only, and the setup owner-only. */
+export function claudeProviderCatalogQuery() {
+  const tables = ['coaching_model_pin', 'provider_spend_grants', 'provider_spend_grant_runs', 'provider_spend_attempts'];
+  const readOnly = tables.map((t) => `1 = (SELECT count(*) FROM pg_class WHERE oid = to_regclass('public.${t}') AND relrowsecurity AND relforcerowsecurity)
+    AND has_table_privilege('service_role', 'public.${t}', 'SELECT')
+    AND NOT has_table_privilege('service_role', 'public.${t}', 'INSERT') AND NOT has_table_privilege('service_role', 'public.${t}', 'UPDATE')
+    AND NOT has_table_privilege('service_role', 'public.${t}', 'DELETE') AND NOT has_table_privilege('service_role', 'public.${t}', 'TRUNCATE')
+    AND NOT has_table_privilege('authenticated', 'public.${t}', 'SELECT') AND NOT has_table_privilege('anon', 'public.${t}', 'SELECT')`).join('\n    AND ');
+  return `SELECT ((
+    ${readOnly}
+    AND position('anthropic_claude' IN (SELECT pg_get_constraintdef(oid) FROM pg_constraint
+      WHERE conrelid = to_regclass('public.ai_suggestion_authority_receipts') AND conname = 'ai_suggestion_authority_receipts_provider_check')) > 0
+    AND has_function_privilege('service_role', to_regprocedure('public.reserve_provider_spend_v1(uuid,uuid,text,text,uuid,text,text,uuid,bigint)'), 'EXECUTE')
+    AND NOT has_function_privilege('authenticated', to_regprocedure('public.reserve_provider_spend_v1(uuid,uuid,text,text,uuid,text,text,uuid,bigint)'), 'EXECUTE')
+    AND has_function_privilege('service_role', to_regprocedure('public.settle_provider_spend_v1(uuid,text,text,integer,integer,integer,integer,bigint)'), 'EXECUTE')
+    AND has_function_privilege('service_role', to_regprocedure('public.read_provider_spend_v1(uuid)'), 'EXECUTE')
+    AND NOT has_function_privilege('service_role', to_regprocedure('public.setup_claude_test_grant_v1(text,text)'), 'EXECUTE')
+    AND NOT has_function_privilege('authenticated', to_regprocedure('public.setup_claude_test_grant_v1(text,text)'), 'EXECUTE')
+    AND NOT has_function_privilege('anon', to_regprocedure('public.setup_claude_test_grant_v1(text,text)'), 'EXECUTE')
+  ) IS TRUE)::text AS ok;`;
+}
+
 export function t2ReleaseSnapshotQuery(contract) {
   return `BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL search_path=public,pg_temp;
 ${t2ReleaseLedgerQuery()}
@@ -719,5 +776,7 @@ ${contract.settlement ? completionSettlementSnapshotQuery() : ''}
 ${contract.readiness ? coachingReadinessCatalogQuery() : ''}
 ${contract.coachingChecks ? coachingChecksCatalogQuery() : ''}
 ${contract.focusPartial ? focusPartialCatalogQuery() : ''}
+${contract.reviewEvidence ? reviewEvidenceCatalogQuery() : ''}
+${contract.claudeProvider ? claudeProviderCatalogQuery() : ''}
 COMMIT;`;
 }

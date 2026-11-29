@@ -10,8 +10,8 @@ import { spawnSync } from 'node:child_process';
 import { assertT2Sources, assertT2Catalog, t2CatalogQuery, T2_VERSIONS, T2_INVENTORY,
   t2ExpectedCatalog, t2DisabledQuery, assertT2Disabled, t2AdmissionQuery, t2LedgerQuery,
   t2ReleaseLedgerQuery, t2ReleaseContract, t2ReleaseSnapshotQuery, assertT2ReleaseSnapshot,
-  t2KnownAbsentQuery, t2EdgeReleaseContract, coachingReadinessCatalogQuery, coachingChecksCatalogQuery, focusPartialCatalogQuery } from '../../scripts/lib/t2MigrationPostflight.mjs';
-import { COACHING_CHECKS_MIGRATION, COACHING_READINESS_MIGRATION, EXACT_MIGRATION_ALLOWLIST, FOCUS_PARTIAL_MIGRATION } from '../../scripts/lib/exactMigrationGate.mjs';
+  t2KnownAbsentQuery, t2EdgeReleaseContract, coachingReadinessCatalogQuery, coachingChecksCatalogQuery, focusPartialCatalogQuery, reviewEvidenceCatalogQuery, claudeProviderCatalogQuery } from '../../scripts/lib/t2MigrationPostflight.mjs';
+import { CLAUDE_PROVIDER_MIGRATION, COACHING_CHECKS_MIGRATION, COACHING_READINESS_MIGRATION, EXACT_MIGRATION_ALLOWLIST, FOCUS_PARTIAL_MIGRATION, REVIEW_EVIDENCE_MIGRATION } from '../../scripts/lib/exactMigrationGate.mjs';
 import { ABANDONMENT_CATALOG_DELTA } from '../../scripts/lib/abandonmentCatalogPins.mjs';
 import { FEEDBACK_FENCE_CATALOG_DELTA } from '../../scripts/lib/feedbackFenceCatalogPins.mjs';
 import { PAYMENT_WALL_T2_CATALOG_DELTA, PRACTICE_PRIVACY_T2_CATALOG_DELTA, PENDING_NATIVE_PIN } from '../../scripts/lib/paymentWallPrivacyT2CatalogPins.mjs';
@@ -996,5 +996,51 @@ it('binds the Focus partial coverage ledger to the coaching-checks predecessor a
     expect(await check()).toBe('true');
     await pg.exec('GRANT EXECUTE ON FUNCTION public.objective_finalize_evidence_v1__unguarded(uuid,jsonb) TO authenticated');
     expect(await check()).toBe('false');
+  } finally { await pg.close(); }
+}, 240_000);
+
+
+it('PO 2026-11-29 Claude path: the review-evidence and Claude-provider ledger follow Focus partial coverage, in order, and prove their closed catalogs', async () => {
+  const before = [...T2_VERSIONS, ...c1Versions, '20261110173548', '20261112133000', '20261114100000',
+    '20261114170000', '20261117105700', '20261119120000', '20261119200000'];
+  const chain = [COACHING_READINESS_MIGRATION.version, COACHING_CHECKS_MIGRATION.version, FOCUS_PARTIAL_MIGRATION.version];
+  const withReview = [...before, ...chain, REVIEW_EVIDENCE_MIGRATION.version];
+  const withClaude = [...withReview, CLAUDE_PROVIDER_MIGRATION.version];
+  const review = t2EdgeReleaseContract(process.cwd(), withReview);
+  expect([review.reviewEvidence, review.claudeProvider, review.focusPartial]).toEqual([true, undefined, true]);
+  const claude = t2EdgeReleaseContract(process.cwd(), withClaude);
+  expect([claude.reviewEvidence, claude.claudeProvider, claude.focusPartial, claude.coachingChecks]).toEqual([true, true, true, true]);
+  expect(claude.ledger).toEqual(withClaude);
+  // Each needs its exact predecessor: never read as some other profile.
+  expect(() => t2EdgeReleaseContract(process.cwd(), [...before, ...chain, CLAUDE_PROVIDER_MIGRATION.version])).toThrow(/Claude provider migration source or predecessor/);
+  expect(() => t2EdgeReleaseContract(process.cwd(), [...before, COACHING_READINESS_MIGRATION.version, COACHING_CHECKS_MIGRATION.version, REVIEW_EVIDENCE_MIGRATION.version])).toThrow(/review evidence migration source or predecessor/);
+  // The chain's catalog rows trail the snapshot in ledger order; each must be true, and the count must match.
+  const rows = (...tail) => [JSON.stringify(withClaude), null, null, 'true', null, 'true', ...tail];
+  expect(() => assertT2ReleaseSnapshot(claude, rows('true', 'true', 'true', 'true', 'false'))).toThrow(/Claude provider catalog/);
+  expect(() => assertT2ReleaseSnapshot(claude, rows('true', 'true', 'true', 'false', 'true'))).toThrow(/review evidence catalog/);
+  expect(() => assertT2ReleaseSnapshot(claude, rows('true', 'true', 'true', 'true'))).toThrow(/incomplete/);
+  // The catalog queries over the full checked-in chain (with the real default privileges): false before, true after, false
+  // once a boundary is broken.
+  const boot = readFileSync('tests/db/trial-read-access-current-chain.integration.test.ts', 'utf8').split('const BOOTSTRAP = `')[1].split('`;')[0];
+  const pg = new PGlite();
+  try {
+    await pg.exec(boot);
+    const files = readdirSync('backend/supabase/migrations').filter(f => /^\d{8,14}_.+\.sql$/.test(f)).sort();
+    const ok = async (query) => (await pg.query(query)).rows[0].ok;
+    let reviewBefore = null, claudeBefore = null;
+    for (const file of files) {
+      if (file === REVIEW_EVIDENCE_MIGRATION.file) reviewBefore = await ok(reviewEvidenceCatalogQuery());
+      if (file === CLAUDE_PROVIDER_MIGRATION.file) claudeBefore = await ok(claudeProviderCatalogQuery());
+      await pg.exec(readFileSync(join('backend/supabase/migrations', file), 'utf8'));
+    }
+    expect([reviewBefore, claudeBefore]).toEqual(['false', 'false']);
+    expect([await ok(reviewEvidenceCatalogQuery()), await ok(claudeProviderCatalogQuery())]).toEqual(['true', 'true']);
+    await pg.exec('GRANT INSERT ON public.provider_spend_grants TO service_role');
+    expect(await ok(claudeProviderCatalogQuery())).toBe('false');
+    await pg.exec('REVOKE INSERT ON public.provider_spend_grants FROM service_role');
+    await pg.exec('GRANT EXECUTE ON FUNCTION public.setup_claude_test_grant_v1(text,text) TO service_role');
+    expect(await ok(claudeProviderCatalogQuery())).toBe('false');
+    await pg.exec('GRANT SELECT ON public.coaching_review_evidence TO authenticated');
+    expect(await ok(reviewEvidenceCatalogQuery())).toBe('false');
   } finally { await pg.close(); }
 }, 240_000);
