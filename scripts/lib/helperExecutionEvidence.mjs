@@ -146,7 +146,7 @@ export const HELPER_CONTRACTS = Object.freeze([{
   callables:['alignTokens','alignTokensPreferringEarlyMatches','findRepetitionLoops','scoreReliabilityCorpus'],
 }, {
   helperFile:'tests/live/helpers/coachingExternal.ts',testFile:'tests/unit/rwtCoachingExternal1258.test.ts',
-  callables:['provenExternalOutcome','isCoachingUnavailableHeadline','gracefulFailures','coachingParentVerdict'],
+  callables:['provenExternalOutcome','isCoachingUnavailableHeadline','gracefulFailures','coachingParentVerdict','providerAttemptsFrom','providerAttemptsSummary','coachingAttemptsEvidence'],
 }, {
   helperFile:'tests/live/helpers/runBinding.ts',testFile:'tests/unit/rwtRunBoundCleanup.test.ts',
   callables:['runBindingState','currentRunBinding','sameRunBinding'],

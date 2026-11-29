@@ -108,6 +108,7 @@ import {
     firstTakeSavedExactlyOnce,
     observeCoachingPhrase,
     visibleCoachingAbsence,
+    openMicCoachingRenderedRow,
 } from './helpers/rwtJourney';
 import { JourneyFeedbackFence } from './helpers/feedbackFence';
 import { currentRunBinding } from './helpers/runBinding';
@@ -780,12 +781,7 @@ test.describe('RWT — Open Mic first session @live', () => {
                     graceful: { savedTakeProven: firstSave?.proven ?? false, reviewState: state, ...ui, requestBoundToSession: take.unique },
                 });
                 coachingParentOutcome = coachingParent;
-                receipt.row('coaching rendered', coachingParent.verdict, coachingParent.detail,
-                    { reviewState: state, httpStatus: coaching.status, failureReason: coaching.reason, providerStatus: take.evidence.providerStatus,
-                        takeExchangeUnique: take.unique, externalOutcome: coachingParent.external, unavailableShown: rendered ? null : ui.unavailableShown,
-                        savedTakeProven: rendered ? null : firstSave?.proven ?? false,
-                        accountCompletedSessions: firstSave?.accountCompletedSessions ?? null, thisTakeCompleted: firstSave?.thisTakeCompleted ?? null,
-                        retryEnabled: rendered ? null : ui.retryEnabled, stopToCoachingMs: coachingMs });
+                openMicCoachingRenderedRow(receipt, { state, coaching, take, parent: coachingParent, rendered, ui, firstSave, coachingMs });
                 // PM 6171519534 §4: request provenance is its own row on every path — never waived by an external outcome.
                 const binding = coachingRequestBindingRow(generations, persistedId);
                 receipt.row('coaching request bound to this take', binding.verdict, binding.detail, { requestBoundToSession: binding.bound });

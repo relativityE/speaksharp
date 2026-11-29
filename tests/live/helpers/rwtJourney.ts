@@ -24,8 +24,8 @@ import { COACHING_DEPENDENT_ANALYTICS_ROWS, guardReceiptOutput, humanWorksheet, 
 import { RWT_BROWSER_IDENTITY_ARGS } from './rwtBrowserIdentity';
 import { documentTrackerOf } from './rwtDocumentIdentity';
 import {
-    coachingFailureReason, coachingParentVerdict, coachingRequestBindingRow, focusExternalDependentRows, providerStatusFrom, takeExchangeEvidence,
-    isCoachingUnavailableHeadline,
+    coachingAttemptsEvidence, coachingFailureReason, coachingParentVerdict, coachingRequestBindingRow, focusExternalDependentRows, providerStatusFrom, takeExchangeEvidence,
+    isCoachingUnavailableHeadline, type CoachingParentVerdict,
 } from './coachingExternal';
 import { type SaveHold, SAVE_HOLD_BUFFER_MS, SAVE_MINIMUM_MS, holdThenStop } from './rwtSaveHold';
 import type { CoachingGenerationTap } from './coachingGenerationTap';
@@ -2525,6 +2525,30 @@ export async function firstTakeSavedExactlyOnce(admin: SupabaseClient, uid: stri
     return { proven: accountCompletedSessions === 1 && thisTakeCompleted === true, accountCompletedSessions, thisTakeCompleted };
 }
 
+/**
+ * J1.b (Open Mic first session) — the "coaching rendered" row exactly as the spec writes it, after the reason settle, the
+ * take's exchange read, the save re-read and the parent verdict. Here so the real receipt writer runs offline.
+ */
+export function openMicCoachingRenderedRow(receipt: Pick<RwtReceipt, 'row'>, a: {
+    state: string | null;
+    coaching: { status: number | null; reason: string | null };
+    take: ReturnType<typeof takeExchangeEvidence>;
+    parent: CoachingParentVerdict;
+    rendered: boolean;
+    ui: { unavailableShown: boolean; retryEnabled: boolean };
+    firstSave: { proven: boolean; accountCompletedSessions: number | null; thisTakeCompleted: boolean | null } | null;
+    coachingMs: number;
+}): void {
+    const { state, coaching, take, parent, rendered, ui, firstSave } = a;
+    receipt.row('coaching rendered', parent.verdict, parent.detail,
+        { reviewState: state, httpStatus: coaching.status, failureReason: coaching.reason, providerStatus: take.evidence.providerStatus,
+            ...coachingAttemptsEvidence(take.evidence),
+            takeExchangeUnique: take.unique, externalOutcome: parent.external, unavailableShown: rendered ? null : ui.unavailableShown,
+            savedTakeProven: rendered ? null : firstSave?.proven ?? false,
+            accountCompletedSessions: firstSave?.accountCompletedSessions ?? null, thisTakeCompleted: firstSave?.thisTakeCompleted ?? null,
+            retryEnabled: rendered ? null : ui.retryEnabled, stopToCoachingMs: a.coachingMs });
+}
+
 export async function focusCoachingRows(
     page: Page,
     receipt: RwtReceipt,
@@ -2571,7 +2595,7 @@ export async function focusCoachingRows(
     receipt.row('Focus coaching rendered', parent.verdict,
         two ? 'two coaching phrases rendered after Stop without any click' : parent.detail,
         { reviewState: state, httpStatus: take.unique ? take.evidence.httpStatus : request.status, failureReason: take.unique ? take.evidence.reason : request.reason ?? null,
-            providerStatus: take.evidence.providerStatus, externalOutcome: parent.external, savedTakeProven: two ? null : savedTakeProven,
+            providerStatus: take.evidence.providerStatus, ...coachingAttemptsEvidence(take.evidence), externalOutcome: parent.external, savedTakeProven: two ? null : savedTakeProven,
             accountCompletedSessions: firstSave?.accountCompletedSessions ?? null, thisTakeCompleted: firstSave?.thisTakeCompleted ?? null,
             unavailableShown: two ? null : ui.unavailableShown, retryEnabled: two ? null : ui.retryEnabled, takeExchangeUnique: take.unique });
     // J3 `coaching_fallback_shown` (Elon, Sam 2026-11-21): its own row, read only, never pressed, and never a reason to pass the
