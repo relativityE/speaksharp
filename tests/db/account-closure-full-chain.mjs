@@ -20,7 +20,6 @@ import { T2_INVENTORY, T2_VERSIONS, t2CatalogQuery, t2ExpectedCatalog, assertT2C
 import { retirementContract, retirementSnapshotQuery, assertRetirementSnapshot } from '../../scripts/lib/retirementMigrationPostflight.mjs';
 import { saveJournalCleanupContract, saveJournalCleanupSnapshotQuery, assertSaveJournalCleanupSnapshot } from '../../scripts/lib/saveJournalCleanupMigrationPostflight.mjs';
 import { completionSettlementContract, completionSettlementSnapshotQuery, assertCompletionSettlementSnapshot } from '../../scripts/lib/completionSettlementMigrationPostflight.mjs';
-import { PENDING_NATIVE_PIN } from '../../scripts/lib/paymentWallPrivacyT2CatalogPins.mjs';
 
 // Installed successor evidence is separate from every historical replay. The
 // operational pre/post verifier is used unchanged, including its before receipt.
@@ -151,13 +150,13 @@ function observeSuccessorReleaseCatalog({ sql, root, apply, retain, from, to, mu
 // (the three coverage readers, and the completion step that consumes coverage) and adds coverage.consumed_at, so the post-129
 // T2 inventory changes in EXACTLY these keys, to exactly these native digests. Every other observed object and every other
 // snapshot row must stay identical. The grant/revoke functions and the grants table are outside the T2 inventory (no addition
-// is observed). A pending pin retains its native observation and still fails.
+// is observed). Pinned from the first native PG 17.6.1.155 observation (proof run 46208450192, head a7401f73), never regenerated.
 export const QUALIFICATION_T2_CHANGES = Object.freeze({
-  'function:public._account_completion_lock_v1(uuid, uuid, uuid, text)': PENDING_NATIVE_PIN,
-  'function:public.claim_account_pending_completion_v1(uuid, uuid, text)': PENDING_NATIVE_PIN,
-  'function:public.complete_account_pending_completion_v1(uuid, uuid, uuid, text)': PENDING_NATIVE_PIN,
-  'function:public.read_account_completion_status_v1(uuid, text, text)': PENDING_NATIVE_PIN,
-  'table:public.account_completion_coverage': PENDING_NATIVE_PIN,
+  'function:public._account_completion_lock_v1(uuid, uuid, uuid, text)': '70dc0c952eee25da39081398f5143fa1',
+  'function:public.claim_account_pending_completion_v1(uuid, uuid, text)': 'e0de0bea761070b0df583f482c373b3d',
+  'function:public.complete_account_pending_completion_v1(uuid, uuid, uuid, text)': 'bfd9d457ef1df3c50e5b99683a837633',
+  'function:public.read_account_completion_status_v1(uuid, text, text)': '3e955172737569c4462b1ebf7ad91bf9',
+  'table:public.account_completion_coverage': '7c943c0c87791c3d87aa8d9851c5aba6',
 });
 /** The post-129 snapshot after 20261128220000, judged against the predecessor contract plus the exact change map. */
 export function assertQualificationDrift(previous, before, after, changes = QUALIFICATION_T2_CHANGES) {
