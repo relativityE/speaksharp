@@ -16,9 +16,9 @@ const reviewedConsumers = Object.freeze({
   },
   'tests/live/rwt-focus-points-partial.live.spec.ts': {
     'tests/live/rwt-focus-points-partial.live.spec.ts': 'dc642302c7e3e846506cf49d585673eaa6e123615e2f5c494bf336d5df8fa18e',
-    'tests/live/helpers/rwtFocusPointsJourney.ts': '0ad63b9642cdad4d9898f412da1da81f44673d0226d7404fb1bda3a6d0340999',
+    'tests/live/helpers/rwtFocusPointsJourney.ts': '55f7fa1a54c7726b33d6af26487d59f94d8bbe55b88c3ed5514216f0d59f41bc',
     'tests/live/helpers/rwtSingleCoachingProof.ts': '2c2c73949404bf1a5a27d1b323cb419e0cbdca035ce594475ae8eb5f0e10a0e9',
-    'tests/live/helpers/rwtSavedTakeCoaching.ts': 'c7ac4d8899923e29c5795ec9d902b03e5e11a91f7cd78171041525c776d1d97a',
+    'tests/live/helpers/rwtSavedTakeCoaching.ts': '7c7ac48847b1b2c19a0ce193b15dd11af98162c6466f16c3061ead6d44f4870e',
   },
 });
 export function verifyOneCoachingConsumers(spec, read = readFileSync, profiles = reviewedConsumers) {
