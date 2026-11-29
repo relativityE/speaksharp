@@ -568,6 +568,15 @@ const coachingOneRequestProofProfiles=coachingFocusOmissionGuardProfiles.map(ite
     [coachingTest]:'6b80552ff901061d1b449e0fb0e460b5cc35d5430ec88a5b8f1a69ca7f38f6e8',
   },
 }));
+// PO 2026-11-29: a failed request with the selected model's 503 asks for an immediate readiness re-check (bounded, once per
+// spacing). Pins the changed handler, its test and the selection store; native permissions and every other input unchanged.
+const coachingRecheckProfiles=coachingOneRequestProofProfiles.map(item=>({
+  id:item.id,files:{...item.files,
+    'backend/supabase/functions/get-ai-suggestions/index.ts':'0c38173a6ca303d3ae4692f2163e667e34f15f46ffe647cf4c90a10ea966bb37',
+    [coachingTest]:'995f4f7d73880bec2268eeb0b63ce87108efcafc363e6eb8c6af63f9b2650045',
+    'backend/supabase/functions/get-ai-suggestions/modelReadinessStore.ts':'eecf13c77f497ba6213fcaaf8df757c0e25aa3cc888ff037eadd650cee22fbbe',
+  },
+}));
 export function nativeDenoPolicy(file) {
   const billing=isBillingDenoTest(file);
   return {schemaVersion:1,testFile:file,environment:{names:file===coachingTest?['GEMINI_API_KEY']:file===checkoutTest?['STRIPE_SECRET_KEY']:[],
@@ -578,7 +587,7 @@ export function nativeDenoPolicy(file) {
 }
 export function validateSyntheticSource(root,file) {
   if(file!==coachingTest)return null;
-  const profile=[...coachingProfiles,...coachingEfficacyProfiles,...coachingBackoffProfiles,...coachingNeverBlocksProfiles,...coachingTimeoutFallbackProfiles,...coachingFocusOmissionGuardProfiles,...coachingOneRequestProofProfiles].find(candidate=>{
+  const profile=[...coachingProfiles,...coachingEfficacyProfiles,...coachingBackoffProfiles,...coachingNeverBlocksProfiles,...coachingTimeoutFallbackProfiles,...coachingFocusOmissionGuardProfiles,...coachingOneRequestProofProfiles,...coachingRecheckProfiles].find(candidate=>{
     try{return Object.entries(candidate.files).every(([entry,digest])=>hash(fs.readFileSync(regular(root,entry)))===digest);}
     catch{return false;}
   });
