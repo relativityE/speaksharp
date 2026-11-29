@@ -1,0 +1,795 @@
+{
+  "open_mic_ok": {
+    "status": 200,
+    "body": {
+      "suggestions": {
+        "version": "gemini_coaching_v1",
+        "what_worked": "Risk-first opening clarified the launch decision.",
+        "what_to_try_next": "Move the support bottleneck later."
+      },
+      "diagnostics": {
+        "schema_version": "coaching_diagnostic_v1",
+        "client_attempt": null,
+        "phase": "complete",
+        "outcome": "success",
+        "reason": "none",
+        "status": 200,
+        "provider_status": 200,
+        "provider": "google_gemini",
+        "configured_model": "gemini-3.6-flash",
+        "observed_model": "gemini-3.6-flash",
+        "source": "fresh",
+        "provider_attempts": 1,
+        "retry_count": 0,
+        "prompt_sha256": "700253b4a48042083b3b299abaac56efba04306045a069de5544588be435928f",
+        "product": "open_mic",
+        "has_session": false,
+        "client_release_id": null,
+        "provider_error_status": null,
+        "provider_error_reason": null,
+        "provider_finish_reason": "STOP",
+        "provider_block_reason": null,
+        "provider_prompt_tokens": 120,
+        "provider_output_tokens": 30,
+        "provider_thinking_tokens": 5,
+        "provider_total_tokens": 155,
+        "attempt_1_reason": "none",
+        "attempt_1_status": 200,
+        "attempt_2_reason": null,
+        "attempt_2_status": null,
+        "attempt_3_reason": null,
+        "attempt_3_status": null,
+        "provider_wait_ms_total": 0,
+        "retry_after_present": false,
+        "retry_after_malformed": false,
+        "retry_after_s": null,
+        "stopped_over_budget": false,
+        "session_binding_sha256": "7c7cbd2ddccb81e92edef0a9544eefdb6f188bd0546d41a324a5571a06d2893c"
+      }
+    },
+    "wire": [
+      {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent?key=<KEY>",
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ]
+        ],
+        "redirect": null,
+        "body": "{\"contents\":[{\"parts\":[{\"text\":\"\\n      You are an expert public speaking coach. Analyze the following speech transcript and metrics as if the user wants practical coaching they can use in the next practice session.\\n      Go beyond delivery metrics. Evaluate the speech content's logical structure, vocabulary variety, sentence variety, transitions, specificity, and audience impact in addition to the delivery signals provided below.\\n\\n      Coaching rules:\\n      - Be specific and evidence-based. Reference short phrases or patterns from the transcript when useful.\\n      - Do not invent facts, audience context, or performance details not present in the transcript or metrics.\\n      - Prefer concrete rewrites, next-step drills, or \\\"try saying...\\\" examples over generic encouragement.\\n      - If the transcript is too short for a category, say what additional evidence would make that category measurable.\\n      - LENGTH: \\\"what_worked\\\" is ONE short phrase and \\\"what_to_try_next\\\" is ONE short phrase — about 8-10 words each,\\n        one idea per phrase. \\\"what_to_try_next\\\" is one concrete thing the speaker can try on the very next take.\\n        Ground both in this transcript and the evidence provided below — never generic encouragement. Do not restate a number (\\\"your pace was 148 words per minute\\\"); say what to do.\\n\\n      Transcript:\\n      \\\"First, we should delay the launch because support has no weekend coverage.\\\"\\n      \\n      Delivery signals:\\n      - Words Per Minute (WPM): 0\\n      - Filler Words: {\\\"um\\\":{\\\"count\\\":0}}\\n    \\n\\n      Return exactly one JSON object and no surrounding prose or markdown:\\n      {\\n        \\\"version\\\": \\\"gemini_coaching_v1\\\",\\n        \\\"what_worked\\\": \\\"One specific thing that worked, in about ten words.\\\",\\n        \\\"what_to_try_next\\\": \\\"One concrete step to try on your next take.\\\"\\n      }\\n      Do not add keys. Metric recital or reusable generic advice is invalid.\\n    \"}]}],\"generationConfig\":{\"thinkingConfig\":{\"thinkingLevel\":\"low\"},\"responseMimeType\":\"application/json\",\"responseSchema\":{\"type\":\"OBJECT\",\"properties\":{\"version\":{\"type\":\"STRING\",\"enum\":[\"gemini_coaching_v1\"]},\"what_worked\":{\"type\":\"STRING\",\"minLength\":1,\"maxLength\":240,\"pattern\":\".*\\\\S.*\"},\"what_to_try_next\":{\"type\":\"STRING\",\"minLength\":1,\"maxLength\":240,\"pattern\":\".*\\\\S.*\"}},\"required\":[\"version\",\"what_worked\",\"what_to_try_next\"]}}}"
+      }
+    ],
+    "persisted": {
+      "ai_suggestions": {
+        "version": "gemini_coaching_v1",
+        "what_worked": "Risk-first opening clarified the launch decision.",
+        "what_to_try_next": "Move the support bottleneck later."
+      }
+    },
+    "quotaCount": 1,
+    "authorityArgs": {
+      "p_provider_settled": true,
+      "p_choice_revision": 1,
+      "p_session_id": "session-a",
+      "p_user_id": "pro-user",
+      "p_suggestions": {
+        "version": "gemini_coaching_v1",
+        "what_worked": "Risk-first opening clarified the launch decision.",
+        "what_to_try_next": "Move the support bottleneck later."
+      },
+      "p_provider": "google_gemini",
+      "p_model": "gemini-3.6-flash",
+      "p_quota_scope": "user_utc_day",
+      "p_quota_utc_date": "2026-11-29",
+      "p_quota_limit": 20,
+      "p_quota_request_number": 1
+    },
+    "selection": []
+  },
+  "focus_ok": {
+    "status": 200,
+    "body": {
+      "suggestions": {
+        "version": "gemini_coaching_focus_v1",
+        "what_worked": "Risk-first opening clarified the launch decision.",
+        "what_to_try_next": "Move the support bottleneck later."
+      },
+      "diagnostics": {
+        "schema_version": "coaching_diagnostic_v1",
+        "client_attempt": null,
+        "phase": "complete",
+        "outcome": "success",
+        "reason": "none",
+        "status": 200,
+        "provider_status": 200,
+        "provider": "google_gemini",
+        "configured_model": "gemini-3.6-flash",
+        "observed_model": "gemini-3.6-flash",
+        "source": "fresh",
+        "provider_attempts": 1,
+        "retry_count": 0,
+        "prompt_sha256": "f750eb448597aa743876c63a0a672e20778a40c7fa98dc09aa4118e7015ae3fc",
+        "product": "focus_points",
+        "has_session": false,
+        "client_release_id": null,
+        "provider_error_status": null,
+        "provider_error_reason": null,
+        "provider_finish_reason": null,
+        "provider_block_reason": null,
+        "provider_prompt_tokens": null,
+        "provider_output_tokens": null,
+        "provider_thinking_tokens": null,
+        "provider_total_tokens": null,
+        "attempt_1_reason": "none",
+        "attempt_1_status": 200,
+        "attempt_2_reason": null,
+        "attempt_2_status": null,
+        "attempt_3_reason": null,
+        "attempt_3_status": null,
+        "provider_wait_ms_total": 0,
+        "retry_after_present": false,
+        "retry_after_malformed": false,
+        "retry_after_s": null,
+        "stopped_over_budget": false,
+        "session_binding_sha256": "7c7cbd2ddccb81e92edef0a9544eefdb6f188bd0546d41a324a5571a06d2893c"
+      }
+    },
+    "wire": [
+      {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent?key=<KEY>",
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ]
+        ],
+        "redirect": null,
+        "body": "{\"contents\":[{\"parts\":[{\"text\":\"\\n      You are an expert public speaking coach. Analyze the following speech transcript and metrics as if the user wants practical coaching they can use in the next practice session.\\n      Go beyond delivery metrics. Evaluate the speech content's logical structure, vocabulary variety, sentence variety, transitions, specificity, and audience impact in addition to the delivery signals provided below.\\n\\n      Coaching rules:\\n      - Be specific and evidence-based. Reference short phrases or patterns from the transcript when useful.\\n      - Do not invent facts, audience context, or performance details not present in the transcript or metrics.\\n      - Prefer concrete rewrites, next-step drills, or \\\"try saying...\\\" examples over generic encouragement.\\n      - If the transcript is too short for a category, say what additional evidence would make that category measurable.\\n      - LENGTH: \\\"what_worked\\\" is ONE short phrase and \\\"what_to_try_next\\\" is ONE short phrase — about 8-10 words each,\\n        one idea per phrase. \\\"what_to_try_next\\\" is one concrete thing the speaker can try on the very next take.\\n        Ground both in this transcript and the evidence provided below — never generic encouragement. Do not restate a number (\\\"your pace was 148 words per minute\\\"); say what to do.\\n\\n      Transcript:\\n      \\\"First, we should delay the launch because support has no weekend coverage.\\\"\\n      \\n      Delivery signals: none material for this take - coach from the Focus Points results.\\n    \\n      Focus Points session. The speaker chose these points to cover, in this order, for the topic \\\"A better weekly team handoff\\\". A keyword matcher checked the transcript for each:\\n      1. \\\"Updates get lost across scattered tools.\\\": detected at 0:05\\n      2. \\\"A shared board assigns an owner and deadline.\\\": detected at 1:04\\n      3. \\\"Pilot the board with one team for two weeks.\\\": not yet clearly detected by the keyword matcher (the speaker may have said it in other words)\\n\\n      Focus Points coaching rules:\\n      - Both phrases must help the speaker make THESE chosen points clear in the next run: which point to open with, introduce or signpost, where it belongs, or pacing between points, when this transcript and these results support it.\\n      - \\\"Not yet clearly detected\\\" is only what the matcher found; it is not evidence the speaker left the point out. Never say a point was missed, skipped, forgotten, omitted, overlooked, left out, not mentioned, not covered or never reached, and never call a point missing. For such a point, suggest how to make it clearer or more prominent next time: name it plainly, signpost it, place it earlier, or give it its own pause.\\n\\n\\n      Return exactly one JSON object and no surrounding prose or markdown:\\n      {\\n        \\\"version\\\": \\\"gemini_coaching_v1\\\",\\n        \\\"what_worked\\\": \\\"One specific thing that worked, in about ten words.\\\",\\n        \\\"what_to_try_next\\\": \\\"One concrete step to try on your next take.\\\"\\n      }\\n      Do not add keys. Metric recital or reusable generic advice is invalid.\\n    \"}]}],\"generationConfig\":{\"thinkingConfig\":{\"thinkingLevel\":\"low\"},\"responseMimeType\":\"application/json\",\"responseSchema\":{\"type\":\"OBJECT\",\"properties\":{\"version\":{\"type\":\"STRING\",\"enum\":[\"gemini_coaching_v1\"]},\"what_worked\":{\"type\":\"STRING\",\"minLength\":1,\"maxLength\":240,\"pattern\":\".*\\\\S.*\"},\"what_to_try_next\":{\"type\":\"STRING\",\"minLength\":1,\"maxLength\":240,\"pattern\":\".*\\\\S.*\"}},\"required\":[\"version\",\"what_worked\",\"what_to_try_next\"]}}}"
+      }
+    ],
+    "persisted": {
+      "ai_suggestions": {
+        "version": "gemini_coaching_focus_v1",
+        "what_worked": "Risk-first opening clarified the launch decision.",
+        "what_to_try_next": "Move the support bottleneck later."
+      }
+    },
+    "quotaCount": 1,
+    "authorityArgs": {
+      "p_provider_settled": true,
+      "p_choice_revision": 1,
+      "p_session_id": "session-a",
+      "p_user_id": "pro-user",
+      "p_suggestions": {
+        "version": "gemini_coaching_focus_v1",
+        "what_worked": "Risk-first opening clarified the launch decision.",
+        "what_to_try_next": "Move the support bottleneck later."
+      },
+      "p_provider": "google_gemini",
+      "p_model": "gemini-3.6-flash",
+      "p_quota_scope": "user_utc_day",
+      "p_quota_utc_date": "2026-11-29",
+      "p_quota_limit": 20,
+      "p_quota_request_number": 1
+    },
+    "selection": []
+  },
+  "retry_503_then_200": {
+    "status": 200,
+    "body": {
+      "suggestions": {
+        "version": "gemini_coaching_v1",
+        "what_worked": "Risk-first opening clarified the launch decision.",
+        "what_to_try_next": "Move the support bottleneck later."
+      },
+      "diagnostics": {
+        "schema_version": "coaching_diagnostic_v1",
+        "client_attempt": null,
+        "phase": "complete",
+        "outcome": "success",
+        "reason": "none",
+        "status": 200,
+        "provider_status": 200,
+        "provider": "google_gemini",
+        "configured_model": "gemini-3.6-flash",
+        "observed_model": "gemini-3.6-flash",
+        "source": "fresh",
+        "provider_attempts": 2,
+        "retry_count": 1,
+        "prompt_sha256": "700253b4a48042083b3b299abaac56efba04306045a069de5544588be435928f",
+        "product": "open_mic",
+        "has_session": false,
+        "client_release_id": null,
+        "provider_error_status": null,
+        "provider_error_reason": null,
+        "provider_finish_reason": null,
+        "provider_block_reason": null,
+        "provider_prompt_tokens": null,
+        "provider_output_tokens": null,
+        "provider_thinking_tokens": null,
+        "provider_total_tokens": null,
+        "attempt_1_reason": "provider_http_5xx",
+        "attempt_1_status": 503,
+        "attempt_2_reason": "none",
+        "attempt_2_status": 200,
+        "attempt_3_reason": null,
+        "attempt_3_status": null,
+        "provider_wait_ms_total": 1000,
+        "retry_after_present": true,
+        "retry_after_malformed": false,
+        "retry_after_s": 1,
+        "stopped_over_budget": false,
+        "session_binding_sha256": "7c7cbd2ddccb81e92edef0a9544eefdb6f188bd0546d41a324a5571a06d2893c"
+      }
+    },
+    "wire": [
+      {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent?key=<KEY>",
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ]
+        ],
+        "redirect": null,
+        "body": "{\"contents\":[{\"parts\":[{\"text\":\"\\n      You are an expert public speaking coach. Analyze the following speech transcript and metrics as if the user wants practical coaching they can use in the next practice session.\\n      Go beyond delivery metrics. Evaluate the speech content's logical structure, vocabulary variety, sentence variety, transitions, specificity, and audience impact in addition to the delivery signals provided below.\\n\\n      Coaching rules:\\n      - Be specific and evidence-based. Reference short phrases or patterns from the transcript when useful.\\n      - Do not invent facts, audience context, or performance details not present in the transcript or metrics.\\n      - Prefer concrete rewrites, next-step drills, or \\\"try saying...\\\" examples over generic encouragement.\\n      - If the transcript is too short for a category, say what additional evidence would make that category measurable.\\n      - LENGTH: \\\"what_worked\\\" is ONE short phrase and \\\"what_to_try_next\\\" is ONE short phrase — about 8-10 words each,\\n        one idea per phrase. \\\"what_to_try_next\\\" is one concrete thing the speaker can try on the very next take.\\n        Ground both in this transcript and the evidence provided below — never generic encouragement. Do not restate a number (\\\"your pace was 148 words per minute\\\"); say what to do.\\n\\n      Transcript:\\n      \\\"First, we should delay the launch because support has no weekend coverage.\\\"\\n      \\n      Delivery signals:\\n      - Words Per Minute (WPM): 0\\n      - Filler Words: {\\\"um\\\":{\\\"count\\\":0}}\\n    \\n\\n      Return exactly one JSON object and no surrounding prose or markdown:\\n      {\\n        \\\"version\\\": \\\"gemini_coaching_v1\\\",\\n        \\\"what_worked\\\": \\\"One specific thing that worked, in about ten words.\\\",\\n        \\\"what_to_try_next\\\": \\\"One concrete step to try on your next take.\\\"\\n      }\\n      Do not add keys. Metric recital or reusable generic advice is invalid.\\n    \"}]}],\"generationConfig\":{\"thinkingConfig\":{\"thinkingLevel\":\"low\"},\"responseMimeType\":\"application/json\",\"responseSchema\":{\"type\":\"OBJECT\",\"properties\":{\"version\":{\"type\":\"STRING\",\"enum\":[\"gemini_coaching_v1\"]},\"what_worked\":{\"type\":\"STRING\",\"minLength\":1,\"maxLength\":240,\"pattern\":\".*\\\\S.*\"},\"what_to_try_next\":{\"type\":\"STRING\",\"minLength\":1,\"maxLength\":240,\"pattern\":\".*\\\\S.*\"}},\"required\":[\"version\",\"what_worked\",\"what_to_try_next\"]}}}"
+      },
+      {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent?key=<KEY>",
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ]
+        ],
+        "redirect": null,
+        "body": "{\"contents\":[{\"parts\":[{\"text\":\"\\n      You are an expert public speaking coach. Analyze the following speech transcript and metrics as if the user wants practical coaching they can use in the next practice session.\\n      Go beyond delivery metrics. Evaluate the speech content's logical structure, vocabulary variety, sentence variety, transitions, specificity, and audience impact in addition to the delivery signals provided below.\\n\\n      Coaching rules:\\n      - Be specific and evidence-based. Reference short phrases or patterns from the transcript when useful.\\n      - Do not invent facts, audience context, or performance details not present in the transcript or metrics.\\n      - Prefer concrete rewrites, next-step drills, or \\\"try saying...\\\" examples over generic encouragement.\\n      - If the transcript is too short for a category, say what additional evidence would make that category measurable.\\n      - LENGTH: \\\"what_worked\\\" is ONE short phrase and \\\"what_to_try_next\\\" is ONE short phrase — about 8-10 words each,\\n        one idea per phrase. \\\"what_to_try_next\\\" is one concrete thing the speaker can try on the very next take.\\n        Ground both in this transcript and the evidence provided below — never generic encouragement. Do not restate a number (\\\"your pace was 148 words per minute\\\"); say what to do.\\n\\n      Transcript:\\n      \\\"First, we should delay the launch because support has no weekend coverage.\\\"\\n      \\n      Delivery signals:\\n      - Words Per Minute (WPM): 0\\n      - Filler Words: {\\\"um\\\":{\\\"count\\\":0}}\\n    \\n\\n      Return exactly one JSON object and no surrounding prose or markdown:\\n      {\\n        \\\"version\\\": \\\"gemini_coaching_v1\\\",\\n        \\\"what_worked\\\": \\\"One specific thing that worked, in about ten words.\\\",\\n        \\\"what_to_try_next\\\": \\\"One concrete step to try on your next take.\\\"\\n      }\\n      Do not add keys. Metric recital or reusable generic advice is invalid.\\n    \"}]}],\"generationConfig\":{\"thinkingConfig\":{\"thinkingLevel\":\"low\"},\"responseMimeType\":\"application/json\",\"responseSchema\":{\"type\":\"OBJECT\",\"properties\":{\"version\":{\"type\":\"STRING\",\"enum\":[\"gemini_coaching_v1\"]},\"what_worked\":{\"type\":\"STRING\",\"minLength\":1,\"maxLength\":240,\"pattern\":\".*\\\\S.*\"},\"what_to_try_next\":{\"type\":\"STRING\",\"minLength\":1,\"maxLength\":240,\"pattern\":\".*\\\\S.*\"}},\"required\":[\"version\",\"what_worked\",\"what_to_try_next\"]}}}"
+      }
+    ],
+    "persisted": {
+      "ai_suggestions": {
+        "version": "gemini_coaching_v1",
+        "what_worked": "Risk-first opening clarified the launch decision.",
+        "what_to_try_next": "Move the support bottleneck later."
+      }
+    },
+    "quotaCount": 1,
+    "authorityArgs": {
+      "p_provider_settled": true,
+      "p_choice_revision": 1,
+      "p_session_id": "session-a",
+      "p_user_id": "pro-user",
+      "p_suggestions": {
+        "version": "gemini_coaching_v1",
+        "what_worked": "Risk-first opening clarified the launch decision.",
+        "what_to_try_next": "Move the support bottleneck later."
+      },
+      "p_provider": "google_gemini",
+      "p_model": "gemini-3.6-flash",
+      "p_quota_scope": "user_utc_day",
+      "p_quota_utc_date": "2026-11-29",
+      "p_quota_limit": 20,
+      "p_quota_request_number": 1
+    },
+    "selection": []
+  },
+  "rate_limited_429x3": {
+    "status": 502,
+    "body": {
+      "error": "The service rate limit was exceeded.",
+      "reason": "provider_http_4xx",
+      "code": "provider_http_4xx",
+      "diagnostics": {
+        "schema_version": "coaching_diagnostic_v1",
+        "client_attempt": null,
+        "phase": "provider",
+        "outcome": "failure",
+        "reason": "provider_http_4xx",
+        "status": 502,
+        "provider_status": 429,
+        "provider": "google_gemini",
+        "configured_model": "gemini-3.6-flash",
+        "observed_model": null,
+        "source": "fresh",
+        "provider_attempts": 3,
+        "retry_count": 2,
+        "prompt_sha256": "700253b4a48042083b3b299abaac56efba04306045a069de5544588be435928f",
+        "product": "open_mic",
+        "has_session": false,
+        "client_release_id": null,
+        "provider_error_status": "RESOURCE_EXHAUSTED",
+        "provider_error_reason": "RATE_LIMIT_EXCEEDED",
+        "provider_finish_reason": null,
+        "provider_block_reason": null,
+        "provider_prompt_tokens": null,
+        "provider_output_tokens": null,
+        "provider_thinking_tokens": null,
+        "provider_total_tokens": null,
+        "attempt_1_reason": "provider_http_4xx",
+        "attempt_1_status": 429,
+        "attempt_2_reason": "provider_http_4xx",
+        "attempt_2_status": 429,
+        "attempt_3_reason": "provider_http_4xx",
+        "attempt_3_status": 429,
+        "provider_wait_ms_total": 1500,
+        "retry_after_present": false,
+        "retry_after_malformed": false,
+        "retry_after_s": null,
+        "stopped_over_budget": false,
+        "session_binding_sha256": "7c7cbd2ddccb81e92edef0a9544eefdb6f188bd0546d41a324a5571a06d2893c",
+        "error_descriptor": {
+          "origin": "provider",
+          "http_status": 429,
+          "canonical_status": "RESOURCE_EXHAUSTED",
+          "local_code": null
+        }
+      }
+    },
+    "wire": [
+      {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent?key=<KEY>",
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ]
+        ],
+        "redirect": null,
+        "body": "{\"contents\":[{\"parts\":[{\"text\":\"\\n      You are an expert public speaking coach. Analyze the following speech transcript and metrics as if the user wants practical coaching they can use in the next practice session.\\n      Go beyond delivery metrics. Evaluate the speech content's logical structure, vocabulary variety, sentence variety, transitions, specificity, and audience impact in addition to the delivery signals provided below.\\n\\n      Coaching rules:\\n      - Be specific and evidence-based. Reference short phrases or patterns from the transcript when useful.\\n      - Do not invent facts, audience context, or performance details not present in the transcript or metrics.\\n      - Prefer concrete rewrites, next-step drills, or \\\"try saying...\\\" examples over generic encouragement.\\n      - If the transcript is too short for a category, say what additional evidence would make that category measurable.\\n      - LENGTH: \\\"what_worked\\\" is ONE short phrase and \\\"what_to_try_next\\\" is ONE short phrase — about 8-10 words each,\\n        one idea per phrase. \\\"what_to_try_next\\\" is one concrete thing the speaker can try on the very next take.\\n        Ground both in this transcript and the evidence provided below — never generic encouragement. Do not restate a number (\\\"your pace was 148 words per minute\\\"); say what to do.\\n\\n      Transcript:\\n      \\\"First, we should delay the launch because support has no weekend coverage.\\\"\\n      \\n      Delivery signals:\\n      - Words Per Minute (WPM): 0\\n      - Filler Words: {\\\"um\\\":{\\\"count\\\":0}}\\n    \\n\\n      Return exactly one JSON object and no surrounding prose or markdown:\\n      {\\n        \\\"version\\\": \\\"gemini_coaching_v1\\\",\\n        \\\"what_worked\\\": \\\"One specific thing that worked, in about ten words.\\\",\\n        \\\"what_to_try_next\\\": \\\"One concrete step to try on your next take.\\\"\\n      }\\n      Do not add keys. Metric recital or reusable generic advice is invalid.\\n    \"}]}],\"generationConfig\":{\"thinkingConfig\":{\"thinkingLevel\":\"low\"},\"responseMimeType\":\"application/json\",\"responseSchema\":{\"type\":\"OBJECT\",\"properties\":{\"version\":{\"type\":\"STRING\",\"enum\":[\"gemini_coaching_v1\"]},\"what_worked\":{\"type\":\"STRING\",\"minLength\":1,\"maxLength\":240,\"pattern\":\".*\\\\S.*\"},\"what_to_try_next\":{\"type\":\"STRING\",\"minLength\":1,\"maxLength\":240,\"pattern\":\".*\\\\S.*\"}},\"required\":[\"version\",\"what_worked\",\"what_to_try_next\"]}}}"
+      },
+      {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent?key=<KEY>",
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ]
+        ],
+        "redirect": null,
+        "body": "{\"contents\":[{\"parts\":[{\"text\":\"\\n      You are an expert public speaking coach. Analyze the following speech transcript and metrics as if the user wants practical coaching they can use in the next practice session.\\n      Go beyond delivery metrics. Evaluate the speech content's logical structure, vocabulary variety, sentence variety, transitions, specificity, and audience impact in addition to the delivery signals provided below.\\n\\n      Coaching rules:\\n      - Be specific and evidence-based. Reference short phrases or patterns from the transcript when useful.\\n      - Do not invent facts, audience context, or performance details not present in the transcript or metrics.\\n      - Prefer concrete rewrites, next-step drills, or \\\"try saying...\\\" examples over generic encouragement.\\n      - If the transcript is too short for a category, say what additional evidence would make that category measurable.\\n      - LENGTH: \\\"what_worked\\\" is ONE short phrase and \\\"what_to_try_next\\\" is ONE short phrase — about 8-10 words each,\\n        one idea per phrase. \\\"what_to_try_next\\\" is one concrete thing the speaker can try on the very next take.\\n        Ground both in this transcript and the evidence provided below — never generic encouragement. Do not restate a number (\\\"your pace was 148 words per minute\\\"); say what to do.\\n\\n      Transcript:\\n      \\\"First, we should delay the launch because support has no weekend coverage.\\\"\\n      \\n      Delivery signals:\\n      - Words Per Minute (WPM): 0\\n      - Filler Words: {\\\"um\\\":{\\\"count\\\":0}}\\n    \\n\\n      Return exactly one JSON object and no surrounding prose or markdown:\\n      {\\n        \\\"version\\\": \\\"gemini_coaching_v1\\\",\\n        \\\"what_worked\\\": \\\"One specific thing that worked, in about ten words.\\\",\\n        \\\"what_to_try_next\\\": \\\"One concrete step to try on your next take.\\\"\\n      }\\n      Do not add keys. Metric recital or reusable generic advice is invalid.\\n    \"}]}],\"generationConfig\":{\"thinkingConfig\":{\"thinkingLevel\":\"low\"},\"responseMimeType\":\"application/json\",\"responseSchema\":{\"type\":\"OBJECT\",\"properties\":{\"version\":{\"type\":\"STRING\",\"enum\":[\"gemini_coaching_v1\"]},\"what_worked\":{\"type\":\"STRING\",\"minLength\":1,\"maxLength\":240,\"pattern\":\".*\\\\S.*\"},\"what_to_try_next\":{\"type\":\"STRING\",\"minLength\":1,\"maxLength\":240,\"pattern\":\".*\\\\S.*\"}},\"required\":[\"version\",\"what_worked\",\"what_to_try_next\"]}}}"
+      },
+      {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent?key=<KEY>",
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ]
+        ],
+        "redirect": null,
+        "body": "{\"contents\":[{\"parts\":[{\"text\":\"\\n      You are an expert public speaking coach. Analyze the following speech transcript and metrics as if the user wants practical coaching they can use in the next practice session.\\n      Go beyond delivery metrics. Evaluate the speech content's logical structure, vocabulary variety, sentence variety, transitions, specificity, and audience impact in addition to the delivery signals provided below.\\n\\n      Coaching rules:\\n      - Be specific and evidence-based. Reference short phrases or patterns from the transcript when useful.\\n      - Do not invent facts, audience context, or performance details not present in the transcript or metrics.\\n      - Prefer concrete rewrites, next-step drills, or \\\"try saying...\\\" examples over generic encouragement.\\n      - If the transcript is too short for a category, say what additional evidence would make that category measurable.\\n      - LENGTH: \\\"what_worked\\\" is ONE short phrase and \\\"what_to_try_next\\\" is ONE short phrase — about 8-10 words each,\\n        one idea per phrase. \\\"what_to_try_next\\\" is one concrete thing the speaker can try on the very next take.\\n        Ground both in this transcript and the evidence provided below — never generic encouragement. Do not restate a number (\\\"your pace was 148 words per minute\\\"); say what to do.\\n\\n      Transcript:\\n      \\\"First, we should delay the launch because support has no weekend coverage.\\\"\\n      \\n      Delivery signals:\\n      - Words Per Minute (WPM): 0\\n      - Filler Words: {\\\"um\\\":{\\\"count\\\":0}}\\n    \\n\\n      Return exactly one JSON object and no surrounding prose or markdown:\\n      {\\n        \\\"version\\\": \\\"gemini_coaching_v1\\\",\\n        \\\"what_worked\\\": \\\"One specific thing that worked, in about ten words.\\\",\\n        \\\"what_to_try_next\\\": \\\"One concrete step to try on your next take.\\\"\\n      }\\n      Do not add keys. Metric recital or reusable generic advice is invalid.\\n    \"}]}],\"generationConfig\":{\"thinkingConfig\":{\"thinkingLevel\":\"low\"},\"responseMimeType\":\"application/json\",\"responseSchema\":{\"type\":\"OBJECT\",\"properties\":{\"version\":{\"type\":\"STRING\",\"enum\":[\"gemini_coaching_v1\"]},\"what_worked\":{\"type\":\"STRING\",\"minLength\":1,\"maxLength\":240,\"pattern\":\".*\\\\S.*\"},\"what_to_try_next\":{\"type\":\"STRING\",\"minLength\":1,\"maxLength\":240,\"pattern\":\".*\\\\S.*\"}},\"required\":[\"version\",\"what_worked\",\"what_to_try_next\"]}}}"
+      }
+    ],
+    "persisted": null,
+    "quotaCount": 1,
+    "authorityArgs": null,
+    "selection": []
+  },
+  "bad_request_400": {
+    "status": 502,
+    "body": {
+      "error": "The request contains an invalid argument.",
+      "reason": "provider_http_4xx",
+      "code": "provider_http_4xx",
+      "diagnostics": {
+        "schema_version": "coaching_diagnostic_v1",
+        "client_attempt": null,
+        "phase": "provider",
+        "outcome": "failure",
+        "reason": "provider_http_4xx",
+        "status": 502,
+        "provider_status": 400,
+        "provider": "google_gemini",
+        "configured_model": "gemini-3.6-flash",
+        "observed_model": null,
+        "source": "fresh",
+        "provider_attempts": 1,
+        "retry_count": 0,
+        "prompt_sha256": "700253b4a48042083b3b299abaac56efba04306045a069de5544588be435928f",
+        "product": "open_mic",
+        "has_session": false,
+        "client_release_id": null,
+        "provider_error_status": "INVALID_ARGUMENT",
+        "provider_error_reason": "API_KEY_INVALID",
+        "provider_finish_reason": null,
+        "provider_block_reason": null,
+        "provider_prompt_tokens": null,
+        "provider_output_tokens": null,
+        "provider_thinking_tokens": null,
+        "provider_total_tokens": null,
+        "attempt_1_reason": "provider_http_4xx",
+        "attempt_1_status": 400,
+        "attempt_2_reason": null,
+        "attempt_2_status": null,
+        "attempt_3_reason": null,
+        "attempt_3_status": null,
+        "provider_wait_ms_total": 0,
+        "retry_after_present": false,
+        "retry_after_malformed": false,
+        "retry_after_s": null,
+        "stopped_over_budget": false,
+        "session_binding_sha256": "7c7cbd2ddccb81e92edef0a9544eefdb6f188bd0546d41a324a5571a06d2893c",
+        "error_descriptor": {
+          "origin": "provider",
+          "http_status": 400,
+          "canonical_status": "INVALID_ARGUMENT",
+          "local_code": null
+        }
+      }
+    },
+    "wire": [
+      {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent?key=<KEY>",
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ]
+        ],
+        "redirect": null,
+        "body": "{\"contents\":[{\"parts\":[{\"text\":\"\\n      You are an expert public speaking coach. Analyze the following speech transcript and metrics as if the user wants practical coaching they can use in the next practice session.\\n      Go beyond delivery metrics. Evaluate the speech content's logical structure, vocabulary variety, sentence variety, transitions, specificity, and audience impact in addition to the delivery signals provided below.\\n\\n      Coaching rules:\\n      - Be specific and evidence-based. Reference short phrases or patterns from the transcript when useful.\\n      - Do not invent facts, audience context, or performance details not present in the transcript or metrics.\\n      - Prefer concrete rewrites, next-step drills, or \\\"try saying...\\\" examples over generic encouragement.\\n      - If the transcript is too short for a category, say what additional evidence would make that category measurable.\\n      - LENGTH: \\\"what_worked\\\" is ONE short phrase and \\\"what_to_try_next\\\" is ONE short phrase — about 8-10 words each,\\n        one idea per phrase. \\\"what_to_try_next\\\" is one concrete thing the speaker can try on the very next take.\\n        Ground both in this transcript and the evidence provided below — never generic encouragement. Do not restate a number (\\\"your pace was 148 words per minute\\\"); say what to do.\\n\\n      Transcript:\\n      \\\"First, we should delay the launch because support has no weekend coverage.\\\"\\n      \\n      Delivery signals:\\n      - Words Per Minute (WPM): 0\\n      - Filler Words: {\\\"um\\\":{\\\"count\\\":0}}\\n    \\n\\n      Return exactly one JSON object and no surrounding prose or markdown:\\n      {\\n        \\\"version\\\": \\\"gemini_coaching_v1\\\",\\n        \\\"what_worked\\\": \\\"One specific thing that worked, in about ten words.\\\",\\n        \\\"what_to_try_next\\\": \\\"One concrete step to try on your next take.\\\"\\n      }\\n      Do not add keys. Metric recital or reusable generic advice is invalid.\\n    \"}]}],\"generationConfig\":{\"thinkingConfig\":{\"thinkingLevel\":\"low\"},\"responseMimeType\":\"application/json\",\"responseSchema\":{\"type\":\"OBJECT\",\"properties\":{\"version\":{\"type\":\"STRING\",\"enum\":[\"gemini_coaching_v1\"]},\"what_worked\":{\"type\":\"STRING\",\"minLength\":1,\"maxLength\":240,\"pattern\":\".*\\\\S.*\"},\"what_to_try_next\":{\"type\":\"STRING\",\"minLength\":1,\"maxLength\":240,\"pattern\":\".*\\\\S.*\"}},\"required\":[\"version\",\"what_worked\",\"what_to_try_next\"]}}}"
+      }
+    ],
+    "persisted": null,
+    "quotaCount": 1,
+    "authorityArgs": null,
+    "selection": []
+  },
+  "blocked_200": {
+    "status": 502,
+    "body": {
+      "error": "Unknown error.",
+      "reason": "missing_text",
+      "code": "missing_text",
+      "diagnostics": {
+        "schema_version": "coaching_diagnostic_v1",
+        "client_attempt": null,
+        "phase": "provider",
+        "outcome": "failure",
+        "reason": "missing_text",
+        "status": 502,
+        "provider_status": 200,
+        "provider": "google_gemini",
+        "configured_model": "gemini-3.6-flash",
+        "observed_model": "gemini-3.6-flash",
+        "source": "fresh",
+        "provider_attempts": 1,
+        "retry_count": 0,
+        "prompt_sha256": "700253b4a48042083b3b299abaac56efba04306045a069de5544588be435928f",
+        "product": "open_mic",
+        "has_session": false,
+        "client_release_id": null,
+        "provider_error_status": null,
+        "provider_error_reason": null,
+        "provider_finish_reason": "SAFETY",
+        "provider_block_reason": "SAFETY",
+        "provider_prompt_tokens": null,
+        "provider_output_tokens": null,
+        "provider_thinking_tokens": null,
+        "provider_total_tokens": null,
+        "attempt_1_reason": "missing_text",
+        "attempt_1_status": 200,
+        "attempt_2_reason": null,
+        "attempt_2_status": null,
+        "attempt_3_reason": null,
+        "attempt_3_status": null,
+        "provider_wait_ms_total": 0,
+        "retry_after_present": false,
+        "retry_after_malformed": false,
+        "retry_after_s": null,
+        "stopped_over_budget": false,
+        "session_binding_sha256": "7c7cbd2ddccb81e92edef0a9544eefdb6f188bd0546d41a324a5571a06d2893c",
+        "error_descriptor": {
+          "origin": "local_normalization",
+          "http_status": 200,
+          "canonical_status": "UNKNOWN",
+          "local_code": "missing_text"
+        }
+      }
+    },
+    "wire": [
+      {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent?key=<KEY>",
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ]
+        ],
+        "redirect": null,
+        "body": "{\"contents\":[{\"parts\":[{\"text\":\"\\n      You are an expert public speaking coach. Analyze the following speech transcript and metrics as if the user wants practical coaching they can use in the next practice session.\\n      Go beyond delivery metrics. Evaluate the speech content's logical structure, vocabulary variety, sentence variety, transitions, specificity, and audience impact in addition to the delivery signals provided below.\\n\\n      Coaching rules:\\n      - Be specific and evidence-based. Reference short phrases or patterns from the transcript when useful.\\n      - Do not invent facts, audience context, or performance details not present in the transcript or metrics.\\n      - Prefer concrete rewrites, next-step drills, or \\\"try saying...\\\" examples over generic encouragement.\\n      - If the transcript is too short for a category, say what additional evidence would make that category measurable.\\n      - LENGTH: \\\"what_worked\\\" is ONE short phrase and \\\"what_to_try_next\\\" is ONE short phrase — about 8-10 words each,\\n        one idea per phrase. \\\"what_to_try_next\\\" is one concrete thing the speaker can try on the very next take.\\n        Ground both in this transcript and the evidence provided below — never generic encouragement. Do not restate a number (\\\"your pace was 148 words per minute\\\"); say what to do.\\n\\n      Transcript:\\n      \\\"First, we should delay the launch because support has no weekend coverage.\\\"\\n      \\n      Delivery signals:\\n      - Words Per Minute (WPM): 0\\n      - Filler Words: {\\\"um\\\":{\\\"count\\\":0}}\\n    \\n\\n      Return exactly one JSON object and no surrounding prose or markdown:\\n      {\\n        \\\"version\\\": \\\"gemini_coaching_v1\\\",\\n        \\\"what_worked\\\": \\\"One specific thing that worked, in about ten words.\\\",\\n        \\\"what_to_try_next\\\": \\\"One concrete step to try on your next take.\\\"\\n      }\\n      Do not add keys. Metric recital or reusable generic advice is invalid.\\n    \"}]}],\"generationConfig\":{\"thinkingConfig\":{\"thinkingLevel\":\"low\"},\"responseMimeType\":\"application/json\",\"responseSchema\":{\"type\":\"OBJECT\",\"properties\":{\"version\":{\"type\":\"STRING\",\"enum\":[\"gemini_coaching_v1\"]},\"what_worked\":{\"type\":\"STRING\",\"minLength\":1,\"maxLength\":240,\"pattern\":\".*\\\\S.*\"},\"what_to_try_next\":{\"type\":\"STRING\",\"minLength\":1,\"maxLength\":240,\"pattern\":\".*\\\\S.*\"}},\"required\":[\"version\",\"what_worked\",\"what_to_try_next\"]}}}"
+      }
+    ],
+    "persisted": null,
+    "quotaCount": 1,
+    "authorityArgs": null,
+    "selection": []
+  },
+  "malformed_200": {
+    "status": 502,
+    "body": {
+      "error": "Unknown error.",
+      "reason": "invalid_shape",
+      "code": "invalid_shape",
+      "diagnostics": {
+        "schema_version": "coaching_diagnostic_v1",
+        "client_attempt": null,
+        "phase": "provider",
+        "outcome": "failure",
+        "reason": "invalid_shape",
+        "status": 502,
+        "provider_status": 200,
+        "provider": "google_gemini",
+        "configured_model": "gemini-3.6-flash",
+        "observed_model": "gemini-3.6-flash",
+        "source": "fresh",
+        "provider_attempts": 1,
+        "retry_count": 0,
+        "prompt_sha256": "700253b4a48042083b3b299abaac56efba04306045a069de5544588be435928f",
+        "product": "open_mic",
+        "has_session": false,
+        "client_release_id": null,
+        "provider_error_status": null,
+        "provider_error_reason": null,
+        "provider_finish_reason": null,
+        "provider_block_reason": null,
+        "provider_prompt_tokens": null,
+        "provider_output_tokens": null,
+        "provider_thinking_tokens": null,
+        "provider_total_tokens": null,
+        "attempt_1_reason": "invalid_shape",
+        "attempt_1_status": 200,
+        "attempt_2_reason": null,
+        "attempt_2_status": null,
+        "attempt_3_reason": null,
+        "attempt_3_status": null,
+        "provider_wait_ms_total": 0,
+        "retry_after_present": false,
+        "retry_after_malformed": false,
+        "retry_after_s": null,
+        "stopped_over_budget": false,
+        "session_binding_sha256": "7c7cbd2ddccb81e92edef0a9544eefdb6f188bd0546d41a324a5571a06d2893c",
+        "error_descriptor": {
+          "origin": "local_normalization",
+          "http_status": 200,
+          "canonical_status": "UNKNOWN",
+          "local_code": "invalid_shape"
+        }
+      }
+    },
+    "wire": [
+      {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent?key=<KEY>",
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ]
+        ],
+        "redirect": null,
+        "body": "{\"contents\":[{\"parts\":[{\"text\":\"\\n      You are an expert public speaking coach. Analyze the following speech transcript and metrics as if the user wants practical coaching they can use in the next practice session.\\n      Go beyond delivery metrics. Evaluate the speech content's logical structure, vocabulary variety, sentence variety, transitions, specificity, and audience impact in addition to the delivery signals provided below.\\n\\n      Coaching rules:\\n      - Be specific and evidence-based. Reference short phrases or patterns from the transcript when useful.\\n      - Do not invent facts, audience context, or performance details not present in the transcript or metrics.\\n      - Prefer concrete rewrites, next-step drills, or \\\"try saying...\\\" examples over generic encouragement.\\n      - If the transcript is too short for a category, say what additional evidence would make that category measurable.\\n      - LENGTH: \\\"what_worked\\\" is ONE short phrase and \\\"what_to_try_next\\\" is ONE short phrase — about 8-10 words each,\\n        one idea per phrase. \\\"what_to_try_next\\\" is one concrete thing the speaker can try on the very next take.\\n        Ground both in this transcript and the evidence provided below — never generic encouragement. Do not restate a number (\\\"your pace was 148 words per minute\\\"); say what to do.\\n\\n      Transcript:\\n      \\\"First, we should delay the launch because support has no weekend coverage.\\\"\\n      \\n      Delivery signals:\\n      - Words Per Minute (WPM): 0\\n      - Filler Words: {\\\"um\\\":{\\\"count\\\":0}}\\n    \\n\\n      Return exactly one JSON object and no surrounding prose or markdown:\\n      {\\n        \\\"version\\\": \\\"gemini_coaching_v1\\\",\\n        \\\"what_worked\\\": \\\"One specific thing that worked, in about ten words.\\\",\\n        \\\"what_to_try_next\\\": \\\"One concrete step to try on your next take.\\\"\\n      }\\n      Do not add keys. Metric recital or reusable generic advice is invalid.\\n    \"}]}],\"generationConfig\":{\"thinkingConfig\":{\"thinkingLevel\":\"low\"},\"responseMimeType\":\"application/json\",\"responseSchema\":{\"type\":\"OBJECT\",\"properties\":{\"version\":{\"type\":\"STRING\",\"enum\":[\"gemini_coaching_v1\"]},\"what_worked\":{\"type\":\"STRING\",\"minLength\":1,\"maxLength\":240,\"pattern\":\".*\\\\S.*\"},\"what_to_try_next\":{\"type\":\"STRING\",\"minLength\":1,\"maxLength\":240,\"pattern\":\".*\\\\S.*\"}},\"required\":[\"version\",\"what_worked\",\"what_to_try_next\"]}}}"
+      }
+    ],
+    "persisted": null,
+    "quotaCount": 1,
+    "authorityArgs": null,
+    "selection": []
+  },
+  "selected_model_ok": {
+    "status": 200,
+    "body": {
+      "suggestions": {
+        "version": "gemini_coaching_v1",
+        "what_worked": "Risk-first opening clarified the launch decision.",
+        "what_to_try_next": "Move the support bottleneck later."
+      },
+      "diagnostics": {
+        "schema_version": "coaching_diagnostic_v1",
+        "client_attempt": null,
+        "phase": "complete",
+        "outcome": "success",
+        "reason": "none",
+        "status": 200,
+        "provider_status": 200,
+        "provider": "google_gemini",
+        "configured_model": "gemini-4-hydrogen",
+        "observed_model": "gemini-4-hydrogen",
+        "source": "fresh",
+        "provider_attempts": 1,
+        "retry_count": 0,
+        "prompt_sha256": "700253b4a48042083b3b299abaac56efba04306045a069de5544588be435928f",
+        "product": "open_mic",
+        "has_session": false,
+        "client_release_id": null,
+        "provider_error_status": null,
+        "provider_error_reason": null,
+        "provider_finish_reason": null,
+        "provider_block_reason": null,
+        "provider_prompt_tokens": null,
+        "provider_output_tokens": null,
+        "provider_thinking_tokens": null,
+        "provider_total_tokens": null,
+        "attempt_1_reason": "none",
+        "attempt_1_status": 200,
+        "attempt_2_reason": null,
+        "attempt_2_status": null,
+        "attempt_3_reason": null,
+        "attempt_3_status": null,
+        "provider_wait_ms_total": 0,
+        "retry_after_present": false,
+        "retry_after_malformed": false,
+        "retry_after_s": null,
+        "stopped_over_budget": false,
+        "session_binding_sha256": "7c7cbd2ddccb81e92edef0a9544eefdb6f188bd0546d41a324a5571a06d2893c"
+      }
+    },
+    "wire": [
+      {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:generateContent?key=<KEY>",
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ]
+        ],
+        "redirect": null,
+        "body": "{\"contents\":[{\"parts\":[{\"text\":\"\\n      You are an expert public speaking coach. Analyze the following speech transcript and metrics as if the user wants practical coaching they can use in the next practice session.\\n      Go beyond delivery metrics. Evaluate the speech content's logical structure, vocabulary variety, sentence variety, transitions, specificity, and audience impact in addition to the delivery signals provided below.\\n\\n      Coaching rules:\\n      - Be specific and evidence-based. Reference short phrases or patterns from the transcript when useful.\\n      - Do not invent facts, audience context, or performance details not present in the transcript or metrics.\\n      - Prefer concrete rewrites, next-step drills, or \\\"try saying...\\\" examples over generic encouragement.\\n      - If the transcript is too short for a category, say what additional evidence would make that category measurable.\\n      - LENGTH: \\\"what_worked\\\" is ONE short phrase and \\\"what_to_try_next\\\" is ONE short phrase — about 8-10 words each,\\n        one idea per phrase. \\\"what_to_try_next\\\" is one concrete thing the speaker can try on the very next take.\\n        Ground both in this transcript and the evidence provided below — never generic encouragement. Do not restate a number (\\\"your pace was 148 words per minute\\\"); say what to do.\\n\\n      Transcript:\\n      \\\"First, we should delay the launch because support has no weekend coverage.\\\"\\n      \\n      Delivery signals:\\n      - Words Per Minute (WPM): 0\\n      - Filler Words: {\\\"um\\\":{\\\"count\\\":0}}\\n    \\n\\n      Return exactly one JSON object and no surrounding prose or markdown:\\n      {\\n        \\\"version\\\": \\\"gemini_coaching_v1\\\",\\n        \\\"what_worked\\\": \\\"One specific thing that worked, in about ten words.\\\",\\n        \\\"what_to_try_next\\\": \\\"One concrete step to try on your next take.\\\"\\n      }\\n      Do not add keys. Metric recital or reusable generic advice is invalid.\\n    \"}]}],\"generationConfig\":{\"thinkingConfig\":{\"thinkingLevel\":\"low\"},\"responseMimeType\":\"application/json\",\"responseSchema\":{\"type\":\"OBJECT\",\"properties\":{\"version\":{\"type\":\"STRING\",\"enum\":[\"gemini_coaching_v1\"]},\"what_worked\":{\"type\":\"STRING\",\"minLength\":1,\"maxLength\":240,\"pattern\":\".*\\\\S.*\"},\"what_to_try_next\":{\"type\":\"STRING\",\"minLength\":1,\"maxLength\":240,\"pattern\":\".*\\\\S.*\"}},\"required\":[\"version\",\"what_worked\",\"what_to_try_next\"]}}}"
+      }
+    ],
+    "persisted": {
+      "ai_suggestions": {
+        "version": "gemini_coaching_v1",
+        "what_worked": "Risk-first opening clarified the launch decision.",
+        "what_to_try_next": "Move the support bottleneck later."
+      }
+    },
+    "quotaCount": 1,
+    "authorityArgs": {
+      "p_provider_settled": true,
+      "p_choice_revision": 1,
+      "p_session_id": "session-a",
+      "p_user_id": "pro-user",
+      "p_suggestions": {
+        "version": "gemini_coaching_v1",
+        "what_worked": "Risk-first opening clarified the launch decision.",
+        "what_to_try_next": "Move the support bottleneck later."
+      },
+      "p_provider": "google_gemini",
+      "p_model": "gemini-4-hydrogen",
+      "p_quota_scope": "user_utc_day",
+      "p_quota_utc_date": "2026-11-29",
+      "p_quota_limit": 20,
+      "p_quota_request_number": 1
+    },
+    "selection": [
+      {
+        "select": "model,revision,checked,verified,verified_until,probe_deadline,next_probe_at"
+      }
+    ]
+  },
+  "selected_model_timeout_then_503x2": {
+    "status": 502,
+    "body": {
+      "error": "The service is temporarily unavailable.",
+      "reason": "provider_http_5xx",
+      "code": "provider_http_5xx",
+      "diagnostics": {
+        "schema_version": "coaching_diagnostic_v1",
+        "client_attempt": null,
+        "phase": "provider",
+        "outcome": "failure",
+        "reason": "provider_http_5xx",
+        "status": 502,
+        "provider_status": 503,
+        "provider": "google_gemini",
+        "configured_model": "gemini-4-hydrogen",
+        "observed_model": null,
+        "source": "fresh",
+        "provider_attempts": 3,
+        "retry_count": 2,
+        "prompt_sha256": "700253b4a48042083b3b299abaac56efba04306045a069de5544588be435928f",
+        "product": "open_mic",
+        "has_session": false,
+        "client_release_id": null,
+        "provider_error_status": "UNAVAILABLE",
+        "provider_error_reason": null,
+        "provider_finish_reason": null,
+        "provider_block_reason": null,
+        "provider_prompt_tokens": null,
+        "provider_output_tokens": null,
+        "provider_thinking_tokens": null,
+        "provider_total_tokens": null,
+        "attempt_1_reason": "provider_http_5xx",
+        "attempt_1_status": 503,
+        "attempt_2_reason": "provider_http_5xx",
+        "attempt_2_status": 503,
+        "attempt_3_reason": "provider_http_5xx",
+        "attempt_3_status": 503,
+        "provider_wait_ms_total": 1500,
+        "retry_after_present": false,
+        "retry_after_malformed": false,
+        "retry_after_s": null,
+        "stopped_over_budget": false,
+        "session_binding_sha256": "7c7cbd2ddccb81e92edef0a9544eefdb6f188bd0546d41a324a5571a06d2893c",
+        "error_descriptor": {
+          "origin": "provider",
+          "http_status": 503,
+          "canonical_status": "UNAVAILABLE",
+          "local_code": null
+        }
+      }
+    },
+    "wire": [
+      {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:generateContent?key=<KEY>",
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ]
+        ],
+        "redirect": null,
+        "body": "{\"contents\":[{\"parts\":[{\"text\":\"\\n      You are an expert public speaking coach. Analyze the following speech transcript and metrics as if the user wants practical coaching they can use in the next practice session.\\n      Go beyond delivery metrics. Evaluate the speech content's logical structure, vocabulary variety, sentence variety, transitions, specificity, and audience impact in addition to the delivery signals provided below.\\n\\n      Coaching rules:\\n      - Be specific and evidence-based. Reference short phrases or patterns from the transcript when useful.\\n      - Do not invent facts, audience context, or performance details not present in the transcript or metrics.\\n      - Prefer concrete rewrites, next-step drills, or \\\"try saying...\\\" examples over generic encouragement.\\n      - If the transcript is too short for a category, say what additional evidence would make that category measurable.\\n      - LENGTH: \\\"what_worked\\\" is ONE short phrase and \\\"what_to_try_next\\\" is ONE short phrase — about 8-10 words each,\\n        one idea per phrase. \\\"what_to_try_next\\\" is one concrete thing the speaker can try on the very next take.\\n        Ground both in this transcript and the evidence provided below — never generic encouragement. Do not restate a number (\\\"your pace was 148 words per minute\\\"); say what to do.\\n\\n      Transcript:\\n      \\\"First, we should delay the launch because support has no weekend coverage.\\\"\\n      \\n      Delivery signals:\\n      - Words Per Minute (WPM): 0\\n      - Filler Words: {\\\"um\\\":{\\\"count\\\":0}}\\n    \\n\\n      Return exactly one JSON object and no surrounding prose or markdown:\\n      {\\n        \\\"version\\\": \\\"gemini_coaching_v1\\\",\\n        \\\"what_worked\\\": \\\"One specific thing that worked, in about ten words.\\\",\\n        \\\"what_to_try_next\\\": \\\"One concrete step to try on your next take.\\\"\\n      }\\n      Do not add keys. Metric recital or reusable generic advice is invalid.\\n    \"}]}],\"generationConfig\":{\"thinkingConfig\":{\"thinkingLevel\":\"low\"},\"responseMimeType\":\"application/json\",\"responseSchema\":{\"type\":\"OBJECT\",\"properties\":{\"version\":{\"type\":\"STRING\",\"enum\":[\"gemini_coaching_v1\"]},\"what_worked\":{\"type\":\"STRING\",\"minLength\":1,\"maxLength\":240,\"pattern\":\".*\\\\S.*\"},\"what_to_try_next\":{\"type\":\"STRING\",\"minLength\":1,\"maxLength\":240,\"pattern\":\".*\\\\S.*\"}},\"required\":[\"version\",\"what_worked\",\"what_to_try_next\"]}}}"
+      },
+      {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:generateContent?key=<KEY>",
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ]
+        ],
+        "redirect": null,
+        "body": "{\"contents\":[{\"parts\":[{\"text\":\"\\n      You are an expert public speaking coach. Analyze the following speech transcript and metrics as if the user wants practical coaching they can use in the next practice session.\\n      Go beyond delivery metrics. Evaluate the speech content's logical structure, vocabulary variety, sentence variety, transitions, specificity, and audience impact in addition to the delivery signals provided below.\\n\\n      Coaching rules:\\n      - Be specific and evidence-based. Reference short phrases or patterns from the transcript when useful.\\n      - Do not invent facts, audience context, or performance details not present in the transcript or metrics.\\n      - Prefer concrete rewrites, next-step drills, or \\\"try saying...\\\" examples over generic encouragement.\\n      - If the transcript is too short for a category, say what additional evidence would make that category measurable.\\n      - LENGTH: \\\"what_worked\\\" is ONE short phrase and \\\"what_to_try_next\\\" is ONE short phrase — about 8-10 words each,\\n        one idea per phrase. \\\"what_to_try_next\\\" is one concrete thing the speaker can try on the very next take.\\n        Ground both in this transcript and the evidence provided below — never generic encouragement. Do not restate a number (\\\"your pace was 148 words per minute\\\"); say what to do.\\n\\n      Transcript:\\n      \\\"First, we should delay the launch because support has no weekend coverage.\\\"\\n      \\n      Delivery signals:\\n      - Words Per Minute (WPM): 0\\n      - Filler Words: {\\\"um\\\":{\\\"count\\\":0}}\\n    \\n\\n      Return exactly one JSON object and no surrounding prose or markdown:\\n      {\\n        \\\"version\\\": \\\"gemini_coaching_v1\\\",\\n        \\\"what_worked\\\": \\\"One specific thing that worked, in about ten words.\\\",\\n        \\\"what_to_try_next\\\": \\\"One concrete step to try on your next take.\\\"\\n      }\\n      Do not add keys. Metric recital or reusable generic advice is invalid.\\n    \"}]}],\"generationConfig\":{\"thinkingConfig\":{\"thinkingLevel\":\"low\"},\"responseMimeType\":\"application/json\",\"responseSchema\":{\"type\":\"OBJECT\",\"properties\":{\"version\":{\"type\":\"STRING\",\"enum\":[\"gemini_coaching_v1\"]},\"what_worked\":{\"type\":\"STRING\",\"minLength\":1,\"maxLength\":240,\"pattern\":\".*\\\\S.*\"},\"what_to_try_next\":{\"type\":\"STRING\",\"minLength\":1,\"maxLength\":240,\"pattern\":\".*\\\\S.*\"}},\"required\":[\"version\",\"what_worked\",\"what_to_try_next\"]}}}"
+      },
+      {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:generateContent?key=<KEY>",
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ]
+        ],
+        "redirect": null,
+        "body": "{\"contents\":[{\"parts\":[{\"text\":\"\\n      You are an expert public speaking coach. Analyze the following speech transcript and metrics as if the user wants practical coaching they can use in the next practice session.\\n      Go beyond delivery metrics. Evaluate the speech content's logical structure, vocabulary variety, sentence variety, transitions, specificity, and audience impact in addition to the delivery signals provided below.\\n\\n      Coaching rules:\\n      - Be specific and evidence-based. Reference short phrases or patterns from the transcript when useful.\\n      - Do not invent facts, audience context, or performance details not present in the transcript or metrics.\\n      - Prefer concrete rewrites, next-step drills, or \\\"try saying...\\\" examples over generic encouragement.\\n      - If the transcript is too short for a category, say what additional evidence would make that category measurable.\\n      - LENGTH: \\\"what_worked\\\" is ONE short phrase and \\\"what_to_try_next\\\" is ONE short phrase — about 8-10 words each,\\n        one idea per phrase. \\\"what_to_try_next\\\" is one concrete thing the speaker can try on the very next take.\\n        Ground both in this transcript and the evidence provided below — never generic encouragement. Do not restate a number (\\\"your pace was 148 words per minute\\\"); say what to do.\\n\\n      Transcript:\\n      \\\"First, we should delay the launch because support has no weekend coverage.\\\"\\n      \\n      Delivery signals:\\n      - Words Per Minute (WPM): 0\\n      - Filler Words: {\\\"um\\\":{\\\"count\\\":0}}\\n    \\n\\n      Return exactly one JSON object and no surrounding prose or markdown:\\n      {\\n        \\\"version\\\": \\\"gemini_coaching_v1\\\",\\n        \\\"what_worked\\\": \\\"One specific thing that worked, in about ten words.\\\",\\n        \\\"what_to_try_next\\\": \\\"One concrete step to try on your next take.\\\"\\n      }\\n      Do not add keys. Metric recital or reusable generic advice is invalid.\\n    \"}]}],\"generationConfig\":{\"thinkingConfig\":{\"thinkingLevel\":\"low\"},\"responseMimeType\":\"application/json\",\"responseSchema\":{\"type\":\"OBJECT\",\"properties\":{\"version\":{\"type\":\"STRING\",\"enum\":[\"gemini_coaching_v1\"]},\"what_worked\":{\"type\":\"STRING\",\"minLength\":1,\"maxLength\":240,\"pattern\":\".*\\\\S.*\"},\"what_to_try_next\":{\"type\":\"STRING\",\"minLength\":1,\"maxLength\":240,\"pattern\":\".*\\\\S.*\"}},\"required\":[\"version\",\"what_worked\",\"what_to_try_next\"]}}}"
+      }
+    ],
+    "persisted": null,
+    "quotaCount": 1,
+    "authorityArgs": null,
+    "selection": [
+      {
+        "select": "model,revision,checked,verified,verified_until,probe_deadline,next_probe_at"
+      },
+      {
+        "update": [
+          "user_next_check_at"
+        ],
+        "filters": [
+          "eq:single:true",
+          "eq:model:\"gemini-4-hydrogen\"",
+          "eq:revision:7",
+          "gt:user_next_check_at:ts",
+          "lt:last_check_at:ts",
+          "in:last_check_outcome:[\"healthy\",\"promoted\"]",
+          "is:probe_deadline:null"
+        ]
+      }
+    ]
+  }
+}

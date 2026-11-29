@@ -165,9 +165,22 @@ const sessionBindingDigest = async (userId: string, sessionId: string): Promise<
     'SHA-256', new TextEncoder().encode(JSON.stringify({ user_id: userId, session_id: sessionId })),
   ))].map((byte) => byte.toString(16).padStart(2, '0')).join('');
 
+/**
+ * Adapter refactor (PO 2026-11-29): the exact wire of EVERY outbound request — method, URL with the key redacted, every header
+ * (key redacted), redirect mode and the body bytes — so the coaching golden below proves byte-identical requests.
+ */
+const wireLog: Array<{ method: string; url: string; headers: Array<[string, string]>; redirect: string | null; body: string | null }> = [];
+const redactKey = (value: string) => value.split(Deno.env.get('GEMINI_API_KEY') ?? '\u0000').join('<KEY>');
 globalThis.fetch = async (url, init) => {
   const requested = url.toString();
   outboundRequests.push(requested);
+  wireLog.push({
+    method: (init as RequestInit | undefined)?.method ?? 'GET',
+    url: redactKey(requested),
+    headers: [...new Headers((init as RequestInit | undefined)?.headers).entries()].map(([k, v]) => [k, redactKey(v)] as [string, string]).sort(),
+    redirect: (init as RequestInit | undefined)?.redirect ?? null,
+    body: typeof (init as RequestInit | undefined)?.body === 'string' ? redactKey(String((init as RequestInit).body)) : null,
+  });
   // Classification happens only after recording, and by ORIGIN — a lookalike host is not the provider.
   if (new URL(requested).origin !== APPROVED_GEMINI_ORIGIN) {
     return new Response('Not Found', { status: 404 });
@@ -398,6 +411,7 @@ function resetProvider() {
   lastPrompt = '';
   lastRequestUrl = '';
   outboundRequests.length = 0;
+  wireLog.length = 0;
   retryClock.mono = 0;
   retryClock.sleepOvershootMs = 0;
   retryClock.random = 0.5;
@@ -3219,4 +3233,109 @@ Deno.test('PO 11-29 + review of #2011: only a TERMINAL 503 for the exact served 
       assertEquals(updates.length, 0, scenario);
     }
   }
+});
+
+/**
+ * Adapter refactor (PO 2026-11-29: "Prove byte-identical Gemini request bodies and unchanged model selection, retries, telemetry,
+ * and persistence for coaching"). Each scenario's exact outbound wire, response status, response body (diagnostics = telemetry
+ * fields) and persisted row are compared with the golden captured from the code BEFORE the refactor. Volatile values (ids,
+ * durations, timestamps) are dropped; everything else must be identical.
+ */
+const GOLDEN_COACHING_WIRE = new URL('./__golden__/coaching-wire.json', import.meta.url);
+const VOLATILE = /(^request_id$|^attempt_id$|operation_id$|_ms$|_at$|duration)/;
+const stable = (value: unknown): unknown => Array.isArray(value) ? value.map(stable)
+  : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value as Record<string, unknown>)
+    .filter(([k]) => !VOLATILE.test(k)).map(([k, v]) => [k, stable(v)])) : value;
+const GOLDEN_FOCUS = {
+  objective: { id: 'os1', brief_id: 'b1' },
+  brief: { event_goal: 'A better weekly team handoff' },
+  points: [
+    { id: 'p1', label: 'Updates get lost across scattered tools.', sort_order: 0 },
+    { id: 'p2', label: 'A shared board assigns an owner and deadline.', sort_order: 1 },
+    { id: 'p3', label: 'Pilot the board with one team for two weeks.', sort_order: 2 },
+  ],
+  evidence: [
+    { brief_point_id: 'p1', verdict: 'detected', detected_at_seconds: 5 },
+    { brief_point_id: 'p2', verdict: 'detected', detected_at_seconds: 64 },
+    { brief_point_id: 'p3', verdict: 'not_detected', detected_at_seconds: null },
+  ],
+};
+/** Readiness ON, serving the selected model (revision 7); every selection read/update is recorded (no timestamps). */
+function selectedModelService(base: ReturnType<ReturnType<typeof mockSupabase>['create']>, selected: string, log: unknown[]) {
+  const future = new Date(Date.now() + 60_000).toISOString();
+  const from = (name: string) => {
+    if (name !== 'coaching_model_selection') return base.from(name);
+    const read = { select: (cols: string) => { log.push({ select: cols }); return read; }, eq: () => read, abortSignal: () => read,
+      maybeSingle: async () => ({ data: { model: selected, revision: 7, checked: true, verified: true,
+        verified_until: future, next_probe_at: future, probe_deadline: null }, error: null }) };
+    return { ...read, update: (values: Record<string, unknown>) => {
+      const filters: string[] = [];
+      log.push({ update: Object.keys(values).sort(), filters });
+      const chain: Record<string, unknown> = {};
+      for (const op of ['eq', 'gt', 'lt', 'in', 'is']) chain[op] = (col: string, v: unknown) => {
+        filters.push(`${op}:${col}:${typeof v === 'string' && /^\d{4}-/.test(v) ? 'ts' : JSON.stringify(v)}`); return chain; };
+      chain.select = () => chain;
+      chain.abortSignal = () => chain;
+      chain.then = (resolve: (v: unknown) => void) => resolve({ data: [{ single: true }], error: null });
+      return chain;
+    } };
+  };
+  return () => ({ ...base, from });
+}
+async function coachingWireScenarios() {
+  const out: Record<string, unknown> = {};
+  const run = async (name: string, setup: () => void, options: MockOptions, body: Record<string, unknown>, selected?: string) => {
+    resetProvider();
+    setup();
+    const mock = mockSupabase(options);
+    const selection: unknown[] = [];
+    const response = selected
+      ? await handler(request(body), mock.create, selectedModelService(mock.create(), selected, selection), () => true)
+      : await handler(request(body), mock.create);
+    out[name] = stable({ status: response.status, body: await response.json(), wire: wireLog.map((w) => ({ ...w })),
+      persisted: mock.state.updated, quotaCount: mock.state.quotaCount, authorityArgs: mock.state.authorityArgs, selection });
+  };
+  const gemErr = (status: string, reason?: string) => JSON.stringify({ error: { code: 1, status, message: 'echo SECRET',
+    details: reason ? [{ '@type': 'type.googleapis.com/google.rpc.ErrorInfo', reason }] : [] } });
+  await run('open_mic_ok', () => {
+    geminiExtra = { candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify(suggestionA) }] } }],
+      usageMetadata: { promptTokenCount: 120, candidatesTokenCount: 30, thoughtsTokenCount: 5, totalTokenCount: 155 } };
+  }, { session: savedSession() }, { sessionId: 'session-a', product: 'open_mic', accepted_coaching_versions: CAPABLE_CLIENT });
+  await run('focus_ok', () => {}, { session: focusSession(), focus: GOLDEN_FOCUS }, { sessionId: 'session-a', product: 'focus_points', accepted_coaching_versions: CAPABLE_CLIENT });
+  await run('retry_503_then_200', () => { fetchStatusQueue = [503, 200]; providerErrorBody = gemErr('UNAVAILABLE'); providerRetryAfter = '1'; },
+    { session: savedSession() }, { sessionId: 'session-a' });
+  await run('rate_limited_429x3', () => { fetchStatusQueue = [429, 429, 429]; providerErrorBody = gemErr('RESOURCE_EXHAUSTED', 'RATE_LIMIT_EXCEEDED'); },
+    { session: savedSession() }, { sessionId: 'session-a' });
+  await run('bad_request_400', () => { fetchStatus = 400; providerErrorBody = gemErr('INVALID_ARGUMENT', 'API_KEY_INVALID'); },
+    { session: savedSession() }, { sessionId: 'session-a' });
+  await run('blocked_200', () => { geminiExtra = { candidates: [{ finishReason: 'SAFETY' }], promptFeedback: { blockReason: 'SAFETY' } }; },
+    { session: savedSession() }, { sessionId: 'session-a' });
+  await run('malformed_200', () => { geminiText = 'not json'; }, { session: savedSession() }, { sessionId: 'session-a' });
+  // Selected-model serving (readiness ON): the live selection names the model; its retries stay on it; a terminal 503 asks
+  // for the bounded re-check (#2011). Hydrogen answers with its own model version.
+  await run('selected_model_ok', () => { geminiModelVersion = 'gemini-4-hydrogen'; },
+    { session: savedSession() }, { sessionId: 'session-a' }, 'gemini-4-hydrogen');
+  await run('selected_model_timeout_then_503x2', () => {
+    geminiModelVersion = 'gemini-4-hydrogen'; fetchStatusQueue = [503, 503, 503]; providerErrorBody = gemErr('UNAVAILABLE');
+  }, { session: savedSession() }, { sessionId: 'session-a' }, 'gemini-4-hydrogen');
+  return out;
+}
+Deno.test('adapter refactor: coaching wire, telemetry and persistence are byte-identical to the pre-refactor golden', async () => {
+  const actual = JSON.parse(JSON.stringify(await coachingWireScenarios()));
+  if (Deno.env.get('WRITE_GOLDEN') === '1') {
+    await Deno.writeTextFile(GOLDEN_COACHING_WIRE, `${JSON.stringify(actual, null, 2)}\n`);
+    return;
+  }
+  const golden = JSON.parse(await Deno.readTextFile(GOLDEN_COACHING_WIRE));
+  assertEquals(actual, golden);
+  // Negative control: one changed body byte, or the key moved from the query to a header, is a different wire.
+  const scenario = (golden as Record<string, { wire: Array<{ url: string; body: string | null; headers: Array<[string, string]> }> }>).open_mic_ok;
+  const mutated = structuredClone(scenario);
+  mutated.wire[0].body = mutated.wire[0].body!.replace('"low"', '"high"');
+  assertNotEquals(mutated, scenario);
+  const moved = structuredClone(scenario);
+  moved.wire[0].url = moved.wire[0].url.replace('?key=<KEY>', '');
+  moved.wire[0].headers.push(['x-goog-api-key', '<KEY>']);
+  assertNotEquals(moved, scenario);
+  assertEquals(scenario.wire[0].url.endsWith('?key=<KEY>'), true);
 });

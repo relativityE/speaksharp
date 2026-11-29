@@ -17,7 +17,15 @@ Deno.test('real Edge handler: only authenticated matching opt-in and fresh owned
   const alternate = 'gemini-3.5-flash-lite';
   const prompts: string[] = [];
   const completions: Array<Record<string, unknown>> = [];
+  // Adapter refactor (PO 2026-11-29): the exact wire of every probe and ListModels request (fake key redacted), compared with the
+  // golden captured from the code BEFORE the refactor.
+  const wire: unknown[] = [];
   globalThis.fetch = async (url, init) => {
+    const redact = (v: string) => v.split('test-key').join('<KEY>');
+    const sent = (init ?? {}) as RequestInit;
+    wire.push({ method: sent.method ?? 'GET', url: redact(String(url)), redirect: sent.redirect ?? null,
+      headers: [...new Headers(sent.headers).entries()].map(([k, v]) => [k, redact(v)]).sort(),
+      body: typeof sent.body === 'string' ? redact(sent.body) : null });
     const endpoint = new URL(String(url));
     assert.equal(endpoint.origin, 'https://generativelanguage.googleapis.com');
     if (endpoint.pathname === '/v1beta/models') {
@@ -133,6 +141,14 @@ Deno.test('real Edge handler: only authenticated matching opt-in and fresh owned
     assert.deepEqual(attempted.slice(beforeOptOut), [contract.model]);
     assert.equal(completions.at(-1)?.p_verified, null);
     assert.equal(completions.at(-1)?.p_promote_to, null);
+    // Adapter refactor golden: every probe/ListModels request byte for byte, and every check outcome the store was told.
+    const VOLATILE = /(token|_at$|_ms$|deadline|lease)/i;
+    const stable = (v: unknown): unknown => Array.isArray(v) ? v.map(stable) : v && typeof v === 'object'
+      ? Object.fromEntries(Object.entries(v as Record<string, unknown>).filter(([k]) => !VOLATILE.test(k)).map(([k, x]) => [k, stable(x)])) : v;
+    const actual = JSON.parse(JSON.stringify({ wire, attempted, completions: stable(completions), catalogCalls, claims }));
+    const goldenFile = new URL('./__golden__/readiness-wire.json', import.meta.url);
+    if (Deno.env.get('WRITE_GOLDEN') === '1') await Deno.writeTextFile(goldenFile, `${JSON.stringify(actual, null, 2)}\n`);
+    else assert.deepEqual(actual, JSON.parse(await Deno.readTextFile(goldenFile)));
   } finally {
     globalThis.fetch = savedFetch;
   }
