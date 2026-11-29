@@ -179,19 +179,31 @@ describe('J3.b provider-limited evidence in the app-owned views', () => {
         const rects = onScreen();
         const previousUrl = document.location.pathname;
         try {
-            document.defaultView!.history.replaceState(null, '', '/analytics/s2');
+            document.defaultView!.history.replaceState(null, '', '/progress/s2');
             document.body.innerHTML = panel('s1');
-            expect(readJ3bSavedPanel('s2')).toBeNull();
+            expect(readJ3bSavedPanel('s2')).toEqual({ refused: 'review_other_take' });
             document.body.innerHTML = panel('s2');
 
-            const rows = readJ3bSavedPanel('s2');
+            const read = readJ3bSavedPanel('s2');
+            const rows = 'rows' in read ? read.rows : null;
             expect(rows).toEqual(labels.map((label, i) => ({ ordinal: i + 1, label, status: i === 3 ? 'missing' : 'covered' })));
             expect(identity({ visibleEvidence: [], visiblePanel: rows! }).verdict).toBe('PASS');
             const badLabel = rows!.map((row, i) => i === 0 ? { ...row, label: 'substituted' } : row);
             expect(identity({ visibleEvidence: [], visiblePanel: badLabel }).verdict).toBe('FAIL');
             expect(identity({ visibleEvidence: [], visiblePanel: [...rows!].reverse() }).verdict).toBe('FAIL');
-            document.defaultView!.history.replaceState(null, '', '/analytics/s1');
-            expect(readJ3bSavedPanel('s2')).toBeNull();
+            document.defaultView!.history.replaceState(null, '', '/progress/s1');
+            expect(readJ3bSavedPanel('s2')).toEqual({ refused: 'wrong_route' });
+            // J3.b run 46282594793: the legacy alias path is not the canonical detail (it redirects to /progress since #1718);
+            // the reader names that refusal instead of returning an empty list.
+            document.defaultView!.history.replaceState(null, '', '/analytics/s2');
+            expect(readJ3bSavedPanel('s2')).toEqual({ refused: 'wrong_route' });
+            document.defaultView!.history.replaceState(null, '', '/progress/s2');
+            document.body.innerHTML = panel('s2').replace('data-product="focus_points"', 'data-product="open_mic"');
+            expect(readJ3bSavedPanel('s2')).toEqual({ refused: 'review_not_focus' });
+            document.body.innerHTML = panel('s2').replace(/<section data-testid="saved-focus-points">[\s\S]*<\/section>/, '');
+            expect(readJ3bSavedPanel('s2')).toEqual({ refused: 'panel_missing' });
+            document.body.innerHTML = '';
+            expect(readJ3bSavedPanel('s2')).toEqual({ refused: 'review_not_visible' });
         } finally {
             document.defaultView!.history.replaceState(null, '', previousUrl);
             document.body.replaceChildren();
@@ -225,11 +237,11 @@ describe('J3.b provider-limited evidence in the app-owned views', () => {
                 suggestions: null, clientMs: 50, at: 100, outcome: 'answered',
             }]);
             expect(exchange.unique).toBe(true);
-            document.defaultView!.history.replaceState(null, '', '/analytics/s2');
+            document.defaultView!.history.replaceState(null, '', '/progress/s2');
             document.body.innerHTML = panel('s2');
             const observed = j3bRepeatReopenVerdict(repeat({
                 repeatCoachingSaved: false,
-                repeatIdentity: identity({ visibleEvidence: [], visiblePanel: readJ3bSavedPanel('s2')! }),
+                repeatIdentity: identity({ visibleEvidence: [], visiblePanel: (readJ3bSavedPanel('s2') as { rows: never[] }).rows }),
                 repeatFailure: { takeId: 's2', providerStatus: j3bUpstreamStatus(exchange.evidence)!, fallback: ui },
             }));
             expect(observed).toEqual({ status: 'PASS', reason: 'repeat_saved_and_reopened_provider_limited' });

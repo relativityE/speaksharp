@@ -25,7 +25,7 @@ import { bindReadbackJourneys, takeStartedAfter, practiceArrivalVerdict, feedbac
 import { cleanupRunOwnedAccount } from './runOwnedCleanup';
 import { FINALIZE_SETTLE_MS, FinalizationSteps, OwnedCleanup, aliveReceipt, finalizeOwnedCleanup, armWatchdog, watchProfileFor, type JourneyFinalizer } from './rwtWatchdog';
 import { savedFocusIdentityVerdict } from './rwtSavedFocusIdentity';
-import { J3B_REPEAT_ROW, J3_ACCEPTANCE_CONSENT_MODE, J3_SAVED_TIMING_ROW, armJ3bFailureObserver, focusSavedTimingVerdict, j3ConsentRowRecorder, j3bFallbackStatus, j3bRepeatReopenVerdict, j3bUpstreamStatus, readJ3bFailureObserver, readJ3bSavedPanel, repeatReviewCard } from './rwtJ3Evidence';
+import { J3B_REPEAT_ROW, J3_ACCEPTANCE_CONSENT_MODE, J3_SAVED_TIMING_ROW, armJ3bFailureObserver, focusSavedTimingVerdict, j3ConsentRowRecorder, j3bFallbackStatus, j3bRepeatReopenVerdict, j3bUpstreamStatus, readJ3bFailureObserver, readJ3bSavedPanel, repeatReviewCard, type J3bPanelRow } from './rwtJ3Evidence';
 import { loadedReviewSessionId } from './rwtJ1dJourney';
 import { railSettled, readRailRowCount } from './rwtLiveTimedTake';
 import { armTakeMonitor, awaitTakeOutcome, disposeTakeMonitor, holdMeasuredLiveTake, readTakeMonitor, stopMeasuredTake, stopMonitoredTake, takeEvidenceRows, type ArmedTakeMonitor, type TakeOutcome } from './rwtLiveTakeMonitor';
@@ -1223,6 +1223,7 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                 let repeatCoachingSaved: boolean | null = null;
                 let repeatIdentity: ReturnType<typeof savedFocusIdentityVerdict> | null = null;
                 let repeatCardId: string | null = null;
+                let repeatPanelRead: string | null = null;
                 const repeatExchanges = repeatSessionId && repeatSessionId !== persistedId ? generations.forSession(repeatSessionId) : [];
                 const exchange = takeExchangeEvidence(repeatExchanges);
                 const providerStatus = exchange.unique && repeatExchanges.every((e) => e.sent.product === 'focus_points')
@@ -1261,9 +1262,10 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                             fail('repeat points')(e5); fail('repeat evidence')(e6);
                             const tab = await page.context().newPage();
                             let visible: string[] = [];
-                            let visiblePanel: ReturnType<typeof readJ3bSavedPanel> = null;
+                            let visiblePanel: J3bPanelRow[] | null = null;
                             try {
-                                await tab.goto(`/analytics/${repeatSessionId}`);
+                                // #1718: `/progress/:sessionId` is the canonical detail route (`/analytics/:id` only redirects).
+                                await tab.goto(`/progress/${repeatSessionId}`);
                                 // J1.d pattern (Sam, Nov 19 on 947d357): wait for the card's own loaded id, and read evidence only
                                 // from the card that carries the repeat's id; any other card (the first take's) is never read.
                                 repeatCardId = await loadedReviewSessionId(tab);
@@ -1272,7 +1274,10 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                                     // not by trying to find the coverage panel inside the coaching card.
                                     const panel = tab.getByTestId('saved-focus-points');
                                     const shown = await panel.waitFor({ state: 'visible', timeout: 15_000 }).then(() => true).catch(() => false);
-                                    if (shown) visiblePanel = await tab.evaluate(readJ3bSavedPanel, repeatSessionId);
+                                    const read = shown ? await tab.evaluate(readJ3bSavedPanel, repeatSessionId) : { refused: 'panel_not_visible' as const };
+                                    if ('rows' in read) visiblePanel = read.rows;
+                                    // The receipt names which step refused instead of reporting an empty list (run 46282594793).
+                                    repeatPanelRead = 'rows' in read ? `rows:${read.rows.length}` : `refused:${read.refused}`;
                                 } else if (repeatCardId === repeatSessionId) {
                                     const block = repeatReviewCard(tab, repeatSessionId).getByTestId('review-evidence').first();
                                     if (await block.waitFor({ state: 'visible', timeout: 45_000 }).then(() => true).catch(() => false)) {
@@ -1302,7 +1307,8 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                     : v.status === 'PASS'
                         ? 'the repeat on the same set saved on its own, its saved and reopened point results match the fixture (partial counts as detected), and the first take is unchanged'
                         : 'the repeat take is not proved to be its own save matching the fixture, or it changed the first take',
-                { reason: v.reason, providerStatus, repeatFallback: repeatFailure?.fallback ?? null,
+                { reason: v.reason, providerStatus, repeatFallback: repeatFailure?.fallback ?? null, repeatCardMatches: repeatCardId === repeatSessionId,
+                    repeatPanelRead,
                     mismatchedOrdinals: repeatIdentity?.mismatchedOrdinals.join(',') ?? null, errors: repeatIdentity?.errors.join('; ') ?? null });
             });
         }
