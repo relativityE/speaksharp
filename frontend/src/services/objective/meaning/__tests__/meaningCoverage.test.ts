@@ -420,3 +420,58 @@ describe('clause pairs check both clauses\' attribution (Codex P2 on #1995, roun
         expectAttributed(result, segments);
     });
 });
+
+describe('pre-enable follow-up (deferred Codex P2s on #1995)', () => {
+    it('a singular first-person claim spoken verbatim is covered, even when it names a third party as its object', async () => {
+        const point = 'I need two engineers in March';
+        const segments = [seg(4, 'I need two engineers in March.')];
+        const result = await one(point, segments, [{ premise: /I need two engineers in March/, entail: 0.995 }]);
+        expect(result.status).toBe('covered');
+        expect(result.evidence?.timestampSec).toBe(4);
+    });
+
+    it('CONTROL: a third party leading the clause still gets no credit for a first-person claim', async () => {
+        const result = await one('I need two engineers in March', [seg(4, 'Engineers need two engineers in March.')],
+            [{ premise: /Engineers need/, entail: 0.995 }]);
+        expect(result.status).toBe('missing');
+    });
+
+    it('an earlier clause pair that entails the claim wins over a later single clause that repeats it', async () => {
+        const point = 'Hire two engineers in March';
+        const segments = [seg(3, 'We will hire two engineers.'), seg(9, 'That happens in March.'), seg(50, 'We will hire two engineers in March.')];
+        const result = await one(point, segments, [
+            { premise: /^We will hire two engineers\. That happens in March\.$/, entail: 0.995 },
+            { premise: /^We will hire two engineers in March\.$/, entail: 0.995 },
+        ]);
+        expect(result.status).toBe('covered');
+        expect(result.evidence?.timestampSec).toBe(9);
+    });
+
+    it('review of #2006: a later fully attributed statement beats an earlier pronoun pair, so the point stays covered', async () => {
+        const point = 'We will hire two engineers in March';
+        const segments = [seg(3, 'We will hire two engineers.'), seg(9, 'They do that in March.'), seg(50, 'We will hire two engineers in March.')];
+        const result = await one(point, segments, [
+            { premise: /^We will hire two engineers\. They do that in March\.$/, entail: 0.995 },
+            { premise: /^We will hire two engineers in March\.$/, entail: 0.995 },
+        ]);
+        expect(result.status).toBe('covered');
+        expect(result.evidence?.timestampSec).toBe(50);
+    });
+
+    it('review of #2006: the same holds for an earlier bare-pronoun single clause', async () => {
+        const point = 'We will hire two engineers in March';
+        const segments = [seg(3, 'They will hire two engineers in March.'), seg(50, 'We will hire two engineers in March.')];
+        const result = await one(point, segments, [{ premise: /hire two engineers in March/, entail: 0.995 }]);
+        expect(result.status).toBe('covered');
+        expect(result.evidence?.timestampSec).toBe(50);
+    });
+
+    it('a pair whose second clause starts with a bare pronoun stays partial, never covered', async () => {
+        const point = 'We will hire two engineers in March';
+        const segments = [seg(3, 'We will hire two engineers.'), seg(9, 'They do that in March.')];
+        const result = await one(point, segments, [
+            { premise: /^We will hire two engineers\. They do that in March\.$/, entail: 0.995 },
+        ]);
+        expect(result.status).toBe('partial');
+    });
+});
