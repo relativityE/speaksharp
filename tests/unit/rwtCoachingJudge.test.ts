@@ -461,6 +461,19 @@ describe('PR 2 review evidence: exact inputs only when the prompt digest matches
         const stalled = await readReviewEvidence(admin({ rpc: () => new Promise(() => {}) }) as never, take() as never, 30);
         expect([stalled.preGuard, stalled.preGuardStatus]).toEqual([null, 'error']);
     });
+    it('Sam on 1904593d: a stalled prompt read never costs the original answer (both reads start together under one deadline)', async () => {
+        const base = admin();
+        const stalledPrompt = {
+            from: () => ({ select: () => ({ eq: () => ({ eq: () => ({ maybeSingle: () => new Promise(() => {}) }) }) }) }),
+            rpc: base.rpc,
+        };
+        // Sequential reads would issue the evidence query only after the deadline aborted it, so it could never return 'read'.
+        const ev = await readReviewEvidence(stalledPrompt as never, take() as never, 50);
+        expect(ev).toMatchObject({ promptInputs: null, promptInputsStatus: 'unavailable', preGuard: { well: 'Orig well', next: 'Orig next' }, preGuardStatus: 'read' });
+        // Control: the reverse stall (fast prompt read, stalled evidence read) keeps the exact inputs and reports the evidence error.
+        const reverse = await readReviewEvidence(admin({ rpc: () => new Promise(() => {}) }) as never, take() as never, 50);
+        expect([reverse.promptInputsStatus, reverse.preGuard, reverse.preGuardStatus]).toEqual(['exact', null, 'error']);
+    });
     it('the run id comes only from this job\'s GitHub run and attempt', () => {
         expect(evidenceRunId({ GITHUB_RUN_ID: '46282594793', GITHUB_RUN_ATTEMPT: '1' } as never)).toBe('46282594793-1');
         for (const env of [{}, { GITHUB_RUN_ID: '1' }, { GITHUB_RUN_ID: 'x', GITHUB_RUN_ATTEMPT: '1' }, { GITHUB_RUN_ID: '1', GITHUB_RUN_ATTEMPT: '1;' }]) expect(evidenceRunId(env as never)).toBeNull();

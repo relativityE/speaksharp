@@ -199,7 +199,15 @@ export async function readReviewEvidence(admin: ReviewEvidenceAdmin, take: {
     const within = <T>(work: PromiseLike<T>): Promise<T | 'timeout' | 'error'> =>
         Promise.race([Promise.resolve(work).catch(() => 'error' as const), deadline]);
     try {
-        const observed = await within(readSavedPromptObservation(admin, take.userId, take.sessionId, take.product, () => !abort.signal.aborted));
+        // Review of #2015 (Sam on 1904593d): the two reads are independent, so BOTH start now under the one deadline. A stalled
+        // prompt read can no longer leave the original-answer read starting after the signal has already aborted.
+        const authorized = Boolean(take.runId && take.provenance?.requestId);
+        const evidenceRead = authorized ? (() => {
+            const query = admin.rpc('read_coaching_review_evidence_v1', { p_user_id: take.userId, p_session_id: take.sessionId, p_run_id: take.runId as string });
+            return within(typeof query.abortSignal === 'function' ? query.abortSignal(abort.signal) : query);
+        })() : null;
+        const promptRead = within(readSavedPromptObservation(admin, take.userId, take.sessionId, take.product, () => !abort.signal.aborted));
+        const [observed, res] = await Promise.all([promptRead, evidenceRead]);
         let promptInputs: ReviewEvidence['promptInputs'] = null;
         let promptInputsStatus: ReviewEvidence['promptInputsStatus'] = 'unavailable';
         let recomputed: string | null = null;
@@ -213,9 +221,7 @@ export async function readReviewEvidence(admin: ReviewEvidenceAdmin, take: {
         }
         let preGuard: ReviewEvidence['preGuard'] = null;
         let preGuardStatus: ReviewEvidence['preGuardStatus'] = 'not_authorized';
-        if (take.runId && take.provenance?.requestId) {
-            const query = admin.rpc('read_coaching_review_evidence_v1', { p_user_id: take.userId, p_session_id: take.sessionId, p_run_id: take.runId });
-            const res = await within(typeof query.abortSignal === 'function' ? query.abortSignal(abort.signal) : query);
+        if (authorized && res !== null) {
             const rows = res !== 'timeout' && res !== 'error' && !res.error && Array.isArray(res.data) ? res.data as Array<Record<string, unknown>> : null;
             const row = rows?.find((r) => r.request_id === take.provenance?.requestId);
             const pair = row?.pre_guard as { what_worked?: unknown; what_to_try_next?: unknown } | undefined;
