@@ -3513,7 +3513,7 @@ Deno.test('PO 2026-11-29 Claude: pin beats automatic selection, every attempt is
   type Scripted = { status: number; body?: unknown; requestId?: string; retryAfter?: string };
   const run = async (opts: {
     pin?: { data: unknown; error: unknown }; script?: Scripted[]; reserve?: Array<{ data: unknown; error: unknown }>;
-    key?: string | null; session?: Record<string, unknown>; focus?: boolean; authorityReadback?: unknown[]; meta?: Record<string, unknown> | null;
+    key?: string | null; session?: Record<string, unknown>; focus?: boolean; authorityReadback?: Record<string, unknown>[]; meta?: Record<string, unknown> | null;
   }) => {
     resetProvider();
     const script = [...(opts.script ?? [{ status: 200 }])];
@@ -3538,7 +3538,7 @@ Deno.test('PO 2026-11-29 Claude: pin beats automatic selection, every attempt is
         content: [{ type: 'thinking', thinking: '', signature: 's' }, { type: 'text', text: CLAUDE_ANSWER }],
         usage: { input_tokens: 1500, output_tokens: 400, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } }, { headers });
     };
-    const mock = mockSupabase({ session: opts.session ?? (opts.focus ? focusSession() : savedSession()), ...(opts.focus ? { focus: GOLDEN_FOCUS } : {}),
+    const mock = mockSupabase({ session: (opts.session ?? (opts.focus ? focusSession() : savedSession())) as MockOptions['session'], ...(opts.focus ? { focus: GOLDEN_FOCUS } : {}),
       pin: opts.pin ?? { data: { provider: 'anthropic_claude', model: 'claude-haiku-5-5' }, error: null },
       ...(opts.authorityReadback ? { authorityReadback: opts.authorityReadback } : {}) });
     const meta = opts.meta === undefined ? AUTHORIZED : opts.meta;
