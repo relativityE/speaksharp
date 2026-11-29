@@ -52,6 +52,11 @@ export const SQL_CONTRACTS=Object.freeze([
   // finalize behavior (and its negative cases) as the owning user, and writes its witness. No live database is involved.
   Object.freeze({consumer:'tests/db/objective-evidence-partial-coverage.integration.test.ts',
     files:Object.freeze(['backend/supabase/migrations/20261127210000_objective_evidence_partial_coverage.sql'])}),
+  // #1643 completion qualification (single use): the exact migration over its actual predecessor chain in PGlite; the native race and
+  // the full-chain replay (profile main-completion-qualification-137) run in the account-closure full-chain proof workflow.
+  Object.freeze({consumer:'tests/db/account-completion-qualification.integration.test.ts',
+    files:Object.freeze(['backend/supabase/migrations/20261128220000_account_completion_qualification_single_use.sql',
+      'tests/db/account-completion-qualification-full-chain-invariants.sql'])}),
   // #1827 D2 repeat tip: the catalog gate test executes the exact migration over the shipped PGlite chain and writes its witness;
   // the native database runs in the account-closure full-chain proof workflow (profile main-repeat-tip-134).
   Object.freeze({consumer:'tests/db/repeatTipPostflight.integration.test.ts',

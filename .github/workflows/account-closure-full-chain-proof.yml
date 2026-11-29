@@ -53,6 +53,9 @@ on:
       - 'tests/db/account-coaching-admission-invariants.sql'
       - 'tests/db/account-completion-full-chain-invariants.sql'
       - 'tests/db/account-completion-billing-full-chain-invariants.sql'
+      # #1643 completion qualification (single use): its real-schema oracle and native race proof (the migration is under migrations/**).
+      - 'tests/db/account-completion-qualification-full-chain-invariants.sql'
+      - 'tests/db/account-completion-qualification-realpg.test.mjs'
       # #1643 UNKNOWN-coaching fence: its native and PGlite proofs and every source they consume, so a test-only or
       # fixture-only change cannot skip the proof.
       - 'tests/db/account-coaching-fence.realpg.mjs'
@@ -83,7 +86,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        profile: [main-completion-billing-129, main-coaching-retirement-129, main-start-abandonment-130, main-feedback-fence-131, main-payment-wall-132, main-practice-privacy-133, main-repeat-tip-134, main-save-journal-cleanup-135, main-completion-settlement-136]
+        profile: [main-completion-billing-129, main-coaching-retirement-129, main-start-abandonment-130, main-feedback-fence-131, main-payment-wall-132, main-practice-privacy-133, main-repeat-tip-134, main-save-journal-cleanup-135, main-completion-settlement-136, main-completion-qualification-137]
     # Pinned with #1839/#1841/#1845: on ubuntu-26.04 the historical Supabase replay refuses ('running image configuration
     # differs from immutable pin', run 43467911148); the last green proof ran on ubuntu-24.04. Remove with #1840.
     runs-on: ubuntu-24.04
@@ -145,6 +148,8 @@ jobs:
           node tests/db/account-coaching-admission-realpg.mjs
           node tests/db/account-completion-realpg.test.mjs
           node tests/db/account-recording-admission-realpg.mjs
+          # #1643 completion qualification (single use): native single use, exact-run revoke and the two-session grant race.
+          node --test tests/db/account-completion-qualification-realpg.test.mjs
       - name: Replay actual baseline and closure migration; prove invariants
         run: node tests/db/account-closure-full-chain.mjs --profile=${{ matrix.profile }}
       - name: Recover owned disposable resources after interruption

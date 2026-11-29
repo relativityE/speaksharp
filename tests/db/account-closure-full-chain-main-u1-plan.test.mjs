@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { MAIN_MIGRATION_SNAPSHOT, buildMainU1ReplayPlan, parseMainProofArguments,
-  observeC1ReleaseCatalog } from './account-closure-full-chain.mjs';
+  observeC1ReleaseCatalog, QUALIFICATION_T2_CHANGES, assertQualificationDrift } from './account-closure-full-chain.mjs';
 import { T2_VERSIONS, t2ReleaseContract } from '../../scripts/lib/t2MigrationPostflight.mjs';
 import { c1CatalogQuery } from '../../scripts/lib/c1MigrationPostflight.mjs';
 
@@ -147,9 +147,13 @@ const SAVE_JOURNAL_CLEANUP=Object.freeze({name:'20261119200000_deleted_account_s
   version:'20261119200000',sha256:'48088287571cca34007a42018a67df6ccd702bddcda1579ec85f208daaef834c'});
 const COACHING_READINESS=Object.freeze({name:'20261126005433_coaching_model_readiness.sql',version:'20261126005433',
   sha256:'fa07703cef9764d346621e6a2a2543606a1e3eb5b24fa1e1265bd0f24e243079'});
+// #1643 completion qualification (single use): account-deletion authority, so withheld (never REVIEWED_UNRELATED) from every
+// historical profile; main-completion-qualification-137 stages it after 129.
+const COMPLETION_QUALIFICATION=Object.freeze({name:'20261128220000_account_completion_qualification_single_use.sql',version:'20261128220000',
+  sha256:'bdedf4d20fa526c5c9db9b2887f0b29b7df37746d855d309a669d7764fbf0ebc'});
 const COACHING_CHECKS=Object.freeze({name:'20261127144500_coaching_model_selection_checks.sql',version:'20261127144500',sha256:'8698f1aee329f0c64b7342f8b72dd0cf5cb0514684ab90f96f634a0f3e43320d'});
 const FOCUS_PARTIAL=Object.freeze({name:'20261127210000_objective_evidence_partial_coverage.sql',version:'20261127210000',sha256:'ebd84ec68178edc8ece0e91cd5040411c10fe91f5de504e371b4891ae077f33c'});
-const physical=repositoryPhysical.filter(row=>![WITHHELD.name,START_ABANDONMENT.name,REFUND.name,FEEDBACK_FENCE.name,PAYMENT_WALL.name,PRACTICE_PRIVACY.name,REPEAT_TIP.name,SAVE_JOURNAL_CLEANUP.name,COACHING_READINESS.name,COACHING_CHECKS.name,FOCUS_PARTIAL.name].includes(row.name));
+const physical=repositoryPhysical.filter(row=>![WITHHELD.name,START_ABANDONMENT.name,REFUND.name,FEEDBACK_FENCE.name,PAYMENT_WALL.name,PRACTICE_PRIVACY.name,REPEAT_TIP.name,SAVE_JOURNAL_CLEANUP.name,COACHING_READINESS.name,COACHING_CHECKS.name,FOCUS_PARTIAL.name,COMPLETION_QUALIFICATION.name].includes(row.name));
 const main = physical.filter(row => ![U1.name, ANALYTICS.name, ...ACCOUNT.map(row=>row.name), FENCE.name, RETENTION.name, BILLING.name].includes(row.name));
 const receiving = [...main, U1].sort((a, b) => a.name.localeCompare(b.name, 'en'));
 const analyticsReceiving=[...receiving,ANALYTICS].sort((a,b)=>a.name.localeCompare(b.name,'en'));
@@ -178,8 +182,8 @@ test('reviewed withheld retirement is repository inventory, never historical rep
   // Adding the exact withheld pin does not let an old profile accept later applied members.
   assert.throws(()=>buildMainU1ReplayPlan(repositoryPhysical,'main-t2-retention-128'),/unreviewed migration/);
   const plan=buildMainU1ReplayPlan(repositoryPhysical,'main-completion-billing-129');
-  assert.equal(plan.migrations,129);assert.equal(plan.repositoryMigrations,140);
-  assert.deepEqual(plan.withheld.map(row=>row.name),[WITHHELD.name,REFUND.name,START_ABANDONMENT.name,FEEDBACK_FENCE.name,PAYMENT_WALL.name,PRACTICE_PRIVACY.name,REPEAT_TIP.name,SAVE_JOURNAL_CLEANUP.name,COACHING_READINESS.name,COACHING_CHECKS.name,FOCUS_PARTIAL.name]);
+  assert.equal(plan.migrations,129);assert.equal(plan.repositoryMigrations,141);
+  assert.deepEqual(plan.withheld.map(row=>row.name),[WITHHELD.name,REFUND.name,START_ABANDONMENT.name,FEEDBACK_FENCE.name,PAYMENT_WALL.name,PRACTICE_PRIVACY.name,REPEAT_TIP.name,SAVE_JOURNAL_CLEANUP.name,COACHING_READINESS.name,COACHING_CHECKS.name,FOCUS_PARTIAL.name,COMPLETION_QUALIFICATION.name]);
 });
 // Repository registration is NOT an installed-schema or release attestation.
 test('the feedback fence is pinned and excluded from every profile before main-feedback-fence-131',()=>{
@@ -266,8 +270,8 @@ test('the refund follow-up migration is pinned inventory that no profile replays
     assert.throws(()=>buildMainU1ReplayPlan([...rows,{...REFUND,sha256:'0'.repeat(64)}],profile),/withheld migration digest changed/);
   }
   const plan=buildMainU1ReplayPlan(repositoryPhysical,'main-coaching-retirement-129');
-  assert.equal(plan.migrations,129);assert.equal(plan.repositoryMigrations,140);
-  assert.deepEqual(plan.withheld.map(row=>row.name),[BILLING.name,REFUND.name,START_ABANDONMENT.name,FEEDBACK_FENCE.name,PAYMENT_WALL.name,PRACTICE_PRIVACY.name,REPEAT_TIP.name,SAVE_JOURNAL_CLEANUP.name,COACHING_READINESS.name,COACHING_CHECKS.name,FOCUS_PARTIAL.name]);
+  assert.equal(plan.migrations,129);assert.equal(plan.repositoryMigrations,141);
+  assert.deepEqual(plan.withheld.map(row=>row.name),[BILLING.name,REFUND.name,START_ABANDONMENT.name,FEEDBACK_FENCE.name,PAYMENT_WALL.name,PRACTICE_PRIVACY.name,REPEAT_TIP.name,SAVE_JOURNAL_CLEANUP.name,COACHING_READINESS.name,COACHING_CHECKS.name,FOCUS_PARTIAL.name,COMPLETION_QUALIFICATION.name]);
 });
 test('the deleted-account save-journal cleanup is digest-pinned inventory that no profile replays',()=>{
   const observed=repositoryPhysical.find(row=>row.name===SAVE_JOURNAL_CLEANUP.name);
@@ -600,7 +604,7 @@ test('existing workflow collects Node tests and explicitly selects the exact129 
   const collection = workflow.indexOf('run: node --test tests/db/account-closure-full-chain-main-u1-plan.test.mjs');
   assert.ok(collection > workflow.indexOf('actions/setup-node@v6'));
   assert.ok(collection < workflow.indexOf('- name: Install pinned Supabase CLI (bounded, verified)'));
-  assert.ok(workflow.includes('profile: [main-completion-billing-129, main-coaching-retirement-129, main-start-abandonment-130, main-feedback-fence-131, main-payment-wall-132, main-practice-privacy-133, main-repeat-tip-134, main-save-journal-cleanup-135, main-completion-settlement-136]'));
+  assert.ok(workflow.includes('profile: [main-completion-billing-129, main-coaching-retirement-129, main-start-abandonment-130, main-feedback-fence-131, main-payment-wall-132, main-practice-privacy-133, main-repeat-tip-134, main-save-journal-cleanup-135, main-completion-settlement-136, main-completion-qualification-137]'));
   assert.ok(workflow.includes('run: node tests/db/account-closure-full-chain.mjs --profile=${{ matrix.profile }}'));
   assert.ok(workflow.includes('run: node tests/db/account-closure-full-chain.mjs --cleanup --profile=${{ matrix.profile }}'));
   assert.ok(!workflow.includes('--profile=main-t2-retention-128'),'the billing file makes retention128 refuse the real tree');
@@ -738,4 +742,77 @@ test('coaching readiness is pinned physical inventory but never added to a histo
   assert.ok(plan.stages.every(stage => !stage.versions.includes(COACHING_READINESS.version)));
   assert.throws(() => buildMainU1ReplayPlan(repositoryPhysical.map(row => row.name === COACHING_READINESS.name
     ? {...row, sha256:'0'.repeat(64)} : row), profile), /withheld migration digest changed/);
+});
+
+test('completion qualification is pinned withheld inventory: no historical profile replays, stages or records it', () => {
+  assert.deepEqual(repositoryPhysical.find(row => row.name === COMPLETION_QUALIFICATION.name), COMPLETION_QUALIFICATION);
+  for (const profile of ['main-completion-billing-129', 'main-coaching-retirement-129', 'main-save-journal-cleanup-135', 'main-completion-settlement-136']) {
+    const plan = buildMainU1ReplayPlan(repositoryPhysical, profile);
+    assert.deepEqual(plan.withheld.find(row => row.name === COMPLETION_QUALIFICATION.name), {...COMPLETION_QUALIFICATION, status:'NOT REPLAYED'}, profile);
+    assert.ok(!plan.replayFiles.includes(COMPLETION_QUALIFICATION.name), profile);
+    assert.ok(plan.stages.every(stage => !stage.versions.includes(COMPLETION_QUALIFICATION.version)), profile);
+    assert.throws(() => buildMainU1ReplayPlan(repositoryPhysical.map(row => row.name === COMPLETION_QUALIFICATION.name
+      ? {...row, sha256:'0'.repeat(64)} : row), profile), /withheld migration digest changed/, profile);
+  }
+});
+
+test('main-completion-qualification-137 replays the settlement rehearsal, keeps 20261128220000 out of the version-sorted stages, and runs its oracle and native race', () => {
+  const plan = buildMainU1ReplayPlan(repositoryPhysical, 'main-completion-qualification-137');
+  const settlement = buildMainU1ReplayPlan(repositoryPhysical, 'main-completion-settlement-136');
+  assert.deepEqual(plan.stages, settlement.stages, 'the qualification profile replays exactly the settlement rehearsal stages');
+  assert.deepEqual(plan.replayFiles, settlement.replayFiles);
+  assert.ok(plan.withheld.some(row => row.name === COMPLETION_QUALIFICATION.name && row.status === 'NOT REPLAYED'));
+  assert.ok(plan.stages.every(stage => !stage.versions.includes(COMPLETION_QUALIFICATION.version)));
+  const source = read('tests/db/account-closure-full-chain.mjs');
+  const step = source.slice(source.indexOf('if(qualificationT2) {'), source.indexOf("console.log('ACCOUNT COMPLETION QUALIFICATION FULL-CHAIN CATALOG PASSED');"));
+  assert.ok(step.indexOf("cli(['migration','up','--local','--include-all'])") > 0);
+  assert.ok(step.indexOf("readFileSync('tests/db/account-completion-qualification-full-chain-invariants.sql','utf8')") > step.indexOf("'qualification installed ledger differs'"));
+  assert.ok(source.indexOf('if(qualificationT2) {') > source.indexOf('if(settlementT2) {'), 'qualification applies after 129');
+  const workflow = read('.github/workflows/account-closure-full-chain-proof.yml');
+  assert.ok(workflow.includes('node --test tests/db/account-completion-qualification-realpg.test.mjs'));
+  assert.ok(workflow.indexOf('node --test tests/db/account-completion-qualification-realpg.test.mjs') > workflow.indexOf('[ "$actual_head" = "$PROOF_HEAD_SHA" ]'));
+  for (const file of ['tests/db/account-completion-qualification-full-chain-invariants.sql', 'tests/db/account-completion-qualification-realpg.test.mjs'])
+    assert.ok(workflow.includes("- '" + file + "'"), 'missing qualification proof trigger: ' + file);
+});
+
+test('profile 137 judges the post-129 inventory with an exact change map: pending fails, exact passes, any other drift fails', () => {
+  const keys = Object.keys(QUALIFICATION_T2_CHANGES).sort();
+  assert.deepEqual(keys, ['function:public._account_completion_lock_v1(uuid, uuid, uuid, text)',
+    'function:public.claim_account_pending_completion_v1(uuid, uuid, text)',
+    'function:public.complete_account_pending_completion_v1(uuid, uuid, uuid, text)',
+    'function:public.read_account_completion_status_v1(uuid, text, text)', 'table:public.account_completion_coverage']);
+  const previous = { ledger: ['20261027192550', '20261119200000'],
+    expected: Object.fromEntries([...keys, 'function:public.get_analytics_summary(uuid)'].map((k, i) => [k, `old${i}`])) };
+  // Proof run 46209603687: the admission checks of the two re-declared reviewed functions flip, and the settlement block's
+  // ledger gains exactly 20261128220000. Nothing else outside the catalog may change.
+  const flips = ['function:public.claim_account_pending_completion_v1(uuid,uuid,text)', 'function:public.read_account_completion_status_v1(uuid,text,text)'];
+  const checks = ok => JSON.stringify({ checks: [...flips.map(name => ({ ok, name })), { ok: true, name: 'capture-column' }] });
+  const settlement = ledger => JSON.stringify({ major: 17, ledger, functions: [['f', 'x']] });
+  const tailBefore = ['true', 'true', checks(true), 'true', settlement(previous.ledger)];
+  const tail = ['true', 'true', checks(false), 'true', settlement([...previous.ledger, '20261128220000'].sort())];
+  const before = [JSON.stringify(previous.ledger), JSON.stringify(previous.expected), ...tailBefore];
+  const observed = { ...previous.expected, ...Object.fromEntries(keys.map((k, i) => [k, `new${i}`])) };
+  const after = [JSON.stringify([...previous.ledger, '20261128220000'].sort()), JSON.stringify(observed), ...tail];
+  const exact = Object.fromEntries(keys.map((k, i) => [k, `new${i}`]));
+  // A pending pin retains its observation and still fails.
+  assert.throws(() => assertQualificationDrift(previous, before, after), /qualification catalog mismatch/);
+  assert.deepEqual(assertQualificationDrift(previous, before, after, exact), exact);
+  const drift = [after[0], JSON.stringify({ ...observed, 'function:public.get_analytics_summary(uuid)': 'drift' }), ...tail];
+  assert.throws(() => assertQualificationDrift(previous, before, drift, exact), /drift outside the expected change map/);
+  const unchangedFn = [after[0], JSON.stringify({ ...observed, [keys[0]]: previous.expected[keys[0]] }), ...tail];
+  assert.throws(() => assertQualificationDrift(previous, before, unchangedFn, exact), /drift outside the expected change map/);
+  assert.throws(() => assertQualificationDrift(previous, before, [after[0], after[1], 'false', ...tail.slice(1)], exact), /non-catalog evidence changed/);
+  // Only the two named admission checks may flip, and only true -> false.
+  const otherFlip = JSON.stringify({ checks: [...flips.map(name => ({ ok: false, name })), { ok: false, name: 'capture-column' }] });
+  assert.throws(() => assertQualificationDrift(previous, before, [after[0], after[1], 'true', 'true', otherFlip, 'true', tail[4]], exact), /non-catalog evidence changed/);
+  const oneFlip = JSON.stringify({ checks: [{ ok: false, name: flips[0] }, { ok: true, name: flips[1] }, { ok: true, name: 'capture-column' }] });
+  assert.throws(() => assertQualificationDrift(previous, before, [after[0], after[1], 'true', 'true', oneFlip, 'true', tail[4]], exact), /non-catalog evidence changed/);
+  // The settlement block's ledger gains exactly the qualification version; its functions must not change.
+  assert.throws(() => assertQualificationDrift(previous, before, [...after.slice(0, 6), settlement(previous.ledger)], exact), /non-catalog evidence changed/);
+  assert.throws(() => assertQualificationDrift(previous, before,
+    [...after.slice(0, 6), JSON.stringify({ major: 17, ledger: [...previous.ledger, '20261128220000'].sort(), functions: [['f', 'drift']] })], exact), /non-catalog evidence changed/);
+  assert.throws(() => assertQualificationDrift(previous, before, [JSON.stringify(previous.ledger), after[1], ...tail], exact), /ledger mismatch/);
+  const source = read('tests/db/account-closure-full-chain.mjs');
+  const step = source.slice(source.indexOf('if(qualificationT2) {'), source.indexOf("console.log('ACCOUNT COMPLETION QUALIFICATION FULL-CHAIN CATALOG PASSED');"));
+  assert.ok(step.indexOf('observeQualificationReleaseCatalog({') >= 0 && step.indexOf('observeQualificationReleaseCatalog({') < step.indexOf("cli(['migration','up','--local','--include-all'])"));
 });

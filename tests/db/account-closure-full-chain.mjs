@@ -146,6 +146,99 @@ function observeSuccessorReleaseCatalog({ sql, root, apply, retain, from, to, mu
   }
 }
 
+// #1643 completion qualification, single use (profile 137): it deliberately re-declares four inventoried completion functions
+// (the three coverage readers, and the completion step that consumes coverage) and adds coverage.consumed_at, so the post-129
+// T2 inventory changes in EXACTLY these keys, to exactly these native digests. Every other observed object and every other
+// snapshot row must stay identical. The grant/revoke functions and the grants table are outside the T2 inventory (no addition
+// is observed). Pinned from the first native PG 17.6.1.155 observation (proof run 46208450192, head a7401f73), never regenerated.
+export const QUALIFICATION_T2_CHANGES = Object.freeze({
+  'function:public._account_completion_lock_v1(uuid, uuid, uuid, text)': '70dc0c952eee25da39081398f5143fa1',
+  'function:public.claim_account_pending_completion_v1(uuid, uuid, text)': 'e0de0bea761070b0df583f482c373b3d',
+  'function:public.complete_account_pending_completion_v1(uuid, uuid, uuid, text)': 'bfd9d457ef1df3c50e5b99683a837633',
+  'function:public.read_account_completion_status_v1(uuid, text, text)': '3e955172737569c4462b1ebf7ad91bf9',
+  'table:public.account_completion_coverage': '7c943c0c87791c3d87aa8d9851c5aba6',
+});
+/** The post-129 snapshot after 20261128220000, judged against the predecessor contract plus the exact change map. */
+export function assertQualificationDrift(previous, before, after, changes = QUALIFICATION_T2_CHANGES) {
+  if (!Array.isArray(after) || after.length !== before.length) throw new Error('qualification snapshot shape changed');
+  const ledger = JSON.parse(after[0]);
+  if (JSON.stringify(ledger) !== JSON.stringify([...previous.ledger, COMPLETION_QUALIFICATION_MIGRATION.version].sort())) {
+    throw new Error('qualification ledger mismatch');
+  }
+  const observed = JSON.parse(after[1]);
+  const changed = Object.fromEntries(Object.keys({ ...previous.expected, ...observed })
+    .filter(key => observed[key] !== previous.expected[key]).sort().map(key => [key, observed[key] ?? null]));
+  if (JSON.stringify(Object.keys(changed)) !== JSON.stringify(Object.keys(changes).sort())) {
+    throw new Error('qualification catalog drift outside the expected change map: ' + JSON.stringify(Object.keys(changed)));
+  }
+  for (const [key, value] of Object.entries(changes)) {
+    if (changed[key] !== value) throw new Error('qualification catalog mismatch: ' + key);
+  }
+  // Disabled completion, admission, C1, known-absent and the post-129 settlement rows are unchanged, except exactly what this
+  // migration must change (proof run 46209603687): the admission checks of the two re-declared reviewed functions flip
+  // true -> false, and the settlement block's ledger gains exactly this version. Anything else is refused.
+  const expectedAfter = before.slice(2).map((row, offset) => {
+    const index = offset + 2;
+    if (index === QUALIFICATION_ADMISSION_INDEX) {
+      const parsed = JSON.parse(row);
+      return JSON.stringify({ ...parsed, checks: parsed.checks.map(check =>
+        QUALIFICATION_ADMISSION_FLIPS.includes(check.name) && check.ok === true ? { ...check, ok: false } : check) });
+    }
+    if (index === QUALIFICATION_SETTLEMENT_INDEX) {
+      const parsed = JSON.parse(row);
+      return JSON.stringify({ ...parsed, ledger: [...parsed.ledger, COMPLETION_QUALIFICATION_MIGRATION.version].sort() });
+    }
+    return row;
+  });
+  const normalize = rows => rows.map((row, offset) => (offset + 2 === QUALIFICATION_ADMISSION_INDEX || offset + 2 === QUALIFICATION_SETTLEMENT_INDEX)
+    ? JSON.stringify(JSON.parse(row)) : row);
+  if (JSON.stringify(normalize(after.slice(2))) !== JSON.stringify(expectedAfter)) throw new Error('qualification non-catalog evidence changed');
+  return changed;
+}
+// Snapshot positions (t2ReleaseSnapshotQuery): the admission checks, and the post-129 settlement block that carries a ledger.
+const QUALIFICATION_ADMISSION_INDEX = 4;
+const QUALIFICATION_SETTLEMENT_INDEX = 6;
+// The reviewed functions this migration deliberately re-declares and that the admission checks pin by source.
+const QUALIFICATION_ADMISSION_FLIPS = Object.freeze([
+  'function:public.claim_account_pending_completion_v1(uuid,uuid,text)',
+  'function:public.read_account_completion_status_v1(uuid,text,text)',
+]);
+export function observeQualificationReleaseCatalog({ sql, root, apply, retain }) {
+  const receipt = { status: 'INCOMPLETE', profile: 'post-qualification-single-use', negatives: [] };
+  const save = () => retain(globalThis.structuredClone(receipt));
+  const ledger = () => sql(`BEGIN READ ONLY; ${t2ReleaseLedgerQuery()} COMMIT;`);
+  try {
+    const previous = t2ReleaseContract(root, ledger(), { catalogContext: 'native-replay' });
+    assert.equal(previous.profile, 'post-129-completion-settlement', 'qualification must follow the installed post-129 ledger');
+    receipt.before = sql(t2ReleaseSnapshotQuery(previous)).trim().split('\n');
+    assertT2ReleaseSnapshot(previous, receipt.before);
+    receipt.referenceVerified = true; save();
+    apply();
+    receipt.after = sql(t2ReleaseSnapshotQuery(previous)).trim().split('\n');
+    const observed = JSON.parse(receipt.after[1]);
+    receipt.changedFromPredecessor = Object.fromEntries(Object.keys({ ...previous.expected, ...observed })
+      .filter(key => observed[key] !== previous.expected[key]).sort().map(key => [key, observed[key] ?? null]));
+    save();
+    receipt.result = assertQualificationDrift(previous, receipt.before, receipt.after);
+    assert.throws(() => assertT2ReleaseSnapshot(previous, receipt.after), /ledger changed/);
+    const snapshot = t2ReleaseSnapshotQuery(previous).replace(/^BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;/, '').replace(/COMMIT;\s*$/, '');
+    for (const [name, mutation] of [
+      // Drift in an unchanged object, and extra drift in one of the three expected functions, must both be refused.
+      ['analytics-wrapper-anon-execute', 'GRANT EXECUTE ON FUNCTION public.get_analytics_summary(uuid) TO anon;'],
+      ['completion-lock-authenticated-execute', 'GRANT EXECUTE ON FUNCTION public._account_completion_lock_v1(uuid,uuid,uuid,text) TO authenticated;'],
+    ]) {
+      const changed = sql(`BEGIN; ${mutation}\n${snapshot}\nROLLBACK;`).trim().split('\n');
+      assert.throws(() => assertQualificationDrift(previous, receipt.before, changed), /qualification catalog (drift|mismatch)/);
+      receipt.negatives.push({ name, refused: true, rollback: true }); save();
+    }
+    const restored = sql(t2ReleaseSnapshotQuery(previous)).trim().split('\n');
+    assert.deepEqual(restored, receipt.after, 'qualification catalog negative controls did not restore');
+    receipt.status = 'PASS'; receipt.restored = true; save(); return receipt;
+  } catch (error) {
+    receipt.status = 'FAIL'; receipt.reason = error.message; save(); throw error;
+  }
+}
+
 export function observePaymentWallReleaseCatalog({ sql, root, apply, retain }) {
   return observeSuccessorReleaseCatalog({ sql, root, apply, retain, from: 'post-1811-feedback-fence', to: 'post-1863-payment-wall',
     mutations: [
@@ -1016,7 +1109,10 @@ const SAVE_JOURNAL_PROFILE='main-save-journal-cleanup-135';
 // out of version order (--include-all), its version sorting inside the applied history. Not a plan stage: the plan's
 // stages are version-sorted, so 129 is applied after them by its own exact step and checked against the derived ledger.
 const SETTLEMENT_PROFILE='main-completion-settlement-136';
-const FROM_SAVE_JOURNAL=[SAVE_JOURNAL_PROFILE,SETTLEMENT_PROFILE];
+// #1643 completion qualification (single use): the full settlement rehearsal (136), then 20261128220000 alone by its own exact
+// step, then its real-schema oracle. Like 129, it stays out of the version-sorted stages and is checked against the ledger.
+const QUALIFICATION_PROFILE='main-completion-qualification-137';
+const FROM_SAVE_JOURNAL=[SAVE_JOURNAL_PROFILE,SETTLEMENT_PROFILE,QUALIFICATION_PROFILE];
 const FROM_REPEAT_TIP=[REPEAT_TIP_PROFILE,...FROM_SAVE_JOURNAL];
 const FROM_PRACTICE_PRIVACY=[PRACTICE_PRIVACY_PROFILE,...FROM_REPEAT_TIP];
 const FROM_PAYMENT_WALL=[PAYMENT_WALL_PROFILE,...FROM_PRACTICE_PRIVACY];
@@ -1078,12 +1174,17 @@ const REPEAT_TIP_MIGRATION=Object.freeze({name:'20261119120000_repeat_practised_
 // functions and changes no closure, admission or completion behavior, so no historical profile replays, stages or records it.
 const SAVE_JOURNAL_CLEANUP_MIGRATION=Object.freeze({name:'20261119200000_deleted_account_save_journal_cleanup_1643.sql',
   version:'20261119200000',sha256:'48088287571cca34007a42018a67df6ccd702bddcda1579ec85f208daaef834c'});
+// #1643 account-completion qualification (single use): changes account-deletion authority (single-use coverage + one-account grant),
+// so it is NOT reviewed-unrelated. Withheld by every historical profile; main-completion-qualification-137 stages it after 129.
+export const COMPLETION_QUALIFICATION_MIGRATION=Object.freeze({name:'20261128220000_account_completion_qualification_single_use.sql',
+  version:'20261128220000',sha256:'bdedf4d20fa526c5c9db9b2887f0b29b7df37746d855d309a669d7764fbf0ebc'});
 const COMMON_WITHHELD_MIGRATIONS=Object.freeze([
   PAYMENT_WALL_MIGRATION,
   ...REVIEWED_UNRELATED_MIGRATIONS,
   PRACTICE_PRIVACY_MIGRATION,
   REPEAT_TIP_MIGRATION,
   SAVE_JOURNAL_CLEANUP_MIGRATION,
+  COMPLETION_QUALIFICATION_MIGRATION,
 ]);
 export const REVIEWED_WITHHELD_MIGRATIONS=Object.freeze([
   START_ABANDONMENT_MIGRATION,
@@ -1122,10 +1223,10 @@ export function buildMainU1ReplayPlan(rows, profile = 'main-120') {
     ?[MAIN_COMPLETION_BILLING_MIGRATION,START_ABANDONMENT_MIGRATION,FEEDBACK_FENCE_MIGRATION,...COMMON_WITHHELD_MIGRATIONS]
     :profile===ABANDONMENT_PROFILE?[MAIN_COMPLETION_BILLING_MIGRATION,FEEDBACK_FENCE_MIGRATION,...COMMON_WITHHELD_MIGRATIONS]
     :profile===FEEDBACK_FENCE_PROFILE?[MAIN_COMPLETION_BILLING_MIGRATION,...COMMON_WITHHELD_MIGRATIONS]
-    :profile===PAYMENT_WALL_PROFILE?[MAIN_COMPLETION_BILLING_MIGRATION,...REVIEWED_UNRELATED_MIGRATIONS,PRACTICE_PRIVACY_MIGRATION,REPEAT_TIP_MIGRATION,SAVE_JOURNAL_CLEANUP_MIGRATION]
-    :profile===PRACTICE_PRIVACY_PROFILE?[MAIN_COMPLETION_BILLING_MIGRATION,...REVIEWED_UNRELATED_MIGRATIONS,REPEAT_TIP_MIGRATION,SAVE_JOURNAL_CLEANUP_MIGRATION]
-    :profile===REPEAT_TIP_PROFILE?[MAIN_COMPLETION_BILLING_MIGRATION,...REVIEWED_UNRELATED_MIGRATIONS,SAVE_JOURNAL_CLEANUP_MIGRATION]
-    :FROM_SAVE_JOURNAL.includes(profile)?[MAIN_COMPLETION_BILLING_MIGRATION,...REVIEWED_UNRELATED_MIGRATIONS]
+    :profile===PAYMENT_WALL_PROFILE?[MAIN_COMPLETION_BILLING_MIGRATION,...REVIEWED_UNRELATED_MIGRATIONS,PRACTICE_PRIVACY_MIGRATION,REPEAT_TIP_MIGRATION,SAVE_JOURNAL_CLEANUP_MIGRATION,COMPLETION_QUALIFICATION_MIGRATION]
+    :profile===PRACTICE_PRIVACY_PROFILE?[MAIN_COMPLETION_BILLING_MIGRATION,...REVIEWED_UNRELATED_MIGRATIONS,REPEAT_TIP_MIGRATION,SAVE_JOURNAL_CLEANUP_MIGRATION,COMPLETION_QUALIFICATION_MIGRATION]
+    :profile===REPEAT_TIP_PROFILE?[MAIN_COMPLETION_BILLING_MIGRATION,...REVIEWED_UNRELATED_MIGRATIONS,SAVE_JOURNAL_CLEANUP_MIGRATION,COMPLETION_QUALIFICATION_MIGRATION]
+    :FROM_SAVE_JOURNAL.includes(profile)?[MAIN_COMPLETION_BILLING_MIGRATION,...REVIEWED_UNRELATED_MIGRATIONS,COMPLETION_QUALIFICATION_MIGRATION]
     :REVIEWED_WITHHELD_MIGRATIONS;
   const withheld=actual.filter(row=>withheldPins.some(pin=>pin.name===row.name));
   for(const row of withheld) assert.equal(row.sha256,withheldPins.find(pin=>pin.name===row.name).sha256,
@@ -1174,7 +1275,8 @@ export function runMainClosureProof() {
   const completeT2=T2_PROFILES.includes(args.profile);
   const billingT2=args.profile===BILLING_PROFILE;
   const saveJournalT2=FROM_SAVE_JOURNAL.includes(args.profile);
-  const settlementT2=args.profile===SETTLEMENT_PROFILE;
+  const qualificationT2=args.profile===QUALIFICATION_PROFILE;
+  const settlementT2=args.profile===SETTLEMENT_PROFILE||qualificationT2;
   const repeatTipT2=FROM_REPEAT_TIP.includes(args.profile);
   const practicePrivacyT2=args.profile===PRACTICE_PRIVACY_PROFILE||repeatTipT2;
   const paymentWallT2=args.profile===PAYMENT_WALL_PROFILE||practicePrivacyT2;
@@ -1656,9 +1758,36 @@ export function runMainClosureProof() {
       const after=assertCompletionSettlementSnapshot(completionSettlementContract(sourceRoot,'after',version),read(),beforeSnapshot);
       writeFileSync(join(evidence,'completion-settlement-installed-catalog.json'),JSON.stringify({before,after},null,2));
     }
-    assert.deepEqual(history(),settlementT2 ? [...plan.stages.at(-1).versions,MAIN_COMPLETION_BILLING_MIGRATION.version].sort()
+    if(qualificationT2) {
+      // After the exact post-129 ledger: 20261128220000 alone, observed against the post-129 T2 inventory with its exact
+      // expected-change map (QUALIFICATION_T2_CHANGES), then its real-schema oracle (one real completion consumes the grant and
+      // turns completion off; nothing else can then be claimed; exact-run revoke / wrong-run refusal), rolled back. Its native two-session
+      // race is tests/db/account-completion-qualification-realpg.test.mjs.
+      const qualification=COMPLETION_QUALIFICATION_MIGRATION;
+      observeQualificationReleaseCatalog({ sql, root: process.cwd(),
+        apply: () => {
+          cpSync(join(root,qualification.name),join(directory,'migrations',qualification.name));
+          cli(['migration','up','--local','--include-all']);
+          assert.deepEqual(history(),[...plan.stages.at(-1).versions,MAIN_COMPLETION_BILLING_MIGRATION.version,qualification.version].sort(),
+            'qualification installed ledger differs');
+        },
+        retain: receipt => writeFileSync(join(evidence,'completion-qualification-installed-t2.json'),JSON.stringify(receipt,null,2)) });
+      const result=sql(readFileSync('tests/db/account-completion-qualification-full-chain-invariants.sql','utf8'));
+      assert.ok(result.includes('ACCOUNT COMPLETION QUALIFICATION REAL-SCHEMA INVARIANTS PASSED'),'completion qualification oracle incomplete');
+      assert.equal(sql('SELECT NOT enabled AND scope_digest IS NULL FROM public.account_completion_configuration;'),'t',
+        'qualification proof must restore disabled unbound configuration');
+      assert.equal(sql('SELECT count(*) FROM public.account_completion_qualification_grants;'),'0','synthetic grant escaped rollback');
+      writeFileSync(join(evidence,'completion-qualification-catalog.json'),JSON.stringify({profile:args.profile,migration:qualification,
+        oraclePassed:true,completionDisabled:true,
+        scope:'real-chain sequential SQL/ACL/replay; native race separate; no apply allowlist, production run or rollout'},null,2));
+      console.log('ACCOUNT COMPLETION QUALIFICATION FULL-CHAIN CATALOG PASSED');
+    }
+    assert.deepEqual(history(),qualificationT2
+      ? [...plan.stages.at(-1).versions,MAIN_COMPLETION_BILLING_MIGRATION.version,COMPLETION_QUALIFICATION_MIGRATION.version].sort()
+      : settlementT2 ? [...plan.stages.at(-1).versions,MAIN_COMPLETION_BILLING_MIGRATION.version].sort()
       : plan.stages.at(-1).versions,'historical final ledger differs from replay profile');
-    for(const row of plan.withheld) if(!(settlementT2 && row.name===MAIN_COMPLETION_BILLING_MIGRATION.name))
+    for(const row of plan.withheld) if(!(settlementT2 && row.name===MAIN_COMPLETION_BILLING_MIGRATION.name)
+      && !(qualificationT2 && row.name===COMPLETION_QUALIFICATION_MIGRATION.name))
       assert.equal(existsSync(join(directory,'migrations',row.name)),false,'withheld migration was staged');
     if(!retirementT2) assert.equal(sql(`SELECT NOT EXISTS(SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
       WHERE n.nspname='public' AND p.proname IN ('finish_account_coaching_local_v1','fence_account_coaching_expired_v1'))
