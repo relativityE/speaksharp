@@ -48,6 +48,10 @@ export const SQL_CONTRACTS=Object.freeze([
     files:Object.freeze(['backend/supabase/migrations/20261126005433_coaching_model_readiness.sql'])}),
   Object.freeze({consumer:'tests/db/coaching-model-selection-checks.test.ts',
     files:Object.freeze(['backend/supabase/migrations/20261127144500_coaching_model_selection_checks.sql'])}),
+  // PO 2026-11-29 (PR 2): the synthetic-run review evidence table; the exact migration executes in PGlite (client denial, run
+  // binding, expiry, cascade). No live database is involved.
+  Object.freeze({consumer:'tests/db/coaching-review-evidence.test.ts',
+    files:Object.freeze(['backend/supabase/migrations/20261129190000_coaching_review_evidence.sql'])}),
   // Focus Points partial coverage: the integration suite executes the exact migration over the full PGlite chain, proves the
   // finalize behavior (and its negative cases) as the owning user, and writes its witness. No live database is involved.
   Object.freeze({consumer:'tests/db/objective-evidence-partial-coverage.integration.test.ts',

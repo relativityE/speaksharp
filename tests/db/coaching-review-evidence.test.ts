@@ -1,7 +1,8 @@
 import { PGlite } from '@electric-sql/pglite';
 import { it } from 'vitest';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { readFile, writeFile } from 'node:fs/promises';
 
 /**
  * PO 2026-11-29 (PR 2): the synthetic-run review evidence table, against the ACTUAL migration. Clients can neither read nor
@@ -13,13 +14,15 @@ const RUN_A = '46282594793-1';
 const RUN_B = '46282872183-1';
 
 it('coaching_review_evidence: service role only, bound to its take, cascades away and cannot outlive 24 hours', async () => {
+  const bytes = await readFile(MIGRATION);
+  const sha = (input: string | Buffer) => createHash('sha256').update(input).digest('hex');
   const pg = new PGlite();
   try {
     await pg.exec(`CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role BYPASSRLS;
       CREATE TABLE public.user_profiles (id uuid PRIMARY KEY);
       CREATE TABLE public.sessions (id uuid PRIMARY KEY, user_id uuid REFERENCES public.user_profiles(id) ON DELETE CASCADE);
       GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;`);
-    await pg.exec(await readFile(MIGRATION, 'utf8'));
+    await pg.exec(bytes.toString('utf8'));
     const user = '11111111-1111-4111-8111-111111111111';
     const session = '22222222-2222-4222-8222-222222222222';
     const request = '33333333-3333-4333-8333-333333333333';
@@ -69,4 +72,14 @@ it('coaching_review_evidence: service role only, bound to its take, cascades awa
     await pg.exec(`DELETE FROM public.user_profiles WHERE id = '${user}'`);
     assert.equal((await pg.query('SELECT 1 FROM public.coaching_review_evidence')).rows.length, 0, 'gone with the account');
   } finally { await pg.close(); }
-});
+  // Execution evidence: the exact migration bytes this test consumed, unchanged by the run.
+  const afterSha256 = sha(await readFile(MIGRATION));
+  const beforeSha256 = sha(bytes);
+  assert.equal(afterSha256, beforeSha256);
+  const binding = JSON.parse(process.env.TEST_EFFICACY_BINDING ?? 'null');
+  if (binding?.sql) await writeFile(binding.sql.witnessFile, JSON.stringify({
+    schemaVersion: 1, phaseId: binding.phaseId, bindingSha256: sha(JSON.stringify(binding)),
+    consumer: 'tests/db/coaching-review-evidence.test.ts',
+    consumed: [{ file: MIGRATION, sha256: beforeSha256, beforeSha256, afterSha256 }],
+  }));
+}, 15_000);
