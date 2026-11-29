@@ -71,15 +71,16 @@ export const MAX_REPORTED_PROVIDER_ATTEMPTS = 3;
 
 /**
  * Read every provider attempt the Edge function reported (`diagnostics.attempt_N_reason/status/ms`), in order. Stops at the
- * first attempt with no reason, and never reads past `diagnostics.provider_attempts` when that is a valid count. Only
+ * first attempt with no reason, and never reads past `diagnostics.provider_attempts`; without a valid count it reads none. Only
  * closed values enter the receipt: an out-of-vocabulary reason reads `unrecognized`; a malformed status or ms reads null.
  */
 export function providerAttemptsFrom(diagnostics: unknown): ProviderAttempt[] {
     if (!diagnostics || typeof diagnostics !== 'object' || Array.isArray(diagnostics)) return [];
     const d = diagnostics as Record<string, unknown>;
     const declared = d.provider_attempts;
-    const cap = typeof declared === 'number' && Number.isInteger(declared) && declared >= 0
-        ? Math.min(declared, MAX_REPORTED_PROVIDER_ATTEMPTS) : MAX_REPORTED_PROVIDER_ATTEMPTS;
+    // Sam P3: a history without a valid declared count is not trusted — nothing is recorded ('none reported').
+    if (typeof declared !== 'number' || !Number.isInteger(declared) || declared < 0) return [];
+    const cap = Math.min(declared, MAX_REPORTED_PROVIDER_ATTEMPTS);
     const intIn = (v: unknown, min: number, max: number): number | null =>
         typeof v === 'number' && Number.isInteger(v) && v >= min && v <= max ? v : null;
     const attempts: ProviderAttempt[] = [];

@@ -1080,15 +1080,15 @@ describe('J1.b/J3.b closeout — every provider attempt is RECORDED in the recei
     });
 
     it('negative controls: only closed values enter the receipt', () => {
-        expect(providerAttemptsFrom({ attempt_1_reason: 'quota blew up for user@example.com', attempt_1_status: 503, attempt_1_ms: 10 }))
+        expect(providerAttemptsFrom({ provider_attempts: 1, attempt_1_reason: 'quota blew up for user@example.com', attempt_1_status: 503, attempt_1_ms: 10 }))
             .toEqual([{ attempt: 1, reason: 'unrecognized', status: 503, ms: 10 }]);
-        expect(providerAttemptsFrom({ attempt_1_reason: 42, attempt_1_status: '503', attempt_1_ms: 1.5 }))
+        expect(providerAttemptsFrom({ provider_attempts: 1, attempt_1_reason: 42, attempt_1_status: '503', attempt_1_ms: 1.5 }))
             .toEqual([{ attempt: 1, reason: 'unrecognized', status: null, ms: null }]);
         for (const [status, ms] of [[99, -1], [600, 600_001], [503.5, Number.NaN]] as const) {
-            expect(providerAttemptsFrom({ attempt_1_reason: 'provider_http_5xx', attempt_1_status: status, attempt_1_ms: ms })[0])
+            expect(providerAttemptsFrom({ provider_attempts: 1, attempt_1_reason: 'provider_http_5xx', attempt_1_status: status, attempt_1_ms: ms })[0])
                 .toMatchObject({ status: null, ms: null });
         }
-        expect(providerAttemptsSummary(providerAttemptsFrom({ attempt_1_reason: 'free text <script>' }))).toBe('1 unrecognized/none/?ms');
+        expect(providerAttemptsSummary(providerAttemptsFrom({ provider_attempts: 1, attempt_1_reason: 'free text <script>' }))).toBe('1 unrecognized/none/?ms');
     });
 
     it('negative controls: never past provider_attempts or the Edge\'s three, and stops at the first missing attempt', () => {
@@ -1096,7 +1096,14 @@ describe('J1.b/J3.b closeout — every provider attempt is RECORDED in the recei
         expect(providerAttemptsFrom({ ...all, provider_attempts: 2 }).map((a) => a.attempt)).toEqual([1, 2]);
         expect(providerAttemptsFrom({ ...all, provider_attempts: 0 })).toEqual([]);
         expect(providerAttemptsFrom({ ...all, provider_attempts: 9, attempt_4_reason: 'provider_timeout' })).toHaveLength(3);
-        expect(providerAttemptsFrom({ ...all, provider_attempts: 'three' })).toHaveLength(3);
+        // Sam P3 (exact-head review of 0e60d5b6): without a valid declared count the history is not trusted.
+        for (const count of ['three', undefined, null, -1, 2.5, Number.NaN]) {
+            expect(providerAttemptsFrom({ ...all, provider_attempts: count })).toEqual([]);
+        }
+        const countless: Record<string, unknown> = { ...all };
+        delete countless.provider_attempts;
+        expect(providerAttemptsFrom(countless)).toEqual([]);
+        expect(providerAttemptsSummary(providerAttemptsFrom(countless))).toBe('none reported');
         expect(providerAttemptsFrom({ ...all, attempt_2_reason: null }).map((a) => a.attempt)).toEqual([1]);
         for (const bad of [null, undefined, 'x', [j3bFirstTake], 7]) expect(providerAttemptsFrom(bad)).toEqual([]);
     });
