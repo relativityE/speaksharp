@@ -57,6 +57,8 @@ export const SQL_CONTRACTS=Object.freeze([
   Object.freeze({consumer:'tests/db/account-completion-qualification.integration.test.ts',
     files:Object.freeze(['backend/supabase/migrations/20261128220000_account_completion_qualification_single_use.sql',
       'tests/db/account-completion-qualification-full-chain-invariants.sql'])}),
+  Object.freeze({consumer:'tests/db/account-closure-terminal-email.integration.test.ts',
+    files:Object.freeze(['backend/supabase/migrations/20261129233000_account_closure_terminal_email_minimization.sql'])}),
   // #1827 D2 repeat tip: the catalog gate test executes the exact migration over the shipped PGlite chain and writes its witness;
   // the native database runs in the account-closure full-chain proof workflow (profile main-repeat-tip-134).
   Object.freeze({consumer:'tests/db/repeatTipPostflight.integration.test.ts',

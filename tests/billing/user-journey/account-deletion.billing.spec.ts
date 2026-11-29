@@ -12,7 +12,7 @@
  * Deletion is enabled only on this stack, by the run's own disposable grant (accountDeletionLocalStack.mjs); never production.
  */
 import { execFileSync } from 'node:child_process';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test, expect, type Page } from '@playwright/test';
@@ -120,6 +120,40 @@ async function signInAfterDeletion(email: string, password: string): Promise<Sig
     } catch { return 'unread'; }
 }
 
+/** The existing tab holds its original local access token; never refresh it after deletion. */
+async function openExistingTab(admin: SupabaseClient, account: Awaited<ReturnType<typeof freshAccount>>) {
+    const client = createClient(API, ANON, { auth: { persistSession: false, autoRefreshToken: false } });
+    const { data, error } = await client.auth.signInWithPassword({ email: account.email, password: account.password });
+    if (error || data.user?.id !== account.uid || !data.session?.access_token) throw new Error('old-session control could not sign in');
+    const id = randomUUID();
+    const seeded = await admin.from('sessions').insert({ id, user_id: account.uid, status: 'completed', title: 'Disposable deletion proof' });
+    if (seeded.error) throw new Error('old-session control session could not be seeded');
+    const headers = { apikey: ANON, authorization: `Bearer ${data.session.access_token}` };
+    const read = () => fetch(new URL(`/rest/v1/sessions?select=id&id=eq.${id}`, API), {
+        headers, signal: AbortSignal.timeout(10_000), redirect: 'error',
+    });
+    const before = await read();
+    if (!before.ok) throw new Error('old-session control saved-work read refused');
+    // A 200 empty list before deletion is not a positive control.
+    const beforeRows: unknown = await before.json();
+    if (!Array.isArray(beforeRows) || beforeRows.length !== 1 || beforeRows[0]?.id !== id)
+        throw new Error('old-session control did not see its own saved work');
+    return async () => {
+        const response = await read();
+        const rows: unknown = response.ok ? await response.json() : undefined;
+        const readDenied = response.status === 401 || response.status === 403 || (Array.isArray(rows) && rows.length === 0);
+        const lease = await fetch(new URL('/rest/v1/rpc/acquire_recording_lease', API), {
+            method: 'POST', headers: { ...headers, 'content-type': 'application/json' },
+            body: JSON.stringify({ p_lease_id: randomUUID(), p_holder_label: 'Disposable deleted-session proof', p_force: false }),
+            signal: AbortSignal.timeout(10_000), redirect: 'error',
+        });
+        const result = lease.ok ? await lease.json() as { acquired?: unknown; reason?: unknown } : null;
+        const recordingDenied = lease.status === 401 || lease.status === 403 || (result?.acquired === false
+            && ['account_unavailable', 'unauthenticated'].includes(String(result.reason)));
+        return { readDenied, recordingDenied };
+    };
+}
+
 /** Confirm on the verified page, then (if pending) complete through readiness, and return the page's terminal message. */
 async function confirmAndComplete(page: Page, uid: string) {
     await page.getByLabel('I understand this is permanent, ends my access now, and provides no refund.').check();
@@ -158,7 +192,10 @@ async function runLeg(leg: DeletionLeg, browser: import('@playwright/test').Brow
         residueClear: null, retainedData: null, signInAfterDeletion: 'unread', fallbackCleanup: 'not_run' };
     const context = await browser.newContext();
     const page = await context.newPage();
+    let verifyExistingTab: Awaited<ReturnType<typeof openExistingTab>> | undefined;
+    let oldAccess = { readDenied: false, recordingDenied: false };
     try {
+        verifyExistingTab = await openExistingTab(admin, account);
         if (leg === 'J1.f') {
             // SEEDED (this stack only): the account's real signup trial already ended.
             const { error } = await admin.from('user_profiles').update({ trial_expires_at: new Date(Date.now() - 86_400_000).toISOString() }).eq('id', account.uid);
@@ -201,6 +238,8 @@ async function runLeg(leg: DeletionLeg, browser: import('@playwright/test').Brow
         // session can never be counted as retained data) Auth refuses the account's real credentials.
         facts.retainedData = readRetainedData(account.uid, account.email);
         facts.signInAfterDeletion = await signInAfterDeletion(account.email, account.password);
+        if (facts.authUser === 'absent' && verifyExistingTab)
+            oldAccess = await verifyExistingTab().catch(() => ({ readDenied: false, recordingDenied: false }));
         // Only now: the fallback, recorded, never a pass.
         if (facts.authUser !== 'absent') {
             try {
@@ -221,6 +260,13 @@ async function runLeg(leg: DeletionLeg, browser: import('@playwright/test').Brow
         await test.info().attach('account-deletion-leg.json', { body: leaks.length === 0 ? text : '{"refused":"receipt_leak"}', contentType: 'application/json' });
         expect([...leaks, ...scorerLeaks], 'the receipts carry no address, id, secret, token or link').toEqual([]);
     }
+    // Both real entry points use these same post-completion proofs. Do not
+    // broaden the existing retention scorer: an undisclosed remainder stays GAP.
+    expect(oldAccess, 'the old session cannot read the deleted take or start a recording').toEqual({
+        readDenied: true, recordingDenied: true,
+    });
+    expect(facts.retainedData?.records.find((r) => r.type === 'public.account_closure_attempts.user_id')?.withEmail,
+        'the closure receipt no longer carries a copy of the email').toBe(0);
     return facts;
 }
 

@@ -153,7 +153,9 @@ const COMPLETION_QUALIFICATION=Object.freeze({name:'20261128220000_account_compl
   sha256:'bdedf4d20fa526c5c9db9b2887f0b29b7df37746d855d309a669d7764fbf0ebc'});
 const COACHING_CHECKS=Object.freeze({name:'20261127144500_coaching_model_selection_checks.sql',version:'20261127144500',sha256:'8698f1aee329f0c64b7342f8b72dd0cf5cb0514684ab90f96f634a0f3e43320d'});
 const FOCUS_PARTIAL=Object.freeze({name:'20261127210000_objective_evidence_partial_coverage.sql',version:'20261127210000',sha256:'ebd84ec68178edc8ece0e91cd5040411c10fe91f5de504e371b4891ae077f33c'});
-const physical=repositoryPhysical.filter(row=>![WITHHELD.name,START_ABANDONMENT.name,REFUND.name,FEEDBACK_FENCE.name,PAYMENT_WALL.name,PRACTICE_PRIVACY.name,REPEAT_TIP.name,SAVE_JOURNAL_CLEANUP.name,COACHING_READINESS.name,COACHING_CHECKS.name,FOCUS_PARTIAL.name,COMPLETION_QUALIFICATION.name].includes(row.name));
+const TERMINAL_EMAIL_MINIMIZATION=Object.freeze({name:'20261129233000_account_closure_terminal_email_minimization.sql',
+  version:'20261129233000',sha256:'af96910b86076e6bc9d1910cc906560d5ed2b39ea4692c56e0e1329eb90c424d'});
+const physical=repositoryPhysical.filter(row=>![WITHHELD.name,START_ABANDONMENT.name,REFUND.name,FEEDBACK_FENCE.name,PAYMENT_WALL.name,PRACTICE_PRIVACY.name,REPEAT_TIP.name,SAVE_JOURNAL_CLEANUP.name,COACHING_READINESS.name,COACHING_CHECKS.name,FOCUS_PARTIAL.name,COMPLETION_QUALIFICATION.name,TERMINAL_EMAIL_MINIMIZATION.name].includes(row.name));
 const main = physical.filter(row => ![U1.name, ANALYTICS.name, ...ACCOUNT.map(row=>row.name), FENCE.name, RETENTION.name, BILLING.name].includes(row.name));
 const receiving = [...main, U1].sort((a, b) => a.name.localeCompare(b.name, 'en'));
 const analyticsReceiving=[...receiving,ANALYTICS].sort((a,b)=>a.name.localeCompare(b.name,'en'));
@@ -182,8 +184,8 @@ test('reviewed withheld retirement is repository inventory, never historical rep
   // Adding the exact withheld pin does not let an old profile accept later applied members.
   assert.throws(()=>buildMainU1ReplayPlan(repositoryPhysical,'main-t2-retention-128'),/unreviewed migration/);
   const plan=buildMainU1ReplayPlan(repositoryPhysical,'main-completion-billing-129');
-  assert.equal(plan.migrations,129);assert.equal(plan.repositoryMigrations,141);
-  assert.deepEqual(plan.withheld.map(row=>row.name),[WITHHELD.name,REFUND.name,START_ABANDONMENT.name,FEEDBACK_FENCE.name,PAYMENT_WALL.name,PRACTICE_PRIVACY.name,REPEAT_TIP.name,SAVE_JOURNAL_CLEANUP.name,COACHING_READINESS.name,COACHING_CHECKS.name,FOCUS_PARTIAL.name,COMPLETION_QUALIFICATION.name]);
+  assert.equal(plan.migrations,129);assert.equal(plan.repositoryMigrations,142);
+  assert.deepEqual(plan.withheld.map(row=>row.name),[WITHHELD.name,REFUND.name,START_ABANDONMENT.name,FEEDBACK_FENCE.name,PAYMENT_WALL.name,PRACTICE_PRIVACY.name,REPEAT_TIP.name,SAVE_JOURNAL_CLEANUP.name,COACHING_READINESS.name,COACHING_CHECKS.name,FOCUS_PARTIAL.name,COMPLETION_QUALIFICATION.name,TERMINAL_EMAIL_MINIMIZATION.name]);
 });
 // Repository registration is NOT an installed-schema or release attestation.
 test('the feedback fence is pinned and excluded from every profile before main-feedback-fence-131',()=>{
@@ -270,8 +272,8 @@ test('the refund follow-up migration is pinned inventory that no profile replays
     assert.throws(()=>buildMainU1ReplayPlan([...rows,{...REFUND,sha256:'0'.repeat(64)}],profile),/withheld migration digest changed/);
   }
   const plan=buildMainU1ReplayPlan(repositoryPhysical,'main-coaching-retirement-129');
-  assert.equal(plan.migrations,129);assert.equal(plan.repositoryMigrations,141);
-  assert.deepEqual(plan.withheld.map(row=>row.name),[BILLING.name,REFUND.name,START_ABANDONMENT.name,FEEDBACK_FENCE.name,PAYMENT_WALL.name,PRACTICE_PRIVACY.name,REPEAT_TIP.name,SAVE_JOURNAL_CLEANUP.name,COACHING_READINESS.name,COACHING_CHECKS.name,FOCUS_PARTIAL.name,COMPLETION_QUALIFICATION.name]);
+  assert.equal(plan.migrations,129);assert.equal(plan.repositoryMigrations,142);
+  assert.deepEqual(plan.withheld.map(row=>row.name),[BILLING.name,REFUND.name,START_ABANDONMENT.name,FEEDBACK_FENCE.name,PAYMENT_WALL.name,PRACTICE_PRIVACY.name,REPEAT_TIP.name,SAVE_JOURNAL_CLEANUP.name,COACHING_READINESS.name,COACHING_CHECKS.name,FOCUS_PARTIAL.name,COMPLETION_QUALIFICATION.name,TERMINAL_EMAIL_MINIMIZATION.name]);
 });
 test('the deleted-account save-journal cleanup is digest-pinned inventory that no profile replays',()=>{
   const observed=repositoryPhysical.find(row=>row.name===SAVE_JOURNAL_CLEANUP.name);
@@ -753,6 +755,18 @@ test('completion qualification is pinned withheld inventory: no historical profi
     assert.ok(plan.stages.every(stage => !stage.versions.includes(COMPLETION_QUALIFICATION.version)), profile);
     assert.throws(() => buildMainU1ReplayPlan(repositoryPhysical.map(row => row.name === COMPLETION_QUALIFICATION.name
       ? {...row, sha256:'0'.repeat(64)} : row), profile), /withheld migration digest changed/, profile);
+  }
+});
+
+test('terminal email minimization is pinned but not replayed in historical profiles', () => {
+  assert.deepEqual(repositoryPhysical.find(row => row.name === TERMINAL_EMAIL_MINIMIZATION.name), TERMINAL_EMAIL_MINIMIZATION);
+  for (const [profile, rows] of [['main-120',main], ['main-completion-billing-129',billingReceiving],
+    ['main-completion-qualification-137', repositoryPhysical]]) {
+    const plan = buildMainU1ReplayPlan(rows.some(row => row.name === TERMINAL_EMAIL_MINIMIZATION.name)
+      ? rows : [...rows, TERMINAL_EMAIL_MINIMIZATION], profile);
+    assert.deepEqual(plan.withheld.find(row => row.name === TERMINAL_EMAIL_MINIMIZATION.name), {...TERMINAL_EMAIL_MINIMIZATION, status:'NOT REPLAYED'});
+    assert.ok(!plan.replayFiles.includes(TERMINAL_EMAIL_MINIMIZATION.name));
+    assert.ok(plan.stages.every(stage => !stage.versions.includes(TERMINAL_EMAIL_MINIMIZATION.version)));
   }
 });
 
