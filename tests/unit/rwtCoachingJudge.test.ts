@@ -367,16 +367,18 @@ describe('J1.b evaluation packet (PO 2026-11-29: "i need the same data for j1.b"
         const p = exchangeProvenance(ok as never, takeExchangeEvidence(ok as never));
         expect(p).toEqual({ requestProduct: 'open_mic', httpStatus: 200, configuredModel: 'gemini-4-hydrogen', observedModel: 'gemini-4-hydrogen',
             promptSha256: 'a'.repeat(64), attempts: '1 provider_timeout/none/15002ms → 2 none/200/3064ms', answerSource: 'unknown',
-            provider: null, requestId: null, guardDecision: null, preGuardSha256: null });
+            provider: null, requestId: null, attemptId: null, guardDecision: null, preGuardSha256: null });
         // PR 2: provider-neutral — another provider's model id, provider, request id and guard fields are kept; forged values are not.
         const otherEx = ex(200, { ...d, provider: 'claude_double', configured_model: 'second-model-1', observed_model: 'second-model-1',
-            request_id: '0f8fad5b-d9cb-469f-a165-70867728950e', guard_decision: 'replaced_omission_claim', pre_guard_sha256: 'b'.repeat(64) });
-        const other = [{ ...otherEx, sent: { ...otherEx.sent, requestId: '0f8fad5b-d9cb-469f-a165-70867728950e' } }];
+            request_id: '0f8fad5b-d9cb-469f-a165-70867728950e', attempt_id: '9b2f6c1e-4d3a-4b5c-8e7f-0a1b2c3d4e5f',
+            guard_decision: 'replaced_omission_claim', pre_guard_sha256: 'b'.repeat(64) });
+        const other = [{ ...otherEx, sent: { ...otherEx.sent, requestId: '0f8fad5b-d9cb-469f-a165-70867728950e', attemptId: '9b2f6c1e-4d3a-4b5c-8e7f-0a1b2c3d4e5f' } }];
         expect(exchangeProvenance(other as never, takeExchangeEvidence(other as never))).toMatchObject({ provider: 'claude_double',
             configuredModel: 'second-model-1', observedModel: 'second-model-1', requestId: '0f8fad5b-d9cb-469f-a165-70867728950e',
+            attemptId: '9b2f6c1e-4d3a-4b5c-8e7f-0a1b2c3d4e5f',
             guardDecision: 'replaced_omission_claim', preGuardSha256: 'b'.repeat(64) });
-        const forged = [ex(200, { ...d, provider: 'Bad Provider', guard_decision: 'rewrote', pre_guard_sha256: 'x' })];
-        expect(exchangeProvenance(forged as never, takeExchangeEvidence(forged as never))).toMatchObject({ provider: null, guardDecision: null, preGuardSha256: null });
+        const forged = [ex(200, { ...d, provider: 'Bad Provider', guard_decision: 'rewrote', pre_guard_sha256: 'x', attempt_id: 'not-a-uuid' })];
+        expect(exchangeProvenance(forged as never, takeExchangeEvidence(forged as never))).toMatchObject({ provider: null, attemptId: null, guardDecision: null, preGuardSha256: null });
         // A cache replay is labelled: the observed model generated it originally; no new Gemini call was made.
         const fresh = [ex(200, { ...d, source: 'fresh' })];
         expect(exchangeProvenance(fresh as never, takeExchangeEvidence(fresh as never)).answerSource).toBe('fresh');
@@ -417,6 +419,8 @@ describe('PR 2 review evidence: exact inputs only when the prompt digest matches
     const SID = '22222222-2222-4222-8222-222222222222';
     const UID = '11111111-1111-4111-8111-111111111111';
     const REQ = '0f8fad5b-d9cb-469f-a165-70867728950e';
+    const ATT = '9b2f6c1e-4d3a-4b5c-8e7f-0a1b2c3d4e5f';
+    const ATT2 = '1c3e5a7b-9d0f-4a2b-8c4d-6e8f0a1b2c3d';
     const row = { id: SID, user_id: UID, product: 'open_mic', transcript: 'We shipped the pilot on Friday.', transcript_state: 'available', total_words: 6,
         wpm: 140, filler_counts: { um: 1 }, filler_words: null, next_action_signal: null };
     const PAIR_SHA = canonicalPairSha256({ well: 'Orig well', next: 'Orig next' });
@@ -425,14 +429,14 @@ describe('PR 2 review evidence: exact inputs only when the prompt digest matches
         rpc: (name: string, args: Record<string, unknown>) => {
             expect(name).toBe('read_coaching_review_evidence_v1');
             expect(args).toEqual({ p_user_id: UID, p_session_id: SID, p_run_id: '46282594793-1' });
-            return opts.rpc ? opts.rpc() : Promise.resolve({ data: [{ request_id: REQ, pre_guard: { what_worked: opts.text ?? 'Orig well', what_to_try_next: 'Orig next' }, pre_guard_sha256: PAIR_SHA }], error: null });
+            return opts.rpc ? opts.rpc() : Promise.resolve({ data: [{ request_id: REQ, attempt_id: ATT, pre_guard: { what_worked: opts.text ?? 'Orig well', what_to_try_next: 'Orig next' }, pre_guard_sha256: PAIR_SHA }], error: null });
         },
     });
     const digest = recomputeCoachingPromptSha256({ sessionId: SID, userId: UID, product: 'open_mic', transcript: row.transcript,
         metrics: { wpm: 140, filler_counts: { um: 1 }, filler_words: null, next_action_signal: null },
         promptContext: { transcriptState: 'available', focusContext: { kind: 'none' } } } as never);
     const prov = (over: Record<string, unknown> = {}) => ({ requestProduct: 'open_mic', httpStatus: 200, configuredModel: 'm', observedModel: 'm',
-        promptSha256: digest, attempts: '1 none/200/1ms', answerSource: 'fresh' as const, provider: 'claude_double', requestId: REQ,
+        promptSha256: digest, attempts: '1 none/200/1ms', answerSource: 'fresh' as const, provider: 'claude_double', requestId: REQ, attemptId: ATT,
         guardDecision: 'not_applicable' as const, preGuardSha256: PAIR_SHA, ...over });
     const take = (over: Record<string, unknown> = {}) => ({ userId: UID, sessionId: SID, product: 'open_mic' as const, runId: '46282594793-1', provenance: prov(), ...over });
 
@@ -460,6 +464,24 @@ describe('PR 2 review evidence: exact inputs only when the prompt digest matches
         expect([err.preGuard, err.preGuardStatus]).toEqual([null, 'error']);
         const stalled = await readReviewEvidence(admin({ rpc: () => new Promise(() => {}) }) as never, take() as never, 30);
         expect([stalled.preGuard, stalled.preGuardStatus]).toEqual([null, 'error']);
+    });
+    it('review of #2015 (Codex P2): a save retry reuses the request id; the reader takes the row of THIS answer\'s attempt only', async () => {
+        const PAIR_B = canonicalPairSha256({ well: 'Retry well', next: 'Retry next' });
+        const rows = [
+            { request_id: REQ, attempt_id: ATT, pre_guard: { what_worked: 'Orig well', what_to_try_next: 'Orig next' }, pre_guard_sha256: PAIR_SHA },
+            { request_id: REQ, attempt_id: ATT2, pre_guard: { what_worked: 'Retry well', what_to_try_next: 'Retry next' }, pre_guard_sha256: PAIR_B },
+        ];
+        const both = admin({ rpc: () => Promise.resolve({ data: rows, error: null }) });
+        const retried = await readReviewEvidence(both as never, take({ provenance: prov({ attemptId: ATT2, preGuardSha256: PAIR_B }) }) as never);
+        expect([retried.preGuard, retried.preGuardStatus]).toEqual([{ well: 'Retry well', next: 'Retry next' }, 'read']);
+        const firstTry = await readReviewEvidence(both as never, take() as never);
+        expect(firstTry.preGuard).toEqual({ well: 'Orig well', next: 'Orig next' });
+        // Controls: an attempt with no row of its own gets nothing (never the other attempt's text); no attempt id → not read.
+        const other = await readReviewEvidence(admin() as never, take({ provenance: prov({ attemptId: ATT2 }) }) as never);
+        expect([other.preGuard, other.preGuardStatus]).toEqual([null, 'none']);
+        const noAttempt = await readReviewEvidence({ ...admin(), rpc: () => { throw new Error('must not read without an attempt'); } } as never,
+            take({ provenance: prov({ attemptId: null }) }) as never);
+        expect([noAttempt.preGuard, noAttempt.preGuardStatus]).toEqual([null, 'not_authorized']);
     });
     it('Sam on 1904593d: a stalled prompt read never costs the original answer (both reads start together under one deadline)', async () => {
         const base = admin();

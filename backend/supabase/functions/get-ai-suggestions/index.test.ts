@@ -3385,7 +3385,7 @@ Deno.test('PR 2 review evidence: an authorized synthetic run records the model\'
   const sha = async (pair: { what_worked: string; what_to_try_next: string }) => [...new Uint8Array(await crypto.subtle.digest('SHA-256',
     new TextEncoder().encode(JSON.stringify({ what_worked: pair.what_worked, what_to_try_next: pair.what_to_try_next }))))]
     .map((b) => b.toString(16).padStart(2, '0')).join('');
-  const run = async (meta: Record<string, unknown> | undefined, store: 'ok' | 'error' | 'throw' | 'hang', focus = true, persistFails = false) => {
+  const run = async (meta: Record<string, unknown> | undefined, store: 'ok' | 'error' | 'throw' | 'hang', focus = true, persistFails = false, extra: Record<string, unknown> = {}) => {
     resetProvider();
     geminiText = OMISSION;
     const mock = mockSupabase(focus ? { session: focusSession(), focus: GOLDEN_FOCUS } : { session: savedSession() });
@@ -3413,7 +3413,7 @@ Deno.test('PR 2 review evidence: an authorized synthetic run records the model\'
     const info = console.info;
     console.info = (...args: unknown[]) => { logged.push(args.map(String).join(' ')); };
     try {
-      const res = await handler(request({ sessionId: 'session-a', product: focus ? 'focus_points' : 'open_mic', accepted_coaching_versions: CAPABLE_CLIENT }),
+      const res = await handler(request({ sessionId: 'session-a', product: focus ? 'focus_points' : 'open_mic', accepted_coaching_versions: CAPABLE_CLIENT, ...extra }),
         (() => withMeta(mock.create())) as never, service as never);
       return { status: res.status, body: await res.json(), inserts, calls, logged, persisted: (mock.state.updated as { ai_suggestions?: Record<string, string> })?.ai_suggestions };
     } finally { console.info = info; }
@@ -3432,6 +3432,7 @@ Deno.test('PR 2 review evidence: an authorized synthetic run records the model\'
     assertEquals(row.pre_guard, { what_worked: original.what_worked, what_to_try_next: original.what_to_try_next });
     assertEquals(row.pre_guard_sha256, await sha(original));
     assertEquals(row.request_id, r.body.diagnostics.request_id);
+    assertEquals(row.attempt_id, r.body.diagnostics.attempt_id);
     // Diagnostics: decision + digest of the ORIGINAL; the saved/returned pair is the guarded one, so its digest differs.
     assertEquals([r.body.diagnostics.guard_decision, r.body.diagnostics.pre_guard_sha256], ['replaced_omission_claim', await sha(original)]);
     assertNotEquals(await sha(r.persisted as never), await sha(original));
@@ -3473,6 +3474,19 @@ Deno.test('PR 2 review evidence: an authorized synthetic run records the model\'
     const res = await handler(request({ sessionId: 'session-a', product: 'focus_points', accepted_coaching_versions: CAPABLE_CLIENT }), mock.create);
     const body = await res.json();
     assertEquals([res.status, body.diagnostics.pre_guard_sha256, body.diagnostics.guard_decision], [502, null, null]);
+  });
+
+  await t.step('review of #2015 (Codex P2): a save retry keeps the request id with a new attempt id; each answer is bound to its attempt', async () => {
+    const requestId = '11111111-1111-4111-8111-111111111111';
+    const first = await run(authorized, 'ok', true, true,
+      { diagnostic_request_id: requestId, diagnostic_attempt_id: '22222222-2222-4222-8222-222222222222', client_attempt: 1 });
+    const retry = await run(authorized, 'ok', true, false,
+      { diagnostic_request_id: requestId, diagnostic_attempt_id: '33333333-3333-4333-8333-333333333333', client_attempt: 2 });
+    assertEquals([first.status, retry.status], [503, 200]);
+    assertEquals([first.inserts[0]?.request_id, first.inserts[0]?.attempt_id], [requestId, '22222222-2222-4222-8222-222222222222']);
+    assertEquals([retry.inserts[0]?.request_id, retry.inserts[0]?.attempt_id], [requestId, '33333333-3333-4333-8333-333333333333']);
+    // The retry's diagnostic names ITS attempt, so the reviewer reads the answer that was actually saved and shown.
+    assertEquals(retry.body.diagnostics.attempt_id, '33333333-3333-4333-8333-333333333333');
   });
 
   await t.step('Open Mic: the guard does not apply; the decision says so and the original is the shown pair', async () => {

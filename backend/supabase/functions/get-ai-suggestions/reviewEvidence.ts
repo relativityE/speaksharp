@@ -46,14 +46,14 @@ type EvidenceClient = {
 
 /** Purge expired rows, then write this take's evidence. Bounded; never throws. */
 export async function recordReviewEvidence(client: EvidenceClient, row: {
-  sessionId: string; userId: string; requestId: string; runId: string; provider: string; model: string;
+  sessionId: string; userId: string; requestId: string; attemptId: string; runId: string; provider: string; model: string;
   guardDecision: GuardDecision; preGuard: SuggestionPair; preGuardSha256: string;
 }, callerSignal: AbortSignal, timeoutMs = REVIEW_EVIDENCE_WRITE_MS): Promise<EvidenceOutcome> {
   const signal = AbortSignal.any([callerSignal, AbortSignal.timeout(timeoutMs)]);
   try {
     await client.rpc('purge_expired_coaching_review_evidence_v1').abortSignal(signal);
     const { error } = await client.from('coaching_review_evidence').insert({
-      session_id: row.sessionId, user_id: row.userId, request_id: row.requestId, run_id: row.runId,
+      session_id: row.sessionId, user_id: row.userId, request_id: row.requestId, attempt_id: row.attemptId, run_id: row.runId,
       provider: row.provider, model: row.model, guard_decision: row.guardDecision,
       pre_guard: evidencePair(row.preGuard), pre_guard_sha256: row.preGuardSha256,
     }).abortSignal(signal);

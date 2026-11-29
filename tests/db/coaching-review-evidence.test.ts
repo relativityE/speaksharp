@@ -26,10 +26,12 @@ it('coaching_review_evidence: service role only, bound to its take, cascades awa
     const user = '11111111-1111-4111-8111-111111111111';
     const session = '22222222-2222-4222-8222-222222222222';
     const request = '33333333-3333-4333-8333-333333333333';
+    const ATTEMPT_1 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const ATTEMPT_2 = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
     await pg.exec(`INSERT INTO public.user_profiles VALUES ('${user}'); INSERT INTO public.sessions VALUES ('${session}', '${user}');`);
     const insert = (extra = '', pre = `'{"what_worked":"a","what_to_try_next":"b"}'`) =>
-      `INSERT INTO public.coaching_review_evidence (session_id, user_id, request_id, run_id, provider, model, guard_decision, pre_guard, pre_guard_sha256${extra ? ', expires_at' : ''})
-       VALUES ('${session}', '${user}', '${request}', '${RUN_A}', 'google_gemini', 'gemini-4-hydrogen', 'replaced_omission_claim', ${pre}, '${SHA}'${extra})`;
+      `INSERT INTO public.coaching_review_evidence (session_id, user_id, request_id, attempt_id, run_id, provider, model, guard_decision, pre_guard, pre_guard_sha256${extra ? ', expires_at' : ''})
+       VALUES ('${session}', '${user}', '${request}', '${ATTEMPT_1}', '${RUN_A}', 'google_gemini', 'gemini-4-hydrogen', 'replaced_omission_claim', ${pre}, '${SHA}'${extra})`;
 
     // Clients: no privileges at all (RLS on, no policies, privileges revoked) — table or reader.
     for (const role of ['anon', 'authenticated']) {
@@ -44,6 +46,14 @@ it('coaching_review_evidence: service role only, bound to its take, cascades awa
     await pg.exec(insert());
     const read = async (u: string, s: string, r: string) => (await pg.query('SELECT * FROM public.read_coaching_review_evidence_v1($1, $2, $3)', [u, s, r])).rows;
     assert.equal((await read(user, session, RUN_A)).length, 1);
+    // Review of #2015 (Codex P2): a save retry reuses the request id with a new attempt id; BOTH answers are kept, distinctly.
+    await pg.exec(insert().replace(ATTEMPT_1, ATTEMPT_2).replace('"a"', '"second"'));
+    const both = await read(user, session, RUN_A);
+    assert.deepEqual(both.map((r) => [r.request_id, r.attempt_id, (r.pre_guard as { what_worked: string }).what_worked]),
+      [[request, ATTEMPT_1, 'a'], [request, ATTEMPT_2, 'second']]);
+    // Control: the SAME attempt cannot be written twice (one answer per attempt).
+    await assert.rejects(pg.exec(insert()), /duplicate key|unique/, 'one row per attempt');
+    await pg.exec(`DELETE FROM public.coaching_review_evidence WHERE attempt_id = '${ATTEMPT_2}'`);
     assert.equal((await read(user, session, RUN_B)).length, 0, 'run B cannot read run A');
     assert.equal((await read(user, '99999999-9999-4999-8999-999999999999', RUN_A)).length, 0, 'wrong take');
     assert.equal((await read('88888888-8888-4888-8888-888888888888', session, RUN_A)).length, 0, 'another owner');

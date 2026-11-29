@@ -139,6 +139,8 @@ export interface CoachingProvenance {
     /** PR 2 (provider-neutral): the provider that answered, the request id, the guard's decision and the model pair's digest. */
     provider: string | null;
     requestId: string | null;
+    /** Review of #2015 (Codex P2): the client attempt that produced THIS answer; a save retry reuses the request id. */
+    attemptId: string | null;
     guardDecision: 'kept' | 'replaced_omission_claim' | 'not_applicable' | null;
     preGuardSha256: string | null;
 }
@@ -159,6 +161,7 @@ export function exchangeProvenance(exchanges: readonly CoachingExchange[], take:
         answerSource: d.source === 'fresh' || d.source === 'cache' ? d.source : 'unknown',
         provider: pick(d.provider, /^[a-z][a-z0-9_]{0,63}$/),
         requestId: pick(d.request_id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i),
+        attemptId: pick(d.attempt_id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i),
         guardDecision: d.guard_decision === 'kept' || d.guard_decision === 'replaced_omission_claim' || d.guard_decision === 'not_applicable'
             ? d.guard_decision : null,
         preGuardSha256: pick(d.pre_guard_sha256, /^[0-9a-f]{64}$/),
@@ -201,7 +204,7 @@ export async function readReviewEvidence(admin: ReviewEvidenceAdmin, take: {
     try {
         // Review of #2015 (Sam on 1904593d): the two reads are independent, so BOTH start now under the one deadline. A stalled
         // prompt read can no longer leave the original-answer read starting after the signal has already aborted.
-        const authorized = Boolean(take.runId && take.provenance?.requestId);
+        const authorized = Boolean(take.runId && take.provenance?.requestId && take.provenance?.attemptId);
         const evidenceRead = authorized ? (() => {
             const query = admin.rpc('read_coaching_review_evidence_v1', { p_user_id: take.userId, p_session_id: take.sessionId, p_run_id: take.runId as string });
             return within(typeof query.abortSignal === 'function' ? query.abortSignal(abort.signal) : query);
@@ -223,7 +226,7 @@ export async function readReviewEvidence(admin: ReviewEvidenceAdmin, take: {
         let preGuardStatus: ReviewEvidence['preGuardStatus'] = 'not_authorized';
         if (authorized && res !== null) {
             const rows = res !== 'timeout' && res !== 'error' && !res.error && Array.isArray(res.data) ? res.data as Array<Record<string, unknown>> : null;
-            const row = rows?.find((r) => r.request_id === take.provenance?.requestId);
+            const row = rows?.find((r) => r.request_id === take.provenance?.requestId && r.attempt_id === take.provenance?.attemptId);
             const pair = row?.pre_guard as { what_worked?: unknown; what_to_try_next?: unknown } | undefined;
             if (!rows) preGuardStatus = 'error';
             else if (!row || typeof pair?.what_worked !== 'string' || typeof pair?.what_to_try_next !== 'string') preGuardStatus = 'none';

@@ -1300,7 +1300,7 @@ export async function handler(
     const evidenceRun = evidenceRunFor(userData?.user);
     if (evidenceRun && preGuardPair && preGuardSha256 && guardDecision && observedProviderModel) {
       const outcome = await recordReviewEvidence(createServiceRoleSupabase() as never, {
-        sessionId, userId, requestId: diagnosticRequestId, runId: evidenceRun, provider: selection.providerId,
+        sessionId, userId, requestId: diagnosticRequestId, attemptId: diagnosticAttemptId, runId: evidenceRun, provider: selection.providerId,
         model: observedProviderModel, guardDecision, preGuard: preGuardPair, preGuardSha256,
       }, req.signal);
       console.info('AI_COACHING_REVIEW_EVIDENCE', JSON.stringify({ outcome }));

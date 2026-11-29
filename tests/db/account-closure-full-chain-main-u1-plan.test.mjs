@@ -154,7 +154,7 @@ const COMPLETION_QUALIFICATION=Object.freeze({name:'20261128220000_account_compl
 const COACHING_CHECKS=Object.freeze({name:'20261127144500_coaching_model_selection_checks.sql',version:'20261127144500',sha256:'8698f1aee329f0c64b7342f8b72dd0cf5cb0514684ab90f96f634a0f3e43320d'});
 const FOCUS_PARTIAL=Object.freeze({name:'20261127210000_objective_evidence_partial_coverage.sql',version:'20261127210000',sha256:'ebd84ec68178edc8ece0e91cd5040411c10fe91f5de504e371b4891ae077f33c'});
 // PR 2 (PO 2026-11-29): service-role-only synthetic review evidence (ON DELETE CASCADE only): reviewed-unrelated inventory.
-const REVIEW_EVIDENCE=Object.freeze({name:'20261129190000_coaching_review_evidence.sql',version:'20261129190000',sha256:'1576a8d5ad9c77078cb40ad751d0e9f1a3a1f7dc9424dcfd7a9de5d41d1fc305'});
+const REVIEW_EVIDENCE=Object.freeze({name:'20261129190000_coaching_review_evidence.sql',version:'20261129190000',sha256:'1f213b62440c9124e9a5a99b703bf77b9cd4ed47a16874678a6327029ed3e0c7'});
 const physical=repositoryPhysical.filter(row=>![WITHHELD.name,START_ABANDONMENT.name,REFUND.name,FEEDBACK_FENCE.name,PAYMENT_WALL.name,PRACTICE_PRIVACY.name,REPEAT_TIP.name,SAVE_JOURNAL_CLEANUP.name,COACHING_READINESS.name,COACHING_CHECKS.name,FOCUS_PARTIAL.name,COMPLETION_QUALIFICATION.name,REVIEW_EVIDENCE.name].includes(row.name));
 const main = physical.filter(row => ![U1.name, ANALYTICS.name, ...ACCOUNT.map(row=>row.name), FENCE.name, RETENTION.name, BILLING.name].includes(row.name));
 const receiving = [...main, U1].sort((a, b) => a.name.localeCompare(b.name, 'en'));

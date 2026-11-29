@@ -4,7 +4,8 @@
 -- authority receipt keeps only the digest of the SAVED pair. This table keeps that original for a canary-claimed synthetic
 -- run's own session, so the reviewer can see what the model actually said.
 --   * Written only by the Edge function (service role) for an owner whose server-issued app_metadata.canary claim is true.
---   * Bound to the owner, the exact take (session), the exact coaching request and the AUTHORIZED RUN: the run id comes from
+--   * Bound to the owner, the exact take (session), the exact coaching request AND ATTEMPT (the client retries a failed save
+--     with the same request id and a new attempt id; each attempt's answer is kept distinctly) and the AUTHORIZED RUN: the run id comes from
 --     the owner's server-issued app_metadata.rwt_evidence_run claim, so one run can neither record nor read another's.
 --   * No client access: RLS on with no policies; anon/authenticated hold no privileges. Read only with the service role.
 --   * Short-lived: removed with the session or the account (ON DELETE CASCADE) and never valid past 24 hours.
@@ -14,6 +15,7 @@ CREATE TABLE IF NOT EXISTS public.coaching_review_evidence (
   session_id uuid NOT NULL REFERENCES public.sessions(id) ON DELETE CASCADE,
   user_id uuid NOT NULL REFERENCES public.user_profiles(id) ON DELETE CASCADE,
   request_id uuid NOT NULL,
+  attempt_id uuid NOT NULL,
   run_id text NOT NULL CHECK (run_id ~ '^[0-9]{1,20}-[0-9]{1,4}$'),
   provider text NOT NULL CHECK (provider ~ '^[a-z][a-z0-9_]{0,63}$'),
   model text NOT NULL CHECK (model ~ '^[A-Za-z0-9._:-]{1,128}$'),
@@ -28,7 +30,7 @@ CREATE TABLE IF NOT EXISTS public.coaching_review_evidence (
   pre_guard_sha256 text NOT NULL CHECK (pre_guard_sha256 ~ '^[0-9a-f]{64}$'),
   created_at timestamptz NOT NULL DEFAULT now(),
   expires_at timestamptz NOT NULL DEFAULT (now() + interval '24 hours'),
-  PRIMARY KEY (session_id, request_id, run_id),
+  PRIMARY KEY (session_id, request_id, attempt_id, run_id),
   CHECK (expires_at > created_at AND expires_at <= created_at + interval '24 hours')
 );
 
@@ -55,7 +57,7 @@ $$;
 
 -- The ONLY sanctioned read: one owner, one take, one run, unexpired. Expired rows are purged first and never returned.
 CREATE OR REPLACE FUNCTION public.read_coaching_review_evidence_v1(p_user_id uuid, p_session_id uuid, p_run_id text)
-RETURNS TABLE (request_id uuid, provider text, model text, guard_decision text, pre_guard jsonb, pre_guard_sha256 text, created_at timestamptz)
+RETURNS TABLE (request_id uuid, attempt_id uuid, provider text, model text, guard_decision text, pre_guard jsonb, pre_guard_sha256 text, created_at timestamptz)
 LANGUAGE plpgsql
 SECURITY INVOKER
 SET search_path = public, pg_temp
@@ -63,7 +65,7 @@ AS $$
 BEGIN
   PERFORM public.purge_expired_coaching_review_evidence_v1();
   RETURN QUERY
-    SELECT e.request_id, e.provider, e.model, e.guard_decision, e.pre_guard, e.pre_guard_sha256, e.created_at
+    SELECT e.request_id, e.attempt_id, e.provider, e.model, e.guard_decision, e.pre_guard, e.pre_guard_sha256, e.created_at
     FROM public.coaching_review_evidence e
     WHERE e.user_id = p_user_id AND e.session_id = p_session_id AND e.run_id = p_run_id AND e.expires_at > now()
     ORDER BY e.created_at;
