@@ -720,7 +720,8 @@ export const EVENT_SCHEMAS = Object.freeze({
         ]),
         status: { kind: 'int', min: 0, max: 599 } as FieldRule,
         provider_status: { kind: 'int', min: 100, max: 599 } as FieldRule,
-        provider: enumOf(['google_gemini', 'none']),
+        // PR 2: a catalogued provider id (server-issued slug) or `none`; never free text.
+        provider: slug(64),
         configured_model: slug(128),
         observed_model: slug(128),
         source: enumOf(['fresh', 'cache', 'unknown']),
@@ -730,6 +731,8 @@ export const EVENT_SCHEMAS = Object.freeze({
         provider_duration_ms: { kind: 'int', min: 0, max: 600_000 } as FieldRule,
         total_duration_ms: { kind: 'int', min: 0, max: 600_000 } as FieldRule,
         prompt_sha256: { kind: 'sha256' } as FieldRule,
+        guard_decision: enumOf(['kept', 'replaced_omission_claim', 'not_applicable']),
+        pre_guard_sha256: { kind: 'sha256' } as FieldRule,
         product: enumOf(['open_mic', 'focus_points', 'unknown']),
         has_session: { kind: 'bool' } as FieldRule,
         client_release_id: slug(64),

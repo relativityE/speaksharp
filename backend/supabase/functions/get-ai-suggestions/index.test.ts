@@ -3378,3 +3378,122 @@ Deno.test('adapter refactor: one provider and model per coaching request — eve
     assertEquals(new URL(wireLog[before].url).pathname, '/v1beta/models/gemini-3.5-flash:generateContent', 'the NEXT request uses the new selection');
   }
 });
+
+Deno.test('PR 2 review evidence: an authorized synthetic run records the model\'s own pair; nobody else does; it never changes the answer', async (t) => {
+  const OMISSION = JSON.stringify({ version: 'gemini_coaching_v1', what_worked: 'Naming scattered tools first made the problem concrete.',
+    what_to_try_next: 'You never mentioned the pilot plan; open with it next time.' });
+  const sha = async (pair: { what_worked: string; what_to_try_next: string }) => [...new Uint8Array(await crypto.subtle.digest('SHA-256',
+    new TextEncoder().encode(JSON.stringify({ what_worked: pair.what_worked, what_to_try_next: pair.what_to_try_next }))))]
+    .map((b) => b.toString(16).padStart(2, '0')).join('');
+  const run = async (meta: Record<string, unknown> | undefined, store: 'ok' | 'error' | 'throw' | 'hang', focus = true, persistFails = false, extra: Record<string, unknown> = {}) => {
+    resetProvider();
+    geminiText = OMISSION;
+    const mock = mockSupabase(focus ? { session: focusSession(), focus: GOLDEN_FOCUS } : { session: savedSession() });
+    const inserts: Array<Record<string, unknown>> = [];
+    const calls: string[] = [];
+    const withMeta = (c: ReturnType<ReturnType<typeof mockSupabase>['create']>) => ({ ...c,
+      auth: { ...c.auth, getUser: () => Promise.resolve({ data: { user: { id: 'pro-user', ...(meta ? { app_metadata: meta } : {}) } }, error: null }) } });
+    const service = () => {
+      const c = mock.create();
+      const settle = (v: { error: unknown }) => ({ abortSignal: (s: AbortSignal) => store === 'hang'
+        ? new Promise<{ error: unknown }>((_, reject) => s.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError'))))
+        : store === 'throw' ? Promise.reject(new Error('network')) : Promise.resolve(v) });
+      return { ...c,
+        rpc: (name: string, args?: Record<string, unknown>) => {
+          if (name === 'purge_expired_coaching_review_evidence_v1') { calls.push('purge'); return settle({ error: null }); }
+          if (persistFails && name === 'persist_account_coaching_with_consent_v1') { calls.push('persist'); return Promise.resolve({ data: null, error: { code: '08006' } }); }
+          if (name === 'persist_account_coaching_with_consent_v1') calls.push('persist');
+          return c.rpc(name, args);
+        },
+        from: (table: string) => table === 'coaching_review_evidence'
+          ? { insert: (row: Record<string, unknown>) => { calls.push('insert'); inserts.push(row); return settle({ error: store === 'error' ? { code: '42501' } : null }); } }
+          : c.from(table) };
+    };
+    const logged: string[] = [];
+    const info = console.info;
+    console.info = (...args: unknown[]) => { logged.push(args.map(String).join(' ')); };
+    try {
+      const res = await handler(request({ sessionId: 'session-a', product: focus ? 'focus_points' : 'open_mic', accepted_coaching_versions: CAPABLE_CLIENT, ...extra }),
+        (() => withMeta(mock.create())) as never, service as never);
+      return { status: res.status, body: await res.json(), inserts, calls, logged, persisted: (mock.state.updated as { ai_suggestions?: Record<string, string> })?.ai_suggestions };
+    } finally { console.info = info; }
+  };
+  const authorized = { canary: true, rwt_evidence_run: '46282594793-1' };
+  const original = JSON.parse(OMISSION) as { what_worked: string; what_to_try_next: string };
+
+  await t.step('authorized run: the guard-rewritten original is recorded, bound to owner, take, request and run', async () => {
+    const r = await run(authorized, 'ok');
+    assertEquals(r.status, 200);
+    assertEquals(r.calls, ['purge', 'insert', 'persist'], 'expired rows are purged, then the evidence is written, then the answer is saved');
+    assertEquals(r.inserts.length, 1);
+    const row = r.inserts[0];
+    assertEquals([row.user_id, row.session_id, row.run_id, row.provider, row.guard_decision],
+      ['pro-user', 'session-a', '46282594793-1', 'google_gemini', 'replaced_omission_claim']);
+    assertEquals(row.pre_guard, { what_worked: original.what_worked, what_to_try_next: original.what_to_try_next });
+    assertEquals(row.pre_guard_sha256, await sha(original));
+    assertEquals(row.request_id, r.body.diagnostics.request_id);
+    assertEquals(row.attempt_id, r.body.diagnostics.attempt_id);
+    // Diagnostics: decision + digest of the ORIGINAL; the saved/returned pair is the guarded one, so its digest differs.
+    assertEquals([r.body.diagnostics.guard_decision, r.body.diagnostics.pre_guard_sha256], ['replaced_omission_claim', await sha(original)]);
+    assertNotEquals(await sha(r.persisted as never), await sha(original));
+    // The text itself never reaches the response.
+    assertEquals(JSON.stringify(r.body).includes('You never mentioned the pilot plan'), false);
+    assertEquals(r.logged.filter((l) => l.startsWith('AI_COACHING_REVIEW_EVIDENCE')), ['AI_COACHING_REVIEW_EVIDENCE {"outcome":"written"}']);
+  });
+
+  await t.step('controls: an ordinary account, a canary claim without a run, or a malformed run records nothing', async () => {
+    for (const meta of [undefined, { canary: true }, { rwt_evidence_run: '46282594793-1' }, { canary: true, rwt_evidence_run: 'run A' }, { canary: 'true', rwt_evidence_run: '46282594793-1' }]) {
+      const r = await run(meta, 'ok');
+      assertEquals([r.status, r.inserts.length, r.calls.filter((c) => c !== 'persist').length], [200, 0, 0], JSON.stringify(meta ?? null));
+      assertEquals(r.body.diagnostics.guard_decision, 'replaced_omission_claim', 'the content-free decision is still reported');
+    }
+  });
+
+  await t.step('a failing, throwing or stalled evidence store never changes the coaching answer', async () => {
+    const baseline = await run(undefined, 'ok');
+    for (const store of ['error', 'throw', 'hang'] as const) {
+      const r = await run(authorized, store);
+      assertEquals([r.status, r.body.suggestions], [baseline.status, baseline.body.suggestions], store);
+      assertEquals(r.persisted, baseline.persisted, store);
+      const outcome = store === 'hang' ? 'timeout' : 'failed';
+      assertEquals(r.logged.filter((l) => l.startsWith('AI_COACHING_REVIEW_EVIDENCE')), [`AI_COACHING_REVIEW_EVIDENCE {"outcome":"${outcome}"}`], store);
+    }
+  });
+
+  await t.step('review of #2015: a provider answer that then FAILS to save still leaves its evidence; the diagnostic says it answered', async () => {
+    const r = await run(authorized, 'ok', true, true);
+    assertEquals(r.status, 503);
+    assertEquals(r.calls, ['purge', 'insert', 'persist'], 'the evidence is written before the save');
+    assertEquals(r.inserts[0]?.pre_guard, { what_worked: original.what_worked, what_to_try_next: original.what_to_try_next });
+    assertEquals([r.body.diagnostics.reason, r.body.diagnostics.pre_guard_sha256], ['persist_failed', await sha(original)]);
+    // Control: no provider answer at all (503 from the provider) — no digest, no evidence.
+    resetProvider();
+    fetchStatusQueue = [503, 503, 503];
+    providerErrorBody = JSON.stringify({ error: { status: 'UNAVAILABLE' } });
+    const mock = mockSupabase({ session: focusSession(), focus: GOLDEN_FOCUS });
+    const res = await handler(request({ sessionId: 'session-a', product: 'focus_points', accepted_coaching_versions: CAPABLE_CLIENT }), mock.create);
+    const body = await res.json();
+    assertEquals([res.status, body.diagnostics.pre_guard_sha256, body.diagnostics.guard_decision], [502, null, null]);
+  });
+
+  await t.step('review of #2015 (Codex P2): a save retry keeps the request id with a new attempt id; each answer is bound to its attempt', async () => {
+    const requestId = '11111111-1111-4111-8111-111111111111';
+    const first = await run(authorized, 'ok', true, true,
+      { diagnostic_request_id: requestId, diagnostic_attempt_id: '22222222-2222-4222-8222-222222222222', client_attempt: 1 });
+    const retry = await run(authorized, 'ok', true, false,
+      { diagnostic_request_id: requestId, diagnostic_attempt_id: '33333333-3333-4333-8333-333333333333', client_attempt: 2 });
+    assertEquals([first.status, retry.status], [503, 200]);
+    assertEquals([first.inserts[0]?.request_id, first.inserts[0]?.attempt_id], [requestId, '22222222-2222-4222-8222-222222222222']);
+    assertEquals([retry.inserts[0]?.request_id, retry.inserts[0]?.attempt_id], [requestId, '33333333-3333-4333-8333-333333333333']);
+    // The retry's diagnostic names ITS attempt, so the reviewer reads the answer that was actually saved and shown.
+    assertEquals(retry.body.diagnostics.attempt_id, '33333333-3333-4333-8333-333333333333');
+  });
+
+  await t.step('Open Mic: the guard does not apply; the decision says so and the original is the shown pair', async () => {
+    const r = await run(authorized, 'ok', false);
+    assertEquals(r.status, 200);
+    assertEquals(r.body.diagnostics.guard_decision, 'not_applicable');
+    assertEquals(r.inserts[0]?.guard_decision, 'not_applicable');
+    assertEquals(r.body.diagnostics.pre_guard_sha256, await sha(r.persisted as never));
+  });
+});

@@ -22,6 +22,7 @@
  * Content-free receipt: rows carry only closed verdicts, the rubric version, criterion ids and scores. The exact input and
  * output go only to the short-lived review artifact (synthetic fixture only; GitHub artifact access follows repository access).
  */
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -29,6 +30,8 @@ import type { Browser } from '@playwright/test';
 import type { Verdict } from './rwtAcceptance';
 import type { CoachingExchange } from './coachingGenerationTap';
 import { providerAttemptsSummary, type CoachingFailureEvidence } from './coachingExternal';
+import { readSavedPromptObservation } from './rwtCoachingCollector';
+import { recomputeCoachingPromptSha256 } from './rwtCoachingEvidence';
 
 /** The app's own pin list for the served meaning model (one authority; never copied). */
 const pins = JSON.parse(readFileSync(
@@ -111,6 +114,9 @@ export interface FocusCoachingJudgeInput {
     transcriptStatus?: TranscriptReadStatus;
     /** The coaching request behind this pair (for the review record only; never read by a verdict). */
     provenance?: CoachingProvenance | null;
+    /** PR 2: review evidence for this take, and why no pair was shown when none was (review record only). */
+    review?: ReviewEvidence | null;
+    noOutputReason?: string | null;
 }
 
 /**
@@ -130,8 +136,16 @@ export interface CoachingProvenance {
      * so `observedModel` is the model that ORIGINALLY generated it and no new Gemini call was made; `unknown` otherwise.
      */
     answerSource: 'fresh' | 'cache' | 'unknown';
+    /** PR 2 (provider-neutral): the provider that answered, the request id, the guard's decision and the model pair's digest. */
+    provider: string | null;
+    requestId: string | null;
+    /** Review of #2015 (Codex P2): the client attempt that produced THIS answer; a save retry reuses the request id. */
+    attemptId: string | null;
+    guardDecision: 'kept' | 'replaced_omission_claim' | 'not_applicable' | null;
+    preGuardSha256: string | null;
 }
-const MODEL = /^gemini-[a-z0-9][a-z0-9.-]{0,58}$/;
+/** Any provider's model id (the Edge's own safe-id rule); never a Gemini-only pattern. */
+const MODEL = /^[A-Za-z0-9._:-]{1,128}$/;
 export function exchangeProvenance(exchanges: readonly CoachingExchange[], take: { unique: boolean; evidence: CoachingFailureEvidence }): CoachingProvenance {
     const terminal = take.unique ? exchanges.filter((e) => e.status !== null && e.status !== 425) : [];
     const e = terminal.length === 1 ? terminal[0] : null;
@@ -145,7 +159,98 @@ export function exchangeProvenance(exchanges: readonly CoachingExchange[], take:
         promptSha256: pick(d.prompt_sha256, /^[0-9a-f]{64}$/),
         attempts: providerAttemptsSummary(take.evidence.attempts),
         answerSource: d.source === 'fresh' || d.source === 'cache' ? d.source : 'unknown',
+        provider: pick(d.provider, /^[a-z][a-z0-9_]{0,63}$/),
+        requestId: pick(d.request_id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i),
+        attemptId: pick(d.attempt_id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i),
+        guardDecision: d.guard_decision === 'kept' || d.guard_decision === 'replaced_omission_claim' || d.guard_decision === 'not_applicable'
+            ? d.guard_decision : null,
+        preGuardSha256: pick(d.pre_guard_sha256, /^[0-9a-f]{64}$/),
     };
+}
+
+/**
+ * PR 2 (PO 2026-11-29 / Sam): what the model was actually asked and what it actually said, for this take, any provider.
+ *  - `promptInputs`: the saved transcript, metrics and Focus context, reconstructed by the existing owner-scoped read; `exact`
+ *    ONLY when the full serialized prompt rebuilt from them hashes to the request's `prompt_sha256`, else `unverified`.
+ *  - `preGuard`: the model's own pair, read from the run-bound, short-lived evidence table for THIS run, owner, take and request.
+ */
+export interface ReviewEvidence {
+    promptInputs: { transcript: string; metrics: unknown; promptContext: unknown } | null;
+    promptInputsStatus: 'exact' | 'unverified' | 'expired' | 'unavailable';
+    recomputedPromptSha256: string | null;
+    preGuard: { well: string; next: string } | null;
+    preGuardStatus: 'read' | 'none' | 'digest_mismatch' | 'not_authorized' | 'error';
+    /** Review of #2015: did the provider return an answer at all (its digest is in the diagnostic), shown or not. */
+    providerAnswered: boolean;
+}
+type ReviewEvidenceAdmin = Parameters<typeof readSavedPromptObservation>[0] & {
+    rpc: (name: 'read_coaching_review_evidence_v1', args: { p_user_id: string; p_session_id: string; p_run_id: string })
+        => PromiseLike<{ data: unknown; error: unknown }> & { abortSignal?: (s: AbortSignal) => PromiseLike<{ data: unknown; error: unknown }> };
+};
+/** ONE deadline for all enrichment reads (review of #2015): the base packet is already written before this runs. */
+export const REVIEW_EVIDENCE_READ_MS = 5_000;
+/** The canonical pair digest the Edge computes (`reviewEvidence.ts` pairSha256): JSON of the two phrases in fixed order. */
+export function canonicalPairSha256(pair: { well: string; next: string }): string {
+    return createHash('sha256').update(JSON.stringify({ what_worked: pair.well, what_to_try_next: pair.next })).digest('hex');
+}
+export async function readReviewEvidence(admin: ReviewEvidenceAdmin, take: {
+    userId: string; sessionId: string; product: 'open_mic' | 'focus_points'; runId: string | null; provenance: CoachingProvenance | null;
+}, ms = REVIEW_EVIDENCE_READ_MS): Promise<ReviewEvidence> {
+    const abort = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<'timeout'>((done) => { timer = setTimeout(() => { abort.abort(); done('timeout'); }, ms); });
+    const within = <T>(work: PromiseLike<T>): Promise<T | 'timeout' | 'error'> =>
+        Promise.race([Promise.resolve(work).catch(() => 'error' as const), deadline]);
+    try {
+        // Review of #2015 (Sam on 1904593d): the two reads are independent, so BOTH start now under the one deadline. A stalled
+        // prompt read can no longer leave the original-answer read starting after the signal has already aborted.
+        const authorized = Boolean(take.runId && take.provenance?.requestId && take.provenance?.attemptId);
+        const evidenceRead = authorized ? (() => {
+            const query = admin.rpc('read_coaching_review_evidence_v1', { p_user_id: take.userId, p_session_id: take.sessionId, p_run_id: take.runId as string });
+            return within(typeof query.abortSignal === 'function' ? query.abortSignal(abort.signal) : query);
+        })() : null;
+        const promptRead = within(readSavedPromptObservation(admin, take.userId, take.sessionId, take.product, () => !abort.signal.aborted));
+        const [observed, res] = await Promise.all([promptRead, evidenceRead]);
+        let promptInputs: ReviewEvidence['promptInputs'] = null;
+        let promptInputsStatus: ReviewEvidence['promptInputsStatus'] = 'unavailable';
+        let recomputed: string | null = null;
+        if (observed !== 'timeout' && observed !== 'error') {
+            if (observed.state === 'expired') promptInputsStatus = 'expired';
+            if (observed.state === 'available') {
+                promptInputs = { transcript: observed.saved.transcript, metrics: observed.saved.metrics, promptContext: observed.saved.promptContext };
+                recomputed = recomputeCoachingPromptSha256({ sessionId: take.sessionId, userId: take.userId, product: take.product, ...observed.saved } as never);
+                promptInputsStatus = recomputed !== null && recomputed === take.provenance?.promptSha256 ? 'exact' : 'unverified';
+            }
+        }
+        let preGuard: ReviewEvidence['preGuard'] = null;
+        let preGuardStatus: ReviewEvidence['preGuardStatus'] = 'not_authorized';
+        if (authorized && res !== null) {
+            const rows = res !== 'timeout' && res !== 'error' && !res.error && Array.isArray(res.data) ? res.data as Array<Record<string, unknown>> : null;
+            const row = rows?.find((r) => r.request_id === take.provenance?.requestId && r.attempt_id === take.provenance?.attemptId);
+            const pair = row?.pre_guard as { what_worked?: unknown; what_to_try_next?: unknown } | undefined;
+            if (!rows) preGuardStatus = 'error';
+            else if (!row || typeof pair?.what_worked !== 'string' || typeof pair?.what_to_try_next !== 'string') preGuardStatus = 'none';
+            else {
+                // All three must agree: the stored digest, the request's diagnostic digest, and the digest of the text itself.
+                const text = { well: pair.what_worked, next: pair.what_to_try_next };
+                const digest = canonicalPairSha256(text);
+                if (row.pre_guard_sha256 !== take.provenance?.preGuardSha256 || digest !== take.provenance?.preGuardSha256) preGuardStatus = 'digest_mismatch';
+                else { preGuard = text; preGuardStatus = 'read'; }
+            }
+        }
+        return { promptInputs, promptInputsStatus, recomputedPromptSha256: recomputed, preGuard, preGuardStatus,
+            providerAnswered: typeof take.provenance?.preGuardSha256 === 'string' };
+    } finally {
+        if (timer) clearTimeout(timer);
+        abort.abort();
+    }
+}
+
+/** The authorized run id this job's run-owned account carries (`<GITHUB_RUN_ID>-<GITHUB_RUN_ATTEMPT>`), or null. */
+export function evidenceRunId(env: NodeJS.ProcessEnv = process.env): string | null {
+    const id = env.GITHUB_RUN_ID ?? '';
+    const attempt = env.GITHUB_RUN_ATTEMPT ?? '';
+    return /^[0-9]{1,20}$/.test(id) && /^[0-9]{1,4}$/.test(attempt) ? `${id}-${attempt}` : null;
 }
 
 /** Sam on 343a8696: the advisory path's transcript read is bounded and aborted, so it can never consume the live spec budget. */
@@ -468,8 +573,12 @@ export interface CoachingReviewRecord {
     transcript: string | null;
     transcriptStatus: TranscriptReadStatus | null;
     phrases: { well: string; next: string };
-    /** Displayed = saved for this pair (the receipt's visible = saved row); Gemini's pre-guard text is not visible to the client. */
+    /** Displayed = saved for this pair (the receipt's visible = saved row). */
     provenance: CoachingProvenance | null;
+    /** PR 2: what was shown, or that nothing was (with why), so a failed take still leaves its inputs and attempts. */
+    output: { shown: true } | { none: string };
+    /** PR 2: the exact inputs (when verified) and the model's own pair before the guard (authorized run only). */
+    review: ReviewEvidence | null;
     rubricVersion: string;
     /**
      * Sam on 343a8696: the input and output are written BEFORE the advisory take runs. `pending` that never became `complete`
@@ -493,6 +602,8 @@ export function coachingReviewRecord(args: {
         transcriptStatus: args.input.transcriptStatus ?? null,
         phrases: { well: args.input.well, next: args.input.next },
         provenance: args.input.provenance ?? null,
+        output: args.input.noOutputReason ? { none: args.input.noOutputReason } : { shown: true },
+        review: args.input.review ?? null,
         rubricVersion: args.rubric.version,
         judgement: args.stage === 'base' ? 'pending' : 'complete',
         scored: qs.map((q, i) => ({ kind: q.kind, phrase: q.phrase, point: q.point, criterion: q.criterion, hypothesis: q.hypothesis,

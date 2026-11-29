@@ -18,6 +18,7 @@ import { measureGrounding } from './evaluation/evaluator.ts';
 import readinessFixtures from './evaluation/transcripts.json' with { type: 'json' };
 import { activeCoachingModelReadback, authorizeModelReadback } from './modelReadback.ts';
 import { guardFocusOmission } from './focusOmissionGuard.ts';
+import { evidencePair, evidenceRunFor, guardDecisionFor, pairSha256, recordReviewEvidence, type GuardDecision, type SuggestionPair } from './reviewEvidence.ts';
 
 function micStartReadinessEnabled(): boolean {
   // The restricted native coaching proof deliberately has no permission for this rollout flag.
@@ -635,6 +636,10 @@ export async function handler(
   let retryAfterS: number | null = null;
   let stoppedOverBudget = false;
   let promptSha256: string | null = null;
+  // PR 2 (PO 2026-11-29): the guard's decision and the digest of the model's own pair, for any provider. Content-free.
+  let guardDecision: GuardDecision | null = null;
+  let preGuardSha256: string | null = null;
+  let preGuardPair: SuggestionPair | null = null;
   // Response-only binding for the private evidence collector. Do not include this in the content-free
   // diagnostic log or any telemetry: it is a stable pseudonymous link to the selected authenticated row.
   let sessionBindingSha256: string | null = null;
@@ -667,6 +672,8 @@ export async function handler(
       provider_duration_ms: Math.min(600_000, Math.max(0, Math.round(providerDurationMs))),
       total_duration_ms: Math.min(600_000, Math.max(0, Math.round(performance.now() - startedAt))),
       prompt_sha256: promptSha256,
+      guard_decision: guardDecision,
+      pre_guard_sha256: preGuardSha256,
       product: diagnosticProduct,
       has_session: hasSession,
       client_release_id: clientReleaseId,
@@ -1247,8 +1254,12 @@ export async function handler(
     // Live J3.b run 46097290741: the matcher cannot know a Focus point was missed, so a FRESH Focus answer that claims an
     // omission never reaches the save or the caller. Only the offending phrase is replaced; no provider attempt is added
     // (a schema-valid 200 is answered, not re-asked). Stored pairs are never rewritten on read. Content-free record only.
+    preGuardPair = evidencePair(suggestions);
+    preGuardSha256 = await pairSha256(preGuardPair);
+    guardDecision = guardDecisionFor(focusContext?.kind === 'focus', 0);
     if (focusContext?.kind === 'focus') {
       const guarded = guardFocusOmission(suggestions, focusContext.points);
+      guardDecision = guardDecisionFor(true, guarded.replaced.length);
       if (guarded.replaced.length > 0) {
         suggestions = guarded.suggestions;
         console.info('AI_COACHING_FOCUS_OMISSION_GUARD', JSON.stringify({
@@ -1282,6 +1293,17 @@ export async function handler(
     }
     if (persistEntitlement?.can_start !== true || persistEntitlement?.is_pro !== true) {
       return finish({ error: 'Trial has ended' }, 403);
+    }
+    // PR 2: the model's own pair, for an authorized synthetic run's own take only (service role, run-bound, short-lived).
+    // Review of #2015: written BEFORE the save, so a provider answer that then fails to save still leaves its evidence.
+    // Bounded and caught: it can never change this response.
+    const evidenceRun = evidenceRunFor(userData?.user);
+    if (evidenceRun && preGuardPair && preGuardSha256 && guardDecision && observedProviderModel) {
+      const outcome = await recordReviewEvidence(createServiceRoleSupabase() as never, {
+        sessionId, userId, requestId: diagnosticRequestId, attemptId: diagnosticAttemptId, runId: evidenceRun, provider: selection.providerId,
+        model: observedProviderModel, guardDecision, preGuard: preGuardPair, preGuardSha256,
+      }, req.signal);
+      console.info('AI_COACHING_REVIEW_EVIDENCE', JSON.stringify({ outcome }));
     }
     // Persist the coaching value and its provider/quota authority in one service-role transaction.
     // The browser's authenticated client cannot execute this RPC or write the receipt table.
