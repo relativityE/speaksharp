@@ -64,6 +64,13 @@ jobs:
         with:
           fetch-depth: 0
 
+      # #1258 release-docs currency on REAL history (PO 2026-11-28 option A: 1-4 commits behind warn, the 5th
+      # blocks; a pull request counts its own prospective squash on the live base). Runs before any unchanged-tree
+      # evidence reuse below, because the docs can age without a tree change. Fail-closed: a missing baseline,
+      # broken ancestry or unresolvable origin/main is an error, never a pass.
+      - name: Check release-docs currency
+        run: node scripts/check-docs-currency.mjs
+
       - name: Bind disposable smoke scope and quality comparison to this checkout
         id: smoke_scope
         env:
