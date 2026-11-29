@@ -8,6 +8,7 @@ export const SOURCE_CONSUMER='tests/unit/sourceContractEvidence.test.js';
 export const SOURCE_ASSERTION='consumes registered source inputs with fault-sensitive contracts and no live credit';
 export const CASE07_APPLY='product_release/evidence/retained/case07-apply.proposed.sql';
 export const CASE07_ROLLBACK='product_release/evidence/retained/case07-rollback.proposed.sql';
+const FOCUS_PARTIAL_SPEC='tests/live/rwt-focus-points-partial.live.spec.ts';
 const FIXTURE_GENERATOR='tests/fixtures/rwt/generate-rwt-tts-fixtures.sh';
 export const BILLING_SPEC='tests/billing/user-journey/journey.billing.spec.ts';
 export const BILLING_TARGET='tests/billing/user-journey/sandbox-target.json';
@@ -65,6 +66,7 @@ export const SOURCE_CONTRACTS=Object.freeze([
   'tests/live/rwt-feedback-association-boundaries.live.spec.ts',
   'tests/live/rwt-pending-start-navigation.live.spec.ts',
   'tests/live/rwt-save-retry-recovery.live.spec.ts',
+  FOCUS_PARTIAL_SPEC,
   'tests/live/helpers/rwtFocusPointsJourney.ts',
   'tests/live/helpers/rwtAdverseJourney.ts',
   'tests/live/auth.live.spec.ts',
@@ -187,6 +189,7 @@ const REQUIRED_IMPORTS=Object.freeze({
   'tests/live/rwt-feedback-association-boundaries.live.spec.ts':{module:'./helpers/feedbackFence',names:['JourneyFeedbackFence']},
   'tests/live/rwt-pending-start-navigation.live.spec.ts':{module:'./helpers/rwtPendingStartRecovery',names:['recoveryTakePlan','recoveryTakeVerdict','driveRecoveryPress','recoveryPressVerdict','armRecoveryClickGuard','disarmRecoveryClickGuard']},
   'tests/live/rwt-save-retry-recovery.live.spec.ts':{module:'./helpers/rwtSaveRetryAttempts',names:['completionAttemptsVerdict']},
+  [FOCUS_PARTIAL_SPEC]:{module:'./helpers/rwtFocusPointsJourney',names:['focusPointsJourney','WEBGPU']},
   'tests/live/helpers/rwtFocusPointsJourney.ts':{module:'./rwtHarnessParity',names:['probeSaveIsolationRow','numericComparisonRow','readRepeatEligibility']},
   'tests/live/helpers/rwtAdverseJourney.ts':{module:'./rwtAdverseRecovery',names:['recoverySavedVerdict','reviewReopenVerdict']},
   "tests/live/auth.live.spec.ts":{module:"./helpers/servedReleaseBinding",names:["requiresReleaseBinding","servedReleaseVerdict"]},
@@ -449,6 +452,11 @@ const wiring={
     "aliveReceipt(receipt, alive).row('completion attempts are the fault and one Retry', attemptsVerdict.status, attemptsVerdict.detail,",
     "await runVariant(page, testInfo, 'request-lost');",
     "await runVariant(page, testInfo, 'response-lost');",
+  ],
+  [FOCUS_PARTIAL_SPEC]:[
+    "launchOptions: { args: rwtLaunchArgs(loadRwtFixture('focus_points_partial_tts'), { webgpu: WEBGPU }) }",
+    "await focusPointsJourney(page, testInfo, 'focus_points_partial_tts', 'focus-points-partial', owner, 4, finalizer, { oneSavedCoachingRequest: process.env.RWT_ONE_SAVED_COACHING_DIAGNOSTIC === '1' });",
+    "await finalizer.drain();",
   ],
   'tests/live/helpers/rwtFocusPointsJourney.ts':[
     'await probeSaveIsolationRow(aliveReceipt(receipt, alive), admin as never, owner.uid, captured, parity.takeBindings(), parity.leaseIds, designed.length, designed)',
