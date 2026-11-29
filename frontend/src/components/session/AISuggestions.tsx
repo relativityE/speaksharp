@@ -143,7 +143,8 @@ const readServerDiagnostic = async (value: unknown): Promise<Record<string, unkn
 const validUuid = (value: unknown): value is string => typeof value === 'string'
   && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
 
-const diagnosticEvent = (
+/** Exported for the provider-neutral delivery test (PR 2); the component is its only production caller. */
+export const diagnosticEvent = (
   server: Record<string, unknown> | null,
   input: { requestId: string | null; attemptId: string | null; clientAttempt: number; outcome: AiCoachingDiagnosticTelemetry['outcome']; reason: string; totalMs: number; product?: 'open_mic' | 'focus_points'; },
 ): AiCoachingDiagnosticTelemetry => {
@@ -170,7 +171,8 @@ const diagnosticEvent = (
     reason: typeof server?.reason === 'string' && knownReason.has(server.reason) ? server.reason : input.reason,
     status: boundedInt(server?.status, 599),
     provider_status: boundedInt(server?.provider_status, 599),
-    provider: server?.provider === 'google_gemini' ? 'google_gemini' : 'none',
+    // PR 2 (PO 2026-11-29): any catalogued provider id is forwarded as itself (a server-issued slug), not collapsed to `none`.
+    provider: typeof server?.provider === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test(server.provider) ? server.provider : 'none',
     configured_model: typeof server?.configured_model === 'string' ? server.configured_model : null,
     observed_model: typeof server?.observed_model === 'string' ? server.observed_model : null,
     source: server?.source === 'fresh' || server?.source === 'cache' ? server.source : 'unknown',
@@ -179,6 +181,10 @@ const diagnosticEvent = (
     provider_duration_ms: boundedInt(server?.provider_duration_ms, 600_000),
     total_duration_ms: boundedInt(server?.total_duration_ms, 600_000) ?? Math.min(600_000, Math.max(0, Math.round(input.totalMs))),
     prompt_sha256: typeof server?.prompt_sha256 === 'string' && /^[0-9a-f]{64}$/i.test(server.prompt_sha256) ? server.prompt_sha256 : null,
+    // PR 2: whether the Focus guard kept or replaced the model's pair, and that pair's digest — content-free.
+    guard_decision: server?.guard_decision === 'kept' || server?.guard_decision === 'replaced_omission_claim'
+      || server?.guard_decision === 'not_applicable' ? server.guard_decision : null,
+    pre_guard_sha256: typeof server?.pre_guard_sha256 === 'string' && /^[0-9a-f]{64}$/.test(server.pre_guard_sha256) ? server.pre_guard_sha256 : null,
     product: input.product ?? 'unknown',
     has_session: true,
     client_release_id: typeof release === 'string' && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(release) ? release : null,

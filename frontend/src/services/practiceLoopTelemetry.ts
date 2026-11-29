@@ -61,7 +61,8 @@ export interface AiCoachingDiagnosticTelemetry extends Partial<ProviderCodeField
   reason: string;
   status: number | null;
   provider_status: number | null;
-  provider: 'google_gemini' | 'none';
+  /** A catalogued provider id (server-issued slug, e.g. `google_gemini`) or `none`. */
+  provider: string;
   configured_model: string | null;
   observed_model: string | null;
   source: 'fresh' | 'cache' | 'unknown';
@@ -70,6 +71,9 @@ export interface AiCoachingDiagnosticTelemetry extends Partial<ProviderCodeField
   provider_duration_ms: number | null;
   total_duration_ms: number;
   prompt_sha256: string | null;
+  /** PR 2: whether the Focus guard kept or replaced the model's pair, and that pair's digest (content-free). */
+  guard_decision?: 'kept' | 'replaced_omission_claim' | 'not_applicable' | null;
+  pre_guard_sha256?: string | null;
   product: 'open_mic' | 'focus_points' | 'unknown';
   has_session: boolean;
   client_release_id: string | null;
