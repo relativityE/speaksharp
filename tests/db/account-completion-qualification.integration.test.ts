@@ -81,7 +81,10 @@ async function cleanSlate() {
 }
 
 const sha = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
-let consumed: { file: string; sha256: string; beforeSha256: string; afterSha256: string } | null = null;
+type Consumed = { file: string; sha256: string; beforeSha256: string; afterSha256: string };
+let consumed: Consumed | null = null;
+const consumedInvariants: Consumed[] = [];
+const INVARIANTS = 'tests/db/account-completion-qualification-full-chain-invariants.sql';
 beforeAll(async () => {
     db = new PGlite(); await applyChain(db);
     // The exact candidate bytes are executed, unchanged across execution (native SQL evidence witness).
@@ -96,7 +99,7 @@ afterAll(async () => {
     await db?.close();
     const binding = JSON.parse(process.env.TEST_EFFICACY_BINDING ?? 'null');
     if (binding?.sql && consumed) writeFileSync(binding.sql.witnessFile, JSON.stringify({ schemaVersion: 1, phaseId: binding.phaseId,
-        bindingSha256: sha(JSON.stringify(binding)), consumer: 'tests/db/account-completion-qualification.integration.test.ts', consumed: [consumed] }));
+        bindingSha256: sha(JSON.stringify(binding)), consumer: 'tests/db/account-completion-qualification.integration.test.ts', consumed: [consumed, ...consumedInvariants] }));
 });
 
 describe('apply: schema only, fail closed, no clock', () => {
@@ -311,5 +314,24 @@ describe('revoke: bound to the exact run and grant', () => {
         expect(await revoke(RUN, old.grantId)).toMatchObject({ outcome: 'already_ended', liveGrants: 1, completionEnabled: true });
         expect(await config()).toEqual([{ enabled: true, scope_digest: scope }]);
         expect(await rows('SELECT user_id FROM account_completion_coverage WHERE consumed_at IS NULL')).toEqual([{ user_id: b.user }]);
+    });
+});
+
+describe('the full-chain SQL oracle, executed in PGlite as a syntax/logic preflight (the native run is profile 137)', () => {
+    it('runs the exact invariants bytes to its PASSED marker and leaves completion off with nothing granted', async () => {
+        // The fixture has a minimal Auth schema; these two unused metadata columns only permit the real-chain INSERT syntax
+        // (as in the billing oracle's preflight). The hosted replay still proves real Auth behaviour.
+        await db.exec('RESET ROLE; ALTER TABLE auth.users ADD COLUMN IF NOT EXISTS raw_app_meta_data jsonb, ADD COLUMN IF NOT EXISTS raw_user_meta_data jsonb;');
+        const grantsBefore = await rows('SELECT count(*)::int AS n FROM account_completion_qualification_grants');
+        const bytes = readFileSync(INVARIANTS); const beforeSha256 = sha(bytes);
+        const results = await db.exec(`RESET ROLE; ${bytes.toString('utf8')}`);
+        const afterSha256 = sha(readFileSync(INVARIANTS));
+        expect(afterSha256).toBe(beforeSha256);
+        expect(results.some((r) => r.rows.some((row) => Object.values(row).includes('ACCOUNT COMPLETION QUALIFICATION REAL-SCHEMA INVARIANTS PASSED')))).toBe(true);
+        expect(await config()).toEqual([{ enabled: false, scope_digest: null }]);
+        // The oracle rolls back: no grant row survives it, and none is left live.
+        expect(await rows('SELECT count(*)::int AS n FROM account_completion_qualification_grants')).toEqual(grantsBefore);
+        expect(await rows('SELECT count(*)::int AS n FROM account_completion_qualification_grants WHERE ended_at IS NULL')).toEqual([{ n: 0 }]);
+        consumedInvariants.push({ file: INVARIANTS, sha256: beforeSha256, beforeSha256, afterSha256 });
     });
 });
