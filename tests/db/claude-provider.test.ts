@@ -70,10 +70,10 @@ it('Claude provider migration: receipt, pin and one-time grant, fail closed', as
     await assert.rejects(pg.exec(`UPDATE public.ai_suggestion_authority_receipts SET provider = 'openai'`), /check constraint/);
 
     // 2. Pin: only approved pairs, one row, clients cannot touch it, the service role can only read it.
-    await assert.rejects(pg.exec(`INSERT INTO public.coaching_model_pin (provider, model) VALUES ('anthropic_claude', 'claude-opus-5-5')`), /check constraint/);
-    await assert.rejects(pg.exec(`INSERT INTO public.coaching_model_pin (provider, model) VALUES ('google_gemini', 'claude-sonnet-5-5')`), /check constraint/);
-    await pg.exec(`INSERT INTO public.coaching_model_pin (provider, model) VALUES ('anthropic_claude', 'claude-haiku-5-5')`);
-    await assert.rejects(pg.exec(`INSERT INTO public.coaching_model_pin (provider, model) VALUES ('anthropic_claude', 'claude-sonnet-5-5')`), /duplicate key/);
+    await assert.rejects(pg.exec(`INSERT INTO public.coaching_model_pin (provider, model, experiment_id) VALUES ('anthropic_claude', 'claude-opus-5-5', 'exp-a')`), /check constraint/);
+    await assert.rejects(pg.exec(`INSERT INTO public.coaching_model_pin (provider, model, experiment_id) VALUES ('google_gemini', 'claude-sonnet-5-5', 'exp-a')`), /check constraint/);
+    await pg.exec(`INSERT INTO public.coaching_model_pin (provider, model, experiment_id) VALUES ('anthropic_claude', 'claude-haiku-5-5', 'exp-a')`);
+    await assert.rejects(pg.exec(`INSERT INTO public.coaching_model_pin (provider, model, experiment_id) VALUES ('anthropic_claude', 'claude-sonnet-5-5', 'exp-b')`), /duplicate key/);
     for (const role of ['anon', 'authenticated']) {
       await pg.exec(`SET ROLE ${role}`);
       for (const table of ['coaching_model_pin', 'provider_spend_grants', 'provider_spend_attempts']) {
@@ -87,13 +87,13 @@ it('Claude provider migration: receipt, pin and one-time grant, fail closed', as
     await assert.rejects(pg.exec(`UPDATE public.coaching_model_pin SET model = 'claude-sonnet-5-5'`), /permission denied/, 'pin changes are not an Edge capability');
     // Despite the inherited default privileges, the Edge principal can only READ the pin, grants and ledger.
     await assert.rejects(pg.exec(`DELETE FROM public.coaching_model_pin`), /permission denied/, 'pin delete');
-    await assert.rejects(pg.exec(`INSERT INTO public.coaching_model_pin (provider, model) VALUES ('anthropic_claude', 'claude-sonnet-5-5')`), /permission denied/, 'pin insert');
+    await assert.rejects(pg.exec(`INSERT INTO public.coaching_model_pin (provider, model, experiment_id) VALUES ('anthropic_claude', 'claude-sonnet-5-5', 'exp-b')`), /permission denied/, 'pin insert');
     for (const table of ['provider_spend_grants', 'provider_spend_grant_runs', 'provider_spend_attempts']) {
       await assert.rejects(pg.exec(`UPDATE public.${table} SET grant_id = grant_id`), /permission denied/, `${table} update`);
       await assert.rejects(pg.exec(`DELETE FROM public.${table}`), /permission denied/, `${table} delete`);
       await assert.rejects(pg.exec(`TRUNCATE public.${table}`), /permission denied/, `${table} truncate`);
     }
-    await assert.rejects(pg.exec(`INSERT INTO public.provider_spend_grants (provider, model, max_runs, amount_nano_usd, expires_at) VALUES ('anthropic_claude', 'claude-sonnet-5-5', 2, 1, now() + interval '1 day')`), /permission denied/, 'the Edge cannot grant itself money');
+    await assert.rejects(pg.exec(`INSERT INTO public.provider_spend_grants (experiment_id, provider, model, max_runs, amount_nano_usd, expires_at) VALUES ('exp-z', 'anthropic_claude', 'claude-sonnet-5-5', 2, 1, now() + interval '1 day')`), /permission denied/, 'the Edge cannot grant itself money');
 
     // 3. Spend (Sam on #2018): a reservation names its grant, run and owner; there is no search across grants.
     const RUN_J3B = '46300000001-1', RUN_J1B = '46300000002-1', RUN_OTHER = '46300000003-1';
@@ -108,9 +108,10 @@ it('Claude provider migration: receipt, pin and one-time grant, fail closed', as
     const MISSING = 'ffffffff-ffff-4fff-8fff-ffffffffffff';
     assert.deepEqual(await reserve(MISSING, DOLLAR / 10), { reserved: false, reason: 'no_grant' });
     await pg.exec('RESET ROLE');
+    let g = 0;
     const newGrant = async (amount: number, maxRuns = 2, model = 'claude-sonnet-5-5') => (await one<{ grant_id: string }>(
-      `INSERT INTO public.provider_spend_grants (provider, model, max_runs, amount_nano_usd, expires_at)
-       VALUES ('anthropic_claude', $1, $2, $3, now() + interval '7 days') RETURNING grant_id`, [model, maxRuns, amount]))!.grant_id;
+      `INSERT INTO public.provider_spend_grants (experiment_id, provider, model, max_runs, amount_nano_usd, expires_at)
+       VALUES ($1, 'anthropic_claude', $2, $3, $4, now() + interval '7 days') RETURNING grant_id`, [`test-grant-${++g}`, model, maxRuns, amount]))!.grant_id;
     const grant = await newGrant(DOLLAR);
     const other = await newGrant(DOLLAR); // a second grant with room: must never be drawn by a request naming the first
     await pg.exec('SET ROLE service_role');
@@ -150,11 +151,38 @@ it('Claude provider migration: receipt, pin and one-time grant, fail closed', as
     assert.equal((await reserve(grant, 1_000, { attempt: before })).reserved, true);
     await pg.exec('RESET ROLE');
     await pg.exec(`UPDATE public.provider_spend_grants SET created_at = now() - interval '2 days', expires_at = now() - interval '1 second' WHERE grant_id = '${grant}'`);
-    await assert.rejects(pg.exec(`INSERT INTO public.provider_spend_grants (provider, model, max_runs, amount_nano_usd, expires_at) VALUES ('anthropic_claude', 'claude-opus-5-5', 2, 1, now() + interval '1 day')`), /check constraint/, 'grants pay for an approved model only');
+    await assert.rejects(pg.exec(`INSERT INTO public.provider_spend_grants (experiment_id, provider, model, max_runs, amount_nano_usd, expires_at) VALUES ('exp-opus', 'anthropic_claude', 'claude-opus-5-5', 2, 1, now() + interval '1 day')`), /check constraint/, 'grants pay for an approved model only');
     await pg.exec('SET ROLE service_role');
     assert.deepEqual(await reserve(grant, 1_000), { reserved: false, reason: 'no_grant' });
     assert.equal(await settle(before, [10, 10], 500), true);
     await pg.exec('RESET ROLE');
+
+    // 4. Setup (Sam on #2018): owner-only, atomic, idempotent on one stable experiment id; never overwrites an unrelated pin.
+    for (const role of ['anon', 'authenticated', 'service_role']) {
+      await pg.exec(`SET ROLE ${role}`);
+      await assert.rejects(pg.query(`SELECT public.setup_claude_test_grant_v1('claude-j3b-j1b', 'claude-sonnet-5-5')`), /permission denied/, role);
+      await pg.exec('RESET ROLE');
+    }
+    // An unrelated pin (exp-a, Haiku) is set from part 2: the setup refuses and creates nothing.
+    await assert.rejects(pg.query(`SELECT public.setup_claude_test_grant_v1('claude-j3b-j1b', 'claude-sonnet-5-5')`), /unrelated coaching model pin/);
+    assert.equal((await one<{ n: string }>(`SELECT count(*)::int AS n FROM public.provider_spend_grants WHERE experiment_id = 'claude-j3b-j1b'`))!.n, 0);
+    await pg.exec('DELETE FROM public.coaching_model_pin');
+    const setup = async () => (await one<{ v: Record<string, unknown> }>(`SELECT public.setup_claude_test_grant_v1('claude-j3b-j1b', 'claude-sonnet-5-5') AS v`))!.v;
+    const made = await setup();
+    assert.deepEqual([made.grant_created, made.pin_created, made.model, Number(made.amount_nano_usd), made.max_runs], [true, true, 'claude-sonnet-5-5', DOLLAR, 2]);
+    // Spend some, then rerun: the SAME grant, the same expiry, spend untouched, nothing re-created.
+    await pg.exec('SET ROLE service_role');
+    assert.equal((await one<{ v: Record<string, unknown> }>(`SELECT public.reserve_provider_spend_v1($1, $2, $3, $4, 'anthropic_claude', 'claude-sonnet-5-5', $5, 123) AS v`,
+      [A(900), made.grant_id, RUN_J3B, OWNER_J3B, REQ]))!.v.reserved, true);
+    await pg.exec('RESET ROLE');
+    const again = await setup();
+    assert.deepEqual([again.grant_id, again.expires_at, again.grant_created, again.pin_created], [made.grant_id, made.expires_at, false, false]);
+    assert.equal(Number((await one<{ v: string }>('SELECT public.provider_spend_used_v1($1) AS v', [made.grant_id]))!.v), 123, 'spend is not reset');
+    assert.equal((await one<{ n: string }>(`SELECT count(*)::int AS n FROM public.provider_spend_grants WHERE experiment_id = 'claude-j3b-j1b'`))!.n, 1);
+    // The same experiment can never switch model; another experiment cannot take over the pin.
+    await assert.rejects(pg.query(`SELECT public.setup_claude_test_grant_v1('claude-j3b-j1b', 'claude-haiku-5-5')`), /another model/);
+    await assert.rejects(pg.query(`SELECT public.setup_claude_test_grant_v1('other-exp', 'claude-sonnet-5-5')`), /unrelated coaching model pin/);
+    await assert.rejects(pg.query(`SELECT public.setup_claude_test_grant_v1('Bad Id!', 'claude-sonnet-5-5')`), /invalid Claude test setup/);
   } finally { await pg.close(); }
 
   const afterSha256 = sha(await readFile(MIGRATION));

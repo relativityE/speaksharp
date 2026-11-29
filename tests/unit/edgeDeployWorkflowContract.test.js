@@ -99,7 +99,7 @@ describe('account-closure-only: main-gated, exactly one function, post-129 ledge
   const jqFile = (file, args, input) => execFileSync('jq', [...args, '-f', resolve(process.cwd(), file)], { encoding: 'utf8', input });
 
   it('is a separate, exactly confirmed production-release operation that never enables the ten-function path', () => {
-    expect(release.on.workflow_dispatch.inputs.operation.options).toEqual(['frontend', 'edge-functions', 'account-closure-only', 'enable-coaching-readiness']);
+    expect(release.on.workflow_dispatch.inputs.operation.options).toEqual(['frontend', 'edge-functions', 'account-closure-only', 'enable-coaching-readiness', 'claude-test-grant']);
     const caller = release.jobs['release-account-closure'];
     expect(caller.uses).toBe('./.github/workflows/deploy-supabase-migrations.yml');
     expect(caller.with).toMatchObject({ operation: 'account-closure-only', deploy_edge_functions: false, deploy_production: true });

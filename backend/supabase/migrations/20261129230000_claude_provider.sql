@@ -104,6 +104,8 @@ CREATE TABLE IF NOT EXISTS public.coaching_model_pin (
   singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
   provider text NOT NULL,
   model text NOT NULL,
+  -- The experiment that set it (the setup never overwrites another experiment's pin).
+  experiment_id text NOT NULL CHECK (experiment_id ~ '^[a-z0-9][a-z0-9-]{2,63}$'),
   updated_at timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT coaching_model_pin_approved_pair CHECK ((provider, model) IN (
     ('anthropic_claude', 'claude-sonnet-5-5'),
@@ -120,6 +122,8 @@ GRANT SELECT ON TABLE public.coaching_model_pin TO service_role;
 -- ── 3. One-time spend grants and the per-attempt ledger ──────────────────────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS public.provider_spend_grants (
   grant_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  -- One stable experiment id per grant (Sam on #2018): a rerun or concurrent setup returns the same grant.
+  experiment_id text NOT NULL UNIQUE CHECK (experiment_id ~ '^[a-z0-9][a-z0-9-]{2,63}$'),
   provider text NOT NULL CHECK (provider = 'anthropic_claude'),
   -- At most 100 USD per grant; the first grant is the PO's one-time 1 USD measuring allowance.
   amount_nano_usd bigint NOT NULL CHECK (amount_nano_usd > 0 AND amount_nano_usd <= 100000000000),
@@ -305,6 +309,47 @@ AS $$
    WHERE a.grant_id = p_grant_id
    ORDER BY a.reserved_at, a.attempt_id;
 $$;
+
+-- The ONE owner-run setup for a Claude test experiment (production-release.yml `claude-test-grant`, production-db, PO click):
+-- atomic and idempotent on a stable experiment id. A rerun or a concurrent dispatch returns the SAME grant — never a second
+-- grant, never a later expiry, never reset spend. The pin is written only when absent or when it already belongs to this same
+-- experiment and model; any other pin is refused, never overwritten. Fixed terms: $1, max 2 runs, 7 days.
+CREATE OR REPLACE FUNCTION public.setup_claude_test_grant_v1(p_experiment_id text, p_model text)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  v_created boolean;
+  v_grant public.provider_spend_grants%ROWTYPE;
+  v_pin public.coaching_model_pin%ROWTYPE;
+  v_pin_created boolean;
+BEGIN
+  IF p_experiment_id IS NULL OR p_experiment_id !~ '^[a-z0-9][a-z0-9-]{2,63}$' OR p_model IS NULL THEN
+    RAISE EXCEPTION 'invalid Claude test setup' USING ERRCODE = '23514';
+  END IF;
+  INSERT INTO public.provider_spend_grants (experiment_id, provider, model, max_runs, amount_nano_usd, expires_at)
+  VALUES (p_experiment_id, 'anthropic_claude', p_model, 2, 1000000000, now() + interval '7 days')
+  ON CONFLICT (experiment_id) DO NOTHING;
+  v_created := FOUND;
+  SELECT * INTO v_grant FROM public.provider_spend_grants WHERE experiment_id = p_experiment_id;
+  IF v_grant.model <> p_model THEN
+    RAISE EXCEPTION 'experiment already has a grant for another model' USING ERRCODE = '23514';
+  END IF;
+  INSERT INTO public.coaching_model_pin (provider, model, experiment_id) VALUES ('anthropic_claude', p_model, p_experiment_id)
+  ON CONFLICT (singleton) DO NOTHING;
+  v_pin_created := FOUND;
+  SELECT * INTO v_pin FROM public.coaching_model_pin WHERE singleton;
+  IF v_pin.experiment_id <> p_experiment_id OR v_pin.model <> p_model OR v_pin.provider <> 'anthropic_claude' THEN
+    RAISE EXCEPTION 'an unrelated coaching model pin is set; refusing to overwrite it' USING ERRCODE = '23514';
+  END IF;
+  RETURN jsonb_build_object('grant_id', v_grant.grant_id, 'experiment_id', v_grant.experiment_id, 'model', v_grant.model,
+    'amount_nano_usd', v_grant.amount_nano_usd, 'max_runs', v_grant.max_runs, 'expires_at', v_grant.expires_at,
+    'grant_created', v_created, 'pin_created', v_pin_created);
+END;
+$$;
+REVOKE ALL ON FUNCTION public.setup_claude_test_grant_v1(text, text) FROM PUBLIC, anon, authenticated, service_role;
 
 REVOKE ALL ON FUNCTION public.provider_spend_used_v1(uuid) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.reserve_provider_spend_v1(uuid, uuid, text, uuid, text, text, uuid, bigint) FROM PUBLIC, anon, authenticated;

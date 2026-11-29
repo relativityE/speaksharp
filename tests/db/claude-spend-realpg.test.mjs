@@ -56,8 +56,9 @@ test('Claude spend grant: native contention for the last reservation and a racin
   const reserveSql = (id, grant, nano) =>
     `SET ROLE service_role; SELECT public.reserve_provider_spend_v1('${id}','${grant}','${RUN}','${USER}','anthropic_claude','claude-sonnet-5-5','${REQ}',${nano});`;
   const lastJson = out => JSON.parse(out.trim().split('\n').filter(l => l.startsWith('{')).at(-1));
-  const newGrant = amount => sql(`INSERT INTO public.provider_spend_grants (provider, model, max_runs, amount_nano_usd, expires_at)
-    VALUES ('anthropic_claude','claude-sonnet-5-5',2,${amount},now()+interval '1 day') RETURNING grant_id`);
+  let grants = 0;
+  const newGrant = amount => sql(`INSERT INTO public.provider_spend_grants (experiment_id, provider, model, max_runs, amount_nano_usd, expires_at)
+    VALUES ('realpg-${++grants}','anthropic_claude','claude-sonnet-5-5',2,${amount},now()+interval '1 day') RETURNING grant_id`);
   try {
     execFileSync(bin.initdb, ['-D', data, '-U', env.PGUSER, '-A', 'trust', '--no-locale', '--encoding=UTF8'], {encoding: 'utf8'});
     execFileSync(bin.pg_ctl, ['-D', data, '-l', join(root, 'postgres.log'), '-w', 'start', '-o',
@@ -80,8 +81,8 @@ test('Claude spend grant: native contention for the last reservation and a racin
     sql(readFileSync(CANDIDATE, 'utf8'));
 
     await t.test('the Edge principal cannot write the pin, grants or ledger despite inherited default privileges', () => {
-      for (const statement of [`INSERT INTO public.provider_spend_grants (provider, model, max_runs, amount_nano_usd, expires_at) VALUES ('anthropic_claude','claude-sonnet-5-5',2,1,now()+interval '1 day')`,
-        `INSERT INTO public.coaching_model_pin (provider, model) VALUES ('anthropic_claude','claude-haiku-5-5')`,
+      for (const statement of [`INSERT INTO public.provider_spend_grants (experiment_id, provider, model, max_runs, amount_nano_usd, expires_at) VALUES ('edge-write','anthropic_claude','claude-sonnet-5-5',2,1,now()+interval '1 day')`,
+        `INSERT INTO public.coaching_model_pin (provider, model, experiment_id) VALUES ('anthropic_claude','claude-haiku-5-5','edge-write')`,
         'DELETE FROM public.provider_spend_attempts', 'UPDATE public.provider_spend_grant_runs SET run_id = run_id']) {
         assert.throws(() => sql(`SET ROLE service_role; ${statement}`), /permission denied/, statement);
       }
@@ -119,6 +120,23 @@ test('Claude spend grant: native contention for the last reservation and a racin
       assert.equal(lastJson(a.stdout).reserved, true);
       assert.deepEqual(lastJson(b.stdout), {reserved: false, reason: 'already_reserved'});
       assert.equal(sql(`SELECT count(*) FROM public.provider_spend_attempts WHERE attempt_id='${attempt(10)}'`), '1');
+    });
+
+    await t.test('two concurrent setup dispatches for one experiment return the SAME grant; nothing is duplicated or extended', async () => {
+      const setupSql = "SELECT public.setup_claude_test_grant_v1('claude-j3b-j1b','claude-sonnet-5-5');";
+      const a = client('setup_a', `BEGIN; ${setupSql}`);
+      await waitFor(() => idle('setup_a'));
+      const b = client('setup_b', `BEGIN; ${setupSql} COMMIT;`);
+      b.child.stdin.end();
+      await waitFor(() => blocked('setup_b', 'setup_a'));
+      a.child.stdin.end('COMMIT;\n');
+      const [ra, rb] = await Promise.all([a.done, b.done]);
+      assert.equal(ra.code, 0, ra.stderr); assert.equal(rb.code, 0, rb.stderr);
+      const first = lastJson(ra.stdout), second = lastJson(rb.stdout);
+      assert.equal(first.grant_created, true); assert.equal(second.grant_created, false); assert.equal(second.pin_created, false);
+      assert.equal(second.grant_id, first.grant_id); assert.equal(second.expires_at, first.expires_at);
+      assert.equal(sql("SELECT count(*) FROM public.provider_spend_grants WHERE experiment_id='claude-j3b-j1b'"), '1');
+      assert.equal(sql("SELECT experiment_id||'|'||model FROM public.coaching_model_pin"), 'claude-j3b-j1b|claude-sonnet-5-5');
     });
   } finally {
     for (const c of clients) { try { c.child.kill('SIGKILL'); } catch { /* already exited */ } }
