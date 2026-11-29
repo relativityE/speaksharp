@@ -447,6 +447,25 @@ describe('pre-enable follow-up (deferred Codex P2s on #1995)', () => {
         expect(result.evidence?.timestampSec).toBe(9);
     });
 
+    it('review of #2006: a later fully attributed statement beats an earlier pronoun pair, so the point stays covered', async () => {
+        const point = 'We will hire two engineers in March';
+        const segments = [seg(3, 'We will hire two engineers.'), seg(9, 'They do that in March.'), seg(50, 'We will hire two engineers in March.')];
+        const result = await one(point, segments, [
+            { premise: /^We will hire two engineers\. They do that in March\.$/, entail: 0.995 },
+            { premise: /^We will hire two engineers in March\.$/, entail: 0.995 },
+        ]);
+        expect(result.status).toBe('covered');
+        expect(result.evidence?.timestampSec).toBe(50);
+    });
+
+    it('review of #2006: the same holds for an earlier bare-pronoun single clause', async () => {
+        const point = 'We will hire two engineers in March';
+        const segments = [seg(3, 'They will hire two engineers in March.'), seg(50, 'We will hire two engineers in March.')];
+        const result = await one(point, segments, [{ premise: /hire two engineers in March/, entail: 0.995 }]);
+        expect(result.status).toBe('covered');
+        expect(result.evidence?.timestampSec).toBe(50);
+    });
+
     it('a pair whose second clause starts with a bare pronoun stays partial, never covered', async () => {
         const point = 'We will hire two engineers in March';
         const segments = [seg(3, 'We will hire two engineers.'), seg(9, 'They do that in March.')];

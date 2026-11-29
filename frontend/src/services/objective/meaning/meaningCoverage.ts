@@ -98,18 +98,23 @@ export function toHypothesis(claim: string): string {
  * party) never supports the claim, so a later valid window is still considered (Codex P2 on #1995).
  * `guardRejected` records that the claim WAS entailed, but only by rejected windows.
  */
-async function evaluateClaim(claim: string, wins: Window[], nli: NliFn, allowed: (text: string) => boolean): Promise<ClaimState> {
+async function evaluateClaim(claim: string, wins: Window[], nli: NliFn,
+    verdict: (text: string) => 'missing' | 'partial' | null): Promise<ClaimState> {
+    const allowed = (text: string) => verdict(text) !== 'missing';
+    // Fully attributed: neither the window nor any clause of a pair reads as a bare pronoun (which caps a point at partial).
+    const full = (win: Window) => [win.text, ...(win.parts ?? [])].every((text) => verdict(text) === null);
     const h = toHypothesis(claim);
     const veto = numberOrMonthVeto(claim, wins);
     const singles: { win: Window; e: number }[] = [];
     for (const win of wins) singles.push({ win, e: (await nli(win.text, h)).entail });
     const entailedSingles = singles.filter((x) => x.e >= ENTAIL_THRESHOLD);
-    const supportedSingle = entailedSingles.find((x) => allowed(x.win.text));
-    let guardRejected = entailedSingles.length > 0 && !supportedSingle;
-    let pairHit: { win: Window; e: number } | undefined;
-    // Earliest evidence wins (deferred Codex P2 on #1995): a clause pair that completes the claim BEFORE a later single
-    // clause repeats it is the first coverage, so pairs are searched up to the earliest supporting single.
-    for (let i = 1; i < wins.length && (!supportedSingle || wins[i].startSec < supportedSingle.win.startSec); i++) {
+    const allowedSingles = entailedSingles.filter((x) => allowed(x.win.text));
+    const fullSingle = allowedSingles.find((x) => full(x.win));
+    let guardRejected = entailedSingles.length > 0 && allowedSingles.length === 0;
+    const pairHits: { win: Window; e: number }[] = [];
+    // Earliest evidence (deferred Codex P2 on #1995): a pair completing the claim before a later single repeats it is the
+    // first coverage. Pairs after the earliest FULLY attributed single cannot beat it, so the search stops there.
+    for (let i = 1; i < wins.length && wins[i].startSec < (fullSingle?.win.startSec ?? Infinity); i++) {
         if (singles[i - 1].e >= ENTAIL_THRESHOLD || singles[i].e >= ENTAIL_THRESHOLD) continue;
         const text = wins[i - 1].text + ' ' + wins[i].text;
         const e = (await nli(text, h)).entail;
@@ -122,21 +127,26 @@ async function evaluateClaim(claim: string, wins: Window[], nli: NliFn, allowed:
         if (e >= ENTAIL_THRESHOLD) {
             const sources = Array.from(new Set([...wins[i - 1].sources, ...wins[i].sources]));
             // Stamped at the start of the clause that completes the claim (prototype v2).
-            pairHit = { win: { text, startSec: wins[i].startSec, sources, parts: [wins[i - 1].text, wins[i].text] }, e };
-            break;
+            const win = { text, startSec: wins[i].startSec, sources, parts: [wins[i - 1].text, wins[i].text] };
+            pairHits.push({ win, e });
+            if (full(win)) break;
         }
     }
-    const hit = pairHit && (!supportedSingle || pairHit.win.startSec < supportedSingle.win.startSec) ? pairHit : supportedSingle;
+    // Review of #2006: fully attributed support beats a bare-pronoun window at any time (a later explicit statement must not
+    // be capped by an earlier "They do that…"); within the same level the earliest window wins.
+    const candidates = [...allowedSingles, ...pairHits].sort((a, b) => a.win.startSec - b.win.startSec);
+    const hit = candidates.find((x) => full(x.win)) ?? candidates[0];
+    const pairHit = pairHits.length ? pairHits[0] : undefined;
     const maxE = Math.max(0, ...singles.map((x) => x.e), pairHit?.e ?? 0);
     if (hit && !veto) return { claim, state: 'supported', atSec: hit.win.startSec, entail: hit.e, window: hit.win };
     if (guardRejected && !veto) return { claim, state: 'absent', atSec: null, entail: maxE, guardRejected: true };
     if (veto) return { claim, state: 'contradicted', atSec: null, entail: maxE };
     // Weak evidence passes the same attribution guards (Codex P2 on #1995): someone else's tentative view is never
     // partial coverage of the speaker's point, because any evidence is persisted as detected.
-    const allowedSingles = singles.filter((x) => allowed(x.win.text));
-    const maxAllowed = Math.max(0, ...allowedSingles.map((x) => x.e));
+    const weakCandidates = singles.filter((x) => allowed(x.win.text));
+    const maxAllowed = Math.max(0, ...weakCandidates.map((x) => x.e));
     if (maxAllowed >= WEAK_THRESHOLD) {
-        const best = allowedSingles.find((x) => x.e === maxAllowed);
+        const best = weakCandidates.find((x) => x.e === maxAllowed);
         return { claim, state: 'weak', atSec: best?.win.startSec ?? null, entail: maxAllowed, window: best?.win };
     }
     return { claim, state: 'absent', atSec: null, entail: maxE };
@@ -221,7 +231,7 @@ async function scorePoint(point: string, segments: TranscriptSegment[], wins: Wi
 
     const claims: ClaimState[] = [];
     for (const claim of claimTexts) {
-        claims.push(await evaluateClaim(claim, wins, nli, (text) => windowVerdict(point, claim, text) !== 'missing'));
+        claims.push(await evaluateClaim(claim, wins, nli, (text) => windowVerdict(point, claim, text)));
     }
     // A claim entailed only by rejected windows (another party, a reported view) still rejects the point, as before.
     if (claims.some((c) => c.guardRejected)) return missing();
