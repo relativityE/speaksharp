@@ -13,7 +13,7 @@ import {
 import { GEMINI_API_URL, GEMINI_GENERATION_CONFIG } from './providers/gemini.ts';
 import { PERSISTABLE_PROVIDER_IDS, SELECTED_PROVIDER_ID, selectProvider } from './providers/registry.ts';
 import { runMicStartReadiness, type ProbeResult } from './modelReadiness.ts';
-import { createReadinessStore, discoverGeminiReadinessModels, geminiReadinessModel, readinessProvider, readReadyCoachingModel } from './modelReadinessStore.ts';
+import { createReadinessStore, discoverGeminiReadinessModels, geminiReadinessModel, readinessProvider, readReadyCoachingModel, requestReadinessRecheck } from './modelReadinessStore.ts';
 import { evaluationPrompt, type EvaluationItem } from './evaluation/prompt.ts';
 import { measureGrounding } from './evaluation/evaluator.ts';
 import readinessFixtures from './evaluation/transcripts.json' with { type: 'json' };
@@ -1234,6 +1234,14 @@ export async function handler(
         finish_reason: providerAnswerCodes?.finish_reason ?? null, block_reason: providerAnswerCodes?.block_reason ?? null,
         attempts: providerAttemptLog.map((a) => `${a.reason}:${a.status ?? 'none'}:${a.ms}`).join(','),
       }));
+      // PO 2026-11-29: the request failed and the selected model answered 503 / UNAVAILABLE, so the next opted-in Start may re-check the
+      // selection now (once per spacing) instead of after the hourly window. Bounded; never changes this response.
+      const sawUnavailable = providerStatus === 503 || providerErrorCodes?.error_status === 'UNAVAILABLE'
+        || providerAttemptLog.some((a) => a.status === 503);
+      if (useReadinessModel && activeModel && sawUnavailable) {
+        const recheck = await requestReadinessRecheck(createServiceRoleSupabase(), activeModel, req.signal);
+        console.info('AI_COACHING_READINESS_RECHECK', JSON.stringify({ outcome: recheck, provider_status: providerStatus }));
+      }
       return finish({ error: 'AI coaching could not be generated. Please try again.', reason }, 502);
     }
 

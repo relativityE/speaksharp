@@ -3173,3 +3173,48 @@ Deno.test('live readiness: only the selected model is persisted; a check state n
     }
   }
 });
+
+Deno.test('PO 11-29: a failed request with the selected model\'s 503 asks for an immediate re-check (once per spacing); nothing else does', async () => {
+  const selected = 'gemini-4-hydrogen';
+  const future = new Date(Date.now() + 60_000).toISOString();
+  for (const scenario of ['503', '503-then-timeout', '200', '429', 'readiness-off', 'store-error'] as const) {
+    resetProvider();
+    if (scenario === '503') fetchStatus = 503;
+    if (scenario === '429') fetchStatus = 429;
+    if (scenario === 'readiness-off') { fetchStatus = 503; geminiModelVersion = coachingContract.model; }
+    if (scenario === '503-then-timeout') fetchStatusQueue = [503, 503, 503];
+    if (scenario !== 'readiness-off') geminiModelVersion = selected;
+    const mock = mockSupabase();
+    const base = mock.create();
+    const updates: Array<{ values: Record<string, unknown>; filters: string[] }> = [];
+    const from = (name: string) => {
+      if (name !== 'coaching_model_selection') return base.from(name);
+      const read = { select: () => read, eq: () => read, abortSignal: () => read,
+        maybeSingle: async () => ({ data: { model: selected, checked: true, verified: true, verified_until: future, next_probe_at: future, probe_deadline: null }, error: null }) };
+      return {
+        ...read,
+        update: (values: Record<string, unknown>) => {
+          const entry = { values, filters: [] as string[] };
+          updates.push(entry);
+          const chain: Record<string, unknown> = {};
+          for (const op of ['eq', 'gt', 'lt']) chain[op] = (col: string, v: unknown) => { entry.filters.push(`${op}:${col}:${typeof v === 'string' && /^\d{4}-/.test(v) ? 'ts' : String(v)}`); return chain; };
+          chain.select = () => chain;
+          chain.abortSignal = () => chain;
+          chain.then = (resolve: (v: unknown) => void) => resolve(scenario === 'store-error' ? { data: null, error: { message: 'x' } } : { data: [{ single: true }], error: null });
+          return chain;
+        },
+      };
+    };
+    if (scenario === 'store-error') fetchStatus = 503;
+    const response = await handler(request(), mock.create, () => ({ ...base, from }), () => scenario !== 'readiness-off');
+    const failed = scenario !== '200';
+    assertEquals(response.status, failed ? 502 : 200, scenario);
+    if (scenario === '503' || scenario === '503-then-timeout' || scenario === 'store-error') {
+      assertEquals(updates.length, 1, scenario);
+      assertEquals(Object.keys(updates[0].values), ['user_next_check_at'], 'only the user-check window moves');
+      assertEquals(updates[0].filters, ['eq:single:true', `eq:model:${selected}`, 'gt:user_next_check_at:ts', 'lt:last_check_at:ts'], scenario);
+    } else {
+      assertEquals(updates.length, 0, scenario); // success, a 429 (quota, not capacity), or readiness off: no re-check
+    }
+  }
+});

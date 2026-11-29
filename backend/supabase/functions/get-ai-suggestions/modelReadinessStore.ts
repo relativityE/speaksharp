@@ -167,3 +167,34 @@ export async function readReadyCoachingModel(client: SupabaseClient, signal: Abo
     if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
   }
 }
+
+/** At most one 503-triggered re-check every this many ms, so an outage cannot drain the free quota with probes. */
+export const RECHECK_MIN_SPACING_MS = 5 * 60_000;
+export type RecheckOutcome = 'requested' | 'not_needed' | 'unavailable';
+
+/**
+ * PO 2026-11-29 ("a terminal 503 skips the 1-hour wait once … Let's see how it works"): after a real coaching request ends
+ * with the SELECTED model's provider 503 / UNAVAILABLE, the next opted-in Start may re-check the selection now instead of
+ * after the hourly window. Only the user-check window is moved; a project-wide provider wait (`provider_check_after`) still
+ * applies, the check itself still runs through the single claimed lease, and its claim reserves the window again.
+ * Conditional and idempotent: only for the model that actually failed, only while a wait is pending, and at most once per
+ * `RECHECK_MIN_SPACING_MS` after the last check. Bounded; never throws; never changes the serving decision.
+ */
+export async function requestReadinessRecheck(client: SupabaseClient, failedModel: string, signal: AbortSignal, now: () => number = Date.now): Promise<RecheckOutcome> {
+  try {
+    const at = now();
+    const nowIso = new Date(at).toISOString();
+    const { data, error } = await client.from('coaching_model_selection')
+      .update({ user_next_check_at: nowIso })
+      .eq('single', true)
+      .eq('model', failedModel)
+      .gt('user_next_check_at', nowIso)
+      .lt('last_check_at', new Date(at - RECHECK_MIN_SPACING_MS).toISOString())
+      .select('single')
+      .abortSignal(AbortSignal.any([signal, AbortSignal.timeout(700)]));
+    if (error) return 'unavailable';
+    return Array.isArray(data) && data.length === 1 ? 'requested' : 'not_needed';
+  } catch {
+    return 'unavailable';
+  }
+}
