@@ -55,6 +55,8 @@ interface Window {
     startSec: number;
     /** Indexes into the sorted, non-empty segment list. One for a clause, one or two for a clause pair. */
     sources: number[];
+    /** A clause pair's own clauses, so each keeps its guard verdict (a bare-pronoun clause caps the point at partial). */
+    parts?: string[];
 }
 
 interface ClaimState {
@@ -105,7 +107,9 @@ async function evaluateClaim(claim: string, wins: Window[], nli: NliFn, allowed:
     const supportedSingle = entailedSingles.find((x) => allowed(x.win.text));
     let guardRejected = entailedSingles.length > 0 && !supportedSingle;
     let pairHit: { win: Window; e: number } | undefined;
-    for (let i = 1; i < wins.length && !supportedSingle; i++) {
+    // Earliest evidence wins (deferred Codex P2 on #1995): a clause pair that completes the claim BEFORE a later single
+    // clause repeats it is the first coverage, so pairs are searched up to the earliest supporting single.
+    for (let i = 1; i < wins.length && (!supportedSingle || wins[i].startSec < supportedSingle.win.startSec); i++) {
         if (singles[i - 1].e >= ENTAIL_THRESHOLD || singles[i].e >= ENTAIL_THRESHOLD) continue;
         const text = wins[i - 1].text + ' ' + wins[i].text;
         const e = (await nli(text, h)).entail;
@@ -118,11 +122,11 @@ async function evaluateClaim(claim: string, wins: Window[], nli: NliFn, allowed:
         if (e >= ENTAIL_THRESHOLD) {
             const sources = Array.from(new Set([...wins[i - 1].sources, ...wins[i].sources]));
             // Stamped at the start of the clause that completes the claim (prototype v2).
-            pairHit = { win: { text, startSec: wins[i].startSec, sources }, e };
+            pairHit = { win: { text, startSec: wins[i].startSec, sources, parts: [wins[i - 1].text, wins[i].text] }, e };
             break;
         }
     }
-    const hit = supportedSingle ?? pairHit;
+    const hit = pairHit && (!supportedSingle || pairHit.win.startSec < supportedSingle.win.startSec) ? pairHit : supportedSingle;
     const maxE = Math.max(0, ...singles.map((x) => x.e), pairHit?.e ?? 0);
     if (hit && !veto) return { claim, state: 'supported', atSec: hit.win.startSec, entail: hit.e, window: hit.win };
     if (guardRejected && !veto) return { claim, state: 'absent', atSec: null, entail: maxE, guardRejected: true };
@@ -145,7 +149,8 @@ const GROUPS: Record<string, RegExp> = {
     manager: /\b(managers?)\b/i,
 };
 const OTHER_PARTIES = /\b(competitors?|rivals?|other (companies|teams|firms|vendors)|many (companies|teams|firms)|some (companies|teams|firms)|someone|somebody|others|investors?|staff|employees|engineers?|designers?|developers?|executives?|vendors?|partners?|analysts?|sales (staff|team|people|reps?)|(?<!our )the [a-z]+ team|the board)\b/i;
-const FIRST_PERSON_CLAIM = /^(we|our|us)\b/i;
+// Singular first person is the speaker too (deferred Codex P2 on #1995: "I need two engineers in March").
+const FIRST_PERSON_CLAIM = /^(we|our|us|i|my|me)\b/i;
 const IMPERATIVE_START = /^(keep|launch|hire|cut|reduce|grow|move|train|measure|pilot|raise|add|build|ship|answer|review|increase|decrease|improve|start|stop|test|use|make|create|deliver|invite|share|focus|hold|run|track|set|cap|limit|expand|fix|replace|remove|switch)\b/i;
 // A clause that REPORTS someone else's view ("a competitor claims…", "someone asked…") never credits the speaker.
 const REPORTED = /^(?!we\b|i\b)(a |an |the |our |some |many )?[a-z ]{0,30}?\b(claims?|says?|said|thinks?|believes?|suggests?|suggested|asked|argues?|argued)\b/i;
@@ -187,7 +192,7 @@ function windowVerdict(point: string, claim: string, text: string): 'missing' | 
     if (REPORTED.test(quote) && !REPORTED.test(claim.trim())) return 'missing';
     // An imperative clause ("Hire two engineers…") is the speaker's own plan, as `toHypothesis` reads it: a third party
     // there is its OBJECT, not its subject (Codex P2 on #1995).
-    const ownTeam = /\b(our|we|us)\b/i.test(lead) || IMPERATIVE_START.test(quote);
+    const ownTeam = /\b(our|we|us|i|my|me)\b/i.test(lead) || IMPERATIVE_START.test(quote);
     // a claim without an explicit group is about the speaker's own team/process (e.g. "Security review happens…")
     if ((subj.kind === 'first' || subj.kind === 'other') && OTHER_PARTIES.test(lead) && !ownTeam) return 'missing';
     if (subj.kind === 'group') {
@@ -239,7 +244,10 @@ async function scorePoint(point: string, segments: TranscriptSegment[], wins: Wi
     }
 
     // A chosen window that only passes with a bare pronoun ("They want…") caps the point at partial.
-    const pronounOnly = claims.some((c) => c.state === 'supported' && c.window && windowVerdict(point, c.claim, c.window.text) === 'partial');
+    // A pair keeps each clause's own verdict (deferred Codex P2 on #1995): "We will hire two engineers. They do that in March."
+    // reads as covered only on the concatenation, so the bare-pronoun clause must still cap it.
+    const pronounOnly = claims.some((c) => c.state === 'supported' && c.window
+        && [c.window.text, ...(c.window.parts ?? [])].some((text) => windowVerdict(point, c.claim, text) === 'partial'));
     if (pronounOnly && status === 'covered') status = 'partial';
 
     if (!anchor?.window || anchor.atSec === null) return { ...missing(), matchRatio };
