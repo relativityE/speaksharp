@@ -5,6 +5,7 @@
       "outcome": "promoted",
       "joinedOutcome": null,
       "state": {
+        "provider": "google_gemini",
         "model": "gemini-4-hydrogen",
         "revision": 2,
         "serving": "configured",
@@ -12,6 +13,11 @@
         "bootstrapModel": "gemini-3.6-flash",
         "readiness": "verified",
         "providerVersion": "gemini-4-hydrogen",
+        "observed": {
+          "provider": "google_gemini",
+          "model": "gemini-4-hydrogen",
+          "basis": "verified_check_of_this_selection"
+        },
         "lastCheckOutcome": "promoted"
       }
     }
@@ -22,6 +28,7 @@
       "outcome": "healthy",
       "joinedOutcome": null,
       "state": {
+        "provider": "google_gemini",
         "model": "gemini-4-hydrogen",
         "revision": 2,
         "serving": "configured",
@@ -29,6 +36,11 @@
         "bootstrapModel": "gemini-3.6-flash",
         "readiness": "verified",
         "providerVersion": "gemini-4-hydrogen",
+        "observed": {
+          "provider": "google_gemini",
+          "model": "gemini-4-hydrogen",
+          "basis": "verified_check_of_this_selection"
+        },
         "lastCheckOutcome": "promoted"
       }
     }
