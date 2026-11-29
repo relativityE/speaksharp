@@ -1153,7 +1153,7 @@ const SAVE_JOURNAL_CLEANUP_MIGRATION=Object.freeze({name:'20261119200000_deleted
 // #1643 account-completion qualification (single use): changes account-deletion authority (single-use coverage + one-account grant),
 // so it is NOT reviewed-unrelated. Withheld by every historical profile; main-completion-qualification-137 stages it after 129.
 export const COMPLETION_QUALIFICATION_MIGRATION=Object.freeze({name:'20261128220000_account_completion_qualification_single_use.sql',
-  version:'20261128220000',sha256:'2fff5b0b84657bb1afaa8b5ae53b88f46524ec3f739f084b0137501ce2742495'});
+  version:'20261128220000',sha256:'dbcc984944316bdc71f181ae15d63a5d4d29091a8fcb382f8a54c8da5e9436ef'});
 const COMMON_WITHHELD_MIGRATIONS=Object.freeze([
   PAYMENT_WALL_MIGRATION,
   ...REVIEWED_UNRELATED_MIGRATIONS,

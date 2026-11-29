@@ -188,6 +188,18 @@ describe('single use: the one successful completion consumes the grant and turns
         // A late revoke from the same run changes nothing and reads back the off state.
         expect(await revoke(RUN, g.grantId)).toEqual({ outcome: 'already_ended', grantCoverageRows: 0, liveGrants: 0, completionEnabled: false });
     });
+    it('review of #2005: the acknowledged status capability still reads the completed result after consumption turns completion off', async () => {
+        const a = await pendingAccount(); await statusCapability(a);
+        await grant(a);
+        const exec = (await claim(a))?.executionId as string;
+        await effects(a, exec);
+        expect((await complete(a, exec))?.phase).toBe('completed');
+        expect(await config()).toEqual([{ enabled: false, scope_digest: null }]);
+        expect(await status(a)).toEqual({ outcome: 'completed', requestId: a.request, accountDeleted: true, canRetry: false });
+        // CONTROL: turning completion off still hides every request whose grant was not consumed by its completion.
+        const b = await pendingAccount(); await statusCapability(b);
+        expect(await status(b)).toBeNull();
+    });
     it('an unconsumed grant only ever reaches its own request: another account cannot claim under it', async () => {
         const a = await pendingAccount(); await statusCapability(a);
         await grant(a);

@@ -110,7 +110,14 @@ DECLARE c public.account_completion_status_capabilities; a public.account_closur
   e public.account_completion_executions; result jsonb; reason text;
 BEGIN
   PERFORM 1 FROM public.account_completion_configuration WHERE singleton AND enabled AND scope_digest=p_scope_digest FOR SHARE;
-  IF NOT FOUND THEN RETURN NULL; END IF;
+  IF NOT FOUND THEN
+    -- The one successful completion turns completion off in its own transaction. Its acknowledged, unexpired status
+    -- capability must still read that terminal result, so a grant CONSUMED by this exact request and scope keeps the read
+    -- open (review of #2005). Revoked grants and every other request stay closed.
+    PERFORM 1 FROM public.account_completion_qualification_grants g
+      WHERE g.request_id=p_request_id AND g.scope_digest=p_scope_digest AND g.end_reason='consumed';
+    IF NOT FOUND THEN RETURN NULL; END IF;
+  END IF;
   SELECT * INTO c FROM public.account_completion_status_capabilities WHERE request_id=p_request_id AND token_hash=p_token_hash
     AND scope_digest=p_scope_digest AND acknowledged_at IS NOT NULL AND expires_at>clock_timestamp() FOR SHARE;
   IF NOT FOUND THEN RETURN NULL; END IF;
