@@ -85,8 +85,8 @@ What to evaluate
 - Did the filler-word, pacing, and pause feedback appear reasonable?
 - Was the suggested next action specific enough to use in another take?
 - If you tried Focus Points, did “detected / partly detected / not detected” feel truthful?
-- If you turned on the Focus Points meaning check (an optional one-time download that runs only on your device), did it recognise
-  points you made in your own words?
+- In Focus Points, the meaning check sets itself up automatically (a one-time download that runs only on your device). Did it
+  recognise points you made in your own words?
 - Did Open Mic and Focus Points remain clearly separate?
 - Was anything confusing or difficult to navigate?
 - What one change would make you want to return tomorrow?
