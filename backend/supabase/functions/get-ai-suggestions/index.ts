@@ -1234,12 +1234,13 @@ export async function handler(
         finish_reason: providerAnswerCodes?.finish_reason ?? null, block_reason: providerAnswerCodes?.block_reason ?? null,
         attempts: providerAttemptLog.map((a) => `${a.reason}:${a.status ?? 'none'}:${a.ms}`).join(','),
       }));
-      // PO 2026-11-29: the request failed and the selected model answered 503 / UNAVAILABLE, so the next opted-in Start may re-check the
+      // PO 2026-11-29: the request failed with the selected model's terminal 503 / UNAVAILABLE, so the next opted-in Start may re-check the
       // selection now (once per spacing) instead of after the hourly window. Bounded; never changes this response.
-      const sawUnavailable = providerStatus === 503 || providerErrorCodes?.error_status === 'UNAVAILABLE'
-        || providerAttemptLog.some((a) => a.status === 503);
-      if (useReadinessModel && activeModel && sawUnavailable) {
-        const recheck = await requestReadinessRecheck(createServiceRoleSupabase(), activeModel, req.signal);
+      // Review of #2011: only a TERMINAL upstream 503 / UNAVAILABLE (the agreed rule), for the exact selection revision served.
+      const terminalUnavailable = providerStatus === 503 || providerErrorCodes?.error_status === 'UNAVAILABLE';
+      const servedRevision = readiness.kind === 'ready' && 'revision' in readiness && typeof readiness.revision === 'number' ? readiness.revision : null;
+      if (useReadinessModel && activeModel && terminalUnavailable && servedRevision !== null) {
+        const recheck = await requestReadinessRecheck(createServiceRoleSupabase(), { model: activeModel, revision: servedRevision }, req.signal);
         console.info('AI_COACHING_READINESS_RECHECK', JSON.stringify({ outcome: recheck, provider_status: providerStatus }));
       }
       return finish({ error: 'AI coaching could not be generated. Please try again.', reason }, 502);

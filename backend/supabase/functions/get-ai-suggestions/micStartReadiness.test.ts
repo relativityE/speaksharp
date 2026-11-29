@@ -295,7 +295,7 @@ Deno.test('admin Reload authenticates before read or claim and joins the same ch
   assert.deepEqual([claims, reads], [1, 3]);
 });
 
-Deno.test('requestReadinessRecheck: conditional, bounded, never throws', async () => {
+Deno.test('requestReadinessRecheck: exact selection, idle lease, healthy last check, bounded, never throws', async () => {
   const { requestReadinessRecheck, RECHECK_MIN_SPACING_MS } = await import('./modelReadinessStore.ts');
   const at = Date.parse('2026-11-29T12:00:00.000Z');
   const seen: Array<[string, string, unknown]> = [];
@@ -303,23 +303,29 @@ Deno.test('requestReadinessRecheck: conditional, bounded, never throws', async (
     assert.equal(table, 'coaching_model_selection');
     const chain: Record<string, unknown> = {};
     chain.update = (v: Record<string, unknown>) => { seen.push(['update', 'user_next_check_at', v.user_next_check_at]); return chain; };
-    for (const op of ['eq', 'gt', 'lt']) chain[op] = (col: string, v: unknown) => { seen.push([op, col, v]); return chain; };
+    for (const op of ['eq', 'gt', 'lt', 'in']) chain[op] = (col: string, v: unknown) => { seen.push([op, col, v]); return chain; };
+    chain.or = (expr: string) => { seen.push(['or', 'probe_deadline', expr]); return chain; };
     chain.select = () => chain;
     chain.abortSignal = () => chain;
     chain.then = (resolve: (v: unknown) => void, reject: (e: unknown) => void) => (result instanceof Error ? reject(result) : resolve(result));
     return chain;
   } });
-  const run = (result: unknown) => requestReadinessRecheck(client(result) as never, 'gemini-4-hydrogen', new AbortController().signal, () => at);
+  const run = (result: unknown) => requestReadinessRecheck(client(result) as never, { model: 'gemini-4-hydrogen', revision: 7 }, new AbortController().signal, () => at);
   assert.equal(await run({ data: [{ single: true }], error: null }), 'requested');
   assert.deepEqual(seen, [
     ['update', 'user_next_check_at', '2026-11-29T12:00:00.000Z'],
     ['eq', 'single', true],
     ['eq', 'model', 'gemini-4-hydrogen'],
+    ['eq', 'revision', 7],
     ['gt', 'user_next_check_at', '2026-11-29T12:00:00.000Z'],
     ['lt', 'last_check_at', new Date(at - RECHECK_MIN_SPACING_MS).toISOString()],
+    ['in', 'last_check_outcome', ['healthy', 'promoted']],
+    ['or', 'probe_deadline', 'probe_deadline.is.null,probe_deadline.lte.2026-11-29T12:00:00.000Z'],
   ]);
   assert.equal(RECHECK_MIN_SPACING_MS, 300_000);
-  assert.equal(await run({ data: [], error: null }), 'not_needed'); // a different model, no pending wait, or checked < 5 min ago
+  // Any unmet condition matches no row: another revision or model, an active probe, no pending wait, a recent check, or a
+  // last check that was not healthy (a sustained outage: the recovery check failed, so no further recovery).
+  assert.equal(await run({ data: [], error: null }), 'not_needed');
   assert.equal(await run({ data: null, error: { message: 'denied' } }), 'unavailable');
   assert.equal(await run(new Error('network')), 'unavailable');
 });

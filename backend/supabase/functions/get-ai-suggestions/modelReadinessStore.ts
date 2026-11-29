@@ -121,7 +121,7 @@ export function createReadinessStore(client: SupabaseClient, admin = false): Rea
 }
 
 export const COACHING_MODEL_SELECTION_FIELDS = 'model,revision,checked,verified,verified_until,probe_deadline,next_probe_at';
-type Selection = { model?: unknown; checked?: unknown; verified?: unknown;
+type Selection = { model?: unknown; revision?: unknown; checked?: unknown; verified?: unknown;
   verified_until?: unknown; probe_deadline?: unknown; next_probe_at?: unknown };
 
 /**
@@ -130,14 +130,14 @@ type Selection = { model?: unknown; checked?: unknown; verified?: unknown;
  * because of a check's result). Real requests keep their own bounded provider-error handling. Only an unreadable or invalid
  * selection is unavailable: that is an infrastructure fault, not a check result. Ops Health uses the same selection resolver.
  */
-export type CoachingServingModel = { kind: 'ready'; model: string } | { kind: 'unprobed' } | { kind: 'unavailable' };
+export type CoachingServingModel = { kind: 'ready'; model: string; revision?: number } | { kind: 'unprobed' } | { kind: 'unavailable' };
 export function coachingServingModel(data: Selection | null): CoachingServingModel {
   if (!data) return { kind: 'unprobed' };
   if (typeof data.model !== 'string' || !geminiReadinessModel(data.model)
     || typeof data.checked !== 'boolean' || typeof data.verified !== 'boolean') return { kind: 'unavailable' };
   // A pre-rollout take keeps the established route only while the reviewed default was never checked.
   if (!data.checked && data.model === contract.model) return { kind: 'unprobed' };
-  return { kind: 'ready', model: data.model };
+  return { kind: 'ready', model: data.model, ...(Number.isSafeInteger(data.revision) ? { revision: data.revision as number } : {}) };
 }
 
 export async function readReadyCoachingModel(client: SupabaseClient, signal: AbortSignal): Promise<CoachingServingModel> {
@@ -168,28 +168,35 @@ export async function readReadyCoachingModel(client: SupabaseClient, signal: Abo
   }
 }
 
-/** At most one 503-triggered re-check every this many ms, so an outage cannot drain the free quota with probes. */
+/** A 503-triggered re-check needs the last check to be at least this old, so one incident cannot re-probe back to back. */
 export const RECHECK_MIN_SPACING_MS = 5 * 60_000;
 export type RecheckOutcome = 'requested' | 'not_needed' | 'unavailable';
 
 /**
  * PO 2026-11-29 ("a terminal 503 skips the 1-hour wait once … Let's see how it works"): after a real coaching request ends
- * with the SELECTED model's provider 503 / UNAVAILABLE, the next opted-in Start may re-check the selection now instead of
- * after the hourly window. Only the user-check window is moved; a project-wide provider wait (`provider_check_after`) still
- * applies, the check itself still runs through the single claimed lease, and its claim reserves the window again.
- * Conditional and idempotent: only for the model that actually failed, only while a wait is pending, and at most once per
- * `RECHECK_MIN_SPACING_MS` after the last check. Bounded; never throws; never changes the serving decision.
+ * with the SELECTED model's terminal provider 503 / UNAVAILABLE, the next opted-in Start may re-check the selection now
+ * instead of after the hourly window. Review of #2011 at 443c46f8 — eligibility is bound and finite:
+ *   - only the exact selection that failed: same model AND same revision (a stale request from an older selection does nothing);
+ *   - never while a check holds the lease (`probe_deadline` in the future);
+ *   - only while a user-check wait is pending and the last check is at least `RECHECK_MIN_SPACING_MS` old;
+ *   - only after a SUCCESSFUL last check (`healthy` / `promoted`): during a sustained outage the recovery check itself ends
+ *     unavailable/inconclusive, which stops further recoveries until a normal check succeeds again.
+ * A project-wide provider wait (`provider_check_after`) is never touched, and the check still runs through the single claimed
+ * lease, whose claim reserves the window again. Bounded (700 ms); never throws; never changes the serving decision.
  */
-export async function requestReadinessRecheck(client: SupabaseClient, failedModel: string, signal: AbortSignal, now: () => number = Date.now): Promise<RecheckOutcome> {
+export async function requestReadinessRecheck(client: SupabaseClient, failed: { model: string; revision: number }, signal: AbortSignal, now: () => number = Date.now): Promise<RecheckOutcome> {
   try {
     const at = now();
     const nowIso = new Date(at).toISOString();
     const { data, error } = await client.from('coaching_model_selection')
       .update({ user_next_check_at: nowIso })
       .eq('single', true)
-      .eq('model', failedModel)
+      .eq('model', failed.model)
+      .eq('revision', failed.revision)
       .gt('user_next_check_at', nowIso)
       .lt('last_check_at', new Date(at - RECHECK_MIN_SPACING_MS).toISOString())
+      .in('last_check_outcome', ['healthy', 'promoted'])
+      .or(`probe_deadline.is.null,probe_deadline.lte.${nowIso}`)
       .select('single')
       .abortSignal(AbortSignal.any([signal, AbortSignal.timeout(700)]));
     if (error) return 'unavailable';

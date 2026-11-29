@@ -572,9 +572,9 @@ const coachingOneRequestProofProfiles=coachingFocusOmissionGuardProfiles.map(ite
 // spacing). Pins the changed handler, its test and the selection store; native permissions and every other input unchanged.
 const coachingRecheckProfiles=coachingOneRequestProofProfiles.map(item=>({
   id:item.id,files:{...item.files,
-    'backend/supabase/functions/get-ai-suggestions/index.ts':'cd0006f03827409acc08317d9522a967421680aac21ebeeea57e1707fda64ebe',
-    [coachingTest]:'fd99342c9521f537f1124be10f776f67ebffeea6e761017a6724cb8c2b31d3df',
-    'backend/supabase/functions/get-ai-suggestions/modelReadinessStore.ts':'0401451d03739b2ba681f91836b4af1f0368cd8de52265d9b454bf09e31cf809',
+    'backend/supabase/functions/get-ai-suggestions/index.ts':'0c38173a6ca303d3ae4692f2163e667e34f15f46ffe647cf4c90a10ea966bb37',
+    [coachingTest]:'a02ebeb28c3656f84e14252538840ae88a09e2c18c728b53367f674d39a3a853',
+    'backend/supabase/functions/get-ai-suggestions/modelReadinessStore.ts':'92a432272ec0347123f0cc72701ec16c2344b509d2f598bbae44b9d0fdfb7728',
   },
 }));
 export function nativeDenoPolicy(file) {
