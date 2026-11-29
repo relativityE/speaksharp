@@ -9,7 +9,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
     FOCUS_COACHING_HELPS_ROW, FOCUS_COACHING_OPEN_POINT_ROW, coachingReviewRecord, coachingRubricFor, discoverMeaningWorkerUrl,
-    focusCoachingJudgeRows, judgeFocusCoaching, judgeQuestions, meaningModelPins, phraseGrounding, writeCoachingReview,
+    focusCoachingJudgeRows, judgeFocusCoaching, judgeQuestions, meaningModelPins, phraseGrounding, scoreWithServedMeaningModel, unsupportedDetailCount, writeCoachingReview,
     type FocusCoachingJudgeInput, type NliQuestion, type NliScore,
 } from '../live/helpers/rwtCoachingJudge';
 import { meaningModelResponsePins, meaningModelScope } from '../../frontend/src/services/objective/meaning/meaningAssetPins';
@@ -56,7 +56,7 @@ describe('rubric v2: actionable advice for an open point (action hypotheses only
     it('no topic criterion exists (a topic score never stands in for an action)', () => {
         const criteria = Object.values(rubric.points).flatMap((c) => Object.keys(c));
         expect(criteria.sort()).toEqual(['p3_duration', 'p3_length', 'p4_track']);
-        expect(rubric).toMatchObject({ version: 'focus-coaching-rubric-v2', threshold: 0.7, floor: 0.3 });
+        expect(rubric).toMatchObject({ version: 'focus-coaching-rubric-v3', threshold: 0.7, floor: 0.3 });
     });
     it('a score between floor and threshold HOLDs; never a guess', () => {
         expect(verdicts(judge(input(PRAISE, 'x'), { 'next:p4_track': 0.38 }))).toEqual({ [FOCUS_COACHING_OPEN_POINT_ROW]: 'HOLD', [FOCUS_COACHING_HELPS_ROW]: 'HOLD' });
@@ -98,7 +98,44 @@ describe('rubric v2: grounding is judged PER PHRASE — one good phrase never ex
         expect(phraseGrounding(rubric, 'well', 'Nice delivery.', 0)).toEqual({ verdict: 'FAIL', reason: 'not_about_this_speech' });
         expect(phraseGrounding(rubric, 'next', 'Mention the budget.', 0).reason).toMatch(/^unsupported_next_\d+$/);
         expect(phraseGrounding(rubric, 'next', 'Pause more.', null)).toEqual({ verdict: 'HOLD', reason: 'transcript_unavailable' });
-        expect(phraseGrounding(rubric, 'well', PRAISE, 0.04)).toEqual({ verdict: 'PASS', reason: 'grounded' });
+        expect(phraseGrounding(rubric, 'well', PRAISE, 0.04, TRANSCRIPT)).toEqual({ verdict: 'PASS', reason: 'grounded' });
+        expect(phraseGrounding(rubric, 'well', PRAISE, 0.04, null)).toEqual({ verdict: 'HOLD', reason: 'transcript_unavailable' });
+    });
+});
+
+describe('rubric v3: "what worked" needs POSITIVE support (review of #2009 at ef44f6ed)', () => {
+    const actionable = { 'next:p3_duration': 0.99 };
+    it.each([
+        // Calibrated on the pinned model: contradiction 0.01 / 0.02 — low contradiction is not grounding.
+        ["the board's red labels made the handoff clear.", "The board's red labels made the handoff clear."],
+        ['daily reminder emails', 'Your daily reminder emails made the board easy to follow.'],
+    ])('a neutral made-up detail (%s) + good advice → HOLD, never PASS', (_l, well) => {
+        const rows = judge(input(well, ADVICE_DUR), actionable, { well: 0.02 });
+        expect(rows[1]).toMatchObject({ verdict: 'HOLD', evidence: { groundingWell: 'HOLD', groundingWellReason: 'unsupported_detail' } });
+        expect((rows[1].evidence.unsupportedDetailWords as number) > 0).toBe(true);
+    });
+    it.each([
+        PRAISE,
+        'Naming an owner and a deadline for every task made the board concrete.',
+        'You opened by naming the problem: updates lost across scattered tools.',
+    ])('true praise is fully supported → PASS: %s', (well) => {
+        expect(unsupportedDetailCount(well, TRANSCRIPT)).toBe(0);
+        expect(verdicts(judge(input(well, ADVICE_DUR), actionable))).toEqual(PASS_BOTH);
+    });
+    it('advice is not held to the transcript (it suggests what was not said)', () => {
+        expect(phraseGrounding(rubric, 'next', 'Add how you will track missed deadlines.', 0.01, TRANSCRIPT)).toEqual({ verdict: 'PASS', reason: 'grounded' });
+    });
+});
+
+describe('isolated scorer: an abort while the context is being created closes it at once', () => {
+    it('returns a cancelled HOLD and closes the just-created context, never navigating', async () => {
+        const cancel = new AbortController();
+        let closed = 0, pages = 0;
+        const browser = { newContext: async () => { cancel.abort(); return { close: async () => { closed += 1; }, newPage: async () => { pages += 1; throw new Error('no'); } }; } };
+        const q: NliQuestion = { kind: 'action', phrase: 'next', point: LABELS[2], criterion: 'p3_duration', premise: 'p', hypothesis: 'h' };
+        expect(await scoreWithServedMeaningModel(browser as never, 'https://app.example', [q], cancel.signal)).toEqual({ hold: 'meaning_scorer_cancelled' });
+        expect(closed).toBeGreaterThanOrEqual(1);
+        expect(pages).toBe(0);
     });
 });
 
@@ -148,7 +185,7 @@ describe('the scorer can only HOLD; a stalled scorer is cancelled', () => {
         const rows = await focusCoachingJudgeRows({ rubric, input: input(`SECRET ${PRAISE}`, `SECRET ${ADVICE_DUR}`),
             score: async (qs) => ({ scores: scoresFor(qs as NliQuestion[], { 'next:p3_duration': 0.99 }) }) });
         expect(JSON.stringify(rows.map((r) => r.evidence))).not.toMatch(/SECRET|Pilot the board|Measure missed|scattered tools/);
-        expect(rows[0].evidence).toMatchObject({ rubricVersion: 'focus-coaching-rubric-v2', pointsAddressed: 1, bestCriterion: 'p3_duration', bestPhrase: 'next' });
+        expect(rows[0].evidence).toMatchObject({ rubricVersion: 'focus-coaching-rubric-v3', pointsAddressed: 1, bestCriterion: 'p3_duration', bestPhrase: 'next' });
     });
 });
 

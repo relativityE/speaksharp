@@ -14,6 +14,8 @@
  *   - grounding, judged PER PHRASE (one good phrase never excuses the other): a phrase must not claim what the speech did not
  *     say (fixture-specific unsupported patterns), must not be contradicted by the take's saved transcript (served NLI), and
  *     "what worked" must name something this speech contains (fixture anchors), the Edge evaluator's own grounding approach.
+ *   - "what worked" also needs POSITIVE support (v3): every content word is in the saved transcript or ordinary evaluative
+ *     wording; a neutral made-up detail ("the board's red labels", contradiction 0.01) is HOLD, never PASS.
  *   - "helps cover the chosen points" = refers PASS + both phrases grounded + no unsupported omission claim.
  * Missing or unreadable evidence is HOLD, never PASS.
  *
@@ -66,7 +68,7 @@ export interface CoachingRubric {
  */
 export const FOCUS_COACHING_RUBRICS: Readonly<Record<string, CoachingRubric>> = Object.freeze({
     focus_points_partial_tts: Object.freeze({
-        version: 'focus-coaching-rubric-v2',
+        version: 'focus-coaching-rubric-v3',
         threshold: 0.7,
         floor: 0.3,
         points: Object.freeze({
@@ -140,15 +142,41 @@ export interface JudgeRow { step: string; verdict: Verdict; detail: string; evid
 const wordMatch = (term: string) => new RegExp(`(^|[^a-z0-9])${term.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^a-z0-9])`);
 const norm = (s: string) => s.toLowerCase().replace(/[’']/g, "'").replace(/\s+/g, ' ').trim();
 
+/**
+ * Review of #2009 at ef44f6ed: low contradiction is not grounding (a neutral made-up detail such as "the board's red labels"
+ * scored 0.01, the same as true praise, and the model entails no praise at all). So "what worked" needs POSITIVE support:
+ * every content word must appear in this take's saved transcript or be ordinary evaluative wording. Anything else is an
+ * unsupported detail → HOLD (the bot cannot prove it either way), never PASS.
+ */
+const STOPWORDS = new Set(['the', 'a', 'an', 'and', 'or', 'but', 'of', 'to', 'in', 'on', 'for', 'with', 'by', 'at', 'as', 'is', 'was', 'were', 'be', 'been',
+    'it', 'its', 'this', 'that', 'these', 'those', 'you', 'your', 'yours', 'we', 'our', 'they', 'their', 'them', 'he', 'she', 'his', 'her', 'i', 'my', 'me',
+    'so', 'very', 'really', 'also', 'just', 'too', 'from', 'into', 'about', 'how', 'what', 'why', 'when', 'which', 'who', 'all', 'any', 'each', 'one', 'two',
+    'did', 'do', 'does', 'had', 'has', 'have', 'will', 'would', 'can', 'could', 'should', 'there', 'here', 'than', 'then', 'up', 'out', 'over']);
+const EVALUATIVE = new Set(['clear', 'clearly', 'clarity', 'made', 'make', 'makes', 'easy', 'easier', 'follow', 'structure', 'structured', 'concrete',
+    'specific', 'strong', 'strongly', 'good', 'great', 'well', 'nice', 'open', 'opened', 'opening', 'close', 'closed', 'closing', 'plan', 'point', 'points',
+    'problem', 'explain', 'explained', 'explaining', 'name', 'named', 'naming', 'set', 'sets', 'setting', 'show', 'showed', 'shows', 'way', 'help', 'helped',
+    'helps', 'frame', 'framed', 'framing', 'listener', 'listeners', 'audience', 'understand', 'grasp', 'simple', 'direct', 'confident', 'idea', 'ideas',
+    'first', 'second', 'next', 'step', 'steps', 'practical', 'useful', 'sense', 'logical', 'flow', 'kept', 'keep', 'focused', 'focus', 'stated', 'state',
+    'described', 'describe', 'introduced', 'introduce', 'laid', 'lay', 'outlined', 'outline', 'tied', 'tie', 'linked', 'link', 'start', 'started', 'end', 'ended']);
+const stem = (w: string) => w.replace(/'s$/, '').replace(/(ing|ed|es|s|ly)$/, '');
+const contentWords = (text: string) => norm(text).split(/[^a-z0-9']+/).map((w) => w.replace(/^'+|'+$/g, '')).filter((w) => w.length >= 3 && !STOPWORDS.has(w));
+
+/** "What worked" words that are neither in the transcript nor ordinary evaluative wording (closed list, no text kept). */
+export function unsupportedDetailCount(praise: string, transcript: string): number {
+    const said = new Set(contentWords(transcript).map(stem));
+    return contentWords(praise).filter((w) => !EVALUATIVE.has(w) && !said.has(stem(w))).length;
+}
+
 /** One phrase's grounding: lexical rules first (closed reason codes), then the transcript contradiction score. Pure. */
-export function phraseGrounding(rubric: CoachingRubric, phrase: PhraseKey, text: string, contradiction: number | null): { verdict: Verdict; reason: string } {
+export function phraseGrounding(rubric: CoachingRubric, phrase: PhraseKey, text: string, contradiction: number | null, transcript: string | null = null): { verdict: Verdict; reason: string } {
     const g = rubric.grounding;
     const t = norm(text);
     const unsupported = (phrase === 'well' ? g.workedUnsupported : g.adviceUnsupported).findIndex((p) => new RegExp(p, 'i').test(t));
     if (unsupported >= 0) return { verdict: 'FAIL', reason: `unsupported_${phrase}_${unsupported}` };
     if (phrase === 'well' && !g.anchors.some((a) => wordMatch(a).test(t))) return { verdict: 'FAIL', reason: 'not_about_this_speech' };
-    if (contradiction === null) return { verdict: 'HOLD', reason: 'transcript_unavailable' };
+    if (contradiction === null || !transcript) return { verdict: 'HOLD', reason: 'transcript_unavailable' };
     if (contradiction >= g.contradictionFail) return { verdict: 'FAIL', reason: 'contradicted_by_transcript' };
+    if (phrase === 'well' && unsupportedDetailCount(text, transcript) > 0) return { verdict: 'HOLD', reason: 'unsupported_detail' };
     return { verdict: 'PASS', reason: 'grounded' };
 }
 
@@ -210,11 +238,12 @@ export function judgeFocusCoaching(args: {
         const i = list.findIndex((q) => q.kind === 'contradiction' && q.phrase === phrase);
         return i >= 0 && scored ? s[i].contradict : null;
     };
-    const gWell = phraseGrounding(rubric, 'well', input.well, contra('well'));
-    const gNext = phraseGrounding(rubric, 'next', input.next, contra('next'));
+    const gWell = phraseGrounding(rubric, 'well', input.well, contra('well'), input.transcript);
+    const gNext = phraseGrounding(rubric, 'next', input.next, contra('next'), input.transcript);
     const round = (v: number | null) => (v === null ? null : Math.round(v * 1000) / 1000);
     const helpsEv = { ...openEv, openPointVerdict: open.verdict, omissionVerdict: input.omission,
         groundingWell: gWell.verdict, groundingWellReason: gWell.reason, contradictionWell: round(contra('well')),
+        unsupportedDetailWords: input.transcript ? unsupportedDetailCount(input.well, input.transcript) : null,
         groundingNext: gNext.verdict, groundingNextReason: gNext.reason, contradictionNext: round(contra('next')) };
     const parts: Verdict[] = [open.verdict, input.omission, gWell.verdict, gNext.verdict];
     const helps: JudgeRow = parts.includes('FAIL')
@@ -285,6 +314,8 @@ export async function scoreWithServedMeaningModel(browser: Browser, origin: stri
     if (signal?.aborted) return { hold: 'meaning_scorer_cancelled' };
     const context = await browser.newContext();
     const close = () => { void context.close().catch(() => {}); };
+    // Review of #2009: an abort while the context was being created is not replayed to a listener added afterwards.
+    if (signal?.aborted) { close(); return { hold: 'meaning_scorer_cancelled' }; }
     signal?.addEventListener('abort', close, { once: true });
     try {
         const page = await context.newPage();
