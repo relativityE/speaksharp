@@ -28,6 +28,8 @@ type Check = {
   highestWorkingModel?: string;
   configuredModelVersion?: string;
   coachingReadiness?: string;
+  servingProvider?: string;
+  observedProvider?: string;
 };
 type Report = {
   generatedAt?: string;
@@ -36,6 +38,7 @@ type Report = {
   checks: Check[];
 };
 type LiveModel = {
+  provider?: string | null; observed?: { provider: string; model: string } | null;
   model: string; serving: 'configured'; source: 'selection' | 'bootstrap';
   bootstrapModel: string; readiness: string; providerVersion?: string;
   lastCheckAt?: string; lastCheckOutcome?: string; nextUserCheckAt?: string; providerCheckAfter?: string;
@@ -95,15 +98,22 @@ function outcomeText(status: Status) {
 }
 
 const evidenceText = (check?: Check) => typeof check?.evidence === 'string' ? check.evidence.slice(0, 5000) : '';
-const SAFE_GEMINI_VERSION = /^gemini-(?:4-(?:hydrogen|neon|argon|carbon)|\d{1,3}(?:\.\d{1,3})?-(?:pro|flash|flash-lite)(?:-\d{3})?)$/;
-function observedGeminiVersion(check?: Check) {
+// PR 2 (PO 2026-11-29): any provider's model id (the Edge's safe-id rule) — never a Gemini-only pattern.
+const SAFE_MODEL_ID = /^[A-Za-z0-9._:-]{1,128}$/;
+// Report placeholders are words, not model ids: never displayed as a version.
+const SAFE_MODEL = { test: (value: unknown): boolean => typeof value === 'string' && SAFE_MODEL_ID.test(value)
+  && !/^(unreported|unknown|unverified|none|null|undefined)$/i.test(value) };
+const SAFE_PROVIDER = /^[a-z][a-z0-9_]{0,63}$/;
+const PROVIDER_NAMES: Record<string, string> = { google_gemini: 'Gemini', anthropic: 'Claude', openai: 'OpenAI' };
+const providerName = (id?: string | null) => (id && SAFE_PROVIDER.test(id) ? PROVIDER_NAMES[id] ?? id : undefined);
+function observedVersion(check?: Check) {
   if (check?.status !== 'pass') return undefined;
-  if (typeof check.providerModelVersion === 'string' && SAFE_GEMINI_VERSION.test(check.providerModelVersion)) {
+  if (typeof check.providerModelVersion === 'string' && SAFE_MODEL.test(check.providerModelVersion)) {
     return check.providerModelVersion;
   }
   // Old reports used a bounded collector's provider-version field in the textual detail.
   const legacy = evidenceText(check).match(/\bprovider_model_version=([^;]+)(?:;|$)/)?.[1];
-  return legacy && SAFE_GEMINI_VERSION.test(legacy) ? legacy : undefined;
+  return legacy && SAFE_MODEL.test(legacy) ? legacy : undefined;
 }
 const currentAge = (value?: string | null) => {
   const age = Date.now() - Date.parse(value ?? '');
@@ -164,33 +174,40 @@ function checksForDisplay(checks: Check[], live: LiveModel | null): Service[] {
       details, checkedAt: check.checkedAt, links: [{ label: scope.link, url: check.drilldownUrl }] });
   }
 
+  // PR 2: provider-neutral rows; older reports used Gemini-named rows and are still read.
+  const servingRow = checks.find((check) => check.name === 'AI Suggestions provider');
   const gemini = checks.find((check) => check.name === 'Gemini API');
-  const generation = checks.find((check) => check.name === 'Gemini generation');
-  const sweep = checks.find((check) => check.name === 'Gemini highest working model');
-  if (gemini || generation || sweep || live) {
+  const generation = checks.find((check) => check.name === 'AI Suggestions generation') ?? checks.find((check) => check.name === 'Gemini generation');
+  const sweep = checks.find((check) => check.name === 'AI Suggestions candidates') ?? checks.find((check) => check.name === 'Gemini highest working model');
+  if (servingRow || gemini || generation || sweep || live) {
     const untested = evidenceText(sweep).match(/\buntested_count=(\d{1,3})(?:;|$)/)?.[1];
     const legacyWinner = evidenceText(sweep).match(/\bhighest_working=([^;]+)(?:;|$)/)?.[1];
     const sweepWinner = sweep?.status === 'pass'
-      ? [sweep.highestWorkingModel, legacyWinner].find((id) => id && SAFE_GEMINI_VERSION.test(id)) : undefined;
+      ? [sweep.highestWorkingModel, legacyWinner].find((id) => id && SAFE_MODEL.test(id)) : undefined;
     // Older typed reports could pick a lower-ranked result's observed version.
     const legacyVersion = evidenceText(sweep).match(/\bprovider_model_version=([^;]+)(?:;|$)/)?.[1];
     const sweepVersion = sweepWinner && sweep?.highestWorkingModel === sweepWinner
-      ? observedGeminiVersion(sweep) : legacyVersion && SAFE_GEMINI_VERSION.test(legacyVersion) ? legacyVersion : undefined;
-    const generationVersion = observedGeminiVersion(generation);
-    const configuredModel = typeof generation?.configuredModelVersion === 'string'
-      && /^gemini-[a-z0-9][a-z0-9.-]{0,58}$/.test(generation.configuredModelVersion)
-      ? generation.configuredModelVersion : undefined;
+      ? observedVersion(sweep) : legacyVersion && SAFE_MODEL.test(legacyVersion) ? legacyVersion : undefined;
+    const generationVersion = observedVersion(generation);
+    const configuredModel = [servingRow?.configuredModelVersion, generation?.configuredModelVersion]
+      .find((m): m is string => typeof m === 'string' && SAFE_MODEL.test(m));
+    // Which provider serves: the live readback first, then this report's serving row; a legacy Gemini-only report is Gemini.
+    const serving = providerName(live?.provider) ?? providerName(servingRow?.servingProvider) ?? (gemini || (generation && !servingRow) ? 'Gemini' : 'AI provider');
+    const liveObserved = live?.observed && SAFE_PROVIDER.test(live.observed.provider) && SAFE_MODEL.test(live.observed.model) ? live.observed : null;
+    const reportObserved = servingRow?.observedProvider && servingRow.providerModelVersion && SAFE_MODEL.test(servingRow.providerModelVersion)
+      ? { provider: servingRow.observedProvider, model: servingRow.providerModelVersion } : null;
+    const observed = live ? liveObserved : reportObserved;
     const models = evidenceText(sweep).match(/\btested=([^;]+)/)?.[1]?.split(',').slice(0, 8) ?? [];
     const modelResults = models
       .map((entry) => entry.match(/^([^:]+):([1-5]\d{2}|no_http):(generated|empty|malformed|rate_limited_429|unavailable_503|http_error|timeout|network_error)$/))
-      .filter((match): match is RegExpMatchArray => !!match && SAFE_GEMINI_VERSION.test(match[1]))
+      .filter((match): match is RegExpMatchArray => !!match && SAFE_MODEL.test(match[1]))
       .map(([, modelId, code, reason]) => {
         const wording: Record<string, string> = { generated: 'Generated text', empty: 'No text', malformed: 'Unreadable response',
           rate_limited_429: 'Rate limited', unavailable_503: 'Unavailable', http_error: 'Request failed',
           timeout: 'Timed out', network_error: 'Connection failed' };
         return modelId + ': ' + wording[reason] + (code === 'no_http' ? '' : ' (HTTP ' + code + ')');
       });
-    const readiness = generation?.coachingReadiness;
+    const readiness = servingRow?.coachingReadiness ?? generation?.coachingReadiness;
     const liveStatus = live ? (live.readiness === 'verified' && ['healthy', 'promoted'].includes(live.lastCheckOutcome ?? '')
       && currentAge(live.lastCheckAt) ? 'pass' : 'warn') : null;
     const status = generation?.status === 'fail' || gemini?.status === 'fail' || readiness === 'unavailable' ? 'fail'
@@ -206,11 +223,13 @@ function checksForDisplay(checks: Check[], live: LiveModel | null): Service[] {
         : gemini?.status === 'fail' ? 'Model list check failed'
           : sweep?.status === 'fail' ? 'No tested model generated text'
             : !generation || generation.status === 'skip' ? 'Generation not checked' : 'Model version not verified',
-      headline: live ? 'Gemini · Selected model: ' + live.model : 'Gemini · Configured model: ' + (configuredModel ?? 'Not in this report'),
+      headline: live ? serving + ' · Selected model: ' + live.model : serving + ' · Configured model: ' + (configuredModel ?? 'Not in this report'),
       versionVerified: Boolean(sweepWinner && sweepVersion),
       checkedAt: live?.lastCheckAt ?? generation?.checkedAt ?? gemini?.checkedAt ?? sweep?.checkedAt,
       details: [...(live ? [
         'Serving state: selected for coaching. A readiness result does not block coaching.',
+        'Last observed response for this selection: ' + (observed ? (providerName(observed.provider) ?? observed.provider) + ' ' + observed.model
+          : 'Unknown — no response bound to this selection yet') + '.',
         'Provider version from the last verified check: ' + (live.providerVersion ?? 'Not verified') + '.',
         'Last check: ' + (live.lastCheckOutcome?.replace(/_/g, ' ') ?? 'Not recorded') + ' · ' + (timestamp(live.lastCheckAt) ?? 'No timestamp')
           + (live.lastCheckAt && !currentAge(live.lastCheckAt) ? ' (historical).' : '.'),
@@ -219,9 +238,11 @@ function checksForDisplay(checks: Check[], live: LiveModel | null): Service[] {
         ...(live.source === 'selection' && live.model !== live.bootstrapModel
           ? ['Bootstrap config differs: ' + live.bootstrapModel + ' (not used for serving).'] : []),
         'Diagnostics below are historical and do not select the live model.',
-      ] : []), 'Gemini API: ' + outcomeText(gemini?.status ?? 'skip') + '.',
-        'Gemini generation: ' + outcomeText(generation?.status ?? 'skip') + '.',
-        'The API check reads the model list. The generation check sends test text to the configured model.',
+      ] : [...(observed || servingRow ? ['Last observed response for this selection: ' + (observed ? (providerName(observed.provider) ?? observed.provider) + ' ' + observed.model
+          : 'Unknown — no response bound to this selection yet') + '.'] : [])]),
+        ...(gemini ? ['Model list check (older report): ' + outcomeText(gemini.status) + '.'] : []),
+        'Generation check: ' + (generation?.evidence === 'live_probe_disabled_pending_budget_reservation'
+          ? 'Not sent — live probes are off until they can reserve provider budget.' : outcomeText(generation?.status ?? 'skip') + '.'),
         ...(!live && readiness === 'verified' ? ['Deployed coaching passed the recording-start readiness check.']
           : !live && readiness === 'backoff' ? ['The historical report recorded a coaching provider wait.']
           : !live && (readiness === 'checking' || readiness === 'not_checked' || readiness === 'unavailable')
@@ -232,7 +253,7 @@ function checksForDisplay(checks: Check[], live: LiveModel | null): Service[] {
         ...modelResults,
         ...(untested && Number(untested) > 0 ? [untested + ' listed model(s) were not tested.'] : []),
         'Synthetic text only. Does not verify coaching in SpeakSharp or change its configured model.'],
-      links: [{ label: 'Open Google AI Studio', url: generation?.drilldownUrl ?? gemini?.drilldownUrl ?? sweep?.drilldownUrl }] });
+      links: [{ label: 'Open provider console', url: generation?.drilldownUrl ?? gemini?.drilldownUrl ?? sweep?.drilldownUrl }] });
   }
 
   const git = checks.find((check) => check.name === 'GitHub API');
@@ -270,14 +291,14 @@ export const OpsStatusPage: React.FC<{ summaryEndpoint?: string; liveModelEndpoi
     modelInFlight.current = true;
     setCheckingModel(true);
     if (check) {
-      setModelNotice('Checking the selected Gemini model…');
+      setModelNotice('Checking the selected AI Suggestions model…');
     }
     try {
       const response = await fetch(liveModelEndpoint, { method: check ? 'POST' : 'GET',
         cache: 'no-store', credentials: 'same-origin', signal: AbortSignal.timeout(check ? 34_000 : 5_000) });
       if (!response.ok) throw new Error('model check unavailable');
       const { state, outcome, joinedOutcome } = JSON.parse(await response.text());
-      if (!state || !SAFE_GEMINI_VERSION.test(state.model) || !SAFE_GEMINI_VERSION.test(state.bootstrapModel)
+      if (!state || !SAFE_MODEL.test(state.model) || !SAFE_MODEL.test(state.bootstrapModel)
         || state.serving !== 'configured' || !['selection', 'bootstrap'].includes(state.source)) throw new Error('invalid model state');
       setLiveModel(state);
       if (check) setModelNotice(outcome === 'promoted' ? 'Switched to ' + state.model + '.'
@@ -287,7 +308,7 @@ export const OpsStatusPage: React.FC<{ summaryEndpoint?: string; liveModelEndpoi
             : 'No new working model verified. The selected model was not changed.');
     } catch {
       setLiveModel(null);
-      if (check) setModelNotice('Could not verify the current Gemini check. No result available.');
+      if (check) setModelNotice('Could not verify the current AI Suggestions check. No result available.');
     } finally {
       modelInFlight.current = false;
       setCheckingModel(false);

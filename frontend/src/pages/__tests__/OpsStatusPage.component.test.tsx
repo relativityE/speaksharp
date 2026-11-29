@@ -241,8 +241,9 @@ describe('OpsStatusPage', () => {
     fireEvent.click(toggle(row));
     expect(toggle(row)).toHaveAttribute('aria-expanded', 'true');
     expect(panel(row)).toBeVisible();
-    expect(within(panel(row)).getByText('Gemini API: Passed.')).toBeInTheDocument();
-    expect(within(panel(row)).getByText('Gemini generation: Did not pass.')).toBeInTheDocument();
+    // PR 2: provider-neutral wording; an older Gemini-only report is still read and labelled as such.
+    expect(within(panel(row)).getByText('Model list check (older report): Passed.')).toBeInTheDocument();
+    expect(within(panel(row)).getByText('Generation check: Did not pass.')).toBeInTheDocument();
     expect(within(panel(row)).getByText(/Highest working candidate.*gemini-3.5-flash-lite-001/)).toBeInTheDocument();
     expect(within(panel(row)).getByText('gemini-3.6-flash: Rate limited (HTTP 429)')).toBeInTheDocument();
     expect(within(panel(row)).getByText('2 listed model(s) were not tested.')).toBeInTheDocument();
@@ -354,4 +355,29 @@ it('reads live selection without testing and checks only on Reload', async () =>
     expect(await screen.findByText('Switched to gemini-3.5-flash-lite.')).toBeVisible();
     expect(fetchMock.mock.calls.filter(([url]) => url === endpoint).map(([, init]) => init?.method)).toEqual(['GET', 'POST']);
   } finally { fetchMock.mockRestore(); }
+});
+
+it('PR 2: the serving provider is named as itself (Claude double), with its observed model unknown until bound, then Gemini again', async () => {
+  const now = new Date().toISOString();
+  const report = (servingProvider: string, model: string, observed: boolean) => ({ generatedAt: now, summary: { pass: 1, warn: 0, fail: 0, skip: 2 }, checks: [
+    { name: 'AI Suggestions provider', status: 'pass', checkedAt: now, evidence: 'serving', servingProvider, configuredModelVersion: model,
+      coachingReadiness: observed ? 'verified' : 'not_checked', ...(observed ? { observedProvider: servingProvider, providerModelVersion: model } : {}) },
+    { name: 'AI Suggestions generation', status: 'skip', checkedAt: now, evidence: 'live_probe_disabled_pending_budget_reservation' },
+  ] });
+  for (const [provider, model, observed, headline, observedText] of [
+    ['anthropic', 'claude-sonnet-5-5', false, 'Claude · Configured model: claude-sonnet-5-5', 'Unknown — no response bound to this selection yet'],
+    ['claude_double', 'second-model-1', true, 'claude_double · Configured model: second-model-1', 'claude_double second-model-1'],
+    ['google_gemini', 'gemini-4-hydrogen', true, 'Gemini · Configured model: gemini-4-hydrogen', 'Gemini gemini-4-hydrogen'],
+  ] as const) {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse(report(provider, model, observed)) as Response);
+    const { unmount } = view();
+    await screen.findByText('AI Service -- LLM');
+    const row = service('AI Service -- LLM');
+    expect(panel(row)).toHaveTextContent(headline);
+    fireEvent.click(toggle(row));
+    expect(panel(row)).toHaveTextContent('Last observed response for this selection: ' + observedText + '.');
+    expect(panel(row)).toHaveTextContent('Generation check: Not sent — live probes are off until they can reserve provider budget.');
+    unmount();
+    fetchMock.mockRestore();
+  }
 });
