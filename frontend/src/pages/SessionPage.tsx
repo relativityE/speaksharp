@@ -658,10 +658,11 @@ export const SessionPage: React.FC = () => {
     // PO 2026-11-30 — mutually exclusive products: the review's product is the one its take was RECORDED as
     // (`reviewedTakeProduct`, published at the locked RECORDING boundary). A Focus choice queued during an Open
     // Mic take and applied at unlock binds the NEXT take's brief; it must not turn this review into Focus Points.
-    // Only when no take has started in this page lifetime does the brief-based rule still decide.
+    // When no take has started in this page lifetime (a recovered save), the legacy fallback is tied to the SAVED
+    // take's own snapshot (`completedObjectiveBrief`), never to the active brief, which is the next take's draft.
     const reviewIsFocusPoints = reviewedTakeProduct !== null
         ? reviewedTakeProduct === 'focus_points'
-        : (activeObjectiveBrief?.points?.length ?? 0) > 0 || (completedObjectiveBrief?.points?.length ?? 0) > 0;
+        : (completedObjectiveBrief?.points?.length ?? 0) > 0;
     const focusResultsReady = !reviewIsFocusPoints || Array.isArray(objectiveCoverageResult);
     // A check that ENDED without results will not become ready: say so once, never wait or retry forever.
     const focusCoachingBlocked = reviewIsFocusPoints && !Array.isArray(objectiveCoverageResult) && objectiveCoverageFailed;

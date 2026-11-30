@@ -991,4 +991,16 @@ describe('PO 2026-11-30 — the review keeps the product its take was RECORDED a
         // The next take is still Focus Points: the choice was applied, not discarded.
         expect(useSessionStore.getState().activeObjectiveBrief?.briefId).toBe('b-next');
     });
+
+    it('recovered review with no recorded product: the fallback uses the SAVED take, never the next take\'s active draft', async () => {
+        expect(useSessionStore.getState().reviewedTakeProduct).toBeNull();
+        publishCompletedSession(4);
+        useSessionStore.getState().setActiveObjectiveBrief({ projectId: 'p-next', briefId: 'b-draft', points: ['Budget'], topic: 'Draft', paceGuideSecPerPoint: null });
+        invoke.mockResolvedValue({
+            data: { suggestions: { version: 'gemini_coaching_v1', what_worked: 'Clear opening.', what_to_try_next: 'Lead with the example.' } },
+            error: null,
+        });
+        render(<SessionPage />);
+        await waitFor(() => expect(invoke).toHaveBeenCalledWith('get-ai-suggestions', coachingRequest('session-complete-1', 'open_mic')));
+    });
 });
