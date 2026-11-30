@@ -132,10 +132,16 @@ describe('the Focus prompt rules the Edge sends are the ones the live prompt bin
             .split('\n').filter((line) => line.startsWith('      - '));
         expect(rules.length).toBe(2);
         for (const line of rules) expect({ line, mirrored: helper.includes(`\\n${line}\\n`) }).toEqual({ line, mirrored: true });
-        const undetected = "'not yet clearly detected by the keyword matcher (the speaker may have said it in other words)'";
+        const undetected = "'not yet clearly detected by the app\\'s point checker (the speaker may have said it in other words)'";
         expect(edge).toContain(undetected);
         expect(helper).toContain(undetected);
         expect(rules.join('\n')).toContain('Never say a point was missed, skipped, forgotten, omitted, overlooked, left out, not mentioned, not covered or never reached');
+        // Nat F1/F2 (PO 2026-11-30): the partial wording, the partial rule and the neutral checker header are mirrored too.
+        for (const shared of ['partly made${at} (some of the point came through, but not all of it)',
+            'point is neither fully made nor missing. Never praise it as fully made or complete; suggest how to make all of it come through next time.',
+            "The app's point checker checked the transcript for each:"]) {
+            expect({ shared, edge: edge.includes(shared), helper: helper.includes(shared) }).toEqual({ shared, edge: true, helper: true });
+        }
     });
 });
 

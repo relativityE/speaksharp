@@ -76,7 +76,7 @@ type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string
 
 interface PromptPointReadback {
   label: string;
-  verdict: 'detected' | 'not_detected' | 'unavailable';
+  verdict: 'detected' | 'partial' | 'not_detected' | 'unavailable';
   detectedAtSeconds: number | null;
 }
 
@@ -244,7 +244,7 @@ function promptContextIsComplete(value: unknown): value is PromptContextReadback
     for (const point of focus.points) {
       const item = exactKeys(point, ['label', 'verdict', 'detectedAtSeconds'], [], 'promptContext.focusContext.point');
       if (typeof item.label !== 'string'
-        || !['detected', 'not_detected', 'unavailable'].includes(String(item.verdict))
+        || !['detected', 'partial', 'not_detected', 'unavailable'].includes(String(item.verdict))
         || (item.detectedAtSeconds !== null && (typeof item.detectedAtSeconds !== 'number' || !Number.isFinite(item.detectedAtSeconds)))) return false;
     }
     return focus.points.length > 0;
@@ -294,15 +294,19 @@ export function recomputeCoachingPromptSha256(
       ? `\n      Delivery signal (the one most actionable for this take):\n      ${chosen}\n    `
       : '\n      Delivery signals: none material for this take - coach from the Focus Points results.\n    ';
     const lines = context.focusContext.points.map((point, index) => {
+      const at = point.detectedAtSeconds !== null ? ` at ${promptClockText(point.detectedAtSeconds)}` : '';
       const result = point.verdict === 'detected'
-        ? `detected${point.detectedAtSeconds !== null ? ` at ${promptClockText(point.detectedAtSeconds)}` : ''}`
+        ? `detected${at}`
+        : point.verdict === 'partial'
+          ? `partly made${at} (some of the point came through, but not all of it)`
         : point.verdict === 'not_detected'
-          ? 'not yet clearly detected by the keyword matcher (the speaker may have said it in other words)'
+          ? 'not yet clearly detected by the app\'s point checker (the speaker may have said it in other words)'
           : 'not checked';
       return `      ${index + 1}. ${promptQuoteLabel(point.label)}: ${result}`;
     });
     const allDetected = context.focusContext.points.every((point) => point.verdict === 'detected');
-    focusText = `\n      Focus Points session. The speaker chose these points to cover, in this order${context.focusContext.topic ? `, for the topic ${promptQuoteLabel(context.focusContext.topic)}` : ''}. A keyword matcher checked the transcript for each:\n${lines.join('\n')}\n\n      Focus Points coaching rules:\n      - Both phrases must help the speaker make THESE chosen points clear in the next run: which point to open with, introduce or signpost, where it belongs, or pacing between points, when this transcript and these results support it.\n      - "Not yet clearly detected" is only what the matcher found; it is not evidence the speaker left the point out. Never say a point was missed, skipped, forgotten, omitted, overlooked, left out, not mentioned, not covered or never reached, and never call a point missing. For such a point, suggest how to make it clearer or more prominent next time: name it plainly, signpost it, place it earlier, or give it its own pause.\n${allDetected ? '      - Every point was detected. Do not suggest covering a point as if it were missing; coach placement, transitions or pace between points.\n' : ''}`;
+    const anyPartial = context.focusContext.points.some((point) => point.verdict === 'partial');
+    focusText = `\n      Focus Points session. The speaker chose these points to cover, in this order${context.focusContext.topic ? `, for the topic ${promptQuoteLabel(context.focusContext.topic)}` : ''}. The app's point checker checked the transcript for each:\n${lines.join('\n')}\n\n      Focus Points coaching rules:\n      - Both phrases must help the speaker make THESE chosen points clear in the next run: which point to open with, introduce or signpost, where it belongs, or pacing between points, when this transcript and these results support it.\n      - "Not yet clearly detected" is only what the point checker found; it is not evidence the speaker left the point out. Never say a point was missed, skipped, forgotten, omitted, overlooked, left out, not mentioned, not covered or never reached, and never call a point missing. For such a point, suggest how to make it clearer or more prominent next time: name it plainly, signpost it, place it earlier, or give it its own pause.\n${anyPartial ? '      - A "partly made" point is neither fully made nor missing. Never praise it as fully made or complete; suggest how to make all of it come through next time.\n' : ''}${allDetected ? '      - Every point was detected. Do not suggest covering a point as if it were missing; coach placement, transitions or pace between points.\n' : ''}`;
   }
   const fullMetricsText = `${metricsText}${focusText}`;
   const prompt = coachingContract.promptTemplate.replace(
