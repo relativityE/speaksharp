@@ -59,6 +59,12 @@ export const PRIV_STT = {
   // Product latency target, not a Transformers.js provider minimum. Whisper can
   // run on shorter Float32Array inputs; waiting longer only delays first text.
   MIN_TRANSCRIPTION_SECONDS: 1.0,
+  // After the first committed transcript, avoid cutting voiced audio just because the
+  // minimum buffer filled. A quiet tail can trigger immediately; continuous speech
+  // decodes at the next existing poll after the batch target, without overlap.
+  LIVE_ENDPOINT_QUIET_SECONDS: 0.12,
+  LIVE_ENDPOINT_QUIET_RMS: 0.005,
+  LIVE_ENDPOINT_BATCH_SECONDS: 2.25,
   // Private v2 is the default browser-local engine. It is not fast enough to
   // keep decoding every accumulated live sample while speech continues, so
   // live/provisional decodes use a recent window. Stop/final save still uses
