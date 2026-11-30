@@ -406,7 +406,7 @@ console.log(query.includes('objects AS')?rows.join('\\n'):rows[0]);});\n`);
     expect(() => t2ReleaseContract(process.cwd(), [...sixteen, settlementVersion])).toThrow(/ledger/);
     expect(() => t2ReleaseContract(process.cwd(), sixteen.filter(version => version !== '20261110173548'))).toThrow(/ledger/);
     expect(() => t2ReleaseContract(process.cwd(), [...sixteen, '20261119200001'])).toThrow(/ledger/);
-    expect(t2KnownAbsentQuery(settled)).toContain("p.proname IN ('')");
+    expect(t2KnownAbsentQuery(settled)).toContain("p.proname IN ('purge_expired_account_closure_replay_v1')");
     expect(t2ReleaseSnapshotQuery(settled)).toContain("p.proname='settle_account_completion_billing_v1'");
     expect(t2ReleaseSnapshotQuery(cleanup)).not.toContain("p.proname='settle_account_completion_billing_v1'");
     // The right ledger with the pre-129 row count is incomplete; another stage's ledger is a ledger change first.
