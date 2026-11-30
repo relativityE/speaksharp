@@ -2363,14 +2363,18 @@ Deno.test('get-ai-suggestions saved-session contract', async (t) => {
     assertStringIncludes(lastPrompt, 'for the topic "A better weekly team handoff"');
     assertStringIncludes(lastPrompt, '1. "Updates get lost across scattered tools.": detected at 0:05');
     assertStringIncludes(lastPrompt, '2. "A shared board assigns an owner and deadline.": detected at 1:04');
-    assertStringIncludes(lastPrompt, '3. "Pilot the board with one team for two weeks.": not yet clearly detected by the keyword matcher (the speaker may have said it in other words)');
+    assertStringIncludes(lastPrompt, '3. "Pilot the board with one team for two weeks.": not yet clearly detected by the app\'s point checker (the speaker may have said it in other words)');
+    // Nat F2 (PO option N): the prompt names the app's point checker, never a keyword matcher, since the on-device
+    // meaning model may have decided the verdict instead.
+    assertStringIncludes(lastPrompt, "The app's point checker checked the transcript for each:");
+    assertEquals(lastPrompt.includes('keyword matcher'), false, 'the prompt never claims a keyword matcher decided');
     assertStringIncludes(lastPrompt, 'Both phrases must help the speaker make THESE chosen points clear');
     // Live J3.b run 46097290741: the rule names every omission family the acceptance classifier flags, and asks for
     // clarity/prominence advice instead.
     assertStringIncludes(lastPrompt, 'it is not evidence the speaker left the point out');
     assertStringIncludes(lastPrompt, 'Never say a point was missed, skipped, forgotten, omitted, overlooked, left out, not mentioned, not covered or never reached, and never call a point missing.');
     assertStringIncludes(lastPrompt, 'suggest how to make it clearer or more prominent next time: name it plainly, signpost it, place it earlier, or give it its own pause.');
-    assertEquals(lastPrompt.includes(': not detected by the keyword matcher'), false, 'an undetected point is never framed as plainly "not detected"');
+    assertEquals(lastPrompt.includes(': not detected by the app\'s point checker'), false, 'an undetected point is never framed as plainly "not detected"');
     // Partial detection: the "every point was detected" instruction must not appear.
     assertEquals(lastPrompt.includes('Every point was detected.'), false);
     // The section sits after the metrics and before the response contract.

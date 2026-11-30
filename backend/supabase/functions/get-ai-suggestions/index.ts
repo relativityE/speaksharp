@@ -401,7 +401,7 @@ const quoteLabel = (text: string): string => `"${text.replace(/[\r\n"]+/g, ' ').
 
 /**
  * The Focus Points section appended to the metrics block. It states each chosen point, in order, with what the
- * keyword matcher found, and the rules that make the two phrases about COVERING THESE POINTS: supported pace and
+ * app's point checker found (the keyword matcher or, when enabled, the on-device meaning model; Nat F2, PO option N), and the rules that make the two phrases about COVERING THESE POINTS: supported pace and
  * placement advice, no invented misses, and "not yet clearly detected" never presented as proof a point was skipped.
  * Live J3.b run 46097290741: the earlier wording ("cover THESE chosen points", "not detected", and a ban on only three
  * verbs) still produced an omission claim, so the rule now names every omission family the acceptance classifier flags,
@@ -453,19 +453,19 @@ export function buildFocusCoachingText(context: FocusContext): string {
       : point.verdict === 'partial'
         ? `partly made${at} (some of the point came through, but not all of it)`
       : point.verdict === 'not_detected'
-        ? 'not yet clearly detected by the keyword matcher (the speaker may have said it in other words)'
+        ? 'not yet clearly detected by the app\'s point checker (the speaker may have said it in other words)'
         : 'not checked';
     return `      ${index + 1}. ${quoteLabel(point.label)}: ${result}`;
   });
   const allDetected = context.points.every((point) => point.verdict === 'detected');
   const anyPartial = context.points.some((point) => point.verdict === 'partial');
   return `
-      Focus Points session. The speaker chose these points to cover, in this order${context.topic ? `, for the topic ${quoteLabel(context.topic)}` : ''}. A keyword matcher checked the transcript for each:
+      Focus Points session. The speaker chose these points to cover, in this order${context.topic ? `, for the topic ${quoteLabel(context.topic)}` : ''}. The app's point checker checked the transcript for each:
 ${lines.join('\n')}
 
       Focus Points coaching rules:
       - Both phrases must help the speaker make THESE chosen points clear in the next run: which point to open with, introduce or signpost, where it belongs, or pacing between points, when this transcript and these results support it.
-      - "Not yet clearly detected" is only what the matcher found; it is not evidence the speaker left the point out. Never say a point was missed, skipped, forgotten, omitted, overlooked, left out, not mentioned, not covered or never reached, and never call a point missing. For such a point, suggest how to make it clearer or more prominent next time: name it plainly, signpost it, place it earlier, or give it its own pause.
+      - "Not yet clearly detected" is only what the point checker found; it is not evidence the speaker left the point out. Never say a point was missed, skipped, forgotten, omitted, overlooked, left out, not mentioned, not covered or never reached, and never call a point missing. For such a point, suggest how to make it clearer or more prominent next time: name it plainly, signpost it, place it earlier, or give it its own pause.
 ${anyPartial ? '      - A "partly made" point is neither fully made nor missing. Never praise it as fully made or complete; suggest how to make all of it come through next time.\n' : ''}${allDetected ? '      - Every point was detected. Do not suggest covering a point as if it were missing; coach placement, transitions or pace between points.\n' : ''}`;
 }
 
