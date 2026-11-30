@@ -202,6 +202,8 @@ export const SessionPage: React.FC = () => {
     // #1046 G6/G7 — the finished-brief snapshot, so the after-state review keeps its Focus Points coverage
     // after the live brief is cleared on save (see SpeechRuntimeController / SessionOverhaulView).
     const completedObjectiveBrief = useSessionStore(state => state.completedObjectiveBrief);
+    // The product the latest take was RECORDED as (see `reviewIsFocusPoints`).
+    const reviewedTakeProduct = useSessionStore(state => state.reviewedTakeProduct);
     const isObjectiveSession = Boolean(activeObjectiveBrief);
     /**
      * #1407 — which points-setup flow is open, if any.
@@ -653,7 +655,13 @@ export const SessionPage: React.FC = () => {
     // #1258 — the reviewed take is Focus Points exactly when the session view shows the Focus rail (the same brief
     // points it reads). Its coaching must be ABOUT those points, so the request waits for the finalized point
     // results (`objectiveCoverageResult`), which are written after the save; asking earlier would find none.
-    const reviewIsFocusPoints = (activeObjectiveBrief?.points?.length ?? 0) > 0 || (completedObjectiveBrief?.points?.length ?? 0) > 0;
+    // PO 2026-11-30 — mutually exclusive products: the review's product is the one its take was RECORDED as
+    // (`reviewedTakeProduct`, published at the locked RECORDING boundary). A Focus choice queued during an Open
+    // Mic take and applied at unlock binds the NEXT take's brief; it must not turn this review into Focus Points.
+    // Only when no take has started in this page lifetime does the brief-based rule still decide.
+    const reviewIsFocusPoints = reviewedTakeProduct !== null
+        ? reviewedTakeProduct === 'focus_points'
+        : (activeObjectiveBrief?.points?.length ?? 0) > 0 || (completedObjectiveBrief?.points?.length ?? 0) > 0;
     const focusResultsReady = !reviewIsFocusPoints || Array.isArray(objectiveCoverageResult);
     // A check that ENDED without results will not become ready: say so once, never wait or retry forever.
     const focusCoachingBlocked = reviewIsFocusPoints && !Array.isArray(objectiveCoverageResult) && objectiveCoverageFailed;

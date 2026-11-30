@@ -972,3 +972,23 @@ describe('#1258 PR A — next-take prewarm and page visibility (Codex r429124468
         expect(prepare).not.toHaveBeenCalled();
     });
 });
+
+describe('PO 2026-11-30 — the review keeps the product its take was RECORDED as', () => {
+    it('Open Mic take → Focus Points queued and applied at unlock → the review still requests Open Mic coaching', async () => {
+        // The controller publishes the locked product at the RECORDING boundary.
+        useSessionStore.getState().setReviewedTakeProduct('open_mic');
+        publishCompletedSession(4);
+        // The queued Focus choice is applied once the lock releases: it binds the NEXT take's brief.
+        useSessionStore.getState().setActiveObjectiveBrief({ projectId: 'p-next', briefId: 'b-next', points: ['Budget', 'Timeline'], topic: 'Next', paceGuideSecPerPoint: null });
+        invoke.mockResolvedValue({
+            data: { suggestions: { version: 'gemini_coaching_v1', what_worked: 'Clear opening.', what_to_try_next: 'Lead with the example.' } },
+            error: null,
+        });
+        render(<SessionPage />);
+        // Without the recorded product this review would wait for Focus coverage that an Open Mic take never has.
+        await waitFor(() => expect(invoke).toHaveBeenCalledWith('get-ai-suggestions', coachingRequest('session-complete-1', 'open_mic')));
+        expect(invoke.mock.calls.every((call) => (call[1] as { body: { product?: string } }).body.product === "open_mic")).toBe(true);
+        // The next take is still Focus Points: the choice was applied, not discarded.
+        expect(useSessionStore.getState().activeObjectiveBrief?.briefId).toBe('b-next');
+    });
+});

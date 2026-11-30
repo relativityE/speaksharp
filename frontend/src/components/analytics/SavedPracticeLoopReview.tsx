@@ -4,7 +4,7 @@ import { Sparkles } from 'lucide-react';
 import { PracticeLoopReviewPair } from '@/components/review/PracticeLoopReviewPair';
 import { loadSavedSessionReview, type SavedSessionReview } from '@/services/review/savedSessionReview';
 import { useLinkedRepeat } from '@/hooks/useLinkedRepeat';
-import { useSessionStore } from '@/stores/useSessionStore';
+import { chooseFocusPoints, chooseOpenMic } from '@/services/practiceProductSelection';
 import { PRODUCT_NAMES } from '@/constants/productNames';
 import { authEpoch } from '@/services/loginSessionLog';
 import type { DisplayedRepeatTarget } from '@/services/progress/repeatPracticeTarget';
@@ -99,10 +99,11 @@ export const SavedPracticeLoopReview: React.FC<SavedPracticeLoopReviewProps> = (
     // destination can emit `saved_review_practice_arrived` proving THIS press caused THIS arrival.
     const openProduct = (actionSeq: number) => {
         const go = (to: string) => navigate(to, { state: { practiceActionSeq: actionSeq } });
-        const store = useSessionStore.getState();
+        // PO 2026-11-30 — a product choice like any other: it goes through the shared selection so the LAST explicit
+        // choice wins over one queued earlier, and a take still in flight is never relabelled.
         if (review?.product === 'focus_points') {
             if (review.focusBrief && review.focusPoints.length > 0) {
-                store.setActiveObjectiveBrief({
+                chooseFocusPoints({
                     projectId: review.focusBrief.projectId,
                     briefId: review.focusBrief.briefId,
                     points: review.focusPoints,
@@ -117,7 +118,7 @@ export const SavedPracticeLoopReview: React.FC<SavedPracticeLoopReviewProps> = (
             return;
         }
         if (review?.product === 'open_mic') {
-            store.setActiveObjectiveBrief(null);
+            chooseOpenMic();
             go('/session');
             return;
         }

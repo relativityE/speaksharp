@@ -95,4 +95,14 @@ describe('practiceProductSelection — Open Mic and Focus Points are mutually ex
     expect(state().activeObjectiveBrief).toBeNull();
     expect(isTakeInFlight()).toBe(true);
   });
+
+  it('the LAST explicit choice wins: Open Mic chosen after a queued Focus choice (mid Focus take) replaces it', () => {
+    state().setActiveObjectiveBrief(briefA);
+    recording();
+    chooseFocusPoints(briefB);
+    expect(chooseOpenMic()).toBe('deferred');
+    expect(state().pendingProductSelection).toEqual({ product: 'open_mic' });
+    settled();
+    expect(state().activeObjectiveBrief).toBeNull();
+  });
 });

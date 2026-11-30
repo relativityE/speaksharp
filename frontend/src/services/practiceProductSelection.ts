@@ -36,6 +36,7 @@ function copyBrief(brief: ObjectiveBrief): ObjectiveBrief {
 }
 
 function select(selection: PendingProductSelection): ProductSelectionOutcome {
+  ensurePendingProductSelectionWatcher();
   const store = useSessionStore.getState();
   // Choosing the product the take already is (Open Mic during an Open Mic take) changes nothing and
   // cancels any other pending choice; it must not announce a switch that is not happening.
@@ -80,6 +81,8 @@ export function applyPendingProductSelection(): boolean {
 let unsubscribe: (() => void) | null = null;
 export function ensurePendingProductSelectionWatcher(): void {
   if (unsubscribe) return;
+  // Partial store doubles in unrelated tests have no `subscribe`; the real store always does.
+  if (typeof useSessionStore.subscribe !== 'function') return;
   unsubscribe = useSessionStore.subscribe((state, prev) => {
     if (!state.pendingProductSelection) return;
     if (isTakeInFlight(state)) return;
