@@ -311,6 +311,18 @@ describe('PO 2026-11-29: frontend-only releases run in their own main-only envir
         expect(write.match(/DELETE FROM/g)).toHaveLength(1);
         expect(write).not.toMatch(/provider_spend_(grants|grant_runs|attempts)/);
         expect(write).not.toMatch(/inputs\.|github\.event/);
+        // PO 2026-11-30: the validated grant id is printed in the log, only after the terms check, and only if it is a uuid.
+        const logLine = write.split('\n').find((line) => line.includes('Claude test grant id:'));
+        expect(write.indexOf(logLine)).toBeGreaterThan(write.indexOf('jq -e --arg model'));
+        const jqProgram = logLine.match(/jq -er '([^']+)'/)[1];
+        const runJq = (json) => spawnSync('jq', ['-er', jqProgram], { input: json, encoding: 'utf8' });
+        const ok = runJq(JSON.stringify({ grant_id: '91d05a52-5478-41e0-bfcb-86d6b0b5a404', model: 'claude-sonnet-5-5' }));
+        expect([ok.status, ok.stdout.trim()]).toEqual([0, 'Claude test grant id: 91d05a52-5478-41e0-bfcb-86d6b0b5a404']);
+        // Negative controls: a missing or malformed id prints nothing and fails the step.
+        for (const bad of [{}, { grant_id: null }, { grant_id: 'not-a-uuid; echo $SECRET' }, { grant_id: '91D05A52-5478-41E0-BFCB-86D6B0B5A404' }]) {
+            const r = runJq(JSON.stringify(bad));
+            expect({ bad, status: r.status === 0, out: r.stdout.trim() }).toEqual({ bad, status: false, out: '' });
+        }
         expect(JSON.stringify(job)).not.toMatch(/\$\{\{\s*(inputs|github\.event)\.[a-z_]+\s*\}\}[^"]*setup_claude/);
         // No pin-clearing operation in this PR (Sam): expired or exhausted grants already refuse.
         expect(Object.keys(release)).not.toContain('clear-claude-pin');

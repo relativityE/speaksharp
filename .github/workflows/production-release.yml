@@ -253,6 +253,9 @@ jobs:
             psql -XqAt -v ON_ERROR_STOP=1 -v previous="$CLAUDE_TEST_PREVIOUS_EXPERIMENT_ID" \
               -v experiment="$CLAUDE_TEST_EXPERIMENT_ID" -v model="$CLAUDE_TEST_MODEL")"
           echo "$result" | jq -e --arg model "$CLAUDE_TEST_MODEL" '.model == $model and .max_runs == 2 and .amount_nano_usd == 1000000000 and .journeys == ["J3.b","J1.b"]' >/dev/null
+          # PO 2026-11-30: print the validated grant id (a non-secret uuid) in the job log for the rc-gates dispatch; the step
+          # summary did not render it on runs 46342554267 and 46394367640. Only after setup returned a well-formed result.
+          echo "$result" | jq -er '.grant_id | select(test("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")) | "Claude test grant id: \(.)"'
           {
             echo '### Claude test grant (one-time, $1, 2 runs, 7 days)'
             echo "$result" | jq -r '"grant_id: \(.grant_id)\nmodel: \(.model)\nexpires_at: \(.expires_at)\ngrant_created: \(.grant_created)\npin_created: \(.pin_created)"'
