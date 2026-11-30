@@ -2304,6 +2304,51 @@ Deno.test('get-ai-suggestions saved-session contract', async (t) => {
     assertEquals(lastPrompt.includes('- Filler Words: N/A'), false);
   });
 
+  await t.step('Nat F1: a PARTLY made point reaches the coach as partly made, never as detected (coverage = partial)', async () => {
+    resetProvider();
+    const partial = { ...FOCUS, evidence: [
+      { brief_point_id: 'p1', verdict: 'detected', detected_at_seconds: 5, coverage: 'covered' },
+      { brief_point_id: 'p2', verdict: 'detected', detected_at_seconds: 64, coverage: 'partial' },
+      { brief_point_id: 'p3', verdict: 'not_detected', detected_at_seconds: null, coverage: null },
+    ] };
+    const mock = mockSupabase({ session: focusSession(), focus: partial });
+    assertEquals((await handler(request({ sessionId: 'session-a', product: 'focus_points' }), mock.create)).status, 200);
+    // covered → detected, exactly as before
+    assertStringIncludes(lastPrompt, '1. "Updates get lost across scattered tools.": detected at 0:05');
+    // partial → partly made, with its time, and never plainly "detected"
+    assertStringIncludes(lastPrompt, '2. "A shared board assigns an owner and deadline.": partly made at 1:04 (some of the point came through, but not all of it)');
+    assertEquals(lastPrompt.includes('2. "A shared board assigns an owner and deadline.": detected'), false);
+    assertStringIncludes(lastPrompt, 'A "partly made" point is neither fully made nor missing. Never praise it as fully made or complete');
+    // missing (not detected) is unchanged
+    assertStringIncludes(lastPrompt, '3. "Pilot the board with one team for two weeks.": not yet clearly detected');
+    assertEquals(lastPrompt.includes('Every point was detected.'), false);
+  });
+
+  await t.step('Nat F1 CONTROL: old rows (no coverage) and covered rows stay "detected"; no partial rule without a partial point', async () => {
+    resetProvider();
+    const allMade = { ...FOCUS, evidence: [
+      { brief_point_id: 'p1', verdict: 'detected', detected_at_seconds: 5 },
+      { brief_point_id: 'p2', verdict: 'detected', detected_at_seconds: 64, coverage: 'covered' },
+      { brief_point_id: 'p3', verdict: 'detected', detected_at_seconds: 90, coverage: null },
+    ] };
+    const mock = mockSupabase({ session: focusSession(), focus: allMade });
+    assertEquals((await handler(request({ sessionId: 'session-a', product: 'focus_points' }), mock.create)).status, 200);
+    assertStringIncludes(lastPrompt, '1. "Updates get lost across scattered tools.": detected at 0:05');
+    assertStringIncludes(lastPrompt, '2. "A shared board assigns an owner and deadline.": detected at 1:04');
+    assertStringIncludes(lastPrompt, '3. "Pilot the board with one team for two weeks.": detected at 1:30');
+    assertEquals(lastPrompt.includes('partly made'), false);
+    assertStringIncludes(lastPrompt, 'Every point was detected.');
+  });
+
+  await t.step('Nat F1: when every point is detected but one only partly, the "every point was detected" rule is withheld', () => {
+    const text = buildFocusCoachingText({ kind: 'focus', topic: null, points: [
+      { label: 'One', verdict: 'detected', detectedAtSeconds: 3 },
+      { label: 'Two', verdict: 'partial', detectedAtSeconds: 9 },
+    ] });
+    assertStringIncludes(text, '2. "Two": partly made at 0:09');
+    assertEquals(text.includes('Every point was detected.'), false);
+  });
+
   await t.step('#1258 an Open Mic take gets NO Focus Points section', async () => {
     resetProvider();
     const mock = mockSupabase({ session: savedSession() });

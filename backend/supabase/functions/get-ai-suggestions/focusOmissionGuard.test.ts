@@ -88,3 +88,14 @@ Deno.test('the label-free templates are themselves servable, distinct and within
     assertEquals(words >= 8 && words <= 10, true, text);
   }
 });
+
+Deno.test('Nat F1: a PARTLY made point is never offered as "came through clearly" — the guard uses a fully detected point or the template', () => {
+  const partialOnly: FocusGuardPoint[] = [{ label: 'Pricing tiers', verdict: 'partial' }, { label: 'Launch date', verdict: 'not_detected' }];
+  const guarded = guardFocusOmission({ what_worked: 'You skipped the launch date but the opening was clear.', what_to_try_next: 'Signpost the pricing tiers.' }, partialOnly);
+  assertEquals(guarded.replaced, ['what_worked']);
+  assertEquals(guarded.suggestions.what_worked, FOCUS_SAFE_TEMPLATES.what_worked);
+  // CONTROL: with a fully detected point present, that point is the one named.
+  const withDetected: FocusGuardPoint[] = [...partialOnly, { label: 'Refund window', verdict: 'detected' }];
+  const named = guardFocusOmission({ what_worked: 'You skipped the launch date but the opening was clear.', what_to_try_next: 'Signpost the pricing tiers.' }, withDetected);
+  assertEquals(named.suggestions.what_worked, 'Your point "Refund window" came through clearly enough to be detected.');
+});

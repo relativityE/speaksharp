@@ -337,7 +337,11 @@ export function measureCoachingQuality(s: AISuggestions): {
  */
 export interface FocusPointEvidence {
   label: string;
-  verdict: 'detected' | 'not_detected' | 'unavailable';
+  /**
+   * `partial` (Nat deep review F1, PO 2026-11-30): a detection the app saved with `coverage = 'partial'` (#1991, shown
+   * yellow). It is neither fully made nor missing, and must never reach the coach as plainly "detected".
+   */
+  verdict: 'detected' | 'partial' | 'not_detected' | 'unavailable';
   detectedAtSeconds: number | null;
 }
 export type FocusContext =
@@ -363,11 +367,11 @@ export async function loadFocusContext(client: SupabaseClient, sessionId: string
   const [brief, points, evidence] = await Promise.all([
     client.from('objective_brief').select('event_goal').eq('id', briefId).maybeSingle(),
     client.from('objective_brief_point').select('id, label, sort_order').eq('brief_id', briefId).order('sort_order', { ascending: true }),
-    client.from('objective_evidence').select('brief_point_id, verdict, detected_at_seconds').eq('session_id', objectiveId),
+    client.from('objective_evidence').select('brief_point_id, verdict, detected_at_seconds, coverage').eq('session_id', objectiveId),
   ]);
   if (brief.error || points.error || evidence.error) return { kind: 'error' };
   const pointRows = (points.data ?? []) as Array<{ id: string; label: string }>;
-  const evidenceRows = (evidence.data ?? []) as Array<{ brief_point_id: string; verdict: string; detected_at_seconds: number | null }>;
+  const evidenceRows = (evidence.data ?? []) as Array<{ brief_point_id: string; verdict: string; detected_at_seconds: number | null; coverage?: string | null }>;
   // A linked Focus take with no points or no evidence yet has no result: it is pending, never an Open Mic take.
   if (pointRows.length === 0 || evidenceRows.length === 0) return { kind: 'pending' };
   const byPoint = new Map(evidenceRows.map((row) => [row.brief_point_id, row]));
@@ -379,8 +383,10 @@ export async function loadFocusContext(client: SupabaseClient, sessionId: string
     topic,
     points: pointRows.map((point) => {
       const row = byPoint.get(point.id);
-      const verdict = row && FOCUS_VERDICTS.has(row.verdict) ? row.verdict as FocusPointEvidence['verdict'] : 'unavailable';
-      const at = verdict === 'detected' && typeof row?.detected_at_seconds === 'number' ? row.detected_at_seconds : null;
+      const saved = row && FOCUS_VERDICTS.has(row.verdict) ? row.verdict as 'detected' | 'not_detected' | 'unavailable' : 'unavailable';
+      // The saved coverage refines a detection: `partial` was shown to the person as partly made, so it is told as such.
+      const verdict: FocusPointEvidence['verdict'] = saved === 'detected' && row?.coverage === 'partial' ? 'partial' : saved;
+      const at = (verdict === 'detected' || verdict === 'partial') && typeof row?.detected_at_seconds === 'number' ? row.detected_at_seconds : null;
       return { label: point.label, verdict, detectedAtSeconds: at };
     }),
   };
@@ -441,14 +447,18 @@ export function buildDeliverySignals(session: SessionEvidence, focusContext: Foc
 export function buildFocusCoachingText(context: FocusContext): string {
   if (context.kind !== 'focus') return '';
   const lines = context.points.map((point, index) => {
+    const at = point.detectedAtSeconds !== null ? ` at ${clockText(point.detectedAtSeconds)}` : '';
     const result = point.verdict === 'detected'
-      ? `detected${point.detectedAtSeconds !== null ? ` at ${clockText(point.detectedAtSeconds)}` : ''}`
+      ? `detected${at}`
+      : point.verdict === 'partial'
+        ? `partly made${at} (some of the point came through, but not all of it)`
       : point.verdict === 'not_detected'
         ? 'not yet clearly detected by the keyword matcher (the speaker may have said it in other words)'
         : 'not checked';
     return `      ${index + 1}. ${quoteLabel(point.label)}: ${result}`;
   });
   const allDetected = context.points.every((point) => point.verdict === 'detected');
+  const anyPartial = context.points.some((point) => point.verdict === 'partial');
   return `
       Focus Points session. The speaker chose these points to cover, in this order${context.topic ? `, for the topic ${quoteLabel(context.topic)}` : ''}. A keyword matcher checked the transcript for each:
 ${lines.join('\n')}
@@ -456,7 +466,7 @@ ${lines.join('\n')}
       Focus Points coaching rules:
       - Both phrases must help the speaker make THESE chosen points clear in the next run: which point to open with, introduce or signpost, where it belongs, or pacing between points, when this transcript and these results support it.
       - "Not yet clearly detected" is only what the matcher found; it is not evidence the speaker left the point out. Never say a point was missed, skipped, forgotten, omitted, overlooked, left out, not mentioned, not covered or never reached, and never call a point missing. For such a point, suggest how to make it clearer or more prominent next time: name it plainly, signpost it, place it earlier, or give it its own pause.
-${allDetected ? '      - Every point was detected. Do not suggest covering a point as if it were missing; coach placement, transitions or pace between points.\n' : ''}`;
+${anyPartial ? '      - A "partly made" point is neither fully made nor missing. Never praise it as fully made or complete; suggest how to make all of it come through next time.\n' : ''}${allDetected ? '      - Every point was detected. Do not suggest covering a point as if it were missing; coach placement, transitions or pace between points.\n' : ''}`;
 }
 
 export function buildCoachingPrompt(transcriptForPrompt: string, metricsText: string): string {
