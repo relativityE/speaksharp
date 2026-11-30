@@ -615,8 +615,14 @@ describe('PO 2026-11-30 J3.b: praise for ordered signposts is grounded only by t
         expect(orderedSignpostPraise(PRAISE, prose)).toBe(false);
         // Spoken cues that are not back to back ("First … Third …") do not ground praise for "First and Second".
         expect(orderedSignpostPraise(PRAISE, 'First, updates get lost. Third, pilot the board with one team.')).toBe(false);
-        // A clause-initial cue without a comma (speech-to-text punctuation varies) is still a spoken signpost.
-        expect(orderedSignpostPraise(PRAISE, 'First updates get lost. Second a shared board assigns an owner.')).toBe(true);
+        // Review of #2023 at 18474de7: a sentence-initial ordinal that modifies a noun is prose, not a signpost.
+        expect(orderedSignpostPraise(PRAISE, 'First team used a board. Second team reviewed updates.')).toBe(false);
+        expect(phraseGrounding(rubric, 'well', PRAISE, 0.01, 'First team used a board. Second team reviewed updates.'))
+            .toEqual({ verdict: 'FAIL', reason: 'not_about_this_speech' });
+        expect(orderedSignpostPraise(PRAISE, 'First updates get lost. Second a shared board assigns an owner.')).toBe(false);
+        // Without a comma, a cue still counts when a pronoun or determiner starts the clause it introduces, or in adverbial form.
+        expect(orderedSignpostPraise(PRAISE, 'First we lose updates across tools. Second the board assigns an owner.')).toBe(true);
+        expect(orderedSignpostPraise('Clear "Firstly" and "Secondly" signposting.', 'Firstly updates get lost. Secondly a board helps.')).toBe(true);
     });
     it('the path needs explicit signposting commentary and two cited cues; invented details and contradictions still count', () => {
         expect(orderedSignpostPraise('Your first and second ideas were clear.', SPOKEN)).toBe(false);

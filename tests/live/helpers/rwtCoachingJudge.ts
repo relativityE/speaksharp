@@ -341,8 +341,10 @@ const contentWords = (text: string) => norm(text).split(/[^a-z0-9']+/).map((w) =
  */
 const CUE_RANK: Readonly<Record<string, number>> = Object.freeze({ first: 1, firstly: 1, second: 2, secondly: 2, third: 3, thirdly: 3,
     fourth: 4, fourthly: 4, fifth: 5, fifthly: 5, finally: 99, lastly: 99 });
-const CUE_WORDS = Object.keys(CUE_RANK).join('|');
-const DISCOURSE_CUE = new RegExp(`(?:^|[.!?;:]\\s*)(${CUE_WORDS})\\b`, 'g');
+// Review of #2023 at 18474de7: an ordinal opening a sentence can still modify a noun ("First team used a board"). A spoken
+// signpost is an adverbial form (firstly / finally / lastly …), or a bare ordinal followed by a comma or colon, or by a pronoun
+// or determiner that starts the clause it introduces ("First we…", "Second, the…").
+const DISCOURSE_CUE = /(?:^|[.!?;:]\s*)(?:(firstly|secondly|thirdly|fourthly|fifthly|finally|lastly)\b|(first|second|third|fourth|fifth)(?=\s*[,:]|\s+(?:we|i|you|they|it|there|this|that|these|those|the|a|an|our|my|your|their|let's|lets)\b))/g;
 const SIGNPOST_COMMENTARY = new Set(['signpost', 'signposts', 'signposted', 'signposting', 'sequence', 'sequenced', 'ordered', 'numbered', 'enumerated']);
 export function orderedSignpostPraise(praise: string, transcript: string | null): boolean {
     if (!transcript || !transcript.trim()) return false;
@@ -351,7 +353,7 @@ export function orderedSignpostPraise(praise: string, transcript: string | null)
     const cited = Object.keys(CUE_RANK).map((cue) => ({ rank: CUE_RANK[cue], at: p.search(wordMatch(cue)) })).filter((c) => c.at >= 0)
         .sort((a, b) => a.at - b.at).map((c) => c.rank);
     if (cited.length < 2 || cited.some((rank, i) => i > 0 && rank <= cited[i - 1])) return false;
-    const spoken = [...norm(transcript).matchAll(DISCOURSE_CUE)].map((m) => CUE_RANK[m[1]]);
+    const spoken = [...norm(transcript).matchAll(DISCOURSE_CUE)].map((m) => CUE_RANK[m[1] ?? m[2]]);
     return spoken.some((_, i) => cited.every((rank, j) => spoken[i + j] === rank));
 }
 

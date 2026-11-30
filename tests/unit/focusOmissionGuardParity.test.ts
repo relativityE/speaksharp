@@ -85,6 +85,7 @@ const CORPUS: Array<[string, readonly string[] | null]> = [
         // Review of #2023 at 25990c9b: a measuring word used as a NOUN never masks a claim.
         'Your report omitted details about the pilot.', 'The count omitted the pilot.', 'Status reports skipped the board.',
         'The measure missed deadlines entirely.', 'Next time, measure missed deadlines.', "We'll track skipped handoffs.",
+        'The audit and report omitted details about the pilot.', 'Your summary and report omitted details about the pilot.',
     ].map((next) => [next, J3B_LABELS] as [string, readonly string[]]),
 ];
 
@@ -215,7 +216,8 @@ describe('PO 2026-11-30 J3.b: a measured metric is not an omission claim', () =>
             expect({ advice, form: classifyOmission(advice, J3B_LABELS) }).toEqual({ advice, form: 'none' });
         }
         for (const claim of ['You missed the measurement point.', 'You missed deadlines.', 'You measured missed points.', 'You skipped measuring missed deadlines.',
-            'Your report omitted details about the pilot.', 'The count omitted the pilot.', 'Status reports skipped the board.']) {
+            'Your report omitted details about the pilot.', 'The count omitted the pilot.', 'Status reports skipped the board.',
+            'The audit and report omitted details about the pilot.', 'Your summary and report omitted details about the pilot.']) {
             expect({ claim, servable: isServableOmissionForm(classifyOmission(claim, J3B_LABELS)) }).toEqual({ claim, servable: false });
         }
     });
