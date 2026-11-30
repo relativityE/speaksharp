@@ -26,6 +26,15 @@ const geminiAnswer = (extra: Record<string, unknown> = {}) => Response.json({
 const geminiError = (status: number, code: string, details: unknown[] = [], headers: HeadersInit = {}) =>
   new Response(JSON.stringify({ error: { code: status, status: code, message: ECHO, details } }), { status, headers });
 
+const claudeAnswer = (extra: Record<string, unknown> = {}) => Response.json({
+  id: 'msg_01', type: 'message', role: 'assistant', model: 'claude-sonnet-5-5', stop_reason: 'end_turn',
+  content: [{ type: 'thinking', thinking: '', signature: 'sig' }, { type: 'text', text: '{"version":"gemini_coaching_v1"}' }],
+  usage: { input_tokens: 1200, output_tokens: 300, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 }, ...extra,
+}, { headers: { 'request-id': 'req_011CTest' } });
+const claudeError = (status: number, type: string, extra: Record<string, unknown> = {}, headers: HeadersInit = {}) =>
+  new Response(JSON.stringify({ type: 'error', error: { type, message: ECHO, ...extra } }), { status, headers: { 'request-id': 'req_011CErr', ...headers } });
+const USAGE = { inputTokens: 1200, outputTokens: 300, cacheWriteTokens: 0, cacheReadTokens: 0 };
+
 /** Recorded answers per adapter family. */
 const FIXTURES: Record<string, Fixture[]> = {
   'gemini-generate-content': [
@@ -51,6 +60,34 @@ const FIXTURES: Record<string, Fixture[]> = {
     { name: 'safety block', response: () => Response.json({ promptFeedback: { blockReason: 'SAFETY' }, candidates: [{ finishReason: 'SAFETY' }] }),
       expect: { status: 200, ok: true, bodyUnreadable: false } },
     { name: 'unsafe model version is dropped', response: () => geminiAnswer({ modelVersion: 'bad id with spaces/../' }),
+      expect: { status: 200, ok: true } },
+    { name: 'stalled error body stays bounded', response: () => new Response(new ReadableStream({ start() { /* never closes */ } }), { status: 502 }),
+      expect: { status: 502, ok: false, errorCodes: { error_status: 'unparseable', error_reason: null } } },
+  ],
+  // PO 2026-11-29: Claude (Anthropic Messages). Errors and finishes translate onto the shared vocabularies inside the adapter;
+  // the closed `metering.cause` keeps spend cap, rate limit and overload distinct for the server-side evidence.
+  'anthropic-messages': [
+    { name: '200 answer (thinking block skipped, text joined, usage kept)', response: () => claudeAnswer(),
+      expect: { status: 200, ok: true, errorCodes: null, bodyUnreadable: false, textIsString: true, metering: { cause: 'answered', usage: USAGE } } },
+    { name: '429 rate limit with Retry-After (retryable)', response: () => claudeError(429, 'rate_limit_error', {}, { 'retry-after': '7' }),
+      expect: { status: 429, ok: false, errorCodes: { error_status: 'RESOURCE_EXHAUSTED', error_reason: null }, answer: null, metering: { cause: 'rate_limit', usage: null } } },
+    { name: '429 spend cap stops retrying', response: () => claudeError(429, 'rate_limit_error', { details: { error_code: 'enforced_spend_limit_reached' } }),
+      expect: { status: 429, ok: false, errorCodes: { error_status: 'RESOURCE_EXHAUSTED', error_reason: null }, stopRetrying: true, metering: { cause: 'spend_cap', usage: null } } },
+    { name: '529 overloaded', response: () => claudeError(529, 'overloaded_error'),
+      expect: { status: 529, ok: false, errorCodes: { error_status: 'UNAVAILABLE', error_reason: null }, metering: { cause: 'overloaded', usage: null } } },
+    { name: '401 authentication', response: () => claudeError(401, 'authentication_error'),
+      expect: { status: 401, ok: false, errorCodes: { error_status: 'UNAUTHENTICATED', error_reason: null }, metering: { cause: 'client_error', usage: null } } },
+    { name: 'unknown error type becomes other', response: () => claudeError(400, 'SECRET_TRANSCRIPT_WORDS'),
+      expect: { status: 400, ok: false, errorCodes: { error_status: 'other', error_reason: null } } },
+    { name: 'non-JSON error body is unparseable', response: () => new Response(ECHO, { status: 500 }),
+      expect: { status: 500, ok: false, errorCodes: { error_status: 'unparseable', error_reason: null }, metering: { cause: 'server_error', usage: null } } },
+    { name: 'refusal is no answer', response: () => claudeAnswer({ stop_reason: 'refusal', content: [] }),
+      expect: { status: 200, ok: true, bodyUnreadable: false, metering: { cause: 'refusal', usage: USAGE } } },
+    { name: 'max_tokens is no answer', response: () => claudeAnswer({ stop_reason: 'max_tokens' }),
+      expect: { status: 200, ok: true, metering: { cause: 'max_tokens', usage: USAGE } } },
+    { name: 'malformed 200 body', response: () => new Response('{"content": [', { status: 200 }),
+      expect: { status: 200, ok: true, bodyUnreadable: true, answer: null, metering: { cause: 'unreadable', usage: null } } },
+    { name: 'unsafe model version is dropped', response: () => claudeAnswer({ model: 'bad id with spaces/../' }),
       expect: { status: 200, ok: true } },
     { name: 'stalled error body stays bounded', response: () => new Response(new ReadableStream({ start() { /* never closes */ } }), { status: 502 }),
       expect: { status: 502, ok: false, errorCodes: { error_status: 'unparseable', error_reason: null } } },
@@ -113,6 +150,8 @@ for (const descriptor of PROVIDER_CATALOG) {
       if (textIsString) assertEquals(typeof result.answer?.text, 'string');
       if (fixture.name === 'unsafe model version is dropped') assertEquals(result.answer?.modelVersion, null);
       if (fixture.name === '503 UNAVAILABLE with Retry-After') assertEquals(seen[0].hint, '7');
+      if (fixture.name === '429 rate limit with Retry-After (retryable)') assertEquals([seen[0].hint, result.stopRetrying], ['7', undefined]);
+      if (fixture.name.startsWith('refusal') || fixture.name.startsWith('max_tokens')) assertEquals(result.answer?.text, undefined, 'no text without a finished turn');
     });
   }
 }

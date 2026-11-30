@@ -1,5 +1,7 @@
 import type { ReadinessModel } from '../modelReadiness.ts';
 import { type AdapterFamily, parseProviderDescriptor, PROVIDER_CATALOG, type ProviderDescriptor } from './catalog.ts';
+import { createClaudeAdapter } from './claude.ts';
+import { claudeModel } from './claudeModels.ts';
 import { createGeminiAdapter } from './gemini.ts';
 import { discoverGeminiReadinessModels, geminiReadinessModel } from './geminiModels.ts';
 import type { CoachingProvider } from './types.ts';
@@ -8,7 +10,7 @@ import type { CoachingProvider } from './types.ts';
  * The provider ids the database can persist today. The authority receipt table's CHECK and `persist_ai_suggestion_with_authority_v1`
  * accept `google_gemini` only; widening that is the tracked follow-on SQL/frontend scope, not this change.
  */
-export const PERSISTABLE_PROVIDER_IDS: ReadonlySet<string> = new Set(['google_gemini']);
+export const PERSISTABLE_PROVIDER_IDS: ReadonlySet<string> = new Set(['google_gemini', 'anthropic_claude']);
 
 /**
  * THE reviewed selection. Gemini stays the default; choosing another provider is a reviewed code change and redeploy (as a different
@@ -20,6 +22,7 @@ export const SELECTED_PROVIDER_ID = 'google_gemini';
 /** The installed wire protocols. A descriptor of an installed family is data; a new family is reviewed code here. */
 export const ADAPTERS: Readonly<Record<AdapterFamily, (descriptor: ProviderDescriptor) => CoachingProvider>> = Object.freeze({
   'gemini-generate-content': createGeminiAdapter,
+  'anthropic-messages': createClaudeAdapter,
 });
 
 /**
@@ -110,10 +113,13 @@ export interface ServingSelection {
   /** Accepted observed model versions for a selection-row model; undefined for the reviewed default (no alias check). */
   readonly observedVersions?: readonly string[];
   readonly attempt: CoachingProvider['attempt'];
+  /** Present for a metered provider (Claude): every outbound attempt reserves spend first (see providers/types.ts). */
+  readonly metered?: CoachingProvider['metered'];
 }
 function lock(provider: CoachingProvider, model: string, observedVersions?: readonly string[]): ServingSelection {
   return Object.freeze({ providerId: provider.id, model, keyVariable: provider.keyVariable,
-    ...(observedVersions ? { observedVersions: Object.freeze([...observedVersions]) } : {}), attempt: provider.attempt });
+    ...(observedVersions ? { observedVersions: Object.freeze([...observedVersions]) } : {}), attempt: provider.attempt,
+    ...(provider.metered ? { metered: provider.metered } : {}) });
 }
 
 /** The adapter for a candidate model (selection-row serving and readiness probes), or null when no installed maker offers it. */
@@ -132,4 +138,19 @@ export function defaultServingSelection(): ServingSelection | null {
   const provider = selectProvider(SELECTED_PROVIDER_ID);
   const descriptor = provider ? PROVIDER_CATALOG.find((d) => d.id === provider.id) : undefined;
   return provider && descriptor ? lock(provider, descriptor.model) : null;
+}
+
+/**
+ * PO 2026-11-29 + Sam: THE PIN. An explicit (provider, model) choice beats every automatic selection. Only an APPROVED pair
+ * resolves (today: Claude Sonnet 5.5 or Haiku 5.5); its accepted observed model is exactly the pinned id, so an answer that
+ * reports any other model is refused. Null for anything else — and the handler then FAILS CLOSED: an explicit Claude choice that
+ * cannot be used never silently becomes Gemini.
+ */
+export function pinnedServingSelection(pin: { provider: unknown; model: unknown }): ServingSelection | null {
+  if (pin.provider !== 'anthropic_claude' || !PERSISTABLE_PROVIDER_IDS.has('anthropic_claude')) return null;
+  const model = claudeModel(pin.model);
+  const descriptor = PROVIDER_CATALOG.find((d) => d.id === 'anthropic_claude');
+  if (!model || !descriptor) return null;
+  const provider = ADAPTERS[descriptor.family](parseProviderDescriptor({ ...descriptor, model: model.id }));
+  return provider.id === 'anthropic_claude' ? lock(provider, model.id, [model.id]) : null;
 }

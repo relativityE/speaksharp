@@ -44,9 +44,9 @@ type Selection = { model?: unknown; revision?: unknown; checked?: unknown; verif
  * selection is unavailable: that is an infrastructure fault, not a check result. Ops Health uses the same selection resolver.
  */
 export type CoachingServingModel = { kind: 'ready'; model: string; revision?: number } | { kind: 'unprobed' } | { kind: 'unavailable' };
-export function coachingServingModel(data: Selection | null): CoachingServingModel {
+export function coachingServingModel(data: Selection | null, modelFor: (id: unknown) => unknown = readinessModelFor): CoachingServingModel {
   if (!data) return { kind: 'unprobed' };
-  if (typeof data.model !== 'string' || !readinessModelFor(data.model)
+  if (typeof data.model !== 'string' || !modelFor(data.model)
     || typeof data.checked !== 'boolean' || typeof data.verified !== 'boolean') return { kind: 'unavailable' };
   // A pre-rollout take keeps the established route only while the reviewed default was never checked.
   if (!data.checked && data.model === contract.model) return { kind: 'unprobed' };

@@ -1,4 +1,6 @@
-const MODEL = /^gemini-[a-z0-9][a-z0-9.-]{0,58}$/;
+// PR 2: any provider's model id (the Edge's safe-id rule) and a catalogued provider slug — never a Gemini-only pattern.
+const MODEL = /^[A-Za-z0-9._:-]{1,128}$/;
+const PROVIDER = /^[a-z][a-z0-9_]{0,63}$/;
 const READINESS = new Set(['not_checked', 'checking', 'verified', 'backoff', 'unavailable']);
 
 export async function readDeployedCoachingModel({ url, projectRef, serviceKey, fetchImpl = globalThis.fetch }) {
@@ -17,6 +19,10 @@ export async function readDeployedCoachingModel({ url, projectRef, serviceKey, f
     if (!response.ok) return null;
     const state = await response.json();
     if (typeof state?.model !== 'string' || !MODEL.test(state.model) || !READINESS.has(state.readiness)) return null;
-    return { model: state.model, readiness: state.readiness };
+    const provider = typeof state.provider === 'string' && PROVIDER.test(state.provider) ? state.provider : null;
+    const o = state.observed;
+    const observed = o && typeof o === 'object' && typeof o.provider === 'string' && PROVIDER.test(o.provider)
+      && typeof o.model === 'string' && MODEL.test(o.model) ? { provider: o.provider, model: o.model } : null;
+    return { provider, model: state.model, readiness: state.readiness, observed };
   } catch { return null; }
 }

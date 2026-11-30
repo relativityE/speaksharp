@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { omissionClaimVerdict } from '../live/helpers/rwtCoachingConsistency';
 import {
-    COLLECTIVE_POINTS, IMPERATIVE_OMIT, NEGATOR, OMISSION_WORD, PAST_CLAIM, PRESENT_MISSING,
+    ATTRIBUTIVE_PARTICIPLE, COLLECTIVE_POINTS, IMPERATIVE_OMIT, MEASURED_PARTICIPLE, NEGATOR, OMISSION_WORD, PAST_CLAIM, PRESENT_MISSING,
     classifyOmission, guardFocusOmission, isServableOmissionForm, type FocusGuardPoint,
 } from '../../backend/supabase/functions/get-ai-suggestions/focusOmissionGuard';
 
@@ -18,6 +18,9 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const LIVE = readFileSync(path.join(ROOT, 'tests/live/helpers/rwtCoachingConsistency.ts'), 'utf8');
 const LABELS = ['Money-back guarantee', 'Launch date', 'Pricing tiers'];
 const WELL = 'Clear opening with a steady pace.';
+/** The live J3.b fixture's four chosen points (focus_points_partial_tts). */
+const J3B_LABELS = ['Updates get lost across scattered tools.', 'A shared board assigns an owner and deadline.',
+    'Pilot the board with one team for two weeks.', 'Measure missed deadlines and time spent on status requests.'];
 
 /** Every phrase the live classifier's own unit corpus names, plus clarity/placement advice the product allows. */
 const CORPUS: Array<[string, readonly string[] | null]> = [
@@ -74,11 +77,21 @@ const CORPUS: Array<[string, readonly string[] | null]> = [
     // A label that itself contains an omission participle: quoting it is not an omission claim.
     ['Your point on missed deadlines landed well.', ['Measure missed deadlines and time spent']],
     ['You missed the deadlines point.', ['Measure missed deadlines and time spent']],
+    // PO 2026-11-30 (live J3.b run 46365014288): a participle after a measuring verb is the metric, not the speaker.
+    ...['Add a closing line: "We will measure missed deadlines and time spent on status requests."',
+        'Next time, say how you will measure missed deadlines.', 'Track skipped handoffs for two weeks.',
+        'You missed the measurement point.', 'You missed deadlines.', 'You measured missed points.', 'You skipped measuring missed deadlines.',
+        'Measure missed deadlines and time spent on status requests.',
+        // Review of #2023 at 25990c9b: a measuring word used as a NOUN never masks a claim.
+        'Your report omitted details about the pilot.', 'The count omitted the pilot.', 'Status reports skipped the board.',
+        'The measure missed deadlines entirely.', 'Next time, measure missed deadlines.', "We'll track skipped handoffs.",
+        'The audit and report omitted details about the pilot.', 'Your summary and report omitted details about the pilot.',
+    ].map((next) => [next, J3B_LABELS] as [string, readonly string[]]),
 ];
 
 describe('Edge Focus omission guard ⇔ live acceptance classifier', () => {
     it('mirrors every phrase-family regex byte for byte (source and flags)', () => {
-        for (const [name, regex] of Object.entries({ PAST_CLAIM, OMISSION_WORD, IMPERATIVE_OMIT, PRESENT_MISSING, NEGATOR, COLLECTIVE_POINTS })) {
+        for (const [name, regex] of Object.entries({ PAST_CLAIM, OMISSION_WORD, IMPERATIVE_OMIT, PRESENT_MISSING, NEGATOR, COLLECTIVE_POINTS, ATTRIBUTIVE_PARTICIPLE, MEASURED_PARTICIPLE })) {
             expect({ name, mirrored: LIVE.includes(`const ${name} = /${regex.source}/${regex.flags};`) }).toEqual({ name, mirrored: true });
         }
     });
@@ -194,3 +207,35 @@ describe('PM review of #1993: precision of the guard (both copies)', () => {
     });
 });
 
+describe('PO 2026-11-30 J3.b: a measured metric is not an omission claim', () => {
+    it('serves forward-looking metric advice and still blocks a claim that the speaker missed a point', () => {
+        const metric = 'Add a closing line: "We will measure missed deadlines and time spent on status requests."';
+        expect(classifyOmission(metric, J3B_LABELS)).toBe('none');
+        expect(omissionClaimVerdict({ well: WELL, next: metric, labels: J3B_LABELS }).status).toBe('PASS');
+        for (const advice of ['Next time, measure missed deadlines.', "We'll track skipped handoffs.", 'Plan to report missed deadlines weekly.']) {
+            expect({ advice, form: classifyOmission(advice, J3B_LABELS) }).toEqual({ advice, form: 'none' });
+        }
+        for (const claim of ['You missed the measurement point.', 'You missed deadlines.', 'You measured missed points.', 'You skipped measuring missed deadlines.',
+            'Your report omitted details about the pilot.', 'The count omitted the pilot.', 'Status reports skipped the board.',
+            'The audit and report omitted details about the pilot.', 'Your summary and report omitted details about the pilot.']) {
+            expect({ claim, servable: isServableOmissionForm(classifyOmission(claim, J3B_LABELS)) }).toEqual({ claim, servable: false });
+        }
+    });
+
+    it('a replacement can name a point whose own label measures an omission, and still never claims one', () => {
+        const points: FocusGuardPoint[] = J3B_LABELS.map((label, i) => ({ label, verdict: i < 2 ? 'detected' : 'not_detected' }));
+        const guarded = guardFocusOmission({ what_worked: WELL, what_to_try_next: 'You missed the measurement point.' }, points);
+        expect(guarded.replaced).toEqual(['what_to_try_next']);
+        // The first point not yet detected is point 3; its label is safe, so the replacement names it (not the generic template).
+        expect(guarded.suggestions.what_to_try_next).toBe('Signpost "Pilot the board with one team for two weeks" clearly as you reach it.');
+        // With only the measurement point open, the label that itself contains "missed" is quoted safely instead of falling back.
+        const onlyMeasure = J3B_LABELS.map((label, i) => ({ label, verdict: i === 3 ? 'not_detected' : 'detected' } as FocusGuardPoint));
+        const measured = guardFocusOmission({ what_worked: WELL, what_to_try_next: 'You missed the measurement point.' }, onlyMeasure);
+        expect(measured.suggestions.what_to_try_next).toBe('Signpost "Measure missed deadlines and time spent on status requests" clearly as you reach it.');
+        expect(omissionClaimVerdict({ well: WELL, next: measured.suggestions.what_to_try_next, labels: J3B_LABELS }).status).toBe('PASS');
+        // Negative control: a label that is itself a claim ("Missed the launch") never enters a replacement.
+        const unsafe = guardFocusOmission({ what_worked: WELL, what_to_try_next: 'You missed the launch.' },
+            [{ label: 'Missed the launch', verdict: 'not_detected' }]);
+        expect(unsafe.suggestions.what_to_try_next).toBe('Signpost each chosen point clearly as you reach it.');
+    });
+});

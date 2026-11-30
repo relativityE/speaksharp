@@ -9,12 +9,13 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
     FOCUS_COACHING_HELPS_ROW, FOCUS_COACHING_OPEN_POINT_ROW, coachingReviewRecord, coachingRubricFor, discoverMeaningWorkerUrl,
-    focusCoachingJudgeRows, judgeFocusCoaching, judgeQuestions, meaningModelPins, phraseGrounding, scoreWithServedMeaningModel, unsupportedDetailCount, writeCoachingReview,
-    OPEN_MIC_REVIEW_ROW, TRANSCRIPT_READ_MS, exchangeProvenance, groundingQuestions, openMicAdvisoryRows, openMicReviewRubricFor, readTakeTranscript,
+    focusCoachingJudgeRows, judgeFocusCoaching, judgeQuestions, meaningModelPins, phraseGrounding, scoreWithServedMeaningModel, unsupportedDetailCount, orderedSignpostPraise, writeCoachingReview,
+    OPEN_MIC_REVIEW_ROW, OPEN_MIC_REVIEW_RUBRICS, TRANSCRIPT_READ_MS, canonicalPairSha256, evidenceRunId, exchangeProvenance, readReviewEvidence, groundingQuestions, openMicAdvisoryRows, openMicReviewRubricFor, readTakeTranscript,
     type FocusCoachingJudgeInput, type NliQuestion, type NliScore,
 } from '../live/helpers/rwtCoachingJudge';
 import { meaningModelResponsePins, meaningModelScope } from '../../frontend/src/services/objective/meaning/meaningAssetPins';
 import { takeExchangeEvidence } from '../live/helpers/coachingExternal';
+import { recomputeCoachingPromptSha256 } from '../live/helpers/rwtCoachingEvidence';
 import { requiredAutomatedRows, requiredHumanObservations, validateReceipt, type ReceiptRow } from '../live/helpers/rwtAcceptance';
 
 const rubric = coachingRubricFor('focus_points_partial_tts')!;
@@ -242,7 +243,15 @@ describe('wiring: the journey records the pair and judges it after the timing-se
         const fn = journey.slice(journey.indexOf('export async function focusCoachingRows('));
         expect(fn).toContain('const { transcript, status: transcriptStatus } = await readTakeTranscript(admin as never, sessionId, uid);');
         expect(fn).not.toContain(".select('transcript')");
-        expect(fn).toContain('request.coachingJudge.record({ well, next, labels: request.openPoints.labels, statuses: request.openPoints.statuses, omission: omission.status, transcript, transcriptStatus, provenance });');
+        expect(fn).toContain('const judgeInput = { well, next, labels: request.openPoints.labels, statuses: request.openPoints.statuses, omission: omission.status, transcript, transcriptStatus, provenance };');
+        expect(fn).toContain('request.coachingJudge.record(judgeInput);');
+        expect(fn).toContain('request.coachingJudge.record({ ...judgeInput, review });');
+        expect(fn).toContain("const review = await readReviewEvidence(admin as never, { userId: uid, sessionId, product: 'focus_points', runId: evidenceRunId(), provenance });");
+        // PR 2: a take with no answer still records its failure packet, before any no-answer return.
+        const failure = fn.indexOf('if (!two && request.coachingJudge) {');
+        expect(failure).toBeGreaterThan(-1);
+        expect(failure).toBeLessThan(fn.indexOf('    if (!two) {'));
+        expect(fn.slice(failure, fn.indexOf('    if (!two) {'))).toContain('noOutputReason:');
         expect(fn).toContain('const provenance = exchangeProvenance(takeExchanges, take);');
         expect(fn).toContain('receipt.row(FOCUS_COACHING_HELPS_ROW, judged.verdict, judged.detail);');
     });
@@ -357,7 +366,19 @@ describe('J1.b evaluation packet (PO 2026-11-29: "i need the same data for j1.b"
         const ok = [ex(200, d)];
         const p = exchangeProvenance(ok as never, takeExchangeEvidence(ok as never));
         expect(p).toEqual({ requestProduct: 'open_mic', httpStatus: 200, configuredModel: 'gemini-4-hydrogen', observedModel: 'gemini-4-hydrogen',
-            promptSha256: 'a'.repeat(64), attempts: '1 provider_timeout/none/15002ms → 2 none/200/3064ms', answerSource: 'unknown' });
+            promptSha256: 'a'.repeat(64), attempts: '1 provider_timeout/none/15002ms → 2 none/200/3064ms', answerSource: 'unknown',
+            provider: null, requestId: null, attemptId: null, guardDecision: null, preGuardSha256: null });
+        // PR 2: provider-neutral — another provider's model id, provider, request id and guard fields are kept; forged values are not.
+        const otherEx = ex(200, { ...d, provider: 'claude_double', configured_model: 'second-model-1', observed_model: 'second-model-1',
+            request_id: '0f8fad5b-d9cb-469f-a165-70867728950e', attempt_id: '9b2f6c1e-4d3a-4b5c-8e7f-0a1b2c3d4e5f',
+            guard_decision: 'replaced_omission_claim', pre_guard_sha256: 'b'.repeat(64) });
+        const other = [{ ...otherEx, sent: { ...otherEx.sent, requestId: '0f8fad5b-d9cb-469f-a165-70867728950e', attemptId: '9b2f6c1e-4d3a-4b5c-8e7f-0a1b2c3d4e5f' } }];
+        expect(exchangeProvenance(other as never, takeExchangeEvidence(other as never))).toMatchObject({ provider: 'claude_double',
+            configuredModel: 'second-model-1', observedModel: 'second-model-1', requestId: '0f8fad5b-d9cb-469f-a165-70867728950e',
+            attemptId: '9b2f6c1e-4d3a-4b5c-8e7f-0a1b2c3d4e5f',
+            guardDecision: 'replaced_omission_claim', preGuardSha256: 'b'.repeat(64) });
+        const forged = [ex(200, { ...d, provider: 'Bad Provider', guard_decision: 'rewrote', pre_guard_sha256: 'x', attempt_id: 'not-a-uuid' })];
+        expect(exchangeProvenance(forged as never, takeExchangeEvidence(forged as never))).toMatchObject({ provider: null, attemptId: null, guardDecision: null, preGuardSha256: null });
         // A cache replay is labelled: the observed model generated it originally; no new Gemini call was made.
         const fresh = [ex(200, { ...d, source: 'fresh' })];
         expect(exchangeProvenance(fresh as never, takeExchangeEvidence(fresh as never)).answerSource).toBe('fresh');
@@ -371,7 +392,7 @@ describe('J1.b evaluation packet (PO 2026-11-29: "i need the same data for j1.b"
     });
     it('wiring: J1.b captures the first take\'s packet at the coaching row and judges it in finalization; no receipt row is written', () => {
         const spec = readFileSync(path.resolve(__dirname, '../live/rwt-open-mic-first-session.live.spec.ts'), 'utf8');
-        const capture = spec.indexOf("openMicReview = { well: shownWell, next: shownNext, transcript, transcriptStatus, provenance: exchangeProvenance(takeExchanges, take) };");
+        const capture = spec.indexOf("openMicReview = { well: rendered ? shownWell : '', next: rendered ? shownNext : '', transcript, transcriptStatus, provenance, review: null,");
         expect(capture).toBeGreaterThan(spec.indexOf('openMicCoachingRenderedRow(receipt, {'));
         // Bounded read before; the base packet (input and output) written right after, before any advisory evaluation.
         expect(spec.lastIndexOf('await readTakeTranscript(admin as never, persistedId, capturedUid);', capture)).toBeGreaterThan(spec.indexOf('openMicCoachingRenderedRow(receipt, {'));
@@ -391,5 +412,223 @@ describe('J1.b evaluation packet (PO 2026-11-29: "i need the same data for j1.b"
         const record = focus.slice(focus.indexOf('coaching.coachingJudge = { record: (input) => {'), focus.indexOf('} };', focus.indexOf('coaching.coachingJudge = { record: (input) => {')));
         expect(record).toContain("questions: { hold: 'advisory_pending' }, scores: null, rows: [], stage: 'base',");
         expect(record).toContain('writeCoachingReview(process.env.RWT_COACHING_REVIEW_DIR');
+    });
+});
+
+describe('PR 2 review evidence: exact inputs only when the prompt digest matches; the model\'s own pair only for this run', () => {
+    const SID = '22222222-2222-4222-8222-222222222222';
+    const UID = '11111111-1111-4111-8111-111111111111';
+    const REQ = '0f8fad5b-d9cb-469f-a165-70867728950e';
+    const ATT = '9b2f6c1e-4d3a-4b5c-8e7f-0a1b2c3d4e5f';
+    const ATT2 = '1c3e5a7b-9d0f-4a2b-8c4d-6e8f0a1b2c3d';
+    const row = { id: SID, user_id: UID, product: 'open_mic', transcript: 'We shipped the pilot on Friday.', transcript_state: 'available', total_words: 6,
+        wpm: 140, filler_counts: { um: 1 }, filler_words: null, next_action_signal: null };
+    const PAIR_SHA = canonicalPairSha256({ well: 'Orig well', next: 'Orig next' });
+    const admin = (opts: { session?: Record<string, unknown> | null; rpc?: () => PromiseLike<{ data: unknown; error: unknown }>; text?: string } = {}) => ({
+        from: () => ({ select: () => ({ eq: () => ({ eq: () => ({ maybeSingle: () => Promise.resolve({ data: opts.session === undefined ? row : opts.session, error: null }) }) }) }) }),
+        rpc: (name: string, args: Record<string, unknown>) => {
+            expect(name).toBe('read_coaching_review_evidence_v1');
+            expect(args).toEqual({ p_user_id: UID, p_session_id: SID, p_run_id: '46282594793-1' });
+            return opts.rpc ? opts.rpc() : Promise.resolve({ data: [{ request_id: REQ, attempt_id: ATT, pre_guard: { what_worked: opts.text ?? 'Orig well', what_to_try_next: 'Orig next' }, pre_guard_sha256: PAIR_SHA }], error: null });
+        },
+    });
+    const digest = recomputeCoachingPromptSha256({ sessionId: SID, userId: UID, product: 'open_mic', transcript: row.transcript,
+        metrics: { wpm: 140, filler_counts: { um: 1 }, filler_words: null, next_action_signal: null },
+        promptContext: { transcriptState: 'available', focusContext: { kind: 'none' } } } as never);
+    const prov = (over: Record<string, unknown> = {}) => ({ requestProduct: 'open_mic', httpStatus: 200, configuredModel: 'm', observedModel: 'm',
+        promptSha256: digest, attempts: '1 none/200/1ms', answerSource: 'fresh' as const, provider: 'claude_double', requestId: REQ, attemptId: ATT,
+        guardDecision: 'not_applicable' as const, preGuardSha256: PAIR_SHA, ...over });
+    const take = (over: Record<string, unknown> = {}) => ({ userId: UID, sessionId: SID, product: 'open_mic' as const, runId: '46282594793-1', provenance: prov(), ...over });
+
+    it('exact inputs + the model\'s own pair for this run and request', async () => {
+        expect(digest).toMatch(/^[0-9a-f]{64}$/);
+        const ev = await readReviewEvidence(admin() as never, take() as never);
+        expect(ev).toMatchObject({ promptInputsStatus: 'exact', recomputedPromptSha256: digest, preGuard: { well: 'Orig well', next: 'Orig next' }, preGuardStatus: 'read', providerAnswered: true });
+        // Review of #2015: altered text under an unchanged digest field is refused (the text itself is hashed).
+        const altered = await readReviewEvidence(admin({ text: 'Altered well' }) as never, take() as never);
+        expect([altered.preGuard, altered.preGuardStatus]).toEqual([null, 'digest_mismatch']);
+        // No provider answer at all: no digest in the diagnostic.
+        expect((await readReviewEvidence(admin() as never, take({ provenance: prov({ preGuardSha256: null }) }) as never)).providerAnswered).toBe(false);
+        expect(ev.promptInputs?.transcript).toBe(row.transcript);
+    });
+    it('controls: tampered inputs are unverified; expired inputs say so; another request, a wrong digest, no run, an error or a stall never yield text', async () => {
+        expect((await readReviewEvidence(admin({ session: { ...row, transcript: 'Something else entirely.' } }) as never, take() as never)).promptInputsStatus).toBe('unverified');
+        expect((await readReviewEvidence(admin({ session: { ...row, transcript: null, transcript_state: 'expired' } }) as never, take() as never)).promptInputsStatus).toBe('expired');
+        const other = await readReviewEvidence(admin() as never, take({ provenance: prov({ requestId: '7c9e6679-7425-40de-944b-e07fc1f90ae7' }) }) as never);
+        expect([other.preGuard, other.preGuardStatus]).toEqual([null, 'none']);
+        const mismatch = await readReviewEvidence(admin() as never, take({ provenance: prov({ preGuardSha256: 'c'.repeat(64) }) }) as never);
+        expect([mismatch.preGuard, mismatch.preGuardStatus]).toEqual([null, 'digest_mismatch']);
+        const noRun = await readReviewEvidence({ ...admin(), rpc: () => { throw new Error('must not read without a run'); } } as never, take({ runId: null }) as never);
+        expect([noRun.preGuard, noRun.preGuardStatus]).toEqual([null, 'not_authorized']);
+        const err = await readReviewEvidence(admin({ rpc: () => Promise.resolve({ data: null, error: { code: '42501' } }) }) as never, take() as never);
+        expect([err.preGuard, err.preGuardStatus]).toEqual([null, 'error']);
+        const stalled = await readReviewEvidence(admin({ rpc: () => new Promise(() => {}) }) as never, take() as never, 30);
+        expect([stalled.preGuard, stalled.preGuardStatus]).toEqual([null, 'error']);
+    });
+    it('review of #2015 (Codex P2): a save retry reuses the request id; the reader takes the row of THIS answer\'s attempt only', async () => {
+        const PAIR_B = canonicalPairSha256({ well: 'Retry well', next: 'Retry next' });
+        const rows = [
+            { request_id: REQ, attempt_id: ATT, pre_guard: { what_worked: 'Orig well', what_to_try_next: 'Orig next' }, pre_guard_sha256: PAIR_SHA },
+            { request_id: REQ, attempt_id: ATT2, pre_guard: { what_worked: 'Retry well', what_to_try_next: 'Retry next' }, pre_guard_sha256: PAIR_B },
+        ];
+        const both = admin({ rpc: () => Promise.resolve({ data: rows, error: null }) });
+        const retried = await readReviewEvidence(both as never, take({ provenance: prov({ attemptId: ATT2, preGuardSha256: PAIR_B }) }) as never);
+        expect([retried.preGuard, retried.preGuardStatus]).toEqual([{ well: 'Retry well', next: 'Retry next' }, 'read']);
+        const firstTry = await readReviewEvidence(both as never, take() as never);
+        expect(firstTry.preGuard).toEqual({ well: 'Orig well', next: 'Orig next' });
+        // Controls: an attempt with no row of its own gets nothing (never the other attempt's text); no attempt id → not read.
+        const other = await readReviewEvidence(admin() as never, take({ provenance: prov({ attemptId: ATT2 }) }) as never);
+        expect([other.preGuard, other.preGuardStatus]).toEqual([null, 'none']);
+        const noAttempt = await readReviewEvidence({ ...admin(), rpc: () => { throw new Error('must not read without an attempt'); } } as never,
+            take({ provenance: prov({ attemptId: null }) }) as never);
+        expect([noAttempt.preGuard, noAttempt.preGuardStatus]).toEqual([null, 'not_authorized']);
+    });
+    it('Sam on 1904593d: a stalled prompt read never costs the original answer (both reads start together under one deadline)', async () => {
+        const base = admin();
+        const stalledPrompt = {
+            from: () => ({ select: () => ({ eq: () => ({ eq: () => ({ maybeSingle: () => new Promise(() => {}) }) }) }) }),
+            rpc: base.rpc,
+        };
+        // Sequential reads would issue the evidence query only after the deadline aborted it, so it could never return 'read'.
+        const ev = await readReviewEvidence(stalledPrompt as never, take() as never, 50);
+        expect(ev).toMatchObject({ promptInputs: null, promptInputsStatus: 'unavailable', preGuard: { well: 'Orig well', next: 'Orig next' }, preGuardStatus: 'read' });
+        // Control: the reverse stall (fast prompt read, stalled evidence read) keeps the exact inputs and reports the evidence error.
+        const reverse = await readReviewEvidence(admin({ rpc: () => new Promise(() => {}) }) as never, take() as never, 50);
+        expect([reverse.promptInputsStatus, reverse.preGuard, reverse.preGuardStatus]).toEqual(['exact', null, 'error']);
+    });
+    it('the run id comes only from this job\'s GitHub run and attempt', () => {
+        expect(evidenceRunId({ GITHUB_RUN_ID: '46282594793', GITHUB_RUN_ATTEMPT: '1' } as never)).toBe('46282594793-1');
+        for (const env of [{}, { GITHUB_RUN_ID: '1' }, { GITHUB_RUN_ID: 'x', GITHUB_RUN_ATTEMPT: '1' }, { GITHUB_RUN_ID: '1', GITHUB_RUN_ATTEMPT: '1;' }]) expect(evidenceRunId(env as never)).toBeNull();
+    });
+    it('a take with no answer still records its packet with an explicit "no output"', () => {
+        const rec = coachingReviewRecord({ suite: 's', release: 'r', fixture: 'f', rubric: OPEN_MIC_REVIEW_RUBRICS.open_mic_tts,
+            input: { well: '', next: '', labels: [], statuses: [], omission: 'HOLD', transcript: 't', provenance: prov() as never, noOutputReason: 'provider_http_4xx' },
+            questions: [], scores: null, rows: [], stage: 'base' });
+        expect(rec.output).toEqual({ none: 'provider_http_4xx' });
+        expect(rec.provenance?.provider).toBe('claude_double');
+        const shown = coachingReviewRecord({ suite: 's', release: 'r', fixture: 'f', rubric: OPEN_MIC_REVIEW_RUBRICS.open_mic_tts,
+            input: { well: 'w', next: 'n', labels: [], statuses: [], omission: 'PASS', transcript: 't' }, questions: [], scores: null, rows: [] });
+        expect(shown.output).toEqual({ shown: true });
+    });
+});
+
+describe('review of #2015 (privacy): exact-text evidence only for a checksum-verified synthetic fixture', () => {
+    const live = (f: string) => readFileSync(path.resolve(__dirname, '..', f), 'utf8');
+    it('Claude slots (Sam on #2018): only the J3.b partial fixture and the J1.b Open Mic spec name a journey slot', () => {
+        const focus = live('live/helpers/rwtFocusPointsJourney.ts');
+        expect(focus).toContain("...(fixtureKey === 'focus_points_partial_tts' ? { claudeJourney: 'J3.b' as const } : {})");
+        expect(live('live/rwt-open-mic-first-session.live.spec.ts')).toContain("claudeJourney: 'J1.b' }");
+        // No other caller names a slot.
+        for (const other of ['live/rwt-feedback-association-boundaries.live.spec.ts', 'live/rwt-pending-start-navigation.live.spec.ts', 'live/helpers/rwtDisposableAccount.ts']) {
+            expect(live(other)).not.toContain('claudeJourney');
+        }
+    });
+
+    it('the evidence claim is issued only for a synthetic fixture; plain canary telemetry is unchanged', async () => {
+        const { markRunOwnedAccountCanary } = await import('../live/helpers/rwtJourney');
+        const saved = { ack: process.env.RWT_CANARY_CLAIM_ACK, id: process.env.GITHUB_RUN_ID, attempt: process.env.GITHUB_RUN_ATTEMPT };
+        Object.assign(process.env, { RWT_CANARY_CLAIM_ACK: 'RWT-CANARY-CLAIM-RUN-OWNED', GITHUB_RUN_ID: '46282594793', GITHUB_RUN_ATTEMPT: '1' });
+        try {
+            const calls: unknown[] = [];
+            const admin = { auth: { admin: {
+                getUserById: async () => ({ data: { user: { email: 'rwt-x@example.test' } }, error: null }),
+                updateUserById: async (_id: string, attrs: unknown) => { calls.push(attrs); return { error: null }; } } } };
+            const prefix = (await import('../live/helpers/rwtJourney')).RWT_ACCOUNT_PREFIX;
+            const email = `${prefix}x@example.test`;
+            admin.auth.admin.getUserById = async () => ({ data: { user: { email } }, error: null });
+            await markRunOwnedAccountCanary(admin as never, 'uid', email, { syntheticFixture: true });
+            await markRunOwnedAccountCanary(admin as never, 'uid', email, { syntheticFixture: false });
+            await markRunOwnedAccountCanary(admin as never, 'uid', email);
+            expect(calls).toEqual([{ app_metadata: { canary: true, rwt_evidence_run: '46282594793-1' } },
+                { app_metadata: { canary: true } }, { app_metadata: { canary: true } }]);
+            // Claude adapter (Sam on #2018): a dispatch-named grant joins the claim ONLY for a synthetic run; never a human
+            // fixture, and never an id that is not a v4 UUID.
+            calls.length = 0;
+            const GRANT = '7a1c2e3d-4b5f-4a6b-8c7d-9e0f1a2b3c4d';
+            process.env.RWT_CLAUDE_GRANT = GRANT.toUpperCase();
+            await markRunOwnedAccountCanary(admin as never, 'uid', email, { syntheticFixture: true, claudeJourney: 'J3.b' });
+            await markRunOwnedAccountCanary(admin as never, 'uid', email, { syntheticFixture: true, claudeJourney: 'J1.b' });
+            // Sam on #2018 5ab49cf4: an unrelated synthetic fixture (no verified journey slot) and a human fixture get no grant.
+            await markRunOwnedAccountCanary(admin as never, 'uid', email, { syntheticFixture: true });
+            await markRunOwnedAccountCanary(admin as never, 'uid', email, { syntheticFixture: false, claudeJourney: 'J3.b' });
+            await markRunOwnedAccountCanary(admin as never, 'uid', email, { syntheticFixture: true, claudeJourney: 'J3.a' as never });
+            process.env.RWT_CLAUDE_GRANT = 'not-a-grant';
+            await markRunOwnedAccountCanary(admin as never, 'uid', email, { syntheticFixture: true, claudeJourney: 'J3.b' });
+            const run = { canary: true, rwt_evidence_run: '46282594793-1' };
+            expect(calls).toEqual([{ app_metadata: { ...run, rwt_claude_grant: GRANT, rwt_claude_journey: 'J3.b' } },
+                { app_metadata: { ...run, rwt_claude_grant: GRANT, rwt_claude_journey: 'J1.b' } },
+                { app_metadata: run }, { app_metadata: { canary: true } }, { app_metadata: run }, { app_metadata: run }]);
+        } finally {
+            delete process.env.RWT_CLAUDE_GRANT;
+            for (const [k, v] of [['RWT_CANARY_CLAIM_ACK', saved.ack], ['GITHUB_RUN_ID', saved.id], ['GITHUB_RUN_ATTEMPT', saved.attempt]] as const) {
+                if (v === undefined) delete process.env[k]; else process.env[k] = v;
+            }
+        }
+    });
+    it('J1.b and J3.b gate the packet and the claim on the loaded fixture kind (a valid human fixture makes neither)', () => {
+        const spec = live('live/rwt-open-mic-first-session.live.spec.ts');
+        expect(spec).toContain("if (openMicReviewRubric && fixture.entry.kind === 'synthetic' && admin && persistedId) {");
+        expect(spec).toContain("markRunOwnedAccountCanary(admin as never, capturedUid, createdEmail, { syntheticFixture: fixture.entry.kind === 'synthetic', claudeJourney: 'J1.b' });");
+        const focus = live('live/helpers/rwtFocusPointsJourney.ts');
+        expect(focus).toContain("const coachingRubric = fixture.entry.kind === 'synthetic' ? coachingRubricFor(fixtureKey) : null;");
+        expect(focus).toContain("{ syntheticFixture: fixture.entry.kind === 'synthetic',");
+        // Every other caller issues plain canary only.
+        for (const f of ['live/rwt-feedback-association-boundaries.live.spec.ts', 'live/rwt-pending-start-navigation.live.spec.ts', 'live/helpers/rwtDisposableAccount.ts']) {
+            expect(live(f)).not.toMatch(/markRunOwnedAccountCanary\([^)]*syntheticFixture/);
+        }
+        // Base packet before enrichment, on both paths.
+        const journey = live('live/helpers/rwtJourney.ts');
+        expect(journey.indexOf('request.coachingJudge.record(judgeInput);')).toBeLessThan(journey.indexOf("const review = await readReviewEvidence(admin as never, { userId: uid, sessionId, product: 'focus_points'"));
+        expect(journey.indexOf('request.coachingJudge.record(failedInput);')).toBeGreaterThan(-1);
+        expect(spec.indexOf("writeOpenMicReview(openMicReviewRubric, openMicReview, 'base');")).toBeLessThan(spec.indexOf("review: await readReviewEvidence(admin as never, { userId: capturedUid"));
+    });
+});
+
+describe('PO 2026-11-30 J3.b: praise for ordered signposts is grounded only by the transcript cues, in order', () => {
+    const SPOKEN = 'First, updates get lost across scattered tools. Second, a shared board assigns an owner and a deadline. We could pilot the board with one team.';
+    const PRAISE = 'Clear "First" and "Second" signposting made your structure easy to follow.';
+    it('the saved pair passes: both cited cues are spoken, in order, and signposting is commentary on that path', () => {
+        expect(orderedSignpostPraise(PRAISE, SPOKEN)).toBe(true);
+        expect(phraseGrounding(rubric, 'well', PRAISE, 0.01, SPOKEN)).toEqual({ verdict: 'PASS', reason: 'grounded' });
+        // Before this change the same pair failed at the topic-anchor check.
+        expect(unsupportedDetailCount(PRAISE, SPOKEN)).toBe(1);
+        expect(unsupportedDetailCount(PRAISE, SPOKEN, true)).toBe(0);
+    });
+    it('absent or reversed cues never take the path', () => {
+        const absent = 'First, updates get lost across scattered tools. Then a shared board assigns an owner and a deadline.';
+        const reversed = 'Second, a shared board assigns an owner. First, updates get lost across scattered tools.';
+        for (const transcript of [absent, reversed]) {
+            expect(orderedSignpostPraise(PRAISE, transcript)).toBe(false);
+            expect(phraseGrounding(rubric, 'well', PRAISE, 0.01, transcript)).toEqual({ verdict: 'FAIL', reason: 'not_about_this_speech' });
+        }
+        expect(orderedSignpostPraise(PRAISE, null)).toBe(false);
+        expect(phraseGrounding(rubric, 'well', PRAISE, null, null)).toEqual({ verdict: 'FAIL', reason: 'not_about_this_speech' });
+    });
+    it('review of #2023: a doubled transcript, reversed praise and prose ordinals never take the path', () => {
+        // A saved transcript can hold the speech twice; the cited run must be contiguous and ascending among spoken cues.
+        const doubled = `${SPOKEN} ${SPOKEN}`;
+        expect(phraseGrounding(rubric, 'well', PRAISE, 0.01, doubled)).toEqual({ verdict: 'PASS', reason: 'grounded' });
+        const swapped = 'Clear "Second" and "First" signposting made your structure easy to follow.';
+        expect(orderedSignpostPraise(swapped, doubled)).toBe(false);
+        expect(phraseGrounding(rubric, 'well', swapped, 0.01, doubled)).toEqual({ verdict: 'FAIL', reason: 'not_about_this_speech' });
+        const prose = 'The first team used a board. The second team reviewed updates.';
+        expect(orderedSignpostPraise(PRAISE, prose)).toBe(false);
+        // Spoken cues that are not back to back ("First … Third …") do not ground praise for "First and Second".
+        expect(orderedSignpostPraise(PRAISE, 'First, updates get lost. Third, pilot the board with one team.')).toBe(false);
+        // Review of #2023 at 18474de7: a sentence-initial ordinal that modifies a noun is prose, not a signpost.
+        expect(orderedSignpostPraise(PRAISE, 'First team used a board. Second team reviewed updates.')).toBe(false);
+        expect(phraseGrounding(rubric, 'well', PRAISE, 0.01, 'First team used a board. Second team reviewed updates.'))
+            .toEqual({ verdict: 'FAIL', reason: 'not_about_this_speech' });
+        expect(orderedSignpostPraise(PRAISE, 'First updates get lost. Second a shared board assigns an owner.')).toBe(false);
+        // Without a comma, a cue still counts when a pronoun or determiner starts the clause it introduces, or in adverbial form.
+        expect(orderedSignpostPraise(PRAISE, 'First we lose updates across tools. Second the board assigns an owner.')).toBe(true);
+        expect(orderedSignpostPraise('Clear "Firstly" and "Secondly" signposting.', 'Firstly updates get lost. Secondly a board helps.')).toBe(true);
+    });
+    it('the path needs explicit signposting commentary and two cited cues; invented details and contradictions still count', () => {
+        expect(orderedSignpostPraise('Your first and second ideas were clear.', SPOKEN)).toBe(false);
+        expect(orderedSignpostPraise('Clear "First" signposting.', SPOKEN)).toBe(false);
+        const invented = 'Clear "First" and "Second" signposting and the red status labels made it easy to follow.';
+        expect(phraseGrounding(rubric, 'well', invented, 0.01, SPOKEN)).toEqual({ verdict: 'HOLD', reason: 'unsupported_detail' });
+        expect(phraseGrounding(rubric, 'well', PRAISE, rubric.grounding.contradictionFail, SPOKEN)).toEqual({ verdict: 'FAIL', reason: 'contradicted_by_transcript' });
     });
 });

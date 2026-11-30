@@ -10,6 +10,9 @@ const user = '0da395d5-2ee3-4c84-9200-5ae232b20c00';
 const lease = 'bd63af39-0717-476e-9796-326154d822af';
 const body = { operation: 'mic_start_readiness', consentRevision: 3, leaseId: lease };
 
+/** PO 2026-11-29 (Claude PR): the Ops readback first reads the serving pin; these doubles have none (no row). */
+const noPin = () => { const q = { select: () => q, eq: () => q, abortSignal: () => q, maybeSingle: async () => ({ data: null, error: null }) }; return q; };
+
 Deno.test('real Edge handler: only authenticated matching opt-in and fresh owned lease can start the synthetic probe', async () => {
   const savedFetch = globalThis.fetch;
   let aiCoaching = true, fresh = true, readRevision = 3, answerStatus = 200, valid = true, claims = 0;
@@ -178,6 +181,7 @@ Deno.test('Ops readback: browser and ordinary bearer denied, service role reads 
   const old = new Date(Date.now() - 60_000).toISOString();
   const future = new Date(Date.now() + 60_000).toISOString();
   const client = { from: (table: string) => {
+    if (table === 'coaching_model_pin') return noPin();
     assert.equal(table, 'coaching_model_selection');
     const q = { select: () => q, eq: () => q, abortSignal: () => q,
       maybeSingle: async () => {
@@ -277,6 +281,7 @@ Deno.test('admin Reload authenticates before read or claim and joins the same ch
       return { data: { kind: 'busy', checkId: joins[0], state: { model: contract.model, revision: 1 } } };
     },
     from: (table: string) => {
+      if (table === 'coaching_model_pin') return noPin();
       assert.equal(table, 'coaching_model_selection');
       let selected = '';
       const q = { select: (fields: string) => { selected = fields; return q; }, eq: () => q, abortSignal: () => q,
@@ -379,7 +384,8 @@ Deno.test('adapter refactor: the Ops coaching-model check (/admin/coaching-model
       completions.push(data);
       return { data: true, error: null };
     },
-    from: () => {
+    from: (table: string) => {
+      if (table === 'coaching_model_pin') return noPin();
       const q = { select: () => q, eq: () => q, abortSignal: () => q,
         maybeSingle: async () => ({ data: { model: hydrogen, revision: 2, checked: true, verified: true, probe_deadline: null,
           last_check_outcome: 'promoted' }, error: null }) };

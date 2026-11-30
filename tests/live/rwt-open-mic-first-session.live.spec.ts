@@ -51,7 +51,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { FINALIZE_SETTLE_MS, FinalizationSteps, OwnedCleanup, aliveReceipt, finalizeOwnedCleanup, JourneyFinalizer, armWatchdog, watchProfileFor } from './helpers/rwtWatchdog';
 import { characterCeilingVerdict, fillerAdviceVerdict } from './helpers/rwtCoachingConsistency';
-import { coachingReviewRecord, exchangeProvenance, openMicAdvisoryRows, openMicReviewRubricFor, readTakeTranscript, writeCoachingReview, type CoachingProvenance, type CoachingRubric, type TranscriptReadStatus } from './helpers/rwtCoachingJudge';
+import { coachingReviewRecord, evidenceRunId, exchangeProvenance, openMicAdvisoryRows, openMicReviewRubricFor, readReviewEvidence, readTakeTranscript, writeCoachingReview, type CoachingProvenance, type CoachingRubric, type ReviewEvidence, type TranscriptReadStatus } from './helpers/rwtCoachingJudge';
 import { transientPrivateDir } from './helpers/rwtTransientFile';
 import { MODEL_COMPARISON_AUTH_KEY } from './helpers/practiceLoopJourney';
 import { canonicalizeForLeakCheck, extractPdfText } from '../helpers/pdfText';
@@ -185,13 +185,15 @@ const normaliseKey = (word: string): string => word.trim().toLowerCase().replace
 const WEBGPU = process.env.RWT_WEBGPU === '1';
 
 const OPEN_MIC_FIXTURE_KEY = 'open_mic_tts';
-type OpenMicReview = { well: string; next: string; transcript: string | null; transcriptStatus: TranscriptReadStatus; provenance: CoachingProvenance };
+type OpenMicReview = { well: string; next: string; transcript: string | null; transcriptStatus: TranscriptReadStatus; provenance: CoachingProvenance;
+    review: ReviewEvidence | null; noOutputReason: string | null };
 /** J1.b's review packet (1-day artifact, synthetic fixture): `base` = input and output only; `judged` adds the lexical advisory take. */
 function writeOpenMicReview(rubric: CoachingRubric, review: OpenMicReview, stage: 'base' | 'judged'): void {
     const rows = stage === 'judged' ? openMicAdvisoryRows(rubric, review, [], null, 'lexical_only') : [];
     writeCoachingReview(process.env.RWT_COACHING_REVIEW_DIR, coachingReviewRecord({
         suite: SUITE, release: expectedReleaseSha() || 'unknown', fixture: OPEN_MIC_FIXTURE_KEY, rubric,
-        input: { well: review.well, next: review.next, labels: [], statuses: [], omission: 'PASS', transcript: review.transcript, transcriptStatus: review.transcriptStatus, provenance: review.provenance },
+        input: { well: review.well, next: review.next, labels: [], statuses: [], omission: 'PASS', transcript: review.transcript, transcriptStatus: review.transcriptStatus,
+            provenance: review.provenance, review: review.review, noOutputReason: review.noOutputReason },
         questions: [], scores: null, rows, stage,
     }), (file, text) => writeFileSync(file, text, { mode: 0o600 }));
 }
@@ -588,7 +590,7 @@ test.describe('RWT — Open Mic first session @live', () => {
                 receipt.row('signup', 'PASS', 'fresh account created through the real form; UID, email and profile verified', { signupMs: account.signupMs });
                 // J1.a (Sam on run 45014809858): the receipt establishes the 30-day trial itself, not only that Start was allowed.
                 await trialGrantRow(receipt, admin as never, capturedUid, signupStartedAt);
-                claimed = await markRunOwnedAccountCanary(admin as never, capturedUid, createdEmail);
+                claimed = await markRunOwnedAccountCanary(admin as never, capturedUid, createdEmail, { syntheticFixture: fixture.entry.kind === 'synthetic', claudeJourney: 'J1.b' });
                 receipt.meta.canaryClaim = claimed;
                 const { signinMs } = await account.signOutAndSignIn();
                 await canaryClaimRow(page, receipt, claimed);
@@ -806,10 +808,17 @@ test.describe('RWT — Open Mic first session @live', () => {
                 openMicCoachingRenderedRow(receipt, { state, coaching, take, parent: coachingParent, rendered, ui, firstSave, coachingMs });
                 // PO 2026-11-29 ("i need the same data for j1.b"): capture this first take's evaluation packet NOW (its transcript
                 // expires when a later take saves), judged advisory-only after the timing-sensitive steps. Never a receipt row.
-                if (openMicReviewRubric && rendered && admin && persistedId) {
+                // Review of #2015 (privacy): exact-text review packets only for the checksum-verified SYNTHETIC fixture.
+                if (openMicReviewRubric && fixture.entry.kind === 'synthetic' && admin && persistedId) {
                     // Bounded and aborted (Sam on 343a8696); an unavailable transcript keeps the phrases and provenance (advisory HOLD).
+                    // PR 2: a take with NO answer still leaves its packet (inputs, attempts, timing, "no output" with why).
                     const { transcript, status: transcriptStatus } = await readTakeTranscript(admin as never, persistedId, capturedUid);
-                    openMicReview = { well: shownWell, next: shownNext, transcript, transcriptStatus, provenance: exchangeProvenance(takeExchanges, take) };
+                    const provenance = exchangeProvenance(takeExchanges, take);
+                    openMicReview = { well: rendered ? shownWell : '', next: rendered ? shownNext : '', transcript, transcriptStatus, provenance, review: null,
+                        noOutputReason: rendered ? null : take.unique ? (take.evidence.reason ?? `http_${take.evidence.httpStatus ?? 'unknown'}`) : `review_state_${state}` };
+                    // Base packet first (review of #2015); the enrichment below can only add to it.
+                    writeOpenMicReview(openMicReviewRubric, openMicReview, 'base');
+                    openMicReview = { ...openMicReview, review: await readReviewEvidence(admin as never, { userId: capturedUid, sessionId: persistedId, product: 'open_mic', runId: evidenceRunId(), provenance }) };
                     // The input and output are written NOW, before the advisory take (finalization overwrites with the judged copy).
                     writeOpenMicReview(openMicReviewRubric, openMicReview, 'base');
                 }

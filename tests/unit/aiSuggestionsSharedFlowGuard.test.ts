@@ -26,7 +26,13 @@ const WIRE_SHAPES: ReadonlyArray<[string, RegExp]> = [
     ['key in the query string', /\?key=/],
     ['request settings', /\bgenerationConfig\b|\bresponseSchema\b|\bthinkingConfig\b|\bsupportedGenerationMethods\b/],
     ['key variable literal', /\bGEMINI_API_KEY\b/],
-    ['direct maker import', /from\s+['"][^'"]*providers\/gemini[A-Za-z]*\.ts['"]/],
+    ['direct maker import', /from\s+['"][^'"]*providers\/(gemini|claude)[A-Za-z]*\.ts['"]/],
+    // PO 2026-11-29 (Claude adapter): Anthropic's wire stays in providers/claude*.ts too.
+    ['Anthropic endpoint', /api\.anthropic\.com/],
+    ['Anthropic key / version headers', /x-api-key|anthropic-version/i],
+    ['Anthropic response fields', /\bstop_reason\b|\bcache_creation_input_tokens\b|\bcache_read_input_tokens\b|\boutput_config\b/],
+    ['Anthropic error codes', /\boverloaded_error\b|\brate_limit_error\b|\benforced_spend_limit_reached\b/],
+    ['Anthropic key variable literal', /\bANTHROPIC_API_KEY\b/],
 ];
 /**
  * Reviewed exceptions, each tied to a named follow-up: the coaching character ceiling is still read from contract.json's

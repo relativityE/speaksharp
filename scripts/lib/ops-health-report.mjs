@@ -1,4 +1,6 @@
-import { isReportableGeminiModel } from './gemini-ops-row.mjs';
+// PR 2 (PO 2026-11-29): any provider's model id and provider slug are reportable — never a Gemini-only pattern.
+const isReportableModel = (value) => typeof value === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(value);
+const isReportableProvider = (value) => typeof value === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test(value);
 // Pure rendering / aggregation for the ops-health dashboard. Extracted from ops-health.mjs so the JSON and
 // Markdown output surfaces (and the exit-code rule) are importable and unit-testable without executing the
 // full dashboard. No I/O, no network, no process side effects.
@@ -162,7 +164,7 @@ export function renderMarkdown({ generatedAt, baseUrl, repo, runContext, summary
   return `${lines.join('\n')}\n`;
 }
 
-const PUBLIC_GEMINI_GENERATION = new Set(['Gemini generation', 'Gemini highest working model']);
+const PUBLIC_MODEL_ROWS = new Set(['AI Suggestions provider', 'AI Suggestions generation', 'AI Suggestions candidates']);
 
 export function renderPublicSummary({ generatedAt, baseUrl, repo, runContext, summary, checks, canaryActivity }) {
   return {
@@ -185,17 +187,14 @@ export function renderPublicSummary({ generatedAt, baseUrl, repo, runContext, su
       checkedAt: check.checkedAt,
       drilldownUrl: check.drilldownUrl,
       ...(check.github ? { github: check.github } : {}),
-      ...(PUBLIC_GEMINI_GENERATION.has(check.name) && check.status === 'pass'
-        && isReportableGeminiModel(check.providerModelVersion)
-        ? { providerModelVersion: check.providerModelVersion } : {}),
-      ...(check.name === 'Gemini highest working model' && check.status === 'pass'
-        && isReportableGeminiModel(check.highestWorkingModel) ? { highestWorkingModel: check.highestWorkingModel } : {}),
-      ...(check.name === 'Gemini generation' && typeof check.configuredModelVersion === 'string'
-        && /^gemini-[a-z0-9][a-z0-9.-]{0,58}$/.test(check.configuredModelVersion)
+      ...(PUBLIC_MODEL_ROWS.has(check.name) && isReportableProvider(check.servingProvider) ? { servingProvider: check.servingProvider } : {}),
+      ...(PUBLIC_MODEL_ROWS.has(check.name) && isReportableModel(check.configuredModelVersion)
         ? { configuredModelVersion: check.configuredModelVersion } : {}),
-      ...(check.name === 'Gemini generation'
+      ...(PUBLIC_MODEL_ROWS.has(check.name)
         && ['not_checked', 'checking', 'verified', 'backoff', 'unavailable'].includes(check.coachingReadiness)
         ? { coachingReadiness: check.coachingReadiness } : {}),
+      ...(check.name === 'AI Suggestions provider' && isReportableProvider(check.observedProvider) && isReportableModel(check.providerModelVersion)
+        ? { observedProvider: check.observedProvider, providerModelVersion: check.providerModelVersion } : {}),
     })),
   };
 }

@@ -10,7 +10,8 @@ import {
   attemptTimeoutMs, canAdmitAttempt, isRetryableProviderStatus, MAX_PROVIDER_ATTEMPTS, parseRetryAfter, planNextAttempt,
   realProviderRetryRuntime, type ProviderRetryRuntime, type RetryAfter,
 } from './providerRetry.ts';
-import { defaultServingSelection, discoverReadinessModels, PERSISTABLE_PROVIDER_IDS, readinessModelFor, servingSelectionFor } from './providers/registry.ts';
+import { defaultServingSelection, discoverReadinessModels, PERSISTABLE_PROVIDER_IDS, pinnedServingSelection, readinessModelFor, servingSelectionFor } from './providers/registry.ts';
+import { authorizedSyntheticGrant, readCoachingPin, reserveSpend, settleSpend } from './providerSpend.ts';
 import { runMicStartReadiness, type ProbeResult } from './modelReadiness.ts';
 import { createReadinessStore, readReadyCoachingModel, requestReadinessRecheck } from './modelReadinessStore.ts';
 import { evaluationPrompt, type EvaluationItem } from './evaluation/prompt.ts';
@@ -18,6 +19,7 @@ import { measureGrounding } from './evaluation/evaluator.ts';
 import readinessFixtures from './evaluation/transcripts.json' with { type: 'json' };
 import { activeCoachingModelReadback, authorizeModelReadback } from './modelReadback.ts';
 import { guardFocusOmission } from './focusOmissionGuard.ts';
+import { evidencePair, evidenceRunFor, guardDecisionFor, pairSha256, recordReviewEvidence, type GuardDecision, type SuggestionPair } from './reviewEvidence.ts';
 
 function micStartReadinessEnabled(): boolean {
   // The restricted native coaching proof deliberately has no permission for this rollout flag.
@@ -635,6 +637,10 @@ export async function handler(
   let retryAfterS: number | null = null;
   let stoppedOverBudget = false;
   let promptSha256: string | null = null;
+  // PR 2 (PO 2026-11-29): the guard's decision and the digest of the model's own pair, for any provider. Content-free.
+  let guardDecision: GuardDecision | null = null;
+  let preGuardSha256: string | null = null;
+  let preGuardPair: SuggestionPair | null = null;
   // Response-only binding for the private evidence collector. Do not include this in the content-free
   // diagnostic log or any telemetry: it is a stable pseudonymous link to the selected authenticated row.
   let sessionBindingSha256: string | null = null;
@@ -667,6 +673,8 @@ export async function handler(
       provider_duration_ms: Math.min(600_000, Math.max(0, Math.round(providerDurationMs))),
       total_duration_ms: Math.min(600_000, Math.max(0, Math.round(performance.now() - startedAt))),
       prompt_sha256: promptSha256,
+      guard_decision: guardDecision,
+      pre_guard_sha256: preGuardSha256,
       product: diagnosticProduct,
       has_session: hasSession,
       client_release_id: clientReleaseId,
@@ -984,10 +992,21 @@ export async function handler(
 
     // The reviewed selection (providers/registry.ts), resolved before admission, quota and any provider call. A missing, unknown or
     // not-yet-persistable provider is the same configuration failure as a missing key: nothing is admitted, consumed or sent.
-    const liveReadiness = readinessEnabled();
+    // PO 2026-11-29 + Sam: an explicit pin beats every automatic selection. No pin → exactly the previous path. A pin that cannot
+    // be read or used FAILS CLOSED below — never the default provider in its place.
+    // Sam on #2018: ONLY an authorized synthetic run (server-issued claim naming the run and its grant) consults the pin; every
+    // other request never reads it and serves exactly as before.
+    const syntheticGrant = authorizedSyntheticGrant(userData?.user);
+    const pin = syntheticGrant ? await readCoachingPin(createServiceRoleSupabase() as never, req.signal) : { kind: 'none' as const };
+    const pinned = pin.kind === 'pinned';
+    if (pin.kind === 'unavailable') {
+      console.error('The coaching provider pin could not be verified.');
+      return finish({ error: 'AI coaching is unavailable right now. Please try again.', code: 'service_configuration' }, 503);
+    }
+    const liveReadiness = !pinned && readinessEnabled();
     const readiness = liveReadiness
       ? await readReadyCoachingModel(createServiceRoleSupabase(), req.signal)
-      : { kind: 'ready', model: coachingContract.model } as const;
+      : { kind: 'ready', model: pin.kind === 'pinned' ? pin.model : coachingContract.model } as const;
     // A readiness check never refuses coaching (PO 11-27): its wait, an unverified result or an in-flight check only
     // choose the model below. The request keeps its own bounded provider-error handling.
     // A pre-rollout take can request its first review before any opted-in Start has probed.
@@ -997,11 +1016,15 @@ export async function handler(
     configuredProviderModel = activeModel;
     // ONE serving selection for this request and every retry of it (PO 2026-11-29): provider, model, accepted observed versions,
     // key NAME and attempt function, frozen here and never re-resolved below.
-    const selection = useReadinessModel
-      ? (activeModel ? servingSelectionFor(activeModel) : null)
-      : defaultServingSelection();
-    const expectedModelVersions = useReadinessModel ? selection?.observedVersions : undefined;
-    const apiKey = selection ? Deno.env.get(selection.keyVariable) : undefined;
+    const selection = pin.kind === 'pinned'
+      ? pinnedServingSelection(pin)
+      : useReadinessModel
+        ? (activeModel ? servingSelectionFor(activeModel) : null)
+        : defaultServingSelection();
+    // A pinned or readiness-selected model must report one of ITS accepted versions; the reviewed default keeps no alias check.
+    const expectedModelVersions = pinned || useReadinessModel ? selection?.observedVersions : undefined;
+    // The key is read by NAME through the handler's injected secret reader (default: the environment), never from data.
+    const apiKey = selection ? readinessSecrets.providerKey(selection.keyVariable) : undefined;
     if (!selection || !apiKey) {
       console.error(selection ? `${selection.keyVariable} is not set.` : 'The configured coaching provider is not available.');
       return finish({ error: 'AI coaching is unavailable right now. Please try again.', code: 'service_configuration' }, 503);
@@ -1082,6 +1105,27 @@ export async function handler(
       providerStatus = null;
       providerErrorCodes = null;
       providerAnswerCodes = null;
+      // PO 2026-11-29: a METERED provider (Claude) reserves this attempt's worst case BEFORE it is sent. Refused or unverifiable →
+      // nothing is sent and the request ends now (no other provider, no further attempt).
+      let spendAttemptId: string | null = null;
+      let providerRequestId: string | null = null;
+      let metering: { cause: string; usage: Parameters<typeof settleSpend>[1]['usage'] } | null = null;
+      if (selection.metered) {
+        spendAttemptId = crypto.randomUUID();
+        // A metered selection exists only through the pin, which only an authorized synthetic run reaches; refuse otherwise.
+        const reservation = !syntheticGrant ? { reserved: false as const, why: 'no_grant' as const } : await reserveSpend(createServiceRoleSupabase() as never, {
+          attemptId: spendAttemptId, grantId: syntheticGrant.grantId, runId: syntheticGrant.runId, journey: syntheticGrant.journey, userId,
+          provider: selection.providerId, model: selection.model, requestId: diagnosticRequestId,
+          reserveNano: selection.metered.reservationNano(selection.metered.bodyBytes(prompt)),
+        }, callerSignal);
+        console.info('AI_COACHING_SPEND_RESERVE', JSON.stringify({ attempt: providerAttempt, outcome: reservation.reserved ? 'reserved' : reservation.why }));
+        if (!reservation.reserved) {
+          diagnosticPhase = 'quota';
+          return reservation.why === 'unavailable'
+            ? finish({ error: 'The coaching allowance could not be verified.', reason: 'quota_unavailable' }, 503)
+            : finish({ error: 'The coaching request allowance has been reached.', reason: 'quota_exceeded' }, 429);
+        }
+      }
       const providerStartedAt = performance.now();
       try {
         const result = await selection.attempt({
@@ -1092,12 +1136,14 @@ export async function handler(
           // #1258 (Codex P2 r4288823216): a received answer's status is known the moment it arrives, before either
           // body is read, so a malformed or truncated body still reports the status that actually arrived. A failure's
           // Retry-After header is read for the wait decision at the same moment and never logged or returned in raw form.
-          onResponse: (status, retryAfterHeader) => {
+          onResponse: (status, retryAfterHeader, requestId) => {
             providerStatus = status;
+            if (requestId !== undefined) providerRequestId = requestId;
             if (retryAfterHeader !== undefined) retryAfter = parseRetryAfter(retryAfterHeader, retryRuntime.wallNow());
           },
         });
 
+        metering = result.metering ?? null;
         if (!result.ok) {
           // #1258 (PM 5953504835): the provider's error body can echo anything, so it is never logged or returned.
           // PO 2026-10-12: it is DECODED instead — only `error.status` and the ErrorInfo `reason`, each kept only when
@@ -1107,7 +1153,8 @@ export async function handler(
             status: result.status, attempt: providerAttempt,
             error_status: providerErrorCodes?.error_status ?? null, error_reason: providerErrorCodes?.error_reason ?? null,
           }));
-          providerFailureIsRetryable = isRetryableProviderStatus(result.status);
+          // A spend-cap refusal (Claude) can never succeed on retry: stop now — no extra charged attempt, no other provider.
+          providerFailureIsRetryable = result.stopRetrying ? false : isRetryableProviderStatus(result.status);
           failureReason = result.status >= 500 ? 'provider_http_5xx' : 'provider_http_4xx';
         } else {
           // #1258 (PM 6203482045): a received answer whose body is malformed or truncated is NOT a transport failure — its
@@ -1138,8 +1185,8 @@ export async function handler(
             if ('suggestions' in classified) suggestions = classified.suggestions;
             else failureReason = classified.reason;
             if (suggestions && (!observedProviderModel
-              || (useReadinessModel && !expectedModelVersions?.includes(observedProviderModel)))) {
-              if (liveReadiness) suggestions = null;
+              || (expectedModelVersions !== undefined && !expectedModelVersions.includes(observedProviderModel)))) {
+              if (liveReadiness || pinned) suggestions = null;
               failureReason = 'missing_model_version';
             }
           }
@@ -1161,6 +1208,16 @@ export async function handler(
       } finally {
         const attemptMs = Math.max(0, performance.now() - providerStartedAt);
         providerDurationMs += attemptMs;
+        if (spendAttemptId && selection.metered) {
+          // What this attempt actually cost, or `unsettled` (its reservation keeps counting) when usage is unknown. Never changes
+          // the response. A thrown attempt (timeout, transport, cancellation) has no usage.
+          const cause = metering?.cause ?? (callerSignal.aborted ? 'cancelled' : failureReason === 'provider_timeout' ? 'timeout' : 'transport');
+          const usage = metering?.usage ?? null;
+          const settled = await settleSpend(createServiceRoleSupabase() as never, {
+            attemptId: spendAttemptId, providerRequestId, cause, usage, costNano: usage ? selection.metered.costNano(usage) : null,
+          });
+          console.info('AI_COACHING_SPEND_SETTLE', JSON.stringify({ attempt: providerAttempt, outcome: settled, cause }));
+        }
         providerAttemptLog.push({
           reason: failureReason ?? (suggestions ? 'none' : 'invalid_shape'),
           status: providerStatus,
@@ -1247,8 +1304,12 @@ export async function handler(
     // Live J3.b run 46097290741: the matcher cannot know a Focus point was missed, so a FRESH Focus answer that claims an
     // omission never reaches the save or the caller. Only the offending phrase is replaced; no provider attempt is added
     // (a schema-valid 200 is answered, not re-asked). Stored pairs are never rewritten on read. Content-free record only.
+    preGuardPair = evidencePair(suggestions);
+    preGuardSha256 = await pairSha256(preGuardPair);
+    guardDecision = guardDecisionFor(focusContext?.kind === 'focus', 0);
     if (focusContext?.kind === 'focus') {
       const guarded = guardFocusOmission(suggestions, focusContext.points);
+      guardDecision = guardDecisionFor(true, guarded.replaced.length);
       if (guarded.replaced.length > 0) {
         suggestions = guarded.suggestions;
         console.info('AI_COACHING_FOCUS_OMISSION_GUARD', JSON.stringify({
@@ -1282,6 +1343,17 @@ export async function handler(
     }
     if (persistEntitlement?.can_start !== true || persistEntitlement?.is_pro !== true) {
       return finish({ error: 'Trial has ended' }, 403);
+    }
+    // PR 2: the model's own pair, for an authorized synthetic run's own take only (service role, run-bound, short-lived).
+    // Review of #2015: written BEFORE the save, so a provider answer that then fails to save still leaves its evidence.
+    // Bounded and caught: it can never change this response.
+    const evidenceRun = evidenceRunFor(userData?.user);
+    if (evidenceRun && preGuardPair && preGuardSha256 && guardDecision && observedProviderModel) {
+      const outcome = await recordReviewEvidence(createServiceRoleSupabase() as never, {
+        sessionId, userId, requestId: diagnosticRequestId, attemptId: diagnosticAttemptId, runId: evidenceRun, provider: selection.providerId,
+        model: observedProviderModel, guardDecision, preGuard: preGuardPair, preGuardSha256,
+      }, req.signal);
+      console.info('AI_COACHING_REVIEW_EVIDENCE', JSON.stringify({ outcome }));
     }
     // Persist the coaching value and its provider/quota authority in one service-role transaction.
     // The browser's authenticated client cannot execute this RPC or write the receipt table.

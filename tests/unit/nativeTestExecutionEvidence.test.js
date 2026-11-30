@@ -445,12 +445,14 @@ test('reviewed coaching source admits exactly its pinned inputs (handler, provid
     const admitted=validateSyntheticSource(f.dir,entry);
 
     assert.equal(admitted.id,'coaching-focus-omission-guard');
-    assert.equal(Object.keys(admitted.files).length,26);
+    // Claude adapter (PO 2026-11-29): + providers/claude.ts, claudeDecode.ts, claudeModels.ts and providerSpend.ts.
+    assert.equal(Object.keys(admitted.files).length,31);
     assert.deepEqual(nativeDenoPolicy(entry).environment.names,['GEMINI_API_KEY']);
     assert.equal(nativeDenoPolicy(entry).network,'denied');
     for(const added of ['evaluation/prompt.ts','evaluation/transcripts.json','evaluation/evaluator.ts','practicePrivacy.ts',
       'modelReadback.ts','modelReadiness.ts','modelReadinessStore.ts','providers/geminiQuota.ts','providers/geminiDecode.ts',
-      'providers/geminiModels.ts','__golden__/coaching-wire.json','focusOmissionGuard.ts'])
+      'providers/geminiModels.ts','__golden__/coaching-wire.json','reviewEvidence.ts','focusOmissionGuard.ts',
+      'providers/claude.ts','providers/claudeDecode.ts','providers/claudeModels.ts','providerSpend.ts'])
       assert.ok(files.includes(`backend/supabase/functions/get-ai-suggestions/${added}`),added);
     assert.deepEqual(Object.keys(admitted.files).sort(),files.sort());
     for(const file of files) {

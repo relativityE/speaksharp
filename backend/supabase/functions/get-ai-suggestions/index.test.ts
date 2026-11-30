@@ -41,6 +41,8 @@ const suggestionB = {
 } as const;
 
 interface MockOptions {
+  /** PO 2026-11-29: the `coaching_model_pin` read result (default: no row). */
+  pin?: { data: unknown; error: unknown };
   profile?: 'pro' | 'free' | 'unauthenticated';
   /** Overrides the profile read's error, e.g. a lost table privilege (42501) or a forged-token rejection. */
   profileError?: unknown;
@@ -336,10 +338,13 @@ function mockSupabase(options: MockOptions = {}) {
           if (table === 'objective_brief') return { data: f?.brief ?? null, error: null };
           if (table === 'objective_brief_point') return { data: f?.points ?? [], error: f?.pointsError ?? null };
           if (table === 'objective_evidence') return { data: f?.evidence ?? [], error: null };
+          // PO 2026-11-29: the serving pin. Absent by default (no row): the reviewed default serves, exactly as before.
+          if (table === 'coaching_model_pin') return options.pin ?? { data: null, error: null };
           return { data: null, error: null };
         };
         const query: Record<string, unknown> = {
           eq: (_column: string, _value: unknown) => query,
+          abortSignal: () => query,
           order: () => query,
           limit: () => query,
           maybeSingle: () => Promise.resolve(focusResult()),
@@ -2924,7 +2929,7 @@ Deno.test('LLM evaluator parity: the handler sends exactly the evaluator prompt 
             }, error: null }
               : { data: null, error: null };
           const query: Record<string, unknown> = {
-            eq: () => query, order: () => query, limit: () => query,
+            eq: () => query, abortSignal: () => query, order: () => query, limit: () => query,
             single: () => Promise.resolve(result()), maybeSingle: () => Promise.resolve(result()),
             then: (resolve: (v: unknown) => unknown, reject: (r: unknown) => unknown) => Promise.resolve(result()).then(resolve, reject),
           };
@@ -3320,14 +3325,43 @@ async function coachingWireScenarios() {
   return out;
 }
 Deno.test('adapter refactor: coaching wire, telemetry and persistence are byte-identical to the pre-refactor golden', async () => {
+  // The quota day is read by the handler during the scenarios; bound it by the UTC dates read just before and just after,
+  // so a run that crosses 00:00 UTC still accepts exactly the dates the handler could have read.
+  const utcDay = () => new Date().toISOString().slice(0, 10);
+  const dayBefore = utcDay();
   const actual = JSON.parse(JSON.stringify(await coachingWireScenarios()));
+  const dayAfter = utcDay();
   // Regenerate only deliberately, from reviewed pre-change code: deno test --allow-all index.test.ts -- --write-golden
   if (Deno.args.includes('--write-golden')) {
     await Deno.writeTextFile(new URL('./__golden__/coaching-wire.json', import.meta.url), `${JSON.stringify(actual, null, 2)}\n`);
     return;
   }
   const golden = JSON.parse(JSON.stringify(goldenCoachingWire));
-  assertEquals(actual, golden);
+  // The quota day is the request's own UTC date, not a recorded constant: the golden was captured on 2026-11-29 and a
+  // literal comparison failed every run after midnight UTC. Prove each recorded date is the run's UTC date (bounded above),
+  // then compare the rest byte-for-byte against the golden's recorded value. Every other field stays exact.
+  const runDays = new Set([dayBefore, dayAfter]);
+  let dated = 0;
+  const pinQuotaDate = (value: unknown, recorded: unknown): unknown => {
+    if (Array.isArray(value)) return value.map((item, i) => pinQuotaDate(item, Array.isArray(recorded) ? recorded[i] : undefined));
+    if (!value || typeof value !== 'object') return value;
+    return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([key, item]) => {
+      const was = recorded && typeof recorded === 'object' ? (recorded as Record<string, unknown>)[key] : undefined;
+      if (key !== 'p_quota_utc_date') return [key, pinQuotaDate(item, was)];
+      // Only the run's own UTC date may stand in for the recorded one; anything else stays as observed and fails the compare.
+      if (typeof item !== 'string' || !runDays.has(item) || typeof was !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(was)) return [key, item];
+      dated += 1;
+      return [key, was];
+    }));
+  };
+  assertEquals(pinQuotaDate(actual, golden), golden);
+  assertEquals(dated, 4);
+  // Negative control: a date that is not today is never substituted, so it still differs from the golden.
+  const stale = structuredClone(actual) as Record<string, { authorityArgs: Record<string, unknown> | null }>;
+  const withDate = Object.values(stale).find((row) => row?.authorityArgs?.p_quota_utc_date)!;
+  withDate.authorityArgs!.p_quota_utc_date = '1999-01-01';
+  dated = 0;
+  assertNotEquals(pinQuotaDate(stale, golden), golden);
   // Negative control: one changed body byte, or the key moved from the query to a header, is a different wire.
   const scenario = (golden as Record<string, { wire: Array<{ url: string; body: string | null; headers: Array<[string, string]> }> }>).open_mic_ok;
   const mutated = structuredClone(scenario);
@@ -3377,4 +3411,287 @@ Deno.test('adapter refactor: one provider and model per coaching request — eve
     assertEquals((await handler(request(), mock.create, () => ({ ...base, from }), () => true)).status, 200);
     assertEquals(new URL(wireLog[before].url).pathname, '/v1beta/models/gemini-3.5-flash:generateContent', 'the NEXT request uses the new selection');
   }
+});
+
+Deno.test('PR 2 review evidence: an authorized synthetic run records the model\'s own pair; nobody else does; it never changes the answer', async (t) => {
+  const OMISSION = JSON.stringify({ version: 'gemini_coaching_v1', what_worked: 'Naming scattered tools first made the problem concrete.',
+    what_to_try_next: 'You never mentioned the pilot plan; open with it next time.' });
+  const sha = async (pair: { what_worked: string; what_to_try_next: string }) => [...new Uint8Array(await crypto.subtle.digest('SHA-256',
+    new TextEncoder().encode(JSON.stringify({ what_worked: pair.what_worked, what_to_try_next: pair.what_to_try_next }))))]
+    .map((b) => b.toString(16).padStart(2, '0')).join('');
+  const run = async (meta: Record<string, unknown> | undefined, store: 'ok' | 'error' | 'throw' | 'hang', focus = true, persistFails = false, extra: Record<string, unknown> = {}) => {
+    resetProvider();
+    geminiText = OMISSION;
+    const mock = mockSupabase(focus ? { session: focusSession(), focus: GOLDEN_FOCUS } : { session: savedSession() });
+    const inserts: Array<Record<string, unknown>> = [];
+    const calls: string[] = [];
+    const withMeta = (c: ReturnType<ReturnType<typeof mockSupabase>['create']>) => ({ ...c,
+      auth: { ...c.auth, getUser: () => Promise.resolve({ data: { user: { id: 'pro-user', ...(meta ? { app_metadata: meta } : {}) } }, error: null }) } });
+    const service = () => {
+      const c = mock.create();
+      const settle = (v: { error: unknown }) => ({ abortSignal: (s: AbortSignal) => store === 'hang'
+        ? new Promise<{ error: unknown }>((_, reject) => s.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError'))))
+        : store === 'throw' ? Promise.reject(new Error('network')) : Promise.resolve(v) });
+      return { ...c,
+        rpc: (name: string, args?: Record<string, unknown>) => {
+          if (name === 'purge_expired_coaching_review_evidence_v1') { calls.push('purge'); return settle({ error: null }); }
+          if (persistFails && name === 'persist_account_coaching_with_consent_v1') { calls.push('persist'); return Promise.resolve({ data: null, error: { code: '08006' } }); }
+          if (name === 'persist_account_coaching_with_consent_v1') calls.push('persist');
+          return c.rpc(name, args);
+        },
+        from: (table: string) => table === 'coaching_review_evidence'
+          ? { insert: (row: Record<string, unknown>) => { calls.push('insert'); inserts.push(row); return settle({ error: store === 'error' ? { code: '42501' } : null }); } }
+          : c.from(table) };
+    };
+    const logged: string[] = [];
+    const info = console.info;
+    console.info = (...args: unknown[]) => { logged.push(args.map(String).join(' ')); };
+    try {
+      const res = await handler(request({ sessionId: 'session-a', product: focus ? 'focus_points' : 'open_mic', accepted_coaching_versions: CAPABLE_CLIENT, ...extra }),
+        (() => withMeta(mock.create())) as never, service as never);
+      return { status: res.status, body: await res.json(), inserts, calls, logged, persisted: (mock.state.updated as { ai_suggestions?: Record<string, string> })?.ai_suggestions };
+    } finally { console.info = info; }
+  };
+  const authorized = { canary: true, rwt_evidence_run: '46282594793-1' };
+  const original = JSON.parse(OMISSION) as { what_worked: string; what_to_try_next: string };
+
+  await t.step('authorized run: the guard-rewritten original is recorded, bound to owner, take, request and run', async () => {
+    const r = await run(authorized, 'ok');
+    assertEquals(r.status, 200);
+    assertEquals(r.calls, ['purge', 'insert', 'persist'], 'expired rows are purged, then the evidence is written, then the answer is saved');
+    assertEquals(r.inserts.length, 1);
+    const row = r.inserts[0];
+    assertEquals([row.user_id, row.session_id, row.run_id, row.provider, row.guard_decision],
+      ['pro-user', 'session-a', '46282594793-1', 'google_gemini', 'replaced_omission_claim']);
+    assertEquals(row.pre_guard, { what_worked: original.what_worked, what_to_try_next: original.what_to_try_next });
+    assertEquals(row.pre_guard_sha256, await sha(original));
+    assertEquals(row.request_id, r.body.diagnostics.request_id);
+    assertEquals(row.attempt_id, r.body.diagnostics.attempt_id);
+    // Diagnostics: decision + digest of the ORIGINAL; the saved/returned pair is the guarded one, so its digest differs.
+    assertEquals([r.body.diagnostics.guard_decision, r.body.diagnostics.pre_guard_sha256], ['replaced_omission_claim', await sha(original)]);
+    assertNotEquals(await sha(r.persisted as never), await sha(original));
+    // The text itself never reaches the response.
+    assertEquals(JSON.stringify(r.body).includes('You never mentioned the pilot plan'), false);
+    assertEquals(r.logged.filter((l) => l.startsWith('AI_COACHING_REVIEW_EVIDENCE')), ['AI_COACHING_REVIEW_EVIDENCE {"outcome":"written"}']);
+  });
+
+  await t.step('controls: an ordinary account, a canary claim without a run, or a malformed run records nothing', async () => {
+    for (const meta of [undefined, { canary: true }, { rwt_evidence_run: '46282594793-1' }, { canary: true, rwt_evidence_run: 'run A' }, { canary: 'true', rwt_evidence_run: '46282594793-1' }]) {
+      const r = await run(meta, 'ok');
+      assertEquals([r.status, r.inserts.length, r.calls.filter((c) => c !== 'persist').length], [200, 0, 0], JSON.stringify(meta ?? null));
+      assertEquals(r.body.diagnostics.guard_decision, 'replaced_omission_claim', 'the content-free decision is still reported');
+    }
+  });
+
+  await t.step('a failing, throwing or stalled evidence store never changes the coaching answer', async () => {
+    const baseline = await run(undefined, 'ok');
+    for (const store of ['error', 'throw', 'hang'] as const) {
+      const r = await run(authorized, store);
+      assertEquals([r.status, r.body.suggestions], [baseline.status, baseline.body.suggestions], store);
+      assertEquals(r.persisted, baseline.persisted, store);
+      const outcome = store === 'hang' ? 'timeout' : 'failed';
+      assertEquals(r.logged.filter((l) => l.startsWith('AI_COACHING_REVIEW_EVIDENCE')), [`AI_COACHING_REVIEW_EVIDENCE {"outcome":"${outcome}"}`], store);
+    }
+  });
+
+  await t.step('review of #2015: a provider answer that then FAILS to save still leaves its evidence; the diagnostic says it answered', async () => {
+    const r = await run(authorized, 'ok', true, true);
+    assertEquals(r.status, 503);
+    assertEquals(r.calls, ['purge', 'insert', 'persist'], 'the evidence is written before the save');
+    assertEquals(r.inserts[0]?.pre_guard, { what_worked: original.what_worked, what_to_try_next: original.what_to_try_next });
+    assertEquals([r.body.diagnostics.reason, r.body.diagnostics.pre_guard_sha256], ['persist_failed', await sha(original)]);
+    // Control: no provider answer at all (503 from the provider) — no digest, no evidence.
+    resetProvider();
+    fetchStatusQueue = [503, 503, 503];
+    providerErrorBody = JSON.stringify({ error: { status: 'UNAVAILABLE' } });
+    const mock = mockSupabase({ session: focusSession(), focus: GOLDEN_FOCUS });
+    const res = await handler(request({ sessionId: 'session-a', product: 'focus_points', accepted_coaching_versions: CAPABLE_CLIENT }), mock.create);
+    const body = await res.json();
+    assertEquals([res.status, body.diagnostics.pre_guard_sha256, body.diagnostics.guard_decision], [502, null, null]);
+  });
+
+  await t.step('review of #2015 (Codex P2): a save retry keeps the request id with a new attempt id; each answer is bound to its attempt', async () => {
+    const requestId = '11111111-1111-4111-8111-111111111111';
+    const first = await run(authorized, 'ok', true, true,
+      { diagnostic_request_id: requestId, diagnostic_attempt_id: '22222222-2222-4222-8222-222222222222', client_attempt: 1 });
+    const retry = await run(authorized, 'ok', true, false,
+      { diagnostic_request_id: requestId, diagnostic_attempt_id: '33333333-3333-4333-8333-333333333333', client_attempt: 2 });
+    assertEquals([first.status, retry.status], [503, 200]);
+    assertEquals([first.inserts[0]?.request_id, first.inserts[0]?.attempt_id], [requestId, '22222222-2222-4222-8222-222222222222']);
+    assertEquals([retry.inserts[0]?.request_id, retry.inserts[0]?.attempt_id], [requestId, '33333333-3333-4333-8333-333333333333']);
+    // The retry's diagnostic names ITS attempt, so the reviewer reads the answer that was actually saved and shown.
+    assertEquals(retry.body.diagnostics.attempt_id, '33333333-3333-4333-8333-333333333333');
+  });
+
+  await t.step('Open Mic: the guard does not apply; the decision says so and the original is the shown pair', async () => {
+    const r = await run(authorized, 'ok', false);
+    assertEquals(r.status, 200);
+    assertEquals(r.body.diagnostics.guard_decision, 'not_applicable');
+    assertEquals(r.inserts[0]?.guard_decision, 'not_applicable');
+    assertEquals(r.body.diagnostics.pre_guard_sha256, await sha(r.persisted as never));
+  });
+});
+
+Deno.test('PO 2026-11-29 Claude: pin beats automatic selection, every attempt is reserved first, failures fail closed, never Gemini', async (t) => {
+  const ANTHROPIC_KEY = 'anthropic-test-key';
+  const GRANT = '7a1c2e3d-4b5f-4a6b-8c7d-9e0f1a2b3c4d';
+  // Sam on #2018: only an owner whose server-issued claim names an authorized run AND its grant reaches the pin.
+  const AUTHORIZED = { canary: true, rwt_evidence_run: '46282594793-1', rwt_claude_grant: GRANT, rwt_claude_journey: 'J3.b' };
+  const CLAUDE_ANSWER = JSON.stringify({ version: 'gemini_coaching_v1', what_worked: 'Opening with the risk made the decision concrete.',
+    what_to_try_next: 'Name the weekend owner before you close.' });
+  type Scripted = { status: number; body?: unknown; requestId?: string; retryAfter?: string };
+  const run = async (opts: {
+    pin?: { data: unknown; error: unknown }; script?: Scripted[]; reserve?: Array<{ data: unknown; error: unknown }>;
+    key?: string | null; session?: Record<string, unknown>; focus?: boolean; authorityReadback?: Record<string, unknown>[]; meta?: Record<string, unknown> | null;
+  }) => {
+    resetProvider();
+    const script = [...(opts.script ?? [{ status: 200 }])];
+    const reserveScript = [...(opts.reserve ?? [])];
+    const anthropic: Array<{ url: string; headers: Record<string, string>; body: Record<string, unknown> }> = [];
+    const reserves: Array<Record<string, unknown>> = [];
+    const settles: Array<Record<string, unknown>> = [];
+    const order: string[] = [];
+    const savedFetch = globalThis.fetch;
+    // The Anthropic key is injected through the handler's secret reader (the native runner admits only the Gemini variable).
+    const providerKey = (name: string) => name === 'ANTHROPIC_API_KEY' ? (opts.key === null ? undefined : opts.key ?? ANTHROPIC_KEY)
+      : name === 'GEMINI_API_KEY' ? Deno.env.get('GEMINI_API_KEY') : undefined;
+    globalThis.fetch = async (url, init) => {
+      const u = url.toString();
+      if (new URL(u).origin !== 'https://api.anthropic.com') return savedFetch(url, init);
+      order.push('send');
+      anthropic.push({ url: u, headers: Object.fromEntries(new Headers((init as RequestInit).headers).entries()), body: JSON.parse(String((init as RequestInit).body)) });
+      const step = script.length > 1 ? script.shift()! : script[0];
+      const headers = { 'request-id': step.requestId ?? `req_${anthropic.length}`, ...(step.retryAfter ? { 'retry-after': step.retryAfter } : {}) };
+      if (step.status !== 200) return new Response(JSON.stringify(step.body ?? { type: 'error', error: { type: 'api_error', message: 'x' } }), { status: step.status, headers });
+      return Response.json(step.body ?? { model: 'claude-haiku-5-5', stop_reason: 'end_turn',
+        content: [{ type: 'thinking', thinking: '', signature: 's' }, { type: 'text', text: CLAUDE_ANSWER }],
+        usage: { input_tokens: 1500, output_tokens: 400, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } }, { headers });
+    };
+    const mock = mockSupabase({ session: (opts.session ?? (opts.focus ? focusSession() : savedSession())) as MockOptions['session'], ...(opts.focus ? { focus: GOLDEN_FOCUS } : {}),
+      pin: opts.pin ?? { data: { provider: 'anthropic_claude', model: 'claude-haiku-5-5' }, error: null },
+      ...(opts.authorityReadback ? { authorityReadback: opts.authorityReadback } : {}) });
+    const meta = opts.meta === undefined ? AUTHORIZED : opts.meta;
+    const userClient = () => { const c = mock.create();
+      return { ...c, auth: { ...c.auth, getUser: () => Promise.resolve({ data: { user: { id: 'pro-user', ...(meta ? { app_metadata: meta } : {}) } }, error: null }) } }; };
+    const pinReads = () => mock.state.fromTables.filter((t) => t === 'coaching_model_pin').length;
+    const service = () => {
+      const c = mock.create();
+      return { ...c, rpc: (name: string, args?: Record<string, unknown>) => {
+        if (name === 'reserve_provider_spend_v1') {
+          order.push('reserve'); reserves.push(args ?? {});
+          const next = reserveScript.length > 0 ? reserveScript.shift()! : { data: { reserved: true }, error: null };
+          return { abortSignal: () => Promise.resolve(next) };
+        }
+        if (name === 'settle_provider_spend_v1') { order.push('settle'); settles.push(args ?? {}); return { abortSignal: () => Promise.resolve({ data: true, error: null }) }; }
+        return c.rpc(name, args);
+      } };
+    };
+    try {
+      const res = await handler(request({ sessionId: 'session-a', product: opts.focus ? 'focus_points' : 'open_mic', accepted_coaching_versions: CAPABLE_CLIENT }),
+        userClient as never, service as never, undefined, { readbackKey: () => undefined, providerKey });
+      return { status: res.status, body: await res.json(), anthropic, reserves, settles, order, geminiCalls: fetchCount, mock, pinReads: pinReads() };
+    } finally {
+      globalThis.fetch = savedFetch;
+    }
+  };
+
+  await t.step('pinned Haiku: one reserved attempt to Anthropic (key in a header only), settled with request id and usage, saved as Claude', async () => {
+    const r = await run({});
+    assertEquals(r.status, 200);
+    assertEquals([r.anthropic.length, r.geminiCalls], [1, 0]);
+    const [sent] = r.anthropic;
+    assertEquals(sent.url, 'https://api.anthropic.com/v1/messages');
+    assertEquals([sent.headers['x-api-key'], sent.headers['anthropic-version'], sent.url.includes(ANTHROPIC_KEY)], [ANTHROPIC_KEY, '2026-10-21', false]);
+    assertEquals([sent.body.model, sent.body.max_tokens, (sent.body.output_config as { effort: string }).effort], ['claude-haiku-5-5', 2048, 'low']);
+    assertEquals('temperature' in sent.body, false);
+    assertEquals(r.order, ['reserve', 'send', 'settle'], 'reserved BEFORE the request is sent');
+    assertEquals([r.reserves[0].p_provider, r.reserves[0].p_model, r.reserves[0].p_request_id], ['anthropic_claude', 'claude-haiku-5-5', r.body.diagnostics.request_id]);
+    assertEquals([r.reserves[0].p_grant_id, r.reserves[0].p_run_id, r.reserves[0].p_journey, r.reserves[0].p_user_id], [GRANT, '46282594793-1', 'J3.b', 'pro-user'], 'bound to the claimed grant, run, journey slot and owner');
+    assertEquals(r.settles[0].p_attempt_id, r.reserves[0].p_attempt_id);
+    assertEquals([r.settles[0].p_provider_request_id, r.settles[0].p_cause, r.settles[0].p_input_tokens, r.settles[0].p_output_tokens],
+      ['req_1', 'answered', 1500, 400]);
+    // Haiku 5.5: 1500 x 100 + 400 x 500 nano-USD.
+    assertEquals(r.settles[0].p_settled_nano_usd, 350_000);
+    assertEquals([r.body.diagnostics.provider, r.body.diagnostics.observed_model, r.body.diagnostics.source], ['anthropic_claude', 'claude-haiku-5-5', 'fresh']);
+    const authority = r.mock.state.authorityArgs as Record<string, unknown>;
+    assertEquals([authority.p_provider, authority.p_model], ['anthropic_claude', 'claude-haiku-5-5']);
+  });
+
+  await t.step('fail closed: an unreadable pin, a missing key, or a refused/unverifiable reservation sends NOTHING to anyone', async () => {
+    const unreadable = await run({ pin: { data: null, error: { code: '57014' } } });
+    assertEquals([unreadable.status, unreadable.body.diagnostics.reason, unreadable.anthropic.length, unreadable.geminiCalls, unreadable.reserves.length], [503, 'service_configuration', 0, 0, 0]);
+    const noKey = await run({ key: null });
+    assertEquals([noKey.status, noKey.anthropic.length, noKey.geminiCalls, noKey.reserves.length], [503, 0, 0, 0]);
+    const noGrant = await run({ reserve: [{ data: { reserved: false, reason: 'no_grant' }, error: null }] });
+    assertEquals([noGrant.status, noGrant.body.diagnostics.reason, noGrant.anthropic.length, noGrant.geminiCalls], [429, 'quota_exceeded', 0, 0]);
+    const exhausted = await run({ reserve: [{ data: { reserved: false, reason: 'exhausted' }, error: null }] });
+    assertEquals([exhausted.status, exhausted.anthropic.length], [429, 0]);
+    const counterDown = await run({ reserve: [{ data: null, error: { code: '08006' } }] });
+    assertEquals([counterDown.status, counterDown.body.diagnostics.reason, counterDown.anthropic.length, counterDown.geminiCalls], [503, 'quota_unavailable', 0, 0]);
+    // Control: no pin row → the reviewed default (Gemini) serves exactly as before, unmetered.
+    const unpinned = await run({ pin: { data: null, error: null } });
+    assertEquals([unpinned.status, unpinned.anthropic.length, unpinned.geminiCalls, unpinned.reserves.length, unpinned.body.diagnostics.provider], [200, 0, 1, 0, 'google_gemini']);
+    // A pin table not yet installed is "no pin" (no pin can exist without it).
+    const noTable = await run({ pin: { data: null, error: { code: '42P01' } } });
+    assertEquals([noTable.status, noTable.geminiCalls, noTable.anthropic.length], [200, 1, 0]);
+  });
+
+  await t.step('Sam on #2018: ordinary traffic never reads the pin, never reaches Claude and never reserves — even with a pin set', async () => {
+    for (const meta of [null, { canary: true }, { canary: true, rwt_evidence_run: '46282594793-1' },
+      { canary: false, rwt_evidence_run: '46282594793-1', rwt_claude_grant: GRANT }, { canary: true, rwt_evidence_run: '46282594793-1', rwt_claude_grant: 'not-a-uuid' },
+      { canary: true, rwt_evidence_run: 'not a run', rwt_claude_grant: GRANT, rwt_claude_journey: 'J3.b' },
+      // Sam on #2018 5ab49cf4: a grant claim without a verified journey slot (or an unknown one) never reaches Claude.
+      { canary: true, rwt_evidence_run: '46282594793-1', rwt_claude_grant: GRANT },
+      { canary: true, rwt_evidence_run: '46282594793-1', rwt_claude_grant: GRANT, rwt_claude_journey: 'J3.a' }]) {
+      const r = await run({ meta });
+      assertEquals([r.status, r.anthropic.length, r.reserves.length, r.pinReads, r.geminiCalls, r.body.diagnostics.provider],
+        [200, 0, 0, 0, 1, 'google_gemini'], JSON.stringify(meta));
+    }
+    // Control: the authorized claim reads the pin and serves Claude.
+    const authorized = await run({});
+    assertEquals([authorized.pinReads, authorized.anthropic.length, authorized.geminiCalls], [1, 1, 0]);
+    // Every refusal the grant can give (wrong model, unauthorized run, replayed attempt) sends nothing.
+    for (const reason of ['wrong_model', 'run_not_authorized', 'already_reserved']) {
+      const refused = await run({ reserve: [{ data: { reserved: false, reason }, error: null }] });
+      assertEquals([refused.status, refused.anthropic.length, refused.geminiCalls], [429, 0, 0], reason);
+    }
+  });
+
+  await t.step('a spend-cap 429 stops at once: one attempt, no retry, no Gemini; the evidence says spend_cap', async () => {
+    const r = await run({ script: [{ status: 429, body: { type: 'error', error: { type: 'rate_limit_error', message: 'x', details: { error_code: 'enforced_spend_limit_reached' } } } }] });
+    assertEquals([r.status, r.anthropic.length, r.reserves.length, r.geminiCalls], [502, 1, 1, 0]);
+    assertEquals([r.settles[0].p_cause, r.settles[0].p_input_tokens], ['spend_cap', null], 'no usage on an error: the attempt stays unsettled at its reservation');
+    // Control: an ordinary rate limit IS retried — on Claude, each retry reserved first.
+    const rate = await run({ script: [{ status: 429, body: { type: 'error', error: { type: 'rate_limit_error', message: 'x' } } }, { status: 200 }] });
+    assertEquals([rate.status, rate.anthropic.length, rate.reserves.length, rate.geminiCalls], [200, 2, 2, 0]);
+    assertEquals(rate.order, ['reserve', 'send', 'settle', 'reserve', 'send', 'settle']);
+    assertEquals(rate.settles.map((s) => s.p_cause), ['rate_limit', 'answered']);
+    assertNotEquals(rate.reserves[0].p_attempt_id, rate.reserves[1].p_attempt_id);
+  });
+
+  await t.step('retries stay on Claude: 529 overload x3 ends as a Claude failure, never a Gemini answer', async () => {
+    const r = await run({ script: [{ status: 529, body: { type: 'error', error: { type: 'overloaded_error', message: 'x' } } }] });
+    assertEquals([r.status, r.anthropic.length, r.geminiCalls], [502, 3, 0]);
+    assertEquals(r.settles.map((s) => s.p_cause), ['overloaded', 'overloaded', 'overloaded']);
+    assertEquals([r.body.diagnostics.provider_error_status, r.body.diagnostics.provider], ['UNAVAILABLE', 'anthropic_claude']);
+    // Sam: the normalized code never rewrites the real status — the evidence says 529, not 503 (no scoring change).
+    assertEquals([r.body.diagnostics.provider_status, r.body.diagnostics.reason], [529, 'provider_http_5xx']);
+  });
+
+  await t.step('the answer must report the PINNED model: any other model is refused and nothing is saved', async () => {
+    const r = await run({ script: [{ status: 200, body: { model: 'claude-sonnet-5-5', stop_reason: 'end_turn', content: [{ type: 'text', text: CLAUDE_ANSWER }],
+      usage: { input_tokens: 10, output_tokens: 10 } } }] });
+    assertEquals([r.status, r.body.diagnostics.reason, r.mock.state.updated], [502, 'missing_model_version', null]);
+  });
+
+  await t.step('a previously cached Gemini pair replays as Gemini (no Claude call, no reservation); a regenerated take is fresh Claude', async () => {
+    const cached = await run({ session: savedSession({ ai_suggestions: suggestionA }), authorityReadback: [] });
+    assertEquals([cached.status, cached.anthropic.length, cached.reserves.length, cached.body.diagnostics.source], [200, 0, 0, 'cache']);
+    assertNotEquals(cached.body.diagnostics.provider, 'anthropic_claude');
+    // A Focus take holding a legacy generic Gemini pair is regenerated: that answer is a fresh Claude answer, saved as Claude.
+    const regenerated = await run({ focus: true, session: focusSession({ ai_suggestions: suggestionA }) });
+    assertEquals([regenerated.status, regenerated.anthropic.length, regenerated.body.diagnostics.source, regenerated.body.diagnostics.provider],
+      [200, 1, 'fresh', 'anthropic_claude']);
+    assertEquals((regenerated.mock.state.authorityArgs as Record<string, unknown>).p_provider, 'anthropic_claude');
+  });
 });
