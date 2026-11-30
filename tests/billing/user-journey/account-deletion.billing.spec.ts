@@ -184,7 +184,7 @@ async function confirmAndComplete(page: Page, uid: string) {
 }
 
 /** Tests only. The stack is loopback and the account UUID was minted by this run. No production clock or job is touched. */
-function expireDisposableReplay(uid: string) {
+function expireDisposableReplay(uid: string, email: string): RetainedData {
     if (!/^[a-f0-9-]{36}$/i.test(uid)) throw new Error('disposable replay requires its own account UUID');
     const sql = `BEGIN;
         UPDATE public.account_completion_status_capabilities SET expires_at=clock_timestamp()-interval '1 second'
@@ -195,6 +195,7 @@ function expireDisposableReplay(uid: string) {
         { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000 }).trim().split('\n');
     if (result.length !== 2 || result[0] !== 'fixture_expired' || !/^\d+$/.test(result[1]) || Number(result[1]) < 1)
         throw new Error('disposable replay was not aged and purged');
+    return readRetainedData(uid, email);
 }
 
 async function runLeg(leg: DeletionLeg, browser: import('@playwright/test').Browser) {
@@ -257,8 +258,7 @@ async function runLeg(leg: DeletionLeg, browser: import('@playwright/test').Brow
             oldAccess = await verifyExistingTab().catch(() => ({ readDenied: false, recordingDenied: false }));
         if (facts.authUser === 'absent' && facts.closurePhase === 'completed' && facts.terminal === 'deleted') {
             beforeReplayExpiry = facts.retainedData;
-            expireDisposableReplay(account.uid);
-            facts.retainedData = readRetainedData(account.uid, account.email);
+            facts.retainedData = expireDisposableReplay(account.uid, account.email);
         }
         // Only now: the fallback, recorded, never a pass.
         if (facts.authUser !== 'absent') {

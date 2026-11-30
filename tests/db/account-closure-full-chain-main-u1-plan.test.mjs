@@ -158,7 +158,7 @@ const REVIEW_EVIDENCE=Object.freeze({name:'20261129190000_coaching_review_eviden
 // Claude adapter (PO 2026-11-29): receipt provider widened + service-role pin/grant/spend tables: reviewed-unrelated inventory.
 const CLAUDE_PROVIDER=Object.freeze({name:'20261129230000_claude_provider.sql',version:'20261129230000',sha256:'2b74870c09a38bbc9235f4da37b1612d5da081815fb5ade813da47bb29a30f49'});
 const TERMINAL_EMAIL_MINIMIZATION=Object.freeze({name:'20261129233000_account_closure_terminal_email_minimization.sql',
-  version:'20261129233000',sha256:'b447fd0f05bf10adb68eb70182d9395e5aeab38469b3f522c3d624accbfea533'});
+  version:'20261129233000',sha256:'cf795d22b37683b089d58a78269aab532d9d534fb2775d079ed6e4934e87c2dd'});
 const physical=repositoryPhysical.filter(row=>![WITHHELD.name,START_ABANDONMENT.name,REFUND.name,FEEDBACK_FENCE.name,PAYMENT_WALL.name,PRACTICE_PRIVACY.name,REPEAT_TIP.name,SAVE_JOURNAL_CLEANUP.name,COACHING_READINESS.name,COACHING_CHECKS.name,FOCUS_PARTIAL.name,COMPLETION_QUALIFICATION.name,REVIEW_EVIDENCE.name,CLAUDE_PROVIDER.name,TERMINAL_EMAIL_MINIMIZATION.name].includes(row.name));
 const main = physical.filter(row => ![U1.name, ANALYTICS.name, ...ACCOUNT.map(row=>row.name), FENCE.name, RETENTION.name, BILLING.name].includes(row.name));
 const receiving = [...main, U1].sort((a, b) => a.name.localeCompare(b.name, 'en'));

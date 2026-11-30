@@ -181,6 +181,25 @@ it('removes consumed coverage now and purges only expired, verified terminal rep
     expect(await sweep('closure_owner')).toBe(0);
 });
 
+it('purges eligible replay even when 100 older records are not verifiable', async () => {
+    const a = await pendingAccount();
+    const execution = await begin(a);
+    await effects(a, execution);
+    expect((await complete(a, execution))?.phase).toBe('completed');
+    await rows(
+        `INSERT INTO public.account_closure_attempts(user_id,request_id,phase,claimed_email,completed_trial_ref,updated_at)
+         SELECT gen_random_uuid(),gen_random_uuid(),'completed',NULL,gen_random_uuid(),clock_timestamp()-interval '2 hours'
+           FROM generate_series(1,100)`);
+    await rows("UPDATE public.account_completion_status_capabilities SET expires_at=clock_timestamp()-interval '1 second' WHERE user_id=$1", [a.user]);
+    const sweep = () => one('SELECT public.purge_expired_account_closure_replay_v1()', [], 'closure_owner');
+    const older = () => one("SELECT count(*)::int FROM public.account_closure_attempts WHERE updated_at < clock_timestamp()-interval '1 hour'");
+    expect(await older()).toBe(100);
+    expect(await sweep()).toBe(1);
+    expect(await one('SELECT count(*)::int FROM public.account_closure_attempts WHERE user_id=$1', [a.user])).toBe(0);
+    expect(await older()).toBe(100);
+    expect(await sweep()).toBe(0);
+});
+
 it('keeps the original protected recovery transition replayable without any stored journal email', async () => {
     const a = await pendingAccount();
     await one('SELECT preserve_account_trial_email($1)', [a.user], 'closure_owner');

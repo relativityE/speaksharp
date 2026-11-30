@@ -1188,7 +1188,7 @@ export const COMPLETION_QUALIFICATION_MIGRATION=Object.freeze({name:'20261128220
 // Account-closure terminal privacy: this exact migration is executed in its own disposable integration proof,
 // not in any of the historical replay profiles.
 const TERMINAL_EMAIL_MINIMIZATION=Object.freeze({name:'20261129233000_account_closure_terminal_email_minimization.sql',
-  version:'20261129233000',sha256:'b447fd0f05bf10adb68eb70182d9395e5aeab38469b3f522c3d624accbfea533'});
+  version:'20261129233000',sha256:'cf795d22b37683b089d58a78269aab532d9d534fb2775d079ed6e4934e87c2dd'});
 const COMMON_WITHHELD_MIGRATIONS=Object.freeze([
   PAYMENT_WALL_MIGRATION,
   ...REVIEWED_UNRELATED_MIGRATIONS,

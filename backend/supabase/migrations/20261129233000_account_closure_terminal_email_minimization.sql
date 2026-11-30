@@ -276,9 +276,13 @@ BEGIN
                         WHERE e.user_id=a.user_id AND (e.request_id<>a.request_id OR e.phase<>'completed'))
        AND NOT EXISTS (SELECT 1 FROM public.account_completion_qualification_grants g
                         WHERE g.user_id=a.user_id AND (g.request_id<>a.request_id OR g.ended_at IS NULL))
+       -- Exclude unverifiable records before filling the bounded deletion batch.
+       AND EXISTS (SELECT 1 FROM public.trial_entitlements t
+                    WHERE t.closure_receipt_ref=a.completed_trial_ref AND t.user_id IS NULL
+                      AND public.verify_account_closure_residue(a.user_id,t.email) IS TRUE)
      ORDER BY a.updated_at,a.user_id LIMIT 100 FOR UPDATE OF a SKIP LOCKED
   LOOP
-    -- No cleanup on an unverified identity or surviving account-managed work.
+    -- Recheck eligibility after claiming the row, before touching replay data.
     IF NOT EXISTS (
       SELECT 1 FROM public.trial_entitlements t
       WHERE t.closure_receipt_ref=candidate.completed_trial_ref AND t.user_id IS NULL
