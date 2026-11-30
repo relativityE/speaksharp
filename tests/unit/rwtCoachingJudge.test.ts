@@ -9,7 +9,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
     FOCUS_COACHING_HELPS_ROW, FOCUS_COACHING_OPEN_POINT_ROW, coachingReviewRecord, coachingRubricFor, discoverMeaningWorkerUrl,
-    focusCoachingJudgeRows, judgeFocusCoaching, judgeQuestions, meaningModelPins, phraseGrounding, scoreWithServedMeaningModel, unsupportedDetailCount, writeCoachingReview,
+    focusCoachingJudgeRows, judgeFocusCoaching, judgeQuestions, meaningModelPins, phraseGrounding, scoreWithServedMeaningModel, unsupportedDetailCount, orderedSignpostPraise, writeCoachingReview,
     OPEN_MIC_REVIEW_ROW, OPEN_MIC_REVIEW_RUBRICS, TRANSCRIPT_READ_MS, canonicalPairSha256, evidenceRunId, exchangeProvenance, readReviewEvidence, groundingQuestions, openMicAdvisoryRows, openMicReviewRubricFor, readTakeTranscript,
     type FocusCoachingJudgeInput, type NliQuestion, type NliScore,
 } from '../live/helpers/rwtCoachingJudge';
@@ -581,5 +581,54 @@ describe('review of #2015 (privacy): exact-text evidence only for a checksum-ver
         expect(journey.indexOf('request.coachingJudge.record(judgeInput);')).toBeLessThan(journey.indexOf("const review = await readReviewEvidence(admin as never, { userId: uid, sessionId, product: 'focus_points'"));
         expect(journey.indexOf('request.coachingJudge.record(failedInput);')).toBeGreaterThan(-1);
         expect(spec.indexOf("writeOpenMicReview(openMicReviewRubric, openMicReview, 'base');")).toBeLessThan(spec.indexOf("review: await readReviewEvidence(admin as never, { userId: capturedUid"));
+    });
+});
+
+describe('PO 2026-11-30 J3.b: praise for ordered signposts is grounded only by the transcript cues, in order', () => {
+    const SPOKEN = 'First, updates get lost across scattered tools. Second, a shared board assigns an owner and a deadline. We could pilot the board with one team.';
+    const PRAISE = 'Clear "First" and "Second" signposting made your structure easy to follow.';
+    it('the saved pair passes: both cited cues are spoken, in order, and signposting is commentary on that path', () => {
+        expect(orderedSignpostPraise(PRAISE, SPOKEN)).toBe(true);
+        expect(phraseGrounding(rubric, 'well', PRAISE, 0.01, SPOKEN)).toEqual({ verdict: 'PASS', reason: 'grounded' });
+        // Before this change the same pair failed at the topic-anchor check.
+        expect(unsupportedDetailCount(PRAISE, SPOKEN)).toBe(1);
+        expect(unsupportedDetailCount(PRAISE, SPOKEN, true)).toBe(0);
+    });
+    it('absent or reversed cues never take the path', () => {
+        const absent = 'First, updates get lost across scattered tools. Then a shared board assigns an owner and a deadline.';
+        const reversed = 'Second, a shared board assigns an owner. First, updates get lost across scattered tools.';
+        for (const transcript of [absent, reversed]) {
+            expect(orderedSignpostPraise(PRAISE, transcript)).toBe(false);
+            expect(phraseGrounding(rubric, 'well', PRAISE, 0.01, transcript)).toEqual({ verdict: 'FAIL', reason: 'not_about_this_speech' });
+        }
+        expect(orderedSignpostPraise(PRAISE, null)).toBe(false);
+        expect(phraseGrounding(rubric, 'well', PRAISE, null, null)).toEqual({ verdict: 'FAIL', reason: 'not_about_this_speech' });
+    });
+    it('review of #2023: a doubled transcript, reversed praise and prose ordinals never take the path', () => {
+        // A saved transcript can hold the speech twice; the cited run must be contiguous and ascending among spoken cues.
+        const doubled = `${SPOKEN} ${SPOKEN}`;
+        expect(phraseGrounding(rubric, 'well', PRAISE, 0.01, doubled)).toEqual({ verdict: 'PASS', reason: 'grounded' });
+        const swapped = 'Clear "Second" and "First" signposting made your structure easy to follow.';
+        expect(orderedSignpostPraise(swapped, doubled)).toBe(false);
+        expect(phraseGrounding(rubric, 'well', swapped, 0.01, doubled)).toEqual({ verdict: 'FAIL', reason: 'not_about_this_speech' });
+        const prose = 'The first team used a board. The second team reviewed updates.';
+        expect(orderedSignpostPraise(PRAISE, prose)).toBe(false);
+        // Spoken cues that are not back to back ("First … Third …") do not ground praise for "First and Second".
+        expect(orderedSignpostPraise(PRAISE, 'First, updates get lost. Third, pilot the board with one team.')).toBe(false);
+        // Review of #2023 at 18474de7: a sentence-initial ordinal that modifies a noun is prose, not a signpost.
+        expect(orderedSignpostPraise(PRAISE, 'First team used a board. Second team reviewed updates.')).toBe(false);
+        expect(phraseGrounding(rubric, 'well', PRAISE, 0.01, 'First team used a board. Second team reviewed updates.'))
+            .toEqual({ verdict: 'FAIL', reason: 'not_about_this_speech' });
+        expect(orderedSignpostPraise(PRAISE, 'First updates get lost. Second a shared board assigns an owner.')).toBe(false);
+        // Without a comma, a cue still counts when a pronoun or determiner starts the clause it introduces, or in adverbial form.
+        expect(orderedSignpostPraise(PRAISE, 'First we lose updates across tools. Second the board assigns an owner.')).toBe(true);
+        expect(orderedSignpostPraise('Clear "Firstly" and "Secondly" signposting.', 'Firstly updates get lost. Secondly a board helps.')).toBe(true);
+    });
+    it('the path needs explicit signposting commentary and two cited cues; invented details and contradictions still count', () => {
+        expect(orderedSignpostPraise('Your first and second ideas were clear.', SPOKEN)).toBe(false);
+        expect(orderedSignpostPraise('Clear "First" signposting.', SPOKEN)).toBe(false);
+        const invented = 'Clear "First" and "Second" signposting and the red status labels made it easy to follow.';
+        expect(phraseGrounding(rubric, 'well', invented, 0.01, SPOKEN)).toEqual({ verdict: 'HOLD', reason: 'unsupported_detail' });
+        expect(phraseGrounding(rubric, 'well', PRAISE, rubric.grounding.contradictionFail, SPOKEN)).toEqual({ verdict: 'FAIL', reason: 'contradicted_by_transcript' });
     });
 });
