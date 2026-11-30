@@ -332,26 +332,27 @@ const contentWords = (text: string) => norm(text).split(/[^a-z0-9']+/).map((w) =
 /**
  * PO 2026-11-30 (live J3.b run 46365014288): praise for the speaker's ORDERED SIGNPOSTS ("clear First and Second signposting")
  * is about how the speech was organised, so it names no topic anchor. It is grounded only on a narrow transcript-backed path:
- * the praise explicitly comments on signposting AND cites at least two ordinal cues, and every cited cue occurs in this take's
- * transcript in the same order. Absent or reversed cues never take the path; any other detail still needs transcript support.
+ * the praise explicitly comments on signposting and cites at least two ordinal cues in ascending order, and the take's
+ * transcript says exactly that run of DISCOURSE cues back to back. A discourse cue is an ordinal that opens a sentence or clause
+ * ("First, …", "Secondly …"); "the first team" is prose, not a signpost. Review of #2023 at 186a0ab2: a saved transcript can hold
+ * the speech twice, so an ordered word subsequence is not enough ("Second… First…" paired across copies) — the cited run must be
+ * contiguous among the transcript's cues and ascending. Absent, reversed or prose cues never take the path; any other detail
+ * still needs transcript support.
  */
-const ORDINAL_CUES = ['first', 'second', 'third', 'fourth', 'fifth', 'finally', 'lastly'];
+const CUE_RANK: Readonly<Record<string, number>> = Object.freeze({ first: 1, firstly: 1, second: 2, secondly: 2, third: 3, thirdly: 3,
+    fourth: 4, fourthly: 4, fifth: 5, fifthly: 5, finally: 99, lastly: 99 });
+const CUE_WORDS = Object.keys(CUE_RANK).join('|');
+const DISCOURSE_CUE = new RegExp(`(?:^|[.!?;:]\\s*)(${CUE_WORDS})\\b`, 'g');
 const SIGNPOST_COMMENTARY = new Set(['signpost', 'signposts', 'signposted', 'signposting', 'sequence', 'sequenced', 'ordered', 'numbered', 'enumerated']);
 export function orderedSignpostPraise(praise: string, transcript: string | null): boolean {
     if (!transcript || !transcript.trim()) return false;
     const p = norm(praise);
-    const tr = norm(transcript);
     if (![...SIGNPOST_COMMENTARY].some((w) => wordMatch(w).test(p))) return false;
-    const cited = ORDINAL_CUES.map((cue) => ({ cue, at: p.search(wordMatch(cue)) })).filter((c) => c.at >= 0)
-        .sort((a, b) => a.at - b.at).map((c) => c.cue);
-    if (cited.length < 2) return false;
-    let from = 0;
-    for (const cue of cited) {
-        const found = wordMatch(cue).exec(tr.slice(from));
-        if (!found) return false;
-        from += found.index + found[0].length;
-    }
-    return true;
+    const cited = Object.keys(CUE_RANK).map((cue) => ({ rank: CUE_RANK[cue], at: p.search(wordMatch(cue)) })).filter((c) => c.at >= 0)
+        .sort((a, b) => a.at - b.at).map((c) => c.rank);
+    if (cited.length < 2 || cited.some((rank, i) => i > 0 && rank <= cited[i - 1])) return false;
+    const spoken = [...norm(transcript).matchAll(DISCOURSE_CUE)].map((m) => CUE_RANK[m[1]]);
+    return spoken.some((_, i) => cited.every((rank, j) => spoken[i + j] === rank));
 }
 
 /**

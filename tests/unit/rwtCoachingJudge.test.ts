@@ -604,6 +604,20 @@ describe('PO 2026-11-30 J3.b: praise for ordered signposts is grounded only by t
         expect(orderedSignpostPraise(PRAISE, null)).toBe(false);
         expect(phraseGrounding(rubric, 'well', PRAISE, null, null)).toEqual({ verdict: 'FAIL', reason: 'not_about_this_speech' });
     });
+    it('review of #2023: a doubled transcript, reversed praise and prose ordinals never take the path', () => {
+        // A saved transcript can hold the speech twice; the cited run must be contiguous and ascending among spoken cues.
+        const doubled = `${SPOKEN} ${SPOKEN}`;
+        expect(phraseGrounding(rubric, 'well', PRAISE, 0.01, doubled)).toEqual({ verdict: 'PASS', reason: 'grounded' });
+        const swapped = 'Clear "Second" and "First" signposting made your structure easy to follow.';
+        expect(orderedSignpostPraise(swapped, doubled)).toBe(false);
+        expect(phraseGrounding(rubric, 'well', swapped, 0.01, doubled)).toEqual({ verdict: 'FAIL', reason: 'not_about_this_speech' });
+        const prose = 'The first team used a board. The second team reviewed updates.';
+        expect(orderedSignpostPraise(PRAISE, prose)).toBe(false);
+        // Spoken cues that are not back to back ("First … Third …") do not ground praise for "First and Second".
+        expect(orderedSignpostPraise(PRAISE, 'First, updates get lost. Third, pilot the board with one team.')).toBe(false);
+        // A clause-initial cue without a comma (speech-to-text punctuation varies) is still a spoken signpost.
+        expect(orderedSignpostPraise(PRAISE, 'First updates get lost. Second a shared board assigns an owner.')).toBe(true);
+    });
     it('the path needs explicit signposting commentary and two cited cues; invented details and contradictions still count', () => {
         expect(orderedSignpostPraise('Your first and second ideas were clear.', SPOKEN)).toBe(false);
         expect(orderedSignpostPraise('Clear "First" signposting.', SPOKEN)).toBe(false);
