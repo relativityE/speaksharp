@@ -677,8 +677,7 @@ export function t2ReleaseContract(root, installed, options = {}) {
   return { profile, catalogContext, stage, ledger: [...ledgerIn], pins, inventory, expected, c1, settlement, ...readiness && { readiness }, ...coachingChecks && { coachingChecks }, ...focusPartial && { focusPartial },
     ...reviewEvidence && { reviewEvidence }, ...claudeProvider && { claudeProvider },
     ...completionQualification && { completionQualification }, ...closureReplayRetention && { closureReplayRetention },
-    knownAbsent: { ...NEXT_RELEASE_SOURCE, families: [...absentFamilies, ...(!closureReplayRetention ? ['purge_expired_account_closure_replay_v1'] : []),
-      ...(stage < 3 ? RETIREMENT_FUNCTIONS : []),
+    knownAbsent: { ...NEXT_RELEASE_SOURCE, families: [...absentFamilies, ...(stage < 3 ? RETIREMENT_FUNCTIONS : []),
       ...(stage < 4 ? ABANDONMENT_FUNCTIONS : []), ...(stage < 5 ? FEEDBACK_FENCE_FUNCTIONS : [])],
       tables: [...(stage < 3 ? RETIREMENT_TABLES : []), ...(stage < 4 ? ABANDONMENT_TABLES : []),
         ...(stage < 5 ? FEEDBACK_FENCE_TABLES : [])] } };
