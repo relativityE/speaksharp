@@ -663,6 +663,12 @@ export const SessionPage: React.FC = () => {
     const reviewIsFocusPoints = reviewedTakeProduct !== null
         ? reviewedTakeProduct === 'focus_points'
         : (completedObjectiveBrief?.points?.length ?? 0) > 0;
+    // The brief the REVIEW is bound to. An Open Mic take has none, whatever the next take's choice is. A Focus Points
+    // take uses its saved snapshot; until the controller publishes it the take still owns the active brief (a queued
+    // choice cannot apply while the take holds its lock). Without a recorded product only the saved snapshot counts.
+    const reviewSurfaceBrief = reviewedTakeProduct === 'open_mic' ? null
+        : reviewedTakeProduct === 'focus_points' ? completedObjectiveBrief ?? activeObjectiveBrief
+            : completedObjectiveBrief;
     const focusResultsReady = !reviewIsFocusPoints || Array.isArray(objectiveCoverageResult);
     // A check that ENDED without results will not become ready: say so once, never wait or retry forever.
     const focusCoachingBlocked = reviewIsFocusPoints && !Array.isArray(objectiveCoverageResult) && objectiveCoverageFailed;
@@ -1060,9 +1066,10 @@ export const SessionPage: React.FC = () => {
                     objectivePoints={activeObjectiveBrief?.points ?? null}
                     objectiveTopic={activeObjectiveBrief?.topic ?? null}
                     objectivePaceGuideSecPerPoint={activeObjectiveBrief?.paceGuideSecPerPoint ?? null}
-                    completedObjectivePoints={completedObjectiveBrief?.points ?? null}
-                    completedObjectiveTopic={completedObjectiveBrief?.topic ?? null}
-                    completedObjectivePaceGuideSecPerPoint={completedObjectiveBrief?.paceGuideSecPerPoint ?? null}
+                    completedObjectivePoints={reviewSurfaceBrief?.points ?? null}
+                    reviewBoundToRecordedTake
+                    completedObjectiveTopic={reviewSurfaceBrief?.topic ?? null}
+                    completedObjectivePaceGuideSecPerPoint={reviewSurfaceBrief?.paceGuideSecPerPoint ?? null}
                     objectiveCoverage={objectiveCoverageResult}
                     objectiveCoverageFailed={objectiveCoverageFailed}
                     objectiveCoverageDetection={objectiveCoverageDetection}

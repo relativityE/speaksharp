@@ -988,6 +988,9 @@ describe('PO 2026-11-30 — the review keeps the product its take was RECORDED a
         // Without the recorded product this review would wait for Focus coverage that an Open Mic take never has.
         await waitFor(() => expect(invoke).toHaveBeenCalledWith('get-ai-suggestions', coachingRequest('session-complete-1', 'open_mic')));
         expect(invoke.mock.calls.every((call) => (call[1] as { body: { product?: string } }).body.product === "open_mic")).toBe(true);
+        // The review SURFACE is the Open Mic review too — no Focus rail from the next take's brief.
+        expect(await screen.findByTestId('open-mic-practice-loop-review')).toBeInTheDocument();
+        expect(screen.queryByTestId('focus-practice-loop-review')).toBeNull();
         // The next take is still Focus Points: the choice was applied, not discarded.
         expect(useSessionStore.getState().activeObjectiveBrief?.briefId).toBe('b-next');
     });
@@ -1002,5 +1005,17 @@ describe('PO 2026-11-30 — the review keeps the product its take was RECORDED a
         });
         render(<SessionPage />);
         await waitFor(() => expect(invoke).toHaveBeenCalledWith('get-ai-suggestions', coachingRequest('session-complete-1', 'open_mic')));
+    });
+
+    it('Focus take on set A, set B queued and applied at unlock → the review shows set A, never set B', async () => {
+        useSessionStore.getState().setReviewedTakeProduct('focus_points');
+        publishCompletedSession(4);
+        useSessionStore.getState().setCompletedObjectiveBrief({ projectId: 'p-1', briefId: 'b-A', points: ['Alpha budget point'], topic: 'A', paceGuideSecPerPoint: null });
+        useSessionStore.getState().setObjectiveCoverageResult([]);
+        useSessionStore.getState().setActiveObjectiveBrief({ projectId: 'p-1', briefId: 'b-B', points: ['Bravo timeline point'], topic: 'B', paceGuideSecPerPoint: null });
+        render(<SessionPage />);
+        expect(await screen.findByTestId('focus-practice-loop-review')).toBeInTheDocument();
+        expect(screen.getAllByText(/Alpha budget point/).length).toBeGreaterThan(0);
+        expect(screen.queryByText(/Bravo timeline point/)).toBeNull();
     });
 });

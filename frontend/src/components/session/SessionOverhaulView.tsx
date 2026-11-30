@@ -165,6 +165,11 @@ export interface SessionOverhaulViewProps {
      * before/during, and are cleared when the next recording starts, so isolation is preserved.
      */
     completedObjectivePoints?: string[] | null;
+    /**
+     * PO 2026-11-30 — when true, the after-state is bound ONLY to `completedObjective*` (the recorded take's brief);
+     * the live `objective*` props then describe the next take and never reach the review.
+     */
+    reviewBoundToRecordedTake?: boolean;
     completedObjectiveTopic?: string | null;
     completedObjectivePaceGuideSecPerPoint?: number | null;
     /** #1046 Focus Points — per-point coverage resolved at stop (same shape as the rail); null until then.
@@ -238,6 +243,7 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
     objectiveTopic,
     objectivePaceGuideSecPerPoint,
     completedObjectivePoints,
+    reviewBoundToRecordedTake = false,
     completedObjectiveTopic,
     completedObjectivePaceGuideSecPerPoint,
     objectiveCoverage,
@@ -297,7 +303,12 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
     // coaching verdict, Focus Points replaces it with the points rail (`objectiveAfterSlotD`) and is
     // never passed `aiSuggestions` in production at all. Both facts have to be known before the effects
     // run, so the same derivation the render uses is hoisted here rather than recomputed differently.
-    const objectivePointsForSurface = objectivePoints ?? (inAfter ? completedObjectivePoints ?? null : null);
+    // PO 2026-11-30 — mutually exclusive products: when the page binds the review to the recorded take
+    // (`reviewBoundToRecordedTake`), the after-state reads ONLY that take's brief (`completedObjective*`). The active
+    // brief then belongs to the next take once a queued choice has applied, and must never relabel this review.
+    const afterUsesRecordedTake = inAfter && reviewBoundToRecordedTake;
+    const objectivePointsForSurface = afterUsesRecordedTake ? completedObjectivePoints ?? null
+        : objectivePoints ?? (inAfter ? completedObjectivePoints ?? null : null);
     const isObjectiveSurface = Array.isArray(objectivePointsForSurface) && objectivePointsForSurface.length > 0;
 
     /**
@@ -551,9 +562,9 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
         // both forbidden and would drown every other signal. (Not a visibility receipt: never gated.)
         emitMicObservability(levelsRef.current, stopControlRenderedRef.current);
     }, [reviewSettled]);
-    const effObjectivePoints = objectivePoints ?? (inAfter ? completedObjectivePoints ?? null : null);
-    const effObjectiveTopic = objectiveTopic ?? (inAfter ? completedObjectiveTopic ?? null : null);
-    const effObjectivePaceGuideSecPerPoint = objectivePaceGuideSecPerPoint ?? (inAfter ? completedObjectivePaceGuideSecPerPoint ?? null : null);
+    const effObjectivePoints = afterUsesRecordedTake ? completedObjectivePoints ?? null : objectivePoints ?? (inAfter ? completedObjectivePoints ?? null : null);
+    const effObjectiveTopic = afterUsesRecordedTake ? completedObjectiveTopic ?? null : objectiveTopic ?? (inAfter ? completedObjectiveTopic ?? null : null);
+    const effObjectivePaceGuideSecPerPoint = afterUsesRecordedTake ? completedObjectivePaceGuideSecPerPoint ?? null : objectivePaceGuideSecPerPoint ?? (inAfter ? completedObjectivePaceGuideSecPerPoint ?? null : null);
     // #1256 P1 — the after-state scores the FINISHED take, whose duration lives in `scoringElapsedSeconds`
     // (live `elapsedTime` has already normalized to 0). Before/during keep the live timer.
     const effElapsed = inAfter ? (scoringElapsedSeconds ?? elapsedTime) : elapsedTime;
