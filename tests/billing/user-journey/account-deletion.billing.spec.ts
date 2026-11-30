@@ -280,12 +280,6 @@ async function runLeg(leg: DeletionLeg, browser: import('@playwright/test').Brow
         await test.info().attach('account-deletion-leg.json', { body: leaks.length === 0 ? text : '{"refused":"receipt_leak"}', contentType: 'application/json' });
         expect([...leaks, ...scorerLeaks], 'the receipts carry no address, id, secret, token or link').toEqual([]);
     }
-    if (process.env.ACCOUNT_DELETION_DRAFT_PROOF === '1') {
-        // A no-secret, branch-only record, never consumed by the protected scorer.
-        const evidence = { leg, terminal: facts.terminal, phase: facts.closurePhase, authUser: facts.authUser,
-            residueClear: facts.residueClear, oldAccess, retentionAfterExpiry: facts.retainedData?.verdict ?? 'UNREAD', fallback: facts.fallbackCleanup };
-        writeFileSync(join(OUT, `${leg === 'J1.f' ? 'j1f' : 'j7d'}-draft-proof.json`), JSON.stringify(evidence), { mode: 0o600 });
-    }
     // Both real entry points use these same post-completion proofs. Do not
     // broaden the existing retention scorer: an undisclosed remainder stays GAP.
     expect(oldAccess, 'the old session cannot read the deleted take or start a recording').toEqual({
