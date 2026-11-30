@@ -480,6 +480,7 @@ export const COMPLETION_QUALIFICATION_CATALOG_DELTA = Object.freeze({
   "table:public.account_completion_coverage": "7c943c0c87791c3d87aa8d9851c5aba6",
 });
 export const CLOSURE_REPLAY_RETENTION_CATALOG_DELTA = Object.freeze({
+  "function:public.purge_expired_account_closure_replay_v1()": "24695a30147fa64f3b32514796bdc457",
   "function:public.record_account_closure_auth_state(uuid, uuid, text)": "46cdd6231df6508fd6cc2cee76b63be1",
   "function:public.verify_account_closure_residue_with_drain(uuid, uuid, uuid, bigint, text, jsonb)": "3af3988ba66ad766ab93a3830dfe0a39",
   "function:public.read_account_completion_status_v1(uuid, text, text)": "a15b518c9896a52bc1024cee9b9775bf",
@@ -601,7 +602,8 @@ export function t2ReleaseContract(root, installed, options = {}) {
   const c1Sources = [...C1_VERSIONS.slice(0, stage), ...(stage >= 3 ? [RETIREMENT_VERSION] : []),
     ...(stage >= 4 ? [ABANDONMENT_VERSION] : []), ...(stage >= 5 ? [FEEDBACK_FENCE_VERSION] : [])].map(version => sources[version]);
   const inventory = {
-    functions: [...new Set([...T2_INVENTORY.functions, ...c1Sources.flatMap(source =>
+    functions: [...new Set([...T2_INVENTORY.functions,
+      ...(closureReplayRetention ? ['purge_expired_account_closure_replay_v1'] : []), ...c1Sources.flatMap(source =>
       functionDefinitions(source).map(fn => fn.signature.split('(')[0].slice(7)))])].sort(),
     tables: [...new Set([...T2_INVENTORY.tables, ...c1Sources.flatMap(source =>
       [...source.matchAll(/CREATE TABLE public\.([a-z_0-9]+)/g)].map(match => match[1])),
@@ -655,7 +657,8 @@ export function t2ReleaseContract(root, installed, options = {}) {
   return { profile, catalogContext, stage, ledger: [...ledgerIn], pins, inventory, expected, c1, settlement, ...readiness && { readiness }, ...coachingChecks && { coachingChecks }, ...focusPartial && { focusPartial },
     ...reviewEvidence && { reviewEvidence }, ...claudeProvider && { claudeProvider },
     ...completionQualification && { completionQualification }, ...closureReplayRetention && { closureReplayRetention },
-    knownAbsent: { ...NEXT_RELEASE_SOURCE, families: [...absentFamilies, ...(stage < 3 ? RETIREMENT_FUNCTIONS : []),
+    knownAbsent: { ...NEXT_RELEASE_SOURCE, families: [...absentFamilies, ...(!closureReplayRetention ? ['purge_expired_account_closure_replay_v1'] : []),
+      ...(stage < 3 ? RETIREMENT_FUNCTIONS : []),
       ...(stage < 4 ? ABANDONMENT_FUNCTIONS : []), ...(stage < 5 ? FEEDBACK_FENCE_FUNCTIONS : [])],
       tables: [...(stage < 3 ? RETIREMENT_TABLES : []), ...(stage < 4 ? ABANDONMENT_TABLES : []),
         ...(stage < 5 ? FEEDBACK_FENCE_TABLES : [])] } };

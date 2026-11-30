@@ -216,7 +216,7 @@ console.log(query.includes('objects AS')?rows.join('\\n'):rows[0]);});\n`);
     expect(contract.profile).toBe('post-1643-abandonment');
     expect(contract.stage).toBe(4);
     expect(contract.pins.map(pin => pin.version)).toEqual(ledger);
-    expect(contract.knownAbsent.families).toEqual(['settle_account_completion_billing_v1', '_rwt_feedback_fence_v1', 'clean_rwt_feedback_fence_v1', 'close_rwt_feedback_fence_v1', 'list_unresolved_rwt_feedback_fences_v1', 'open_rwt_feedback_fence_v1', 'verify_rwt_feedback_fence_v1']);
+    expect(contract.knownAbsent.families).toEqual(['settle_account_completion_billing_v1', 'purge_expired_account_closure_replay_v1', '_rwt_feedback_fence_v1', 'clean_rwt_feedback_fence_v1', 'close_rwt_feedback_fence_v1', 'list_unresolved_rwt_feedback_fences_v1', 'open_rwt_feedback_fence_v1', 'verify_rwt_feedback_fence_v1']);
     expect(contract.knownAbsent.tables).toEqual(['rwt_feedback_fences']);
     expect(contract.inventory.functions).toContain('abandon_recording_start_v1');
     expect(contract.inventory.tables).toContain('recording_start_abandonments');
@@ -308,7 +308,7 @@ console.log(query.includes('objects AS')?rows.join('\\n'):rows[0]);});\n`);
     expect(contract.profile).toBe('post-1811-feedback-fence');
     expect(contract.stage).toBe(5);
     expect(contract.pins.map(pin => pin.version)).toEqual(ledger);
-    expect(contract.knownAbsent.families).toEqual(['settle_account_completion_billing_v1']);
+    expect(contract.knownAbsent.families).toEqual(['settle_account_completion_billing_v1', 'purge_expired_account_closure_replay_v1']);
     expect(contract.knownAbsent.tables).toEqual([]);
     for (const fn of ['_rwt_feedback_fence_v1', 'clean_rwt_feedback_fence_v1', 'close_rwt_feedback_fence_v1', 'list_unresolved_rwt_feedback_fences_v1', 'open_rwt_feedback_fence_v1', 'verify_rwt_feedback_fence_v1']) expect(contract.inventory.functions).toContain(fn);
     expect(contract.inventory.tables).toContain('rwt_feedback_fences');
@@ -390,13 +390,13 @@ console.log(query.includes('objects AS')?rows.join('\\n'):rows[0]);});\n`);
     const settled = t2ReleaseContract(process.cwd(), sixteen);
     expect([settled.profile, settled.stage, settled.ledger]).toEqual(['post-129-completion-settlement', 9, sixteen]);
     expect([settled.inventory, settled.expected, settled.pins]).toEqual([cleanup.inventory, cleanup.expected, cleanup.pins]);
-    expect(settled.knownAbsent.families).toEqual([]);
+    expect(settled.knownAbsent.families).toEqual(['purge_expired_account_closure_replay_v1']);
     expect(settled.settlement.slice(0, 3)).toEqual(['settle_account_completion_billing_v1',
       'p_user_id uuid, p_request_id uuid, p_execution_id uuid, p_scope_digest text, p_subscriptions jsonb', 'boolean']);
     expect(settled.settlement.slice(-2)).toEqual([['postgres:postgres:false', 'service_role:postgres:false'], [false, false, true]]);
     expect(t2EdgeReleaseContract(process.cwd(), sixteen).profile).toBe('post-129-completion-settlement');
     expect(cleanup.settlement).toBeNull();
-    expect(cleanup.knownAbsent.families).toEqual(['settle_account_completion_billing_v1']);
+    expect(cleanup.knownAbsent.families).toEqual(['settle_account_completion_billing_v1', 'purge_expired_account_closure_replay_v1']);
     // Appended out of order, before #1906, with a gap, or beside any other extra entry: refused.
     expect(() => t2ReleaseContract(process.cwd(), [...fifteen, settlementVersion])).toThrow(/ledger/);
     // Derived from the exact gate, not counted: 129 is admitted only after every version its exact apply requires, so an
@@ -498,7 +498,7 @@ console.log(query.includes('objects AS')?rows.join('\\n'):rows[0]);});\n`);
     const contract = t2ReleaseContract(process.cwd(), ledger);
     expect(contract.profile).toBe('post-128-retirement');
     expect(contract.pins).toHaveLength(9);
-    expect(contract.knownAbsent.families).toEqual(['settle_account_completion_billing_v1', 'abandon_recording_start_v1', '_rwt_feedback_fence_v1', 'clean_rwt_feedback_fence_v1', 'close_rwt_feedback_fence_v1', 'list_unresolved_rwt_feedback_fences_v1', 'open_rwt_feedback_fence_v1', 'verify_rwt_feedback_fence_v1']);
+    expect(contract.knownAbsent.families).toEqual(['settle_account_completion_billing_v1', 'purge_expired_account_closure_replay_v1', 'abandon_recording_start_v1', '_rwt_feedback_fence_v1', 'clean_rwt_feedback_fence_v1', 'close_rwt_feedback_fence_v1', 'list_unresolved_rwt_feedback_fences_v1', 'open_rwt_feedback_fence_v1', 'verify_rwt_feedback_fence_v1']);
     expect(contract.knownAbsent.tables).toEqual(['recording_start_abandonments', 'rwt_feedback_fences']);
     expect(t2EdgeReleaseContract(process.cwd(), ledger).profile).toBe('post-128-retirement');
     for (const count of [6, 7, 8]) expect(() => t2EdgeReleaseContract(process.cwd(), ledger.slice(0, count)))
@@ -1146,8 +1146,22 @@ it('privacy rollout extends only the exact post-129 and Claude ledger with quali
     expect(assertT2ReleaseSnapshot(c1, await snapshot(c1)).passed).toBe(true);
     await pg.exec(source(files.find(f => f.startsWith(r))));
     const mixed = await snapshot(c1);
-    expect(() => assertT2ReleaseSnapshot(c1, mixed)).toThrow(/T2 catalog mismatch/);
+    expect(() => assertT2ReleaseSnapshot(c1, mixed)).toThrow(/T2 (?:catalog mismatch|release known129 function family)/);
     await pg.exec(`INSERT INTO supabase_migrations.schema_migrations VALUES('${r}')`);
+    const installed = await snapshot(c2);
+    expect(assertT2ReleaseSnapshot(c2, installed).passed).toBe(true);
+    const fn = 'public.purge_expired_account_closure_replay_v1()';
+    const refused = 'T2 catalog mismatch: function:' + fn;
+    const body = (await pg.query(`SELECT pg_get_functiondef(to_regprocedure('${fn}')) AS body`)).rows[0].body;
+    await pg.exec(`CREATE OR REPLACE FUNCTION ${fn} RETURNS integer LANGUAGE plpgsql SECURITY DEFINER
+      SET search_path='' AS $$ BEGIN RETURN 0; END; $$;`);
+    const noOp = await snapshot(c2);
+    expect(() => assertT2ReleaseSnapshot(c2, noOp)).toThrow(refused);
+    await pg.exec(body);
+    await pg.exec(`ALTER FUNCTION ${fn} SECURITY INVOKER`);
+    const wrongSecurity = await snapshot(c2);
+    expect(() => assertT2ReleaseSnapshot(c2, wrongSecurity)).toThrow(refused);
+    await pg.exec(body);
     expect(assertT2ReleaseSnapshot(c2, await snapshot(c2)).passed).toBe(true);
   } finally { await pg.close(); }
 }, 240_000);
