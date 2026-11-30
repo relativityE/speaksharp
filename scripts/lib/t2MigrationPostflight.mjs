@@ -4,7 +4,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync, lstatSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
-import { CLAUDE_PROVIDER_MIGRATION, COACHING_CHECKS_MIGRATION, COACHING_READINESS_MIGRATION, EXACT_MIGRATION_ALLOWLIST, FOCUS_PARTIAL_MIGRATION, resolveExactMigrationConfig, REVIEW_EVIDENCE_MIGRATION } from './exactMigrationGate.mjs';
+import { ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION, ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION, CLAUDE_PROVIDER_MIGRATION, COACHING_CHECKS_MIGRATION, COACHING_READINESS_MIGRATION, EXACT_MIGRATION_ALLOWLIST, FOCUS_PARTIAL_MIGRATION, resolveExactMigrationConfig, REVIEW_EVIDENCE_MIGRATION } from './exactMigrationGate.mjs';
 import { completionSettlementContract, completionSettlementSnapshotQuery } from './completionSettlementMigrationPostflight.mjs';
 import { C1_VERSIONS, c1Contract, c1CatalogQuery, functionDefinitions } from './c1MigrationPostflight.mjs';
 import { RETIREMENT_CATALOG_DELTA } from './retirementCatalogPins.mjs';
@@ -472,6 +472,31 @@ export const CLAUDE_PROVIDER_CATALOG_DELTA = Object.freeze({
   "table:public.ai_suggestion_authority_receipts": "7572482610fe7a602ba7f3ab437b99e8",
 });
 
+export const COMPLETION_QUALIFICATION_CATALOG_DELTA = Object.freeze({
+  "function:public.grant_account_completion_qualification_v1(text, uuid, uuid, text, text, text)": "f0ee1c1d47f931adb049168dc464c69e",
+  "function:public.revoke_account_completion_qualification_v1(text, uuid)": "033a88b18af8b1eb6525742e2adb5399",
+  "table:public.account_completion_qualification_grants": "95d06b3b0ab18844936e159d88c07532",
+  "function:public.claim_account_pending_completion_v1(uuid, uuid, text)": "e0de0bea761070b0df583f482c373b3d",
+  "function:public.complete_account_pending_completion_v1(uuid, uuid, uuid, text)": "bfd9d457ef1df3c50e5b99683a837633",
+  "function:public.read_account_completion_status_v1(uuid, text, text)": "3e955172737569c4462b1ebf7ad91bf9",
+  "function:public._account_completion_lock_v1(uuid, uuid, uuid, text)": "70dc0c952eee25da39081398f5143fa1",
+  "table:public.account_completion_coverage": "7c943c0c87791c3d87aa8d9851c5aba6",
+});
+export const CLOSURE_REPLAY_RETENTION_CATALOG_DELTA = Object.freeze({
+  "function:public._account_closure_attempt_email_v1(account_closure_attempts)": "bf592f750d41c980f19b8a6f3f51e0ab",
+  "function:public._drop_terminal_account_completion_coverage_v1()": "9d9caa90a6efb1ba90f9d980d419c58a",
+  "function:public._keep_closure_trial_binding_v1()": "10238876400e379ac668269205e4bf43",
+  "function:public._minimize_terminal_account_closure_email_v1()": "cadc477d844f0a310500be3073df4b49",
+  "table:public.account_completion_qualification_grants": "1816f62143d3e22cfc368ed081561950",
+  "table:public.trial_entitlements": "be661cb178baa7aa4934173392768da6",
+  "function:public.purge_expired_account_closure_replay_v1()": "24695a30147fa64f3b32514796bdc457",
+  "function:public.record_account_closure_auth_state(uuid, uuid, text)": "46cdd6231df6508fd6cc2cee76b63be1",
+  "function:public.verify_account_closure_residue_with_drain(uuid, uuid, uuid, bigint, text, jsonb)": "3af3988ba66ad766ab93a3830dfe0a39",
+  "function:public.read_account_completion_status_v1(uuid, text, text)": "a15b518c9896a52bc1024cee9b9775bf",
+  "function:public.inspect_account_closure_authority(uuid, uuid, uuid, bigint, text, jsonb)": "51f1cb15f0df5359412cb201f47d891c",
+  "table:public.account_closure_attempts": "8ae204566d7d0709659e12811997196b",
+});
+
 export function t2ReleaseContract(root, installed, options = {}) {
   if (!options || typeof options !== 'object' || Array.isArray(options)
     || Object.keys(options).some(key => key !== 'catalogContext')) {
@@ -489,8 +514,25 @@ export function t2ReleaseContract(root, installed, options = {}) {
     if (!lstatSync(file).isFile() || realpathSync(file) !== file
       || createHash('sha256').update(readFileSync(file)).digest('hex') !== migration.sha256) throw new Error(message);
   };
-  const claudeProvider = Array.isArray(ledgerIn) && ledgerIn.at(-1) === CLAUDE_PROVIDER_MIGRATION.version;
-  const beforeClaude = claudeProvider ? ledgerIn.slice(0, -1) : ledgerIn;
+  const qualificationVersion = ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION.version;
+  const retentionVersion = ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION.version;
+  const closureReplayRetention = Array.isArray(ledgerIn) && ledgerIn.includes(retentionVersion);
+  const completionQualification = Array.isArray(ledgerIn) && ledgerIn.includes(qualificationVersion);
+  if (closureReplayRetention && !completionQualification) throw new Error('T2 replay retention requires completion qualification');
+  const beforePrivacy = completionQualification
+    ? ledgerIn.filter(version => version !== qualificationVersion && version !== retentionVersion) : ledgerIn;
+  if (completionQualification) {
+    const admitted = [...beforePrivacy, qualificationVersion, ...(closureReplayRetention ? [retentionVersion] : [])].sort();
+    if (JSON.stringify(ledgerIn) !== JSON.stringify(admitted)
+      || beforePrivacy.at(-1) !== CLAUDE_PROVIDER_MIGRATION.version
+      || !beforePrivacy.includes(NEXT_RELEASE_SOURCE.version)) {
+      throw new Error('T2 completion qualification predecessor or ledger order mismatch');
+    }
+    exactSource(ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION, 'T2 completion qualification migration source mismatch');
+    if (closureReplayRetention) exactSource(ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION, 'T2 replay retention migration source mismatch');
+  }
+  const claudeProvider = Array.isArray(beforePrivacy) && beforePrivacy.at(-1) === CLAUDE_PROVIDER_MIGRATION.version;
+  const beforeClaude = claudeProvider ? beforePrivacy.slice(0, -1) : beforePrivacy;
   const reviewEvidence = Array.isArray(beforeClaude) && beforeClaude.at(-1) === REVIEW_EVIDENCE_MIGRATION.version;
   if (claudeProvider) {
     if (!reviewEvidence) throw new Error('T2 Claude provider migration source or predecessor mismatch');
@@ -566,14 +608,26 @@ export function t2ReleaseContract(root, installed, options = {}) {
     }
     return { version, sha256: pin.sha256 };
   });
+  if (completionQualification) {
+    for (const { version, sha256 } of [ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION,
+      ...(closureReplayRetention ? [ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION] : [])]) {
+      pins.push({ version, sha256 });
+    }
+  }
   const c1Sources = [...C1_VERSIONS.slice(0, stage), ...(stage >= 3 ? [RETIREMENT_VERSION] : []),
     ...(stage >= 4 ? [ABANDONMENT_VERSION] : []), ...(stage >= 5 ? [FEEDBACK_FENCE_VERSION] : [])].map(version => sources[version]);
   const inventory = {
-    functions: [...new Set([...T2_INVENTORY.functions, ...c1Sources.flatMap(source =>
+    functions: [...new Set([...T2_INVENTORY.functions,
+      ...(completionQualification ? ['grant_account_completion_qualification_v1', 'revoke_account_completion_qualification_v1'] : []),
+      ...(closureReplayRetention ? ['_account_closure_attempt_email_v1', '_drop_terminal_account_completion_coverage_v1',
+        '_keep_closure_trial_binding_v1', '_minimize_terminal_account_closure_email_v1',
+        'purge_expired_account_closure_replay_v1'] : []), ...c1Sources.flatMap(source =>
       functionDefinitions(source).map(fn => fn.signature.split('(')[0].slice(7)))])].sort(),
     tables: [...new Set([...T2_INVENTORY.tables, ...c1Sources.flatMap(source =>
       [...source.matchAll(/CREATE TABLE public\.([a-z_0-9]+)/g)].map(match => match[1])),
-      ...(stage >= 2 ? ['transcript_retention_expiry_grants'] : [])])].sort(),
+      ...(stage >= 2 ? ['transcript_retention_expiry_grants'] : []),
+      ...(completionQualification ? ['account_completion_qualification_grants'] : []),
+      ...(closureReplayRetention ? ['trial_entitlements'] : [])])].sort(),
     triggers: [...new Set([...T2_INVENTORY.triggers, ...c1Sources.flatMap(source =>
       [...source.matchAll(/CREATE TRIGGER ([a-z_0-9]+)/g)].map(match => match[1]))])].sort(),
   };
@@ -581,7 +635,9 @@ export function t2ReleaseContract(root, installed, options = {}) {
     stage >= 2 && catalogContext === 'retained-production' ? RETAINED_PRODUCTION_POST128 : {},
     stage >= 3 ? RETIREMENT_CATALOG_DELTA : {}, stage >= 4 ? ABANDONMENT_CATALOG_DELTA : {},
     stage >= 5 ? FEEDBACK_FENCE_CATALOG_DELTA : {}, stage >= 6 ? PAYMENT_WALL_T2_CATALOG_DELTA : {},
-    stage >= 7 ? PRACTICE_PRIVACY_T2_CATALOG_DELTA : {}, claudeProvider ? CLAUDE_PROVIDER_CATALOG_DELTA : {});
+    stage >= 7 ? PRACTICE_PRIVACY_T2_CATALOG_DELTA : {}, claudeProvider ? CLAUDE_PROVIDER_CATALOG_DELTA : {},
+    completionQualification ? COMPLETION_QUALIFICATION_CATALOG_DELTA : {},
+    closureReplayRetention ? CLOSURE_REPLAY_RETENTION_CATALOG_DELTA : {});
   // The independent source-derived C1 checker also refuses future/partial
   // objects and old body/ACL/trigger shapes, even before their ledger entry.
   const c1 = stage >= 2 ? c1Contract(root, 'after', C1_VERSIONS[1])
@@ -591,6 +647,15 @@ export function t2ReleaseContract(root, installed, options = {}) {
     if (replacement.size !== 6) throw new Error('T2 retirement function source shape unavailable');
     c1.functions = c1.functions.map(fn => replacement.has(fn.signature)
       ? { signature: fn.signature, expected: replacement.get(fn.signature) } : fn);
+  }
+  if (completionQualification) {
+    const privacySources = [ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION,
+      ...(closureReplayRetention ? [ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION] : [])];
+    const replacements = new Map(privacySources.flatMap(migration =>
+      functionDefinitions(readFileSync(join(root, 'backend/supabase/migrations', migration.file), 'utf8'))
+        .map(fn => [fn.signature, fn])));
+    c1.functions = c1.functions.map(fn => replacements.has(fn.signature)
+      ? { signature: fn.signature, expected: replacements.get(fn.signature) } : fn);
   }
   const futureFile = join(root, 'backend/supabase/migrations', NEXT_RELEASE_SOURCE.file);
   if (!lstatSync(futureFile).isFile() || realpathSync(futureFile) !== futureFile) throw new Error('T2 release source alias');
@@ -611,6 +676,7 @@ export function t2ReleaseContract(root, installed, options = {}) {
   const settlement = settled ? completionSettlementContract(root, 'after', NEXT_RELEASE_SOURCE.version).expectedFunction : null;
   return { profile, catalogContext, stage, ledger: [...ledgerIn], pins, inventory, expected, c1, settlement, ...readiness && { readiness }, ...coachingChecks && { coachingChecks }, ...focusPartial && { focusPartial },
     ...reviewEvidence && { reviewEvidence }, ...claudeProvider && { claudeProvider },
+    ...completionQualification && { completionQualification }, ...closureReplayRetention && { closureReplayRetention },
     knownAbsent: { ...NEXT_RELEASE_SOURCE, families: [...absentFamilies, ...(stage < 3 ? RETIREMENT_FUNCTIONS : []),
       ...(stage < 4 ? ABANDONMENT_FUNCTIONS : []), ...(stage < 5 ? FEEDBACK_FENCE_FUNCTIONS : [])],
       tables: [...(stage < 3 ? RETIREMENT_TABLES : []), ...(stage < 4 ? ABANDONMENT_TABLES : []),
