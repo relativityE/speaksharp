@@ -225,4 +225,96 @@ BEGIN
   RETURN result||jsonb_build_object('expiresAt',floor(extract(epoch FROM c.expires_at)*1000));
 END $$;
 
+-- Coverage is an admission proof, never a completed-status input. Delete it at the
+-- exact verified terminal transition, not before Auth absence and residue verification.
+CREATE FUNCTION public._drop_terminal_account_completion_coverage_v1()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
+BEGIN
+  DELETE FROM public.account_completion_coverage
+   WHERE user_id=NEW.user_id AND request_id=NEW.request_id;
+  RETURN NEW;
+END;
+$$;
+REVOKE ALL ON FUNCTION public._drop_terminal_account_completion_coverage_v1()
+  FROM PUBLIC,anon,authenticated,service_role;
+CREATE TRIGGER drop_terminal_account_completion_coverage_v1
+AFTER UPDATE OF phase ON public.account_closure_attempts
+FOR EACH ROW WHEN (OLD.phase IS DISTINCT FROM NEW.phase AND NEW.phase='completed')
+EXECUTE FUNCTION public._drop_terminal_account_completion_coverage_v1();
+
+-- Preserve only non-user-linked qualification history when its replay window ends.
+-- The terminated grant remains addressable by the operator's existing grant id/run ref.
+ALTER TABLE public.account_completion_qualification_grants
+  ALTER COLUMN user_id DROP NOT NULL,
+  ALTER COLUMN request_id DROP NOT NULL,
+  ADD CONSTRAINT account_completion_qualification_grant_identity_shape
+    CHECK ((user_id IS NOT NULL AND request_id IS NOT NULL) OR
+           (user_id IS NULL AND request_id IS NULL AND ended_at IS NOT NULL));
+
+CREATE INDEX account_closure_attempts_completed_replay_age
+  ON public.account_closure_attempts (updated_at,user_id) WHERE phase='completed';
+
+-- No caller-supplied clock or account target. Never settle processing or unknown work
+-- by time. The acknowledged capability expires on its original clock. Legacy
+-- completions without a capability retain their retry journal for 15 min from terminal.
+CREATE FUNCTION public.purge_expired_account_closure_replay_v1()
+RETURNS integer LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
+DECLARE
+  cutoff timestamptz := clock_timestamp();
+  candidate record;
+  purged integer := 0;
+BEGIN
+  FOR candidate IN
+    SELECT a.user_id,a.request_id,a.completed_trial_ref
+      FROM public.account_closure_attempts a
+     WHERE a.phase='completed' AND a.claimed_email IS NULL
+       AND coalesce((SELECT max(c.expires_at)
+                       FROM public.account_completion_status_capabilities c
+                      WHERE c.user_id=a.user_id AND c.request_id=a.request_id),
+                    a.updated_at+interval '15 minutes') <= cutoff
+       AND NOT EXISTS (SELECT 1 FROM public.account_completion_executions e
+                        WHERE e.user_id=a.user_id AND (e.request_id<>a.request_id OR e.phase<>'completed'))
+       AND NOT EXISTS (SELECT 1 FROM public.account_completion_qualification_grants g
+                        WHERE g.user_id=a.user_id AND (g.request_id<>a.request_id OR g.ended_at IS NULL))
+     ORDER BY a.updated_at,a.user_id LIMIT 100 FOR UPDATE OF a SKIP LOCKED
+  LOOP
+    -- No cleanup on an unverified identity or surviving account-managed work.
+    IF NOT EXISTS (
+      SELECT 1 FROM public.trial_entitlements t
+      WHERE t.closure_receipt_ref=candidate.completed_trial_ref AND t.user_id IS NULL
+      AND public.verify_account_closure_residue(candidate.user_id,t.email) IS TRUE
+    ) THEN CONTINUE; END IF;
+    DELETE FROM public.account_completion_status_capabilities
+      WHERE user_id=candidate.user_id AND request_id=candidate.request_id AND expires_at<=cutoff;
+    IF EXISTS (SELECT 1 FROM public.account_completion_status_capabilities
+               WHERE user_id=candidate.user_id AND request_id=candidate.request_id) THEN CONTINUE; END IF;
+    DELETE FROM public.account_completion_coverage WHERE user_id=candidate.user_id AND request_id=candidate.request_id;
+    DELETE FROM public.account_completion_stages s USING public.account_completion_executions e
+      WHERE s.execution_id=e.execution_id AND e.user_id=candidate.user_id
+        AND e.request_id=candidate.request_id AND e.phase='completed';
+    DELETE FROM public.account_completion_executions
+      WHERE user_id=candidate.user_id AND request_id=candidate.request_id AND phase='completed';
+    UPDATE public.account_completion_qualification_grants SET user_id=NULL,request_id=NULL
+      WHERE user_id=candidate.user_id AND request_id=candidate.request_id AND ended_at IS NOT NULL;
+    DELETE FROM public.account_closure_attempts
+      WHERE user_id=candidate.user_id AND request_id=candidate.request_id AND phase='completed';
+    purged:=purged+1;
+  END LOOP;
+  RETURN purged;
+END;
+$$;
+REVOKE ALL ON FUNCTION public.purge_expired_account_closure_replay_v1() FROM PUBLIC,anon,authenticated,service_role;
+
+-- Supabase Cron is installed separately by the operator if absent. Register the
+-- fixed, owner-only job when available; activation requires scheduler readback.
+-- Replay systems without the optional extension can exercise the exact SQL sweep.
+DO $schedule$
+BEGIN
+  IF pg_catalog.to_regprocedure('cron.schedule(text,text,text)') IS NOT NULL THEN
+    PERFORM cron.schedule('account-closure-replay-retention-v1','* * * * *',
+                          'SELECT public.purge_expired_account_closure_replay_v1()');
+  END IF;
+END;
+$schedule$;
+
 COMMIT;

@@ -183,6 +183,20 @@ async function confirmAndComplete(page: Page, uid: string) {
     return terminalMessage(await statusTexts(page));
 }
 
+/** Tests only. The stack is loopback and the account UUID was minted by this run. No production clock or job is touched. */
+function expireDisposableReplay(uid: string) {
+    if (!/^[a-f0-9-]{36}$/i.test(uid)) throw new Error('disposable replay requires its own account UUID');
+    const sql = `BEGIN;
+        UPDATE public.account_completion_status_capabilities SET expires_at=clock_timestamp()-interval '1 second'
+         WHERE user_id='${uid}'::uuid RETURNING 'fixture_expired';
+        SELECT public.purge_expired_account_closure_replay_v1();
+        COMMIT;`;
+    const result = execFileSync('psql', [localDbUrl(process.env.LOCAL_DB_URL ?? ''), '-X', '-q', '-tA', '-v', 'ON_ERROR_STOP=1', '-c', sql],
+        { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000 }).trim().split('\n');
+    if (result.length !== 2 || result[0] !== 'fixture_expired' || !/^\d+$/.test(result[1]) || Number(result[1]) < 1)
+        throw new Error('disposable replay was not aged and purged');
+}
+
 async function runLeg(leg: DeletionLeg, browser: import('@playwright/test').Browser) {
     const started = Date.now();
     const admin = guards();
@@ -192,6 +206,7 @@ async function runLeg(leg: DeletionLeg, browser: import('@playwright/test').Brow
         residueClear: null, retainedData: null, signInAfterDeletion: 'unread', fallbackCleanup: 'not_run' };
     const context = await browser.newContext();
     const page = await context.newPage();
+    let beforeReplayExpiry: RetainedData | null = null;
     let verifyExistingTab: Awaited<ReturnType<typeof openExistingTab>> | undefined;
     let oldAccess = { readDenied: false, recordingDenied: false };
     try {
@@ -240,6 +255,11 @@ async function runLeg(leg: DeletionLeg, browser: import('@playwright/test').Brow
         facts.signInAfterDeletion = await signInAfterDeletion(account.email, account.password);
         if (facts.authUser === 'absent' && verifyExistingTab)
             oldAccess = await verifyExistingTab().catch(() => ({ readDenied: false, recordingDenied: false }));
+        if (facts.authUser === 'absent' && facts.closurePhase === 'completed' && facts.terminal === 'deleted') {
+            beforeReplayExpiry = facts.retainedData;
+            expireDisposableReplay(account.uid);
+            facts.retainedData = readRetainedData(account.uid, account.email);
+        }
         // Only now: the fallback, recorded, never a pass.
         if (facts.authUser !== 'absent') {
             try {
@@ -263,7 +283,7 @@ async function runLeg(leg: DeletionLeg, browser: import('@playwright/test').Brow
     if (process.env.ACCOUNT_DELETION_DRAFT_PROOF === '1') {
         // A no-secret, branch-only record, never consumed by the protected scorer.
         const evidence = { leg, terminal: facts.terminal, phase: facts.closurePhase, authUser: facts.authUser,
-            residueClear: facts.residueClear, oldAccess, fallback: facts.fallbackCleanup };
+            residueClear: facts.residueClear, oldAccess, retentionAfterExpiry: facts.retainedData?.verdict ?? 'UNREAD', fallback: facts.fallbackCleanup };
         writeFileSync(join(OUT, `${leg === 'J1.f' ? 'j1f' : 'j7d'}-draft-proof.json`), JSON.stringify(evidence), { mode: 0o600 });
     }
     // Both real entry points use these same post-completion proofs. Do not
@@ -271,8 +291,10 @@ async function runLeg(leg: DeletionLeg, browser: import('@playwright/test').Brow
     expect(oldAccess, 'the old session cannot read the deleted take or start a recording').toEqual({
         readDenied: true, recordingDenied: true,
     });
-    expect(facts.retainedData?.records.find((r) => r.type === 'public.account_closure_attempts.user_id')?.withEmail,
+    expect(beforeReplayExpiry?.records.find((r) => r.type === 'public.account_closure_attempts.user_id')?.withEmail,
         'the closure receipt no longer carries a copy of the email').toBe(0);
+    expect(beforeReplayExpiry?.records.find((r) => r.type === 'public.account_completion_coverage.user_id')?.count ?? 0,
+        'consumed coverage is already removed before expiry').toBe(0);
     return facts;
 }
 

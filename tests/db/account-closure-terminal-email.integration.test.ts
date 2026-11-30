@@ -146,6 +146,41 @@ it('removes the extra address after verified completion, including historical co
         consumer: 'tests/db/account-closure-terminal-email.integration.test.ts', consumed: [consumed] }));
 }, 30_000);
 
+it('removes consumed coverage now and purges only expired, verified terminal replay', async () => {
+    const completed = await pendingAccount();
+    const execution = await begin(completed);
+    await effects(completed, execution);
+    expect((await complete(completed, execution))?.phase).toBe('completed');
+
+    const kept = await pendingAccount();
+    await statusCapability(kept);
+    await rows("UPDATE public.account_completion_status_capabilities SET expires_at=clock_timestamp()-interval '1 second' WHERE user_id=$1", [kept.user]);
+    const doneGrant = await one('SELECT grant_id FROM public.account_completion_qualification_grants WHERE user_id=$1', [completed.user]);
+    const count = (table: string, user: string) => one(`SELECT count(*)::int FROM public.${table} WHERE user_id=$1`, [user]);
+    const sweep = (role?: string) => one('SELECT public.purge_expired_account_closure_replay_v1()', [], role);
+    expect(await count('account_completion_coverage', completed.user)).toBe(0);
+    expect(await status(completed)).toMatchObject({ outcome: 'completed', accountDeleted: true, canRetry: false });
+    for (const role of ['anon', 'authenticated', 'service_role']) await expect(sweep(role)).rejects.toThrow(/permission denied/);
+    await sweep('closure_owner');
+    expect(await count('account_closure_attempts', completed.user)).toBe(1);
+
+    // No injected clock into the privileged function: age only this fixture's recorded deadline.
+    await rows("UPDATE public.account_completion_status_capabilities SET expires_at=clock_timestamp()-interval '1 second' WHERE user_id=$1", [completed.user]);
+    expect(await status(completed)).toBeNull();
+    await sweep('closure_owner');
+    for (const table of ['account_completion_coverage', 'account_closure_attempts', 'account_completion_executions',
+        'account_completion_status_capabilities', 'account_completion_qualification_grants'])
+        expect(await count(table, completed.user)).toBe(0);
+    expect(await one('SELECT count(*)::int FROM public.account_completion_stages WHERE execution_id=$1', [execution])).toBe(0);
+    expect(await one("SELECT user_id IS NULL AND request_id IS NULL AND end_reason='consumed' FROM public.account_completion_qualification_grants WHERE run_ref=$1 ORDER BY granted_at DESC LIMIT 1", [RUN])).toBe(true);
+    expect(await one('SELECT count(*)::int FROM public.trial_entitlements WHERE email=$1 AND user_id IS NULL', [completed.email])).toBe(1);
+    expect(await count('account_closure_attempts', kept.user)).toBe(1);
+    expect(await count('account_completion_status_capabilities', kept.user)).toBe(1);
+    expect(await one('SELECT revoke_account_completion_qualification_v1($1,$2)', [RUN,doneGrant],'closure_owner'))
+        .toMatchObject({outcome:'already_ended',grantCoverageRows:0});
+    expect(await sweep('closure_owner')).toBe(0);
+});
+
 it('keeps the original protected recovery transition replayable without any stored journal email', async () => {
     const a = await pendingAccount();
     await one('SELECT preserve_account_trial_email($1)', [a.user], 'closure_owner');
