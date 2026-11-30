@@ -3325,14 +3325,43 @@ async function coachingWireScenarios() {
   return out;
 }
 Deno.test('adapter refactor: coaching wire, telemetry and persistence are byte-identical to the pre-refactor golden', async () => {
+  // The quota day is read by the handler during the scenarios; bound it by the UTC dates read just before and just after,
+  // so a run that crosses 00:00 UTC still accepts exactly the dates the handler could have read.
+  const utcDay = () => new Date().toISOString().slice(0, 10);
+  const dayBefore = utcDay();
   const actual = JSON.parse(JSON.stringify(await coachingWireScenarios()));
+  const dayAfter = utcDay();
   // Regenerate only deliberately, from reviewed pre-change code: deno test --allow-all index.test.ts -- --write-golden
   if (Deno.args.includes('--write-golden')) {
     await Deno.writeTextFile(new URL('./__golden__/coaching-wire.json', import.meta.url), `${JSON.stringify(actual, null, 2)}\n`);
     return;
   }
   const golden = JSON.parse(JSON.stringify(goldenCoachingWire));
-  assertEquals(actual, golden);
+  // The quota day is the request's own UTC date, not a recorded constant: the golden was captured on 2026-11-29 and a
+  // literal comparison failed every run after midnight UTC. Prove each recorded date is the run's UTC date (bounded above),
+  // then compare the rest byte-for-byte against the golden's recorded value. Every other field stays exact.
+  const runDays = new Set([dayBefore, dayAfter]);
+  let dated = 0;
+  const pinQuotaDate = (value: unknown, recorded: unknown): unknown => {
+    if (Array.isArray(value)) return value.map((item, i) => pinQuotaDate(item, Array.isArray(recorded) ? recorded[i] : undefined));
+    if (!value || typeof value !== 'object') return value;
+    return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([key, item]) => {
+      const was = recorded && typeof recorded === 'object' ? (recorded as Record<string, unknown>)[key] : undefined;
+      if (key !== 'p_quota_utc_date') return [key, pinQuotaDate(item, was)];
+      // Only the run's own UTC date may stand in for the recorded one; anything else stays as observed and fails the compare.
+      if (typeof item !== 'string' || !runDays.has(item) || typeof was !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(was)) return [key, item];
+      dated += 1;
+      return [key, was];
+    }));
+  };
+  assertEquals(pinQuotaDate(actual, golden), golden);
+  assertEquals(dated, 4);
+  // Negative control: a date that is not today is never substituted, so it still differs from the golden.
+  const stale = structuredClone(actual) as Record<string, { authorityArgs: Record<string, unknown> | null }>;
+  const withDate = Object.values(stale).find((row) => row?.authorityArgs?.p_quota_utc_date)!;
+  withDate.authorityArgs!.p_quota_utc_date = '1999-01-01';
+  dated = 0;
+  assertNotEquals(pinQuotaDate(stale, golden), golden);
   // Negative control: one changed body byte, or the key moved from the query to a header, is a different wire.
   const scenario = (golden as Record<string, { wire: Array<{ url: string; body: string | null; headers: Array<[string, string]> }> }>).open_mic_ok;
   const mutated = structuredClone(scenario);

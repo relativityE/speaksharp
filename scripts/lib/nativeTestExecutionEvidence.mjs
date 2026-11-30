@@ -620,7 +620,7 @@ const coachingEvidenceProfiles=coachingAdapterProfiles.map(item=>({id:item.id,fi
 // secret reader, so the test injects the Anthropic key without the environment. Native permissions unchanged (GEMINI_API_KEY only).
 const coachingClaudeProfiles=coachingEvidenceProfiles.map(item=>({id:item.id,files:{...item.files,
     'backend/supabase/functions/get-ai-suggestions/index.ts':'26cdfb7290b97ba5f76540368969f2d35ae9bfc4fa3a18e61f88fe785b7966c3',
-    [coachingTest]:'56eb90992a77885f945d61cb47adf81532febc6d568fd1d2764306b9fdd7b194',
+    [coachingTest]:'39676cb88143e6ed3db808a256e75c91e890b2eecb8a57d044dd440ea2090eb7',
     'backend/supabase/functions/get-ai-suggestions/modelReadback.ts':'03de155ad8911790a5a396ac339cef3ec03ac652250134b0328bdb1eeb608da1',
     'backend/supabase/functions/get-ai-suggestions/providerSpend.ts':'bf931f63c817f38330ab9daf1fad9e0bc9eaafb926355a9ca801a3545eae2647',
     'backend/supabase/functions/get-ai-suggestions/providers/registry.ts':'fa9665519f9bb3bd68c0d2d3f49e07e3d21048bf40953f841b22f3418cb349f5',
