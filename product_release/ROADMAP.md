@@ -1,7 +1,7 @@
 **Status:** Authoritative for the bounded current work routing below; wider canonical reconciliation remains open under #1318.
 **Owner:** Product Owner (relativityE)
 **Last Reviewed:** 2026-10-28 — bounded source/component currency correction; independent review and qualification remain required.
-**Last Verified:** 2026-11-29 — source through main `6f03be41` (#2018), read from GitHub (source currency only). The separate observed Production frontend identity is recorded in RELEASE_STATUS; this is not acceptance.
+**Last Verified:** 2026-11-30 — source main `beceb23b` through #2023; separately verified Production frontend and Edge release receipts at `b60a7185`. Source and deployment are not launch acceptance.
 **Applies To:** RWT/Alpha, MVP/Beta sequencing and explicitly deferred SpeakSharp work.
 **Class:** Open gap / risk.
 **Authority:** The source for Now / Next / Later / Declined work and implementation order.
@@ -14,7 +14,7 @@
 ## Receiving and acceptance ownership
 
 The [5 November source reconciliation](./RELEASE_STATUS.md#5-november-2026-source-reconciliation-and-r10-hold)
-is the dated source-currency receipt for the earlier baseline `8f9f9451` (current source baseline `6f03be41`; scope and history are in RELEASE_STATUS). It preserves the open
+is the dated source-currency receipt for the earlier baseline `8f9f9451` (current source baseline `beceb23b`; scope and history are in RELEASE_STATUS). It preserves the open
 acceptance obligations below. Historical queue assignments do not restart writers;
 current file handoffs remain in the owning issue/PR thread.
 
@@ -55,10 +55,10 @@ dated source/release receipt and does not independently verify GitHub or Product
 Routing here grants no deployment, activation or acceptance authority.
 
 <!-- CURRENCY-BLOCK
-# 2026-11-29: baseline re-read from GitHub (source only); deployed-release is the separate verified Production frontend identity (release 46282011906, 2026-11-29).
-baseline: 6f03be419142614cd1c0508aee256d80492ef88c
-deployed-release: f6706d74c8ed99e59f8854e7a5f2ef64633a83c9
-verified-on: 2026-11-29
+# 2026-11-30: source main verified; separately verified Production frontend release 46342284396.
+baseline: beceb23bcc509af2ff9245b5a6e2eb387283dda4
+deployed-release: b60a7185cb9162f5b75a062c27e381bfabc9cbdf
+verified-on: 2026-11-30
 release-blocker: production-journey-recovery
 retention-campaign: off-critical-path
 task-1304-1: merged
