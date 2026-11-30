@@ -82,6 +82,9 @@ const CORPUS: Array<[string, readonly string[] | null]> = [
         'Next time, say how you will measure missed deadlines.', 'Track skipped handoffs for two weeks.',
         'You missed the measurement point.', 'You missed deadlines.', 'You measured missed points.', 'You skipped measuring missed deadlines.',
         'Measure missed deadlines and time spent on status requests.',
+        // Review of #2023 at 25990c9b: a measuring word used as a NOUN never masks a claim.
+        'Your report omitted details about the pilot.', 'The count omitted the pilot.', 'Status reports skipped the board.',
+        'The measure missed deadlines entirely.', 'Next time, measure missed deadlines.', "We'll track skipped handoffs.",
     ].map((next) => [next, J3B_LABELS] as [string, readonly string[]]),
 ];
 
@@ -208,7 +211,11 @@ describe('PO 2026-11-30 J3.b: a measured metric is not an omission claim', () =>
         const metric = 'Add a closing line: "We will measure missed deadlines and time spent on status requests."';
         expect(classifyOmission(metric, J3B_LABELS)).toBe('none');
         expect(omissionClaimVerdict({ well: WELL, next: metric, labels: J3B_LABELS }).status).toBe('PASS');
-        for (const claim of ['You missed the measurement point.', 'You missed deadlines.', 'You measured missed points.', 'You skipped measuring missed deadlines.']) {
+        for (const advice of ['Next time, measure missed deadlines.', "We'll track skipped handoffs.", 'Plan to report missed deadlines weekly.']) {
+            expect({ advice, form: classifyOmission(advice, J3B_LABELS) }).toEqual({ advice, form: 'none' });
+        }
+        for (const claim of ['You missed the measurement point.', 'You missed deadlines.', 'You measured missed points.', 'You skipped measuring missed deadlines.',
+            'Your report omitted details about the pilot.', 'The count omitted the pilot.', 'Status reports skipped the board.']) {
             expect({ claim, servable: isServableOmissionForm(classifyOmission(claim, J3B_LABELS)) }).toEqual({ claim, servable: false });
         }
     });

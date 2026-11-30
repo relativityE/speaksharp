@@ -127,9 +127,11 @@ const ATTRIBUTIVE_PARTICIPLE = /(?<=\b(?:the|a|an|of|for|on|about|with|any|no|th
  * PO 2026-11-30 (live J3.b run 46365014288): an omission participle right after a MEASURING verb is the metric being measured
  * ("we will measure missed deadlines", "track skipped handoffs"), not a claim about the speaker. Only the noun checks apply
  * there: the rest of the clause naming the same point is the metric's own description, so it never turns it into an omission.
- * "You missed the measurement point" has no measuring verb before the participle and stays a claim.
+ * "You missed the measurement point" has no measuring verb before the participle and stays a claim. Review of #2023 at
+ * 25990c9b: the measuring word must be USED AS A VERB — it opens the clause (imperative) or follows a subject, modal or "to"
+ * — so a noun ("Your report omitted details", "The count omitted the pilot") never masks a real claim.
  */
-const MEASURED_PARTICIPLE = /(?<=\b(?:measur(?:e|es|ed|ing)|track(?:s|ed|ing)?|count(?:s|ed|ing)?|reduc(?:e|es|ed|ing)|prevent(?:s|ed|ing)?|monitor(?:s|ed|ing)?|report(?:s|ed|ing)?)\s+)\b(missed|skipped|forgotten|omitted|overlooked)(\s+)([a-z0-9][\w'-]*)/gi;
+const MEASURED_PARTICIPLE = /(?<=(?:^|[,:"“(]\s*|\b(?:to|will|would|can|could|should|must|might|may|let's|lets|we|you|they|i|we'll|you'll|i'll|and|then|please|also|always|keep|start|begin|try)\s+)(?:measur(?:e|ed|ing)|track(?:ed|ing)?|count(?:ed|ing)?|reduc(?:e|es|ed|ing)|prevent(?:s|ed|ing)?|monitor(?:ed|ing)?|report(?:ed|ing)?)\s+)\b(missed|skipped|forgotten|omitted|overlooked)(\s+)([a-z0-9][\w'-]*)/gi;
 // Pronouns, determiners, quantifiers and numbers start an OBJECT, so the participle before them is a verb ("…focused on missed
 // two of your points"; review of #1999).
 const NOT_A_TOPIC_NOUN = new Set(['it', 'them', 'that', 'this', 'those', 'these', 'the', 'a', 'an', 'your', 'my', 'our', 'his', 'her', 'their', 'one', 'any', 'every', 'each', 'all', 'point', 'points', 'to', 'out', 'on', 'over', 'in', 'at', 'by', 'with',
