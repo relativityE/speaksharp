@@ -192,12 +192,12 @@ jobs:
       cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 7
-    # PO 2026-11-30: the first experiment (claude-j3b-j1b-20261129) used both slots; the J3.b rerun gets its own one-time grant on
-    # the same reviewed terms. The setup never overwrites an unrelated pin, so the same transaction first clears ONLY the previous
-    # experiment's pin (its grant, runs and spend receipts are untouched), then creates the new grant and pin.
+    # The previous experiment's J3.b slot is consumed. For the separately approved J3.b verification,
+    # rotate only that experiment's pin. Its grant, runs and spend receipts remain intact;
+    # the existing grant setup still refuses to overwrite an unrelated pin.
     env:
-      CLAUDE_TEST_EXPERIMENT_ID: claude-j3b-20261130
-      CLAUDE_TEST_PREVIOUS_EXPERIMENT_ID: claude-j3b-j1b-20261129
+      CLAUDE_TEST_EXPERIMENT_ID: claude-j3b-2031
+      CLAUDE_TEST_PREVIOUS_EXPERIMENT_ID: claude-j3b-20261130
       CLAUDE_TEST_MODEL: claude-sonnet-5-5
     steps:
       - uses: actions/checkout@v6
