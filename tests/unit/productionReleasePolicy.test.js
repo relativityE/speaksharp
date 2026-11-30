@@ -291,7 +291,8 @@ describe('PO 2026-11-29: frontend-only releases run in their own main-only envir
         expect(release['verify-coaching-readiness-release-gate'].if).toContain("inputs.operation == 'claude-test-grant'");
         expect(job.concurrency.group).toBe('production-database-migrations');
         // Reviewed constants only: one stable experiment id and the approved Sonnet model; amount/runs/expiry live in the SQL.
-        expect(job.env).toEqual({ CLAUDE_TEST_EXPERIMENT_ID: 'claude-j3b-j1b-20261129', CLAUDE_TEST_MODEL: 'claude-sonnet-5-5' });
+        expect(job.env).toEqual({ CLAUDE_TEST_EXPERIMENT_ID: 'claude-j3b-20261130', CLAUDE_TEST_PREVIOUS_EXPERIMENT_ID: 'claude-j3b-j1b-20261129',
+            CLAUDE_TEST_MODEL: 'claude-sonnet-5-5' });
         const names = job.steps.map((step) => step.name).filter(Boolean);
         // Review of #2018 5ab49cf4: the read-only migration check runs FIRST, then the main recheck, then the single write.
         expect(names).toEqual(['Require the Claude provider migration (read-only)', 'Recheck exact green main before the production write',
@@ -304,6 +305,11 @@ describe('PO 2026-11-29: frontend-only releases run in their own main-only envir
         expect(JSON.stringify(job)).not.toContain('account-closure-invalidate');
         const write = job.steps.find((step) => step.name === 'Create (or return) the experiment grant and its run-scoped pin').run;
         expect(write).toContain("SELECT public.setup_claude_test_grant_v1(:'experiment', :'model');");
+        // PO 2026-11-30: one transaction clears ONLY the previous experiment's pin, then creates the new grant and pin.
+        expect(write).toContain(`"BEGIN;" "DELETE FROM public.coaching_model_pin WHERE experiment_id = :'previous';"`);
+        expect(write).toContain(`"SELECT public.setup_claude_test_grant_v1(:'experiment', :'model');" "COMMIT;"`);
+        expect(write.match(/DELETE FROM/g)).toHaveLength(1);
+        expect(write).not.toMatch(/provider_spend_(grants|grant_runs|attempts)/);
         expect(write).not.toMatch(/inputs\.|github\.event/);
         expect(JSON.stringify(job)).not.toMatch(/\$\{\{\s*(inputs|github\.event)\.[a-z_]+\s*\}\}[^"]*setup_claude/);
         // No pin-clearing operation in this PR (Sam): expired or exhausted grants already refuse.
