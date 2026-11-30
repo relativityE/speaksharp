@@ -23,6 +23,7 @@ import { IssueReportDialog } from "@/components/IssueReportDialog";
 import { FaqMenu } from "@/components/faq/FaqMenu";
 import { toast } from '@/lib/toast';
 import { useSessionStore } from "@/stores/useSessionStore";
+import { chooseOpenMic, applyPendingProductSelection, isTakeInFlight } from "@/services/practiceProductSelection";
 import { usePracticeSurface } from "@/components/practice/PracticeSurfaceContext";
 import {
   DropdownMenu,
@@ -52,7 +53,6 @@ const Navigation = () => {
   const activeObjectiveBrief = useSessionStore(state => state.activeObjectiveBrief);
   const isListening = useSessionStore(state => state.isListening);
   const engineSelectionLocked = useSessionStore(state => state.engineSelectionLocked);
-  const setActiveObjectiveBrief = useSessionStore(state => state.setActiveObjectiveBrief);
   const { surface: practiceSurface } = usePracticeSurface();
   const [isUpgrading, setIsUpgrading] = useState(false);
   const effectiveSubscriptionStatus = getEffectiveSubscriptionStatus(usageLimit?.subscription_status, profile);
@@ -209,15 +209,14 @@ const Navigation = () => {
   // cannot distinguish that READY from a genuinely settled READY and applied Open Mic too early.
   // Keep the explicit lifecycle states as a defensive presentation guard while the store projection
   // catches up; neither is allowed to shorten the controller-owned lock.
-  const takeInFlight = engineSelectionLocked
-    || isListening
-    || ['INITIATING', 'ENGINE_INITIALIZING', 'RECORDING', 'STOPPING'].includes(reportRuntimeState);
-  const switchDeferred = takeInFlight && Boolean(activeObjectiveBrief);
-  const [openMicPending, setOpenMicPending] = useState(false);
-  const selectOpenMic = () => {
-    if (switchDeferred) { setOpenMicPending(true); return; }
-    setActiveObjectiveBrief(null);
-  };
+  const takeInFlight = isTakeInFlight({ engineSelectionLocked, isListening, runtimeState: reportRuntimeState });
+  // PO 2026-11-30 — Open Mic and Focus Points are mutually exclusive. Every product choice goes through
+  // `practiceProductSelection`, which defers a mid-take change to the next take (in the store, so the choice
+  // survives this header remounting or the user leaving the page that made it).
+  const pendingProductSelection = useSessionStore(state => state.pendingProductSelection);
+  const openMicPending = pendingProductSelection?.product === 'open_mic';
+  const focusPointsPending = pendingProductSelection?.product === 'focus_points';
+  const selectOpenMic = () => { chooseOpenMic(); };
   // #1416 P2-1 — APPLY the deferred switch when the take ends; do not just forget it.
   //
   // This used to clear the pending flag on \`!isListening\` and nothing else, which was only correct
@@ -230,12 +229,12 @@ const Navigation = () => {
   // falls false as soon as STOPPING begins, before the controller publishes the completed brief; using
   // that flag alone briefly relabelled the still-finalizing Focus Points take as Open Mic and hid its
   // points. Runtime lifecycle ownership keeps the brief intact through the whole STOPPING window.
+  // The store watcher in `practiceProductSelection` is the primary applier; this effect is a belt-and-braces
+  // re-check at the same settlement edge.
   useEffect(() => {
     if (takeInFlight) return;
-    if (!openMicPending) return;
-    setActiveObjectiveBrief(null);
-    setOpenMicPending(false);
-  }, [takeInFlight, openMicPending, setActiveObjectiveBrief]);
+    applyPendingProductSelection();
+  }, [takeInFlight, pendingProductSelection]);
 
   const isFreeUser = Boolean(session && !hasActiveProductAccess);
   // These route checks used raw pathname comparisons, which disagreed with the router:
@@ -346,6 +345,15 @@ const Navigation = () => {
                       className="inline max-w-[9.5rem] truncate text-[11px] font-semibold leading-tight text-neutral-secondary sm:max-w-none sm:text-xs"
                     >
                       Open Mic starts after this take
+                    </span>
+                  )}
+                  {focusPointsPending && (
+                    <span
+                      role="status"
+                      data-testid="nav-focus-points-pending"
+                      className="inline max-w-[9.5rem] truncate text-[11px] font-semibold leading-tight text-neutral-secondary sm:max-w-none sm:text-xs"
+                    >
+                      Focus Points starts after this take
                     </span>
                   )}
                   {/* #1416 — the product switch must survive the session route on a phone.

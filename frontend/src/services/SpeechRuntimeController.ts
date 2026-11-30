@@ -3374,6 +3374,10 @@ export class SpeechRuntimeController {
             this.recordingProgressMode = this.snapshotProgressModeAtRecordingBoundary();
             this.recordingLogin = currentLogin();
             store.startSession();
+            // PO 2026-11-30 — the review of this take is labelled by the mode locked HERE, never by whatever the
+            // user chooses for the next take (Focus Points requires points, as the review always has).
+            const lockedMode = this.recordingProgressMode;
+            store.setReviewedTakeProduct(lockedMode.mode === 'focus_points' && (lockedMode.brief.points?.length ?? 0) > 0 ? 'focus_points' : 'open_mic');
         }
 
         this.syncProvider(this.lifecycleVersion);

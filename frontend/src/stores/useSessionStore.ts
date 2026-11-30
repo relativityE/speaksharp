@@ -173,6 +173,18 @@ export interface SessionState {
      */
     completedObjectiveBrief: { projectId: string; briefId: string; points?: string[]; topic?: string; paceGuideSecPerPoint?: number | null } | null;
     /**
+     * PO 2026-11-30 — a product choice (Open Mic or Focus Points) made while a take is in flight. It never
+     * relabels the running take; `practiceProductSelection` applies it when the controller releases its lock.
+     */
+    /**
+     * PO 2026-11-30 — the product the most recent take was RECORDED as, published by the controller at the same
+     * RECORDING boundary where it locks the take's mode. The displayed review reads this, never the next take's
+     * active brief, so a Focus choice queued during an Open Mic take cannot relabel that take's review.
+     * Null until a take starts in this page lifetime (e.g. a restored read-only review).
+     */
+    reviewedTakeProduct: 'open_mic' | 'focus_points' | null;
+    pendingProductSelection: { product: 'open_mic' } | { product: 'focus_points'; brief: { projectId: string; briefId: string; points?: string[]; topic?: string; paceGuideSecPerPoint?: number | null } } | null;
+    /**
      * #1354 — the previous session's Progress evidence is not yet terminal, so a new recording must not
      * start. Content-free by construction: a session id and a discriminant, never transcript or error
      * text. `queued` is actionable (a durable retry exists); `unresolved` is fail-closed.
@@ -267,6 +279,8 @@ interface SessionActions {
     setActiveObjectiveBrief: (brief: { projectId: string; briefId: string; points?: string[]; topic?: string; paceGuideSecPerPoint?: number | null } | null) => void;
     setPracticeFocus: (focus: PracticeFocus | null) => void;
     setCompletedObjectiveBrief: (brief: { projectId: string; briefId: string; points?: string[]; topic?: string; paceGuideSecPerPoint?: number | null } | null) => void;
+    setReviewedTakeProduct: (product: 'open_mic' | 'focus_points' | null) => void;
+    setPendingProductSelection: (selection: { product: 'open_mic' } | { product: 'focus_points'; brief: { projectId: string; briefId: string; points?: string[]; topic?: string; paceGuideSecPerPoint?: number | null } } | null) => void;
     setProgressGate: (gate: { sessionId: string; ownerId: string | null; state: 'resolving' | 'queued' | 'unresolved' } | null) => void;
     setProgressGateResolvedFor: (ownerId: string | null) => void;
     setObjectiveCoverageResult: (rows: ObjectiveCoverageRow[] | null, detection?: ObjectiveCoverageDetection | null) => void;
@@ -338,6 +352,8 @@ const initialState: SessionState = {
     activeObjectiveBrief: null,
     practiceFocus: readPracticeFocus(),
     completedObjectiveBrief: null,
+    pendingProductSelection: null,
+    reviewedTakeProduct: null,
     progressGate: null,
     progressGateResolvedFor: null,
     objectiveCoverageResult: null,
@@ -626,6 +642,7 @@ export const useSessionStore = create<SessionStore>((set, get) => {
             // The reviewed brief and its coverage: keeping either would show the previous take's results
             // beside a set they were never measured against.
             completedObjectiveBrief: null,
+            reviewedTakeProduct: null,
             objectiveCoverageResult: null,
             objectiveCoverageFailed: false,
             objectiveCoverageDetection: null,
@@ -675,6 +692,8 @@ export const useSessionStore = create<SessionStore>((set, get) => {
     setActiveObjectiveBrief: (activeObjectiveBrief) => set({ activeObjectiveBrief }),
     setPracticeFocus: (practiceFocus) => { writePracticeFocus(practiceFocus); set({ practiceFocus }); },
     setCompletedObjectiveBrief: (completedObjectiveBrief) => set({ completedObjectiveBrief }),
+    setPendingProductSelection: (pendingProductSelection) => set({ pendingProductSelection }),
+    setReviewedTakeProduct: (reviewedTakeProduct) => set({ reviewedTakeProduct }),
     setProgressGate: (progressGate) => set({ progressGate }),
     setProgressGateResolvedFor: (progressGateResolvedFor) => set({ progressGateResolvedFor }),
     setObjectiveCoverageResult: (objectiveCoverageResult, detection) => set({

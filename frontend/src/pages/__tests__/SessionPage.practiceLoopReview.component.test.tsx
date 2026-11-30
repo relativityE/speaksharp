@@ -972,3 +972,72 @@ describe('#1258 PR A — next-take prewarm and page visibility (Codex r429124468
         expect(prepare).not.toHaveBeenCalled();
     });
 });
+
+describe('PO 2026-11-30 — the review keeps the product its take was RECORDED as', () => {
+    it('Open Mic take → Focus Points queued and applied at unlock → the review still requests Open Mic coaching', async () => {
+        // The controller publishes the locked product at the RECORDING boundary.
+        useSessionStore.getState().setReviewedTakeProduct('open_mic');
+        publishCompletedSession(4);
+        // The queued Focus choice is applied once the lock releases: it binds the NEXT take's brief.
+        useSessionStore.getState().setActiveObjectiveBrief({ projectId: 'p-next', briefId: 'b-next', points: ['Budget', 'Timeline'], topic: 'Next', paceGuideSecPerPoint: null });
+        invoke.mockResolvedValue({
+            data: { suggestions: { version: 'gemini_coaching_v1', what_worked: 'Clear opening.', what_to_try_next: 'Lead with the example.' } },
+            error: null,
+        });
+        render(<SessionPage />);
+        // Without the recorded product this review would wait for Focus coverage that an Open Mic take never has.
+        await waitFor(() => expect(invoke).toHaveBeenCalledWith('get-ai-suggestions', coachingRequest('session-complete-1', 'open_mic')));
+        expect(invoke.mock.calls.every((call) => (call[1] as { body: { product?: string } }).body.product === "open_mic")).toBe(true);
+        // The review SURFACE is the Open Mic review too — no Focus rail from the next take's brief.
+        expect(await screen.findByTestId('open-mic-practice-loop-review')).toBeInTheDocument();
+        expect(screen.queryByTestId('focus-practice-loop-review')).toBeNull();
+        // The next take is still Focus Points: the choice was applied, not discarded.
+        expect(useSessionStore.getState().activeObjectiveBrief?.briefId).toBe('b-next');
+    });
+
+    it('recovered review with no recorded product: the fallback uses the SAVED take, never the next take\'s active draft', async () => {
+        expect(useSessionStore.getState().reviewedTakeProduct).toBeNull();
+        publishCompletedSession(4);
+        useSessionStore.getState().setActiveObjectiveBrief({ projectId: 'p-next', briefId: 'b-draft', points: ['Budget'], topic: 'Draft', paceGuideSecPerPoint: null });
+        invoke.mockResolvedValue({
+            data: { suggestions: { version: 'gemini_coaching_v1', what_worked: 'Clear opening.', what_to_try_next: 'Lead with the example.' } },
+            error: null,
+        });
+        render(<SessionPage />);
+        await waitFor(() => expect(invoke).toHaveBeenCalledWith('get-ai-suggestions', coachingRequest('session-complete-1', 'open_mic')));
+    });
+
+    it('Focus take on set A, set B queued and applied at unlock → the review shows set A, never set B', async () => {
+        useSessionStore.getState().setReviewedTakeProduct('focus_points');
+        publishCompletedSession(4);
+        useSessionStore.getState().setCompletedObjectiveBrief({ projectId: 'p-1', briefId: 'b-A', points: ['Alpha budget point'], topic: 'A', paceGuideSecPerPoint: null });
+        useSessionStore.getState().setObjectiveCoverageResult([]);
+        useSessionStore.getState().setActiveObjectiveBrief({ projectId: 'p-1', briefId: 'b-B', points: ['Bravo timeline point'], topic: 'B', paceGuideSecPerPoint: null });
+        render(<SessionPage />);
+        expect(await screen.findByTestId('focus-practice-loop-review')).toBeInTheDocument();
+        expect(screen.getAllByText(/Alpha budget point/).length).toBeGreaterThan(0);
+        expect(screen.queryByText(/Bravo timeline point/)).toBeNull();
+    });
+
+    it('click-through: Open Mic take → Focus B queued → settle → Practice again STARTS Open Mic, not Focus B', async () => {
+        let briefAtStart: unknown = 'not-started';
+        const start = vi.fn(async () => { briefAtStart = useSessionStore.getState().activeObjectiveBrief; });
+        mockLifecycle.mockReturnValue({ ...lifecycle(), handleStartStop: start } as unknown as ReturnType<typeof SessionLifecycleHook.useSessionLifecycle>);
+        // The progress gate is resolved for this owner, as after any ordinary saved take.
+        useSessionStore.setState({ progressGate: null, progressGateResolvedFor: 'owner-1' });
+        useSessionStore.getState().setReviewedTakeProduct('open_mic');
+        publishCompletedSession(4);
+        // Focus B was queued during the Open Mic take and applied at unlock.
+        useSessionStore.getState().setActiveObjectiveBrief({ projectId: 'p-1', briefId: 'b-B', points: ['Bravo timeline point'], topic: 'B', paceGuideSecPerPoint: null });
+        invoke.mockResolvedValue({
+            data: { suggestions: { version: 'gemini_coaching_v1', what_worked: 'Clear opening.', what_to_try_next: 'Lead with the example.' } },
+            error: null,
+        });
+        render(<SessionPage />);
+        const again = await screen.findByTestId('verdict-practice-again');
+        await act(async () => { again.click(); });
+        // The mode the controller snapshots at Start is whatever brief is bound when Start is called: none.
+        expect(start).toHaveBeenCalledTimes(1);
+        expect(briefAtStart).toBeNull();
+    });
+});

@@ -76,6 +76,11 @@ vi.mock('@/services/reviewSurfaceTelemetry', () => ({
 }));
 const setActiveObjectiveBrief = vi.fn();
 vi.mock('@/stores/useSessionStore', () => ({ useSessionStore: { getState: () => ({ setActiveObjectiveBrief }) } }));
+// PO 2026-11-30 — product choices go through the shared selection; delegate to the spy so these assertions keep their subject.
+vi.mock('@/services/practiceProductSelection', () => ({
+    chooseFocusPoints: (brief: unknown) => { setActiveObjectiveBrief(brief); return 'applied'; },
+    chooseOpenMic: () => { setActiveObjectiveBrief(null); return 'applied'; },
+}));
 
 const { SavedPracticeLoopReview } = await import('../SavedPracticeLoopReview');
 const { ProgressPanel } = await import('../../progress/ProgressPanel');

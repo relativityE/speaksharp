@@ -33,6 +33,8 @@ const initialState: SessionState = {
     activeObjectiveBrief: null,
     practiceFocus: null,
     completedObjectiveBrief: null,
+    pendingProductSelection: null,
+    reviewedTakeProduct: null,
     objectiveCoverageResult: null,
     objectiveCoverageFailed: false,
     objectiveCoverageDetection: null,
@@ -231,6 +233,8 @@ export function createTestSessionStore(
         setActiveObjectiveBrief: vi.fn((activeObjectiveBrief) => set({ activeObjectiveBrief })),
         setPracticeFocus: vi.fn((practiceFocus) => set({ practiceFocus })),
         setCompletedObjectiveBrief: vi.fn((completedObjectiveBrief) => set({ completedObjectiveBrief })),
+        setPendingProductSelection: vi.fn((pendingProductSelection) => set({ pendingProductSelection })),
+        setReviewedTakeProduct: vi.fn((reviewedTakeProduct) => set({ reviewedTakeProduct })),
         setProgressGate: vi.fn((progressGate) => set({ progressGate })),
         setProgressGateResolvedFor: vi.fn((progressGateResolvedFor) => set({ progressGateResolvedFor })),
         setObjectiveCoverageResult: vi.fn((objectiveCoverageResult, detection) => set({
