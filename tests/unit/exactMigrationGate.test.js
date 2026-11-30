@@ -10,6 +10,7 @@ import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
     assertAfterApply,
+    parseMigrationList,
     assertBeforeApply,
     assertExactDryRun,
     assertNoNewLint,
@@ -586,6 +587,11 @@ describe('exact migration gate', () => {
                 version: '20261112130000', file: '20261112130000_stripe_refund_followups.sql',
                 sha256: '47fce28446a1e8f56c27dd10a6bb92e803a5907db0fd9d7fa67cbf11f9701fe8', mustRemainPending: true,
             };
+            // The #1643 single-use completion qualification (#2005) depends on withheld 129: coaching targets leave it pending.
+            const qualification = {
+                version: '20261128220000', file: '20261128220000_account_completion_qualification_single_use.sql',
+                sha256: 'bdedf4d20fa526c5c9db9b2887f0b29b7df37746d855d309a669d7764fbf0ebc', mustRemainPending: true,
+            };
             // Additive migrations independent of completion billing (coaching readiness/checks, Focus partial coverage).
             const isReadiness = ['20261126005433', '20261127144500', '20261127210000', '20261129190000', '20261129230000'].includes(target.version);
             const isActivation = target.classification === 'commercial-activation';
@@ -600,7 +606,7 @@ describe('exact migration gate', () => {
             const optionalVersions = optionalEarlier.map(row => row.version);
             const withheld = target.version === '20261110173548' ? [billing]
                 : ['20261112133000', '20261114100000', '20261114170000', '20261117105700', '20261119120000', '20261119200000'].includes(target.version) ? [billing, refund]
-                    : target.version === billing.version || isReadiness ? [refund] : [];
+                    : isReadiness ? [refund, qualification] : target.version === billing.version ? [refund] : [];
             // Only #1276 and migration 129 sort before already-applied history; both push from an isolated workspace.
             expect(config.requiresIncludeAll).toBe(targetIndex === 0 || target.version === billing.version);
             expect(config.requiredAppliedVersions).toEqual([
@@ -867,7 +873,7 @@ describe('migration 129 exact apply (completion billing settlement): out of orde
 });
 
 it('coaching readiness applies only itself and preserves existing completion billing status', () => {
-    const version = '20261126005433', billing = '20261027192550', refund = '20261112130000';
+    const version = '20261126005433', billing = '20261027192550', refund = '20261112130000', qualification = '20261128220000';
     const config = resolveExactMigrationConfig({ SELECTED_TARGET_VERSION: version });
     expect(config.requiredAppliedVersions).toContain('20261119200000');
     expect(config.requiredAppliedVersions).not.toContain(billing);
@@ -875,13 +881,13 @@ it('coaching readiness applies only itself and preserves existing completion bil
         const installed = new Set([...config.requiredAppliedVersions, '20260812042000', ...(billingApplied ? [billing] : [])]);
         const ledger = [matched, '20260812002000 | 20260812002000 |',
             ...EXACT_MIGRATION_ALLOWLIST.map(row => `${row.version} | ${installed.has(row.version) ? row.version : ''} |`),
-            `${refund} | |`,
+            `${refund} | |`, `${qualification} | |`,
         ].filter((row, i, rows) => rows.indexOf(row) === i).join('\n');
         const next = ['20261127144500', '20261127210000', '20261129190000', '20261129230000'];
-        const pending = billingApplied ? [version, ...next, refund] : [billing, version, ...next, refund];
+        const pending = billingApplied ? [version, ...next, refund, qualification] : [billing, version, ...next, refund, qualification];
         expect(assertBeforeApply(ledger, config).pending).toEqual(pending);
         expect(ledgerAwareConfig(ledger, config).excludedMigrations.map(row => row.version))
-            .toEqual(billingApplied ? [...next, refund] : [...next, billing, refund]);
+            .toEqual(billingApplied ? [...next, refund, qualification] : [...next, billing, refund, qualification]);
         expect(assertExactDryRun(`Would push these migrations:\n • ${config.targetFile}`, config).files).toEqual([config.targetFile]);
         expect(() => assertExactDryRun(`Would push these migrations:\n • ${config.targetFile}\n • ${refund}_stripe_refund_followups.sql`, config)).toThrow();
         const after = ledger.replace(`${version} |  |`, `${version} | ${version} |`);
@@ -901,4 +907,43 @@ it('requires the existing readiness ledger and its own catalog postflight for co
     expect(() => terminal({})).toThrow();
     expect(() => terminal({ postflight_20261127144500: 'failure' })).toThrow();
     expect(terminal({ postflight_20261127144500: 'success' }).terminal).toBe('success');
+});
+
+it('2026-11-30 Claude path: the coaching targets accept the real Production pending set with the single-use qualification withheld', () => {
+    // Run 46334949434 refused 20261129190000 at pre-apply on exactly this pending set: the #2005 qualification (20261128220000)
+    // was pending but not a reviewed exclusion. It depends on withheld 129, so every coaching target must leave it pending.
+    const refund = '20261112130000', qualification = '20261128220000';
+    for (const [version, later] of [['20261129190000', ['20261129230000']], ['20261129230000', []]]) {
+        const config = resolveExactMigrationConfig({ SELECTED_TARGET_VERSION: version });
+        const held = config.excludedMigrations.find(row => row.version === qualification);
+        expect(held).toEqual({ version: qualification, file: '20261128220000_account_completion_qualification_single_use.sql',
+            sha256: 'bdedf4d20fa526c5c9db9b2887f0b29b7df37746d855d309a669d7764fbf0ebc', mustRemainPending: true });
+        const installed = new Set([...config.requiredAppliedVersions, '20260812042000', '20261027192550']);
+        const rows = (extra = []) => [matched, '20260812002000 | 20260812002000 |',
+            ...EXACT_MIGRATION_ALLOWLIST.map(row => `${row.version} | ${installed.has(row.version) ? row.version : ''} |`),
+            `${refund} | |`, ...extra,
+        ].filter((row, i, all) => all.indexOf(row) === i);
+        const ledger = rows([`${qualification} | |`]).join('\n');
+        expect(assertBeforeApply(ledger, config).pending).toEqual([version, ...later, refund, qualification]);
+        // Each target selects only its own file; the qualification (or the other Claude migration) in the push set is refused.
+        expect(assertExactDryRun(`Would push these migrations:\n • ${config.targetFile}`, config).files).toEqual([config.targetFile]);
+        expect(() => assertExactDryRun(`Would push these migrations:\n • ${config.targetFile}\n • 20261128220000_account_completion_qualification_single_use.sql`, config)).toThrow(/target-only/);
+        for (const other of later) {
+            const otherFile = EXACT_MIGRATION_ALLOWLIST.find(row => row.version === other).file;
+            expect(() => assertExactDryRun(`Would push these migrations:\n • ${config.targetFile}\n • ${otherFile}`, config)).toThrow(/target-only/);
+        }
+        // After its apply, only its own row moved; the qualification is still pending.
+        const after = ledger.replace(`${version} |  |`, `${version} | ${version} |`);
+        expect(assertAfterApply(ledger, after, config).appliedDelta).toBe(`${version}:pending->applied`);
+        expect(parseMigrationList(after).find(row => row.local === qualification).remote).toBeNull();
+        // Negative controls: the qualification applied is refused (it must remain pending); any other pending migration is
+        // still refused by name; and the qualification absent from the source is refused.
+        expect(() => assertBeforeApply(rows([`${qualification} | ${qualification} |`]).join('\n'), config)).toThrow(/withheld migration 20261128220000 must remain pending/);
+        expect(() => assertBeforeApply(rows([`${qualification} | |`, '20261201000000 | |']).join('\n'), config)).toThrow(/refused, not selected: 20261201000000/);
+        expect(() => assertBeforeApply(rows().join('\n'), config)).toThrow(/20261128220000 is absent/);
+    }
+    // Non-coaching targets keep their exact reviewed exclusions: the qualification is not added to them.
+    for (const target of EXACT_MIGRATION_ALLOWLIST.filter(row => !['20261126005433', '20261127144500', '20261127210000', '20261129190000', '20261129230000'].includes(row.version))) {
+        expect(resolveExactMigrationConfig({ SELECTED_TARGET_VERSION: target.version }).excludedMigrations.map(row => row.version)).not.toContain(qualification);
+    }
 });

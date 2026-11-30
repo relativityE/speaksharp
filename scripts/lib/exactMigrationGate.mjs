@@ -30,6 +30,16 @@ const ABANDONMENT_WITHHELD_REFUND = Object.freeze({
     mustRemainPending: true,
 });
 
+// Reviewed absence prerequisite for the coaching-chain targets, NOT an apply target: the #1643 single-use completion
+// qualification (#2005) depends on the withheld completion-billing settlement (129), so exact coaching application must
+// leave it pending. A changed file or an applied row refuses.
+const COMPLETION_QUALIFICATION_WITHHELD = Object.freeze({
+    version: '20261128220000',
+    file: '20261128220000_account_completion_qualification_single_use.sql',
+    sha256: 'bdedf4d20fa526c5c9db9b2887f0b29b7df37746d855d309a669d7764fbf0ebc',
+    mustRemainPending: true,
+});
+
 export const COACHING_READINESS_MIGRATION = Object.freeze({
     version: '20261126005433',
     file: '20261126005433_coaching_model_readiness.sql',
@@ -482,7 +492,7 @@ export function resolveExactMigrationConfig(env = process.env) {
                 ...(target.version === '20261110173548' ? [RETIREMENT_WITHHELD_BILLING] : []),
                 ...(['20261112133000', '20261114100000', '20261114170000', '20261117105700', '20261119120000', '20261119200000'].includes(target.version) ? [RETIREMENT_WITHHELD_BILLING, ABANDONMENT_WITHHELD_REFUND] : []),
                 ...(target.version === RETIREMENT_WITHHELD_BILLING.version ? [ABANDONMENT_WITHHELD_REFUND] : []),
-                ...(inChain ? [independentBilling, ABANDONMENT_WITHHELD_REFUND] : []),
+                ...(inChain ? [independentBilling, ABANDONMENT_WITHHELD_REFUND, COMPLETION_QUALIFICATION_WITHHELD] : []),
                 ...(target.classification === 'commercial-activation' ? COACHING_CHAIN.map(({ version, file }) => ({ version, file })) : []),
             ]),
             allowlisted: true,
