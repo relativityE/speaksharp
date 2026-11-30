@@ -23,6 +23,7 @@ import { arePaymentsEnabled } from '@/config/appRuntimeConfig';
 import { SavedSessionReturn } from '@/components/session/SavedSessionReturn';
 import { restorableSession, restoreRefused } from '@/components/session/restorableSession';
 import { ObjectiveSetupDialog } from '@/components/practice/ObjectiveSetupDialog';
+import { chooseFocusPoints } from '@/services/practiceProductSelection';
 import { usePracticeHistory } from '@/hooks/usePracticeHistory';
 import { useTranscriptionContext } from '@/providers/useTranscriptionContext';
 import { useSessionStore } from '@/stores/useSessionStore';
@@ -1062,9 +1063,8 @@ export const SessionPage: React.FC = () => {
                     // retry becomes an Open Mic take (the live brief was cleared on save) and can never
                     // finalize the saved point set. Rebinding restores it as the active Focus Points brief.
                     onRetryPoints={() => {
-                        if (completedObjectiveBrief) {
-                            useSessionStore.getState().setActiveObjectiveBrief(completedObjectiveBrief);
-                        }
+                        // Never start a take as one product while the choice of another is still pending.
+                        if (completedObjectiveBrief && chooseFocusPoints(completedObjectiveBrief) === 'deferred') return;
                         void handleStartStop();
                     }}
                     // #1407 — neither of these starts recording and neither changes product. They open the
@@ -1113,7 +1113,7 @@ export const SessionPage: React.FC = () => {
                             // completed review.
                             setShowAnalyticsPrompt(false);
                         }
-                        useSessionStore.getState().setActiveObjectiveBrief({ projectId, briefId, points, topic, paceGuideSecPerPoint });
+                        chooseFocusPoints({ projectId, briefId, points, topic, paceGuideSecPerPoint });
                         closeSetup();
                         // Deliberately no handleStartStop() and no navigation: the user returns to Focus
                         // Points with the new brief bound and starts speaking when they choose.
