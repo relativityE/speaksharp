@@ -569,7 +569,7 @@ const coachingFocusOmissionGuardProfiles=coachingTimeoutFallbackProfiles.map(ite
   id:'coaching-focus-omission-guard',files:{...item.files,
     'backend/supabase/functions/get-ai-suggestions/index.ts':'05680278fb9c1b020e5824d9cc27bb6e7be4266de80b02ee88cef743dbadebf6',
     'backend/supabase/functions/get-ai-suggestions/index.test.ts':'3bd67a28530ae9a8f8314169e8ca8aa74f46daf75a9c5cbd04dc9369e0a5ebcb',
-    'backend/supabase/functions/get-ai-suggestions/focusOmissionGuard.ts':'8d2de4105d246cd3ce06fef6240d370b15862e3cc3ed4bbdbdfd4cf000eb312b',
+    'backend/supabase/functions/get-ai-suggestions/focusOmissionGuard.ts':'917cefb408524f2c505832decab0637102bcc1df022171141f2417d474532cd1',
   },
 }));
 // #1997: the controlled late-answer persistence assertions change only the exact test source.
@@ -612,7 +612,7 @@ const coachingEvidenceProfiles=coachingAdapterProfiles.map(item=>({id:item.id,fi
   'backend/supabase/functions/get-ai-suggestions/index.ts':'deaa51cef3fb1f3de887e659068166660bd0304dcc7f97feab2a5ea850a5c774',
   [coachingTest]:'67d9dc074a31bd2665445c1719972f6fd50510f7d9cee741cede03283d3c280e',
   'backend/supabase/functions/get-ai-suggestions/reviewEvidence.ts':'2fd8460a4ddd408f23873e38dd0de205b19e837d15b2225aa51507181318f735',
-  'backend/supabase/functions/get-ai-suggestions/__golden__/coaching-wire.json':'6c39d38d5c5f7f0c6b11dc95e35300d71072eb2694acc5643301682b5fc4c8ee',
+  'backend/supabase/functions/get-ai-suggestions/__golden__/coaching-wire.json':'6ca611c2ce316bcabd24baa23b643658f7d1e62c83b64ea80fc92f2b74ccc30f',
   // The readback names the serving provider (registry) and the response bound to that selection.
   'backend/supabase/functions/get-ai-suggestions/modelReadback.ts':'bca30c7c3a9f31903d70b12262f5468dac142a8138ae6d433c28636e8af4cfe5',
   'backend/supabase/functions/get-ai-suggestions/modelReadinessStore.ts':'70a36a6770db6554661d36eff76e11401c22b1198fbf9ebf3d8db76c53aed22d',
@@ -621,8 +621,8 @@ const coachingEvidenceProfiles=coachingAdapterProfiles.map(item=>({id:item.id,fi
 // the metered-provider spend guard (providerSpend.ts) join the closure; the handler reads the provider key through its injected
 // secret reader, so the test injects the Anthropic key without the environment. Native permissions unchanged (GEMINI_API_KEY only).
 const coachingClaudeProfiles=coachingEvidenceProfiles.map(item=>({id:item.id,files:{...item.files,
-    'backend/supabase/functions/get-ai-suggestions/index.ts':'26cdfb7290b97ba5f76540368969f2d35ae9bfc4fa3a18e61f88fe785b7966c3',
-    [coachingTest]:'39676cb88143e6ed3db808a256e75c91e890b2eecb8a57d044dd440ea2090eb7',
+    'backend/supabase/functions/get-ai-suggestions/index.ts':'a0589934ef121e67c84fffb81f9e56b7c5533a6d0cc242920d1ed954a023e953',
+    [coachingTest]:'c78f170f2739f35d576139d6f9af55c7eb0c6f3f9b2f17d49b805b6f58d761e6',
     'backend/supabase/functions/get-ai-suggestions/modelReadback.ts':'03de155ad8911790a5a396ac339cef3ec03ac652250134b0328bdb1eeb608da1',
     'backend/supabase/functions/get-ai-suggestions/providerSpend.ts':'bf931f63c817f38330ab9daf1fad9e0bc9eaafb926355a9ca801a3545eae2647',
     'backend/supabase/functions/get-ai-suggestions/providers/registry.ts':'fa9665519f9bb3bd68c0d2d3f49e07e3d21048bf40953f841b22f3418cb349f5',

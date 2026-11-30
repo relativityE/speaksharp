@@ -69,7 +69,7 @@ export interface SavedPromptInputs {
     promptContext: {
         transcriptState: string;
         focusContext: { kind: 'none' } | { kind: 'pending' | 'error' }
-            | { kind: 'focus'; topic: string | null; points: Array<{ label: string; verdict: 'detected' | 'not_detected' | 'unavailable'; detectedAtSeconds: number | null }> };
+            | { kind: 'focus'; topic: string | null; points: Array<{ label: string; verdict: 'detected' | 'partial' | 'not_detected' | 'unavailable'; detectedAtSeconds: number | null }> };
     };
 }
 
@@ -226,11 +226,11 @@ export async function readSavedPromptObservation(admin: AdminClient, userId: str
     const [brief, points, evidence] = await Promise.all([
         admin.from('objective_brief').select('event_goal').eq('id', objective.brief_id).eq('user_id', userId).maybeSingle(),
         admin.from('objective_brief_point').select('id, label, sort_order').eq('brief_id', objective.brief_id).eq('user_id', userId).order('sort_order', { ascending: true }),
-        admin.from('objective_evidence').select('brief_point_id, verdict, detected_at_seconds').eq('session_id', objective.id).eq('user_id', userId),
+        admin.from('objective_evidence').select('brief_point_id, verdict, detected_at_seconds, coverage').eq('session_id', objective.id).eq('user_id', userId),
     ] as const);
     if (brief.error || points.error || evidence.error) return { state: 'query_error' };
     const pointRows = (points.data ?? []) as Array<{ id: string; label: string }>;
-    const evidenceRows = (evidence.data ?? []) as Array<{ brief_point_id: string; verdict: string; detected_at_seconds: number | null }>;
+    const evidenceRows = (evidence.data ?? []) as Array<{ brief_point_id: string; verdict: string; detected_at_seconds: number | null; coverage?: string | null }>;
     if (!brief.data || pointRows.length === 0 || evidenceRows.length !== pointRows.length) return { state: 'malformed' };
     const byPoint = new Map(evidenceRows.map((r) => [r.brief_point_id, r]));
     const verdicts = new Set(['detected', 'not_detected', 'unavailable']);
@@ -245,8 +245,10 @@ export async function readSavedPromptObservation(admin: AdminClient, userId: str
                 kind: 'focus', topic,
                 points: pointRows.map((p) => {
                     const r = byPoint.get(p.id);
-                    const verdict = (r && verdicts.has(r.verdict) ? r.verdict : 'unavailable') as 'detected' | 'not_detected' | 'unavailable';
-                    return { label: p.label, verdict, detectedAtSeconds: verdict === 'detected' && typeof r?.detected_at_seconds === 'number' ? r.detected_at_seconds : null };
+                    const saved = (r && verdicts.has(r.verdict) ? r.verdict : 'unavailable') as 'detected' | 'not_detected' | 'unavailable';
+                    // Mirrors the Edge (Nat F1): a detection saved with coverage = partial is told to the coach as partial.
+                    const verdict: 'detected' | 'partial' | 'not_detected' | 'unavailable' = saved === 'detected' && r?.coverage === 'partial' ? 'partial' : saved;
+                    return { label: p.label, verdict, detectedAtSeconds: (verdict === 'detected' || verdict === 'partial') && typeof r?.detected_at_seconds === 'number' ? r.detected_at_seconds : null };
                 }),
             },
         },

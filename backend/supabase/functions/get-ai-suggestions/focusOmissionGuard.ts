@@ -109,7 +109,8 @@ export const isServableOmissionForm = (form: OmissionForm): boolean => form === 
 
 export interface FocusGuardPoint {
   label: string;
-  verdict: 'detected' | 'not_detected' | 'unavailable';
+  // `partial` is never a "came through clearly" example, nor a "not yet detected" one: replacementFor skips it.
+  verdict: 'detected' | 'partial' | 'not_detected' | 'unavailable';
 }
 export interface FocusGuardPair {
   what_worked: string;
