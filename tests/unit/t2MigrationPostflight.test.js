@@ -1144,6 +1144,12 @@ it('privacy rollout extends only the exact post-129 and Claude ledger with quali
     expect(() => assertT2ReleaseSnapshot(c0, partial)).toThrow(/T2 catalog mismatch/);
     await pg.exec(`INSERT INTO supabase_migrations.schema_migrations VALUES('${q}')`);
     expect(assertT2ReleaseSnapshot(c1, await snapshot(c1)).passed).toBe(true);
+    await pg.exec('GRANT SELECT ON public.account_completion_qualification_grants TO service_role');
+    const widenedGrant = await snapshot(c1);
+    expect(() => assertT2ReleaseSnapshot(c1, widenedGrant))
+      .toThrow('T2 catalog mismatch: table:public.account_completion_qualification_grants');
+    await pg.exec('REVOKE SELECT ON public.account_completion_qualification_grants FROM service_role');
+    expect(assertT2ReleaseSnapshot(c1, await snapshot(c1)).passed).toBe(true);
     await pg.exec(source(files.find(f => f.startsWith(r))));
     const mixed = await snapshot(c1);
     expect(() => assertT2ReleaseSnapshot(c1, mixed)).toThrow(/T2 (?:catalog mismatch|release known129 function family)/);

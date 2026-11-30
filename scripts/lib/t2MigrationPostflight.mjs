@@ -473,6 +473,9 @@ export const CLAUDE_PROVIDER_CATALOG_DELTA = Object.freeze({
 });
 
 export const COMPLETION_QUALIFICATION_CATALOG_DELTA = Object.freeze({
+  "function:public.grant_account_completion_qualification_v1(text, uuid, uuid, text, text, text)": "f0ee1c1d47f931adb049168dc464c69e",
+  "function:public.revoke_account_completion_qualification_v1(text, uuid)": "033a88b18af8b1eb6525742e2adb5399",
+  "table:public.account_completion_qualification_grants": "95d06b3b0ab18844936e159d88c07532",
   "function:public.claim_account_pending_completion_v1(uuid, uuid, text)": "e0de0bea761070b0df583f482c373b3d",
   "function:public.complete_account_pending_completion_v1(uuid, uuid, uuid, text)": "bfd9d457ef1df3c50e5b99683a837633",
   "function:public.read_account_completion_status_v1(uuid, text, text)": "3e955172737569c4462b1ebf7ad91bf9",
@@ -480,6 +483,12 @@ export const COMPLETION_QUALIFICATION_CATALOG_DELTA = Object.freeze({
   "table:public.account_completion_coverage": "7c943c0c87791c3d87aa8d9851c5aba6",
 });
 export const CLOSURE_REPLAY_RETENTION_CATALOG_DELTA = Object.freeze({
+  "function:public._account_closure_attempt_email_v1(account_closure_attempts)": "bf592f750d41c980f19b8a6f3f51e0ab",
+  "function:public._drop_terminal_account_completion_coverage_v1()": "9d9caa90a6efb1ba90f9d980d419c58a",
+  "function:public._keep_closure_trial_binding_v1()": "10238876400e379ac668269205e4bf43",
+  "function:public._minimize_terminal_account_closure_email_v1()": "cadc477d844f0a310500be3073df4b49",
+  "table:public.account_completion_qualification_grants": "1816f62143d3e22cfc368ed081561950",
+  "table:public.trial_entitlements": "be661cb178baa7aa4934173392768da6",
   "function:public.purge_expired_account_closure_replay_v1()": "24695a30147fa64f3b32514796bdc457",
   "function:public.record_account_closure_auth_state(uuid, uuid, text)": "46cdd6231df6508fd6cc2cee76b63be1",
   "function:public.verify_account_closure_residue_with_drain(uuid, uuid, uuid, bigint, text, jsonb)": "3af3988ba66ad766ab93a3830dfe0a39",
@@ -599,15 +608,26 @@ export function t2ReleaseContract(root, installed, options = {}) {
     }
     return { version, sha256: pin.sha256 };
   });
+  if (completionQualification) {
+    for (const { version, sha256 } of [ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION,
+      ...(closureReplayRetention ? [ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION] : [])]) {
+      pins.push({ version, sha256 });
+    }
+  }
   const c1Sources = [...C1_VERSIONS.slice(0, stage), ...(stage >= 3 ? [RETIREMENT_VERSION] : []),
     ...(stage >= 4 ? [ABANDONMENT_VERSION] : []), ...(stage >= 5 ? [FEEDBACK_FENCE_VERSION] : [])].map(version => sources[version]);
   const inventory = {
     functions: [...new Set([...T2_INVENTORY.functions,
-      ...(closureReplayRetention ? ['purge_expired_account_closure_replay_v1'] : []), ...c1Sources.flatMap(source =>
+      ...(completionQualification ? ['grant_account_completion_qualification_v1', 'revoke_account_completion_qualification_v1'] : []),
+      ...(closureReplayRetention ? ['_account_closure_attempt_email_v1', '_drop_terminal_account_completion_coverage_v1',
+        '_keep_closure_trial_binding_v1', '_minimize_terminal_account_closure_email_v1',
+        'purge_expired_account_closure_replay_v1'] : []), ...c1Sources.flatMap(source =>
       functionDefinitions(source).map(fn => fn.signature.split('(')[0].slice(7)))])].sort(),
     tables: [...new Set([...T2_INVENTORY.tables, ...c1Sources.flatMap(source =>
       [...source.matchAll(/CREATE TABLE public\.([a-z_0-9]+)/g)].map(match => match[1])),
-      ...(stage >= 2 ? ['transcript_retention_expiry_grants'] : [])])].sort(),
+      ...(stage >= 2 ? ['transcript_retention_expiry_grants'] : []),
+      ...(completionQualification ? ['account_completion_qualification_grants'] : []),
+      ...(closureReplayRetention ? ['trial_entitlements'] : [])])].sort(),
     triggers: [...new Set([...T2_INVENTORY.triggers, ...c1Sources.flatMap(source =>
       [...source.matchAll(/CREATE TRIGGER ([a-z_0-9]+)/g)].map(match => match[1]))])].sort(),
   };
