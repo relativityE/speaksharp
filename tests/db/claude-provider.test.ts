@@ -189,6 +189,31 @@ it('Claude provider migration: receipt, pin and one-time grant, fail closed', as
     await assert.rejects(pg.query(`SELECT public.setup_claude_test_grant_v1('claude-j3b-j1b', 'claude-haiku-5-5')`), /another model/);
     await assert.rejects(pg.query(`SELECT public.setup_claude_test_grant_v1('other-exp', 'claude-sonnet-5-5')`), /unrelated coaching model pin/);
     await assert.rejects(pg.query(`SELECT public.setup_claude_test_grant_v1('Bad Id!', 'claude-sonnet-5-5')`), /invalid Claude test setup/);
+
+    // 5. PO 2026-11-30 (J3.b rerun): the workflow's EXACT script — one transaction that clears only the previous experiment's
+    // pin, then creates the new grant and pin. The previous grant, its run slots and its spend are untouched.
+    const workflow = await readFile('.github/workflows/production-release.yml', 'utf8');
+    const write = workflow.slice(workflow.indexOf('result="$(printf'), workflow.indexOf('psql -XqAt -v ON_ERROR_STOP=1 -v previous='));
+    const script = [...write.matchAll(/"([^"]+;)"/g)].map((m) => m[1]);
+    assert.deepEqual(script.map((line) => line.split(' ')[0]), ['BEGIN;', 'DELETE', 'SELECT', 'COMMIT;'], 'exactly the reviewed four statements');
+    const run = (previous: string, experiment: string) => pg.exec(script.join('\n')
+      .replaceAll(":'previous'", `'${previous}'`).replaceAll(":'experiment'", `'${experiment}'`).replaceAll(":'model'", "'claude-sonnet-5-5'"));
+    const pinOf = async () => (await one<{ e: string }>('SELECT experiment_id AS e FROM public.coaching_model_pin WHERE singleton'))?.e;
+    await run('claude-j3b-j1b', 'claude-j3b-rerun');
+    assert.equal(await pinOf(), 'claude-j3b-rerun');
+    const rerun = (await one<{ g: string; n: string }>(`SELECT grant_id AS g, (SELECT count(*) FROM public.provider_spend_grants WHERE experiment_id = 'claude-j3b-rerun')::int AS n FROM public.provider_spend_grants WHERE experiment_id = 'claude-j3b-rerun'`))!;
+    assert.equal(rerun.n, 1);
+    assert.notEqual(rerun.g, made.grant_id, 'a new grant');
+    assert.equal(Number((await one<{ v: string }>('SELECT public.provider_spend_used_v1($1) AS v', [made.grant_id]))!.v), 123, 'previous spend untouched');
+    assert.equal((await one<{ n: string }>(`SELECT count(*)::int AS n FROM public.provider_spend_grants WHERE experiment_id = 'claude-j3b-j1b'`))!.n, 1, 'previous grant kept');
+    // Rerun of the same dispatch: idempotent, the same new grant and pin.
+    await run('claude-j3b-j1b', 'claude-j3b-rerun');
+    assert.equal((await one<{ n: string }>(`SELECT count(*)::int AS n FROM public.provider_spend_grants WHERE experiment_id = 'claude-j3b-rerun'`))!.n, 1);
+    // Negative control: a pin that is NOT the previous experiment's is never cleared, and the whole transaction rolls back.
+    await assert.rejects(run('claude-j3b-j1b', 'claude-j3b-third'), /unrelated coaching model pin/);
+    await pg.exec('ROLLBACK').catch(() => undefined);
+    assert.equal(await pinOf(), 'claude-j3b-rerun', 'the unrelated pin is untouched');
+    assert.equal((await one<{ n: string }>(`SELECT count(*)::int AS n FROM public.provider_spend_grants WHERE experiment_id = 'claude-j3b-third'`))!.n, 0, 'nothing created');
   } finally { await pg.close(); }
 
   const afterSha256 = sha(await readFile(MIGRATION));

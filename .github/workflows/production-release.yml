@@ -192,8 +192,12 @@ jobs:
       cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 7
+    # PO 2026-11-30: the first experiment (claude-j3b-j1b-20261129) used both slots; the J3.b rerun gets its own one-time grant on
+    # the same reviewed terms. The setup never overwrites an unrelated pin, so the same transaction first clears ONLY the previous
+    # experiment's pin (its grant, runs and spend receipts are untouched), then creates the new grant and pin.
     env:
-      CLAUDE_TEST_EXPERIMENT_ID: claude-j3b-j1b-20261129
+      CLAUDE_TEST_EXPERIMENT_ID: claude-j3b-20261130
+      CLAUDE_TEST_PREVIOUS_EXPERIMENT_ID: claude-j3b-j1b-20261129
       CLAUDE_TEST_MODEL: claude-sonnet-5-5
     steps:
       - uses: actions/checkout@v6
@@ -244,8 +248,10 @@ jobs:
           export PGPASSWORD="$SUPABASE_DB_PASSWORD"
           unset DB_URL
           bash scripts/assert-db-connectivity-tls.sh
-          result="$(printf '%s\n' "SELECT public.setup_claude_test_grant_v1(:'experiment', :'model');" |
-            psql -XqAt -v ON_ERROR_STOP=1 -v experiment="$CLAUDE_TEST_EXPERIMENT_ID" -v model="$CLAUDE_TEST_MODEL")"
+          result="$(printf '%s\n' "BEGIN;" "DELETE FROM public.coaching_model_pin WHERE experiment_id = :'previous';" \
+            "SELECT public.setup_claude_test_grant_v1(:'experiment', :'model');" "COMMIT;" |
+            psql -XqAt -v ON_ERROR_STOP=1 -v previous="$CLAUDE_TEST_PREVIOUS_EXPERIMENT_ID" \
+              -v experiment="$CLAUDE_TEST_EXPERIMENT_ID" -v model="$CLAUDE_TEST_MODEL")"
           echo "$result" | jq -e --arg model "$CLAUDE_TEST_MODEL" '.model == $model and .max_runs == 2 and .amount_nano_usd == 1000000000 and .journeys == ["J3.b","J1.b"]' >/dev/null
           {
             echo '### Claude test grant (one-time, $1, 2 runs, 7 days)'
