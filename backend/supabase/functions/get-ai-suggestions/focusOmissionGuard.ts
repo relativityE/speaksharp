@@ -38,6 +38,13 @@ export const COLLECTIVE_POINTS = /\b(?:your|chosen|selected|focus|each|every|any
  * it. Only the omission test reads the rewritten text; every point lookup reads the original clause.
  */
 export const ATTRIBUTIVE_PARTICIPLE = /(?<=\b(?:the|a|an|of|for|on|about|with|any|no|those|these|their|its|by|from|in|to)\s+)\b(missed|skipped|forgotten|omitted|overlooked)(\s+)([a-z0-9][\w'-]*)/gi;
+/**
+ * PO 2026-11-30 (live J3.b run 46365014288): an omission participle right after a MEASURING verb is the metric being measured
+ * ("we will measure missed deadlines", "track skipped handoffs"), not a claim about the speaker. Only the noun checks apply
+ * there: the rest of the clause naming the same point is the metric's own description, so it never turns it into an omission.
+ * "You missed the measurement point" has no measuring verb before the participle and stays a claim.
+ */
+export const MEASURED_PARTICIPLE = /(?<=\b(?:measur(?:e|es|ed|ing)|track(?:s|ed|ing)?|count(?:s|ed|ing)?|reduc(?:e|es|ed|ing)|prevent(?:s|ed|ing)?|monitor(?:s|ed|ing)?|report(?:s|ed|ing)?)\s+)\b(missed|skipped|forgotten|omitted|overlooked)(\s+)([a-z0-9][\w'-]*)/gi;
 // Pronouns, determiners, quantifiers and numbers start an OBJECT, so the participle before them is a verb ("…focused on missed
 // two of your points"; review of #1999).
 const NOT_A_TOPIC_NOUN = new Set(['it', 'them', 'that', 'this', 'those', 'these', 'the', 'a', 'an', 'your', 'my', 'our', 'his', 'her', 'their', 'one', 'any', 'every', 'each', 'all', 'point', 'points', 'to', 'out', 'on', 'over', 'in', 'at', 'by', 'with',
@@ -60,6 +67,10 @@ function omissionProbe(clause: string, labels: readonly string[] | null, names: 
         // A gerund after the participle ("skipped mentioning…") is a verb phrase, never a topic noun.
         if (NOT_A_TOPIC_NOUN.has(noun.toLowerCase()) || /^\d/.test(noun) || /ing$/i.test(noun) || (names(noun) && !quotesLabel)
             || names(rest) || (!quotesLabel && /\bpoints?\b/i.test(rest))) return whole;
+        return `${space}${noun}`;
+    }).replace(MEASURED_PARTICIPLE, (whole: string, participle: string, space: string, noun: string) => {
+        const quotesLabel = normalizedLabels.some((label) => label.includes(`${participle.toLowerCase()} ${noun.toLowerCase()}`));
+        if (NOT_A_TOPIC_NOUN.has(noun.toLowerCase()) || /^\d/.test(noun) || /ing$/i.test(noun) || (names(noun) && !quotesLabel)) return whole;
         return `${space}${noun}`;
     });
 }

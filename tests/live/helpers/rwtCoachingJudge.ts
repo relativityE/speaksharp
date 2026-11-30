@@ -329,10 +329,38 @@ const EVALUATIVE = new Set(['clear', 'clearly', 'clarity', 'made', 'make', 'make
 const stem = (w: string) => w.replace(/'s$/, '').replace(/(ing|ed|es|s|ly)$/, '');
 const contentWords = (text: string) => norm(text).split(/[^a-z0-9']+/).map((w) => w.replace(/^'+|'+$/g, '')).filter((w) => w.length >= 3 && !STOPWORDS.has(w));
 
-/** "What worked" words that are neither in the transcript nor ordinary evaluative wording (closed list, no text kept). */
-export function unsupportedDetailCount(praise: string, transcript: string): number {
+/**
+ * PO 2026-11-30 (live J3.b run 46365014288): praise for the speaker's ORDERED SIGNPOSTS ("clear First and Second signposting")
+ * is about how the speech was organised, so it names no topic anchor. It is grounded only on a narrow transcript-backed path:
+ * the praise explicitly comments on signposting AND cites at least two ordinal cues, and every cited cue occurs in this take's
+ * transcript in the same order. Absent or reversed cues never take the path; any other detail still needs transcript support.
+ */
+const ORDINAL_CUES = ['first', 'second', 'third', 'fourth', 'fifth', 'finally', 'lastly'];
+const SIGNPOST_COMMENTARY = new Set(['signpost', 'signposts', 'signposted', 'signposting', 'sequence', 'sequenced', 'ordered', 'numbered', 'enumerated']);
+export function orderedSignpostPraise(praise: string, transcript: string | null): boolean {
+    if (!transcript || !transcript.trim()) return false;
+    const p = norm(praise);
+    const tr = norm(transcript);
+    if (![...SIGNPOST_COMMENTARY].some((w) => wordMatch(w).test(p))) return false;
+    const cited = ORDINAL_CUES.map((cue) => ({ cue, at: p.search(wordMatch(cue)) })).filter((c) => c.at >= 0)
+        .sort((a, b) => a.at - b.at).map((c) => c.cue);
+    if (cited.length < 2) return false;
+    let from = 0;
+    for (const cue of cited) {
+        const found = wordMatch(cue).exec(tr.slice(from));
+        if (!found) return false;
+        from += found.index + found[0].length;
+    }
+    return true;
+}
+
+/**
+ * "What worked" words that are neither in the transcript nor ordinary evaluative wording (closed list, no text kept). On the
+ * ordered-signpost path only, the signposting commentary itself is evaluative wording.
+ */
+export function unsupportedDetailCount(praise: string, transcript: string, signpostPath = false): number {
     const said = new Set(contentWords(transcript).map(stem));
-    return contentWords(praise).filter((w) => !EVALUATIVE.has(w) && !said.has(stem(w))).length;
+    return contentWords(praise).filter((w) => !EVALUATIVE.has(w) && !(signpostPath && SIGNPOST_COMMENTARY.has(w)) && !said.has(stem(w))).length;
 }
 
 /** One phrase's grounding: lexical rules first (closed reason codes), then the transcript contradiction score. Pure. */
@@ -341,10 +369,11 @@ export function phraseGrounding(rubric: CoachingRubric, phrase: PhraseKey, text:
     const t = norm(text);
     const unsupported = (phrase === 'well' ? g.workedUnsupported : g.adviceUnsupported).findIndex((p) => new RegExp(p, 'i').test(t));
     if (unsupported >= 0) return { verdict: 'FAIL', reason: `unsupported_${phrase}_${unsupported}` };
-    if (phrase === 'well' && !g.anchors.some((a) => wordMatch(a).test(t))) return { verdict: 'FAIL', reason: 'not_about_this_speech' };
+    const signpostPath = phrase === 'well' && orderedSignpostPraise(text, transcript);
+    if (phrase === 'well' && !signpostPath && !g.anchors.some((a) => wordMatch(a).test(t))) return { verdict: 'FAIL', reason: 'not_about_this_speech' };
     if (contradiction === null || !transcript) return { verdict: 'HOLD', reason: 'transcript_unavailable' };
     if (contradiction >= g.contradictionFail) return { verdict: 'FAIL', reason: 'contradicted_by_transcript' };
-    if (phrase === 'well' && unsupportedDetailCount(text, transcript) > 0) return { verdict: 'HOLD', reason: 'unsupported_detail' };
+    if (phrase === 'well' && unsupportedDetailCount(text, transcript, signpostPath) > 0) return { verdict: 'HOLD', reason: 'unsupported_detail' };
     return { verdict: 'PASS', reason: 'grounded' };
 }
 
