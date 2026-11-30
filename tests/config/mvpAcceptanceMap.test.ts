@@ -133,7 +133,7 @@ describe('bounded MVP acceptance-map contract', () => {
     // the separate observed production frontend is d401d5f8.
     // Only the current identity rows and currency metadata change; retained evidence and HOLD/acceptance are unchanged.
     expect(createHash('sha256').update(source.slice(offset)).digest('hex'))
-      .toBe('c2872a214d8bd1f5dc9933b5d7a279d6d6fd585f3f36a3398d0e0f75cff4ce3e');
+      .toBe('7f669f0c37a622a56a2e385728c287be2259aee704b6ae4cfb4e717d9ba7196c');
   });
 
   it('preserves ten outcomes, all four stages, inventories and retained source identities', () => {
