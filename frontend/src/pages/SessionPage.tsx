@@ -23,7 +23,7 @@ import { arePaymentsEnabled } from '@/config/appRuntimeConfig';
 import { SavedSessionReturn } from '@/components/session/SavedSessionReturn';
 import { restorableSession, restoreRefused } from '@/components/session/restorableSession';
 import { ObjectiveSetupDialog } from '@/components/practice/ObjectiveSetupDialog';
-import { chooseFocusPoints } from '@/services/practiceProductSelection';
+import { chooseFocusPoints, chooseOpenMic } from '@/services/practiceProductSelection';
 import { usePracticeHistory } from '@/hooks/usePracticeHistory';
 import { useTranscriptionContext } from '@/providers/useTranscriptionContext';
 import { useSessionStore } from '@/stores/useSessionStore';
@@ -975,6 +975,8 @@ export const SessionPage: React.FC = () => {
                     showAnalyticsPrompt={showAnalyticsPrompt}
                     metricsFillerCount={metrics.fillerCount}
                     onStartStop={() => { void handleStartStop(); }}
+                    // Repeat means the SAME product: select Open Mic before Start, so a queued Focus choice cannot ride in.
+                    onPracticeAgain={() => { if (chooseOpenMic() === 'deferred') return; void handleStartStop(); }}
                     history={practiceHistory ?? []}
                     privateModelStatus={privateModelStatus}
                     modelLoadingProgress={visibleModelLoadingProgress}

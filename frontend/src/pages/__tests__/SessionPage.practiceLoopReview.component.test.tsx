@@ -1018,4 +1018,26 @@ describe('PO 2026-11-30 — the review keeps the product its take was RECORDED a
         expect(screen.getAllByText(/Alpha budget point/).length).toBeGreaterThan(0);
         expect(screen.queryByText(/Bravo timeline point/)).toBeNull();
     });
+
+    it('click-through: Open Mic take → Focus B queued → settle → Practice again STARTS Open Mic, not Focus B', async () => {
+        let briefAtStart: unknown = 'not-started';
+        const start = vi.fn(async () => { briefAtStart = useSessionStore.getState().activeObjectiveBrief; });
+        mockLifecycle.mockReturnValue({ ...lifecycle(), handleStartStop: start } as unknown as ReturnType<typeof SessionLifecycleHook.useSessionLifecycle>);
+        // The progress gate is resolved for this owner, as after any ordinary saved take.
+        useSessionStore.setState({ progressGate: null, progressGateResolvedFor: 'owner-1' });
+        useSessionStore.getState().setReviewedTakeProduct('open_mic');
+        publishCompletedSession(4);
+        // Focus B was queued during the Open Mic take and applied at unlock.
+        useSessionStore.getState().setActiveObjectiveBrief({ projectId: 'p-1', briefId: 'b-B', points: ['Bravo timeline point'], topic: 'B', paceGuideSecPerPoint: null });
+        invoke.mockResolvedValue({
+            data: { suggestions: { version: 'gemini_coaching_v1', what_worked: 'Clear opening.', what_to_try_next: 'Lead with the example.' } },
+            error: null,
+        });
+        render(<SessionPage />);
+        const again = await screen.findByTestId('verdict-practice-again');
+        await act(async () => { again.click(); });
+        // The mode the controller snapshots at Start is whatever brief is bound when Start is called: none.
+        expect(start).toHaveBeenCalledTimes(1);
+        expect(briefAtStart).toBeNull();
+    });
 });

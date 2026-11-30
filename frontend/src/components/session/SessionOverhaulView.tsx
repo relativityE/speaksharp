@@ -116,6 +116,12 @@ export interface SessionOverhaulViewProps {
     showAnalyticsPrompt: boolean;
     metricsFillerCount: number;
     onStartStop: () => void;
+    /**
+     * PO 2026-11-30 — the Open Mic review's "Practice this again" (and its review mic) REPEATS Open Mic: the page
+     * selects Open Mic explicitly before Start, so a Focus Points choice queued during the take cannot ride into it.
+     * Absent, it falls back to `onStartStop`.
+     */
+    onPracticeAgain?: () => void;
     /** Real practice history (newest-first is fine; the adapter re-orders). */
     history: PracticeSession[];
     /** #1222 S12a — Private model lifecycle so a first-time user can download + start on the new page. */
@@ -222,6 +228,7 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
     showAnalyticsPrompt,
     metricsFillerCount,
     onStartStop,
+    onPracticeAgain,
     privateModelStatus,
     modelLoadingProgress,
     onDownloadModel,
@@ -487,8 +494,8 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
         if (liveGateBlocksStart()) return;
         noteConfidenceTakeStart('repeat');
         emitJourneyStep({ step: 'option_selected', optionSelected: 'practice_next' });
-        onStartStop();
-    }, [liveGateBlocksStart, onStartStop, noteConfidenceTakeStart]);
+        (onPracticeAgain ?? onStartStop)();
+    }, [liveGateBlocksStart, onPracticeAgain, onStartStop, noteConfidenceTakeStart]);
 
     // The rail's two actions were passed through unwrapped, so the Focus Points review recorded which
     // options were offered and never which one was taken — the same gap `option_selected` was added to
