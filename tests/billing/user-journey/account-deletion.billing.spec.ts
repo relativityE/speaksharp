@@ -186,15 +186,27 @@ async function confirmAndComplete(page: Page, uid: string) {
 /** Tests only. The stack is loopback and the account UUID was minted by this run. No production clock or job is touched. */
 function expireDisposableReplay(uid: string, email: string): RetainedData {
     if (!/^[a-f0-9-]{36}$/i.test(uid)) throw new Error('disposable replay requires its own account UUID');
-    const sql = `BEGIN;
-        UPDATE public.account_completion_status_capabilities SET expires_at=clock_timestamp()-interval '1 second'
-         WHERE user_id='${uid}'::uuid RETURNING 'fixture_expired';
-        SELECT public.purge_expired_account_closure_replay_v1();
-        COMMIT;`;
-    const result = execFileSync('psql', [localDbUrl(process.env.LOCAL_DB_URL ?? ''), '-X', '-q', '-tA', '-v', 'ON_ERROR_STOP=1', '-c', sql],
-        { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000 }).trim().split('\n');
-    if (result.length !== 2 || result[0] !== 'fixture_expired' || !/^\d+$/.test(result[1]) || Number(result[1]) < 1)
-        throw new Error('disposable replay was not aged and purged');
+    const url = localDbUrl(process.env.LOCAL_DB_URL ?? '');
+    const sql = (statement: string) => execFileSync('psql', [url, '-X', '-q', '-tA', '-v', 'ON_ERROR_STOP=1', '-c', statement],
+        { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 10_000 }).trim();
+    const expired = sql(`UPDATE public.account_completion_status_capabilities
+       SET expires_at=clock_timestamp()-interval '1 second' WHERE user_id='${uid}'::uuid
+       RETURNING clock_timestamp()`);
+    if (!/^\d{4}-\d{2}-\d{2} [0-9:.+ -]+$/.test(expired))
+        throw new Error('disposable capability did not expire exactly once');
+    // Preserve the application’s actual registered minute job, never manually call the purge in this proof.
+    const present = () => sql(`SELECT count(*) FROM public.account_closure_attempts WHERE user_id='${uid}'::uuid`);
+    const receipt = () => sql(`SELECT EXISTS(
+       SELECT 1 FROM cron.job j JOIN cron.job_run_details r USING (jobid)
+        WHERE j.jobname='account-closure-replay-retention-v1' AND j.active
+          AND r.status='succeeded' AND r.start_time>='${expired}'::timestamptz)`);
+    const deadline = Date.now() + 85_000;
+    while ((present() !== '0' || receipt() !== 't') && Date.now() < deadline) {
+        // The existing browser test is synchronous at this psql boundary by design.
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000);
+    }
+    if (present() !== '0' || receipt() !== 't')
+        throw new Error('named Cron job did not purge the expired disposable replay');
     return readRetainedData(uid, email);
 }
 
@@ -279,6 +291,12 @@ async function runLeg(leg: DeletionLeg, browser: import('@playwright/test').Brow
         if (scorerLeaks.length === 0) writeFileSync(join(OUT, `${leg === 'J1.f' ? 'j1f' : 'j7d'}-deletion-scorer.json`), scorerText, { mode: 0o600 });
         await test.info().attach('account-deletion-leg.json', { body: leaks.length === 0 ? text : '{"refused":"receipt_leak"}', contentType: 'application/json' });
         expect([...leaks, ...scorerLeaks], 'the receipts carry no address, id, secret, token or link').toEqual([]);
+    }
+    if (process.env.ACCOUNT_DELETION_DRAFT_PROOF === '1') {
+        // A no-secret, branch-only record, never consumed by the protected scorer.
+        const evidence = { leg, terminal: facts.terminal, phase: facts.closurePhase, authUser: facts.authUser,
+            residueClear: facts.residueClear, oldAccess, retentionAfterExpiry: facts.retainedData?.verdict ?? 'UNREAD', fallback: facts.fallbackCleanup };
+        writeFileSync(join(OUT, `${leg === 'J1.f' ? 'j1f' : 'j7d'}-draft-proof.json`), JSON.stringify(evidence), { mode: 0o600 });
     }
     // Both real entry points use these same post-completion proofs. Do not
     // broaden the existing retention scorer: an undisclosed remainder stays GAP.
