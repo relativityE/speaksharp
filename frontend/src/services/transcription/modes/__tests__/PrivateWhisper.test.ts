@@ -913,9 +913,22 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
         mocks.transcribe.mockClear();
         await privateWhisper.start(mockMic);
         (privateWhisper as unknown as { currentTranscript: string }).currentTranscript = 'existing committed words';
-        frameCallback?.(new Float32Array(PRIV_STT_DERIVED.MIN_TRANSCRIPTION_SAMPLES * 2).fill(0.5));
+        const speech = new Float32Array(PRIV_STT_DERIVED.MIN_TRANSCRIPTION_SAMPLES * 2).fill(0.5);
+        frameCallback?.(speech);
         await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
-        expect(mocks.transcribe).toHaveBeenCalled();
+        // An endpoint wait is not an audio drop: hold the voiced samples, then send
+        // the entire fresh buffer exactly once when sufficient quiet arrives.
+        expect(mocks.transcribe).not.toHaveBeenCalled();
+        const quietTail = new Float32Array(Math.round(
+            PRIV_STT.LIVE_ENDPOINT_QUIET_SECONDS * PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ,
+        ));
+        frameCallback?.(quietTail);
+        await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+        expect(mocks.transcribe).toHaveBeenCalledTimes(1);
+        const sent = mocks.transcribe.mock.calls[0][0] as Float32Array;
+        expect(sent.length).toBe(speech.length + quietTail.length);
+        expect(sent.slice(0, speech.length)).toEqual(speech);
+        expect(sent.slice(speech.length)).toEqual(quietTail);
         expect(updates().length).toBeGreaterThan(0);
         expect(updates().some((t) => 'liveTextIncomplete' in t)).toBe(false);
         await privateWhisper.stop();

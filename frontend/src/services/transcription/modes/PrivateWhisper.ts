@@ -45,6 +45,7 @@ import { TranscriptionError } from '../errors';
 
 import { MicStream } from '../utils/types';
 import { MicReadinessGate } from '../utils/micReadiness';
+import { shouldWaitForLiveDecodeEndpoint } from '../utils/liveDecodeEndpoint';
 import { publishTelemetry } from '../../telemetry/sessionTelemetryBus';
 import { isShadowMetricsEngineEnabled } from '../../telemetry/shadowMetricsEngine';
 import { concatenateFloat32Arrays } from '../utils/AudioProcessor';
@@ -1458,6 +1459,16 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
       const concatenated = this.retryAudioBuffer
         ? inheritPcmConcat(concatenateFloat32Arrays([this.retryAudioBuffer, liveAudio]), [this.retryAudioBuffer, liveAudio], 'retry-concat')
         : liveAudio;
+      if (
+        !force &&
+        this.currentTranscript.trim() &&
+        !this.retryAudioBuffer &&
+        shouldWaitForLiveDecodeEndpoint(liveAudio)
+      ) {
+        // Keep the fresh buffer intact. This changes only when a live decode starts,
+        // not its inputs, delivery, or the full-utterance authority on Stop.
+        return;
+      }
       const processorEnergy = summarizeAudioEnergy(concatenated);
       pushPrivateTimeline('process_audio_ready', {
         serviceId: this.serviceId,
