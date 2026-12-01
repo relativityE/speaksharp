@@ -378,9 +378,10 @@ const SOFT_RESET = Symbol('soft-reset');
  * by the registry per candidate, so any constant here would be a guess, and a guessed model id is
  * indistinguishable from a measured one once it is on a saved row.
  */
-const DEFAULT_MODEL_FOR_ARM: Partial<Record<EngineVariant, string>> = {
-    private_v4: 'base_q4',
-    private_v2: 'whisper-base.en',
+const DEFAULT_MODEL_FOR_ARM: Partial<Record<EngineVariant, () => string>> = {
+    private_v4: () => 'base_q4',
+    // Turn-key (PO 2026-12-01): the v2 arm's model is whatever the one config line selected, not a hard-wired id.
+    private_v2: () => resolvePrivateModel(),
 };
 
 export type RuntimeState =
@@ -1250,7 +1251,7 @@ export class SpeechRuntimeController {
             // name — a guess that is indistinguishable downstream from a measurement. Where the arm's
             // default is not known, the model is left absent and `buildEngineVersion` records the arm
             // alone, which is honest about what we do and do not know.
-            const model = meta?.modelName ?? DEFAULT_MODEL_FOR_ARM[assignment.engine_variant] ?? null;
+            const model = meta?.modelName ?? DEFAULT_MODEL_FOR_ARM[assignment.engine_variant]?.() ?? null;
             const release = typeof window !== 'undefined' ? (window.__APP_RELEASE__ ?? null) : null;
             setPrivateTelemetryContext({
                 session_id: this.sessionId,
