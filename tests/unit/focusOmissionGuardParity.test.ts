@@ -212,6 +212,13 @@ describe('PM review of #1993: precision of the guard (both copies)', () => {
             ["You didn't have time to mention the launch date.", ['Launch date', 'Pricing tiers'], 'flag'],
             ["You didn't get around to pausing between points.", ['Launch date', 'Pricing tiers'], 'serve'],
             ['You never got around to the guarantee.', ['Money-back guarantee'], 'flag'],
+            // Review of #2035 at 06d05a9a (Sam + Codex): adverb normalization never drops a chosen point's name; auxiliaries in
+            // coordinated speaker claims.
+            ['Polly was never mentioned.', ['Polly', 'Pricing tiers'], 'flag'],
+            ['The elderly were never mentioned.', ['Elderly', 'Pricing tiers'], 'flag'],
+            ['The Calendly demo was skipped.', ['Use Calendly', 'Pricing tiers'], 'flag'],
+            ['You opened strongly but have omitted the launch date.', ['Launch date', 'Pricing tiers'], 'flag'],
+            ['Next time, pace the Calendly demo slowly.', ['Use Calendly', 'Pricing tiers'], 'serve'],
             // PO 2026-12-01 (#2035) accepted gap: no speaker subject, no passive, no fragment, no point as object.
             ['The omitted detail was the launch date.', ['Launch date', 'Pricing tiers'], 'serve'],
             ['The skipped second point was the pricing tiers.', ['Launch date', 'Pricing tiers'], 'flag'],
