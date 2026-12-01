@@ -92,6 +92,8 @@ const CORPUS: Array<[string, readonly string[] | null]> = [
         'You missed the pilot, so name the missed-deadline measures.', 'You are missing the pilot.',
         'The board was covered, but the pilot was never mentioned.', 'The opening was covered, but the pilot was skipped.',
         'Next time, measure missed deadlines for each point.', 'Count skipped handoffs at every point in the pilot.',
+        'You opened strongly and left out the pilot.', "You opened strongly and didn't mention the pilot.",
+        'You opened strongly and never covered the pilot.', 'The pilot in the second half of your talk was skipped.',
     ].map((next) => [next, J3B_LABELS] as [string, readonly string[]]),
 ];
 

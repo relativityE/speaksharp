@@ -125,7 +125,10 @@ Deno.test('MUST BLOCK: claims about what the speaker did — active, coordinated
     'Good opening, but skipped the pilot.', 'The section you focused on missed two of your chosen points.', 'You are missing the pilot.',
     // Review of #2035 at 02a57415: every passive in the clause is judged, not only the first.
     'The board was covered, but the pilot was never mentioned.', 'The opening was covered, but the pilot was skipped.',
-    'You skipped your strongest point.', 'You skipped point 2.']) {
+    'You skipped your strongest point.', 'You skipped point 2.',
+    // Review of #2035 at 9d8f46e0 (Codex): every omission predicate after a coordinated speaker subject, and a long passive subject.
+    'You opened strongly and left out the pilot.', "You opened strongly and didn't mention the pilot.",
+    'You opened strongly and never covered the pilot.', 'The pilot in the second half of your talk was skipped.']) {
     const guarded = guardFocusOmission({ what_worked: WELL, what_to_try_next: next }, J3B_METRIC_POINTS);
     assertEquals({ next, replaced: guarded.replaced }, { next, replaced: ['what_to_try_next'] });
   }
