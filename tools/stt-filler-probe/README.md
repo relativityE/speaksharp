@@ -35,7 +35,7 @@ at local files. Results and their limits are recorded in the tracking PR and the
 | `prompted-decode-v4.mjs <repo> <wav>…` | Paired plain vs disfluency-prompted decode (prompt via `decoder_input_ids`). |
 | `formants.mjs <wav>…` | Whisper-independent LPC formants of the first voiced segment (a cross-check, not phonetic ground truth). |
 | `whispercpp-reference.sh <ggml-base.en.bin> <wav>…` | Independent runtime and FP16 weights (whisper.cpp); needs an approved local install and model download. |
-| `qwen3-asr-reference.py <model> <wav>…` | LLM-based open-weight ASR comparison (Qwen3-ASR); needs an approved venv install and model download. |
+| `qwen3-asr-reference.py <local-model-dir> <wav>…` | LLM-based open-weight ASR comparison (Qwen3-ASR; data point only, out of product scope). Offline-enforced: refuses remote model ids. Needs an approved venv install and an approved, already-downloaded model directory. |
 | `app-path-harness.vitest.ts.txt` | Copy to `frontend/src/services/transcription/modes/__tests__/` (drop `.txt`) and run with `-t "J1.b fillers"`: real `PrivateWhisper` + real q8 model through `buildWhisperDecodeOptions(effectiveCandidate())`. It mocks `PrivateSTT`, feeds predecoded 16 kHz frames into the mic seam and uses fake timers, so it does NOT cover the browser worker/capture path, persisted metrics or coaching. |
 | `counter-positive-control.vitest.ts.txt` | Copy to `frontend/src/utils/__tests__/`: `countFillerWords` counts `Uh,` as one `uh`. |
 
