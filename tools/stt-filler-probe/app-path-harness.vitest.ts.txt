@@ -122,7 +122,7 @@ describe('SCRATCH J3.b point-3 diag', () => {
   }, 3_600_000);
 });
 
-const REP = '/Users/fibonacci/SW_Dev/Antigravity_Dev/wt-claude/delivery-support/j3b-overlap-proof-20261130/rep_16k.wav';
+const REP = process.env.J3B_REPEAT_WAV ?? ''; // optional local repeat-take WAV for the J3.b replay test (not used by the J1.b test)
 describe('SCRATCH split regression', () => {
   it('repeats, fillers, duplication, words and cost: unpatched vs split', async () => {
     const out = [];
