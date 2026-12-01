@@ -42,11 +42,21 @@ export const NEGATOR = /\b(?:no|nothing|none|neither|nor|not\s+(?:a|one|any|a\s+
 function clauseOmissionForm(rawClause: string, labelsKnown: boolean, names: (t: string) => boolean): OmissionForm {
     // Typographic apostrophes match like ASCII ones ("You’re missing", "didn’t mention"; review of #2035 at d8e236f8), and
     // degree/time adverbs are dropped before matching, so an adverb in any slot never hides a claim ("You haven't yet
-    // mentioned", "didn't ever mention", "never once mentioned"; review of #2035 at f0e5a163). A word that names a chosen
-    // point is never dropped ("Polly", "Elderly", "Use Calendly"; review of #2035 at 06d05a9a).
-    const clause = rawClause.replace(/[‘’ʼ]/g, "'")
-        .replace(/\b(yet|ever|once|even|also|just|really|actually|quite|again|[a-z]+ly)\b\s*/gi, (m, w: string) => (names(w) ? m : ''))
+    // mentioned", "didn't ever mention", "never once mentioned", "covered and later skipped"; reviews of #2035 at f0e5a163 and
+    // d12077f2). The clause is judged twice and the stronger form wins: once with every adverb dropped (predicates parse even
+    // when a label contains "clearly"), and once keeping words that name a chosen point ("Polly", "Elderly", "Use Calendly";
+    // reviews of #2035 at 06d05a9a and d12077f2).
+    const base = rawClause.replace(/[\u2018\u2019\u02BC]/g, "'");
+    const strip = (keep: (w: string) => boolean) => base
+        .replace(/\b(yet|ever|once|even|also|just|really|actually|quite|again|later|earlier|afterwards?|[a-z]+ly)\b\s*/gi, (m, w: string) => (keep(w) ? m : ''))
         .replace(/\s{2,}/g, ' ');
+    const rank: Record<OmissionForm, number> = { none: 0, unrelated: 1, unknown_point: 2, ambiguous: 2, present_point: 3, implied_point: 3, past_claim: 4 };
+    const bare = normalizedClauseForm(strip(() => false), labelsKnown, names);
+    const named = normalizedClauseForm(strip(names), labelsKnown, names);
+    return rank[named] > rank[bare] ? named : bare;
+}
+
+function normalizedClauseForm(clause: string, labelsKnown: boolean, names: (t: string) => boolean): OmissionForm {
     // Every passive predicate in the clause is judged (review of #2035 at 02a57415: "The pilot was covered, but the launch date
     // was never mentioned"). A positive-sense verb ("mentioned", "covered") is a claim only when negated.
     // The passive's whole subject runs from the end of the previous passive predicate (or the last , ; :) up to this predicate,
@@ -78,7 +88,7 @@ function clauseOmissionForm(rawClause: string, labelsKnown: boolean, names: (t: 
         // but the opening was mentioned"; review of #2035 at 8b867a6a).
         const next = raw[i + 1];
         const tail = clause.slice((p.index ?? 0) + p[0].length, next ? (next.index ?? 0) + next[1].length : clause.length).split(/[;:]/)[0];
-        return [...tail.matchAll(/\b(?:and|but|or|yet|then)\s+((?:never|not)\s+)?(missed|skipped|forgotten|omitted|overlooked|left\s+out|unmentioned|mentioned|covered|said|addressed|included)\b/gi)]
+        return [...tail.matchAll(/\b(?:and|but|or|yet|then)\s+(?:then\s+)?((?:never|not)\s+)?(missed|skipped|forgotten|omitted|overlooked|left\s+out|unmentioned|mentioned|covered|said|addressed|included)\b/gi)]
             .some((m) => m[1] !== undefined || !/^(?:mentioned|covered|said|addressed|included)$/i.test(m[2]));
     });
     const passiveVerbClaims = raw.some((p, i) => isClaim(p) || elliptic[i]);

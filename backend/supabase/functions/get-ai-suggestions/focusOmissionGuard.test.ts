@@ -174,7 +174,9 @@ Deno.test('MUST BLOCK: adverb normalization never drops a chosen point name; aux
     // Review of #2035 at 82661cea: fragments take the same full negative predicates as speaker claims.
     ['Did not mention the launch date.', 'Launch date'], ["Didn't have time to cover the launch date.", 'Launch date'],
     // Review of #2035 at 8b867a6a: a coordinated predicate right before the next passive is still judged.
-    ['The launch date was covered and skipped, but the opening was mentioned.', 'Launch date']] as const) {
+    ['The launch date was covered and skipped, but the opening was mentioned.', 'Launch date'],
+    // Review of #2035 at d12077f2: temporal modifiers before a shared-auxiliary predicate.
+    ['The launch date was covered and later skipped in the summary.', 'Launch date']] as const) {
     const points: FocusGuardPoint[] = [{ label, verdict: 'detected' }, { label: 'Pricing tiers', verdict: 'not_detected' }];
     const guarded = guardFocusOmission({ what_worked: WELL, what_to_try_next: next }, points);
     assertEquals({ next, replaced: guarded.replaced }, { next, replaced: ['what_to_try_next'] });
@@ -182,4 +184,10 @@ Deno.test('MUST BLOCK: adverb normalization never drops a chosen point name; aux
   const served = guardFocusOmission({ what_worked: WELL, what_to_try_next: 'Next time, pace the Calendly demo slowly.' },
     [{ label: 'Use Calendly', verdict: 'detected' }, { label: 'Pricing tiers', verdict: 'not_detected' }]);
   assertEquals(served.replaced, []);
+});
+
+Deno.test('MUST BLOCK: a chosen label containing an adverb never stops predicate parsing (review of #2035 at d12077f2)', () => {
+  const points: FocusGuardPoint[] = [{ label: 'Launch date', verdict: 'detected' }, { label: 'Clearly state the benefits', verdict: 'not_detected' }];
+  assertEquals(guardFocusOmission({ what_worked: WELL, what_to_try_next: 'The launch date was clearly skipped.' }, points).replaced, ['what_to_try_next']);
+  assertEquals(guardFocusOmission({ what_worked: WELL, what_to_try_next: 'Next time, clearly state the benefits before the launch date.' }, points).replaced, []);
 });

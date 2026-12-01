@@ -241,6 +241,11 @@ describe('PM review of #1993: precision of the guard (both copies)', () => {
             ['The launch date was covered and skipped, but the opening was mentioned.', ['Launch date', 'Pricing tiers'], 'flag'],
             ['The launch date was covered and skipped and the opening was mentioned.', ['Launch date', 'Pricing tiers'], 'flag'],
             ['The launch date was covered, but the opening was mentioned.', ['Launch date', 'Pricing tiers'], 'serve'],
+            // Review of #2035 at d12077f2: a label containing an adverb never blocks predicate parsing; temporal modifiers.
+            ['The launch date was clearly skipped.', ['Launch date', 'Clearly state the benefits'], 'flag'],
+            ['The launch date was covered and later skipped in the summary.', ['Launch date', 'Pricing tiers'], 'flag'],
+            ['The launch date was covered and then never mentioned.', ['Launch date', 'Pricing tiers'], 'flag'],
+            ['Next time, clearly state the benefits before the launch date.', ['Launch date', 'Clearly state the benefits'], 'serve'],
             // PO 2026-12-01 (#2035) accepted gap: no speaker subject, no passive, no fragment, no point as object.
             ['The omitted detail was the launch date.', ['Launch date', 'Pricing tiers'], 'serve'],
             ['The skipped second point was the pricing tiers.', ['Launch date', 'Pricing tiers'], 'flag'],
