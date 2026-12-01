@@ -109,7 +109,9 @@ const J3B_METRIC_POINTS: FocusGuardPoint[] = J3B_METRIC_LABELS.map((label, i) =>
 Deno.test('MUST PASS: advice and metric phrasing in any spelling, including both real J3.b advice wordings', () => {
   for (const next of ['Next time, name the missed-deadline measures.', 'Next time, measure missed deadlines.', 'Count missed deadlines for two weeks.',
     'Next time, state the two-week pilot duration and name the missed-deadline measures.', 'Report the skipped-handoff count each Friday.',
-    'Track overlooked-request totals weekly.', 'Name the cost of missed deadlines before the close.', "Don't skip the pilot next time."]) {
+    'Track overlooked-request totals weekly.', 'Name the cost of missed deadlines before the close.', "Don't skip the pilot next time.",
+    // Review of #2035 at 02a57415 (Codex): a metric modifier before a later point reference is not an omission verb's object.
+    'Next time, measure missed deadlines for each point.', 'Count skipped handoffs at every point in the pilot.']) {
     const guarded = guardFocusOmission({ what_worked: WELL, what_to_try_next: next }, J3B_METRIC_POINTS);
     assertEquals({ next, replaced: guarded.replaced, kept: guarded.suggestions.what_to_try_next }, { next, replaced: [], kept: next });
   }
@@ -120,7 +122,10 @@ Deno.test('MUST BLOCK: claims about what the speaker did — active, coordinated
     'The speaker missed-deadlines.', 'Missed-deadlines.', 'You skipped-steps.', 'You missed the pilot, so name the missed-deadline measures.',
     'The pilot was skipped; name the missed-deadline measures.', 'The missed-deadline measures were skipped.',
     'Missed the pilot entirely, so name the missed-deadline measures.', 'You opened strongly and omitted the pilot.',
-    'Good opening, but skipped the pilot.', 'The section you focused on missed two of your chosen points.', 'You are missing the pilot.']) {
+    'Good opening, but skipped the pilot.', 'The section you focused on missed two of your chosen points.', 'You are missing the pilot.',
+    // Review of #2035 at 02a57415: every passive in the clause is judged, not only the first.
+    'The board was covered, but the pilot was never mentioned.', 'The opening was covered, but the pilot was skipped.',
+    'You skipped your strongest point.', 'You skipped point 2.']) {
     const guarded = guardFocusOmission({ what_worked: WELL, what_to_try_next: next }, J3B_METRIC_POINTS);
     assertEquals({ next, replaced: guarded.replaced }, { next, replaced: ['what_to_try_next'] });
   }

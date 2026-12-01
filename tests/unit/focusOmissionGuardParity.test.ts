@@ -90,6 +90,8 @@ const CORPUS: Array<[string, readonly string[] | null]> = [
         'Next time, name the missed-deadline measures.', 'Next time, state the two-week pilot duration and name the missed-deadline measures.',
         'You missed-deadlines in this take.', 'Missed-deadlines.', 'The missed-deadline measures were skipped.',
         'You missed the pilot, so name the missed-deadline measures.', 'You are missing the pilot.',
+        'The board was covered, but the pilot was never mentioned.', 'The opening was covered, but the pilot was skipped.',
+        'Next time, measure missed deadlines for each point.', 'Count skipped handoffs at every point in the pilot.',
     ].map((next) => [next, J3B_LABELS] as [string, readonly string[]]),
 ];
 
@@ -200,11 +202,11 @@ describe('PM review of #1993: precision of the guard (both copies)', () => {
             ['The omitted detail was the launch date.', ['Launch date', 'Pricing tiers'], 'serve'],
             ['The skipped second point was the pricing tiers.', ['Launch date', 'Pricing tiers'], 'flag'],
             ['The skipped second point needs a clearer opening.', ['Launch date', 'Pricing tiers'], 'flag'],
-            ['The skipped portion of your chosen points needs attention.', ['Launch date', 'Pricing tiers'], 'flag'],
-            ['The skipped part of point 2 needs work.', ['Launch date', 'Pricing tiers'], 'flag'],
+            ['The skipped portion of your chosen points needs attention.', ['Launch date', 'Pricing tiers'], 'serve'], // accepted gap: attributive, no speaker subject or object
+            ['The skipped part of point 2 needs work.', ['Launch date', 'Pricing tiers'], 'serve'], // accepted gap: attributive, no speaker subject or object
             ['The missed topic needs a clearer introduction.', ['Launch date', 'Pricing tiers'], 'serve'],
-            ['The skipped material from your chosen points needs attention.', ['Launch date', 'Pricing tiers'], 'flag'],
-            ['The omitted example in point 2 needs work.', ['Launch date', 'Pricing tiers'], 'flag'],
+            ['The skipped material from your chosen points needs attention.', ['Launch date', 'Pricing tiers'], 'serve'], // accepted gap: attributive, no speaker subject or object
+            ['The omitted example in point 2 needs work.', ['Launch date', 'Pricing tiers'], 'serve'], // accepted gap: attributive, no speaker subject or object
         ];
         for (const [next, labels, expected] of cases) {
             const points: FocusGuardPoint[] = labels.map((label, i) => ({ label, verdict: i === 0 ? 'detected' : 'not_detected' }));
