@@ -19,3 +19,25 @@ decode settings. `prompt.mjs` option: `BEAMS=5` for beam search.
 
 The splice offsets in `splice.py` were measured on the original 2026-11-11 Samantha clips (silence detection at -40 dB). Freshly
 rendered clips can differ slightly; check the token boundaries before relying on the splices.
+
+## J1.b layer-by-layer evidence scripts (added 2026-12-01)
+
+Offline and local only. No audio, model weights or meeting-corpus data are committed; regenerate the clips and point the scripts
+at local files. Results and their limits are recorded in the tracking PR and the release-status evidence review, not here.
+
+| Script | Layer it isolates |
+|---|---|
+| `make-voice-controls.sh <out>` | Renders `initUh`, `midUh`, `initAh`, `initUm`, `none` clips for three macOS voices (genuine ah/um and no-filler controls). |
+| `decode-v2-dir.mjs <repo> <dir>` | Raw shipping runtime (`@xenova/transformers` v2, q8) with product window/stride/timestamp options. |
+| `decode-v4.mjs <repo> <model> <path/> '<dtype>' <wav>…` | Same audio through the v4 runtime; also works for other locally cached models. |
+| `filler-class-mass.mjs <repo> <wav>…` | First-token probability per filler class, summed across spellings (tests the "vote-splitting" hypothesis). |
+| `filler-class-decode.mjs <repo> plain\|class <wav>…` | Full greedy decode with and without class aggregation; `DIAG=1` prints filler mass vs best word. |
+| `prompted-decode-v4.mjs <repo> <wav>…` | Paired plain vs disfluency-prompted decode (prompt via `decoder_input_ids`). |
+| `formants.mjs <wav>…` | Whisper-independent LPC formants of the first voiced segment (a cross-check, not phonetic ground truth). |
+| `whispercpp-reference.sh <ggml-base.en.bin> <wav>…` | Independent runtime and FP16 weights (whisper.cpp); needs an approved local install and model download. |
+| `qwen3-asr-reference.py <model> <wav>…` | LLM-based open-weight ASR comparison (Qwen3-ASR); needs an approved venv install and model download. |
+| `app-path-harness.vitest.ts.txt` | Copy to `frontend/src/services/transcription/modes/__tests__/` (drop `.txt`) and run with `-t "J1.b fillers"`: real `PrivateWhisper` + real q8 model through `buildWhisperDecodeOptions(effectiveCandidate())`. It mocks `PrivateSTT`, feeds predecoded 16 kHz frames into the mic seam and uses fake timers, so it does NOT cover the browser worker/capture path, persisted metrics or coaching. |
+| `counter-positive-control.vitest.ts.txt` | Copy to `frontend/src/utils/__tests__/`: `countFillerWords` counts `Uh,` as one `uh`. |
+
+Local runs need `TMPDIR` without symlinks (`export TMPDIR=$(cd "$TMPDIR" && pwd -P)`) and the repository's installed dependencies.
+Prompted and class-aggregated decoding are research probes only; neither met its pre-registered criteria.

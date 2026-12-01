@@ -1,0 +1,156 @@
+/** SCRATCH (not committed): J3.b live-marker replay with the REAL local whisper-base.en. @vitest-environment happy-dom */
+import { describe, it, expect, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+vi.unmock('../PrivateWhisper');
+import PrivateWhisper from '../PrivateWhisper';
+import { Result } from '../types';
+import { MicStream } from '../../utils/types';
+import { PRIV_CLOUD_AUDIO, PRIV_STT } from '../../sttConstants';
+import { decodeWavToFloat32, framesFromSamples } from './helpers/wav';
+import { deriveFocusCoverage } from '@/utils/focusCoverage';
+import { buildWhisperDecodeOptions } from '../../decodeOptions';
+import { effectiveCandidate } from '../../candidateSelection';
+vi.mock('@xenova/transformers', () => ({}));
+const mocks = vi.hoisted(() => ({ init: vi.fn(), checkAvailability: vi.fn(), transcribe: vi.fn(), engineStart: vi.fn(), engineStop: vi.fn() }));
+vi.mock('../../engines/PrivateSTT', () => {
+  class MockPrivateSTT {
+    init = mocks.init; checkAvailability = mocks.checkAvailability; transcribe = mocks.transcribe;
+    start = mocks.engineStart; stop = mocks.engineStop; destroy = vi.fn(); getEngineType = vi.fn(() => 'transformers-js'); getModelId = vi.fn(() => 'whisper-base.en');
+    on = vi.fn(); off = vi.fn();
+  }
+  return { PrivateSTT: MockPrivateSTT, createPrivateSTT: vi.fn(() => new MockPrivateSTT()) };
+});
+const LABELS = ['Updates get lost across scattered tools.', 'A shared board assigns an owner and deadline.',
+  'Pilot the board with one team for two weeks.', 'Measure missed deadlines and time spent on status requests.'];
+const ROOT = path.resolve(process.cwd(), process.cwd().endsWith('frontend') ? '..' : '.');
+const FRAME = 1024;
+let asr: ((a: Float32Array, o: Record<string, unknown>) => Promise<{ text: string }>) | null = null;
+async function realAsr() {
+  if (asr) return asr;
+  const t = await vi.importActual<typeof import('@xenova/transformers')>('@xenova/transformers');
+  t.env.allowRemoteModels = false; t.env.localModelPath = path.join(ROOT, 'frontend/public/models/');
+  const p = await t.pipeline('automatic-speech-recognition', 'whisper-base.en', { quantized: true });
+  asr = p as unknown as typeof asr; return asr!;
+}
+async function replay(leadSilenceSec: number, latencyMs: number, fixture = 'focus_points_partial_tts.wav') {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'] });
+  Object.values(mocks).forEach((m) => m.mockReset());
+  const model = await realAsr();
+  mocks.init.mockResolvedValue(Result.ok('transformers-js'));
+  mocks.checkAvailability.mockResolvedValue({ isAvailable: true, reason: 'CACHE_HIT', message: 'ready' });
+  let startMs = 0;
+  const decodes: Array<{ atSec: number; winSec: number; final: boolean; words: number }> = [];
+  const realMs: number[] = [];
+  mocks.transcribe.mockImplementation(async (audio: Float32Array, opts?: { final?: boolean }) => {
+    const t0 = process.hrtime.bigint();
+    const __prof = effectiveCandidate().candidate.execution.decode; if (__prof.kind !== 'whisper') throw new Error('profile'); const __opts = buildWhisperDecodeOptions(__prof, audio.length / 16000); (globalThis as { __OPTS?: unknown }).__OPTS = __opts;
+    const out = await model!(audio, { ...__opts, ...(opts?.final === true && process.env.ASR_FINAL_BEAMS ? { num_beams: Number(process.env.ASR_FINAL_BEAMS) } : {}), ...(opts?.final !== true && process.env.ASR_LIVE_BEAMS ? { num_beams: Number(process.env.ASR_LIVE_BEAMS) } : {}) });
+    if (opts?.final !== true && latencyMs > 0) await new Promise((r) => setTimeout(r, latencyMs));
+    if (opts?.final !== true) realMs.push(Number(process.hrtime.bigint() - t0) / 1e6);
+    const text = (out?.text ?? '').trim();
+    decodes.push({ atSec: (performance.now() - startMs) / 1000, winSec: audio.length / 16000, final: opts?.final === true, words: text ? text.split(/\s+/).length : 0 });
+    return Result.ok(text);
+  });
+  const finals: string[] = []; let partial = '';
+  const snapshots: Array<{ atSec: number; text: string }> = [];
+  const committed: Array<{ atSec: number; text: string }> = [];
+  const pw = new PrivateWhisper({
+    onTranscriptUpdate: ({ transcript }) => {
+      if (transcript.final !== undefined && transcript.final.trim()) { if (transcript.replacesRollingTranscript) finals.length = 0; finals.push(transcript.final.trim()); partial = ''; }
+      if (transcript.partial !== undefined) partial = transcript.partial;
+      snapshots.push({ atSec: (performance.now() - startMs) / 1000, text: [...finals, partial].join(' ').trim() });
+      committed.push({ atSec: (performance.now() - startMs) / 1000, text: finals.join(' ').trim() });
+    }, onModelLoadProgress: vi.fn(), onReady: vi.fn(), onStatusChange: vi.fn(),
+  });
+  await pw.init();
+  let frameCb: ((f: Float32Array) => void) | undefined;
+  const mic: MicStream = { state: 'ready', sampleRate: PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ,
+    onFrame: vi.fn((cb: (f: Float32Array) => void) => { frameCb = cb; return () => {}; }), offFrame: vi.fn(), stop: vi.fn(), close: vi.fn(), _mediaStream: new MediaStream() };
+  await pw.start(mic);
+  startMs = performance.now();
+  const buf = readFileSync(path.isAbsolute(fixture) ? fixture : path.join(ROOT, 'tests/fixtures/rwt', fixture));
+  const { samples } = decodeWavToFloat32(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength));
+  const lead = new Float32Array(Math.round(leadSilenceSec * 16000));
+  const all = new Float32Array(lead.length + samples.length); all.set(lead); all.set(samples, lead.length);
+  const frameMs = (FRAME / 16000) * 1000;
+  for (const f of framesFromSamples(all, FRAME)) { frameCb!(f); await vi.advanceTimersByTimeAsync(frameMs); }
+  await vi.advanceTimersByTimeAsync(2000);
+  const liveSnaps = [...snapshots];
+  const liveCommitted = [...committed];
+  const stopping = pw.stop(); await vi.advanceTimersByTimeAsync(latencyMs * 3 + 2000); await stopping;
+  vi.useRealTimers();
+  // first live time each point's status leaves 'none'
+  const firstLive = LABELS.map((_, i) => {
+    for (const s of liveSnaps) { const rows = deriveFocusCoverage(LABELS, s.text, s.atSec, undefined, false).rows ?? []; const r = rows[i]; if (r && (r.status === 'partial' || r.status === 'covered')) return `${r.status}@${s.atSec.toFixed(1)}`; }
+    return 'none';
+  });
+  const atStop = deriveFocusCoverage(LABELS, [...finals, partial].join(' '), 40, undefined, true).rows?.map((r) => r.status);
+  const live = decodes.filter((d) => !d.final);
+  const liveEnd = liveSnaps.at(-1)?.text ?? ''; const finalText = [...finals, partial].join(' ');
+  const fill = (t: string) => ({ um: (t.match(/\bum+\b/gi) ?? []).length, uh: (t.match(/\buh+\b/gi) ?? []).length, ah: (t.match(/\bah+\b/gi) ?? []).length });
+  const toks = (t: string) => t.toLowerCase().replace(/[^a-z0-9' ]/g, ' ').split(/\s+/).filter(Boolean);
+  const dupRuns = (t: string) => { const w = toks(t); let n = 0; for (let i = 0; i + 3 < w.length; i++) if (w[i] === w[i + 2] && w[i + 1] === w[i + 3]) n++; return n; };
+  const FILL = new Set(['um', 'uh', 'ah', 'so', 'like']);
+  const nearDup = (t: string) => { const w = toks(t).filter((x) => !FILL.has(x)); let n = 0; for (let i = 0; i + 1 < w.length; i++) for (let j = i + 2; j < Math.min(w.length - 1, i + 8); j++) if (w[i] === w[j] && w[i + 1] === w[j + 1]) { n++; break; } return n; };
+  const gate = { liveNearDup: nearDup(liveEnd), stopNearDup: nearDup(finalText), liveFill: fill(liveEnd), stopFill: fill(finalText), liveWords: toks(liveEnd).length, stopWords: toks(finalText).length, liveDupRuns: dupRuns(liveEnd), stopDupRuns: dupRuns(finalText) };
+  const p1 = /lost|scatter|tools|updates/i;
+  const p1Snaps = liveSnaps.filter((x) => x.atSec < (leadSilenceSec + 12)).map((x) => `${x.atSec.toFixed(1)}: ${x.text.slice(0, 140)}`);
+  const REPEATS = ['i i', 'we we', 'the the', 'the team the team', 'i mean i mean', 'it it'];
+  const norm = (t: string) => ' ' + toks(t).join(' ') + ' ';
+  const repeatsIn = (t: string) => REPEATS.filter((r) => norm(t).includes(' ' + r + ' '));
+  const cost = { liveWindowSecAvg: Number((live.reduce((a, d) => a + d.winSec, 0) / Math.max(1, live.length)).toFixed(2)), liveDecodeMsAvg: Math.round(realMs.reduce((a, b) => a + b, 0) / Math.max(1, realMs.length)), liveDecodeMsMax: Math.round(Math.max(0, ...realMs)) };
+  const firstLiveCommitted = LABELS.map((_, i) => {
+    for (const s of liveCommitted) { const rows = deriveFocusCoverage(LABELS, s.text, s.atSec, undefined, false).rows ?? []; const r = rows[i]; if (r && (r.status === 'partial' || r.status === 'covered')) return `${r.status}@${(s.atSec - leadSilenceSec).toFixed(1)}`; }
+    return 'none';
+  });
+  const deltas: string[] = []; let prev = '';
+  for (const c of liveCommitted) { if (c.text !== prev) { deltas.push(`${(c.atSec - leadSilenceSec).toFixed(1)}: +${c.text.slice(prev.length).trim().slice(0, 90)}`); prev = c.text; } }
+  const windows = live.map((d) => `${(d.atSec - leadSilenceSec).toFixed(1)}/${d.winSec.toFixed(1)}w/${d.words}`);
+  return { firstLiveCommitted, deltas, windows, liveEnd, finalText, repeatsLive: repeatsIn(liveEnd), repeatsStop: repeatsIn(finalText), cost, gate, p1Snaps, p1Any: liveSnaps.some((x) => p1.test(x.text)), leadSilenceSec, latencyMs, firstLive, atStop, liveDecodes: live.length, liveDecodedSec: Number(live.reduce((a, d) => a + d.winSec, 0).toFixed(1)), firstLiveDecodes: live.slice(0, 8).map((d) => `${d.atSec.toFixed(1)}s/${d.winSec.toFixed(1)}w/${d.words}`),
+    firstTextSec: liveSnaps.find((s) => s.text)?.atSec.toFixed(1) ?? 'none', finalWords: decodes.filter((d) => d.final).map((d) => d.words) };
+}
+
+describe('SCRATCH J3.b point-3 diag', () => {
+  it('sweeps cue offsets on main with committed-only coverage', async () => {
+    const results = [];
+    const leads = (process.env.LEADS ?? '8.60,8.64,8.68,8.70,8.726,8.76,8.80').split(',').map(Number);
+    const lats = (process.env.LATS ?? '0,400').split(',').map(Number);
+    for (const lat of lats) for (const lead of leads) { const r = await replay(lead, lat); results.push({ lead, lat, firstLiveCommitted: r.firstLiveCommitted, firstLiveAny: r.firstLive, atStop: r.atStop, windows: r.windows, deltas: r.deltas }); }
+    (await import('node:fs')).writeFileSync(process.env.DIAG_OUT ?? '/tmp/diag.json', JSON.stringify(results, null, 1));
+    expect(results.length).toBe(leads.length * lats.length);
+  }, 3_600_000);
+});
+
+const REP = '/Users/fibonacci/SW_Dev/Antigravity_Dev/wt-claude/delivery-support/j3b-overlap-proof-20261130/rep_16k.wav';
+describe('SCRATCH split regression', () => {
+  it('repeats, fillers, duplication, words and cost: unpatched vs split', async () => {
+    const out = [];
+    for (const mode of (process.env.MODES ?? 'unpatched,split').split(',')) {
+      (globalThis as { __NO_SPLIT?: boolean }).__NO_SPLIT = mode === 'unpatched';
+      (globalThis as { __QSPLIT?: boolean }).__QSPLIT = mode === 'qsplit';
+      (globalThis as { __QSPLIT_STATS?: number[] }).__QSPLIT_STATS = [];
+      for (const lat of [0, 1500]) {
+        for (const lead of [0, 0.35, 0.7, 1.0]) { const r = await replay(lead, lat, REP); out.push({ mode, fx: 'repeats', lead, lat, repeatsLive: r.repeatsLive, repeatsStop: r.repeatsStop, gate: r.gate, cost: r.cost, liveEnd: r.liveEnd, stopEqual: r.finalText }); }
+        for (const lead of [0, 0.5, 1.0]) { const r = await replay(lead, lat, 'open_mic_tts.wav'); out.push({ mode, fx: 'openmic', lead, lat, gate: r.gate, cost: r.cost, liveEnd: r.liveEnd, stopEqual: r.finalText }); }
+        for (const lead of [8.60, 8.64, 8.68, 8.726, 8.80]) { const r = await replay(lead, lat); out.push({ mode, fx: 'j3b', lead, lat, firstLiveCommitted: r.firstLiveCommitted, gate: r.gate, cost: r.cost, stopEqual: r.finalText }); }
+      }
+      out.push({ mode, fx: 'qstats', stats: (globalThis as { __QSPLIT_STATS?: number[] }).__QSPLIT_STATS });
+      {
+      }
+    }
+    (await import('node:fs')).writeFileSync(process.env.REG_OUT ?? '/tmp/reg.json', JSON.stringify(out, null, 1));
+    expect(out.length).toBeGreaterThan(0);
+  }, 3_600_000);
+});
+
+describe('SCRATCH J1.b fillers', () => {
+  it('open_mic and controls through the product path', async () => {
+    (globalThis as { __NO_SPLIT?: boolean }).__NO_SPLIT = true;
+    const fx = (process.env.J1B_FIXTURES ?? 'open_mic_tts.wav').split(',');
+    const out = [];
+    for (const f of fx) { const r = await replay(0, 0, f); out.push({ opts: (globalThis as { __OPTS?: unknown }).__OPTS, f, liveEnd: r.liveEnd, finalText: r.finalText, liveFill: r.gate.liveFill, stopFill: r.gate.stopFill, liveWords: r.gate.liveWords, stopWords: r.gate.stopWords }); }
+    (await import('node:fs')).writeFileSync(process.env.J1B_OUT ?? '/tmp/j1b.json', JSON.stringify(out, null, 1));
+    expect(out.length).toBe(fx.length);
+  }, 3_600_000);
+});
