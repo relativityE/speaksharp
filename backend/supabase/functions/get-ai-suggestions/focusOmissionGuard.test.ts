@@ -176,7 +176,9 @@ Deno.test('MUST BLOCK: adverb normalization never drops a chosen point name; aux
     // Review of #2035 at 8b867a6a: a coordinated predicate right before the next passive is still judged.
     ['The launch date was covered and skipped, but the opening was mentioned.', 'Launch date'],
     // Review of #2035 at d12077f2: temporal modifiers before a shared-auxiliary predicate.
-    ['The launch date was covered and later skipped in the summary.', 'Launch date']] as const) {
+    ['The launch date was covered and later skipped in the summary.', 'Launch date'],
+    // Review of #2035 at 47a9cc31: "yet" as a conjunction is kept.
+    ['The launch date was mentioned yet skipped in the summary.', 'Launch date'], ['The launch date was covered, yet was skipped in the summary.', 'Launch date']] as const) {
     const points: FocusGuardPoint[] = [{ label, verdict: 'detected' }, { label: 'Pricing tiers', verdict: 'not_detected' }];
     const guarded = guardFocusOmission({ what_worked: WELL, what_to_try_next: next }, points);
     assertEquals({ next, replaced: guarded.replaced }, { next, replaced: ['what_to_try_next'] });

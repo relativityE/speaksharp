@@ -246,6 +246,11 @@ describe('PM review of #1993: precision of the guard (both copies)', () => {
             ['The launch date was covered and later skipped in the summary.', ['Launch date', 'Pricing tiers'], 'flag'],
             ['The launch date was covered and then never mentioned.', ['Launch date', 'Pricing tiers'], 'flag'],
             ['Next time, clearly state the benefits before the launch date.', ['Launch date', 'Clearly state the benefits'], 'serve'],
+            // Review of #2035 at 47a9cc31: "yet" as a conjunction is kept; as an adverb after a negator it is dropped.
+            ['The launch date was mentioned yet skipped in the summary.', ['Launch date', 'Pricing tiers'], 'flag'],
+            ['The launch date was covered, yet was skipped in the summary.', ['Launch date', 'Pricing tiers'], 'flag'],
+            ["You haven't yet mentioned the launch date.", ['Launch date', 'Pricing tiers'], 'flag'],
+            ['The launch date was covered, yet the opening needs work.', ['Launch date', 'Pricing tiers'], 'serve'],
             // PO 2026-12-01 (#2035) accepted gap: no speaker subject, no passive, no fragment, no point as object.
             ['The omitted detail was the launch date.', ['Launch date', 'Pricing tiers'], 'serve'],
             ['The skipped second point was the pricing tiers.', ['Launch date', 'Pricing tiers'], 'flag'],

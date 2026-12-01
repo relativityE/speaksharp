@@ -128,9 +128,11 @@ function clauseOmissionForm(rawClause: string, labelsKnown: boolean, names: (t: 
     // d12077f2). The clause is judged twice and the stronger form wins: once with every adverb dropped (predicates parse even
     // when a label contains "clearly"), and once keeping words that name a chosen point ("Polly", "Elderly", "Use Calendly";
     // reviews of #2035 at 06d05a9a and d12077f2).
-    const base = rawClause.replace(/[\u2018\u2019\u02BC]/g, "'");
+    // "yet" is dropped only as an adverb after a negator ("haven't yet mentioned"); as a conjunction it stays ("was mentioned
+    // yet skipped", "was covered, yet was skipped"; review of #2035 at 47a9cc31).
+    const base = rawClause.replace(/[\u2018\u2019\u02BC]/g, "'").replace(/(n't|\bnot|\bnever)\s+yet\b/gi, '$1');
     const strip = (keep: (w: string) => boolean) => base
-        .replace(/\b(yet|ever|once|even|also|just|really|actually|quite|again|later|earlier|afterwards?|[a-z]+ly)\b\s*/gi, (m, w: string) => (keep(w) ? m : ''))
+        .replace(/\b(ever|once|even|also|just|really|actually|quite|again|later|earlier|afterwards?|[a-z]+ly)\b\s*/gi, (m, w: string) => (keep(w) ? m : ''))
         .replace(/\s{2,}/g, ' ');
     const rank: Record<OmissionForm, number> = { none: 0, unrelated: 1, unknown_point: 2, ambiguous: 2, present_point: 3, implied_point: 3, past_claim: 4 };
     const bare = normalizedClauseForm(strip(() => false), labelsKnown, names);
