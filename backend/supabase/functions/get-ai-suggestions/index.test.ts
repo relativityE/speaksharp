@@ -2431,6 +2431,33 @@ Deno.test('get-ai-suggestions saved-session contract', async (t) => {
     }
   });
 
+  await t.step('J3.b omission guard (live run 46544653921): forward-looking metric advice with a HYPHENATED participle is saved and shown verbatim', async () => {
+    resetProvider();
+    const METRIC_NEXT = 'Next time, name the missed-deadline measures.';
+    geminiText = JSON.stringify({ version: 'gemini_coaching_v1', what_worked: CLEAN_WELL, what_to_try_next: METRIC_NEXT });
+    const withMetricPoint = {
+      ...FOCUS,
+      points: [...FOCUS.points, { id: 'p4', label: 'Measure missed deadlines and time spent on status requests.', sort_order: 3 }],
+      evidence: [...FOCUS.evidence, { brief_point_id: 'p4', verdict: 'not_detected', detected_at_seconds: null }],
+    };
+    const logged: string[] = [];
+    const info = console.info;
+    console.info = (...args: unknown[]) => { logged.push(args.map(String).join(' ')); };
+    try {
+      const mock = mockSupabase({ session: focusSession(), focus: withMetricPoint });
+      const res = await handler(request({ sessionId: 'session-a', product: 'focus_points', accepted_coaching_versions: CAPABLE_CLIENT }), mock.create);
+      assertEquals(res.status, 200);
+      const body = await res.json();
+      const persisted = (mock.state.updated as { ai_suggestions?: Record<string, string> })?.ai_suggestions;
+      assertEquals(body.suggestions, persisted, 'returned = saved');
+      assertEquals(persisted?.what_worked, CLEAN_WELL);
+      assertEquals(persisted?.what_to_try_next, METRIC_NEXT, 'the specific metric advice survives, not a generic signposting tip');
+      assertEquals(logged.some((line) => line.startsWith('AI_COACHING_FOCUS_OMISSION_GUARD') && line.includes('"replaced":"what_to_try_next"')), false);
+    } finally {
+      console.info = info;
+    }
+  });
+
   await t.step('J3.b omission guard: the attempt cap is unchanged — two retryable failures then an omission answer is three attempts, and the answer is still guarded', async () => {
     resetProvider();
     geminiText = omissionAnswer;

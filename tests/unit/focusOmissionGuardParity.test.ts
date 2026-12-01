@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { omissionClaimVerdict } from '../live/helpers/rwtCoachingConsistency';
 import {
-    ATTRIBUTIVE_PARTICIPLE, COLLECTIVE_POINTS, IMPERATIVE_OMIT, MEASURED_PARTICIPLE, NEGATOR, OMISSION_WORD, PAST_CLAIM, PRESENT_MISSING,
+    FRAGMENT_CLAIM, NEGATOR, OBJECT_POINT_CLAIM, PASSIVE_CLAIM, PRESENT_MISSING, SPEAKER_CLAIM,
     classifyOmission, guardFocusOmission, isServableOmissionForm, type FocusGuardPoint,
 } from '../../backend/supabase/functions/get-ai-suggestions/focusOmissionGuard';
 
@@ -86,12 +86,32 @@ const CORPUS: Array<[string, readonly string[] | null]> = [
         'Your report omitted details about the pilot.', 'The count omitted the pilot.', 'Status reports skipped the board.',
         'The measure missed deadlines entirely.', 'Next time, measure missed deadlines.', "We'll track skipped handoffs.",
         'The audit and report omitted details about the pilot.', 'Your summary and report omitted details about the pilot.',
+        // PO 2026-12-01 (#2035): both real J3.b advice wordings, and the claims that must stay blocked.
+        'Next time, name the missed-deadline measures.', 'Next time, state the two-week pilot duration and name the missed-deadline measures.',
+        'You missed-deadlines in this take.', 'Missed-deadlines.', 'The missed-deadline measures were skipped.',
+        'You missed the pilot, so name the missed-deadline measures.', 'You are missing the pilot.',
+        'The board was covered, but the pilot was never mentioned.', 'The opening was covered, but the pilot was skipped.',
+        'Next time, measure missed deadlines for each point.', 'Count skipped handoffs at every point in the pilot.',
+        'You opened strongly and left out the pilot.', "You opened strongly and didn't mention the pilot.",
+        'You opened strongly and never covered the pilot.', 'The pilot in the second half of your talk was skipped.',
+        'Your talk opened strongly and skipped the pilot.', 'Your presentation opened strongly and omitted the pilot.',
+        'The pilot and its timeline were skipped.', 'The board was covered and the pilot was skipped.',
+        // Review of #2035 at 578d9335: adverbs before a coordinated predicate; singular copula before 'missing'.
+        'You opened strongly and completely omitted the pilot.', 'You opened strongly and also missed the pilot.', 'Your presentation is missing the pilot.', 'Your talk was still missing the pilot.',
+        // Review of #2035 at e21bb765: a comma before the coordinating conjunction.
+        'You opened strongly, and omitted the pilot.', 'Your talk opened strongly, and then skipped the pilot.',
+        // Review of #2035 at 08debdf1: an appositive comma inside a passive subject.
+        'The pilot, a key milestone, was skipped.', 'The pilot, which matters most, was never mentioned.',
+        // Review of #2035 at d8e236f8: attached contractions, typographic apostrophes, collective point reference.
+        "You're missing one of your chosen points.", "You’re missing the pilot.", "Your talk's missing the pilot.", "You didn’t mention the pilot.",
+        // Review of #2035 at f0e5a163 (Sam + Codex): adverbs after a negator, 'had been', every missing predicate, shared passive subject.
+        "You haven't yet mentioned the pilot.", "You opened strongly and haven't yet mentioned the pilot.", "You didn't ever mention the pilot.", "You never once mentioned the pilot.", "The pilot had never been mentioned.", "You didn't adequately mention the pilot.", "The opening is missing energy, and the pilot is missing.", "The pilot was mentioned in the opening but was skipped in the summary.",
     ].map((next) => [next, J3B_LABELS] as [string, readonly string[]]),
 ];
 
 describe('Edge Focus omission guard ⇔ live acceptance classifier', () => {
     it('mirrors every phrase-family regex byte for byte (source and flags)', () => {
-        for (const [name, regex] of Object.entries({ PAST_CLAIM, OMISSION_WORD, IMPERATIVE_OMIT, PRESENT_MISSING, NEGATOR, COLLECTIVE_POINTS, ATTRIBUTIVE_PARTICIPLE, MEASURED_PARTICIPLE })) {
+        for (const [name, regex] of Object.entries({ SPEAKER_CLAIM, FRAGMENT_CLAIM, PASSIVE_CLAIM, OBJECT_POINT_CLAIM, PRESENT_MISSING, NEGATOR })) {
             expect({ name, mirrored: LIVE.includes(`const ${name} = /${regex.source}/${regex.flags};`) }).toEqual({ name, mirrored: true });
         }
     });
@@ -162,7 +182,7 @@ describe('PM review of #1993: precision of the guard (both copies)', () => {
         expect(form('You missed pricing tiers.')).toBe('past_claim');
         expect(form('The launch date was overlooked.')).toBe('past_claim');
         expect(form('You missed the deadlines point.', ['Measure missed deadlines and time spent'])).toBe('past_claim');
-        expect(form('Skip the filler words between points.')).toBe('unrelated');
+        expect(form('Skip the filler words between points.')).toBe('none');
     });
     it('PM review: label text is context, not a mask: real claims about a chosen point are still caught', () => {
         expect(form('Discuss the cost of missed deadlines.')).toBe('none');
@@ -192,14 +212,54 @@ describe('PM review of #1993: precision of the guard (both copies)', () => {
             ["You didn't have time to mention the launch date.", ['Launch date', 'Pricing tiers'], 'flag'],
             ["You didn't get around to pausing between points.", ['Launch date', 'Pricing tiers'], 'serve'],
             ['You never got around to the guarantee.', ['Money-back guarantee'], 'flag'],
-            ['The omitted detail was the launch date.', ['Launch date', 'Pricing tiers'], 'flag'],
+            // Review of #2035 at 06d05a9a (Sam + Codex): adverb normalization never drops a chosen point's name; auxiliaries in
+            // coordinated speaker claims.
+            ['Polly was never mentioned.', ['Polly', 'Pricing tiers'], 'flag'],
+            ['The elderly were never mentioned.', ['Elderly', 'Pricing tiers'], 'flag'],
+            ['The Calendly demo was skipped.', ['Use Calendly', 'Pricing tiers'], 'flag'],
+            ['You opened strongly but have omitted the launch date.', ['Launch date', 'Pricing tiers'], 'flag'],
+            ['Next time, pace the Calendly demo slowly.', ['Use Calendly', 'Pricing tiers'], 'serve'],
+            // Review of #2035 at 9ff518ba: the whole "… is missing" subject is checked for the named point.
+            ['The launch date in the introduction is missing.', ['Launch date', 'Pricing tiers'], 'flag'],
+            ['The opening is strong, and the launch date in the second half is still missing.', ['Launch date', 'Pricing tiers'], 'flag'],
+            ['The launch date landed, but the energy in the close is missing.', ['Launch date', 'Pricing tiers'], 'serve'],
+            // Review of #2035 at 32acea5c: a coordinated passive predicate that shares the auxiliary and subject.
+            ['The launch date was covered in the opening and skipped in the summary.', ['Launch date', 'Pricing tiers'], 'flag'],
+            ['The launch date was covered in the opening but never mentioned again.', ['Launch date', 'Pricing tiers'], 'flag'],
+            ['The launch date was covered in the opening and the team skipped the demo.', ['Launch date', 'Pricing tiers'], 'serve'],
+            ['The opening was covered and skipped nothing important.', ['Launch date', 'Pricing tiers'], 'serve'],
+            // Review of #2035 at 28f9b16a: every coordinated predicate sharing the auxiliary is judged.
+            ['The launch date was mentioned and covered and skipped in the summary.', ['Launch date', 'Pricing tiers'], 'flag'],
+            ['The launch date was mentioned, covered and then never mentioned again.', ['Launch date', 'Pricing tiers'], 'flag'],
+            ['The launch date was mentioned and covered in the summary.', ['Launch date', 'Pricing tiers'], 'serve'],
+            // Review of #2035 at 82661cea: fragments take the same full negative predicates as speaker claims.
+            ['Did not mention the launch date.', ['Launch date', 'Pricing tiers'], 'flag'],
+            ["Didn't have time to cover the launch date.", ['Launch date', 'Pricing tiers'], 'flag'],
+            ["Good opening, but haven't mentioned the launch date.", ['Launch date', 'Pricing tiers'], 'flag'],
+            ["Didn't have time to pause before the close.", ['Launch date', 'Pricing tiers'], 'serve'],
+            // Review of #2035 at 8b867a6a: a coordinated predicate right before the next passive is still judged.
+            ['The launch date was covered and skipped, but the opening was mentioned.', ['Launch date', 'Pricing tiers'], 'flag'],
+            ['The launch date was covered and skipped and the opening was mentioned.', ['Launch date', 'Pricing tiers'], 'flag'],
+            ['The launch date was covered, but the opening was mentioned.', ['Launch date', 'Pricing tiers'], 'serve'],
+            // Review of #2035 at d12077f2: a label containing an adverb never blocks predicate parsing; temporal modifiers.
+            ['The launch date was clearly skipped.', ['Launch date', 'Clearly state the benefits'], 'flag'],
+            ['The launch date was covered and later skipped in the summary.', ['Launch date', 'Pricing tiers'], 'flag'],
+            ['The launch date was covered and then never mentioned.', ['Launch date', 'Pricing tiers'], 'flag'],
+            ['Next time, clearly state the benefits before the launch date.', ['Launch date', 'Clearly state the benefits'], 'serve'],
+            // Review of #2035 at 47a9cc31: "yet" as a conjunction is kept; as an adverb after a negator it is dropped.
+            ['The launch date was mentioned yet skipped in the summary.', ['Launch date', 'Pricing tiers'], 'flag'],
+            ['The launch date was covered, yet was skipped in the summary.', ['Launch date', 'Pricing tiers'], 'flag'],
+            ["You haven't yet mentioned the launch date.", ['Launch date', 'Pricing tiers'], 'flag'],
+            ['The launch date was covered, yet the opening needs work.', ['Launch date', 'Pricing tiers'], 'serve'],
+            // PO 2026-12-01 (#2035) accepted gap: no speaker subject, no passive, no fragment, no point as object.
+            ['The omitted detail was the launch date.', ['Launch date', 'Pricing tiers'], 'serve'],
             ['The skipped second point was the pricing tiers.', ['Launch date', 'Pricing tiers'], 'flag'],
             ['The skipped second point needs a clearer opening.', ['Launch date', 'Pricing tiers'], 'flag'],
-            ['The skipped portion of your chosen points needs attention.', ['Launch date', 'Pricing tiers'], 'flag'],
-            ['The skipped part of point 2 needs work.', ['Launch date', 'Pricing tiers'], 'flag'],
-            ['The missed topic needs a clearer introduction.', ['Launch date', 'Pricing tiers'], 'flag'],
-            ['The skipped material from your chosen points needs attention.', ['Launch date', 'Pricing tiers'], 'flag'],
-            ['The omitted example in point 2 needs work.', ['Launch date', 'Pricing tiers'], 'flag'],
+            ['The skipped portion of your chosen points needs attention.', ['Launch date', 'Pricing tiers'], 'serve'], // accepted gap: attributive, no speaker subject or object
+            ['The skipped part of point 2 needs work.', ['Launch date', 'Pricing tiers'], 'serve'], // accepted gap: attributive, no speaker subject or object
+            ['The missed topic needs a clearer introduction.', ['Launch date', 'Pricing tiers'], 'serve'],
+            ['The skipped material from your chosen points needs attention.', ['Launch date', 'Pricing tiers'], 'serve'], // accepted gap: attributive, no speaker subject or object
+            ['The omitted example in point 2 needs work.', ['Launch date', 'Pricing tiers'], 'serve'], // accepted gap: attributive, no speaker subject or object
         ];
         for (const [next, labels, expected] of cases) {
             const points: FocusGuardPoint[] = labels.map((label, i) => ({ label, verdict: i === 0 ? 'detected' : 'not_detected' }));
@@ -221,10 +281,13 @@ describe('PO 2026-11-30 J3.b: a measured metric is not an omission claim', () =>
         for (const advice of ['Next time, measure missed deadlines.', "We'll track skipped handoffs.", 'Plan to report missed deadlines weekly.']) {
             expect({ advice, form: classifyOmission(advice, J3B_LABELS) }).toEqual({ advice, form: 'none' });
         }
-        for (const claim of ['You missed the measurement point.', 'You missed deadlines.', 'You measured missed points.', 'You skipped measuring missed deadlines.',
-            'Your report omitted details about the pilot.', 'The count omitted the pilot.', 'Status reports skipped the board.',
-            'The audit and report omitted details about the pilot.', 'Your summary and report omitted details about the pilot.']) {
+        for (const claim of ['You missed the measurement point.', 'You missed deadlines.', 'You measured missed points.', 'You skipped measuring missed deadlines.']) {
             expect({ claim, servable: isServableOmissionForm(classifyOmission(claim, J3B_LABELS)) }).toEqual({ claim, servable: false });
+        }
+        // PO 2026-12-01 (#2035) accepted gap: a subject other than the speaker or the speaker's talk is not a speaker claim.
+        for (const gap of ['Your report omitted details about the pilot.', 'The count omitted the pilot.', 'Status reports skipped the board.',
+            'The audit and report omitted details about the pilot.', 'Your summary and report omitted details about the pilot.']) {
+            expect({ gap, servable: isServableOmissionForm(classifyOmission(gap, J3B_LABELS)) }).toEqual({ gap, servable: true });
         }
     });
 
