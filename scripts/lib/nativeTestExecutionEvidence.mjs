@@ -569,7 +569,7 @@ const coachingFocusOmissionGuardProfiles=coachingTimeoutFallbackProfiles.map(ite
   id:'coaching-focus-omission-guard',files:{...item.files,
     'backend/supabase/functions/get-ai-suggestions/index.ts':'05680278fb9c1b020e5824d9cc27bb6e7be4266de80b02ee88cef743dbadebf6',
     'backend/supabase/functions/get-ai-suggestions/index.test.ts':'3bd67a28530ae9a8f8314169e8ca8aa74f46daf75a9c5cbd04dc9369e0a5ebcb',
-    'backend/supabase/functions/get-ai-suggestions/focusOmissionGuard.ts':'c8c94541ff0020d5ff1929bb01815f7a61b898f17a07d3e3efab3e11e62435f4',
+    'backend/supabase/functions/get-ai-suggestions/focusOmissionGuard.ts':'d6e44840a9c1c61496357df3db4cff0573d1cf2af5cdd00fc087b92b4fee7eec',
   },
 }));
 // #1997: the controlled late-answer persistence assertions change only the exact test source.

@@ -112,7 +112,7 @@ export type OmissionForm = 'none' | 'past_claim' | 'implied_point' | 'present_po
 // clause or following a comma ("Missed the pilot…"); (c) a passive whose subject is a chosen point or "point" ("The launch date
 // was never covered"); (d) a named point said to be missing; (e) an omission verb whose object is a point. A negator in the clause makes it uncertain (`ambiguous`).
 // Accepted gap: indirect phrasings with no speaker subject pass ("The omitted-example concerned your launch date").
-const SPEAKER_CLAIM = /\b(?:you|you've|you'd|the\s+speaker|your\s+(?:talk|speech|take|presentation|pitch|answer))(?:\s+(?:have|had|has|did|just|also|still|then|really|completely|entirely|totally|accidentally|clearly|basically|[a-z]+ly))*\s+(?:missed|skipped|forgot|forgotten|omitted|overlooked|left\s+(?:\S+\s+){0,3}?out|did(?:n'?t|\s+not)\s+(?:mention|cover|say|address|include|get\s+to)|did(?:n'?t|\s+not)\s+(?:get|have)\s+(?:the\s+)?(?:time|a\s+chance)\s+to\s+(?:mention|cover|say|address|include|reach|make|get\s+to)|(?:have|has|had)(?:n'?t|\s+not|\s+never)\s+(?:mentioned|covered|said|addressed|included|got\s+to)|never\s+(?:mentioned|covered|said|addressed|included|got\s+(?:around\s+)?to)|ran\s+out\s+of\s+time\s+before|(?:are|were|'re)\s+(?:still\s+)?missing)\b|\b(?:you|the\s+speaker)\b[^,;]*?\b(?:and|but)\s+(?:then\s+)?(?:missed|skipped|forgot|forgotten|omitted|overlooked|left\s+(?:\S+\s+){0,3}?out|did(?:n'?t|\s+not)\s+(?:mention|cover|say|address|include|get\s+to)|did(?:n'?t|\s+not)\s+(?:get|have)\s+(?:the\s+)?(?:time|a\s+chance)\s+to\s+(?:mention|cover|say|address|include|reach|make|get\s+to)|(?:have|has|had)(?:n'?t|\s+not|\s+never)\s+(?:mentioned|covered|said|addressed|included|got\s+to)|never\s+(?:mentioned|covered|said|addressed|included|got\s+(?:around\s+)?to)|ran\s+out\s+of\s+time\s+before|(?:are|were|'re)\s+(?:still\s+)?missing)\b/i;
+const SPEAKER_CLAIM = /\b(?:you|you've|you'd|the\s+speaker|your\s+(?:talk|speech|take|presentation|pitch|answer))(?:\s+(?:have|had|has|did|just|also|still|then|really|completely|entirely|totally|accidentally|clearly|basically|[a-z]+ly))*\s+(?:missed|skipped|forgot|forgotten|omitted|overlooked|left\s+(?:\S+\s+){0,3}?out|did(?:n'?t|\s+not)\s+(?:mention|cover|say|address|include|get\s+to)|did(?:n'?t|\s+not)\s+(?:get|have)\s+(?:the\s+)?(?:time|a\s+chance)\s+to\s+(?:mention|cover|say|address|include|reach|make|get\s+to)|(?:have|has|had)(?:n'?t|\s+not|\s+never)\s+(?:mentioned|covered|said|addressed|included|got\s+to)|never\s+(?:mentioned|covered|said|addressed|included|got\s+(?:around\s+)?to)|ran\s+out\s+of\s+time\s+before|(?:are|were|'re)\s+(?:still\s+)?missing)\b|\b(?:you|you've|you'd|the\s+speaker|your\s+(?:talk|speech|take|presentation|pitch|answer))\b[^,;]*?\b(?:and|but)\s+(?:then\s+)?(?:missed|skipped|forgot|forgotten|omitted|overlooked|left\s+(?:\S+\s+){0,3}?out|did(?:n'?t|\s+not)\s+(?:mention|cover|say|address|include|get\s+to)|did(?:n'?t|\s+not)\s+(?:get|have)\s+(?:the\s+)?(?:time|a\s+chance)\s+to\s+(?:mention|cover|say|address|include|reach|make|get\s+to)|(?:have|has|had)(?:n'?t|\s+not|\s+never)\s+(?:mentioned|covered|said|addressed|included|got\s+to)|never\s+(?:mentioned|covered|said|addressed|included|got\s+(?:around\s+)?to)|ran\s+out\s+of\s+time\s+before|(?:are|were|'re)\s+(?:still\s+)?missing)\b/i;
 const FRAGMENT_CLAIM = /(?:^|[,:]\s*|\bbut\s+)(?:(?:also|then|just|completely|entirely|totally|[a-z]+ly)\s+)*(?:missed|skipped|forgot|omitted|overlooked|left\s+(?:\S+\s+){0,3}?out|didn'?t\s+(?:mention|cover|say|address|include|get\s+to)|never\s+(?:mentioned|covered|said|addressed|included|got\s+(?:around\s+)?to)|ran\s+out\s+of\s+time\s+before)\b/i;
 const PASSIVE_CLAIM = /(\S+(?:\s+\S+){0,4}?)\s+((?:was|were|got)(?:n'?t|\s+not|\s+never)?|(?:has|have)(?:n'?t|\s+not|\s+never)?\s+been|went)\s+((?:(?:never|not|entirely|completely|totally)\s+)?)(missed|skipped|forgotten|omitted|overlooked|left\s+out|unmentioned|mentioned|covered|said|addressed|included)\b/gi;
 // (e) an omission verb whose object is a point ("…missed two of your chosen points", "skipped point 2").
@@ -124,17 +124,18 @@ const NEGATOR = /\b(?:no|nothing|none|neither|nor|not\s+(?:a|one|any|a\s+single)
 function clauseOmissionForm(clause: string, labelsKnown: boolean, names: (t: string) => boolean): OmissionForm {
     // Every passive predicate in the clause is judged (review of #2035 at 02a57415: "The pilot was covered, but the launch date
     // was never mentioned"). A positive-sense verb ("mentioned", "covered") is a claim only when negated.
-    const passives = [...clause.matchAll(PASSIVE_CLAIM)].filter((p) => !/^(?:mentioned|covered|said|addressed|included)$/i.test(p[4])
-        || /n'?t|\bnot\b|\bnever\b/i.test(`${p[2]} ${p[3]}`));
+    // The passive's whole subject runs from the end of the previous passive predicate (or the last , ; :) up to this predicate,
+    // so a long modifier or a coordinated noun never hides the chosen point ("The launch date in the introduction to your
+    // product was skipped", "The launch date and its context were skipped"; reviews of #2035 at 9d8f46e0 and 15135a47).
+    const raw = [...clause.matchAll(PASSIVE_CLAIM)];
+    const passives = raw.map((p, i) => ({ p, from: i === 0 ? 0 : (raw[i - 1].index ?? 0) + raw[i - 1][0].length }))
+        .filter(({ p }) => !/^(?:mentioned|covered|said|addressed|included)$/i.test(p[4]) || /n'?t|\bnot\b|\bnever\b/i.test(`${p[2]} ${p[3]}`));
     const passiveVerbClaims = passives.length > 0;
-    // The passive's whole subject: from the previous clause boundary up to the predicate, so a long modifier never hides the
-    // chosen point ("The launch date in the introduction to your product was skipped"; review of #2035 at 9d8f46e0).
-    const subjectOf = (p: RegExpMatchArray): string => {
+    const subjectOf = ({ p, from }: { p: RegExpMatchArray; from: number }): string => {
         const head = clause.slice(0, (p.index ?? 0) + p[1].length);
-        const start = Math.max(...[',', ';', ':', ' but ', ' and ', ' so ', ' then '].map((b) => head.toLowerCase().lastIndexOf(b)));
-        return head.slice(Math.max(0, start));
+        return head.slice(Math.max(from, ...[',', ';', ':'].map((b) => head.lastIndexOf(b))));
     };
-    const passiveAboutPoint = passives.some((p) => /\bpoints?\b/i.test(subjectOf(p)) || names(subjectOf(p)));
+    const passiveAboutPoint = passives.some((x) => /\bpoints?\b/i.test(subjectOf(x)) || names(subjectOf(x)));
     const claim = SPEAKER_CLAIM.test(clause) || FRAGMENT_CLAIM.test(clause) || OBJECT_POINT_CLAIM.test(clause) || passiveAboutPoint;
     if (claim) return NEGATOR.test(clause) ? 'ambiguous' : 'past_claim';
     if (passiveVerbClaims && !labelsKnown) return 'unknown_point';
