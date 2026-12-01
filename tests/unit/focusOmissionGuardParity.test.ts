@@ -228,6 +228,10 @@ describe('PM review of #1993: precision of the guard (both copies)', () => {
             ['The launch date was covered in the opening but never mentioned again.', ['Launch date', 'Pricing tiers'], 'flag'],
             ['The launch date was covered in the opening and the team skipped the demo.', ['Launch date', 'Pricing tiers'], 'serve'],
             ['The opening was covered and skipped nothing important.', ['Launch date', 'Pricing tiers'], 'serve'],
+            // Review of #2035 at 28f9b16a: every coordinated predicate sharing the auxiliary is judged.
+            ['The launch date was mentioned and covered and skipped in the summary.', ['Launch date', 'Pricing tiers'], 'flag'],
+            ['The launch date was mentioned, covered and then never mentioned again.', ['Launch date', 'Pricing tiers'], 'flag'],
+            ['The launch date was mentioned and covered in the summary.', ['Launch date', 'Pricing tiers'], 'serve'],
             // PO 2026-12-01 (#2035) accepted gap: no speaker subject, no passive, no fragment, no point as object.
             ['The omitted detail was the launch date.', ['Launch date', 'Pricing tiers'], 'serve'],
             ['The skipped second point was the pricing tiers.', ['Launch date', 'Pricing tiers'], 'flag'],

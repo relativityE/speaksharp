@@ -143,7 +143,7 @@ const deployedCoachingFixture = Object.freeze({
   fixtureFile:'tests/live/helpers/deployedCoachingContract.json', testFile:'tests/unit/deployedCoachingContractExecution1812.test.ts', protocol:'deployed-coaching',
   assertion:'deployed coaching fixture drives both actual readers and rejects changed input',
   sha256:'70c3099769cf24ac4faf3b4c191e322e50a0f1b34228a3aa72199a8f06adbe1b', consumerSha256:'9ff70aa89df82c44ec1069c249d775c578a2a93b96859af336991bb1db143caa',
-  readers:[{file:'tests/live/helpers/rwtCoachingConsistency.ts',sha256:'d506dba582ce5cb147d17434298bd2e2d5e22100f0a68cf3eda8c850f6f5ebfb'},{file:'tests/live/helpers/rwtCoachingEvidence.ts',sha256:'9c4ddb772d3e29df1ec757c072cc647917c6c95003db7a457def17e6ca158828'}],
+  readers:[{file:'tests/live/helpers/rwtCoachingConsistency.ts',sha256:'6cffdd469cc0c75343a5d14aaa52985e22ad201c8e715cf466737ef0e56c6608'},{file:'tests/live/helpers/rwtCoachingEvidence.ts',sha256:'9c4ddb772d3e29df1ec757c072cc647917c6c95003db7a457def17e6ca158828'}],
 });
 export const registeredFixture = file => file === workflowFixture.fixtureFile ? workflowFixture
   : file === retentionPinsFixture.fixtureFile ? retentionPinsFixture

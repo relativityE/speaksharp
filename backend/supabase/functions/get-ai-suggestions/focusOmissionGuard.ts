@@ -72,9 +72,11 @@ function clauseOmissionForm(rawClause: string, labelsKnown: boolean, names: (t: 
     // A coordinated predicate that shares the auxiliary and subject ("The launch date was covered in the opening and skipped
     // in the summary", "… but never mentioned again"; review of #2035 at 32acea5c) is judged with that subject.
     const elliptic = raw.map((p, i) => {
-        const tail = clause.slice((p.index ?? 0) + p[0].length, raw[i + 1]?.index ?? clause.length);
-        const m = /^[^;:]*?\b(?:and|but|or|yet|then)\s+((?:never|not)\s+)?(missed|skipped|forgotten|omitted|overlooked|left\s+out|unmentioned|mentioned|covered|said|addressed|included)\b/i.exec(tail);
-        return m !== null && (m[1] !== undefined || !/^(?:mentioned|covered|said|addressed|included)$/i.test(m[2]));
+        // Every coordinated predicate in the tail counts, not just the first ("… was mentioned and covered and skipped";
+        // review of #2035 at 28f9b16a).
+        const tail = clause.slice((p.index ?? 0) + p[0].length, raw[i + 1]?.index ?? clause.length).split(/[;:]/)[0];
+        return [...tail.matchAll(/\b(?:and|but|or|yet|then)\s+((?:never|not)\s+)?(missed|skipped|forgotten|omitted|overlooked|left\s+out|unmentioned|mentioned|covered|said|addressed|included)\b/gi)]
+            .some((m) => m[1] !== undefined || !/^(?:mentioned|covered|said|addressed|included)$/i.test(m[2]));
     });
     const passiveVerbClaims = raw.some((p, i) => isClaim(p) || elliptic[i]);
     const passiveAboutPoint = raw.some((p, i) => (isClaim(p) || elliptic[i]) && (/\bpoints?\b/i.test(subjects[i]) || names(subjects[i])));
