@@ -1094,6 +1094,38 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
             nowSpy?.mockRestore(); vi.useRealTimers();
         });
 
+        it('Stop to final transcript: an overrunning marker decode in flight adds only its remaining time, and the final decode never overlaps it', async () => {
+            await begin(0);
+            const n = batch().length;
+            const markerMs = 1500; // over its 1 s budget: the worst case the circuit breaker allows once per take
+            const finalMs = 300;
+            const calls = scripted(['after that we will pilot the board with water', 'team before anyone else uses it', 'pilot the board with one team before anyone else uses it', 'final words'],
+                (audio) => (audio.length === 2 * n ? markerMs : audio.length > 2 * n ? finalMs : 0));
+            const finalAt: number[] = [];
+            (mockCallbacks.onTranscriptUpdate as ReturnType<typeof vi.fn>).mockImplementation((u: { transcript: { replacesRollingTranscript?: boolean } }) => {
+                if (u.transcript.replacesRollingTranscript) finalAt.push(performance.now());
+            });
+            frame?.(batch()); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+            frame?.(batch());
+            for (let i = 0; i < 40 && !calls.some((c) => c.samples === 2 * n); i++) await vi.advanceTimersByTimeAsync(25);
+            const marker = calls.find((c) => c.samples === 2 * n)!;
+            await vi.advanceTimersByTimeAsync(20); // Stop lands just after the marker decode started: the worst moment
+            frame?.(batch());
+            const stopAtMs = performance.now();
+            const stopped = privateWhisper.stop();
+            await vi.advanceTimersByTimeAsync(10_000);
+            await stopped;
+            const finalCall = calls.find((c) => c.final)!;
+            expect(finalCall.atMs).toBeGreaterThanOrEqual(marker.atMs + markerMs); // no overlap on the shared engine
+            expect(finalAt).toHaveLength(1);
+            const stopToFinalMs = finalAt[0] - stopAtMs;
+            const markerRemainingMs = marker.atMs + markerMs - stopAtMs;
+            // Everything Stop waits for: the rest of the one marker decode, then the final decode itself (+ the 10 ms drain poll).
+            expect(stopToFinalMs).toBeLessThanOrEqual(markerRemainingMs + finalMs + 10);
+            expect(stopToFinalMs).toBeGreaterThanOrEqual(markerRemainingMs + finalMs);
+            nowSpy?.mockRestore(); vi.useRealTimers();
+        });
+
         it('runs only on the shipping transformers.js engine', async () => {
             await begin(0, 'transformers-js-v4');
             frame?.(batch()); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
