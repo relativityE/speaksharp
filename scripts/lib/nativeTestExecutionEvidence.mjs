@@ -329,7 +329,7 @@ const coachingClosure=Object.freeze({
   'backend/supabase/functions/get-ai-suggestions/providerDecode.ts':'b4f98578977e13d9359bc843a4c286d37f530af49c3f208237317dbfb9f75f30',
   'backend/supabase/functions/get-ai-suggestions/providerRetry.ts':'5f5fd7ad5c3e727a801b443429d1d967bfdf97677b497f9a64fd48f689b39fa5',
   'package.json':'0363d0291c1725f9acce27578099a48195e463efd8def276a1282c72597d48c9',
-  'pnpm-lock.yaml':'847997ce69bb4fe97c27eafd0ca40c1021fef6ac32adbe4be240a56be3867b55',
+  'pnpm-lock.yaml':'36affe64bb839b7c37eb7b003740660a462e74289ce25ea04d8daa8377865570',
 });
 // Deliberately closed profiles: source changes require explicit re-pinning and review.
 // Runtime/config/lock and every local import are included, so aliases/imported
@@ -525,7 +525,7 @@ const coachingProfiles=Object.freeze([
     'backend/supabase/functions/get-ai-suggestions/providers/types.ts':'ac6303cb3299b142f825be09d9b18ec3d1b3b71f79cfb0982ede8d1af09ad85a',
     'backend/supabase/functions/get-ai-suggestions/readinessQuota.ts':'8cebc384f62221aa5fcdaadbc2d3cc88233a51fdbc4c2e6eb4a59ac7c2a51b8f',
     'package.json':'afaad509e196b4cf0d784a55b47d3f17e51409dcd91d9d7f6a2e341b175eb0ed',
-    'pnpm-lock.yaml':'847997ce69bb4fe97c27eafd0ca40c1021fef6ac32adbe4be240a56be3867b55',
+    'pnpm-lock.yaml':'36affe64bb839b7c37eb7b003740660a462e74289ce25ea04d8daa8377865570',
   }},
 ]);
 // #1905 adds assertions only. The authority, permission envelope and every import remain pinned.
