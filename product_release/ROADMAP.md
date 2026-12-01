@@ -13,9 +13,9 @@
 
 ## 1 December free-pilot priorities
 
-1. **Elon / Sam, J3.b.** Matched release deployed; the one hosted rerun [46666421085](https://github.com/relativityE/speaksharp/actions/runs/46666421085) failed after a pre-provider 429 with $0 settled and zero residue. The J3.b grant slot was already occupied. No rerun or grant creation follows from this result. #2035 guard and evaluator follow-up remain separate.
-2. **Sam, privacy and pilot proof.** Checkout-off verified on the matched pair. Active-trial-only canary [46667605322](https://github.com/relativityE/speaksharp/actions/runs/46667605322) passed with zero residue and independent identity readback. Scope live deletion proof separately; no activation or pilot launch is implied. Keep J1.b's clean pass separate from its existing exception.
-3. **Jack, consultant #4–#6.** Use [#2032](https://github.com/relativityE/speaksharp/pull/2032#issuecomment-7297001329) for the capacity readback, canonical ledger and rollback/GO record. Capacity is not a Claude J3.b blocker. The code and deployed runtime support Claude for authorized synthetic runs only; do not assume ordinary users have been switched. Merge no scoring exceptions or rollout decisions into the evidence record.
+1. **Elon, finding #1: J3.b.** Matched release deployed; the one hosted rerun [46666421085](https://github.com/relativityE/speaksharp/actions/runs/46666421085) failed after a pre-provider 429 with $0 settled and zero residue. The J3.b grant slot was already occupied. No rerun or grant creation follows from this result. #2035 guard and evaluator follow-up remain separate.
+2. **Sam, findings #2 and #3: live privacy, pilot proof and clean J1.b.** Checkout-off verified on the matched pair. Active-trial-only canary [46667605322](https://github.com/relativityE/speaksharp/actions/runs/46667605322) passed with zero residue and independent identity readback. Scope live deletion proof separately; no activation or pilot launch is implied. Keep J1.b's clean pass separate from its existing exception.
+3. **Jack, findings #4–#6: capacity, canonical ledger and rollback/GO evidence.** Use [#2032](https://github.com/relativityE/speaksharp/pull/2032#issuecomment-7297001329) for the capacity readback, canonical ledger and rollback/GO record. Capacity is not a Claude J3.b blocker. The code and deployed runtime support Claude for authorized synthetic runs only; do not assume ordinary users have been switched. Merge no scoring exceptions or rollout decisions into the evidence record.
 
 ## Receiving and acceptance ownership
 
