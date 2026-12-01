@@ -61,10 +61,10 @@ dated source/release receipt and does not independently verify GitHub or Product
 Routing here grants no deployment, activation or acceptance authority.
 
 <!-- CURRENCY-BLOCK
-# 2026-11-30: source main verified; separately verified production frontend release 46461865560.
+# 2026-12-01: verified main, served frontend (46665815192) and Edge (46664956093) at 1948b92c.
 baseline: 1948b92c8e6e7ba6d43fbca538fd492f7c753976
 deployed-release: 1948b92c8e6e7ba6d43fbca538fd492f7c753976
-verified-on: 2026-11-30
+verified-on: 2026-12-01
 release-blocker: production-journey-recovery
 retention-campaign: off-critical-path
 task-1304-1: merged
