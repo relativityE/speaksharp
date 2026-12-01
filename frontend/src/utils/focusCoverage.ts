@@ -200,6 +200,9 @@ export function deriveFocusCoverage(
             quote: c.status === 'missing' ? null : (c.evidence?.quote ?? null),
         };
         const prior = latched?.get(i);
+        // Contract (J3.b): a strictly stronger latched row is returned BY REFERENCE, never copied. SessionOverhaulView
+        // relies on that identity to keep quote-less detection rows out of the transcript latch
+        // (focusDetectionLatch.test.ts pins it).
         return prior && statusRank[prior.status] > statusRank[current.status] ? prior : current;
     });
 

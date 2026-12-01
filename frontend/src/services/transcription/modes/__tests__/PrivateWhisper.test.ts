@@ -975,7 +975,7 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
             expect(live.filter((u) => u.final).map((u) => u.final)).toEqual(['after that we will pilot the board with water', 'team before anyone else uses it']);
             expect(live.filter((u) => u.focusDetectionText !== undefined)).toEqual([{ focusDetectionText: 'pilot the board with one team before anyone else uses it' }]);
             expect(live.some((u) => (u.final ?? '').includes('one team') || (u.partial ?? '').includes('one team'))).toBe(false);
-            expect(stats()).toEqual({ runs: 1, skipped: 0, skippedWouldDelay: 0 });
+            expect(stats()).toEqual({ runs: 1, skipped: 0, skippedWouldDelay: 0, overruns: 0, skippedAfterOverrun: 0 });
             await finish();
         });
 
@@ -985,7 +985,7 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
             frame?.(batch()); await vi.advanceTimersByTimeAsync(1000 + 1500);
             expect(mocks.transcribe).toHaveBeenCalledTimes(2);
             expect(updates().some((u) => u.focusDetectionText !== undefined)).toBe(false);
-            expect(stats()).toEqual({ runs: 0, skipped: 1, skippedWouldDelay: 1 });
+            expect(stats()).toEqual({ runs: 0, skipped: 1, skippedWouldDelay: 1, overruns: 0, skippedAfterOverrun: 0 });
             await finish();
         });
 
@@ -995,8 +995,103 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
             frame?.(quietEnd); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
             frame?.(batch()); await vi.advanceTimersByTimeAsync(1000);
             expect(mocks.transcribe).toHaveBeenCalledTimes(2);
-            expect(stats()).toEqual({ runs: 0, skipped: 0, skippedWouldDelay: 0 });
+            expect(stats()).toEqual({ runs: 0, skipped: 0, skippedWouldDelay: 0, overruns: 0, skippedAfterOverrun: 0 });
             await finish();
+        });
+
+        // Each call answers from `script` in order; `ms(audio)` is its cost on the fake clock. Records each call's start.
+        const scripted = (script: string[], ms: (audio: Float32Array) => number) => {
+            const calls: { atMs: number; samples: number; final: boolean }[] = [];
+            mocks.transcribe.mockImplementation(async (audio: Float32Array, opts?: { final?: boolean }) => {
+                calls.push({ atMs: performance.now(), samples: audio.length, final: opts?.final === true });
+                const cost = ms(audio);
+                if (cost > 0) await new Promise((r) => setTimeout(r, cost));
+                return Result.ok(script.shift() ?? 'later words');
+            });
+            return calls;
+        };
+
+        it('never joins pieces across a gap: a tiny fragment dropped between two pieces clears the previous piece', async () => {
+            await begin(0);
+            const calls = scripted(['after that we will pilot the board with water', 'uh', 'team before anyone else uses it', 'SHOULD NOT DECODE'], () => 0);
+            const n = batch().length;
+            frame?.(batch()); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+            frame?.(batch()); await vi.advanceTimersByTimeAsync(1000);
+            frame?.(batch()); await vi.advanceTimersByTimeAsync(1000);
+            expect(calls.map((c) => c.samples)).toEqual([n, n, n]);
+            expect(updates().some((u) => u.focusDetectionText !== undefined)).toBe(false);
+            expect(stats()).toEqual({ runs: 0, skipped: 0, skippedWouldDelay: 0, overruns: 0, skippedAfterOverrun: 0 });
+            await finish();
+        });
+
+        it('control: a piece retained whole for retry keeps the join contiguous, so the pass decodes all three pieces', async () => {
+            await begin(0);
+            const calls = scripted(['after that we will pilot the board with water', '', 'team before anyone else uses it', 'pilot the board with one team before anyone else uses it'], () => 0);
+            const n = batch().length;
+            frame?.(batch()); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+            frame?.(batch()); await vi.advanceTimersByTimeAsync(1000);
+            frame?.(batch()); await vi.advanceTimersByTimeAsync(1000);
+            expect(calls.map((c) => c.samples)).toEqual([n, n, 2 * n, 3 * n]);
+            expect(updates().filter((u) => u.focusDetectionText !== undefined)).toEqual([{ focusDetectionText: 'pilot the board with one team before anyone else uses it' }]);
+            await finish();
+        });
+
+        it('circuit breaker: one pass that overruns its budget turns the pass off for the rest of the take, counted', async () => {
+            await begin(0);
+            const n = batch().length;
+            // Live decodes cost nothing, so the budget is the 1 s minimum fill; the one marker decode takes 1.5 s.
+            const calls = scripted([], (audio) => (audio.length > n ? 1500 : 0));
+            frame?.(batch()); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+            for (let k = 0; k < 3; k++) { frame?.(batch()); await vi.advanceTimersByTimeAsync(2500); }
+            expect(calls.filter((c) => c.samples > n)).toHaveLength(1);
+            expect(calls.filter((c) => c.samples === n)).toHaveLength(4);
+            expect(stats()).toEqual({ runs: 1, skipped: 2, skippedWouldDelay: 0, overruns: 1, skippedAfterOverrun: 2 });
+            await finish();
+        });
+
+        it('a new take re-arms the pass after an overrun', async () => {
+            await begin(0);
+            const n = batch().length;
+            scripted([], (audio) => (audio.length > n ? 1500 : 0));
+            frame?.(batch()); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+            frame?.(batch()); await vi.advanceTimersByTimeAsync(2500);
+            expect(stats()?.overruns).toBe(1);
+            await finish();
+            await begin(0);
+            const calls = scripted([], () => 0);
+            frame?.(batch()); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+            frame?.(batch()); await vi.advanceTimersByTimeAsync(1000);
+            expect(calls.filter((c) => c.samples > n)).toHaveLength(1);
+            expect(stats()).toEqual({ runs: 1, skipped: 0, skippedWouldDelay: 0, overruns: 0, skippedAfterOverrun: 0 });
+            await finish();
+        });
+
+        it('Stop during a marker decode: no live or marker decode starts after Stop, and the final decode waits at most that one pass', async () => {
+            await begin(0);
+            const n = batch().length;
+            const markerMs = 400;
+            const calls = scripted(['after that we will pilot the board with water', 'team before anyone else uses it', 'pilot the board with one team before anyone else uses it', 'final words'],
+                (audio) => (audio.length === 2 * n ? markerMs : 0));
+            frame?.(batch()); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+            frame?.(batch());
+            for (let i = 0; i < 40 && !calls.some((c) => c.samples === 2 * n && !c.final); i++) await vi.advanceTimersByTimeAsync(25);
+            const marker = calls.find((c) => c.samples === 2 * n && !c.final);
+            expect(marker).toBeDefined();
+            frame?.(batch());
+            const stopAtMs = performance.now();
+            const callsBeforeStop = calls.length;
+            const stopped = privateWhisper.stop();
+            await vi.advanceTimersByTimeAsync(10_000);
+            await stopped;
+            const afterStop = calls.slice(callsBeforeStop);
+            expect(afterStop.every((c) => c.final)).toBe(true);
+            const finalCall = afterStop.find((c) => c.final);
+            expect(finalCall).toBeDefined();
+            // Bound: the in-flight marker decode ends by marker start + its cost, never later than the plan budget (1 s here).
+            expect(finalCall!.atMs - stopAtMs).toBeLessThanOrEqual(markerMs);
+            expect(finalCall!.atMs).toBeGreaterThanOrEqual(marker!.atMs + markerMs);
+            expect(updates().some((u) => u.focusDetectionText !== undefined)).toBe(false);
+            nowSpy?.mockRestore(); vi.useRealTimers();
         });
 
         it('runs only on the shipping transformers.js engine', async () => {

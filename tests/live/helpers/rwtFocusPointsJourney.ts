@@ -714,7 +714,7 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
             // J3.b overlap marker pass counters for this take (numbers only), so a Stop fallback is recorded, never silent.
             const focusDetect = await page.evaluate(() => (window as unknown as { __PRIVATE_FOCUS_DETECT__?: FocusDetectCounters }).__PRIVATE_FOCUS_DETECT__ ?? null)
                 .catch(() => null) as FocusDetectCounters | null;
-            const focusDetectEvidence = { markerPass: focusDetect ? `${focusDetect.runs} run, ${focusDetect.skipped} skipped` : 'not reported' };
+            const focusDetectEvidence = { markerPass: focusDetect ? `${focusDetect.runs} run, ${focusDetect.skipped} skipped, ${focusDetect.overruns ?? 0} overrun` : 'not reported' };
             // #1532 r4127572206: every point expected covered OR partial must change live (per point, not by count).
             const expectedLive = expectedFinal.filter(expectsLiveChange).length;
             const liveChanged = firstChange.filter(Boolean).length;

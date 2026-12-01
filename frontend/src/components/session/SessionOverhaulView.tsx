@@ -827,6 +827,8 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
         if (!inAfter) {
             coverage?.rows.forEach((row, index) => {
                 // A row that came from the detection latch stays out of the transcript latch (it has no quote by design).
+                // This identity check relies on deriveFocusCoverage returning a stronger latched row by reference
+                // (pinned in focusDetectionLatch.test.ts).
                 if (row.status !== 'missing' && detectionLatch.current.get(index) !== row) coveredLatch.current.set(index, row);
             });
         }

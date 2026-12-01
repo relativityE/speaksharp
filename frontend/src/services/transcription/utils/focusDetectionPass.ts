@@ -65,10 +65,14 @@ export function planFocusDetection(input: {
 /** Numbers only (never text). Read by the J3.b journey receipt to record "marker fell back to Stop". */
 export interface FocusDetectionStats {
   runs: number;
+  /** Every pass not run although its pieces qualified: `skippedWouldDelay` + `skippedAfterOverrun`. */
   skipped: number;
   skippedWouldDelay: number;
+  /** Passes that took longer than their budget. The first one turns the pass off for the rest of the take. */
+  overruns: number;
+  skippedAfterOverrun: number;
 }
 
 export function emptyFocusDetectionStats(): FocusDetectionStats {
-  return { runs: 0, skipped: 0, skippedWouldDelay: 0 };
+  return { runs: 0, skipped: 0, skippedWouldDelay: 0, overruns: 0, skippedAfterOverrun: 0 };
 }

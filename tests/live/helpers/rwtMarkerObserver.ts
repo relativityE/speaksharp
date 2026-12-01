@@ -335,7 +335,7 @@ export function markerTimingStatus(verdicts: readonly string[]): 'PASS' | 'FAIL'
 }
 
 /** J3.b overlap marker pass counters from the page (numbers only). */
-export interface FocusDetectCounters { runs: number; skipped: number; skippedWouldDelay: number }
+export interface FocusDetectCounters { runs: number; skipped: number; skippedWouldDelay: number; overruns?: number; skippedAfterOverrun?: number }
 
 /**
  * J3.b: never silent. When a live marker row is not PASS and the engine skipped its extra marker decode to protect the

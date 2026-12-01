@@ -48,6 +48,27 @@ describe('J3.b overlap marker pass: the detection latch raises markers and nothi
     expect(merged.get(2)).toBe(transcriptRow);
   });
 
+  it('contract: a strictly stronger latched row comes back by reference, so the rail can keep detection rows out of the transcript latch', () => {
+    const latch = new Map<number, FocusCoverageRow>();
+    latchDetectionCoverage(POINTS, [DETECTION], 0, latch);
+    const merged = mergeDetectionLatch(new Map(), latch);
+    const cov = deriveFocusCoverage(POINTS, LIVE, 20, merged, false);
+    // Point 3: the transcript alone is missing, so the detection row wins and is the same object.
+    expect(cov.rows[2]).toBe(latch.get(2));
+    // The rail's guard (SessionOverhaulView): copy into the transcript latch only rows that are not detection rows.
+    const coveredLatch = new Map<number, FocusCoverageRow>();
+    cov.rows.forEach((row, index) => { if (row.status !== 'missing' && latch.get(index) !== row) coveredLatch.set(index, row); });
+    expect([...coveredLatch.keys()]).toEqual([0, 1]);
+    expect([...coveredLatch.values()].every((r) => r.quote !== null)).toBe(true);
+  });
+
+  it('contract: an equal or weaker latched row is not returned, so a transcript row with its quote wins a tie', () => {
+    const tie: FocusCoverageRow = { label: POINTS[0], status: 'covered', covered: true, coveredAtSec: null, quote: null };
+    const cov = deriveFocusCoverage(POINTS, LIVE, 20, new Map([[0, tie]]), false);
+    expect(cov.rows[0]).not.toBe(tie);
+    expect(cov.rows[0].quote).not.toBeNull();
+  });
+
   it('no detection for a point whose phrase is absent (the negative recording)', () => {
     const latch = new Map<number, FocusCoverageRow>();
     latchDetectionCoverage(POINTS, ['Here is our plan for a better weekly handoff. People cannot tell which changes matter.', 'So teammates know who to contact for help. Thanks for listening.'], 0, latch);

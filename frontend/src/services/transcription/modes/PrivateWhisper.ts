@@ -784,9 +784,13 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
   private liveTextIncomplete: boolean = false;
   // J3.b overlap marker pass (marker only, see utils/focusDetectionPass.ts): the last committed live piece and whether
   // its cut ended on voiced audio. Reset in start(). The pass's text goes only to `focusDetectionText` updates.
+  // `focusDetectPrevPiece` is kept only while the audio after it is still contiguous: any live audio dropped without being
+  // carried into the next decode clears it (`settleFocusDetectChain`), so the pass never joins pieces with a gap.
   private focusDetectPrevPiece: Float32Array | null = null;
   private focusDetectPrevVoiced: boolean = false;
   private focusDetectStats: FocusDetectionStats = emptyFocusDetectionStats();
+  // Circuit breaker: set for the rest of the take once a pass overruns its budget (an overrun delays the next live decode).
+  private focusDetectTripped: boolean = false;
   private prerollAudioChunks: Float32Array[] = [];
   private prerollSampleCount: number = 0;
   private speechStartAudioChunks: Float32Array[] = [];
@@ -1149,6 +1153,7 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
     this.liveTextIncomplete = false;
     this.focusDetectPrevPiece = null;
     this.focusDetectPrevVoiced = false;
+    this.focusDetectTripped = false;
     this.focusDetectStats = emptyFocusDetectionStats();
     this.publishFocusDetectStats();
     this.clearSpeechStartState();
@@ -1464,6 +1469,11 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
 
     this.isProcessing = true;
     const tStart = performance.now();
+    // J3.b overlap marker pass: the live piece this call consumed, whether its window was capped, and whether the pass
+    // took it. Any other outcome settles the pass's chain in `finally`.
+    let focusPiece: Float32Array | null = null;
+    let focusPieceCapped = false;
+    let focusPieceTaken = false;
 
     try {
       // Concatenate all chunks using shared utility
@@ -1624,6 +1634,7 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
         this.clearAudioBuffer();
         this.clearRetryAudioBuffer();
         this.clearSpeechStartState();
+        this.breakFocusDetectChain();
         return;
       }
 
@@ -1659,6 +1670,10 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
       }
 
       const processedAudio = force ? concatenated : this.capLiveDecodeWindow(concatenated);
+      if (!force) {
+        focusPiece = processedAudio;
+        focusPieceCapped = processedAudio.length !== concatenated.length;
+      }
 
       // Atomically capture and clear live frames in the same synchronous tick.
       // New frames that arrive while inference is running will be appended to a
@@ -2065,7 +2080,10 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
             }, '[PRIVATE_TRACE] transcript_callback_emit');
           }
           this.onTranscriptUpdate({ transcript: { final: textToEmit, ...this.liveIncompleteMark() } });
-          if (!force) await this.runFocusDetectionPass(processedAudio, mainDecodeMs);
+          if (!force) {
+            focusPieceTaken = true;
+            await this.runFocusDetectionPass(processedAudio, mainDecodeMs, !focusPieceCapped);
+          }
         }
       } else {
         pushPrivateTimeline('empty_transcript_retain', {
@@ -2090,6 +2108,7 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
         currentTranscript: this.currentTranscript,
       }, '[PrivateWhisper] Transcription processing failed; preserving diagnostic state for STT trace review');
     } finally {
+      if (focusPiece && !focusPieceTaken) this.settleFocusDetectChain(focusPiece, focusPieceCapped);
       this.isProcessing = false;
     }
   }
@@ -2326,13 +2345,21 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
    * that next decode could start. Shipping transformers.js (v2) only: other engines keep per-take decoder state.
    * The decoded text leaves only as `{ focusDetectionText }`, which no transcript, history, save or coaching path reads.
    */
-  private async runFocusDetectionPass(piece: Float32Array, mainDecodeMs: number): Promise<void> {
-    const previous = this.focusDetectPrevPiece;
+  private async runFocusDetectionPass(piece: Float32Array, mainDecodeMs: number, complete: boolean): Promise<void> {
+    // A capped window dropped part of its input, so it neither follows the previous piece nor is followed by the next one.
+    const previous = complete ? this.focusDetectPrevPiece : null;
     const previousVoiced = this.focusDetectPrevVoiced;
-    this.focusDetectPrevPiece = piece;
-    this.focusDetectPrevVoiced = tailIsVoiced(piece);
+    this.focusDetectPrevPiece = complete ? piece : null;
+    this.focusDetectPrevVoiced = complete && tailIsVoiced(piece);
     if (this.engineType !== 'transformers-js' || !this.onTranscriptUpdate || this.isStopping) return;
     const plan = planFocusDetection({ previousSamples: previous?.length ?? null, previousVoiced, pieceSamples: piece.length, mainDecodeMs });
+    if (plan.run && this.focusDetectTripped) {
+      this.focusDetectStats.skipped += 1;
+      this.focusDetectStats.skippedAfterOverrun += 1;
+      this.publishFocusDetectStats();
+      pushPrivateTimeline('focus_detect_skipped', { serviceId: this.serviceId, runId: this.instanceId, reason: 'off_after_overrun' });
+      return;
+    }
     if (!plan.run) {
       if (plan.reason === 'would_delay_live_decode') {
         this.focusDetectStats.skipped += 1;
@@ -2348,11 +2375,33 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
     this.publishFocusDetectStats();
     const startedAtMs = performance.now();
     const result = await this.privateSTT.transcribe(joined, { final: false });
+    const tookMs = performance.now() - startedAtMs;
+    if (tookMs > plan.budgetMs) {
+      // A v2 decode can't be cancelled, so this overrun already delayed the next live decode. Allow it once per take.
+      this.focusDetectTripped = true;
+      this.focusDetectStats.overruns += 1;
+      this.publishFocusDetectStats();
+    }
     pushPrivateTimeline('focus_detect_done', { serviceId: this.serviceId, runId: this.instanceId, ok: result.isOk,
-      ms: Math.round(performance.now() - startedAtMs), predictedMs: Math.round(plan.predictedMs), budgetMs: Math.round(plan.budgetMs) });
+      ms: Math.round(tookMs), predictedMs: Math.round(plan.predictedMs), budgetMs: Math.round(plan.budgetMs), tripped: this.focusDetectTripped });
     if (this.status !== 'transcribing' || this.isStopping || !result.isOk) return;
     const text = (result.data || '').trim();
     if (text) this.onTranscriptUpdate?.({ transcript: { focusDetectionText: text } });
+  }
+
+  /**
+   * A live decode consumed `piece` but its text was not emitted (dropped, retained for retry, failed or ignored). The
+   * previous piece still joins the next decode only if this piece's audio was carried forward whole: the retry buffer
+   * now holds all of it, so the next decode's input begins exactly where the previous piece ended.
+   */
+  private settleFocusDetectChain(piece: Float32Array, capped: boolean): void {
+    if (!capped && this.retryAudioBuffer !== null && this.retryAudioBuffer.length === piece.length) return;
+    this.breakFocusDetectChain();
+  }
+
+  private breakFocusDetectChain(): void {
+    this.focusDetectPrevPiece = null;
+    this.focusDetectPrevVoiced = false;
   }
 
   private publishFocusDetectStats(): void {
