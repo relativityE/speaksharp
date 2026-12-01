@@ -3,7 +3,7 @@
 **Status:** Authoritative for the bounded 9 November 2026 MVP acceptance map and source snapshot below; earlier dated component snapshots remain history. Release acceptance HOLD.
 **Owner:** Product Owner (relativityE)
 **Last Reviewed:** 2026-10-28 — specialist source review and current-main receiving; exact-head qualification remains a separate gate.
-**Last Verified:** 2026-11-30 — source main `a2139a84` through #2031; separately verified production frontend `514402af` and Edge release `658340fe`. Source and deployment are not launch acceptance.
+**Last Verified:** 2026-12-01 — source main `1948b92c`; published frontend and Edge independently verified at that exact SHA. Deployment is not launch acceptance.
 **Applies To:** Current production deployment + RWT/Alpha and MVP/Beta release tracks.
 **Class:** Runtime fact.
 **Authority:** The only source for changing release/deployment status, baselines, run IDs, blockers, and go/no-go.
@@ -11,7 +11,7 @@
 **Supersedes:** the September current-status narrative and October baseline-only banner here. Historical evidence and archives remain unchanged.
 **Evidence Sources:** the exact GitHub PR, issue-comment and workflow receipts linked below.
 
-## Current release checklist — 30 November 2026
+## Current release checklist — 1 December 2026
 
 **HOLD for release sign-off. Journey ledger: 23/24 recorded.** That tally tracks
 journey credit, not current-release qualification or permissions to start a pilot
@@ -20,13 +20,46 @@ and initial states; it is not the current execution ledger.
 
 | Area | Expected design | Implementation and observed result | Outstanding evidence |
 |---|---|---|---|
-| Release identity | Qualify frontend, Edge, schema and settings separately. | [Frontend 46461865560](https://github.com/relativityE/speaksharp/actions/runs/46461865560) serves `514402af`; [Edge 46380427642](https://github.com/relativityE/speaksharp/actions/runs/46380427642) deployed and verified `beceb23b`. Review and Claude migrations `20261129190000` and `20261129230000` were applied and verified. [#2030](https://github.com/relativityE/speaksharp/pull/2030) merged at `658340fe`; [Edge release 46515604090](https://github.com/relativityE/speaksharp/actions/runs/46515604090) subsequently passed and all ten live function versions matched its release receipt. | No production account-closure, billing or pilot acceptance is inferred. |
-| J3.b partial Focus | Prove live marker timing, targeted coaching, saved coverage and a linked repeat. | [46365014288](https://github.com/relativityE/speaksharp/actions/runs/46365014288) on `b60a7185`: **FAIL** on coaching grounding. [46394853592](https://github.com/relativityE/speaksharp/actions/runs/46394853592) on frontend `d401d5f8` and Edge `beceb23b`: **FAIL** on two live-marker timing checks. The deployed #2023 guard preserved the tip, the prior grounding failure became HOLD, and coaching variation also stayed HOLD. Two synthetic Sonnet calls settled at $0.007914. | No scoring waiver. [Narrow Whisper scheduling fix #2031](https://github.com/relativityE/speaksharp/pull/2031) merged at `a2139a84` after exact CI and review; it has not been deployed or retested on the hosted journey. Offline replay is not hosted acceptance. |
-| J1.b Open Mic | Prove coaching on the intended take, review/PDF, and the linked repeat; preserve usable first-take evidence even if a later take fails. | Prior [46037809765](https://github.com/relativityE/speaksharp/actions/runs/46037809765) retains owner-accepted credit. [46366354314](https://github.com/relativityE/speaksharp/actions/runs/46366354314) on `b60a7185`: **FAIL**, 82 PASS, 2 FAIL, 4 HOLD, 2 HUMAN. Both filler failures are the `uh`/`ah` mismatch. Four Sonnet calls, coaching mechanics and cleanup passed. The first-take review was grounded in manual artifact review; the run’s HUMAN checks remain unobserved. | Keep #1965 separate from coaching; no scoring or acceptance change. |
-| Coaching evidence and runtime model | Identify the provider-reported runtime model, the request target, per-attempt outcomes/timing, actual analytic inputs, original output and displayed answer. Keep transcripts in Supabase and user text out of routine telemetry. | [#2015](https://github.com/relativityE/speaksharp/pull/2015) evidence and Ops Health and [#2018](https://github.com/relativityE/speaksharp/pull/2018) Claude adapter are deployed. Both synthetic runs observed fresh Sonnet 5.5 and produced review evidence; ordinary traffic was not switched. Requested model, actual response model, and readiness verification remain distinct. | The one-time grant has both slots used: $0.020020 settled, no outstanding reservations. That does not authorize another run. |
+| Release identity | Bind frontend, Edge, schema and effective settings. | Frontend [46665815192](https://github.com/relativityE/speaksharp/actions/runs/46665815192) and Edge [46664956093](https://github.com/relativityE/speaksharp/actions/runs/46664956093) independently matched `1948b92c`. Ten live functions matched the Edge receipt; no migration ran. Schema ledger has 143 entries, including `20261128220000` and `20261129233000`. | Verify identities and effective settings after the active-trial canary. |
+| J3.b partial Focus | Prove live marker timing, targeted coaching, saved coverage and a linked repeat. | [46544653921](https://github.com/relativityE/speaksharp/actions/runs/46544653921) on `5c9f22dd` passed live markers and left coaching incomplete. [#2035](https://github.com/relativityE/speaksharp/pull/2035) is deployed on the matching `1948b92c` pair; the sole authorized hosted rerun is [46666421085](https://github.com/relativityE/speaksharp/actions/runs/46666421085) on Claude. | Require verified verdict, settled spend and cleanup; no retry, threshold change or credit before proof. Offline evaluator diagnostics are not hosted acceptance. |
+| J1.b Open Mic | Prove coaching on the intended take, review/PDF and linked repeat. | [46037809765](https://github.com/relativityE/speaksharp/actions/runs/46037809765) retains owner-accepted quota exception credit. [46366354314](https://github.com/relativityE/speaksharp/actions/runs/46366354314) failed exact `uh`/`ah` checks. The final pinned Whisper decode independently reproduced three substitutions, and trial corrections did not meet the controls. | No clean pass. Keep strict scoring and held-out genuine `ah` controls; no new hosted run without exact approval. |
+| Coaching evidence and runtime model | Identify actual serving provider and correct take binding. | Claude is integrated into the deployed AI Suggestions runtime and available only to authorized synthetic runs with a valid slot and spend cap. Ordinary traffic stays on the existing Gemini path. | Deploying the adapter does not authorize Claude or spending for pilot users; no new grant or retry. |
 | Focus meaning matcher | After-Stop on-device meaning matching; keyword fallback if unavailable. | Frontend `b60a7185` retains the opt-in matcher; [#2010](https://github.com/relativityE/speaksharp/pull/2010) default-on is still open. The verified Edge release at `b60a7185` includes [#2011](https://github.com/relativityE/speaksharp/pull/2011), the terminal-503 re-check with five-minute spacing. | No new readiness behavior acceptance inferred from the deploy. Separate from journey-credit criteria. |
-| Free pilot safety and operations | Offer both Open Mic and Focus Points, one mode per take. Verify privacy controls, canary and rollback on the selected configuration. Owner moved human/device observations to post-MVP; the on-device product requirement is unchanged. | [Disposable browser and Cron proof 46426224708](https://github.com/relativityE/speaksharp/actions/runs/46426224708) passed both deletion routes, old-session denial and scheduled purge on a disposable stack. Production migrations [20261128220000](https://github.com/relativityE/speaksharp/actions/runs/46469325224) and [20261129233000](https://github.com/relativityE/speaksharp/actions/runs/46469932575) passed postflight, with completion disabled and unbound. The scheduled cleanup succeeded at 20:40 UTC. [Active-trial canary 46462533897](https://github.com/relativityE/speaksharp/actions/runs/46462533897) passed on served `514402af` with exact run-owned teardown and zero remaining accounts. | Free pilot remains **HOLD**. The canary exercised the default recording path and admin teardown, not the two live customer-facing deletion routes. The passing canary used Edge `beceb23b`; verify the final setup after Edge `658340fe`, the rollback path, and owner GO. Real-user charging and Claude spend stay off. |
+| Free pilot safety and operations | Both Open Mic and Focus Points offered, one mode per take; checkout closed; verified safety, deletion and rollback. | Privacy migrations and scheduled retention are verified. [46666898091](https://github.com/relativityE/speaksharp/actions/runs/46666898091) passed on the matched pair: HTTP 403 `payments_disabled`, zero audited Stripe violations. [46667605322](https://github.com/relativityE/speaksharp/actions/runs/46667605322) is the one approved active-trial canary. | **HOLD.** Confirm current canary and synthetic teardown. It cannot prove both customer-facing deletion routes or a complete Open Mic coaching/repeat loop. Record selected deletion path, rollback and explicit owner GO. Human/device testing and paid launch are post-MVP. |
 | Paid launch | Prove Stripe lifecycle and the practice loop with the same paid identity before charging customers. | [#1795](https://github.com/relativityE/speaksharp/pull/1795) merged; a source merge is not live paid-lifecycle or same-paid-identity acceptance. No paid go-live authorized. | Reconcile sandbox and production proofs with the chosen paid launch scope before charging customers. |
+
+## Canonical journey evidence index
+
+23/24 remains the recorded historical credit, not 23 clean current-release passes. The 14/24 board was an earlier snapshot; the dated NOT RUN table is the starting inventory. This index restores run IDs for all six legs flagged as lacking them. A run link is a provenance pointer, not a guarantee its logs or artifacts are still downloadable; no leg was rerun and no historical verdict was rewritten.
+
+| Leg | Run | Evidence scope |
+|---|---|---|
+| J1.a | [45142628330](https://github.com/relativityE/speaksharp/actions/runs/45142628330) | Hosted; functional credit. Filler recognition improvement remains. |
+| J1.b | [46037809765](https://github.com/relativityE/speaksharp/actions/runs/46037809765) | Hosted `978a818e`; owner quota exception. Later `46366354314` failed exact filler recognition, not a clean pass. |
+| J1.c | [45014809858](https://github.com/relativityE/speaksharp/actions/runs/45014809858) | Hosted `bc634c5e`; artifact `14751274376` recorded. |
+| J1.d | [44833598131](https://github.com/relativityE/speaksharp/actions/runs/44833598131) | Disposable stack; no production credit implied. |
+| J1.e | [44833598131](https://github.com/relativityE/speaksharp/actions/runs/44833598131) | Disposable stack; no production credit implied. |
+| J1.f | [45429371704](https://github.com/relativityE/speaksharp/actions/runs/45429371704) | Disposable stack `7978175c`; wall deletion. Production path not proven. |
+| J2 | [45070822108](https://github.com/relativityE/speaksharp/actions/runs/45070822108) | Stripe test mode; no production charge. |
+| J3.a | [44939946343](https://github.com/relativityE/speaksharp/actions/runs/44939946343) | Hosted with scoped provider exception. |
+| J3.b | [46544653921](https://github.com/relativityE/speaksharp/actions/runs/46544653921) | Not credited; hosted `5c9f22dd` / Edge `658340fe`, markers pass; two coaching HOLD rows share one uncertain open-point score. |
+| J4.a | [44955842151](https://github.com/relativityE/speaksharp/actions/runs/44955842151) | Hosted `7c9e4727`, retained receipt, 23 PASS / 1 report-only HOLD and clean teardown. |
+| J4.b | [44955852724](https://github.com/relativityE/speaksharp/actions/runs/44955852724) | Hosted `7c9e4727`, retained receipt, 21 PASS / 1 report-only HOLD and clean teardown. |
+| J5.a | [44946769919](https://github.com/relativityE/speaksharp/actions/runs/44946769919) | Hosted `2ccb91e7`, retained receipt. |
+| J5.b | [44946772091](https://github.com/relativityE/speaksharp/actions/runs/44946772091) | Hosted `2ccb91e7`, retained receipt. |
+| J5.c | [44946774796](https://github.com/relativityE/speaksharp/actions/runs/44946774796) | Hosted `2ccb91e7`, retained receipt. |
+| J6 | [44946777826](https://github.com/relativityE/speaksharp/actions/runs/44946777826) | Hosted `2ccb91e7`, retained receipt. |
+| J7.a | [44946779910](https://github.com/relativityE/speaksharp/actions/runs/44946779910) | Hosted `2ccb91e7`; owner credited denial-only, same-page grant untested. |
+| J7.b | [44946782349](https://github.com/relativityE/speaksharp/actions/runs/44946782349) | Hosted `2ccb91e7`, retained receipt. |
+| J7.c | [45713336412](https://github.com/relativityE/speaksharp/actions/runs/45713336412) | Hosted `0e361b28`; actual interrupted download → Retry → save/reopen, zero residue; artifact `15068872771`. |
+| J7.d | [45429371704](https://github.com/relativityE/speaksharp/actions/runs/45429371704) | Disposable stack `7978175c`; Account-page deletion. Production path not proven. |
+| J8.a | [45492873229](https://github.com/relativityE/speaksharp/actions/runs/45492873229) | Hosted `c5729501`; finalizer reports all three PASS with cleanup and qualified readback. Artifact `14968201489`; row-level receipt not independently reopened in this pass. |
+| J8.b | [45492873229](https://github.com/relativityE/speaksharp/actions/runs/45492873229) | Hosted `c5729501`; finalizer reports all three PASS with cleanup and qualified readback. Artifact `14968201489`; row-level receipt not independently reopened in this pass. |
+| J8.c | [45492873229](https://github.com/relativityE/speaksharp/actions/runs/45492873229) | Hosted `c5729501`; finalizer reports all three PASS with cleanup and qualified readback. Artifact `14968201489`; row-level receipt not independently reopened in this pass. |
+| J9.a | [45721564453](https://github.com/relativityE/speaksharp/actions/runs/45721564453) | Disposable Stripe test mode, source `5d1dad6e`; combined passed and teardown passed. Artifact `15072946829`. |
+| J9.b | [45696142337](https://github.com/relativityE/speaksharp/actions/runs/45696142337) | Disposable Stripe test mode, source `a80d33d1`; combined passed and teardown passed. Artifact `15061227688`; not a real production upgrade. |
+
+Source anchors: [earlier retained-receipt reconciliation](https://speaksharp.slack.com/archives/C0C9RE8KNHG/p1795467485046579), [J7.a owner disposition](https://github.com/relativityE/speaksharp/pull/1965#issuecomment-7114724142), [J8 finalizer and exact identity](https://speaksharp.slack.com/archives/C0C9RE8KNHG/p1795556744491309), [disposable deletion combined receipt summary](https://speaksharp.slack.com/archives/C0C9RE8KNHG/p1795535618346189). Prefer a retained content-free receipt where available; label inaccessible originals explicitly. When available, add the exact SHA/digest to the existing row; do not rewrite historical tables or rerun a leg just to replace a link.
 
 ## 9 November 2026 MVP acceptance map
 
@@ -1073,8 +1106,8 @@ The following addenda are later owner-reported history, outside the 17 October 2
 
 <!-- CURRENCY-BLOCK
 # 2026-11-30: source main verified; separately verified production frontend release 46394019550.
-baseline: a2139a8425b373d2ead333f14b95f3f65dd78023
-deployed-release: 514402afaa030310c58d80506101d8482120b5bf
+baseline: 1948b92c8e6e7ba6d43fbca538fd492f7c753976
+deployed-release: 1948b92c8e6e7ba6d43fbca538fd492f7c753976
 verified-on: 2026-11-30
 release-blocker: production-journey-recovery
 retention-campaign: off-critical-path

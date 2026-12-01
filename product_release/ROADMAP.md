@@ -1,7 +1,7 @@
 **Status:** Authoritative for the bounded current work routing below; wider canonical reconciliation remains open under #1318.
 **Owner:** Product Owner (relativityE)
 **Last Reviewed:** 2026-10-28 — bounded source/component currency correction; independent review and qualification remain required.
-**Last Verified:** 2026-11-30 — source main `a2139a84` through #2031; separately verified production frontend `514402af` and Edge release `658340fe`. Source and deployment are not launch acceptance.
+**Last Verified:** 2026-12-01 — source main `1948b92c`; published frontend and Edge independently verified at that exact SHA. Deployment is not launch acceptance.
 **Applies To:** RWT/Alpha, MVP/Beta sequencing and explicitly deferred SpeakSharp work.
 **Class:** Open gap / risk.
 **Authority:** The source for Now / Next / Later / Declined work and implementation order.
@@ -11,10 +11,16 @@
 
 # SpeakSharp Roadmap
 
+## 1 December free-pilot priorities
+
+1. **Elon / Sam, J3.b.** Matched release deployed; the one hosted rerun is [46666421085](https://github.com/relativityE/speaksharp/actions/runs/46666421085). Record verdict, settled spend and cleanup before revising credit. #2035 guard and evaluator follow-up remain separate.
+2. **Sam, privacy and pilot proof.** Checkout-off verified on the matched pair. Finish the approved active-trial-only canary and retain the clean teardown evidence. Scope live deletion proof separately; no activation or pilot launch is implied. Keep J1.b's clean pass separate from its existing exception.
+3. **Jack, consultant #4–#6.** Use [#2032](https://github.com/relativityE/speaksharp/pull/2032#issuecomment-7297001329) for the capacity readback, canonical ledger and rollback/GO record. Capacity is not a Claude J3.b blocker. The code and deployed runtime support Claude for authorized synthetic runs only; do not assume ordinary users have been switched. Merge no scoring exceptions or rollout decisions into the evidence record.
+
 ## Receiving and acceptance ownership
 
 The [5 November source reconciliation](./RELEASE_STATUS.md#5-november-2026-source-reconciliation-and-r10-hold)
-is the dated source-currency receipt for the earlier baseline `8f9f9451` (current source baseline `a2139a84`; scope and history are in RELEASE_STATUS). It preserves the open
+is the dated source-currency receipt for the earlier baseline `8f9f9451` (current source baseline `1948b92c`; scope and history are in RELEASE_STATUS). It preserves the open
 acceptance obligations below. Historical queue assignments do not restart writers;
 current file handoffs remain in the owning issue/PR thread.
 
@@ -56,8 +62,8 @@ Routing here grants no deployment, activation or acceptance authority.
 
 <!-- CURRENCY-BLOCK
 # 2026-11-30: source main verified; separately verified production frontend release 46461865560.
-baseline: a2139a8425b373d2ead333f14b95f3f65dd78023
-deployed-release: 514402afaa030310c58d80506101d8482120b5bf
+baseline: 1948b92c8e6e7ba6d43fbca538fd492f7c753976
+deployed-release: 1948b92c8e6e7ba6d43fbca538fd492f7c753976
 verified-on: 2026-11-30
 release-blocker: production-journey-recovery
 retention-campaign: off-critical-path

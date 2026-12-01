@@ -333,6 +333,8 @@ The product contract is not launch evidence by itself. Launch requires:
 - zero unresolved critical residue; and
 - an explicit GO decision and separately authorized release tag.
 
+**Free-pilot scope (Product Owner, 30 November 2026):** Offer Open Mic and Focus Points, one mode per take. Human/device testing and paid qualification are post-MVP for this pilot; the on-device product requirement remains. Require the approved active-trial-only canary on the exact selected setup and an explicit owner GO. No real-user charging or Claude spend is authorized.
+
 Green pull-request CI is not acceptance, deployment proof, migration proof, or launch qualification.
 
 ---
