@@ -120,7 +120,11 @@ Deno.test('CONTROL: real omission claims are still blocked, including next to hy
     'You missed-the mark on the pilot.', 'You skipped-over the launch date.',
     // Same-clause mix, passive and fragment forms next to a valid metric phrase (review of #2035).
     'You missed the pilot, so name the missed-deadline measures.', 'The pilot was skipped; name the missed-deadline measures.',
-    'The missed-deadline measures were skipped.', 'Missed the pilot entirely, so name the missed-deadline measures.']) {
+    'The missed-deadline measures were skipped.', 'Missed the pilot entirely, so name the missed-deadline measures.',
+    // Review of #2035 at 680fca25: no modifier context (subject before, no head noun after), and shifted offsets (Codex).
+    'You missed-deadlines in this take.', 'The speaker missed-deadlines.', 'Missed-deadlines.', 'You skipped-steps.',
+    'Count missed errors, then address the pilot\'s skipped-step.', 'Then address the pilot\'s skipped-step.',
+  ]) {
     const guarded = guardFocusOmission({ what_worked: WELL, what_to_try_next: next }, J3B_METRIC_POINTS);
     assertEquals({ next, replaced: guarded.replaced }, { next, replaced: ['what_to_try_next'] });
   }

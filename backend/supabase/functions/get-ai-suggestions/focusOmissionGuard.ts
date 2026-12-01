@@ -54,8 +54,13 @@ export const MEASURED_PARTICIPLE = /(?<=(?:^|[,:"“(]\s*|\b(?:to|will|would|can
  * subject, so it describes the topic, not the speaker. The same noun checks as the measured form apply, and, as for any
  * attributive use, the rest of the clause naming a chosen point or any point keeps it a claim unless it quotes a label.
  * "You missed the measurement point" and "You missed the two-week pilot" stay claims (no hyphen after the participle).
+ * Review of #2035 at 680fca25: the hyphen alone does not prove modifier use ("You missed-deadlines in this take", "The speaker
+ * missed-deadlines.", "Missed-deadlines."). The compound must sit in modifier position: after a determiner, possessive or
+ * preposition, or after a measuring verb, AND be followed by the head noun it modifies (not a function word or the clause end).
  */
-export const COMPOUND_PARTICIPLE = /\b(missed|skipped|forgotten|omitted|overlooked)(-)([a-z0-9][\w'-]*)/gi;
+const COMPOUND_NOT_A_HEAD = new Set(['in', 'on', 'at', 'to', 'by', 'with', 'from', 'for', 'of', 'the', 'a', 'an', 'this', 'that', 'it', 'them',
+    'and', 'or', 'but', 'so', 'then', 'during', 'today', 'entirely', 'completely', 'again', 'here', 'there', 'was', 'were', 'is', 'are']);
+export const COMPOUND_PARTICIPLE = /(?<=(?:\b(?:the|a|an|of|for|on|about|with|any|no|those|these|their|its|by|from|in|to|your|our|my|his|her)\s+|\b(?:measur(?:e|ed|ing)|track(?:ed|ing)?|count(?:ed|ing)?|reduc(?:e|es|ed|ing)|prevent(?:s|ed|ing)?|monitor(?:ed|ing)?|report(?:ed|ing)?)\s+))\b(missed|skipped|forgotten|omitted|overlooked)(-)([a-z0-9][\w'-]*)(?=\s+[a-z])/gi;
 // Pronouns, determiners, quantifiers and numbers start an OBJECT, so the participle before them is a verb ("…focused on missed
 // two of your points"; review of #1999).
 const NOT_A_TOPIC_NOUN = new Set(['it', 'them', 'that', 'this', 'those', 'these', 'the', 'a', 'an', 'your', 'my', 'our', 'his', 'her', 'their', 'one', 'any', 'every', 'each', 'all', 'point', 'points', 'to', 'out', 'on', 'over', 'in', 'at', 'by', 'with',
@@ -83,10 +88,13 @@ function omissionProbe(clause: string, labels: readonly string[] | null, names: 
         const quotesLabel = normalizedLabels.some((label) => label.includes(`${participle.toLowerCase()} ${noun.toLowerCase()}`));
         if (NOT_A_TOPIC_NOUN.has(noun.toLowerCase()) || /^\d/.test(noun) || /ing$/i.test(noun) || (names(noun) && !quotesLabel)) return whole;
         return `${space}${noun}`;
-    }).replace(COMPOUND_PARTICIPLE, (whole: string, participle: string, _hyphen: string, noun: string, offset: number) => {
+    }).replace(COMPOUND_PARTICIPLE, (whole: string, participle: string, _hyphen: string, noun: string, offset: number, current: string) => {
         const quotesLabel = normalizedLabels.some((label) => label.includes(`${participle.toLowerCase()} ${noun.toLowerCase()}`));
-        const rest = clause.slice(0, offset) + clause.slice(offset + whole.length);
-        if (NOT_A_TOPIC_NOUN.has(noun.toLowerCase()) || /^\d/.test(noun) || /ing$/i.test(noun) || (names(noun) && !quotesLabel)
+        // Offsets refer to `current` (earlier replacements may have shortened the clause; review of #2035), so slice that.
+        const head = (/^\s+([a-z][\w'-]*)/i.exec(current.slice(offset + whole.length))?.[1] ?? '').toLowerCase();
+        const rest = current.slice(0, offset) + current.slice(offset + whole.length);
+        if (!head || COMPOUND_NOT_A_HEAD.has(head) || NOT_A_TOPIC_NOUN.has(head)
+            || NOT_A_TOPIC_NOUN.has(noun.toLowerCase()) || /^\d/.test(noun) || /ing$/i.test(noun) || (names(noun) && !quotesLabel)
             || (!quotesLabel && (names(rest) || /\bpoints?\b/i.test(rest)))) return whole;
         return ` ${noun}`;
     });
