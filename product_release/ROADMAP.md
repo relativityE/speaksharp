@@ -13,9 +13,12 @@
 
 ## 1 December free-pilot priorities
 
-1. **Elon, finding #1: J3.b.** [46686926162](https://github.com/relativityE/speaksharp/actions/runs/46686926162) on frontend `e9beb6a6` with unchanged Edge `1948b92c` failed two acceptance rows, both point 3 Stop-only. Coaching and teardown passed; $0.008122 settled. Qualify an offline live-marker correction without worsening other markers or transcript fidelity. No hosted retry.
-2. **Sam, findings #2 and #3: live privacy, pilot proof and clean J1.b.** Checkout-off verified on the matched pair. Active-trial-only canary [46667605322](https://github.com/relativityE/speaksharp/actions/runs/46667605322) passed with zero residue and independent identity readback. Scope live deletion proof separately; no activation or pilot launch is implied. Keep J1.b's clean pass separate from its existing exception.
-3. **Jack, findings #4–#6: capacity, canonical ledger and rollback/GO evidence.** Use [#2032](https://github.com/relativityE/speaksharp/pull/2032#issuecomment-7297001329) for the capacity readback, canonical ledger and rollback/GO record. Capacity is not a Claude J3.b blocker. The code and deployed runtime support Claude for authorized synthetic runs only; do not assume ordinary users have been switched. Merge no scoring exceptions or rollout decisions into the evidence record.
+1. **Jack, directive #1: J3.b.** [46686926162](https://github.com/relativityE/speaksharp/actions/runs/46686926162) on frontend `e9beb6a6` with unchanged Edge `1948b92c` failed two acceptance rows, both point 3 Stop-only. Coaching and teardown passed; $0.008122 settled. Qualify an offline live-marker correction without worsening other markers or transcript fidelity. No hosted retry.
+2. **Elon, directive #2: clean J1.b.** Reproduce the pinned failure and qualify the smallest offline candidate on uh/ah/no-filler and held-out speech, without changing the oracle. Historical exception is not a clean pass. No hosted run.
+3. **Sam, directive #3: live privacy, checkout and canary evidence.** Checkout and active-trial [46667605322](https://github.com/relativityE/speaksharp/actions/runs/46667605322) passed on matched `1948b92c` with zero residue. Record deployed worker and cutoff proof for both deletion routes. No activation or launch.
+4. **Sam, directive #4: capacity.** Verify Gemini limits and usage or document the exact evidence gap. Claude is synthetic-test only.
+5. **Jack, directive #5: canonical ledger.** Delivered in RELEASE_STATUS; retain 23/24 and existing exceptions until evidence changes a row.
+6. **Sam, directive #6: rollback and GO record.** Verify immutable targets and operator handoff. Owner GO stays unsigned.
 
 ## Receiving and acceptance ownership
 
