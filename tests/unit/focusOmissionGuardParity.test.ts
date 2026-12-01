@@ -237,6 +237,10 @@ describe('PM review of #1993: precision of the guard (both copies)', () => {
             ["Didn't have time to cover the launch date.", ['Launch date', 'Pricing tiers'], 'flag'],
             ["Good opening, but haven't mentioned the launch date.", ['Launch date', 'Pricing tiers'], 'flag'],
             ["Didn't have time to pause before the close.", ['Launch date', 'Pricing tiers'], 'serve'],
+            // Review of #2035 at 8b867a6a: a coordinated predicate right before the next passive is still judged.
+            ['The launch date was covered and skipped, but the opening was mentioned.', ['Launch date', 'Pricing tiers'], 'flag'],
+            ['The launch date was covered and skipped and the opening was mentioned.', ['Launch date', 'Pricing tiers'], 'flag'],
+            ['The launch date was covered, but the opening was mentioned.', ['Launch date', 'Pricing tiers'], 'serve'],
             // PO 2026-12-01 (#2035) accepted gap: no speaker subject, no passive, no fragment, no point as object.
             ['The omitted detail was the launch date.', ['Launch date', 'Pricing tiers'], 'serve'],
             ['The skipped second point was the pricing tiers.', ['Launch date', 'Pricing tiers'], 'flag'],

@@ -74,7 +74,10 @@ function clauseOmissionForm(rawClause: string, labelsKnown: boolean, names: (t: 
     const elliptic = raw.map((p, i) => {
         // Every coordinated predicate in the tail counts, not just the first ("… was mentioned and covered and skipped";
         // review of #2035 at 28f9b16a).
-        const tail = clause.slice((p.index ?? 0) + p[0].length, raw[i + 1]?.index ?? clause.length).split(/[;:]/)[0];
+        // The tail ends at the next passive's auxiliary, not at the start of its captured subject ("… was covered and skipped,
+        // but the opening was mentioned"; review of #2035 at 8b867a6a).
+        const next = raw[i + 1];
+        const tail = clause.slice((p.index ?? 0) + p[0].length, next ? (next.index ?? 0) + next[1].length : clause.length).split(/[;:]/)[0];
         return [...tail.matchAll(/\b(?:and|but|or|yet|then)\s+((?:never|not)\s+)?(missed|skipped|forgotten|omitted|overlooked|left\s+out|unmentioned|mentioned|covered|said|addressed|included)\b/gi)]
             .some((m) => m[1] !== undefined || !/^(?:mentioned|covered|said|addressed|included)$/i.test(m[2]));
     });

@@ -172,7 +172,9 @@ Deno.test('MUST BLOCK: adverb normalization never drops a chosen point name; aux
     // Review of #2035 at 28f9b16a: every coordinated predicate sharing the auxiliary is judged.
     ['The launch date was mentioned and covered and skipped in the summary.', 'Launch date'],
     // Review of #2035 at 82661cea: fragments take the same full negative predicates as speaker claims.
-    ['Did not mention the launch date.', 'Launch date'], ["Didn't have time to cover the launch date.", 'Launch date']] as const) {
+    ['Did not mention the launch date.', 'Launch date'], ["Didn't have time to cover the launch date.", 'Launch date'],
+    // Review of #2035 at 8b867a6a: a coordinated predicate right before the next passive is still judged.
+    ['The launch date was covered and skipped, but the opening was mentioned.', 'Launch date']] as const) {
     const points: FocusGuardPoint[] = [{ label, verdict: 'detected' }, { label: 'Pricing tiers', verdict: 'not_detected' }];
     const guarded = guardFocusOmission({ what_worked: WELL, what_to_try_next: next }, points);
     assertEquals({ next, replaced: guarded.replaced }, { next, replaced: ['what_to_try_next'] });
