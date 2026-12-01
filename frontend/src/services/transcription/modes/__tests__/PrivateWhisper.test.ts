@@ -940,7 +940,7 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
         const batch = () => new Float32Array(Math.round(PRIV_STT.LIVE_ENDPOINT_BATCH_SECONDS * SR)).fill(0.5);
         type Upd = { partial?: string; final?: string; focusDetectionText?: string };
         const updates = () => (mockCallbacks.onTranscriptUpdate as ReturnType<typeof vi.fn>).mock.calls.map((c) => (c[0] as { transcript: Upd }).transcript);
-        const stats = () => (window as unknown as { __PRIVATE_FOCUS_DETECT__?: { runs: number; skipped: number } }).__PRIVATE_FOCUS_DETECT__;
+        const stats = () => (window as unknown as { __PRIVATE_FOCUS_DETECT__?: { runs: number; skipped: number; skippedWouldDelay: number; overruns: number; skippedAfterOverrun: number } }).__PRIVATE_FOCUS_DETECT__;
         let frame: ((f: Float32Array) => void) | undefined;
         let nowSpy: { mockRestore: () => void } | undefined;
         const begin = async (decodeMs: number, engineType?: string) => {
