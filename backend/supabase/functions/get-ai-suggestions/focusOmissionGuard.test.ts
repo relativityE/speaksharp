@@ -115,7 +115,8 @@ Deno.test('MUST PASS: advice and metric phrasing in any spelling, including both
     // Review of #2035 at 578d9335: adverbs in a coordinated positive claim stay advice.
     'You opened strongly and clearly named the missed-deadline measures.', 'You paused well and then measured missed deadlines.',
     'You opened strongly, and the team should count missed deadlines.', 'You named the pilot, and clearly stated the missed-deadline measures.',
-    'You named the pilot clearly, but the intro was skipped.']) {
+    'You named the pilot clearly, but the intro was skipped.',
+    'The family story was strong; next time, report the weekly totals.', 'The opening was mentioned briefly but was skipped later.']) {
     const guarded = guardFocusOmission({ what_worked: WELL, what_to_try_next: next }, J3B_METRIC_POINTS);
     assertEquals({ next, replaced: guarded.replaced, kept: guarded.suggestions.what_to_try_next }, { next, replaced: [], kept: next });
   }
@@ -144,6 +145,8 @@ Deno.test('MUST BLOCK: claims about what the speaker did — active, coordinated
     'The pilot, a key milestone, was skipped.', 'The pilot, which matters most, was never mentioned.',
     // Review of #2035 at d8e236f8: attached contractions, typographic apostrophes, collective point reference.
     "You're missing one of your chosen points.", "You’re missing the pilot.", "Your talk's missing the pilot.", "You didn’t mention the pilot.",
+    // Review of #2035 at f0e5a163 (Sam + Codex): adverbs after a negator, 'had been', every missing predicate, shared passive subject.
+    "You haven't yet mentioned the pilot.", "You opened strongly and haven't yet mentioned the pilot.", "You didn't ever mention the pilot.", "You never once mentioned the pilot.", "The pilot had never been mentioned.", "You didn't adequately mention the pilot.", "The opening is missing energy, and the pilot is missing.", "The pilot was mentioned in the opening but was skipped in the summary.",
   ]) {
     const guarded = guardFocusOmission({ what_worked: WELL, what_to_try_next: next }, J3B_METRIC_POINTS);
     assertEquals({ next, replaced: guarded.replaced }, { next, replaced: ['what_to_try_next'] });

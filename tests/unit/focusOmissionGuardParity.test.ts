@@ -104,6 +104,8 @@ const CORPUS: Array<[string, readonly string[] | null]> = [
         'The pilot, a key milestone, was skipped.', 'The pilot, which matters most, was never mentioned.',
         // Review of #2035 at d8e236f8: attached contractions, typographic apostrophes, collective point reference.
         "You're missing one of your chosen points.", "You’re missing the pilot.", "Your talk's missing the pilot.", "You didn’t mention the pilot.",
+        // Review of #2035 at f0e5a163 (Sam + Codex): adverbs after a negator, 'had been', every missing predicate, shared passive subject.
+        "You haven't yet mentioned the pilot.", "You opened strongly and haven't yet mentioned the pilot.", "You didn't ever mention the pilot.", "You never once mentioned the pilot.", "The pilot had never been mentioned.", "You didn't adequately mention the pilot.", "The opening is missing energy, and the pilot is missing.", "The pilot was mentioned in the opening but was skipped in the summary.",
     ].map((next) => [next, J3B_LABELS] as [string, readonly string[]]),
 ];
 
