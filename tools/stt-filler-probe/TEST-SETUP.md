@@ -10,7 +10,7 @@ fillers or losing ordinary words?
 
 ## 2. Inputs: byte-identical for every model
 
-All inputs are 16 kHz, mono, 16-bit PCM WAV. Every model decoded the **same files** (SHA-256 prefixes below).
+All inputs are 16 kHz, mono, 16-bit PCM WAV. Every model decoded the **same files** (SHA-256 prefixes below), **21 inputs** in all. Coverage: Whisper base.en and Parakeet ran all 21; whisper.cpp and distil-small.en ran 18 (not the three "So, uh," clips, added later); Qwen ran 4.
 
 | Set | Files | How produced | Truth labels |
 |---|---|---|---|
@@ -61,7 +61,7 @@ Each model ran in the reference runtime closest to how it would actually be used
    their toolkit's own segmentation. Short clips (≤ 5 s) are a single window for every model.
 3. **Parakeet did not run in the app's browser runtime**, so its speed and memory are not representative; speed is excluded
    from the comparison for every model.
-4. **Qwen ran on 4 of 22 inputs** (Daniel: initial Ah, Uh, Um, mid uh) before the run was stopped; it is also out of scope
+4. **Qwen ran on 4 of the 21 inputs** (Daniel: initial Ah, Uh, Um, mid uh) before the run was stopped; it is also out of scope
    (LLM-based). Its row is indicative only.
 5. **Synthetic voices are not real users;** three macOS voices at one rate. The AMI excerpt is one 56-second, one-meeting
    development sample that was looked at before some probes, so it is **not** held-out validation.
