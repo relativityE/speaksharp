@@ -1,7 +1,7 @@
 **Status:** Authoritative for the bounded current work routing below; wider canonical reconciliation remains open under #1318.
 **Owner:** Product Owner (relativityE)
 **Last Reviewed:** 2026-10-28 — bounded source/component currency correction; independent review and qualification remain required.
-**Last Verified:** 2026-12-01 — source main `1948b92c`; published frontend and Edge independently verified at that exact SHA. Deployment is not launch acceptance.
+**Last Verified:** 2026-12-01. Main and the served frontend are `e9beb6a6`; unchanged Edge remains `1948b92c`. Deployment is not launch acceptance.
 **Applies To:** RWT/Alpha, MVP/Beta sequencing and explicitly deferred SpeakSharp work.
 **Class:** Open gap / risk.
 **Authority:** The source for Now / Next / Later / Declined work and implementation order.
@@ -13,14 +13,14 @@
 
 ## 1 December free-pilot priorities
 
-1. **Elon, finding #1: J3.b.** Matched release deployed; the one hosted rerun [46666421085](https://github.com/relativityE/speaksharp/actions/runs/46666421085) failed after a pre-provider 429 with $0 settled and zero residue. The J3.b grant slot was already occupied. No rerun or grant creation follows from this result. #2035 guard and evaluator follow-up remain separate.
+1. **Elon, finding #1: J3.b.** [46686926162](https://github.com/relativityE/speaksharp/actions/runs/46686926162) on frontend `e9beb6a6` with unchanged Edge `1948b92c` failed two acceptance rows, both point 3 Stop-only. Coaching and teardown passed; $0.008122 settled. Qualify an offline live-marker correction without worsening other markers or transcript fidelity. No hosted retry.
 2. **Sam, findings #2 and #3: live privacy, pilot proof and clean J1.b.** Checkout-off verified on the matched pair. Active-trial-only canary [46667605322](https://github.com/relativityE/speaksharp/actions/runs/46667605322) passed with zero residue and independent identity readback. Scope live deletion proof separately; no activation or pilot launch is implied. Keep J1.b's clean pass separate from its existing exception.
 3. **Jack, findings #4–#6: capacity, canonical ledger and rollback/GO evidence.** Use [#2032](https://github.com/relativityE/speaksharp/pull/2032#issuecomment-7297001329) for the capacity readback, canonical ledger and rollback/GO record. Capacity is not a Claude J3.b blocker. The code and deployed runtime support Claude for authorized synthetic runs only; do not assume ordinary users have been switched. Merge no scoring exceptions or rollout decisions into the evidence record.
 
 ## Receiving and acceptance ownership
 
 The [5 November source reconciliation](./RELEASE_STATUS.md#5-november-2026-source-reconciliation-and-r10-hold)
-is the dated source-currency receipt for the earlier baseline `8f9f9451` (current source baseline `1948b92c`; scope and history are in RELEASE_STATUS). It preserves the open
+is the dated source-currency receipt for the earlier baseline `8f9f9451` (current source baseline `e9beb6a6`; scope and history are in RELEASE_STATUS). It preserves the open
 acceptance obligations below. Historical queue assignments do not restart writers;
 current file handoffs remain in the owning issue/PR thread.
 
@@ -61,9 +61,9 @@ dated source/release receipt and does not independently verify GitHub or Product
 Routing here grants no deployment, activation or acceptance authority.
 
 <!-- CURRENCY-BLOCK
-# 2026-12-01: verified main, served frontend (46665815192) and Edge (46664956093) at 1948b92c.
-baseline: 1948b92c8e6e7ba6d43fbca538fd492f7c753976
-deployed-release: 1948b92c8e6e7ba6d43fbca538fd492f7c753976
+# 2026-12-01: main and served frontend (46684375693) at e9beb6a6; unchanged Edge (46664956093) at 1948b92c.
+baseline: e9beb6a64dd6b774c39d05a832f1e269addfa4b6
+deployed-release: e9beb6a64dd6b774c39d05a832f1e269addfa4b6
 verified-on: 2026-12-01
 release-blocker: production-journey-recovery
 retention-campaign: off-critical-path
