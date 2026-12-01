@@ -1072,10 +1072,11 @@ The following addenda are later owner-reported history, outside the 17 October 2
 **Subsequent frontend disposition — 18 October 2026, 09:20–09:23 UTC:** [App Dev's #1652 landing/canary/served receipt6248196339](https://github.com/relativityE/speaksharp/pull/1652#issuecomment-6248196339) reports squash merge `3540103e8d86b5a284265443312c61e643bf5304` at 09:20:24 UTC after full-lane PR CI [39111739476](https://github.com/relativityE/speaksharp/actions/runs/39111739476) SUCCESS and clean exact-head Code/Security qualification. Canary [39114943038](https://github.com/relativityE/speaksharp/actions/runs/39114943038) is reported SUCCESS, including read-only migration readiness and active-trial checks. At 09:22:46 UTC App Dev observed `VITE_VERCEL_GIT_COMMIT_SHA = 3540103e8d86b5a284265443312c61e643bf5304` in the served bundle. This records delivered #1652 source/deployment and supersedes its earlier repair/deployment assignment; do not repeat that repair or deployment. It is a dated owner receipt, not a new Production read by Browser PM or a guarantee of the moving served identity. Final campaign release binding, specifically authorized full useful Open Mic/full and partial Focus RWT, received evidence/cleanup and human/device acceptance remain open. The Products-menu/dialog race remains open with CLI Dev. No live campaign or customer-exit acceptance follows.
 
 <!-- CURRENCY-BLOCK
-# 2026-11-30: source main verified; separately verified production frontend release 46394019550.
-baseline: a2139a8425b373d2ead333f14b95f3f65dd78023
-deployed-release: 514402afaa030310c58d80506101d8482120b5bf
-verified-on: 2026-11-30
+# 2026-12-01: source main verified at 1948b92c (#2032, #2033, #2036, #2035); production Edge release 46664956093 and
+# frontend release 46665815192 both succeeded at that SHA; served __APP_RELEASE__ read back as 1948b92c.
+baseline: 1948b92c8e6e7ba6d43fbca538fd492f7c753976
+deployed-release: 1948b92c8e6e7ba6d43fbca538fd492f7c753976
+verified-on: 2026-12-01
 release-blocker: production-journey-recovery
 retention-campaign: off-critical-path
 task-1304-1: merged
