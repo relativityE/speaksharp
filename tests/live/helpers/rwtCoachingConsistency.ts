@@ -106,83 +106,36 @@ export function openPointReferenceVerdict(o: { well: string; next: string; label
  * Only these closed tokens are recorded, never the phrase.
  */
 export type OmissionForm = 'none' | 'past_claim' | 'implied_point' | 'present_point' | 'ambiguous' | 'unrelated' | 'unknown_point';
-const PAST_CLAIM = /\b(missed|skipped|forgot|forgotten|omitted|overlooked)\b|\bleft\s+(?:(?:it|them|that|this)\s+)?out\b|\b(?:didn'?t|did\s+not|never)\s+(?:mention|cover|say|address|include|get\s+to)\b|\b(?:never|(?:was|were)(?:n'?t|\s+not|\s+never)|(?:has|have)(?:n'?t|\s+not|\s+never)(?:\s+been)?)\s+(?:mentioned|covered|said|addressed|included|got\s+to)\b|\bwent\s+unmentioned\b|\bran\s+out\s+of\s+time\s+before\s+(?:getting\s+to|reaching|covering|mentioning)\b|\b(?:didn'?t|did\s+not)\s+(?:get|have)\s+(?:the\s+)?(?:time|a\s+chance)\s+to\s+(?:mention|cover|say|address|include|reach|make|get\s+to)\b|\b(?:didn'?t|did\s+not|never)\s+got?\s+around\s+to\s+(?:mention(?:ing)?|cover(?:ing)?|address(?:ing)?|includ(?:e|ing)|the|your|that|this|it)\b/i;
-// The verbs' own inflections only, so `mission` or `skipper` never match (Codex P2 on 01363817).
-const OMISSION_WORD = /\b(?:miss(?:es|ed|ing)?|skip(?:s|ped|ping)?|forg(?:et|ets|etting|ot|otten)|left\s+out|leav(?:e|es|ing)\s+out|omit(?:s|ted|ting)?|overlook(?:s|ed|ing)?|unmentioned)\b/i;
-const IMPERATIVE_OMIT = /\b(?:don'?t|do\s+not|never|avoid)\s+(?:skip(?:ping)?|miss(?:ing)?|forget(?:ting)?|leav(?:e|ing)\s+out|omit(?:ting)?)\b((?:\s+\S+){1,3})/i;
+// PO 2026-12-01 (option 1, #2035): an omission is blocked only as a CLAIM ABOUT WHAT THE SPEAKER DID. There are no word
+// exceptions: advice and metric phrasing ("measure missed deadlines", "name the missed-deadline measures") pass in any spelling.
+// A claim is (a) the speaker as subject of an omission verb, directly or after "and/but"; (b) a subjectless fragment opening a
+// clause or following a comma ("Missed the pilot…"); (c) a passive whose subject is a chosen point or "point" ("The launch date
+// was never covered"); (d) a named point said to be missing; (e) an omission verb whose object is a point. A negator in the clause makes it uncertain (`ambiguous`).
+// Accepted gap: indirect phrasings with no speaker subject pass ("The omitted-example concerned your launch date").
+const SPEAKER_CLAIM = /\b(?:you|you've|you'd|the\s+speaker|your\s+(?:talk|speech|take|presentation|pitch|answer))(?:\s+(?:have|had|has|did|just|also|still|then|really|completely|entirely|totally|accidentally|clearly|basically|[a-z]+ly))*\s+(?:missed|skipped|forgot|forgotten|omitted|overlooked|left\s+(?:\S+\s+){0,3}?out|did(?:n'?t|\s+not)\s+(?:mention|cover|say|address|include|get\s+to)|did(?:n'?t|\s+not)\s+(?:get|have)\s+(?:the\s+)?(?:time|a\s+chance)\s+to\s+(?:mention|cover|say|address|include|reach|make|get\s+to)|(?:have|has|had)(?:n'?t|\s+not|\s+never)\s+(?:mentioned|covered|said|addressed|included|got\s+to)|never\s+(?:mentioned|covered|said|addressed|included|got\s+(?:around\s+)?to)|ran\s+out\s+of\s+time\s+before|(?:are|were|'re)\s+(?:still\s+)?missing)\b|\b(?:you|the\s+speaker)\b[^,;]*?\b(?:and|but)\s+(?:then\s+)?(?:missed|skipped|forgot|omitted|overlooked)\b/i;
+const FRAGMENT_CLAIM = /(?:^|[,:]\s*|\bbut\s+)(?:(?:also|then|just|completely|entirely|totally|[a-z]+ly)\s+)*(?:missed|skipped|forgot|omitted|overlooked|left\s+(?:\S+\s+){0,3}?out|didn'?t\s+(?:mention|cover|say|address|include|get\s+to)|never\s+(?:mentioned|covered|said|addressed|included|got\s+(?:around\s+)?to)|ran\s+out\s+of\s+time\s+before)\b/i;
+const PASSIVE_CLAIM = /(\S+(?:\s+\S+){0,4}?)\s+((?:was|were|got)(?:n'?t|\s+not|\s+never)?|(?:has|have)(?:n'?t|\s+not|\s+never)?\s+been|went)\s+((?:(?:never|not|entirely|completely|totally)\s+)?)(missed|skipped|forgotten|omitted|overlooked|left\s+out|unmentioned|mentioned|covered|said|addressed|included)\b/i;
+// (e) an omission verb whose object is a point ("…missed two of your chosen points", "skipped point 2").
+const OBJECT_POINT_CLAIM = /\b(?:missed|skipped|forgot|omitted|overlooked)\s+(?:\S+\s+){0,4}?points?\b/i;
 const PRESENT_MISSING = /(\S+(?:\s+\S+){0,2})\s+(?:is|are|was|were|still)\s+(?:still\s+)?missing\b|\bmissing\s+((?:\S+\s+){0,2}\S+)/i;
 /** A negator anywhere in the clause makes an omission statement's polarity uncertain (denial, or a negated cause). */
 const NEGATOR = /\b(?:no|nothing|none|neither|nor|not\s+(?:a|one|any|a\s+single))\b/i;
-/** A collective reference to the take's chosen points, without naming one. */
-const COLLECTIVE_POINTS = /\b(?:your|chosen|selected|focus|each|every|any|all)\s+(?:\w+\s+)?points?\b|\bone\s+of\s+(?:your|the)\s+(?:\w+\s+)?points?\b/i;
-
-/**
- * An omission participle used ATTRIBUTIVELY, right after a determiner or preposition ("the cost of missed deadlines",
- * "flag the skipped steps"), describes the topic, not the speaker, unless its noun names a chosen point; any other position
- * ("you also missed…", "and omitted details", "completely skipped mentioning…") stays a verb, and so does a gerund after
- * it. Only the omission test reads the rewritten text; every point lookup reads the original clause.
- */
-const ATTRIBUTIVE_PARTICIPLE = /(?<=\b(?:the|a|an|of|for|on|about|with|any|no|those|these|their|its|by|from|in|to)\s+)\b(missed|skipped|forgotten|omitted|overlooked)(\s+)([a-z0-9][\w'-]*)/gi;
-/**
- * PO 2026-11-30 (live J3.b run 46365014288): an omission participle right after a MEASURING verb is the metric being measured
- * ("we will measure missed deadlines", "track skipped handoffs"), not a claim about the speaker. Only the noun checks apply
- * there: the rest of the clause naming the same point is the metric's own description, so it never turns it into an omission.
- * "You missed the measurement point" has no measuring verb before the participle and stays a claim. Review of #2023 at
- * 25990c9b: the measuring word must be USED AS A VERB — it opens the clause (imperative) or follows a subject, modal or "to"
- * — so a noun ("Your report omitted details", "The count omitted the pilot") never masks a real claim; a bare "and" proves
- * nothing ("The audit and report omitted details").
- */
-const MEASURED_PARTICIPLE = /(?<=(?:^|[,:"“(]\s*|\b(?:to|will|would|can|could|should|must|might|may|let's|lets|we|you|they|i|we'll|you'll|i'll|then|please|also|always|keep|start|begin|try)\s+)(?:measur(?:e|ed|ing)|track(?:ed|ing)?|count(?:ed|ing)?|reduc(?:e|es|ed|ing)|prevent(?:s|ed|ing)?|monitor(?:ed|ing)?|report(?:ed|ing)?)\s+)\b(missed|skipped|forgotten|omitted|overlooked)(\s+)([a-z0-9][\w'-]*)/gi;
-/**
- * PO 2026-12-01 (live J3.b run 46544653921): an omission participle HYPHENATED to the next word is a compound modifier
- * ("name the missed-deadline measures", "track skipped-handoff counts"). A hyphenated compound can never be a verb with a
- * subject, so it describes the topic, not the speaker. The same noun checks as the measured form apply, and, as for any
- * attributive use, the rest of the clause naming a chosen point or any point keeps it a claim unless it quotes a label.
- * "You missed the measurement point" and "You missed the two-week pilot" stay claims (no hyphen after the participle).
- * Review of #2035 at 680fca25: the hyphen alone does not prove modifier use ("You missed-deadlines in this take", "The speaker
- * missed-deadlines.", "Missed-deadlines."). The compound must sit in modifier position: after a determiner, possessive or
- * preposition, or after a measuring verb, AND be followed by the head noun it modifies (not a function word or the clause end).
- */
-const COMPOUND_NOT_A_HEAD = new Set(['in', 'on', 'at', 'to', 'by', 'with', 'from', 'for', 'of', 'the', 'a', 'an', 'this', 'that', 'it', 'them',
-    'and', 'or', 'but', 'so', 'then', 'during', 'today', 'entirely', 'completely', 'again', 'here', 'there', 'was', 'were', 'is', 'are']);
-const COMPOUND_PARTICIPLE = /(?<=(?:\b(?:the|a|an|of|for|on|about|with|any|no|those|these|their|its|by|from|in|to|your|our|my|his|her)\s+|\b(?:measur(?:e|ed|ing)|track(?:ed|ing)?|count(?:ed|ing)?|reduc(?:e|es|ed|ing)|prevent(?:s|ed|ing)?|monitor(?:ed|ing)?|report(?:ed|ing)?)\s+))\b(missed|skipped|forgotten|omitted|overlooked)(-)([a-z0-9][\w'-]*)(?=\s+[a-z])/gi;
-// Pronouns, determiners, quantifiers and numbers start an OBJECT, so the participle before them is a verb ("…focused on missed
-// two of your points"; review of #1999).
-const NOT_A_TOPIC_NOUN = new Set(['it', 'them', 'that', 'this', 'those', 'these', 'the', 'a', 'an', 'your', 'my', 'our', 'his', 'her', 'their', 'one', 'any', 'every', 'each', 'all', 'point', 'points', 'to', 'out', 'on', 'over', 'in', 'at', 'by', 'with',
-    'two', 'three', 'four', 'five', 'six', 'several', 'some', 'many', 'most', 'both', 'half', 'few', 'more', 'other', 'others',
-    // An ordinal names a point ("the skipped second point"; review of #1999 at 1f4f8b17), and so does a speech-content noun
-    // ("the missed topic", "the skipped portion of…"; review at 183c12fc).
-    'first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'last', 'final', 'next',
-    'topic', 'topics', 'item', 'items', 'idea', 'ideas', 'message', 'messages', 'content', 'part', 'parts', 'portion', 'portions',
-    'section', 'sections', 'piece', 'pieces', 'bit', 'bits']);
-function omissionProbe(clause: string, labels: readonly string[] | null, names: (t: string) => boolean): string {
-    const normalizedLabels = (labels ?? []).map((label) => norm(label)).filter(Boolean);
-    // No label masking: a label word used as the predicate ("You missed deadlines" with the label "Missed deadlines") stays a
-    // claim. A quoted label is attributive anyway ("the cost of missed deadlines") and is handled below (PM review at 307c686a).
-    return clause.replace(ATTRIBUTIVE_PARTICIPLE, (whole: string, participle: string, space: string, noun: string, offset: number) => {
-        const quotesLabel = normalizedLabels.some((label) => label.includes(`${participle.toLowerCase()} ${noun.toLowerCase()}`));
-        // The rest of the clause naming a chosen point, or referring to any point ("…of your chosen points", "…of point 2"),
-        // makes the omission about it ("The omitted detail was the launch date"). Quoting a label ("Your point on missed
-        // deadlines…") is the exception for a point reference.
-        const rest = clause.slice(0, offset) + clause.slice(offset + whole.length);
-        // A gerund after the participle ("skipped mentioning…") is a verb phrase, never a topic noun.
-        if (NOT_A_TOPIC_NOUN.has(noun.toLowerCase()) || /^\d/.test(noun) || /ing$/i.test(noun) || (names(noun) && !quotesLabel)
-            || names(rest) || (!quotesLabel && /\bpoints?\b/i.test(rest))) return whole;
-        return `${space}${noun}`;
-    }).replace(MEASURED_PARTICIPLE, (whole: string, participle: string, space: string, noun: string) => {
-        const quotesLabel = normalizedLabels.some((label) => label.includes(`${participle.toLowerCase()} ${noun.toLowerCase()}`));
-        if (NOT_A_TOPIC_NOUN.has(noun.toLowerCase()) || /^\d/.test(noun) || /ing$/i.test(noun) || (names(noun) && !quotesLabel)) return whole;
-        return `${space}${noun}`;
-    }).replace(COMPOUND_PARTICIPLE, (whole: string, participle: string, _hyphen: string, noun: string, offset: number, current: string) => {
-        const quotesLabel = normalizedLabels.some((label) => label.includes(`${participle.toLowerCase()} ${noun.toLowerCase()}`));
-        // Offsets refer to `current` (earlier replacements may have shortened the clause; review of #2035), so slice that.
-        const head = (/^\s+([a-z][\w'-]*)/i.exec(current.slice(offset + whole.length))?.[1] ?? '').toLowerCase();
-        const rest = current.slice(0, offset) + current.slice(offset + whole.length);
-        if (!head || COMPOUND_NOT_A_HEAD.has(head) || NOT_A_TOPIC_NOUN.has(head)
-            || NOT_A_TOPIC_NOUN.has(noun.toLowerCase()) || /^\d/.test(noun) || /ing$/i.test(noun) || (names(noun) && !quotesLabel)
-            || (!quotesLabel && (names(rest) || /\bpoints?\b/i.test(rest)))) return whole;
-        return ` ${noun}`;
-    });
+/** The single shared decision for one clause (Edge guard and live acceptance row). */
+function clauseOmissionForm(clause: string, labelsKnown: boolean, names: (t: string) => boolean): OmissionForm {
+    const passive = PASSIVE_CLAIM.exec(clause);
+    // A positive-sense verb ("mentioned", "covered") is a claim only when negated ("was never mentioned", "wasn't covered").
+    const passiveVerbClaims = passive !== null && (!/^(?:mentioned|covered|said|addressed|included)$/i.test(passive[4])
+        || /n'?t|\bnot\b|\bnever\b/i.test(`${passive[2]} ${passive[3]}`));
+    const passiveAboutPoint = passiveVerbClaims && (/\bpoints?\b/i.test(passive![1]) || names(passive![1]));
+    const claim = SPEAKER_CLAIM.test(clause) || FRAGMENT_CLAIM.test(clause) || OBJECT_POINT_CLAIM.test(clause) || passiveAboutPoint;
+    if (claim) return NEGATOR.test(clause) ? 'ambiguous' : 'past_claim';
+    if (passiveVerbClaims && !labelsKnown) return 'unknown_point';
+    const present = PRESENT_MISSING.exec(clause);
+    if (present) {
+        if (!labelsKnown) return 'unknown_point';
+        if (names(present[1] ?? present[2] ?? '')) return 'present_point';
+    }
+    return 'none';
 }
 export function omissionClaimVerdict(o: { well: string; next: string; labels: readonly string[] | null }): Verdict & { form: OmissionForm } {
     const labelWords = (o.labels ?? []).flatMap((label) => norm(label).split(/[^a-z0-9']+/).filter((w) => w.length >= 4 && !STOPWORDS.has(w)));
@@ -191,20 +144,7 @@ export function omissionClaimVerdict(o: { well: string; next: string; labels: re
     let form = 'none' as OmissionForm;
     const rank: Record<OmissionForm, number> = { none: 0, unrelated: 1, unknown_point: 2, ambiguous: 2, present_point: 3, implied_point: 3, past_claim: 4 };
     const take = (f: OmissionForm) => { if (rank[f] > rank[form]) form = f; };
-    for (const clause of clauses) {
-        const probe = omissionProbe(clause, o.labels, names);
-        const omission = PAST_CLAIM.test(probe) || OMISSION_WORD.test(probe) || PRESENT_MISSING.test(probe);
-        if (!omission) continue;
-        const negated = NEGATOR.test(clause);
-        if (PAST_CLAIM.test(probe) && !negated) { take('past_claim'); continue; }
-        if (negated) { take('ambiguous'); continue; }
-        if (o.labels === null || labelWords.length === 0) { take('unknown_point'); continue; }
-        const imperative = IMPERATIVE_OMIT.exec(clause);
-        if (imperative && names(imperative[1])) { take('implied_point'); continue; }
-        const present = PRESENT_MISSING.exec(clause);
-        if (present && names(present[1] ?? present[2] ?? '')) { take('present_point'); continue; }
-        take(names(clause) || COLLECTIVE_POINTS.test(clause) ? 'ambiguous' : 'unrelated');
-    }
+    for (const clause of clauses) take(clauseOmissionForm(clause, o.labels !== null && labelWords.length > 0, names));
     if (form === 'past_claim' || form === 'implied_point' || form === 'present_point') {
         return { status: 'FAIL', form, detail: `the advice asserts an omission (${form}); the matcher cannot know a point was missed` };
     }

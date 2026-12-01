@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { omissionClaimVerdict } from '../live/helpers/rwtCoachingConsistency';
 import {
-    ATTRIBUTIVE_PARTICIPLE, COLLECTIVE_POINTS, COMPOUND_PARTICIPLE, IMPERATIVE_OMIT, MEASURED_PARTICIPLE, NEGATOR, OMISSION_WORD, PAST_CLAIM, PRESENT_MISSING,
+    FRAGMENT_CLAIM, NEGATOR, OBJECT_POINT_CLAIM, PASSIVE_CLAIM, PRESENT_MISSING, SPEAKER_CLAIM,
     classifyOmission, guardFocusOmission, isServableOmissionForm, type FocusGuardPoint,
 } from '../../backend/supabase/functions/get-ai-suggestions/focusOmissionGuard';
 
@@ -86,20 +86,16 @@ const CORPUS: Array<[string, readonly string[] | null]> = [
         'Your report omitted details about the pilot.', 'The count omitted the pilot.', 'Status reports skipped the board.',
         'The measure missed deadlines entirely.', 'Next time, measure missed deadlines.', "We'll track skipped handoffs.",
         'The audit and report omitted details about the pilot.', 'Your summary and report omitted details about the pilot.',
-        // PO 2026-12-01 (live J3.b run 46544653921): hyphenated compound modifiers, and the claims that must stay blocked.
-        'Next time, name the missed-deadline measures.', 'Report the skipped-handoff count each Friday.', 'You missed the two-week pilot.',
-        'You skipped the pilot; next time name the missed-deadline measures.', 'The skipped-step was your pilot point.',
-        'You missed-the mark on the pilot.', 'You skipped-over the launch date.',
-        'You missed the pilot, so name the missed-deadline measures.', 'The pilot was skipped; name the missed-deadline measures.',
-        'The missed-deadline measures were skipped.', 'Missed the pilot entirely, so name the missed-deadline measures.',
-        'You missed-deadlines in this take.', 'The speaker missed-deadlines.', 'Missed-deadlines.', 'You skipped-steps.',
-        'Count missed errors, then address the pilot\'s skipped-step.', 'Then address the pilot\'s skipped-step.',
+        // PO 2026-12-01 (#2035): both real J3.b advice wordings, and the claims that must stay blocked.
+        'Next time, name the missed-deadline measures.', 'Next time, state the two-week pilot duration and name the missed-deadline measures.',
+        'You missed-deadlines in this take.', 'Missed-deadlines.', 'The missed-deadline measures were skipped.',
+        'You missed the pilot, so name the missed-deadline measures.', 'You are missing the pilot.',
     ].map((next) => [next, J3B_LABELS] as [string, readonly string[]]),
 ];
 
 describe('Edge Focus omission guard ⇔ live acceptance classifier', () => {
     it('mirrors every phrase-family regex byte for byte (source and flags)', () => {
-        for (const [name, regex] of Object.entries({ PAST_CLAIM, OMISSION_WORD, IMPERATIVE_OMIT, PRESENT_MISSING, NEGATOR, COLLECTIVE_POINTS, ATTRIBUTIVE_PARTICIPLE, MEASURED_PARTICIPLE, COMPOUND_PARTICIPLE })) {
+        for (const [name, regex] of Object.entries({ SPEAKER_CLAIM, FRAGMENT_CLAIM, PASSIVE_CLAIM, OBJECT_POINT_CLAIM, PRESENT_MISSING, NEGATOR })) {
             expect({ name, mirrored: LIVE.includes(`const ${name} = /${regex.source}/${regex.flags};`) }).toEqual({ name, mirrored: true });
         }
     });
@@ -170,7 +166,7 @@ describe('PM review of #1993: precision of the guard (both copies)', () => {
         expect(form('You missed pricing tiers.')).toBe('past_claim');
         expect(form('The launch date was overlooked.')).toBe('past_claim');
         expect(form('You missed the deadlines point.', ['Measure missed deadlines and time spent'])).toBe('past_claim');
-        expect(form('Skip the filler words between points.')).toBe('unrelated');
+        expect(form('Skip the filler words between points.')).toBe('none');
     });
     it('PM review: label text is context, not a mask: real claims about a chosen point are still caught', () => {
         expect(form('Discuss the cost of missed deadlines.')).toBe('none');
@@ -200,12 +196,13 @@ describe('PM review of #1993: precision of the guard (both copies)', () => {
             ["You didn't have time to mention the launch date.", ['Launch date', 'Pricing tiers'], 'flag'],
             ["You didn't get around to pausing between points.", ['Launch date', 'Pricing tiers'], 'serve'],
             ['You never got around to the guarantee.', ['Money-back guarantee'], 'flag'],
-            ['The omitted detail was the launch date.', ['Launch date', 'Pricing tiers'], 'flag'],
+            // PO 2026-12-01 (#2035) accepted gap: no speaker subject, no passive, no fragment, no point as object.
+            ['The omitted detail was the launch date.', ['Launch date', 'Pricing tiers'], 'serve'],
             ['The skipped second point was the pricing tiers.', ['Launch date', 'Pricing tiers'], 'flag'],
             ['The skipped second point needs a clearer opening.', ['Launch date', 'Pricing tiers'], 'flag'],
             ['The skipped portion of your chosen points needs attention.', ['Launch date', 'Pricing tiers'], 'flag'],
             ['The skipped part of point 2 needs work.', ['Launch date', 'Pricing tiers'], 'flag'],
-            ['The missed topic needs a clearer introduction.', ['Launch date', 'Pricing tiers'], 'flag'],
+            ['The missed topic needs a clearer introduction.', ['Launch date', 'Pricing tiers'], 'serve'],
             ['The skipped material from your chosen points needs attention.', ['Launch date', 'Pricing tiers'], 'flag'],
             ['The omitted example in point 2 needs work.', ['Launch date', 'Pricing tiers'], 'flag'],
         ];
@@ -229,10 +226,13 @@ describe('PO 2026-11-30 J3.b: a measured metric is not an omission claim', () =>
         for (const advice of ['Next time, measure missed deadlines.', "We'll track skipped handoffs.", 'Plan to report missed deadlines weekly.']) {
             expect({ advice, form: classifyOmission(advice, J3B_LABELS) }).toEqual({ advice, form: 'none' });
         }
-        for (const claim of ['You missed the measurement point.', 'You missed deadlines.', 'You measured missed points.', 'You skipped measuring missed deadlines.',
-            'Your report omitted details about the pilot.', 'The count omitted the pilot.', 'Status reports skipped the board.',
-            'The audit and report omitted details about the pilot.', 'Your summary and report omitted details about the pilot.']) {
+        for (const claim of ['You missed the measurement point.', 'You missed deadlines.', 'You measured missed points.', 'You skipped measuring missed deadlines.']) {
             expect({ claim, servable: isServableOmissionForm(classifyOmission(claim, J3B_LABELS)) }).toEqual({ claim, servable: false });
+        }
+        // PO 2026-12-01 (#2035) accepted gap: a subject other than the speaker or the speaker's talk is not a speaker claim.
+        for (const gap of ['Your report omitted details about the pilot.', 'The count omitted the pilot.', 'Status reports skipped the board.',
+            'The audit and report omitted details about the pilot.', 'Your summary and report omitted details about the pilot.']) {
+            expect({ gap, servable: isServableOmissionForm(classifyOmission(gap, J3B_LABELS)) }).toEqual({ gap, servable: true });
         }
     });
 
