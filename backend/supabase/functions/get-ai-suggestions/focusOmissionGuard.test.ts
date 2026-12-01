@@ -142,6 +142,8 @@ Deno.test('MUST BLOCK: claims about what the speaker did — active, coordinated
     'You opened strongly, and omitted the pilot.', 'Your talk opened strongly, and then skipped the pilot.',
     // Review of #2035 at 08debdf1: an appositive comma inside a passive subject.
     'The pilot, a key milestone, was skipped.', 'The pilot, which matters most, was never mentioned.',
+    // Review of #2035 at d8e236f8: attached contractions, typographic apostrophes, collective point reference.
+    "You're missing one of your chosen points.", "You’re missing the pilot.", "Your talk's missing the pilot.", "You didn’t mention the pilot.",
   ]) {
     const guarded = guardFocusOmission({ what_worked: WELL, what_to_try_next: next }, J3B_METRIC_POINTS);
     assertEquals({ next, replaced: guarded.replaced }, { next, replaced: ['what_to_try_next'] });
