@@ -110,12 +110,13 @@ Postflight schema fingerprint: `3e6993c0fc6c4347238c208d094edee5` (143 migration
 
 | Layer | Target | Compatibility | How (owner-authorized) |
 |---|---|---|---|
-| Frontend | the immutable [Vercel deployment](https://vercel.com/speaksharp/speaksharp/9iYbjngJ6e4bk6hs2sn6MRrgGgde) from [46542680780](https://github.com/relativityE/speaksharp/actions/runs/46542680780) at `5c9f22dd` | No frontend source change from `5c9f22dd` to `1948b92c` (only the Edge guard and the lockfile), and no schema change. | Vercel rollback to deployment `9iYbjngJ6e4bk6hs2sn6MRrgGgde`; recheck target identity and compatibility before execution. |
+| Frontend, first fallback | [Immutable Vercel deployment 5BhjQZu8qrKe2L6BgBV37jrSe4yR](https://vercel.com/speaksharp/speaksharp/5BhjQZu8qrKe2L6BgBV37jrSe4yR), `1948b92c` | [Release 46665815192](https://github.com/relativityE/speaksharp/actions/runs/46665815192) tied this deployment to an independently verified `SERVED` SHA. It is the prior frontend that passed the active-trial canary with the still-live `1948b92c` Edge. No product or schema source changed in #2038. | Read the protected deployment in Vercel before acting, then promote only with exact approval. The unauthenticated immutable URL redirects to Vercel login; no rollback or target drill has run. |
+| Frontend, secondary | the immutable [Vercel deployment](https://vercel.com/speaksharp/speaksharp/9iYbjngJ6e4bk6hs2sn6MRrgGgde) from [46542680780](https://github.com/relativityE/speaksharp/actions/runs/46542680780) at `5c9f22dd` | No frontend source change from `5c9f22dd` to `1948b92c` (only the Edge guard and the lockfile), and no schema change. | Vercel rollback to deployment `9iYbjngJ6e4bk6hs2sn6MRrgGgde`; recheck target identity and compatibility before execution. |
 | Frontend, deeper | [46461865560](https://github.com/relativityE/speaksharp/actions/runs/46461865560) at `514402af` | Same schema. Removes the `#2031` live Whisper cut fix. | Same lever. |
 | Edge | the code of `658340fe` ([46515604090](https://github.com/relativityE/speaksharp/actions/runs/46515604090)) | The runtime change is #2035’s Focus omission guard; reverting it risks restoring the false positive. | The release policy deploys only the exact current-main SHA, so an Edge rollback is a revert merged to main, then `edge-functions` at that SHA. There is no direct redeploy of an old SHA. |
 | Database | none | Forward-only. | An additive corrective migration with its own dry-run and approval; never history repair. |
 
-**Operator:** proposed: Sam, who runs releases and their gates; **Akin to confirm or name another**, with a backup, before GO.
+**Operator handoff:** Sam owns the incident checklist and verification. Akin owns production approval and GO. Before launch, name a backup and confirm the backup can open the protected Vercel deployment and take the correct reviewer gate. No backup or runtime authority is inferred from this document.
 
 **Stop conditions (HOLD, then contain read-only):**
 - served `__APP_RELEASE__`, main and gate SHA disagree;
