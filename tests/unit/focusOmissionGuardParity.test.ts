@@ -100,6 +100,8 @@ const CORPUS: Array<[string, readonly string[] | null]> = [
         'You opened strongly and completely omitted the pilot.', 'You opened strongly and also missed the pilot.', 'Your presentation is missing the pilot.', 'Your talk was still missing the pilot.',
         // Review of #2035 at e21bb765: a comma before the coordinating conjunction.
         'You opened strongly, and omitted the pilot.', 'Your talk opened strongly, and then skipped the pilot.',
+        // Review of #2035 at 08debdf1: an appositive comma inside a passive subject.
+        'The pilot, a key milestone, was skipped.', 'The pilot, which matters most, was never mentioned.',
     ].map((next) => [next, J3B_LABELS] as [string, readonly string[]]),
 ];
 

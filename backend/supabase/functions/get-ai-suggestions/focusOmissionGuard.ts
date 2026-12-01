@@ -51,7 +51,10 @@ function clauseOmissionForm(clause: string, labelsKnown: boolean, names: (t: str
     const passiveVerbClaims = passives.length > 0;
     const subjectOf = ({ p, from }: { p: RegExpMatchArray; from: number }): string => {
         const head = clause.slice(0, (p.index ?? 0) + p[1].length);
-        return head.slice(Math.max(from, ...[',', ';', ':'].map((b) => head.lastIndexOf(b))));
+        // A comma ends the subject only when a new clause follows it (", but …"); an appositive comma stays inside the
+        // subject ("The launch date, a key milestone, was skipped"; review of #2035 at 08debdf1).
+        const cuts = [...head.matchAll(/[;:]|,\s*(?=(?:and|but|so|then|yet|while|whereas|although|though)\b)/gi)].map((m) => m.index ?? 0);
+        return head.slice(Math.max(from, ...cuts));
     };
     const passiveAboutPoint = passives.some((x) => /\bpoints?\b/i.test(subjectOf(x)) || names(subjectOf(x)));
     const claim = SPEAKER_CLAIM.test(clause) || FRAGMENT_CLAIM.test(clause) || OBJECT_POINT_CLAIM.test(clause) || passiveAboutPoint;
