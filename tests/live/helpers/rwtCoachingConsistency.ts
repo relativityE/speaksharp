@@ -136,6 +136,10 @@ function clauseOmissionForm(rawClause: string, labelsKnown: boolean, names: (t: 
     // product was skipped", "The launch date and its context were skipped"; reviews of #2035 at 9d8f46e0 and 15135a47).
     // A predicate joined by and/but/or/yet/then with no new subject keeps the previous subject ("The launch date was mentioned
     // in the opening but was skipped in the summary"; review of #2035 at f0e5a163).
+    const subjectSpan = (head: string, from: number): string => {
+        const cuts = [...head.matchAll(/[;:]|,\s*(?=(?:and|but|so|then|yet|while|whereas|although|though)\b)/gi)].map((m) => m.index ?? 0);
+        return head.slice(Math.max(from, ...cuts));
+    };
     const raw = [...clause.matchAll(PASSIVE_CLAIM)];
     const subjects: string[] = [];
     raw.forEach((p, i) => {
@@ -143,8 +147,7 @@ function clauseOmissionForm(rawClause: string, labelsKnown: boolean, names: (t: 
         const head = clause.slice(0, (p.index ?? 0) + p[1].length);
         // A comma ends the subject only when a new clause follows it (", but …"); an appositive comma stays inside the
         // subject ("The launch date, a key milestone, was skipped"; review of #2035 at 08debdf1).
-        const cuts = [...head.matchAll(/[;:]|,\s*(?=(?:and|but|so|then|yet|while|whereas|although|though)\b)/gi)].map((m) => m.index ?? 0);
-        const own = head.slice(Math.max(from, ...cuts));
+        const own = subjectSpan(head, from);
         subjects.push(i > 0 && /\b(?:and|but|or|yet|then)\s*$/i.test(own) ? subjects[i - 1] : own);
     });
     const isClaim = (p: RegExpMatchArray) => !/^(?:mentioned|covered|said|addressed|included)$/i.test(p[4]) || /n'?t|\bnot\b|\bnever\b/i.test(`${p[2]} ${p[3]}`);
@@ -155,10 +158,14 @@ function clauseOmissionForm(rawClause: string, labelsKnown: boolean, names: (t: 
     if (passiveVerbClaims && !labelsKnown) return 'unknown_point';
     // Every "missing" predicate is judged, not just the first (review of #2035 at f0e5a163: "The opening is missing energy,
     // and the launch date is missing").
+    // A "… is missing" subject is its whole span, like a passive subject, so a modifier never hides the named point ("The
+    // launch date in the introduction is missing"; review of #2035 at 9ff518ba).
     const present = [...clause.matchAll(new RegExp(PRESENT_MISSING.source, 'gi'))];
     if (present.length > 0) {
         if (!labelsKnown) return 'unknown_point';
-        if (present.some((m) => names(m[1] ?? m[2] ?? ''))) return 'present_point';
+        const subjectOfPresent = (m: RegExpMatchArray, i: number): string => (m[1] === undefined ? m[2] ?? ''
+            : subjectSpan(clause.slice(0, (m.index ?? 0) + m[1].length), i === 0 ? 0 : (present[i - 1].index ?? 0) + present[i - 1][0].length));
+        if (present.some((m, i) => names(subjectOfPresent(m, i)))) return 'present_point';
     }
     return 'none';
 }

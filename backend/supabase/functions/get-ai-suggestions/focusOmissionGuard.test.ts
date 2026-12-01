@@ -163,7 +163,9 @@ Deno.test('ACCEPTED GAP (PO 2026-12-01): indirect phrasings with no speaker subj
 Deno.test('MUST BLOCK: adverb normalization never drops a chosen point name; auxiliaries in coordinated claims (review of #2035 at 06d05a9a)', () => {
   for (const [next, label] of [['Polly was never mentioned.', 'Polly'], ['The elderly were never mentioned.', 'Elderly'],
     ['The Calendly demo was skipped.', 'Use Calendly'], ['You opened strongly but have omitted the launch date.', 'Launch date'],
-    ['You opened strongly and had skipped the launch date.', 'Launch date']] as const) {
+    ['You opened strongly and had skipped the launch date.', 'Launch date'],
+    // Review of #2035 at 9ff518ba: the whole "… is missing" subject is checked for the named point.
+    ['The launch date in the introduction is missing.', 'Launch date']] as const) {
     const points: FocusGuardPoint[] = [{ label, verdict: 'detected' }, { label: 'Pricing tiers', verdict: 'not_detected' }];
     const guarded = guardFocusOmission({ what_worked: WELL, what_to_try_next: next }, points);
     assertEquals({ next, replaced: guarded.replaced }, { next, replaced: ['what_to_try_next'] });

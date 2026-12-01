@@ -219,6 +219,10 @@ describe('PM review of #1993: precision of the guard (both copies)', () => {
             ['The Calendly demo was skipped.', ['Use Calendly', 'Pricing tiers'], 'flag'],
             ['You opened strongly but have omitted the launch date.', ['Launch date', 'Pricing tiers'], 'flag'],
             ['Next time, pace the Calendly demo slowly.', ['Use Calendly', 'Pricing tiers'], 'serve'],
+            // Review of #2035 at 9ff518ba: the whole "… is missing" subject is checked for the named point.
+            ['The launch date in the introduction is missing.', ['Launch date', 'Pricing tiers'], 'flag'],
+            ['The opening is strong, and the launch date in the second half is still missing.', ['Launch date', 'Pricing tiers'], 'flag'],
+            ['The launch date landed, but the energy in the close is missing.', ['Launch date', 'Pricing tiers'], 'serve'],
             // PO 2026-12-01 (#2035) accepted gap: no speaker subject, no passive, no fragment, no point as object.
             ['The omitted detail was the launch date.', ['Launch date', 'Pricing tiers'], 'serve'],
             ['The skipped second point was the pricing tiers.', ['Launch date', 'Pricing tiers'], 'flag'],
