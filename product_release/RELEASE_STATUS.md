@@ -3,7 +3,7 @@
 **Status:** Authoritative for the bounded 9 November 2026 MVP acceptance map and source snapshot below; earlier dated component snapshots remain history. Release acceptance HOLD.
 **Owner:** Product Owner (relativityE)
 **Last Reviewed:** 2026-10-28 — specialist source review and current-main receiving; exact-head qualification remains a separate gate.
-**Last Verified:** 2026-11-30 — source main `a2139a84` through #2031; separately verified production frontend `514402af` and Edge release `658340fe`. Source and deployment are not launch acceptance.
+**Last Verified:** 2026-12-01 — source main `1948b92c` through #2035; production frontend and Edge both released at `1948b92c` (runs 46665815192 and 46664956093). Source and deployment are not launch acceptance.
 **Applies To:** Current production deployment + RWT/Alpha and MVP/Beta release tracks.
 **Class:** Runtime fact.
 **Authority:** The only source for changing release/deployment status, baselines, run IDs, blockers, and go/no-go.
@@ -688,6 +688,7 @@ not a waiver of the guard.
 
 | Identity | Recorded value | Evidence boundary |
 |---|---|---|
+| Repository `main` reconciled source baseline (1 December 2026, current through #2035) | `1948b92c8e6e7ba6d43fbca538fd492f7c753976` | [Verified source comparison](https://github.com/relativityE/speaksharp/compare/a2139a8425b373d2ead333f14b95f3f65dd78023...1948b92c8e6e7ba6d43fbca538fd492f7c753976): #2032 release-evidence refresh, #2033 Claude grant rotation, #2036 cross-spawn 7.1.2 lockfile fix, and #2035 Focus omission guard. Edge release 46664956093 and frontend release 46665815192 both succeeded at this SHA. This is not a J3.b pass (rerun 46666421085 FAIL, $0.00). |
 | Repository `main` reconciled source baseline (30 November 2026, current through #2031) | `a2139a8425b373d2ead333f14b95f3f65dd78023` | [Verified source comparison](https://github.com/relativityE/speaksharp/compare/2f3ed057068de41f9fffe79aa35f0b2ea643984f...a2139a8425b373d2ead333f14b95f3f65dd78023): #2028 exact privacy rollout checks, #2029 mode exclusivity, #2030 coaching wording and partial coverage, and #2031 bounded Whisper scheduling. The #2031 source merge is not a frontend release or a J3.b pass. |
 | Repository `main` reconciled source baseline (30 November 2026, through #2027) | `2f3ed057068de41f9fffe79aa35f0b2ea643984f` | [Verified source comparison](https://github.com/relativityE/speaksharp/compare/beceb23bcc509af2ff9245b5a6e2eb387283dda4...2f3ed057068de41f9fffe79aa35f0b2ea643984f): #2024 docs, #2025 synthetic grant rotation, #2019 privacy cleanup and #2027 grant-ID logging. This is source history, not evidence of production rollout. |
 | Repository `main` reconciled source baseline (30 November 2026) | `beceb23bcc509af2ff9245b5a6e2eb387283dda4` | [Verified source comparison](https://github.com/relativityE/speaksharp/compare/6f03be419142614cd1c0508aee256d80492ef88c...beceb23bcc509af2ff9245b5a6e2eb387283dda4): #2020 coaching migration release wiring, #2021 UTC golden stabilization, #2022 exact-gate exclusions and #2023 J3.b guard and grounding fixes. Source identity, not release or acceptance. |
@@ -707,6 +708,7 @@ not a waiver of the guard.
 | Repository `main` reconciled source baseline (dated 14 November 2026) | `859fe807d304d825e6a50fb42437e3e6e24487e9` | Exact source through #1795, read from GitHub. Source ancestry does not establish deployment or acceptance. Re-read moving main before operational action. |
 | Repository `main` reconciled source baseline (dated 12 November 2026) | `b9907d625e6d5b9810050f556d62904baa62982c` | History: exact source through #1830. |
 | Repository `main` reconciled source baseline (dated 5 November 2026) | `8f9f9451bb6bf37ba2bca524acd92d933e2b826c` | History: exact source through #1785. |
+| Production served frontend `__APP_RELEASE__ =` (observed 1 December 2026, current) | `1948b92c8e6e7ba6d43fbca538fd492f7c753976` | [Frontend release 46665815192](https://github.com/relativityE/speaksharp/actions/runs/46665815192) passed and the served marker was read back as `1948b92c`; [Edge release 46664956093](https://github.com/relativityE/speaksharp/actions/runs/46664956093) succeeded at the same SHA. No pilot acceptance follows. |
 | Production served frontend `__APP_RELEASE__ =` (observed 30 November 2026, current) | `514402afaa030310c58d80506101d8482120b5bf` | [Frontend release 46461865560](https://github.com/relativityE/speaksharp/actions/runs/46461865560) passed; the served marker was independently rechecked after [active-trial canary 46462533897](https://github.com/relativityE/speaksharp/actions/runs/46462533897). That canary used [Edge 46380427642](https://github.com/relativityE/speaksharp/actions/runs/46380427642) at `beceb23b`; the current Edge identity is separately verified at `658340fe` via [46515604090](https://github.com/relativityE/speaksharp/actions/runs/46515604090). No pilot acceptance follows. |
 | Production served frontend `__APP_RELEASE__ =` (observed 30 November 2026, earlier) | `d401d5f85990cc509ff23eb18cf9b4bcb924a264` | [Frontend release 46394019550](https://github.com/relativityE/speaksharp/actions/runs/46394019550) passed and its served marker was separately verified. [Edge 46380427642](https://github.com/relativityE/speaksharp/actions/runs/46380427642) deployed and verified `beceb23b`, a different identity. Neither receipt proves pilot acceptance. |
 | Production served frontend `__APP_RELEASE__ =` (observed 30 November 2026) | `b60a7185cb9162f5b75a062c27e381bfabc9cbdf` | [Frontend release 46342284396](https://github.com/relativityE/speaksharp/actions/runs/46342284396) passed, and the canonical frontend marker was separately verified. [Edge release 46341591875](https://github.com/relativityE/speaksharp/actions/runs/46341591875) separately deployed and verified this SHA. Not acceptance. |
@@ -1072,10 +1074,11 @@ The following addenda are later owner-reported history, outside the 17 October 2
 **Subsequent frontend disposition — 18 October 2026, 09:20–09:23 UTC:** [App Dev's #1652 landing/canary/served receipt6248196339](https://github.com/relativityE/speaksharp/pull/1652#issuecomment-6248196339) reports squash merge `3540103e8d86b5a284265443312c61e643bf5304` at 09:20:24 UTC after full-lane PR CI [39111739476](https://github.com/relativityE/speaksharp/actions/runs/39111739476) SUCCESS and clean exact-head Code/Security qualification. Canary [39114943038](https://github.com/relativityE/speaksharp/actions/runs/39114943038) is reported SUCCESS, including read-only migration readiness and active-trial checks. At 09:22:46 UTC App Dev observed `VITE_VERCEL_GIT_COMMIT_SHA = 3540103e8d86b5a284265443312c61e643bf5304` in the served bundle. This records delivered #1652 source/deployment and supersedes its earlier repair/deployment assignment; do not repeat that repair or deployment. It is a dated owner receipt, not a new Production read by Browser PM or a guarantee of the moving served identity. Final campaign release binding, specifically authorized full useful Open Mic/full and partial Focus RWT, received evidence/cleanup and human/device acceptance remain open. The Products-menu/dialog race remains open with CLI Dev. No live campaign or customer-exit acceptance follows.
 
 <!-- CURRENCY-BLOCK
-# 2026-11-30: source main verified; separately verified production frontend release 46394019550.
-baseline: a2139a8425b373d2ead333f14b95f3f65dd78023
-deployed-release: 514402afaa030310c58d80506101d8482120b5bf
-verified-on: 2026-11-30
+# 2026-12-01: source main verified at 1948b92c (#2032, #2033, #2036, #2035); production Edge release 46664956093 and
+# frontend release 46665815192 both succeeded at that SHA; served __APP_RELEASE__ read back as 1948b92c.
+baseline: 1948b92c8e6e7ba6d43fbca538fd492f7c753976
+deployed-release: 1948b92c8e6e7ba6d43fbca538fd492f7c753976
+verified-on: 2026-12-01
 release-blocker: production-journey-recovery
 retention-campaign: off-critical-path
 task-1304-1: merged
