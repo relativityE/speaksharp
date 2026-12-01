@@ -232,6 +232,11 @@ describe('PM review of #1993: precision of the guard (both copies)', () => {
             ['The launch date was mentioned and covered and skipped in the summary.', ['Launch date', 'Pricing tiers'], 'flag'],
             ['The launch date was mentioned, covered and then never mentioned again.', ['Launch date', 'Pricing tiers'], 'flag'],
             ['The launch date was mentioned and covered in the summary.', ['Launch date', 'Pricing tiers'], 'serve'],
+            // Review of #2035 at 82661cea: fragments take the same full negative predicates as speaker claims.
+            ['Did not mention the launch date.', ['Launch date', 'Pricing tiers'], 'flag'],
+            ["Didn't have time to cover the launch date.", ['Launch date', 'Pricing tiers'], 'flag'],
+            ["Good opening, but haven't mentioned the launch date.", ['Launch date', 'Pricing tiers'], 'flag'],
+            ["Didn't have time to pause before the close.", ['Launch date', 'Pricing tiers'], 'serve'],
             // PO 2026-12-01 (#2035) accepted gap: no speaker subject, no passive, no fragment, no point as object.
             ['The omitted detail was the launch date.', ['Launch date', 'Pricing tiers'], 'serve'],
             ['The skipped second point was the pricing tiers.', ['Launch date', 'Pricing tiers'], 'flag'],
