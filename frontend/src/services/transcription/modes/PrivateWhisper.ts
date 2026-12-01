@@ -2109,6 +2109,8 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
       }, '[PrivateWhisper] Transcription processing failed; preserving diagnostic state for STT trace review');
     } finally {
       if (focusPiece && !focusPieceTaken) this.settleFocusDetectChain(focusPiece, focusPieceCapped);
+      // The flag is this instance's one decode slot, not a take's: while an older take's decode still holds it, a newer
+      // take's processAudio returns early, so clearing it here can never release a decode another take has in flight.
       this.isProcessing = false;
     }
   }
@@ -2373,9 +2375,17 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
     const joined = concatenateFloat32Arrays([previous!, piece]);
     this.focusDetectStats.runs += 1;
     this.publishFocusDetectStats();
+    // The take this pass belongs to. `start()` advances `finalizeTakeSeq` before anything else of a new take runs, so a
+    // pass still in flight when Stop then Retry start a new take on this instance sees the change after its await.
+    const takeSeq = this.finalizeTakeSeq;
     const startedAtMs = performance.now();
     const result = await this.privateSTT.transcribe(joined, { final: false });
     const tookMs = performance.now() - startedAtMs;
+    if (takeSeq !== this.finalizeTakeSeq) {
+      // An older take's pass: its text, its counters and its breaker must not reach the take that replaced it.
+      pushPrivateTimeline('focus_detect_stale_take', { serviceId: this.serviceId, runId: this.instanceId, ms: Math.round(tookMs) });
+      return;
+    }
     if (tookMs > plan.budgetMs) {
       // A v2 decode can't be cancelled, so this overrun already delayed the next live decode. Allow it once per take.
       this.focusDetectTripped = true;
