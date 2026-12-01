@@ -1,4 +1,4 @@
-import { injectAlignedFixtureAudio, playFixtureAudioOnce, readFixturePlaybackState, resetFixtureAudioToStart } from './fixtureAudioStream';
+import { injectAlignedFixtureAudio, playFixtureAudioOnce, readFixturePlaybackState, resetFixtureAudioToStart, swapFixtureAudio } from './fixtureAudioStream';
 /**
  * RWT Focus Points journey (PO script rows 8–12), shared by the two INDEPENDENT Focus Points specs — the PO corpus
  * (`rwt-focus-points-session.live.spec.ts`) and the partial Dev fixture (`rwt-focus-points-partial.live.spec.ts`).
@@ -232,6 +232,10 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
     const topic = fixture.entry.topic ?? '';
     const points = fixture.entry.points ?? [];
     const expectedFinal = fixture.entry.expectedFinal ?? [];
+    // J3.b: the Practice-again take plays its own recording, which finishes point 3 (the behaviour the first take's coaching
+    // flags), so the two takes' saved evidence differs for a known reason. Every marker row stays on the first take.
+    const repeatFixture = fixtureKey === 'focus_points_partial_tts' ? loadRwtFixture('focus_points_partial_repeat_tts') : null;
+    const repeatExpectedFinal = repeatFixture ? repeatFixture.entry.expectedFinal ?? [] : expectedFinal;
 
     const receipt = new RwtReceipt(suite);
     receipt.forbid(SERVICE_ROLE, topic, ...points);
@@ -1117,6 +1121,7 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                 again = await practiceAgainEvidence(page, `${suite}-again`, persistedId, 'focus_points', points, () => { saveTakeEnd = tap.events.length; targetWatch = false; },
                     { saveTakeMs, beforeCapture: async () => {
                         if (cueAligned) await resetFixtureAudioToStart(page);
+                        if (repeatFixture) await swapFixtureAudio(page, repeatFixture.path);
                         await captureGate().confirm();
                     }, ...(cueAligned ? { onSaveTakeRecording: async () => {
                         // Install before the fixture plays; the observer records a terminal card without delaying the rapid Retry.
@@ -1294,10 +1299,10 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                                     }
                                 }
                             } finally { await tab.close(); }
-                            // The fixture's own statuses, never the repeat's rail or its saved result under test.
+                            // The repeat recording's own statuses, never the repeat's rail or its saved result under test.
                             const savedObservation = focusIdentityObservation({
                                 expectedBriefId: firstBriefId, savedBriefId: repeatObjective.brief_id, labels: points,
-                                railStatuses: expectedFinal.map((e) => (e === 'covered' || e === 'partial' || e === 'missing' ? e : null)),
+                                railStatuses: repeatExpectedFinal.map((e) => (e === 'covered' || e === 'partial' || e === 'missing' ? e : null)),
                                 savedPoints: (rp ?? []).map((p) => ({ id: p.id as string, brief_id: p.brief_id as string, sort_order: p.sort_order as number, label: p.label as string })),
                                 evidence: (re ?? []).map((r) => ({ brief_point_id: r.brief_point_id as string, verdict: r.verdict as string })),
                                 visibleEvidence: visible,
@@ -1317,7 +1322,8 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                         ? 'the repeat on the same set saved on its own, its saved and reopened point results match the fixture (partial counts as detected), and the first take is unchanged'
                         : 'the repeat take is not proved to be its own save matching the fixture, or it changed the first take',
                 { reason: v.reason, providerStatus, repeatFallback: repeatFailure?.fallback ?? null, repeatCardMatches: repeatCardId === repeatSessionId,
-                    repeatPanelRead,
+                    repeatPanelRead, repeatFixture: repeatFixture ? `${repeatFixture.key}@${repeatFixture.entry.sha256.slice(0, 12)}` : null,
+                    repeatExpected: repeatExpectedFinal.join(','),
                     mismatchedOrdinals: repeatIdentity?.mismatchedOrdinals.join(',') ?? null, errors: repeatIdentity?.errors.join('; ') ?? null });
             });
         }

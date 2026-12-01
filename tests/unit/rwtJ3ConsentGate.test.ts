@@ -350,7 +350,7 @@ describe('J1 later presses: the real J1 gate at each press of the shared helpers
 
 describe('J3 runner source: every capture-capable press reads back at its click', () => {
     const src = readFileSync('tests/live/helpers/rwtFocusPointsJourney.ts', 'utf8');
-    const saveConsentHook = /again = await practiceAgainEvidence\([^\n]+\n\s*\{ saveTakeMs, beforeCapture: async \(\) => \{\s*if \(cueAligned\) await resetFixtureAudioToStart\(page\);\s*await captureGate\(\)\.confirm\(\);\s*\},/;
+    const saveConsentHook = /again = await practiceAgainEvidence\([^\n]+\n\s*\{ saveTakeMs, beforeCapture: async \(\) => \{\s*if \(cueAligned\) await resetFixtureAudioToStart\(page\);\s*if \(repeatFixture\) await swapFixtureAudio\(page, repeatFixture\.path\);\s*await captureGate\(\)\.confirm\(\);\s*\},/;
     it('the cold model helper and each of the four direct Starts pass the click-time readback, and nothing confirms outside it', () => {
         for (const press of [
             'const setup = await preparePrivateModelIfPrompted(page, 900_000, atClick());',
