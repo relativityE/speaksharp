@@ -96,6 +96,8 @@ const CORPUS: Array<[string, readonly string[] | null]> = [
         'You opened strongly and never covered the pilot.', 'The pilot in the second half of your talk was skipped.',
         'Your talk opened strongly and skipped the pilot.', 'Your presentation opened strongly and omitted the pilot.',
         'The pilot and its timeline were skipped.', 'The board was covered and the pilot was skipped.',
+        // Review of #2035 at 578d9335: adverbs before a coordinated predicate; singular copula before 'missing'.
+        'You opened strongly and completely omitted the pilot.', 'You opened strongly and also missed the pilot.', 'Your presentation is missing the pilot.', 'Your talk was still missing the pilot.',
     ].map((next) => [next, J3B_LABELS] as [string, readonly string[]]),
 ];
 

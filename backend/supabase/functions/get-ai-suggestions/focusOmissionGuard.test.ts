@@ -111,7 +111,9 @@ Deno.test('MUST PASS: advice and metric phrasing in any spelling, including both
     'Next time, state the two-week pilot duration and name the missed-deadline measures.', 'Report the skipped-handoff count each Friday.',
     'Track overlooked-request totals weekly.', 'Name the cost of missed deadlines before the close.', "Don't skip the pilot next time.",
     // Review of #2035 at 02a57415 (Codex): a metric modifier before a later point reference is not an omission verb's object.
-    'Next time, measure missed deadlines for each point.', 'Count skipped handoffs at every point in the pilot.']) {
+    'Next time, measure missed deadlines for each point.', 'Count skipped handoffs at every point in the pilot.',
+    // Review of #2035 at 578d9335: adverbs in a coordinated positive claim stay advice.
+    'You opened strongly and clearly named the missed-deadline measures.', 'You paused well and then measured missed deadlines.']) {
     const guarded = guardFocusOmission({ what_worked: WELL, what_to_try_next: next }, J3B_METRIC_POINTS);
     assertEquals({ next, replaced: guarded.replaced, kept: guarded.suggestions.what_to_try_next }, { next, replaced: [], kept: next });
   }
@@ -132,6 +134,8 @@ Deno.test('MUST BLOCK: claims about what the speaker did — active, coordinated
     // Review of #2035 at 15135a47: the same subjects in coordinated claims; a coordinated noun inside a passive subject.
     'Your talk opened strongly and skipped the pilot.', 'Your presentation opened strongly and omitted the pilot.',
     'The pilot and its timeline were skipped.', 'The board was covered and the pilot was skipped.',
+    // Review of #2035 at 578d9335: adverbs before a coordinated predicate; singular copula before 'missing'.
+    'You opened strongly and completely omitted the pilot.', 'You opened strongly and also missed the pilot.', 'Your presentation is missing the pilot.', 'Your talk was still missing the pilot.',
   ]) {
     const guarded = guardFocusOmission({ what_worked: WELL, what_to_try_next: next }, J3B_METRIC_POINTS);
     assertEquals({ next, replaced: guarded.replaced }, { next, replaced: ['what_to_try_next'] });
