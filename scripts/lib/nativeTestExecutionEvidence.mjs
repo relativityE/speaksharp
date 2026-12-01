@@ -569,7 +569,7 @@ const coachingFocusOmissionGuardProfiles=coachingTimeoutFallbackProfiles.map(ite
   id:'coaching-focus-omission-guard',files:{...item.files,
     'backend/supabase/functions/get-ai-suggestions/index.ts':'05680278fb9c1b020e5824d9cc27bb6e7be4266de80b02ee88cef743dbadebf6',
     'backend/supabase/functions/get-ai-suggestions/index.test.ts':'3bd67a28530ae9a8f8314169e8ca8aa74f46daf75a9c5cbd04dc9369e0a5ebcb',
-    'backend/supabase/functions/get-ai-suggestions/focusOmissionGuard.ts':'917cefb408524f2c505832decab0637102bcc1df022171141f2417d474532cd1',
+    'backend/supabase/functions/get-ai-suggestions/focusOmissionGuard.ts':'31b54ca4f81027260c60c778fa58e125c3cf1e2853458121996b83e66594d552',
   },
 }));
 // #1997: the controlled late-answer persistence assertions change only the exact test source.
@@ -622,7 +622,7 @@ const coachingEvidenceProfiles=coachingAdapterProfiles.map(item=>({id:item.id,fi
 // secret reader, so the test injects the Anthropic key without the environment. Native permissions unchanged (GEMINI_API_KEY only).
 const coachingClaudeProfiles=coachingEvidenceProfiles.map(item=>({id:item.id,files:{...item.files,
     'backend/supabase/functions/get-ai-suggestions/index.ts':'a0589934ef121e67c84fffb81f9e56b7c5533a6d0cc242920d1ed954a023e953',
-    [coachingTest]:'c78f170f2739f35d576139d6f9af55c7eb0c6f3f9b2f17d49b805b6f58d761e6',
+    [coachingTest]:'8c373589b9642b1f8ce5b09fe0e4ab85272e65e15e07ce7cf11bd2faa54664c9',
     'backend/supabase/functions/get-ai-suggestions/modelReadback.ts':'03de155ad8911790a5a396ac339cef3ec03ac652250134b0328bdb1eeb608da1',
     'backend/supabase/functions/get-ai-suggestions/providerSpend.ts':'bf931f63c817f38330ab9daf1fad9e0bc9eaafb926355a9ca801a3545eae2647',
     'backend/supabase/functions/get-ai-suggestions/providers/registry.ts':'fa9665519f9bb3bd68c0d2d3f49e07e3d21048bf40953f841b22f3418cb349f5',

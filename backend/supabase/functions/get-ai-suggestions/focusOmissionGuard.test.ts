@@ -99,3 +99,27 @@ Deno.test('Nat F1: a PARTLY made point is never offered as "came through clearly
   const named = guardFocusOmission({ what_worked: 'You skipped the launch date but the opening was clear.', what_to_try_next: 'Signpost the pricing tiers.' }, withDetected);
   assertEquals(named.suggestions.what_worked, 'Your point "Refund window" came through clearly enough to be detected.');
 });
+
+// PO 2026-12-01 (live J3.b run 46544653921): a HYPHENATED participle is a compound modifier, never a claim about the speaker.
+const J3B_METRIC_LABELS = ['Updates get lost across scattered tools.', 'A shared board assigns an owner and deadline.',
+  'Pilot the board with one team for two weeks.', 'Measure missed deadlines and time spent on status requests.'];
+const J3B_METRIC_POINTS: FocusGuardPoint[] = J3B_METRIC_LABELS.map((label, i) => ({ label, verdict: i === 3 ? 'not_detected' : 'detected' }));
+
+Deno.test('hyphenated metric phrasing is kept verbatim (handoff repro), alongside the already supported spaced forms', () => {
+  for (const next of ['Next time, name the missed-deadline measures.', 'Count missed deadlines for two weeks.',
+    'Next time, measure missed deadlines.', 'Report the skipped-handoff count each Friday.', 'Track overlooked-request totals weekly.']) {
+    const pair = { what_worked: WELL, what_to_try_next: next };
+    const guarded = guardFocusOmission(pair, J3B_METRIC_POINTS);
+    assertEquals({ next, replaced: guarded.replaced, kept: guarded.suggestions.what_to_try_next }, { next, replaced: [], kept: next });
+  }
+});
+
+Deno.test('CONTROL: real omission claims are still blocked, including next to hyphenated metric advice', () => {
+  for (const next of ['You missed the measurement point.', 'You missed the two-week pilot.',
+    'You skipped the pilot; next time name the missed-deadline measures.', 'The skipped-step was your pilot point.',
+    'You missed-the mark on the pilot.', 'You skipped-over the launch date.']) {
+    const guarded = guardFocusOmission({ what_worked: WELL, what_to_try_next: next }, J3B_METRIC_POINTS);
+    assertEquals({ next, replaced: guarded.replaced }, { next, replaced: ['what_to_try_next'] });
+  }
+});
+

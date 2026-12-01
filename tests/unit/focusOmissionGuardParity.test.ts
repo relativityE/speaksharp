@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { omissionClaimVerdict } from '../live/helpers/rwtCoachingConsistency';
 import {
-    ATTRIBUTIVE_PARTICIPLE, COLLECTIVE_POINTS, IMPERATIVE_OMIT, MEASURED_PARTICIPLE, NEGATOR, OMISSION_WORD, PAST_CLAIM, PRESENT_MISSING,
+    ATTRIBUTIVE_PARTICIPLE, COLLECTIVE_POINTS, COMPOUND_PARTICIPLE, IMPERATIVE_OMIT, MEASURED_PARTICIPLE, NEGATOR, OMISSION_WORD, PAST_CLAIM, PRESENT_MISSING,
     classifyOmission, guardFocusOmission, isServableOmissionForm, type FocusGuardPoint,
 } from '../../backend/supabase/functions/get-ai-suggestions/focusOmissionGuard';
 
@@ -86,12 +86,16 @@ const CORPUS: Array<[string, readonly string[] | null]> = [
         'Your report omitted details about the pilot.', 'The count omitted the pilot.', 'Status reports skipped the board.',
         'The measure missed deadlines entirely.', 'Next time, measure missed deadlines.', "We'll track skipped handoffs.",
         'The audit and report omitted details about the pilot.', 'Your summary and report omitted details about the pilot.',
+        // PO 2026-12-01 (live J3.b run 46544653921): hyphenated compound modifiers, and the claims that must stay blocked.
+        'Next time, name the missed-deadline measures.', 'Report the skipped-handoff count each Friday.', 'You missed the two-week pilot.',
+        'You skipped the pilot; next time name the missed-deadline measures.', 'The skipped-step was your pilot point.',
+        'You missed-the mark on the pilot.', 'You skipped-over the launch date.',
     ].map((next) => [next, J3B_LABELS] as [string, readonly string[]]),
 ];
 
 describe('Edge Focus omission guard ⇔ live acceptance classifier', () => {
     it('mirrors every phrase-family regex byte for byte (source and flags)', () => {
-        for (const [name, regex] of Object.entries({ PAST_CLAIM, OMISSION_WORD, IMPERATIVE_OMIT, PRESENT_MISSING, NEGATOR, COLLECTIVE_POINTS, ATTRIBUTIVE_PARTICIPLE, MEASURED_PARTICIPLE })) {
+        for (const [name, regex] of Object.entries({ PAST_CLAIM, OMISSION_WORD, IMPERATIVE_OMIT, PRESENT_MISSING, NEGATOR, COLLECTIVE_POINTS, ATTRIBUTIVE_PARTICIPLE, MEASURED_PARTICIPLE, COMPOUND_PARTICIPLE })) {
             expect({ name, mirrored: LIVE.includes(`const ${name} = /${regex.source}/${regex.flags};`) }).toEqual({ name, mirrored: true });
         }
     });

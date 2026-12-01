@@ -133,6 +133,14 @@ const ATTRIBUTIVE_PARTICIPLE = /(?<=\b(?:the|a|an|of|for|on|about|with|any|no|th
  * nothing ("The audit and report omitted details").
  */
 const MEASURED_PARTICIPLE = /(?<=(?:^|[,:"“(]\s*|\b(?:to|will|would|can|could|should|must|might|may|let's|lets|we|you|they|i|we'll|you'll|i'll|then|please|also|always|keep|start|begin|try)\s+)(?:measur(?:e|ed|ing)|track(?:ed|ing)?|count(?:ed|ing)?|reduc(?:e|es|ed|ing)|prevent(?:s|ed|ing)?|monitor(?:ed|ing)?|report(?:ed|ing)?)\s+)\b(missed|skipped|forgotten|omitted|overlooked)(\s+)([a-z0-9][\w'-]*)/gi;
+/**
+ * PO 2026-12-01 (live J3.b run 46544653921): an omission participle HYPHENATED to the next word is a compound modifier
+ * ("name the missed-deadline measures", "track skipped-handoff counts"). A hyphenated compound can never be a verb with a
+ * subject, so it describes the topic, not the speaker. The same noun checks as the measured form apply, and, as for any
+ * attributive use, the rest of the clause naming a chosen point or any point keeps it a claim unless it quotes a label.
+ * "You missed the measurement point" and "You missed the two-week pilot" stay claims (no hyphen after the participle).
+ */
+const COMPOUND_PARTICIPLE = /\b(missed|skipped|forgotten|omitted|overlooked)(-)([a-z0-9][\w'-]*)/gi;
 // Pronouns, determiners, quantifiers and numbers start an OBJECT, so the participle before them is a verb ("…focused on missed
 // two of your points"; review of #1999).
 const NOT_A_TOPIC_NOUN = new Set(['it', 'them', 'that', 'this', 'those', 'these', 'the', 'a', 'an', 'your', 'my', 'our', 'his', 'her', 'their', 'one', 'any', 'every', 'each', 'all', 'point', 'points', 'to', 'out', 'on', 'over', 'in', 'at', 'by', 'with',
@@ -160,6 +168,12 @@ function omissionProbe(clause: string, labels: readonly string[] | null, names: 
         const quotesLabel = normalizedLabels.some((label) => label.includes(`${participle.toLowerCase()} ${noun.toLowerCase()}`));
         if (NOT_A_TOPIC_NOUN.has(noun.toLowerCase()) || /^\d/.test(noun) || /ing$/i.test(noun) || (names(noun) && !quotesLabel)) return whole;
         return `${space}${noun}`;
+    }).replace(COMPOUND_PARTICIPLE, (whole: string, participle: string, _hyphen: string, noun: string, offset: number) => {
+        const quotesLabel = normalizedLabels.some((label) => label.includes(`${participle.toLowerCase()} ${noun.toLowerCase()}`));
+        const rest = clause.slice(0, offset) + clause.slice(offset + whole.length);
+        if (NOT_A_TOPIC_NOUN.has(noun.toLowerCase()) || /^\d/.test(noun) || /ing$/i.test(noun) || (names(noun) && !quotesLabel)
+            || (!quotesLabel && (names(rest) || /\bpoints?\b/i.test(rest)))) return whole;
+        return ` ${noun}`;
     });
 }
 export function omissionClaimVerdict(o: { well: string; next: string; labels: readonly string[] | null }): Verdict & { form: OmissionForm } {
