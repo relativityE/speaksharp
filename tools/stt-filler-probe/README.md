@@ -22,6 +22,8 @@ rendered clips can differ slightly; check the token boundaries before relying on
 
 ## J1.b layer-by-layer evidence scripts (added 2026-12-01)
 
+**Test setup and fairness limits: see [`TEST-SETUP.md`](TEST-SETUP.md)** (identical inputs and hashes, what was held constant, per-model runtime differences, limits).
+
 Offline and local only. No audio, model weights or meeting-corpus data are committed; regenerate the clips and point the scripts
 at local files. Results and their limits are recorded in the tracking PR and the release-status evidence review, not here.
 
