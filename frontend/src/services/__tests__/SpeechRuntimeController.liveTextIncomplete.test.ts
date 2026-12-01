@@ -101,4 +101,35 @@ describe('J3.b — live-text-incomplete latch (controller → store)', () => {
         c.resetAnalysisStateForNewRecording();
         expect(latched()).toBe(false);
     });
+
+    describe('J3.b overlap marker pass: detection text is kept apart from every transcript consumer', () => {
+        const detection = () => useSessionStore.getState().focusDetectionTexts ?? [];
+
+        it('stores the detection text for the rail only: no subscriber, queue, transcript or chunk sees it', () => {
+            const onTranscriptUpdate = vi.fn();
+            c.subscriberCallbacks = { onTranscriptUpdate };
+            useSessionStore.getState().updateTranscript('After that we will pilot the board with water.', '');
+            const chunksBefore = useSessionStore.getState().chunks.length;
+            c.handleTranscriptUpdate({ transcript: { focusDetectionText: 'pilot the board with one team' } });
+            expect(detection()).toEqual(['pilot the board with one team']);
+            expect(onTranscriptUpdate).not.toHaveBeenCalled();
+            expect(c.emissionQueue).toHaveLength(0);
+            expect(useSessionStore.getState().transcript).toEqual({ transcript: 'After that we will pilot the board with water.', partial: '' });
+            expect(useSessionStore.getState().chunks.length).toBe(chunksBefore);
+            expect(JSON.stringify(useSessionStore.getState().chunks)).not.toContain('one team');
+        });
+
+        it.each(['STOPPING', 'IDLE', 'READY'])('a detection arriving in %s (outside RECORDING) is dropped', (state) => {
+            c.state = state;
+            c.handleTranscriptUpdate({ transcript: { focusDetectionText: 'late detection' } });
+            expect(detection()).toEqual([]);
+        });
+
+        it('the next take starts with no detection text', () => {
+            c.handleTranscriptUpdate({ transcript: { focusDetectionText: 'first take detection' } });
+            expect(detection()).toHaveLength(1);
+            c.resetAnalysisStateForNewRecording();
+            expect(detection()).toEqual([]);
+        });
+    });
 });

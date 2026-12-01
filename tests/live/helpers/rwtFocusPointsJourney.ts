@@ -95,7 +95,7 @@ import { openProductsItem, resolveProductsTrigger } from './productsMenu';
 import { PACE_GUIDE_DEFAULT_SECONDS, parsePaceGuideSeconds } from './rwtPaceGuide';
 import {
     LIVE_MARKER_MAX_AFTER_SECONDS, armMarkerObserver, bindTakeAcquisition, classifyMarkerTiming, disposeMarkerObserver, freezeMarkerObserver,
-    markerTimingStatus, type MarkerObserverSnapshot,
+    markerTimingStatus, markerFallbackNote, type FocusDetectCounters, type MarkerObserverSnapshot,
 } from './rwtMarkerObserver';
 import { ABSENT_ROW, MarkerTimeline, nextPointMarkedVerdict, sampleFocusRail } from './rwtFocusNextMarker';
 import { JourneyFeedbackFence } from './feedbackFence';
@@ -707,13 +707,18 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
             const nextMarker = nextPointMarkedVerdict(markerWindow.freeze());
             // #1593 case 3: drain and freeze the live window before any verdict or Stop; later callbacks cannot change it.
             const sealed: MarkerObserverSnapshot | null = armed.ok ? await freezeMarkerObserver(page, armed.token) : null;
+            // J3.b overlap marker pass counters for this take (numbers only), so a Stop fallback is recorded, never silent.
+            const focusDetect = await page.evaluate(() => (window as unknown as { __PRIVATE_FOCUS_DETECT__?: FocusDetectCounters }).__PRIVATE_FOCUS_DETECT__ ?? null)
+                .catch(() => null) as FocusDetectCounters | null;
+            const focusDetectEvidence = { markerPass: focusDetect ? `${focusDetect.runs} run, ${focusDetect.skipped} skipped` : 'not reported' };
             // #1532 r4127572206: every point expected covered OR partial must change live (per point, not by count).
             const expectedLive = expectedFinal.filter(expectsLiveChange).length;
             const liveChanged = firstChange.filter(Boolean).length;
             const notLive = liveChangeFailures(expectedFinal, firstChange);
             receipt.row('live marker changes', notLive.length === 0 ? 'PASS' : 'FAIL',
                 notLive.length === 0 ? 'every spoken point expected to be detected changed in the live pre-Stop window; order is judged by the sealed timing row' : 'a point expected to be detected did not change during speech (Stop-time-only detection fails this row)',
-                { changedDuringSpeech: liveChanged, expected: expectedLive, notLive: notLive.map((i) => i + 1).join(','), firstChangeSec: firstChange.map((c) => (c ? `${c.status}@${c.atSec}` : 'none')).join(',') });
+                { changedDuringSpeech: liveChanged, expected: expectedLive, notLive: notLive.map((i) => i + 1).join(','), firstChangeSec: firstChange.map((c) => (c ? `${c.status}@${c.atSec}` : 'none')).join(','),
+                    ...focusDetectEvidence, markerFallback: markerFallbackNote(focusDetect, notLive.length === 0) });
             // Owner decision (Akin, 2026-11-11): the marker must always be on the FIRST pending point; it is NOT required to move
             // (movement is judged by `live marker changes` and `marker timing vs audio`). Mirrors the harness `markerVerdict`
             // (tools/cloud-test/harness/draft-adapters/focus-oracle.cjs); a window with no usable sample is HOLD, never PASS.
@@ -753,6 +758,7 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                         invokedAtMs: binding.invokedAtMs, armedAtMs: sealed.armedAtMs, frozenAtMs: sealed.frozenAtMs ?? 'none',
                         boundsMs: sealed.observations.map((o) => `${o.point}:${o.status}:${o.afterMs - origin}..${o.observedAtMs - origin}`).join(','),
                         observations: sealed.observations.length, railGenerations: sealed.railGenerations, rejected: sealed.rejected.length, polledFirstSec,
+                        ...focusDetectEvidence, markerFallback: markerFallbackNote(focusDetect, status === 'PASS'),
                         pendingSeenMs: (sealed.pendingSeenAtMs ?? []).map((t) => (t === null ? 'none' : String(t - origin))).join(',') });
             }
             // Runbook v12: red "Not detected" is a FINAL, after-Stop verdict only — never during speech.

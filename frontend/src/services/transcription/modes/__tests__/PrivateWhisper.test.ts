@@ -935,6 +935,80 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
         vi.useRealTimers();
     });
 
+    describe('J3.b overlap marker pass', () => {
+        const SR = PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ;
+        const batch = () => new Float32Array(Math.round(PRIV_STT.LIVE_ENDPOINT_BATCH_SECONDS * SR)).fill(0.5);
+        type Upd = { partial?: string; final?: string; focusDetectionText?: string };
+        const updates = () => (mockCallbacks.onTranscriptUpdate as ReturnType<typeof vi.fn>).mock.calls.map((c) => (c[0] as { transcript: Upd }).transcript);
+        const stats = () => (window as unknown as { __PRIVATE_FOCUS_DETECT__?: { runs: number; skipped: number } }).__PRIVATE_FOCUS_DETECT__;
+        let frame: ((f: Float32Array) => void) | undefined;
+        let nowSpy: { mockRestore: () => void } | undefined;
+        const begin = async (decodeMs: number, engineType?: string) => {
+            vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
+            const base = Date.now();
+            nowSpy = vi.spyOn(performance, 'now').mockImplementation(() => Date.now() - base);
+            (mockCallbacks.onTranscriptUpdate as ReturnType<typeof vi.fn>).mockClear();
+            const texts = ['after that we will pilot the board with water', 'team before anyone else uses it', 'pilot the board with one team before anyone else uses it'];
+            mocks.transcribe.mockImplementation(async () => {
+                if (decodeMs > 0) await new Promise((r) => setTimeout(r, decodeMs));
+                return Result.ok(texts.shift() ?? 'later words');
+            });
+            await privateWhisper.init();
+            if (engineType) (privateWhisper as unknown as { engineType: string }).engineType = engineType;
+            const mic: MicStream = { state: 'ready', sampleRate: SR, onFrame: vi.fn((cb: (f: Float32Array) => void) => { frame = cb; return () => { }; }),
+                offFrame: vi.fn(), stop: vi.fn(), close: vi.fn(), _mediaStream: new MediaStream() };
+            await privateWhisper.start(mic);
+            (privateWhisper as unknown as { currentTranscript: string }).currentTranscript = 'existing committed words';
+        };
+        const finish = async () => { const stopped = privateWhisper.stop(); await vi.advanceTimersByTimeAsync(10_000); await stopped; nowSpy?.mockRestore(); vi.useRealTimers(); };
+
+        it('after a cut inside speech, re-decodes the last two pieces once and sends that text apart from the transcript', async () => {
+            await begin(0);
+            const a = batch(); const b = batch();
+            frame?.(a); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+            frame?.(b); await vi.advanceTimersByTimeAsync(1000);
+            expect(mocks.transcribe).toHaveBeenCalledTimes(3);
+            const det = mocks.transcribe.mock.calls[2][0] as Float32Array;
+            expect(det.length).toBe(a.length + b.length);
+            expect(mocks.transcribe.mock.calls[2][1]).toEqual({ final: false });
+            const live = updates();
+            expect(live.filter((u) => u.final).map((u) => u.final)).toEqual(['after that we will pilot the board with water', 'team before anyone else uses it']);
+            expect(live.filter((u) => u.focusDetectionText !== undefined)).toEqual([{ focusDetectionText: 'pilot the board with one team before anyone else uses it' }]);
+            expect(live.some((u) => (u.final ?? '').includes('one team') || (u.partial ?? '').includes('one team'))).toBe(false);
+            expect(stats()).toEqual({ runs: 1, skipped: 0, skippedWouldDelay: 0 });
+            await finish();
+        });
+
+        it('yields on a slow device: a decode that could still be running when the next live decode is due is skipped and counted', async () => {
+            await begin(1500);
+            frame?.(batch()); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS + 1500);
+            frame?.(batch()); await vi.advanceTimersByTimeAsync(1000 + 1500);
+            expect(mocks.transcribe).toHaveBeenCalledTimes(2);
+            expect(updates().some((u) => u.focusDetectionText !== undefined)).toBe(false);
+            expect(stats()).toEqual({ runs: 0, skipped: 1, skippedWouldDelay: 1 });
+            await finish();
+        });
+
+        it('does nothing after a cut in quiet audio', async () => {
+            await begin(0);
+            const quietEnd = batch(); quietEnd.fill(0, quietEnd.length - Math.round(0.2 * SR));
+            frame?.(quietEnd); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+            frame?.(batch()); await vi.advanceTimersByTimeAsync(1000);
+            expect(mocks.transcribe).toHaveBeenCalledTimes(2);
+            expect(stats()).toEqual({ runs: 0, skipped: 0, skippedWouldDelay: 0 });
+            await finish();
+        });
+
+        it('runs only on the shipping transformers.js engine', async () => {
+            await begin(0, 'transformers-js-v4');
+            frame?.(batch()); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+            frame?.(batch()); await vi.advanceTimersByTimeAsync(1000);
+            expect(mocks.transcribe).toHaveBeenCalledTimes(2);
+            expect(updates().some((u) => u.focusDetectionText !== undefined)).toBe(false);
+            await finish();
+        });
+    });
+
     it('J3.b: a capped live decode that yields no text still reports the gap during the take', async () => {
         vi.useFakeTimers();
         mocks.transcribe.mockResolvedValue(Result.ok(''));

@@ -333,3 +333,16 @@ export function markerTimingStatus(verdicts: readonly string[]): 'PASS' | 'FAIL'
     if (verdicts.some((v) => v.startsWith('uncertain-'))) return 'HOLD';
     return 'PASS';
 }
+
+/** J3.b overlap marker pass counters from the page (numbers only). */
+export interface FocusDetectCounters { runs: number; skipped: number; skippedWouldDelay: number }
+
+/**
+ * J3.b: never silent. When a live marker row is not PASS and the engine skipped its extra marker decode to protect the
+ * transcript, the receipt says the marker fell back to Stop. Unreadable counters say so; they never imply a clean pass.
+ */
+export function markerFallbackNote(counters: FocusDetectCounters | null, rowPassed: boolean): string {
+    if (!counters || typeof counters.skipped !== 'number' || typeof counters.runs !== 'number') return 'marker pass counters unreadable';
+    if (!rowPassed && counters.skipped > 0) return `marker fell back to Stop (${counters.skipped} marker decodes skipped to protect the live transcript)`;
+    return 'none';
+}

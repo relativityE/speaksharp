@@ -422,6 +422,43 @@ describe('TranscriptionService', () => {
         expect(mockOnTranscriptUpdate.mock.calls.length).toBe(calls);
     });
 
+    it('J3.b overlap marker pass: detection text travels alone and never enters the service transcript', async () => {
+        const { sttRegistry } = await import('../STTRegistry');
+
+        class MockEngine extends STTEngine {
+            public override readonly type = 'transformers-js' as EngineType;
+            public async checkAvailability() { return { isAvailable: true }; }
+            protected async onInit() { return Result.ok(undefined); }
+            protected async onStart() {}
+            protected async onStop() {}
+            protected async onPause() {}
+            protected async onResume() {}
+            protected async onDestroy() {}
+            async transcribe() { return Result.ok('test'); }
+            public override getEngineType() { return 'transformers-js' as EngineType; }
+            public triggerTranscript(data: { transcript: { final?: string; partial?: string; focusDetectionText?: string } }) {
+                (this.options as TranscriptionModeOptions)?.onTranscriptUpdate?.(data);
+            }
+        }
+
+        const mockEngine = new MockEngine({} as unknown as TranscriptionModeOptions);
+        sttRegistry.registerStatic('mock', mockEngine);
+        await service.startTranscription();
+
+        mockEngine.triggerTranscript({ transcript: { final: 'After that we will pilot the board with water.' } });
+        mockEngine.triggerTranscript({ transcript: { focusDetectionText: 'After that we will pilot the board with one team.' } });
+        expect(mockOnTranscriptUpdate).toHaveBeenLastCalledWith({ transcript: { focusDetectionText: 'After that we will pilot the board with one team.' } });
+        mockEngine.triggerTranscript({ transcript: { final: 'team before anyone else uses it.' } });
+        const last = mockOnTranscriptUpdate.mock.lastCall?.[0].transcript;
+        expect(last.final).not.toContain('one team');
+        expect(last.focusDetectionText).toBeUndefined();
+        expect((service as unknown as { currentTranscript: string }).currentTranscript).not.toContain('one team');
+        // A blank detection is dropped like any empty update.
+        const calls = mockOnTranscriptUpdate.mock.calls.length;
+        mockEngine.triggerTranscript({ transcript: { focusDetectionText: '   ' } });
+        expect(mockOnTranscriptUpdate.mock.calls.length).toBe(calls);
+    });
+
     it('#891 Phase 5.6 (SHADOW): app-mic transcript updates publish transcript telemetry; mock mode does not', async () => {
         const { getSessionTelemetryBus, __resetSessionTelemetryBusForTests } =
             await import('../../telemetry/sessionTelemetryBus');

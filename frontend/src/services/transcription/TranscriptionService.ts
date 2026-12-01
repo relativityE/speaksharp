@@ -1970,6 +1970,12 @@ export default class TranscriptionService {
     }
 
     if (!transcript.final && !transcript.partial) {
+      if (typeof transcript.focusDetectionText === 'string' && transcript.focusDetectionText.trim()) {
+        // J3.b overlap marker pass: forwarded alone, after the same guards as text, and never merged into
+        // currentTranscript, so neither the service result nor the saved transcript can contain it.
+        this.options.onTranscriptUpdate?.({ transcript: { focusDetectionText: transcript.focusDetectionText } });
+        return;
+      }
       if (transcript.liveTextIncomplete === true) {
         // J3.b: the engine reports a live-text gap on its own when the capped decode yielded no text. Forward the
         // flag alone (after the same terminated/queued/paused guards as text) so the take's notice still appears.

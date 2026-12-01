@@ -46,6 +46,7 @@ import { TranscriptionError } from '../errors';
 import { MicStream } from '../utils/types';
 import { MicReadinessGate } from '../utils/micReadiness';
 import { shouldWaitForLiveDecodeEndpoint } from '../utils/liveDecodeEndpoint';
+import { emptyFocusDetectionStats, planFocusDetection, tailIsVoiced, type FocusDetectionStats } from '../utils/focusDetectionPass';
 import { publishTelemetry } from '../../telemetry/sessionTelemetryBus';
 import { isShadowMetricsEngineEnabled } from '../../telemetry/shadowMetricsEngine';
 import { concatenateFloat32Arrays } from '../utils/AudioProcessor';
@@ -68,6 +69,8 @@ declare global {
     __PRIVATE_INFERENCE_AUDIO_CHUNKS__?: PrivateInferenceAudioCapture[];
     __PRIVATE_UTTERANCE_AUDIO_CHUNKS__?: PrivateInferenceAudioCapture[];
     __PRIVATE_STT_TIMELINE__?: PrivateSttTimelineEvent[];
+    /** J3.b overlap marker pass, this take: counts only, never text. Read by the journey receipt. */
+    __PRIVATE_FOCUS_DETECT__?: FocusDetectionStats;
     /**
      * Always-on (not trace-gated) summary of Private STT timing for proof harnesses.
      * Diagnostics only — never gates product behavior. See PrivateTimingSummary.
@@ -779,6 +782,11 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
   // cold-start backlog bound). The live text can then miss words; the Stop-time final decode still hears them all.
   // Reset only in start(), so it never carries into the next take.
   private liveTextIncomplete: boolean = false;
+  // J3.b overlap marker pass (marker only, see utils/focusDetectionPass.ts): the last committed live piece and whether
+  // its cut ended on voiced audio. Reset in start(). The pass's text goes only to `focusDetectionText` updates.
+  private focusDetectPrevPiece: Float32Array | null = null;
+  private focusDetectPrevVoiced: boolean = false;
+  private focusDetectStats: FocusDetectionStats = emptyFocusDetectionStats();
   private prerollAudioChunks: Float32Array[] = [];
   private prerollSampleCount: number = 0;
   private speechStartAudioChunks: Float32Array[] = [];
@@ -1139,6 +1147,10 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
     this.coldStartBacklog = false;
     this.coldStartDecodes = 0;
     this.liveTextIncomplete = false;
+    this.focusDetectPrevPiece = null;
+    this.focusDetectPrevVoiced = false;
+    this.focusDetectStats = emptyFocusDetectionStats();
+    this.publishFocusDetectStats();
     this.clearSpeechStartState();
     this.noiseFloor = 0.002;
     this.currentThreshold = PRIV_STT.SPEECH_START_RMS_THRESHOLD;
@@ -1677,7 +1689,9 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
       // other call is a live window. Passing it through is what lets a streaming engine finalize once
       // instead of guessing -- and guessing closed the session stream on the first live decode.
       this.pcmReceiptCapture?.decode(processedAudio, force);
+      const mainDecodeStartedAtMs = performance.now();
       const result = await this.privateSTT.transcribe(processedAudio, { final: force });
+      const mainDecodeMs = performance.now() - mainDecodeStartedAtMs;
       if (this.status !== 'transcribing') {
         pushPrivateTimeline('model_inference_result_ignored_after_stop', {
           serviceId: this.serviceId,
@@ -2051,6 +2065,7 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
             }, '[PRIVATE_TRACE] transcript_callback_emit');
           }
           this.onTranscriptUpdate({ transcript: { final: textToEmit, ...this.liveIncompleteMark() } });
+          if (!force) await this.runFocusDetectionPass(processedAudio, mainDecodeMs);
         }
       } else {
         pushPrivateTimeline('empty_transcript_retain', {
@@ -2305,6 +2320,45 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
   }
 
   /** Spread into live updates: present (true) only after this take dropped live audio. */
+  /**
+   * J3.b overlap marker pass. Runs inside the live decode's isProcessing window, after its text was emitted, so the next
+   * live decode cannot interleave with it; `planFocusDetection` skips it whenever it could end after the earliest moment
+   * that next decode could start. Shipping transformers.js (v2) only: other engines keep per-take decoder state.
+   * The decoded text leaves only as `{ focusDetectionText }`, which no transcript, history, save or coaching path reads.
+   */
+  private async runFocusDetectionPass(piece: Float32Array, mainDecodeMs: number): Promise<void> {
+    const previous = this.focusDetectPrevPiece;
+    const previousVoiced = this.focusDetectPrevVoiced;
+    this.focusDetectPrevPiece = piece;
+    this.focusDetectPrevVoiced = tailIsVoiced(piece);
+    if (this.engineType !== 'transformers-js' || !this.onTranscriptUpdate || this.isStopping) return;
+    const plan = planFocusDetection({ previousSamples: previous?.length ?? null, previousVoiced, pieceSamples: piece.length, mainDecodeMs });
+    if (!plan.run) {
+      if (plan.reason === 'would_delay_live_decode') {
+        this.focusDetectStats.skipped += 1;
+        this.focusDetectStats.skippedWouldDelay += 1;
+        this.publishFocusDetectStats();
+        pushPrivateTimeline('focus_detect_skipped', { serviceId: this.serviceId, runId: this.instanceId, reason: plan.reason,
+          predictedMs: Math.round(plan.predictedMs ?? 0), budgetMs: Math.round(plan.budgetMs ?? 0) });
+      }
+      return;
+    }
+    const joined = concatenateFloat32Arrays([previous!, piece]);
+    this.focusDetectStats.runs += 1;
+    this.publishFocusDetectStats();
+    const startedAtMs = performance.now();
+    const result = await this.privateSTT.transcribe(joined, { final: false });
+    pushPrivateTimeline('focus_detect_done', { serviceId: this.serviceId, runId: this.instanceId, ok: result.isOk,
+      ms: Math.round(performance.now() - startedAtMs), predictedMs: Math.round(plan.predictedMs), budgetMs: Math.round(plan.budgetMs) });
+    if (this.status !== 'transcribing' || this.isStopping || !result.isOk) return;
+    const text = (result.data || '').trim();
+    if (text) this.onTranscriptUpdate?.({ transcript: { focusDetectionText: text } });
+  }
+
+  private publishFocusDetectStats(): void {
+    if (typeof window !== 'undefined') window.__PRIVATE_FOCUS_DETECT__ = { ...this.focusDetectStats };
+  }
+
   private liveIncompleteMark(): { liveTextIncomplete?: true } {
     return this.liveTextIncomplete ? { liveTextIncomplete: true } : {};
   }
