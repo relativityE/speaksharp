@@ -117,7 +117,10 @@ Deno.test('hyphenated metric phrasing is kept verbatim (handoff repro), alongsid
 Deno.test('CONTROL: real omission claims are still blocked, including next to hyphenated metric advice', () => {
   for (const next of ['You missed the measurement point.', 'You missed the two-week pilot.',
     'You skipped the pilot; next time name the missed-deadline measures.', 'The skipped-step was your pilot point.',
-    'You missed-the mark on the pilot.', 'You skipped-over the launch date.']) {
+    'You missed-the mark on the pilot.', 'You skipped-over the launch date.',
+    // Same-clause mix, passive and fragment forms next to a valid metric phrase (review of #2035).
+    'You missed the pilot, so name the missed-deadline measures.', 'The pilot was skipped; name the missed-deadline measures.',
+    'The missed-deadline measures were skipped.', 'Missed the pilot entirely, so name the missed-deadline measures.']) {
     const guarded = guardFocusOmission({ what_worked: WELL, what_to_try_next: next }, J3B_METRIC_POINTS);
     assertEquals({ next, replaced: guarded.replaced }, { next, replaced: ['what_to_try_next'] });
   }
