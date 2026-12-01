@@ -151,8 +151,15 @@ function clauseOmissionForm(rawClause: string, labelsKnown: boolean, names: (t: 
         subjects.push(i > 0 && /\b(?:and|but|or|yet|then)\s*$/i.test(own) ? subjects[i - 1] : own);
     });
     const isClaim = (p: RegExpMatchArray) => !/^(?:mentioned|covered|said|addressed|included)$/i.test(p[4]) || /n'?t|\bnot\b|\bnever\b/i.test(`${p[2]} ${p[3]}`);
-    const passiveVerbClaims = raw.some(isClaim);
-    const passiveAboutPoint = raw.some((p, i) => isClaim(p) && (/\bpoints?\b/i.test(subjects[i]) || names(subjects[i])));
+    // A coordinated predicate that shares the auxiliary and subject ("The launch date was covered in the opening and skipped
+    // in the summary", "… but never mentioned again"; review of #2035 at 32acea5c) is judged with that subject.
+    const elliptic = raw.map((p, i) => {
+        const tail = clause.slice((p.index ?? 0) + p[0].length, raw[i + 1]?.index ?? clause.length);
+        const m = /^[^;:]*?\b(?:and|but|or|yet|then)\s+((?:never|not)\s+)?(missed|skipped|forgotten|omitted|overlooked|left\s+out|unmentioned|mentioned|covered|said|addressed|included)\b/i.exec(tail);
+        return m !== null && (m[1] !== undefined || !/^(?:mentioned|covered|said|addressed|included)$/i.test(m[2]));
+    });
+    const passiveVerbClaims = raw.some((p, i) => isClaim(p) || elliptic[i]);
+    const passiveAboutPoint = raw.some((p, i) => (isClaim(p) || elliptic[i]) && (/\bpoints?\b/i.test(subjects[i]) || names(subjects[i])));
     const claim = SPEAKER_CLAIM.test(clause) || FRAGMENT_CLAIM.test(clause) || OBJECT_POINT_CLAIM.test(clause) || passiveAboutPoint;
     if (claim) return NEGATOR.test(clause) ? 'ambiguous' : 'past_claim';
     if (passiveVerbClaims && !labelsKnown) return 'unknown_point';

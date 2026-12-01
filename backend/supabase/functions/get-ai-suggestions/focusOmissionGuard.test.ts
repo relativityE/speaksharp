@@ -165,7 +165,10 @@ Deno.test('MUST BLOCK: adverb normalization never drops a chosen point name; aux
     ['The Calendly demo was skipped.', 'Use Calendly'], ['You opened strongly but have omitted the launch date.', 'Launch date'],
     ['You opened strongly and had skipped the launch date.', 'Launch date'],
     // Review of #2035 at 9ff518ba: the whole "… is missing" subject is checked for the named point.
-    ['The launch date in the introduction is missing.', 'Launch date']] as const) {
+    ['The launch date in the introduction is missing.', 'Launch date'],
+    // Review of #2035 at 32acea5c: a coordinated passive predicate that shares the auxiliary and subject.
+    ['The launch date was covered in the opening and skipped in the summary.', 'Launch date'],
+    ['The launch date was covered in the opening but never mentioned again.', 'Launch date']] as const) {
     const points: FocusGuardPoint[] = [{ label, verdict: 'detected' }, { label: 'Pricing tiers', verdict: 'not_detected' }];
     const guarded = guardFocusOmission({ what_worked: WELL, what_to_try_next: next }, points);
     assertEquals({ next, replaced: guarded.replaced }, { next, replaced: ['what_to_try_next'] });
