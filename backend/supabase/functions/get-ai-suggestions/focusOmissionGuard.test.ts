@@ -113,7 +113,8 @@ Deno.test('MUST PASS: advice and metric phrasing in any spelling, including both
     // Review of #2035 at 02a57415 (Codex): a metric modifier before a later point reference is not an omission verb's object.
     'Next time, measure missed deadlines for each point.', 'Count skipped handoffs at every point in the pilot.',
     // Review of #2035 at 578d9335: adverbs in a coordinated positive claim stay advice.
-    'You opened strongly and clearly named the missed-deadline measures.', 'You paused well and then measured missed deadlines.']) {
+    'You opened strongly and clearly named the missed-deadline measures.', 'You paused well and then measured missed deadlines.',
+    'You opened strongly, and the team should count missed deadlines.', 'You named the pilot, and clearly stated the missed-deadline measures.']) {
     const guarded = guardFocusOmission({ what_worked: WELL, what_to_try_next: next }, J3B_METRIC_POINTS);
     assertEquals({ next, replaced: guarded.replaced, kept: guarded.suggestions.what_to_try_next }, { next, replaced: [], kept: next });
   }
@@ -136,6 +137,8 @@ Deno.test('MUST BLOCK: claims about what the speaker did — active, coordinated
     'The pilot and its timeline were skipped.', 'The board was covered and the pilot was skipped.',
     // Review of #2035 at 578d9335: adverbs before a coordinated predicate; singular copula before 'missing'.
     'You opened strongly and completely omitted the pilot.', 'You opened strongly and also missed the pilot.', 'Your presentation is missing the pilot.', 'Your talk was still missing the pilot.',
+    // Review of #2035 at e21bb765: a comma before the coordinating conjunction.
+    'You opened strongly, and omitted the pilot.', 'Your talk opened strongly, and then skipped the pilot.',
   ]) {
     const guarded = guardFocusOmission({ what_worked: WELL, what_to_try_next: next }, J3B_METRIC_POINTS);
     assertEquals({ next, replaced: guarded.replaced }, { next, replaced: ['what_to_try_next'] });
