@@ -104,7 +104,7 @@ const appendTranscriptSegment = (base: string, segment: string): string => {
   return [baseWords.join(' '), segmentWords.slice(overlap).join(' ')].filter(Boolean).join(' ').trim();
 };
 
-const mergeFinalTranscriptUpdate = (currentTranscript: string, nextFinal: string): string => {
+export const mergeFinalTranscriptUpdate = (currentTranscript: string, nextFinal: string): string => {
   const currentText = currentTranscript.trim();
   const nextText = nextFinal.trim();
   if (!currentText) return nextText;
@@ -122,6 +122,17 @@ const mergeFinalTranscriptUpdate = (currentTranscript: string, nextFinal: string
   }
 
   return appendTranscriptSegment(currentText, nextText);
+};
+
+/**
+ * The transcript Stop saves: the engine's own transcript, unless the visible one (what the service has shown) is longer.
+ * Streaming providers can expose useful live text as partial turns until the final turn arrives, so Stop/save must keep
+ * that visible transcript instead of treating a missing provider final as an empty session.
+ */
+export const selectStopTranscript = (visibleTranscript: string, strategyTranscript: string): string => {
+  const visible = visibleTranscript.trim();
+  const strategy = strategyTranscript.trim();
+  return visible.length > strategy.length ? visible : strategy || visible;
 };
 
 /**
@@ -1338,13 +1349,8 @@ export default class TranscriptionService {
         await this.strategy.stop();
         this.detachMicFramePump();
         const strategyTranscript = (await this.strategy.getTranscript()).trim();
-        // Streaming providers can expose useful live text as partial turns until
-        // the final turn arrives. Stop/save must preserve that visible transcript
-        // instead of treating a missing provider final as an empty session.
         const visibleTranscript = (this.currentTranscript || this.partialTranscript).trim();
-        transcript = visibleTranscript.length > strategyTranscript.length
-          ? visibleTranscript
-          : strategyTranscript || visibleTranscript;
+        transcript = selectStopTranscript(visibleTranscript, strategyTranscript);
         // #891 data-integrity (FLAG-ONLY): preserve the saved transcript. We previously collapsed
         // repetition loops here for "saved-transcript integrity", but a hallucinated loop cannot be
         // reliably distinguished from genuine repeated speech, so we keep the raw authoritative text

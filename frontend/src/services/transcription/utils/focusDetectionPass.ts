@@ -76,3 +76,21 @@ export interface FocusDetectionStats {
 export function emptyFocusDetectionStats(): FocusDetectionStats {
   return { runs: 0, skipped: 0, skippedWouldDelay: 0, overruns: 0, skippedAfterOverrun: 0 };
 }
+
+/**
+ * J3.b continued-piece join. `previous` and `next` are two consecutive live pieces of one take. Returns the sentence
+ * spoken across the cut between them, for the live Focus check only, or null when the cut is a real sentence break.
+ * It joins only when `previous` ends on exactly one full stop (not "?", "!" or an ellipsis) and `next` starts in lower
+ * case: Whisper is prompted with the text so far and starts a piece that continues the sentence in lower case, so
+ * "pilot the board." + "with one team" reads "pilot the board with one team". A piece that starts with a capital is a
+ * new sentence and stays separate. Only the last sentence of `previous` and the first of `next` are joined.
+ */
+export function joinContinuedPieces(previous: string, next: string): string | null {
+  const prev = previous.trim();
+  const nxt = next.trim();
+  const end = /(?<![.!?])\.["')\]]*$/.exec(prev);
+  if (!end || !/^["'([]*[a-z]/.test(nxt)) return null;
+  const lastSentence = (prev.slice(0, end.index).split(/(?<=[.!?])\s+/).pop() ?? '').trim();
+  const firstSentence = (nxt.split(/(?<=[.!?])\s+/)[0] ?? '').trim();
+  return lastSentence && firstSentence ? `${lastSentence} ${firstSentence}` : null;
+}

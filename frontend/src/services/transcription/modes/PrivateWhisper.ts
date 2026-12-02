@@ -46,7 +46,8 @@ import { TranscriptionError } from '../errors';
 import { MicStream } from '../utils/types';
 import { MicReadinessGate } from '../utils/micReadiness';
 import { shouldWaitForLiveDecodeEndpoint } from '../utils/liveDecodeEndpoint';
-import { emptyFocusDetectionStats, planFocusDetection, tailIsVoiced, type FocusDetectionStats } from '../utils/focusDetectionPass';
+import { wordSafeCutIndex } from '../utils/wordSafeCut';
+import { emptyFocusDetectionStats, joinContinuedPieces, planFocusDetection, tailIsVoiced, type FocusDetectionStats } from '../utils/focusDetectionPass';
 import { publishTelemetry } from '../../telemetry/sessionTelemetryBus';
 import { isShadowMetricsEngineEnabled } from '../../telemetry/shadowMetricsEngine';
 import { concatenateFloat32Arrays } from '../utils/AudioProcessor';
@@ -788,6 +789,16 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
   // carried into the next decode clears it (`settleFocusDetectChain`), so the pass never joins pieces with a gap.
   private focusDetectPrevPiece: Float32Array | null = null;
   private focusDetectPrevVoiced: boolean = false;
+  // J3.b continued-piece join (marker only): the text of the last committed live piece, kept on the same terms as
+  // `focusDetectPrevPiece`. Reset in start(); never read by any transcript, history, save or coaching path.
+  private focusJoinPrevText: string | null = null;
+  /** Whether the previous Focus piece's audio ended mid-speech (a word-safe cut or a voiced tail): the only boundary a join may cross. */
+  private focusJoinPrevEndedMidSpeech: boolean = false;
+  /**
+   * Samples at the head of the live buffer carried by a word-safe cut: words already spoken that no decode has heard yet.
+   * 0 when the buffer holds no carry.
+   */
+  private wordSafeCarrySamples: number = 0;
   private focusDetectStats: FocusDetectionStats = emptyFocusDetectionStats();
   // Circuit breaker: set for the rest of the take once a pass overruns its budget (an overrun delays the next live decode).
   private focusDetectTripped: boolean = false;
@@ -1161,6 +1172,8 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
     this.liveTextIncomplete = false;
     this.focusDetectPrevPiece = null;
     this.focusDetectPrevVoiced = false;
+    this.focusJoinPrevText = null;
+    this.focusJoinPrevEndedMidSpeech = false;
     this.focusDetectTripped = false;
     this.focusDetectStats = emptyFocusDetectionStats();
     this.publishFocusDetectStats();
@@ -1484,14 +1497,44 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
     // took it. Any other outcome settles the pass's chain in `finally`.
     let focusPiece: Float32Array | null = null;
     let focusPieceCapped = false;
+    let focusPieceEndedMidSpeech = false;
     let focusPieceTaken = false;
 
     try {
       // Concatenate all chunks using shared utility
       const liveAudio = inheritPcmConcat(concatenateFloat32Arrays(this.audioChunks), this.audioChunks, 'live-concat');
-      const concatenated = this.retryAudioBuffer
+      let concatenated = this.retryAudioBuffer
         ? inheritPcmConcat(concatenateFloat32Arrays([this.retryAudioBuffer, liveAudio]), [this.retryAudioBuffer, liveAudio], 'retry-concat')
         : liveAudio;
+      // J3.b word-safe cut at Stop's forced decode. A carry is audio cut off the end of a live piece: on the uncut path it
+      // was decoded inside that piece and never met Stop's forced-tail guards. So the guards judge only the audio that
+      // arrived after the carry, exactly as they judged a tail before. When they would drop that audio (under 2 s, or low
+      // energy), only the carry is decoded; otherwise the whole buffer is, as before. The hallucination guard still applies.
+      let forcedCarryOnly = false;
+      // A live decode led by a carry holds words already spoken. The live silence and tiny-fragment gates judged them as
+      // part of a voiced piece on the uncut path, so they don't drop them here; the hallucination guard still applies.
+      const liveCarrySamples = !force && !this.retryAudioBuffer && this.currentTranscript.trim() ? this.wordSafeCarrySamples : 0;
+      const carrySamples = force && !this.retryAudioBuffer && this.currentTranscript.trim() ? this.wordSafeCarrySamples : 0;
+      if (carrySamples > 0 && carrySamples <= liveAudio.length) {
+        const freshSamples = liveAudio.length - carrySamples;
+        const freshTailDropped = freshSamples < FORCE_FINAL_MIN_SAMPLES
+          || summarizeAudioEnergy(liveAudio.subarray(carrySamples)).rms < SESSION_PAUSE.SILENCE_RMS_THRESHOLD * 3;
+        if (freshTailDropped) {
+          forcedCarryOnly = true;
+          concatenated = inheritPcmSlice(liveAudio, liveAudio.slice(0, carrySamples), 0, 'live-cap');
+          if (freshSamples > 0) {
+            pushPrivateTimeline('force_tail_drop', {
+              serviceId: this.serviceId,
+              runId: this.instanceId,
+              samples: freshSamples,
+              durationSec: Number(samplesToSeconds(freshSamples, PRIVATE_STT_SAMPLE_RATE).toFixed(3)),
+              forceFinalMinSamples: FORCE_FINAL_MIN_SAMPLES,
+              forceFinalMinSeconds: PRIV_STT.FORCE_FINAL_MIN_SECONDS,
+              keptWordSafeCarrySamples: carrySamples,
+            });
+          }
+        }
+      }
       if (
         !force &&
         this.currentTranscript.trim() &&
@@ -1537,7 +1580,8 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
       if (
         force &&
         this.currentTranscript.trim().length > 0 &&
-        concatenated.length < FORCE_FINAL_MIN_SAMPLES
+        concatenated.length < FORCE_FINAL_MIN_SAMPLES &&
+        !forcedCarryOnly
       ) {
         pushPrivateTimeline('force_tail_drop', {
           serviceId: this.serviceId,
@@ -1622,7 +1666,7 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
         return;
       }
 
-      if (!force && (isBufferSilent || isLowEnergyPauseTail) && !isFirstChunk) {
+      if (!force && (isBufferSilent || isLowEnergyPauseTail) && !isFirstChunk && liveCarrySamples === 0) {
         pushPrivateTimeline('silence_gate_drop', {
           serviceId: this.serviceId,
           runId: this.instanceId,
@@ -1649,7 +1693,7 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
         return;
       }
 
-      if (force && hasTranscript && (isBufferSilent || isLowEnergyPauseTail || isPostTranscriptLowEnergy)) {
+      if (force && hasTranscript && !forcedCarryOnly && (isBufferSilent || isLowEnergyPauseTail || isPostTranscriptLowEnergy)) {
         pushPrivateTimeline('force_low_energy_tail_drop', {
           serviceId: this.serviceId,
           runId: this.instanceId,
@@ -1680,16 +1724,46 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
         logger.info({ sId: this.serviceId, rId: this.instanceId, samples: concatenated.length, expectedDurationSec }, '[PrivateWhisper] 🎤 Processing chunk');
       }
 
-      const processedAudio = force ? concatenated : this.capLiveDecodeWindow(concatenated);
+      const coldStartWindow = this.isColdStartBacklogActive();
+      let processedAudio = force ? concatenated : this.capLiveDecodeWindow(concatenated);
+      // J3.b word-safe cut (Focus Points takes only): a warm live piece that ends on voiced audio is cut at the gap between
+      // words near its end, and the rest is kept for the next live decode (see utils/wordSafeCut.ts). Open Mic and Stop's
+      // final decode are never cut.
+      // Both slices carry the existing 'live-cap' PCM lineage label: like the other live caps, they trim the live decode window.
+      let wordSafeCarry: Float32Array | null = null;
+      if (this.focusDetectEnabled && !force && !coldStartWindow && this.currentTranscript.trim() && !this.retryAudioBuffer && processedAudio.length === concatenated.length) {
+        const cut = wordSafeCutIndex(processedAudio, MIN_TRANSCRIPTION_SAMPLES);
+        if (cut !== null) {
+          wordSafeCarry = inheritPcmSlice(processedAudio, processedAudio.slice(cut), cut, 'live-cap');
+          processedAudio = inheritPcmSlice(processedAudio, processedAudio.slice(0, cut), 0, 'live-cap');
+          pushPrivateTimeline('live_decode_word_safe_cut', {
+            serviceId: this.serviceId,
+            runId: this.instanceId,
+            inputSamples: concatenated.length,
+            decodedSamples: processedAudio.length,
+            carriedSamples: wordSafeCarry.length,
+          });
+        }
+      }
       if (!force) {
         focusPiece = processedAudio;
-        focusPieceCapped = processedAudio.length !== concatenated.length;
+        // Capped means audio was dropped. A word-safe cut drops nothing: its carry leads the next live decode, so the
+        // piece still follows the previous one and is followed by the next, and the marker pass may still join them.
+        focusPieceCapped = processedAudio.length + (wordSafeCarry?.length ?? 0) !== concatenated.length;
+        // Speech went on past this piece's end only when it was cut word-safe or its tail is still voiced.
+        focusPieceEndedMidSpeech = wordSafeCarry !== null || tailIsVoiced(processedAudio);
       }
 
       // Atomically capture and clear live frames in the same synchronous tick.
       // New frames that arrive while inference is running will be appended to a
       // fresh buffer by the mic listener and processed on a later interval.
       this.clearAudioBuffer();
+      if (wordSafeCarry) {
+        // The audio after a word-safe cut leads the next live decode, ahead of any frame that arrives meanwhile.
+        this.audioChunks.push(wordSafeCarry);
+        this.bufferedSampleCount = wordSafeCarry.length;
+        this.wordSafeCarrySamples = wordSafeCarry.length;
+      }
 
       // Perform transcription using the PrivateSTT facade
       if (isPrivateTranscriptTraceEnabled()) {
@@ -1766,11 +1840,16 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
       if (isNonSpeechMetadataOnlyTranscript(newText)) {
         if (this.currentTranscript.trim()) {
           this.clearRetryAudioBuffer();
-          this.clearSpeechStartState();
+          // A word-safe carry is audio this decode never heard: it leads the next live decode. Closing the speech gate
+          // now would let the next speech start replace the live buffer and lose the carried words, so the gate stays
+          // open until that decode has run. The carry is cleared with the live buffer, so this holds for one decode.
+          const keptWordSafeCarrySamples = this.wordSafeCarrySamples;
+          if (keptWordSafeCarrySamples === 0) this.clearSpeechStartState();
           pushPrivateTimeline('metadata_tail_drop', {
             serviceId: this.serviceId,
             runId: this.instanceId,
             preview: redactTranscript(newText),
+            keptWordSafeCarrySamples,
           });
           logger.info({
             sId: this.serviceId,
@@ -1975,7 +2054,7 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
         }
       }
 
-      if (force && this.currentTranscript.trim() && isTinyForcedTailTranscript(newText)) {
+      if (force && !forcedCarryOnly && this.currentTranscript.trim() && isTinyForcedTailTranscript(newText)) {
         this.clearRetryAudioBuffer();
         this.clearSpeechStartState();
         pushPrivateTimeline('tiny_force_tail_drop', {
@@ -2010,7 +2089,16 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
         return;
       }
 
-      if (!force && this.currentTranscript.trim() && isTinyTranscriptFragment(newText)) {
+      if (!force && liveCarrySamples > 0 && isUnsafePrivateTranscriptCandidate(newText)) {
+        pushPrivateTimeline('unsafe_word_safe_carry_drop', {
+          serviceId: this.serviceId,
+          runId: this.instanceId,
+          preview: redactTranscript(newText),
+        });
+        return;
+      }
+
+      if (!force && liveCarrySamples === 0 && this.currentTranscript.trim() && isTinyTranscriptFragment(newText)) {
         pushPrivateTimeline('tiny_post_transcript_fragment_drop', {
           serviceId: this.serviceId,
           runId: this.instanceId,
@@ -2093,6 +2181,7 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
           this.onTranscriptUpdate({ transcript: { final: textToEmit, ...this.liveIncompleteMark() } });
           if (!force) {
             focusPieceTaken = true;
+            this.emitContinuedPieceJoin(textToEmit, !focusPieceCapped, focusPieceEndedMidSpeech);
             await this.runFocusDetectionPass(processedAudio, mainDecodeMs, !focusPieceCapped);
           }
         }
@@ -2325,6 +2414,7 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
   private clearAudioBuffer(): void {
     this.audioChunks.length = 0;
     this.bufferedSampleCount = 0;
+    this.wordSafeCarrySamples = 0;
   }
 
   private clearRetryAudioBuffer(): void {
@@ -2418,6 +2508,29 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
   }
 
   /**
+   * J3.b continued-piece join, for the live Focus check only. Whisper ends every live piece with a full stop, even when
+   * the speaker is mid-sentence, and the live Focus check reads sentence by sentence, so a point spoken across a cut is
+   * split in two and can't match until Stop. When the next piece starts in lower case (Whisper, prompted with the text so
+   * far, reads it as the rest of that sentence), the sentence across the cut goes out as a `focusDetectionText`. The
+   * visible transcript keeps every mark as decoded, a new sentence that starts with a capital is never joined, and it
+   * costs no decode. Lower case alone is never enough: the join crosses only a boundary where the speaker was still
+   * talking (the previous piece was cut word-safe or ended on voiced audio), so a real sentence break after a pause is
+   * never joined, however Whisper capitalized it. Open Mic takes never join. A gap in the audio (a capped window or
+   * dropped audio) breaks the chain.
+   */
+  private emitContinuedPieceJoin(text: string, complete: boolean, endedMidSpeech: boolean): void {
+    if (!this.focusDetectEnabled) return;
+    const previous = complete && this.focusJoinPrevEndedMidSpeech ? this.focusJoinPrevText : null;
+    this.focusJoinPrevText = complete ? text : null;
+    this.focusJoinPrevEndedMidSpeech = complete && endedMidSpeech;
+    if (previous === null || !this.onTranscriptUpdate || this.isStopping) return;
+    const joined = joinContinuedPieces(previous, text);
+    if (!joined) return;
+    pushPrivateTimeline('focus_join_emitted', { serviceId: this.serviceId, runId: this.instanceId, length: joined.length });
+    this.onTranscriptUpdate({ transcript: { focusDetectionText: joined } });
+  }
+
+  /**
    * A live decode consumed `piece` but its text was not emitted (dropped, retained for retry, failed or ignored). The
    * previous piece still joins the next decode only if this piece's audio was carried forward whole: the retry buffer
    * now holds all of it, so the next decode's input begins exactly where the previous piece ended.
@@ -2430,6 +2543,8 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
   private breakFocusDetectChain(): void {
     this.focusDetectPrevPiece = null;
     this.focusDetectPrevVoiced = false;
+    this.focusJoinPrevText = null;
+    this.focusJoinPrevEndedMidSpeech = false;
   }
 
   private publishFocusDetectStats(): void {
