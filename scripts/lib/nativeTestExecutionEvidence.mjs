@@ -652,9 +652,9 @@ export function matchApprovedSelection(bytes,selections) {
   return parsed&&typeof parsed==='object'&&parsed.selection===pair?{id:pair,sha256}:null;
 }
 const coachingTurnkeyProfiles=coachingClaudeProfiles.map(item=>({id:item.id,selections:INCUMBENT_COACHING_SELECTIONS,files:{...item.files,
-    'backend/supabase/functions/get-ai-suggestions/index.ts':'fdc9e8f94daf4dc1c55af5b2897d9bf6d88252850be60824cf98f84f9e18299a',
+    'backend/supabase/functions/get-ai-suggestions/index.ts':'905758084f870a7c9cb5ebd590bff12ba5fa9ae54024b76c68d7798a00d5d168',
     'backend/supabase/functions/get-ai-suggestions/modelReadback.ts':'9378cdceda42a72f21a320cfe54cf217704ffa842ea2769e493eb331cfdf49a1',
-    [coachingTest]:'611288fd2f485653e2780025a1a09865f777012276141983f3d768261aa36ed8',
+    [coachingTest]:'08f153f83e0797808cc5b6b2755cc9ef92e1b4d125894093ec37802a29a513f1',
     'backend/supabase/functions/get-ai-suggestions/providers/registry.ts':'1c04c46950ac91069ab1f12feb8760f94595c18472114b067a6c45bc860f6f32',
     'backend/supabase/functions/get-ai-suggestions/providers/approvedSelections.ts':'32226a9cb05a724d49c4af322081a7018d918224d68b5f2d94fdab1975ce496a',
 }}));
@@ -666,11 +666,37 @@ export function nativeDenoPolicy(file) {
     write:'denied',run:'denied',prompt:'denied',warmupEnvironment:'denied',
     ...(billing?{profile:BILLING_DENO_PROFILE.id,config:BILLING_DENO_PROFILE.config,lock:BILLING_DENO_PROFILE.lock}:{})};
 }
+const ALL_COACHING_PROFILES=()=>[...coachingProfiles,...coachingEfficacyProfiles,...coachingBackoffProfiles,...coachingNeverBlocksProfiles,...coachingTimeoutFallbackProfiles,...coachingFocusOmissionGuardProfiles,...coachingOneRequestProofProfiles,...coachingRecheckProfiles,...coachingAdapterProfiles,...coachingEvidenceProfiles,...coachingClaudeProfiles,...coachingTurnkeyProfiles];
+/**
+ * The trusted qualification registry for the coaching selection line: the pair these exact selection-file bytes were
+ * approved for at qualification, or null. Release-evidence checkers bind their expected model to this (turn-key).
+ */
+export function approvedCoachingSelection(bytes) {
+  for(const profile of ALL_COACHING_PROFILES()) {
+    const matched=profile.selections?matchApprovedSelection(bytes,profile.selections):null;
+    if(matched)return matched;
+  }
+  return null;
+}
+/**
+ * Turn-key (coordinator finding 2): the model an answer must name is the APPROVED selection line's model, resolved through the
+ * trusted default-branch qualification registry (`approvedCoachingSelection`). The line is read as inert bytes from the
+ * candidate; anything but exact approved bytes for a Gemini pair is refused, so a swap or revert needs no edit here.
+ */
+export function selectedGeminiModel(selectionBytes, approveSelection=approvedCoachingSelection) {
+  if (!Buffer.isBuffer(selectionBytes)) throw new Error('the candidate coaching selection line is required');
+  const matched = approveSelection(selectionBytes);
+  if (!matched) throw new Error('the candidate coaching selection is not an approved coaching selection');
+  const [provider, model, ...rest] = String(matched.id).split(':');
+  if (provider !== 'google_gemini' || !model || rest.length) throw new Error(`${matched.id} is not a Gemini selection`);
+  return { id: matched.id, sha256: matched.sha256, model };
+}
+
 export function validateSyntheticSource(root,file) {
   if(file!==coachingTest)return null;
   // The selection the admitting profile matched (coordinator review of 20dc1ef6): carried into the receipt, never re-read afterwards.
   let selection=null;
-  const profile=[...coachingProfiles,...coachingEfficacyProfiles,...coachingBackoffProfiles,...coachingNeverBlocksProfiles,...coachingTimeoutFallbackProfiles,...coachingFocusOmissionGuardProfiles,...coachingOneRequestProofProfiles,...coachingRecheckProfiles,...coachingAdapterProfiles,...coachingEvidenceProfiles,...coachingClaudeProfiles,...coachingTurnkeyProfiles].find(candidate=>{
+  const profile=ALL_COACHING_PROFILES().find(candidate=>{
     try{
       if(!Object.entries(candidate.files).every(([entry,digest])=>hash(fs.readFileSync(regular(root,entry)))===digest))return false;
       const matched=candidate.selections?matchApprovedSelection(fs.readFileSync(regular(root,COACHING_SELECTION_FILE)),candidate.selections):null;
