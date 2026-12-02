@@ -935,6 +935,346 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
         vi.useRealTimers();
     });
 
+    describe('J3.b overlap marker pass', () => {
+        const SR = PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ;
+        const batch = () => new Float32Array(Math.round(PRIV_STT.LIVE_ENDPOINT_BATCH_SECONDS * SR)).fill(0.5);
+        type Upd = { partial?: string; final?: string; focusDetectionText?: string };
+        const updates = () => (mockCallbacks.onTranscriptUpdate as ReturnType<typeof vi.fn>).mock.calls.map((c) => (c[0] as { transcript: Upd }).transcript);
+        const stats = () => (window as unknown as { __PRIVATE_FOCUS_DETECT__?: { runs: number; skipped: number; skippedWouldDelay: number; overruns: number; skippedAfterOverrun: number } }).__PRIVATE_FOCUS_DETECT__;
+        let frame: ((f: Float32Array) => void) | undefined;
+        let nowSpy: { mockRestore: () => void } | undefined;
+        const begin = async (decodeMs: number, engineType?: string, focusTake = true) => {
+            vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
+            const base = Date.now();
+            nowSpy = vi.spyOn(performance, 'now').mockImplementation(() => Date.now() - base);
+            (mockCallbacks.onTranscriptUpdate as ReturnType<typeof vi.fn>).mockClear();
+            const texts = ['after that we will pilot the board with water', 'team before anyone else uses it', 'pilot the board with one team before anyone else uses it'];
+            mocks.transcribe.mockImplementation(async () => {
+                if (decodeMs > 0) await new Promise((r) => setTimeout(r, decodeMs));
+                return Result.ok(texts.shift() ?? 'later words');
+            });
+            await privateWhisper.init();
+            if (engineType) (privateWhisper as unknown as { engineType: string }).engineType = engineType;
+            const mic: MicStream = { state: 'ready', sampleRate: SR, onFrame: vi.fn((cb: (f: Float32Array) => void) => { frame = cb; return () => { }; }),
+                offFrame: vi.fn(), stop: vi.fn(), close: vi.fn(), _mediaStream: new MediaStream() };
+            privateWhisper.setFocusDetection(focusTake);
+            await privateWhisper.start(mic);
+            (privateWhisper as unknown as { currentTranscript: string }).currentTranscript = 'existing committed words';
+        };
+        const finish = async () => { const stopped = privateWhisper.stop(); await vi.advanceTimersByTimeAsync(10_000); await stopped; nowSpy?.mockRestore(); vi.useRealTimers(); };
+
+        it('after a cut inside speech, re-decodes the last two pieces once and sends that text apart from the transcript', async () => {
+            await begin(0);
+            const a = batch(); const b = batch();
+            frame?.(a); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+            frame?.(b); await vi.advanceTimersByTimeAsync(1000);
+            expect(mocks.transcribe).toHaveBeenCalledTimes(3);
+            const det = mocks.transcribe.mock.calls[2][0] as Float32Array;
+            expect(det.length).toBe(a.length + b.length);
+            expect(mocks.transcribe.mock.calls[2][1]).toEqual({ final: false });
+            const live = updates();
+            expect(live.filter((u) => u.final).map((u) => u.final)).toEqual(['after that we will pilot the board with water', 'team before anyone else uses it']);
+            expect(live.filter((u) => u.focusDetectionText !== undefined)).toEqual([{ focusDetectionText: 'pilot the board with one team before anyone else uses it' }]);
+            expect(live.some((u) => (u.final ?? '').includes('one team') || (u.partial ?? '').includes('one team'))).toBe(false);
+            expect(stats()).toEqual({ runs: 1, skipped: 0, skippedWouldDelay: 0, overruns: 0, skippedAfterOverrun: 0 });
+            await finish();
+        });
+
+        it('Open Mic take (no Focus points): the same cut inside speech runs no marker decode and sends no detection text', async () => {
+            await begin(0, undefined, false);
+            const a = batch(); const b = batch();
+            frame?.(a); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+            frame?.(b); await vi.advanceTimersByTimeAsync(1000);
+            // Only the two live decodes: no third, joined decode.
+            expect(mocks.transcribe).toHaveBeenCalledTimes(2);
+            const live = updates();
+            expect(live.filter((u) => u.final).map((u) => u.final)).toEqual(['after that we will pilot the board with water', 'team before anyone else uses it']);
+            expect(live.some((u) => u.focusDetectionText !== undefined)).toBe(false);
+            expect(stats()).toEqual({ runs: 0, skipped: 0, skippedWouldDelay: 0, overruns: 0, skippedAfterOverrun: 0 });
+            // The setting is per take: the next take on the same engine, as a Focus Points take, runs the pass again.
+            await finish();
+            mocks.transcribe.mockClear();
+            await begin(0, undefined, true);
+            frame?.(batch()); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+            frame?.(batch()); await vi.advanceTimersByTimeAsync(1000);
+            expect(mocks.transcribe).toHaveBeenCalledTimes(3);
+            expect(stats()?.runs).toBe(1);
+            await finish();
+        });
+
+        it('yields on a slow device: a decode that could still be running when the next live decode is due is skipped and counted', async () => {
+            await begin(1500);
+            frame?.(batch()); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS + 1500);
+            frame?.(batch()); await vi.advanceTimersByTimeAsync(1000 + 1500);
+            expect(mocks.transcribe).toHaveBeenCalledTimes(2);
+            expect(updates().some((u) => u.focusDetectionText !== undefined)).toBe(false);
+            expect(stats()).toEqual({ runs: 0, skipped: 1, skippedWouldDelay: 1, overruns: 0, skippedAfterOverrun: 0 });
+            await finish();
+        });
+
+        it('does nothing after a cut in quiet audio', async () => {
+            await begin(0);
+            const quietEnd = batch(); quietEnd.fill(0, quietEnd.length - Math.round(0.2 * SR));
+            frame?.(quietEnd); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+            frame?.(batch()); await vi.advanceTimersByTimeAsync(1000);
+            expect(mocks.transcribe).toHaveBeenCalledTimes(2);
+            expect(stats()).toEqual({ runs: 0, skipped: 0, skippedWouldDelay: 0, overruns: 0, skippedAfterOverrun: 0 });
+            await finish();
+        });
+
+        // Each call answers from `script` in order; `ms(audio)` is its cost on the fake clock. Records each call's start.
+        const scripted = (script: string[], ms: (audio: Float32Array) => number) => {
+            const calls: { atMs: number; samples: number; final: boolean }[] = [];
+            mocks.transcribe.mockImplementation(async (audio: Float32Array, opts?: { final?: boolean }) => {
+                calls.push({ atMs: performance.now(), samples: audio.length, final: opts?.final === true });
+                const cost = ms(audio);
+                if (cost > 0) await new Promise((r) => setTimeout(r, cost));
+                return Result.ok(script.shift() ?? 'later words');
+            });
+            return calls;
+        };
+
+        it('never joins pieces across a gap: a tiny fragment dropped between two pieces clears the previous piece', async () => {
+            await begin(0);
+            const calls = scripted(['after that we will pilot the board with water', 'uh', 'team before anyone else uses it', 'SHOULD NOT DECODE'], () => 0);
+            const n = batch().length;
+            frame?.(batch()); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+            frame?.(batch()); await vi.advanceTimersByTimeAsync(1000);
+            frame?.(batch()); await vi.advanceTimersByTimeAsync(1000);
+            expect(calls.map((c) => c.samples)).toEqual([n, n, n]);
+            expect(updates().some((u) => u.focusDetectionText !== undefined)).toBe(false);
+            expect(stats()).toEqual({ runs: 0, skipped: 0, skippedWouldDelay: 0, overruns: 0, skippedAfterOverrun: 0 });
+            await finish();
+        });
+
+        it('control: a piece retained whole for retry keeps the join contiguous, so the pass decodes all three pieces', async () => {
+            await begin(0);
+            const calls = scripted(['after that we will pilot the board with water', '', 'team before anyone else uses it', 'pilot the board with one team before anyone else uses it'], () => 0);
+            const n = batch().length;
+            frame?.(batch()); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+            frame?.(batch()); await vi.advanceTimersByTimeAsync(1000);
+            frame?.(batch()); await vi.advanceTimersByTimeAsync(1000);
+            expect(calls.map((c) => c.samples)).toEqual([n, n, 2 * n, 3 * n]);
+            expect(updates().filter((u) => u.focusDetectionText !== undefined)).toEqual([{ focusDetectionText: 'pilot the board with one team before anyone else uses it' }]);
+            await finish();
+        });
+
+        it('circuit breaker: one pass that overruns its budget turns the pass off for the rest of the take, counted', async () => {
+            await begin(0);
+            const n = batch().length;
+            // Live decodes cost nothing, so the budget is the 1 s minimum fill; the one marker decode takes 1.5 s.
+            const calls = scripted([], (audio) => (audio.length > n ? 1500 : 0));
+            frame?.(batch()); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+            for (let k = 0; k < 3; k++) { frame?.(batch()); await vi.advanceTimersByTimeAsync(2500); }
+            expect(calls.filter((c) => c.samples > n)).toHaveLength(1);
+            expect(calls.filter((c) => c.samples === n)).toHaveLength(4);
+            expect(stats()).toEqual({ runs: 1, skipped: 2, skippedWouldDelay: 0, overruns: 1, skippedAfterOverrun: 2 });
+            await finish();
+        });
+
+        it('a new take re-arms the pass after an overrun', async () => {
+            await begin(0);
+            const n = batch().length;
+            scripted([], (audio) => (audio.length > n ? 1500 : 0));
+            frame?.(batch()); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+            frame?.(batch()); await vi.advanceTimersByTimeAsync(2500);
+            expect(stats()?.overruns).toBe(1);
+            await finish();
+            await begin(0);
+            const calls = scripted([], () => 0);
+            frame?.(batch()); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+            frame?.(batch()); await vi.advanceTimersByTimeAsync(1000);
+            expect(calls.filter((c) => c.samples > n)).toHaveLength(1);
+            expect(stats()).toEqual({ runs: 1, skipped: 0, skippedWouldDelay: 0, overruns: 0, skippedAfterOverrun: 0 });
+            await finish();
+        });
+
+        it('Stop during a marker decode: no live or marker decode starts after Stop, and the final decode waits at most that one pass', async () => {
+            await begin(0);
+            const n = batch().length;
+            const markerMs = 400;
+            const calls = scripted(['after that we will pilot the board with water', 'team before anyone else uses it', 'pilot the board with one team before anyone else uses it', 'final words'],
+                (audio) => (audio.length === 2 * n ? markerMs : 0));
+            frame?.(batch()); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+            frame?.(batch());
+            for (let i = 0; i < 40 && !calls.some((c) => c.samples === 2 * n && !c.final); i++) await vi.advanceTimersByTimeAsync(25);
+            const marker = calls.find((c) => c.samples === 2 * n && !c.final);
+            expect(marker).toBeDefined();
+            frame?.(batch());
+            const stopAtMs = performance.now();
+            const callsBeforeStop = calls.length;
+            const stopped = privateWhisper.stop();
+            await vi.advanceTimersByTimeAsync(10_000);
+            await stopped;
+            const afterStop = calls.slice(callsBeforeStop);
+            expect(afterStop.every((c) => c.final)).toBe(true);
+            const finalCall = afterStop.find((c) => c.final);
+            expect(finalCall).toBeDefined();
+            // Bound: the in-flight marker decode ends by marker start + its cost, never later than the plan budget (1 s here).
+            expect(finalCall!.atMs - stopAtMs).toBeLessThanOrEqual(markerMs);
+            expect(finalCall!.atMs).toBeGreaterThanOrEqual(marker!.atMs + markerMs);
+            expect(updates().some((u) => u.focusDetectionText !== undefined)).toBe(false);
+            nowSpy?.mockRestore(); vi.useRealTimers();
+        });
+
+        it('Stop to final transcript: an overrunning marker decode in flight adds only its remaining time, and the final decode never overlaps it', async () => {
+            await begin(0);
+            const n = batch().length;
+            const markerMs = 1500; // over its 1 s budget: the worst case the circuit breaker allows once per take
+            const finalMs = 300;
+            const calls = scripted(['after that we will pilot the board with water', 'team before anyone else uses it', 'pilot the board with one team before anyone else uses it', 'final words'],
+                (audio) => (audio.length === 2 * n ? markerMs : audio.length > 2 * n ? finalMs : 0));
+            const finalAt: number[] = [];
+            (mockCallbacks.onTranscriptUpdate as ReturnType<typeof vi.fn>).mockImplementation((u: { transcript: { replacesRollingTranscript?: boolean } }) => {
+                if (u.transcript.replacesRollingTranscript) finalAt.push(performance.now());
+            });
+            frame?.(batch()); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+            frame?.(batch());
+            for (let i = 0; i < 40 && !calls.some((c) => c.samples === 2 * n); i++) await vi.advanceTimersByTimeAsync(25);
+            const marker = calls.find((c) => c.samples === 2 * n)!;
+            await vi.advanceTimersByTimeAsync(20); // Stop lands just after the marker decode started: the worst moment
+            frame?.(batch());
+            const stopAtMs = performance.now();
+            const stopped = privateWhisper.stop();
+            await vi.advanceTimersByTimeAsync(10_000);
+            await stopped;
+            const finalCall = calls.find((c) => c.final)!;
+            expect(finalCall.atMs).toBeGreaterThanOrEqual(marker.atMs + markerMs); // no overlap on the shared engine
+            expect(finalAt).toHaveLength(1);
+            const stopToFinalMs = finalAt[0] - stopAtMs;
+            const markerRemainingMs = marker.atMs + markerMs - stopAtMs;
+            // Everything Stop waits for: the rest of the one marker decode, then the final decode itself (+ the 10 ms drain poll).
+            expect(stopToFinalMs).toBeLessThanOrEqual(markerRemainingMs + finalMs + 10);
+            expect(stopToFinalMs).toBeGreaterThanOrEqual(markerRemainingMs + finalMs);
+            nowSpy?.mockRestore(); vi.useRealTimers();
+        });
+
+        it('Stop then Retry while a marker decode overruns past the Stop drain cap: nothing of the old take reaches the new one', async () => {
+            await begin(0);
+            const n = batch().length;
+            const markerMs = 8000; // past the 5 s drain cap, so Stop finalizes and Retry starts while it still runs
+            const liveMs = 200;
+            const finalMs = 300;
+            const stopDrainCapMs = 5000; // PrivateWhisper's STOP_INFLIGHT_DRAIN_CAP_MS
+            type Call = { atMs: number; endMs: number; samples: number; final: boolean; heldSlot: boolean };
+            const calls: Call[] = [];
+            let markers = 0;
+            mocks.transcribe.mockImplementation(async (audio: Float32Array, opts?: { final?: boolean }) => {
+                const call: Call = { atMs: performance.now(), endMs: 0, samples: audio.length, final: opts?.final === true, heldSlot: false };
+                calls.push(call);
+                const marker = !call.final && audio.length === 2 * n;
+                const nth = marker ? ++markers : 0;
+                const cost = call.final ? finalMs : marker ? (nth === 1 ? markerMs : 0) : liveMs;
+                await new Promise((r) => setTimeout(r, cost));
+                call.endMs = performance.now();
+                // The decode slot must still be held by whoever issued this decode when it returns.
+                call.heldSlot = (privateWhisper as unknown as { isProcessing: boolean }).isProcessing;
+                return Result.ok(call.final ? 'final words' : marker ? (nth === 1 ? 'OLD TAKE pilot the board with one team' : 'pilot the board with one team before anyone else uses it') : 'live words');
+            });
+            const finals: string[] = [];
+            (mockCallbacks.onTranscriptUpdate as ReturnType<typeof vi.fn>).mockImplementation((u: { transcript: { final?: string; replacesRollingTranscript?: boolean } }) => {
+                if (u.transcript.replacesRollingTranscript) finals.push(u.transcript.final ?? '');
+            });
+            // Take A: two voiced pieces, so the marker decode starts; Stop lands just after it.
+            frame?.(batch()); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS + liveMs);
+            frame?.(batch());
+            for (let i = 0; i < 80 && markers === 0; i++) await vi.advanceTimersByTimeAsync(25);
+            const oldMarker = calls.find((c) => !c.final && c.samples === 2 * n)!;
+            expect(oldMarker).toBeDefined();
+            await vi.advanceTimersByTimeAsync(20);
+            frame?.(batch());
+            const stopped = privateWhisper.stop();
+            await vi.advanceTimersByTimeAsync(stopDrainCapMs + finalMs + 100);
+            await stopped;
+            // Take A's final transcript was emitted, from a final decode that started while the marker decode still ran.
+            expect(finals).toEqual(['final words']);
+            const finalCall = calls.find((c) => c.final)!;
+            expect(finalCall.atMs).toBeLessThan(oldMarker.atMs + markerMs);
+            // Retry: take B starts on the same instance while take A's marker decode is still in flight.
+            const retryAtMs = performance.now();
+            expect(retryAtMs).toBeLessThan(oldMarker.atMs + markerMs);
+            await privateWhisper.start({ state: 'ready', sampleRate: SR, onFrame: vi.fn((cb: (f: Float32Array) => void) => { frame = cb; return () => { }; }),
+                offFrame: vi.fn(), stop: vi.fn(), close: vi.fn(), _mediaStream: new MediaStream() } as MicStream);
+            (privateWhisper as unknown as { currentTranscript: string }).currentTranscript = 'existing committed words';
+            frame?.(batch());
+            for (let t = 0; t < 4000; t += PRIV_STT.PROCESSING_INTERVAL_MS) await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+            frame?.(batch()); await vi.advanceTimersByTimeAsync(2500);
+            // Take A's marker text never reached take B; take B's own marker pass ran (its breaker was not tripped by A).
+            expect(updates().filter((u) => u.focusDetectionText !== undefined)).toEqual([{ focusDetectionText: 'pilot the board with one team before anyone else uses it' }]);
+            expect(stats()).toEqual({ runs: 1, skipped: 0, skippedWouldDelay: 0, overruns: 0, skippedAfterOverrun: 0 });
+            const oldMarkerEndMs = oldMarker.atMs + markerMs;
+            const takeB = calls.filter((c) => !c.final && c.atMs >= retryAtMs);
+            // No take B decode started while take A's decode held the slot, and no two live or marker decodes ever overlapped.
+            expect(takeB.length).toBeGreaterThanOrEqual(3);
+            expect(takeB.every((c) => c.atMs >= oldMarkerEndMs)).toBe(true);
+            const live = calls.filter((c) => !c.final).sort((a, b) => a.atMs - b.atMs);
+            for (let i = 1; i < live.length; i++) expect(live[i].atMs).toBeGreaterThanOrEqual(live[i - 1].endMs);
+            // Take A's cleanup never released a decode take B had in flight.
+            expect(calls.filter((c) => !c.final).every((c) => c.heldSlot)).toBe(true);
+            await finish();
+        });
+
+        it('control: Stop then Retry while a main live decode is stuck past the Stop drain cap: its text never reaches the new take', async () => {
+            await begin(0);
+            const decodeMs = 8000; // a live decode stuck past the 5 s drain cap
+            const finalMs = 300;
+            const stopDrainCapMs = 5000; // PrivateWhisper's STOP_INFLIGHT_DRAIN_CAP_MS
+            type Call = { atMs: number; endMs: number; final: boolean; heldSlot: boolean };
+            const calls: Call[] = [];
+            mocks.transcribe.mockImplementation(async (_audio: Float32Array, opts?: { final?: boolean }) => {
+                const call: Call = { atMs: performance.now(), endMs: 0, final: opts?.final === true, heldSlot: false };
+                calls.push(call);
+                const first = calls.length === 1;
+                await new Promise((r) => setTimeout(r, call.final ? finalMs : first ? decodeMs : 200));
+                call.endMs = performance.now();
+                call.heldSlot = (privateWhisper as unknown as { isProcessing: boolean }).isProcessing;
+                return Result.ok(call.final ? 'final words' : first ? 'OLD TAKE live words' : 'new take words');
+            });
+            let inRetry = false;
+            const afterRetry: { final?: string; partial?: string; focusDetectionText?: string }[] = [];
+            const finals: string[] = [];
+            (mockCallbacks.onTranscriptUpdate as ReturnType<typeof vi.fn>).mockImplementation((u: { transcript: { final?: string; partial?: string; focusDetectionText?: string; replacesRollingTranscript?: boolean } }) => {
+                if (u.transcript.replacesRollingTranscript) finals.push(u.transcript.final ?? '');
+                if (inRetry) afterRetry.push(u.transcript);
+            });
+            frame?.(batch());
+            for (let i = 0; i < 80 && calls.length === 0; i++) await vi.advanceTimersByTimeAsync(25);
+            const stuck = calls[0];
+            expect(stuck).toBeDefined();
+            await vi.advanceTimersByTimeAsync(20);
+            frame?.(batch());
+            const stopped = privateWhisper.stop();
+            await vi.advanceTimersByTimeAsync(stopDrainCapMs + finalMs + 100);
+            await stopped;
+            expect(finals).toEqual(['final words']);
+            // Retry: take B starts while take A's live decode is still running.
+            expect(performance.now()).toBeLessThan(stuck.atMs + decodeMs);
+            inRetry = true;
+            await privateWhisper.start({ state: 'ready', sampleRate: SR, onFrame: vi.fn((cb: (f: Float32Array) => void) => { frame = cb; return () => { }; }),
+                offFrame: vi.fn(), stop: vi.fn(), close: vi.fn(), _mediaStream: new MediaStream() } as MicStream);
+            frame?.(batch());
+            for (let t = 0; t < 5000; t += PRIV_STT.PROCESSING_INTERVAL_MS) await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+            const said = afterRetry.map((u) => `${u.final ?? ''} ${u.partial ?? ''} ${u.focusDetectionText ?? ''}`).join(' | ');
+            expect(said).not.toContain('OLD TAKE');
+            expect((privateWhisper as unknown as { currentTranscript: string }).currentTranscript).not.toContain('OLD TAKE');
+            // Take B still transcribes once the stuck decode has returned (its first text shows as provisional), one decode at a time.
+            expect(afterRetry.some((u) => (u.partial ?? u.final) === 'new take words')).toBe(true);
+            const live = calls.filter((c) => !c.final).sort((a, b) => a.atMs - b.atMs);
+            for (let i = 1; i < live.length; i++) expect(live[i].atMs).toBeGreaterThanOrEqual(live[i - 1].endMs);
+            expect(live.every((c) => c.heldSlot)).toBe(true);
+            await finish();
+        });
+
+        it('runs only on the shipping transformers.js engine', async () => {
+            await begin(0, 'transformers-js-v4');
+            frame?.(batch()); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+            frame?.(batch()); await vi.advanceTimersByTimeAsync(1000);
+            expect(mocks.transcribe).toHaveBeenCalledTimes(2);
+            expect(updates().some((u) => u.focusDetectionText !== undefined)).toBe(false);
+            await finish();
+        });
+    });
+
     it('J3.b: a capped live decode that yields no text still reports the gap during the take', async () => {
         vi.useFakeTimers();
         mocks.transcribe.mockResolvedValue(Result.ok(''));

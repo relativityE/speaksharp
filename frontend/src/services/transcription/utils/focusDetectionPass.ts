@@ -1,0 +1,78 @@
+import { PRIV_CLOUD_AUDIO, PRIV_STT } from '../sttConstants';
+
+/**
+ * J3.b overlap marker pass (marker only).
+ *
+ * A live decode cut that lands inside voiced speech can split a Focus point's words across two live pieces and garble
+ * the word at the cut ("one team" decoded as "water." + "team"). The committed transcript keeps that text, so the
+ * point is never marked live. The pass decodes the previous piece plus the current one once more, and the Focus rail
+ * runs its matcher on that text alone. The text is never shown, saved, scored, quoted or sent to coaching: only the
+ * latched marker uses it.
+ *
+ * The extra decode shares the one Whisper engine with the live transcript, so it must never delay a live decode.
+ * After a live decode ends, the next one can start once the fresh buffer (filled since that decode started) holds
+ * MIN_TRANSCRIPTION_SECONDS of audio with a quiet tail, and not before POST_TRANSCRIPT_PAINT_GRACE_MS after the emit.
+ * The pass runs only when its predicted cost ends before that earliest possible start. Otherwise it is skipped, and a
+ * skip is counted so a marker that then falls back to Stop is recorded, never silent.
+ */
+
+const SR = PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ;
+
+/** A cut "landed on voiced audio" when the piece's last 0.12 s is at or above the live endpoint's quiet threshold. */
+export const FOCUS_DETECT_TAIL_SECONDS = PRIV_STT.LIVE_ENDPOINT_QUIET_SECONDS;
+export const FOCUS_DETECT_VOICED_RMS = PRIV_STT.LIVE_ENDPOINT_QUIET_RMS;
+
+export function tailIsVoiced(piece: Float32Array): boolean {
+  const n = Math.min(piece.length, Math.round(SR * FOCUS_DETECT_TAIL_SECONDS));
+  if (n === 0) return false;
+  let squared = 0;
+  for (let i = piece.length - n; i < piece.length; i++) squared += piece[i] ** 2;
+  return Math.sqrt(squared / n) >= FOCUS_DETECT_VOICED_RMS;
+}
+
+/** Earliest the next live decode could start, in ms after the current live decode ended. */
+export function earliestNextLiveDecodeMs(mainDecodeMs: number): number {
+  const minFreshMs = PRIV_STT.MIN_TRANSCRIPTION_SECONDS * 1000;
+  return Math.max(minFreshMs - mainDecodeMs, PRIV_STT.POST_TRANSCRIPT_PAINT_GRACE_MS);
+}
+
+export type FocusDetectionPlan =
+  | { run: true; predictedMs: number; budgetMs: number }
+  | { run: false; reason: 'no_previous_piece' | 'previous_cut_quiet' | 'would_delay_live_decode'; predictedMs?: number; budgetMs?: number };
+
+/**
+ * Decide whether to run the pass after a live decode of `pieceSamples` that took `mainDecodeMs`. The cost is predicted
+ * from that decode, scaled by sqrt(length ratio): Whisper pads every window to 30 s, so cost grows well below linearly
+ * with audio length. `safety` widens the prediction (default 1.0; measured detection/main ratio was 1.1-1.3x against a
+ * predicted ~1.41x for equal pieces).
+ */
+export function planFocusDetection(input: {
+  previousSamples: number | null;
+  previousVoiced: boolean;
+  pieceSamples: number;
+  mainDecodeMs: number;
+  safety?: number;
+}): FocusDetectionPlan {
+  if (!input.previousSamples || input.pieceSamples <= 0) return { run: false, reason: 'no_previous_piece' };
+  if (!input.previousVoiced) return { run: false, reason: 'previous_cut_quiet' };
+  const ratio = (input.previousSamples + input.pieceSamples) / input.pieceSamples;
+  const predictedMs = Math.max(0, input.mainDecodeMs) * Math.sqrt(ratio) * (input.safety ?? 1);
+  const budgetMs = earliestNextLiveDecodeMs(Math.max(0, input.mainDecodeMs));
+  if (predictedMs > budgetMs) return { run: false, reason: 'would_delay_live_decode', predictedMs, budgetMs };
+  return { run: true, predictedMs, budgetMs };
+}
+
+/** Numbers only (never text). Read by the J3.b journey receipt to record "marker fell back to Stop". */
+export interface FocusDetectionStats {
+  runs: number;
+  /** Every pass not run although its pieces qualified: `skippedWouldDelay` + `skippedAfterOverrun`. */
+  skipped: number;
+  skippedWouldDelay: number;
+  /** Passes that took longer than their budget. The first one turns the pass off for the rest of the take. */
+  overruns: number;
+  skippedAfterOverrun: number;
+}
+
+export function emptyFocusDetectionStats(): FocusDetectionStats {
+  return { runs: 0, skipped: 0, skippedWouldDelay: 0, overruns: 0, skippedAfterOverrun: 0 };
+}

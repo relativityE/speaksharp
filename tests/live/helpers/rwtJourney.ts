@@ -129,7 +129,7 @@ const COACHING_PHRASE_TARGET_WORDS = 10;
 /** #1258 (Codex r4188372867): the target is ABOUT 8-10 words; a shorter phrase is not within it. */
 const COACHING_PHRASE_TARGET_MIN_WORDS = 8;
 
-export type FixtureKey = 'open_mic_tts' | 'focus_points_tts' | 'focus_points_partial_tts';
+export type FixtureKey = 'open_mic_tts' | 'focus_points_tts' | 'focus_points_partial_tts' | 'focus_points_partial_repeat_tts';
 
 const FIXTURE_DIR = fileURLToPath(new URL('../../fixtures/rwt/', import.meta.url));
 const MANIFEST = JSON.parse(readFileSync(path.join(FIXTURE_DIR, 'rwt-fixtures.manifest.json'), 'utf8')) as {

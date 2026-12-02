@@ -98,6 +98,9 @@ export interface SessionState {
      *  next take, a session reset and a new objective set clear it. The final transcript is unaffected. Absent means
      *  false. Written by the controller through setState, the same way as sessionSaved. */
     liveTextIncomplete?: boolean;
+    /** J3.b overlap marker pass: this take's re-decoded live pieces, read ONLY by the Focus rail's live matcher. Never
+     *  transcript text: not shown, saved, quoted, scored or sent to coaching. Cleared with the take, like liveTextIncomplete. */
+    focusDetectionTexts?: string[];
     fillerData: FillerCounts;
     elapsedTime: number;
     startTime: number | null;
@@ -333,6 +336,7 @@ const initialState: SessionState = {
         partial: '',
     },
     liveTextIncomplete: false,
+    focusDetectionTexts: [],
     fillerData: {},
     elapsedTime: 0,
     startTime: null,
@@ -551,6 +555,7 @@ export const useSessionStore = create<SessionStore>((set, get) => {
                 ...(resetVisibleSession ? {
                     transcript: { transcript: '', partial: '' },
                     liveTextIncomplete: false,
+                    focusDetectionTexts: [],
                     chunks: [],
                     fillerData: {},
                     elapsedTime: 0,
@@ -621,6 +626,7 @@ export const useSessionStore = create<SessionStore>((set, get) => {
             // The finished take and everything measured from it.
             transcript: { transcript: '', partial: '' },
             liveTextIncomplete: false,
+            focusDetectionTexts: [],
             chunks: [],
             fillerData: {},
             elapsedTime: 0,
