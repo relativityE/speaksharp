@@ -15,8 +15,11 @@ vi.unmock('../PrivateWhisper');
 import PrivateWhisper, { buildPrivateTimingSummary } from '../PrivateWhisper';
 import { collapseTranscriptRepetitionLoops } from '@/utils/repetitionRisk';
 import { Result } from '../types';
+import { deriveFocusCoverage } from '@/utils/focusCoverage';
 import { MicStream } from '../../utils/types';
 import { PRIV_CLOUD_AUDIO, PRIV_STT, PRIV_STT_DERIVED, SESSION_PAUSE } from '../../sttConstants';
+import { WORD_SAFE_SEARCH_SECONDS } from '../../utils/wordSafeCut';
+import { mergeFinalTranscriptUpdate, selectStopTranscript } from '../../TranscriptionService';
 
 // Global mocks to prevent resolution errors
 vi.mock('@xenova/transformers', () => ({}));
@@ -1272,6 +1275,398 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
             expect(mocks.transcribe).toHaveBeenCalledTimes(2);
             expect(updates().some((u) => u.focusDetectionText !== undefined)).toBe(false);
             await finish();
+        });
+
+        describe('word-safe cut', () => {
+            // A voiced piece with a short gap between two words ending `beforeEnd` seconds before its end.
+            const gapped = (beforeEnd = 0.25) => {
+                const a = batch();
+                a.fill(0, a.length - Math.round((beforeEnd + 0.08) * SR), a.length - Math.round(beforeEnd * SR));
+                return a;
+            };
+            const audioCalls = () => mocks.transcribe.mock.calls.map((c) => ({ audio: c[0] as Float32Array, final: (c[1] as { final?: boolean } | undefined)?.final === true }));
+
+            it('cuts a voiced piece at the gap between words and decodes the rest first in the next piece, nothing lost or repeated', async () => {
+                await begin(0);
+                scripted([], () => 0);
+                const a = gapped(); const b = batch();
+                frame?.(a); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+                frame?.(b); await vi.advanceTimersByTimeAsync(1000);
+                const live = audioCalls().filter((c) => !c.final);
+                const head = live[0].audio;
+                expect(head.length).toBeLessThan(a.length);
+                expect(a.length - head.length).toBeLessThanOrEqual(Math.round(WORD_SAFE_SEARCH_SECONDS * SR));
+                expect(a[head.length]).toBe(0); // the cut is inside the gap
+                expect(head).toEqual(a.slice(0, head.length));
+                // The next live decode starts with the carried audio, then the new piece, which has no gap and is decoded whole.
+                const next = live[1].audio;
+                expect(next).toEqual(Float32Array.from([...a.slice(head.length), ...b]));
+                expect(head.length + next.length).toBe(a.length + b.length);
+                await finish();
+            });
+
+            it('continuous speech with no pause is decoded whole every time: live text is never held back', async () => {
+                await begin(0);
+                scripted([], () => 0);
+                const n = batch().length;
+                for (let k = 0; k < 4; k++) { frame?.(batch()); await vi.advanceTimersByTimeAsync(k === 0 ? PRIV_STT.PROCESSING_INTERVAL_MS : 1000); }
+                // Marker decodes hold two pieces; every live decode holds one whole piece, never a cut one.
+                expect(audioCalls().filter((c) => !c.final && c.audio.length <= n).map((c) => c.audio.length)).toEqual([n, n, n, n]);
+                expect(updates().filter((u) => u.final !== undefined || u.partial !== undefined).length).toBeGreaterThanOrEqual(4);
+                await finish();
+            });
+
+            it('a piece that already ends quietly is decoded whole', async () => {
+                await begin(0);
+                scripted([], () => 0);
+                const quietEnd = batch(); quietEnd.fill(0, quietEnd.length - Math.round(0.2 * SR));
+                frame?.(quietEnd); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+                expect(audioCalls()[0].audio.length).toBe(quietEnd.length);
+                await finish();
+            });
+
+            it('Open Mic take: never cut, so every piece is decoded whole, and no marker decode runs', async () => {
+                await begin(0, undefined, false);
+                scripted([], () => 0);
+                const a = gapped(); const b = batch();
+                frame?.(a); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+                frame?.(b); await vi.advanceTimersByTimeAsync(1000);
+                const live = audioCalls().filter((c) => !c.final);
+                expect(live.map((c) => c.audio.length)).toEqual([a.length, b.length]);
+                expect(live[0].audio).toEqual(a);
+                expect(updates().some((u) => u.focusDetectionText !== undefined)).toBe(false);
+                await finish();
+            });
+
+            it('never cuts a piece retained for retry: the retried audio is decoded whole with the new audio', async () => {
+                await begin(0);
+                const calls = scripted(['', 'team before anyone else uses it'], () => 0);
+                const a = batch(); const b = gapped();
+                frame?.(a); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+                frame?.(b); await vi.advanceTimersByTimeAsync(1000);
+                expect(calls.filter((c) => !c.final).map((c) => c.samples)).toEqual([a.length, a.length + b.length]);
+                await finish();
+            });
+
+            it('Stop: the final decode takes the whole take, carried audio included, and is never cut', async () => {
+                await begin(0);
+                const finals: string[] = [];
+                (mockCallbacks.onTranscriptUpdate as ReturnType<typeof vi.fn>).mockImplementation((u: { transcript: { final?: string; replacesRollingTranscript?: boolean } }) => {
+                    if (u.transcript.replacesRollingTranscript) finals.push(u.transcript.final ?? '');
+                });
+                mocks.transcribe.mockImplementation(async (_audio: Float32Array, opts?: { final?: boolean }) => Result.ok(opts?.final ? 'final words' : 'live words'));
+                const a = gapped();
+                frame?.(a); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+                const head = audioCalls()[0].audio.length;
+                expect(head).toBeLessThan(a.length);
+                await finish();
+                const calls = audioCalls();
+                const finalCall = calls.find((c) => c.final);
+                expect(finalCall?.audio.length).toBe(a.length);
+                expect(finalCall?.audio).toEqual(a);
+                // No live decode after the first one was cut: Stop's forced pass never cuts.
+                expect(calls.filter((c) => !c.final).slice(1).every((c) => c.audio.length <= a.length - head)).toBe(true);
+                expect(finals).toEqual(['final words']);
+            });
+
+            it('Stop fallback (whole-take decode empty): the forced decode takes exactly the carried audio, so the saved text loses no word to the cut', async () => {
+                await begin(0, 'whisper-turbo');
+                const texts: string[] = [];
+                (mockCallbacks.onTranscriptUpdate as ReturnType<typeof vi.fn>).mockImplementation((u: { transcript: { final?: string } }) => {
+                    if (u.transcript.final) texts.push(u.transcript.final);
+                });
+                const a = gapped();
+                // The whole-take decode (all of `a`) comes back empty; every other decode returns its piece.
+                const words = ['after that we will pilot the board with one', 'team before anyone else'];
+                mocks.transcribe.mockImplementation(async (audio: Float32Array) => Result.ok(audio.length === a.length ? '' : words.shift() ?? ''));
+                frame?.(a); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+                const head = audioCalls()[0].audio.length;
+                expect(head).toBeLessThan(a.length);
+                // The carried tail is far below the 2 s a forced Stop tail otherwise needs.
+                expect(a.length - head).toBeLessThan(PRIV_STT_DERIVED.FORCE_FINAL_MIN_SAMPLES);
+                await finish();
+                const calls = audioCalls();
+                expect(calls.filter((c) => c.audio.length === a.length)).toHaveLength(1); // the whole-take decode, empty
+                const pieces = calls.filter((c) => c.audio.length !== a.length);
+                // The live head plus Stop's forced decode of the carried audio are the whole take, in order, once each.
+                expect(pieces).toHaveLength(2);
+                expect(pieces[1].audio).toEqual(a.slice(head));
+                expect(new Float32Array([...pieces[0].audio, ...pieces[1].audio])).toEqual(a);
+                // On this path the stop-time text is the live transcript with the forced tail appended: every carried word is in it.
+                expect(texts).toEqual(['after that we will pilot the board with one']);
+                const cutSaved = (privateWhisper as unknown as { currentTranscript: string }).currentTranscript;
+                expect(cutSaved).toBe('existing committed words after that we will pilot the board with one team before anyone else');
+
+                // Paired against #2039 (no cut): the same audio decoded whole live, the same empty whole-take decode at Stop.
+                // The saved text is word for word the same, so the cut adds no duplicate, invented or lost word.
+                mocks.transcribe.mockClear();
+                await begin(0, 'whisper-turbo', false);
+                let wholeCalls = 0;
+                mocks.transcribe.mockImplementation(async (audio: Float32Array) => Result.ok(audio.length === a.length && ++wholeCalls === 1 ? 'after that we will pilot the board with one team before anyone else' : ''));
+                frame?.(a); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+                expect(audioCalls()[0].audio.length).toBe(a.length); // not cut
+                await finish();
+                const uncutSaved = (privateWhisper as unknown as { currentTranscript: string }).currentTranscript;
+                expect(cutSaved).toBe(uncutSaved);
+                const saved = cutSaved.split(/\s+/);
+                expect(new Set(saved.slice(3)).size).toBe(saved.length - 3); // every spoken word once
+            });
+
+            it('Stop fallback control: the forced-tail guards still drop a hallucinated carried tail, and a short tail with no carry is still dropped', async () => {
+                await begin(0, 'whisper-turbo');
+                const texts: string[] = [];
+                (mockCallbacks.onTranscriptUpdate as ReturnType<typeof vi.fn>).mockImplementation((u: { transcript: { final?: string } }) => {
+                    if (u.transcript.final) texts.push(u.transcript.final);
+                });
+                const g = gapped();
+                let live = 0;
+                mocks.transcribe.mockImplementation(async (audio: Float32Array) => Result.ok(audio.length === g.length ? '' : (++live === 1 ? 'live piece 1' : 'Thank you.')));
+                frame?.(g); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+                await finish();
+                expect(texts).toEqual(['live piece 1']);
+                expect((privateWhisper as unknown as { currentTranscript: string }).currentTranscript).toBe('existing committed words live piece 1');
+
+                // No cut (the piece ends quietly), then a short voiced tail: dropped at Stop exactly as before.
+                mocks.transcribe.mockClear();
+                await begin(0, 'whisper-turbo');
+                const texts2: string[] = [];
+                (mockCallbacks.onTranscriptUpdate as ReturnType<typeof vi.fn>).mockImplementation((u: { transcript: { final?: string } }) => {
+                    if (u.transcript.final) texts2.push(u.transcript.final);
+                });
+                const quietEnd = batch(); quietEnd.fill(0, quietEnd.length - Math.round(0.2 * SR));
+                const tail = new Float32Array(Math.round(0.3 * SR)).fill(0.5);
+                const whole = quietEnd.length + tail.length;
+                live = 0;
+                mocks.transcribe.mockImplementation(async (audio: Float32Array) => Result.ok(audio.length === whole ? '' : `live piece ${++live}`));
+                frame?.(quietEnd); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+                frame?.(tail);
+                await finish();
+                // Only the live piece and the empty whole-take decode ran: the short tail was dropped, as before.
+                expect(audioCalls().map((c) => c.audio.length).sort((x, y) => x - y)).toEqual([quietEnd.length, whole]);
+                expect(texts2).toEqual(['live piece 1']);
+                expect((privateWhisper as unknown as { currentTranscript: string }).currentTranscript).toBe('existing committed words live piece 1');
+            });
+
+            // What TranscriptionService.stopTranscription saves: the visible text it built from the finals it was sent, or the
+            // engine's own transcript when that is longer.
+            const serviceStopResult = async (sentFinals: string[]) => selectStopTranscript(
+                sentFinals.reduce((visible, f) => mergeFinalTranscriptUpdate(visible, f), 'existing committed words'),
+                await privateWhisper.getTranscript());
+
+            it('Stop fallback, one-word carry: the forced decode of the carry returns bare "one", and the saved result keeps it once', async () => {
+                await begin(0, 'whisper-turbo');
+                const sent: string[] = [];
+                (mockCallbacks.onTranscriptUpdate as ReturnType<typeof vi.fn>).mockImplementation((u: { transcript: { final?: string } }) => {
+                    if (u.transcript.final) sent.push(u.transcript.final);
+                });
+                const a = gapped();
+                const words = ['after that we will pilot the board with', 'one'];
+                mocks.transcribe.mockImplementation(async (audio: Float32Array) => Result.ok(audio.length === a.length ? '' : words.shift() ?? ''));
+                frame?.(a); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+                const head = audioCalls()[0].audio.length;
+                await finish();
+                const forced = audioCalls().filter((c) => c.audio.length !== a.length)[1];
+                expect(forced.audio).toEqual(a.slice(head));
+                expect(await serviceStopResult(sent)).toBe('existing committed words after that we will pilot the board with one');
+            });
+
+            it('a one-word carry followed by a pause is kept live and saved; a hallucinated carry decode is still dropped', async () => {
+                // A soft voice, so the carry plus the pause after it reads as a low-energy pause tail to the live silence gate.
+                for (const [carryText, kept] of [['one', true], ['Thank you.', false]] as const) {
+                    mocks.transcribe.mockClear();
+                    await begin(0, 'whisper-turbo');
+                    const sent: string[] = [];
+                    (mockCallbacks.onTranscriptUpdate as ReturnType<typeof vi.fn>).mockImplementation((u: { transcript: { final?: string } }) => {
+                        if (u.transcript.final) sent.push(u.transcript.final);
+                    });
+                    const a = gapped().map((x) => x * 0.08);
+                    let wholeTake = true;
+                    const words = ['after that we will pilot the board with', carryText];
+                    mocks.transcribe.mockImplementation(async (_audio: Float32Array, opts?: { final?: boolean }) => { if (opts?.final && wholeTake) { wholeTake = false; return Result.ok(''); } return Result.ok(words.shift() ?? ''); });
+                    frame?.(a); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+                    const head = audioCalls()[0].audio.length;
+                    expect(head).toBeLessThan(a.length);
+                    for (let i = 0; i < 25; i++) { frame?.(new Float32Array(Math.round(0.1 * SR)).fill(0.001)); await vi.advanceTimersByTimeAsync(100); }
+                    // The carry was decoded live, led by its own audio, before Stop.
+                    const live = audioCalls().filter((c) => !c.final);
+                    expect(live).toHaveLength(2);
+                    expect(live[1].audio.slice(0, a.length - head)).toEqual(a.slice(head));
+                    await finish();
+                    expect(await serviceStopResult(sent)).toBe(`existing committed words after that we will pilot the board with${kept ? ' one' : ''}`);
+                }
+            });
+
+            it('a carry-led decode that returns only metadata keeps the carry: the next live decode starts with the carried audio', async () => {
+                await begin(0, 'whisper-turbo');
+                const sent: string[] = [];
+                (mockCallbacks.onTranscriptUpdate as ReturnType<typeof vi.fn>).mockImplementation((u: { transcript: { final?: string } }) => {
+                    if (u.transcript.final) sent.push(u.transcript.final);
+                });
+                const a = gapped();
+                const words = ['[Music]', 'one team before anyone else'];
+                let wholeTake = true;
+                mocks.transcribe.mockImplementation(async (_audio: Float32Array, opts?: { final?: boolean }) => { if (opts?.final && wholeTake) { wholeTake = false; return Result.ok(''); } return Result.ok(words.shift() ?? ''); });
+                frame?.(a); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+                const head = audioCalls()[0].audio.length;
+                expect(head).toBeLessThan(a.length); // cut word-safe: the rest is carried
+                // A short pause, then speech again: the speech start must not replace the buffer that holds the carry.
+                for (let i = 0; i < 5; i++) { frame?.(new Float32Array(Math.round(0.1 * SR)).fill(0.001)); await vi.advanceTimersByTimeAsync(100); }
+                frame?.(batch()); await vi.advanceTimersByTimeAsync(1000);
+                const live = audioCalls().filter((c) => !c.final);
+                expect(live.length).toBeGreaterThanOrEqual(2);
+                expect(live[1].audio.slice(0, a.length - head)).toEqual(a.slice(head));
+                expect(sent).toEqual(['one team before anyone else']);
+                await finish();
+            });
+
+            it('Stop fallback, carry then fresh speech: the guards judge only the fresh audio, as they judged a tail before', async () => {
+                // Fresh audio under 2 s after the carry: dropped as before, and only the carry is decoded.
+                await begin(0, 'whisper-turbo');
+                const sent: string[] = [];
+                (mockCallbacks.onTranscriptUpdate as ReturnType<typeof vi.fn>).mockImplementation((u: { transcript: { final?: string } }) => {
+                    if (u.transcript.final) sent.push(u.transcript.final);
+                });
+                const a = gapped();
+                const short = new Float32Array(Math.round(0.3 * SR)).fill(0.5);
+                const words = ['after that we will pilot the board with', 'one'];
+                mocks.transcribe.mockImplementation(async (audio: Float32Array) => Result.ok(audio.length === a.length + short.length ? '' : words.shift() ?? ''));
+                frame?.(a); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+                const head = audioCalls()[0].audio.length;
+                frame?.(short);
+                await finish();
+                const pieces = audioCalls().filter((c) => c.audio.length !== a.length + short.length);
+                expect(pieces).toHaveLength(2);
+                expect(pieces[1].audio).toEqual(a.slice(head)); // the carry alone: the fresh short tail was not decoded
+                expect(await serviceStopResult(sent)).toBe('existing committed words after that we will pilot the board with one');
+
+                // Quiet fresh audio of any length after the carry: dropped as a low-energy tail, as before.
+                mocks.transcribe.mockClear();
+                await begin(0, 'whisper-turbo');
+                const quiet = new Float32Array(Math.round(2.5 * SR)).fill(0.001);
+                const words2 = ['after that we will pilot the board with', 'one'];
+                let wholeTake = true; // Stop's first final decode is the whole-take decode: force it empty.
+                mocks.transcribe.mockImplementation(async (_audio: Float32Array, opts?: { final?: boolean }) => { if (opts?.final && wholeTake) { wholeTake = false; return Result.ok(''); } return Result.ok(words2.shift() ?? ''); });
+                frame?.(a); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+                frame?.(quiet);
+                await finish();
+                const pieces2 = audioCalls().filter((c, i) => i !== audioCalls().findIndex((d) => d.final));
+                expect(pieces2.map((c) => c.audio.length)).toEqual([head, a.length - head]);
+
+                // Fresh speech of 2 s or more after the carry: decoded together with the carry, as a tail that long was before.
+                mocks.transcribe.mockClear();
+                await begin(0, 'whisper-turbo');
+                const long = new Float32Array(Math.round(2.2 * SR)).fill(0.5);
+                const words3 = ['after that we will pilot the board with', 'one team before anyone else'];
+                wholeTake = true;
+                mocks.transcribe.mockImplementation(async (_audio: Float32Array, opts?: { final?: boolean }) => { if (opts?.final && wholeTake) { wholeTake = false; return Result.ok(''); } return Result.ok(words3.shift() ?? ''); });
+                frame?.(a); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+                frame?.(long);
+                await finish();
+                const pieces3 = audioCalls().filter((c, i) => i !== audioCalls().findIndex((d) => d.final));
+                expect(pieces3.map((c) => c.audio.length)).toEqual([head, a.length - head + long.length]);
+            });
+
+            it('the visible transcript keeps every mark as decoded; a sentence continued across the cut goes to the Focus check alone', async () => {
+                // A non-shipping engine runs no marker decode, so every decode here is a live decode. The join costs no decode.
+                await begin(0, 'whisper-turbo');
+                scripted(['after that we will pilot the board.', 'with one team before anyone else uses it.'], () => 0);
+                frame?.(gapped()); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+                frame?.(batch()); await vi.advanceTimersByTimeAsync(1000);
+                expect(updates().filter((u) => u.final !== undefined).map((u) => u.final)).toEqual(['after that we will pilot the board.', 'with one team before anyone else uses it.']);
+                expect(updates().filter((u) => u.focusDetectionText !== undefined)).toEqual([{ focusDetectionText: 'after that we will pilot the board with one team before anyone else uses it.' }]);
+                await finish();
+            });
+
+            it('negative control: two real sentences are never joined, and "?", "!" and abbreviations reach the transcript unchanged', async () => {
+                await begin(0, 'whisper-turbo');
+                scripted(['an owner and deadline to every task.', 'So teammates know who to contact.', 'Is it ready?', 'then we call Dr.', 'Smith runs the board.'], () => 0);
+                frame?.(gapped()); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+                for (let k = 0; k < 4; k++) { frame?.(gapped()); await vi.advanceTimersByTimeAsync(1000); }
+                expect(updates().filter((u) => u.final !== undefined).map((u) => u.final)).toEqual(['an owner and deadline to every task.', 'So teammates know who to contact.', 'Is it ready?', 'then we call Dr.', 'Smith runs the board.']);
+                // "task." + "So …" and "Dr." + "Smith …" start with a capital; "ready?" is not a full stop. None is joined.
+                expect(updates().some((u) => u.focusDetectionText !== undefined)).toBe(false);
+                // And a Focus point spoken across a real sentence break stays unmarked live.
+                expect(deriveFocusCoverage(['every task so teammates know'], updates().filter((u) => u.final).map((u) => u.final).join(' '), 0, undefined, false).rows[0].status).not.toBe('covered');
+                await finish();
+            });
+
+            it('negative control: a real sentence break after a pause is never joined, even in lower case; the same text across a word-safe cut is', async () => {
+                const pieces = ['name an owner for every task.', 'so teammates know who to ask.'];
+                const point = ['every task so teammates know'];
+                const quietEnd = () => { const q = batch(); q.fill(0, q.length - Math.round(0.2 * SR)); return q; };
+                await begin(0, 'whisper-turbo');
+                scripted([...pieces], () => 0);
+                frame?.(quietEnd()); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+                frame?.(batch()); await vi.advanceTimersByTimeAsync(1000);
+                expect(updates().filter((u) => u.final !== undefined).map((u) => u.final)).toEqual(pieces);
+                // The speaker paused before "so": a lower-case first word is not evidence of a continued sentence.
+                expect(updates().some((u) => u.focusDetectionText !== undefined)).toBe(false);
+                const liveTexts = updates().flatMap((u) => [u.final, u.focusDetectionText]).filter((t): t is string => !!t);
+                expect(liveTexts.some((t) => deriveFocusCoverage(point, t, 0, undefined, false).rows[0].status === 'covered')).toBe(false);
+                await finish();
+
+                // Control: the same words across a word-safe cut (speech went on) are one sentence, and are joined.
+                mocks.transcribe.mockClear();
+                await begin(0, 'whisper-turbo');
+                scripted([...pieces], () => 0);
+                frame?.(gapped()); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+                frame?.(batch()); await vi.advanceTimersByTimeAsync(1000);
+                expect(updates().filter((u) => u.focusDetectionText !== undefined)).toEqual([{ focusDetectionText: 'name an owner for every task so teammates know who to ask.' }]);
+                await finish();
+            });
+
+            it('Open Mic take: the same pieces send no Focus text and the transcript is unchanged', async () => {
+                await begin(0, 'whisper-turbo', false);
+                scripted(['after that we will pilot the board.', 'with one team before anyone else uses it.'], () => 0);
+                frame?.(gapped()); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+                frame?.(batch()); await vi.advanceTimersByTimeAsync(1000);
+                expect(updates().filter((u) => u.final !== undefined).map((u) => u.final)).toEqual(['after that we will pilot the board.', 'with one team before anyone else uses it.']);
+                expect(updates().some((u) => u.focusDetectionText !== undefined)).toBe(false);
+                await finish();
+            });
+
+            it('a word-safe cut drops no audio, so a voiced previous boundary is still repaired; a real dropped-audio cap still refuses the join', async () => {
+                await begin(0);
+                const calls = scripted(['after that we will pilot the board with water', 'team before anyone', 'pilot the board with one team before anyone'], () => 0);
+                const a = batch(); const b = gapped();
+                frame?.(a); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+                frame?.(b); await vi.advanceTimersByTimeAsync(1000);
+                const head = calls[1].samples;
+                expect(head).toBeLessThan(b.length); // the second piece was cut word-safe
+                expect(calls.map((c) => c.samples)).toEqual([a.length, head, a.length + head]);
+                expect(updates().filter((u) => u.focusDetectionText !== undefined)).toEqual([{ focusDetectionText: 'pilot the board with one team before anyone' }]);
+                expect(stats()?.runs).toBe(1);
+                await finish();
+
+                // Control: a window capped because the live buffer overran drops audio, so the pass does not join across it.
+                mocks.transcribe.mockClear();
+                await begin(0);
+                const capCalls = scripted(['after that we will pilot the board with water', 'team before anyone', 'SHOULD NOT DECODE'], () => 0);
+                frame?.(batch()); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+                frame?.(new Float32Array(PRIV_STT_DERIVED.LIVE_DECODE_CATCHUP_MAX_SAMPLES + PRIV_STT_DERIVED.MIN_TRANSCRIPTION_SAMPLES).fill(0.5));
+                await vi.advanceTimersByTimeAsync(1000);
+                expect(capCalls).toHaveLength(2);
+                expect(capCalls[1].samples).toBe(PRIV_STT_DERIVED.LIVE_DECODE_CATCHUP_MAX_SAMPLES);
+                expect(updates().some((u) => u.focusDetectionText !== undefined)).toBe(false);
+                expect(stats()?.runs).toBe(0);
+                await finish();
+            });
+
+            it('Stop → Retry: no carried audio crosses into the next take', async () => {
+                await begin(0);
+                scripted([], () => 0);
+                frame?.(gapped()); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+                expect((privateWhisper as unknown as { audioChunks: Float32Array[] }).audioChunks.length).toBeGreaterThan(0);
+                await finish();
+                mocks.transcribe.mockClear();
+                await begin(0);
+                expect((privateWhisper as unknown as { audioChunks: Float32Array[] }).audioChunks).toHaveLength(0);
+                scripted([], () => 0);
+                const b = batch();
+                frame?.(b); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+                expect(audioCalls()[0].audio).toEqual(b);
+                await finish();
+            });
         });
     });
 
