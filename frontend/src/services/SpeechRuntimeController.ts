@@ -4906,7 +4906,8 @@ export class SpeechRuntimeController {
                                 // Bind this take to the service already warmed and captured above. The
                                 // config default can differ from an internal comparison selection.
                                 // Missing metadata stays unattributed; never substitute the Whisper default.
-                                expectedModel: service.getMetadata?.()?.modelName?.trim() || null,
+                                // Turn-key: the declared (expected) model is intention; saved provenance stays runtime-only.
+                                expectedModel: (service.getDeclaredModel?.() ?? service.getMetadata?.()?.modelName)?.trim() || null,
                             },
                         });
                         if (reg?.error) logger.warn({ err: reg.error, recordingId }, '[controller] pre-recording attribution intent failed — session will be unattributed');

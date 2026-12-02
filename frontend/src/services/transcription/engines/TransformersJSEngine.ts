@@ -484,6 +484,7 @@ export class TransformersJSEngine extends STTEngine {
             this.pendingWorkerRequests.clear();
             this.activeLoadRequestId = null;
             this.runtimeEvidence = null;
+            this.loadedModel = null;
             return Result.err(e);
         }
     }
@@ -516,6 +517,7 @@ export class TransformersJSEngine extends STTEngine {
         this.restorePackageFetch?.(); this.restorePackageFetch = null;
         this.activeLoadRequestId = null;
         this.runtimeEvidence = null;
+        this.loadedModel = null;
         logger.info({ sId: this.serviceId, rId: this.runId, eId: this.instanceId }, '[TransformersJS] Destroying engine resources...');
         // App-developer review of 12552563: release the published main-thread pipeline, not only the reference to it. A failed dispose is
         // logged and never fails the teardown (the reference is gone either way).
@@ -699,6 +701,8 @@ export class TransformersJSEngine extends STTEngine {
                 // for cached loads; request ownership and single publication are mandatory.
                 if (response.id !== this.activeLoadRequestId ||
                     !this.pendingWorkerRequests.has(response.id) || this.runtimeEvidence !== null) return;
+            // The model key THIS load request's worker reported (owned, published once): saved provenance reads only this.
+            this.loadedModel = typeof response.model === 'string' && response.model.trim() ? response.model : null;
             this.runtimeEvidence = {
                 initSucceeded: true,
                 // The worker reports a legacy short key, not an introspected repository identity.
@@ -768,7 +772,7 @@ export class TransformersJSEngine extends STTEngine {
         this.pendingWorkerRequests.delete(response.id);
         if (response.id === this.activeLoadRequestId) {
             this.activeLoadRequestId = null;
-            if (response.type === 'error') this.runtimeEvidence = null;
+            if (response.type === 'error') { this.runtimeEvidence = null; this.loadedModel = null; }
         }
         clearTimeout(pending.timeoutId);
 
@@ -798,6 +802,8 @@ export class TransformersJSEngine extends STTEngine {
     private acquisitionReceipt: AcquisitionReceipt | null = null;
     private runtimeEvidence: PrivateRuntimeEvidence | null = null;
     public getRuntimeEvidence(): PrivateRuntimeEvidence | null { return this.runtimeEvidence; }
+    private loadedModel: string | null = null;
+    public getLoadedModel(): string | null { return this.loadedModel; }
     /** The attempt currently in flight. Retired the moment the load settles, so a late receipt has
      *  nothing to match against. */
     private activeAttempt: AcquisitionAttempt | null = null;
@@ -844,6 +850,7 @@ export class TransformersJSEngine extends STTEngine {
             this.pendingWorkerRequests.clear();
             this.activeLoadRequestId = null;
             this.runtimeEvidence = null;
+            this.loadedModel = null;
         };
 
         // Model-eval flag (OFF by default => production whisper-tiny.en, byte-identical).

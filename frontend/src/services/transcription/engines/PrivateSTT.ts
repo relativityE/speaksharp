@@ -313,8 +313,8 @@ export class PrivateSTT extends STTEngine implements IPrivateSTTEngine, ITranscr
      */
     private publishResolvedIdentity(): void {
         try {
-            const { candidateId, modelIdentity } = this.getMetadata();
-            recordResolvedEngine(candidateId ? { candidateId, modelIdentity } : null);
+            const meta = this.getMetadata();
+            recordResolvedEngine(meta?.candidateId ? { candidateId: meta.candidateId, modelIdentity: meta.modelIdentity } : null);
         } catch {
             // An unresolvable combination stays absent rather than becoming a guessed identity.
         }
@@ -341,10 +341,25 @@ export class PrivateSTT extends STTEngine implements IPrivateSTTEngine, ITranscr
         recordConsent(consentTermsFor(candidate), new Date().toISOString());
     }
 
+    /**
+     * The model this facade INTENDS to run, declared to attestation as the expected model before recording: the loaded model
+     * once the worker reported it, else the effective v2 selection. Intention only — never saved as provenance (turn-key).
+     */
+    public getDeclaredModel(): string | null {
+        return this.getMetadata()?.modelName ?? this.getDeclaredSelectionModel();
+    }
+
+    private getDeclaredSelectionModel(): string | null {
+        try {
+            const candidate = this.resolvedSelection(false).candidate;
+            return candidate.engine === 'transformers-js' ? candidate.execution.localModelId ?? null : null;
+        } catch { return null; }
+    }
+
     public getMetadata(): {
         engineVersion: string; modelName: string; deviceType: string;
         candidateId?: CandidateId; modelIdentity?: SessionModelIdentity;
-    } {
+    } | null {
         // AN EXPLICIT THREE-WAY. This was `isV4 ? 'private_v4' : 'private_v2'`, a two-value boolean over
         // what is now three engines — so every Moonshine session fell through the else and was persisted
         // as `private_v2` / `whisper-base.en`. The saved row named a model that had not run, which is
@@ -396,21 +411,28 @@ export class PrivateSTT extends STTEngine implements IPrivateSTTEngine, ITranscr
 
         // Moonshine's model name comes from the registry entry the arch resolved to, never from a
         // constant: a hardcoded name here is the same defect as `PRIV_STT_V4_DEFAULT_VARIANT` was.
+        // v2 (Whisper via transformers.js), the turn-key path: saved provenance is ONLY the model this facade's engine reported
+        // loading. No report → no metadata, so the save stores the model as unknown (NULL) and attribution stays unverified —
+        // never the selection (coordinator finding 3). A loaded model that is not the selected candidate is saved as what ran,
+        // without claiming the candidate's identity.
+        if (variant === 'private_v2') {
+            // The test-only mock engine has no worker to report a load; it stands in for "loaded the selection".
+            const loaded = this._engineType === 'transformers-js'
+                ? this.engine?.getLoadedModel?.() ?? null
+                : this._engineType === 'mock' ? this.getDeclaredSelectionModel() : null;
+            if (!loaded) return null;
+            if (modelIdentity && this.selection && this.selection.candidate.id === candidateId
+                && modelIdentity.configuredExecution?.localModelId === loaded) {
+                return { ...productModelMetadata(this.selection.candidate), candidateId, modelIdentity };
+            }
+            return { engineVersion: buildEngineVersion(variant, loaded), modelName: loaded, deviceType: 'browser' };
+        }
         if (modelIdentity && this.selection && this.selection.candidate.id === candidateId) {
             return { ...productModelMetadata(this.selection.candidate), candidateId, modelIdentity };
         }
-        // Before an engine has resolved (the pre-recording DECLARATION), the v2 model is the effective selection — what this
-        // facade will load — never a hard-wired Whisper default (turn-key, PO 2026-12-01). With no v2 selection it is unknown.
-        const declaredV2 = (() => {
-            try {
-                const candidate = this.resolvedSelection(false).candidate;
-                return candidate.engine === 'transformers-js' ? candidate.execution.localModelId ?? null : null;
-            } catch { return null; }
-        })();
         const model = isV4
             ? (resolvedVariant ?? PRIV_STT_V4_DEFAULT_VARIANT)
-            : (isMoonshine || isGranite || isParakeet) ? (modelIdentity?.configuredModel.id ?? 'unknown')
-                : (modelIdentity?.configuredExecution?.localModelId ?? declaredV2 ?? 'unknown');
+            : (modelIdentity?.configuredModel.id ?? 'unknown');
         return {
             engineVersion: buildEngineVersion(variant, model),
             modelName: model,

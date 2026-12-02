@@ -868,6 +868,11 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
     return this.privateSTT.getMetadata();
   }
 
+  /** The model declared to attestation as EXPECTED before recording (intention, never saved provenance). */
+  public getDeclaredModel(): string | null {
+    return this.privateSTT.getDeclaredModel?.() ?? null;
+  }
+
   /**
    * Diagnostics only: recompute + publish window.__PRIVATE_TIMING__ (Slice 1).
    * Always on (not trace-gated) so any proof can read it; never gates behavior.
@@ -1219,7 +1224,7 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
     // listener can never count frames into a successor capture. Ungated pages allocate nothing.
     // Diagnostic only: an identity lookup that throws must never stop a recording, so it degrades to null.
     let receiptCandidateId: string | null = null;
-    if (captureReceiptAllowed()) { try { receiptCandidateId = this.getMetadata().candidateId ?? null; } catch { receiptCandidateId = null; } }
+    if (captureReceiptAllowed()) { try { receiptCandidateId = this.getMetadata()?.candidateId ?? null; } catch { receiptCandidateId = null; } }
     const captureReceipt = captureReceiptAllowed() ? createCaptureReceipt({
       captureId: crypto.randomUUID(),
       candidateId: receiptCandidateId,
