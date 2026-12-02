@@ -1393,7 +1393,22 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
                 expect(new Float32Array([...pieces[0].audio, ...pieces[1].audio])).toEqual(a);
                 // On this path the stop-time text is the live transcript with the forced tail appended: every carried word is in it.
                 expect(texts).toEqual(['after that we will pilot the board with one']);
-                expect((privateWhisper as unknown as { currentTranscript: string }).currentTranscript).toBe('existing committed words after that we will pilot the board with one team before anyone else');
+                const cutSaved = (privateWhisper as unknown as { currentTranscript: string }).currentTranscript;
+                expect(cutSaved).toBe('existing committed words after that we will pilot the board with one team before anyone else');
+
+                // Paired against #2039 (no cut): the same audio decoded whole live, the same empty whole-take decode at Stop.
+                // The saved text is word for word the same, so the cut adds no duplicate, invented or lost word.
+                mocks.transcribe.mockClear();
+                await begin(0, 'whisper-turbo', false);
+                let wholeCalls = 0;
+                mocks.transcribe.mockImplementation(async (audio: Float32Array) => Result.ok(audio.length === a.length && ++wholeCalls === 1 ? 'after that we will pilot the board with one team before anyone else' : ''));
+                frame?.(a); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+                expect(audioCalls()[0].audio.length).toBe(a.length); // not cut
+                await finish();
+                const uncutSaved = (privateWhisper as unknown as { currentTranscript: string }).currentTranscript;
+                expect(cutSaved).toBe(uncutSaved);
+                const saved = cutSaved.split(/\s+/);
+                expect(new Set(saved.slice(3)).size).toBe(saved.length - 3); // every spoken word once
             });
 
             it('Stop fallback control: the forced-tail guards still drop a hallucinated carried tail, and a short tail with no carry is still dropped', async () => {
