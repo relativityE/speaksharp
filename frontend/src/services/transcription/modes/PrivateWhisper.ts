@@ -1840,11 +1840,16 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
       if (isNonSpeechMetadataOnlyTranscript(newText)) {
         if (this.currentTranscript.trim()) {
           this.clearRetryAudioBuffer();
-          this.clearSpeechStartState();
+          // A word-safe carry is audio this decode never heard: it leads the next live decode. Closing the speech gate
+          // now would let the next speech start replace the live buffer and lose the carried words, so the gate stays
+          // open until that decode has run. The carry is cleared with the live buffer, so this holds for one decode.
+          const keptWordSafeCarrySamples = this.wordSafeCarrySamples;
+          if (keptWordSafeCarrySamples === 0) this.clearSpeechStartState();
           pushPrivateTimeline('metadata_tail_drop', {
             serviceId: this.serviceId,
             runId: this.instanceId,
             preview: redactTranscript(newText),
+            keptWordSafeCarrySamples,
           });
           logger.info({
             sId: this.serviceId,

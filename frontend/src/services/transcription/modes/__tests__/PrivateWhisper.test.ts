@@ -1496,6 +1496,29 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
                 }
             });
 
+            it('a carry-led decode that returns only metadata keeps the carry: the next live decode starts with the carried audio', async () => {
+                await begin(0, 'whisper-turbo');
+                const sent: string[] = [];
+                (mockCallbacks.onTranscriptUpdate as ReturnType<typeof vi.fn>).mockImplementation((u: { transcript: { final?: string } }) => {
+                    if (u.transcript.final) sent.push(u.transcript.final);
+                });
+                const a = gapped();
+                const words = ['[Music]', 'one team before anyone else'];
+                let wholeTake = true;
+                mocks.transcribe.mockImplementation(async (_audio: Float32Array, opts?: { final?: boolean }) => { if (opts?.final && wholeTake) { wholeTake = false; return Result.ok(''); } return Result.ok(words.shift() ?? ''); });
+                frame?.(a); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+                const head = audioCalls()[0].audio.length;
+                expect(head).toBeLessThan(a.length); // cut word-safe: the rest is carried
+                // A short pause, then speech again: the speech start must not replace the buffer that holds the carry.
+                for (let i = 0; i < 5; i++) { frame?.(new Float32Array(Math.round(0.1 * SR)).fill(0.001)); await vi.advanceTimersByTimeAsync(100); }
+                frame?.(batch()); await vi.advanceTimersByTimeAsync(1000);
+                const live = audioCalls().filter((c) => !c.final);
+                expect(live.length).toBeGreaterThanOrEqual(2);
+                expect(live[1].audio.slice(0, a.length - head)).toEqual(a.slice(head));
+                expect(sent).toEqual(['one team before anyone else']);
+                await finish();
+            });
+
             it('Stop fallback, carry then fresh speech: the guards judge only the fresh audio, as they judged a tail before', async () => {
                 // Fresh audio under 2 s after the carry: dropped as before, and only the carry is decoded.
                 await begin(0, 'whisper-turbo');
