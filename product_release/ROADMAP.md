@@ -1,7 +1,7 @@
 **Status:** Authoritative for the bounded current work routing below; wider canonical reconciliation remains open under #1318.
 **Owner:** Product Owner (relativityE)
 **Last Reviewed:** 2026-10-28 — bounded source/component currency correction; independent review and qualification remain required.
-**Last Verified:** 2026-12-01 — source main `1948b92c` through #2035; production frontend and Edge both released at `1948b92c` (runs 46665815192 and 46664956093). Source and deployment are not launch acceptance.
+**Last Verified:** 2026-12-02. Served frontend and Edge are both `b1b6dca5`; source main is `9cddd380` (#2042 and #2039 merged, not released). Deployment is not launch acceptance.
 **Applies To:** RWT/Alpha, MVP/Beta sequencing and explicitly deferred SpeakSharp work.
 **Class:** Open gap / risk.
 **Authority:** The source for Now / Next / Later / Declined work and implementation order.
@@ -11,10 +11,31 @@
 
 # SpeakSharp Roadmap
 
+## Free-pilot priorities (2 December)
+
+Release receipts, identities and verification results live only in the
+[current release checklist](./RELEASE_STATUS.md#current-release-checklist--2-december-2026) and the
+[J1–J9 ledger](./RELEASE_STATUS.md#canonical-j1j9-journey-ledger--1-december-2026). This list orders work; it does not
+restate them.
+
+1. **Jack, directive #1: J3.b.** Close the live point-3 marker failure on slow decode without worsening other
+   markers or live transcript fidelity: [#2039](https://github.com/relativityE/speaksharp/pull/2039) (merged), then
+   [#2043](https://github.com/relativityE/speaksharp/pull/2043). Candidate evidence and sequencing live in those PRs.
+   After both land: one release and one hosted J3.b on Claude (Elon). No hosted retry.
+2. **J1.b: full-run acceptance; investigation complete.** In the separately authorized full J1–J9 run, only
+   documented `uh`/`ah` labeling failures qualify for a conditional waiver; all other required checks must pass.
+   Historical credit is not a fresh result. No scoring change or run dispatch.
+3. **Sam, directive #3: live privacy, checkout and canary evidence.** Live customer deletion and the Vercel rollback
+   checks are deferred post-MVP in [#2040](https://github.com/relativityE/speaksharp/issues/2040); deletion completion
+   stays disabled and unbound. No activation or launch.
+4. **Sam, directive #4: capacity.** Verify Gemini limits and usage or document the exact evidence gap. Claude is synthetic-test only.
+5. **Jack, directive #5: canonical ledger.** Delivered in RELEASE_STATUS; retain 23/24 and existing exceptions until evidence changes a row.
+6. **Sam, directive #6: rollback and GO record.** Verify immutable targets and operator handoff. Owner GO stays unsigned.
+
 ## Receiving and acceptance ownership
 
 The [5 November source reconciliation](./RELEASE_STATUS.md#5-november-2026-source-reconciliation-and-r10-hold)
-is the dated source-currency receipt for the earlier baseline `8f9f9451` (current source baseline `1948b92c`; scope and history are in RELEASE_STATUS). It preserves the open
+is the dated source-currency receipt for the earlier baseline `8f9f9451` (current source baseline `9cddd380`; scope and history are in RELEASE_STATUS). It preserves the open
 acceptance obligations below. Historical queue assignments do not restart writers;
 current file handoffs remain in the owning issue/PR thread.
 
@@ -55,11 +76,11 @@ dated source/release receipt and does not independently verify GitHub or Product
 Routing here grants no deployment, activation or acceptance authority.
 
 <!-- CURRENCY-BLOCK
-# 2026-12-01: source main verified at 1948b92c (#2032, #2033, #2036, #2035); production Edge release 46664956093 and
-# frontend release 46665815192 both succeeded at that SHA; served __APP_RELEASE__ read back as 1948b92c.
-baseline: 1948b92c8e6e7ba6d43fbca538fd492f7c753976
-deployed-release: 1948b92c8e6e7ba6d43fbca538fd492f7c753976
-verified-on: 2026-12-01
+# 2026-12-02: source main 9cddd380 (#2042 and #2039 merged, unreleased); Edge (46889676415) and frontend (46891207080)
+# both at b1b6dca5; active-trial canary 46892093786 passed on the pair.
+baseline: 9cddd38080fcef9f860b6e660dbcce0e15930788
+deployed-release: b1b6dca54ef31ea68b8a503603771dfa0e58782d
+verified-on: 2026-12-02
 release-blocker: production-journey-recovery
 retention-campaign: off-critical-path
 task-1304-1: merged
