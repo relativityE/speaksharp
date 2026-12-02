@@ -129,10 +129,10 @@ describe('bounded MVP acceptance-map contract', () => {
   it('preserves the exact historical suffix instead of rewriting prior evidence', () => {
     const offset = source.indexOf(stop);
     expect(offset).toBeGreaterThanOrEqual(0);
-    // Re-pinned for the 1 December currency record: source/frontend e9beb6a6 and unchanged Edge 1948b92c.
+    // Re-pinned for the 2 December currency record: source e028c4d3; matched frontend and Edge b1b6dca5.
     // Only the current identity rows and currency metadata change; retained evidence and HOLD/acceptance are unchanged.
     expect(createHash('sha256').update(source.slice(offset)).digest('hex'))
-      .toBe('a1289338a2177fb741d5e6a98b5ebad2ff387dbf85f5990893b0aaa13eb3ae81');
+      .toBe('7ba96a9e087f2677bfed49f5210dc9f2ad74bd2d606336f9890cc71f47983786');
   });
 
   it('preserves ten outcomes, all four stages, inventories and retained source identities', () => {

@@ -1,7 +1,7 @@
 **Status:** Authoritative for the bounded current work routing below; wider canonical reconciliation remains open under #1318.
 **Owner:** Product Owner (relativityE)
 **Last Reviewed:** 2026-10-28 — bounded source/component currency correction; independent review and qualification remain required.
-**Last Verified:** 2026-12-01. Main and the served frontend are `e9beb6a6`; unchanged Edge remains `1948b92c`. Deployment is not launch acceptance.
+**Last Verified:** 2026-12-02. Served frontend and Edge are both `b1b6dca5`; source main is `e028c4d3` (#2042, workflow-only, not released). Deployment is not launch acceptance.
 **Applies To:** RWT/Alpha, MVP/Beta sequencing and explicitly deferred SpeakSharp work.
 **Class:** Open gap / risk.
 **Authority:** The source for Now / Next / Later / Declined work and implementation order.
@@ -13,9 +13,9 @@
 
 ## 1 December free-pilot priorities
 
-1. **Jack, directive #1: J3.b.** [46686926162](https://github.com/relativityE/speaksharp/actions/runs/46686926162) on frontend `e9beb6a6` with unchanged Edge `1948b92c` failed two acceptance rows, both point 3 Stop-only. Coaching and teardown passed; $0.008122 settled. Qualify an offline live-marker correction without worsening other markers or transcript fidelity. No hosted retry.
+1. **Jack, directive #1: J3.b.** [46686926162](https://github.com/relativityE/speaksharp/actions/runs/46686926162) on frontend `e9beb6a6` with unchanged Edge `1948b92c` failed two acceptance rows, both point 3 Stop-only. Coaching and teardown passed; $0.008122 settled. Qualify an offline live-marker correction without worsening other markers or transcript fidelity. No hosted retry. **Pending (2 December):** #2039 merge after its exact-head sweeps; a word-safe live cut (revised candidate in sweep; the first cut was rejected for raising live word errors); then one release with both, the `claude-j3b-2039` grant (merged in #2042, not activated) and one hosted J3.b on Claude.
 2. **J1.b: full-run acceptance; investigation complete.** The [offline Whisper FP16 comparison](https://app.slack.com/archives/C0C9RE8KNHG/p1796154620659529) reproduced the shipping labeling failures. No remaining implementation or runtime comparison is assigned. In the separately authorized full J1–J9 run, only documented `uh`/`ah` labeling failures qualify for a conditional waiver; all other required checks must pass. Historical credit is not a fresh result. No scoring change or run dispatch.
-3. **Sam, directive #3: live privacy, checkout and canary evidence.** Checkout and active-trial [46667605322](https://github.com/relativityE/speaksharp/actions/runs/46667605322) passed on matched `1948b92c` with zero residue. Focused offline closure preflight, attestation and runtime-binding checks passed (309 across 10 files). Production proof tied to the actual worker and both deletion routes is still open; deletion completion stays disabled and unbound. No activation or launch.
+3. **Sam, directive #3: live privacy, checkout and canary evidence.** Checkout and active-trial [46667605322](https://github.com/relativityE/speaksharp/actions/runs/46667605322) passed on matched `1948b92c` with zero residue. Active-trial canary [46892093786](https://github.com/relativityE/speaksharp/actions/runs/46892093786) passed on the current matched `b1b6dca5` pair; checkout-closed proof was not rerun on it. Focused offline closure preflight, attestation and runtime-binding checks passed (309 across 10 files). Production proof tied to the actual worker and both deletion routes is still open; deletion completion stays disabled and unbound. No activation or launch.
 4. **Sam, directive #4: capacity.** Verify Gemini limits and usage or document the exact evidence gap. Claude is synthetic-test only.
 5. **Jack, directive #5: canonical ledger.** Delivered in RELEASE_STATUS; retain 23/24 and existing exceptions until evidence changes a row.
 6. **Sam, directive #6: rollback and GO record.** Verify immutable targets and operator handoff. Owner GO stays unsigned.
@@ -23,7 +23,7 @@
 ## Receiving and acceptance ownership
 
 The [5 November source reconciliation](./RELEASE_STATUS.md#5-november-2026-source-reconciliation-and-r10-hold)
-is the dated source-currency receipt for the earlier baseline `8f9f9451` (current source baseline `e9beb6a6`; scope and history are in RELEASE_STATUS). It preserves the open
+is the dated source-currency receipt for the earlier baseline `8f9f9451` (current source baseline `e028c4d3`; scope and history are in RELEASE_STATUS). It preserves the open
 acceptance obligations below. Historical queue assignments do not restart writers;
 current file handoffs remain in the owning issue/PR thread.
 
@@ -64,10 +64,11 @@ dated source/release receipt and does not independently verify GitHub or Product
 Routing here grants no deployment, activation or acceptance authority.
 
 <!-- CURRENCY-BLOCK
-# 2026-12-01: main and served frontend (46684375693) at e9beb6a6; unchanged Edge (46664956093) at 1948b92c.
-baseline: e9beb6a64dd6b774c39d05a832f1e269addfa4b6
-deployed-release: e9beb6a64dd6b774c39d05a832f1e269addfa4b6
-verified-on: 2026-12-01
+# 2026-12-02: source main e028c4d3 (#2042 workflow-only, unreleased); Edge (46889676415) and frontend (46891207080)
+# both at b1b6dca5; active-trial canary 46892093786 passed on the pair.
+baseline: e028c4d324eff5f7ba8e2d710e46be3a80155a7b
+deployed-release: b1b6dca54ef31ea68b8a503603771dfa0e58782d
+verified-on: 2026-12-02
 release-blocker: production-journey-recovery
 retention-campaign: off-critical-path
 task-1304-1: merged
