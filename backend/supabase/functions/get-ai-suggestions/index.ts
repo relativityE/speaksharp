@@ -10,7 +10,7 @@ import {
   attemptTimeoutMs, canAdmitAttempt, isRetryableProviderStatus, MAX_PROVIDER_ATTEMPTS, parseRetryAfter, planNextAttempt,
   realProviderRetryRuntime, type ProviderRetryRuntime, type RetryAfter,
 } from './providerRetry.ts';
-import { defaultServingSelection, discoverReadinessModels, PERSISTABLE_PROVIDER_IDS, pinnedServingSelection, readinessModelFor, servingSelectionFor } from './providers/registry.ts';
+import { configuredSelectionIsIncumbent, defaultServingSelection, discoverReadinessModels, PERSISTABLE_PROVIDER_IDS, pinnedServingSelection, readinessModelFor, servingSelectionFor } from './providers/registry.ts';
 import { authorizedSyntheticGrant, readCoachingPin, reserveSpend, settleSpend } from './providerSpend.ts';
 import { runMicStartReadiness, type ProbeResult } from './modelReadiness.ts';
 import { createReadinessStore, readReadyCoachingModel, requestReadinessRecheck } from './modelReadinessStore.ts';
@@ -1013,7 +1013,8 @@ export async function handler(
       console.error('The coaching provider pin could not be verified.');
       return finish({ error: 'AI coaching is unavailable right now. Please try again.', code: 'service_configuration' }, 503);
     }
-    const liveReadiness = !pinned && readinessEnabled();
+    // Readiness never overrides an adopted (non-incumbent) selection (turn-key, PO directive 2026-12-01).
+    const liveReadiness = !pinned && readinessEnabled() && configuredSelectionIsIncumbent();
     const readiness = liveReadiness
       ? await readReadyCoachingModel(createServiceRoleSupabase(), req.signal)
       : { kind: 'ready', model: pin.kind === 'pinned' ? pin.model : coachingContract.model } as const;
@@ -1032,7 +1033,8 @@ export async function handler(
         ? (activeModel ? servingSelectionFor(activeModel) : null)
         : defaultServingSelection();
     // A pinned or readiness-selected model must report one of ITS accepted versions; the reviewed default keeps no alias check.
-    const expectedModelVersions = pinned || useReadinessModel ? selection?.observedVersions : undefined;
+    // An adopted (non-incumbent) default also carries observedVersions, so its answer must name the selected model.
+    const expectedModelVersions = selection?.observedVersions;
     // The key is read by NAME through the handler's injected secret reader (default: the environment), never from data.
     const apiKey = selection ? readinessSecrets.providerKey(selection.keyVariable) : undefined;
     if (!selection || !apiKey) {
