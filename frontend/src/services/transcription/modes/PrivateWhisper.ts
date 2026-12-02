@@ -1691,7 +1691,7 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
       // and the rest is kept for the next live decode (see utils/wordSafeCut.ts). Stop's final decode is never cut.
       // Both slices carry the existing 'live-cap' PCM lineage label: like the other live caps, they trim the live decode window.
       let wordSafeCarry: Float32Array | null = null;
-      if (!force && !coldStartWindow && !this.retryAudioBuffer && processedAudio.length === concatenated.length) {
+      if (!force && !coldStartWindow && this.currentTranscript.trim() && !this.retryAudioBuffer && processedAudio.length === concatenated.length) {
         const cut = wordSafeCutIndex(processedAudio, MIN_TRANSCRIPTION_SAMPLES);
         if (cut !== null) {
           wordSafeCarry = inheritPcmSlice(processedAudio, processedAudio.slice(cut), cut, 'live-cap');

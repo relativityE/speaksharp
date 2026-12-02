@@ -10,13 +10,14 @@ import { PRIV_CLOUD_AUDIO, PRIV_STT } from '../sttConstants';
  * When the buffer ends on voiced audio, this looks near its end for a pause between two words: a run of at least
  * 50 ms in which every 10 ms frame is under a tenth of the voiced tail's energy. Short dips inside a word (a stop
  * consonant's closure lasts 10–40 ms) don't qualify, because a cut there garbles the word as badly as a cut anywhere
- * else. It returns the index at the middle of the longest such pause (the latest one on a tie). The audio after the cut
+ * else. It returns the index at the middle of the latest such pause, so the fewest words wait. The audio after the cut
  * is kept for the next live decode, so nothing is dropped, reordered or decoded twice. A buffer that already ends
- * quietly, or that has no pause near its end, is decoded whole, as before. The Stop-time final decode never uses this.
+ * quietly, or that has no pause in its last 0.3 s, is decoded whole, as before. Only warm pieces (after the first commit)
+ * are cut. The Stop-time final decode never uses this, and it replaces the live text with the whole take.
  */
 
 const SR = PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ;
-export const WORD_SAFE_SEARCH_SECONDS = 0.6;
+export const WORD_SAFE_SEARCH_SECONDS = 0.3;
 const FRAME_SAMPLES = Math.round(SR * 0.01);
 /** The shortest run of quiet 10 ms frames that counts as a pause between words. */
 export const WORD_SAFE_MIN_PAUSE_SECONDS = 0.05;
@@ -46,7 +47,7 @@ export function wordSafeCutIndex(audio: Float32Array, minKeepSamples: number): n
   let runStart = -1;
   let runFrames = 0;
   const close = () => {
-    if (runFrames >= minFrames && runFrames >= bestFrames) { bestStart = runStart; bestFrames = runFrames; }
+    if (runFrames >= minFrames) { bestStart = runStart; bestFrames = runFrames; }
     runStart = -1;
     runFrames = 0;
   };

@@ -18,6 +18,7 @@ import { Result } from '../types';
 import { deriveFocusCoverage } from '@/utils/focusCoverage';
 import { MicStream } from '../../utils/types';
 import { PRIV_CLOUD_AUDIO, PRIV_STT, PRIV_STT_DERIVED, SESSION_PAUSE } from '../../sttConstants';
+import { WORD_SAFE_SEARCH_SECONDS } from '../../utils/wordSafeCut';
 
 // Global mocks to prevent resolution errors
 vi.mock('@xenova/transformers', () => ({}));
@@ -1293,7 +1294,7 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
                 const live = audioCalls().filter((c) => !c.final);
                 const head = live[0].audio;
                 expect(head.length).toBeLessThan(a.length);
-                expect(a.length - head.length).toBeLessThanOrEqual(Math.round(0.6 * SR));
+                expect(a.length - head.length).toBeLessThanOrEqual(Math.round(WORD_SAFE_SEARCH_SECONDS * SR));
                 expect(a[head.length]).toBe(0); // the cut is inside the gap
                 expect(head).toEqual(a.slice(0, head.length));
                 // The next live decode starts with the carried audio, then the new piece, which has no gap and is decoded whole.
