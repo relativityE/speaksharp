@@ -198,6 +198,11 @@ isolatedTest.describe(`turn-key STT: the configured candidate (${CONFIG.candidat
         expect([...modelFiles].every((f) => pinned.has(f))).toBe(true);
         expect([...otherModelFiles], 'no other candidate\'s files were fetched').toEqual([]);
         expect(blocked).toEqual([]);
+        // The pre-recording DECLARATION sent to the attestation producer names the configured model too.
+        const declared = attestations.map((b) => (b as { op?: string; expectedModel?: string } | null))
+            .filter((b) => b?.op === 'register').map((b) => b?.expectedModel ?? null);
+        expect(declared.length).toBeGreaterThan(0);
+        expect(declared.every((m) => m === LOCAL_MODEL_ID), `declared ${JSON.stringify(declared)}`).toBe(true);
         console.log(JSON.stringify({ configured: CONFIG.candidate, loaded: LOCAL_MODEL_ID, modelFiles: [...modelFiles].sort(), liveWords,
             attestation: attestations.map((b) => JSON.stringify(b ?? null).slice(0, 400)) }));
     });
