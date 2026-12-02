@@ -19,6 +19,7 @@ import {
     activeCandidate, assertBrowserUsable, resolveCandidate, isRunningUnapprovedCandidate,
     configuredCandidateExpectation, InactiveCandidateError, UnusableCandidateError, PRIVATE_STT_CONFIG_PATH,
 } from '../candidateSelection';
+import { CONFIGURED_CANDIDATE, CONFIGURED_CANDIDATE_ID } from './helpers/configuredCandidate';
 
 /** Walk up from this file to the repo root (the directory owning pnpm-lock.yaml), then read. */
 const REPO_ROOT = (() => {
@@ -85,11 +86,14 @@ describe('selection fails closed', () => {
 });
 
 describe('the active candidate is a checked-in build-time decision', () => {
-    it('CASUALTY: the configured candidate is still v2:base.en — nothing was activated', () => {
-        // Registering a candidate must never activate it. Changing this is a Product Owner ruling and
-        // has to appear as a diff in a file whose only job is that decision.
-        expect(activeCandidate().id).toBe('v2:base.en');
-        expect(activeCandidate().engine).toBe('transformers-js');
+    it('CASUALTY: the active candidate is exactly the configured, qualified candidate — nothing else was activated', () => {
+        // Registering a candidate must never activate it. Changing the selection is a Product Owner ruling and
+        // has to appear as a diff in a file whose only job is that decision (the config line).
+        expect(activeCandidate().id).toBe(CONFIGURED_CANDIDATE_ID);
+        expect(activeCandidate().engine).toBe(CONFIGURED_CANDIDATE.engine);
+        // Independent of the selector: what is configured must already be qualified for production.
+        expect(CONFIGURED_CANDIDATE.activationReady).toBe(true);
+        expect(CONFIGURED_CANDIDATE.browser.ok).toBe(true);
     });
 
     it('CASUALTY: selection comes from the CONFIG FILE, not a constant in this module', () => {
@@ -98,7 +102,7 @@ describe('the active candidate is a checked-in build-time decision', () => {
         expect(src).not.toMatch(/export const PRIVATE_STT_MODEL_IN_USE/);
         expect(PRIVATE_STT_CONFIG_PATH).toBe('frontend/src/config/private-stt.config.json');
         const cfg = JSON.parse(repoFile(PRIVATE_STT_CONFIG_PATH)) as { candidate: string };
-        expect(cfg.candidate).toBe('v2:base.en');
+        expect(cfg.candidate).toBe(CONFIGURED_CANDIDATE_ID);
         expect(activeCandidate().id).toBe(cfg.candidate);
     });
 
@@ -402,7 +406,7 @@ describe('the escape hatch requires an INTERNAL build, and fails closed without 
     });
 
     it('reports configured expectation independently, even when runtime selection can fall back', () => {
-        expect(configuredCandidateExpectation()).toBe('v2:base.en');
+        expect(configuredCandidateExpectation()).toBe(CONFIGURED_CANDIDATE_ID);
         // Identity is the raw checked-in expectation; activation/kill logic determines what acquires.
         expect(configuredCandidateExpectation({ candidate: 'v4:base:q4' })).toBe('v4:base:q4');
         expect(configuredCandidateExpectation({ candidate: 'not-a-candidate' })).toBeNull();

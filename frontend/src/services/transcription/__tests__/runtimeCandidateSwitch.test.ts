@@ -16,6 +16,7 @@ import {
     engineIntegrationRefusal,
 } from '../runtimeCandidateSwitch';
 import { authorizeProduction, resetAuthorization } from './modelComparisonAuthorization.helper';
+import { CONFIGURED_CANDIDATE_ID } from './helpers/configuredCandidate';
 
 vi.mock('posthog-js', () => ({
     default: {
@@ -299,7 +300,7 @@ describe('the in-page model switch', () => {
         registerSwitchExecutor(executor());
         await switchCandidate('v4:distil:q4');
         clearRuntimeCandidateOverride();
-        expect(effectiveCandidate(undefined, INTERNAL_SELECTION, false).candidate.id).toBe(CANDIDATES['v2:base.en'].id);
+        expect(effectiveCandidate(undefined, INTERNAL_SELECTION, false).candidate.id).toBe(CONFIGURED_CANDIDATE_ID);
     });
 });
 

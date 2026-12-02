@@ -4,6 +4,7 @@ import { PRIV_STT_MODELS, PRIV_STT_V4 } from '../sttConstants';
 import {
     resolvePrivateModel,
 } from '../utils/privateModelFlag';
+import { CONFIGURED_CANDIDATE } from './helpers/configuredCandidate';
 
 /**
  * RELEASE-SPINE GUARDS (pull-forward priority 1).
@@ -23,26 +24,30 @@ describe('release-spine guards: Private STT default + opt-in', () => {
     afterEach(() => {
     });
 
-    it('base.en is the registered default Private model (PRIVATE-BASE-DEFAULT)', () => {
-        expect(PRIV_STT_MODELS.DEFAULT).toBe('whisper-base.en');
+    // Turn-key (PO directive 2026-12-01): the release default is whatever the ONE config line names, provided that
+    // candidate is qualified. These guards check that relationship, so adopting a qualified candidate needs no test edit.
+    it('the configured default Private model is the qualified candidate the config line names (PRIVATE-BASE-DEFAULT)', () => {
+        expect(CONFIGURED_CANDIDATE.activationReady).toBe(true);
+        expect(PRIV_STT_MODELS.DEFAULT).toBe(CONFIGURED_CANDIDATE.execution.localModelId);
     });
 
-    it('default Private provider resolves to base.en (not v4, not tiny) with no flag', () => {
-        expect(resolvePrivateModel()).toBe('whisper-base.en');
+    it('default Private provider resolves to the configured model (not v4) with no flag', () => {
+        expect(resolvePrivateModel()).toBe(CONFIGURED_CANDIDATE.execution.localModelId);
     });
 
-    it('CASUALTY: tiny.en is NOT the default and is no longer flag-selectable either', () => {
-        // It was reachable through the window flag as an "emergency fallback". That flag was a
-        // per-visitor channel with no dev/test gate, so the emergency route was also an attack route.
-        // Emergency fallback is now the one-way safety kill (to v2), which no visitor can reach.
-        expect(resolvePrivateModel()).not.toBe('whisper-tiny.en');
-        expect(resolvePrivateModel()).not.toBe('whisper-tiny.en');
+    it('CASUALTY: no model other than the configured one is selectable — the retired flag channels are inert', () => {
+        // tiny.en was reachable through a window flag as an "emergency fallback": a per-visitor channel with no
+        // dev/test gate, so the emergency route was also an attack route. Emergency fallback is now the one-way
+        // safety kill (to v2), which no visitor can reach; channel inertness itself is proven in noSelectorChannels.
+        for (const other of Object.keys(PRIV_STT_MODELS.CANDIDATES).filter((k) => k !== PRIV_STT_MODELS.DEFAULT)) {
+            expect(resolvePrivateModel()).not.toBe(other);
+        }
     });
 
-    it('the default model consent size is ~80 MB (base) — honest download-consent copy', () => {
+    it('the default model consent size is the configured candidate\'s own download size — honest download-consent copy', () => {
         const approxMB = PRIV_STT_MODELS.CANDIDATES[PRIV_STT_MODELS.DEFAULT].approxMB;
-        expect(approxMB).toBeGreaterThanOrEqual(70);
-        expect(approxMB).toBeLessThanOrEqual(90);
+        expect(approxMB).toBe(CONFIGURED_CANDIDATE.execution.expectedDownloadMb);
+        expect(approxMB).toBeGreaterThan(0);
     });
 });
 
@@ -75,6 +80,6 @@ describe('release-spine guards: v4 cannot become default or leak via the Private
         // whatever the resolver returns, it is never a v4 identity.
         const resolved: string = resolvePrivateModel();
         expect([PRIV_STT_V4.ENGINE_KEY, PRIV_STT_V4.MODEL_ID]).not.toContain(resolved);
-        expect(resolved).toBe('whisper-base.en');
+        expect(resolved).toBe(CONFIGURED_CANDIDATE.execution.localModelId);
     });
 });

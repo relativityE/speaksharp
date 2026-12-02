@@ -2,6 +2,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ModelManager } from '../ModelManager';
 import { createVerifiedAssetFetch, VERIFIED_MODEL_CACHE } from '../verifiedAssetFetch';
+import { CONFIGURED_CANDIDATE } from './helpers/configuredCandidate';
+// Turn-key: the DEFAULT-path cache/size checks follow the configured candidate (explicit-path checks below keep base.en).
+const CONFIGURED_LOCAL = CONFIGURED_CANDIDATE.execution.localModelId!;
 
 vi.mock('@/config/TestFlags', () => ({
     ENV: {
@@ -35,13 +38,13 @@ const requiredWhisperTinyCacheUrls = [
 // PRIVATE-BASE-DEFAULT: the default Private model is now whisper-base.en, so cache-availability
 // for 'transformers-js' is gated on the base assets (same filenames, base path).
 const requiredWhisperBaseCacheUrls = [
-    `${ORIGIN}/models/whisper-base.en/config.json`,
-    `${ORIGIN}/models/whisper-base.en/tokenizer.json`,
-    `${ORIGIN}/models/whisper-base.en/tokenizer_config.json`,
-    `${ORIGIN}/models/whisper-base.en/preprocessor_config.json`,
-    `${ORIGIN}/models/whisper-base.en/generation_config.json`,
-    `${ORIGIN}/models/whisper-base.en/onnx/encoder_model_quantized.onnx`,
-    `${ORIGIN}/models/whisper-base.en/onnx/decoder_model_merged_quantized.onnx`,
+    `${ORIGIN}/models/${CONFIGURED_LOCAL}/config.json`,
+    `${ORIGIN}/models/${CONFIGURED_LOCAL}/tokenizer.json`,
+    `${ORIGIN}/models/${CONFIGURED_LOCAL}/tokenizer_config.json`,
+    `${ORIGIN}/models/${CONFIGURED_LOCAL}/preprocessor_config.json`,
+    `${ORIGIN}/models/${CONFIGURED_LOCAL}/generation_config.json`,
+    `${ORIGIN}/models/${CONFIGURED_LOCAL}/onnx/encoder_model_quantized.onnx`,
+    `${ORIGIN}/models/${CONFIGURED_LOCAL}/onnx/decoder_model_merged_quantized.onnx`,
 ];
 
 // v4 rollout model is whisper-base.en (base_q4) — v4 has no tiny variant.
@@ -140,7 +143,7 @@ describe('ModelManager transformers cache contract', () => {
 
     it('returns expected model size estimates for each Private engine family', () => {
         // Default Private model is base.en (~80 MB) per PRIVATE-BASE-DEFAULT.
-        expect(ModelManager.getModelSizeMB('transformers-js')).toBe(80);
+        expect(ModelManager.getModelSizeMB('transformers-js')).toBe(CONFIGURED_CANDIDATE.execution.expectedDownloadMb);
         expect(ModelManager.getModelSizeMB('transformers-js-v4')).toBeGreaterThan(0);
     });
 });
@@ -271,16 +274,16 @@ describe('readiness matches the selected loader\'s exact request identities (PO 
     it('FALSE-READY (92b53931 Codex P1): the old five-file cache, without tokenizer_config.json and generation_config.json, is not ready', async () => {
         // Both loaders request these two files; with only the old five cached, initialization still downloaded them.
         const oldFive = (list: string[]) => list.filter(file => file !== 'tokenizer_config.json' && file !== 'generation_config.json');
-        stubTransformersCache(at(`${ORIGIN}/models/whisper-base.en`, oldFive(files)));
+        stubTransformersCache(at(`${ORIGIN}/models/${CONFIGURED_LOCAL}`, oldFive(files)));
         await expect(ModelManager.isModelDownloaded('transformers-js')).resolves.toBe(false);
         stubTransformersCache(at('https://huggingface.co/onnx-community/whisper-base.en/resolve/main', oldFive(v4Files)), true, VERIFIED_MODEL_CACHE);
         await expect(ModelManager.isModelDownloaded('transformers-js-v4', 'onnx-community/whisper-base.en')).resolves.toBe(false);
         for (const missing of ['tokenizer_config.json', 'generation_config.json']) {
-            stubTransformersCache(at(`${ORIGIN}/models/whisper-base.en`, files.filter(file => file !== missing)));
+            stubTransformersCache(at(`${ORIGIN}/models/${CONFIGURED_LOCAL}`, files.filter(file => file !== missing)));
             expect(await ModelManager.isModelDownloaded('transformers-js'), `missing ${missing}`).toBe(false);
         }
         // With all seven cached, the registry-derived requirements report ready for both loaders.
-        stubTransformersCache(at(`${ORIGIN}/models/whisper-base.en`));
+        stubTransformersCache(at(`${ORIGIN}/models/${CONFIGURED_LOCAL}`));
         await expect(ModelManager.isModelDownloaded('transformers-js')).resolves.toBe(true);
         stubTransformersCache(at('https://huggingface.co/onnx-community/whisper-base.en/resolve/main', v4Files), true, VERIFIED_MODEL_CACHE);
         await expect(ModelManager.isModelDownloaded('transformers-js-v4', 'onnx-community/whisper-base.en')).resolves.toBe(true);
