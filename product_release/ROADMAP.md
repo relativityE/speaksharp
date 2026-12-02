@@ -11,11 +11,23 @@
 
 # SpeakSharp Roadmap
 
-## 1 December free-pilot priorities
+## Free-pilot priorities (2 December)
 
-1. **Jack, directive #1: J3.b.** [46686926162](https://github.com/relativityE/speaksharp/actions/runs/46686926162) on frontend `e9beb6a6` with unchanged Edge `1948b92c` failed two acceptance rows, both point 3 Stop-only. Coaching and teardown passed; $0.008122 settled. Qualify an offline live-marker correction without worsening other markers or transcript fidelity. No hosted retry. **Pending (2 December):** #2039 merge after its exact-head sweeps; a word-safe live cut (revised candidate in sweep; the first cut was rejected for raising live word errors); then one release with both, the `claude-j3b-2039` grant (merged in #2042, not activated) and one hosted J3.b on Claude.
-2. **J1.b: full-run acceptance; investigation complete.** The [offline Whisper FP16 comparison](https://app.slack.com/archives/C0C9RE8KNHG/p1796154620659529) reproduced the shipping labeling failures. No remaining implementation or runtime comparison is assigned. In the separately authorized full J1–J9 run, only documented `uh`/`ah` labeling failures qualify for a conditional waiver; all other required checks must pass. Historical credit is not a fresh result. No scoring change or run dispatch.
-3. **Sam, directive #3: live privacy, checkout and canary evidence.** Checkout and active-trial [46667605322](https://github.com/relativityE/speaksharp/actions/runs/46667605322) passed on matched `1948b92c` with zero residue. Active-trial canary [46892093786](https://github.com/relativityE/speaksharp/actions/runs/46892093786) passed on the current matched `b1b6dca5` pair; checkout-closed proof was not rerun on it. Focused offline closure preflight, attestation and runtime-binding checks passed (309 across 10 files). Production proof tied to the actual worker and both deletion routes is still open; deletion completion stays disabled and unbound. No activation or launch.
+Release receipts, identities and verification results live only in the
+[current release checklist](./RELEASE_STATUS.md#current-release-checklist--2-december-2026) and the
+[J1–J9 ledger](./RELEASE_STATUS.md#canonical-j1j9-journey-ledger--1-december-2026). This list orders work; it does not
+restate them.
+
+1. **Jack, directive #1: J3.b.** Close the live point-3 marker failure on slow decode without worsening other
+   markers or live transcript fidelity: [#2039](https://github.com/relativityE/speaksharp/pull/2039), then
+   [#2043](https://github.com/relativityE/speaksharp/pull/2043). Candidate evidence and sequencing live in those PRs.
+   After both land: one release and one hosted J3.b on Claude (Elon). No hosted retry.
+2. **J1.b: full-run acceptance; investigation complete.** In the separately authorized full J1–J9 run, only
+   documented `uh`/`ah` labeling failures qualify for a conditional waiver; all other required checks must pass.
+   Historical credit is not a fresh result. No scoring change or run dispatch.
+3. **Sam, directive #3: live privacy, checkout and canary evidence.** Live customer deletion and the Vercel rollback
+   checks are deferred post-MVP in [#2040](https://github.com/relativityE/speaksharp/issues/2040); deletion completion
+   stays disabled and unbound. No activation or launch.
 4. **Sam, directive #4: capacity.** Verify Gemini limits and usage or document the exact evidence gap. Claude is synthetic-test only.
 5. **Jack, directive #5: canonical ledger.** Delivered in RELEASE_STATUS; retain 23/24 and existing exceptions until evidence changes a row.
 6. **Sam, directive #6: rollback and GO record.** Verify immutable targets and operator handoff. Owner GO stays unsigned.
