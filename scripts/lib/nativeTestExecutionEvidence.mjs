@@ -668,14 +668,19 @@ export function nativeDenoPolicy(file) {
 }
 export function validateSyntheticSource(root,file) {
   if(file!==coachingTest)return null;
+  // The selection the admitting profile matched (Sam, 20dc1ef6 review): carried into the receipt, never re-read afterwards.
+  let selection=null;
   const profile=[...coachingProfiles,...coachingEfficacyProfiles,...coachingBackoffProfiles,...coachingNeverBlocksProfiles,...coachingTimeoutFallbackProfiles,...coachingFocusOmissionGuardProfiles,...coachingOneRequestProofProfiles,...coachingRecheckProfiles,...coachingAdapterProfiles,...coachingEvidenceProfiles,...coachingClaudeProfiles,...coachingTurnkeyProfiles].find(candidate=>{
-    try{return Object.entries(candidate.files).every(([entry,digest])=>hash(fs.readFileSync(regular(root,entry)))===digest)
-      &&(!candidate.selections||Boolean(matchApprovedSelection(fs.readFileSync(regular(root,COACHING_SELECTION_FILE)),candidate.selections)));}
+    try{
+      if(!Object.entries(candidate.files).every(([entry,digest])=>hash(fs.readFileSync(regular(root,entry)))===digest))return false;
+      const matched=candidate.selections?matchApprovedSelection(fs.readFileSync(regular(root,COACHING_SELECTION_FILE)),candidate.selections):null;
+      if(candidate.selections&&!matched)return false;
+      selection=matched;
+      return true;
+    }
     catch{return false;}
   });
   if(!profile)fail('Synthetic-key test/import profile is not admitted');
-  // Recorded in the receipt: the selected pair and the approved digest it matched.
-  const selection=profile.selections?matchApprovedSelection(fs.readFileSync(regular(root,COACHING_SELECTION_FILE)),profile.selections):null;
   const require=createRequire(path.join(root,'package.json')),ts=require('typescript');
   const source=ts.createSourceFile(file,fs.readFileSync(regular(root,file),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
   if(source.parseDiagnostics.length)fail('Invalid synthetic-key test source');
@@ -692,7 +697,8 @@ export function validateSyntheticSource(root,file) {
     ts.forEachChild(node,visit);
   };visit(source);
   if(!operations.includes('set')||!operations.includes('delete'))fail('Synthetic-key initialization/reset absent');
-  return selection?{id:profile.id,files:{...profile.files,[COACHING_SELECTION_FILE]:selection.sha256},selection}
+  // Recorded in the receipt: the selected pair and the approved digest the admitting profile matched.
+  return profile.selections?{id:profile.id,files:{...profile.files,[COACHING_SELECTION_FILE]:selection.sha256},selection}
     :{id:profile.id,files:{...profile.files}};
 }
 export function nativeEnvironment(cwd,environment) {
