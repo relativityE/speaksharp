@@ -654,7 +654,7 @@ export function matchApprovedSelection(bytes,selections) {
 const coachingTurnkeyProfiles=coachingClaudeProfiles.map(item=>({id:item.id,selections:INCUMBENT_COACHING_SELECTIONS,files:{...item.files,
     'backend/supabase/functions/get-ai-suggestions/index.ts':'905758084f870a7c9cb5ebd590bff12ba5fa9ae54024b76c68d7798a00d5d168',
     'backend/supabase/functions/get-ai-suggestions/modelReadback.ts':'9378cdceda42a72f21a320cfe54cf217704ffa842ea2769e493eb331cfdf49a1',
-    [coachingTest]:'08f153f83e0797808cc5b6b2755cc9ef92e1b4d125894093ec37802a29a513f1',
+    [coachingTest]:'4cffaec716a8a663ec26bc1cca1b96b5a1bc93f743584697214c574488042544',
     'backend/supabase/functions/get-ai-suggestions/providers/registry.ts':'1c04c46950ac91069ab1f12feb8760f94595c18472114b067a6c45bc860f6f32',
     'backend/supabase/functions/get-ai-suggestions/providers/approvedSelections.ts':'32226a9cb05a724d49c4af322081a7018d918224d68b5f2d94fdab1975ce496a',
 }}));

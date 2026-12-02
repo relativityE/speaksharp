@@ -3074,7 +3074,7 @@ Deno.test('LLM evaluator parity: the handler sends exactly the evaluator prompt 
       }
       clock.mono += answer.ms;
       if (answer.kind === 'status') return new Response('upstream unavailable', { status: answer.status });
-      return new Response(JSON.stringify({ modelVersion: 'gemini-3.6-flash', candidates: [{ content: { parts: [{ text: JSON.stringify(PAIR) }] } }] }),
+      return new Response(JSON.stringify({ modelVersion: SERVED_MODEL, candidates: [{ content: { parts: [{ text: JSON.stringify(PAIR) }] } }] }),
         { status: 200, headers: { 'Content-Type': 'application/json' } });
     }) as typeof fetch;
 
