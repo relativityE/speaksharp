@@ -89,7 +89,7 @@ export function joinContinuedPieces(previous: string, next: string): string | nu
   const prev = previous.trim();
   const nxt = next.trim();
   const end = /(?<![.!?])\.["')\]]*$/.exec(prev);
-  if (!end || !/^["'(\[]*[a-z]/.test(nxt)) return null;
+  if (!end || !/^["'([]*[a-z]/.test(nxt)) return null;
   const lastSentence = (prev.slice(0, end.index).split(/(?<=[.!?])\s+/).pop() ?? '').trim();
   const firstSentence = (nxt.split(/(?<=[.!?])\s+/)[0] ?? '').trim();
   return lastSentence && firstSentence ? `${lastSentence} ${firstSentence}` : null;
