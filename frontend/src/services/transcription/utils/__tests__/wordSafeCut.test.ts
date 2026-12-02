@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { PRIV_CLOUD_AUDIO, PRIV_STT_DERIVED } from '../../sttConstants';
-import { WORD_SAFE_SEARCH_SECONDS, softenContinuingPieceEnd, wordSafeCutIndex } from '../wordSafeCut';
+import { WORD_SAFE_SEARCH_SECONDS, wordSafeCutIndex } from '../wordSafeCut';
 
 const SR = PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ;
 const MIN_KEEP = PRIV_STT_DERIVED.MIN_TRANSCRIPTION_SAMPLES;
@@ -48,14 +48,5 @@ describe('J3.b word-safe live cut', () => {
     const cut = wordSafeCutIndex(short, MIN_KEEP);
     expect(cut === null || cut >= MIN_KEEP).toBe(true);
     expect(wordSafeCutIndex(new Float32Array(0), MIN_KEEP)).toBeNull();
-  });
-
-  it('drops only the closing sentence mark of a piece cut while speech continues', () => {
-    expect(softenContinuingPieceEnd('after that we will pilot the board.')).toBe('after that we will pilot the board');
-    expect(softenContinuingPieceEnd('so teammates know who to...')).toBe('so teammates know who to');
-    expect(softenContinuingPieceEnd('is it ready?" ')).toBe('is it ready" ');
-    expect(softenContinuingPieceEnd('First, a shared board. It assigns')).toBe('First, a shared board. It assigns');
-    expect(softenContinuingPieceEnd('owner, deadline,')).toBe('owner, deadline,');
-    expect(softenContinuingPieceEnd('')).toBe('');
   });
 });

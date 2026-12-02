@@ -46,8 +46,8 @@ import { TranscriptionError } from '../errors';
 import { MicStream } from '../utils/types';
 import { MicReadinessGate } from '../utils/micReadiness';
 import { shouldWaitForLiveDecodeEndpoint } from '../utils/liveDecodeEndpoint';
-import { softenContinuingPieceEnd, wordSafeCutIndex } from '../utils/wordSafeCut';
-import { emptyFocusDetectionStats, planFocusDetection, tailIsVoiced, type FocusDetectionStats } from '../utils/focusDetectionPass';
+import { wordSafeCutIndex } from '../utils/wordSafeCut';
+import { emptyFocusDetectionStats, joinContinuedPieces, planFocusDetection, tailIsVoiced, type FocusDetectionStats } from '../utils/focusDetectionPass';
 import { publishTelemetry } from '../../telemetry/sessionTelemetryBus';
 import { isShadowMetricsEngineEnabled } from '../../telemetry/shadowMetricsEngine';
 import { concatenateFloat32Arrays } from '../utils/AudioProcessor';
@@ -789,6 +789,9 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
   // carried into the next decode clears it (`settleFocusDetectChain`), so the pass never joins pieces with a gap.
   private focusDetectPrevPiece: Float32Array | null = null;
   private focusDetectPrevVoiced: boolean = false;
+  // J3.b continued-piece join (marker only): the text of the last committed live piece, kept on the same terms as
+  // `focusDetectPrevPiece`. Reset in start(); never read by any transcript, history, save or coaching path.
+  private focusJoinPrevText: string | null = null;
   private focusDetectStats: FocusDetectionStats = emptyFocusDetectionStats();
   // Circuit breaker: set for the rest of the take once a pass overruns its budget (an overrun delays the next live decode).
   private focusDetectTripped: boolean = false;
@@ -1162,6 +1165,7 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
     this.liveTextIncomplete = false;
     this.focusDetectPrevPiece = null;
     this.focusDetectPrevVoiced = false;
+    this.focusJoinPrevText = null;
     this.focusDetectTripped = false;
     this.focusDetectStats = emptyFocusDetectionStats();
     this.publishFocusDetectStats();
@@ -1703,7 +1707,9 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
       }
       if (!force) {
         focusPiece = processedAudio;
-        focusPieceCapped = processedAudio.length !== concatenated.length;
+        // Capped means audio was dropped. A word-safe cut drops nothing: its carry leads the next live decode, so the
+        // piece still follows the previous one and is followed by the next, and the marker pass may still join them.
+        focusPieceCapped = processedAudio.length + (wordSafeCarry?.length ?? 0) !== concatenated.length;
       }
 
       // Atomically capture and clear live frames in the same synchronous tick.
@@ -1781,16 +1787,11 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
       }
 
       // Append new text to transcript (incremental)
-      const rawText = result.data || '';
-      // J3.b: a warm live piece cut while speech continues doesn't end a sentence; drop Whisper's closing full stop.
-      // Text before the first commit (provisional and first-transcript gating) is left as decoded.
-      const speechContinues = !force && this.currentTranscript.trim().length > 0
-        && (wordSafeCarry !== null || tailIsVoiced(processedAudio));
-      const newText = speechContinues ? softenContinuingPieceEnd(rawText) : rawText;
+      const newText = result.data || '';
       let textToEmit = newText;
       if (capturedAudioIndex !== null) {
         const captured = window.__PRIVATE_INFERENCE_AUDIO_CHUNKS__?.[capturedAudioIndex];
-        if (captured) captured.transcript = rawText;
+        if (captured) captured.transcript = newText;
       }
 
       if (isNonSpeechMetadataOnlyTranscript(newText)) {
@@ -2123,6 +2124,7 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
           this.onTranscriptUpdate({ transcript: { final: textToEmit, ...this.liveIncompleteMark() } });
           if (!force) {
             focusPieceTaken = true;
+            this.emitContinuedPieceJoin(textToEmit, !focusPieceCapped);
             await this.runFocusDetectionPass(processedAudio, mainDecodeMs, !focusPieceCapped);
           }
         }
@@ -2448,6 +2450,25 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
   }
 
   /**
+   * J3.b continued-piece join, for the live Focus check only. Whisper ends every live piece with a full stop, even when
+   * the speaker is mid-sentence, and the live Focus check reads sentence by sentence, so a point spoken across a cut is
+   * split in two and can't match until Stop. When the next piece starts in lower case (Whisper, prompted with the text so
+   * far, reads it as the rest of that sentence), the sentence across the cut goes out as a `focusDetectionText`. The
+   * visible transcript keeps every mark as decoded, a new sentence that starts with a capital is never joined, and it
+   * costs no decode. Open Mic takes never join. A gap in the audio (a capped window or dropped audio) breaks the chain.
+   */
+  private emitContinuedPieceJoin(text: string, complete: boolean): void {
+    if (!this.focusDetectEnabled) return;
+    const previous = complete ? this.focusJoinPrevText : null;
+    this.focusJoinPrevText = complete ? text : null;
+    if (previous === null || !this.onTranscriptUpdate || this.isStopping) return;
+    const joined = joinContinuedPieces(previous, text);
+    if (!joined) return;
+    pushPrivateTimeline('focus_join_emitted', { serviceId: this.serviceId, runId: this.instanceId, length: joined.length });
+    this.onTranscriptUpdate({ transcript: { focusDetectionText: joined } });
+  }
+
+  /**
    * A live decode consumed `piece` but its text was not emitted (dropped, retained for retry, failed or ignored). The
    * previous piece still joins the next decode only if this piece's audio was carried forward whole: the retry buffer
    * now holds all of it, so the next decode's input begins exactly where the previous piece ended.
@@ -2460,6 +2481,7 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
   private breakFocusDetectChain(): void {
     this.focusDetectPrevPiece = null;
     this.focusDetectPrevVoiced = false;
+    this.focusJoinPrevText = null;
   }
 
   private publishFocusDetectStats(): void {

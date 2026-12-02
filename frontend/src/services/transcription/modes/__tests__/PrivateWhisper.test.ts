@@ -15,6 +15,7 @@ vi.unmock('../PrivateWhisper');
 import PrivateWhisper, { buildPrivateTimingSummary } from '../PrivateWhisper';
 import { collapseTranscriptRepetitionLoops } from '@/utils/repetitionRisk';
 import { Result } from '../types';
+import { deriveFocusCoverage } from '@/utils/focusCoverage';
 import { MicStream } from '../../utils/types';
 import { PRIV_CLOUD_AUDIO, PRIV_STT, PRIV_STT_DERIVED, SESSION_PAUSE } from '../../sttConstants';
 
@@ -1367,13 +1368,64 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
                 expect(finals).toEqual(['final words']);
             });
 
-            it('a piece cut while speech continues commits without Whisper\'s closing full stop; a piece ending in a pause keeps it', async () => {
-                await begin(0, undefined, false);
+            it('the visible transcript keeps every mark as decoded; a sentence continued across the cut goes to the Focus check alone', async () => {
+                // A non-shipping engine runs no marker decode, so every decode here is a live decode. The join costs no decode.
+                await begin(0, 'whisper-turbo');
                 scripted(['after that we will pilot the board.', 'with one team before anyone else uses it.'], () => 0);
-                const a = gapped(); const b = batch(); b.fill(0, b.length - Math.round(0.2 * SR));
+                frame?.(gapped()); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+                frame?.(batch()); await vi.advanceTimersByTimeAsync(1000);
+                expect(updates().filter((u) => u.final !== undefined).map((u) => u.final)).toEqual(['after that we will pilot the board.', 'with one team before anyone else uses it.']);
+                expect(updates().filter((u) => u.focusDetectionText !== undefined)).toEqual([{ focusDetectionText: 'after that we will pilot the board with one team before anyone else uses it.' }]);
+                await finish();
+            });
+
+            it('negative control: two real sentences are never joined, and "?", "!" and abbreviations reach the transcript unchanged', async () => {
+                await begin(0, 'whisper-turbo');
+                scripted(['an owner and deadline to every task.', 'So teammates know who to contact.', 'Is it ready?', 'then we call Dr.', 'Smith runs the board.'], () => 0);
+                frame?.(gapped()); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+                for (let k = 0; k < 4; k++) { frame?.(gapped()); await vi.advanceTimersByTimeAsync(1000); }
+                expect(updates().filter((u) => u.final !== undefined).map((u) => u.final)).toEqual(['an owner and deadline to every task.', 'So teammates know who to contact.', 'Is it ready?', 'then we call Dr.', 'Smith runs the board.']);
+                // "task." + "So …" and "Dr." + "Smith …" start with a capital; "ready?" is not a full stop. None is joined.
+                expect(updates().some((u) => u.focusDetectionText !== undefined)).toBe(false);
+                // And a Focus point spoken across a real sentence break stays unmarked live.
+                expect(deriveFocusCoverage(['every task so teammates know'], updates().filter((u) => u.final).map((u) => u.final).join(' '), 0, undefined, false).rows[0].status).not.toBe('covered');
+                await finish();
+            });
+
+            it('Open Mic take: the same pieces send no Focus text and the transcript is unchanged', async () => {
+                await begin(0, 'whisper-turbo', false);
+                scripted(['after that we will pilot the board.', 'with one team before anyone else uses it.'], () => 0);
+                frame?.(gapped()); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+                frame?.(batch()); await vi.advanceTimersByTimeAsync(1000);
+                expect(updates().filter((u) => u.final !== undefined).map((u) => u.final)).toEqual(['after that we will pilot the board.', 'with one team before anyone else uses it.']);
+                expect(updates().some((u) => u.focusDetectionText !== undefined)).toBe(false);
+                await finish();
+            });
+
+            it('a word-safe cut drops no audio, so a voiced previous boundary is still repaired; a real dropped-audio cap still refuses the join', async () => {
+                await begin(0);
+                const calls = scripted(['after that we will pilot the board with water', 'team before anyone', 'pilot the board with one team before anyone'], () => 0);
+                const a = batch(); const b = gapped();
                 frame?.(a); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
                 frame?.(b); await vi.advanceTimersByTimeAsync(1000);
-                expect(updates().filter((u) => u.final !== undefined).map((u) => u.final)).toEqual(['after that we will pilot the board', 'with one team before anyone else uses it.']);
+                const head = calls[1].samples;
+                expect(head).toBeLessThan(b.length); // the second piece was cut word-safe
+                expect(calls.map((c) => c.samples)).toEqual([a.length, head, a.length + head]);
+                expect(updates().filter((u) => u.focusDetectionText !== undefined)).toEqual([{ focusDetectionText: 'pilot the board with one team before anyone' }]);
+                expect(stats()?.runs).toBe(1);
+                await finish();
+
+                // Control: a window capped because the live buffer overran drops audio, so the pass does not join across it.
+                mocks.transcribe.mockClear();
+                await begin(0);
+                const capCalls = scripted(['after that we will pilot the board with water', 'team before anyone', 'SHOULD NOT DECODE'], () => 0);
+                frame?.(batch()); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+                frame?.(new Float32Array(PRIV_STT_DERIVED.LIVE_DECODE_CATCHUP_MAX_SAMPLES + PRIV_STT_DERIVED.MIN_TRANSCRIPTION_SAMPLES).fill(0.5));
+                await vi.advanceTimersByTimeAsync(1000);
+                expect(capCalls).toHaveLength(2);
+                expect(capCalls[1].samples).toBe(PRIV_STT_DERIVED.LIVE_DECODE_CATCHUP_MAX_SAMPLES);
+                expect(updates().some((u) => u.focusDetectionText !== undefined)).toBe(false);
+                expect(stats()?.runs).toBe(0);
                 await finish();
             });
 
