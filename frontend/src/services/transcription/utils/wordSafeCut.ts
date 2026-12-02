@@ -65,4 +65,3 @@ export function wordSafeCutIndex(audio: Float32Array, minKeepSamples: number): n
   const cut = bestStart + Math.floor((bestFrames * FRAME_SAMPLES) / 2);
   return cut >= minKeepSamples && cut < audio.length ? cut : null;
 }
-
