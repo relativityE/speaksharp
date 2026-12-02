@@ -16,6 +16,10 @@ import {
     engineIntegrationRefusal,
 } from '../runtimeCandidateSwitch';
 import { authorizeProduction, resetAuthorization } from './modelComparisonAuthorization.helper';
+import configuredSelection from '../../../config/private-stt.config.json';
+import type { CandidateId as RegisteredCandidateId } from '../candidateRegistry';
+/** Turn-key: the ONE checked-in selection line, read the way the app reads it, so adopting a qualified candidate needs no test edit. */
+const CONFIGURED_CANDIDATE_ID = configuredSelection.candidate as RegisteredCandidateId;
 
 vi.mock('posthog-js', () => ({
     default: {
@@ -299,7 +303,7 @@ describe('the in-page model switch', () => {
         registerSwitchExecutor(executor());
         await switchCandidate('v4:distil:q4');
         clearRuntimeCandidateOverride();
-        expect(effectiveCandidate(undefined, INTERNAL_SELECTION, false).candidate.id).toBe(CANDIDATES['v2:base.en'].id);
+        expect(effectiveCandidate(undefined, INTERNAL_SELECTION, false).candidate.id).toBe(CONFIGURED_CANDIDATE_ID);
     });
 });
 

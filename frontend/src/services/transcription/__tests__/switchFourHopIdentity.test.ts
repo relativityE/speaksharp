@@ -55,6 +55,8 @@ const stubEngine = (): IPrivateSTTEngine => ({
     // The decode method a real recording uses. A double that omits it cannot exercise the path under
     // test and would pass while the shipping engine threw.
     transcribe: vi.fn(async () => ({ isOk: true, data: '' })),
+    // What the v2 worker reports loading once init succeeds (saved provenance reads only this; other engines ignore it).
+    getLoadedModel: () => 'whisper-base.en',
     start: vi.fn(async () => {}),
     stop: vi.fn(async () => {}),
     pause: vi.fn(async () => {}),

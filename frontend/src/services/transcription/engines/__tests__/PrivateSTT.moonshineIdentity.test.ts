@@ -54,7 +54,7 @@ describe('a Moonshine session reports Moonshine', () => {
         const pstt = new PrivateSTT({ onTranscriptUpdate: vi.fn(), onReady: vi.fn() });
         await pstt.init();
 
-        const meta = pstt.getMetadata();
+        const meta = pstt.getMetadata()!;
         expect(meta.modelName, 'a Moonshine session saved as whisper-base.en').not.toBe('whisper-base.en');
         expect(meta.engineVersion).not.toContain('private_v2');
         expect(meta.engineVersion).toContain('private_moonshine');
@@ -67,7 +67,7 @@ describe('a Moonshine session reports Moonshine', () => {
         const pstt = new PrivateSTT({ onTranscriptUpdate: vi.fn(), onReady: vi.fn() });
         await pstt.init();
 
-        const identity = pstt.getMetadata().modelIdentity;
+        const identity = pstt.getMetadata()!.modelIdentity;
         expect(identity, 'a Moonshine session with no model identity is unusable as evidence').toBeTruthy();
         expect(identity?.configuredModel.id).toBe('medium-streaming-en');
         // The pin is what makes the downloaded bytes attributable; an identity carrying a model name
@@ -110,10 +110,10 @@ describe('readiness for Moonshine is a consent question, not a cache question', 
         expect((await pstt.checkAvailability()).isAvailable, 'no repeat prompt with a valid receipt').toBe(true);
         // Availability is permission to TRY. Identity stays absent until a real engine has initialised
         // and published it -- consent must never be able to manufacture a READY-looking session.
-        expect(pstt.getMetadata().candidateId).toBeUndefined();
+        expect(pstt.getMetadata()?.candidateId).toBeUndefined();
 
         await pstt.init();
-        expect(pstt.getMetadata().candidateId).toBe('moonshine:streaming-medium');
+        expect(pstt.getMetadata()!.candidateId).toBe('moonshine:streaming-medium');
     });
 });
 
@@ -175,7 +175,7 @@ describe('a committed utterance reaches Moonshine through the REAL facade', () =
         expect(runtimeSpy.received).toEqual([audio.length]);
         expect(runtimeSpy.decodes).toBe(1);
         // And the session is still attributed to Moonshine, not to a fallback.
-        expect(pstt.getMetadata().candidateId).toBe('moonshine:streaming-medium');
+        expect(pstt.getMetadata()!.candidateId).toBe('moonshine:streaming-medium');
     });
 
     it('the facade publishes Moonshine runtime identity for the model-only evaluator (Codex 416770cd)', async () => {

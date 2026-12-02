@@ -19,6 +19,10 @@ import {
     recordAcquisitionFailure, recordAcquisitionCancelled, classifyAcquisitionError, __resetAcquisitionTelemetry, __pendingCount,
     type AcquisitionSubject,
 } from '../modelAcquisitionTelemetry';
+import configuredSelection from '../../../config/private-stt.config.json';
+import type { CandidateId as RegisteredCandidateId } from '../candidateRegistry';
+/** Turn-key: the ONE checked-in selection line, read the way the app reads it, so adopting a qualified candidate needs no test edit. */
+const CONFIGURED_CANDIDATE_ID = configuredSelection.candidate as RegisteredCandidateId;
 
 const SUBJECT: AcquisitionSubject = {
     candidateId: 'moonshine:streaming-medium',
@@ -114,7 +118,7 @@ describe('#1259s identity must settle before an event is classified (#1401)', ()
         markIdentitySettled();
         recordAcquisitionStart(SUBJECT, 'miss');
         const event = pushed.find((p) => p.name === 'private_model_acquisition_start')!;
-        expect(event.props.expected_candidate_id).toBe('v2:base.en');
+        expect(event.props.expected_candidate_id).toBe(CONFIGURED_CANDIDATE_ID);
         expect(event.props.acquired_candidate_id).toBe(SUBJECT.candidateId);
         expect(event.props.expected_candidate_id).not.toBe(event.props.acquired_candidate_id);
     });

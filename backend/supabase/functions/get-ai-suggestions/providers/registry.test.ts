@@ -58,8 +58,14 @@ Deno.test('model catalog and selection: one frozen serving selection per model; 
   assertEquals(Object.isFrozen(hydrogen) && Object.isFrozen(hydrogen!.observedVersions), true, 'a locked selection cannot be changed mid-request');
   assertEquals(servingSelectionFor('gemini-3.4-flash'), null, 'not a candidate: below 3.5');
   assertEquals(servingSelectionFor('claude-haiku-5-5'), null, 'no installed maker offers it (PR 1 adds no provider)');
+  // The default is the ONE configured, qualified selection (turn-key, PO directive 2026-12-01): the incumbent serves with no alias
+  // check; an adopted pair must report itself.
+  const { CONFIGURED_SELECTION_ID, resolveApprovedSelection } = await import('./approvedSelections.ts');
+  const { configuredSelectionIsIncumbent } = await import('./registry.ts');
+  const pair = resolveApprovedSelection(CONFIGURED_SELECTION_ID)!;
   const fallback = defaultServingSelection();
-  assertEquals(fallback && [fallback.providerId, fallback.model, fallback.observedVersions], ['google_gemini', 'gemini-3.6-flash', undefined]);
+  assertEquals(fallback && [fallback.providerId, fallback.model, fallback.observedVersions],
+    [pair.provider, pair.model, configuredSelectionIsIncumbent() ? undefined : [pair.model]]);
   assertEquals(readinessModelFor('gemini-3.5-flash-lite')?.id, 'gemini-3.5-flash-lite');
   assertEquals(readinessModelFor(42), null);
   // Discovery asks only for the maker's key NAME and does nothing without a key.
