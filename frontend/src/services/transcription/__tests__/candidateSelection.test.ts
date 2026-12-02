@@ -19,7 +19,11 @@ import {
     activeCandidate, assertBrowserUsable, resolveCandidate, isRunningUnapprovedCandidate,
     configuredCandidateExpectation, InactiveCandidateError, UnusableCandidateError, PRIVATE_STT_CONFIG_PATH,
 } from '../candidateSelection';
-import { CONFIGURED_CANDIDATE, CONFIGURED_CANDIDATE_ID } from './helpers/configuredCandidate';
+import configuredSelection from '../../../config/private-stt.config.json';
+import { CANDIDATES as REGISTERED_CANDIDATES, type CandidateId as RegisteredCandidateId } from '../candidateRegistry';
+/** Turn-key: the ONE checked-in selection line, read the way the app reads it, so adopting a qualified candidate needs no test edit. */
+const CONFIGURED_CANDIDATE_ID = configuredSelection.candidate as RegisteredCandidateId;
+const CONFIGURED_CANDIDATE = REGISTERED_CANDIDATES[CONFIGURED_CANDIDATE_ID];
 
 /** Walk up from this file to the repo root (the directory owning pnpm-lock.yaml), then read. */
 const REPO_ROOT = (() => {

@@ -2,7 +2,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ModelManager } from '../ModelManager';
 import { createVerifiedAssetFetch, VERIFIED_MODEL_CACHE } from '../verifiedAssetFetch';
-import { CONFIGURED_CANDIDATE } from './helpers/configuredCandidate';
+import configuredSelection from '../../../config/private-stt.config.json';
+import { CANDIDATES as REGISTERED_CANDIDATES, type CandidateId as RegisteredCandidateId } from '../candidateRegistry';
+/** Turn-key: the ONE checked-in selection line, read the way the app reads it, so adopting a qualified candidate needs no test edit. */
+const CONFIGURED_CANDIDATE_ID = configuredSelection.candidate as RegisteredCandidateId;
+const CONFIGURED_CANDIDATE = REGISTERED_CANDIDATES[CONFIGURED_CANDIDATE_ID];
 // Turn-key: the DEFAULT-path cache/size checks follow the configured candidate (explicit-path checks below keep base.en).
 const CONFIGURED_LOCAL = CONFIGURED_CANDIDATE.execution.localModelId!;
 

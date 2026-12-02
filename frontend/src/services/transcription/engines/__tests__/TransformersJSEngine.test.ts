@@ -9,7 +9,11 @@ import { TransformersJSEngine } from '../TransformersJSEngine';
 import { ENV } from '@/config/TestFlags';
 import { PRIV_STT } from '../../sttConstants';
 import { setupStrictZero } from '../../../../../../tests/setupStrictZero';
-import { CONFIGURED_CANDIDATE } from '../../__tests__/helpers/configuredCandidate';
+import configuredSelection from '../../../../config/private-stt.config.json';
+import { CANDIDATES as REGISTERED_CANDIDATES, type CandidateId as RegisteredCandidateId } from '../../candidateRegistry';
+/** Turn-key: the ONE checked-in selection line, read the way the app reads it, so adopting a qualified candidate needs no test edit. */
+const CONFIGURED_CANDIDATE_ID = configuredSelection.candidate as RegisteredCandidateId;
+const CONFIGURED_CANDIDATE = REGISTERED_CANDIDATES[CONFIGURED_CANDIDATE_ID];
 
 // Hoist mock factories to top of file
 const { mockPipeline, mockEnv, mockWasm } = vi.hoisted(() => {

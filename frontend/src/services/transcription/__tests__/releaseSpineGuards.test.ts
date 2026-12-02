@@ -4,7 +4,11 @@ import { PRIV_STT_MODELS, PRIV_STT_V4 } from '../sttConstants';
 import {
     resolvePrivateModel,
 } from '../utils/privateModelFlag';
-import { CONFIGURED_CANDIDATE } from './helpers/configuredCandidate';
+import configuredSelection from '../../../config/private-stt.config.json';
+import { CANDIDATES as REGISTERED_CANDIDATES, type CandidateId as RegisteredCandidateId } from '../candidateRegistry';
+/** Turn-key: the ONE checked-in selection line, read the way the app reads it, so adopting a qualified candidate needs no test edit. */
+const CONFIGURED_CANDIDATE_ID = configuredSelection.candidate as RegisteredCandidateId;
+const CONFIGURED_CANDIDATE = REGISTERED_CANDIDATES[CONFIGURED_CANDIDATE_ID];
 
 /**
  * RELEASE-SPINE GUARDS (pull-forward priority 1).

@@ -19,7 +19,10 @@ import {
     recordAcquisitionFailure, recordAcquisitionCancelled, classifyAcquisitionError, __resetAcquisitionTelemetry, __pendingCount,
     type AcquisitionSubject,
 } from '../modelAcquisitionTelemetry';
-import { CONFIGURED_CANDIDATE_ID } from './helpers/configuredCandidate';
+import configuredSelection from '../../../config/private-stt.config.json';
+import type { CandidateId as RegisteredCandidateId } from '../candidateRegistry';
+/** Turn-key: the ONE checked-in selection line, read the way the app reads it, so adopting a qualified candidate needs no test edit. */
+const CONFIGURED_CANDIDATE_ID = configuredSelection.candidate as RegisteredCandidateId;
 
 const SUBJECT: AcquisitionSubject = {
     candidateId: 'moonshine:streaming-medium',

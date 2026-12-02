@@ -8,7 +8,11 @@ import {
 } from '../runtimeCandidateSwitch';
 import { placeAuthorization, resetAuthorization } from './modelComparisonAuthorization.helper';
 import { recordResolvedEngine, clearResolvedEngine } from '@/services/telemetry/runtimeAttribution';
-import { CONFIGURED_CANDIDATE, CONFIGURED_CANDIDATE_ID } from './helpers/configuredCandidate';
+import configuredSelection from '../../../config/private-stt.config.json';
+import { CANDIDATES as REGISTERED_CANDIDATES, type CandidateId as RegisteredCandidateId } from '../candidateRegistry';
+/** Turn-key: the ONE checked-in selection line, read the way the app reads it, so adopting a qualified candidate needs no test edit. */
+const CONFIGURED_CANDIDATE_ID = configuredSelection.candidate as RegisteredCandidateId;
+const CONFIGURED_CANDIDATE = REGISTERED_CANDIDATES[CONFIGURED_CANDIDATE_ID];
 
 interface SwitchWindow { __SS_SWITCH_CANDIDATE__?: unknown; __SS_ACTIVE_CANDIDATE__?: unknown }
 const w = () => window as unknown as SwitchWindow;
