@@ -126,17 +126,18 @@ const externalParentOf = (rows: readonly ReceiptRow[], observationId: string): b
 const isHumanObservation = (r: ReceiptRow): boolean => Boolean(r.evidence && typeof r.evidence.observationId === 'string');
 
 /**
- * PO decision 2026-12-02 — the ONLY human observations that may be left unobserved. An unobserved one keeps its row and
- * evidence, is recorded "optional, not observed" (never PASS), and does not gate acceptance. An observed PASS or FAIL is
- * kept as recorded, and an observed FAIL still gates. The list is closed: a suite cannot declare its own optional check.
+ * PO decision 2026-12-02 — REPORT-ONLY human observations. Unobserved, one keeps its row and evidence and is recorded
+ * "optional, not observed" (never PASS). Observed, its PASS or FAIL is kept and stays visible, but it never gates
+ * acceptance, either way. The list is closed: a suite cannot declare its own optional check, and every automated row
+ * (the bot's own "uh"/"ah" filler rows included) and every other human check still gates.
  */
 export const OPTIONAL_HUMAN_OBSERVATIONS: Readonly<Record<string, string>> = Object.freeze({
     open_mic_uh_detected: 'PO 2026-12-02: the human-spoken "uh" check is optional for MVP; unobserved is "optional, not observed", never PASS',
 });
 const isOptionalObservation = (id: string): boolean => Object.prototype.hasOwnProperty.call(OPTIONAL_HUMAN_OBSERVATIONS, id);
-/** An optional human observation nobody recorded: still `HUMAN`, never PASS, and outside the gating set. */
-const optionalUnobserved = (r: ReceiptRow): boolean =>
-    isHumanObservation(r) && r.verdict === 'HUMAN' && isOptionalObservation(String(r.evidence!.observationId));
+/** A report-only human observation: kept in the receipt as recorded (or "optional, not observed"), never in the gating set. */
+const reportOnlyObservation = (r: ReceiptRow): boolean =>
+    isHumanObservation(r) && isOptionalObservation(String(r.evidence!.observationId));
 
 /**
  * The Analytics rows that can only be measured when the take HAS a saved coaching pair. Under a proved EXTERNAL outage
@@ -299,7 +300,7 @@ export function receiptAcceptance(rows: readonly ReceiptRow[]): {
     /** True whenever any row is EXTERNAL: a non-blocking provider outage is not proof that coaching works. */
     successfulCoachingOutstanding: boolean;
 } {
-    const gating = rows.filter((r) => !exempt(r) && !optionalUnobserved(r));
+    const gating = rows.filter((r) => !exempt(r) && !reportOnlyObservation(r));
     const external = rows.filter((r) => r.verdict === 'EXTERNAL').map((r) => ({ step: r.step, detail: r.detail }));
     return {
         // FAIL dominates; an EXTERNAL row (like a HOLD) leaves the run INCOMPLETE, never PASS.
@@ -367,8 +368,8 @@ export function humanWorksheet(suite: string, release: string, journeyIds: reado
             '',
             'Optional (PO 2026-12-02): '
                 + human.filter((r) => isOptionalObservation(String(r.evidence!.observationId))).map((r) => `\`${cell(r.evidence!.observationId)}\``).join(', ')
-                + ' may be left blank. It is then recorded "optional, not observed" and never counts as a PASS. If you observed it,',
-            'record PASS or FAIL as usual; an observed FAIL still gates.',
+                + ' is report-only and may be left blank. Blank is recorded "optional, not observed" and never counts as a PASS. If you',
+            'observed it, record PASS or FAIL as usual: the result stays visible in the receipt but does not decide acceptance.',
         ] : []),
         '',
         `| Observation id | Runbook row | Question | Observation needed to decide (pass criterion) | ${prefilled ? `Result (PASS/FAIL, or prefilled ${NOT_EXERCISED})` : 'Result (PASS/FAIL)'} | Observer · date |`,

@@ -2,8 +2,8 @@
 /**
  * PO decision 2026-12-02 (relayed by the coordinator): J1.b's human-spoken `open_mic_uh_detected` check is OPTIONAL for
  * MVP. Only that named observation may be left unobserved; it is then recorded "optional, not observed" and never counts
- * as a PASS. It keeps its row and evidence, and it does not gate acceptance while unobserved. An observed result is kept
- * as recorded (an observed FAIL still gates). Coaching relevance and every other human check are unchanged.
+ * as a PASS. It is REPORT-ONLY: an observed PASS or FAIL is kept and stays visible, but never gates acceptance. The bot's
+ * automated filler rows, coaching relevance and every other human check are unchanged and still gate.
  */
 import { describe, it, expect } from 'vitest';
 import {
@@ -72,13 +72,14 @@ describe('optional human observations (PO 2026-12-02): only open_mic_uh_detected
         expect(r.finalAcceptance).toBe('PASS');
     });
 
-    it('observed FAIL is kept and still gates', () => {
+    it('observed FAIL stays visible as FAIL but does not block acceptance (report-only)', () => {
         const r = finalizeReceipt(receipt, worksheet({
             open_mic_coaching_relevant: 'PASS | PO · 2026-12-02', open_mic_uh_detected: 'FAIL | PO · 2026-12-02',
         }), readbackOk);
         expect(r.errors).toEqual([]);
         expect(uhRow(r)?.verdict).toBe('FAIL');
-        expect(r.finalAcceptance).toBe('FAIL');
+        expect(r.humanObservations.find((h) => h.id === 'open_mic_uh_detected')?.result).toBe('FAIL');
+        expect(r.finalAcceptance).toBe('PASS');
     });
 
     it('control: coaching relevance left blank is still refused, and the run cannot finalize PASS', () => {
@@ -93,6 +94,11 @@ describe('optional human observations (PO 2026-12-02): only open_mic_uh_detected
             .map((r) => (r.step === 'journey telemetry received' ? { ...r, verdict: 'PASS' as const } : r));
         expect(receiptAcceptance(onlyUhPending).acceptance).toBe('PASS');
         expect(receiptAcceptance(rows).acceptance).toBe('INCOMPLETE');
+    });
+
+    it('control: an automated filler row FAIL still gates even when the human uh check is unobserved', () => {
+        const withFillerFail: ReceiptRow[] = [...rows, { step: 'filler "uh" vs corpus', verdict: 'FAIL', detail: 'substitution: uh → ah' }];
+        expect(receiptAcceptance(withFillerFail).acceptance).toBe('FAIL');
     });
 
     it('control: a different human row is never optional (Focus coverage stays required and gating)', () => {
