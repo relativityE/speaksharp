@@ -54,6 +54,19 @@ const FIXTURES = (JSON.parse(readFileSync(
     resolve(dirname(fileURLToPath(import.meta.url)), '../../fixtures/rwt/rwt-fixtures.manifest.json'), 'utf8',
 )) as { fixtures: Record<string, { sha256: string; kind: string }> }).fixtures;
 
+/**
+ * J3.b (#2039): the Practice-again take of `focus_points_partial_tts` plays its own pinned repeat recording. That is the only
+ * pair whose takes may name different fixtures; every other first and repeat take must name the same fixture.
+ */
+export const RWT_REPEAT_FIXTURE_FOR: Readonly<Record<string, string>> = Object.freeze({
+  focus_points_partial_tts: 'focus_points_partial_repeat_tts',
+});
+/** The fixture the repeat take must name: the first take's own, or its pinned repeat recording. */
+export function expectedRepeatFixtureName(firstFixtureName: string): string {
+  return Object.prototype.hasOwnProperty.call(RWT_REPEAT_FIXTURE_FOR, firstFixtureName)
+    ? RWT_REPEAT_FIXTURE_FOR[firstFixtureName] : firstFixtureName;
+}
+
 export interface CoachingPair {
   version: 'gemini_coaching_v1' | 'gemini_coaching_focus_v1';
   what_worked: string;
@@ -477,10 +490,12 @@ export function buildRwtCoachingEvidenceArtifact(rawInput: RwtCoachingEvidenceIn
   validateTake(input.firstTake, input.releaseSha, 'firstTake');
   validateTake(input.repeatTake, input.releaseSha, 'repeatTake');
   if (input.firstTake.runId !== input.repeatTake.runId || input.firstTake.suiteId !== input.repeatTake.suiteId
-    || input.firstTake.product !== input.repeatTake.product || input.firstTake.fixtureName !== input.repeatTake.fixtureName
+    || input.firstTake.product !== input.repeatTake.product
+    || input.repeatTake.fixtureName !== expectedRepeatFixtureName(input.firstTake.fixtureName)
     || input.firstTake.sessionId === input.repeatTake.sessionId) {
     throw new Error('first and repeat take identities are inconsistent or reuse a session');
   }
+  const distinctRepeat = input.repeatTake.fixtureName !== input.firstTake.fixtureName;
   return {
     schemaVersion: 'rwt_coaching_evidence_v1' as const,
     visibility: 'restricted_synthetic' as const,
@@ -488,6 +503,7 @@ export function buildRwtCoachingEvidenceArtifact(rawInput: RwtCoachingEvidenceIn
     suiteId: input.firstTake.suiteId,
     product: input.firstTake.product,
     fixture: { name: input.firstTake.fixtureName, sha256: input.firstTake.fixtureSha256 },
+    ...(distinctRepeat ? { repeatFixture: { name: input.repeatTake.fixtureName, sha256: input.repeatTake.fixtureSha256 } } : {}),
     firstTake: { ...input.firstTake, promptBinding: evaluatePromptBinding(input.firstTake, input.releaseSha) },
     repeatTake: { ...input.repeatTake, promptBinding: evaluatePromptBinding(input.repeatTake, input.releaseSha) },
   };

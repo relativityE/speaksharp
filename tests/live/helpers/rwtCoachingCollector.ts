@@ -343,6 +343,8 @@ export function createCoachingTakeCapture(input: {
     admin: AdminClient;
     tap: { exchanges: readonly CoachingExchange[]; inFlight(): { sent: CoachingSentRequest }[] };
     fixture: { key: string; kind: string; sha256?: string };
+    /** J3.b: every take other than `firstSessionId` played this recording (the Practice-again repeat), so it is bound to it. */
+    repeat?: { firstSessionId: string; fixture: { key: string; kind: string; sha256?: string } };
     suiteId: string;
     product: Product;
     userId: string;
@@ -356,7 +358,9 @@ export function createCoachingTakeCapture(input: {
     const activeReads = new Set<Promise<void>>();
     const cancellations = new Set<() => void>();
     const runId = `${process.env.GITHUB_RUN_ID ?? 'local'}-${process.env.GITHUB_RUN_ATTEMPT ?? '1'}`;
-    const synthetic = input.fixture.kind === 'synthetic' && Boolean(input.fixture.sha256);
+    const synthetic = [input.fixture, ...(input.repeat ? [input.repeat.fixture] : [])]
+        .every((f) => f.kind === 'synthetic' && Boolean(f.sha256));
+    const fixtureOf = (sessionId: string) => input.repeat && sessionId !== input.repeat.firstSessionId ? input.repeat.fixture : input.fixture;
     let stopped = false;
     let disposed = false;
     let started = false;
@@ -407,8 +411,8 @@ export function createCoachingTakeCapture(input: {
                 const shown = rendered === undefined ? await (input.readRendered?.() ?? readLiveCoachingPair(input.page, input.product)) : null;
                 if (!active || disposed) return { hold: 'saved_evidence_read_timeout' };
                 return captureCoachingTake({
-                identity: { runId, suiteId: input.suiteId, product: input.product, fixtureName: input.fixture.key,
-                    fixtureSha256: input.fixture.sha256!, sessionId, userId: input.userId },
+                identity: { runId, suiteId: input.suiteId, product: input.product, fixtureName: fixtureOf(sessionId).key,
+                    fixtureSha256: fixtureOf(sessionId).sha256!, sessionId, userId: input.userId },
                 exchanges: input.tap.exchanges, observed, authority,
                 rendered: rendered === undefined ? (shown?.sessionId === sessionId ? shown.pair : null) : rendered,
                 });
@@ -599,6 +603,8 @@ export async function coachingPromptBindingRow(input: {
     admin: AdminClient;
     exchanges: readonly CoachingExchange[];
     fixture: { key: string; kind: string; sha256?: string };
+    /** J3.b: the recording the Practice-again (repeat) take played, when it is not the first take's. */
+    repeatFixture?: { key: string; kind: string; sha256?: string };
     suiteId: string;
     product: Product;
     userId: string;
@@ -611,7 +617,8 @@ export async function coachingPromptBindingRow(input: {
     captured?: { get(sessionId: string | null): CapturedCoachingTake };
 }): Promise<void> {
     const { receipt, page, admin, product, userId } = input;
-    if (input.fixture.kind !== 'synthetic' || !input.fixture.sha256) {
+    const repeatFixture = input.repeatFixture ?? input.fixture;
+    if ([input.fixture, repeatFixture].some((f) => f.kind !== 'synthetic' || !f.sha256)) {
         receipt.row('coaching prompt binding', 'HOLD', 'the restricted collector runs only on a synthetic fixture', { reason: 'collector_synthetic_only' });
         return;
     }
@@ -636,18 +643,19 @@ export async function coachingPromptBindingRow(input: {
         const tab = await page.context().newPage();
         try { return await readSavedReviewPair(tab, sessionId, version); } finally { await tab.close(); }
     };
-    const takeFor = async (sessionId: string | null, rendered: CoachingSuggestionPair | null, missing: string): Promise<ReturnType<typeof assembleTake>> => {
+    const takeFor = async (sessionId: string | null, rendered: CoachingSuggestionPair | null, missing: string,
+        fixture: { key: string; sha256?: string }): Promise<ReturnType<typeof assembleTake>> => {
         if (!sessionId) return { hold: missing };
         return assembleTake({
-            identity: { runId, suiteId: input.suiteId, product, fixtureName: input.fixture.key, fixtureSha256: input.fixture.sha256!, sessionId, userId },
+            identity: { runId, suiteId: input.suiteId, product, fixtureName: fixture.key, fixtureSha256: fixture.sha256!, sessionId, userId },
             exchanges: input.exchanges,
             saved: await readSavedPromptInputs(admin, userId, sessionId, product),
             authority: await readAuthority(admin, userId, sessionId),
             rendered: rendered ?? await renderedFromAnalytics(sessionId),
         });
     };
-    const firstTake = await takeFor(input.firstSessionId, input.firstRendered, 'no_saved_take');
-    const repeatTake = await takeFor(input.repeatSessionId, null, 'no_repeat_take');
+    const firstTake = await takeFor(input.firstSessionId, input.firstRendered, 'no_saved_take', input.fixture);
+    const repeatTake = await takeFor(input.repeatSessionId, null, 'no_repeat_take', repeatFixture);
     const outcome = coachingEvidenceOutcome({ releaseSha: input.releaseSha, destination, firstTake, repeatTake });
     receipt.row('coaching prompt binding', outcome.verdict, outcome.detail, outcome.evidence);
 }

@@ -85,11 +85,12 @@ const take = (suffix: string, source: 'fresh' | 'cache' = 'fresh'): RwtCoachingT
     renderedSuggestions: { ...phrase },
   });
 };
-const focusTake = (suffix: string): RwtCoachingTakeEvidence => {
+type FocusFixtureKey = 'focus_points_tts' | 'focus_points_partial_tts' | 'focus_points_partial_repeat_tts';
+const focusTake = (suffix: string, fixtureKey: FocusFixtureKey = 'focus_points_tts'): RwtCoachingTakeEvidence => {
   const value = take(suffix);
-  const focusFixture = manifest.fixtures.focus_points_tts;
+  const focusFixture = manifest.fixtures[fixtureKey];
   value.product = 'focus_points';
-  value.fixtureName = 'focus_points_tts';
+  value.fixtureName = fixtureKey;
   value.fixtureSha256 = focusFixture.sha256;
   value.runOwnedBinding.fixtureSha256 = focusFixture.sha256;
   value.metrics = {
@@ -153,6 +154,38 @@ describe('RWT restricted synthetic coaching evidence', () => {
     changed.fixtureSha256 = 'c'.repeat(64);
     expect(() => buildRwtCoachingEvidenceArtifact({ releaseSha: 'a'.repeat(40), firstTake: changed, repeatTake: take('2') }))
       .toThrow(/pinned synthetic fixture/);
+  });
+
+  // Hosted J3.b run 46964120028 (Sam's preflight): the Practice-again take plays its own pinned repeat recording, so the
+  // repeat take is bound to that recording's name and hash, and only that pairing may differ from the first take's fixture.
+  it('binds the J3.b repeat take to its own pinned repeat recording, and rejects any other repeat fixture', () => {
+    const release = 'a'.repeat(40);
+    const artifact = buildRwtCoachingEvidenceArtifact({ releaseSha: release,
+      firstTake: focusTake('1', 'focus_points_partial_tts'), repeatTake: focusTake('2', 'focus_points_partial_repeat_tts') });
+    expect(artifact.fixture).toEqual({ name: 'focus_points_partial_tts', sha256: manifest.fixtures.focus_points_partial_tts.sha256 });
+    expect(artifact).toMatchObject({ repeatFixture: { name: 'focus_points_partial_repeat_tts',
+      sha256: manifest.fixtures.focus_points_partial_repeat_tts.sha256 } });
+    expect(artifact.repeatTake.fixtureName).toBe('focus_points_partial_repeat_tts');
+    // The first fixture replayed as the repeat (the pre-fix collector's binding) is a wrong repeat fixture.
+    expect(() => buildRwtCoachingEvidenceArtifact({ releaseSha: release,
+      firstTake: focusTake('1', 'focus_points_partial_tts'), repeatTake: focusTake('2', 'focus_points_partial_tts') }))
+      .toThrow(/first and repeat take identities are inconsistent/);
+    // Another Focus fixture as the repeat, or the repeat recording behind a different first fixture, is refused.
+    expect(() => buildRwtCoachingEvidenceArtifact({ releaseSha: release,
+      firstTake: focusTake('1', 'focus_points_partial_tts'), repeatTake: focusTake('2', 'focus_points_tts') }))
+      .toThrow(/first and repeat take identities are inconsistent/);
+    expect(() => buildRwtCoachingEvidenceArtifact({ releaseSha: release,
+      firstTake: focusTake('1', 'focus_points_tts'), repeatTake: focusTake('2', 'focus_points_partial_repeat_tts') }))
+      .toThrow(/first and repeat take identities are inconsistent/);
+    // A repeat hash that is not the pinned recording's is refused by the per-take fixture gate.
+    const forged = focusTake('2', 'focus_points_partial_repeat_tts');
+    forged.fixtureSha256 = manifest.fixtures.focus_points_partial_tts.sha256;
+    forged.runOwnedBinding.fixtureSha256 = forged.fixtureSha256;
+    expect(() => buildRwtCoachingEvidenceArtifact({ releaseSha: release,
+      firstTake: focusTake('1', 'focus_points_partial_tts'), repeatTake: forged })).toThrow(/pinned synthetic fixture/);
+    // Every other journey keeps the same-fixture rule, and its artifact has no repeat fixture.
+    const same = buildRwtCoachingEvidenceArtifact({ releaseSha: release, firstTake: focusTake('1'), repeatTake: focusTake('2') });
+    expect('repeatFixture' in same).toBe(false);
   });
 
   it('requires the generation input to match the authenticated saved-session readback', () => {
