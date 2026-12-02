@@ -6,7 +6,7 @@
 import { createRequire } from 'node:module';
 import { describe, expect, it, vi } from 'vitest';
 import { createJ8ParentOps, FENCE_FUNCTIONS, serveJ8ParentOps } from '../../scripts/rwt-j8-parent-ops.mts';
-import { j8ParentOpsFromEnv, parentFenceClient, parentIdentityAndClaim, parentReportReader, parentReportsByKeys, parentTakeRows } from '../live/helpers/j8ParentOpsClient';
+import { j8ParentOpsFromEnv, parentFeedbackReview, parentFenceClient, parentIdentityAndClaim, parentReportReader, parentReportsByKeys, parentTakeRows } from '../live/helpers/j8ParentOpsClient';
 
 const TOKEN = 'a'.repeat(64);
 const AUTH = `Bearer ${TOKEN}`;
@@ -16,17 +16,18 @@ const OTHER = '22222222-2222-4222-8222-222222222222';
 const BINDING = { repository: 'org/repo', workflow: 'org/repo/.github/workflows/rc-gates.yml@refs/heads/main', runId: '123', runAttempt: '1' };
 const RUN_KEY = '123-1-AHT-07+AHT-08';
 
-function fixture({ emailFor = (uid: string) => (uid === UID ? EMAIL : 'someone-else@example.test'), failures = [] as string[] } = {}) {
+function fixture({ emailFor = (uid: string) => (uid === UID ? EMAIL : 'someone-else@example.test'), failures = [] as string[], reports = [{ id: 'row' }] as unknown[] } = {}) {
     const queries: Array<{ table: string; columns: string; filters: Array<[string, string, unknown]> }> = [];
     const builder = (table: string) => {
         const q = { table, columns: '', filters: [] as Array<[string, string, unknown]> };
         queries.push(q);
-        type Chain = { select(c: string): Chain; eq(c: string, v: unknown): Chain; in(c: string, v: unknown): Chain; then(resolve: (v: unknown) => unknown): Promise<unknown> };
+        type Chain = { select(c: string): Chain; eq(c: string, v: unknown): Chain; in(c: string, v: unknown): Chain; limit(n: number): Chain; then(resolve: (v: unknown) => unknown): Promise<unknown> };
         const chain: Chain = {
             select(c: string) { q.columns = c; return chain; },
             eq(c: string, v: unknown) { q.filters.push(['eq', c, v]); return chain; },
             in(c: string, v: unknown) { q.filters.push(['in', c, v]); return chain; },
-            then(resolve: (v: unknown) => unknown) { return Promise.resolve({ data: [{ id: 'row' }], error: null }).then(resolve); },
+            limit(n: number) { q.filters.push(['limit', '', n]); return chain; },
+            then(resolve: (v: unknown) => unknown) { return Promise.resolve({ data: reports, error: null }).then(resolve); },
         };
         return chain;
     };
@@ -141,6 +142,37 @@ describe('issue_reports and take_digests: the bound account only, fixed columns'
             expect(q.columns).toBe('id,session_id,metadata');
             expect(q.filters).toContainEqual(['eq', 'user_id', UID]);
         }
+    });
+    it('checks type, exact message and exactly one row privately, returning only the match', async () => {
+        const expected = { description: 'Synthetic J8 review: This worked well.', metadata: { feedback_type: 'praise', feedback_kind: 'comment', feedback_severity: null } };
+        const privateText = 'not the synthetic message; never return it';
+        for (const [reports, matched] of [
+            [[expected], true],
+            [[{ ...expected, description: privateText }], false],
+            [[{ ...expected, metadata: { ...expected.metadata, feedback_type: 'idea' } }], false],
+            [[expected, expected], false],
+            [[], false],
+        ] as const) {
+            const f = fixture({ reports: [...reports] }); await f.bind();
+            const result = await f.handle(AUTH, { op: 'issue_reports', args: { by: 'review', value: 'synthetic-key', type: 'praise' } });
+            expect(result.body).toEqual({ data: { matched }, error: null });
+            expect(f.queries).toEqual([{ table: 'user_issue_reports', columns: 'description,metadata',
+                filters: [['eq', 'user_id', UID], ['eq', 'idempotency_key', 'synthetic-key'], ['limit', '', 2]] }]);
+        }
+        const f = fixture(); await f.bind();
+        expect((await f.handle(AUTH, { op: 'issue_reports', args: { by: 'review', value: 'synthetic-key', type: 'constructor' } })).body)
+            .toEqual({ refused: 'bad_arguments' });
+        expect(f.queries).toEqual([]);
+    });
+    it('only accepts a boolean review verdict from the loopback parent', async () => {
+        const call = vi.fn().mockResolvedValueOnce({ data: { matched: true } })
+            .mockResolvedValueOnce({ data: { matched: false } })
+            .mockResolvedValueOnce({ data: { matched: 'true' } })
+            .mockResolvedValueOnce({ refused: 'operation_failed' });
+        for (const expected of [true, false, null, null]) {
+            expect(await parentFeedbackReview({ call }, 'test-key', 'praise')).toBe(expected);
+        }
+        expect(call).toHaveBeenCalledWith('issue_reports', { by: 'review', value: 'test-key', type: 'praise' });
     });
     it('refuses malformed report reads', async () => {
         const f = fixture(); await f.bind();

@@ -18,6 +18,28 @@ import { type ActionCaptureAttempt, type BindingMissReason, type ReadbackPlan, b
 import { accessTokenFromAuthStorage, tokenSubject } from './rwtLateCoaching';
 import type { ChoiceClient, ConsentMode } from './rwtPracticeConsent';
 
+export const J8_REVIEW_FEEDBACK = Object.freeze({
+    broke: 'Synthetic J8 review: Something broke.',
+    confused: 'Synthetic J8 review: Unclear or confusing.',
+    idea: 'Synthetic J8 review: I have an idea.',
+    praise: 'Synthetic J8 review: This worked well.',
+});
+export type J8ReviewFeedback = keyof typeof J8_REVIEW_FEEDBACK;
+
+export function j8ReviewFeedbackType(value: unknown): value is J8ReviewFeedback {
+    return typeof value === 'string' && Object.prototype.hasOwnProperty.call(J8_REVIEW_FEEDBACK, value);
+}
+
+/** Compare inside the trusted parent and return no report data. */
+export function matchesJ8ReviewFeedback(rows: unknown, type: J8ReviewFeedback): boolean {
+    if (!Array.isArray(rows) || rows.length !== 1) return false;
+    const row = rows[0];
+    return row?.description === J8_REVIEW_FEEDBACK[type]
+        && row.metadata?.feedback_type === type
+        && row.metadata?.feedback_kind === (type === 'broke' ? 'issue' : 'comment')
+        && row.metadata?.feedback_severity === null;
+}
+
 export const J8_SUITE = 'feedback-association-boundaries-j8';
 export const J8_LEGS = ['J8.a', 'J8.b', 'J8.c'] as const;
 export type J8Leg = (typeof J8_LEGS)[number];

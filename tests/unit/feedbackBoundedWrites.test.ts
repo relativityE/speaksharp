@@ -625,7 +625,7 @@ describe('the AHT-07 spec wiring (source order)', () => {
         // The legs press no Start control: only the dialog's own controls and the session select.
         const fn = spec.slice(at('async function runFeedbackFaultLeg('), at('async function finishReceipt('));
         const used = new Set([...fn.matchAll(/getByTestId\('([^']+)'\)/g)].map((m) => m[1]));
-        expect([...used].sort()).toEqual(['feedback-session-select', 'feedback-type-broke', 'issue-report-description', 'issue-report-dialog',
+        expect([...used].sort()).toEqual(['feedback-session-select', 'feedback-type-broke', 'feedback-type-praise', 'issue-report-description', 'issue-report-dialog',
             'issue-report-submit', 'nav-report-issue-button']);
         for (const control of ['mic-start', 'mic-download', 'mic-retry', 'verdict-practice-again', 'focus-points-retry']) expect(fn).not.toContain(`'${control}'`);
     });
