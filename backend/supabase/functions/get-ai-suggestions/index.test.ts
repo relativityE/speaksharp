@@ -17,6 +17,7 @@ import { GEMINI_API_URL, GEMINI_GENERATION_CONFIG } from './providers/gemini.ts'
 import { MAX_PROVIDER_ATTEMPTS, PROVIDER_ATTEMPT_CAP_MS, PROVIDER_BUDGET_MS, type ProviderRetryRuntime } from './providerRetry.ts';
 import coachingContract from './contract.json' with { type: 'json' };
 import { configuredSelectionIsIncumbent, defaultServingSelection as configuredServingSelection } from './providers/registry.ts';
+import { APPROVED_ORDINARY_SELECTIONS } from './providers/approvedSelections.ts';
 /**
  * Turn-key coaching (PO directive 2026-12-01): the model ordinary traffic SERVES is whatever the one selection line names
  * (coaching-selection.json → qualification record). Fixtures that model "the served model" read it here, so adopting a
@@ -3786,6 +3787,26 @@ Deno.test('PO 2026-11-29 Claude: pin beats automatic selection, every attempt is
       [200, 1, 'fresh', 'anthropic_claude']);
     assertEquals((regenerated.mock.state.authorityArgs as Record<string, unknown>).p_provider, 'anthropic_claude');
   });
+});
+
+// Coordinator finding 1 on #2041: an adopted model's answer must name that model. Runs in EVERY state (injected adopted pair):
+// the request targets the adopted model; a reply naming another model is refused with nothing saved; the matching reply saves.
+Deno.test('turn-key: an ADOPTED model must name itself — a wrong-model answer is refused and never saved; the matching answer saves', async () => {
+  const adopted = coachingContract.model === 'gemini-4-hydrogen' ? 'gemini-3.5-flash-lite' : 'gemini-4-hydrogen';
+  const id = `google_gemini:${adopted}`;
+  const approved = { ...APPROVED_ORDINARY_SELECTIONS, [id]: { provider: 'google_gemini', model: adopted } };
+  const servingDefault = { selection: () => configuredServingSelection(id, approved), incumbent: () => false };
+  assertEquals(servingDefault.selection()?.model, adopted);
+  for (const [reply, status, saved] of [[coachingContract.model, 502, false], [adopted, 200, true]] as const) {
+    resetProvider();
+    geminiModelVersion = reply;
+    const mock = mockSupabase();
+    const response = await handler(request(), mock.create, undefined, () => false, undefined, servingDefault);
+    assertEquals(new URL(lastRequestUrl).pathname, `/v1beta/models/${adopted}:generateContent`, reply);
+    assertEquals(response.status, status, reply);
+    assertEquals(mock.state.authorityArgs?.p_provider_settled === true && mock.state.authorityArgs?.p_suggestions !== undefined, saved, reply);
+    if (saved) assertEquals(mock.state.authorityArgs?.p_model, adopted);
+  }
 });
 
 Deno.test({ name: 'turn-key: an ADOPTED selection is never overridden by readiness — the row is not even read', ignore: INCUMBENT_SELECTED }, async () => {
