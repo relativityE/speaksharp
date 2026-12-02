@@ -792,6 +792,8 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
         && (!inAfter || effectiveReview.kind === 'available')
         && (!terminalAuthorityExpected || objectiveCoverage !== null);
     let coverage: FocusCoverage | null = null;
+    // During a take: the quotes to highlight, taken from the transcript only (see below). null ⇒ use coverage's own.
+    let transcriptHighlightQuotes: string[] | null = null;
     // SessionPage only supplies this handoff for the owning take after confirmed metrics-only
     // completion (never for a reopened/expired take). Use its existence to display the separate
     // finalized Focus verdicts, not its text to score, quote, highlight, or report a saved transcript.
@@ -825,12 +827,17 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
             ? applyFinalizedCoverageAuthority(derived, effObjectivePoints ?? [], objectiveCoverage ?? null)
             : derived;
         if (!inAfter) {
-            coverage?.rows.forEach((row, index) => {
-                // A row that came from the detection latch stays out of the transcript latch (it has no quote by design).
-                // This identity check relies on deriveFocusCoverage returning a stronger latched row by reference
-                // (pinned in focusDetectionLatch.test.ts).
-                if (row.status !== 'missing' && detectionLatch.current.get(index) !== row) coveredLatch.current.set(index, row);
+            // The transcript latch and the purple highlights come from the visible transcript alone. A detection row
+            // (marker only, no quote) can raise a row's status above, but it must never replace the transcript's own
+            // match: otherwise a marker update would erase a partial match's highlight while the transcript is unchanged.
+            // With no detection rows the merged latch equals the transcript latch, so `derived` already is that evaluation.
+            const transcriptOnly = detectionLatch.current.size > 0
+                ? deriveFocusCoverage(effObjectivePoints ?? [], transcriptSource, effElapsed, coveredLatch.current)
+                : derived;
+            transcriptOnly.rows.forEach((row, index) => {
+                if (row.status !== 'missing') coveredLatch.current.set(index, row);
             });
+            transcriptHighlightQuotes = transcriptOnly.coveredQuotes;
         }
     }
     const pendingObjectiveRows: FocusCoverageRow[] = (effObjectivePoints ?? []).map((label) => ({
@@ -843,7 +850,7 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
 
     // For Focus Points the transcript highlights mean COVERAGE (purple during / green after), never
     // fillers — mark the covering spans on the base tokens (fillers cleared) and re-append the live tail.
-    const fpTokens = isObjective && coverage ? markCoveredTokens(tokens, coverage.coveredQuotes) : null;
+    const fpTokens = isObjective && coverage ? markCoveredTokens(tokens, transcriptHighlightQuotes ?? coverage.coveredQuotes) : null;
     const fpDuringTokens = fpTokens
         ? (interimTranscript && interimTranscript.trim()
             ? [...fpTokens, ...tokensFromTranscript(interimTranscript).map((t) => ({ ...t, interim: true }))]

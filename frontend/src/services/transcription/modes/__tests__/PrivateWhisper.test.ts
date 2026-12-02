@@ -943,7 +943,7 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
         const stats = () => (window as unknown as { __PRIVATE_FOCUS_DETECT__?: { runs: number; skipped: number; skippedWouldDelay: number; overruns: number; skippedAfterOverrun: number } }).__PRIVATE_FOCUS_DETECT__;
         let frame: ((f: Float32Array) => void) | undefined;
         let nowSpy: { mockRestore: () => void } | undefined;
-        const begin = async (decodeMs: number, engineType?: string) => {
+        const begin = async (decodeMs: number, engineType?: string, focusTake = true) => {
             vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
             const base = Date.now();
             nowSpy = vi.spyOn(performance, 'now').mockImplementation(() => Date.now() - base);
@@ -957,6 +957,7 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
             if (engineType) (privateWhisper as unknown as { engineType: string }).engineType = engineType;
             const mic: MicStream = { state: 'ready', sampleRate: SR, onFrame: vi.fn((cb: (f: Float32Array) => void) => { frame = cb; return () => { }; }),
                 offFrame: vi.fn(), stop: vi.fn(), close: vi.fn(), _mediaStream: new MediaStream() };
+            privateWhisper.setFocusDetection(focusTake);
             await privateWhisper.start(mic);
             (privateWhisper as unknown as { currentTranscript: string }).currentTranscript = 'existing committed words';
         };
@@ -976,6 +977,28 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
             expect(live.filter((u) => u.focusDetectionText !== undefined)).toEqual([{ focusDetectionText: 'pilot the board with one team before anyone else uses it' }]);
             expect(live.some((u) => (u.final ?? '').includes('one team') || (u.partial ?? '').includes('one team'))).toBe(false);
             expect(stats()).toEqual({ runs: 1, skipped: 0, skippedWouldDelay: 0, overruns: 0, skippedAfterOverrun: 0 });
+            await finish();
+        });
+
+        it('Open Mic take (no Focus points): the same cut inside speech runs no marker decode and sends no detection text', async () => {
+            await begin(0, undefined, false);
+            const a = batch(); const b = batch();
+            frame?.(a); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+            frame?.(b); await vi.advanceTimersByTimeAsync(1000);
+            // Only the two live decodes: no third, joined decode.
+            expect(mocks.transcribe).toHaveBeenCalledTimes(2);
+            const live = updates();
+            expect(live.filter((u) => u.final).map((u) => u.final)).toEqual(['after that we will pilot the board with water', 'team before anyone else uses it']);
+            expect(live.some((u) => u.focusDetectionText !== undefined)).toBe(false);
+            expect(stats()).toEqual({ runs: 0, skipped: 0, skippedWouldDelay: 0, overruns: 0, skippedAfterOverrun: 0 });
+            // The setting is per take: the next take on the same engine, as a Focus Points take, runs the pass again.
+            await finish();
+            mocks.transcribe.mockClear();
+            await begin(0, undefined, true);
+            frame?.(batch()); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+            frame?.(batch()); await vi.advanceTimersByTimeAsync(1000);
+            expect(mocks.transcribe).toHaveBeenCalledTimes(3);
+            expect(stats()?.runs).toBe(1);
             await finish();
         });
 

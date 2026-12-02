@@ -459,6 +459,53 @@ describe('TranscriptionService', () => {
         expect(mockOnTranscriptUpdate.mock.calls.length).toBe(calls);
     });
 
+    it('J3.b: each start tells the engine whether this take runs the marker pass (Focus Points with points only), before it starts', async () => {
+        const { sttRegistry } = await import('../STTRegistry');
+        const seen: Array<[string, boolean | 'start']> = [];
+
+        class MockEngine extends STTEngine {
+            public override readonly type = 'transformers-js' as EngineType;
+            public async checkAvailability() { return { isAvailable: true }; }
+            protected async onInit() { return Result.ok(undefined); }
+            protected async onStart() { seen.push(['start', 'start']); }
+            protected async onStop() {}
+            protected async onPause() {}
+            protected async onResume() {}
+            protected async onDestroy() {}
+            async transcribe() { return Result.ok('test'); }
+            public override getEngineType() { return 'transformers-js' as EngineType; }
+        }
+
+        const mockEngine = new MockEngine({} as unknown as TranscriptionModeOptions);
+        sttRegistry.registerStatic('mock', mockEngine);
+        // In 'private' mode the strategy is PrivateWhisper, which has the setter; in this test's 'mock' mode it is the
+        // PrivateSTT wrapper, so give each created strategy a recording setter to see what the service tells it.
+        const { STTStrategyFactory } = await import('../STTStrategyFactory');
+        const realCreate = STTStrategyFactory.create.bind(STTStrategyFactory);
+        const createSpy = vi.spyOn(STTStrategyFactory, 'create').mockImplementation((...args: Parameters<typeof STTStrategyFactory.create>) => {
+            const strategy = realCreate(...args);
+            (strategy as { setFocusDetection?: (enabled: boolean) => void }).setFocusDetection = (enabled: boolean) => { seen.push(['focus', enabled]); };
+            return strategy;
+        });
+
+        // Open Mic: no take options, so the pass is off.
+        await service.startTranscription();
+        expect(seen).toEqual([['focus', false], ['start', 'start']]);
+        await service.stopTranscription();
+
+        // Focus Points take: on, and set before the engine starts.
+        seen.length = 0;
+        await service.startTranscription(undefined, [], { focusDetection: true });
+        expect(seen).toEqual([['focus', true], ['start', 'start']]);
+        await service.stopTranscription();
+
+        // The next Open Mic take turns it off again rather than inheriting the last take's setting.
+        seen.length = 0;
+        await service.startTranscription(undefined, [], {});
+        expect(seen).toEqual([['focus', false], ['start', 'start']]);
+        createSpy.mockRestore();
+    });
+
     it('#891 Phase 5.6 (SHADOW): app-mic transcript updates publish transcript telemetry; mock mode does not', async () => {
         const { getSessionTelemetryBus, __resetSessionTelemetryBusForTests } =
             await import('../../telemetry/sessionTelemetryBus');

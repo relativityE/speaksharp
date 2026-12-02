@@ -36,6 +36,13 @@ export interface STTStrategy {
   start(mic?: MicStream, userWords?: string[]): Promise<void>;
 
   /**
+   * J3.b: whether the take about to start is a Focus Points take with points. Set before every `start()`.
+   * An engine with an overlap marker pass runs it only when this is true, so Open Mic takes pay nothing for it.
+   * Engines without such a pass ignore it.
+   */
+  setFocusDetection?(enabled: boolean): void;
+
+  /**
    * Stops the transcription stream and performs necessary cleanup.
    */
   stop(): Promise<void>;

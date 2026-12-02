@@ -4947,7 +4947,10 @@ export class SpeechRuntimeController {
                  */
                 const stillOursBeforeRecording = () => stillOurs() && isCurrentIntent(intent.token);
 
-                await service.startTranscription(policy, userWords);
+                // J3.b: only a Focus Points take with points runs the overlap marker pass. Same rule as the take's
+                // locked product at RECORDING (`setReviewedTakeProduct`), read from the same brief at this Start.
+                const focusDetection = (useSessionStore.getState().activeObjectiveBrief?.points?.length ?? 0) > 0;
+                await service.startTranscription(policy, userWords, { focusDetection });
                 // #1431 — `startTranscription` is a real suspension point. A hard reset can advance
                 // the lifecycle, detach/destroy this service, and establish a successor recording
                 // while this await is unresolved. Reject the obsolete continuation before it binds

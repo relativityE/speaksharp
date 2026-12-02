@@ -791,6 +791,9 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
   private focusDetectStats: FocusDetectionStats = emptyFocusDetectionStats();
   // Circuit breaker: set for the rest of the take once a pass overruns its budget (an overrun delays the next live decode).
   private focusDetectTripped: boolean = false;
+  // Set by the service before each start(): true only for a Focus Points take with points. Open Mic takes never run the
+  // marker pass, keep no previous piece and leave its stats untouched. Not reset in start(), which runs after it is set.
+  private focusDetectEnabled: boolean = false;
   private prerollAudioChunks: Float32Array[] = [];
   private prerollSampleCount: number = 0;
   private speechStartAudioChunks: Float32Array[] = [];
@@ -2344,6 +2347,11 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
   }
 
   /** Spread into live updates: present (true) only after this take dropped live audio. */
+  /** J3.b: the service sets this before each start(); only a Focus Points take with points runs the marker pass. */
+  public setFocusDetection(enabled: boolean): void {
+    this.focusDetectEnabled = enabled;
+  }
+
   /**
    * J3.b overlap marker pass. Runs inside the live decode's isProcessing window, after its text was emitted, so the next
    * live decode cannot interleave with it; `planFocusDetection` skips it whenever it could end after the earliest moment
@@ -2351,6 +2359,8 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
    * The decoded text leaves only as `{ focusDetectionText }`, which no transcript, history, save or coaching path reads.
    */
   private async runFocusDetectionPass(piece: Float32Array, mainDecodeMs: number, complete: boolean): Promise<void> {
+    // Open Mic (or a Focus take without points): no extra decode, no previous piece kept, stats untouched.
+    if (!this.focusDetectEnabled) return;
     // A capped window dropped part of its input, so it neither follows the previous piece nor is followed by the next one.
     const previous = complete ? this.focusDetectPrevPiece : null;
     const previousVoiced = this.focusDetectPrevVoiced;

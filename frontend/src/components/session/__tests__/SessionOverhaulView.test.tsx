@@ -301,6 +301,29 @@ describe('SessionOverhaulView Focus Points (#1046)', () => {
         expect(screen.queryByTestId('comparable-progress-notice')).toBeNull();
     });
 
+    it('J3.b (Codex review on #2039): a marker that fully matches a point keeps the transcript\'s own partial highlight', () => {
+        const point = ['Pilot the board with one team for two weeks'];
+        const transcript = 'After that we will pilot the board with one team.';
+        useSessionStore.setState({ focusDetectionTexts: [] });
+        const view = (
+            <SessionOverhaulView {...base} objectivePoints={point} isListening transcriptContent={transcript} elapsedTime={20} />
+        );
+        const { rerender } = render(view);
+        expect(screen.getByTestId('session-shell')).toHaveAttribute('data-session-state', 'during');
+        expect(screen.getByTestId('focus-point-0')).toHaveAttribute('data-status', 'partial');
+        const highlighted = () => screen.queryAllByTestId('coverage-span').map((m) => m.textContent).join(' ');
+        const before = highlighted();
+        expect(before).toMatch(/pilot the board with one team/i);
+
+        // The overlap marker pass hears the whole point. The marker goes to covered; the visible transcript has not
+        // changed, so its highlight must stay exactly as it was.
+        useSessionStore.setState({ focusDetectionTexts: ['pilot the board with one team for two weeks'] });
+        rerender(view);
+        expect(screen.getByTestId('focus-point-0')).toHaveAttribute('data-status', 'covered');
+        expect(highlighted()).toBe(before);
+        useSessionStore.setState({ focusDetectionTexts: [] });
+    });
+
     it('P1 CASUALTY: Open Mic after-state keeps Practice this again, and it starts a new take', () => {
         // `practiceLoopReview` is always an element once a session completes, and passing it as
         // `slotDContent` REPLACED the default verdict instead of adding to it — taking `Practice this
