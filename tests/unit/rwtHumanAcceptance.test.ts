@@ -112,8 +112,10 @@ describe('finalization: the completed worksheet produces the final verdict', () 
         }
     });
     it('CASUALTY: a missing, extra or invalid observation, or a PASS with no observer, is refused', () => {
-        const partial = complete(blank, { open_mic_coaching_relevant: 'PASS' });
-        expect(finalizeReceipt(receipt, parseHumanWorksheet(partial)).errors.join(' ')).toMatch(/open_mic_uh_detected has no PASS\/FAIL/);
+        // PO 2026-12-02: open_mic_uh_detected is optional (see rwtOptionalHumanObservation.test.ts); a REQUIRED row left
+        // blank is still refused.
+        const partial = complete(blank, { open_mic_uh_detected: 'PASS' });
+        expect(finalizeReceipt(receipt, parseHumanWorksheet(partial)).errors.join(' ')).toMatch(/open_mic_coaching_relevant has no PASS\/FAIL/);
         const invalid = complete(blank, { open_mic_coaching_relevant: 'MAYBE', open_mic_uh_detected: 'PASS' });
         expect(finalizeReceipt(receipt, parseHumanWorksheet(invalid)).status).toBe('binding_error');
         const extra = `${complete(blank, { open_mic_coaching_relevant: 'PASS', open_mic_uh_detected: 'PASS' })}| \`invented_check\` | x | x | x | PASS | PO |\n`;

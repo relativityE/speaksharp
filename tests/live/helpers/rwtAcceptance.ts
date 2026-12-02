@@ -2,9 +2,10 @@
  * RWT acceptance (PO 2026-09-25) — pure, dependency-free, shared by the live suites (which WRITE the receipt and the
  * human-check worksheet) and `scripts/rwt-finalize-receipt.mts` (which CONSUMES the completed worksheet after the run).
  *
- * A finished receipt cannot change itself. Its `acceptance` is INCOMPLETE while any named human observation is
+ * A finished receipt cannot change itself. Its `acceptance` is INCOMPLETE while any required human observation is
  * pending; the ONLY way to a final PASS/FAIL is `finalizeReceipt`, which binds the completed worksheet to the same
- * suite, deployed SHA, journey ids and observation set, requires a PASS/FAIL and an observer for every observation,
+ * suite, deployed SHA, journey ids and observation set, requires a PASS/FAIL and an observer for every observation
+ * (only an OPTIONAL_HUMAN_OBSERVATIONS entry may stay blank, recorded "optional, not observed", never PASS),
  * and recomputes acceptance over ALL rows. Content-free throughout: ids, verdicts, SHAs and observer names only.
  */
 import { createHash } from 'node:crypto';
@@ -103,7 +104,7 @@ export function scopedAcceptance(acceptance: Acceptance, scope: { qualifies: boo
     return acceptance === 'PASS' && !scope.qualifies ? 'INCOMPLETE' : acceptance;
 }
 
-export interface HumanObservationState { id: string; runbookRow: string; result: 'pending' | 'PASS' | 'FAIL' | 'not_exercised' }
+export interface HumanObservationState { id: string; runbookRow: string; result: 'pending' | 'PASS' | 'FAIL' | 'not_exercised' | 'optional_not_observed' }
 
 /**
  * #1258 (Codex P2 r4274573846, PM 6175763509 §4) — the human checks that judge the QUALITY of a coaching answer, each
@@ -123,6 +124,19 @@ const externalParentOf = (rows: readonly ReceiptRow[], observationId: string): b
 };
 
 const isHumanObservation = (r: ReceiptRow): boolean => Boolean(r.evidence && typeof r.evidence.observationId === 'string');
+
+/**
+ * PO decision 2026-12-02 — the ONLY human observations that may be left unobserved. An unobserved one keeps its row and
+ * evidence, is recorded "optional, not observed" (never PASS), and does not gate acceptance. An observed PASS or FAIL is
+ * kept as recorded, and an observed FAIL still gates. The list is closed: a suite cannot declare its own optional check.
+ */
+export const OPTIONAL_HUMAN_OBSERVATIONS: Readonly<Record<string, string>> = Object.freeze({
+    open_mic_uh_detected: 'PO 2026-12-02: the human-spoken "uh" check is optional for MVP; unobserved is "optional, not observed", never PASS',
+});
+const isOptionalObservation = (id: string): boolean => Object.prototype.hasOwnProperty.call(OPTIONAL_HUMAN_OBSERVATIONS, id);
+/** An optional human observation nobody recorded: still `HUMAN`, never PASS, and outside the gating set. */
+const optionalUnobserved = (r: ReceiptRow): boolean =>
+    isHumanObservation(r) && r.verdict === 'HUMAN' && isOptionalObservation(String(r.evidence!.observationId));
 
 /**
  * The Analytics rows that can only be measured when the take HAS a saved coaching pair. Under a proved EXTERNAL outage
@@ -285,7 +299,7 @@ export function receiptAcceptance(rows: readonly ReceiptRow[]): {
     /** True whenever any row is EXTERNAL: a non-blocking provider outage is not proof that coaching works. */
     successfulCoachingOutstanding: boolean;
 } {
-    const gating = rows.filter((r) => !exempt(r));
+    const gating = rows.filter((r) => !exempt(r) && !optionalUnobserved(r));
     const external = rows.filter((r) => r.verdict === 'EXTERNAL').map((r) => ({ step: r.step, detail: r.detail }));
     return {
         // FAIL dominates; an EXTERNAL row (like a HOLD) leaves the run INCOMPLETE, never PASS.
@@ -300,7 +314,8 @@ export function receiptAcceptance(rows: readonly ReceiptRow[]): {
         humanObservations: rows.filter(isHumanObservation).map((r) => ({
             id: String(r.evidence!.observationId),
             runbookRow: String(r.evidence!.runbookRow ?? ''),
-            result: r.verdict === 'PASS' || r.verdict === 'FAIL' ? r.verdict : r.verdict === 'EXTERNAL' ? 'not_exercised' : 'pending',
+            result: r.verdict === 'PASS' || r.verdict === 'FAIL' ? r.verdict : r.verdict === 'EXTERNAL' ? 'not_exercised'
+                : r.evidence?.recorded === 'optional_not_observed' ? 'optional_not_observed' : 'pending',
         })),
     };
 }
@@ -347,6 +362,13 @@ export function humanWorksheet(suite: string, release: string, journeyIds: reado
             `A Result prefilled \`${NOT_EXERCISED}\` is a coaching-quality check whose coaching was never produced: the provider was`,
             'proved unavailable (EXTERNAL). Leave it as it is and sign the Observer cell. PASS is refused for it (there is no',
             'coaching to approve); write FAIL only if you observed a coaching problem anyway. No other row accepts it.',
+        ] : []),
+        ...(human.some((r) => isOptionalObservation(String(r.evidence!.observationId))) ? [
+            '',
+            'Optional (PO 2026-12-02): '
+                + human.filter((r) => isOptionalObservation(String(r.evidence!.observationId))).map((r) => `\`${cell(r.evidence!.observationId)}\``).join(', ')
+                + ' may be left blank. It is then recorded "optional, not observed" and never counts as a PASS. If you observed it,',
+            'record PASS or FAIL as usual; an observed FAIL still gates.',
         ] : []),
         '',
         `| Observation id | Runbook row | Question | Observation needed to decide (pass criterion) | ${prefilled ? `Result (PASS/FAIL, or prefilled ${NOT_EXERCISED})` : 'Result (PASS/FAIL)'} | Observer · date |`,
@@ -1072,6 +1094,8 @@ export function finalizeReceipt(raw: unknown, worksheet: ParsedWorksheet, readba
         const entry = seen.get(id);
         if (!entry) { errors.push(`observation missing from worksheet: ${id}`); continue; }
         const externalParent = externalParentOf(receipt.rows, id);
+        // PO 2026-12-02: only an OPTIONAL observation may stay blank, recorded "optional, not observed" (never PASS).
+        if (entry.result === '' && isOptionalObservation(id)) continue;
         if (entry.result === NOT_EXERCISED || entry.result === '') {
             // Only a coaching-quality check under its own proved EXTERNAL parent may be not exercised (blank allowed) —
             // and it is still SIGNED (Codex P2 r4275712673): an untouched prefilled row is not a reviewed one.
@@ -1095,6 +1119,10 @@ export function finalizeReceipt(raw: unknown, worksheet: ParsedWorksheet, readba
     const rows = readbackRows.map((r) => {
         if (!isHumanObservation(r)) return r;
         const entry = seen.get(String(r.evidence!.observationId))!;
+        if (entry.result === '' && isOptionalObservation(String(r.evidence!.observationId))) {
+            return { ...r, verdict: 'HUMAN' as const, detail: 'optional, not observed (PO 2026-12-02); never a PASS',
+                evidence: { ...r.evidence!, recorded: 'optional_not_observed', observer: entry.observer } };
+        }
         if (entry.result === NOT_EXERCISED || entry.result === '') {
             return { ...r, verdict: 'EXTERNAL' as const, detail: 'not exercised: there was no coaching answer to judge (external provider outage)',
                 evidence: { ...r.evidence!, recorded: 'not_exercised', observer: entry.observer } };
