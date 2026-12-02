@@ -39,7 +39,7 @@
         "cachedResultsReadable"
       ],
       "properties": {
-        "model": { "const": "gemini-3.6-flash" },
+        "model": { "$ref": "#/$defs/coachingModel" },
         "uncachedRequestsPerUserUtcDay": { "const": 10 },
         "quotaScope": { "const": "user_utc_day" },
         "whatWorkedItems": { "const": 1 },
@@ -78,6 +78,11 @@
     "selection": { "$ref": "#/$defs/selection" }
   },
   "$defs": {
+    "coachingModel": {
+      "$comment": "The APPROVED coaching selection's model (the one line in get-ai-suggestions/coaching-selection.json). A static schema cannot read that line, so the exact value is enforced by scripts/human-test/modelDownselectionEvidence.mjs (LOCKED_GEMINI_CONTRACT.model); a copy here would make adopting a qualified model a second edit.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._-]{1,64}$"
+    },
     "token": { "type": "string", "pattern": "^[A-Za-z0-9._:-]{1,128}$" },
     "uuidv4": { "type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$" },
     "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
@@ -226,7 +231,7 @@
         "persistedSessionId": { "$ref": "#/$defs/uuidv4" },
         "receiptSha256": { "$ref": "#/$defs/sha256" },
         "source": { "enum": ["fresh", "cached"] },
-        "model": { "const": "gemini-3.6-flash" },
+        "model": { "$ref": "#/$defs/coachingModel" },
         "providerRequestMade": { "type": "boolean" },
         "quota": { "anyOf": [{ "$ref": "#/$defs/quota" }, { "type": "null" }] },
         "output": { "$ref": "#/$defs/outputShape" }

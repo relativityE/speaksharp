@@ -6,7 +6,7 @@
     "releaseSha": null
   },
   "geminiContract": {
-    "model": "gemini-3.6-flash",
+    "model": null,
     "uncachedRequestsPerUserUtcDay": 10,
     "quotaScope": "user_utc_day",
     "whatWorkedItems": 1,

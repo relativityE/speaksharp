@@ -8,8 +8,9 @@ import { LOCKED_GEMINI_CONTRACT, lockedGeminiContract } from '../../scripts/huma
 
 const root = process.cwd();
 const contract = JSON.parse(readFileSync(resolve(root, 'backend/supabase/functions/get-ai-suggestions/contract.json'), 'utf8'));
-const incumbent = readFileSync(resolve(root, 'backend/supabase/functions/get-ai-suggestions/coaching-selection.json'));
-const line = (pair) => Buffer.from(incumbent.toString('utf8').replace(/"selection": "[^"]+"/, `"selection": "${pair}"`));
+const current = readFileSync(resolve(root, 'backend/supabase/functions/get-ai-suggestions/coaching-selection.json'));
+const line = (pair) => Buffer.from(current.toString('utf8').replace(/"selection": "[^"]+"/, `"selection": "${pair}"`));
+const incumbent = line(`google_gemini:${contract.model}`);
 const digest = (b) => createHash('sha256').update(b).digest('hex');
 const hydrogen = line('google_gemini:gemini-4-hydrogen');
 const claude = line('anthropic_claude:claude-sonnet-5-5');
@@ -17,8 +18,8 @@ const qualified = { [digest(incumbent)]: `google_gemini:${contract.model}`, [dig
 const approve = (bytes) => { const id = qualified[digest(bytes)]; return id && JSON.parse(bytes.toString('utf8')).selection === id ? { id, sha256: digest(bytes) } : null; };
 
 describe('turn-key: the downselection evidence expects the approved selection model', () => {
-  it('the shipping module expects the shipping selection model and the contract cap', () => {
-    expect(LOCKED_GEMINI_CONTRACT.model).toBe(contract.model);
+  it('the module expects the configured selection model and the contract cap', () => {
+    expect(`google_gemini:${LOCKED_GEMINI_CONTRACT.model}`).toBe(JSON.parse(current.toString('utf8')).selection);
     expect(LOCKED_GEMINI_CONTRACT.uncachedRequestsPerUserUtcDay).toBe(contract.uncachedGenerationCapPerUtcDay);
   });
   it('BASELINE → ONE-LINE SWAP → REVERT: the expected model follows the approved line; the cap stays the contract cap', () => {

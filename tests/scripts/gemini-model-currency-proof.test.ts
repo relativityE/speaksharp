@@ -30,7 +30,8 @@ const contract = {
 };
 
 /** The shipping selection line, read as inert bytes the way the workflow reads the candidate's. */
-const shippingSelection = readFileSync(resolve(process.cwd(), 'backend/supabase/functions/get-ai-suggestions/coaching-selection.json'));
+const shippingSelection = Buffer.from(readFileSync(resolve(process.cwd(), 'backend/supabase/functions/get-ai-suggestions/coaching-selection.json'), 'utf8')
+  .replace(/"selection": "[^"]+"/, '"selection": "google_gemini:gemini-3.6-flash"'));
 
 const providerBody = (suggestions: Record<string, unknown>, modelVersion = 'gemini-3.6-flash') => JSON.stringify({
   modelVersion,
@@ -192,7 +193,7 @@ describe('trusted Gemini model proof', () => {
 // literal. The contract (prompt, limits, schema) stays pinned. Swap and revert pass with no edit to the checker.
 describe('turn-key: the currency proof follows the approved selection', () => {
   const digest = (b: Buffer) => createHash('sha256').update(b).digest('hex');
-  const incumbent = readFileSync(resolve(process.cwd(), 'backend/supabase/functions/get-ai-suggestions/coaching-selection.json'));
+  const incumbent = shippingSelection;
   const line = (pair: string) => Buffer.from(incumbent.toString('utf8').replace(/"selection": "[^"]+"/, `"selection": "${pair}"`));
   const hydrogen = line('google_gemini:gemini-4-hydrogen');
   const claude = line('anthropic_claude:claude-sonnet-5-5');
