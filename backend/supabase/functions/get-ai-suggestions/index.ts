@@ -630,7 +630,8 @@ export async function handler(
   let diagnosticProduct: SessionProduct | 'unknown' = asProduct(requestInput.product) ?? 'unknown';
   let hasSession = typeof requestInput.sessionId === 'string' && DIAGNOSTIC_UUID.test(requestInput.sessionId);
   let observedProviderModel: string | null = null;
-  let configuredProviderModel: string | null = coachingContract.model;
+  // The configured ordinary-traffic model (the one selection line), not the incumbent contract model (turn-key, PO 2026-12-01).
+  let configuredProviderModel: string | null = defaultServingSelection()?.model ?? null;
   // The provider that generated (or, for a cache replay, originally generated) this answer — never a literal.
   let diagnosticProvider: string | null = null;
   let providerAttempts = 0;
@@ -1017,7 +1018,7 @@ export async function handler(
     const liveReadiness = !pinned && readinessEnabled() && configuredSelectionIsIncumbent();
     const readiness = liveReadiness
       ? await readReadyCoachingModel(createServiceRoleSupabase(), req.signal)
-      : { kind: 'ready', model: pin.kind === 'pinned' ? pin.model : coachingContract.model } as const;
+      : { kind: 'ready', model: pin.kind === 'pinned' ? pin.model : (defaultServingSelection()?.model ?? coachingContract.model) } as const;
     // A readiness check never refuses coaching (PO 11-27): its wait, an unverified result or an in-flight check only
     // choose the model below. The request keeps its own bounded provider-error handling.
     // A pre-rollout take can request its first review before any opted-in Start has probed.
