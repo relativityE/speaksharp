@@ -652,8 +652,8 @@ export function matchApprovedSelection(bytes,selections) {
   return parsed&&typeof parsed==='object'&&parsed.selection===pair?{id:pair,sha256}:null;
 }
 const coachingTurnkeyProfiles=coachingClaudeProfiles.map(item=>({id:item.id,selections:INCUMBENT_COACHING_SELECTIONS,files:{...item.files,
-    'backend/supabase/functions/get-ai-suggestions/index.ts':'905758084f870a7c9cb5ebd590bff12ba5fa9ae54024b76c68d7798a00d5d168',
-    'backend/supabase/functions/get-ai-suggestions/modelReadback.ts':'9378cdceda42a72f21a320cfe54cf217704ffa842ea2769e493eb331cfdf49a1',
+    'backend/supabase/functions/get-ai-suggestions/index.ts':'8581901b233eee0a2ce8f8008047c7401bc08d052216f3e454e5d5f846fa1e29',
+    'backend/supabase/functions/get-ai-suggestions/modelReadback.ts':'5ef4bf52b7fcc46e080f860e7e4e1201e3f446a58149dc80cfe78973dc971d7e',
     [coachingTest]:'5ccfd93bbe9843f6cd116100105679e6b1fd470bf4009802081006e6627a1259',
     'backend/supabase/functions/get-ai-suggestions/providers/registry.ts':'1c04c46950ac91069ab1f12feb8760f94595c18472114b067a6c45bc860f6f32',
     'backend/supabase/functions/get-ai-suggestions/providers/approvedSelections.ts':'32226a9cb05a724d49c4af322081a7018d918224d68b5f2d94fdab1975ce496a',

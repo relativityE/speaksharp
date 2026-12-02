@@ -5,11 +5,22 @@ import { discoverGeminiReadinessModels, geminiReadinessModel } from './providers
 import contract from './contract.json' with { type: 'json' };
 import goldenReadinessWire from './__golden__/readiness-wire.json' with { type: 'json' };
 import goldenAdminCheckWire from './__golden__/admin-model-check-wire.json' with { type: 'json' };
-import selectionLine from './coaching-selection.json' with { type: 'json' };
-import { configuredSelectionIsIncumbent } from './providers/registry.ts';
+import { configuredSelectionIsIncumbent, defaultServingSelection } from './providers/registry.ts';
+import { APPROVED_ORDINARY_SELECTIONS } from './providers/approvedSelections.ts';
 
 /** Turn-key (PO 2026-12-01): readiness probes, chooses and reports a Gemini model ONLY while the incumbent is selected. */
 const INCUMBENT_SELECTED = configuredSelectionIsIncumbent();
+/**
+ * Injected ordinary defaults, so state-specific tests run in EVERY adoption state: native execution evidence admits a Deno
+ * suite only with zero skipped tests, so nothing here may be `ignore`d by state.
+ */
+const INCUMBENT_DEFAULT = { selection: () => defaultServingSelection(`google_gemini:${contract.model}`), incumbent: () => true };
+const ADOPTED_MODEL = contract.model === 'gemini-4-hydrogen' ? 'gemini-3.5-flash-lite' : 'gemini-4-hydrogen';
+const ADOPTED_DEFAULT = {
+  selection: () => defaultServingSelection(`google_gemini:${ADOPTED_MODEL}`,
+    { ...APPROVED_ORDINARY_SELECTIONS, [`google_gemini:${ADOPTED_MODEL}`]: { provider: 'google_gemini', model: ADOPTED_MODEL } }),
+  incumbent: () => false,
+};
 
 const user = '0da395d5-2ee3-4c84-9200-5ae232b20c00';
 const lease = 'bd63af39-0717-476e-9796-326154d822af';
@@ -18,7 +29,7 @@ const body = { operation: 'mic_start_readiness', consentRevision: 3, leaseId: le
 /** PO 2026-11-29 (Claude PR): the Ops readback first reads the serving pin; these doubles have none (no row). */
 const noPin = () => { const q = { select: () => q, eq: () => q, abortSignal: () => q, maybeSingle: async () => ({ data: null, error: null }) }; return q; };
 
-Deno.test({ name: 'real Edge handler: only authenticated matching opt-in and fresh owned lease can start the synthetic probe', ignore: !INCUMBENT_SELECTED }, async () => {
+Deno.test('real Edge handler: only authenticated matching opt-in and fresh owned lease can start the synthetic probe', async () => {
   const savedFetch = globalThis.fetch;
   let aiCoaching = true, fresh = true, readRevision = 3, answerStatus = 200, valid = true, claims = 0;
   let knownQuota = false;
@@ -104,7 +115,7 @@ Deno.test({ name: 'real Edge handler: only authenticated matching opt-in and fre
   (() => service) as unknown as NonNullable<Parameters<typeof handler>[2]>, () => true, {
     readbackKey: () => { throw Error('readback path reached'); },
     providerKey: (name) => { assert.equal(name, 'GEMINI_API_KEY'); return 'test-key'; },
-  });
+  }, INCUMBENT_DEFAULT);
   try {
     aiCoaching = false;
     assert.equal((await invoke()).status, 204);
@@ -181,7 +192,7 @@ Deno.test('quick Stop waits for the committed revision; freshness expiry does no
   assert.equal(reads, 2);
 });
 
-Deno.test({ name: 'Ops readback: browser and ordinary bearer denied, service role reads deployed state without a provider request', ignore: !INCUMBENT_SELECTED }, async () => {
+Deno.test('Ops readback: browser and ordinary bearer denied, service role reads deployed state without a provider request', async () => {
   let reads = 0, backoff = false;
   const old = new Date(Date.now() - 60_000).toISOString();
   const future = new Date(Date.now() + 60_000).toISOString();
@@ -203,7 +214,7 @@ Deno.test({ name: 'Ops readback: browser and ordinary bearer denied, service rol
      (() => client) as unknown as NonNullable<Parameters<typeof handler>[2]>, () => true, {
        readbackKey: () => 'mock-service-role',
        providerKey: () => { throw Error('provider path reached'); },
-     });
+     }, INCUMBENT_DEFAULT);
   assert.equal((await invoke('ordinary-user')).status, 403);
   assert.equal((await invoke('mock-service-role','http://localhost:5173')).status, 403);
   assert.equal(reads, 0);
@@ -274,7 +285,7 @@ Deno.test('serving uses the live selection: an unverified, waiting, or abandoned
   assert.deepEqual(coachingServingModel({ ...row, verified: 'yes' }), { kind: 'unavailable' });
 });
 
-Deno.test({ name: 'admin Reload authenticates before read or claim and joins the same check even after a successor claims', ignore: !INCUMBENT_SELECTED }, async () => {
+Deno.test('admin Reload authenticates before read or claim and joins the same check even after a successor claims', async () => {
   let claims = 0, reads = 0;
   const acceptedKey = 'x'.repeat(43);
   const joins = ['first', 'successor'];
@@ -307,7 +318,7 @@ Deno.test({ name: 'admin Reload authenticates before read or claim and joins the
       body: JSON.stringify({ operation }),
     }), (() => { throw Error('ordinary path reached'); }) as Parameters<typeof handler>[1],
     (() => adminService) as unknown as NonNullable<Parameters<typeof handler>[2]>, () => true,
-    { readbackKey: () => undefined, adminKey: () => acceptedKey, providerKey: () => { throw Error('provider path reached'); } });
+    { readbackKey: () => undefined, adminKey: () => acceptedKey, providerKey: () => { throw Error('provider path reached'); } }, INCUMBENT_DEFAULT);
   assert.equal((await request()).status, 403);
   assert.equal((await request('y'.repeat(43))).status, 403);
   assert.equal((await request(acceptedKey, 'http://localhost:5173')).status, 403);
@@ -357,7 +368,7 @@ Deno.test('requestReadinessRecheck: exact selection, idle lease, healthy last ch
   assert.equal(await run(new Error('network')), 'unavailable');
 });
 
-Deno.test({ name: 'adapter refactor: the Ops coaching-model check (/admin/coaching-model → admin_model_check) probes, discovers and records byte-identically', ignore: !INCUMBENT_SELECTED }, async () => {
+Deno.test('adapter refactor: the Ops coaching-model check (/admin/coaching-model → admin_model_check) probes, discovers and records byte-identically', async () => {
   const savedFetch = globalThis.fetch;
   const acceptedKey = 'k'.repeat(40);
   const hydrogen = 'gemini-4-hydrogen';
@@ -402,7 +413,7 @@ Deno.test({ name: 'adapter refactor: the Ops coaching-model check (/admin/coachi
       method: 'POST', headers: { 'x-ops-coaching-check-token': acceptedKey }, body: JSON.stringify({ operation: 'admin_model_check' }),
     }), (() => { throw Error('ordinary path reached'); }) as Parameters<typeof handler>[1],
     (() => service) as unknown as NonNullable<Parameters<typeof handler>[2]>, () => true,
-    { readbackKey: () => undefined, adminKey: () => acceptedKey, providerKey: (name) => { assert.equal(name, 'GEMINI_API_KEY'); return 'test-key'; } });
+    { readbackKey: () => undefined, adminKey: () => acceptedKey, providerKey: (name) => { assert.equal(name, 'GEMINI_API_KEY'); return 'test-key'; } }, INCUMBENT_DEFAULT);
     return { status: response.status, body: await response.json() };
   };
   try {
@@ -420,9 +431,9 @@ Deno.test({ name: 'adapter refactor: the Ops coaching-model check (/admin/coachi
   }
 });
 
-Deno.test({ name: 'turn-key: an ADOPTED selection is never probed around or reported as another model, even with a ready row for a different model', ignore: INCUMBENT_SELECTED }, async () => {
-  // Independent expectation: the model named by the one selection line itself, parsed here, not resolved through the registry.
-  const adopted = String(selectionLine.selection).split(':')[1];
+Deno.test('turn-key: an ADOPTED selection is never probed around or reported as another model, even with a ready row for a different model', async () => {
+  // The injected adopted pair's model, named here directly (not resolved through the registry).
+  const adopted = ADOPTED_MODEL;
   const other = adopted === 'gemini-3.5-flash-lite' ? 'gemini-3.6-flash' : 'gemini-3.5-flash-lite';
   const savedFetch = globalThis.fetch;
   let fetches = 0, rowReads = 0, rpcs = 0;
@@ -448,7 +459,7 @@ Deno.test({ name: 'turn-key: an ADOPTED selection is never probed around or repo
   const call = (operation: string, headers: Record<string, string>) => handler(new Request('http://localhost/functions/v1/get-ai-suggestions', {
     method: 'POST', headers, body: JSON.stringify({ operation, consentRevision: 3, leaseId: lease }),
   }), (() => user) as unknown as Parameters<typeof handler>[1], (() => service) as unknown as NonNullable<Parameters<typeof handler>[2]>,
-  () => true, { readbackKey: () => 'mock-service-role', adminKey: () => adminKey, providerKey: () => { throw Error('provider key read'); } });
+  () => true, { readbackKey: () => 'mock-service-role', adminKey: () => adminKey, providerKey: () => { throw Error('provider key read'); } }, ADOPTED_DEFAULT);
   try {
     // Ops "check now": no probe, no claim; the state names the adopted pair.
     const check = await (await call('admin_model_check', { 'x-ops-coaching-check-token': adminKey })).json();

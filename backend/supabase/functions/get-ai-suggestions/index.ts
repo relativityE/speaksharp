@@ -497,6 +497,7 @@ export async function handler(
   // Turn-key (PO 2026-12-01): readiness may probe, choose or report a Gemini model ONLY while the incumbent is the selected
   // pair. An adopted selection is never probed around, auto-replaced or reported as anything but itself (coordinator review of f857340e).
   const readinessActive = () => readinessEnabled() && servingDefault.incumbent();
+  const configuredDefaultModel = () => servingDefault.selection()?.model ?? coachingContract.model;
   // Exact-origin CORS guard: reject hostile/unapproved origins and answer preflight BEFORE any
   // auth or Supabase/AI provider access.
   const corsRejection = corsGuard(req);
@@ -607,7 +608,7 @@ export async function handler(
           }
         }
       }
-      const state = await activeCoachingModelReadback(createServiceRoleSupabase, enabled, req.signal);
+      const state = await activeCoachingModelReadback(createServiceRoleSupabase, enabled, req.signal, undefined, configuredDefaultModel);
       return new Response(JSON.stringify({ outcome, joinedOutcome, state }), { status: state ? 200 : 503, headers });
     } catch {
       return new Response(JSON.stringify({ outcome: 'check_error', state: null }), { status: 503, headers });
@@ -617,7 +618,7 @@ export async function handler(
     const headers = { ...responseHeaders, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' };
     if (!authorizeModelReadback(req, readinessSecrets.readbackKey())) return new Response(null, { status: 403, headers });
     try {
-      const state = await activeCoachingModelReadback(createServiceRoleSupabase, readinessActive(), req.signal);
+      const state = await activeCoachingModelReadback(createServiceRoleSupabase, readinessActive(), req.signal, undefined, configuredDefaultModel);
       return new Response(JSON.stringify(state ?? { readiness: 'unavailable' }), { status: state ? 200 : 503, headers });
     } catch {
       return new Response(JSON.stringify({ readiness: 'unavailable' }), { status: 503, headers });
