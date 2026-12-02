@@ -485,6 +485,7 @@ export class TransformersJSEngine extends STTEngine {
             this.activeLoadRequestId = null;
             this.runtimeEvidence = null;
             this.loadedModel = null;
+            this.retirePublishedRuntimeEvidence();
             return Result.err(e);
         }
     }
@@ -518,6 +519,7 @@ export class TransformersJSEngine extends STTEngine {
         this.activeLoadRequestId = null;
         this.runtimeEvidence = null;
         this.loadedModel = null;
+        this.retirePublishedRuntimeEvidence();
         logger.info({ sId: this.serviceId, rId: this.runId, eId: this.instanceId }, '[TransformersJS] Destroying engine resources...');
         // App-developer review of 12552563: release the published main-thread pipeline, not only the reference to it. A failed dispose is
         // logged and never fails the teardown (the reference is gone either way).
@@ -741,7 +743,7 @@ export class TransformersJSEngine extends STTEngine {
                 workerReportedThreads: response.workerReportedThreads,
                 crossOriginIsolated: response.crossOriginIsolated,
             }, '[TransformersJS] Worker engine initialized successfully.');
-            window.__PRIVATE_V2_WORKER_RUNTIME_EVIDENCE__ = {
+            const published = {
                 model: response.model,
                 device: response.device ?? null,
                 requestedThreads: response.requestedThreads ?? null,
@@ -750,6 +752,8 @@ export class TransformersJSEngine extends STTEngine {
                 crossOriginIsolated: response.crossOriginIsolated === true,
                 modelLoadTimeMs: response.loadTimeMs,
             };
+            window.__PRIVATE_V2_WORKER_RUNTIME_EVIDENCE__ = published;
+            this.publishedRuntimeEvidence = published;
             // Model-eval: record the ACTUAL model load time for the A/B download/latency trade-off.
             const loadedModel = this.resolvedModel();
             publishPrivateModelTelemetry({
@@ -772,7 +776,7 @@ export class TransformersJSEngine extends STTEngine {
         this.pendingWorkerRequests.delete(response.id);
         if (response.id === this.activeLoadRequestId) {
             this.activeLoadRequestId = null;
-            if (response.type === 'error') { this.runtimeEvidence = null; this.loadedModel = null; }
+            if (response.type === 'error') { this.runtimeEvidence = null; this.loadedModel = null; this.retirePublishedRuntimeEvidence(); }
         }
         clearTimeout(pending.timeoutId);
 
@@ -804,6 +808,14 @@ export class TransformersJSEngine extends STTEngine {
     public getRuntimeEvidence(): PrivateRuntimeEvidence | null { return this.runtimeEvidence; }
     private loadedModel: string | null = null;
     public getLoadedModel(): string | null { return this.loadedModel; }
+    /** The page-level identity object THIS engine published, so it retires only its own (never a successor's). */
+    private publishedRuntimeEvidence: object | null = null;
+    private retirePublishedRuntimeEvidence(): void {
+        if (this.publishedRuntimeEvidence && window.__PRIVATE_V2_WORKER_RUNTIME_EVIDENCE__ === this.publishedRuntimeEvidence) {
+            delete window.__PRIVATE_V2_WORKER_RUNTIME_EVIDENCE__;
+        }
+        this.publishedRuntimeEvidence = null;
+    }
     /** The attempt currently in flight. Retired the moment the load settles, so a late receipt has
      *  nothing to match against. */
     private activeAttempt: AcquisitionAttempt | null = null;
@@ -851,6 +863,7 @@ export class TransformersJSEngine extends STTEngine {
             this.activeLoadRequestId = null;
             this.runtimeEvidence = null;
             this.loadedModel = null;
+            this.retirePublishedRuntimeEvidence();
         };
 
         // Model-eval flag (OFF by default => production whisper-tiny.en, byte-identical).
@@ -914,6 +927,10 @@ export class TransformersJSEngine extends STTEngine {
         if (request.type === 'init') {
             this.activeLoadRequestId = id;
             this.runtimeEvidence = null;
+            this.loadedModel = null;
+            // A new initialization supersedes whatever any engine published: until THIS load reports, no model is current.
+            delete window.__PRIVATE_V2_WORKER_RUNTIME_EVIDENCE__;
+            this.publishedRuntimeEvidence = null;
         }
         return new Promise((resolve, reject) => {
             const timeoutId = setTimeout(() => {
@@ -922,6 +939,8 @@ export class TransformersJSEngine extends STTEngine {
                 if (this.activeLoadRequestId === id) {
                     this.activeLoadRequestId = null;
                     this.runtimeEvidence = null;
+                    this.loadedModel = null;
+                    this.retirePublishedRuntimeEvidence();
                 }
                 reject(new Error(`TransformersJS worker request timed out after ${TRANSFORMERS_WORKER_REQUEST_TIMEOUT_MS}ms (${request.type}).`));
             }, TRANSFORMERS_WORKER_REQUEST_TIMEOUT_MS);
