@@ -399,10 +399,18 @@ export class PrivateSTT extends STTEngine implements IPrivateSTTEngine, ITranscr
         if (modelIdentity && this.selection && this.selection.candidate.id === candidateId) {
             return { ...productModelMetadata(this.selection.candidate), candidateId, modelIdentity };
         }
+        // Before an engine has resolved (the pre-recording DECLARATION), the v2 model is the effective selection — what this
+        // facade will load — never a hard-wired Whisper default (turn-key, PO 2026-12-01). With no v2 selection it is unknown.
+        const declaredV2 = (() => {
+            try {
+                const candidate = this.resolvedSelection(false).candidate;
+                return candidate.engine === 'transformers-js' ? candidate.execution.localModelId ?? null : null;
+            } catch { return null; }
+        })();
         const model = isV4
             ? (resolvedVariant ?? PRIV_STT_V4_DEFAULT_VARIANT)
             : (isMoonshine || isGranite || isParakeet) ? (modelIdentity?.configuredModel.id ?? 'unknown')
-                : (modelIdentity?.configuredExecution?.localModelId ?? 'whisper-base.en');
+                : (modelIdentity?.configuredExecution?.localModelId ?? declaredV2 ?? 'unknown');
         return {
             engineVersion: buildEngineVersion(variant, model),
             modelName: model,

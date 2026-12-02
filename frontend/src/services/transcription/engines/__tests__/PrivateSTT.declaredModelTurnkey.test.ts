@@ -1,0 +1,32 @@
+/**
+ * Turn-key STT (PO directive 2026-12-01): the model the app DECLARES before its engine has loaded (the pre-recording
+ * attestation intent) must be the effective selection, never a hard-wired Whisper default. Found by the real-worker
+ * browser proof: with the config line set to tiny, tiny loaded but the declared model was `whisper-base.en`.
+ * Drives the REAL facade's `getMetadata()` before any engine is resolved.
+ */
+import { describe, expect, it, vi } from 'vitest';
+import { CANDIDATES, type CandidateId } from '../../candidateRegistry';
+
+const selected = vi.hoisted(() => ({ id: 'v2:base.en' as string }));
+vi.mock('../../candidateSelection', async (orig) => ({
+    ...(await orig() as Record<string, unknown>),
+    effectiveCandidate: () => ({ candidate: CANDIDATES[selected.id as CandidateId], fallbackCause: null }),
+}));
+
+async function declaredBeforeLoad(id: string) {
+    selected.id = id;
+    vi.resetModules();
+    const { PrivateSTT } = await import('../PrivateSTT');
+    return new PrivateSTT({ onTranscriptUpdate: vi.fn(), onReady: vi.fn() }).getMetadata();
+}
+
+describe('the declared (pre-load) Private model follows the effective selection', () => {
+    it('BASELINE: base.en selected → declares whisper-base.en', async () => {
+        expect((await declaredBeforeLoad('v2:base.en')).modelName).toBe('whisper-base.en');
+    });
+    it('SWAP: tiny selected → declares whisper-tiny.en, not the Whisper base default', async () => {
+        const meta = await declaredBeforeLoad('xenova:whisper-tiny.en');
+        expect(meta.modelName).toBe('whisper-tiny.en');
+        expect(meta.engineVersion).toBe('private_v2:whisper-tiny.en');
+    });
+});
