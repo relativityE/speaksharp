@@ -5,11 +5,10 @@ import { discoverGeminiReadinessModels, geminiReadinessModel } from './providers
 import contract from './contract.json' with { type: 'json' };
 import goldenReadinessWire from './__golden__/readiness-wire.json' with { type: 'json' };
 import goldenAdminCheckWire from './__golden__/admin-model-check-wire.json' with { type: 'json' };
-import { configuredSelectionIsIncumbent, defaultServingSelection } from './providers/registry.ts';
+import { defaultServingSelection } from './providers/registry.ts';
 import { APPROVED_ORDINARY_SELECTIONS } from './providers/approvedSelections.ts';
 
 /** Turn-key (PO 2026-12-01): readiness probes, chooses and reports a Gemini model ONLY while the incumbent is selected. */
-const INCUMBENT_SELECTED = configuredSelectionIsIncumbent();
 /**
  * Injected ordinary defaults, so state-specific tests run in EVERY adoption state: native execution evidence admits a Deno
  * suite only with zero skipped tests, so nothing here may be `ignore`d by state.
