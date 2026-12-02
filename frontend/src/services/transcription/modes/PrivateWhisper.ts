@@ -794,6 +794,8 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
   private focusJoinPrevText: string | null = null;
   /** Whether the previous Focus piece's audio ended mid-speech (a word-safe cut or a voiced tail): the only boundary a join may cross. */
   private focusJoinPrevEndedMidSpeech: boolean = false;
+  /** The live buffer starts with audio carried by a word-safe cut: words already spoken that no decode has heard yet. */
+  private wordSafeCarryInBuffer: boolean = false;
   private focusDetectStats: FocusDetectionStats = emptyFocusDetectionStats();
   // Circuit breaker: set for the rest of the take once a pass overruns its budget (an overrun delays the next live decode).
   private focusDetectTripped: boolean = false;
@@ -1546,7 +1548,9 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
       if (
         force &&
         this.currentTranscript.trim().length > 0 &&
-        concatenated.length < FORCE_FINAL_MIN_SAMPLES
+        concatenated.length < FORCE_FINAL_MIN_SAMPLES &&
+        // A word-safe carry holds words already spoken: decode it (the forced-tail text guards still apply), never drop it.
+        !this.wordSafeCarryInBuffer
       ) {
         pushPrivateTimeline('force_tail_drop', {
           serviceId: this.serviceId,
@@ -1727,6 +1731,7 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
         // The audio after a word-safe cut leads the next live decode, ahead of any frame that arrives meanwhile.
         this.audioChunks.push(wordSafeCarry);
         this.bufferedSampleCount = wordSafeCarry.length;
+        this.wordSafeCarryInBuffer = true;
       }
 
       // Perform transcription using the PrivateSTT facade
@@ -2364,6 +2369,7 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
   private clearAudioBuffer(): void {
     this.audioChunks.length = 0;
     this.bufferedSampleCount = 0;
+    this.wordSafeCarryInBuffer = false;
   }
 
   private clearRetryAudioBuffer(): void {

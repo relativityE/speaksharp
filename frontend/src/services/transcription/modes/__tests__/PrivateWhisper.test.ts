@@ -1368,26 +1368,67 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
                 expect(finals).toEqual(['final words']);
             });
 
-            it('Stop fallback (whole-take decode empty): the saved text is the live text, and a carried tail under 2 s is dropped like any short Stop tail', async () => {
+            it('Stop fallback (whole-take decode empty): the forced decode takes exactly the carried audio, so the saved text loses no word to the cut', async () => {
                 await begin(0, 'whisper-turbo');
                 const texts: string[] = [];
                 (mockCallbacks.onTranscriptUpdate as ReturnType<typeof vi.fn>).mockImplementation((u: { transcript: { final?: string } }) => {
                     if (u.transcript.final) texts.push(u.transcript.final);
                 });
-                let live = 0;
-                mocks.transcribe.mockImplementation(async (_audio: Float32Array, opts?: { final?: boolean }) => Result.ok(opts?.final ? '' : `live piece ${++live}`));
                 const a = gapped();
+                // The whole-take decode (all of `a`) comes back empty; every other decode returns its piece.
+                const words = ['after that we will pilot the board with one', 'team before anyone else'];
+                mocks.transcribe.mockImplementation(async (audio: Float32Array) => Result.ok(audio.length === a.length ? '' : words.shift() ?? ''));
                 frame?.(a); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
                 const head = audioCalls()[0].audio.length;
                 expect(head).toBeLessThan(a.length);
+                // The carried tail is far below the 2 s a forced Stop tail otherwise needs.
                 expect(a.length - head).toBeLessThan(PRIV_STT_DERIVED.FORCE_FINAL_MIN_SAMPLES);
                 await finish();
                 const calls = audioCalls();
-                expect(calls.filter((c) => c.final)).toHaveLength(1); // the whole-take decode, which came back empty
-                // The forced Stop decode drops a tail under FORCE_FINAL_MIN_SECONDS on this path, with or without a cut;
-                // here that tail is the carried audio (at most WORD_SAFE_SEARCH_SECONDS), so its words are not saved.
-                expect(calls.filter((c) => !c.final)).toHaveLength(1);
+                expect(calls.filter((c) => c.audio.length === a.length)).toHaveLength(1); // the whole-take decode, empty
+                const pieces = calls.filter((c) => c.audio.length !== a.length);
+                // The live head plus Stop's forced decode of the carried audio are the whole take, in order, once each.
+                expect(pieces).toHaveLength(2);
+                expect(pieces[1].audio).toEqual(a.slice(head));
+                expect(new Float32Array([...pieces[0].audio, ...pieces[1].audio])).toEqual(a);
+                // On this path the stop-time text is the live transcript with the forced tail appended: every carried word is in it.
+                expect(texts).toEqual(['after that we will pilot the board with one']);
+                expect((privateWhisper as unknown as { currentTranscript: string }).currentTranscript).toBe('existing committed words after that we will pilot the board with one team before anyone else');
+            });
+
+            it('Stop fallback control: the forced-tail guards still drop a hallucinated carried tail, and a short tail with no carry is still dropped', async () => {
+                await begin(0, 'whisper-turbo');
+                const texts: string[] = [];
+                (mockCallbacks.onTranscriptUpdate as ReturnType<typeof vi.fn>).mockImplementation((u: { transcript: { final?: string } }) => {
+                    if (u.transcript.final) texts.push(u.transcript.final);
+                });
+                const g = gapped();
+                let live = 0;
+                mocks.transcribe.mockImplementation(async (audio: Float32Array) => Result.ok(audio.length === g.length ? '' : (++live === 1 ? 'live piece 1' : 'Thank you.')));
+                frame?.(g); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+                await finish();
                 expect(texts).toEqual(['live piece 1']);
+                expect((privateWhisper as unknown as { currentTranscript: string }).currentTranscript).toBe('existing committed words live piece 1');
+
+                // No cut (the piece ends quietly), then a short voiced tail: dropped at Stop exactly as before.
+                mocks.transcribe.mockClear();
+                await begin(0, 'whisper-turbo');
+                const texts2: string[] = [];
+                (mockCallbacks.onTranscriptUpdate as ReturnType<typeof vi.fn>).mockImplementation((u: { transcript: { final?: string } }) => {
+                    if (u.transcript.final) texts2.push(u.transcript.final);
+                });
+                const quietEnd = batch(); quietEnd.fill(0, quietEnd.length - Math.round(0.2 * SR));
+                const tail = new Float32Array(Math.round(0.3 * SR)).fill(0.5);
+                const whole = quietEnd.length + tail.length;
+                live = 0;
+                mocks.transcribe.mockImplementation(async (audio: Float32Array) => Result.ok(audio.length === whole ? '' : `live piece ${++live}`));
+                frame?.(quietEnd); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+                frame?.(tail);
+                await finish();
+                // Only the live piece and the empty whole-take decode ran: the short tail was dropped, as before.
+                expect(audioCalls().map((c) => c.audio.length).sort((x, y) => x - y)).toEqual([quietEnd.length, whole]);
+                expect(texts2).toEqual(['live piece 1']);
+                expect((privateWhisper as unknown as { currentTranscript: string }).currentTranscript).toBe('existing committed words live piece 1');
             });
 
             it('the visible transcript keeps every mark as decoded; a sentence continued across the cut goes to the Focus check alone', async () => {
