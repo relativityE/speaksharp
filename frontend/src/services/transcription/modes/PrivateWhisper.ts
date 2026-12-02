@@ -46,7 +46,7 @@ import { TranscriptionError } from '../errors';
 import { MicStream } from '../utils/types';
 import { MicReadinessGate } from '../utils/micReadiness';
 import { shouldWaitForLiveDecodeEndpoint } from '../utils/liveDecodeEndpoint';
-import { wordSafeCutIndex } from '../utils/wordSafeCut';
+import { softenContinuingPieceEnd, wordSafeCutIndex } from '../utils/wordSafeCut';
 import { emptyFocusDetectionStats, planFocusDetection, tailIsVoiced, type FocusDetectionStats } from '../utils/focusDetectionPass';
 import { publishTelemetry } from '../../telemetry/sessionTelemetryBus';
 import { isShadowMetricsEngineEnabled } from '../../telemetry/shadowMetricsEngine';
@@ -1781,11 +1781,16 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
       }
 
       // Append new text to transcript (incremental)
-      const newText = result.data || '';
+      const rawText = result.data || '';
+      // J3.b: a warm live piece cut while speech continues doesn't end a sentence; drop Whisper's closing full stop.
+      // Text before the first commit (provisional and first-transcript gating) is left as decoded.
+      const speechContinues = !force && this.currentTranscript.trim().length > 0
+        && (wordSafeCarry !== null || tailIsVoiced(processedAudio));
+      const newText = speechContinues ? softenContinuingPieceEnd(rawText) : rawText;
       let textToEmit = newText;
       if (capturedAudioIndex !== null) {
         const captured = window.__PRIVATE_INFERENCE_AUDIO_CHUNKS__?.[capturedAudioIndex];
-        if (captured) captured.transcript = newText;
+        if (captured) captured.transcript = rawText;
       }
 
       if (isNonSpeechMetadataOnlyTranscript(newText)) {

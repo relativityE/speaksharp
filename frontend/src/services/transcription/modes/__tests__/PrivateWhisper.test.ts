@@ -1367,6 +1367,16 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
                 expect(finals).toEqual(['final words']);
             });
 
+            it('a piece cut while speech continues commits without Whisper\'s closing full stop; a piece ending in a pause keeps it', async () => {
+                await begin(0, undefined, false);
+                scripted(['after that we will pilot the board.', 'with one team before anyone else uses it.'], () => 0);
+                const a = gapped(); const b = batch(); b.fill(0, b.length - Math.round(0.2 * SR));
+                frame?.(a); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+                frame?.(b); await vi.advanceTimersByTimeAsync(1000);
+                expect(updates().filter((u) => u.final !== undefined).map((u) => u.final)).toEqual(['after that we will pilot the board', 'with one team before anyone else uses it.']);
+                await finish();
+            });
+
             it('Stop → Retry: no carried audio crosses into the next take', async () => {
                 await begin(0);
                 scripted([], () => 0);

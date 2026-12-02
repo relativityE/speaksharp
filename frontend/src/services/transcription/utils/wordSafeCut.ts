@@ -63,3 +63,15 @@ export function wordSafeCutIndex(audio: Float32Array, minKeepSamples: number): n
   const cut = bestStart + Math.floor((bestFrames * FRAME_SAMPLES) / 2);
   return cut >= minKeepSamples && cut < audio.length ? cut : null;
 }
+
+/**
+ * Whisper ends every decoded piece with a full stop, even when the speaker is mid-sentence. A live piece cut while
+ * speech continues (a word-safe cut, or a voiced tail with no pause to cut at) therefore splits a sentence in two
+ * ("pilot the board." + "with one team"), and the live Focus check, which reads sentence by sentence, can't match a
+ * point that spans the cut. This drops that one trailing sentence mark (keeping any closing quote or bracket) so the
+ * live transcript reads as one sentence across the cut. Commas and marks inside the piece are unchanged, and the
+ * Stop-time final decode, which replaces the live transcript, is never touched.
+ */
+export function softenContinuingPieceEnd(text: string): string {
+  return text.replace(/(?<![.!?])[.!?]+(["')\]]*)(\s*)$/, '$1$2');
+}
