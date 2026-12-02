@@ -632,6 +632,16 @@ const coachingClaudeProfiles=coachingEvidenceProfiles.map(item=>({id:item.id,fil
     'backend/supabase/functions/get-ai-suggestions/providers/claudeDecode.ts':'b99ea8a99bca7148f10b6153a8dcc6ff850e70577ed929e48fda91d75c398588',
     'backend/supabase/functions/get-ai-suggestions/providers/claudeModels.ts':'877e1d4c02f0beff4ccb4b11aaa50a6dc8f1185bb090109d99c5c15f15ca3e21',
 }}));
+// PO 2026-12-01 turn-key coaching selection: coaching-selection.json (the one adoption line) and approvedSelections.ts (the
+// reviewed qualification record it must resolve in) join the closure; the handler, its test and the registry read the selection.
+// Native permissions unchanged (GEMINI_API_KEY only).
+const coachingTurnkeyProfiles=coachingClaudeProfiles.map(item=>({id:item.id,files:{...item.files,
+    'backend/supabase/functions/get-ai-suggestions/index.ts':'b8fa50bbbc8ea63f0c0af86f58079ae2312301dd0c6191557c62aa9be3d72a0f',
+    [coachingTest]:'611288fd2f485653e2780025a1a09865f777012276141983f3d768261aa36ed8',
+    'backend/supabase/functions/get-ai-suggestions/providers/registry.ts':'1c04c46950ac91069ab1f12feb8760f94595c18472114b067a6c45bc860f6f32',
+    'backend/supabase/functions/get-ai-suggestions/providers/approvedSelections.ts':'32226a9cb05a724d49c4af322081a7018d918224d68b5f2d94fdab1975ce496a',
+    'backend/supabase/functions/get-ai-suggestions/coaching-selection.json':'4be7fe6a9bae98d0b42fe95f09e599b4fc1f6600ea1608275da0ccb49668ae31',
+}}));
 export function nativeDenoPolicy(file) {
   const billing=isBillingDenoTest(file);
   return {schemaVersion:1,testFile:file,environment:{names:file===coachingTest?['GEMINI_API_KEY']:file===checkoutTest?['STRIPE_SECRET_KEY']:[],
@@ -642,7 +652,7 @@ export function nativeDenoPolicy(file) {
 }
 export function validateSyntheticSource(root,file) {
   if(file!==coachingTest)return null;
-  const profile=[...coachingProfiles,...coachingEfficacyProfiles,...coachingBackoffProfiles,...coachingNeverBlocksProfiles,...coachingTimeoutFallbackProfiles,...coachingFocusOmissionGuardProfiles,...coachingOneRequestProofProfiles,...coachingRecheckProfiles,...coachingAdapterProfiles,...coachingEvidenceProfiles,...coachingClaudeProfiles].find(candidate=>{
+  const profile=[...coachingProfiles,...coachingEfficacyProfiles,...coachingBackoffProfiles,...coachingNeverBlocksProfiles,...coachingTimeoutFallbackProfiles,...coachingFocusOmissionGuardProfiles,...coachingOneRequestProofProfiles,...coachingRecheckProfiles,...coachingAdapterProfiles,...coachingEvidenceProfiles,...coachingClaudeProfiles,...coachingTurnkeyProfiles].find(candidate=>{
     try{return Object.entries(candidate.files).every(([entry,digest])=>hash(fs.readFileSync(regular(root,entry)))===digest);}
     catch{return false;}
   });

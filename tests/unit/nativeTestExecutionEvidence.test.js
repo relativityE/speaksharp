@@ -446,13 +446,15 @@ test('reviewed coaching source admits exactly its pinned inputs (handler, provid
 
     assert.equal(admitted.id,'coaching-focus-omission-guard');
     // Claude adapter (PO 2026-11-29): + providers/claude.ts, claudeDecode.ts, claudeModels.ts and providerSpend.ts.
-    assert.equal(Object.keys(admitted.files).length,31);
+    // Turn-key selection (PO 2026-12-01): + coaching-selection.json and providers/approvedSelections.ts.
+    assert.equal(Object.keys(admitted.files).length,33);
     assert.deepEqual(nativeDenoPolicy(entry).environment.names,['GEMINI_API_KEY']);
     assert.equal(nativeDenoPolicy(entry).network,'denied');
     for(const added of ['evaluation/prompt.ts','evaluation/transcripts.json','evaluation/evaluator.ts','practicePrivacy.ts',
       'modelReadback.ts','modelReadiness.ts','modelReadinessStore.ts','providers/geminiQuota.ts','providers/geminiDecode.ts',
       'providers/geminiModels.ts','__golden__/coaching-wire.json','reviewEvidence.ts','focusOmissionGuard.ts',
-      'providers/claude.ts','providers/claudeDecode.ts','providers/claudeModels.ts','providerSpend.ts'])
+      'providers/claude.ts','providers/claudeDecode.ts','providers/claudeModels.ts','providerSpend.ts',
+      'coaching-selection.json','providers/approvedSelections.ts'])
       assert.ok(files.includes(`backend/supabase/functions/get-ai-suggestions/${added}`),added);
     assert.deepEqual(Object.keys(admitted.files).sort(),files.sort());
     for(const file of files) {
