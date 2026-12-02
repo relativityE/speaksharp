@@ -3,6 +3,8 @@ import type { Page } from '@playwright/test';
 
 const FIXTURE_ROUTE_GLOB = '**/__e2e_fixture_audio__.wav';
 const FIXTURE_URL_PATH = '/__e2e_fixture_audio__.wav';
+const SWAP_ROUTE_GLOB = '**/__e2e_fixture_audio_swap__.wav';
+const SWAP_URL_PATH = '/__e2e_fixture_audio_swap__.wav';
 
 export interface FixturePlaybackState {
   phase: 'waiting-for-capture' | 'ready' | 'playing' | 'ended' | 'disposed';
@@ -67,6 +69,7 @@ export async function injectAlignedFixtureAudio(
       __ss_playFixtureOnce__?: () => Promise<FixturePlaybackState>;
       __ss_fixturePlaybackState__?: () => FixturePlaybackState;
       __ss_disposeFixtureAudio__?: () => Promise<void>;
+      __ss_swapFixtureAudio__?: (url: string) => Promise<number>;
     };
     w.__ss_fixtureEntries__ = w.__ss_fixtureEntries__ ?? [];
     w.__ss_fixtureGumCalls__ = w.__ss_fixtureGumCalls__ ?? 0;
@@ -149,6 +152,25 @@ export async function injectAlignedFixtureAudio(
         return;
       }
       for (const entry of w.__ss_fixtureEntries__ ?? []) startAtZero(entry);
+    };
+
+    // J3.b Practice-again take: replace the decoded fixture between takes (cue-loop only, never while a take plays). The
+    // next armed take then plays the new recording from position 0 through the same capture stream.
+    w.__ss_swapFixtureAudio__ = async (url: string) => {
+      if (!cueLoop) throw new Error('Fixture swap needs the cue-loop playback');
+      if (!ctx || phase === 'playing' || phase === 'disposed') throw new Error('Fixture swap needs a captured, idle fixture');
+      const bytes = await (await fetch(url, { cache: 'no-store' })).arrayBuffer();
+      const buffer = await ctx.decodeAudioData(bytes);
+      // phase can change while the decode awaits; re-read it (TS narrows it from the check above).
+      const after = phase as FixturePlaybackState['phase'];
+      if (after === 'playing' || after === 'disposed') throw new Error('Fixture take started during the swap');
+      stopSources();
+      decoded = buffer;
+      generation += 1;
+      startedAtMs = endedAtMs = onsetEarliestMs = onsetLatestMs = null;
+      activeEntries().forEach(warm);
+      phase = activeEntries().length ? 'ready' : 'waiting-for-capture';
+      return buffer.duration;
     };
 
     w.__ss_fixturePlaybackState__ = snapshot;
@@ -290,6 +312,20 @@ export async function waitForFixtureAudioEnd(page: Page, timeoutMs = 120_000): P
     throw new Error('Fixture take was reset or disposed before source completion');
   }
   return result;
+}
+
+/**
+ * Cue-loop only: replace the recording the next take plays (J3.b's Practice-again take plays its own repeat recording).
+ * Call between takes, after `resetFixtureAudioToStart`. Returns the new recording's duration in seconds.
+ */
+export async function swapFixtureAudio(page: Page, fixturePath: string): Promise<number> {
+  const wav = await readFile(fixturePath);
+  await page.route(SWAP_ROUTE_GLOB, (route) => route.fulfill({ status: 200, contentType: 'audio/wav', body: wav }));
+  return page.evaluate(async (url) => {
+    const swap = (window as unknown as { __ss_swapFixtureAudio__?: (u: string) => Promise<number> }).__ss_swapFixtureAudio__;
+    if (!swap) throw new Error('Fixture audio is not installed');
+    return swap(url);
+  }, SWAP_URL_PATH);
 }
 
 /** Restart the injected fixture at position 0 (call right before a recording starts). No-op if unset. */

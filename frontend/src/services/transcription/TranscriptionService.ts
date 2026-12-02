@@ -192,6 +192,8 @@ export default class TranscriptionService {
   public fsm: TranscriptionFSM;
   private failureManager: FailureManager;
   public strategy: STTStrategy | null = null;
+  /** J3.b: whether the current take runs the engine's overlap marker pass (Focus Points takes with points only). */
+  private focusDetectionForTake = false;
   private mic: MicStream | null = null;
   private micFrameDisposer: (() => void) | null = null;
   private micFramePumpCount: number = 0;
@@ -1056,10 +1058,16 @@ export default class TranscriptionService {
   /**
    * Unified Entry Point for starting transcription.
    */
-  public async startTranscription(runtimePolicy?: TranscriptionPolicy, userWords: string[] = []): Promise<void> {
+  public async startTranscription(
+    runtimePolicy?: TranscriptionPolicy,
+    userWords: string[] = [],
+    takeOptions: { focusDetection?: boolean } = {},
+  ): Promise<void> {
     logger.debug('[TRACE] START_TRANSCRIPTION');
     this.assertAlive();
     this.options.userWords = userWords;
+    // J3.b: decided per take by the caller (a Focus Points take with points). Off unless said otherwise.
+    this.focusDetectionForTake = takeOptions.focusDetection === true;
     if (runtimePolicy) await this.updatePolicy(runtimePolicy);
     // #P1-observability: fresh diagnostic slate per start attempt so a stale leaf from a prior failed
     // start can never be misattributed as the cause of a later, unrelated failure.
@@ -1146,6 +1154,7 @@ export default class TranscriptionService {
       enginesNotConfirmedStopped.add(this);
       this.terminationConfirmed = false; // a new run: an earlier proof never vouches for this engine
       this.engineEpoch += 1;
+      this.strategy.setFocusDetection?.(this.focusDetectionForTake);
       await this.strategy.start(this.mic!, this.options.userWords ?? []);
 
       // 🛡️ Step 4: Strict Success Coupling
@@ -1970,6 +1979,12 @@ export default class TranscriptionService {
     }
 
     if (!transcript.final && !transcript.partial) {
+      if (typeof transcript.focusDetectionText === 'string' && transcript.focusDetectionText.trim()) {
+        // J3.b overlap marker pass: forwarded alone, after the same guards as text, and never merged into
+        // currentTranscript, so neither the service result nor the saved transcript can contain it.
+        this.options.onTranscriptUpdate?.({ transcript: { focusDetectionText: transcript.focusDetectionText } });
+        return;
+      }
       if (transcript.liveTextIncomplete === true) {
         // J3.b: the engine reports a live-text gap on its own when the capped decode yielded no text. Forward the
         // flag alone (after the same terminated/queued/paused guards as text) so the take's notice still appears.

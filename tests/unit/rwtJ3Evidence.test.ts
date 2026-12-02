@@ -309,7 +309,10 @@ describe('J3 rows are required and written by the journey', () => {
     });
     it('the repeat is judged against the fixture statuses, not its own rail or saved result', () => {
         const step = journey.slice(journey.indexOf("'J3.b — the repeat take saved and reopened against the fixture'"));
-        expect(step).toMatch(/railStatuses: expectedFinal\.map/);
+        // The repeat take plays its own recording, so it is judged against that recording's pinned statuses.
+        expect(step).toMatch(/railStatuses: repeatExpectedFinal\.map/);
+        expect(journey).toMatch(/const repeatFixture = fixtureKey === 'focus_points_partial_tts' \? loadRwtFixture\('focus_points_partial_repeat_tts'\) : null;/);
+        expect(journey).toMatch(/const repeatExpectedFinal = repeatFixture \? repeatFixture\.entry\.expectedFinal \?\? \[\] : expectedFinal;/);
         expect(step).toMatch(/expectedBriefId: firstBriefId/);
         expect(journey).toMatch(/if \(fixtureKey === 'focus_points_partial_tts'\) \{\n\s+await test\.step\('J3\.b/);
     });
