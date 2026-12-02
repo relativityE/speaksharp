@@ -26,6 +26,17 @@ import { APPROVED_ORDINARY_SELECTIONS } from './providers/approvedSelections.ts'
 const SERVED_MODEL = configuredServingSelection()!.model;
 /** Readiness may choose among Gemini models only while the incumbent is selected; its own tests run in that state. */
 const INCUMBENT_SELECTED = configuredSelectionIsIncumbent();
+/**
+ * Injected ordinary defaults, so state-specific tests run in EVERY adoption state: native execution evidence admits this
+ * suite only with zero skipped tests, so nothing here may be `ignore`d by state.
+ */
+const INCUMBENT_DEFAULT = { selection: () => configuredServingSelection(`google_gemini:${coachingContract.model}`), incumbent: () => true };
+const ADOPTED_MODEL = coachingContract.model === 'gemini-4-hydrogen' ? 'gemini-3.5-flash-lite' : 'gemini-4-hydrogen';
+const ADOPTED_DEFAULT = {
+  selection: () => configuredServingSelection(`google_gemini:${ADOPTED_MODEL}`,
+    { ...APPROVED_ORDINARY_SELECTIONS, [`google_gemini:${ADOPTED_MODEL}`]: { provider: 'google_gemini', model: ADOPTED_MODEL } }),
+  incumbent: () => false,
+};
 import { classifyOmission, isServableOmissionForm } from './focusOmissionGuard.ts';
 import { assertEquals, assertNotEquals, assertStringIncludes } from 'https://deno.land/std@0.224.0/assert/mod.ts';
 import { type EvaluationItem, evaluationPrompt } from './evaluation/prompt.ts';
@@ -3228,7 +3239,7 @@ Deno.test('LLM evaluator parity: the handler sends exactly the evaluator prompt 
   });
 }
 
-Deno.test({ name: 'live readiness: only the selected model is persisted; a check state never refuses coaching', ignore: !INCUMBENT_SELECTED }, async () => {
+Deno.test('live readiness: only the selected model is persisted; a check state never refuses coaching', async () => {
   const selected = 'gemini-4-hydrogen';
   const enableReadiness = () => true; // Test dependency; native environment allowlist remains GEMINI_API_KEY only.
   for (const outcome of ['exact', 'wrong', 'pending', 'followup-read-error', 'followup-invalid', 'expired', 'initial', 'cancelled', 'unavailable', 'backoff', 'healthy-cooldown'] as const) {
@@ -3258,7 +3269,7 @@ Deno.test({ name: 'live readiness: only the selected model is persisted; a check
       return selection;
     };
     geminiModelVersion = ['wrong', 'initial', 'cancelled', 'unavailable'].includes(outcome) ? coachingContract.model : selected;
-    const response = await handler(request(), mock.create, () => ({ ...base, from }), enableReadiness);
+    const response = await handler(request(), mock.create, () => ({ ...base, from }), enableReadiness, undefined, INCUMBENT_DEFAULT);
     assertEquals(reads > 0, true);
     // PO 11-27: a check's wait, an unverified result, or an in-flight/abandoned check selects WHICH model serves, never
     // WHETHER serving calls Gemini. Before this change 'pending' was 425 and 'expired'/'unavailable'/'backoff' were 503 with
@@ -3279,7 +3290,7 @@ Deno.test({ name: 'live readiness: only the selected model is persisted; a check
   }
 });
 
-Deno.test({ name: 'PO 11-29 + review of #2011: only a TERMINAL 503 for the exact served selection revision asks for a bounded re-check', ignore: !INCUMBENT_SELECTED }, async () => {
+Deno.test('PO 11-29 + review of #2011: only a TERMINAL 503 for the exact served selection revision asks for a bounded re-check', async () => {
   const selected = 'gemini-4-hydrogen';
   const future = new Date(Date.now() + 60_000).toISOString();
   for (const scenario of ['terminal-503', '503-then-500', '200', '429', 'readiness-off', 'store-error', 'no-revision'] as const) {
@@ -3312,7 +3323,7 @@ Deno.test({ name: 'PO 11-29 + review of #2011: only a TERMINAL 503 for the exact
         },
       };
     };
-    const response = await handler(request(), mock.create, () => ({ ...base, from }), () => scenario !== 'readiness-off');
+    const response = await handler(request(), mock.create, () => ({ ...base, from }), () => scenario !== 'readiness-off', undefined, INCUMBENT_DEFAULT);
     assertEquals(response.status, scenario === '200' ? 200 : 502, scenario);
     if (scenario === 'terminal-503' || scenario === 'store-error') {
       assertEquals(updates.length, 1, scenario);
@@ -3467,7 +3478,7 @@ Deno.test('adapter refactor: coaching wire, telemetry and persistence are byte-i
   assertEquals(scenario.wire[0].url.endsWith('?key=<KEY>'), true);
 });
 
-Deno.test({ name: 'adapter refactor: one provider and model per coaching request — every retry stays on the selection made at the start', ignore: !INCUMBENT_SELECTED }, async () => {
+Deno.test('adapter refactor: one provider and model per coaching request — every retry stays on the selection made at the start', async () => {
   // The live selection changes DURING the request (another check promotes a different model). The request must not follow it.
   for (const statuses of [[503, 503, 200], [503, 500, 503]]) {
     resetProvider();
@@ -3488,7 +3499,7 @@ Deno.test({ name: 'adapter refactor: one provider and model per coaching request
       chain.then = (resolve: (v: unknown) => void) => resolve({ data: [], error: null });
       return { ...read, update: () => chain };
     };
-    const response = await handler(request(), mock.create, () => ({ ...base, from }), () => true);
+    const response = await handler(request(), mock.create, () => ({ ...base, from }), () => true, undefined, INCUMBENT_DEFAULT);
     assertEquals(response.status, statuses.at(-1) === 200 ? 200 : 502);
     const models = wireLog.map((w) => new URL(w.url).pathname);
     assertEquals(models.length, statuses.length, 'every attempt was sent');
@@ -3501,7 +3512,7 @@ Deno.test({ name: 'adapter refactor: one provider and model per coaching request
     fetchStatusQueue = [];
     fetchStatus = 200;
     geminiModelVersion = 'gemini-3.5-flash';
-    assertEquals((await handler(request(), mock.create, () => ({ ...base, from }), () => true)).status, 200);
+    assertEquals((await handler(request(), mock.create, () => ({ ...base, from }), () => true, undefined, INCUMBENT_DEFAULT)).status, 200);
     assertEquals(new URL(wireLog[before].url).pathname, '/v1beta/models/gemini-3.5-flash:generateContent', 'the NEXT request uses the new selection');
   }
 });
@@ -3792,10 +3803,8 @@ Deno.test('PO 2026-11-29 Claude: pin beats automatic selection, every attempt is
 // Coordinator finding 1 on #2041: an adopted model's answer must name that model. Runs in EVERY state (injected adopted pair):
 // the request targets the adopted model; a reply naming another model is refused with nothing saved; the matching reply saves.
 Deno.test('turn-key: an ADOPTED model must name itself — a wrong-model answer is refused and never saved; the matching answer saves', async () => {
-  const adopted = coachingContract.model === 'gemini-4-hydrogen' ? 'gemini-3.5-flash-lite' : 'gemini-4-hydrogen';
-  const id = `google_gemini:${adopted}`;
-  const approved = { ...APPROVED_ORDINARY_SELECTIONS, [id]: { provider: 'google_gemini', model: adopted } };
-  const servingDefault = { selection: () => configuredServingSelection(id, approved), incumbent: () => false };
+  const adopted = ADOPTED_MODEL;
+  const servingDefault = ADOPTED_DEFAULT;
   assertEquals(servingDefault.selection()?.model, adopted);
   for (const [reply, status, saved] of [[coachingContract.model, 502, false], [adopted, 200, true]] as const) {
     resetProvider();
@@ -3809,8 +3818,9 @@ Deno.test('turn-key: an ADOPTED model must name itself — a wrong-model answer 
   }
 });
 
-Deno.test({ name: 'turn-key: an ADOPTED selection is never overridden by readiness — the row is not even read', ignore: INCUMBENT_SELECTED }, async () => {
+Deno.test('turn-key: an ADOPTED selection is never overridden by readiness — the row is not even read', async () => {
   resetProvider();
+  geminiModelVersion = ADOPTED_MODEL;
   const mock = mockSupabase();
   const base = mock.create();
   let reads = 0;
@@ -3818,8 +3828,8 @@ Deno.test({ name: 'turn-key: an ADOPTED selection is never overridden by readine
     if (name === 'coaching_model_selection') reads++;
     return base.from(name);
   };
-  const response = await handler(request(), mock.create, () => ({ ...base, from }), () => true);
+  const response = await handler(request(), mock.create, () => ({ ...base, from }), () => true, undefined, ADOPTED_DEFAULT);
   assertEquals(response.status, 200);
   assertEquals(reads, 0);
-  assertEquals(new URL(lastRequestUrl).pathname, `/v1beta/models/${SERVED_MODEL}:generateContent`);
+  assertEquals(new URL(lastRequestUrl).pathname, `/v1beta/models/${ADOPTED_MODEL}:generateContent`);
 });
