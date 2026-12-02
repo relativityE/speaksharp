@@ -2,6 +2,9 @@ import { strict as assert } from 'node:assert';
 const assertEquals = (a: unknown, b: unknown) => assert.deepEqual(a, b);
 import contract from './contract.json' with { type: 'json' };
 import { activeCoachingModelReadback, type ReadbackCatalog } from './modelReadback.ts';
+import selectionLine from './coaching-selection.json' with { type: 'json' };
+/** The configured model, parsed from the one selection line (independent of the registry the readback resolves through). */
+const CONFIGURED_MODEL = String(selectionLine.selection).split(':')[1];
 
 /**
  * PR 2 (PO 2026-11-29): Ops Health reads WHAT SERVES the next request — provider and model — from the same live selection
@@ -23,7 +26,7 @@ Deno.test('readback: the real registry names Gemini for a Gemini selection and f
   assert.deepEqual([hydrogen?.provider, hydrogen?.model, hydrogen?.observed], ['google_gemini', 'gemini-4-hydrogen',
     { provider: 'google_gemini', model: 'gemini-4-hydrogen', basis: 'verified_check_of_this_selection' }]);
   const off = await activeCoachingModelReadback(client(null), false, signal);
-  assert.deepEqual([off?.provider, off?.model, off?.observed], ['google_gemini', contract.model, null]);
+  assert.deepEqual([off?.provider, off?.model, off?.observed], ['google_gemini', CONFIGURED_MODEL, null]);
 });
 
 Deno.test('readback swap: a second provider serves, then Gemini again — serving and observed follow the live selection only', async () => {

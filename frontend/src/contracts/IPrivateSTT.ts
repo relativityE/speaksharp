@@ -47,7 +47,9 @@ export interface IPrivateSTT {
         candidateId?: CandidateId;
         /** Configured provenance for that candidate, separate from observed execution facts. */
         modelIdentity?: SessionModelIdentity;
-    };
+    } | null;
+    /** The model declared to attestation as EXPECTED (intention, never saved provenance). */
+    getDeclaredModel?(): string | null;
     /**
      * Get the last heartbeat timestamp from the active engine
      */

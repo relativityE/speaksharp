@@ -16,6 +16,27 @@ import {
 import { GEMINI_API_URL, GEMINI_GENERATION_CONFIG } from './providers/gemini.ts';
 import { MAX_PROVIDER_ATTEMPTS, PROVIDER_ATTEMPT_CAP_MS, PROVIDER_BUDGET_MS, type ProviderRetryRuntime } from './providerRetry.ts';
 import coachingContract from './contract.json' with { type: 'json' };
+import { configuredSelectionIsIncumbent, defaultServingSelection as configuredServingSelection } from './providers/registry.ts';
+import { APPROVED_ORDINARY_SELECTIONS } from './providers/approvedSelections.ts';
+/**
+ * Turn-key coaching (PO directive 2026-12-01): the model ordinary traffic SERVES is whatever the one selection line names
+ * (coaching-selection.json → qualification record). Fixtures that model "the served model" read it here, so adopting a
+ * qualified pair needs no test edit; incumbent-specific contract checks keep using coachingContract.model.
+ */
+const SERVED_MODEL = configuredServingSelection()!.model;
+/** Readiness may choose among Gemini models only while the incumbent is selected; its own tests run in that state. */
+const INCUMBENT_SELECTED = configuredSelectionIsIncumbent();
+/**
+ * Injected ordinary defaults, so state-specific tests run in EVERY adoption state: native execution evidence admits this
+ * suite only with zero skipped tests, so nothing here may be `ignore`d by state.
+ */
+const INCUMBENT_DEFAULT = { selection: () => configuredServingSelection(`google_gemini:${coachingContract.model}`), incumbent: () => true };
+const ADOPTED_MODEL = coachingContract.model === 'gemini-4-hydrogen' ? 'gemini-3.5-flash-lite' : 'gemini-4-hydrogen';
+const ADOPTED_DEFAULT = {
+  selection: () => configuredServingSelection(`google_gemini:${ADOPTED_MODEL}`,
+    { ...APPROVED_ORDINARY_SELECTIONS, [`google_gemini:${ADOPTED_MODEL}`]: { provider: 'google_gemini', model: ADOPTED_MODEL } }),
+  incumbent: () => false,
+};
 import { classifyOmission, isServableOmissionForm } from './focusOmissionGuard.ts';
 import { assertEquals, assertNotEquals, assertStringIncludes } from 'https://deno.land/std@0.224.0/assert/mod.ts';
 import { type EvaluationItem, evaluationPrompt } from './evaluation/prompt.ts';
@@ -112,7 +133,7 @@ let geminiText = JSON.stringify(suggestionA);
 let adaptiveGemini = false;
 let beforeProviderReply: ((prompt: string) => Promise<void>) | null = null;
 /** #1258: the provider's reported model version (null = absent) and a transport failure, per call. */
-let geminiModelVersion: string | null = 'gemini-3.6-flash';
+let geminiModelVersion: string | null = SERVED_MODEL;
 let fetchThrows = false;
 let fetchFailuresRemaining = 0;
 let abortAfterBody: AbortController | null = null;
@@ -406,7 +427,7 @@ function resetProvider() {
   geminiText = JSON.stringify(suggestionA);
   adaptiveGemini = false;
   beforeProviderReply = null;
-  geminiModelVersion = 'gemini-3.6-flash';
+  geminiModelVersion = SERVED_MODEL;
   fetchThrows = false;
   fetchFailuresRemaining = 0;
   abortAfterBody = null;
@@ -749,7 +770,7 @@ Deno.test('get-ai-suggestions saved-session contract', async (t) => {
     assertEquals(diagnostic.request_id, diagnosticRequestId);
     assertEquals(diagnostic.attempt_id, diagnosticAttemptId);
     assertEquals(diagnostic.client_attempt, 1);
-    assertEquals(diagnostic.configured_model, coachingContract.model);
+    assertEquals(diagnostic.configured_model, SERVED_MODEL);
     assertEquals(diagnostic.observed_model, geminiModelVersion);
     assertEquals(diagnostic.source, 'fresh');
     assertEquals(diagnostic.provider_attempts, 1);
@@ -1108,7 +1129,7 @@ Deno.test('get-ai-suggestions saved-session contract', async (t) => {
       p_user_id: 'pro-user',
       p_suggestions: suggestionA,
       p_provider: 'google_gemini',
-      p_model: 'gemini-3.6-flash',
+      p_model: SERVED_MODEL,
       p_quota_scope: 'user_utc_day',
       p_quota_utc_date: expectedUtcDate,
       p_quota_limit: 20,
@@ -1328,7 +1349,7 @@ Deno.test('get-ai-suggestions saved-session contract', async (t) => {
       for (const sent of capturedProviderRequests) {
         const url = new URL(sent.url);
         assertEquals(url.origin, APPROVED_GEMINI_ORIGIN);
-        assertEquals(url.pathname, '/v1beta/models/gemini-3.6-flash:generateContent');
+        assertEquals(url.pathname, `/v1beta/models/${SERVED_MODEL}:generateContent`);
         const config = sent.body.generationConfig as Record<string, unknown>;
         // Literal wire expectation: changing the contract and sender together cannot hide a regression.
         assertEquals(config.thinkingConfig, { thinkingLevel: 'low' });
@@ -2164,7 +2185,7 @@ Deno.test('get-ai-suggestions saved-session contract', async (t) => {
     //    `generativelanguage.googleapis.com.evil.test`; an origin comparison cannot.
     const requested = new URL(lastRequestUrl);
     assertEquals(requested.origin, APPROVED_GEMINI_ORIGIN);
-    assertEquals(requested.pathname, `/v1beta/models/${coachingContract.model}:generateContent`);
+    assertEquals(requested.pathname, `/v1beta/models/${SERVED_MODEL}:generateContent`);
     assertEquals(requested.pathname.includes('-preview'), false);
 
     // The generation config SENT equals the contract's, exactly. A merge or an override fails here.
@@ -3064,7 +3085,7 @@ Deno.test('LLM evaluator parity: the handler sends exactly the evaluator prompt 
       }
       clock.mono += answer.ms;
       if (answer.kind === 'status') return new Response('upstream unavailable', { status: answer.status });
-      return new Response(JSON.stringify({ modelVersion: 'gemini-3.6-flash', candidates: [{ content: { parts: [{ text: JSON.stringify(PAIR) }] } }] }),
+      return new Response(JSON.stringify({ modelVersion: SERVED_MODEL, candidates: [{ content: { parts: [{ text: JSON.stringify(PAIR) }] } }] }),
         { status: 200, headers: { 'Content-Type': 'application/json' } });
     }) as typeof fetch;
 
@@ -3248,7 +3269,7 @@ Deno.test('live readiness: only the selected model is persisted; a check state n
       return selection;
     };
     geminiModelVersion = ['wrong', 'initial', 'cancelled', 'unavailable'].includes(outcome) ? coachingContract.model : selected;
-    const response = await handler(request(), mock.create, () => ({ ...base, from }), enableReadiness);
+    const response = await handler(request(), mock.create, () => ({ ...base, from }), enableReadiness, undefined, INCUMBENT_DEFAULT);
     assertEquals(reads > 0, true);
     // PO 11-27: a check's wait, an unverified result, or an in-flight/abandoned check selects WHICH model serves, never
     // WHETHER serving calls Gemini. Before this change 'pending' was 425 and 'expired'/'unavailable'/'backoff' were 503 with
@@ -3302,7 +3323,7 @@ Deno.test('PO 11-29 + review of #2011: only a TERMINAL 503 for the exact served 
         },
       };
     };
-    const response = await handler(request(), mock.create, () => ({ ...base, from }), () => scenario !== 'readiness-off');
+    const response = await handler(request(), mock.create, () => ({ ...base, from }), () => scenario !== 'readiness-off', undefined, INCUMBENT_DEFAULT);
     assertEquals(response.status, scenario === '200' ? 200 : 502, scenario);
     if (scenario === 'terminal-503' || scenario === 'store-error') {
       assertEquals(updates.length, 1, scenario);
@@ -3412,7 +3433,10 @@ Deno.test('adapter refactor: coaching wire, telemetry and persistence are byte-i
     await Deno.writeTextFile(new URL('./__golden__/coaching-wire.json', import.meta.url), `${JSON.stringify(actual, null, 2)}\n`);
     return;
   }
-  const golden = JSON.parse(JSON.stringify(goldenCoachingWire));
+  // Recorded for the incumbent; an adopted (qualified) selection serves its own model in the same wire, so only the model id is
+  // substituted — every other byte stays exact (turn-key, PO directive 2026-12-01).
+  const golden = JSON.parse(INCUMBENT_SELECTED ? JSON.stringify(goldenCoachingWire)
+    : JSON.stringify(goldenCoachingWire).replaceAll(coachingContract.model, SERVED_MODEL));
   // The quota day is the request's own UTC date, not a recorded constant: the golden was captured on 2026-11-29 and a
   // literal comparison failed every run after midnight UTC. Prove each recorded date is the run's UTC date (bounded above),
   // then compare the rest byte-for-byte against the golden's recorded value. Every other field stays exact.
@@ -3430,7 +3454,11 @@ Deno.test('adapter refactor: coaching wire, telemetry and persistence are byte-i
       return [key, was];
     }));
   };
-  assertEquals(pinQuotaDate(actual, golden), golden);
+  // Under an ADOPTED selection readiness is never consulted (asserted by its own test), so the readiness-store interactions the
+  // incumbent recording captured are left out of this comparison; every other recorded byte stays exact.
+  const withoutReadinessStore = (rows: unknown) => INCUMBENT_SELECTED ? rows : Object.fromEntries(
+    Object.entries(rows as Record<string, Record<string, unknown>>).map(([k, row]) => [k, { ...row, selection: [] }]));
+  assertEquals(withoutReadinessStore(pinQuotaDate(actual, golden)), withoutReadinessStore(golden));
   assertEquals(dated, 4);
   // Negative control: a date that is not today is never substituted, so it still differs from the golden.
   const stale = structuredClone(actual) as Record<string, { authorityArgs: Record<string, unknown> | null }>;
@@ -3471,7 +3499,7 @@ Deno.test('adapter refactor: one provider and model per coaching request — eve
       chain.then = (resolve: (v: unknown) => void) => resolve({ data: [], error: null });
       return { ...read, update: () => chain };
     };
-    const response = await handler(request(), mock.create, () => ({ ...base, from }), () => true);
+    const response = await handler(request(), mock.create, () => ({ ...base, from }), () => true, undefined, INCUMBENT_DEFAULT);
     assertEquals(response.status, statuses.at(-1) === 200 ? 200 : 502);
     const models = wireLog.map((w) => new URL(w.url).pathname);
     assertEquals(models.length, statuses.length, 'every attempt was sent');
@@ -3484,7 +3512,7 @@ Deno.test('adapter refactor: one provider and model per coaching request — eve
     fetchStatusQueue = [];
     fetchStatus = 200;
     geminiModelVersion = 'gemini-3.5-flash';
-    assertEquals((await handler(request(), mock.create, () => ({ ...base, from }), () => true)).status, 200);
+    assertEquals((await handler(request(), mock.create, () => ({ ...base, from }), () => true, undefined, INCUMBENT_DEFAULT)).status, 200);
     assertEquals(new URL(wireLog[before].url).pathname, '/v1beta/models/gemini-3.5-flash:generateContent', 'the NEXT request uses the new selection');
   }
 });
@@ -3770,4 +3798,38 @@ Deno.test('PO 2026-11-29 Claude: pin beats automatic selection, every attempt is
       [200, 1, 'fresh', 'anthropic_claude']);
     assertEquals((regenerated.mock.state.authorityArgs as Record<string, unknown>).p_provider, 'anthropic_claude');
   });
+});
+
+// Coordinator finding 1 on #2041: an adopted model's answer must name that model. Runs in EVERY state (injected adopted pair):
+// the request targets the adopted model; a reply naming another model is refused with nothing saved; the matching reply saves.
+Deno.test('turn-key: an ADOPTED model must name itself — a wrong-model answer is refused and never saved; the matching answer saves', async () => {
+  const adopted = ADOPTED_MODEL;
+  const servingDefault = ADOPTED_DEFAULT;
+  assertEquals(servingDefault.selection()?.model, adopted);
+  for (const [reply, status, saved] of [[coachingContract.model, 502, false], [adopted, 200, true]] as const) {
+    resetProvider();
+    geminiModelVersion = reply;
+    const mock = mockSupabase();
+    const response = await handler(request(), mock.create, undefined, () => false, undefined, servingDefault);
+    assertEquals(new URL(lastRequestUrl).pathname, `/v1beta/models/${adopted}:generateContent`, reply);
+    assertEquals(response.status, status, reply);
+    assertEquals(mock.state.authorityArgs?.p_provider_settled === true && mock.state.authorityArgs?.p_suggestions !== undefined, saved, reply);
+    if (saved) assertEquals(mock.state.authorityArgs?.p_model, adopted);
+  }
+});
+
+Deno.test('turn-key: an ADOPTED selection is never overridden by readiness — the row is not even read', async () => {
+  resetProvider();
+  geminiModelVersion = ADOPTED_MODEL;
+  const mock = mockSupabase();
+  const base = mock.create();
+  let reads = 0;
+  const from = (name: string) => {
+    if (name === 'coaching_model_selection') reads++;
+    return base.from(name);
+  };
+  const response = await handler(request(), mock.create, () => ({ ...base, from }), () => true, undefined, ADOPTED_DEFAULT);
+  assertEquals(response.status, 200);
+  assertEquals(reads, 0);
+  assertEquals(new URL(lastRequestUrl).pathname, `/v1beta/models/${ADOPTED_MODEL}:generateContent`);
 });

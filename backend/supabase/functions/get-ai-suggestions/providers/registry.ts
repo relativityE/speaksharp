@@ -5,6 +5,7 @@ import { claudeModel } from './claudeModels.ts';
 import { createGeminiAdapter } from './gemini.ts';
 import { discoverGeminiReadinessModels, geminiReadinessModel } from './geminiModels.ts';
 import type { CoachingProvider } from './types.ts';
+import { type ApprovedSelection, APPROVED_ORDINARY_SELECTIONS, CONFIGURED_SELECTION_ID, resolveApprovedSelection } from './approvedSelections.ts';
 
 /**
  * The provider ids the database can persist today. The authority receipt table's CHECK and `persist_ai_suggestion_with_authority_v1`
@@ -17,7 +18,7 @@ export const PERSISTABLE_PROVIDER_IDS: ReadonlySet<string> = new Set(['google_ge
  * Gemini model is a reviewed contract.json change), never a runtime drop-in. It deliberately does not live in contract.json, whose exact
  * key set and bytes are pinned by the model-currency proof and the native coaching evidence profiles.
  */
-export const SELECTED_PROVIDER_ID = 'google_gemini';
+export const SELECTED_PROVIDER_ID: string | null = resolveApprovedSelection(CONFIGURED_SELECTION_ID)?.provider ?? null;
 
 /** The installed wire protocols. A descriptor of an installed family is data; a new family is reviewed code here. */
 export const ADAPTERS: Readonly<Record<AdapterFamily, (descriptor: ProviderDescriptor) => CoachingProvider>> = Object.freeze({
@@ -133,11 +134,39 @@ export function servingSelectionFor(id: string): ServingSelection | null {
   return null;
 }
 
-/** The reviewed default (readiness off, or the bootstrap model): SELECTED_PROVIDER_ID at its catalogue model. */
-export function defaultServingSelection(): ServingSelection | null {
-  const provider = selectProvider(SELECTED_PROVIDER_ID);
+/**
+ * The reviewed default for ordinary traffic (readiness off, or the bootstrap model): the ONE configured selection
+ * (coaching-selection.json), resolved through the qualification record and served by its existing adapter. Null — refused by
+ * the handler as a configuration failure — for an unknown or unqualified id, a provider this build cannot persist, or a pair no
+ * installed adapter serves. The incumbent pair serves exactly as before (catalogue model, no alias check); any other qualified
+ * model must report itself (its accepted observed version is exactly the selected id).
+ */
+export function defaultServingSelection(
+  selectionId: unknown = CONFIGURED_SELECTION_ID,
+  approved: Readonly<Record<string, ApprovedSelection>> = APPROVED_ORDINARY_SELECTIONS,
+): ServingSelection | null {
+  const pair = resolveApprovedSelection(selectionId, approved);
+  if (!pair) return null;
+  const provider = selectProvider(pair.provider);
   const descriptor = provider ? PROVIDER_CATALOG.find((d) => d.id === provider.id) : undefined;
-  return provider && descriptor ? lock(provider, descriptor.model) : null;
+  if (!provider || !descriptor) return null;
+  if (pair.model === descriptor.model) return lock(provider, descriptor.model);
+  const adapter = ADAPTERS[descriptor.family](parseProviderDescriptor({ ...descriptor, model: pair.model }));
+  return adapter.id === provider.id ? lock(adapter, pair.model, [pair.model]) : null;
+}
+
+/**
+ * True when the configured selection is the selected provider's catalogue (incumbent) model. Readiness may keep choosing among
+ * Gemini models ONLY then; once a different qualified pair is adopted through the selection line, readiness must not override it
+ * (turn-key, PO directive 2026-12-01).
+ */
+export function configuredSelectionIsIncumbent(
+  selectionId: unknown = CONFIGURED_SELECTION_ID,
+  approved: Readonly<Record<string, ApprovedSelection>> = APPROVED_ORDINARY_SELECTIONS,
+): boolean {
+  const pair = resolveApprovedSelection(selectionId, approved);
+  const descriptor = pair ? PROVIDER_CATALOG.find((d) => d.id === pair.provider) : undefined;
+  return Boolean(pair && descriptor && pair.model === descriptor.model);
 }
 
 /**

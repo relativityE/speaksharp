@@ -1,5 +1,6 @@
 import { AUDIO_CONFIG, PAUSE_DETECTION, STT_CONFIG } from '@/config';
 import { CANDIDATES } from './candidateRegistry';
+import privateSttConfig from '../../config/private-stt.config.json';
 
 function assignBoundedNumber(
   value: number,
@@ -279,9 +280,21 @@ export const PRIV_STT_V4_DEFAULT_VARIANT: PrivSttV4VariantId = DEFAULT_HF_WHISPE
  * `window.__PRIVATE_MODEL__`; DEFAULT keeps current production behavior byte-identical.
  * Download sizes are approximate (quantized) and confirmed by the browser proof.
  */
+function configuredLocalWhisperModelId(): string {
+  const configured = (CANDIDATES as Record<string, (typeof CANDIDATES)[keyof typeof CANDIDATES] | undefined>)[
+    String((privateSttConfig as { candidate?: unknown }).candidate ?? '')];
+  return configured?.engine === 'transformers-js' && configured.execution.localModelId
+    ? configured.execution.localModelId
+    : CANDIDATES['v2:base.en'].execution.localModelId!;
+}
+
 /** Legacy telemetry/cache view, derived from registered local Whisper descriptors. */
 export const PRIV_STT_MODELS = {
-  DEFAULT: CANDIDATES['v2:base.en'].execution.localModelId!,
+  // The CONFIGURED v2 Whisper model (turn-key, PO 2026-12-01): derived from the one `candidate` line in
+  // config/private-stt.config.json, so adopting a qualified v2 candidate never needs a second edit here. A configured
+  // candidate that is not a local v2 Whisper model keeps the incumbent id: this view only describes the v2 runtime, and
+  // the engine/selection identity for other runtimes comes from the candidate itself.
+  DEFAULT: configuredLocalWhisperModelId(),
   CANDIDATES: Object.fromEntries(Object.values(CANDIDATES)
     .filter(candidate => candidate.engine === 'transformers-js' && candidate.execution.localModelId)
     .map(candidate => [candidate.execution.localModelId!, {

@@ -632,6 +632,32 @@ const coachingClaudeProfiles=coachingEvidenceProfiles.map(item=>({id:item.id,fil
     'backend/supabase/functions/get-ai-suggestions/providers/claudeDecode.ts':'b99ea8a99bca7148f10b6153a8dcc6ff850e70577ed929e48fda91d75c398588',
     'backend/supabase/functions/get-ai-suggestions/providers/claudeModels.ts':'877e1d4c02f0beff4ccb4b11aaa50a6dc8f1185bb090109d99c5c15f15ca3e21',
 }}));
+// PO 2026-12-01 turn-key coaching selection: coaching-selection.json (the one adoption line) and approvedSelections.ts (the
+// reviewed qualification record it must resolve in) join the closure; the handler, its test, the registry and the readback
+// read the selection (readiness probes/reports only while the incumbent is selected).
+// Native permissions unchanged (GEMINI_API_KEY only).
+// The selection file keeps a byte-integrity check, but against the EXACT digests approved at qualification, each bound to its
+// provider/model pair (coordinator decision, 2026-12-01): adopting an already-qualified pair is the one-line edit with no re-pin; any other bytes,
+// a malformed file or an unqualified pair is refused. Qualifying a new pair adds its digest here together with the re-pinned
+// approved record (approvedSelections.ts) in the same reviewed qualification change.
+export const COACHING_SELECTION_FILE='backend/supabase/functions/get-ai-suggestions/coaching-selection.json';
+const INCUMBENT_COACHING_SELECTIONS=Object.freeze({
+  '4be7fe6a9bae98d0b42fe95f09e599b4fc1f6600ea1608275da0ccb49668ae31':'google_gemini:gemini-3.6-flash',
+});
+/** The approved pair for these exact selection-file bytes, or null (unapproved bytes, malformed file, or a pair mismatch). */
+export function matchApprovedSelection(bytes,selections) {
+  const sha256=hash(bytes),pair=Object.hasOwn(selections,sha256)?selections[sha256]:null;
+  if(typeof pair!=='string')return null;
+  let parsed;try{parsed=JSON.parse(bytes.toString('utf8'));}catch{return null;}
+  return parsed&&typeof parsed==='object'&&parsed.selection===pair?{id:pair,sha256}:null;
+}
+const coachingTurnkeyProfiles=coachingClaudeProfiles.map(item=>({id:item.id,selections:INCUMBENT_COACHING_SELECTIONS,files:{...item.files,
+    'backend/supabase/functions/get-ai-suggestions/index.ts':'8581901b233eee0a2ce8f8008047c7401bc08d052216f3e454e5d5f846fa1e29',
+    'backend/supabase/functions/get-ai-suggestions/modelReadback.ts':'5ef4bf52b7fcc46e080f860e7e4e1201e3f446a58149dc80cfe78973dc971d7e',
+    [coachingTest]:'5ccfd93bbe9843f6cd116100105679e6b1fd470bf4009802081006e6627a1259',
+    'backend/supabase/functions/get-ai-suggestions/providers/registry.ts':'1c04c46950ac91069ab1f12feb8760f94595c18472114b067a6c45bc860f6f32',
+    'backend/supabase/functions/get-ai-suggestions/providers/approvedSelections.ts':'32226a9cb05a724d49c4af322081a7018d918224d68b5f2d94fdab1975ce496a',
+}}));
 export function nativeDenoPolicy(file) {
   const billing=isBillingDenoTest(file);
   return {schemaVersion:1,testFile:file,environment:{names:file===coachingTest?['GEMINI_API_KEY']:file===checkoutTest?['STRIPE_SECRET_KEY']:[],
@@ -640,10 +666,44 @@ export function nativeDenoPolicy(file) {
     write:'denied',run:'denied',prompt:'denied',warmupEnvironment:'denied',
     ...(billing?{profile:BILLING_DENO_PROFILE.id,config:BILLING_DENO_PROFILE.config,lock:BILLING_DENO_PROFILE.lock}:{})};
 }
+const ALL_COACHING_PROFILES=()=>[...coachingProfiles,...coachingEfficacyProfiles,...coachingBackoffProfiles,...coachingNeverBlocksProfiles,...coachingTimeoutFallbackProfiles,...coachingFocusOmissionGuardProfiles,...coachingOneRequestProofProfiles,...coachingRecheckProfiles,...coachingAdapterProfiles,...coachingEvidenceProfiles,...coachingClaudeProfiles,...coachingTurnkeyProfiles];
+/**
+ * The trusted qualification registry for the coaching selection line: the pair these exact selection-file bytes were
+ * approved for at qualification, or null. Release-evidence checkers bind their expected model to this (turn-key).
+ */
+export function approvedCoachingSelection(bytes) {
+  for(const profile of ALL_COACHING_PROFILES()) {
+    const matched=profile.selections?matchApprovedSelection(bytes,profile.selections):null;
+    if(matched)return matched;
+  }
+  return null;
+}
+/**
+ * Turn-key (coordinator finding 2): the model an answer must name is the APPROVED selection line's model, resolved through the
+ * trusted default-branch qualification registry (`approvedCoachingSelection`). The line is read as inert bytes from the
+ * candidate; anything but exact approved bytes for a Gemini pair is refused, so a swap or revert needs no edit here.
+ */
+export function selectedGeminiModel(selectionBytes, approveSelection=approvedCoachingSelection) {
+  if (!Buffer.isBuffer(selectionBytes)) throw new Error('the candidate coaching selection line is required');
+  const matched = approveSelection(selectionBytes);
+  if (!matched) throw new Error('the candidate coaching selection is not an approved coaching selection');
+  const [provider, model, ...rest] = String(matched.id).split(':');
+  if (provider !== 'google_gemini' || !model || rest.length) throw new Error(`${matched.id} is not a Gemini selection`);
+  return { id: matched.id, sha256: matched.sha256, model };
+}
+
 export function validateSyntheticSource(root,file) {
   if(file!==coachingTest)return null;
-  const profile=[...coachingProfiles,...coachingEfficacyProfiles,...coachingBackoffProfiles,...coachingNeverBlocksProfiles,...coachingTimeoutFallbackProfiles,...coachingFocusOmissionGuardProfiles,...coachingOneRequestProofProfiles,...coachingRecheckProfiles,...coachingAdapterProfiles,...coachingEvidenceProfiles,...coachingClaudeProfiles].find(candidate=>{
-    try{return Object.entries(candidate.files).every(([entry,digest])=>hash(fs.readFileSync(regular(root,entry)))===digest);}
+  // The selection the admitting profile matched (coordinator review of 20dc1ef6): carried into the receipt, never re-read afterwards.
+  let selection=null;
+  const profile=ALL_COACHING_PROFILES().find(candidate=>{
+    try{
+      if(!Object.entries(candidate.files).every(([entry,digest])=>hash(fs.readFileSync(regular(root,entry)))===digest))return false;
+      const matched=candidate.selections?matchApprovedSelection(fs.readFileSync(regular(root,COACHING_SELECTION_FILE)),candidate.selections):null;
+      if(candidate.selections&&!matched)return false;
+      selection=matched;
+      return true;
+    }
     catch{return false;}
   });
   if(!profile)fail('Synthetic-key test/import profile is not admitted');
@@ -663,7 +723,9 @@ export function validateSyntheticSource(root,file) {
     ts.forEachChild(node,visit);
   };visit(source);
   if(!operations.includes('set')||!operations.includes('delete'))fail('Synthetic-key initialization/reset absent');
-  return {id:profile.id,files:{...profile.files}};
+  // Recorded in the receipt: the selected pair and the approved digest the admitting profile matched.
+  return profile.selections?{id:profile.id,files:{...profile.files,[COACHING_SELECTION_FILE]:selection.sha256},selection}
+    :{id:profile.id,files:{...profile.files}};
 }
 export function nativeEnvironment(cwd,environment) {
   // Rebuild from a fixed allowlist even when a caller supplies an inherited secret.
