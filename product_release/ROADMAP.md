@@ -1,7 +1,7 @@
 **Status:** Authoritative for the bounded current work routing below; wider canonical reconciliation remains open under #1318.
 **Owner:** Product Owner (relativityE)
 **Last Reviewed:** 2026-10-28 — bounded source/component currency correction; independent review and qualification remain required.
-**Last Verified:** 2026-12-02. Served frontend and Edge are both `b1b6dca5`; source main is `e028c4d3` (#2042, workflow-only, not released). Deployment is not launch acceptance.
+**Last Verified:** 2026-12-02. Served frontend and Edge are both `b1b6dca5`; source main is `9cddd380` (#2042 and #2039 merged, not released). Deployment is not launch acceptance.
 **Applies To:** RWT/Alpha, MVP/Beta sequencing and explicitly deferred SpeakSharp work.
 **Class:** Open gap / risk.
 **Authority:** The source for Now / Next / Later / Declined work and implementation order.
@@ -19,7 +19,7 @@ Release receipts, identities and verification results live only in the
 restate them.
 
 1. **Jack, directive #1: J3.b.** Close the live point-3 marker failure on slow decode without worsening other
-   markers or live transcript fidelity: [#2039](https://github.com/relativityE/speaksharp/pull/2039), then
+   markers or live transcript fidelity: [#2039](https://github.com/relativityE/speaksharp/pull/2039) (merged), then
    [#2043](https://github.com/relativityE/speaksharp/pull/2043). Candidate evidence and sequencing live in those PRs.
    After both land: one release and one hosted J3.b on Claude (Elon). No hosted retry.
 2. **J1.b: full-run acceptance; investigation complete.** In the separately authorized full J1–J9 run, only
@@ -35,7 +35,7 @@ restate them.
 ## Receiving and acceptance ownership
 
 The [5 November source reconciliation](./RELEASE_STATUS.md#5-november-2026-source-reconciliation-and-r10-hold)
-is the dated source-currency receipt for the earlier baseline `8f9f9451` (current source baseline `e028c4d3`; scope and history are in RELEASE_STATUS). It preserves the open
+is the dated source-currency receipt for the earlier baseline `8f9f9451` (current source baseline `9cddd380`; scope and history are in RELEASE_STATUS). It preserves the open
 acceptance obligations below. Historical queue assignments do not restart writers;
 current file handoffs remain in the owning issue/PR thread.
 
@@ -76,9 +76,9 @@ dated source/release receipt and does not independently verify GitHub or Product
 Routing here grants no deployment, activation or acceptance authority.
 
 <!-- CURRENCY-BLOCK
-# 2026-12-02: source main e028c4d3 (#2042 workflow-only, unreleased); Edge (46889676415) and frontend (46891207080)
+# 2026-12-02: source main 9cddd380 (#2042 and #2039 merged, unreleased); Edge (46889676415) and frontend (46891207080)
 # both at b1b6dca5; active-trial canary 46892093786 passed on the pair.
-baseline: e028c4d324eff5f7ba8e2d710e46be3a80155a7b
+baseline: 9cddd38080fcef9f860b6e660dbcce0e15930788
 deployed-release: b1b6dca54ef31ea68b8a503603771dfa0e58782d
 verified-on: 2026-12-02
 release-blocker: production-journey-recovery
