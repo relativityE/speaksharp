@@ -3495,6 +3495,9 @@ export class SpeechRuntimeController {
         // J3.b: a flag-only update (the engine's live-text gap with no text) only latches the take's notice through
         // the guarded store path above. It carries no transcript, so subscribers and the transcript pulse never see it.
         if (!data.transcript.final && !data.transcript.partial && data.transcript.liveTextIncomplete === true) return;
+        // J3.b overlap marker pass: the store keeps it apart for the Focus rail; subscribers, the pulse and every
+        // transcript consumer never see it.
+        if (!data.transcript.final && !data.transcript.partial && typeof data.transcript.focusDetectionText === 'string') return;
 
         if (this.isSubscriberReady) {
             this.subscriberCallbacks.onTranscriptUpdate?.(data);
@@ -3847,7 +3850,7 @@ export class SpeechRuntimeController {
         this.resetTranscriptLifecycle();
         store.updateTranscript('', '');
         // J3.b: the live-text-incomplete notice belongs to one take; a new recording starts without it.
-        useSessionStore.setState({ liveTextIncomplete: false });
+        useSessionStore.setState({ liveTextIncomplete: false, focusDetectionTexts: [] });
         /**
          * #1431 P1 — THE THIRD WRITER. A NEW RECORDING MAY NOT REAP A LIVE OWNER'S STATE.
          *
@@ -4027,6 +4030,16 @@ export class SpeechRuntimeController {
         // stopped take, or one arriving before the next take's reset) never set it; only the reset clears it.
         if (data.transcript.liveTextIncomplete === true && this.state === 'RECORDING') {
             if (store.liveTextIncomplete !== true) useSessionStore.setState({ liveTextIncomplete: true });
+        }
+        // J3.b overlap marker pass: the current take's detection texts, for the Focus rail's matcher only. Never
+        // merged into the transcript or chunks; outside RECORDING it is dropped; the take reset clears it.
+        if (!data.transcript.final && !data.transcript.partial && typeof data.transcript.focusDetectionText === 'string') {
+            const text = data.transcript.focusDetectionText.trim();
+            if (text && this.state === 'RECORDING') {
+                useSessionStore.setState({ focusDetectionTexts: [...(store.focusDetectionTexts ?? []), text] });
+            }
+            pushNativeStoreTrace('store_focus_detection', { detectionLength: text.length });
+            return;
         }
 
         if (data.transcript.final) {
@@ -4945,7 +4958,10 @@ export class SpeechRuntimeController {
                  */
                 const stillOursBeforeRecording = () => stillOurs() && isCurrentIntent(intent.token);
 
-                await service.startTranscription(policy, userWords);
+                // J3.b: only a Focus Points take with points runs the overlap marker pass. Same rule as the take's
+                // locked product at RECORDING (`setReviewedTakeProduct`), read from the same brief at this Start.
+                const focusDetection = (useSessionStore.getState().activeObjectiveBrief?.points?.length ?? 0) > 0;
+                await service.startTranscription(policy, userWords, { focusDetection });
                 // #1431 — `startTranscription` is a real suspension point. A hard reset can advance
                 // the lifecycle, detach/destroy this service, and establish a successor recording
                 // while this await is unresolved. Reject the obsolete continuation before it binds

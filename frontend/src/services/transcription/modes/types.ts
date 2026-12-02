@@ -31,6 +31,12 @@ export interface Transcript {
    * live updates, latched for the take, absent otherwise.
    */
   liveTextIncomplete?: boolean;
+  /**
+   * J3.b overlap marker pass: a re-decode of the last two live pieces, for the Focus rail's matcher ONLY. It is never
+   * transcript text: no transcript, chunk, history, save, quote, highlight, metric or coaching path may read it.
+   * Set only by Private's live engine, alone (no partial/final in the same update).
+   */
+  focusDetectionText?: string;
 }
 
 // TranscriptionError definition removed (Moved to consolidated errors.ts)
