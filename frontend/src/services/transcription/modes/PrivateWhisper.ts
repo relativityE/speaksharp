@@ -46,6 +46,7 @@ import { TranscriptionError } from '../errors';
 import { MicStream } from '../utils/types';
 import { MicReadinessGate } from '../utils/micReadiness';
 import { shouldWaitForLiveDecodeEndpoint } from '../utils/liveDecodeEndpoint';
+import { wordSafeCutIndex } from '../utils/wordSafeCut';
 import { emptyFocusDetectionStats, planFocusDetection, tailIsVoiced, type FocusDetectionStats } from '../utils/focusDetectionPass';
 import { publishTelemetry } from '../../telemetry/sessionTelemetryBus';
 import { isShadowMetricsEngineEnabled } from '../../telemetry/shadowMetricsEngine';
@@ -1680,7 +1681,26 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
         logger.info({ sId: this.serviceId, rId: this.instanceId, samples: concatenated.length, expectedDurationSec }, '[PrivateWhisper] 🎤 Processing chunk');
       }
 
-      const processedAudio = force ? concatenated : this.capLiveDecodeWindow(concatenated);
+      const coldStartWindow = this.isColdStartBacklogActive();
+      let processedAudio = force ? concatenated : this.capLiveDecodeWindow(concatenated);
+      // J3.b word-safe cut: a warm live piece that ends on voiced audio is cut at the gap between words near its end,
+      // and the rest is kept for the next live decode (see utils/wordSafeCut.ts). Stop's final decode is never cut.
+      // Both slices carry the existing 'live-cap' PCM lineage label: like the other live caps, they trim the live decode window.
+      let wordSafeCarry: Float32Array | null = null;
+      if (!force && !coldStartWindow && !this.retryAudioBuffer && processedAudio.length === concatenated.length) {
+        const cut = wordSafeCutIndex(processedAudio, MIN_TRANSCRIPTION_SAMPLES);
+        if (cut !== null) {
+          wordSafeCarry = inheritPcmSlice(processedAudio, processedAudio.slice(cut), cut, 'live-cap');
+          processedAudio = inheritPcmSlice(processedAudio, processedAudio.slice(0, cut), 0, 'live-cap');
+          pushPrivateTimeline('live_decode_word_safe_cut', {
+            serviceId: this.serviceId,
+            runId: this.instanceId,
+            inputSamples: concatenated.length,
+            decodedSamples: processedAudio.length,
+            carriedSamples: wordSafeCarry.length,
+          });
+        }
+      }
       if (!force) {
         focusPiece = processedAudio;
         focusPieceCapped = processedAudio.length !== concatenated.length;
@@ -1690,6 +1710,11 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
       // New frames that arrive while inference is running will be appended to a
       // fresh buffer by the mic listener and processed on a later interval.
       this.clearAudioBuffer();
+      if (wordSafeCarry) {
+        // The audio after a word-safe cut leads the next live decode, ahead of any frame that arrives meanwhile.
+        this.audioChunks.push(wordSafeCarry);
+        this.bufferedSampleCount = wordSafeCarry.length;
+      }
 
       // Perform transcription using the PrivateSTT facade
       if (isPrivateTranscriptTraceEnabled()) {
