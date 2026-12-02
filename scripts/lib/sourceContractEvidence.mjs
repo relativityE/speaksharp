@@ -68,6 +68,7 @@ export const SOURCE_CONTRACTS=Object.freeze([
   'tests/live/helpers/rwtFocusPointsJourney.ts',
   'tests/live/helpers/rwtAdverseJourney.ts',
   'tests/live/auth.live.spec.ts',
+  'tests/e2e/helpers/feedbackDiagnosticsJourney.ts',
 ]);
 const MODEL_ADAPTER='./scripts/model-evaluator/adapters/candidate-browser.ts';
 const arm=(candidateId,engine,modelId,assetDigest,runtime,backend)=>Object.freeze({kind:'json',pins:[
@@ -431,6 +432,11 @@ const wiring={
     "await runVariant(page, browser, testInfo, 'offline-mid-download');",
     'await finalizer.drain();',
   ],
+  'tests/e2e/helpers/feedbackDiagnosticsJourney.ts':[
+    'feedbackType: row.metadata?.feedback_type ?? null, description: row.description ?? null',
+    "s.record.storedReports.some((r) => r.idempotencyKey === entry.idempotencyKey)",
+    "s.record.storedReports.push({ ...entry,",
+  ],
   'tests/live/rwt-feedback-association-boundaries.live.spec.ts':[
     // #1811 (Sam, #1859 review): the database feedback fence gates every feedback write and owns the cleanup.
     "feedbackFence = new JourneyFeedbackFence(admin as never, 'AHT-07', AHT07_FENCE_KEY_CAP);",
@@ -440,6 +446,11 @@ const wiring={
     'if (!fence.writable) { outcome = \'aborted-unsent\'; return await route.abort(\'failed\'); }',
     'await installFeedbackWriteRoute(page, ledger, feedbackFence);',
     'await runFeedbackFaultLeg(page, tap, ledger, leg, olderId, owner.uid, legJourneys)',
+    "recordJ8PrivateReview(a, 'confused', storedA.reviewMatched);",
+    "recordJ8PrivateReview(b, 'broke', storedB.reviewMatched);",
+    "recordJ8PrivateReview(c, 'idea', storedC.reviewMatched);",
+    "const reviewType = leg === 'stored-response-lost' ? 'praise' : undefined;",
+    "if (reviewType) recordJ8PrivateReview(b, reviewType, observation.reviewMatched);",
   ],
   'tests/live/rwt-pending-start-navigation.live.spec.ts':[
     'const plan = recoveryTakePlan(returned.settled, last?.expectedControl ?? null);',

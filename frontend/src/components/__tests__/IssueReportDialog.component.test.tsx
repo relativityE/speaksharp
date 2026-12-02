@@ -863,3 +863,29 @@ describe('#1258 Share Feedback outcome names its cause and links to its attempt'
     ]);
   });
 });
+
+describe('Share feedback category and impact submission matrix', () => {
+  beforeEach(() => {
+    sessionStorage.clear(); clearLoginSessions(); setCurrentLogin(null, null);
+    submit.mockReset(); submit.mockResolvedValue({ id: 'synthetic-report' });
+    vi.mocked(toast.success).mockClear();
+  });
+  it.each([
+    ['broke', null, 'not_applicable'], ['broke', 'minor', 'low'],
+    ['broke', 'slowed', 'medium'], ['broke', 'blocked', 'high'],
+    ['confused', null, 'not_applicable'], ['idea', null, 'not_applicable'], ['praise', null, 'not_applicable'],
+  ] as const)('sends %s with impact %s as %s', async (type, impact, rank) => {
+    const user = await open('/session');
+    const body = 'Synthetic MVP feedback check. Do not action.';
+    await user.click(screen.getByTestId('feedback-type-' + type));
+    if (impact !== null) await user.click(screen.getByTestId('feedback-severity-' + impact));
+    await user.type(screen.getByTestId('issue-report-description'), body);
+    await user.click(screen.getByTestId('issue-report-submit'));
+    await waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
+    expect(submit.mock.calls[0][0]).toMatchObject({
+      description: body, severity: rank, includeAudio: false, sessionId: null,
+      metadata: { feedback_type: type, feedback_kind: type === 'broke' ? 'issue' : 'comment', feedback_severity: impact }
+    });
+    expect(toast.success).toHaveBeenCalled();
+  });
+});

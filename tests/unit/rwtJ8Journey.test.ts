@@ -10,7 +10,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
-    J8_ADMISSION_ENV, J8_LEGACY_REFUSAL, j8AdmissionPresent, J8_FENCE_CASE, J8_FENCE_KEY_CAP, J8_KEY_CAPS, J8_SUITE, J8WriteGate, TAKE_PROJECTION_FIELDS, j8ParentPreflight, j8RunnerAdmission, J8_CONSENT_MODE, j8BackendApiKey, j8OwnerChoiceClient, j8OwnerToken, legReadback,
+    J8_REVIEW_FEEDBACK, j8ReviewFeedbackType, matchesJ8ReviewFeedback, J8_ADMISSION_ENV, J8_LEGACY_REFUSAL, j8AdmissionPresent, J8_FENCE_CASE, J8_FENCE_KEY_CAP, J8_KEY_CAPS, J8_SUITE, J8WriteGate, TAKE_PROJECTION_FIELDS, j8ParentPreflight, j8RunnerAdmission, J8_CONSENT_MODE, j8BackendApiKey, j8OwnerChoiceClient, j8OwnerToken, legReadback,
     legReceipt, legSink, mergeLegReadback, readTakeDigests, takeDigest, takesReadComplete, takesUnchangedVerdict, writerDrainedVerdict,
     j8bFinalSentFeedbackVerdict, j8cSessionChoices, legStartPressVerdict, startPressSnapshot, type J8Leg, type StartPressCounts,
 } from '../live/helpers/rwtJ8Journey';
@@ -738,4 +738,18 @@ describe('J8.c session choices: the dialog\'s disabled separator is not a choice
         expect(spec).toContain('disabled: (option as HTMLOptionElement).disabled');
         expect(spec).not.toContain('expect(values).toHaveLength(3);');
     });
+});
+
+
+it('verifies all four synthetic review messages and fails closed on invalid types, content and counts', () => {
+    for (const type of ['broke', 'confused', 'idea', 'praise'] as const) {
+        expect(j8ReviewFeedbackType(type)).toBe(true);
+        const row = { description: J8_REVIEW_FEEDBACK[type],
+            metadata: { feedback_type: type, feedback_kind: type === 'broke' ? 'issue' : 'comment', feedback_severity: null } };
+        expect(matchesJ8ReviewFeedback([row], type)).toBe(true);
+        expect(matchesJ8ReviewFeedback([row, row], type)).toBe(false);
+        expect(matchesJ8ReviewFeedback([{ ...row, description: row.description + ' changed' }], type)).toBe(false);
+        expect(matchesJ8ReviewFeedback([{ ...row, metadata: { ...row.metadata, feedback_severity: 'minor' } }], type)).toBe(false);
+    }
+    for (const value of ['constructor', 'new-type', null]) expect(j8ReviewFeedbackType(value)).toBe(false);
 });
