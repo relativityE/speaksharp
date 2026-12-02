@@ -35,9 +35,13 @@ export async function activeCoachingModelReadback(client: () => SupabaseClient, 
   return state ? { ...state, syntheticRunPin } : state;
 }
 
+// The configured ordinary-traffic model (the one selection line), not the incumbent contract literal (turn-key, PO 2026-12-01).
+const configuredModel = () => defaultServingSelection()?.model ?? contract.model;
+
 function bootstrapState(catalog: ReadbackCatalog) {
-  return { provider: catalog.providerFor(contract.model, true), model: contract.model, revision: null, readiness: 'not_checked',
-    serving: 'configured', source: 'bootstrap', bootstrapModel: contract.model, providerVersion: null, observed: null,
+  const model = configuredModel();
+  return { provider: catalog.providerFor(model, true), model, revision: null, readiness: 'not_checked',
+    serving: 'configured', source: 'bootstrap', bootstrapModel: model, providerVersion: null, observed: null,
     lastCheckAt: null, nextUserCheckAt: null, providerCheckAfter: null, lastCheckOutcome: null };
 }
 
@@ -53,14 +57,14 @@ async function liveReadback(client: () => SupabaseClient, enabled: boolean, sign
   if (selection.kind === 'unavailable') return null;
   const date = (value: unknown) => typeof value === 'string' && Number.isFinite(Date.parse(value)) ? value : null;
   const checking = typeof data.probe_deadline === 'string' && Date.parse(data.probe_deadline) > Date.now();
-  const servingModel = selection.kind === 'ready' ? selection.model : contract.model;
+  const servingModel = selection.kind === 'ready' ? selection.model : bootstrap.model;
   const provider = catalog.providerFor(servingModel, selection.kind !== 'ready');
   const observedModel = data.verified && selection.kind === 'ready' ? selection.model : null;
   return {
     provider,
     model: servingModel,
     revision: Number.isSafeInteger(data.revision) ? data.revision : null,
-    serving: 'configured', source: 'selection', bootstrapModel: contract.model,
+    serving: 'configured', source: 'selection', bootstrapModel: bootstrap.model,
     readiness: checking ? 'checking' : data.verified ? 'verified' : data.checked ? 'unavailable' : 'not_checked',
     providerVersion: observedModel,
     observed: observedModel && provider ? { provider, model: observedModel, basis: 'verified_check_of_this_selection' } : null,

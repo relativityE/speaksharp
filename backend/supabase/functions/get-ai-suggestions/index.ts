@@ -488,6 +488,9 @@ export async function handler(
     providerKey: (name) => Deno.env.get(name),
   },
 ) {
+  // Turn-key (PO 2026-12-01): readiness may probe, choose or report a Gemini model ONLY while the incumbent is the selected
+  // pair. An adopted selection is never probed around, auto-replaced or reported as anything but itself (Sam, f857340e review).
+  const readinessActive = () => readinessEnabled() && configuredSelectionIsIncumbent();
   // Exact-origin CORS guard: reject hostile/unapproved origins and answer preflight BEFORE any
   // auth or Supabase/AI provider access.
   const corsRejection = corsGuard(req);
@@ -572,7 +575,7 @@ export async function handler(
       return new Response(null, { status: 403, headers });
     }
     try {
-      const enabled = readinessEnabled();
+      const enabled = readinessActive();
       let joinId: string | undefined;
       let outcome: string = requestInput.operation === 'admin_model_check' && enabled
         ? await runReadiness(() => Promise.resolve(!req.signal.aborted), true, (id) => { joinId = id; }) : 'not_requested';
@@ -608,7 +611,7 @@ export async function handler(
     const headers = { ...responseHeaders, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' };
     if (!authorizeModelReadback(req, readinessSecrets.readbackKey())) return new Response(null, { status: 403, headers });
     try {
-      const state = await activeCoachingModelReadback(createServiceRoleSupabase, readinessEnabled(), req.signal);
+      const state = await activeCoachingModelReadback(createServiceRoleSupabase, readinessActive(), req.signal);
       return new Response(JSON.stringify(state ?? { readiness: 'unavailable' }), { status: state ? 200 : 503, headers });
     } catch {
       return new Response(JSON.stringify({ readiness: 'unavailable' }), { status: 503, headers });
@@ -773,7 +776,7 @@ export async function handler(
         console.info('AI_COACHING_READINESS', JSON.stringify({ outcome }));
         return new Response(null, { status: 204, headers: responseHeaders });
       };
-      if (!readinessEnabled()) return done('disabled');
+      if (!readinessActive()) return done('disabled');
       if (typeof requestInput.leaseId !== 'string'
         || !DIAGNOSTIC_UUID.test(requestInput.leaseId) || !Number.isSafeInteger(requestInput.consentRevision)) return done('invalid_input');
       const { data: auth, error: authError } = await supabaseClient.auth.getUser();
@@ -1015,7 +1018,7 @@ export async function handler(
       return finish({ error: 'AI coaching is unavailable right now. Please try again.', code: 'service_configuration' }, 503);
     }
     // Readiness never overrides an adopted (non-incumbent) selection (turn-key, PO directive 2026-12-01).
-    const liveReadiness = !pinned && readinessEnabled() && configuredSelectionIsIncumbent();
+    const liveReadiness = !pinned && readinessActive();
     const readiness = liveReadiness
       ? await readReadyCoachingModel(createServiceRoleSupabase(), req.signal)
       : { kind: 'ready', model: pin.kind === 'pinned' ? pin.model : (defaultServingSelection()?.model ?? coachingContract.model) } as const;

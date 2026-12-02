@@ -633,10 +633,12 @@ const coachingClaudeProfiles=coachingEvidenceProfiles.map(item=>({id:item.id,fil
     'backend/supabase/functions/get-ai-suggestions/providers/claudeModels.ts':'877e1d4c02f0beff4ccb4b11aaa50a6dc8f1185bb090109d99c5c15f15ca3e21',
 }}));
 // PO 2026-12-01 turn-key coaching selection: coaching-selection.json (the one adoption line) and approvedSelections.ts (the
-// reviewed qualification record it must resolve in) join the closure; the handler, its test and the registry read the selection.
+// reviewed qualification record it must resolve in) join the closure; the handler, its test, the registry and the readback
+// read the selection (readiness probes/reports only while the incumbent is selected).
 // Native permissions unchanged (GEMINI_API_KEY only).
 const coachingTurnkeyProfiles=coachingClaudeProfiles.map(item=>({id:item.id,files:{...item.files,
-    'backend/supabase/functions/get-ai-suggestions/index.ts':'b8fa50bbbc8ea63f0c0af86f58079ae2312301dd0c6191557c62aa9be3d72a0f',
+    'backend/supabase/functions/get-ai-suggestions/index.ts':'c9712e3ec8f7fd6a2d6daa05583522953b2fcbcb4a93e16a598fe022d9e85960',
+    'backend/supabase/functions/get-ai-suggestions/modelReadback.ts':'9378cdceda42a72f21a320cfe54cf217704ffa842ea2769e493eb331cfdf49a1',
     [coachingTest]:'611288fd2f485653e2780025a1a09865f777012276141983f3d768261aa36ed8',
     'backend/supabase/functions/get-ai-suggestions/providers/registry.ts':'1c04c46950ac91069ab1f12feb8760f94595c18472114b067a6c45bc860f6f32',
     'backend/supabase/functions/get-ai-suggestions/providers/approvedSelections.ts':'32226a9cb05a724d49c4af322081a7018d918224d68b5f2d94fdab1975ce496a',
