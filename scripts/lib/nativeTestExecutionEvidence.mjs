@@ -637,7 +637,7 @@ const coachingClaudeProfiles=coachingEvidenceProfiles.map(item=>({id:item.id,fil
 // read the selection (readiness probes/reports only while the incumbent is selected).
 // Native permissions unchanged (GEMINI_API_KEY only).
 // The selection file keeps a byte-integrity check, but against the EXACT digests approved at qualification, each bound to its
-// provider/model pair (Sam, 2026-12-01): adopting an already-qualified pair is the one-line edit with no re-pin; any other bytes,
+// provider/model pair (coordinator decision, 2026-12-01): adopting an already-qualified pair is the one-line edit with no re-pin; any other bytes,
 // a malformed file or an unqualified pair is refused. Qualifying a new pair adds its digest here together with the re-pinned
 // approved record (approvedSelections.ts) in the same reviewed qualification change.
 export const COACHING_SELECTION_FILE='backend/supabase/functions/get-ai-suggestions/coaching-selection.json';
@@ -652,7 +652,7 @@ export function matchApprovedSelection(bytes,selections) {
   return parsed&&typeof parsed==='object'&&parsed.selection===pair?{id:pair,sha256}:null;
 }
 const coachingTurnkeyProfiles=coachingClaudeProfiles.map(item=>({id:item.id,selections:INCUMBENT_COACHING_SELECTIONS,files:{...item.files,
-    'backend/supabase/functions/get-ai-suggestions/index.ts':'c9712e3ec8f7fd6a2d6daa05583522953b2fcbcb4a93e16a598fe022d9e85960',
+    'backend/supabase/functions/get-ai-suggestions/index.ts':'fdc9e8f94daf4dc1c55af5b2897d9bf6d88252850be60824cf98f84f9e18299a',
     'backend/supabase/functions/get-ai-suggestions/modelReadback.ts':'9378cdceda42a72f21a320cfe54cf217704ffa842ea2769e493eb331cfdf49a1',
     [coachingTest]:'611288fd2f485653e2780025a1a09865f777012276141983f3d768261aa36ed8',
     'backend/supabase/functions/get-ai-suggestions/providers/registry.ts':'1c04c46950ac91069ab1f12feb8760f94595c18472114b067a6c45bc860f6f32',
@@ -668,7 +668,7 @@ export function nativeDenoPolicy(file) {
 }
 export function validateSyntheticSource(root,file) {
   if(file!==coachingTest)return null;
-  // The selection the admitting profile matched (Sam, 20dc1ef6 review): carried into the receipt, never re-read afterwards.
+  // The selection the admitting profile matched (coordinator review of 20dc1ef6): carried into the receipt, never re-read afterwards.
   let selection=null;
   const profile=[...coachingProfiles,...coachingEfficacyProfiles,...coachingBackoffProfiles,...coachingNeverBlocksProfiles,...coachingTimeoutFallbackProfiles,...coachingFocusOmissionGuardProfiles,...coachingOneRequestProofProfiles,...coachingRecheckProfiles,...coachingAdapterProfiles,...coachingEvidenceProfiles,...coachingClaudeProfiles,...coachingTurnkeyProfiles].find(candidate=>{
     try{

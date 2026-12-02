@@ -489,7 +489,7 @@ export async function handler(
   },
 ) {
   // Turn-key (PO 2026-12-01): readiness may probe, choose or report a Gemini model ONLY while the incumbent is the selected
-  // pair. An adopted selection is never probed around, auto-replaced or reported as anything but itself (Sam, f857340e review).
+  // pair. An adopted selection is never probed around, auto-replaced or reported as anything but itself (coordinator review of f857340e).
   const readinessActive = () => readinessEnabled() && configuredSelectionIsIncumbent();
   // Exact-origin CORS guard: reject hostile/unapproved origins and answer preflight BEFORE any
   // auth or Supabase/AI provider access.
