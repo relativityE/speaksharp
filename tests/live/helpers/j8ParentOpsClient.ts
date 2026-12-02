@@ -5,6 +5,7 @@
  * A parent refusal becomes an error (code `parent_refused`), so every caller's existing fail-closed path applies.
  */
 import type { FenceRpcClient } from './feedbackFence';
+import type { J8ReviewFeedback } from './rwtJ8Journey';
 
 type OpReply = { data?: unknown; error?: { code?: string | null } | null; refused?: string; failures?: number; claimed?: boolean };
 export interface J8ParentOps { call(op: string, args: Record<string, unknown>): Promise<OpReply> }
@@ -68,6 +69,12 @@ export function parentReportReader(ops: J8ParentOps) {
 /** user_issue_reports rows of the bound account by idempotency key(s). */
 export async function parentReportsByKeys(ops: J8ParentOps, keys: readonly string[]) {
     return asResult(await ops.call('issue_reports', keys.length === 1 ? { by: 'key', value: keys[0] } : { by: 'keys', value: [...keys] }));
+}
+
+export async function parentFeedbackReview(ops: J8ParentOps, key: string, type: J8ReviewFeedback): Promise<boolean | null> {
+    const result = asResult(await ops.call('issue_reports', { by: 'review', value: key, type }));
+    if (result.error || typeof result.data !== 'object' || result.data === null || !('matched' in result.data)) return null;
+    return typeof result.data.matched === 'boolean' ? result.data.matched : null;
 }
 
 /** sessions rows (the take projection) of the bound account. */
