@@ -794,8 +794,11 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
   private focusJoinPrevText: string | null = null;
   /** Whether the previous Focus piece's audio ended mid-speech (a word-safe cut or a voiced tail): the only boundary a join may cross. */
   private focusJoinPrevEndedMidSpeech: boolean = false;
-  /** The live buffer starts with audio carried by a word-safe cut: words already spoken that no decode has heard yet. */
-  private wordSafeCarryInBuffer: boolean = false;
+  /**
+   * Samples at the head of the live buffer carried by a word-safe cut: words already spoken that no decode has heard yet.
+   * 0 when the buffer holds no carry.
+   */
+  private wordSafeCarrySamples: number = 0;
   private focusDetectStats: FocusDetectionStats = emptyFocusDetectionStats();
   // Circuit breaker: set for the rest of the take once a pass overruns its budget (an overrun delays the next live decode).
   private focusDetectTripped: boolean = false;
@@ -1500,9 +1503,38 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
     try {
       // Concatenate all chunks using shared utility
       const liveAudio = inheritPcmConcat(concatenateFloat32Arrays(this.audioChunks), this.audioChunks, 'live-concat');
-      const concatenated = this.retryAudioBuffer
+      let concatenated = this.retryAudioBuffer
         ? inheritPcmConcat(concatenateFloat32Arrays([this.retryAudioBuffer, liveAudio]), [this.retryAudioBuffer, liveAudio], 'retry-concat')
         : liveAudio;
+      // J3.b word-safe cut at Stop's forced decode. A carry is audio cut off the end of a live piece: on the uncut path it
+      // was decoded inside that piece and never met Stop's forced-tail guards. So the guards judge only the audio that
+      // arrived after the carry, exactly as they judged a tail before. When they would drop that audio (under 2 s, or low
+      // energy), only the carry is decoded; otherwise the whole buffer is, as before. The hallucination guard still applies.
+      let forcedCarryOnly = false;
+      // A live decode led by a carry holds words already spoken. The live silence and tiny-fragment gates judged them as
+      // part of a voiced piece on the uncut path, so they don't drop them here; the hallucination guard still applies.
+      const liveCarrySamples = !force && !this.retryAudioBuffer && this.currentTranscript.trim() ? this.wordSafeCarrySamples : 0;
+      const carrySamples = force && !this.retryAudioBuffer && this.currentTranscript.trim() ? this.wordSafeCarrySamples : 0;
+      if (carrySamples > 0 && carrySamples <= liveAudio.length) {
+        const freshSamples = liveAudio.length - carrySamples;
+        const freshTailDropped = freshSamples < FORCE_FINAL_MIN_SAMPLES
+          || summarizeAudioEnergy(liveAudio.subarray(carrySamples)).rms < SESSION_PAUSE.SILENCE_RMS_THRESHOLD * 3;
+        if (freshTailDropped) {
+          forcedCarryOnly = true;
+          concatenated = inheritPcmSlice(liveAudio, liveAudio.slice(0, carrySamples), 0, 'live-cap');
+          if (freshSamples > 0) {
+            pushPrivateTimeline('force_tail_drop', {
+              serviceId: this.serviceId,
+              runId: this.instanceId,
+              samples: freshSamples,
+              durationSec: Number(samplesToSeconds(freshSamples, PRIVATE_STT_SAMPLE_RATE).toFixed(3)),
+              forceFinalMinSamples: FORCE_FINAL_MIN_SAMPLES,
+              forceFinalMinSeconds: PRIV_STT.FORCE_FINAL_MIN_SECONDS,
+              keptWordSafeCarrySamples: carrySamples,
+            });
+          }
+        }
+      }
       if (
         !force &&
         this.currentTranscript.trim() &&
@@ -1549,8 +1581,7 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
         force &&
         this.currentTranscript.trim().length > 0 &&
         concatenated.length < FORCE_FINAL_MIN_SAMPLES &&
-        // A word-safe carry holds words already spoken: decode it (the forced-tail text guards still apply), never drop it.
-        !this.wordSafeCarryInBuffer
+        !forcedCarryOnly
       ) {
         pushPrivateTimeline('force_tail_drop', {
           serviceId: this.serviceId,
@@ -1635,7 +1666,7 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
         return;
       }
 
-      if (!force && (isBufferSilent || isLowEnergyPauseTail) && !isFirstChunk) {
+      if (!force && (isBufferSilent || isLowEnergyPauseTail) && !isFirstChunk && liveCarrySamples === 0) {
         pushPrivateTimeline('silence_gate_drop', {
           serviceId: this.serviceId,
           runId: this.instanceId,
@@ -1662,7 +1693,7 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
         return;
       }
 
-      if (force && hasTranscript && (isBufferSilent || isLowEnergyPauseTail || isPostTranscriptLowEnergy)) {
+      if (force && hasTranscript && !forcedCarryOnly && (isBufferSilent || isLowEnergyPauseTail || isPostTranscriptLowEnergy)) {
         pushPrivateTimeline('force_low_energy_tail_drop', {
           serviceId: this.serviceId,
           runId: this.instanceId,
@@ -1731,7 +1762,7 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
         // The audio after a word-safe cut leads the next live decode, ahead of any frame that arrives meanwhile.
         this.audioChunks.push(wordSafeCarry);
         this.bufferedSampleCount = wordSafeCarry.length;
-        this.wordSafeCarryInBuffer = true;
+        this.wordSafeCarrySamples = wordSafeCarry.length;
       }
 
       // Perform transcription using the PrivateSTT facade
@@ -2018,7 +2049,7 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
         }
       }
 
-      if (force && this.currentTranscript.trim() && isTinyForcedTailTranscript(newText)) {
+      if (force && !forcedCarryOnly && this.currentTranscript.trim() && isTinyForcedTailTranscript(newText)) {
         this.clearRetryAudioBuffer();
         this.clearSpeechStartState();
         pushPrivateTimeline('tiny_force_tail_drop', {
@@ -2053,7 +2084,16 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
         return;
       }
 
-      if (!force && this.currentTranscript.trim() && isTinyTranscriptFragment(newText)) {
+      if (!force && liveCarrySamples > 0 && isUnsafePrivateTranscriptCandidate(newText)) {
+        pushPrivateTimeline('unsafe_word_safe_carry_drop', {
+          serviceId: this.serviceId,
+          runId: this.instanceId,
+          preview: redactTranscript(newText),
+        });
+        return;
+      }
+
+      if (!force && liveCarrySamples === 0 && this.currentTranscript.trim() && isTinyTranscriptFragment(newText)) {
         pushPrivateTimeline('tiny_post_transcript_fragment_drop', {
           serviceId: this.serviceId,
           runId: this.instanceId,
@@ -2369,7 +2409,7 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
   private clearAudioBuffer(): void {
     this.audioChunks.length = 0;
     this.bufferedSampleCount = 0;
-    this.wordSafeCarryInBuffer = false;
+    this.wordSafeCarrySamples = 0;
   }
 
   private clearRetryAudioBuffer(): void {

@@ -19,6 +19,7 @@ import { deriveFocusCoverage } from '@/utils/focusCoverage';
 import { MicStream } from '../../utils/types';
 import { PRIV_CLOUD_AUDIO, PRIV_STT, PRIV_STT_DERIVED, SESSION_PAUSE } from '../../sttConstants';
 import { WORD_SAFE_SEARCH_SECONDS } from '../../utils/wordSafeCut';
+import { mergeFinalTranscriptUpdate, selectStopTranscript } from '../../TranscriptionService';
 
 // Global mocks to prevent resolution errors
 vi.mock('@xenova/transformers', () => ({}));
@@ -1444,6 +1445,102 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
                 expect(audioCalls().map((c) => c.audio.length).sort((x, y) => x - y)).toEqual([quietEnd.length, whole]);
                 expect(texts2).toEqual(['live piece 1']);
                 expect((privateWhisper as unknown as { currentTranscript: string }).currentTranscript).toBe('existing committed words live piece 1');
+            });
+
+            // What TranscriptionService.stopTranscription saves: the visible text it built from the finals it was sent, or the
+            // engine's own transcript when that is longer.
+            const serviceStopResult = async (sentFinals: string[]) => selectStopTranscript(
+                sentFinals.reduce((visible, f) => mergeFinalTranscriptUpdate(visible, f), 'existing committed words'),
+                await privateWhisper.getTranscript());
+
+            it('Stop fallback, one-word carry: the forced decode of the carry returns bare "one", and the saved result keeps it once', async () => {
+                await begin(0, 'whisper-turbo');
+                const sent: string[] = [];
+                (mockCallbacks.onTranscriptUpdate as ReturnType<typeof vi.fn>).mockImplementation((u: { transcript: { final?: string } }) => {
+                    if (u.transcript.final) sent.push(u.transcript.final);
+                });
+                const a = gapped();
+                const words = ['after that we will pilot the board with', 'one'];
+                mocks.transcribe.mockImplementation(async (audio: Float32Array) => Result.ok(audio.length === a.length ? '' : words.shift() ?? ''));
+                frame?.(a); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+                const head = audioCalls()[0].audio.length;
+                await finish();
+                const forced = audioCalls().filter((c) => c.audio.length !== a.length)[1];
+                expect(forced.audio).toEqual(a.slice(head));
+                expect(await serviceStopResult(sent)).toBe('existing committed words after that we will pilot the board with one');
+            });
+
+            it('a one-word carry followed by a pause is kept live and saved; a hallucinated carry decode is still dropped', async () => {
+                // A soft voice, so the carry plus the pause after it reads as a low-energy pause tail to the live silence gate.
+                for (const [carryText, kept] of [['one', true], ['Thank you.', false]] as const) {
+                    mocks.transcribe.mockClear();
+                    await begin(0, 'whisper-turbo');
+                    const sent: string[] = [];
+                    (mockCallbacks.onTranscriptUpdate as ReturnType<typeof vi.fn>).mockImplementation((u: { transcript: { final?: string } }) => {
+                        if (u.transcript.final) sent.push(u.transcript.final);
+                    });
+                    const a = gapped().map((x) => x * 0.08);
+                    let wholeTake = true;
+                    const words = ['after that we will pilot the board with', carryText];
+                    mocks.transcribe.mockImplementation(async (_audio: Float32Array, opts?: { final?: boolean }) => { if (opts?.final && wholeTake) { wholeTake = false; return Result.ok(''); } return Result.ok(words.shift() ?? ''); });
+                    frame?.(a); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+                    const head = audioCalls()[0].audio.length;
+                    expect(head).toBeLessThan(a.length);
+                    for (let i = 0; i < 25; i++) { frame?.(new Float32Array(Math.round(0.1 * SR)).fill(0.001)); await vi.advanceTimersByTimeAsync(100); }
+                    // The carry was decoded live, led by its own audio, before Stop.
+                    const live = audioCalls().filter((c) => !c.final);
+                    expect(live).toHaveLength(2);
+                    expect(live[1].audio.slice(0, a.length - head)).toEqual(a.slice(head));
+                    await finish();
+                    expect(await serviceStopResult(sent)).toBe(`existing committed words after that we will pilot the board with${kept ? ' one' : ''}`);
+                }
+            });
+
+            it('Stop fallback, carry then fresh speech: the guards judge only the fresh audio, as they judged a tail before', async () => {
+                // Fresh audio under 2 s after the carry: dropped as before, and only the carry is decoded.
+                await begin(0, 'whisper-turbo');
+                const sent: string[] = [];
+                (mockCallbacks.onTranscriptUpdate as ReturnType<typeof vi.fn>).mockImplementation((u: { transcript: { final?: string } }) => {
+                    if (u.transcript.final) sent.push(u.transcript.final);
+                });
+                const a = gapped();
+                const short = new Float32Array(Math.round(0.3 * SR)).fill(0.5);
+                const words = ['after that we will pilot the board with', 'one'];
+                mocks.transcribe.mockImplementation(async (audio: Float32Array) => Result.ok(audio.length === a.length + short.length ? '' : words.shift() ?? ''));
+                frame?.(a); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+                const head = audioCalls()[0].audio.length;
+                frame?.(short);
+                await finish();
+                const pieces = audioCalls().filter((c) => c.audio.length !== a.length + short.length);
+                expect(pieces).toHaveLength(2);
+                expect(pieces[1].audio).toEqual(a.slice(head)); // the carry alone: the fresh short tail was not decoded
+                expect(await serviceStopResult(sent)).toBe('existing committed words after that we will pilot the board with one');
+
+                // Quiet fresh audio of any length after the carry: dropped as a low-energy tail, as before.
+                mocks.transcribe.mockClear();
+                await begin(0, 'whisper-turbo');
+                const quiet = new Float32Array(Math.round(2.5 * SR)).fill(0.001);
+                const words2 = ['after that we will pilot the board with', 'one'];
+                let wholeTake = true; // Stop's first final decode is the whole-take decode: force it empty.
+                mocks.transcribe.mockImplementation(async (_audio: Float32Array, opts?: { final?: boolean }) => { if (opts?.final && wholeTake) { wholeTake = false; return Result.ok(''); } return Result.ok(words2.shift() ?? ''); });
+                frame?.(a); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+                frame?.(quiet);
+                await finish();
+                const pieces2 = audioCalls().filter((c, i) => i !== audioCalls().findIndex((d) => d.final));
+                expect(pieces2.map((c) => c.audio.length)).toEqual([head, a.length - head]);
+
+                // Fresh speech of 2 s or more after the carry: decoded together with the carry, as a tail that long was before.
+                mocks.transcribe.mockClear();
+                await begin(0, 'whisper-turbo');
+                const long = new Float32Array(Math.round(2.2 * SR)).fill(0.5);
+                const words3 = ['after that we will pilot the board with', 'one team before anyone else'];
+                wholeTake = true;
+                mocks.transcribe.mockImplementation(async (_audio: Float32Array, opts?: { final?: boolean }) => { if (opts?.final && wholeTake) { wholeTake = false; return Result.ok(''); } return Result.ok(words3.shift() ?? ''); });
+                frame?.(a); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+                frame?.(long);
+                await finish();
+                const pieces3 = audioCalls().filter((c, i) => i !== audioCalls().findIndex((d) => d.final));
+                expect(pieces3.map((c) => c.audio.length)).toEqual([head, a.length - head + long.length]);
             });
 
             it('the visible transcript keeps every mark as decoded; a sentence continued across the cut goes to the Focus check alone', async () => {
