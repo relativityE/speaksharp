@@ -10,7 +10,7 @@ import {
   attemptTimeoutMs, canAdmitAttempt, isRetryableProviderStatus, MAX_PROVIDER_ATTEMPTS, parseRetryAfter, planNextAttempt,
   realProviderRetryRuntime, type ProviderRetryRuntime, type RetryAfter,
 } from './providerRetry.ts';
-import { defaultServingSelection, discoverReadinessModels, PERSISTABLE_PROVIDER_IDS, pinnedServingSelection, readinessModelFor, servingSelectionFor } from './providers/registry.ts';
+import { configuredSelectionIsIncumbent, defaultServingSelection, discoverReadinessModels, PERSISTABLE_PROVIDER_IDS, pinnedServingSelection, readinessModelFor, servingSelectionFor, type ServingSelection } from './providers/registry.ts';
 import { authorizedSyntheticGrant, readCoachingPin, reserveSpend, settleSpend } from './providerSpend.ts';
 import { runMicStartReadiness, type ProbeResult } from './modelReadiness.ts';
 import { createReadinessStore, readReadyCoachingModel, requestReadinessRecheck } from './modelReadinessStore.ts';
@@ -487,7 +487,17 @@ export async function handler(
     adminKey: () => Deno.env.get('OPS_COACHING_CHECK_TOKEN'),
     providerKey: (name) => Deno.env.get(name),
   },
+  // The ordinary-traffic default (the one selection line, resolved through the approved record) and whether it is the incumbent.
+  // Injected only so tests can exercise an ADOPTED pair in every run; production always uses the configured line.
+  servingDefault: { selection: () => ServingSelection | null; incumbent: () => boolean } = {
+    selection: () => defaultServingSelection(),
+    incumbent: () => configuredSelectionIsIncumbent(),
+  },
 ) {
+  // Turn-key (PO 2026-12-01): readiness may probe, choose or report a Gemini model ONLY while the incumbent is the selected
+  // pair. An adopted selection is never probed around, auto-replaced or reported as anything but itself (coordinator review of f857340e).
+  const readinessActive = () => readinessEnabled() && servingDefault.incumbent();
+  const configuredDefaultModel = () => servingDefault.selection()?.model ?? coachingContract.model;
   // Exact-origin CORS guard: reject hostile/unapproved origins and answer preflight BEFORE any
   // auth or Supabase/AI provider access.
   const corsRejection = corsGuard(req);
@@ -572,7 +582,7 @@ export async function handler(
       return new Response(null, { status: 403, headers });
     }
     try {
-      const enabled = readinessEnabled();
+      const enabled = readinessActive();
       let joinId: string | undefined;
       let outcome: string = requestInput.operation === 'admin_model_check' && enabled
         ? await runReadiness(() => Promise.resolve(!req.signal.aborted), true, (id) => { joinId = id; }) : 'not_requested';
@@ -598,7 +608,7 @@ export async function handler(
           }
         }
       }
-      const state = await activeCoachingModelReadback(createServiceRoleSupabase, enabled, req.signal);
+      const state = await activeCoachingModelReadback(createServiceRoleSupabase, enabled, req.signal, undefined, configuredDefaultModel);
       return new Response(JSON.stringify({ outcome, joinedOutcome, state }), { status: state ? 200 : 503, headers });
     } catch {
       return new Response(JSON.stringify({ outcome: 'check_error', state: null }), { status: 503, headers });
@@ -608,7 +618,7 @@ export async function handler(
     const headers = { ...responseHeaders, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' };
     if (!authorizeModelReadback(req, readinessSecrets.readbackKey())) return new Response(null, { status: 403, headers });
     try {
-      const state = await activeCoachingModelReadback(createServiceRoleSupabase, readinessEnabled(), req.signal);
+      const state = await activeCoachingModelReadback(createServiceRoleSupabase, readinessActive(), req.signal, undefined, configuredDefaultModel);
       return new Response(JSON.stringify(state ?? { readiness: 'unavailable' }), { status: state ? 200 : 503, headers });
     } catch {
       return new Response(JSON.stringify({ readiness: 'unavailable' }), { status: 503, headers });
@@ -630,7 +640,8 @@ export async function handler(
   let diagnosticProduct: SessionProduct | 'unknown' = asProduct(requestInput.product) ?? 'unknown';
   let hasSession = typeof requestInput.sessionId === 'string' && DIAGNOSTIC_UUID.test(requestInput.sessionId);
   let observedProviderModel: string | null = null;
-  let configuredProviderModel: string | null = coachingContract.model;
+  // The configured ordinary-traffic model (the one selection line), not the incumbent contract model (turn-key, PO 2026-12-01).
+  let configuredProviderModel: string | null = servingDefault.selection()?.model ?? null;
   // The provider that generated (or, for a cache replay, originally generated) this answer — never a literal.
   let diagnosticProvider: string | null = null;
   let providerAttempts = 0;
@@ -772,7 +783,7 @@ export async function handler(
         console.info('AI_COACHING_READINESS', JSON.stringify({ outcome }));
         return new Response(null, { status: 204, headers: responseHeaders });
       };
-      if (!readinessEnabled()) return done('disabled');
+      if (!readinessActive()) return done('disabled');
       if (typeof requestInput.leaseId !== 'string'
         || !DIAGNOSTIC_UUID.test(requestInput.leaseId) || !Number.isSafeInteger(requestInput.consentRevision)) return done('invalid_input');
       const { data: auth, error: authError } = await supabaseClient.auth.getUser();
@@ -1013,10 +1024,11 @@ export async function handler(
       console.error('The coaching provider pin could not be verified.');
       return finish({ error: 'AI coaching is unavailable right now. Please try again.', code: 'service_configuration' }, 503);
     }
-    const liveReadiness = !pinned && readinessEnabled();
+    // Readiness never overrides an adopted (non-incumbent) selection (turn-key, PO directive 2026-12-01).
+    const liveReadiness = !pinned && readinessActive();
     const readiness = liveReadiness
       ? await readReadyCoachingModel(createServiceRoleSupabase(), req.signal)
-      : { kind: 'ready', model: pin.kind === 'pinned' ? pin.model : coachingContract.model } as const;
+      : { kind: 'ready', model: pin.kind === 'pinned' ? pin.model : (servingDefault.selection()?.model ?? coachingContract.model) } as const;
     // A readiness check never refuses coaching (PO 11-27): its wait, an unverified result or an in-flight check only
     // choose the model below. The request keeps its own bounded provider-error handling.
     // A pre-rollout take can request its first review before any opted-in Start has probed.
@@ -1030,9 +1042,10 @@ export async function handler(
       ? pinnedServingSelection(pin)
       : useReadinessModel
         ? (activeModel ? servingSelectionFor(activeModel) : null)
-        : defaultServingSelection();
+        : servingDefault.selection();
     // A pinned or readiness-selected model must report one of ITS accepted versions; the reviewed default keeps no alias check.
-    const expectedModelVersions = pinned || useReadinessModel ? selection?.observedVersions : undefined;
+    // An adopted (non-incumbent) default also carries observedVersions, so its answer must name the selected model.
+    const expectedModelVersions = selection?.observedVersions;
     // The key is read by NAME through the handler's injected secret reader (default: the environment), never from data.
     const apiKey = selection ? readinessSecrets.providerKey(selection.keyVariable) : undefined;
     if (!selection || !apiKey) {
@@ -1196,7 +1209,9 @@ export async function handler(
             else failureReason = classified.reason;
             if (suggestions && (!observedProviderModel
               || (expectedModelVersions !== undefined && !expectedModelVersions.includes(observedProviderModel)))) {
-              if (liveReadiness || pinned) suggestions = null;
+              // Refused whenever the selection names its accepted versions: a pinned, readiness-selected or ADOPTED model.
+              // Only the reviewed incumbent default keeps no alias check (coordinator finding 1 on the turn-key PR).
+              if (liveReadiness || pinned || expectedModelVersions !== undefined) suggestions = null;
               failureReason = 'missing_model_version';
             }
           }

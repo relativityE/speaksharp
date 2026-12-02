@@ -20,11 +20,13 @@ export function authorizeModelReadback(req: Request, serviceRole: string | undef
 /** The catalog the readback resolves through; the default is the real registry (offline tests swap in a second provider). */
 export interface ReadbackCatalog { providerFor: (model: string, bootstrap: boolean) => string | null; modelFor: (id: unknown) => unknown }
 export async function activeCoachingModelReadback(client: () => SupabaseClient, enabled: boolean, signal: AbortSignal,
-  catalog: ReadbackCatalog = { providerFor, modelFor: (id) => servingSelectionFor(String(id)) }) {
+  catalog: ReadbackCatalog = { providerFor, modelFor: (id) => servingSelectionFor(String(id)) },
+  // The ordinary default the handler serves (the selection line); the handler passes its own so tests can inject it.
+  configured: () => string = configuredModel) {
   // `provider`/`model` = what SERVES the next request (the live selection the handler reads). `observed` = the last response
   // bound to THIS selection revision (a verified check of this model), else null: a late or cached answer from a previous
   // selection never makes the new one look observed.
-  const bootstrap = bootstrapState(catalog);
+  const bootstrap = bootstrapState(catalog, configured());
   // Sam on #2018: the pin serves ONLY authorized synthetic runs, so it never changes what serves ordinary traffic (reported
   // above/below as before). It is reported separately: the pinned pair, null (no pin), or 'unavailable' (unreadable/unusable).
   const pin = await readCoachingPin(client() as never, signal);
@@ -35,9 +37,12 @@ export async function activeCoachingModelReadback(client: () => SupabaseClient, 
   return state ? { ...state, syntheticRunPin } : state;
 }
 
-function bootstrapState(catalog: ReadbackCatalog) {
-  return { provider: catalog.providerFor(contract.model, true), model: contract.model, revision: null, readiness: 'not_checked',
-    serving: 'configured', source: 'bootstrap', bootstrapModel: contract.model, providerVersion: null, observed: null,
+// The configured ordinary-traffic model (the one selection line), not the incumbent contract literal (turn-key, PO 2026-12-01).
+const configuredModel = () => defaultServingSelection()?.model ?? contract.model;
+
+function bootstrapState(catalog: ReadbackCatalog, model: string) {
+  return { provider: catalog.providerFor(model, true), model, revision: null, readiness: 'not_checked',
+    serving: 'configured', source: 'bootstrap', bootstrapModel: model, providerVersion: null, observed: null,
     lastCheckAt: null, nextUserCheckAt: null, providerCheckAfter: null, lastCheckOutcome: null };
 }
 
@@ -53,14 +58,14 @@ async function liveReadback(client: () => SupabaseClient, enabled: boolean, sign
   if (selection.kind === 'unavailable') return null;
   const date = (value: unknown) => typeof value === 'string' && Number.isFinite(Date.parse(value)) ? value : null;
   const checking = typeof data.probe_deadline === 'string' && Date.parse(data.probe_deadline) > Date.now();
-  const servingModel = selection.kind === 'ready' ? selection.model : contract.model;
+  const servingModel = selection.kind === 'ready' ? selection.model : bootstrap.model;
   const provider = catalog.providerFor(servingModel, selection.kind !== 'ready');
   const observedModel = data.verified && selection.kind === 'ready' ? selection.model : null;
   return {
     provider,
     model: servingModel,
     revision: Number.isSafeInteger(data.revision) ? data.revision : null,
-    serving: 'configured', source: 'selection', bootstrapModel: contract.model,
+    serving: 'configured', source: 'selection', bootstrapModel: bootstrap.model,
     readiness: checking ? 'checking' : data.verified ? 'verified' : data.checked ? 'unavailable' : 'not_checked',
     providerVersion: observedModel,
     observed: observedModel && provider ? { provider, model: observedModel, basis: 'verified_check_of_this_selection' } : null,

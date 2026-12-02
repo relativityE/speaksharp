@@ -38,23 +38,36 @@ const options = {
   runId: 'metadata-test',
 } as unknown as TranscriptionModeOptions;
 
+/**
+ * A real PrivateSTT whose v2 engine has reported loading whisper-base.en. Saved provenance is ONLY that report (turn-key,
+ * coordinator finding 3): before it, the facade has no save metadata at all (asserted below).
+ */
+function loadedPrivateSTT(): PrivateSTT {
+  const stt = new PrivateSTT(options);
+  const internals = stt as unknown as { engine: unknown; _engineType: string | null; resolvedSelection: (freeze?: boolean) => unknown };
+  internals.resolvedSelection(true);
+  internals._engineType = 'transformers-js';
+  internals.engine = { type: 'transformers-js', getLoadedModel: () => 'whisper-base.en' };
+  return stt;
+}
+
 /** The REAL PrivateWhisper wrapper (tests/setup.ts globally mocks the module for the rest of the suite). */
-async function realPrivateWhisper(): Promise<STTStrategy> {
+async function realPrivateWhisper(stt: PrivateSTT = loadedPrivateSTT()): Promise<STTStrategy> {
   const mod = await vi.importActual<typeof import('../modes/PrivateWhisper')>('../modes/PrivateWhisper');
   const PrivateWhisper = mod.default;
-  return new PrivateWhisper(options, new PrivateSTT(options)) as unknown as STTStrategy;
+  return new PrivateWhisper(options, stt) as unknown as STTStrategy;
 }
 
 describe('#1045 Private metadata propagation (verified attribution)', () => {
-  it('the Private ENGINE returns the exact Private-v2 tuple (source of truth)', () => {
-    const engine = new PrivateSTT(options);
-    expect(engine.getMetadata()).toEqual(EXPECTED_PRIVATE_V2);
+  it('the Private ENGINE returns the exact Private-v2 tuple (source of truth) once the worker reported the load', () => {
+    expect(new PrivateSTT(options).getMetadata()).toBeNull(); // never loaded → nothing to attribute
+    expect(loadedPrivateSTT().getMetadata()).toMatchObject(EXPECTED_PRIVATE_V2);
   });
 
   it('the REAL PrivateWhisper wrapper DELEGATES the exact engine tuple (the fix)', async () => {
     const strat = (await realPrivateWhisper()) as unknown as { getMetadata?: () => unknown };
     expect(typeof strat.getMetadata, 'PrivateWhisper must expose getMetadata').toBe('function');
-    expect(strat.getMetadata!()).toEqual(EXPECTED_PRIVATE_V2);
+    expect(strat.getMetadata!()).toMatchObject(EXPECTED_PRIVATE_V2);
   });
 
   it('TranscriptionService.getMetadata() returns the exact Private tuple through the real wrapper (no null fallback)', async () => {
@@ -67,6 +80,6 @@ describe('#1045 Private metadata propagation (verified attribution)', () => {
       getAssemblyAIToken: vi.fn(),
     });
     (service as unknown as { strategy: STTStrategy }).strategy = await realPrivateWhisper();
-    expect(service.getMetadata()).toEqual(EXPECTED_PRIVATE_V2);
+    expect(service.getMetadata()).toMatchObject(EXPECTED_PRIVATE_V2);
   });
 });

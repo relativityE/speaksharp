@@ -31,7 +31,6 @@ import { toSanitizedCause } from '@/lib/sanitizeStartError';
 import { MIC_ACCESS_MESSAGES, MIC_BLOCKED_MESSAGE, isMicAccessMessage, micAccessIssue } from '@/lib/micAccessErrors';
 import TranscriptionService, { getTranscriptionService, hasEngineNotConfirmedStopped } from '@/services/transcription/TranscriptionService';
 import type { TranscriptionPolicy } from '@/services/transcription/TranscriptionPolicy';
-import { resolvePrivateModel } from '@/services/transcription/utils/privateModelFlag';
 import { getV4FlagState } from '@/services/transcription/privateV4Flags';
 import type { MetricsEngine } from '@/services/telemetry/MetricsEngine';
 import { createShadowMetricsEngine, toTelemetryMode, isShadowMetricsEngineEnabled } from '@/services/telemetry/shadowMetricsEngine';
@@ -378,10 +377,21 @@ const SOFT_RESET = Symbol('soft-reset');
  * by the registry per candidate, so any constant here would be a guess, and a guessed model id is
  * indistinguishable from a measured one once it is on a saved row.
  */
-const DEFAULT_MODEL_FOR_ARM: Partial<Record<EngineVariant, string>> = {
-    private_v4: 'base_q4',
-    private_v2: 'whisper-base.en',
+const DEFAULT_MODEL_FOR_ARM: Partial<Record<EngineVariant, () => string>> = {
+    private_v4: () => 'base_q4',
+    // `private_v2` is deliberately ABSENT (turn-key, PO + coordinator 2026-12-01): the v2 arm runs whichever candidate
+    // the one config line selects, and a safety kill can change it, so before the engine reports its loaded model the
+    // honest value is unknown — never the configured model presented as the one that ran.
 };
+
+/**
+ * Save metadata when the service has no take-bound runtime metadata (turn-key, PO + coordinator 2026-12-01).
+ * The selection is an INTENTION, so it is never stored as the observed model: model and engine are omitted, the save RPC
+ * stores NULL (`p_model_name TEXT DEFAULT NULL`), and attribution resolves to `unverified`. No schema change.
+ */
+export function unknownEngineSaveMetadata(): { engineVersion?: string; modelName?: string; deviceType: string } {
+    return { deviceType: 'browser' };
+}
 
 export type RuntimeState =
     | 'IDLE'
@@ -1250,7 +1260,7 @@ export class SpeechRuntimeController {
             // name — a guess that is indistinguishable downstream from a measurement. Where the arm's
             // default is not known, the model is left absent and `buildEngineVersion` records the arm
             // alone, which is honest about what we do and do not know.
-            const model = meta?.modelName ?? DEFAULT_MODEL_FOR_ARM[assignment.engine_variant] ?? null;
+            const model = meta?.modelName ?? DEFAULT_MODEL_FOR_ARM[assignment.engine_variant]?.() ?? null;
             const release = typeof window !== 'undefined' ? (window.__APP_RELEASE__ ?? null) : null;
             setPrivateTelemetryContext({
                 session_id: this.sessionId,
@@ -4909,7 +4919,8 @@ export class SpeechRuntimeController {
                                 // Bind this take to the service already warmed and captured above. The
                                 // config default can differ from an internal comparison selection.
                                 // Missing metadata stays unattributed; never substitute the Whisper default.
-                                expectedModel: service.getMetadata?.()?.modelName?.trim() || null,
+                                // Turn-key: the declared (expected) model is intention; saved provenance stays runtime-only.
+                                expectedModel: (service.getDeclaredModel?.() ?? service.getMetadata?.()?.modelName)?.trim() || null,
                             },
                         });
                         if (reg?.error) logger.warn({ err: reg.error, recordingId }, '[controller] pre-recording attribution intent failed — session will be unattributed');
@@ -5110,7 +5121,7 @@ export class SpeechRuntimeController {
                     const negMode = service.getMode() || 'unknown';
                     const idempotencyKey = recordingId;
                     // #1320: Private is the only customer engine — the metadata fallback reflects it (no Web-Speech).
-                    const metadata = service.getMetadata?.() || { engineVersion: 'transformers-js', modelName: resolvePrivateModel(), deviceType: 'browser' };
+                    const metadata = service.getMetadata?.() || unknownEngineSaveMetadata();
 
                     // #1161 (finding 6): enrich the initial-save recovery context with the SAME engine provenance
                     // this save uses, so an initial-save RETRY recreates the row with identical engine identity.
@@ -5938,7 +5949,7 @@ export class SpeechRuntimeController {
                             const mode = service.getMode() || stopEntryMode || 'unknown';
                             const duration = recordingDurationSeconds; // spoken recording length — excludes post-Stop finalize (see recordingStoppedAt above)
                             // #1320: Private is the only customer engine — the metadata fallback reflects it (no Web-Speech).
-                            const metadata = service.getMetadata?.() || { engineVersion: 'transformers-js', modelName: resolvePrivateModel(), deviceType: 'browser' };
+                            const metadata = service.getMetadata?.() || unknownEngineSaveMetadata();
                             this.syncTranscriptLifecycleFromStore();
                             const fallbackTranscript =
                                 result.transcript?.trim() ||

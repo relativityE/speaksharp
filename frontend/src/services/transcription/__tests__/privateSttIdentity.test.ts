@@ -54,7 +54,8 @@ const getMetadataBodyOf = (file: string): string => {
     };
     let [, close] = balancedFrom(file.indexOf(')', at));
     // A `{` immediately following the closing brace means the group just walked was the annotation.
-    if (file.slice(close + 1).trimStart().startsWith('{')) [, close] = balancedFrom(close + 1);
+    // A nullable return (`} | null {`) still places the body as the next group.
+    if (/^(\|\s*null\s*)?\{/.test(file.slice(close + 1).trimStart())) [, close] = balancedFrom(close + 1);
     return file.slice(at, close + 1);
 };
 const WHISPER = 'frontend/src/services/transcription/modes/PrivateWhisper.ts';

@@ -2186,6 +2186,10 @@ export default class TranscriptionService {
     })?.getMetadata?.();
     return strategyMetadata || this.metadata;
   }
+  /** The model the active strategy declares as EXPECTED to attestation (intention, never saved provenance), or null. */
+  public getDeclaredModel(): string | null {
+    return (this.strategy as unknown as { getDeclaredModel?: () => string | null })?.getDeclaredModel?.() ?? null;
+  }
   /** Resolved engine type of the active strategy (e.g. 'transformers-js' | 'transformers-js-v4'). */
   public getEngineType(): string | null {
     return (this.strategy as unknown as { getEngineType?: () => string | null })?.getEngineType?.() ?? null;

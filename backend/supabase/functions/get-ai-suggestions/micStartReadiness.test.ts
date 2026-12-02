@@ -5,6 +5,21 @@ import { discoverGeminiReadinessModels, geminiReadinessModel } from './providers
 import contract from './contract.json' with { type: 'json' };
 import goldenReadinessWire from './__golden__/readiness-wire.json' with { type: 'json' };
 import goldenAdminCheckWire from './__golden__/admin-model-check-wire.json' with { type: 'json' };
+import { defaultServingSelection } from './providers/registry.ts';
+import { APPROVED_ORDINARY_SELECTIONS } from './providers/approvedSelections.ts';
+
+/** Turn-key (PO 2026-12-01): readiness probes, chooses and reports a Gemini model ONLY while the incumbent is selected. */
+/**
+ * Injected ordinary defaults, so state-specific tests run in EVERY adoption state: native execution evidence admits a Deno
+ * suite only with zero skipped tests, so nothing here may be `ignore`d by state.
+ */
+const INCUMBENT_DEFAULT = { selection: () => defaultServingSelection(`google_gemini:${contract.model}`), incumbent: () => true };
+const ADOPTED_MODEL = contract.model === 'gemini-4-hydrogen' ? 'gemini-3.5-flash-lite' : 'gemini-4-hydrogen';
+const ADOPTED_DEFAULT = {
+  selection: () => defaultServingSelection(`google_gemini:${ADOPTED_MODEL}`,
+    { ...APPROVED_ORDINARY_SELECTIONS, [`google_gemini:${ADOPTED_MODEL}`]: { provider: 'google_gemini', model: ADOPTED_MODEL } }),
+  incumbent: () => false,
+};
 
 const user = '0da395d5-2ee3-4c84-9200-5ae232b20c00';
 const lease = 'bd63af39-0717-476e-9796-326154d822af';
@@ -99,7 +114,7 @@ Deno.test('real Edge handler: only authenticated matching opt-in and fresh owned
   (() => service) as unknown as NonNullable<Parameters<typeof handler>[2]>, () => true, {
     readbackKey: () => { throw Error('readback path reached'); },
     providerKey: (name) => { assert.equal(name, 'GEMINI_API_KEY'); return 'test-key'; },
-  });
+  }, INCUMBENT_DEFAULT);
   try {
     aiCoaching = false;
     assert.equal((await invoke()).status, 204);
@@ -198,7 +213,7 @@ Deno.test('Ops readback: browser and ordinary bearer denied, service role reads 
      (() => client) as unknown as NonNullable<Parameters<typeof handler>[2]>, () => true, {
        readbackKey: () => 'mock-service-role',
        providerKey: () => { throw Error('provider path reached'); },
-     });
+     }, INCUMBENT_DEFAULT);
   assert.equal((await invoke('ordinary-user')).status, 403);
   assert.equal((await invoke('mock-service-role','http://localhost:5173')).status, 403);
   assert.equal(reads, 0);
@@ -302,7 +317,7 @@ Deno.test('admin Reload authenticates before read or claim and joins the same ch
       body: JSON.stringify({ operation }),
     }), (() => { throw Error('ordinary path reached'); }) as Parameters<typeof handler>[1],
     (() => adminService) as unknown as NonNullable<Parameters<typeof handler>[2]>, () => true,
-    { readbackKey: () => undefined, adminKey: () => acceptedKey, providerKey: () => { throw Error('provider path reached'); } });
+    { readbackKey: () => undefined, adminKey: () => acceptedKey, providerKey: () => { throw Error('provider path reached'); } }, INCUMBENT_DEFAULT);
   assert.equal((await request()).status, 403);
   assert.equal((await request('y'.repeat(43))).status, 403);
   assert.equal((await request(acceptedKey, 'http://localhost:5173')).status, 403);
@@ -397,7 +412,7 @@ Deno.test('adapter refactor: the Ops coaching-model check (/admin/coaching-model
       method: 'POST', headers: { 'x-ops-coaching-check-token': acceptedKey }, body: JSON.stringify({ operation: 'admin_model_check' }),
     }), (() => { throw Error('ordinary path reached'); }) as Parameters<typeof handler>[1],
     (() => service) as unknown as NonNullable<Parameters<typeof handler>[2]>, () => true,
-    { readbackKey: () => undefined, adminKey: () => acceptedKey, providerKey: (name) => { assert.equal(name, 'GEMINI_API_KEY'); return 'test-key'; } });
+    { readbackKey: () => undefined, adminKey: () => acceptedKey, providerKey: (name) => { assert.equal(name, 'GEMINI_API_KEY'); return 'test-key'; } }, INCUMBENT_DEFAULT);
     return { status: response.status, body: await response.json() };
   };
   try {
@@ -410,6 +425,53 @@ Deno.test('adapter refactor: the Ops coaching-model check (/admin/coaching-model
     const actual = JSON.parse(JSON.stringify(stable({ promoted, healthy, wire, completions })));
     if (Deno.args.includes('--write-golden')) await Deno.writeTextFile(new URL('./__golden__/admin-model-check-wire.json', import.meta.url), `${JSON.stringify(actual, null, 2)}\n`);
     else assert.deepEqual(actual, JSON.parse(JSON.stringify(goldenAdminCheckWire)));
+  } finally {
+    globalThis.fetch = savedFetch;
+  }
+});
+
+Deno.test('turn-key: an ADOPTED selection is never probed around or reported as another model, even with a ready row for a different model', async () => {
+  // The injected adopted pair's model, named here directly (not resolved through the registry).
+  const adopted = ADOPTED_MODEL;
+  const other = adopted === 'gemini-3.5-flash-lite' ? 'gemini-3.6-flash' : 'gemini-3.5-flash-lite';
+  const savedFetch = globalThis.fetch;
+  let fetches = 0, rowReads = 0, rpcs = 0;
+  globalThis.fetch = () => { fetches++; throw Error('provider reached'); };
+  const readyOther = { model: other, revision: 7, checked: true, verified: true,
+    verified_until: new Date(Date.now() + 60_000).toISOString(), next_probe_at: new Date(Date.now() + 60_000).toISOString(), probe_deadline: null };
+  const service = {
+    rpc: () => { rpcs++; throw Error('probe claim reached'); },
+    from: (table: string) => {
+      if (table === 'coaching_model_pin') return noPin();
+      assert.equal(table, 'coaching_model_selection');
+      const q = { select: () => q, eq: () => q, abortSignal: () => q, maybeSingle: async () => { rowReads++; return { data: readyOther, error: null }; } };
+      return q;
+    },
+  };
+  // The ordinary handler admits the caller's profile first; readiness must stop before consent, lease or entitlement reads.
+  const userTables: string[] = [];
+  const user = { auth: { getUser: async () => ({ data: { user: { id: '0da395d5-2ee3-4c84-9200-5ae232b20c00' } }, error: null }) },
+    rpc: () => { throw Error('entitlement reached'); },
+    from: (name: string) => { userTables.push(name); const q = { select: () => q, eq: () => q,
+      single: async () => ({ data: { id: '0da395d5-2ee3-4c84-9200-5ae232b20c00' }, error: null }), maybeSingle: async () => ({ data: null, error: null }) }; return q; } };
+  const adminKey = 'x'.repeat(43);
+  const call = (operation: string, headers: Record<string, string>) => handler(new Request('http://localhost/functions/v1/get-ai-suggestions', {
+    method: 'POST', headers, body: JSON.stringify({ operation, consentRevision: 3, leaseId: lease }),
+  }), (() => user) as unknown as Parameters<typeof handler>[1], (() => service) as unknown as NonNullable<Parameters<typeof handler>[2]>,
+  () => true, { readbackKey: () => 'mock-service-role', adminKey: () => adminKey, providerKey: () => { throw Error('provider key read'); } }, ADOPTED_DEFAULT);
+  try {
+    // Ops "check now": no probe, no claim; the state names the adopted pair.
+    const check = await (await call('admin_model_check', { 'x-ops-coaching-check-token': adminKey })).json();
+    assert.deepEqual([check.outcome, check.state.provider, check.state.model, check.state.bootstrapModel, check.state.source],
+      ['not_requested', 'google_gemini', adopted, adopted, 'bootstrap']);
+    // Ops Health readback: the adopted pair serves, never the ready row's model.
+    const readback = await (await call('active_model_readback', { Authorization: 'Bearer mock-service-role' })).json();
+    assert.deepEqual([readback.provider, readback.model, readback.observed], ['google_gemini', adopted, null]);
+    assert.ok(!JSON.stringify([check, readback]).includes(other));
+    // Mic-start: readiness is off for an adopted pair, so it returns before any user, row, claim or provider access.
+    assert.equal((await call('mic_start_readiness', { Authorization: 'Bearer synthetic' })).status, 204);
+    assert.deepEqual([fetches, rowReads, rpcs], [0, 0, 0]);
+    assert.deepEqual(userTables, ['user_profiles']);
   } finally {
     globalThis.fetch = savedFetch;
   }

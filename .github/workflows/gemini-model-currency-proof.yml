@@ -61,6 +61,9 @@ jobs:
           fi
           git fetch --no-tags --depth=1 origin "$TARGET_SHA"
           git show "$TARGET_SHA:backend/supabase/functions/get-ai-suggestions/contract.json" > /tmp/gemini-coaching-contract.json
+          # Turn-key: the one selection line, also inert bytes. The trusted harness accepts it only if it matches a
+          # checksum approved at qualification, and binds the expected provider model to that pair.
+          git show "$TARGET_SHA:backend/supabase/functions/get-ai-suggestions/coaching-selection.json" > /tmp/gemini-coaching-selection.json
           echo "Trusted harness: $(git rev-parse HEAD)"
           echo "Candidate data: $TARGET_SHA"
 
@@ -73,6 +76,7 @@ jobs:
       - name: Verify the candidate contract offline
         env:
           GEMINI_CONTRACT_PATH: /tmp/gemini-coaching-contract.json
+          GEMINI_SELECTION_PATH: /tmp/gemini-coaching-selection.json
           TARGET_SHA: ${{ inputs.target_sha }}
           PROOF_OUT: artifacts/gemini-model-currency-proof.json
         run: node scripts/gemini-model-currency-proof.mjs
