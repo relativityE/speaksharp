@@ -1469,6 +1469,9 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
 
     this.isProcessing = true;
     const tStart = performance.now();
+    // The take this decode belongs to (`start()` advances it first). A decode stuck past Stop's drain cap can return after
+    // Retry started a new take on this instance, when `status` is 'transcribing' again: its result belongs to no live take.
+    const liveTakeSeq = this.finalizeTakeSeq;
     // J3.b overlap marker pass: the live piece this call consumed, whether its window was capped, and whether the pass
     // took it. Any other outcome settles the pass's chain in `finally`.
     let focusPiece: Float32Array | null = null;
@@ -1707,8 +1710,8 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
       const mainDecodeStartedAtMs = performance.now();
       const result = await this.privateSTT.transcribe(processedAudio, { final: force });
       const mainDecodeMs = performance.now() - mainDecodeStartedAtMs;
-      if (this.status !== 'transcribing') {
-        pushPrivateTimeline('model_inference_result_ignored_after_stop', {
+      if (this.status !== 'transcribing' || liveTakeSeq !== this.finalizeTakeSeq) {
+        pushPrivateTimeline(liveTakeSeq !== this.finalizeTakeSeq ? 'model_inference_result_ignored_stale_take' : 'model_inference_result_ignored_after_stop', {
           serviceId: this.serviceId,
           runId: this.instanceId,
           ok: result.isOk,

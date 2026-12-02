@@ -1191,6 +1191,57 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
             await finish();
         });
 
+        it('control: Stop then Retry while a main live decode is stuck past the Stop drain cap: its text never reaches the new take', async () => {
+            await begin(0);
+            const decodeMs = 8000; // a live decode stuck past the 5 s drain cap
+            const finalMs = 300;
+            const stopDrainCapMs = 5000; // PrivateWhisper's STOP_INFLIGHT_DRAIN_CAP_MS
+            type Call = { atMs: number; endMs: number; final: boolean; heldSlot: boolean };
+            const calls: Call[] = [];
+            mocks.transcribe.mockImplementation(async (_audio: Float32Array, opts?: { final?: boolean }) => {
+                const call: Call = { atMs: performance.now(), endMs: 0, final: opts?.final === true, heldSlot: false };
+                calls.push(call);
+                const first = calls.length === 1;
+                await new Promise((r) => setTimeout(r, call.final ? finalMs : first ? decodeMs : 200));
+                call.endMs = performance.now();
+                call.heldSlot = (privateWhisper as unknown as { isProcessing: boolean }).isProcessing;
+                return Result.ok(call.final ? 'final words' : first ? 'OLD TAKE live words' : 'new take words');
+            });
+            let inRetry = false;
+            const afterRetry: { final?: string; partial?: string; focusDetectionText?: string }[] = [];
+            const finals: string[] = [];
+            (mockCallbacks.onTranscriptUpdate as ReturnType<typeof vi.fn>).mockImplementation((u: { transcript: { final?: string; partial?: string; focusDetectionText?: string; replacesRollingTranscript?: boolean } }) => {
+                if (u.transcript.replacesRollingTranscript) finals.push(u.transcript.final ?? '');
+                if (inRetry) afterRetry.push(u.transcript);
+            });
+            frame?.(batch());
+            for (let i = 0; i < 80 && calls.length === 0; i++) await vi.advanceTimersByTimeAsync(25);
+            const stuck = calls[0];
+            expect(stuck).toBeDefined();
+            await vi.advanceTimersByTimeAsync(20);
+            frame?.(batch());
+            const stopped = privateWhisper.stop();
+            await vi.advanceTimersByTimeAsync(stopDrainCapMs + finalMs + 100);
+            await stopped;
+            expect(finals).toEqual(['final words']);
+            // Retry: take B starts while take A's live decode is still running.
+            expect(performance.now()).toBeLessThan(stuck.atMs + decodeMs);
+            inRetry = true;
+            await privateWhisper.start({ state: 'ready', sampleRate: SR, onFrame: vi.fn((cb: (f: Float32Array) => void) => { frame = cb; return () => { }; }),
+                offFrame: vi.fn(), stop: vi.fn(), close: vi.fn(), _mediaStream: new MediaStream() } as MicStream);
+            frame?.(batch());
+            for (let t = 0; t < 5000; t += PRIV_STT.PROCESSING_INTERVAL_MS) await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+            const said = afterRetry.map((u) => `${u.final ?? ''} ${u.partial ?? ''} ${u.focusDetectionText ?? ''}`).join(' | ');
+            expect(said).not.toContain('OLD TAKE');
+            expect((privateWhisper as unknown as { currentTranscript: string }).currentTranscript).not.toContain('OLD TAKE');
+            // Take B still transcribes once the stuck decode has returned (its first text shows as provisional), one decode at a time.
+            expect(afterRetry.some((u) => (u.partial ?? u.final) === 'new take words')).toBe(true);
+            const live = calls.filter((c) => !c.final).sort((a, b) => a.atMs - b.atMs);
+            for (let i = 1; i < live.length; i++) expect(live[i].atMs).toBeGreaterThanOrEqual(live[i - 1].endMs);
+            expect(live.every((c) => c.heldSlot)).toBe(true);
+            await finish();
+        });
+
         it('runs only on the shipping transformers.js engine', async () => {
             await begin(0, 'transformers-js-v4');
             frame?.(batch()); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
