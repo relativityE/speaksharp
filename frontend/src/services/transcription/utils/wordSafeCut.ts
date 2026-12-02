@@ -13,7 +13,8 @@ import { PRIV_CLOUD_AUDIO, PRIV_STT } from '../sttConstants';
  * else. It returns the index at the middle of the latest such pause, so the fewest words wait. The audio after the cut
  * is kept for the next live decode, so nothing is dropped, reordered or decoded twice. A buffer that already ends
  * quietly, or that has no pause in its last 0.3 s, is decoded whole, as before. Only warm pieces (after the first commit)
- * are cut. The Stop-time final decode never uses this, and it replaces the live text with the whole take.
+ * of a Focus Points take are cut. Open Mic never uses this, nor does the Stop-time final decode, which replaces the
+ * live text with the whole take.
  */
 
 const SR = PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ;

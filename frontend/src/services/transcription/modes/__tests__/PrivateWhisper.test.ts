@@ -1305,12 +1305,12 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
             });
 
             it('continuous speech with no pause is decoded whole every time: live text is never held back', async () => {
-                // Open Mic, so every decode here is a live decode (no marker decodes to filter out); the cut is the same in both.
-                await begin(0, undefined, false);
+                await begin(0);
                 scripted([], () => 0);
                 const n = batch().length;
                 for (let k = 0; k < 4; k++) { frame?.(batch()); await vi.advanceTimersByTimeAsync(k === 0 ? PRIV_STT.PROCESSING_INTERVAL_MS : 1000); }
-                expect(audioCalls().filter((c) => !c.final).map((c) => c.audio.length)).toEqual([n, n, n, n]);
+                // Marker decodes hold two pieces; every live decode holds one whole piece, never a cut one.
+                expect(audioCalls().filter((c) => !c.final && c.audio.length <= n).map((c) => c.audio.length)).toEqual([n, n, n, n]);
                 expect(updates().filter((u) => u.final !== undefined || u.partial !== undefined).length).toBeGreaterThanOrEqual(4);
                 await finish();
             });
@@ -1324,16 +1324,15 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
                 await finish();
             });
 
-            it('Open Mic take: cuts the same way, conserves the audio and runs no marker decode', async () => {
+            it('Open Mic take: never cut, so every piece is decoded whole, and no marker decode runs', async () => {
                 await begin(0, undefined, false);
                 scripted([], () => 0);
                 const a = gapped(); const b = batch();
                 frame?.(a); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
                 frame?.(b); await vi.advanceTimersByTimeAsync(1000);
                 const live = audioCalls().filter((c) => !c.final);
-                expect(live).toHaveLength(2);
-                expect(live[0].audio.length + live[1].audio.length).toBe(a.length + b.length);
-                expect(live[0].audio.length).toBeLessThan(a.length);
+                expect(live.map((c) => c.audio.length)).toEqual([a.length, b.length]);
+                expect(live[0].audio).toEqual(a);
                 expect(updates().some((u) => u.focusDetectionText !== undefined)).toBe(false);
                 await finish();
             });
