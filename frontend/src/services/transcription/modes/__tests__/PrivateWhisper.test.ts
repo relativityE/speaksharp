@@ -1368,6 +1368,28 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
                 expect(finals).toEqual(['final words']);
             });
 
+            it('Stop fallback (whole-take decode empty): the saved text is the live text, and a carried tail under 2 s is dropped like any short Stop tail', async () => {
+                await begin(0, 'whisper-turbo');
+                const texts: string[] = [];
+                (mockCallbacks.onTranscriptUpdate as ReturnType<typeof vi.fn>).mockImplementation((u: { transcript: { final?: string } }) => {
+                    if (u.transcript.final) texts.push(u.transcript.final);
+                });
+                let live = 0;
+                mocks.transcribe.mockImplementation(async (_audio: Float32Array, opts?: { final?: boolean }) => Result.ok(opts?.final ? '' : `live piece ${++live}`));
+                const a = gapped();
+                frame?.(a); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+                const head = audioCalls()[0].audio.length;
+                expect(head).toBeLessThan(a.length);
+                expect(a.length - head).toBeLessThan(PRIV_STT_DERIVED.FORCE_FINAL_MIN_SAMPLES);
+                await finish();
+                const calls = audioCalls();
+                expect(calls.filter((c) => c.final)).toHaveLength(1); // the whole-take decode, which came back empty
+                // The forced Stop decode drops a tail under FORCE_FINAL_MIN_SECONDS on this path, with or without a cut;
+                // here that tail is the carried audio (at most WORD_SAFE_SEARCH_SECONDS), so its words are not saved.
+                expect(calls.filter((c) => !c.final)).toHaveLength(1);
+                expect(texts).toEqual(['live piece 1']);
+            });
+
             it('the visible transcript keeps every mark as decoded; a sentence continued across the cut goes to the Focus check alone', async () => {
                 // A non-shipping engine runs no marker decode, so every decode here is a live decode. The join costs no decode.
                 await begin(0, 'whisper-turbo');
@@ -1389,6 +1411,31 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
                 expect(updates().some((u) => u.focusDetectionText !== undefined)).toBe(false);
                 // And a Focus point spoken across a real sentence break stays unmarked live.
                 expect(deriveFocusCoverage(['every task so teammates know'], updates().filter((u) => u.final).map((u) => u.final).join(' '), 0, undefined, false).rows[0].status).not.toBe('covered');
+                await finish();
+            });
+
+            it('negative control: a real sentence break after a pause is never joined, even in lower case; the same text across a word-safe cut is', async () => {
+                const pieces = ['name an owner for every task.', 'so teammates know who to ask.'];
+                const point = ['every task so teammates know'];
+                const quietEnd = () => { const q = batch(); q.fill(0, q.length - Math.round(0.2 * SR)); return q; };
+                await begin(0, 'whisper-turbo');
+                scripted([...pieces], () => 0);
+                frame?.(quietEnd()); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+                frame?.(batch()); await vi.advanceTimersByTimeAsync(1000);
+                expect(updates().filter((u) => u.final !== undefined).map((u) => u.final)).toEqual(pieces);
+                // The speaker paused before "so": a lower-case first word is not evidence of a continued sentence.
+                expect(updates().some((u) => u.focusDetectionText !== undefined)).toBe(false);
+                const liveTexts = updates().flatMap((u) => [u.final, u.focusDetectionText]).filter((t): t is string => !!t);
+                expect(liveTexts.some((t) => deriveFocusCoverage(point, t, 0, undefined, false).rows[0].status === 'covered')).toBe(false);
+                await finish();
+
+                // Control: the same words across a word-safe cut (speech went on) are one sentence, and are joined.
+                mocks.transcribe.mockClear();
+                await begin(0, 'whisper-turbo');
+                scripted([...pieces], () => 0);
+                frame?.(gapped()); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+                frame?.(batch()); await vi.advanceTimersByTimeAsync(1000);
+                expect(updates().filter((u) => u.focusDetectionText !== undefined)).toEqual([{ focusDetectionText: 'name an owner for every task so teammates know who to ask.' }]);
                 await finish();
             });
 
