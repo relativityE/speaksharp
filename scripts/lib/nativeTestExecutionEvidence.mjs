@@ -636,13 +636,27 @@ const coachingClaudeProfiles=coachingEvidenceProfiles.map(item=>({id:item.id,fil
 // reviewed qualification record it must resolve in) join the closure; the handler, its test, the registry and the readback
 // read the selection (readiness probes/reports only while the incumbent is selected).
 // Native permissions unchanged (GEMINI_API_KEY only).
-const coachingTurnkeyProfiles=coachingClaudeProfiles.map(item=>({id:item.id,files:{...item.files,
+// The selection file keeps a byte-integrity check, but against the EXACT digests approved at qualification, each bound to its
+// provider/model pair (Sam, 2026-12-01): adopting an already-qualified pair is the one-line edit with no re-pin; any other bytes,
+// a malformed file or an unqualified pair is refused. Qualifying a new pair adds its digest here together with the re-pinned
+// approved record (approvedSelections.ts) in the same reviewed qualification change.
+export const COACHING_SELECTION_FILE='backend/supabase/functions/get-ai-suggestions/coaching-selection.json';
+const INCUMBENT_COACHING_SELECTIONS=Object.freeze({
+  '4be7fe6a9bae98d0b42fe95f09e599b4fc1f6600ea1608275da0ccb49668ae31':'google_gemini:gemini-3.6-flash',
+});
+/** The approved pair for these exact selection-file bytes, or null (unapproved bytes, malformed file, or a pair mismatch). */
+export function matchApprovedSelection(bytes,selections) {
+  const sha256=hash(bytes),pair=Object.hasOwn(selections,sha256)?selections[sha256]:null;
+  if(typeof pair!=='string')return null;
+  let parsed;try{parsed=JSON.parse(bytes.toString('utf8'));}catch{return null;}
+  return parsed&&typeof parsed==='object'&&parsed.selection===pair?{id:pair,sha256}:null;
+}
+const coachingTurnkeyProfiles=coachingClaudeProfiles.map(item=>({id:item.id,selections:INCUMBENT_COACHING_SELECTIONS,files:{...item.files,
     'backend/supabase/functions/get-ai-suggestions/index.ts':'c9712e3ec8f7fd6a2d6daa05583522953b2fcbcb4a93e16a598fe022d9e85960',
     'backend/supabase/functions/get-ai-suggestions/modelReadback.ts':'9378cdceda42a72f21a320cfe54cf217704ffa842ea2769e493eb331cfdf49a1',
     [coachingTest]:'611288fd2f485653e2780025a1a09865f777012276141983f3d768261aa36ed8',
     'backend/supabase/functions/get-ai-suggestions/providers/registry.ts':'1c04c46950ac91069ab1f12feb8760f94595c18472114b067a6c45bc860f6f32',
     'backend/supabase/functions/get-ai-suggestions/providers/approvedSelections.ts':'32226a9cb05a724d49c4af322081a7018d918224d68b5f2d94fdab1975ce496a',
-    'backend/supabase/functions/get-ai-suggestions/coaching-selection.json':'4be7fe6a9bae98d0b42fe95f09e599b4fc1f6600ea1608275da0ccb49668ae31',
 }}));
 export function nativeDenoPolicy(file) {
   const billing=isBillingDenoTest(file);
@@ -655,10 +669,13 @@ export function nativeDenoPolicy(file) {
 export function validateSyntheticSource(root,file) {
   if(file!==coachingTest)return null;
   const profile=[...coachingProfiles,...coachingEfficacyProfiles,...coachingBackoffProfiles,...coachingNeverBlocksProfiles,...coachingTimeoutFallbackProfiles,...coachingFocusOmissionGuardProfiles,...coachingOneRequestProofProfiles,...coachingRecheckProfiles,...coachingAdapterProfiles,...coachingEvidenceProfiles,...coachingClaudeProfiles,...coachingTurnkeyProfiles].find(candidate=>{
-    try{return Object.entries(candidate.files).every(([entry,digest])=>hash(fs.readFileSync(regular(root,entry)))===digest);}
+    try{return Object.entries(candidate.files).every(([entry,digest])=>hash(fs.readFileSync(regular(root,entry)))===digest)
+      &&(!candidate.selections||Boolean(matchApprovedSelection(fs.readFileSync(regular(root,COACHING_SELECTION_FILE)),candidate.selections)));}
     catch{return false;}
   });
   if(!profile)fail('Synthetic-key test/import profile is not admitted');
+  // Recorded in the receipt: the selected pair and the approved digest it matched.
+  const selection=profile.selections?matchApprovedSelection(fs.readFileSync(regular(root,COACHING_SELECTION_FILE)),profile.selections):null;
   const require=createRequire(path.join(root,'package.json')),ts=require('typescript');
   const source=ts.createSourceFile(file,fs.readFileSync(regular(root,file),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
   if(source.parseDiagnostics.length)fail('Invalid synthetic-key test source');
@@ -675,7 +692,8 @@ export function validateSyntheticSource(root,file) {
     ts.forEachChild(node,visit);
   };visit(source);
   if(!operations.includes('set')||!operations.includes('delete'))fail('Synthetic-key initialization/reset absent');
-  return {id:profile.id,files:{...profile.files}};
+  return selection?{id:profile.id,files:{...profile.files,[COACHING_SELECTION_FILE]:selection.sha256},selection}
+    :{id:profile.id,files:{...profile.files}};
 }
 export function nativeEnvironment(cwd,environment) {
   // Rebuild from a fixed allowlist even when a caller supplies an inherited secret.
