@@ -139,7 +139,6 @@ async function realPathFakes(page: Page) {
     // No Progress debt owed (the in-page harness answers the same).
     await page.route(/\/rest\/v1\/rpc\/get_progress_obligations$/, (route) => route.fulfill(json([])));
     await page.route(/\/rest\/v1\/session_progress_evaluations(\?.*)?$/, (route) => route.fulfill(json([])));
-    await page.route(/\/rest\/v1\/rpc\/(open|renew|close)_app_instance$/, (route) => route.fulfill(json(true)));
     await page.route(/\/rest\/v1\/rpc\/acquire_recording_lease$/, (route) => route.fulfill(json({ acquired: true, took_over: false })));
     await page.route(/\/rest\/v1\/rpc\/heartbeat_recording_lease$/, (route) => route.fulfill(json({ valid: true })));
     await page.route(/\/rest\/v1\/rpc\/release_recording_lease$/, (route) => route.fulfill(json({ released: true })));

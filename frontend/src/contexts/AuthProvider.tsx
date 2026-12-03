@@ -1,4 +1,3 @@
-import { closeActiveAppInstance } from '@/services/appInstance';
 import React, { useState, useEffect, useRef, ReactNode, useMemo, useCallback, useContext, createContext } from 'react';
 import { getSupabaseClient } from '../lib/supabaseClient';
 import { Session, User } from '@supabase/supabase-js';
@@ -394,10 +393,6 @@ export function AuthProvider({ children, initialSession = null }: AuthProviderPr
     // SIGNED_OUT. Nothing below restores it.
     setCurrentLogin(null, null);
     try {
-      await closeActiveAppInstance(async (operation, instance) => {
-        const { data, error } = await supabase.rpc(operation, { p_instance_id: instance });
-        return { data, error };
-      });
       queryClient.clear();
       logger.info('[AuthProvider] QueryClient cache cleared');
       useSessionStore.getState().resetSession();

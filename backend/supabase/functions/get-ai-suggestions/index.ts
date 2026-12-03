@@ -248,7 +248,7 @@ const SHA256_HEX = /^[0-9a-f]{64}$/i;
 const CLIENT_RELEASE_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
 const DIAGNOSTIC_REASONS = new Set([
   'none', 'invalid_request', 'auth_failed', 'profile_unavailable', 'session_not_found', 'product_mismatch',
-  'focus_context_unavailable', 'focus_results_pending', 'coaching_model_pending', 'coaching_model_backoff', 'transcript_unavailable', 'product_unknown', 'service_configuration', 'app_instance_not_admitted',
+  'focus_context_unavailable', 'focus_results_pending', 'coaching_model_pending', 'coaching_model_backoff', 'transcript_unavailable', 'product_unknown', 'service_configuration',
   'entitlement_unavailable', 'access_denied', 'quota_unavailable', 'quota_exceeded', 'provider_http_4xx',
   'provider_http_5xx', 'provider_transport', 'provider_timeout', 'missing_text', 'invalid_shape',
   'over_character_ceiling', 'missing_model_version', 'authority_unverified', 'persist_failed', 'internal_error',
@@ -775,14 +775,6 @@ export async function handler(
       return finish({ error: 'Failed to fetch user profile' }, 500);
     }
 
-    // Refuse a second instance before reading a take, spending quota or calling a provider.
-    const appInstance = req.headers.get('x-speaksharp-app-instance');
-    const admittedApp = async () => {
-      if (!appInstance || !DIAGNOSTIC_UUID.test(appInstance)) return false;
-      const { data, error } = await supabaseClient.rpc('check_app_instance', { p_instance_id: appInstance });
-      return !error && data === true;
-    };
-
     // A synthetic readiness probe has separate admission: it never enters the session/usage/write path.
     if (requestInput.operation === 'mic_start_readiness') {
       const done = (outcome: string) => {
@@ -792,7 +784,6 @@ export async function handler(
         return new Response(null, { status: 204, headers: responseHeaders });
       };
       if (!readinessActive()) return done('disabled');
-      if (!await admittedApp()) return done('app_instance_not_admitted');
       if (typeof requestInput.leaseId !== 'string'
         || !DIAGNOSTIC_UUID.test(requestInput.leaseId) || !Number.isSafeInteger(requestInput.consentRevision)) return done('invalid_input');
       const { data: auth, error: authError } = await supabaseClient.auth.getUser();
@@ -835,10 +826,6 @@ export async function handler(
     const userId = userData?.user?.id ?? null;
     if (userError || !userId) {
       return finish({ error: 'Authentication failed' }, 401);
-    }
-
-    if (!await admittedApp()) {
-      return finish({ error: 'Open SpeakSharp in your active instance.', code: 'app_instance_not_admitted' }, 409);
     }
 
     // The saved, RLS-owned session is the only coaching evidence authority. Caller-supplied

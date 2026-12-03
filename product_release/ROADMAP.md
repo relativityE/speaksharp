@@ -29,7 +29,7 @@ restate them.
    checks are deferred post-MVP in [#2040](https://github.com/relativityE/speaksharp/issues/2040); deletion completion
    stays disabled and unbound. No activation or launch.
 4. **Sam, directive #4: capacity.** Verify Gemini limits and usage or document the exact evidence gap. Claude is synthetic-test only.
-5. **Jack, directive #5: canonical ledger.** Delivered in RELEASE_STATUS; retain 23/24 and existing exceptions until evidence changes a row.
+5. **Jack, directive #5: canonical ledger.** Delivered in RELEASE_STATUS; now 24/24 after J3.b's bounded hosted journey credit (3 December); keep existing exceptions until evidence changes a row.
 6. **Sam, directive #6: rollback and GO record.** Verify immutable targets and operator handoff. Owner GO stays unsigned.
 
 ## Receiving and acceptance ownership

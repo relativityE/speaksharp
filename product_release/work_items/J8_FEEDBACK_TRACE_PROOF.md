@@ -34,17 +34,7 @@ This document is a proof checklist, not a pass receipt. The historical 24-leg ta
 - Send through the normal UI. Verify the private saved report and received telemetry
   independently starting from that report ID. A browser send or toast alone is not
   a delivery receipt. A lost response followed by retry must leave one report.
-- Try opening a second tab in the same browser profile before and during recording.
-  The first tab must keep working and no product controls in the other may run.
-  Repeat after the first tab closes. The browser lock covers **one origin and browser
-  profile**; the existing server recording lease is not a cross-device app lock.
-  Full account-level exclusivity across devices and browser profiles remains open.
 - Verify run-owned cleanup and zero residue. Do not relax the bound source or
   production write checks. No hosted test was run by opening this draft.
 
-## Single app instance
-- The server admits the first authenticated page, whether a fresh sign-in or a restored login. An opaque per-page instance is bound to that account and auth session. Same-browser Web Locks remain an early check, not the account authority. A refused browser sees no product controls and does not sign out the first instance.
-- No takeover. Token-bound renew and close can only act on their own admission. Heartbeat every 15 seconds with a 90-second server deadline; an active recording heartbeat prevents replacement. Clean exit releases when no recording is active. Crash/network recovery does not grant a stale holder authority over its successor.
-- Browser-start, database recording/session writes and coaching check admission. No payload or account/device label is added to telemetry. Missing server authority fails closed.
-- Existing J6 must prove both refusals at app open, first instance continuing and successfully saving, and the second admitted after the first exits. The old takeover expectation is not valid for this product contract; historical evidence is unchanged. No hosted spec, qualification guard, or release outcome is changed here.
-- The executable SQL is staged under `backend/supabase/migration-candidates/`, outside the deployment directory. Promotion into the reviewed migration chain requires its own approval and exact catalog proof; the current production allowlist is unchanged. This commit does not apply SQL, deploy Edge/frontend, or run a hosted journey. A rollout must coordinate the new client, SQL and Edge before traffic moves: a client without the instance capability will not pass the new server boundary.
+Account-wide single-instance admission and its J6 proof are a separate change, not part of this feedback receipt.
