@@ -1,0 +1,370 @@
+// full-evidence starts after scope and waits in-job for its upstream results (scripts/ci-await-upstream-jobs.mjs).
+// These tests hold that wait to the policy the old `needs:` + "Require Upstream Success" enforced, on real job
+// listings from this repository and on every failure shape: failure, skipped, cancelled, missing, timeout,
+// ambiguous, wrong head/run/attempt, API errors, partial listings and reruns.
+import { readFileSync } from 'node:fs';
+import yaml from 'js-yaml';
+import { describe, it, expect } from 'vitest';
+import {
+  UPSTREAM_POLICY, E2E_SHARDS, UNIT_SHARDS, evaluateUpstream, readAttemptJobs, awaitUpstream,
+} from '../../scripts/ci-await-upstream-jobs.mjs';
+
+const workflow = yaml.load(readFileSync('.github/workflows/ci.yml', 'utf8'));
+const fullEvidence = workflow.jobs['full-evidence'];
+const fixture = JSON.parse(readFileSync('tests/fixtures/ci/full-evidence-upstream-runs.json', 'utf8'));
+const [green, failedAttempt, rerunAttempt] = fixture.runs;
+const bindOf = (run, extra = {}) => ({ runId: run.runId, runAttempt: run.runAttempt, headSha: run.headSha, smokeRequired: 'false', ...extra });
+const set = (jobs, name, patch) => jobs.map((j) => (j.name === name ? { ...j, ...patch } : j));
+
+/** The jobs the old full-evidence `needs:` waited on, other than scope (whose outputs it still reads). */
+const PREVIOUS_UPSTREAM = ['unit-coverage-merge', 'edge-tests', 'build', 'health-check', 'e2e', 'lighthouse-advisory', 'j1d-smoke'];
+/** The jobs whose results the old "Require Upstream Success" step required to be success. */
+const PREVIOUS_MUST_SUCCEED = ['unit-coverage-merge', 'edge-tests', 'build', 'health-check', 'e2e'];
+
+const needsOf = (job) => [workflow.jobs[job].needs].flat().filter(Boolean);
+const apiNames = (job) => {
+  const matrix = workflow.jobs[job].strategy?.matrix?.shard;
+  return matrix ? matrix.map((n) => workflow.jobs[job].name.replace('${{ matrix.shard }}', String(n))) : [workflow.jobs[job].name ?? job];
+};
+
+/** Contract check, parameterised so a dropped or added job is a falsifiable control. */
+function policyDrift(policy) {
+  const problems = [];
+  const ids = policy.jobs.map((e) => e.job).sort();
+  if (JSON.stringify(ids) !== JSON.stringify([...PREVIOUS_UPSTREAM].sort())) problems.push(`policy jobs ${ids.join(',')}`);
+  for (const job of PREVIOUS_MUST_SUCCEED) {
+    const entry = policy.jobs.find((e) => e.job === job);
+    if (!entry || entry.must !== 'success' || entry.onlyWhen) problems.push(`${job} is not unconditionally required to succeed`);
+  }
+  for (const entry of policy.jobs.filter((e) => e.names)) {
+    if (JSON.stringify(entry.names) !== JSON.stringify(apiNames(entry.job))) problems.push(`${entry.job} names drifted from ci.yml`);
+  }
+  for (const entry of policy.jobs) {
+    for (const name of entry.names ?? [entry.job]) {
+      const want = needsOf(entry.job).flatMap(apiNames).sort();
+      const have = [...(policy.needs[name] ?? [])].sort();
+      if (JSON.stringify(want) !== JSON.stringify(have)) problems.push(`${name} needs ${have} but ci.yml says ${want}`);
+    }
+  }
+  return problems;
+}
+
+describe('full-evidence starts after scope and keeps its evidence in one job', () => {
+  const steps = fullEvidence.steps;
+  const at = (name) => steps.findIndex((s) => s.name === name);
+  const wait = at('Wait for required upstream results (fail closed)');
+
+  it('needs only scope and keeps the selected-lane condition, runner and actions:read permission', () => {
+    expect(fullEvidence.needs).toEqual(['scope']);
+    expect(fullEvidence.if).toBe("(always() && !cancelled() && needs.scope.outputs.full_required == 'true') && needs.scope.outputs.base_only_proof == ''");
+    expect(fullEvidence['runs-on']).toBe('ubuntu-26.04');
+    expect(fullEvidence.permissions).toEqual({ actions: 'read', contents: 'read', 'pull-requests': 'read' });
+    expect(at('Require Upstream Success')).toBe(-1);
+  });
+
+  it('references no upstream job result directly: only scope outputs (anything else would read as empty)', () => {
+    const text = JSON.stringify(steps);
+    expect([...text.matchAll(/needs\.([a-z0-9_-]+)/g)].map((m) => m[1]).every((job) => job === 'scope')).toBe(true);
+  });
+
+  it('waits immediately before the first step that touches upstream evidence, and the wait cannot be skipped', () => {
+    expect(wait).toBeGreaterThan(at('Verify synthetic browser failure artifacts remain private'));
+    expect(steps[wait + 1].name).toBe('Download Named Artifacts');
+    expect(steps[wait].if).toBeUndefined();
+    expect(steps[wait]['continue-on-error']).toBeUndefined();
+    expect(steps[wait].run.trim()).toBe('node scripts/ci-await-upstream-jobs.mjs');
+    expect(steps[wait].env).toEqual({
+      GITHUB_TOKEN: '${{ github.token }}',
+      EXPECTED_HEAD_SHA: '${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}',
+      SMOKE_EXPECTED: '${{ needs.scope.outputs.j1d_smoke_required }}',
+    });
+    // No step before the wait reads downloaded evidence, build output or test results.
+    const before = JSON.stringify(steps.slice(0, wait));
+    for (const marker of ['download-artifact', 'artifacts/', 'test-results/', 'unit-metrics', 'frontend/dist', 'playwright-report']) {
+      expect({ marker, read: before.includes(marker) }).toEqual({ marker, read: false });
+    }
+  });
+
+  it('keeps proof generation and every consumer after it in the same job, in the same order', () => {
+    const proof = at('Generate same-job package proof for Python execution evidence');
+    const bind = at('Bind package inputs for Python execution evidence');
+    const writer = at('Generate qualified software quality evidence');
+    expect(proof).toBeGreaterThan(-1);
+    expect(proof < bind && bind < wait && wait < writer).toBe(true);
+    expect(steps.slice(wait + 1).map((s) => s.name)).toEqual([
+      'Download Named Artifacts', 'Summarise Downloaded Artifacts', 'Organize Canonical Artifacts', 'Merge E2E Reports',
+      'Generate Final Report', 'Aggregate CI Metrics', 'Report CI Timing And Failures', 'Upload HTML Report',
+      'Verify Build Release Is This Commit', 'Assert Required Evidence Is Present', 'Verify Canonical Artifacts',
+      'Begin fresh quality evidence attempt', 'Resolve exact efficacy comparison base', 'Generate qualified software quality evidence',
+      'Bind canonical CI quality inputs', 'Report changed test integrity (advisory only)', 'Upload CI Metrics',
+    ]);
+  });
+
+  it('the wait list is the old upstream set, with the old success rule, and matches ci.yml names and needs', () => {
+    expect(policyDrift(UPSTREAM_POLICY)).toEqual([]);
+    expect(E2E_SHARDS).toEqual(workflow.jobs.e2e.strategy.matrix.shard);
+    expect(UNIT_SHARDS).toEqual(workflow.jobs['unit-shard'].strategy.matrix.shard);
+    expect(UPSTREAM_POLICY.jobs.find((e) => e.job === 'lighthouse-advisory').must).toBe('finished');
+    expect(UPSTREAM_POLICY.jobs.find((e) => e.job === 'j1d-smoke')).toMatchObject({ must: 'success', onlyWhen: 'smokeRequired' });
+  });
+
+  it('negative controls: a dropped job, a weakened rule or a stale graph is caught', () => {
+    const without = (job) => ({ ...UPSTREAM_POLICY, jobs: UPSTREAM_POLICY.jobs.filter((e) => e.job !== job) });
+    for (const job of PREVIOUS_UPSTREAM) expect({ job, caught: policyDrift(without(job)).length > 0 }).toEqual({ job, caught: true });
+    const weakened = { ...UPSTREAM_POLICY, jobs: UPSTREAM_POLICY.jobs.map((e) => (e.job === 'health-check' ? { ...e, must: 'finished' } : e)) };
+    expect(policyDrift(weakened)).toContain('health-check is not unconditionally required to succeed');
+    const shrunk = { ...UPSTREAM_POLICY, jobs: UPSTREAM_POLICY.jobs.map((e) => (e.job === 'e2e' ? { ...e, names: e.names.slice(0, 3) } : e)) };
+    expect(policyDrift(shrunk)).toContain('e2e names drifted from ci.yml');
+    const graph = { ...UPSTREAM_POLICY, needs: { ...UPSTREAM_POLICY.needs, 'health-check': ['scope'] } };
+    expect(policyDrift(graph).some((p) => p.startsWith('health-check needs'))).toBe(true);
+  });
+
+  it('every artifact full-evidence downloads comes from a job the wait covers (or one it transitively needs)', () => {
+    const pattern = steps.find((s) => s.name === 'Download Named Artifacts').with.pattern;
+    const wanted = pattern.replace(/^\{|\}$/g, '').split(',').map((p) => p.replace(/\$\{\{[^}]+\}\}/g, '*'));
+    const covered = new Set(['scope']);
+    const visit = (job) => { if (covered.has(job)) return; covered.add(job); needsOf(job).forEach(visit); };
+    UPSTREAM_POLICY.jobs.forEach((e) => visit(e.job));
+    const producers = new Map();
+    const called = yaml.load(readFileSync('.github/workflows/j1d-reserved-namespace-smoke.yml', 'utf8'));
+    for (const [job, def] of Object.entries(workflow.jobs)) {
+      const uploads = job === 'j1d-smoke' ? Object.values(called.jobs).flatMap((j) => j.steps ?? []) : def.steps ?? [];
+      for (const s of uploads) if (String(s.uses ?? '').startsWith('actions/upload-artifact')) producers.set(s.with.name, job);
+    }
+    const glob = (g) => new RegExp(`^${g.replace(/[.+?^$()|[\]\\]/g, '\\$&').replace(/\*/g, '.*')}$`);
+    for (const want of wanted) {
+      const from = [...producers.entries()].filter(([name]) => glob(want).test(name.replace(/\$\{\{[^}]+\}\}/g, 'X')) || glob(name.replace(/\$\{\{[^}]+\}\}/g, '*')).test(want.replace(/\*/g, 'X')));
+      expect({ want, producers: from.length > 0 }).toEqual({ want, producers: true });
+      for (const [, job] of from) expect({ want, job, covered: covered.has(job) }).toEqual({ want, job, covered: true });
+    }
+  });
+});
+
+describe('the decision on one complete listing', () => {
+  it('real green run: ready', () => {
+    expect(evaluateUpstream(green.jobs, bindOf(green))).toMatchObject({ state: 'ready', reasons: [] });
+  });
+
+  it('every non-success conclusion of every required job blocks', () => {
+    const required = ['unit-coverage-merge', 'edge-tests', 'build', 'health-check', ...E2E_SHARDS.map((n) => `e2e-shard-${n}`)];
+    for (const name of required) {
+      for (const conclusion of ['failure', 'cancelled', 'skipped', 'timed_out', 'neutral', 'action_required', 'stale', null, 'startup_failure']) {
+        const d = evaluateUpstream(set(green.jobs, name, { conclusion }), bindOf(green));
+        expect({ name, conclusion, state: d.state }).toEqual({ name, conclusion, state: 'blocked' });
+      }
+    }
+  });
+
+  it('lighthouse stays advisory, as before: any finished conclusion is accepted, unfinished is waited on', () => {
+    for (const conclusion of ['failure', 'cancelled', 'skipped']) {
+      expect(evaluateUpstream(set(green.jobs, 'lighthouse-advisory', { conclusion }), bindOf(green)).state).toBe('ready');
+    }
+    expect(evaluateUpstream(set(green.jobs, 'lighthouse-advisory', { status: 'in_progress', conclusion: null }), bindOf(green)).state).toBe('wait');
+  });
+
+  it('a job not created yet, queued or running is waited on, never passed', () => {
+    expect(evaluateUpstream(green.jobs.filter((j) => j.name !== 'unit-coverage-merge'), bindOf(green)).state).toBe('wait');
+    expect(evaluateUpstream(set(green.jobs, 'health-check', { status: 'queued', conclusion: null }), bindOf(green)).state).toBe('wait');
+    expect(evaluateUpstream(set(green.jobs, 'e2e-shard-3', { status: 'in_progress', conclusion: null }), bindOf(green)).state).toBe('wait');
+  });
+
+  it('a failure blocks even while other required jobs are still running', () => {
+    const jobs = set(set(green.jobs, 'edge-tests', { conclusion: 'failure' }), 'e2e-shard-2', { status: 'in_progress', conclusion: null });
+    expect(evaluateUpstream(jobs, bindOf(green)).state).toBe('blocked');
+  });
+
+  it('an unexpanded skipped matrix (as GitHub lists it) or an unexpected shard blocks', () => {
+    const skipped = [...green.jobs.filter((j) => !j.name.startsWith('e2e-shard-')),
+      { ...green.jobs.find((j) => j.name === 'e2e-shard-1'), id: 1, name: 'e2e-shard-${{ matrix.shard }}', conclusion: 'skipped' }];
+    expect(evaluateUpstream(skipped, bindOf(green)).state).toBe('blocked');
+    const extra = [...green.jobs, { ...green.jobs.find((j) => j.name === 'e2e-shard-1'), id: 2, name: 'e2e-shard-5' }];
+    expect(evaluateUpstream(extra, bindOf(green))).toMatchObject({ state: 'blocked' });
+  });
+
+  it('a duplicate record for one job is ambiguous and blocks', () => {
+    const dup = [...green.jobs, { ...green.jobs.find((j) => j.name === 'build'), id: 3 }];
+    expect(evaluateUpstream(dup, bindOf(green)).state).toBe('blocked');
+  });
+
+  it('results from another head, run or attempt block', () => {
+    expect(evaluateUpstream(green.jobs, bindOf(green, { headSha: 'f'.repeat(40) })).state).toBe('blocked');
+    expect(evaluateUpstream(set(green.jobs, 'build', { head_sha: 'e'.repeat(40) }), bindOf(green)).state).toBe('blocked');
+    expect(evaluateUpstream(set(green.jobs, 'build', { run_id: 1 }), bindOf(green)).state).toBe('blocked');
+    expect(evaluateUpstream(green.jobs, bindOf(green, { runAttempt: 2 })).state).toBe('blocked');
+    expect(evaluateUpstream(green.jobs, bindOf(green, { headSha: 'not-a-sha' })).state).toBe('blocked');
+    expect(evaluateUpstream(null, bindOf(green)).state).toBe('blocked');
+  });
+
+  it('required disposable smoke: success only from the run itself; a skipped (fork) run blocks; not required is ignored', () => {
+    const smoke = { smokeRequired: 'true' };
+    expect(evaluateUpstream(green.jobs, bindOf(green, smoke)).state).toBe('blocked'); // listed only as skipped
+    const base = green.jobs.filter((j) => j.name !== 'j1d-smoke');
+    const ran = (conclusion, name = 'j1d-smoke / j1d-smoke') => [...base, { ...green.jobs.find((j) => j.name === 'edge-tests'), id: 4, name, conclusion }];
+    expect(evaluateUpstream(ran('success'), bindOf(green, smoke)).state).toBe('ready');
+    for (const c of ['failure', 'cancelled', 'skipped']) expect(evaluateUpstream(ran(c), bindOf(green, smoke)).state).toBe('blocked');
+    expect(evaluateUpstream(base, bindOf(green, smoke)).state).toBe('wait');
+    expect(evaluateUpstream([...ran('success'), { ...ran('success').at(-1), id: 5, name: 'j1d-smoke / other' }], bindOf(green, smoke)).state).toBe('blocked');
+    expect(evaluateUpstream(ran('failure'), bindOf(green)).state).toBe('ready'); // not required: unchanged policy
+  });
+});
+
+describe('reruns: carried results are reused, an older pass never stands in for a newer result', () => {
+  it('real Re-run failed jobs attempt: carried passes plus the re-run shard and merge are ready', () => {
+    expect(evaluateUpstream(rerunAttempt.jobs, bindOf(rerunAttempt))).toMatchObject({ state: 'ready' });
+    // The same listing read as attempt 1 is refused: the attempt is bound.
+    expect(evaluateUpstream(rerunAttempt.jobs, bindOf(rerunAttempt, { runAttempt: 1 })).state).toBe('blocked');
+  });
+
+  it('real failed attempt: blocked, and its records cannot qualify the rerun attempt', () => {
+    expect(evaluateUpstream(failedAttempt.jobs, bindOf(failedAttempt)).state).toBe('blocked');
+    expect(evaluateUpstream(failedAttempt.jobs, bindOf(failedAttempt, { runAttempt: 2 })).state).toBe('blocked');
+  });
+
+  it('a pass that started before its upstream was re-run is stale: waited on, then the fresh result decides', () => {
+    // e2e-shard-2 is re-run in this attempt and finishes after the carried health-check started.
+    const later = (iso, s) => new Date(Date.parse(iso) + s * 1000).toISOString().replace('.000', '');
+    const shard = rerunAttempt.jobs.find((j) => j.name === 'e2e-shard-2');
+    const reran = set(rerunAttempt.jobs, 'e2e-shard-2', { started_at: '2026-12-03T05:56:00Z', completed_at: '2026-12-03T06:00:00Z' });
+    expect(shard.completed_at < '2026-12-03T06:00:00Z').toBe(true);
+    const stale = evaluateUpstream(reran, bindOf(rerunAttempt));
+    expect(stale.state).toBe('wait');
+    expect(stale.reasons.join()).toMatch(/health-check: started before its upstream e2e-shard-2 finished/);
+    const freshFail = set(reran, 'health-check', { started_at: later('2026-12-03T06:00:00Z', 2), completed_at: later('2026-12-03T06:00:00Z', 7), conclusion: 'failure' });
+    expect(evaluateUpstream(freshFail, bindOf(rerunAttempt)).state).toBe('blocked');
+    const freshPass = set(reran, 'health-check', { started_at: later('2026-12-03T06:00:00Z', 2), completed_at: later('2026-12-03T06:00:00Z', 7) });
+    expect(evaluateUpstream(freshPass, bindOf(rerunAttempt)).state).toBe('ready');
+  });
+
+  it('a stale failure does not block a rerun early; it is waited on until replaced', () => {
+    const jobs = set(set(rerunAttempt.jobs, 'unit-coverage-merge', { started_at: '2026-12-03T05:52:53Z', completed_at: '2026-12-03T05:53:00Z', conclusion: 'failure' }),
+      'unit-shard-1', { status: 'in_progress', completed_at: null, conclusion: null });
+    expect(evaluateUpstream(jobs, bindOf(rerunAttempt)).state).toBe('wait');
+  });
+});
+
+/** What the listing looked like at time T: not yet created jobs are absent, unfinished ones are running. */
+function asOf(jobs, iso) {
+  const T = Date.parse(iso);
+  return jobs.filter((j) => Date.parse(j.created_at) <= T).map((j) => {
+    if (j.completed_at && Date.parse(j.completed_at) <= T && (!j.started_at || Date.parse(j.started_at) <= T)) return j;
+    if (j.started_at && Date.parse(j.started_at) <= T) return { ...j, status: 'in_progress', conclusion: null, completed_at: null };
+    return { ...j, status: 'queued', conclusion: null, completed_at: null, started_at: null };
+  });
+}
+
+describe('replaying real runs every 10 seconds from when full-evidence would start', () => {
+  const UPSTREAM = /^(unit-coverage-merge|edge-tests|build|health-check|e2e-shard-\d|lighthouse-advisory)$/;
+  const replay = (run) => {
+    const start = Date.parse(run.jobs.find((j) => j.name === 'scope').created_at);
+    const end = Math.max(...run.jobs.map((j) => Date.parse(j.completed_at)));
+    const states = [];
+    for (let t = start; t <= end; t += 10_000) {
+      states.push({ t, ...evaluateUpstream(asOf(run.jobs, new Date(t).toISOString()), bindOf(run)) });
+    }
+    return states;
+  };
+
+  it('green run: waits, then ready at the first poll after the last upstream job finished; never blocked', () => {
+    const states = replay(green);
+    const last = Math.max(...green.jobs.filter((j) => UPSTREAM.test(j.name)).map((j) => Date.parse(j.completed_at)));
+    expect(states.some((s) => s.state === 'blocked')).toBe(false);
+    const first = states.find((s) => s.state === 'ready');
+    expect(first.t >= last && first.t < last + 10_000).toBe(true);
+    expect(states.filter((s) => s.t < last).every((s) => s.state === 'wait')).toBe(true);
+  });
+
+  it('failed attempt: never ready; blocked once the merged unit result fails', () => {
+    const states = replay(failedAttempt);
+    expect(states.some((s) => s.state === 'ready')).toBe(false);
+    const fail = Date.parse(failedAttempt.jobs.find((j) => j.name === 'unit-coverage-merge').completed_at);
+    const first = states.find((s) => s.state === 'blocked');
+    expect(first.t >= fail && first.t < fail + 10_000).toBe(true);
+  });
+
+  it('rerun attempt: carried passes alone are not enough; ready only after the re-run merge finished; never blocked', () => {
+    const states = replay(rerunAttempt);
+    const merged = Date.parse(rerunAttempt.jobs.find((j) => j.name === 'unit-coverage-merge').completed_at);
+    expect(states.some((s) => s.state === 'blocked')).toBe(false);
+    expect(states.filter((s) => s.t < merged).every((s) => s.state === 'wait')).toBe(true);
+    expect(states.find((s) => s.state === 'ready').t).toBeGreaterThanOrEqual(merged);
+  });
+});
+
+const page = (jobs, total, status = 200, headers = {}) => ({
+  status, headers: { get: (k) => headers[k.toLowerCase()] ?? null },
+  json: async () => ({ total_count: total, jobs }),
+});
+const target = { apiUrl: 'https://api.example', repository: 'o/r', runId: green.runId, runAttempt: 1, token: 't' };
+
+describe('reading the listing: complete or not at all', () => {
+  const many = Array.from({ length: 123 }, (_, i) => ({ id: i + 1, name: `j${i}` }));
+
+  it('reads every page of this attempt, bound to run and attempt in the URL', async () => {
+    const urls = [];
+    const fetchImpl = async (url) => { urls.push(url); return url.endsWith('page=1') ? page(many.slice(0, 100), 123) : page(many.slice(100), 123); };
+    const read = await readAttemptJobs({ ...target, fetchImpl });
+    expect(read).toMatchObject({ ok: true });
+    expect(read.jobs).toHaveLength(123);
+    expect(urls[0]).toBe(`https://api.example/repos/o/r/actions/runs/${green.runId}/attempts/1/jobs?per_page=100&page=1`);
+  });
+
+  it('an error, bad body or partial listing is never a listing', async () => {
+    const cases = {
+      'HTTP 500': async () => page([], 0, 500),
+      throws: async () => { throw new TypeError('network'); },
+      'bad JSON': async () => ({ status: 200, headers: { get: () => null }, json: async () => { throw new SyntaxError('x'); } }),
+      'no total': async () => ({ status: 200, headers: { get: () => null }, json: async () => ({ jobs: [] }) }),
+      'ends early': async (url) => (url.endsWith('page=1') ? page(many.slice(0, 100), 123) : page([], 123)),
+      'total changes': async (url) => (url.endsWith('page=1') ? page(many.slice(0, 100), 123) : page(many.slice(100), 124)),
+      'too many': async () => page(many.slice(0, 100), 50),
+      duplicates: async (url) => (url.endsWith('page=1') ? page(many.slice(0, 100), 123) : page(many.slice(0, 23), 123)),
+      'never ends': async () => page(many.slice(0, 100), 5000),
+    };
+    for (const [label, fetchImpl] of Object.entries(cases)) {
+      expect({ label, ok: (await readAttemptJobs({ ...target, fetchImpl })).ok }).toEqual({ label, ok: false });
+    }
+  });
+});
+
+describe('polling with a deadline', () => {
+  const clock = () => {
+    let t = 0;
+    return { now: () => t, sleep: async (ms) => { t += ms; } };
+  };
+  const run = (fetchImpl, extra = {}) => awaitUpstream({ ...target, headSha: green.headSha, smokeRequired: 'false', fetchImpl, ...clock(),
+    deadlineMs: 60_000, intervalMs: 10_000, ...extra });
+
+  it('delayed job creation, then success: ready', async () => {
+    let n = 0;
+    const missing = green.jobs.filter((j) => j.name !== 'unit-coverage-merge');
+    const fetchImpl = async () => { n += 1; const jobs = n < 3 ? missing : green.jobs; return page(jobs, jobs.length); };
+    expect(await run(fetchImpl)).toMatchObject({ state: 'ready', polls: 3 });
+  });
+
+  it('API errors and rate limits are retried, never accepted', async () => {
+    let n = 0;
+    const fetchImpl = async () => { n += 1; return n === 1 ? page([], 0, 502) : n === 2 ? page([], 0, 403, { 'retry-after': '20' }) : page(green.jobs, green.jobs.length); };
+    expect(await run(fetchImpl, { deadlineMs: 120_000 })).toMatchObject({ state: 'ready', polls: 3 });
+    const always = async () => page([], 0, 500);
+    const out = await run(always);
+    expect(out.state).toBe('blocked');
+    expect(out.reasons[0]).toBe('deadline reached');
+  });
+
+  it('still missing or unfinished at the deadline: blocked (timeout)', async () => {
+    const running = set(green.jobs, 'health-check', { status: 'in_progress', conclusion: null });
+    const out = await run(async () => page(running, running.length));
+    expect(out.state).toBe('blocked');
+    expect(out.reasons).toEqual(expect.arrayContaining(['deadline reached', 'health-check: in_progress']));
+    expect(out.polls).toBe(7);
+  });
+
+  it('a failure stops the wait at once', async () => {
+    const failed = set(green.jobs, 'build', { conclusion: 'failure' });
+    expect(await run(async () => page(failed, failed.length))).toMatchObject({ state: 'blocked', polls: 1 });
+  });
+
+  it('missing configuration blocks without polling', async () => {
+    expect(await run(async () => page(green.jobs, green.jobs.length), { token: '' })).toMatchObject({ state: 'blocked', polls: 0 });
+  });
+});
