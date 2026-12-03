@@ -50,6 +50,7 @@ function keyedStore({ crossWired = false } = {}) {
   const client = {
     auth: { getUser: () => Promise.resolve({ data: { user: { id: OWNER } }, error: null }) },
     rpc: (name: string) => {
+      if (name === 'check_app_instance') return Promise.resolve({ data: true, error: null });
       if (name === 'check_usage_limit') return Promise.resolve({ data: { can_start: true, is_pro: true }, error: null });
       if (name === 'record_ai_suggestion_cache_read_v1') return Promise.resolve({ data: true, error: null });
       if (name === 'read_ai_suggestion_authority_v1') return Promise.resolve({ data: [], error: null });
@@ -100,7 +101,7 @@ const reopen = async (sessionId: string, product: 'open_mic' | 'focus_points', s
   try {
     res = await handler(new Request('http://localhost/get-ai-suggestions', {
       method: 'POST',
-      headers: { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' },
+      headers: { 'x-speaksharp-app-instance': '11111111-1111-4111-8111-111111111111', Authorization: 'Bearer test-token', 'Content-Type': 'application/json' },
       body: JSON.stringify({ sessionId, product, accepted_coaching_versions: ['gemini_coaching_v1', 'gemini_coaching_focus_v1'] }),
     }), store.create);
   } finally {

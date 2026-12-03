@@ -90,8 +90,6 @@ const getStartFailureMessage = (error: unknown, mode: TranscriptionMode): string
  * to a clean idle/needs-load state (never mid-record, never for a still-ready foreground-preserved engine).
  */
 
-/** #1476: how long a refused Start stays armed as an explicit take-over (the user's second press). */
-const TAKEOVER_WINDOW_MS = 60_000;
 /** #1476: the most a Start waits for the server's per-session obligations before failing closed. */
 const START_OBLIGATIONS_TIMEOUT_MS = 5_000;
 /** #1476: a server-confirmed Progress obligation could not be stored on this device (quota or blocked storage). */
@@ -108,7 +106,7 @@ const FAILED_TEARDOWN_CONFIRM_MS = 20_000;
 const START_PRIOR_ENGINE_CONFIRM_MS = 5_000;
 /** #1476: shown when the page went away and this tab could not confirm its recording engine stopped. */
 export const ENGINE_RETIRE_UNCONFIRMED_MESSAGE =
-    'SpeakSharp could not confirm the last recording stopped, so this tab still holds your account\'s recording. Reload or close this tab to end it, or start on another device and take over.';
+    'SpeakSharp could not confirm the last recording stopped, so this tab still holds your account\'s recording. Reload or close this tab, then try again.';
 
 /**
  * #1643 Codex P2s on 3c9de91 / b9f36b4 — RECORDING HISTORY IS BOUND TO THE LEASE.
@@ -134,8 +132,7 @@ export function resetLeaseRecordingHistoryForTests(): void {
  * #1476 PM RETURN on 54576db9 and PM pre-push review — RELEASE ONLY WHEN THE ENGINE IS ACTUALLY TERMINAL. Unmounting the
  * session page retires the engine through the controller's bounded, explicit route (a Start still preparing never
  * becomes a recording; a live engine is stopped and saved, and if that fails, destroyed — the Retry Save is kept).
- * Only a confirmed `terminal` releases the account's lease. Otherwise the lease is KEPT (other devices stay blocked, and
- * may still take over explicitly) and the unresolved state is reported, never presented as cleaned up.
+ * Only a confirmed `terminal` releases the account's lease. Otherwise it remains held and the unresolved state is reported.
  */
 export async function releaseTakeLeaseOnUnmount(wasListening: boolean): Promise<boolean> {
     // #1476 Codex P1 on 1414f0c89: bound to the retiring take's lease. A remounted page may acquire a new take's lease
@@ -266,11 +263,6 @@ export const useSessionLifecycle = ({
 
     const [showAnalyticsPrompt, setShowAnalyticsPrompt] = useState(false);
     const isProcessingRef = useRef(false);
-    /**
-     * #1476 take-over gesture: after a Start is refused because another device holds the account's one engine, a
-     * second Start within this window is the explicit "take over here". Never armed by default.
-     */
-    const takeoverArmedUntilRef = useRef(0);
     /** #1476: set once the current take reaches RECORDING, so the lease is released when that take ends by any path. */
     const takeReachedRecordingRef = useRef(false);
     const isMounted = useRef(false);
@@ -798,9 +790,8 @@ export const useSessionLifecycle = ({
                 }
 
                 // #1476 — ONE ACCOUNT, ONE AUTHORIZED ENGINE. Acquire the account-wide lease BEFORE any engine
-                // preparation (a cold Start downloads first, and the controller resumes the held take afterwards — the
-                // lease covers both). Another live device BLOCKS with truthful copy; pressing Start again while that
-                // notice shows is the explicit take-over. An unanswerable authority fails closed.
+                // preparation (a cold Start downloads first, and the controller resumes the held take afterwards).
+                // A blocked Start never arms takeover. An unanswerable authority fails closed.
                 // #1476 Codex P1 on 56cc5ad3: a lease this tab KEPT because its previous engine could not be proven off must
                 // not be released by a new acquire (acquireTakeLease first releases this device's own lease). Refuse the
                 // Start — keeping that lease — until the prior engine is proven stopped.
@@ -812,9 +803,7 @@ export const useSessionLifecycle = ({
                     reportIntent('blocked_lock_held');
                     return;
                 }
-                const takeover = takeoverArmedUntilRef.current > Date.now();
-                takeoverArmedUntilRef.current = 0;
-                const lease = await acquireTakeLease({ force: takeover });
+                const lease = await acquireTakeLease();
                 // The lease this Start acquired, captured synchronously. A cancelled Start releases exactly this lease (and
                 // with it the heartbeat) — never a newer take's.
                 const acquiredLeaseId = lease.action === 'start' ? currentTakeLeaseId() : null;
@@ -837,7 +826,6 @@ export const useSessionLifecycle = ({
                 };
                 if (startCancelled()) { abandonStart(); return; }
                 if (lease.action !== 'start') {
-                    if (lease.action === 'blocked') takeoverArmedUntilRef.current = Date.now() + TAKEOVER_WINDOW_MS;
                     setSTTStatus({ type: 'error', message: lease.message });
                     reportIntent('blocked_lock_held');
                     return;
@@ -921,7 +909,7 @@ export const useSessionLifecycle = ({
                     }
                 }
                 // #1476 Codex P1 on 1414f0c89: wait out an operation already in flight BEFORE the ownership check. A
-                // take-over during this wait marks the Start revoked (no engine of this take is starting yet), and the
+                // lease loss during this wait marks the Start revoked (no engine of this take is starting yet), and the
                 // check below then refuses it — nothing is awaited between that check and startRecording().
                 const currentRuntimeState = useSessionStore.getState().runtimeState;
                 if (currentRuntimeState === 'ENGINE_INITIALIZING' || currentRuntimeState === 'INITIATING') {
@@ -933,12 +921,10 @@ export const useSessionLifecycle = ({
                 const confirmation = revokedBeforeEngine ? 'revoked' : await confirmTakeLease();
                 if (startCancelled()) { abandonStart(); return; }
                 if (confirmation === 'revoked' || revokedBeforeEngine) {
-                    // Another device took the account's one engine while this Start was still checking. Nothing was
-                    // recorded here, so say the Start did not happen, and arm the explicit take-over the copy offers.
+                    // Lease was lost while this Start was still checking. Nothing was recorded here.
                     // #1643 missing-Start: the displaced lease is no longer held here, but its identity is still open
                     // save debt on the server. Settle exactly that identity as abandoned (never the other device's lease).
                     if (acquiredLeaseId !== null && currentTakeLeaseId() === null) void releaseTakeLease({ startFailed: acquiredLeaseId });
-                    takeoverArmedUntilRef.current = Date.now() + TAKEOVER_WINDOW_MS;
                     setSTTStatus({ type: 'error', message: LEASE_NOT_HELD_MESSAGE });
                     reportIntent('blocked_lock_held');
                     return;

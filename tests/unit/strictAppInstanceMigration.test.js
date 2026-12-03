@@ -1,0 +1,125 @@
+// @vitest-environment node
+import { readFileSync } from 'node:fs';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { PGlite } from '@electric-sql/pglite';
+
+const migration = readFileSync('backend/supabase/migration-candidates/20261203180000_strict_app_instance.sql', 'utf8');
+const U = '10000000-0000-4000-8000-000000000001';
+const V = '10000000-0000-4000-8000-000000000002';
+const A = '20000000-0000-4000-8000-000000000001';
+const B = '20000000-0000-4000-8000-000000000002';
+const C = '20000000-0000-4000-8000-000000000003';
+const X = '30000000-0000-4000-8000-000000000001';
+const Y = '30000000-0000-4000-8000-000000000002';
+const Z = '30000000-0000-4000-8000-000000000003';
+const take = '40000000-0000-4000-8000-000000000001';
+let db;
+
+async function identity(user, session, header) {
+    await db.exec('RESET ROLE; SET ROLE authenticated;');
+    await db.query("SELECT set_config('request.jwt.claims', $1, false), set_config('request.headers', $2, false)", [
+        JSON.stringify({ role: 'authenticated', sub: user, session_id: session }),
+        JSON.stringify(header ? { 'x-speaksharp-app-instance': header } : {}),
+    ]);
+}
+async function ownerSql(sql, ids = []) {
+    await db.exec("RESET ROLE; SELECT set_config('request.jwt.claims', '', false);");
+    return db.query(sql, ids);
+}
+async function call(name, id) {
+    const result = await db.query('SELECT public.' + name + '($1::uuid) AS v', [id]);
+    return result.rows[0].v;
+}
+
+beforeAll(async () => {
+    db = new PGlite();
+    await db.waitReady;
+    await db.exec(`
+        CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role;
+        CREATE SCHEMA auth;
+        GRANT USAGE ON SCHEMA auth TO anon, authenticated, service_role;
+        CREATE TABLE auth.users (id uuid PRIMARY KEY);
+        CREATE TABLE auth.sessions (id uuid PRIMARY KEY, user_id uuid REFERENCES auth.users(id));
+        CREATE FUNCTION auth.jwt() RETURNS jsonb LANGUAGE sql STABLE AS $$
+            SELECT nullif(current_setting('request.jwt.claims', true), '')::jsonb;
+        $$;
+        CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS $$ SELECT (auth.jwt()->>'sub')::uuid; $$;
+        CREATE FUNCTION auth.role() RETURNS text LANGUAGE sql STABLE AS $$ SELECT auth.jwt()->>'role'; $$;
+        CREATE TABLE public.sessions (id uuid PRIMARY KEY, user_id uuid, status text);
+        GRANT INSERT, UPDATE, DELETE, SELECT ON public.sessions TO authenticated;
+        CREATE TABLE public.active_recording_lease (user_id uuid PRIMARY KEY, lease_id uuid, state text, heartbeat_at timestamptz);
+        CREATE FUNCTION public.acquire_recording_lease(p_lease_id uuid, p_holder_label text DEFAULT NULL, p_force boolean DEFAULT false)
+        RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+        BEGIN
+          INSERT INTO public.active_recording_lease AS r VALUES (auth.uid(), p_lease_id, 'recording', clock_timestamp())
+          ON CONFLICT (user_id) DO UPDATE SET lease_id = EXCLUDED.lease_id, heartbeat_at = EXCLUDED.heartbeat_at
+          WHERE r.state <> 'recording' OR p_force;
+          RETURN jsonb_build_object('acquired', FOUND, 'force', p_force);
+        END;
+        $$;
+    `);
+    await db.query('INSERT INTO auth.users VALUES ($1), ($2)', [U, V]);
+    await db.query('INSERT INTO auth.sessions VALUES ($1,$4), ($2,$4), ($3,$5)', [A, B, C, U, V]);
+    await db.exec(migration);
+}, 20_000);
+afterAll(async () => { if (db) await db.close(); });
+
+describe('strict app-instance migration, disposable in-memory schema', () => {
+    it('keeps the first recording and exact save intact while refusing every second-instance attempt', async () => {
+        await identity(U, A, X);
+        expect(await call('open_app_instance', X)).toBe(true);
+        expect(await call('check_app_instance', X)).toBe(true);
+        expect(await call('acquire_recording_lease', take)).toEqual({ acquired: true, force: false });
+        await db.query('INSERT INTO public.sessions VALUES ($1,$2,$3)', [take,U,'active']);
+
+        await identity(U, B, Y);
+        expect(await call('open_app_instance', Y)).toBe(false);
+        expect(await call('check_app_instance', X)).toBe(false);
+        expect(await call('close_app_instance', X)).toBe(false);
+        expect(await call('renew_app_instance', X)).toBe(false);
+        const attempted = await db.query('SELECT public.acquire_recording_lease($1, NULL, true) AS v', [Y]);
+        expect(attempted.rows[0].v).toEqual({ acquired: false, reason: 'app_instance_not_admitted' });
+        await expect(db.query("UPDATE public.sessions SET status='tampered' WHERE id=$1", [take])).rejects.toMatchObject({ code: '42501' });
+        await expect(db.query('SELECT * FROM public.active_app_instance')).rejects.toMatchObject({ code: '42501' });
+        expect((await ownerSql('SELECT lease_id FROM public.active_recording_lease WHERE user_id=$1', [U])).rows[0].lease_id).toBe(take);
+
+        await identity(U, A, X);
+        const forced = await db.query('SELECT public.acquire_recording_lease($1, NULL, true) AS v', [Y]);
+        expect(forced.rows[0].v).toEqual({ acquired: false, force: false });
+        expect(await call('close_app_instance', X)).toBe(false);
+        expect(await call('renew_app_instance', X)).toBe(true);
+        await db.query("UPDATE public.sessions SET status='completed' WHERE id=$1", [take]);
+        expect((await db.query('SELECT status FROM public.sessions WHERE id=$1', [take])).rows[0].status).toBe('completed');
+
+        await ownerSql("UPDATE public.active_recording_lease SET state='released' WHERE user_id=$1", [U]);
+        await identity(U, A, X);
+        expect(await call('close_app_instance', X)).toBe(true);
+        await identity(U, B, Y);
+        expect(await call('open_app_instance', Y)).toBe(true);
+    });
+
+    it('recovers from a stale holder, does not displace a fresh recording, and fences old or forged claimants', async () => {
+        await ownerSql("UPDATE public.active_app_instance SET deadline=clock_timestamp()-interval '1 second' WHERE user_id=$1", [U]);
+        await ownerSql("UPDATE public.active_recording_lease SET state='recording', heartbeat_at=clock_timestamp() WHERE user_id=$1", [U]);
+        await identity(U, A, X);
+        expect(await call('open_app_instance', X)).toBe(false);
+        await ownerSql("UPDATE public.active_recording_lease SET heartbeat_at=clock_timestamp()-interval '2 minutes' WHERE user_id=$1", [U]);
+        await identity(U, A, X);
+        expect(await call('open_app_instance', X)).toBe(true);
+        await identity(U, B, Y);
+        expect(await call('renew_app_instance', Y)).toBe(false);
+        expect(await call('close_app_instance', Y)).toBe(false);
+        await expect(db.query("UPDATE public.sessions SET status='tampered' WHERE id=$1", [take])).rejects.toMatchObject({ code: '42501' });
+        await expect(db.query('SELECT public._ss_acquire_recording_lease_before_app_instance($1,NULL,true)', [Y])).rejects.toMatchObject({ code: '42501' });
+
+        await identity(V, A, Z);
+        expect(await call('open_app_instance', Z)).toBe(false);
+        await identity(V, C, Z);
+        expect(await call('open_app_instance', Z)).toBe(true);
+        expect(await call('check_app_instance', X)).toBe(false);
+        await identity(U, A, 'not a UUID');
+        await expect(db.query('DELETE FROM public.sessions WHERE id=$1', [take])).rejects.toMatchObject({ code: '42501' });
+        await identity(U, A, X);
+        expect(await call('check_app_instance', X)).toBe(true);
+    });
+});

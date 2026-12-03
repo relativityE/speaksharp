@@ -7,6 +7,7 @@ import { ProtectedRoute } from './components/ProtectedRoute';
 import { TrialServiceBoundary } from './components/TrialServiceBoundary';
 import { useCachedUsageLimit } from '@/hooks/useUsageLimit';
 import { useAuthProvider } from '@/contexts/AuthProvider';
+import { SingleBrowserInstance } from '@/components/SingleBrowserInstance';
 import { PostAuthContinue } from './components/practice/practiceRouting';
 import { AuthIndexRedirect } from './components/AuthIndexRedirect';
 import { canonicalProgressPath } from './lib/sessionRoute';
@@ -398,6 +399,7 @@ const App: React.FC = () => {
         visibleToasts={isMobileViewport || isSessionRoute ? 1 : 2}
         offset={toastOffset}
       />
+      <SingleBrowserInstance>
       <ProfileBoundary pathname={location.pathname}>
        {/* Provider spans BOTH Navigation (Report Issue button) and the routed page, so the global dialog
            can read the active /practice surface the page sets. */}
@@ -523,6 +525,7 @@ const App: React.FC = () => {
        </FeedbackOpenerProvider>
        </PracticeSurfaceProvider>
       </ProfileBoundary>
+      </SingleBrowserInstance>
     </div>
   );
 }
