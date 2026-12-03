@@ -917,33 +917,16 @@ jobs:
       contents: read
       pull-requests: read
     name: full-evidence
-    needs: [scope, unit-coverage-merge, edge-tests, build, health-check, e2e, lighthouse-advisory, j1d-smoke]
+    # Starts after scope so its independent setup, same-job package proof and conformance run alongside the tests.
+    # Before any upstream evidence is downloaded, "Wait for required upstream results" requires the same upstream
+    # results the former needs list required (scripts/ci-await-upstream-jobs.mjs; fail closed, this run/attempt/head).
+    needs: [scope]
     if: (always() && !cancelled() && needs.scope.outputs.full_required == 'true') && needs.scope.outputs.base_only_proof == ''
     # The cloud-test browser baseline is Chrome >=156 with no download/install.
     # ubuntu-24.04's rolling pool can still assign image 20261018.96.1 (Chrome 155),
     # while the supported ubuntu-26.04 images established for this lane ship 156+.
     runs-on: ubuntu-26.04
     steps:
-      # Fail BEFORE expensive setup/aggregation when required upstream work already failed.
-      - name: Require Upstream Success
-        env:
-          UNIT: ${{ needs.unit-coverage-merge.result }}
-          EDGE: ${{ needs.edge-tests.result }}
-          BUILD: ${{ needs.build.result }}
-          HEALTH: ${{ needs.health-check.result }}
-          E2E: ${{ needs.e2e.result }}
-          SMOKE_EXPECTED: ${{ needs.scope.outputs.j1d_smoke_required }}
-          SMOKE_RESULT: ${{ needs.j1d-smoke.result }}
-        run: |
-          set -euo pipefail
-          if [ "$SMOKE_EXPECTED" = true ] && [ "$SMOKE_RESULT" != success ]; then
-            echo '::error::required disposable smoke did not succeed (including skipped fork proof)'; exit 1
-          fi
-          echo "unit=$UNIT edge=$EDGE build=$BUILD health=$HEALTH e2e=$E2E"
-          for r in "$UNIT" "$EDGE" "$BUILD" "$HEALTH" "$E2E"; do
-            [[ "$r" == "success" ]] || { echo "::error::upstream job failed; skipping evidence aggregation"; exit 1; }
-          done
-
       - name: Checkout Code
         uses: actions/checkout@v6
         with:
@@ -1029,6 +1012,16 @@ jobs:
             --receipt "$RUNNER_TEMP/software-quality-privacy-browser.json")"
           [[ -n "$browser" && "$browser" == "$CT_CHROME" ]]
           CT_CHROME="$browser" node --test tests/model-dropin/errorContextPrivacy.node.test.mjs
+
+      # Nothing above this step reads upstream results. Unit merge, edge tests, build, health check and every e2e shard
+      # must be success, the disposable smoke too when scope requires it, and Lighthouse (advisory) must have finished.
+      # Failed, cancelled, skipped, ambiguous or stale results block at once; missing or unfinished ones block at the deadline.
+      - name: Wait for required upstream results (fail closed)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          EXPECTED_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
+          SMOKE_EXPECTED: ${{ needs.scope.outputs.j1d_smoke_required }}
+        run: node scripts/ci-await-upstream-jobs.mjs
 
       - name: Download Named Artifacts
         uses: actions/download-artifact@v7

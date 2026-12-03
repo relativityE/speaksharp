@@ -1,0 +1,249 @@
+// CI critical path: full-evidence starts after `scope` and runs its independent setup and same-job package proof
+// while the test jobs run. Before it downloads or consumes any upstream evidence, this wait requires the SAME upstream
+// results that `needs:` + "Require Upstream Success" required before:
+//
+//   unit-coverage-merge, edge-tests, build, health-check and every e2e shard: success;
+//   j1d-smoke: success when scope says the disposable smoke is required (a skipped fork run is NOT success);
+//   lighthouse-advisory: finished, any conclusion (advisory, as before; its report is downloaded, so it must be done).
+//
+// FAIL CLOSED. Only this run, this attempt and this head count. A failed, cancelled, skipped, neutral, unknown or
+// ambiguous (duplicate or unexpected name) result blocks at once. A job that is not listed yet may still be created
+// (GitHub lists a job only once its own `needs` are met), so the wait polls; still missing or unfinished at the
+// deadline blocks. An API error, an unreadable page or a partial listing is never success: that poll is retried.
+//
+// RERUNS. The listing is `attempts/{GITHUB_RUN_ATTEMPT}/jobs`: on "Re-run failed jobs" GitHub carries the jobs it did
+// not re-run into the new attempt (same run_attempt, original started_at) and lists a re-run job only once it is
+// created again. A result is accepted only if it STARTED AFTER every job it needs (from ci.yml) completed in this same
+// listing. A pass that predates a re-run of its own upstream is stale: it is neither accepted nor allowed to block, and
+// the wait continues until the fresh result or the deadline. So an old pass cannot stand in for a newer failure.
+//
+// UPSTREAM_POLICY is a fixed list. tests/unit/ciFullEvidenceUpstreamWait.test.js derives the same list and graph from
+// ci.yml and fails if a job is added to, dropped from or resized in the workflow without updating it here.
+
+export const E2E_SHARDS = Object.freeze([1, 2, 3, 4]);
+export const UNIT_SHARDS = Object.freeze([1, 2, 3, 4]);
+const e2eNames = E2E_SHARDS.map((n) => `e2e-shard-${n}`);
+const unitNames = UNIT_SHARDS.map((n) => `unit-shard-${n}`);
+
+export const UPSTREAM_POLICY = Object.freeze({
+  /** ci.yml job id -> the job names the Actions API lists for it, and what it must end as. */
+  jobs: Object.freeze([
+    { job: 'unit-coverage-merge', names: ['unit-coverage-merge'], family: 'unit-coverage-merge', must: 'success' },
+    { job: 'edge-tests', names: ['edge-tests'], family: 'edge-tests', must: 'success' },
+    { job: 'build', names: ['build'], family: 'build', must: 'success' },
+    { job: 'health-check', names: ['health-check'], family: 'health-check', must: 'success' },
+    { job: 'e2e', names: e2eNames, family: 'e2e', must: 'success' },
+    { job: 'lighthouse-advisory', names: ['lighthouse-advisory'], family: 'lighthouse-advisory', must: 'finished' },
+    // A reusable-workflow job is listed as "<caller> / <called job>" when it runs and as the bare caller id when skipped.
+    { job: 'j1d-smoke', names: null, prefix: 'j1d-smoke / ', family: 'j1d-smoke', must: 'success', onlyWhen: 'smokeRequired' },
+  ].map((entry) => Object.freeze({ ...entry, names: entry.names && Object.freeze(entry.names) }))),
+  /** API name -> the API names it `needs` in ci.yml (for the freshness check). Every chain starts at scope. */
+  needs: Object.freeze({
+    'unit-coverage-merge': Object.freeze(['scope', ...unitNames, 'quality']),
+    'edge-tests': Object.freeze(['scope']),
+    build: Object.freeze(['scope']),
+    'health-check': Object.freeze(['scope', ...e2eNames]),
+    ...Object.fromEntries(e2eNames.map((n) => [n, Object.freeze(['scope', 'build', 'deps-prep'])])),
+    'lighthouse-advisory': Object.freeze(['scope', 'build']),
+    'j1d-smoke': Object.freeze(['scope']),
+  }),
+});
+
+export const DEFAULT_DEADLINE_MINUTES = 45;
+export const DEFAULT_INTERVAL_SECONDS = 10;
+const MAX_PAGES = 10;
+const SHA = /^[0-9a-f]{40}$/;
+
+const time = (value) => {
+  const ms = typeof value === 'string' ? Date.parse(value) : Number.NaN;
+  return Number.isFinite(ms) ? ms : null;
+};
+
+/** The family a listed name belongs to, so an unexpected name such as an unexpanded skipped matrix is never ignored. */
+function familyOf(name) {
+  if (typeof name !== 'string') return null;
+  if (name === 'e2e' || name.startsWith('e2e-shard-')) return 'e2e';
+  if (name === 'j1d-smoke' || name.startsWith('j1d-smoke ')) return 'j1d-smoke';
+  for (const entry of UPSTREAM_POLICY.jobs) if (entry.names?.includes(name)) return entry.family;
+  return null;
+}
+
+function bindingProblem(job, bind) {
+  if (!job || typeof job !== 'object') return 'unreadable job record';
+  if (String(job.run_id) !== String(bind.runId)) return `${job.name}: run ${job.run_id} is not this run`;
+  if (String(job.run_attempt) !== String(bind.runAttempt)) return `${job.name}: attempt ${job.run_attempt} is not this attempt`;
+  if (job.head_sha !== bind.headSha) return `${job.name}: head ${job.head_sha} is not this head`;
+  return null;
+}
+
+/**
+ * Pure decision on one complete listing of this attempt's jobs.
+ * @returns {{state: 'ready'|'wait'|'blocked', reasons: string[], table: Array<{name: string, status: string}>}}
+ */
+export function evaluateUpstream(jobs, { runId, runAttempt, headSha, smokeRequired }) {
+  const blocked = [], waiting = [], table = [];
+  if (!Array.isArray(jobs)) return { state: 'blocked', reasons: ['job listing is not a list'], table };
+  if (!SHA.test(String(headSha ?? ''))) return { state: 'blocked', reasons: ['expected head is not a 40-hex SHA'], table };
+  const byName = new Map();
+  for (const job of jobs) {
+    const name = job?.name;
+    if (typeof name !== 'string') { blocked.push('unnamed job record'); continue; }
+    byName.set(name, [...(byName.get(name) ?? []), job]);
+  }
+  const smoke = smokeRequired === true || smokeRequired === 'true';
+
+  // Freshness: a finished result counts only if it started after every job it needs completed in THIS listing.
+  const stale = (name, job) => {
+    const started = time(job.started_at);
+    for (const up of UPSTREAM_POLICY.needs[familyOf(name) === 'j1d-smoke' ? 'j1d-smoke' : name] ?? ['scope']) {
+      const records = byName.get(up) ?? [];
+      if (records.length !== 1) return `${name}: its upstream ${up} is ${records.length ? 'ambiguous' : 'not listed'}`;
+      const done = records[0].status === 'completed' ? time(records[0].completed_at) : null;
+      if (done === null) return `${name}: its upstream ${up} has not finished in this attempt`;
+      if (started === null || started < done) return `${name}: started before its upstream ${up} finished (older result)`;
+    }
+    return null;
+  };
+
+  const judge = (entry, name, records) => {
+    if (records.length > 1) { blocked.push(`${name}: ${records.length} records (ambiguous)`); table.push({ name, status: 'ambiguous' }); return; }
+    if (records.length === 0) { waiting.push(`${name}: not listed yet`); table.push({ name, status: 'not listed' }); return; }
+    const [job] = records;
+    const bad = bindingProblem(job, { runId, runAttempt, headSha });
+    if (bad) { blocked.push(bad); table.push({ name, status: 'wrong binding' }); return; }
+    if (job.status !== 'completed') { waiting.push(`${name}: ${job.status ?? 'unknown status'}`); table.push({ name, status: String(job.status) }); return; }
+    const old = stale(name, job);
+    if (old) { waiting.push(old); table.push({ name, status: 'older result, waiting' }); return; }
+    const conclusion = job.conclusion ?? 'none';
+    table.push({ name, status: conclusion });
+    if (entry.must === 'finished') return; // advisory: done is enough, any conclusion (unchanged policy)
+    if (conclusion !== 'success') blocked.push(`${name}: ${conclusion}`);
+  };
+
+  for (const entry of UPSTREAM_POLICY.jobs) {
+    if (entry.onlyWhen === 'smokeRequired' && !smoke) continue;
+    if (entry.prefix) {
+      const ran = [...byName.entries()].filter(([name]) => name.startsWith(entry.prefix));
+      const skipped = byName.get(entry.job) ?? [];
+      for (const job of skipped) {
+        if (job.status === 'completed') { blocked.push(`${entry.job}: required but ${job.conclusion ?? 'none'}`); table.push({ name: entry.job, status: job.conclusion ?? 'none' }); }
+        else { waiting.push(`${entry.job}: ${job.status}`); table.push({ name: entry.job, status: String(job.status) }); }
+      }
+      if (ran.length > 1) { blocked.push(`${entry.job}: ${ran.length} differently named runs (ambiguous)`); continue; }
+      if (ran.length === 1) judge(entry, ran[0][0], ran[0][1]);
+      else if (!skipped.length) { waiting.push(`${entry.job}: not listed yet`); table.push({ name: entry.job, status: 'not listed' }); }
+      continue;
+    }
+    for (const name of entry.names) judge(entry, name, byName.get(name) ?? []);
+  }
+
+  // Unexpected names in a required family (e.g. "e2e-shard-${{ matrix.shard }}" when the matrix was skipped, or a resized
+  // matrix): a finished one blocks, an unfinished one is waited on. None is silently ignored.
+  for (const [name, records] of byName) {
+    const family = familyOf(name);
+    const entry = UPSTREAM_POLICY.jobs.find((e) => e.family === family);
+    if (!entry || (entry.onlyWhen === 'smokeRequired' && !smoke)) continue;
+    if (entry.names?.includes(name) || (entry.prefix && (name.startsWith(entry.prefix) || name === entry.job))) continue;
+    for (const job of records) {
+      if (job.status === 'completed') blocked.push(`${name}: unexpected ${family} job ended ${job.conclusion ?? 'none'}`);
+      else waiting.push(`${name}: unexpected ${family} job is ${job.status}`);
+      table.push({ name, status: `unexpected ${job.status === 'completed' ? job.conclusion : job.status}` });
+    }
+  }
+
+  if (blocked.length) return { state: 'blocked', reasons: blocked, table };
+  if (waiting.length) return { state: 'wait', reasons: waiting, table };
+  return { state: 'ready', reasons: [], table };
+}
+
+/**
+ * Read every page of `attempts/{attempt}/jobs`. Returns {ok: true, jobs} only for a complete, consistent listing;
+ * any HTTP error, bad JSON, changed or unmet total_count, or too many pages is {ok: false} (never success).
+ */
+export async function readAttemptJobs({ fetchImpl, apiUrl, repository, runId, runAttempt, token }) {
+  const jobs = [];
+  let total = null;
+  for (let page = 1; page <= MAX_PAGES; page += 1) {
+    const url = `${apiUrl}/repos/${repository}/actions/runs/${runId}/attempts/${runAttempt}/jobs?per_page=100&page=${page}`;
+    let response, body;
+    try {
+      response = await fetchImpl(url, { headers: { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28' } });
+    } catch (error) {
+      return { ok: false, reason: `request failed: ${error?.name ?? 'error'}` };
+    }
+    if (!response || response.status !== 200) {
+      const retryAfter = Number(response?.headers?.get?.('retry-after'));
+      return { ok: false, reason: `HTTP ${response?.status ?? 'none'}`, retryAfterMs: Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : undefined };
+    }
+    try { body = await response.json(); } catch { return { ok: false, reason: 'unreadable JSON' }; }
+    if (!body || !Number.isInteger(body.total_count) || !Array.isArray(body.jobs)) return { ok: false, reason: 'unexpected listing shape' };
+    if (total === null) total = body.total_count;
+    else if (total !== body.total_count) return { ok: false, reason: 'job count changed between pages' };
+    jobs.push(...body.jobs);
+    if (jobs.length > total) return { ok: false, reason: 'more jobs than the listing total' };
+    if (jobs.length === total) {
+      const ids = new Set(jobs.map((j) => j?.id));
+      if (ids.size !== jobs.length) return { ok: false, reason: 'duplicate job ids across pages' };
+      return { ok: true, jobs };
+    }
+    if (body.jobs.length === 0) return { ok: false, reason: 'listing ended before its total' };
+  }
+  return { ok: false, reason: 'too many pages' };
+}
+
+/** Poll until ready, blocked, or the deadline. Clock, sleep and fetch are injected for tests. */
+export async function awaitUpstream({
+  fetchImpl = globalThis.fetch, now = () => Date.now(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
+  apiUrl, repository, runId, runAttempt, token, headSha, smokeRequired,
+  deadlineMs = DEFAULT_DEADLINE_MINUTES * 60_000, intervalMs = DEFAULT_INTERVAL_SECONDS * 1000, log = () => {},
+}) {
+  for (const [key, value] of Object.entries({ apiUrl, repository, runId, runAttempt, token, headSha })) {
+    if (!value) return { state: 'blocked', reasons: [`missing ${key}`], polls: 0 };
+  }
+  const start = now();
+  let polls = 0, last = { state: 'wait', reasons: ['no complete listing read yet'], table: [] };
+  for (;;) {
+    polls += 1;
+    const read = await readAttemptJobs({ fetchImpl, apiUrl, repository, runId, runAttempt, token });
+    let pause = intervalMs;
+    if (read.ok) {
+      last = evaluateUpstream(read.jobs, { runId, runAttempt, headSha, smokeRequired });
+      if (last.state !== 'wait') return { ...last, polls };
+    } else {
+      last = { state: 'wait', reasons: [`listing not usable: ${read.reason}`], table: last.table };
+      if (read.retryAfterMs) pause = Math.max(pause, read.retryAfterMs);
+    }
+    log(`poll ${polls}: waiting on ${last.reasons.join('; ')}`);
+    const left = deadlineMs - (now() - start);
+    if (left <= 0) return { state: 'blocked', reasons: ['deadline reached', ...last.reasons], table: last.table, polls };
+    await sleep(Math.min(pause, left));
+  }
+}
+
+async function main() {
+  const env = process.env;
+  const deadlineMinutes = Number(env.UPSTREAM_DEADLINE_MINUTES || DEFAULT_DEADLINE_MINUTES);
+  const intervalSeconds = Number(env.UPSTREAM_POLL_SECONDS || DEFAULT_INTERVAL_SECONDS);
+  if (!(deadlineMinutes > 0 && deadlineMinutes <= 120) || !(intervalSeconds >= 2 && intervalSeconds <= 60)) {
+    console.log('::error::upstream wait: deadline or interval out of bounds'); process.exit(1);
+  }
+  const result = await awaitUpstream({
+    apiUrl: env.GITHUB_API_URL || 'https://api.github.com', repository: env.GITHUB_REPOSITORY,
+    runId: env.GITHUB_RUN_ID, runAttempt: env.GITHUB_RUN_ATTEMPT, token: env.GITHUB_TOKEN,
+    headSha: env.EXPECTED_HEAD_SHA, smokeRequired: env.SMOKE_EXPECTED,
+    deadlineMs: deadlineMinutes * 60_000, intervalMs: intervalSeconds * 1000, log: (line) => console.log(line),
+  });
+  const lines = (result.table ?? []).map((row) => `| ${row.name} | ${row.status} |`);
+  const text = [`Upstream wait: ${result.state} after ${result.polls} poll(s)`, ...result.reasons.map((r) => `- ${r}`)].join('\n');
+  console.log(text);
+  if (env.GITHUB_STEP_SUMMARY) {
+    const { appendFileSync } = await import('node:fs');
+    appendFileSync(env.GITHUB_STEP_SUMMARY, `## full-evidence upstream wait\n\n${text}\n\n| job | result |\n|---|---|\n${lines.join('\n')}\n`);
+  }
+  if (result.state !== 'ready') {
+    console.log(`::error::required upstream work is not all successful for this run, attempt and head; skipping evidence aggregation (${result.reasons[0]})`);
+    process.exit(1);
+  }
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) await main();
