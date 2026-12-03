@@ -217,6 +217,35 @@ describe('#1258 coaching → feedback adapter', () => {
         expect(rows[rows.length - 1].evidence?.expectedRequestSha256).toBeUndefined();
     });
 
+    it('J8 receipt proof: the stored report\'s own trace is bound as a digest only; a missing or malformed trace binds nothing', async () => {
+        const sha = (v: string) => createHash('sha256').update(v, 'utf8').digest('hex');
+        const TRACE = sha('speaksharp:feedback-trace:v1:stored-report-key');
+        const run = async (metadata: Record<string, unknown>, bindFeedbackTrace?: boolean) => {
+            const rows: Array<{ step: string; verdict: string; evidence?: Record<string, unknown> }> = [];
+            const receipt = { rows, row: (step: string, verdict: 'PASS' | 'FAIL' | 'HOLD', _d: string, evidence?: Record<string, string | number | boolean | null>) => { rows.push({ step, verdict, evidence }); } };
+            const admin = { from: () => ({ select: () => ({ eq: () => ({ eq: () => Promise.resolve({ data: [{ id: 'rep-1', session_id: SES, metadata }], error: null }) }) }) }) };
+            await feedbackDiagnosticChainRow({ receipt, admin, userId: 'uid-1', reportId: 'rep-1', currentSessionId: SES, exchanges: [exchange()],
+                configuredModel: MODEL, product: 'open_mic', acknowledgementVisible: true, ...(bindFeedbackTrace === undefined ? {} : { bindFeedbackTrace }) });
+            return rows[0];
+        };
+        const bound = await run({ coaching_diagnostic_ref: REQ, feedback_trace_ref: TRACE }, true);
+        expect(bound).toMatchObject({ verdict: 'HOLD', evidence: { reasons: 'telemetry_not_received', feedbackTraceStored: true,
+            expectedRequestSha256: sha(REQ), expectedFeedbackTraceSha256: sha(TRACE) } });
+        // The stored trace itself never reaches the receipt — only its digest.
+        expect(JSON.stringify(bound)).not.toContain(TRACE);
+        for (const metadata of [{ coaching_diagnostic_ref: REQ }, { coaching_diagnostic_ref: REQ, feedback_trace_ref: 'not-a-trace' },
+            { coaching_diagnostic_ref: REQ, feedback_trace_ref: TRACE.toUpperCase() }, { coaching_diagnostic_ref: REQ, feedback_trace_ref: 7 }]) {
+            const unbound = await run(metadata, true);
+            // A report without a well-formed trace carries no settlement binding: the readback cannot settle it (HOLD, never PASS).
+            expect(unbound).toEqual({ step: 'feedback diagnostic chain', verdict: 'HOLD', evidence: { reasons: 'telemetry_not_received', echoMismatches: 0, feedbackTraceStored: false } });
+        }
+        // Without the J8 flag the row is unchanged (other suites): no trace field at all, even when the report has one.
+        const legacy = await run({ coaching_diagnostic_ref: REQ, feedback_trace_ref: TRACE });
+        expect(legacy.evidence).not.toHaveProperty('feedbackTraceStored');
+        expect(legacy.evidence).not.toHaveProperty('expectedFeedbackTraceSha256');
+        expect(legacy.evidence).toHaveProperty('expectedRequestSha256', sha(REQ));
+    });
+
     it('no stored report is HOLD report_not_found without a database read', async () => {
         const rows: Array<{ step: string; verdict: string; evidence?: unknown }> = [];
         const receipt = { rows, row: (step: string, verdict: 'PASS' | 'FAIL' | 'HOLD', _d: string, evidence?: Record<string, string | number | boolean | null>) => { rows.push({ step, verdict, evidence }); } };

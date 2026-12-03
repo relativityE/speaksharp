@@ -939,13 +939,18 @@ const rowBinding = (row: ReceiptRow): Record<string, unknown> | null => {
     const e = row.evidence ?? {};
     return typeof e.expectedRequestSha256 === 'string'
         ? { requestSha256: e.expectedRequestSha256, attemptSha256: e.expectedAttemptSha256, product: e.expectedProduct,
-            configuredModel: e.expectedConfiguredModel, outcome: e.expectedOutcome }
+            configuredModel: e.expectedConfiguredModel, outcome: e.expectedOutcome,
+            // J8 exact receipt join: a row bound to its stored report is settled only by a result computed for that report.
+            ...(e.expectedFeedbackTraceSha256 !== undefined ? { feedbackTraceSha256: e.expectedFeedbackTraceSha256 } : {}) }
         : null;
 };
 const EXPECTATION_KEYS = ['requestSha256', 'attemptSha256', 'product', 'configuredModel', 'outcome'];
-const sameBinding = (a: Record<string, unknown> | undefined, b: Record<string, unknown> | null): boolean =>
-    !!a && !!b && typeof a === 'object' && Object.keys(a).sort().join() === [...EXPECTATION_KEYS].sort().join()
-    && EXPECTATION_KEYS.every((k) => typeof a[k] === 'string' && a[k] === b[k]);
+/** Exactly the row's binding keys (the base five, plus the report trace when the row carries one), each an equal string. */
+const sameBinding = (a: Record<string, unknown> | undefined, b: Record<string, unknown> | null): boolean => {
+    if (!a || !b || typeof a !== 'object') return false;
+    const keys = 'feedbackTraceSha256' in b ? [...EXPECTATION_KEYS, 'feedbackTraceSha256'] : EXPECTATION_KEYS;
+    return Object.keys(a).sort().join() === [...keys].sort().join() && keys.every((k) => typeof a[k] === 'string' && a[k] === b[k]);
+};
 
 /**
  * #1258 H1 (PM 6115110576) — RECEIVED EVIDENCE SETTLES THE FEEDBACK DIAGNOSTIC CHAIN, AND ONLY IT.

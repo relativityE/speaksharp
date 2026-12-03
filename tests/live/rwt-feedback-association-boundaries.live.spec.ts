@@ -37,7 +37,7 @@ import { HarnessParityTap, START_CONTROLS } from './helpers/rwtHarnessParity';
 import { JourneyFeedbackFence } from './helpers/feedbackFence';
 import { j8ParentOpsFromEnv, parentFeedbackReview, parentFenceClient, parentIdentityAndClaim, parentReportReader, parentReportsByKeys, parentTakeRows } from './helpers/j8ParentOpsClient';
 import {
-    J8_REVIEW_FEEDBACK, type J8ReviewFeedback, J8_FENCE_CASE, J8_FENCE_KEY_CAP, J8_LEGS, J8_LEGACY_REFUSAL, J8_SUITE, type J8Leg, J8WriteGate, type J8WriteOutcome, TAKE_PROJECTION_FIELDS, j8AdmissionPresent, j8ParentPreflight, j8RunnerAdmission, J8_CONSENT_MODE, j8BackendApiKey, j8OwnerChoiceClient, j8OwnerToken,
+    j8FaultLegSelection, j8PickerRow, j8PickerSelectionVerdict, J8_REVIEW_FEEDBACK, type J8ReviewFeedback, J8_FENCE_CASE, J8_FENCE_KEY_CAP, J8_LEGS, J8_LEGACY_REFUSAL, J8_SUITE, type J8Leg, J8WriteGate, type J8WriteOutcome, TAKE_PROJECTION_FIELDS, j8AdmissionPresent, j8ParentPreflight, j8RunnerAdmission, J8_CONSENT_MODE, j8BackendApiKey, j8OwnerChoiceClient, j8OwnerToken,
     j8bFinalSentFeedbackVerdict, j8cSessionChoices, legReadback, legReceipt, legSink, mergeLegReadback, readTakeDigests, takesReadComplete, takesUnchangedVerdict, writerDrainedVerdict,
     type StartPressCounts, legStartPressVerdict, startPressSnapshot,
 } from './helpers/rwtJ8Journey';
@@ -207,7 +207,8 @@ async function submitFeedback(
     listedTakes?: readonly [string, string],
     reviewType?: J8ReviewFeedback,
 ): Promise<StoredFeedbackReport & { acknowledged: boolean; reviewMatched?: boolean | null }> {
-    await page.goto('/analytics');
+    await page.goto(association === 'no_session_with_takes' && listedTakes
+        ? `/analytics/${encodeURIComponent(listedTakes[0])}` : '/analytics');
     await expect(page.getByTestId('nav-report-issue-button').first()).toBeVisible({ timeout: 45_000 });
     await page.getByTestId('nav-report-issue-button').first().click();
     await expect(page.getByTestId('issue-report-dialog')).toBeVisible({ timeout: 20_000 });
@@ -244,14 +245,17 @@ async function submitOpenDialog(
             expect(order.indexOf(newerSessionId)).toBeLessThan(order.indexOf(sessionId));
         }
         await selector.selectOption(sessionId);
+        // With both takes listed, the older take is the picker's "Last session" (the final J8.b submit stays on Last).
+        if (newerSessionId) await expect(selector.locator('option:checked')).toHaveText('Last session');
     } else if (association === 'no_session_with_takes') {
-        // J8.c (Sam, 2026-11-15): exactly "No session" plus the two distinct saved takes, each listed once; then No session.
+        // J8.c (Sam, 2026-11-15): exactly "No session" plus the two distinct saved takes, with No session preselected.
         if (!listedTakes || new Set(listedTakes).size !== 2) throw new Error('J8.c requires the two distinct saved take ids');
         // The dialog's disabled `__sep` rule is not a choice (j8cSessionChoices).
         const options = await selector.locator('option').evaluateAll((all) => all.map((option) =>
             ({ value: (option as HTMLOptionElement).value, disabled: (option as HTMLOptionElement).disabled })));
         expect(j8cSessionChoices(options, listedTakes)).toEqual({ ok: true });
-        await selector.selectOption('__none');
+        await expect(selector.locator('option:not([disabled])')).toHaveText(['No session', 'Current session', 'Last session']);
+        await expect(selector).toHaveValue('__none'); // Do not change the picker before Send.
     } else {
         await expect(selector.locator('option[value="__none"]')).toHaveCount(1);
         await expect(selector.locator('option')).toHaveCount(1);
@@ -458,9 +462,9 @@ async function installJ8WriteRoute(page: Page, gate: J8WriteGate, ledger: Feedba
  * reaches the readback journey. Content-free: booleans and counts only.
  */
 async function runFeedbackFaultLeg(
-    page: Page, tap: AnalyticsTap, ledger: FeedbackAttemptLedger, leg: FeedbackFaultLeg, olderId: string, uid: string, legJourneys: string[],
+    page: Page, tap: AnalyticsTap, ledger: FeedbackAttemptLedger, leg: FeedbackFaultLeg, selectedId: string, uid: string, legJourneys: string[],
     reviewType?: 'praise',
-): Promise<LegObservation & { reviewMatched?: boolean | null }> {
+): Promise<LegObservation & { reviewMatched?: boolean | null; selectedLabel: string | null }> {
     const feedbackBefore = tap.sent('feedback_submit').length;
     await page.goto('/analytics');
     await expect(page.getByTestId('nav-report-issue-button').first()).toBeVisible({ timeout: 45_000 });
@@ -469,7 +473,9 @@ async function runFeedbackFaultLeg(
     await expect(dialog).toBeVisible({ timeout: 20_000 });
     const description = reviewType ? J8_REVIEW_FEEDBACK[reviewType] : feedbackLegDescription(leg);
     const typeControl = reviewType === 'praise' ? page.getByTestId('feedback-type-praise') : page.getByTestId('feedback-type-broke');
-    await page.getByTestId('feedback-session-select').selectOption(olderId);
+    await page.getByTestId('feedback-session-select').selectOption(selectedId);
+    // The picker's own words for the chosen take ("Current session" / "Last session"), read as the person sees it.
+    const selectedLabel = await page.getByTestId('feedback-session-select').locator('option:checked').innerText({ timeout: 5_000 }).catch(() => null);
     await typeControl.click();
     await page.getByTestId('issue-report-description').fill(description);
     const earlier = await markEarlierAcknowledgments(page);
@@ -496,7 +502,7 @@ async function runFeedbackFaultLeg(
             dialogVisible,
             descriptionKept: descriptionValue === null ? null : descriptionValue === description,
             typeKept: typeChecked === null ? null : typeChecked === 'true',
-            sessionKept: sessionValue === null ? null : sessionValue === olderId,
+            sessionKept: sessionValue === null ? null : sessionValue === selectedId,
             submitEnabled: await read(page.getByTestId('issue-report-submit').isEnabled({ timeout: 5_000 })),
             freshBeforeRetry: await read(fresh.count()),
         };
@@ -531,10 +537,10 @@ async function runFeedbackFaultLeg(
             : await admin!.from('user_issue_reports').select('id,session_id').eq('user_id', uid).eq('idempotency_key', key);
         if (!error && Array.isArray(data)) {
             storedRows = data.length;
-            storedSessionMatches = data.length === 1 ? data[0].session_id === olderId : null;
+            storedSessionMatches = data.length === 1 ? data[0].session_id === selectedId : null;
         }
     }
-    return { ...observation, storedRows, storedSessionMatches, serviceErrors,
+    return { ...observation, storedRows, storedSessionMatches, serviceErrors, selectedLabel,
         ...(reviewType ? { reviewMatched: parentOps && key ? await parentFeedbackReview(parentOps, key, reviewType) : null } : {}),
         telemetry: { attempted: outcome('attempted'), storageFailed: outcome('storage_failed'), storageOk: outcome('storage_ok') } };
 }
@@ -989,7 +995,12 @@ test.describe('RWT — Share Feedback association boundaries @live', () => {
             let bEstablished = olderId !== newerId;
             for (const leg of FEEDBACK_FAULT_LEGS) {
                 const reviewType = leg === 'stored-response-lost' ? 'praise' : undefined;
-                const observation = await runFeedbackFaultLeg(page, tap, ledger, leg, olderId, owner.uid, faultLegJourneys, reviewType);
+                // J8 picker outcomes (PO directive, 3 Dec): the Praise lost-response retry is filed on Current (the newer take);
+                // every other leg and the final "Something broke" submit stay on Last (the older take).
+                const selection = j8FaultLegSelection(leg, olderId, newerId);
+                const observation = await runFeedbackFaultLeg(page, tap, ledger, leg, selection.sessionId, owner.uid, faultLegJourneys, reviewType);
+                const picked = j8PickerSelectionVerdict(selection.label, observation);
+                b.row(j8PickerRow(leg), picked.verdict, picked.detail, picked.evidence);
                 if (reviewType) recordJ8PrivateReview(b, reviewType, observation.reviewMatched);
                 writeFeedbackLegRows(b, leg, observation, ledger.legAttempts(leg));
                 if (!feedbackLegRecovered(observation)) { bEstablished = false; break; }
@@ -1015,6 +1026,8 @@ test.describe('RWT — Share Feedback association boundaries @live', () => {
                     receipt: legReceipt(receipt, 'J8.b'), admin: (parentOps ? parentReportReader(parentOps) : admin) as never, userId: owner.uid, reportId: storedB.id, currentSessionId: newerId,
                     reportedSessionId: olderId, acknowledgementVisible: storedB.acknowledged,
                     exchanges: generations.exchanges, observedEvents: tap.events, configuredModel: coachingContract.model, product: 'open_mic',
+                    // Exact receipt join: the readback must find THIS stored report's trace in J8.b's received storage outcome.
+                    bindFeedbackTrace: true,
                 });
                 writeOlderTakeBindingRow(b, storedB, olderRequests, newerRequests);
             }

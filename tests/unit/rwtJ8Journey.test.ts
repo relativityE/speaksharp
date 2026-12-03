@@ -13,7 +13,9 @@ import {
     J8_REVIEW_FEEDBACK, j8ReviewFeedbackType, matchesJ8ReviewFeedback, J8_ADMISSION_ENV, J8_LEGACY_REFUSAL, j8AdmissionPresent, J8_FENCE_CASE, J8_FENCE_KEY_CAP, J8_KEY_CAPS, J8_SUITE, J8WriteGate, TAKE_PROJECTION_FIELDS, j8ParentPreflight, j8RunnerAdmission, J8_CONSENT_MODE, j8BackendApiKey, j8OwnerChoiceClient, j8OwnerToken, legReadback,
     legReceipt, legSink, mergeLegReadback, readTakeDigests, takeDigest, takesReadComplete, takesUnchangedVerdict, writerDrainedVerdict,
     j8bFinalSentFeedbackVerdict, j8cSessionChoices, legStartPressVerdict, startPressSnapshot, type J8Leg, type StartPressCounts,
+    J8_PICKER_ROWS, j8FaultLegSelection, j8PickerRow, j8PickerSelectionVerdict,
 } from '../live/helpers/rwtJ8Journey';
+import { FEEDBACK_FAULT_LEGS, FEEDBACK_LEG_ROWS } from '../live/helpers/feedbackAttemptLedger';
 import type { ReadbackActionBinding } from '../live/helpers/rwtAcceptance';
 import { RwtReceipt, receiptContentLeaks, telemetryClassRows } from '../live/helpers/rwtJourney';
 import type { ReadbackPlan } from '../live/helpers/rwtOracles';
@@ -752,4 +754,74 @@ it('verifies all four synthetic review messages and fails closed on invalid type
         expect(matchesJ8ReviewFeedback([{ ...row, metadata: { ...row.metadata, feedback_severity: 'minor' } }], type)).toBe(false);
     }
     for (const value of ['constructor', 'new-type', null]) expect(j8ReviewFeedbackType(value)).toBe(false);
+});
+
+/**
+ * J8 picker outcomes (PO directive, 3 Dec): the existing J8.b legs now cover BOTH picker labels. The Praise lost-response
+ * retry is filed on Current (the newer take); every other leg stays on Last (the older take). Same submissions, same caps.
+ */
+describe('J8.b picker outcomes', () => {
+    const OLDER = 'older-take'; const NEWER = 'newer-take';
+    const ok = { selectedLabel: 'Current session', sessionKept: true, storedRows: 1, storedSessionMatches: true };
+
+    it('only the Praise lost-response retry uses Current; the other legs use Last, so both labels are exercised', () => {
+        expect(FEEDBACK_FAULT_LEGS.map((leg) => j8FaultLegSelection(leg, OLDER, NEWER))).toEqual([
+            { sessionId: OLDER, label: 'Last session' },
+            { sessionId: OLDER, label: 'Last session' },
+            { sessionId: NEWER, label: 'Current session' },
+        ]);
+    });
+
+    it('each leg has its own literal picker row, named like the leg\'s other rows and distinct from them', () => {
+        for (const leg of FEEDBACK_FAULT_LEGS) {
+            expect(j8PickerRow(leg)).toBe(J8_PICKER_ROWS[leg]);
+            const prefix = FEEDBACK_LEG_ROWS[leg].fault.replace(/: fault exercised$/, ': ');
+            expect(j8PickerRow(leg).startsWith(prefix)).toBe(true);
+            expect(Object.values(FEEDBACK_LEG_ROWS[leg])).not.toContain(j8PickerRow(leg));
+        }
+        expect(new Set(FEEDBACK_FAULT_LEGS.map(j8PickerRow)).size).toBe(FEEDBACK_FAULT_LEGS.length);
+    });
+
+    it('GREEN: the expected label, kept through the Retry, one stored row for that take → PASS', () => {
+        expect(j8PickerSelectionVerdict('Current session', ok).verdict).toBe('PASS');
+        expect(j8PickerSelectionVerdict('Last session', { ...ok, selectedLabel: ' Last session ' }).verdict).toBe('PASS');
+    });
+
+    it.each([
+        ['the other label was chosen', { selectedLabel: 'Last session' }],
+        ['an unknown option was chosen', { selectedLabel: 'No session' }],
+        ['the selection changed after the failed send', { sessionKept: false }],
+        ['no report was stored', { storedRows: 0 }],
+        ['two reports were stored under the leg key', { storedRows: 2 }],
+        ['the stored report is linked to the other take', { storedSessionMatches: false }],
+    ])('FAIL: %s', (_l, over) => {
+        expect(j8PickerSelectionVerdict('Current session', { ...ok, ...over }).verdict).toBe('FAIL');
+    });
+
+    it.each([
+        ['the chosen label was unread', { selectedLabel: null }],
+        ['whether the selection was kept is unknown', { sessionKept: null }],
+        ['the stored rows were unread', { storedRows: null }],
+        ['the stored report\'s take was unread', { storedSessionMatches: null }],
+    ])('HOLD, never PASS: %s', (_l, over) => {
+        expect(j8PickerSelectionVerdict('Current session', { ...ok, ...over }).verdict).toBe('HOLD');
+    });
+
+    it('the verdict is content-free: no session id, label text only as the closed expected value', () => {
+        const text = JSON.stringify(j8PickerSelectionVerdict('Current session', ok).evidence);
+        for (const raw of [OLDER, NEWER]) expect(text).not.toContain(raw);
+    });
+
+    it('the labels are the dialog\'s own (newest first: Current, then Last)', () => {
+        const dialog = readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../frontend/src/components/IssueReportDialog.tsx'), 'utf8');
+        expect(dialog).toContain("label: i === 0 ? 'Current session' : 'Last session'");
+    });
+
+    it('the spec writes the picker row for every J8.b leg and keeps the final submit and J8.c unchanged (drift guard)', () => {
+        const spec = readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../live/rwt-feedback-association-boundaries.live.spec.ts'), 'utf8');
+        expect(spec).toContain('const selection = j8FaultLegSelection(leg, olderId, newerId);');
+        expect(spec).toContain('b.row(j8PickerRow(leg), picked.verdict, picked.detail, picked.evidence);');
+        expect(spec).toContain("toHaveText('Last session')");
+        expect(spec).toContain('bindFeedbackTrace: true');
+    });
 });

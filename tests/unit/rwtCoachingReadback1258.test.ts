@@ -98,6 +98,80 @@ describe('#1258 H1 received coaching-diagnostic chain', () => {
     });
 });
 
+/**
+ * J8 receipt proof (PO directive, 3 Dec): the stored report's `feedback_trace_ref`, read by id through the parent operation,
+ * is carried only as a digest. The received `feedback_submit` for the SAME anchor journey must carry exactly that trace; a
+ * missing, wrong, duplicated or other-journey receipt can never PASS.
+ */
+describe('J8: the received feedback outcome is matched to the stored report by its trace digest', () => {
+    const TRACE = sha('speaksharp:feedback-trace:v1:11111111-1111-4111-8111-111111111111');
+    const OTHER_TRACE = sha('speaksharp:feedback-trace:v1:22222222-2222-4222-8222-222222222222');
+    const ANCHOR = 'journey-j8b';
+    const E1 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const E2 = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const traced: CoachingDiagnosticExpectation = { ...expected, feedbackTraceSha256: sha(TRACE) };
+    const fb = (over: Partial<ReceivedCoachingRow> = {}) => feedback({ journeyId: ANCHOR, feedbackTraceRef: TRACE, uuid: E1, ...over });
+    const judgeT = (rows: ReceivedCoachingRow[], anchor: string | undefined = ANCHOR) => evaluateCoachingDiagnosticReceipt(rows, traced, RELEASE, sha, anchor);
+
+    it('GREEN: the anchor journey\'s one stored outcome carries the stored report\'s trace and the diagnostic link → PASS', () => {
+        expect(judgeT([diag(), fb()])).toMatchObject({ verdict: 'PASS', reasons: [] });
+        // The same event delivered twice (one uuid) is one receipt, not a duplicate.
+        expect(judgeT([diag(), fb(), fb()]).verdict).toBe('PASS');
+    });
+
+    it('a stored outcome from ANOTHER journey (an earlier leg on another take) is not this receipt and is never compared', () => {
+        expect(judgeT([diag(), fb(), fb({ journeyId: 'journey-fault-leg', feedbackTraceRef: OTHER_TRACE, uuid: E2, coachingDiagnosticId: OTHER_REQ })]).verdict).toBe('PASS');
+    });
+
+    it.each([
+        ['no stored outcome received at all', [diag()], ANCHOR],
+        ['only another journey\'s stored outcome', [diag(), fb({ journeyId: 'journey-other' })], ANCHOR],
+        ['a stored outcome with no journey', [diag(), fb({ journeyId: undefined })], ANCHOR],
+        ['no anchor journey was named', [diag(), fb()], undefined],
+        ['an empty anchor journey', [diag(), fb()], ''],
+        ['an outcome that is not storage_ok', [diag(), fb({ outcome: 'storage_failed' })], ANCHOR],
+    ])('NOT RECEIVED is HOLD, never PASS: %s', (_l, rows, anchor) => {
+        // Called directly: the explicit `undefined` anchor must reach the evaluator (no helper default).
+        expect(evaluateCoachingDiagnosticReceipt(rows as ReceivedCoachingRow[], traced, RELEASE, sha, anchor as string | undefined))
+            .toMatchObject({ verdict: 'HOLD', reasons: ['report_trace_not_received'] });
+    });
+
+    it.each([
+        ['the received outcome carries no trace', [diag(), fb({ feedbackTraceRef: null })], 'report_trace_missing'],
+        ['an empty trace', [diag(), fb({ feedbackTraceRef: '' })], 'report_trace_missing'],
+        ['one of two anchor outcomes carries no trace', [diag(), fb(), fb({ uuid: E2, feedbackTraceRef: null })], 'report_trace_missing'],
+        ['the received trace is another report\'s', [diag(), fb({ feedbackTraceRef: OTHER_TRACE })], 'report_trace_mismatch'],
+        ['the raw trace digest itself, not the stored trace', [diag(), fb({ feedbackTraceRef: sha(TRACE) })], 'report_trace_mismatch'],
+        ['one matching and one wrong trace', [diag(), fb(), fb({ uuid: E2, feedbackTraceRef: OTHER_TRACE })], 'report_trace_mismatch'],
+        ['two distinct stored outcomes for the same trace', [diag(), fb(), fb({ uuid: E2 })], 'report_trace_duplicate'],
+        ['the matched outcome links another request', [diag(), fb({ coachingDiagnosticId: OTHER_REQ })], 'report_link_mismatch'],
+        ['the matched outcome carries no diagnostic link', [diag(), fb({ coachingDiagnosticId: null })], 'report_link_missing'],
+    ])('WRONG MATCH is FAIL: %s', (_l, rows, reason) => {
+        const out = judgeT(rows as ReceivedCoachingRow[]);
+        expect(out.verdict).toBe('FAIL');
+        expect(out.reasons).toContain(reason);
+    });
+
+    it('without a trace expectation the existing behaviour is unchanged (every journey, feedback_not_received)', () => {
+        expect(evaluateCoachingDiagnosticReceipt([diag(), feedback()], expected, RELEASE, sha, ANCHOR).verdict).toBe('PASS');
+        expect(evaluateCoachingDiagnosticReceipt([diag()], expected, RELEASE, sha, ANCHOR).reasons).toEqual(['feedback_not_received']);
+    });
+
+    it('the output carries digests and closed codes only — never the trace, a journey or an event id', () => {
+        const text = JSON.stringify(judgeT([diag(), fb(), fb({ uuid: E2, feedbackTraceRef: OTHER_TRACE })]));
+        for (const raw of [TRACE, OTHER_TRACE, ANCHOR, E1, E2, REQ]) expect(text).not.toContain(raw);
+    });
+
+    it('the expectation accepts only a sha-256 trace digest and no other extra field', () => {
+        expect(validExpectation(traced)).toBe(true);
+        expect(validExpectation({ ...expected, feedbackTraceSha256: TRACE.toUpperCase() })).toBe(false);
+        expect(validExpectation({ ...expected, feedbackTraceSha256: 'not-a-digest' })).toBe(false);
+        expect(validExpectation({ ...expected, feedbackTraceSha256: 42 })).toBe(false);
+        expect(validExpectation({ ...traced, feedbackTraceRef: TRACE })).toBe(false);
+        expect(validExpectation({ ...expected, journeyId: ANCHOR })).toBe(false);
+    });
+});
+
 // ── Finalization: the received verdict settles ONLY an eligible feedback diagnostic chain row ─────────────────────
 const SUITE = 'open-mic-first-session';
 const J = 'journey-rec';
@@ -238,6 +312,23 @@ describe('J8: the J8.b-scoped feedback diagnostic chain is the one the received 
         const out = j8Finalize(chain({ step: J8_CHAIN }), bound('PASS', [], { expected: { ...expected, requestSha256: sha(OTHER_REQ) } }));
         expect(out.status).toBe('binding_error');
         expect(out.finalAcceptance).not.toBe('PASS');
+    });
+    it('a trace-bound J8.b row settles only from a result bound to the SAME trace digest', () => {
+        const T = sha('speaksharp:feedback-trace:v1:stored-report');
+        const tracedRow = chain({ step: J8_CHAIN, evidence: { reasons: 'telemetry_not_received', echoMismatches: 0, ...binding, expectedFeedbackTraceSha256: sha(T) } });
+        expect(j8Finalize(tracedRow, bound('PASS', [], { expected: { ...expected, feedbackTraceSha256: sha(T) } })).chain).toMatchObject({ verdict: 'PASS', evidence: { settledByReadback: true } });
+        for (const result of [
+            bound('PASS', []), // the result dropped the trace
+            bound('PASS', [], { expected: { ...expected, feedbackTraceSha256: sha('another-trace') } }),
+            bound('PASS', [], { expected: { ...expected, feedbackTraceSha256: 7 } }),
+        ]) {
+            const out = j8Finalize(tracedRow, result);
+            expect(out.status).toBe('binding_error');
+            expect(out.finalAcceptance).not.toBe('PASS');
+        }
+        // A trace the row never carried cannot be added by the result.
+        const out = j8Finalize(chain({ step: J8_CHAIN }), bound('PASS', [], { expected: { ...expected, feedbackTraceSha256: sha(T) } }));
+        expect(out.status).toBe('binding_error');
     });
     it('rc-gates reads the expectation from the J8.b row too (the same names finalization settles)', () => {
         const yml = readFileSync(path.resolve(__dirname, '../../.github/workflows/rc-gates.yml'), 'utf8');

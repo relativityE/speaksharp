@@ -517,6 +517,7 @@ export const EVENT_SCHEMAS = Object.freeze({
             'network', 'timeout', 'server_error', 'unknown']),
         elapsed_ms: { kind: 'int', min: 0, max: 600_000 } as FieldRule,
         submit_seq: { kind: 'int', min: 1, max: 100 } as FieldRule,
+        feedback_trace_ref: { kind: 'sha256' } as FieldRule,
         coaching_diagnostic_id: uuid,
     },
 

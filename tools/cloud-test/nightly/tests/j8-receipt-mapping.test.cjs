@@ -338,11 +338,26 @@ describe('J8 receipt mapping', () => {
         expect(thrown(() => mapJ8Receipt({ suite: J8_SUITE, rows: [] }))).toBe('the J8 receipt has no rows');
         expect(thrown(() => mapJ8Receipt({ suite: J8_SUITE, rows: [{ step: 'x' }] }))).toBe('the J8 receipt has a malformed row');
     });
+    it('J8 picker outcomes and the receipt join: a wrong picker or a refused trace match fails its own rows, never PASS', () => {
+        const r = passingReceipt();
+        // The Praise lost-response leg filed on the wrong take fails the leg's retry-form rows (Current is proven here).
+        const praise = map(withVerdict(r, 'J8.b: feedback leg stored response lost: picker selection', 'FAIL'));
+        expect(rowOf(praise, 'J8.b', 'AHT-07:feedback-response-lost-form-retry').result).toBe('FAIL');
+        expect(rowOf(praise, 'J8.b', 'AHT-07:feedback-failure-retry-form').result).toBe('FAIL');
+        expect(rowOf(praise, 'J8.b', 'AHT-07:feedback-transport-form-retry').result).toBe('PASS');
+        // A Last-take leg's picker HOLD holds only that leg's rows.
+        const lost = map(withVerdict(r, 'J8.b: feedback leg request lost: picker selection', 'HOLD'));
+        expect(rowOf(lost, 'J8.b', 'AHT-07:feedback-transport-form-retry').result).toBe('HOLD');
+        expect(rowOf(lost, 'J8.b', 'AHT-07:feedback-rejection-form-retry').result).toBe('PASS');
+        // The settled chain (the received trace match) is part of the received-feedback proof: FAIL fails it, HOLD holds it.
+        expect(rowOf(map(withVerdict(r, 'J8.b: feedback diagnostic chain', 'FAIL')), 'J8.b', 'AHT-07:received-feedback-proof').result).toBe('FAIL');
+        expect(rowOf(map(withVerdict(r, 'J8.b: feedback diagnostic chain', 'HOLD')), 'J8.b', 'AHT-07:received-feedback-proof').result).toBe('HOLD');
+    });
     it('every receipt step it reads is a step the J8 spec or its helpers actually write (drift guard)', () => {
         const live = path.resolve(__dirname, '..', '..', '..', '..', 'tests', 'live');
         const sources = ['rwt-feedback-association-boundaries.live.spec.ts', 'helpers/feedbackDiagnosticRef.ts', 'helpers/feedbackAttemptLedger.ts',
             'helpers/rwtHarnessParity.ts', 'helpers/coachingFeedbackAdapter.ts', 'helpers/rwtCoachingCollector.ts', 'helpers/feedbackFence.ts',
-            'helpers/rwtAcceptance.ts'].map((f) => fs.readFileSync(path.join(live, f), 'utf8')).join('\n');
+            'helpers/rwtAcceptance.ts', 'helpers/rwtJ8Journey.ts'].map((f) => fs.readFileSync(path.join(live, f), 'utf8')).join('\n');
         const missing = new Set();
         for (const leg of LEGS) for (const sources_ of Object.values(J8_RECEIPT_MAP[leg])) for (const s of sources_) {
             // A fault-leg row is written from FEEDBACK_LEG_ROWS as one literal; every other step is a literal row name. The readback
