@@ -1,8 +1,6 @@
 /**
  * Shared page steps for the disposable-stack smokes (J1.d, J1.e, J1.f): a person's own actions through the app, never a URL in
  * place of a link the person would click. The app origin comes from the stack script's env (loopback only, checked by each spec).
- *
- * CI note: touching this file makes the disposable-stack smoke job required for the pull request.
  */
 import type { Page } from '@playwright/test';
 import { waitForAppVisibleReady } from '../e2e/helpers';
