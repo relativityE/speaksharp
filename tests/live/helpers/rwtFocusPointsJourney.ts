@@ -1091,9 +1091,13 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
             const sameTargetSet = await readFocusSet(persistedId);
             const repeatFrom = tap.events.length;
             let saveTakeEnd = -1;
+            // Hosted run 46964120028 (Sam's preflight): the Practice-again take plays the repeat recording, so it is bound to that
+            // recording's pinned name and hash, never to the first take's.
             coachingCapture = createCoachingTakeCapture({
                 page, admin: admin as never, tap: generations,
                 fixture: { key: fixture.key, kind: fixture.entry.kind, sha256: fixture.entry.sha256 },
+                ...(repeatFixture ? { repeat: { firstSessionId: persistedId,
+                    fixture: { key: repeatFixture.key, kind: repeatFixture.entry.kind, sha256: repeatFixture.entry.sha256 } } } : {}),
                 suiteId: suite, product: 'focus_points', userId: owner.uid,
             });
             // Read the actual rendered A review BEFORE B can expire its saved inputs. The main journey stays put.
@@ -1214,6 +1218,7 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
             await coachingPromptBindingRow({
                 receipt, page, admin: admin as never, exchanges: generations.exchanges,
                 fixture: { key: fixture.key, kind: fixture.entry.kind, sha256: fixture.entry.sha256 },
+                ...(repeatFixture ? { repeatFixture: { key: repeatFixture.key, kind: repeatFixture.entry.kind, sha256: repeatFixture.entry.sha256 } } : {}),
                 suiteId: suite, product: 'focus_points', userId: owner.uid, firstSessionId: persistedId, repeatSessionId,
                 firstRendered: null, releaseSha: expectedReleaseSha(), outputDirs: [testInfo.outputDir, testInfo.project.outputDir],
                 captured: coachingCapture ?? undefined,

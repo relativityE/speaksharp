@@ -156,14 +156,22 @@ export async function injectAlignedFixtureAudio(
 
     // J3.b Practice-again take: replace the decoded fixture between takes (cue-loop only, never while a take plays). The
     // next armed take then plays the new recording from position 0 through the same capture stream.
+    // Hosted run 46964120028: the Practice-again take opens Analytics as a new document, so this script starts again with no
+    // AudioContext and no capture yet, and the swap runs before the Start that acquires the mic. The swap therefore creates
+    // the context itself (a context made before a gesture starts suspended; decoding works there and getUserMedia resumes
+    // it), and the first capture on this document then plays the swapped recording, never the page's default fixture.
     w.__ss_swapFixtureAudio__ = async (url: string) => {
       if (!cueLoop) throw new Error('Fixture swap needs the cue-loop playback');
-      if (!ctx || phase === 'playing' || phase === 'disposed') throw new Error('Fixture swap needs a captured, idle fixture');
+      if (phase === 'playing' || phase === 'disposed') throw new Error('Fixture swap needs an idle fixture');
+      const swapGeneration = generation;
+      ctx = ctx ?? new AudioCtx();
       const bytes = await (await fetch(url, { cache: 'no-store' })).arrayBuffer();
       const buffer = await ctx.decodeAudioData(bytes);
       // phase can change while the decode awaits; re-read it (TS narrows it from the check above).
       const after = phase as FixturePlaybackState['phase'];
       if (after === 'playing' || after === 'disposed') throw new Error('Fixture take started during the swap');
+      // A reset or a capture that changed the take while the decode awaited makes this swap obsolete.
+      if (generation !== swapGeneration) throw new Error('Fixture capture changed during the swap');
       stopSources();
       decoded = buffer;
       generation += 1;
