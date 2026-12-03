@@ -5,7 +5,7 @@ import { IssueReportDialog } from '../IssueReportDialog';
 import { issueReportService } from '@/services/issueReportService';
 import { toast } from '@/lib/toast';
 import { clearLoginSessions, recordSavedSession, setCurrentLogin, LOGIN_SESSION_LOG_KEY } from '@/services/loginSessionLog';
-import { FEEDBACK_DRAFT_KEY } from '@/services/feedbackDraft';
+import { FEEDBACK_DRAFT_KEY, writeFeedbackDraft } from '@/services/feedbackDraft';
 import { rememberCoachingDiagnostic } from '@/services/coachingDiagnosticLink';
 
 const emitted: Array<{ event: string; props: Record<string, unknown> }> = [];
@@ -67,13 +67,14 @@ describe('#1404 Share feedback redesign', () => {
   });
 
   it('submits a content-safe report with derived legacy fields and an idempotency key', async () => {
-    // The report references the session saved in THIS login (preselected as "Current session (1)").
+    // The report references the session saved in THIS login (explicitly selected as "Current session").
     setCurrentLogin('u1', 1000);
     recordSavedSession('u1', 1000, { key: UUID, product: 'open_mic', savedAt: Date.now() });
     const user = await open(`/analytics/${UUID}`);
     await user.click(screen.getByTestId('feedback-type-broke'));
     await user.click(screen.getByTestId('feedback-severity-slowed'));
     await user.type(screen.getByTestId('issue-report-description'), 'The chart went blank. I expected the saved session.');
+    await user.selectOptions(screen.getByTestId('feedback-session-select'), UUID);
     await user.click(screen.getByTestId('issue-report-submit'));
     await waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
     const value = submit.mock.calls[0][0];
@@ -105,6 +106,7 @@ describe('#1404 Share feedback redesign', () => {
     const user = await open('/session');
     await user.click(screen.getByTestId('feedback-type-broke'));
     await user.type(screen.getByTestId('issue-report-description'), 'Coaching did not load.');
+    await user.selectOptions(screen.getByTestId('feedback-session-select'), UUID);
     await user.click(screen.getByTestId('issue-report-submit'));
     await waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
     expect(submit.mock.calls[0][0].metadata.coaching_diagnostic_ref).toBe(diagnosticId);
@@ -135,6 +137,7 @@ describe('#1404 Share feedback redesign', () => {
     const user = await open('/session');
     await user.click(screen.getByTestId('feedback-type-broke'));
     await user.type(screen.getByTestId('issue-report-description'), 'The coaching card failed.');
+    await user.selectOptions(screen.getByTestId('feedback-session-select'), UUID);
     await user.click(screen.getByTestId('issue-report-submit'));
     await waitFor(() => expect(screen.getByText('That didn’t go through. Try again?')).toBeInTheDocument());
     expect(submit.mock.calls[0][0].metadata.coaching_diagnostic_ref).toBe(diagnosticId);
@@ -616,7 +619,7 @@ describe('#1404 Share feedback redesign', () => {
 /**
  * FEEDBACK_SESSION_SELECTOR_SPEC (Designer; #1541, pre-RWT) — acceptance checks S-1…S-16, as the dialog renders them.
  * Sessions come from `loginSessionLog` (this login only); the select's values are the opaque saved-session keys; the footer
- * names "Session N"; No session submits null. S-8 (server ownership) is proven against real Postgres in
+ * names the selected slot; No session submits null. S-8 (server ownership) is proven against real Postgres in
  * tests/db/report-session-ownership.behavioral.test.js (migration 20260721130000, unchanged). S-10/S-11 are in
  * services/__tests__/loginSessionLog.test.ts.
  */
@@ -626,8 +629,6 @@ describe('Share feedback — which session is this about? (spec S-1…S-16)', ()
   const C = '33333333-3333-4333-8333-333333333333';
   const LOGIN = 1_700_000_000_000;
   const t = (h: number, m: number) => new Date(2026, 8, 28, h, m).getTime();
-  const time = (at: number) => new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' })
-    .format(new Date(at)).replace(/\b(AM|PM)\b/, (x) => x.toLowerCase());
   const saveThree = () => {
     setCurrentLogin('u1', LOGIN);
     recordSavedSession('u1', LOGIN, { key: A, product: 'open_mic', savedAt: t(13, 52) });
@@ -650,19 +651,15 @@ describe('Share feedback — which session is this about? (spec S-1…S-16)', ()
     emitted.length = 0;
   });
 
-  it('S-1/S-2: three saves → newest first, a disabled separator, No session last; Current session (3) preselected', async () => {
+  it('S-1/S-2: three saves → No session selected, then Current session and Last session only', async () => {
     saveThree();
     await open();
-    expect(optionTexts()).toEqual([
-      `Current session (3) · Open Mic · ${time(t(14, 41))}`,
-      `Session 2 · Focus Points · ${time(t(14, 18))}`,
-      `Session 1 · Open Mic · ${time(t(13, 52))}`,
-      '──────────',
-      'No session',
+    expect(optionTexts()).toEqual(['No session', 'Current session', 'Last session']);
+    expect(Array.from(select().options).map((o) => [o.value, o.disabled])).toEqual([
+      ['__none', false], [C, false], [B, false],
     ]);
-    expect(select().options[3].disabled).toBe(true);
-    expect(select()).toHaveValue(C);
-    expect(footer()).toContain('linked to Session 3');
+    expect(select()).toHaveValue('__none');
+    expect(footer()).not.toContain('linked to');
   });
 
   it('S-3: no saves this login → No session preselected, helper shown and linked, select enabled', async () => {
@@ -688,7 +685,7 @@ describe('Share feedback — which session is this about? (spec S-1…S-16)', ()
     saveThree();
     const user = await open();
     await user.selectOptions(select(), B);
-    expect(footer()).toContain('linked to Session 2');
+    expect(footer()).toContain('linked to Last session');
     await user.selectOptions(select(), '__none');
     expect(footer()).not.toContain('linked to');
   });
@@ -697,7 +694,7 @@ describe('Share feedback — which session is this about? (spec S-1…S-16)', ()
     saveThree();
     const user = await open();
     await fill(user);
-    for (const value of [C, B, A, '__none']) {
+    for (const value of [C, B, '__none']) {
       await user.selectOptions(select(), value);
       expect(screen.getByTestId('issue-report-submit')).toBeEnabled();
     }
@@ -707,10 +704,10 @@ describe('Share feedback — which session is this about? (spec S-1…S-16)', ()
     saveThree();
     const user = await open();
     await fill(user);
-    await user.selectOptions(select(), A);
+    await user.selectOptions(select(), B);
     await user.click(screen.getByTestId('issue-report-submit'));
     await waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
-    expect(submit.mock.calls[0][0].sessionId).toBe(A);
+    expect(submit.mock.calls[0][0].sessionId).toBe(B);
   });
 
   it('S-7: an explicit No session submits null', async () => {
@@ -729,7 +726,8 @@ describe('Share feedback — which session is this about? (spec S-1…S-16)', ()
     setCurrentLogin('u1', LOGIN + 60_000);               // the next sign-in
     recordSavedSession('u1', LOGIN + 60_000, { key: A, product: 'focus_points', savedAt: t(15, 0) });
     await open();
-    expect(optionTexts()).toEqual([`Current session (1) · Focus Points · ${time(t(15, 0))}`, '──────────', 'No session']);
+    expect(optionTexts()).toEqual(['No session', 'Current session']);
+    expect(select()).toHaveValue('__none');
     expect(sessionStorage.getItem(LOGIN_SESSION_LOG_KEY)).toContain('"n":1');
   });
 
@@ -755,21 +753,37 @@ describe('Share feedback — which session is this about? (spec S-1…S-16)', ()
     expect(submit.mock.calls[1][0].sessionId).toBe(B);
   });
 
-  it('S-14: opened on /analytics/<id> of a session in this login → that entry is preselected', async () => {
+  it('S-14: a listed session in the route still does not preselect it', async () => {
     saveThree();
     await open(`/analytics/${B}`);
-    expect(select()).toHaveValue(B);
-    expect(footer()).toContain('linked to Session 2');
+    expect(select()).toHaveValue('__none');
+    expect(footer()).not.toContain('linked to');
   });
 
-  it('§4.1: opened on /analytics/<id> of a session NOT in this login → newest preselected; the viewed id is never sent', async () => {
+  it('an unlisted Analytics session never silently links to a newer take', async () => {
     saveThree();
     const user = await open(`/analytics/${UUID}`);
-    expect(select()).toHaveValue(C);
+    expect(select()).toHaveValue('__none');
     await fill(user);
     await user.click(screen.getByTestId('issue-report-submit'));
     await waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
-    expect(submit.mock.calls[0][0].sessionId).toBe(C);
+    expect(submit.mock.calls[0][0].sessionId).toBeNull();
+  });
+
+  it('drops a restored draft association when its recording is no longer one of the two choices', async () => {
+    saveThree();
+    writeFeedbackDraft({
+      ownerId: 'u1', type: 'idea', body: 'A restored draft.', severity: null,
+      idempotencyKey: UUID, sessionTouched: true, sessionKey: A, savedAt: Date.now(),
+    });
+    const user = await open();
+    expect(select()).toHaveValue('__none');
+    expect(screen.getByTestId('issue-report-description')).toHaveValue('A restored draft.');
+    expect(screen.getByTestId('issue-report-submit')).toBeEnabled();
+    await user.click(screen.getByTestId('issue-report-submit'));
+    await waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
+    expect(submit.mock.calls[0][0]).toMatchObject({ sessionId: null });
+    expect(submit.mock.calls[0][0].idempotencyKey).not.toBe(UUID);
   });
 
   it('S-15: keyboard only — reach, change and submit; the accessible name includes "Optional"', async () => {
@@ -796,16 +810,17 @@ describe('Share feedback — which session is this about? (spec S-1…S-16)', ()
     saveThree();
     const user = await open();
     await fill(user);
+    await user.selectOptions(select(), C);
     await user.selectOptions(select(), '__none');
-    await user.selectOptions(select(), A);
+    await user.selectOptions(select(), B);
     await user.click(screen.getByTestId('issue-report-submit'));
     await waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
     const fields = emitted.filter((e) => e.event === 'feedback_field' && e.props.field === 'session').map((e) => e.props.transition);
-    expect(fields).toEqual(['cleared', 'entered']);
+    expect(fields).toEqual(['entered', 'cleared', 'entered']);
     const ok = emitted.filter((e) => e.event === 'feedback_submit' && e.props.outcome === 'storage_ok');
     expect(ok[ok.length - 1]?.props.has_session).toBe(true);
     const all = JSON.stringify(emitted);
-    for (const leak of [A, B, C, 'Current session', 'Session 1', 'Session 2']) expect(all).not.toContain(leak);
+    for (const leak of [A, B, C, 'Current session', 'Last session']) expect(all).not.toContain(leak);
   });
 
   it('while sending, the select is disabled along with Send', async () => {
