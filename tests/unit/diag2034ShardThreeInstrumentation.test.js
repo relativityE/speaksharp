@@ -19,6 +19,8 @@ const jsonl = (file) => fs.readFileSync(file, 'utf8').trim().split('\n').filter(
 // Runs a tiny suite in a child Vitest (async: this worker's event loop is never blocked) with the diagnostics active.
 async function runFixtureSuite(fixtures) {
   // Inside the repository (Vite serves only files under root) but in the git-ignored, never-collected test-support/.
+  // A fresh checkout (CI) has no test-support/ yet, so create it first.
+  fs.mkdirSync(path.join(root, 'test-support'), { recursive: true });
   const dir = fs.mkdtempSync(path.join(root, 'test-support', 'diag2034-'));
   const diagDir = path.join(dir, 'out');
   try {
@@ -86,5 +88,12 @@ test('assertions pass but an error escapes', async () => {
     assert.match(read('frontend/vitest.config.mjs'), /\.\.\.\(process\.env\.VITEST_DIAG_DIR \? \[path\.resolve\(__dirname, '\.\.\/scripts\/diagnostics\/vitest-worker-diagnostics\.mjs'\)\] : \[\]\)/);
     assert.match(read('frontend/vitest.config.mjs'), /testTimeout: 30000,\n\s+hookTimeout: 10000,\n\s+teardownTimeout: 15000,/);
     assert.match(read('scripts/test-audit.sh'), /\$\{VITEST_DIAG_DIR:\+--reporter=\.\/scripts\/diagnostics\/vitest-main-diagnostics\.mjs\}/);
+  });
+
+  test('fix: testExecutionEvidence hands the event loop a full turn after every test', () => {
+    // On CI its synchronous tests ran ~37 s (run 47127386865) without the worker reading an onTaskUpdate reply;
+    // the failing run's file took 88 s. Removing this yield brings back the 60 s RPC timeout risk.
+    assert.match(read('tests/unit/testExecutionEvidence.test.js'),
+      /\nframework\.afterEach\(\(\)=>new Promise\(resolve=>setImmediate\(\(\)=>setImmediate\(resolve\)\)\)\);\n/);
   });
 });
