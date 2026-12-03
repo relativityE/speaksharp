@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { ownBrowserInstance } from '../SingleBrowserInstance';
+import { ownBrowserInstance } from '@/services/browserInstance';
 
 function atomicLocks() {
     const held = new Set<string>();
