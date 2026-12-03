@@ -63,10 +63,11 @@ Requirements:
 
 - **Open Mic is primary.** A user can begin an unscripted practice without preparing an objective.
 - **Focus Points is optional guidance.** A user may prepare a brief and review point coverage, but Focus Points state must never leak into a later Open Mic take.
-  - **How a point is judged.** During recording the live rail uses keyword detection. After Stop, a user who has opted in to the
-    **meaning check** (#1995) gets a meaning-based verdict from a model that runs on their device; the transcript never leaves the
-    device for it. The model downloads once, only after the user's explicit opt-in, and is used only when already loaded and
-    answering within its time limit; otherwise the keyword verdict stands. Each point is detected (green), partly detected
+  - **How a point is judged.** During recording the live rail uses keyword detection. After Stop, the **meaning check** (#1995) gives a
+    meaning-based verdict from a model that runs on the user's device; the transcript never leaves the device for it. It is on by
+    default with no separate opt-in: opening Focus Points loads the model from the device cache or downloads it once (about 96 MB),
+    with visible progress. It is used only when already loaded and answering within its time limit; otherwise the keyword verdict
+    stands. Each point is detected (green), partly detected
     (yellow) or not detected; partial is saved and reopens as partial. Production control: `VITE_FOCUS_MEANING_MATCHER_ENABLED`
     (see `OPERATIONS_AND_SECURITY.md`).
 - Every successfully finalized recording persists the user-owned evidence required for review and comparable Progress.

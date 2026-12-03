@@ -77,6 +77,8 @@ export class MeaningMatcher {
     private readonly pending = new Map<number, Pending>();
     private nextId = 1;
     private loading: Promise<void> | null = null;
+    /** Identifies the load `loading` belongs to, so a load that settles synchronously never leaves a stale promise behind. */
+    private loadingToken: object | null = null;
     private readonly deps: Required<Omit<MeaningMatcherDeps, 'store'>> & { store: Store | null | undefined };
 
     constructor(deps: MeaningMatcherDeps = {}) {
@@ -140,6 +142,11 @@ export class MeaningMatcher {
     private load(mode: MeaningLoadMode): Promise<void> {
         const fromCache = mode === 'cache-only';
         this.setStatus({ kind: 'downloading', pct: 0, fromCache });
+        // Review of #2010: if creating the worker throws synchronously, this whole body (finally included) runs before
+        // `run` exists. The token lets that finally clear the slot, so a later Retry starts a fresh load instead of
+        // reusing the rejected promise forever.
+        const token = {};
+        this.loadingToken = token;
         const run = (async () => {
             try {
                 const worker = this.ensureWorker();
@@ -176,10 +183,10 @@ export class MeaningMatcher {
                 logger.warn({ code, mode }, '[MeaningMatcher] model load did not complete');
                 throw err;
             } finally {
-                this.loading = null;
+                if (this.loadingToken === token) { this.loading = null; this.loadingToken = null; }
             }
         })();
-        this.loading = run;
+        if (this.loadingToken === token) this.loading = run;
         return run;
     }
 
