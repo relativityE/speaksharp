@@ -19,6 +19,11 @@ import {executionBatchIdentity} from '../../scripts/lib/nativeTestExecutionEvide
 import {PYTHON_INPUT_CONTRACTS} from '../../scripts/lib/pythonTestExecutionEvidence.mjs';
 const framework=process.env.NODE_TEST_CONTEXT?await import('node:test'):await import('vitest');
 const {test:registerTest}=framework;
+// #2034: most tests here run child processes synchronously, and Vitest does not return to the event loop between
+// synchronous tests. Until a test awaits real I/O, the worker cannot read the replies to its onTaskUpdate RPCs, each
+// of which has a fixed 60 s timer; a long run of synchronous tests on a slow runner outlasts it. Hand the event loop
+// one full turn (poll included) after every test so those replies are read. No test, timeout or gate changes.
+framework.afterEach(()=>new Promise(resolve=>setImmediate(()=>setImmediate(resolve))));
 const fixtureConsumer=registeredFixture('tests/fixtures/efficacy/service-level-evidence.adfeab34.yml');
 // A dedicated fixture phase has one explicit consumer contract. Ordinary execution still
 // registers the complete file; this is not a skipped-test waiver or a reduced global gate.
