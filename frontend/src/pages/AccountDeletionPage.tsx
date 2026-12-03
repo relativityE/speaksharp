@@ -423,6 +423,10 @@ export default function AccountDeletionPage({ completionReadiness }:
       const timer = setTimeout(() => setReadyTick(n => n + 1), Math.max(0, held.expiresAt - Date.now()));
       return () => clearTimeout(timer);
     }
+    // A held decision that is no longer valid here is dropped at once. The render that woke this effect may have read
+    // the clock just before the deadline and still shown the effect; clearing re-renders without it, so an expired
+    // offer is never left on screen while the fresh decision is asked for.
+    if (held) clearServerReady();
     if (readinessFlight.current) return undefined;
     readinessFlight.current = true;
     const ownerId = user.id, requestId = retained.requestId, generation = completionGeneration.current;
@@ -448,7 +452,7 @@ export default function AccountDeletionPage({ completionReadiness }:
       }
     })();
     return undefined;
-  }, [completionReadiness, readinessWanted, user, retained, completionTransport, serverReady, readyTick]);
+  }, [completionReadiness, readinessWanted, user, retained, completionTransport, serverReady, readyTick, clearServerReady]);
 
   return <main className="mx-auto max-w-2xl px-4 pb-24 pt-28" data-testid="account-deletion-page">
     <h1 className="text-3xl font-bold">Delete account</h1>
