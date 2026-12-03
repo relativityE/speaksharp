@@ -14,7 +14,8 @@ const intent = { deployProduction: true, eventName: 'workflow_dispatch', ref: 'r
     repository: 'relativityE/speaksharp', expectedSha: SHA, resolvedSha: SHA };
 const requiredJobs = ['build', 'edge-tests', 'unit-coverage-merge', 'health-check', 'full-evidence',
     'exact-head-review-qualification', 'merge-qualification',
-    ...[1, 2, 3, 4].flatMap((shard) => [`unit-shard-${shard}`, `e2e-shard-${shard}`])];
+    ...[1, 2, 3, 4, 5, 6, 7, 8].map((shard) => `unit-shard-${shard}`),
+    ...[1, 2, 3, 4].map((shard) => `e2e-shard-${shard}`)];
 function fixture({ main = SHA, finalMain = main, conclusion = 'success', status = 'completed',
     jobs = requiredJobs.map((name) => ({ name, status: 'completed', conclusion: 'success' })), runs } = {}) {
     let mainReads = 0;
