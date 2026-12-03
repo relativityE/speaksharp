@@ -48,6 +48,16 @@ Reviewer controls: one successful take with coaching on; one with coaching off; 
 
 **Proof to collect:** on a matching release, capture a cold install and cached return, a failed or interrupted download plus retry, and two intentionally different saved takes. Exercise Home → Progress → Analytics, change an available selection, compare the two takes, and submit a synthetic complaint. Starting with the report ID only, verify the authorized timeline and the two expected values/delta via restricted readback; confirm the aggregate health view sees the same terminal classes without exposing individual values. Verify no-data, missing-event and unmatched-destination controls. No production execution is authorized by this draft.
 
+## Independent review: first three support lookup gaps
+
+[Jack’s read-only review](https://app.slack.com/archives/C0C9RE8KNHG/p1796262664181729?thread_ts=1795462643.256589) identified three priorities. These are verification and design questions, not authorized implementation or added J3.b release gates.
+
+| Priority | What the source confirms | Smallest useful proof |
+| --- | --- | --- |
+| **1. Match one report to one trace** | [Report metadata](../frontend/src/services/issueReportService.ts#L199-L232) has no boot/journey/attempt fields. [Submit telemetry](../frontend/src/services/telemetry/feedbackTelemetry.ts#L124-L147) has a sequence scoped to a dialog opening, not a general key shared with the stored report. The optional coaching reference can narrow a coached report but does not solve the general case. | Compare two reports from one account in different tabs within a minute, including a retry. Starting with each report ID, prove the exact associated trace with no cross-match and one row per submission. Evaluate an approved opaque lookup reference; do not put raw report, session, or idempotency keys in general analytics. |
+| **2. Report a failure before a recording is saved** | [The selector](../frontend/src/components/IssueReportDialog.tsx#L209-L223) only binds saved sessions. A failed mic start or model setup can leave no take to select and no exact failed-attempt link. | Trigger failed Start with unrelated saved takes present. Verify an explicitly included, content-free diagnostic reference resolves that failed attempt; if absent or invalid, return unknown. Choosing No session must never attach a saved take implicitly. |
+| **3. Report a take saved before signing out** | The same selector only lists takes saved during the current login. A separate issue from the 24-hour coaching reference: the prior take itself may not be selectable. The existing same-login older-take control does not prove this. | Save a take, sign out and back in, then report it after saving a newer take. Verify the older owned take resolves exactly or that the limitation is disclosed clearly and stays unlinked. Never substitute the newer take or show another account’s take. |
+
 ## Reviewer workflow
 
 1. In the [private review queue](feedback-private-triage.md), open the exact report. In a restricted, read-only lookup, retrieve only its owner, selected session if present, creation time, release metadata, and its optional diagnostic reference. The standard list intentionally shows message and category, not those lookup keys. The report's release is the submitter's release; do not assume an older take began on it.
