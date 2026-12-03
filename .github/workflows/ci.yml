@@ -434,11 +434,23 @@ jobs:
           }
           JS
 
+      # #2034 diagnostic, shard 3 only and observation only: sample host CPU/memory pressure every 5 s while the
+      # shard runs, and (via VITEST_DIAG_DIR below) record worker/main event-loop stalls, onTaskUpdate RPC timing and
+      # coverage hand-off timing. Shard composition, tests, timeouts and pass/fail are unchanged.
+      - name: Start Shard-3 Host Pressure Sampler (#2034)
+        if: matrix.shard == 3
+        run: |
+          mkdir -p "$RUNNER_TEMP/diag-2034"
+          nohup bash scripts/diagnostics/host-pressure-sampler.sh "$RUNNER_TEMP/diag-2034/host.log" > /dev/null 2>&1 &
+          echo "$!" > "$RUNNER_TEMP/diag-2034/sampler.pid"
+
       - name: Run Unit Shard Execution
         env:
           # #1837: measured, not assumed. A third fork (run 43342354890) raised per-file cost by ~55% and left the
           # summed shard wall time unchanged (37:47 vs 37:18 at two forks), so the shards are CPU-bound at two.
           VITEST_MAX_FORKS: '2'
+          # #2034 diagnostic: set on shard 3 only; empty (inert) on the other shards.
+          VITEST_DIAG_DIR: ${{ matrix.shard == 3 && format('{0}/diag-2034', runner.temp) || '' }}
         run: pnpm ci:unit:shard ${{ matrix.shard }} 4
 
       - name: Rename Unit Metrics
@@ -455,6 +467,25 @@ jobs:
           name: unit-artifacts-${{ matrix.shard }}
           path: artifacts/coverage
           retention-days: ${{ github.event_name == 'push' && 30 || 7 }}
+          if-no-files-found: warn
+
+      - name: Stop Shard-3 Host Pressure Sampler (#2034)
+        if: always() && matrix.shard == 3
+        run: |
+          pid_file="$RUNNER_TEMP/diag-2034/sampler.pid"
+          if [ ! -f "$pid_file" ]; then
+            echo "::notice::#2034 sampler was not started"
+          elif ! kill "$(cat "$pid_file")" 2>/dev/null; then
+            echo "::notice::#2034 sampler had already exited"
+          fi
+
+      - name: Upload Shard-3 Diagnostics (#2034)
+        if: always() && matrix.shard == 3
+        uses: actions/upload-artifact@v6
+        with:
+          name: diagnostics-2034-shard-3
+          path: ${{ runner.temp }}/diag-2034
+          retention-days: 7
           if-no-files-found: warn
 
   # Run the unchanged quality gate alongside unit shards, not on their critical-path tail.

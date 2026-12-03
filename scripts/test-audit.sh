@@ -80,7 +80,8 @@ case $STAGE in
         fi
         rm -rf artifacts/coverage/.tmp
         mkdir -p artifacts/coverage/.tmp
-        CI_SHARD_MODE=true pnpm exec vitest run --config frontend/vitest.config.mjs --coverage --coverage.reporter=json --coverage.reportsDirectory="artifacts/coverage/shard-${UNIT_SHARD}" --shard="${UNIT_SHARD}/${UNIT_SHARD_TOTAL}" --reporter=default --reporter=./scripts/vitest-ci-reporter.mjs
+        # #2034 diagnostic reporter is added only when CI sets VITEST_DIAG_DIR (unit shard 3); observation only.
+        CI_SHARD_MODE=true pnpm exec vitest run --config frontend/vitest.config.mjs --coverage --coverage.reporter=json --coverage.reportsDirectory="artifacts/coverage/shard-${UNIT_SHARD}" --shard="${UNIT_SHARD}/${UNIT_SHARD_TOTAL}" --reporter=default --reporter=./scripts/vitest-ci-reporter.mjs ${VITEST_DIAG_DIR:+--reporter=./scripts/diagnostics/vitest-main-diagnostics.mjs}
         ;;
     build)
         echo "🚀 Running CI build stage..."
