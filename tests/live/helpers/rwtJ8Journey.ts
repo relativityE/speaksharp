@@ -508,3 +508,44 @@ export function j8bFinalSentFeedbackVerdict(
         expectedReleaseSha,
     });
 }
+
+/** The picker's visible labels for the two saved takes of the login (IssueReportDialog: newest first). */
+export type J8TakeLabel = 'Current session' | 'Last session';
+
+/** The leg-scoped receipt step for one fault leg's picker verdict, named like the leg's other rows (feedbackAttemptLedger). */
+export const J8_PICKER_ROWS = Object.freeze({
+    'synthetic-42501': 'feedback leg synthetic 42501: picker selection',
+    'request-lost': 'feedback leg request lost: picker selection',
+    'stored-response-lost': 'feedback leg stored response lost: picker selection',
+} as const);
+export const j8PickerRow = (leg: keyof typeof J8_PICKER_ROWS): string => J8_PICKER_ROWS[leg];
+
+/**
+ * J8 picker outcomes (PO directive, 3 Dec): which take each AHT-07 fault leg files on. The Praise lost-response retry
+ * (`stored-response-lost`) uses Current (the newer take); every other leg stays on Last (the older take), as does the final
+ * "Something broke" submit. Same submissions and write caps: only the selected take of one existing leg changes.
+ */
+export function j8FaultLegSelection(leg: string, olderId: string, newerId: string): { sessionId: string; label: J8TakeLabel } {
+    return leg === 'stored-response-lost' ? { sessionId: newerId, label: 'Current session' } : { sessionId: olderId, label: 'Last session' };
+}
+
+/**
+ * One fault leg's picker verdict: the option the person chose reads the expected label, the choice survived the failure
+ * (the dialog kept it for the Retry), and exactly one report is stored under the leg's key, for the chosen take. A wrong
+ * label, a lost selection, a second row or another take FAILs; anything unread HOLDs. Content-free (booleans, counts).
+ */
+export function j8PickerSelectionVerdict(expectedLabel: J8TakeLabel, o: {
+    selectedLabel: string | null; sessionKept: boolean | null; storedRows: number | null; storedSessionMatches: boolean | null;
+}): { verdict: 'PASS' | 'FAIL' | 'HOLD'; detail: string; evidence: Record<string, string | number | boolean | null> } {
+    const label = o.selectedLabel === null ? null : o.selectedLabel.trim();
+    const evidence = { expectedLabel, labelMatched: label === null ? null : label === expectedLabel, sessionKept: o.sessionKept,
+        storedRows: o.storedRows, storedSessionMatches: o.storedSessionMatches };
+    if (label !== null && label !== expectedLabel) return { verdict: 'FAIL', detail: `the chosen option did not read "${expectedLabel}"`, evidence };
+    if (o.sessionKept === false) return { verdict: 'FAIL', detail: 'the selection changed after the failed send', evidence };
+    if (o.storedRows !== null && o.storedRows !== 1) return { verdict: 'FAIL', detail: `${o.storedRows} reports are stored under the leg's key; exactly one is required`, evidence };
+    if (o.storedRows === 1 && o.storedSessionMatches === false) return { verdict: 'FAIL', detail: `the stored report is not linked to the "${expectedLabel}" take`, evidence };
+    if (label === null || o.sessionKept === null || o.storedRows === null || o.storedSessionMatches !== true) {
+        return { verdict: 'HOLD', detail: 'the selection or the stored report could not be read whole', evidence };
+    }
+    return { verdict: 'PASS', detail: `"${expectedLabel}" stayed selected through the failure and Retry, and exactly one report is stored for that take`, evidence };
+}

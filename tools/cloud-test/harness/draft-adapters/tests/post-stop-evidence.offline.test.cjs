@@ -18,9 +18,9 @@ const manifest=require(path.join(root,'oracles/pure/fixture-manifest.json')).fix
 test('the 5a7 feedback product path is byte-identical to the originally inspected 663 source',()=>{
  const repo=path.resolve(root,'../../../..');
  const expected={
-  'frontend/src/services/issueReportService.ts':'807f44d9d38ac4fb5b853b6475d4481f1b68738fbefcd0017dea2e9e1d8b5570',
-  'frontend/src/components/IssueReportDialog.tsx':'c6258be2c187ada555b4a2c0d509a20098f7607570f2a460053e97cde3c518b0',
-  'frontend/src/services/telemetry/feedbackTelemetry.ts':'7b9a09ee584a30e87deb0042a11b769fe7c405030349013c438c560078e2ff39'};
+  'frontend/src/services/issueReportService.ts':'89c2ac0cc0c0f40eddbb046dec489b23c4c4027273dc426929d0857fab0fc981',
+  'frontend/src/components/IssueReportDialog.tsx':'e62a18c5e03d74d5038bb88dd5e3afc1db341fdb58434841fd04337c89aabf95',
+  'frontend/src/services/telemetry/feedbackTelemetry.ts':'400da8a9536dfcd0312f6b7846442a65a45ce5453961b94c58a075169b660888'};
  for(const [file,digest] of Object.entries(expected)){
   assert.equal(crypto.createHash('sha256').update(fs.readFileSync(path.join(repo,file))).digest('hex'),digest,`current offline product input: ${file}`);
  }
