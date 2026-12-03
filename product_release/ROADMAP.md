@@ -1,7 +1,7 @@
 **Status:** Authoritative for the bounded current work routing below; wider canonical reconciliation remains open under #1318.
 **Owner:** Product Owner (relativityE)
 **Last Reviewed:** 2026-10-28 — bounded source/component currency correction; independent review and qualification remain required.
-**Last Verified:** 2026-12-02. Served frontend `46fcd6b8`, Edge `b1b6dca5`; source main is `84a3f1d3` (#2044 and #2045 merged, not released). Deployment is not launch acceptance.
+**Last Verified:** 2026-12-03. Served frontend `eb2d7d7a`, Edge `b1b6dca5`; source main is `eb2d7d7a` ([#2010](https://github.com/relativityE/speaksharp/pull/2010) and [#2050](https://github.com/relativityE/speaksharp/pull/2050) merged and released). Deployment is not launch acceptance.
 **Applies To:** RWT/Alpha, MVP/Beta sequencing and explicitly deferred SpeakSharp work.
 **Class:** Open gap / risk.
 **Authority:** The source for Now / Next / Later / Declined work and implementation order.
@@ -35,7 +35,7 @@ restate them.
 ## Receiving and acceptance ownership
 
 The [5 November source reconciliation](./RELEASE_STATUS.md#5-november-2026-source-reconciliation-and-r10-hold)
-is the dated source-currency receipt for the earlier baseline `8f9f9451` (current source baseline `84a3f1d3`; scope and history are in RELEASE_STATUS). It preserves the open
+is the dated source-currency receipt for the earlier baseline `8f9f9451` (current source baseline `eb2d7d7a`; scope and history are in RELEASE_STATUS). It preserves the open
 acceptance obligations below. Historical queue assignments do not restart writers;
 current file handoffs remain in the owning issue/PR thread.
 
@@ -76,11 +76,11 @@ dated source/release receipt and does not independently verify GitHub or Product
 Routing here grants no deployment, activation or acceptance authority.
 
 <!-- CURRENCY-BLOCK
-# 2026-12-02: source main 84a3f1d3 (#2044, #2045 merged, unreleased); frontend-only release 46961591052 serves 46fcd6b8;
+# 2026-12-03: source main eb2d7d7a (#2010, #2050); frontend-only release 47122814468 serves eb2d7d7a;
 # Edge unchanged at b1b6dca5 (46889676415).
-baseline: 84a3f1d32700c17aa39fdcad0b35aba72c5be3b6
-deployed-release: 46fcd6b832ab368a919a2125e501ff004611f120
-verified-on: 2026-12-02
+baseline: eb2d7d7aea013e967ce99e2c063a0f18f1cfdc58
+deployed-release: eb2d7d7aea013e967ce99e2c063a0f18f1cfdc58
+verified-on: 2026-12-03
 release-blocker: production-journey-recovery
 retention-campaign: off-critical-path
 task-1304-1: merged
