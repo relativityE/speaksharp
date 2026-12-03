@@ -1,7 +1,7 @@
 **Status:** Authoritative for the bounded current work routing below; wider canonical reconciliation remains open under #1318.
 **Owner:** Product Owner (relativityE)
 **Last Reviewed:** 2026-10-28 — bounded source/component currency correction; independent review and qualification remain required.
-**Last Verified:** 2026-12-03. Served frontend `9c328bd7`, Edge `b1b6dca5`; source main is `9c328bd7` (released). Deployment is not launch acceptance.
+**Last Verified:** 2026-12-03. Served frontend `9c328bd7`, Edge `b1b6dca5`; source main is `65261f1a`, ahead of the served frontend by [#2010](https://github.com/relativityE/speaksharp/pull/2010) (not released). Deployment is not launch acceptance.
 **Applies To:** RWT/Alpha, MVP/Beta sequencing and explicitly deferred SpeakSharp work.
 **Class:** Open gap / risk.
 **Authority:** The source for Now / Next / Later / Declined work and implementation order.
@@ -35,7 +35,7 @@ restate them.
 ## Receiving and acceptance ownership
 
 The [5 November source reconciliation](./RELEASE_STATUS.md#5-november-2026-source-reconciliation-and-r10-hold)
-is the dated source-currency receipt for the earlier baseline `8f9f9451` (current source baseline `9c328bd7`; scope and history are in RELEASE_STATUS). It preserves the open
+is the dated source-currency receipt for the earlier baseline `8f9f9451` (current source baseline `65261f1a`; scope and history are in RELEASE_STATUS). It preserves the open
 acceptance obligations below. Historical queue assignments do not restart writers;
 current file handoffs remain in the owning issue/PR thread.
 
@@ -76,9 +76,9 @@ dated source/release receipt and does not independently verify GitHub or Product
 Routing here grants no deployment, activation or acceptance authority.
 
 <!-- CURRENCY-BLOCK
-# 2026-12-03: source main 9c328bd7 (#2046, #2047); frontend-only release 47017735178 serves 9c328bd7;
+# 2026-12-03: source main 65261f1a (#2010, not released); frontend-only release 47017735178 serves 9c328bd7;
 # Edge unchanged at b1b6dca5 (46889676415).
-baseline: 9c328bd7dcc0bf7c6c1e30eb6d490aef9f463a88
+baseline: 65261f1a5190a3649c5c5a3d5bf323b4cce85207
 deployed-release: 9c328bd7dcc0bf7c6c1e30eb6d490aef9f463a88
 verified-on: 2026-12-03
 release-blocker: production-journey-recovery
