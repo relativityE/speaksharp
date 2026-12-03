@@ -17,7 +17,8 @@ try {
     encoding: 'utf8', timeout: 30_000, stdio: ['ignore', 'pipe', 'ignore'],
     env: { ...process.env, PGOPTIONS: `${process.env.PGOPTIONS || ''} -c default_transaction_read_only=on` },
   }).trim().split('\n');
-  if (mode === 'verify' && ['release', 'edge-release', 'account-closure-release', 'coaching-checks-release', 'focus-partial-release'].includes(version)) {
+  if (mode === 'verify' && ['release', 'edge-release', 'account-closure-release', 'coaching-checks-release', 'focus-partial-release',
+    'review-evidence-release', 'claude-provider-release'].includes(version)) {
     const candidate = read(`BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; ${t2ReleaseLedgerQuery()} COMMIT;`);
     if (candidate.length !== 1) throw new Error('incomplete T2 release ledger');
     const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -29,6 +30,12 @@ try {
     }
     if (version === 'focus-partial-release' && !contract.focusPartial) {
       throw new Error('T2 Focus Points partial coverage migration must be installed for this verification');
+    }
+    if (version === 'review-evidence-release' && !contract.reviewEvidence) {
+      throw new Error('T2 review evidence migration must be installed for this verification');
+    }
+    if (version === 'claude-provider-release' && !contract.claudeProvider) {
+      throw new Error('T2 Claude provider migration must be installed for this verification');
     }
     // The account-closure-only route (deletion rollout step 5) is admitted ONLY on the post-129 ledger, whose snapshot
     // also proves the settlement function exact and completion OFF and unbound. Any other ledger fails closed here.

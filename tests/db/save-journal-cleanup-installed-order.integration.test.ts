@@ -22,6 +22,11 @@ const LAST_IN_PRODUCTION = '20261117105700';
 const WITHHELD = new Set(['20261027192550', '20261112130000']);
 const LATER_COACHING_READINESS = ['20261126005433', '20261127144500', '20261127210000'];
 const LATER_COMPLETION_QUALIFICATION = '20261128220000';
+// PR 2 (PO 2026-11-29): service-role-only synthetic review evidence; a later, unrelated successor.
+const LATER_REVIEW_EVIDENCE = '20261129190000';
+// Claude adapter (PO 2026-11-29): receipt provider widened + service-role pin/grant/spend tables; a later, unrelated successor.
+const LATER_CLAUDE_PROVIDER = '20261129230000';
+const LATER_TERMINAL_EMAIL = '20261129233000';
 const UNRELEASED_BEFORE_TARGET = ['20261119120000']; // #1827 repeat tip: merged, not yet in production
 const BOOT = readFileSync('tests/db/trial-read-access-current-chain.integration.test.ts', 'utf8').split('const BOOTSTRAP = `')[1].split('`;')[0];
 const TARGET_FILE = readdirSync(DIR).find(f => f.startsWith(`${TARGET}_`))!;
@@ -111,7 +116,10 @@ describe('#1906 save-journal cleanup: exact bytes in installed order on the prod
   it('applies directly after the last migration production holds, with nothing between and the withheld migrations still absent', () => {
     assert.equal(ledgerBefore.at(-1), LAST_IN_PRODUCTION, 'the predecessor ledger ends where production does');
     const later = readdirSync(DIR).map(f => f.split('_')[0]).filter(v => /^\d{14}$/.test(v) && v > LAST_IN_PRODUCTION);
-    assert.deepEqual(later, [...UNRELEASED_BEFORE_TARGET, TARGET, ...LATER_COACHING_READINESS, LATER_COMPLETION_QUALIFICATION], 'only the reviewed successors may follow the predecessor');
+    assert.deepEqual(later, [...UNRELEASED_BEFORE_TARGET, TARGET, ...LATER_COACHING_READINESS, LATER_COMPLETION_QUALIFICATION, LATER_REVIEW_EVIDENCE, LATER_CLAUDE_PROVIDER, LATER_TERMINAL_EMAIL], 'only the reviewed successors may follow the predecessor');
+    assert.ok(!ledgerAfter.includes(LATER_REVIEW_EVIDENCE), 'the later review-evidence migration is not part of this apply');
+    assert.ok(!ledgerAfter.includes(LATER_CLAUDE_PROVIDER), 'the later Claude provider migration is not part of this apply');
+    assert.ok(!ledgerAfter.includes(LATER_TERMINAL_EMAIL), 'the later closure retention migration is not part of this apply');
     assert.ok(LATER_COACHING_READINESS.every((v) => !ledgerAfter.includes(v)), 'the later coaching migration is not part of this apply');
     assert.ok(!ledgerAfter.includes(LATER_COMPLETION_QUALIFICATION), 'the later completion-qualification migration is not part of this apply');
     assert.deepEqual(ledgerAfter, [...ledgerBefore, TARGET]);

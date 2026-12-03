@@ -54,6 +54,19 @@ const FIXTURES = (JSON.parse(readFileSync(
     resolve(dirname(fileURLToPath(import.meta.url)), '../../fixtures/rwt/rwt-fixtures.manifest.json'), 'utf8',
 )) as { fixtures: Record<string, { sha256: string; kind: string }> }).fixtures;
 
+/**
+ * J3.b (#2039): the Practice-again take of `focus_points_partial_tts` plays its own pinned repeat recording. That is the only
+ * pair whose takes may name different fixtures; every other first and repeat take must name the same fixture.
+ */
+export const RWT_REPEAT_FIXTURE_FOR: Readonly<Record<string, string>> = Object.freeze({
+  focus_points_partial_tts: 'focus_points_partial_repeat_tts',
+});
+/** The fixture the repeat take must name: the first take's own, or its pinned repeat recording. */
+export function expectedRepeatFixtureName(firstFixtureName: string): string {
+  return Object.prototype.hasOwnProperty.call(RWT_REPEAT_FIXTURE_FOR, firstFixtureName)
+    ? RWT_REPEAT_FIXTURE_FOR[firstFixtureName] : firstFixtureName;
+}
+
 export interface CoachingPair {
   version: 'gemini_coaching_v1' | 'gemini_coaching_focus_v1';
   what_worked: string;
@@ -76,7 +89,7 @@ type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string
 
 interface PromptPointReadback {
   label: string;
-  verdict: 'detected' | 'not_detected' | 'unavailable';
+  verdict: 'detected' | 'partial' | 'not_detected' | 'unavailable';
   detectedAtSeconds: number | null;
 }
 
@@ -244,7 +257,7 @@ function promptContextIsComplete(value: unknown): value is PromptContextReadback
     for (const point of focus.points) {
       const item = exactKeys(point, ['label', 'verdict', 'detectedAtSeconds'], [], 'promptContext.focusContext.point');
       if (typeof item.label !== 'string'
-        || !['detected', 'not_detected', 'unavailable'].includes(String(item.verdict))
+        || !['detected', 'partial', 'not_detected', 'unavailable'].includes(String(item.verdict))
         || (item.detectedAtSeconds !== null && (typeof item.detectedAtSeconds !== 'number' || !Number.isFinite(item.detectedAtSeconds)))) return false;
     }
     return focus.points.length > 0;
@@ -294,15 +307,19 @@ export function recomputeCoachingPromptSha256(
       ? `\n      Delivery signal (the one most actionable for this take):\n      ${chosen}\n    `
       : '\n      Delivery signals: none material for this take - coach from the Focus Points results.\n    ';
     const lines = context.focusContext.points.map((point, index) => {
+      const at = point.detectedAtSeconds !== null ? ` at ${promptClockText(point.detectedAtSeconds)}` : '';
       const result = point.verdict === 'detected'
-        ? `detected${point.detectedAtSeconds !== null ? ` at ${promptClockText(point.detectedAtSeconds)}` : ''}`
+        ? `detected${at}`
+        : point.verdict === 'partial'
+          ? `partly made${at} (some of the point came through, but not all of it)`
         : point.verdict === 'not_detected'
-          ? 'not yet clearly detected by the keyword matcher (the speaker may have said it in other words)'
+          ? 'not yet clearly detected by the app\'s point checker (the speaker may have said it in other words)'
           : 'not checked';
       return `      ${index + 1}. ${promptQuoteLabel(point.label)}: ${result}`;
     });
     const allDetected = context.focusContext.points.every((point) => point.verdict === 'detected');
-    focusText = `\n      Focus Points session. The speaker chose these points to cover, in this order${context.focusContext.topic ? `, for the topic ${promptQuoteLabel(context.focusContext.topic)}` : ''}. A keyword matcher checked the transcript for each:\n${lines.join('\n')}\n\n      Focus Points coaching rules:\n      - Both phrases must help the speaker make THESE chosen points clear in the next run: which point to open with, introduce or signpost, where it belongs, or pacing between points, when this transcript and these results support it.\n      - "Not yet clearly detected" is only what the matcher found; it is not evidence the speaker left the point out. Never say a point was missed, skipped, forgotten, omitted, overlooked, left out, not mentioned, not covered or never reached, and never call a point missing. For such a point, suggest how to make it clearer or more prominent next time: name it plainly, signpost it, place it earlier, or give it its own pause.\n${allDetected ? '      - Every point was detected. Do not suggest covering a point as if it were missing; coach placement, transitions or pace between points.\n' : ''}`;
+    const anyPartial = context.focusContext.points.some((point) => point.verdict === 'partial');
+    focusText = `\n      Focus Points session. The speaker chose these points to cover, in this order${context.focusContext.topic ? `, for the topic ${promptQuoteLabel(context.focusContext.topic)}` : ''}. The app's point checker checked the transcript for each:\n${lines.join('\n')}\n\n      Focus Points coaching rules:\n      - Both phrases must help the speaker make THESE chosen points clear in the next run: which point to open with, introduce or signpost, where it belongs, or pacing between points, when this transcript and these results support it.\n      - "Not yet clearly detected" is only what the point checker found; it is not evidence the speaker left the point out. Never say a point was missed, skipped, forgotten, omitted, overlooked, left out, not mentioned, not covered or never reached, and never call a point missing. For such a point, suggest how to make it clearer or more prominent next time: name it plainly, signpost it, place it earlier, or give it its own pause.\n${anyPartial ? '      - A "partly made" point is neither fully made nor missing. Never praise it as fully made or complete; suggest how to make all of it come through next time.\n' : ''}${allDetected ? '      - Every point was detected. Do not suggest covering a point as if it were missing; coach placement, transitions or pace between points.\n' : ''}`;
   }
   const fullMetricsText = `${metricsText}${focusText}`;
   const prompt = coachingContract.promptTemplate.replace(
@@ -339,7 +356,8 @@ function evaluatePromptBinding(take: RwtCoachingTakeEvidence, releaseSha: string
         && take.diagnosticAttemptId === request.attemptId
         && take.diagnosticClientAttempt === request.clientAttempt));
   const responseMatches = response.status === 200 && response.outcome === 'success' && response.reason === 'none'
-    && response.provider === 'google_gemini' && response.source === 'fresh' && response.has_session === true
+    && response.provider === approvedCoachingProvider(String(response.configured_model)) && response.source === 'fresh' && response.has_session === true
+    && response.provider === take.authorityReceipt.provider
     && response.product === take.savedInputReadback.product && response.client_release_id === releaseSha
     && isApprovedCoachingSelection(String(response.configured_model))
     && (take.source !== 'fresh' || response.configured_model === take.configuredModel)
@@ -363,10 +381,21 @@ function evaluatePromptBinding(take: RwtCoachingTakeEvidence, releaseSha: string
   return { verdict: 'PASS' as const, reason: 'recomputed_from_bound_saved_prompt_inputs', recomputedSha256: computed };
 }
 
-export function isApprovedCoachingSelection(id: string): boolean {
-    if (id === coachingContract.model || /^gemini-4-(hydrogen|neon|argon|carbon)$/.test(id)) return true;
+/**
+ * PO 2026-11-29 (Claude adapter; Sam on #2015 32e291b7): the provider that OFFERS an approved coaching model, or null. Each
+ * approved model belongs to exactly one provider, so a binding check can require the provider that actually answered to be
+ * that model's provider (never "any provider"). Gemini: the reviewed families, unchanged. Claude: exactly the two approved
+ * pinnable models (the Edge's providers/claudeModels.ts and the pin table's CHECK), by their exact ids.
+ */
+export const APPROVED_CLAUDE_MODELS: readonly string[] = Object.freeze(['claude-sonnet-5-5', 'claude-haiku-5-5']);
+export function approvedCoachingProvider(id: string): 'google_gemini' | 'anthropic_claude' | null {
+    if (APPROVED_CLAUDE_MODELS.includes(id)) return 'anthropic_claude';
+    if (id === coachingContract.model || /^gemini-4-(hydrogen|neon|argon|carbon)$/.test(id)) return 'google_gemini';
     const match = /^gemini-(\d{1,3})(?:\.(\d{1,3}))?-(?:pro|flash|flash-lite)(?:-\d{3})?$/.exec(id);
-    return !!match && (Number(match[1]) >= 4 || (Number(match[1]) === 3 && Number(match[2] ?? 0) >= 5));
+    return !!match && (Number(match[1]) >= 4 || (Number(match[1]) === 3 && Number(match[2] ?? 0) >= 5)) ? 'google_gemini' : null;
+}
+export function isApprovedCoachingSelection(id: string): boolean {
+    return approvedCoachingProvider(id) !== null;
 }
 
 function validateTake(take: RwtCoachingTakeEvidence, releaseSha: string, label: string): void {
@@ -406,14 +435,14 @@ function validateTake(take: RwtCoachingTakeEvidence, releaseSha: string, label: 
     || !Number.isFinite(take.providerDurationMs) || take.providerDurationMs < 0
     || !Number.isFinite(take.totalDurationMs) || take.totalDurationMs < take.providerDurationMs
     || (take.promptSha256 !== null && !SHA64.test(take.promptSha256))) {
-    if (!isApprovedCoachingSelection(take.configuredModel)) throw new Error(`${label}: configured model is outside the approved Gemini selection`);
+    if (!isApprovedCoachingSelection(take.configuredModel)) throw new Error(`${label}: configured model is outside the approved coaching selection`);
     throw new Error(`${label}: model or timing evidence is incomplete`);
   }
 
   const receipt = take.authorityReceipt;
   const computedSuggestionSha256 = canonicalSuggestionSha256(receipt.ai_suggestions);
   if (receipt.session_id !== take.sessionId || receipt.user_id !== take.userId
-    || receipt.provider !== 'google_gemini' || receipt.provider_request_made !== true
+    || receipt.provider !== approvedCoachingProvider(take.configuredModel) || receipt.provider_request_made !== true
     || !MODEL_ID.test(receipt.model) || !SHA64.test(receipt.receipt_suggestion_sha256)
     || !SHA64.test(receipt.current_suggestion_sha256)
     || receipt.current_suggestion_sha256 !== receipt.receipt_suggestion_sha256) {
@@ -461,10 +490,12 @@ export function buildRwtCoachingEvidenceArtifact(rawInput: RwtCoachingEvidenceIn
   validateTake(input.firstTake, input.releaseSha, 'firstTake');
   validateTake(input.repeatTake, input.releaseSha, 'repeatTake');
   if (input.firstTake.runId !== input.repeatTake.runId || input.firstTake.suiteId !== input.repeatTake.suiteId
-    || input.firstTake.product !== input.repeatTake.product || input.firstTake.fixtureName !== input.repeatTake.fixtureName
+    || input.firstTake.product !== input.repeatTake.product
+    || input.repeatTake.fixtureName !== expectedRepeatFixtureName(input.firstTake.fixtureName)
     || input.firstTake.sessionId === input.repeatTake.sessionId) {
     throw new Error('first and repeat take identities are inconsistent or reuse a session');
   }
+  const distinctRepeat = input.repeatTake.fixtureName !== input.firstTake.fixtureName;
   return {
     schemaVersion: 'rwt_coaching_evidence_v1' as const,
     visibility: 'restricted_synthetic' as const,
@@ -472,6 +503,7 @@ export function buildRwtCoachingEvidenceArtifact(rawInput: RwtCoachingEvidenceIn
     suiteId: input.firstTake.suiteId,
     product: input.firstTake.product,
     fixture: { name: input.firstTake.fixtureName, sha256: input.firstTake.fixtureSha256 },
+    ...(distinctRepeat ? { repeatFixture: { name: input.repeatTake.fixtureName, sha256: input.repeatTake.fixtureSha256 } } : {}),
     firstTake: { ...input.firstTake, promptBinding: evaluatePromptBinding(input.firstTake, input.releaseSha) },
     repeatTake: { ...input.repeatTake, promptBinding: evaluatePromptBinding(input.repeatTake, input.releaseSha) },
   };

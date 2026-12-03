@@ -11,7 +11,7 @@ import {NATIVE_REPORTER,NATIVE_HELPERS,SQL_INPUTS,SQL_CONSUMER,SQL_CONTRACTS,nat
   nativeCommand,nativeWarmupCommand,nativeRuntime,validateWarmup,nativeChildTracker,produceNativePhase,validateNativePhase,validateNativeReceipt,
   parseDenoJunit,validateNativeCallables,nativeDenoPolicy,nativeEnvironment,validateSyntheticSource,sqlSourceBinding,validateSqlWitness,
   PROOF_CASES_TEST,REAL_BROWSER_TEST,MODEL_PRIVACY_BROWSER_TEST,nativeBrowserBinding,proofCasesBinding,phaseProofCasesBinding,validatePhaseProofCases,generatedProofCases,
-  BILLING_DENO_PROFILE,nativeDependencyPin} from '../../scripts/lib/nativeTestExecutionEvidence.mjs';
+  BILLING_DENO_PROFILE,nativeDependencyPin,COACHING_SELECTION_FILE,matchApprovedSelection} from '../../scripts/lib/nativeTestExecutionEvidence.mjs';
 import {drainOwnedPhase,dependencyPaths,initializeCopyRepository,cleanupOwnedCopy,selectExecutionContracts} from '../../scripts/run-test-efficacy.mjs';
 import {testEnvironment,executionContext,sourceIdentity,executionRoute,changedEvidencePaths} from '../../scripts/lib/testExecutionEvidence.mjs';
 import {execFileSync} from 'node:child_process';
@@ -445,11 +445,16 @@ test('reviewed coaching source admits exactly its pinned inputs (handler, provid
     const admitted=validateSyntheticSource(f.dir,entry);
 
     assert.equal(admitted.id,'coaching-focus-omission-guard');
-    assert.equal(Object.keys(admitted.files).length,23);
+    // Claude adapter (PO 2026-11-29): + providers/claude.ts, claudeDecode.ts, claudeModels.ts and providerSpend.ts.
+    // Turn-key selection (PO 2026-12-01): + coaching-selection.json and providers/approvedSelections.ts.
+    assert.equal(Object.keys(admitted.files).length,33);
     assert.deepEqual(nativeDenoPolicy(entry).environment.names,['GEMINI_API_KEY']);
     assert.equal(nativeDenoPolicy(entry).network,'denied');
     for(const added of ['evaluation/prompt.ts','evaluation/transcripts.json','evaluation/evaluator.ts','practicePrivacy.ts',
-      'modelReadback.ts','modelReadiness.ts','modelReadinessStore.ts','readinessQuota.ts','focusOmissionGuard.ts'])
+      'modelReadback.ts','modelReadiness.ts','modelReadinessStore.ts','providers/geminiQuota.ts','providers/geminiDecode.ts',
+      'providers/geminiModels.ts','__golden__/coaching-wire.json','reviewEvidence.ts','focusOmissionGuard.ts',
+      'providers/claude.ts','providers/claudeDecode.ts','providers/claudeModels.ts','providerSpend.ts',
+      'coaching-selection.json','providers/approvedSelections.ts'])
       assert.ok(files.includes(`backend/supabase/functions/get-ai-suggestions/${added}`),added);
     assert.deepEqual(Object.keys(admitted.files).sort(),files.sort());
     for(const file of files) {
@@ -462,6 +467,40 @@ test('reviewed coaching source admits exactly its pinned inputs (handler, provid
 
     assert.equal(validateSyntheticSource(f.dir,entry).id,'coaching-focus-omission-guard');
   }finally{f.clean();}
+});
+test('turn-key coaching selection: the one-line file must match a digest approved at qualification for its exact pair',()=>{
+  const f=fixture(),entry='backend/supabase/functions/get-ai-suggestions/index.test.ts';
+  const files=[...new Set([...dependencyPaths(root,entry),'package.json','pnpm-lock.yaml',
+    'backend/supabase/functions/deno.json','backend/supabase/functions/deno.lock'])];
+  for(const file of files)f.write(file,fs.readFileSync(path.join(root,file)));
+  fs.symlinkSync(path.join(root,'node_modules'),path.join(f.dir,'node_modules'),'dir');
+  const original=fs.readFileSync(path.join(root,COACHING_SELECTION_FILE));
+  const line=pair=>Buffer.from(original.toString('utf8').replace(/"selection": "[^"]+"/,`"selection": "${pair}"`));
+  const refuse=(bytes,label)=>{
+    f.write(COACHING_SELECTION_FILE,bytes);
+    assert.throws(()=>validateSyntheticSource(f.dir,entry),/Synthetic-key test\/import profile/,label);
+    f.write(COACHING_SELECTION_FILE,original);
+  };
+  try {
+    // The receipt records the selected pair and the approved digest it matched.
+    const admitted=validateSyntheticSource(f.dir,entry);
+    assert.deepEqual(admitted.selection,{id:JSON.parse(original.toString('utf8')).selection,sha256:hash(original)});
+    assert.equal(admitted.files[COACHING_SELECTION_FILE],hash(original));
+    refuse(Buffer.from(JSON.stringify(JSON.parse(original.toString('utf8')))),'approved pair, unapproved bytes');
+    refuse(Buffer.from('{"selection": '),'malformed selection file');
+    refuse(line('google_gemini:gemini-0-never-qualified'),'one-line edit to a pair with no approved digest');
+    refuse(line('anthropic_claude:claude-sonnet-5-5'),'Claude stays synthetic-pin only');
+    assert.equal(validateSyntheticSource(f.dir,entry).id,'coaching-focus-omission-guard');
+  }finally{f.clean();}
+});
+test('an approved selection digest admits exactly its own pair: no reuse for another pair, no inherited or malformed entry',()=>{
+  const bytes=Buffer.from('{"selection": "google_gemini:a"}\n'),digest=hash(bytes);
+  assert.deepEqual(matchApprovedSelection(bytes,{[digest]:'google_gemini:a'}),{id:'google_gemini:a',sha256:digest});
+  assert.equal(matchApprovedSelection(bytes,{[digest]:'google_gemini:b'}),null);
+  assert.equal(matchApprovedSelection(bytes,{}),null);
+  assert.equal(matchApprovedSelection(bytes,Object.create({[digest]:'google_gemini:a'})),null);
+  const malformed=Buffer.from('{"selection": ');
+  assert.equal(matchApprovedSelection(malformed,{[hash(malformed)]:'google_gemini:a'}),null);
 });
 test('owned frozen import warmup is separate and cannot disappear, fail, drift or grant test permissions',()=>{
   const binding={cwd:'/owned/copy',cacheDirectory:'/owned/copy/.native-deno-cache',testFile:'actual.test.ts',

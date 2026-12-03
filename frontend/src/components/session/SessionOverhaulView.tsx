@@ -31,7 +31,7 @@ import type { ObjectiveCoverageDetection } from '@/stores/useSessionStore';
 import { useFocusNudge } from '@/hooks/useFocusNudge';
 import { FocusDeliveryStrip } from './FocusDeliveryStrip';
 import { fillerCountClaimable, fillerEvidenceKind, type FillerEvidenceKind } from '@/contracts/fillerEvidence';
-import { applyFinalizedCoverageAuthority, deriveFocusCoverage, markCoveredTokens, type FocusCoverage, type FocusCoverageRow } from '@/utils/focusCoverage';
+import { applyFinalizedCoverageAuthority, deriveFocusCoverage, latchDetectionCoverage, markCoveredTokens, mergeDetectionLatch, type FocusCoverage, type FocusCoverageRow } from '@/utils/focusCoverage';
 import type { PracticeFocus } from '@/constants/practiceFocus';
 import { tokensFromTranscript, waveformFromLevels } from '@/utils/transcriptTokens';
 import { liveTipFromMetrics, type TwoTakeaways } from '@/utils/liveCoaching';
@@ -116,6 +116,12 @@ export interface SessionOverhaulViewProps {
     showAnalyticsPrompt: boolean;
     metricsFillerCount: number;
     onStartStop: () => void;
+    /**
+     * PO 2026-11-30 — the Open Mic review's "Practice this again" (and its review mic) REPEATS Open Mic: the page
+     * selects Open Mic explicitly before Start, so a Focus Points choice queued during the take cannot ride into it.
+     * Absent, it falls back to `onStartStop`.
+     */
+    onPracticeAgain?: () => void;
     /** Real practice history (newest-first is fine; the adapter re-orders). */
     history: PracticeSession[];
     /** #1222 S12a — Private model lifecycle so a first-time user can download + start on the new page. */
@@ -165,6 +171,11 @@ export interface SessionOverhaulViewProps {
      * before/during, and are cleared when the next recording starts, so isolation is preserved.
      */
     completedObjectivePoints?: string[] | null;
+    /**
+     * PO 2026-11-30 — when true, the after-state is bound ONLY to `completedObjective*` (the recorded take's brief);
+     * the live `objective*` props then describe the next take and never reach the review.
+     */
+    reviewBoundToRecordedTake?: boolean;
     completedObjectiveTopic?: string | null;
     completedObjectivePaceGuideSecPerPoint?: number | null;
     /** #1046 Focus Points — per-point coverage resolved at stop (same shape as the rail); null until then.
@@ -217,6 +228,7 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
     showAnalyticsPrompt,
     metricsFillerCount,
     onStartStop,
+    onPracticeAgain,
     privateModelStatus,
     modelLoadingProgress,
     onDownloadModel,
@@ -238,6 +250,7 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
     objectiveTopic,
     objectivePaceGuideSecPerPoint,
     completedObjectivePoints,
+    reviewBoundToRecordedTake = false,
     completedObjectiveTopic,
     completedObjectivePaceGuideSecPerPoint,
     objectiveCoverage,
@@ -263,6 +276,8 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
     const captureLiveForState = useSessionStore((st) => st.captureLive);
     // J3.b: this take's live text may miss words; latched in the store for the take only.
     const liveTextIncomplete = useSessionStore((st) => st.liveTextIncomplete === true);
+    // J3.b overlap marker pass: this take's detection texts, for the live Focus markers only (never rendered).
+    const focusDetectionTexts = useSessionStore((st) => st.focusDetectionTexts);
     const sessionState = resolveSessionState({
         // #1258 C10 — ONE definition of "recording begins": the take is live only when capture is live on real microphone
         // frames (`captureLive`), not merely when the runtime entered RECORDING. Until then the page stays in its start
@@ -297,7 +312,12 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
     // coaching verdict, Focus Points replaces it with the points rail (`objectiveAfterSlotD`) and is
     // never passed `aiSuggestions` in production at all. Both facts have to be known before the effects
     // run, so the same derivation the render uses is hoisted here rather than recomputed differently.
-    const objectivePointsForSurface = objectivePoints ?? (inAfter ? completedObjectivePoints ?? null : null);
+    // PO 2026-11-30 — mutually exclusive products: when the page binds the review to the recorded take
+    // (`reviewBoundToRecordedTake`), the after-state reads ONLY that take's brief (`completedObjective*`). The active
+    // brief then belongs to the next take once a queued choice has applied, and must never relabel this review.
+    const afterUsesRecordedTake = inAfter && reviewBoundToRecordedTake;
+    const objectivePointsForSurface = afterUsesRecordedTake ? completedObjectivePoints ?? null
+        : objectivePoints ?? (inAfter ? completedObjectivePoints ?? null : null);
     const isObjectiveSurface = Array.isArray(objectivePointsForSurface) && objectivePointsForSurface.length > 0;
 
     /**
@@ -476,8 +496,8 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
         if (liveGateBlocksStart()) return;
         noteConfidenceTakeStart('repeat');
         emitJourneyStep({ step: 'option_selected', optionSelected: 'practice_next' });
-        onStartStop();
-    }, [liveGateBlocksStart, onStartStop, noteConfidenceTakeStart]);
+        (onPracticeAgain ?? onStartStop)();
+    }, [liveGateBlocksStart, onPracticeAgain, onStartStop, noteConfidenceTakeStart]);
 
     // The rail's two actions were passed through unwrapped, so the Focus Points review recorded which
     // options were offered and never which one was taken — the same gap `option_selected` was added to
@@ -551,9 +571,9 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
         // both forbidden and would drown every other signal. (Not a visibility receipt: never gated.)
         emitMicObservability(levelsRef.current, stopControlRenderedRef.current);
     }, [reviewSettled]);
-    const effObjectivePoints = objectivePoints ?? (inAfter ? completedObjectivePoints ?? null : null);
-    const effObjectiveTopic = objectiveTopic ?? (inAfter ? completedObjectiveTopic ?? null : null);
-    const effObjectivePaceGuideSecPerPoint = objectivePaceGuideSecPerPoint ?? (inAfter ? completedObjectivePaceGuideSecPerPoint ?? null : null);
+    const effObjectivePoints = afterUsesRecordedTake ? completedObjectivePoints ?? null : objectivePoints ?? (inAfter ? completedObjectivePoints ?? null : null);
+    const effObjectiveTopic = afterUsesRecordedTake ? completedObjectiveTopic ?? null : objectiveTopic ?? (inAfter ? completedObjectiveTopic ?? null : null);
+    const effObjectivePaceGuideSecPerPoint = afterUsesRecordedTake ? completedObjectivePaceGuideSecPerPoint ?? null : objectivePaceGuideSecPerPoint ?? (inAfter ? completedObjectivePaceGuideSecPerPoint ?? null : null);
     // #1256 P1 — the after-state scores the FINISHED take, whose duration lives in `scoringElapsedSeconds`
     // (live `elapsedTime` has already normalized to 0). Before/during keep the live timer.
     const effElapsed = inAfter ? (scoringElapsedSeconds ?? elapsedTime) : elapsedTime;
@@ -739,6 +759,8 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
     // device). The latch retains the strongest observed status (missing < partial < covered), so transcript
     // rewrites cannot erase a partial match or turn a prior full match amber. It resets on a fresh session.
     const coveredLatch = React.useRef<Map<number, FocusCoverageRow>>(new Map());
+    const detectionLatch = React.useRef<Map<number, FocusCoverageRow>>(new Map());
+    const detectionConsumed = React.useRef(0);
     const previousCoverageState = React.useRef(sessionState);
     // A retry can transition straight from after→during when React batches the rebind and Start updates;
     // there is no guaranteed `before` render. Reset on every entry into `during` as well as `before`, or
@@ -746,8 +768,17 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
     if (isObjective && (sessionState === 'before'
         || (sessionState === 'during' && previousCoverageState.current !== 'during'))) {
         coveredLatch.current = new Map();
+        detectionLatch.current = new Map();
+        detectionConsumed.current = 0;
     }
     previousCoverageState.current = sessionState;
+    // J3.b overlap marker pass: a status-only latch fed by the engine's detection texts. It raises a marker during the take
+    // and nothing else: its rows carry no quote or time, it is never written into `coveredLatch`, and After never reads it.
+    const detectionTexts = focusDetectionTexts ?? [];
+    if (detectionTexts.length < detectionConsumed.current) { detectionLatch.current = new Map(); detectionConsumed.current = 0; }
+    if (isObjective && sessionState === 'during') {
+        detectionConsumed.current = latchDetectionCoverage(effObjectivePoints ?? [], detectionTexts, detectionConsumed.current, detectionLatch.current);
+    }
     // Ordinarily a terminal result accompanies a retained transcript. Treating a pending/failed read
     // as an empty transcript turns "we cannot read it" into the confident false result 0/N + every point
     // "Not detected". Before/during still derive from working memory; after derives only from the retained
@@ -761,6 +792,8 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
         && (!inAfter || effectiveReview.kind === 'available')
         && (!terminalAuthorityExpected || objectiveCoverage !== null);
     let coverage: FocusCoverage | null = null;
+    // During a take: the quotes to highlight, taken from the transcript only (see below). null ⇒ use coverage's own.
+    let transcriptHighlightQuotes: string[] | null = null;
     // SessionPage only supplies this handoff for the owning take after confirmed metrics-only
     // completion (never for a reopened/expired take). Use its existence to display the separate
     // finalized Focus verdicts, not its text to score, quote, highlight, or report a saved transcript.
@@ -786,16 +819,25 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
          * decides WHAT the verdict is, `reviewSettled` decides WHETHER it is reported, and the two are
          * orthogonal. Dropping either would restore a separate defect.
          */
+        const liveLatch = inAfter ? coveredLatch.current : mergeDetectionLatch(coveredLatch.current, detectionLatch.current);
         const derived = deriveFocusCoverage(
-            effObjectivePoints ?? [], transcriptSource, effElapsed, coveredLatch.current, reviewSettled,
+            effObjectivePoints ?? [], transcriptSource, effElapsed, liveLatch, reviewSettled,
         );
         coverage = terminalAuthorityExpected
             ? applyFinalizedCoverageAuthority(derived, effObjectivePoints ?? [], objectiveCoverage ?? null)
             : derived;
         if (!inAfter) {
-            coverage?.rows.forEach((row, index) => {
+            // The transcript latch and the purple highlights come from the visible transcript alone. A detection row
+            // (marker only, no quote) can raise a row's status above, but it must never replace the transcript's own
+            // match: otherwise a marker update would erase a partial match's highlight while the transcript is unchanged.
+            // With no detection rows the merged latch equals the transcript latch, so `derived` already is that evaluation.
+            const transcriptOnly = detectionLatch.current.size > 0
+                ? deriveFocusCoverage(effObjectivePoints ?? [], transcriptSource, effElapsed, coveredLatch.current)
+                : derived;
+            transcriptOnly.rows.forEach((row, index) => {
                 if (row.status !== 'missing') coveredLatch.current.set(index, row);
             });
+            transcriptHighlightQuotes = transcriptOnly.coveredQuotes;
         }
     }
     const pendingObjectiveRows: FocusCoverageRow[] = (effObjectivePoints ?? []).map((label) => ({
@@ -808,7 +850,7 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
 
     // For Focus Points the transcript highlights mean COVERAGE (purple during / green after), never
     // fillers — mark the covering spans on the base tokens (fillers cleared) and re-append the live tail.
-    const fpTokens = isObjective && coverage ? markCoveredTokens(tokens, coverage.coveredQuotes) : null;
+    const fpTokens = isObjective && coverage ? markCoveredTokens(tokens, transcriptHighlightQuotes ?? coverage.coveredQuotes) : null;
     const fpDuringTokens = fpTokens
         ? (interimTranscript && interimTranscript.trim()
             ? [...fpTokens, ...tokensFromTranscript(interimTranscript).map((t) => ({ ...t, interim: true }))]

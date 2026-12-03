@@ -37,6 +37,11 @@ const coachingChecks = '20261127144500';
 const focusPartial = '20261127210000';
 // #1643 completion qualification (single use): account-deletion authority, withheld from every historical profile (own stage 137).
 const qualification = '20261128220000';
+// PR 2 (PO 2026-11-29): service-role-only synthetic review evidence; reviewed-unrelated inventory withheld by every profile.
+const reviewEvidence = '20261129190000';
+// Claude adapter (PO 2026-11-29): receipt provider widened + service-role pin/grant/spend tables; reviewed-unrelated, withheld.
+const claudeProvider = '20261129230000';
+const terminalEmail = '20261129233000';
 
 test('successor delta covers every source-defined function and changed table exactly', () => {
   const source = readFileSync(new URL('20261110173548_account_coaching_local_retirement.sql', directory), 'utf8');
@@ -51,11 +56,11 @@ test('successor delta covers every source-defined function and changed table exa
 test('installed retirement profile replays exact128 then retirement, withholding billing129', () => {
   assert.equal(parseMainProofArguments([`--profile=${profile}`]).profile, profile);
   const plan = buildMainU1ReplayPlan(rows, profile);
-  assert.equal(plan.repositoryMigrations, 141);
+  assert.equal(plan.repositoryMigrations, 144);
   assert.equal(plan.migrations, 129);
   assert.deepEqual(plan.withheld.map(row => [row.version, row.status]),
     [[billing, 'NOT REPLAYED'], [refund, 'NOT REPLAYED'], [abandonment, 'NOT REPLAYED'], [feedbackFence, 'NOT REPLAYED'],
-      [paymentWall, 'NOT REPLAYED'], [practicePrivacy, 'NOT REPLAYED'], [repeatTip, 'NOT REPLAYED'], [saveJournalCleanup, 'NOT REPLAYED'], [coachingReadiness, 'NOT REPLAYED'], [coachingChecks, 'NOT REPLAYED'], [focusPartial, 'NOT REPLAYED'], [qualification, 'NOT REPLAYED']]);
+      [paymentWall, 'NOT REPLAYED'], [practicePrivacy, 'NOT REPLAYED'], [repeatTip, 'NOT REPLAYED'], [saveJournalCleanup, 'NOT REPLAYED'], [coachingReadiness, 'NOT REPLAYED'], [coachingChecks, 'NOT REPLAYED'], [focusPartial, 'NOT REPLAYED'], [qualification, 'NOT REPLAYED'], [reviewEvidence, 'NOT REPLAYED'], [claudeProvider, 'NOT REPLAYED'], [terminalEmail, 'NOT REPLAYED']]);
   assert.equal(plan.stages.at(-1).name, 'coaching-local-retirement');
   assert.equal(plan.stages.at(-2).name, 'content-free-retention');
   assert.deepEqual(plan.stages.at(-1).versions, [...plan.stages.at(-2).versions, retirement]);
@@ -66,13 +71,13 @@ test('installed retirement profile replays exact128 then retirement, withholding
 
 test('historical billing129 stays unchanged and retirement bytes remain separately withheld', () => {
   const historical = buildMainU1ReplayPlan(rows, 'main-completion-billing-129');
-  assert.deepEqual(historical.withheld.map(row => row.version), [retirement, refund, abandonment, feedbackFence, paymentWall, practicePrivacy, repeatTip, saveJournalCleanup, coachingReadiness, coachingChecks, focusPartial, qualification]);
+  assert.deepEqual(historical.withheld.map(row => row.version), [retirement, refund, abandonment, feedbackFence, paymentWall, practicePrivacy, repeatTip, saveJournalCleanup, coachingReadiness, coachingChecks, focusPartial, qualification, reviewEvidence, claudeProvider, terminalEmail]);
   assert.equal(historical.stages.at(-1).name, 'completion-billing');
   assert.ok(historical.stages.every(stage => !stage.versions.includes(retirement)));
 });
 
 test('retirement profile refuses changed installed or withheld bytes and unknown successors', () => {
-  for (const version of [retirement, billing, refund, abandonment, coachingReadiness, coachingChecks, focusPartial, qualification, '20261025021046']) {
+  for (const version of [retirement, billing, refund, abandonment, coachingReadiness, coachingChecks, focusPartial, qualification, reviewEvidence, claudeProvider, terminalEmail, '20261025021046']) {
     assert.throws(() => buildMainU1ReplayPlan(rows.map(row => row.version === version
       ? { ...row, sha256: '0'.repeat(64) } : row), profile), /digest changed/);
   }
@@ -97,7 +102,7 @@ test('installed abandonment profile replays retirement then 20261112133000, with
   assert.equal(plan.migrations, 130);
   assert.deepEqual(plan.withheld.map(row => [row.version, row.status]),
     [[billing, 'NOT REPLAYED'], [refund, 'NOT REPLAYED'], [feedbackFence, 'NOT REPLAYED'], [paymentWall, 'NOT REPLAYED'],
-      [practicePrivacy, 'NOT REPLAYED'], [repeatTip, 'NOT REPLAYED'], [saveJournalCleanup, 'NOT REPLAYED'], [coachingReadiness, 'NOT REPLAYED'], [coachingChecks, 'NOT REPLAYED'], [focusPartial, 'NOT REPLAYED'], [qualification, 'NOT REPLAYED']]);
+      [practicePrivacy, 'NOT REPLAYED'], [repeatTip, 'NOT REPLAYED'], [saveJournalCleanup, 'NOT REPLAYED'], [coachingReadiness, 'NOT REPLAYED'], [coachingChecks, 'NOT REPLAYED'], [focusPartial, 'NOT REPLAYED'], [qualification, 'NOT REPLAYED'], [reviewEvidence, 'NOT REPLAYED'], [claudeProvider, 'NOT REPLAYED'], [terminalEmail, 'NOT REPLAYED']]);
   assert.equal(plan.stages.at(-1).name, 'start-abandonment');
   assert.equal(plan.stages.at(-2).name, 'coaching-local-retirement');
   assert.deepEqual(plan.stages.at(-1).versions, [...plan.stages.at(-2).versions, abandonment]);
@@ -134,7 +139,7 @@ test('installed feedback-fence profile replays the abandonment then 202611141000
   const plan = buildMainU1ReplayPlan(rows, feedbackFenceProfile);
   assert.equal(plan.migrations, 131);
   assert.deepEqual(plan.withheld.map(row => [row.version, row.status]), [[billing, 'NOT REPLAYED'], [refund, 'NOT REPLAYED'],
-    [paymentWall, 'NOT REPLAYED'], [practicePrivacy, 'NOT REPLAYED'], [repeatTip, 'NOT REPLAYED'], [saveJournalCleanup, 'NOT REPLAYED'], [coachingReadiness, 'NOT REPLAYED'], [coachingChecks, 'NOT REPLAYED'], [focusPartial, 'NOT REPLAYED'], [qualification, 'NOT REPLAYED']]);
+    [paymentWall, 'NOT REPLAYED'], [practicePrivacy, 'NOT REPLAYED'], [repeatTip, 'NOT REPLAYED'], [saveJournalCleanup, 'NOT REPLAYED'], [coachingReadiness, 'NOT REPLAYED'], [coachingChecks, 'NOT REPLAYED'], [focusPartial, 'NOT REPLAYED'], [qualification, 'NOT REPLAYED'], [reviewEvidence, 'NOT REPLAYED'], [claudeProvider, 'NOT REPLAYED'], [terminalEmail, 'NOT REPLAYED']]);
   assert.equal(plan.stages.at(-1).name, 'feedback-fence');
   assert.equal(plan.stages.at(-2).name, 'start-abandonment');
   assert.deepEqual(plan.stages.at(-1).versions, [...plan.stages.at(-2).versions, feedbackFence]);
@@ -185,7 +190,7 @@ test('installed payment-wall profile replays the feedback fence then 20261114170
   const plan = buildMainU1ReplayPlan(rows, paymentWallProfile);
   assert.equal(plan.migrations, 132);
   assert.deepEqual(plan.withheld.map(row => [row.version, row.status]), [[billing, 'NOT REPLAYED'], [refund, 'NOT REPLAYED'],
-    [practicePrivacy, 'NOT REPLAYED'], [repeatTip, 'NOT REPLAYED'], [saveJournalCleanup, 'NOT REPLAYED'], [coachingReadiness, 'NOT REPLAYED'], [coachingChecks, 'NOT REPLAYED'], [focusPartial, 'NOT REPLAYED'], [qualification, 'NOT REPLAYED']]);
+    [practicePrivacy, 'NOT REPLAYED'], [repeatTip, 'NOT REPLAYED'], [saveJournalCleanup, 'NOT REPLAYED'], [coachingReadiness, 'NOT REPLAYED'], [coachingChecks, 'NOT REPLAYED'], [focusPartial, 'NOT REPLAYED'], [qualification, 'NOT REPLAYED'], [reviewEvidence, 'NOT REPLAYED'], [claudeProvider, 'NOT REPLAYED'], [terminalEmail, 'NOT REPLAYED']]);
   assert.deepEqual(plan.stages.slice(-3).map(stage => stage.name), ['start-abandonment', 'feedback-fence', 'payment-wall']);
   assert.deepEqual(plan.stages.at(-1).versions, [...plan.stages.at(-2).versions, paymentWall]);
   assert.deepEqual(plan.stages.at(-2).versions, buildMainU1ReplayPlan(rows, feedbackFenceProfile).stages.at(-1).versions);
@@ -199,7 +204,7 @@ test('installed practice-privacy profile replays the payment wall then 202611171
   const plan = buildMainU1ReplayPlan(rows, practicePrivacyProfile);
   assert.equal(plan.migrations, 133);
   assert.deepEqual(plan.withheld.map(row => [row.version, row.status]), [[billing, 'NOT REPLAYED'], [refund, 'NOT REPLAYED'],
-    [repeatTip, 'NOT REPLAYED'], [saveJournalCleanup, 'NOT REPLAYED'], [coachingReadiness, 'NOT REPLAYED'], [coachingChecks, 'NOT REPLAYED'], [focusPartial, 'NOT REPLAYED'], [qualification, 'NOT REPLAYED']]);
+    [repeatTip, 'NOT REPLAYED'], [saveJournalCleanup, 'NOT REPLAYED'], [coachingReadiness, 'NOT REPLAYED'], [coachingChecks, 'NOT REPLAYED'], [focusPartial, 'NOT REPLAYED'], [qualification, 'NOT REPLAYED'], [reviewEvidence, 'NOT REPLAYED'], [claudeProvider, 'NOT REPLAYED'], [terminalEmail, 'NOT REPLAYED']]);
   assert.ok(plan.stages.every(stage => ![repeatTip, saveJournalCleanup].some(v => stage.versions.includes(v))));
   assert.deepEqual(plan.stages.slice(-3).map(stage => stage.name), ['feedback-fence', 'payment-wall', 'practice-privacy']);
   assert.deepEqual(plan.stages.at(-1).versions, [...plan.stages.at(-2).versions, practicePrivacy]);
@@ -229,7 +234,7 @@ test('installed repeat-tip profile replays practice privacy then 20261119120000,
   const plan = buildMainU1ReplayPlan(rows, repeatTipProfile);
   assert.equal(plan.migrations, 134);
   assert.deepEqual(plan.withheld.map(row => [row.version, row.status]), [[billing, 'NOT REPLAYED'], [refund, 'NOT REPLAYED'],
-    [saveJournalCleanup, 'NOT REPLAYED'], [coachingReadiness, 'NOT REPLAYED'], [coachingChecks, 'NOT REPLAYED'], [focusPartial, 'NOT REPLAYED'], [qualification, 'NOT REPLAYED']]);
+    [saveJournalCleanup, 'NOT REPLAYED'], [coachingReadiness, 'NOT REPLAYED'], [coachingChecks, 'NOT REPLAYED'], [focusPartial, 'NOT REPLAYED'], [qualification, 'NOT REPLAYED'], [reviewEvidence, 'NOT REPLAYED'], [claudeProvider, 'NOT REPLAYED'], [terminalEmail, 'NOT REPLAYED']]);
   assert.ok(plan.stages.every(stage => !stage.versions.includes(saveJournalCleanup)));
   assert.deepEqual(plan.stages.slice(-3).map(stage => stage.name), ['payment-wall', 'practice-privacy', 'repeat-tip']);
   assert.deepEqual(plan.stages.at(-1).versions, [...plan.stages.at(-2).versions, repeatTip]);
@@ -256,7 +261,7 @@ test('completion-settlement rehearsal replays the save-journal plan and keeps 12
   assert.equal(parseMainProofArguments([`--profile=${profile}`]).profile, profile);
   assert.deepEqual(plan.stages, saveJournal.stages);
   assert.equal(plan.migrations, saveJournal.migrations);
-  assert.deepEqual(plan.withheld.map(row => row.version), [billing, refund, coachingReadiness, coachingChecks, focusPartial, qualification]);
+  assert.deepEqual(plan.withheld.map(row => row.version), [billing, refund, coachingReadiness, coachingChecks, focusPartial, qualification, reviewEvidence, claudeProvider, terminalEmail]);
   assert.ok(plan.stages.every(stage => !stage.versions.includes(billing)), '129 is never a version-sorted plan stage');
 });
 
@@ -268,7 +273,7 @@ test('save-journal release stage appends exactly the reviewed cleanup to the rep
   assert.equal(plan.migrations, 135);
   assert.deepEqual(plan.stages.at(-2).versions, before);
   assert.deepEqual(plan.stages.at(-1), { name: 'save-journal-cleanup', versions: [...before, saveJournalCleanup] });
-  assert.deepEqual(plan.withheld.map(row => row.version), [billing, refund, coachingReadiness, coachingChecks, focusPartial, qualification]);
+  assert.deepEqual(plan.withheld.map(row => row.version), [billing, refund, coachingReadiness, coachingChecks, focusPartial, qualification, reviewEvidence, claudeProvider, terminalEmail]);
   assert.throws(() => buildMainU1ReplayPlan(rows.map(row => row.version === saveJournalCleanup
     ? { ...row, sha256: '0'.repeat(64) } : row), profile), /digest changed/);
 });

@@ -25,9 +25,10 @@ import { RWT_BROWSER_IDENTITY_ARGS } from './rwtBrowserIdentity';
 import { documentTrackerOf } from './rwtDocumentIdentity';
 import {
     coachingAttemptsEvidence, coachingFailureReason, coachingParentVerdict, coachingRequestBindingRow, focusExternalDependentRows, providerStatusFrom, takeExchangeEvidence,
-    isCoachingUnavailableHeadline, type CoachingParentVerdict,
+    isCoachingUnavailableHeadline, successDependentRow, type CoachingParentVerdict,
 } from './coachingExternal';
 import { type SaveHold, SAVE_HOLD_BUFFER_MS, SAVE_MINIMUM_MS, holdThenStop } from './rwtSaveHold';
+import { FOCUS_COACHING_HELPS_ROW, evidenceRunId, exchangeProvenance, readReviewEvidence, readTakeTranscript, type FocusCoachingJudgeInput } from './rwtCoachingJudge';
 import type { CoachingGenerationTap } from './coachingGenerationTap';
 import type { ActionCaptureAttempt, ActionCaptureOutcome } from './rwtOracles';
 import {
@@ -128,7 +129,7 @@ const COACHING_PHRASE_TARGET_WORDS = 10;
 /** #1258 (Codex r4188372867): the target is ABOUT 8-10 words; a shorter phrase is not within it. */
 const COACHING_PHRASE_TARGET_MIN_WORDS = 8;
 
-export type FixtureKey = 'open_mic_tts' | 'focus_points_tts' | 'focus_points_partial_tts';
+export type FixtureKey = 'open_mic_tts' | 'focus_points_tts' | 'focus_points_partial_tts' | 'focus_points_partial_repeat_tts';
 
 const FIXTURE_DIR = fileURLToPath(new URL('../../fixtures/rwt/', import.meta.url));
 const MANIFEST = JSON.parse(readFileSync(path.join(FIXTURE_DIR, 'rwt-fixtures.manifest.json'), 'utf8')) as {
@@ -331,17 +332,35 @@ export const canaryClaimAuthorized = (): boolean => process.env.RWT_CANARY_CLAIM
  * UID/email cross-check. It takes effect at the next sign-in. Events sent before it stay `user` and are reported as
  * the signup stage, never as canary. Without the acknowledgement nothing is written and the readback rows HOLD.
  */
+/**
+ * Review of #2015 (privacy): the evidence-specific claim (`rwt_evidence_run`) is issued ONLY when the run's loaded fixture is a
+ * checksum-verified SYNTHETIC recording; a human recording never makes exact-text review evidence. Plain canary telemetry is
+ * unchanged for every run.
+ */
+/** The dispatch's Claude grant id (`rwt_claude_grant` → RWT_CLAUDE_GRANT): a v4 UUID or nothing. */
+export function claudeGrantId(env: NodeJS.ProcessEnv = process.env): string | null {
+    const value = (env.RWT_CLAUDE_GRANT ?? '').trim().toLowerCase();
+    return /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value) ? value : null;
+}
 export async function markRunOwnedAccountCanary(
     admin: { auth: { admin: { getUserById: (id: string) => Promise<{ data: { user: { email?: string | null } | null }; error: { code?: string } | null }>; updateUserById: (id: string, attrs: { app_metadata: Record<string, unknown> }) => Promise<{ error: { code?: string } | null }> } } },
     uid: string,
     email: string,
+    evidence: { syntheticFixture?: boolean; claudeJourney?: 'J3.b' | 'J1.b' } = {},
 ): Promise<boolean> {
     if (!canaryClaimAuthorized()) return false;
     if (!email.startsWith(RWT_ACCOUNT_PREFIX)) throw new Error('refusing to mark an account this run does not own');
     const { data, error } = await admin.auth.admin.getUserById(uid);
     if (error) throw new Error(`UID/email cross-check failed (fail closed): ${error.code ?? 'unknown'}`);
     if ((data.user?.email ?? '').toLowerCase() !== email.toLowerCase()) throw new Error('captured UID does not match the created email (fail closed)');
-    const { error: updateError } = await admin.auth.admin.updateUserById(uid, { app_metadata: { canary: true } });
+    // PR 2: the same server-issued claim names THIS run, so the Edge can bind short-lived review evidence to it (and only it).
+    const run = evidence.syntheticFixture === true ? evidenceRunId() : null;
+    // Claude adapter (Sam on #2018): a synthetic run dispatched with a PO-approved grant id may draw from that grant (and only it),
+    // and only as the verified journey slot its caller names (J3.b or J1.b); any other synthetic fixture gets no grant claim.
+    const journey = evidence.claudeJourney === 'J3.b' || evidence.claudeJourney === 'J1.b' ? evidence.claudeJourney : null;
+    const grant = run && journey ? claudeGrantId() : null;
+    const { error: updateError } = await admin.auth.admin.updateUserById(uid, { app_metadata: { canary: true,
+        ...(run ? { rwt_evidence_run: run } : {}), ...(grant ? { rwt_claude_grant: grant, rwt_claude_journey: journey } : {}) } });
     if (updateError) throw new Error(`canary claim could not be set (fail closed): ${updateError.code ?? 'unknown'}`);
     return true;
 }
@@ -2561,6 +2580,11 @@ export async function focusCoachingRows(
         generations?: CoachingGenerationTap;
         /** #1258 R4: the set's labels and the rail's final statuses, so the advice can be checked against an open point. */
         openPoints?: { labels: readonly string[]; statuses: readonly (string | null)[] };
+        /**
+         * J3.b (PO 2026-11-29): a fixture with a versioned coaching rubric is judged by the bot, not a named human. The pair
+         * is handed over in memory and the judged rows are written after the timing-sensitive steps.
+         */
+        coachingJudge?: { record(input: FocusCoachingJudgeInput): void };
     },
 ): Promise<SavedCoaching | null> {
     const card = page.getByTestId('ai-suggestions-card');
@@ -2573,7 +2597,8 @@ export async function focusCoachingRows(
     // PM 6173420642 §3: THIS take's own exchange from the request-boundary tap, after a bounded wait for its body. An
     // exchange still unread at the bound is simply absent, so nothing is proved from it.
     // #1474 (Codex r4305107827, Sam 6243698211): read through the tap's own bounded settle; a 5 s cap read early.
-    const take = takeExchangeEvidence(request.generations ? await request.generations.settledForSession(sessionId) : []);
+    const takeExchanges = request.generations ? await request.generations.settledForSession(sessionId) : [];
+    const take = takeExchangeEvidence(takeExchanges);
     // #1258 R3b (run 38308997906 hung 24 min here): read each phrase from the review pair's own test id, bounded. The old
     // heading → div → <p> walk waited without limit when its structure did not resolve. A phrase that is absent reads as
     // '' and the row below FAILs; the rendered-vs-saved check is unchanged.
@@ -2609,6 +2634,19 @@ export async function focusCoachingRows(
         ? coachingRequestBindingRow(request.generations, sessionId)
         : { verdict: 'HOLD' as const, detail: 'no coaching request record was attached', bound: null };
     receipt.row('Focus coaching request bound to this take', binding.verdict, binding.detail, { requestBoundToSession: binding.bound });
+    if (!two && request.coachingJudge) {
+        // PR 2 (PO 2026-11-29 / Sam): a take with no answer still leaves its review packet — inputs, attempts, timing and an
+        // explicit "no output" with why — so it can be worked offline. Never a receipt row.
+        const failedProvenance = exchangeProvenance(takeExchanges, take);
+        const { transcript: failedTranscript, status: failedTranscriptStatus } = await readTakeTranscript(admin as never, sessionId, uid);
+        const failedInput = { well: '', next: '', labels: request.openPoints?.labels ?? [], statuses: request.openPoints?.statuses ?? [],
+            omission: 'HOLD' as const, transcript: failedTranscript, transcriptStatus: failedTranscriptStatus, provenance: failedProvenance,
+            noOutputReason: take.unique ? (take.evidence.reason ?? `http_${take.evidence.httpStatus ?? 'unknown'}`) : `review_state_${state}` };
+        // Review of #2015: the base packet first; optional enrichment (one shared deadline) can only add to it.
+        request.coachingJudge.record(failedInput);
+        request.coachingJudge.record({ ...failedInput,
+            review: await readReviewEvidence(admin as never, { userId: uid, sessionId, product: 'focus_points', runId: evidenceRunId(), provenance: failedProvenance }) });
+    }
     if (!two) {
         if (parent.verdict === 'EXTERNAL') {
             // PM 6173420642 §1: the exact owner/session saved coaching is read BEFORE any row may be "not exercised" — an
@@ -2620,8 +2658,14 @@ export async function focusCoachingRows(
             }, // Codex P1 r4277621600: a bounded tri-state read of the shared review-pair nodes — unreadable is never absence.
             visibleCoachingAbsence(await observeCoachingPhrase(card, 'review-what-went-well'), await observeCoachingPhrase(card, 'review-try-next')));
             for (const r of rows) receipt.row(r.step, r.verdict, r.detail, r.evidence);
-            humanObservation(receipt, 'focus_coaching_covers_points', 'Product 2 row 5', 'Focus coaching helps cover the chosen points',
-                'both phrases address covering THESE points (placement, signposting or pace) supported by this speech; no invented miss');
+            if (request.coachingJudge) {
+                // No answer exists to judge: the judged row is "not exercised" under its proved EXTERNAL parent.
+                const judged = successDependentRow(parent, { verdict: 'FAIL', detail: 'no coaching answer' });
+                receipt.row(FOCUS_COACHING_HELPS_ROW, judged.verdict, judged.detail);
+            } else {
+                humanObservation(receipt, 'focus_coaching_covers_points', 'Product 2 row 5', 'Focus coaching helps cover the chosen points',
+                    'both phrases address covering THESE points (placement, signposting or pace) supported by this speech; no invented miss');
+            }
         }
         return null;
     }
@@ -2645,9 +2689,20 @@ export async function focusCoachingRows(
     const openPoint = request.openPoints
         ? openPointReferenceVerdict({ well, next, labels: request.openPoints.labels, statuses: request.openPoints.statuses })
         : { status: 'HOLD' as const, detail: 'the rail\'s final statuses were not supplied' };
-    receipt.row('Focus coaching refers to an open point', openPoint.status, openPoint.detail);
-    humanObservation(receipt, 'focus_coaching_covers_points', 'Product 2 row 5', 'Focus coaching helps cover the chosen points',
-        'both phrases address covering THESE points (placement, signposting or pace) supported by this speech; no invented miss');
+    if (request.coachingJudge && request.openPoints) {
+        // J3.b: both judged rows come from the served-model rubric, written later by the judge (the phrases stay in memory).
+        // The take's saved transcript is the speech each phrase must not contradict (read once, bounded; unreadable = HOLD).
+        const { transcript, status: transcriptStatus } = await readTakeTranscript(admin as never, sessionId, uid);
+        const provenance = exchangeProvenance(takeExchanges, take);
+        const judgeInput = { well, next, labels: request.openPoints.labels, statuses: request.openPoints.statuses, omission: omission.status, transcript, transcriptStatus, provenance };
+        request.coachingJudge.record(judgeInput);
+        const review = await readReviewEvidence(admin as never, { userId: uid, sessionId, product: 'focus_points', runId: evidenceRunId(), provenance });
+        request.coachingJudge.record({ ...judgeInput, review });
+    } else {
+        receipt.row('Focus coaching refers to an open point', openPoint.status, openPoint.detail);
+        humanObservation(receipt, 'focus_coaching_covers_points', 'Product 2 row 5', 'Focus coaching helps cover the chosen points',
+            'both phrases address covering THESE points (placement, signposting or pace) supported by this speech; no invented miss');
+    }
 
     const { data: row, error } = await admin.from('sessions').select('ai_suggestions').eq('id', sessionId).eq('user_id', uid).single();
     if (error) throw new Error(`saved coaching read failed (fail closed): ${error.code ?? 'unknown'}`);

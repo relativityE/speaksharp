@@ -26,6 +26,11 @@ const AFTER_D2 = [
     '20261127210000_objective_evidence_partial_coverage.sql',
     // #1643 completion qualification (single use): account-completion coverage/grant only; no sessions, attempt or coaching object.
     '20261128220000_account_completion_qualification_single_use.sql',
+    // PR 2: service-role-only synthetic review evidence table; no sessions trigger, attempt column or coaching object changes.
+    '20261129190000_coaching_review_evidence.sql',
+    // Claude adapter: receipt provider widened (writer body otherwise identical) + service-role pin/grant/spend tables; no sessions trigger or attempt column.
+    '20261129230000_claude_provider.sql',
+    '20261129233000_account_closure_terminal_email_minimization.sql',
 ];
 
 /** Only what Supabase provides outside the migrations (verbatim from the trial current-chain suite). */

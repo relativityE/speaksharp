@@ -22,4 +22,3 @@ export async function setUpMeaningDetection(matcher: MeaningMatcher = getMeaning
         // The status already shows the failure and offers a retry.
     });
 }
-

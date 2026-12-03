@@ -29,7 +29,7 @@ describe('buildSttIdentity', () => {
         expect(id.userHidden).toBe(true);
     });
 
-    it('private + tiny.en -> fallback status, local', () => {
+    it('private + the safety-kill floor model -> default when configured, else fallback; local', () => {
         const id = buildSttIdentity({
             mode: 'private',
             privateModelKey: PRIVATE_FALLBACK_MODEL,
@@ -39,7 +39,14 @@ describe('buildSttIdentity', () => {
         });
         expect(id.modelId).toBe(PRIVATE_FALLBACK_MODEL);
         expect(id.modelSource).toBe('local');
-        expect(id.releaseStatus).toBe('fallback');
+        expect(id.releaseStatus).toBe(PRIVATE_FALLBACK_MODEL === PRIV_STT_MODELS.DEFAULT ? 'default' : 'fallback');
+    });
+
+    it('private + a self-hosted model that is neither configured nor the floor -> override, never mislabelled', () => {
+        const other = ['whisper-base.en', 'whisper-tiny.en'].find((m) => m !== PRIV_STT_MODELS.DEFAULT && m !== PRIVATE_FALLBACK_MODEL);
+        if (!other) return; // both self-hosted models are configured/floor in this build
+        const id = buildSttIdentity({ mode: 'private', privateModelKey: other, modelSelectionSource: 'default', modelOverridden: false, approxMB: 40 });
+        expect(id.releaseStatus).toBe('override');
     });
 
     it('private + explicit override -> override status, remote-only candidate', () => {

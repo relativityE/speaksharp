@@ -1,0 +1,9 @@
+{
+  "$comment": [
+    "THE SOLE SELECTOR for ordinary-traffic coaching (turn-key, PO directive 2026-12-01): one stable '<provider>:<model>' id.",
+    "Adopting a qualified pair is a one-line change here plus the normal Edge release; reverting the line rolls back.",
+    "Only pairs registered in providers/approvedSelections.ts (the separate qualification step) resolve; anything else",
+    "fails closed. Synthetic Claude runs keep their separately scoped database pin."
+  ],
+  "selection": "google_gemini:gemini-3.6-flash"
+}

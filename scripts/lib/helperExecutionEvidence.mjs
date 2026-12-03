@@ -145,6 +145,10 @@ export const HELPER_CONTRACTS = Object.freeze([{
   helperFile:'tests/evidence/sttReliabilityScore.ts',testFile:'tests/evidence/__tests__/sttReliabilityScore.test.ts',
   callables:['alignTokens','alignTokensPreferringEarlyMatches','findRepetitionLoops','scoreReliabilityCorpus'],
 }, {
+  // J3.b (PO 2026-11-29): the bot's coaching judge — rubric verdicts, open-point questions, worker discovery, review record.
+  helperFile:'tests/live/helpers/rwtCoachingJudge.ts',testFile:'tests/unit/rwtCoachingJudge.test.ts',
+  callables:['coachingRubricFor','judgeQuestions','phraseGrounding','unsupportedDetailCount','scoreWithServedMeaningModel','judgeFocusCoaching','focusCoachingJudgeRows','discoverMeaningWorkerUrl','meaningModelPins','coachingReviewRecord','writeCoachingReview','exchangeProvenance','groundingQuestions','openMicAdvisoryRows','openMicReviewRubricFor','readTakeTranscript','readReviewEvidence','evidenceRunId','canonicalPairSha256'],
+}, {
   helperFile:'tests/live/helpers/coachingExternal.ts',testFile:'tests/unit/rwtCoachingExternal1258.test.ts',
   callables:['provenExternalOutcome','isCoachingUnavailableHeadline','gracefulFailures','coachingParentVerdict','providerAttemptsFrom','providerAttemptsSummary','coachingAttemptsEvidence'],
 }, {
@@ -161,7 +165,7 @@ export const HELPER_CONTRACTS = Object.freeze([{
   callables:['characterCeilingVerdict','fillerAdviceVerdict','takesDifferVerdict','openPointReferenceVerdict','readTwoTakesCoaching','omissionClaimVerdict'],
 }, {
   helperFile:'tests/live/helpers/rwtCoachingEvidence.ts',testFile:'tests/unit/rwtCoachingEvidence.test.ts',
-  callables:['canonicalSuggestionSha256','coachingSessionBindingSha256','recomputeCoachingPromptSha256','buildRwtCoachingEvidenceArtifact','writeRwtCoachingEvidenceArtifact'],
+  callables:['canonicalSuggestionSha256','coachingSessionBindingSha256','recomputeCoachingPromptSha256','buildRwtCoachingEvidenceArtifact','writeRwtCoachingEvidenceArtifact','approvedCoachingProvider'],
 }, {
   helperFile:'tests/live/helpers/rwtHarnessParity.ts',testFile:'tests/unit/rwtHarnessParityExecution1812.test.ts',
   callables:['HarnessParityTap#takeBindings','HarnessParityTap#attach','HarnessParityTap#noCloudSttRow','HarnessParityTap#startPressRow','HarnessParityTap#ownedPagesClosedRow','probeSaveIsolationRow','numericComparisonRow','readRepeatEligibility','repeatEligibilityEvidence'],
@@ -221,14 +225,14 @@ export const HELPER_CONTRACTS = Object.freeze([{
 }, {
   // J8 (#1870): the same-account feedback journey's pure rules, through their own unit consumer.
   helperFile:'tests/live/helpers/rwtJ8Journey.ts',testFile:'tests/unit/rwtJ8Journey.test.ts',
-  callables:["legSink","legReceipt","legReadback","mergeLegReadback","takeDigest","readTakeDigests","takesReadComplete","takesUnchangedVerdict","writerDrainedVerdict","j8RunnerAdmission","j8ParentPreflight","j8BackendApiKey","j8OwnerToken","j8OwnerChoiceClient",
+  callables:["j8ReviewFeedbackType","matchesJ8ReviewFeedback","legSink","legReceipt","legReadback","mergeLegReadback","takeDigest","readTakeDigests","takesReadComplete","takesUnchangedVerdict","writerDrainedVerdict","j8RunnerAdmission","j8ParentPreflight","j8BackendApiKey","j8OwnerToken","j8OwnerChoiceClient",
     "startPressSnapshot","legStartPressVerdict","j8bFinalSentFeedbackVerdict","j8cSessionChoices",
     "J8WriteGate#open","J8WriteGate#close","J8WriteGate#enter","J8WriteGate#settle","J8WriteGate#keysOf"],
 }, {
   // J8 (Sam, 23 Nov): the spec's client for the parent's four named operations (the spec holds no key), through its own unit consumer
   // against the real served operations.
   helperFile:'tests/live/helpers/j8ParentOpsClient.ts',testFile:'tests/unit/rwtJ8ParentOps.test.ts',
-  callables:["j8ParentOpsFromEnv","parentIdentityAndClaim","parentFenceClient","parentReportReader","parentReportsByKeys","parentTakeRows"],
+  callables:["j8ParentOpsFromEnv","parentIdentityAndClaim","parentFenceClient","parentReportReader","parentReportsByKeys","parentFeedbackReview","parentTakeRows"],
 }, {
   // J1.d (#1883): the returning sign-out leg's pure rules, its sign-out recorder, and the browser leg (driven offline, fail-closed).
   helperFile:'tests/live/helpers/rwtJ1dJourney.ts',testFile:'tests/unit/rwtJ1dJourney.test.ts',

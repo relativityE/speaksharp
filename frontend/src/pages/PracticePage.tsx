@@ -27,7 +27,7 @@ import { usePracticeSurface } from '@/components/practice/PracticeSurfaceContext
 import { AuthenticatedHome } from '@/components/practice/AuthenticatedHome';
 import { useHomeStreak } from '@/components/practice/useHomeStreak';
 import { ObjectiveSetupDialog } from '@/components/practice/ObjectiveSetupDialog';
-import { useSessionStore } from '@/stores/useSessionStore';
+import { chooseFocusPoints, chooseOpenMic } from '@/services/practiceProductSelection';
 import { useRecentPracticeSummary } from '@/hooks/useRecentPracticeSummary';
 import type { PracticeSurface } from '@/services/pageContext';
 import {
@@ -114,7 +114,8 @@ export default function PracticePage() {
   const startFreeform = () => {
     trackPracticeModeSelected('quick', 'landing_card');
     trackFreeformPracticeStarted('landing_card');
-    if (isAuthed) navigate('/session');
+    // Open Mic is a product choice, not just a route: a Focus Points brief saved earlier must not ride into it.
+    if (isAuthed) { chooseOpenMic(); navigate('/session'); }
     else navigate('/auth/signup', { state: { from: { pathname: '/session' } } });
   };
 
@@ -133,7 +134,8 @@ export default function PracticePage() {
   // A saved brief binds to the store and routes into the session; the stop seam then finalizes per-point
   // coverage (slice 5a). setActiveObjectiveBrief is CONSUMED at the stop seam, so binding here is safe.
   const handleObjectiveReady = ({ briefId, projectId, points, topic, paceGuideSecPerPoint }: { briefId: string; projectId: string; points: string[]; topic: string; paceGuideSecPerPoint: number | null }) => {
-    useSessionStore.getState().setActiveObjectiveBrief({ projectId, briefId, points, topic, paceGuideSecPerPoint });
+    // Mid-take, the choice is deferred to the next take rather than relabelling the one in flight.
+    chooseFocusPoints({ projectId, briefId, points, topic, paceGuideSecPerPoint });
     setObjectiveSetupOpen(false);
     // #1258 PM RETURN 5901196048: saving COMPLETES the url-held intent. One navigation that REPLACES the
     // ?product=focus-points entry, so Back from the session never reopens a blank setup for a brief already saved. The

@@ -143,11 +143,20 @@ const deployedCoachingFixture = Object.freeze({
   fixtureFile:'tests/live/helpers/deployedCoachingContract.json', testFile:'tests/unit/deployedCoachingContractExecution1812.test.ts', protocol:'deployed-coaching',
   assertion:'deployed coaching fixture drives both actual readers and rejects changed input',
   sha256:'70c3099769cf24ac4faf3b4c191e322e50a0f1b34228a3aa72199a8f06adbe1b', consumerSha256:'9ff70aa89df82c44ec1069c249d775c578a2a93b96859af336991bb1db143caa',
-  readers:[{file:'tests/live/helpers/rwtCoachingConsistency.ts',sha256:'32825999e9a3597b8b95a940009e4e4b7193fb239002b064a6311dcf7e524dcf'},{file:'tests/live/helpers/rwtCoachingEvidence.ts',sha256:'324be1d8faaa0e198e56673f2e5570969d389ab744aeaf903c4430133bbfe0ef'}],
+  readers:[{file:'tests/live/helpers/rwtCoachingConsistency.ts',sha256:'8d88af5d8991abb0ff8637bc566ae5d45e763fa90f9f9effeb98e8bd51d15a2e'},{file:'tests/live/helpers/rwtCoachingEvidence.ts',sha256:'0961115ab7ef23f4d8836dd7eee44790d55ea1df602117776a17dcdca7d90656'}],
+});
+// J3.b (#2039): the Practice-again repeat recording. Binary audio, so its consumer drives the checksum-verified
+// loader and the page audio swap (the two actual readers) and binds the manifest that pins its sha256.
+const rwtRepeatAudioFixture = Object.freeze({
+  fixtureFile:'tests/fixtures/rwt/focus_points_partial_repeat_tts.wav', testFile:'tests/unit/rwtRepeatAudioFixtureExecution2039.test.ts', protocol:'rwt-repeat-audio',
+  assertion:'repeat recording drives both actual readers, serves its pinned bytes and rejects changed audio',
+  sha256:'fe99dd260e5e36b8f936d6a1bf61777c259773d4a54d71563cdd102c32a14d2f', consumerSha256:'db886f51ddf44f5ed9f2d6a495fb86779332e8fedfa16008b393df6205bf50e9',
+  readers:[{file:'tests/live/helpers/rwtJourney.ts',sha256:'42348b6cd012597718f5731ee541b3ecd58613c16bed0ce4f50cd8dba244b3d0'},{file:'tests/live/helpers/fixtureAudioStream.ts',sha256:'bdb43507f9761baa07d6b0447df4113a5bd3f5f57eaf6be0076ee8a228b39948'},{file:'tests/fixtures/rwt/rwt-fixtures.manifest.json',sha256:'adb90fe21f0c7d6e7f011f6709f09e5e1b426a3b6f666668b198c764276f1149'}],
 });
 export const registeredFixture = file => file === workflowFixture.fixtureFile ? workflowFixture
   : file === retentionPinsFixture.fixtureFile ? retentionPinsFixture
-    : file === deployedCoachingFixture.fixtureFile ? deployedCoachingFixture : null;
+    : file === deployedCoachingFixture.fixtureFile ? deployedCoachingFixture
+      : file === rwtRepeatAudioFixture.fixtureFile ? rwtRepeatAudioFixture : null;
 
 export function fixturePackageManagerIdentity(root, env=process.env) {
   const pin=JSON.parse(fs.readFileSync(path.join(root,'package.json'),'utf8')).packageManager;
@@ -180,10 +189,11 @@ export function fixtureSourceBinding(root, fixtureFile) {
     return {file,sha256:hash(fs.readFileSync(target))};
   });
   if(sources[0].sha256!==contract.sha256) throw new Error('Historical fixture bytes differ from the pinned input');
-  if(contract.protocol==='deployed-coaching') {
+  if(contract.protocol==='deployed-coaching' || contract.protocol==='rwt-repeat-audio') {
     if(sources[1].sha256!==contract.consumerSha256
       || contract.readers.some((reader,index)=>sources[index+2].sha256!==reader.sha256)) {
-      throw new Error('Reviewed deployed coaching consumer/reader bytes differ');
+      throw new Error(contract.protocol==='deployed-coaching' ? 'Reviewed deployed coaching consumer/reader bytes differ'
+        : 'Reviewed repeat audio consumer/reader bytes differ');
     }
     const execPath=fs.realpathSync(process.execPath);
     return {sources,node:{execPath,version:process.version,sha256:hash(fs.readFileSync(execPath))}};
@@ -224,6 +234,18 @@ export function validateFixtureWitness(raw,binding,root,report,envelope) {
       || raw.ceilingNegative!=='FAIL' || !/^[a-f0-9]{64}$/.test(raw.promptNegative || '')
       || raw.promptNegative===positive.promptHash || raw.malformedRejected!==true) {
       throw new Error('Missing or invalid actual deployed coaching consumption witness');
+    }
+    return contract.fixtureFile;
+  }
+  if(contract.protocol==='rwt-repeat-audio') {
+    const positive=raw?.positive;
+    if(raw?.schemaVersion!==4 || raw.phaseId!==binding.phaseId || raw.bindingSha256!==hash(JSON.stringify(binding))
+      || raw.fixtureFile!==contract.fixtureFile || raw.fixtureSha256!==contract.sha256 || raw.assertion!==contract.assertion
+      || JSON.stringify(positive?.reads)!==JSON.stringify([contract.fixtureFile,contract.fixtureFile])
+      || positive?.key!=='focus_points_partial_repeat_tts'
+      || positive?.manifestSha256!==contract.sha256 || positive?.servedSha256!==contract.sha256
+      || raw.changedRejected!==true) {
+      throw new Error('Missing or invalid actual repeat audio consumption witness');
     }
     return contract.fixtureFile;
   }

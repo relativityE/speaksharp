@@ -99,7 +99,7 @@ describe('account-closure-only: main-gated, exactly one function, post-129 ledge
   const jqFile = (file, args, input) => execFileSync('jq', [...args, '-f', resolve(process.cwd(), file)], { encoding: 'utf8', input });
 
   it('is a separate, exactly confirmed production-release operation that never enables the ten-function path', () => {
-    expect(release.on.workflow_dispatch.inputs.operation.options).toEqual(['frontend', 'edge-functions', 'account-closure-only', 'enable-coaching-readiness']);
+    expect(release.on.workflow_dispatch.inputs.operation.options).toEqual(['frontend', 'edge-functions', 'account-closure-only', 'enable-coaching-readiness', 'claude-test-grant']);
     const caller = release.jobs['release-account-closure'];
     expect(caller.uses).toBe('./.github/workflows/deploy-supabase-migrations.yml');
     expect(caller.with).toMatchObject({ operation: 'account-closure-only', deploy_edge_functions: false, deploy_production: true });
@@ -237,7 +237,7 @@ console.log(fs.readFileSync(process.env.LEDGER_ROW,'utf8'));});\n`);
 
   it('the T2 CLI admits account-closure-release only on the post-129 completion-settlement ledger', () => {
     const cli = readFileSync(resolve(process.cwd(), 'scripts/t2-migration-postflight.mjs'), 'utf8');
-    expect(cli).toContain("['release', 'edge-release', 'account-closure-release', 'coaching-checks-release', 'focus-partial-release'].includes(version)");
+    expect(cli).toContain("['release', 'edge-release', 'account-closure-release', 'coaching-checks-release', 'focus-partial-release',\n    'review-evidence-release', 'claude-provider-release'].includes(version)");
     expect(cli).toContain("if (version === 'account-closure-release' && contract.profile !== 'post-129-completion-settlement') {");
   });
 });

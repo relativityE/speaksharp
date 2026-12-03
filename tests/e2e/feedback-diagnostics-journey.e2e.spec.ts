@@ -33,7 +33,8 @@ async function saveTake(page: Page, coaching: CoachingAnswer[]): Promise<string>
 }
 
 /** Share Feedback: a "Something broke" report about `session` (a value of the session select, or 'none'). */
-async function sendFeedback(page: Page, session: string | 'none' | 'default', note: string): Promise<void> {
+async function sendFeedback(page: Page, session: string | 'none' | 'default', note: string,
+    type: 'broke' | 'confused' | 'idea' | 'praise' = 'broke'): Promise<void> {
     // The previous report's dialog must have finished closing before it is reopened, and the new one must own the keyboard
     // before it is used: a type click 23 ms after it appeared, while the last one was still closing, never took effect
     // and Send stayed disabled for the whole test timeout (run 40211203363).
@@ -45,8 +46,9 @@ async function sendFeedback(page: Page, session: string | 'none' | 'default', no
         () => dialog.evaluate((element) => element.contains(document.activeElement)),
         { message: 'the feedback dialog has keyboard focus', timeout: 5_000 },
     ).toBe(true);
-    await page.getByTestId('feedback-type-broke').click();
-    await expect(page.getByTestId('feedback-type-broke'), 'the "Something broke" choice took effect').toHaveAttribute('aria-checked', 'true');
+    const choice = page.getByTestId('feedback-type-' + type);
+    await choice.click();
+    await expect(choice, 'the chosen feedback type took effect').toHaveAttribute('aria-checked', 'true');
     await page.getByTestId('issue-report-description').fill(note);
     if (session !== 'default') {
         const select = page.getByTestId('feedback-session-select');
@@ -65,6 +67,17 @@ test.describe('#1258 MOCKED — coaching failure → Share Feedback journey', ()
         await programmaticLoginWithRoutes(page, { userType: 'pro', practicePrivacy: { transcriptSave: true, aiCoaching: true } });
         await navigateToRoute(page, '/session');
     });
+
+    for (const type of ['broke', 'confused', 'idea', 'praise'] as const) {
+        test('Share Feedback submits the exact selected category and message: ' + type, async ({ page }) => {
+            const description = 'Synthetic feedback category check: ' + type;
+            await sendFeedback(page, 'none', description, type);
+            await expect(acknowledged(page)).toHaveCount(1);
+            const { storedReports } = await boundaryRecord(page);
+            expect(storedReports).toHaveLength(1);
+            expect(storedReports[0]).toMatchObject({ feedbackType: type, description, sessionId: null });
+        });
+    }
 
     test('coaching succeeds; feedback about the current take is stored exactly once and acknowledged', async ({ page }) => {
         const saved = await saveTake(page, ['success']);

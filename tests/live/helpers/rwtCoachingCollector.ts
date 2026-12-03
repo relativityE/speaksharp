@@ -69,7 +69,7 @@ export interface SavedPromptInputs {
     promptContext: {
         transcriptState: string;
         focusContext: { kind: 'none' } | { kind: 'pending' | 'error' }
-            | { kind: 'focus'; topic: string | null; points: Array<{ label: string; verdict: 'detected' | 'not_detected' | 'unavailable'; detectedAtSeconds: number | null }> };
+            | { kind: 'focus'; topic: string | null; points: Array<{ label: string; verdict: 'detected' | 'partial' | 'not_detected' | 'unavailable'; detectedAtSeconds: number | null }> };
     };
 }
 
@@ -226,11 +226,11 @@ export async function readSavedPromptObservation(admin: AdminClient, userId: str
     const [brief, points, evidence] = await Promise.all([
         admin.from('objective_brief').select('event_goal').eq('id', objective.brief_id).eq('user_id', userId).maybeSingle(),
         admin.from('objective_brief_point').select('id, label, sort_order').eq('brief_id', objective.brief_id).eq('user_id', userId).order('sort_order', { ascending: true }),
-        admin.from('objective_evidence').select('brief_point_id, verdict, detected_at_seconds').eq('session_id', objective.id).eq('user_id', userId),
+        admin.from('objective_evidence').select('brief_point_id, verdict, detected_at_seconds, coverage').eq('session_id', objective.id).eq('user_id', userId),
     ] as const);
     if (brief.error || points.error || evidence.error) return { state: 'query_error' };
     const pointRows = (points.data ?? []) as Array<{ id: string; label: string }>;
-    const evidenceRows = (evidence.data ?? []) as Array<{ brief_point_id: string; verdict: string; detected_at_seconds: number | null }>;
+    const evidenceRows = (evidence.data ?? []) as Array<{ brief_point_id: string; verdict: string; detected_at_seconds: number | null; coverage?: string | null }>;
     if (!brief.data || pointRows.length === 0 || evidenceRows.length !== pointRows.length) return { state: 'malformed' };
     const byPoint = new Map(evidenceRows.map((r) => [r.brief_point_id, r]));
     const verdicts = new Set(['detected', 'not_detected', 'unavailable']);
@@ -245,8 +245,10 @@ export async function readSavedPromptObservation(admin: AdminClient, userId: str
                 kind: 'focus', topic,
                 points: pointRows.map((p) => {
                     const r = byPoint.get(p.id);
-                    const verdict = (r && verdicts.has(r.verdict) ? r.verdict : 'unavailable') as 'detected' | 'not_detected' | 'unavailable';
-                    return { label: p.label, verdict, detectedAtSeconds: verdict === 'detected' && typeof r?.detected_at_seconds === 'number' ? r.detected_at_seconds : null };
+                    const saved = (r && verdicts.has(r.verdict) ? r.verdict : 'unavailable') as 'detected' | 'not_detected' | 'unavailable';
+                    // Mirrors the Edge (Nat F1): a detection saved with coverage = partial is told to the coach as partial.
+                    const verdict: 'detected' | 'partial' | 'not_detected' | 'unavailable' = saved === 'detected' && r?.coverage === 'partial' ? 'partial' : saved;
+                    return { label: p.label, verdict, detectedAtSeconds: (verdict === 'detected' || verdict === 'partial') && typeof r?.detected_at_seconds === 'number' ? r.detected_at_seconds : null };
                 }),
             },
         },
@@ -341,6 +343,8 @@ export function createCoachingTakeCapture(input: {
     admin: AdminClient;
     tap: { exchanges: readonly CoachingExchange[]; inFlight(): { sent: CoachingSentRequest }[] };
     fixture: { key: string; kind: string; sha256?: string };
+    /** J3.b: every take other than `firstSessionId` played this recording (the Practice-again repeat), so it is bound to it. */
+    repeat?: { firstSessionId: string; fixture: { key: string; kind: string; sha256?: string } };
     suiteId: string;
     product: Product;
     userId: string;
@@ -354,7 +358,9 @@ export function createCoachingTakeCapture(input: {
     const activeReads = new Set<Promise<void>>();
     const cancellations = new Set<() => void>();
     const runId = `${process.env.GITHUB_RUN_ID ?? 'local'}-${process.env.GITHUB_RUN_ATTEMPT ?? '1'}`;
-    const synthetic = input.fixture.kind === 'synthetic' && Boolean(input.fixture.sha256);
+    const synthetic = [input.fixture, ...(input.repeat ? [input.repeat.fixture] : [])]
+        .every((f) => f.kind === 'synthetic' && Boolean(f.sha256));
+    const fixtureOf = (sessionId: string) => input.repeat && sessionId !== input.repeat.firstSessionId ? input.repeat.fixture : input.fixture;
     let stopped = false;
     let disposed = false;
     let started = false;
@@ -405,8 +411,8 @@ export function createCoachingTakeCapture(input: {
                 const shown = rendered === undefined ? await (input.readRendered?.() ?? readLiveCoachingPair(input.page, input.product)) : null;
                 if (!active || disposed) return { hold: 'saved_evidence_read_timeout' };
                 return captureCoachingTake({
-                identity: { runId, suiteId: input.suiteId, product: input.product, fixtureName: input.fixture.key,
-                    fixtureSha256: input.fixture.sha256!, sessionId, userId: input.userId },
+                identity: { runId, suiteId: input.suiteId, product: input.product, fixtureName: fixtureOf(sessionId).key,
+                    fixtureSha256: fixtureOf(sessionId).sha256!, sessionId, userId: input.userId },
                 exchanges: input.tap.exchanges, observed, authority,
                 rendered: rendered === undefined ? (shown?.sessionId === sessionId ? shown.pair : null) : rendered,
                 });
@@ -597,6 +603,8 @@ export async function coachingPromptBindingRow(input: {
     admin: AdminClient;
     exchanges: readonly CoachingExchange[];
     fixture: { key: string; kind: string; sha256?: string };
+    /** J3.b: the recording the Practice-again (repeat) take played, when it is not the first take's. */
+    repeatFixture?: { key: string; kind: string; sha256?: string };
     suiteId: string;
     product: Product;
     userId: string;
@@ -609,7 +617,8 @@ export async function coachingPromptBindingRow(input: {
     captured?: { get(sessionId: string | null): CapturedCoachingTake };
 }): Promise<void> {
     const { receipt, page, admin, product, userId } = input;
-    if (input.fixture.kind !== 'synthetic' || !input.fixture.sha256) {
+    const repeatFixture = input.repeatFixture ?? input.fixture;
+    if ([input.fixture, repeatFixture].some((f) => f.kind !== 'synthetic' || !f.sha256)) {
         receipt.row('coaching prompt binding', 'HOLD', 'the restricted collector runs only on a synthetic fixture', { reason: 'collector_synthetic_only' });
         return;
     }
@@ -634,18 +643,19 @@ export async function coachingPromptBindingRow(input: {
         const tab = await page.context().newPage();
         try { return await readSavedReviewPair(tab, sessionId, version); } finally { await tab.close(); }
     };
-    const takeFor = async (sessionId: string | null, rendered: CoachingSuggestionPair | null, missing: string): Promise<ReturnType<typeof assembleTake>> => {
+    const takeFor = async (sessionId: string | null, rendered: CoachingSuggestionPair | null, missing: string,
+        fixture: { key: string; sha256?: string }): Promise<ReturnType<typeof assembleTake>> => {
         if (!sessionId) return { hold: missing };
         return assembleTake({
-            identity: { runId, suiteId: input.suiteId, product, fixtureName: input.fixture.key, fixtureSha256: input.fixture.sha256!, sessionId, userId },
+            identity: { runId, suiteId: input.suiteId, product, fixtureName: fixture.key, fixtureSha256: fixture.sha256!, sessionId, userId },
             exchanges: input.exchanges,
             saved: await readSavedPromptInputs(admin, userId, sessionId, product),
             authority: await readAuthority(admin, userId, sessionId),
             rendered: rendered ?? await renderedFromAnalytics(sessionId),
         });
     };
-    const firstTake = await takeFor(input.firstSessionId, input.firstRendered, 'no_saved_take');
-    const repeatTake = await takeFor(input.repeatSessionId, null, 'no_repeat_take');
+    const firstTake = await takeFor(input.firstSessionId, input.firstRendered, 'no_saved_take', input.fixture);
+    const repeatTake = await takeFor(input.repeatSessionId, null, 'no_repeat_take', repeatFixture);
     const outcome = coachingEvidenceOutcome({ releaseSha: input.releaseSha, destination, firstTake, repeatTake });
     receipt.row('coaching prompt binding', outcome.verdict, outcome.detail, outcome.evidence);
 }

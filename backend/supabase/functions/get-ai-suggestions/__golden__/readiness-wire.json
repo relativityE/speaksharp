@@ -1,0 +1,294 @@
+{
+  "wire": [
+    {
+      "method": "POST",
+      "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent?key=<KEY>",
+      "redirect": null,
+      "headers": [
+        [
+          "content-type",
+          "application/json"
+        ]
+      ],
+      "body": "{\"contents\":[{\"parts\":[{\"text\":\"\\n      You are an expert public speaking coach. Analyze the following speech transcript and metrics as if the user wants practical coaching they can use in the next practice session.\\n      Go beyond delivery metrics. Evaluate the speech content's logical structure, vocabulary variety, sentence variety, transitions, specificity, and audience impact in addition to the delivery signals provided below.\\n\\n      Coaching rules:\\n      - Be specific and evidence-based. Reference short phrases or patterns from the transcript when useful.\\n      - Do not invent facts, audience context, or performance details not present in the transcript or metrics.\\n      - Prefer concrete rewrites, next-step drills, or \\\"try saying...\\\" examples over generic encouragement.\\n      - If the transcript is too short for a category, say what additional evidence would make that category measurable.\\n      - LENGTH: \\\"what_worked\\\" is ONE short phrase and \\\"what_to_try_next\\\" is ONE short phrase — about 8-10 words each,\\n        one idea per phrase. \\\"what_to_try_next\\\" is one concrete thing the speaker can try on the very next take.\\n        Ground both in this transcript and the evidence provided below — never generic encouragement. Do not restate a number (\\\"your pace was 148 words per minute\\\"); say what to do.\\n\\n      Transcript:\\n      \\\"Good morning everyone. This week the onboarding team finished the new checklist, and the first three customers used it without calling support. Um, the part that still slows people down is account setup, because the verification email arrives late. So next week we will test sending the code by text message instead. If that works, setup should take about half as long. That's my update.\\\"\\n      \\n      Delivery signals:\\n      - Words Per Minute (WPM): 142\\n      - Filler Words: {\\\"um\\\":1}\\n    \\n\\n      Return exactly one JSON object and no surrounding prose or markdown:\\n      {\\n        \\\"version\\\": \\\"gemini_coaching_v1\\\",\\n        \\\"what_worked\\\": \\\"One specific thing that worked, in about ten words.\\\",\\n        \\\"what_to_try_next\\\": \\\"One concrete step to try on your next take.\\\"\\n      }\\n      Do not add keys. Metric recital or reusable generic advice is invalid.\\n    \"}]}],\"generationConfig\":{\"thinkingConfig\":{\"thinkingLevel\":\"low\"},\"responseMimeType\":\"application/json\",\"responseSchema\":{\"type\":\"OBJECT\",\"properties\":{\"version\":{\"type\":\"STRING\",\"enum\":[\"gemini_coaching_v1\"]},\"what_worked\":{\"type\":\"STRING\",\"minLength\":1,\"maxLength\":240,\"pattern\":\".*\\\\S.*\"},\"what_to_try_next\":{\"type\":\"STRING\",\"minLength\":1,\"maxLength\":240,\"pattern\":\".*\\\\S.*\"}},\"required\":[\"version\",\"what_worked\",\"what_to_try_next\"]}}}"
+    },
+    {
+      "method": "POST",
+      "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent?key=<KEY>",
+      "redirect": null,
+      "headers": [
+        [
+          "content-type",
+          "application/json"
+        ]
+      ],
+      "body": "{\"contents\":[{\"parts\":[{\"text\":\"\\n      You are an expert public speaking coach. Analyze the following speech transcript and metrics as if the user wants practical coaching they can use in the next practice session.\\n      Go beyond delivery metrics. Evaluate the speech content's logical structure, vocabulary variety, sentence variety, transitions, specificity, and audience impact in addition to the delivery signals provided below.\\n\\n      Coaching rules:\\n      - Be specific and evidence-based. Reference short phrases or patterns from the transcript when useful.\\n      - Do not invent facts, audience context, or performance details not present in the transcript or metrics.\\n      - Prefer concrete rewrites, next-step drills, or \\\"try saying...\\\" examples over generic encouragement.\\n      - If the transcript is too short for a category, say what additional evidence would make that category measurable.\\n      - LENGTH: \\\"what_worked\\\" is ONE short phrase and \\\"what_to_try_next\\\" is ONE short phrase — about 8-10 words each,\\n        one idea per phrase. \\\"what_to_try_next\\\" is one concrete thing the speaker can try on the very next take.\\n        Ground both in this transcript and the evidence provided below — never generic encouragement. Do not restate a number (\\\"your pace was 148 words per minute\\\"); say what to do.\\n\\n      Transcript:\\n      \\\"Good morning everyone. This week the onboarding team finished the new checklist, and the first three customers used it without calling support. Um, the part that still slows people down is account setup, because the verification email arrives late. So next week we will test sending the code by text message instead. If that works, setup should take about half as long. That's my update.\\\"\\n      \\n      Delivery signals:\\n      - Words Per Minute (WPM): 142\\n      - Filler Words: {\\\"um\\\":1}\\n    \\n\\n      Return exactly one JSON object and no surrounding prose or markdown:\\n      {\\n        \\\"version\\\": \\\"gemini_coaching_v1\\\",\\n        \\\"what_worked\\\": \\\"One specific thing that worked, in about ten words.\\\",\\n        \\\"what_to_try_next\\\": \\\"One concrete step to try on your next take.\\\"\\n      }\\n      Do not add keys. Metric recital or reusable generic advice is invalid.\\n    \"}]}],\"generationConfig\":{\"thinkingConfig\":{\"thinkingLevel\":\"low\"},\"responseMimeType\":\"application/json\",\"responseSchema\":{\"type\":\"OBJECT\",\"properties\":{\"version\":{\"type\":\"STRING\",\"enum\":[\"gemini_coaching_v1\"]},\"what_worked\":{\"type\":\"STRING\",\"minLength\":1,\"maxLength\":240,\"pattern\":\".*\\\\S.*\"},\"what_to_try_next\":{\"type\":\"STRING\",\"minLength\":1,\"maxLength\":240,\"pattern\":\".*\\\\S.*\"}},\"required\":[\"version\",\"what_worked\",\"what_to_try_next\"]}}}"
+    },
+    {
+      "method": "GET",
+      "url": "https://generativelanguage.googleapis.com/v1beta/models?pageSize=100",
+      "redirect": "error",
+      "headers": [
+        [
+          "x-goog-api-key",
+          "<KEY>"
+        ]
+      ],
+      "body": null
+    },
+    {
+      "method": "POST",
+      "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:generateContent?key=<KEY>",
+      "redirect": null,
+      "headers": [
+        [
+          "content-type",
+          "application/json"
+        ]
+      ],
+      "body": "{\"contents\":[{\"parts\":[{\"text\":\"\\n      You are an expert public speaking coach. Analyze the following speech transcript and metrics as if the user wants practical coaching they can use in the next practice session.\\n      Go beyond delivery metrics. Evaluate the speech content's logical structure, vocabulary variety, sentence variety, transitions, specificity, and audience impact in addition to the delivery signals provided below.\\n\\n      Coaching rules:\\n      - Be specific and evidence-based. Reference short phrases or patterns from the transcript when useful.\\n      - Do not invent facts, audience context, or performance details not present in the transcript or metrics.\\n      - Prefer concrete rewrites, next-step drills, or \\\"try saying...\\\" examples over generic encouragement.\\n      - If the transcript is too short for a category, say what additional evidence would make that category measurable.\\n      - LENGTH: \\\"what_worked\\\" is ONE short phrase and \\\"what_to_try_next\\\" is ONE short phrase — about 8-10 words each,\\n        one idea per phrase. \\\"what_to_try_next\\\" is one concrete thing the speaker can try on the very next take.\\n        Ground both in this transcript and the evidence provided below — never generic encouragement. Do not restate a number (\\\"your pace was 148 words per minute\\\"); say what to do.\\n\\n      Transcript:\\n      \\\"Good morning everyone. This week the onboarding team finished the new checklist, and the first three customers used it without calling support. Um, the part that still slows people down is account setup, because the verification email arrives late. So next week we will test sending the code by text message instead. If that works, setup should take about half as long. That's my update.\\\"\\n      \\n      Delivery signals:\\n      - Words Per Minute (WPM): 142\\n      - Filler Words: {\\\"um\\\":1}\\n    \\n\\n      Return exactly one JSON object and no surrounding prose or markdown:\\n      {\\n        \\\"version\\\": \\\"gemini_coaching_v1\\\",\\n        \\\"what_worked\\\": \\\"One specific thing that worked, in about ten words.\\\",\\n        \\\"what_to_try_next\\\": \\\"One concrete step to try on your next take.\\\"\\n      }\\n      Do not add keys. Metric recital or reusable generic advice is invalid.\\n    \"}]}],\"generationConfig\":{\"thinkingConfig\":{\"thinkingLevel\":\"low\"},\"responseMimeType\":\"application/json\",\"responseSchema\":{\"type\":\"OBJECT\",\"properties\":{\"version\":{\"type\":\"STRING\",\"enum\":[\"gemini_coaching_v1\"]},\"what_worked\":{\"type\":\"STRING\",\"minLength\":1,\"maxLength\":240,\"pattern\":\".*\\\\S.*\"},\"what_to_try_next\":{\"type\":\"STRING\",\"minLength\":1,\"maxLength\":240,\"pattern\":\".*\\\\S.*\"}},\"required\":[\"version\",\"what_worked\",\"what_to_try_next\"]}}}"
+    },
+    {
+      "method": "POST",
+      "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=<KEY>",
+      "redirect": null,
+      "headers": [
+        [
+          "content-type",
+          "application/json"
+        ]
+      ],
+      "body": "{\"contents\":[{\"parts\":[{\"text\":\"\\n      You are an expert public speaking coach. Analyze the following speech transcript and metrics as if the user wants practical coaching they can use in the next practice session.\\n      Go beyond delivery metrics. Evaluate the speech content's logical structure, vocabulary variety, sentence variety, transitions, specificity, and audience impact in addition to the delivery signals provided below.\\n\\n      Coaching rules:\\n      - Be specific and evidence-based. Reference short phrases or patterns from the transcript when useful.\\n      - Do not invent facts, audience context, or performance details not present in the transcript or metrics.\\n      - Prefer concrete rewrites, next-step drills, or \\\"try saying...\\\" examples over generic encouragement.\\n      - If the transcript is too short for a category, say what additional evidence would make that category measurable.\\n      - LENGTH: \\\"what_worked\\\" is ONE short phrase and \\\"what_to_try_next\\\" is ONE short phrase — about 8-10 words each,\\n        one idea per phrase. \\\"what_to_try_next\\\" is one concrete thing the speaker can try on the very next take.\\n        Ground both in this transcript and the evidence provided below — never generic encouragement. Do not restate a number (\\\"your pace was 148 words per minute\\\"); say what to do.\\n\\n      Transcript:\\n      \\\"Good morning everyone. This week the onboarding team finished the new checklist, and the first three customers used it without calling support. Um, the part that still slows people down is account setup, because the verification email arrives late. So next week we will test sending the code by text message instead. If that works, setup should take about half as long. That's my update.\\\"\\n      \\n      Delivery signals:\\n      - Words Per Minute (WPM): 142\\n      - Filler Words: {\\\"um\\\":1}\\n    \\n\\n      Return exactly one JSON object and no surrounding prose or markdown:\\n      {\\n        \\\"version\\\": \\\"gemini_coaching_v1\\\",\\n        \\\"what_worked\\\": \\\"One specific thing that worked, in about ten words.\\\",\\n        \\\"what_to_try_next\\\": \\\"One concrete step to try on your next take.\\\"\\n      }\\n      Do not add keys. Metric recital or reusable generic advice is invalid.\\n    \"}]}],\"generationConfig\":{\"thinkingConfig\":{\"thinkingLevel\":\"low\"},\"responseMimeType\":\"application/json\",\"responseSchema\":{\"type\":\"OBJECT\",\"properties\":{\"version\":{\"type\":\"STRING\",\"enum\":[\"gemini_coaching_v1\"]},\"what_worked\":{\"type\":\"STRING\",\"minLength\":1,\"maxLength\":240,\"pattern\":\".*\\\\S.*\"},\"what_to_try_next\":{\"type\":\"STRING\",\"minLength\":1,\"maxLength\":240,\"pattern\":\".*\\\\S.*\"}},\"required\":[\"version\",\"what_worked\",\"what_to_try_next\"]}}}"
+    },
+    {
+      "method": "POST",
+      "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent?key=<KEY>",
+      "redirect": null,
+      "headers": [
+        [
+          "content-type",
+          "application/json"
+        ]
+      ],
+      "body": "{\"contents\":[{\"parts\":[{\"text\":\"\\n      You are an expert public speaking coach. Analyze the following speech transcript and metrics as if the user wants practical coaching they can use in the next practice session.\\n      Go beyond delivery metrics. Evaluate the speech content's logical structure, vocabulary variety, sentence variety, transitions, specificity, and audience impact in addition to the delivery signals provided below.\\n\\n      Coaching rules:\\n      - Be specific and evidence-based. Reference short phrases or patterns from the transcript when useful.\\n      - Do not invent facts, audience context, or performance details not present in the transcript or metrics.\\n      - Prefer concrete rewrites, next-step drills, or \\\"try saying...\\\" examples over generic encouragement.\\n      - If the transcript is too short for a category, say what additional evidence would make that category measurable.\\n      - LENGTH: \\\"what_worked\\\" is ONE short phrase and \\\"what_to_try_next\\\" is ONE short phrase — about 8-10 words each,\\n        one idea per phrase. \\\"what_to_try_next\\\" is one concrete thing the speaker can try on the very next take.\\n        Ground both in this transcript and the evidence provided below — never generic encouragement. Do not restate a number (\\\"your pace was 148 words per minute\\\"); say what to do.\\n\\n      Transcript:\\n      \\\"Good morning everyone. This week the onboarding team finished the new checklist, and the first three customers used it without calling support. Um, the part that still slows people down is account setup, because the verification email arrives late. So next week we will test sending the code by text message instead. If that works, setup should take about half as long. That's my update.\\\"\\n      \\n      Delivery signals:\\n      - Words Per Minute (WPM): 142\\n      - Filler Words: {\\\"um\\\":1}\\n    \\n\\n      Return exactly one JSON object and no surrounding prose or markdown:\\n      {\\n        \\\"version\\\": \\\"gemini_coaching_v1\\\",\\n        \\\"what_worked\\\": \\\"One specific thing that worked, in about ten words.\\\",\\n        \\\"what_to_try_next\\\": \\\"One concrete step to try on your next take.\\\"\\n      }\\n      Do not add keys. Metric recital or reusable generic advice is invalid.\\n    \"}]}],\"generationConfig\":{\"thinkingConfig\":{\"thinkingLevel\":\"low\"},\"responseMimeType\":\"application/json\",\"responseSchema\":{\"type\":\"OBJECT\",\"properties\":{\"version\":{\"type\":\"STRING\",\"enum\":[\"gemini_coaching_v1\"]},\"what_worked\":{\"type\":\"STRING\",\"minLength\":1,\"maxLength\":240,\"pattern\":\".*\\\\S.*\"},\"what_to_try_next\":{\"type\":\"STRING\",\"minLength\":1,\"maxLength\":240,\"pattern\":\".*\\\\S.*\"}},\"required\":[\"version\",\"what_worked\",\"what_to_try_next\"]}}}"
+    },
+    {
+      "method": "POST",
+      "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent?key=<KEY>",
+      "redirect": null,
+      "headers": [
+        [
+          "content-type",
+          "application/json"
+        ]
+      ],
+      "body": "{\"contents\":[{\"parts\":[{\"text\":\"\\n      You are an expert public speaking coach. Analyze the following speech transcript and metrics as if the user wants practical coaching they can use in the next practice session.\\n      Go beyond delivery metrics. Evaluate the speech content's logical structure, vocabulary variety, sentence variety, transitions, specificity, and audience impact in addition to the delivery signals provided below.\\n\\n      Coaching rules:\\n      - Be specific and evidence-based. Reference short phrases or patterns from the transcript when useful.\\n      - Do not invent facts, audience context, or performance details not present in the transcript or metrics.\\n      - Prefer concrete rewrites, next-step drills, or \\\"try saying...\\\" examples over generic encouragement.\\n      - If the transcript is too short for a category, say what additional evidence would make that category measurable.\\n      - LENGTH: \\\"what_worked\\\" is ONE short phrase and \\\"what_to_try_next\\\" is ONE short phrase — about 8-10 words each,\\n        one idea per phrase. \\\"what_to_try_next\\\" is one concrete thing the speaker can try on the very next take.\\n        Ground both in this transcript and the evidence provided below — never generic encouragement. Do not restate a number (\\\"your pace was 148 words per minute\\\"); say what to do.\\n\\n      Transcript:\\n      \\\"Good morning everyone. This week the onboarding team finished the new checklist, and the first three customers used it without calling support. Um, the part that still slows people down is account setup, because the verification email arrives late. So next week we will test sending the code by text message instead. If that works, setup should take about half as long. That's my update.\\\"\\n      \\n      Delivery signals:\\n      - Words Per Minute (WPM): 142\\n      - Filler Words: {\\\"um\\\":1}\\n    \\n\\n      Return exactly one JSON object and no surrounding prose or markdown:\\n      {\\n        \\\"version\\\": \\\"gemini_coaching_v1\\\",\\n        \\\"what_worked\\\": \\\"One specific thing that worked, in about ten words.\\\",\\n        \\\"what_to_try_next\\\": \\\"One concrete step to try on your next take.\\\"\\n      }\\n      Do not add keys. Metric recital or reusable generic advice is invalid.\\n    \"}]}],\"generationConfig\":{\"thinkingConfig\":{\"thinkingLevel\":\"low\"},\"responseMimeType\":\"application/json\",\"responseSchema\":{\"type\":\"OBJECT\",\"properties\":{\"version\":{\"type\":\"STRING\",\"enum\":[\"gemini_coaching_v1\"]},\"what_worked\":{\"type\":\"STRING\",\"minLength\":1,\"maxLength\":240,\"pattern\":\".*\\\\S.*\"},\"what_to_try_next\":{\"type\":\"STRING\",\"minLength\":1,\"maxLength\":240,\"pattern\":\".*\\\\S.*\"}},\"required\":[\"version\",\"what_worked\",\"what_to_try_next\"]}}}"
+    },
+    {
+      "method": "GET",
+      "url": "https://generativelanguage.googleapis.com/v1beta/models?pageSize=100",
+      "redirect": "error",
+      "headers": [
+        [
+          "x-goog-api-key",
+          "<KEY>"
+        ]
+      ],
+      "body": null
+    },
+    {
+      "method": "POST",
+      "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:generateContent?key=<KEY>",
+      "redirect": null,
+      "headers": [
+        [
+          "content-type",
+          "application/json"
+        ]
+      ],
+      "body": "{\"contents\":[{\"parts\":[{\"text\":\"\\n      You are an expert public speaking coach. Analyze the following speech transcript and metrics as if the user wants practical coaching they can use in the next practice session.\\n      Go beyond delivery metrics. Evaluate the speech content's logical structure, vocabulary variety, sentence variety, transitions, specificity, and audience impact in addition to the delivery signals provided below.\\n\\n      Coaching rules:\\n      - Be specific and evidence-based. Reference short phrases or patterns from the transcript when useful.\\n      - Do not invent facts, audience context, or performance details not present in the transcript or metrics.\\n      - Prefer concrete rewrites, next-step drills, or \\\"try saying...\\\" examples over generic encouragement.\\n      - If the transcript is too short for a category, say what additional evidence would make that category measurable.\\n      - LENGTH: \\\"what_worked\\\" is ONE short phrase and \\\"what_to_try_next\\\" is ONE short phrase — about 8-10 words each,\\n        one idea per phrase. \\\"what_to_try_next\\\" is one concrete thing the speaker can try on the very next take.\\n        Ground both in this transcript and the evidence provided below — never generic encouragement. Do not restate a number (\\\"your pace was 148 words per minute\\\"); say what to do.\\n\\n      Transcript:\\n      \\\"Good morning everyone. This week the onboarding team finished the new checklist, and the first three customers used it without calling support. Um, the part that still slows people down is account setup, because the verification email arrives late. So next week we will test sending the code by text message instead. If that works, setup should take about half as long. That's my update.\\\"\\n      \\n      Delivery signals:\\n      - Words Per Minute (WPM): 142\\n      - Filler Words: {\\\"um\\\":1}\\n    \\n\\n      Return exactly one JSON object and no surrounding prose or markdown:\\n      {\\n        \\\"version\\\": \\\"gemini_coaching_v1\\\",\\n        \\\"what_worked\\\": \\\"One specific thing that worked, in about ten words.\\\",\\n        \\\"what_to_try_next\\\": \\\"One concrete step to try on your next take.\\\"\\n      }\\n      Do not add keys. Metric recital or reusable generic advice is invalid.\\n    \"}]}],\"generationConfig\":{\"thinkingConfig\":{\"thinkingLevel\":\"low\"},\"responseMimeType\":\"application/json\",\"responseSchema\":{\"type\":\"OBJECT\",\"properties\":{\"version\":{\"type\":\"STRING\",\"enum\":[\"gemini_coaching_v1\"]},\"what_worked\":{\"type\":\"STRING\",\"minLength\":1,\"maxLength\":240,\"pattern\":\".*\\\\S.*\"},\"what_to_try_next\":{\"type\":\"STRING\",\"minLength\":1,\"maxLength\":240,\"pattern\":\".*\\\\S.*\"}},\"required\":[\"version\",\"what_worked\",\"what_to_try_next\"]}}}"
+    },
+    {
+      "method": "POST",
+      "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=<KEY>",
+      "redirect": null,
+      "headers": [
+        [
+          "content-type",
+          "application/json"
+        ]
+      ],
+      "body": "{\"contents\":[{\"parts\":[{\"text\":\"\\n      You are an expert public speaking coach. Analyze the following speech transcript and metrics as if the user wants practical coaching they can use in the next practice session.\\n      Go beyond delivery metrics. Evaluate the speech content's logical structure, vocabulary variety, sentence variety, transitions, specificity, and audience impact in addition to the delivery signals provided below.\\n\\n      Coaching rules:\\n      - Be specific and evidence-based. Reference short phrases or patterns from the transcript when useful.\\n      - Do not invent facts, audience context, or performance details not present in the transcript or metrics.\\n      - Prefer concrete rewrites, next-step drills, or \\\"try saying...\\\" examples over generic encouragement.\\n      - If the transcript is too short for a category, say what additional evidence would make that category measurable.\\n      - LENGTH: \\\"what_worked\\\" is ONE short phrase and \\\"what_to_try_next\\\" is ONE short phrase — about 8-10 words each,\\n        one idea per phrase. \\\"what_to_try_next\\\" is one concrete thing the speaker can try on the very next take.\\n        Ground both in this transcript and the evidence provided below — never generic encouragement. Do not restate a number (\\\"your pace was 148 words per minute\\\"); say what to do.\\n\\n      Transcript:\\n      \\\"Good morning everyone. This week the onboarding team finished the new checklist, and the first three customers used it without calling support. Um, the part that still slows people down is account setup, because the verification email arrives late. So next week we will test sending the code by text message instead. If that works, setup should take about half as long. That's my update.\\\"\\n      \\n      Delivery signals:\\n      - Words Per Minute (WPM): 142\\n      - Filler Words: {\\\"um\\\":1}\\n    \\n\\n      Return exactly one JSON object and no surrounding prose or markdown:\\n      {\\n        \\\"version\\\": \\\"gemini_coaching_v1\\\",\\n        \\\"what_worked\\\": \\\"One specific thing that worked, in about ten words.\\\",\\n        \\\"what_to_try_next\\\": \\\"One concrete step to try on your next take.\\\"\\n      }\\n      Do not add keys. Metric recital or reusable generic advice is invalid.\\n    \"}]}],\"generationConfig\":{\"thinkingConfig\":{\"thinkingLevel\":\"low\"},\"responseMimeType\":\"application/json\",\"responseSchema\":{\"type\":\"OBJECT\",\"properties\":{\"version\":{\"type\":\"STRING\",\"enum\":[\"gemini_coaching_v1\"]},\"what_worked\":{\"type\":\"STRING\",\"minLength\":1,\"maxLength\":240,\"pattern\":\".*\\\\S.*\"},\"what_to_try_next\":{\"type\":\"STRING\",\"minLength\":1,\"maxLength\":240,\"pattern\":\".*\\\\S.*\"}},\"required\":[\"version\",\"what_worked\",\"what_to_try_next\"]}}}"
+    },
+    {
+      "method": "POST",
+      "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent?key=<KEY>",
+      "redirect": null,
+      "headers": [
+        [
+          "content-type",
+          "application/json"
+        ]
+      ],
+      "body": "{\"contents\":[{\"parts\":[{\"text\":\"\\n      You are an expert public speaking coach. Analyze the following speech transcript and metrics as if the user wants practical coaching they can use in the next practice session.\\n      Go beyond delivery metrics. Evaluate the speech content's logical structure, vocabulary variety, sentence variety, transitions, specificity, and audience impact in addition to the delivery signals provided below.\\n\\n      Coaching rules:\\n      - Be specific and evidence-based. Reference short phrases or patterns from the transcript when useful.\\n      - Do not invent facts, audience context, or performance details not present in the transcript or metrics.\\n      - Prefer concrete rewrites, next-step drills, or \\\"try saying...\\\" examples over generic encouragement.\\n      - If the transcript is too short for a category, say what additional evidence would make that category measurable.\\n      - LENGTH: \\\"what_worked\\\" is ONE short phrase and \\\"what_to_try_next\\\" is ONE short phrase — about 8-10 words each,\\n        one idea per phrase. \\\"what_to_try_next\\\" is one concrete thing the speaker can try on the very next take.\\n        Ground both in this transcript and the evidence provided below — never generic encouragement. Do not restate a number (\\\"your pace was 148 words per minute\\\"); say what to do.\\n\\n      Transcript:\\n      \\\"Good morning everyone. This week the onboarding team finished the new checklist, and the first three customers used it without calling support. Um, the part that still slows people down is account setup, because the verification email arrives late. So next week we will test sending the code by text message instead. If that works, setup should take about half as long. That's my update.\\\"\\n      \\n      Delivery signals:\\n      - Words Per Minute (WPM): 142\\n      - Filler Words: {\\\"um\\\":1}\\n    \\n\\n      Return exactly one JSON object and no surrounding prose or markdown:\\n      {\\n        \\\"version\\\": \\\"gemini_coaching_v1\\\",\\n        \\\"what_worked\\\": \\\"One specific thing that worked, in about ten words.\\\",\\n        \\\"what_to_try_next\\\": \\\"One concrete step to try on your next take.\\\"\\n      }\\n      Do not add keys. Metric recital or reusable generic advice is invalid.\\n    \"}]}],\"generationConfig\":{\"thinkingConfig\":{\"thinkingLevel\":\"low\"},\"responseMimeType\":\"application/json\",\"responseSchema\":{\"type\":\"OBJECT\",\"properties\":{\"version\":{\"type\":\"STRING\",\"enum\":[\"gemini_coaching_v1\"]},\"what_worked\":{\"type\":\"STRING\",\"minLength\":1,\"maxLength\":240,\"pattern\":\".*\\\\S.*\"},\"what_to_try_next\":{\"type\":\"STRING\",\"minLength\":1,\"maxLength\":240,\"pattern\":\".*\\\\S.*\"}},\"required\":[\"version\",\"what_worked\",\"what_to_try_next\"]}}}"
+    },
+    {
+      "method": "GET",
+      "url": "https://generativelanguage.googleapis.com/v1beta/models?pageSize=100",
+      "redirect": "error",
+      "headers": [
+        [
+          "x-goog-api-key",
+          "<KEY>"
+        ]
+      ],
+      "body": null
+    },
+    {
+      "method": "POST",
+      "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:generateContent?key=<KEY>",
+      "redirect": null,
+      "headers": [
+        [
+          "content-type",
+          "application/json"
+        ]
+      ],
+      "body": "{\"contents\":[{\"parts\":[{\"text\":\"\\n      You are an expert public speaking coach. Analyze the following speech transcript and metrics as if the user wants practical coaching they can use in the next practice session.\\n      Go beyond delivery metrics. Evaluate the speech content's logical structure, vocabulary variety, sentence variety, transitions, specificity, and audience impact in addition to the delivery signals provided below.\\n\\n      Coaching rules:\\n      - Be specific and evidence-based. Reference short phrases or patterns from the transcript when useful.\\n      - Do not invent facts, audience context, or performance details not present in the transcript or metrics.\\n      - Prefer concrete rewrites, next-step drills, or \\\"try saying...\\\" examples over generic encouragement.\\n      - If the transcript is too short for a category, say what additional evidence would make that category measurable.\\n      - LENGTH: \\\"what_worked\\\" is ONE short phrase and \\\"what_to_try_next\\\" is ONE short phrase — about 8-10 words each,\\n        one idea per phrase. \\\"what_to_try_next\\\" is one concrete thing the speaker can try on the very next take.\\n        Ground both in this transcript and the evidence provided below — never generic encouragement. Do not restate a number (\\\"your pace was 148 words per minute\\\"); say what to do.\\n\\n      Transcript:\\n      \\\"Good morning everyone. This week the onboarding team finished the new checklist, and the first three customers used it without calling support. Um, the part that still slows people down is account setup, because the verification email arrives late. So next week we will test sending the code by text message instead. If that works, setup should take about half as long. That's my update.\\\"\\n      \\n      Delivery signals:\\n      - Words Per Minute (WPM): 142\\n      - Filler Words: {\\\"um\\\":1}\\n    \\n\\n      Return exactly one JSON object and no surrounding prose or markdown:\\n      {\\n        \\\"version\\\": \\\"gemini_coaching_v1\\\",\\n        \\\"what_worked\\\": \\\"One specific thing that worked, in about ten words.\\\",\\n        \\\"what_to_try_next\\\": \\\"One concrete step to try on your next take.\\\"\\n      }\\n      Do not add keys. Metric recital or reusable generic advice is invalid.\\n    \"}]}],\"generationConfig\":{\"thinkingConfig\":{\"thinkingLevel\":\"low\"},\"responseMimeType\":\"application/json\",\"responseSchema\":{\"type\":\"OBJECT\",\"properties\":{\"version\":{\"type\":\"STRING\",\"enum\":[\"gemini_coaching_v1\"]},\"what_worked\":{\"type\":\"STRING\",\"minLength\":1,\"maxLength\":240,\"pattern\":\".*\\\\S.*\"},\"what_to_try_next\":{\"type\":\"STRING\",\"minLength\":1,\"maxLength\":240,\"pattern\":\".*\\\\S.*\"}},\"required\":[\"version\",\"what_worked\",\"what_to_try_next\"]}}}"
+    },
+    {
+      "method": "POST",
+      "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=<KEY>",
+      "redirect": null,
+      "headers": [
+        [
+          "content-type",
+          "application/json"
+        ]
+      ],
+      "body": "{\"contents\":[{\"parts\":[{\"text\":\"\\n      You are an expert public speaking coach. Analyze the following speech transcript and metrics as if the user wants practical coaching they can use in the next practice session.\\n      Go beyond delivery metrics. Evaluate the speech content's logical structure, vocabulary variety, sentence variety, transitions, specificity, and audience impact in addition to the delivery signals provided below.\\n\\n      Coaching rules:\\n      - Be specific and evidence-based. Reference short phrases or patterns from the transcript when useful.\\n      - Do not invent facts, audience context, or performance details not present in the transcript or metrics.\\n      - Prefer concrete rewrites, next-step drills, or \\\"try saying...\\\" examples over generic encouragement.\\n      - If the transcript is too short for a category, say what additional evidence would make that category measurable.\\n      - LENGTH: \\\"what_worked\\\" is ONE short phrase and \\\"what_to_try_next\\\" is ONE short phrase — about 8-10 words each,\\n        one idea per phrase. \\\"what_to_try_next\\\" is one concrete thing the speaker can try on the very next take.\\n        Ground both in this transcript and the evidence provided below — never generic encouragement. Do not restate a number (\\\"your pace was 148 words per minute\\\"); say what to do.\\n\\n      Transcript:\\n      \\\"Good morning everyone. This week the onboarding team finished the new checklist, and the first three customers used it without calling support. Um, the part that still slows people down is account setup, because the verification email arrives late. So next week we will test sending the code by text message instead. If that works, setup should take about half as long. That's my update.\\\"\\n      \\n      Delivery signals:\\n      - Words Per Minute (WPM): 142\\n      - Filler Words: {\\\"um\\\":1}\\n    \\n\\n      Return exactly one JSON object and no surrounding prose or markdown:\\n      {\\n        \\\"version\\\": \\\"gemini_coaching_v1\\\",\\n        \\\"what_worked\\\": \\\"One specific thing that worked, in about ten words.\\\",\\n        \\\"what_to_try_next\\\": \\\"One concrete step to try on your next take.\\\"\\n      }\\n      Do not add keys. Metric recital or reusable generic advice is invalid.\\n    \"}]}],\"generationConfig\":{\"thinkingConfig\":{\"thinkingLevel\":\"low\"},\"responseMimeType\":\"application/json\",\"responseSchema\":{\"type\":\"OBJECT\",\"properties\":{\"version\":{\"type\":\"STRING\",\"enum\":[\"gemini_coaching_v1\"]},\"what_worked\":{\"type\":\"STRING\",\"minLength\":1,\"maxLength\":240,\"pattern\":\".*\\\\S.*\"},\"what_to_try_next\":{\"type\":\"STRING\",\"minLength\":1,\"maxLength\":240,\"pattern\":\".*\\\\S.*\"}},\"required\":[\"version\",\"what_worked\",\"what_to_try_next\"]}}}"
+    },
+    {
+      "method": "POST",
+      "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent?key=<KEY>",
+      "redirect": null,
+      "headers": [
+        [
+          "content-type",
+          "application/json"
+        ]
+      ],
+      "body": "{\"contents\":[{\"parts\":[{\"text\":\"\\n      You are an expert public speaking coach. Analyze the following speech transcript and metrics as if the user wants practical coaching they can use in the next practice session.\\n      Go beyond delivery metrics. Evaluate the speech content's logical structure, vocabulary variety, sentence variety, transitions, specificity, and audience impact in addition to the delivery signals provided below.\\n\\n      Coaching rules:\\n      - Be specific and evidence-based. Reference short phrases or patterns from the transcript when useful.\\n      - Do not invent facts, audience context, or performance details not present in the transcript or metrics.\\n      - Prefer concrete rewrites, next-step drills, or \\\"try saying...\\\" examples over generic encouragement.\\n      - If the transcript is too short for a category, say what additional evidence would make that category measurable.\\n      - LENGTH: \\\"what_worked\\\" is ONE short phrase and \\\"what_to_try_next\\\" is ONE short phrase — about 8-10 words each,\\n        one idea per phrase. \\\"what_to_try_next\\\" is one concrete thing the speaker can try on the very next take.\\n        Ground both in this transcript and the evidence provided below — never generic encouragement. Do not restate a number (\\\"your pace was 148 words per minute\\\"); say what to do.\\n\\n      Transcript:\\n      \\\"Good morning everyone. This week the onboarding team finished the new checklist, and the first three customers used it without calling support. Um, the part that still slows people down is account setup, because the verification email arrives late. So next week we will test sending the code by text message instead. If that works, setup should take about half as long. That's my update.\\\"\\n      \\n      Delivery signals:\\n      - Words Per Minute (WPM): 142\\n      - Filler Words: {\\\"um\\\":1}\\n    \\n\\n      Return exactly one JSON object and no surrounding prose or markdown:\\n      {\\n        \\\"version\\\": \\\"gemini_coaching_v1\\\",\\n        \\\"what_worked\\\": \\\"One specific thing that worked, in about ten words.\\\",\\n        \\\"what_to_try_next\\\": \\\"One concrete step to try on your next take.\\\"\\n      }\\n      Do not add keys. Metric recital or reusable generic advice is invalid.\\n    \"}]}],\"generationConfig\":{\"thinkingConfig\":{\"thinkingLevel\":\"low\"},\"responseMimeType\":\"application/json\",\"responseSchema\":{\"type\":\"OBJECT\",\"properties\":{\"version\":{\"type\":\"STRING\",\"enum\":[\"gemini_coaching_v1\"]},\"what_worked\":{\"type\":\"STRING\",\"minLength\":1,\"maxLength\":240,\"pattern\":\".*\\\\S.*\"},\"what_to_try_next\":{\"type\":\"STRING\",\"minLength\":1,\"maxLength\":240,\"pattern\":\".*\\\\S.*\"}},\"required\":[\"version\",\"what_worked\",\"what_to_try_next\"]}}}"
+    },
+    {
+      "method": "GET",
+      "url": "https://generativelanguage.googleapis.com/v1beta/models?pageSize=100",
+      "redirect": "error",
+      "headers": [
+        [
+          "x-goog-api-key",
+          "<KEY>"
+        ]
+      ],
+      "body": null
+    },
+    {
+      "method": "POST",
+      "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:generateContent?key=<KEY>",
+      "redirect": null,
+      "headers": [
+        [
+          "content-type",
+          "application/json"
+        ]
+      ],
+      "body": "{\"contents\":[{\"parts\":[{\"text\":\"\\n      You are an expert public speaking coach. Analyze the following speech transcript and metrics as if the user wants practical coaching they can use in the next practice session.\\n      Go beyond delivery metrics. Evaluate the speech content's logical structure, vocabulary variety, sentence variety, transitions, specificity, and audience impact in addition to the delivery signals provided below.\\n\\n      Coaching rules:\\n      - Be specific and evidence-based. Reference short phrases or patterns from the transcript when useful.\\n      - Do not invent facts, audience context, or performance details not present in the transcript or metrics.\\n      - Prefer concrete rewrites, next-step drills, or \\\"try saying...\\\" examples over generic encouragement.\\n      - If the transcript is too short for a category, say what additional evidence would make that category measurable.\\n      - LENGTH: \\\"what_worked\\\" is ONE short phrase and \\\"what_to_try_next\\\" is ONE short phrase — about 8-10 words each,\\n        one idea per phrase. \\\"what_to_try_next\\\" is one concrete thing the speaker can try on the very next take.\\n        Ground both in this transcript and the evidence provided below — never generic encouragement. Do not restate a number (\\\"your pace was 148 words per minute\\\"); say what to do.\\n\\n      Transcript:\\n      \\\"Good morning everyone. This week the onboarding team finished the new checklist, and the first three customers used it without calling support. Um, the part that still slows people down is account setup, because the verification email arrives late. So next week we will test sending the code by text message instead. If that works, setup should take about half as long. That's my update.\\\"\\n      \\n      Delivery signals:\\n      - Words Per Minute (WPM): 142\\n      - Filler Words: {\\\"um\\\":1}\\n    \\n\\n      Return exactly one JSON object and no surrounding prose or markdown:\\n      {\\n        \\\"version\\\": \\\"gemini_coaching_v1\\\",\\n        \\\"what_worked\\\": \\\"One specific thing that worked, in about ten words.\\\",\\n        \\\"what_to_try_next\\\": \\\"One concrete step to try on your next take.\\\"\\n      }\\n      Do not add keys. Metric recital or reusable generic advice is invalid.\\n    \"}]}],\"generationConfig\":{\"thinkingConfig\":{\"thinkingLevel\":\"low\"},\"responseMimeType\":\"application/json\",\"responseSchema\":{\"type\":\"OBJECT\",\"properties\":{\"version\":{\"type\":\"STRING\",\"enum\":[\"gemini_coaching_v1\"]},\"what_worked\":{\"type\":\"STRING\",\"minLength\":1,\"maxLength\":240,\"pattern\":\".*\\\\S.*\"},\"what_to_try_next\":{\"type\":\"STRING\",\"minLength\":1,\"maxLength\":240,\"pattern\":\".*\\\\S.*\"}},\"required\":[\"version\",\"what_worked\",\"what_to_try_next\"]}}}"
+    },
+    {
+      "method": "POST",
+      "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent?key=<KEY>",
+      "redirect": null,
+      "headers": [
+        [
+          "content-type",
+          "application/json"
+        ]
+      ],
+      "body": "{\"contents\":[{\"parts\":[{\"text\":\"\\n      You are an expert public speaking coach. Analyze the following speech transcript and metrics as if the user wants practical coaching they can use in the next practice session.\\n      Go beyond delivery metrics. Evaluate the speech content's logical structure, vocabulary variety, sentence variety, transitions, specificity, and audience impact in addition to the delivery signals provided below.\\n\\n      Coaching rules:\\n      - Be specific and evidence-based. Reference short phrases or patterns from the transcript when useful.\\n      - Do not invent facts, audience context, or performance details not present in the transcript or metrics.\\n      - Prefer concrete rewrites, next-step drills, or \\\"try saying...\\\" examples over generic encouragement.\\n      - If the transcript is too short for a category, say what additional evidence would make that category measurable.\\n      - LENGTH: \\\"what_worked\\\" is ONE short phrase and \\\"what_to_try_next\\\" is ONE short phrase — about 8-10 words each,\\n        one idea per phrase. \\\"what_to_try_next\\\" is one concrete thing the speaker can try on the very next take.\\n        Ground both in this transcript and the evidence provided below — never generic encouragement. Do not restate a number (\\\"your pace was 148 words per minute\\\"); say what to do.\\n\\n      Transcript:\\n      \\\"Good morning everyone. This week the onboarding team finished the new checklist, and the first three customers used it without calling support. Um, the part that still slows people down is account setup, because the verification email arrives late. So next week we will test sending the code by text message instead. If that works, setup should take about half as long. That's my update.\\\"\\n      \\n      Delivery signals:\\n      - Words Per Minute (WPM): 142\\n      - Filler Words: {\\\"um\\\":1}\\n    \\n\\n      Return exactly one JSON object and no surrounding prose or markdown:\\n      {\\n        \\\"version\\\": \\\"gemini_coaching_v1\\\",\\n        \\\"what_worked\\\": \\\"One specific thing that worked, in about ten words.\\\",\\n        \\\"what_to_try_next\\\": \\\"One concrete step to try on your next take.\\\"\\n      }\\n      Do not add keys. Metric recital or reusable generic advice is invalid.\\n    \"}]}],\"generationConfig\":{\"thinkingConfig\":{\"thinkingLevel\":\"low\"},\"responseMimeType\":\"application/json\",\"responseSchema\":{\"type\":\"OBJECT\",\"properties\":{\"version\":{\"type\":\"STRING\",\"enum\":[\"gemini_coaching_v1\"]},\"what_worked\":{\"type\":\"STRING\",\"minLength\":1,\"maxLength\":240,\"pattern\":\".*\\\\S.*\"},\"what_to_try_next\":{\"type\":\"STRING\",\"minLength\":1,\"maxLength\":240,\"pattern\":\".*\\\\S.*\"}},\"required\":[\"version\",\"what_worked\",\"what_to_try_next\"]}}}"
+    },
+    {
+      "method": "GET",
+      "url": "https://generativelanguage.googleapis.com/v1beta/models?pageSize=100",
+      "redirect": "error",
+      "headers": [
+        [
+          "x-goog-api-key",
+          "<KEY>"
+        ]
+      ],
+      "body": null
+    }
+  ],
+  "attempted": [
+    "gemini-3.6-flash",
+    "gemini-3.6-flash",
+    "gemini-4-hydrogen",
+    "gemini-3.5-flash-lite",
+    "gemini-3.6-flash",
+    "gemini-3.6-flash",
+    "gemini-4-hydrogen",
+    "gemini-3.5-flash-lite",
+    "gemini-3.6-flash",
+    "gemini-4-hydrogen",
+    "gemini-3.5-flash-lite",
+    "gemini-3.6-flash",
+    "gemini-4-hydrogen",
+    "gemini-3.6-flash"
+  ],
+  "completions": [
+    {
+      "p_revision": 1,
+      "p_verified": true,
+      "p_promote_to": null,
+      "p_outcome": "healthy"
+    },
+    {
+      "p_revision": 1,
+      "p_verified": false,
+      "p_promote_to": null,
+      "p_outcome": "unavailable"
+    },
+    {
+      "p_revision": 1,
+      "p_verified": null,
+      "p_promote_to": null,
+      "p_outcome": "inconclusive"
+    },
+    {
+      "p_revision": 1,
+      "p_verified": true,
+      "p_promote_to": "gemini-3.5-flash-lite",
+      "p_outcome": "promoted"
+    },
+    {
+      "p_revision": 1,
+      "p_verified": true,
+      "p_promote_to": "gemini-3.5-flash-lite",
+      "p_outcome": "promoted"
+    },
+    {
+      "p_revision": 1,
+      "p_verified": true,
+      "p_promote_to": "gemini-4-hydrogen",
+      "p_outcome": "promoted"
+    },
+    {
+      "p_revision": 1,
+      "p_verified": null,
+      "p_promote_to": null,
+      "p_outcome": "cancelled"
+    }
+  ],
+  "catalogCalls": 5,
+  "claims": 7
+}

@@ -56,6 +56,18 @@ describe('J8 receipt mapping', () => {
         }
         expect(out.assertions.length).toBe(13 + 19 + 5);
     });
+    it('refuses J8 acceptance for missing or mismatched private type and message proof', () => {
+        for (const [leg, type, id] of [
+            ['J8.a', 'confused', 'AHT-08:feedback-stored-once'],
+            ['J8.b', 'broke', 'AHT-07:feedback-stored-once'],
+            ['J8.b', 'praise', 'AHT-07:feedback-response-lost-form-retry'],
+            ['J8.c', 'idea', 'no-session-choice-with-takes'],
+        ]) {
+            const step = leg + ': private feedback review: ' + type;
+            expect(rowOf(map(without(passingReceipt(), step)), leg, id).result).toBe('HOLD');
+            expect(rowOf(map(withVerdict(passingReceipt(), step, 'FAIL')), leg, id).result).toBe('FAIL');
+        }
+    });
     it('passes every row a passing receipt proves: no row is a named gap any more', () => {
         const out = map(passingReceipt());
         for (const leg of LEGS) for (const row of rowsForLeg(leg)) expect({ leg, row, result: rowOf(out, leg, planId(row)).result }).toEqual({ leg, row, result: 'PASS' });

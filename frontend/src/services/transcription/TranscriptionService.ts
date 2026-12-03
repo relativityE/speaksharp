@@ -104,7 +104,7 @@ const appendTranscriptSegment = (base: string, segment: string): string => {
   return [baseWords.join(' '), segmentWords.slice(overlap).join(' ')].filter(Boolean).join(' ').trim();
 };
 
-const mergeFinalTranscriptUpdate = (currentTranscript: string, nextFinal: string): string => {
+export const mergeFinalTranscriptUpdate = (currentTranscript: string, nextFinal: string): string => {
   const currentText = currentTranscript.trim();
   const nextText = nextFinal.trim();
   if (!currentText) return nextText;
@@ -122,6 +122,17 @@ const mergeFinalTranscriptUpdate = (currentTranscript: string, nextFinal: string
   }
 
   return appendTranscriptSegment(currentText, nextText);
+};
+
+/**
+ * The transcript Stop saves: the engine's own transcript, unless the visible one (what the service has shown) is longer.
+ * Streaming providers can expose useful live text as partial turns until the final turn arrives, so Stop/save must keep
+ * that visible transcript instead of treating a missing provider final as an empty session.
+ */
+export const selectStopTranscript = (visibleTranscript: string, strategyTranscript: string): string => {
+  const visible = visibleTranscript.trim();
+  const strategy = strategyTranscript.trim();
+  return visible.length > strategy.length ? visible : strategy || visible;
 };
 
 /**
@@ -192,6 +203,8 @@ export default class TranscriptionService {
   public fsm: TranscriptionFSM;
   private failureManager: FailureManager;
   public strategy: STTStrategy | null = null;
+  /** J3.b: whether the current take runs the engine's overlap marker pass (Focus Points takes with points only). */
+  private focusDetectionForTake = false;
   private mic: MicStream | null = null;
   private micFrameDisposer: (() => void) | null = null;
   private micFramePumpCount: number = 0;
@@ -1056,10 +1069,16 @@ export default class TranscriptionService {
   /**
    * Unified Entry Point for starting transcription.
    */
-  public async startTranscription(runtimePolicy?: TranscriptionPolicy, userWords: string[] = []): Promise<void> {
+  public async startTranscription(
+    runtimePolicy?: TranscriptionPolicy,
+    userWords: string[] = [],
+    takeOptions: { focusDetection?: boolean } = {},
+  ): Promise<void> {
     logger.debug('[TRACE] START_TRANSCRIPTION');
     this.assertAlive();
     this.options.userWords = userWords;
+    // J3.b: decided per take by the caller (a Focus Points take with points). Off unless said otherwise.
+    this.focusDetectionForTake = takeOptions.focusDetection === true;
     if (runtimePolicy) await this.updatePolicy(runtimePolicy);
     // #P1-observability: fresh diagnostic slate per start attempt so a stale leaf from a prior failed
     // start can never be misattributed as the cause of a later, unrelated failure.
@@ -1146,6 +1165,7 @@ export default class TranscriptionService {
       enginesNotConfirmedStopped.add(this);
       this.terminationConfirmed = false; // a new run: an earlier proof never vouches for this engine
       this.engineEpoch += 1;
+      this.strategy.setFocusDetection?.(this.focusDetectionForTake);
       await this.strategy.start(this.mic!, this.options.userWords ?? []);
 
       // 🛡️ Step 4: Strict Success Coupling
@@ -1329,13 +1349,8 @@ export default class TranscriptionService {
         await this.strategy.stop();
         this.detachMicFramePump();
         const strategyTranscript = (await this.strategy.getTranscript()).trim();
-        // Streaming providers can expose useful live text as partial turns until
-        // the final turn arrives. Stop/save must preserve that visible transcript
-        // instead of treating a missing provider final as an empty session.
         const visibleTranscript = (this.currentTranscript || this.partialTranscript).trim();
-        transcript = visibleTranscript.length > strategyTranscript.length
-          ? visibleTranscript
-          : strategyTranscript || visibleTranscript;
+        transcript = selectStopTranscript(visibleTranscript, strategyTranscript);
         // #891 data-integrity (FLAG-ONLY): preserve the saved transcript. We previously collapsed
         // repetition loops here for "saved-transcript integrity", but a hallucinated loop cannot be
         // reliably distinguished from genuine repeated speech, so we keep the raw authoritative text
@@ -1970,6 +1985,12 @@ export default class TranscriptionService {
     }
 
     if (!transcript.final && !transcript.partial) {
+      if (typeof transcript.focusDetectionText === 'string' && transcript.focusDetectionText.trim()) {
+        // J3.b overlap marker pass: forwarded alone, after the same guards as text, and never merged into
+        // currentTranscript, so neither the service result nor the saved transcript can contain it.
+        this.options.onTranscriptUpdate?.({ transcript: { focusDetectionText: transcript.focusDetectionText } });
+        return;
+      }
       if (transcript.liveTextIncomplete === true) {
         // J3.b: the engine reports a live-text gap on its own when the capped decode yielded no text. Forward the
         // flag alone (after the same terminated/queued/paused guards as text) so the take's notice still appears.
@@ -2170,6 +2191,10 @@ export default class TranscriptionService {
       getMetadata?: () => ReturnType<IPrivateSTT['getMetadata']> | null;
     })?.getMetadata?.();
     return strategyMetadata || this.metadata;
+  }
+  /** The model the active strategy declares as EXPECTED to attestation (intention, never saved provenance), or null. */
+  public getDeclaredModel(): string | null {
+    return (this.strategy as unknown as { getDeclaredModel?: () => string | null })?.getDeclaredModel?.() ?? null;
   }
   /** Resolved engine type of the active strategy (e.g. 'transformers-js' | 'transformers-js-v4'). */
   public getEngineType(): string | null {

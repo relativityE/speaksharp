@@ -49,3 +49,30 @@ describe('#1532 partial fixture under the real matcher', () => {
     });
 
 });
+
+/** J3.b Practice-again take: the partial script with point 3 finished. Offline whisper-base.en on the committed WAV, 2026-12-01. */
+const repeat = manifest.fixtures.focus_points_partial_repeat_tts as Record<string, unknown>;
+const repeatSpoken = (repeat.spokenText as string | undefined) ?? '';
+const REPEAT_WHISPER_TRANSCRIPT = 'Here is our plan for a better weekly handoff. First, updates get lost across scattered tools. People cannot tell which changes matter. Second, a shared board assigns an owner and deadline to every task. So team mates know who to contact for help. After that we will pilot the board with one team for two weeks before anyone else uses it. Thanks for listening.';
+
+describe('J3.b repeat fixture under the real matcher', () => {
+    it('keeps the first fixture\'s set and differs only in point 3 (covered, covered, covered, missing)', () => {
+        expect(repeat.points).toEqual(points);
+        expect(repeat.topic).toBe(entry.topic);
+        expect(repeat.expectedFinal).toEqual(['covered', 'covered', 'covered', 'missing']);
+        expect((repeat.expectedFinal as string[]).filter((s, i) => s !== expectedFinal[i])).toEqual(['covered']);
+        // The only spoken change from the first take: point 3's duration.
+        expect(repeatSpoken).toBe(spoken.replace('one team before', 'one team for two weeks before'));
+    });
+    it('the recorded text and the offline transcript score exactly the expected verdicts, once and looped', () => {
+        expect(repeatSpoken).not.toBe('');
+        for (const text of [repeatSpoken, REPEAT_WHISPER_TRANSCRIPT, `${repeatSpoken} ${repeatSpoken}`, `${REPEAT_WHISPER_TRANSCRIPT} ${REPEAT_WHISPER_TRANSCRIPT}`]) {
+            expect(deriveFocusCoverage(points, text, repeat.speechSeconds as number).rows.map((r) => r.status)).toEqual(repeat.expectedFinal);
+        }
+    });
+    it('the repeat says more than the first take, so the saved evidence differs for a known reason', () => {
+        const words = (t: string) => t.split(/\s+/).filter(Boolean).length;
+        expect(words(REPEAT_WHISPER_TRANSCRIPT)).toBe((repeat.localV2Baseline as { words: number }).words);
+        expect(words(REPEAT_WHISPER_TRANSCRIPT)).toBeGreaterThan(words(WHISPER_TRANSCRIPT));
+    });
+});

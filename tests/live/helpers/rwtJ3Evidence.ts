@@ -183,26 +183,36 @@ export function j3bFallbackStatus(o: LiveFailureView | null): J3Verdict['status'
     return o === null ? 'HOLD' : isCoachingUnavailableHeadline(o.headline) && o.retryEnabled ? 'PASS' : 'FAIL';
 }
 
-export function readJ3bSavedPanel(sessionId: string): { ordinal: number; label: string; status: string | null }[] | null {
-    if (document.location.pathname !== `/analytics/${sessionId}`) return null;
+export type J3bPanelRow = { ordinal: number; label: string; status: string | null };
+/** Why the saved Focus panel of the reopened take could not be read (named in the receipt instead of an empty list). */
+export type J3bPanelRefusal = 'wrong_route' | 'review_not_visible' | 'review_other_take' | 'review_not_focus' | 'panel_missing' | 'panel_not_visible';
+/**
+ * Runs IN the page (serialized by `page.evaluate`, so it is self-contained). Reads the saved Focus panel of THIS take on its
+ * canonical detail route. J3.b run 46282594793: since #1718 `/progress/:sessionId` is canonical and `/analytics/:sessionId`
+ * redirects there, so the old `/analytics` check refused every no-coaching reopen and the row saw no points at all.
+ */
+export function readJ3bSavedPanel(sessionId: string): { rows: J3bPanelRow[] } | { refused: J3bPanelRefusal } {
+    if (document.location.pathname !== `/progress/${sessionId}`) return { refused: 'wrong_route' };
     const view = { visible(el: HTMLElement | null) {
         return Boolean(el && el.getClientRects().length > 0
             && !['hidden', 'collapse'].includes(getComputedStyle(el).visibility));
     } };
     const savedReview = document.querySelector<HTMLElement>('[data-testid="saved-review"]');
-    if (!view.visible(savedReview) || savedReview?.getAttribute('data-session-id') !== sessionId
-        || savedReview.getAttribute('data-product') !== 'focus_points') return null;
+    if (!view.visible(savedReview)) return { refused: 'review_not_visible' };
+    if (savedReview?.getAttribute('data-session-id') !== sessionId) return { refused: 'review_other_take' };
+    if (savedReview.getAttribute('data-product') !== 'focus_points') return { refused: 'review_not_focus' };
     const panels = document.querySelectorAll<HTMLElement>('[data-testid="saved-focus-points"]');
     const panel = panels.length === 1 ? panels[0] : null;
-    if (!panel || !view.visible(panel)) return null;
-    return Array.from(panel.querySelectorAll<HTMLElement>('ol > li')).map((row) => {
+    if (!panel) return { refused: 'panel_missing' };
+    if (!view.visible(panel)) return { refused: 'panel_not_visible' };
+    return { rows: Array.from(panel.querySelectorAll<HTMLElement>('ol > li')).map((row) => {
         const label = row.querySelector<HTMLElement>('p');
         return {
             ordinal: Number(/^focus-point-(\d+)$/.exec(row.dataset.testid ?? '')?.[1] ?? NaN) + 1,
             label: view.visible(row) && view.visible(label) ? (label?.textContent ?? '').trim() : '',
             status: row.getAttribute('data-status'),
         };
-    });
+    }) };
 }
 
 export function j3bRepeatReopenVerdict(o: RepeatReopenObservation): J3Verdict {

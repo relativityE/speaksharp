@@ -30,6 +30,30 @@ const ABANDONMENT_WITHHELD_REFUND = Object.freeze({
     mustRemainPending: true,
 });
 
+// Reviewed absence prerequisite for the coaching-chain targets, NOT an apply target: the #1643 single-use completion
+// qualification (#2005) depends on the withheld completion-billing settlement (129), so exact coaching application must
+// leave it pending. A changed file or an applied row refuses.
+const COMPLETION_QUALIFICATION_WITHHELD = Object.freeze({
+    version: '20261128220000',
+    file: '20261128220000_account_completion_qualification_single_use.sql',
+    sha256: 'bdedf4d20fa526c5c9db9b2887f0b29b7df37746d855d309a669d7764fbf0ebc',
+    mustRemainPending: true,
+});
+
+export const ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION = Object.freeze({
+    version: COMPLETION_QUALIFICATION_WITHHELD.version,
+    file: COMPLETION_QUALIFICATION_WITHHELD.file,
+    sha256: COMPLETION_QUALIFICATION_WITHHELD.sha256,
+    classification: 'staged',
+});
+
+export const ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION = Object.freeze({
+    version: '20261129233000',
+    file: '20261129233000_account_closure_terminal_email_minimization.sql',
+    sha256: 'cf795d22b37683b089d58a78269aab532d9d534fb2775d079ed6e4934e87c2dd',
+    classification: 'staged',
+});
+
 export const COACHING_READINESS_MIGRATION = Object.freeze({
     version: '20261126005433',
     file: '20261126005433_coaching_model_readiness.sql',
@@ -48,6 +72,21 @@ export const FOCUS_PARTIAL_MIGRATION = Object.freeze({
     version: '20261127210000', file: '20261127210000_objective_evidence_partial_coverage.sql',
     sha256: 'ebd84ec68178edc8ece0e91cd5040411c10fe91f5de504e371b4891ae077f33c', classification: 'staged',
 });
+
+// PO 2026-11-29 (Claude path): the synthetic-run review evidence table (#2015) and the Claude provider / run-scoped pin /
+// one-time grant (#2018). Both additive and service-role-scoped, independent of billing, after Focus partial coverage on the
+// production ledger in this order.
+export const REVIEW_EVIDENCE_MIGRATION = Object.freeze({
+    version: '20261129190000', file: '20261129190000_coaching_review_evidence.sql',
+    sha256: '1f213b62440c9124e9a5a99b703bf77b9cd4ed47a16874678a6327029ed3e0c7', classification: 'staged',
+});
+export const CLAUDE_PROVIDER_MIGRATION = Object.freeze({
+    version: '20261129230000', file: '20261129230000_claude_provider.sql',
+    sha256: '2b74870c09a38bbc9235f4da37b1612d5da081815fb5ade813da47bb29a30f49', classification: 'staged',
+});
+// The independent coaching chain, in production-ledger order: each requires its predecessors, never billing.
+export const COACHING_CHAIN = Object.freeze([COACHING_READINESS_MIGRATION, COACHING_CHECKS_MIGRATION, FOCUS_PARTIAL_MIGRATION,
+    REVIEW_EVIDENCE_MIGRATION, CLAUDE_PROVIDER_MIGRATION]);
 
 export const EXACT_MIGRATION_ALLOWLIST = Object.freeze([
     Object.freeze({
@@ -364,6 +403,10 @@ export const EXACT_MIGRATION_ALLOWLIST = Object.freeze([
     COACHING_READINESS_MIGRATION,
     COACHING_CHECKS_MIGRATION,
     FOCUS_PARTIAL_MIGRATION,
+    REVIEW_EVIDENCE_MIGRATION,
+    CLAUDE_PROVIDER_MIGRATION,
+    ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION,
+    ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION,
     Object.freeze({
         version: '20260812042000',
         file: '20260812042000_trial_activation_stamp_1282.sql',
@@ -423,7 +466,7 @@ function parseExcludedMigrations(env) {
 /** Resolve the workflow-pinned exact-migration contract, retaining the webhook gate as the default. */
 // Allowlisted targets whose version sorts before already-applied migrations. `supabase db push` refuses such a file
 // without --include-all; the isolated workspace leaves it the ONLY pending file, and the dry-run gate proves that.
-export const OUT_OF_ORDER_TARGETS = Object.freeze([RETIREMENT_WITHHELD_BILLING.version]);
+export const OUT_OF_ORDER_TARGETS = Object.freeze([RETIREMENT_WITHHELD_BILLING.version, ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION.version]);
 
 // One exclusion per version: an allowlisted later entry and a reviewed hold can name the same migration (129 is both).
 const uniqueExclusions = rows => {
@@ -437,15 +480,18 @@ export function resolveExactMigrationConfig(env = process.env) {
         const targetIndex = EXACT_MIGRATION_ALLOWLIST.findIndex(({ version }) => version === env.SELECTED_TARGET_VERSION);
         if (targetIndex < 0) throw new Error('selected migration is not in the checked-in allowlist');
         const target = EXACT_MIGRATION_ALLOWLIST[targetIndex];
-        const coachingReadiness = target === COACHING_READINESS_MIGRATION;
-        const coachingChecks = target === COACHING_CHECKS_MIGRATION;
-        const focusPartial = target === FOCUS_PARTIAL_MIGRATION;
+        // A coaching-chain target requires exactly the chain members before it; every other target requires none of them.
+        const chainIndex = COACHING_CHAIN.indexOf(target);
+        const inChain = chainIndex >= 0;
+        const privacyVersions = new Set([ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION.version,
+            ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION.version]);
+        const inPrivacyRollout = privacyVersions.has(target.version);
+        const chainBefore = new Set(COACHING_CHAIN.slice(0, Math.max(chainIndex, 0)).map(({ version }) => version));
+        const chainVersions = new Set(COACHING_CHAIN.map(({ version }) => version));
         // Coaching is additive and independent of completion billing. Leave that migration
         // in its existing ledger state, and do not hide it if it is already applied.
         const independentBilling = { version: RETIREMENT_WITHHELD_BILLING.version, file: RETIREMENT_WITHHELD_BILLING.file, sha256: RETIREMENT_WITHHELD_BILLING.sha256 };
-        const independentChecks = { version: COACHING_CHECKS_MIGRATION.version, file: COACHING_CHECKS_MIGRATION.file };
-        const independentPartial = { version: FOCUS_PARTIAL_MIGRATION.version, file: FOCUS_PARTIAL_MIGRATION.file };
-        const independentReadiness = { version: COACHING_READINESS_MIGRATION.version, file: COACHING_READINESS_MIGRATION.file };
+
         return {
             targetVersion: target.version,
             targetFile: target.file,
@@ -455,11 +501,10 @@ export function resolveExactMigrationConfig(env = process.env) {
             requiredAppliedVersions: [
                 APPLIED_WEBHOOK_PREREQUISITE,
                 ...EXACT_MIGRATION_ALLOWLIST.slice(0, targetIndex).map(({ version }) => version)
-                    .filter(version => (!(coachingReadiness || coachingChecks || focusPartial) || version !== independentBilling.version)
-                        // Focus partial coverage sits after (and requires) both coaching migrations, matching the T2 ledger order.
-                        && (coachingChecks || focusPartial || version !== independentReadiness.version)
-                        && (focusPartial || version !== independentChecks.version)
-                        && version !== independentPartial.version),
+                    .filter(version => (!inChain || version !== independentBilling.version)
+                        // Each chain member sits after (and requires) its chain predecessors, matching the T2 ledger order.
+                        && (!chainVersions.has(version) || chainBefore.has(version) || inPrivacyRollout)
+                        && (!privacyVersions.has(version) || inPrivacyRollout)),
             ],
             excludedMigrations: uniqueExclusions([
                 ...EXACT_MIGRATION_ALLOWLIST.slice(targetIndex + 1)
@@ -467,8 +512,12 @@ export function resolveExactMigrationConfig(env = process.env) {
                 ...(target.version === '20261110173548' ? [RETIREMENT_WITHHELD_BILLING] : []),
                 ...(['20261112133000', '20261114100000', '20261114170000', '20261117105700', '20261119120000', '20261119200000'].includes(target.version) ? [RETIREMENT_WITHHELD_BILLING, ABANDONMENT_WITHHELD_REFUND] : []),
                 ...(target.version === RETIREMENT_WITHHELD_BILLING.version ? [ABANDONMENT_WITHHELD_REFUND] : []),
-                ...(coachingReadiness || coachingChecks || focusPartial ? [independentBilling, ABANDONMENT_WITHHELD_REFUND] : []),
-                ...(target.classification === 'commercial-activation' ? [independentReadiness, independentChecks, independentPartial] : []),
+                ...(inPrivacyRollout ? [ABANDONMENT_WITHHELD_REFUND, ...(target === ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION
+                    ? [{ ...ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION, mustRemainPending: true }] : [])] : []),
+                ...(inChain ? [independentBilling, ABANDONMENT_WITHHELD_REFUND, COMPLETION_QUALIFICATION_WITHHELD] : []),
+                ...(target.classification === 'commercial-activation'
+                    ? [...COACHING_CHAIN, ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION, ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION]
+                        .map(({ version, file }) => ({ version, file })) : []),
             ]),
             allowlisted: true,
         };
@@ -857,6 +906,10 @@ export const TARGET_POSTFLIGHT_GATES = Object.freeze([
     Object.freeze({ id: 'postflight_20261027192550', targetFile: '20261027192550_account_completion_billing_settlement' }),
     Object.freeze({ id: 'postflight_20261127144500', targetFile: '20261127144500_coaching_model_selection_checks' }),
     Object.freeze({ id: 'postflight_20261127210000', targetFile: '20261127210000_objective_evidence_partial_coverage' }),
+    Object.freeze({ id: 'postflight_20261129190000', targetFile: '20261129190000_coaching_review_evidence' }),
+    Object.freeze({ id: 'postflight_20261129230000', targetFile: '20261129230000_claude_provider' }),
+    Object.freeze({ id: 'postflight_20261128220000', targetFile: '20261128220000_account_completion_qualification_single_use' }),
+    Object.freeze({ id: 'postflight_20261129233000', targetFile: '20261129233000_account_closure_terminal_email_minimization' }),
 ]);
 
 /**

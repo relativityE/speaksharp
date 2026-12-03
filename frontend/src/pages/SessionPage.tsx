@@ -23,6 +23,7 @@ import { arePaymentsEnabled } from '@/config/appRuntimeConfig';
 import { SavedSessionReturn } from '@/components/session/SavedSessionReturn';
 import { restorableSession, restoreRefused } from '@/components/session/restorableSession';
 import { ObjectiveSetupDialog } from '@/components/practice/ObjectiveSetupDialog';
+import { chooseFocusPoints, chooseOpenMic } from '@/services/practiceProductSelection';
 import { usePracticeHistory } from '@/hooks/usePracticeHistory';
 import { useTranscriptionContext } from '@/providers/useTranscriptionContext';
 import { useSessionStore } from '@/stores/useSessionStore';
@@ -201,6 +202,8 @@ export const SessionPage: React.FC = () => {
     // #1046 G6/G7 — the finished-brief snapshot, so the after-state review keeps its Focus Points coverage
     // after the live brief is cleared on save (see SpeechRuntimeController / SessionOverhaulView).
     const completedObjectiveBrief = useSessionStore(state => state.completedObjectiveBrief);
+    // The product the latest take was RECORDED as (see `reviewIsFocusPoints`).
+    const reviewedTakeProduct = useSessionStore(state => state.reviewedTakeProduct);
     const isObjectiveSession = Boolean(activeObjectiveBrief);
     /**
      * #1407 — which points-setup flow is open, if any.
@@ -652,7 +655,20 @@ export const SessionPage: React.FC = () => {
     // #1258 — the reviewed take is Focus Points exactly when the session view shows the Focus rail (the same brief
     // points it reads). Its coaching must be ABOUT those points, so the request waits for the finalized point
     // results (`objectiveCoverageResult`), which are written after the save; asking earlier would find none.
-    const reviewIsFocusPoints = (activeObjectiveBrief?.points?.length ?? 0) > 0 || (completedObjectiveBrief?.points?.length ?? 0) > 0;
+    // PO 2026-11-30 — mutually exclusive products: the review's product is the one its take was RECORDED as
+    // (`reviewedTakeProduct`, published at the locked RECORDING boundary). A Focus choice queued during an Open
+    // Mic take and applied at unlock binds the NEXT take's brief; it must not turn this review into Focus Points.
+    // When no take has started in this page lifetime (a recovered save), the legacy fallback is tied to the SAVED
+    // take's own snapshot (`completedObjectiveBrief`), never to the active brief, which is the next take's draft.
+    const reviewIsFocusPoints = reviewedTakeProduct !== null
+        ? reviewedTakeProduct === 'focus_points'
+        : (completedObjectiveBrief?.points?.length ?? 0) > 0;
+    // The brief the REVIEW is bound to. An Open Mic take has none, whatever the next take's choice is. A Focus Points
+    // take uses its saved snapshot; until the controller publishes it the take still owns the active brief (a queued
+    // choice cannot apply while the take holds its lock). Without a recorded product only the saved snapshot counts.
+    const reviewSurfaceBrief = reviewedTakeProduct === 'open_mic' ? null
+        : reviewedTakeProduct === 'focus_points' ? completedObjectiveBrief ?? activeObjectiveBrief
+            : completedObjectiveBrief;
     const focusResultsReady = !reviewIsFocusPoints || Array.isArray(objectiveCoverageResult);
     // A check that ENDED without results will not become ready: say so once, never wait or retry forever.
     const focusCoachingBlocked = reviewIsFocusPoints && !Array.isArray(objectiveCoverageResult) && objectiveCoverageFailed;
@@ -959,6 +975,8 @@ export const SessionPage: React.FC = () => {
                     showAnalyticsPrompt={showAnalyticsPrompt}
                     metricsFillerCount={metrics.fillerCount}
                     onStartStop={() => { void handleStartStop(); }}
+                    // Repeat means the SAME product: select Open Mic before Start, so a queued Focus choice cannot ride in.
+                    onPracticeAgain={() => { if (chooseOpenMic() === 'deferred') return; void handleStartStop(); }}
                     history={practiceHistory ?? []}
                     privateModelStatus={privateModelStatus}
                     modelLoadingProgress={visibleModelLoadingProgress}
@@ -1050,9 +1068,10 @@ export const SessionPage: React.FC = () => {
                     objectivePoints={activeObjectiveBrief?.points ?? null}
                     objectiveTopic={activeObjectiveBrief?.topic ?? null}
                     objectivePaceGuideSecPerPoint={activeObjectiveBrief?.paceGuideSecPerPoint ?? null}
-                    completedObjectivePoints={completedObjectiveBrief?.points ?? null}
-                    completedObjectiveTopic={completedObjectiveBrief?.topic ?? null}
-                    completedObjectivePaceGuideSecPerPoint={completedObjectiveBrief?.paceGuideSecPerPoint ?? null}
+                    completedObjectivePoints={reviewSurfaceBrief?.points ?? null}
+                    reviewBoundToRecordedTake
+                    completedObjectiveTopic={reviewSurfaceBrief?.topic ?? null}
+                    completedObjectivePaceGuideSecPerPoint={reviewSurfaceBrief?.paceGuideSecPerPoint ?? null}
                     objectiveCoverage={objectiveCoverageResult}
                     objectiveCoverageFailed={objectiveCoverageFailed}
                     objectiveCoverageDetection={objectiveCoverageDetection}
@@ -1062,9 +1081,8 @@ export const SessionPage: React.FC = () => {
                     // retry becomes an Open Mic take (the live brief was cleared on save) and can never
                     // finalize the saved point set. Rebinding restores it as the active Focus Points brief.
                     onRetryPoints={() => {
-                        if (completedObjectiveBrief) {
-                            useSessionStore.getState().setActiveObjectiveBrief(completedObjectiveBrief);
-                        }
+                        // Never start a take as one product while the choice of another is still pending.
+                        if (completedObjectiveBrief && chooseFocusPoints(completedObjectiveBrief) === 'deferred') return;
                         void handleStartStop();
                     }}
                     // #1407 — neither of these starts recording and neither changes product. They open the
@@ -1113,7 +1131,7 @@ export const SessionPage: React.FC = () => {
                             // completed review.
                             setShowAnalyticsPrompt(false);
                         }
-                        useSessionStore.getState().setActiveObjectiveBrief({ projectId, briefId, points, topic, paceGuideSecPerPoint });
+                        chooseFocusPoints({ projectId, briefId, points, topic, paceGuideSecPerPoint });
                         closeSetup();
                         // Deliberately no handleStartStop() and no navigation: the user returns to Focus
                         // Points with the new brief bound and starts speaking when they choose.

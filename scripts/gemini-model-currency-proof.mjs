@@ -17,9 +17,11 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { approvedCoachingSelection, selectedGeminiModel } from './lib/nativeTestExecutionEvidence.mjs';
 
 const REQUIRED_KEYS = ['version', 'what_to_try_next', 'what_worked'];
 const COACHING_FIELDS = ['what_worked', 'what_to_try_next'];
+/** The CONTRACT's model: the incumbent whose prompt, limits and schema are pinned. Not the model the answer must name. */
 const EXPECTED_MODEL = 'gemini-3.6-flash';
 const EXPECTED_VERSION = 'gemini_coaching_v1';
 const EXPECTED_REQUEST_CAP = 10;
@@ -107,10 +109,10 @@ export function buildProofPrompt(contract, transcript, metrics) {
     .replace('{{METRICS}}', metrics);
 }
 
-export function validateProviderBody(bodyText, contract) {
+export function validateProviderBody(bodyText, contract, expectedModel = contract.model) {
   let envelope;
   try { envelope = JSON.parse(bodyText); } catch { return { valid: false, reason: 'provider response body was not JSON' }; }
-  if (envelope?.modelVersion !== EXPECTED_MODEL) {
+  if (envelope?.modelVersion !== expectedModel) {
     return { valid: false, reason: `provider model version mismatch: ${JSON.stringify(envelope?.modelVersion ?? null)}` };
   }
   const rawText = envelope?.candidates?.[0]?.content?.parts?.[0]?.text;
@@ -177,13 +179,17 @@ const fixtureEnvelope = (suggestions, modelVersion) => JSON.stringify({
  *   - that Google is currently serving the model. That is a live question, answered in Production by
  *     suggestions generating automatically after a completed session — unchanged by this PR.
  */
-export function runProof({ contract, targetSha, onProgress = () => {} }) {
+export function runProof({ contract, targetSha, selectionBytes, approveSelection = approvedCoachingSelection, onProgress = () => {} }) {
   validateContract(contract);
   if (!/^[0-9a-f]{40}$/i.test(targetSha)) throw new Error('target SHA must be a full 40-character commit');
+  const selection = selectedGeminiModel(selectionBytes, approveSelection);
+  const model = selection.model;
 
   const evidence = {
     target_sha: targetSha,
-    model: contract.model,
+    model,
+    contract_model: contract.model,
+    selection: { id: selection.id, sha256: selection.sha256 },
     offline: true,
     provider_requests: 0,
     contract_sha256: createHash('sha256').update(JSON.stringify(contract)).digest('hex'),
@@ -196,17 +202,22 @@ export function runProof({ contract, targetSha, onProgress = () => {} }) {
   };
   onProgress(evidence);
 
-  const accepted = validateProviderBody(fixtureEnvelope(FIXTURE_VALID, contract.model), contract);
+  const accepted = validateProviderBody(fixtureEnvelope(FIXTURE_VALID, model), contract, model);
   evidence.fixtures.accepted = { valid: accepted.valid === true, reason: accepted.reason ?? null, word_counts: accepted.word_counts ?? null };
 
   for (const [label, suggestions] of FIXTURE_REFUSALS) {
-    const result = validateProviderBody(fixtureEnvelope(suggestions, contract.model), contract);
+    const result = validateProviderBody(fixtureEnvelope(suggestions, model), contract, model);
     evidence.fixtures.refused.push({ fixture: label, refused: result.valid !== true, reason: result.reason ?? null });
   }
   // A response from another model must be refused too: the version check is what stops a silent
   // substitution from being read as our contract being honoured.
-  const wrongModel = validateProviderBody(fixtureEnvelope(FIXTURE_VALID, 'gemini-other-model'), contract);
+  const wrongModel = validateProviderBody(fixtureEnvelope(FIXTURE_VALID, 'gemini-other-model'), contract, model);
   evidence.fixtures.refused.push({ fixture: 'a response from a different model', refused: wrongModel.valid !== true, reason: wrongModel.reason ?? null });
+  if (model !== contract.model) {
+    // An adopted pair: an answer from the incumbent is a silent substitution and must be refused as well.
+    const incumbent = validateProviderBody(fixtureEnvelope(FIXTURE_VALID, contract.model), contract, model);
+    evidence.fixtures.refused.push({ fixture: 'a response from the contract (incumbent) model', refused: incumbent.valid !== true, reason: incumbent.reason ?? null });
+  }
 
   evidence.success = evidence.fixtures.accepted.valid === true
     && evidence.fixtures.refused.length > 0
@@ -217,6 +228,7 @@ export function runProof({ contract, targetSha, onProgress = () => {} }) {
 
 async function main() {
   const contractPath = resolve(process.env.GEMINI_CONTRACT_PATH ?? '');
+  const selectionPath = resolve(process.env.GEMINI_SELECTION_PATH ?? '');
   const outPath = resolve(process.env.PROOF_OUT ?? 'artifacts/gemini-model-currency-proof.json');
   let evidence = { target_sha: process.env.TARGET_SHA ?? null, success: false, phase: 'harness-started', error: null };
   const persist = (value) => {
@@ -230,6 +242,7 @@ async function main() {
     evidence = runProof({
       contract,
       targetSha: process.env.TARGET_SHA ?? '',
+      selectionBytes: readFileSync(selectionPath),
       onProgress: persist,
     });
   } catch (error) {

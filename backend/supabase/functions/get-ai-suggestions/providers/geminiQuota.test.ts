@@ -1,5 +1,5 @@
 import { strict as assert } from 'node:assert';
-import { readGeminiReadinessQuota } from './readinessQuota.ts';
+import { readGeminiReadinessQuota } from './geminiQuota.ts';
 const model = 'gemini-3.6-flash';
 const known = { quotaId: 'GenerateRequestsPerDayPerProjectPerModel-FreeTier',
   quotaMetric: 'generativelanguage.googleapis.com/generate_content_free_tier_requests', quotaDimensions: { model } };

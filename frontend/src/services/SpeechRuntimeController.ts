@@ -31,7 +31,6 @@ import { toSanitizedCause } from '@/lib/sanitizeStartError';
 import { MIC_ACCESS_MESSAGES, MIC_BLOCKED_MESSAGE, isMicAccessMessage, micAccessIssue } from '@/lib/micAccessErrors';
 import TranscriptionService, { getTranscriptionService, hasEngineNotConfirmedStopped } from '@/services/transcription/TranscriptionService';
 import type { TranscriptionPolicy } from '@/services/transcription/TranscriptionPolicy';
-import { resolvePrivateModel } from '@/services/transcription/utils/privateModelFlag';
 import { getV4FlagState } from '@/services/transcription/privateV4Flags';
 import type { MetricsEngine } from '@/services/telemetry/MetricsEngine';
 import { createShadowMetricsEngine, toTelemetryMode, isShadowMetricsEngineEnabled } from '@/services/telemetry/shadowMetricsEngine';
@@ -378,10 +377,21 @@ const SOFT_RESET = Symbol('soft-reset');
  * by the registry per candidate, so any constant here would be a guess, and a guessed model id is
  * indistinguishable from a measured one once it is on a saved row.
  */
-const DEFAULT_MODEL_FOR_ARM: Partial<Record<EngineVariant, string>> = {
-    private_v4: 'base_q4',
-    private_v2: 'whisper-base.en',
+const DEFAULT_MODEL_FOR_ARM: Partial<Record<EngineVariant, () => string>> = {
+    private_v4: () => 'base_q4',
+    // `private_v2` is deliberately ABSENT (turn-key, PO + coordinator 2026-12-01): the v2 arm runs whichever candidate
+    // the one config line selects, and a safety kill can change it, so before the engine reports its loaded model the
+    // honest value is unknown — never the configured model presented as the one that ran.
 };
+
+/**
+ * Save metadata when the service has no take-bound runtime metadata (turn-key, PO + coordinator 2026-12-01).
+ * The selection is an INTENTION, so it is never stored as the observed model: model and engine are omitted, the save RPC
+ * stores NULL (`p_model_name TEXT DEFAULT NULL`), and attribution resolves to `unverified`. No schema change.
+ */
+export function unknownEngineSaveMetadata(): { engineVersion?: string; modelName?: string; deviceType: string } {
+    return { deviceType: 'browser' };
+}
 
 export type RuntimeState =
     | 'IDLE'
@@ -1250,7 +1260,7 @@ export class SpeechRuntimeController {
             // name — a guess that is indistinguishable downstream from a measurement. Where the arm's
             // default is not known, the model is left absent and `buildEngineVersion` records the arm
             // alone, which is honest about what we do and do not know.
-            const model = meta?.modelName ?? DEFAULT_MODEL_FOR_ARM[assignment.engine_variant] ?? null;
+            const model = meta?.modelName ?? DEFAULT_MODEL_FOR_ARM[assignment.engine_variant]?.() ?? null;
             const release = typeof window !== 'undefined' ? (window.__APP_RELEASE__ ?? null) : null;
             setPrivateTelemetryContext({
                 session_id: this.sessionId,
@@ -3374,6 +3384,10 @@ export class SpeechRuntimeController {
             this.recordingProgressMode = this.snapshotProgressModeAtRecordingBoundary();
             this.recordingLogin = currentLogin();
             store.startSession();
+            // PO 2026-11-30 — the review of this take is labelled by the mode locked HERE, never by whatever the
+            // user chooses for the next take (Focus Points requires points, as the review always has).
+            const lockedMode = this.recordingProgressMode;
+            store.setReviewedTakeProduct(lockedMode.mode === 'focus_points' && (lockedMode.brief.points?.length ?? 0) > 0 ? 'focus_points' : 'open_mic');
         }
 
         this.syncProvider(this.lifecycleVersion);
@@ -3481,6 +3495,9 @@ export class SpeechRuntimeController {
         // J3.b: a flag-only update (the engine's live-text gap with no text) only latches the take's notice through
         // the guarded store path above. It carries no transcript, so subscribers and the transcript pulse never see it.
         if (!data.transcript.final && !data.transcript.partial && data.transcript.liveTextIncomplete === true) return;
+        // J3.b overlap marker pass: the store keeps it apart for the Focus rail; subscribers, the pulse and every
+        // transcript consumer never see it.
+        if (!data.transcript.final && !data.transcript.partial && typeof data.transcript.focusDetectionText === 'string') return;
 
         if (this.isSubscriberReady) {
             this.subscriberCallbacks.onTranscriptUpdate?.(data);
@@ -3833,7 +3850,7 @@ export class SpeechRuntimeController {
         this.resetTranscriptLifecycle();
         store.updateTranscript('', '');
         // J3.b: the live-text-incomplete notice belongs to one take; a new recording starts without it.
-        useSessionStore.setState({ liveTextIncomplete: false });
+        useSessionStore.setState({ liveTextIncomplete: false, focusDetectionTexts: [] });
         /**
          * #1431 P1 — THE THIRD WRITER. A NEW RECORDING MAY NOT REAP A LIVE OWNER'S STATE.
          *
@@ -4013,6 +4030,16 @@ export class SpeechRuntimeController {
         // stopped take, or one arriving before the next take's reset) never set it; only the reset clears it.
         if (data.transcript.liveTextIncomplete === true && this.state === 'RECORDING') {
             if (store.liveTextIncomplete !== true) useSessionStore.setState({ liveTextIncomplete: true });
+        }
+        // J3.b overlap marker pass: the current take's detection texts, for the Focus rail's matcher only. Never
+        // merged into the transcript or chunks; outside RECORDING it is dropped; the take reset clears it.
+        if (!data.transcript.final && !data.transcript.partial && typeof data.transcript.focusDetectionText === 'string') {
+            const text = data.transcript.focusDetectionText.trim();
+            if (text && this.state === 'RECORDING') {
+                useSessionStore.setState({ focusDetectionTexts: [...(store.focusDetectionTexts ?? []), text] });
+            }
+            pushNativeStoreTrace('store_focus_detection', { detectionLength: text.length });
+            return;
         }
 
         if (data.transcript.final) {
@@ -4892,7 +4919,8 @@ export class SpeechRuntimeController {
                                 // Bind this take to the service already warmed and captured above. The
                                 // config default can differ from an internal comparison selection.
                                 // Missing metadata stays unattributed; never substitute the Whisper default.
-                                expectedModel: service.getMetadata?.()?.modelName?.trim() || null,
+                                // Turn-key: the declared (expected) model is intention; saved provenance stays runtime-only.
+                                expectedModel: (service.getDeclaredModel?.() ?? service.getMetadata?.()?.modelName)?.trim() || null,
                             },
                         });
                         if (reg?.error) logger.warn({ err: reg.error, recordingId }, '[controller] pre-recording attribution intent failed — session will be unattributed');
@@ -4930,7 +4958,10 @@ export class SpeechRuntimeController {
                  */
                 const stillOursBeforeRecording = () => stillOurs() && isCurrentIntent(intent.token);
 
-                await service.startTranscription(policy, userWords);
+                // J3.b: only a Focus Points take with points runs the overlap marker pass. Same rule as the take's
+                // locked product at RECORDING (`setReviewedTakeProduct`), read from the same brief at this Start.
+                const focusDetection = (useSessionStore.getState().activeObjectiveBrief?.points?.length ?? 0) > 0;
+                await service.startTranscription(policy, userWords, { focusDetection });
                 // #1431 — `startTranscription` is a real suspension point. A hard reset can advance
                 // the lifecycle, detach/destroy this service, and establish a successor recording
                 // while this await is unresolved. Reject the obsolete continuation before it binds
@@ -5090,7 +5121,7 @@ export class SpeechRuntimeController {
                     const negMode = service.getMode() || 'unknown';
                     const idempotencyKey = recordingId;
                     // #1320: Private is the only customer engine — the metadata fallback reflects it (no Web-Speech).
-                    const metadata = service.getMetadata?.() || { engineVersion: 'transformers-js', modelName: resolvePrivateModel(), deviceType: 'browser' };
+                    const metadata = service.getMetadata?.() || unknownEngineSaveMetadata();
 
                     // #1161 (finding 6): enrich the initial-save recovery context with the SAME engine provenance
                     // this save uses, so an initial-save RETRY recreates the row with identical engine identity.
@@ -5918,7 +5949,7 @@ export class SpeechRuntimeController {
                             const mode = service.getMode() || stopEntryMode || 'unknown';
                             const duration = recordingDurationSeconds; // spoken recording length — excludes post-Stop finalize (see recordingStoppedAt above)
                             // #1320: Private is the only customer engine — the metadata fallback reflects it (no Web-Speech).
-                            const metadata = service.getMetadata?.() || { engineVersion: 'transformers-js', modelName: resolvePrivateModel(), deviceType: 'browser' };
+                            const metadata = service.getMetadata?.() || unknownEngineSaveMetadata();
                             this.syncTranscriptLifecycleFromStore();
                             const fallbackTranscript =
                                 result.transcript?.trim() ||

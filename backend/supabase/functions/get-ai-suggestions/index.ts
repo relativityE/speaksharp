@@ -10,15 +10,16 @@ import {
   attemptTimeoutMs, canAdmitAttempt, isRetryableProviderStatus, MAX_PROVIDER_ATTEMPTS, parseRetryAfter, planNextAttempt,
   realProviderRetryRuntime, type ProviderRetryRuntime, type RetryAfter,
 } from './providerRetry.ts';
-import { GEMINI_API_URL, GEMINI_GENERATION_CONFIG } from './providers/gemini.ts';
-import { PERSISTABLE_PROVIDER_IDS, SELECTED_PROVIDER_ID, selectProvider } from './providers/registry.ts';
+import { configuredSelectionIsIncumbent, defaultServingSelection, discoverReadinessModels, PERSISTABLE_PROVIDER_IDS, pinnedServingSelection, readinessModelFor, servingSelectionFor, type ServingSelection } from './providers/registry.ts';
+import { authorizedSyntheticGrant, readCoachingPin, reserveSpend, settleSpend } from './providerSpend.ts';
 import { runMicStartReadiness, type ProbeResult } from './modelReadiness.ts';
-import { createReadinessStore, discoverGeminiReadinessModels, geminiReadinessModel, readinessProvider, readReadyCoachingModel } from './modelReadinessStore.ts';
+import { createReadinessStore, readReadyCoachingModel, requestReadinessRecheck } from './modelReadinessStore.ts';
 import { evaluationPrompt, type EvaluationItem } from './evaluation/prompt.ts';
 import { measureGrounding } from './evaluation/evaluator.ts';
 import readinessFixtures from './evaluation/transcripts.json' with { type: 'json' };
 import { activeCoachingModelReadback, authorizeModelReadback } from './modelReadback.ts';
 import { guardFocusOmission } from './focusOmissionGuard.ts';
+import { evidencePair, evidenceRunFor, guardDecisionFor, pairSha256, recordReviewEvidence, type GuardDecision, type SuggestionPair } from './reviewEvidence.ts';
 
 function micStartReadinessEnabled(): boolean {
   // The restricted native coaching proof deliberately has no permission for this rollout flag.
@@ -29,7 +30,6 @@ function micStartReadinessEnabled(): boolean {
 
 // Provider-adapter groundwork: the provider call now lives behind `providers/` (types, the Gemini adapter, the reviewed registry).
 // Gemini stays the selected default; its URL, key placement, request body and decoding are unchanged and re-exported here.
-export { GEMINI_API_URL, GEMINI_GENERATION_CONFIG };
 
 // #1416 — the original `gemini-3-flash-preview` endpoint was a PREVIEW channel and could disappear
 // inside a sprint. The selected stable model is pinned in contract.json; runtime URL construction uses
@@ -337,7 +337,11 @@ export function measureCoachingQuality(s: AISuggestions): {
  */
 export interface FocusPointEvidence {
   label: string;
-  verdict: 'detected' | 'not_detected' | 'unavailable';
+  /**
+   * `partial` (Nat deep review F1, PO 2026-11-30): a detection the app saved with `coverage = 'partial'` (#1991, shown
+   * yellow). It is neither fully made nor missing, and must never reach the coach as plainly "detected".
+   */
+  verdict: 'detected' | 'partial' | 'not_detected' | 'unavailable';
   detectedAtSeconds: number | null;
 }
 export type FocusContext =
@@ -363,11 +367,11 @@ export async function loadFocusContext(client: SupabaseClient, sessionId: string
   const [brief, points, evidence] = await Promise.all([
     client.from('objective_brief').select('event_goal').eq('id', briefId).maybeSingle(),
     client.from('objective_brief_point').select('id, label, sort_order').eq('brief_id', briefId).order('sort_order', { ascending: true }),
-    client.from('objective_evidence').select('brief_point_id, verdict, detected_at_seconds').eq('session_id', objectiveId),
+    client.from('objective_evidence').select('brief_point_id, verdict, detected_at_seconds, coverage').eq('session_id', objectiveId),
   ]);
   if (brief.error || points.error || evidence.error) return { kind: 'error' };
   const pointRows = (points.data ?? []) as Array<{ id: string; label: string }>;
-  const evidenceRows = (evidence.data ?? []) as Array<{ brief_point_id: string; verdict: string; detected_at_seconds: number | null }>;
+  const evidenceRows = (evidence.data ?? []) as Array<{ brief_point_id: string; verdict: string; detected_at_seconds: number | null; coverage?: string | null }>;
   // A linked Focus take with no points or no evidence yet has no result: it is pending, never an Open Mic take.
   if (pointRows.length === 0 || evidenceRows.length === 0) return { kind: 'pending' };
   const byPoint = new Map(evidenceRows.map((row) => [row.brief_point_id, row]));
@@ -379,8 +383,10 @@ export async function loadFocusContext(client: SupabaseClient, sessionId: string
     topic,
     points: pointRows.map((point) => {
       const row = byPoint.get(point.id);
-      const verdict = row && FOCUS_VERDICTS.has(row.verdict) ? row.verdict as FocusPointEvidence['verdict'] : 'unavailable';
-      const at = verdict === 'detected' && typeof row?.detected_at_seconds === 'number' ? row.detected_at_seconds : null;
+      const saved = row && FOCUS_VERDICTS.has(row.verdict) ? row.verdict as 'detected' | 'not_detected' | 'unavailable' : 'unavailable';
+      // The saved coverage refines a detection: `partial` was shown to the person as partly made, so it is told as such.
+      const verdict: FocusPointEvidence['verdict'] = saved === 'detected' && row?.coverage === 'partial' ? 'partial' : saved;
+      const at = (verdict === 'detected' || verdict === 'partial') && typeof row?.detected_at_seconds === 'number' ? row.detected_at_seconds : null;
       return { label: point.label, verdict, detectedAtSeconds: at };
     }),
   };
@@ -395,7 +401,7 @@ const quoteLabel = (text: string): string => `"${text.replace(/[\r\n"]+/g, ' ').
 
 /**
  * The Focus Points section appended to the metrics block. It states each chosen point, in order, with what the
- * keyword matcher found, and the rules that make the two phrases about COVERING THESE POINTS: supported pace and
+ * app's point checker found (the keyword matcher or, when enabled, the on-device meaning model; Nat F2, PO option N), and the rules that make the two phrases about COVERING THESE POINTS: supported pace and
  * placement advice, no invented misses, and "not yet clearly detected" never presented as proof a point was skipped.
  * Live J3.b run 46097290741: the earlier wording ("cover THESE chosen points", "not detected", and a ban on only three
  * verbs) still produced an omission claim, so the rule now names every omission family the acceptance classifier flags,
@@ -441,22 +447,26 @@ export function buildDeliverySignals(session: SessionEvidence, focusContext: Foc
 export function buildFocusCoachingText(context: FocusContext): string {
   if (context.kind !== 'focus') return '';
   const lines = context.points.map((point, index) => {
+    const at = point.detectedAtSeconds !== null ? ` at ${clockText(point.detectedAtSeconds)}` : '';
     const result = point.verdict === 'detected'
-      ? `detected${point.detectedAtSeconds !== null ? ` at ${clockText(point.detectedAtSeconds)}` : ''}`
+      ? `detected${at}`
+      : point.verdict === 'partial'
+        ? `partly made${at} (some of the point came through, but not all of it)`
       : point.verdict === 'not_detected'
-        ? 'not yet clearly detected by the keyword matcher (the speaker may have said it in other words)'
+        ? 'not yet clearly detected by the app\'s point checker (the speaker may have said it in other words)'
         : 'not checked';
     return `      ${index + 1}. ${quoteLabel(point.label)}: ${result}`;
   });
   const allDetected = context.points.every((point) => point.verdict === 'detected');
+  const anyPartial = context.points.some((point) => point.verdict === 'partial');
   return `
-      Focus Points session. The speaker chose these points to cover, in this order${context.topic ? `, for the topic ${quoteLabel(context.topic)}` : ''}. A keyword matcher checked the transcript for each:
+      Focus Points session. The speaker chose these points to cover, in this order${context.topic ? `, for the topic ${quoteLabel(context.topic)}` : ''}. The app's point checker checked the transcript for each:
 ${lines.join('\n')}
 
       Focus Points coaching rules:
       - Both phrases must help the speaker make THESE chosen points clear in the next run: which point to open with, introduce or signpost, where it belongs, or pacing between points, when this transcript and these results support it.
-      - "Not yet clearly detected" is only what the matcher found; it is not evidence the speaker left the point out. Never say a point was missed, skipped, forgotten, omitted, overlooked, left out, not mentioned, not covered or never reached, and never call a point missing. For such a point, suggest how to make it clearer or more prominent next time: name it plainly, signpost it, place it earlier, or give it its own pause.
-${allDetected ? '      - Every point was detected. Do not suggest covering a point as if it were missing; coach placement, transitions or pace between points.\n' : ''}`;
+      - "Not yet clearly detected" is only what the point checker found; it is not evidence the speaker left the point out. Never say a point was missed, skipped, forgotten, omitted, overlooked, left out, not mentioned, not covered or never reached, and never call a point missing. For such a point, suggest how to make it clearer or more prominent next time: name it plainly, signpost it, place it earlier, or give it its own pause.
+${anyPartial ? '      - A "partly made" point is neither fully made nor missing. Never praise it as fully made or complete; suggest how to make all of it come through next time.\n' : ''}${allDetected ? '      - Every point was detected. Do not suggest covering a point as if it were missing; coach placement, transitions or pace between points.\n' : ''}`;
 }
 
 export function buildCoachingPrompt(transcriptForPrompt: string, metricsText: string): string {
@@ -477,7 +487,17 @@ export async function handler(
     adminKey: () => Deno.env.get('OPS_COACHING_CHECK_TOKEN'),
     providerKey: (name) => Deno.env.get(name),
   },
+  // The ordinary-traffic default (the one selection line, resolved through the approved record) and whether it is the incumbent.
+  // Injected only so tests can exercise an ADOPTED pair in every run; production always uses the configured line.
+  servingDefault: { selection: () => ServingSelection | null; incumbent: () => boolean } = {
+    selection: () => defaultServingSelection(),
+    incumbent: () => configuredSelectionIsIncumbent(),
+  },
 ) {
+  // Turn-key (PO 2026-12-01): readiness may probe, choose or report a Gemini model ONLY while the incumbent is the selected
+  // pair. An adopted selection is never probed around, auto-replaced or reported as anything but itself (coordinator review of f857340e).
+  const readinessActive = () => readinessEnabled() && servingDefault.incumbent();
+  const configuredDefaultModel = () => servingDefault.selection()?.model ?? coachingContract.model;
   // Exact-origin CORS guard: reject hostile/unapproved origins and answer preflight BEFORE any
   // auth or Supabase/AI provider access.
   const corsRejection = corsGuard(req);
@@ -496,11 +516,10 @@ export async function handler(
     onJoin?: (id: string) => void) {
     const privilegedStore = createReadinessStore(createServiceRoleSupabase(), admin);
     return await runMicStartReadiness({ recordingConfirmed: true, coachingSelected: true }, {
-      modelFor: geminiReadinessModel,
+      modelFor: readinessModelFor,
       discover: async (signal) => {
         if (req.signal.aborted || signal.aborted || !await allowed()) return null;
-        const apiKey = readinessSecrets.providerKey('GEMINI_API_KEY');
-        return apiKey ? await discoverGeminiReadinessModels(apiKey, AbortSignal.any([signal, req.signal])) : null;
+        return await discoverReadinessModels(readinessSecrets.providerKey, AbortSignal.any([signal, req.signal]));
       },
       now: Date.now,
       callerSignal: req.signal,
@@ -518,7 +537,7 @@ export async function handler(
       },
       probe: async (model, product, signal): Promise<ProbeResult> => {
         if (req.signal.aborted || signal.aborted || !await allowed()) return { status: 'failed' };
-        const adapter = readinessProvider(model.id);
+        const adapter = servingSelectionFor(model.id);
         const apiKey = adapter && readinessSecrets.providerKey(adapter.keyVariable);
         const fixture = readinessFixtures.items.find((item) => item.product === product);
         if (!adapter || !apiKey || !fixture) return { status: 'failed' };
@@ -563,7 +582,7 @@ export async function handler(
       return new Response(null, { status: 403, headers });
     }
     try {
-      const enabled = readinessEnabled();
+      const enabled = readinessActive();
       let joinId: string | undefined;
       let outcome: string = requestInput.operation === 'admin_model_check' && enabled
         ? await runReadiness(() => Promise.resolve(!req.signal.aborted), true, (id) => { joinId = id; }) : 'not_requested';
@@ -589,7 +608,7 @@ export async function handler(
           }
         }
       }
-      const state = await activeCoachingModelReadback(createServiceRoleSupabase, enabled, req.signal);
+      const state = await activeCoachingModelReadback(createServiceRoleSupabase, enabled, req.signal, undefined, configuredDefaultModel);
       return new Response(JSON.stringify({ outcome, joinedOutcome, state }), { status: state ? 200 : 503, headers });
     } catch {
       return new Response(JSON.stringify({ outcome: 'check_error', state: null }), { status: 503, headers });
@@ -599,7 +618,7 @@ export async function handler(
     const headers = { ...responseHeaders, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' };
     if (!authorizeModelReadback(req, readinessSecrets.readbackKey())) return new Response(null, { status: 403, headers });
     try {
-      const state = await activeCoachingModelReadback(createServiceRoleSupabase, readinessEnabled(), req.signal);
+      const state = await activeCoachingModelReadback(createServiceRoleSupabase, readinessActive(), req.signal, undefined, configuredDefaultModel);
       return new Response(JSON.stringify(state ?? { readiness: 'unavailable' }), { status: state ? 200 : 503, headers });
     } catch {
       return new Response(JSON.stringify({ readiness: 'unavailable' }), { status: 503, headers });
@@ -621,7 +640,8 @@ export async function handler(
   let diagnosticProduct: SessionProduct | 'unknown' = asProduct(requestInput.product) ?? 'unknown';
   let hasSession = typeof requestInput.sessionId === 'string' && DIAGNOSTIC_UUID.test(requestInput.sessionId);
   let observedProviderModel: string | null = null;
-  let configuredProviderModel: string | null = coachingContract.model;
+  // The configured ordinary-traffic model (the one selection line), not the incumbent contract model (turn-key, PO 2026-12-01).
+  let configuredProviderModel: string | null = servingDefault.selection()?.model ?? null;
   // The provider that generated (or, for a cache replay, originally generated) this answer — never a literal.
   let diagnosticProvider: string | null = null;
   let providerAttempts = 0;
@@ -638,6 +658,10 @@ export async function handler(
   let retryAfterS: number | null = null;
   let stoppedOverBudget = false;
   let promptSha256: string | null = null;
+  // PR 2 (PO 2026-11-29): the guard's decision and the digest of the model's own pair, for any provider. Content-free.
+  let guardDecision: GuardDecision | null = null;
+  let preGuardSha256: string | null = null;
+  let preGuardPair: SuggestionPair | null = null;
   // Response-only binding for the private evidence collector. Do not include this in the content-free
   // diagnostic log or any telemetry: it is a stable pseudonymous link to the selected authenticated row.
   let sessionBindingSha256: string | null = null;
@@ -670,6 +694,8 @@ export async function handler(
       provider_duration_ms: Math.min(600_000, Math.max(0, Math.round(providerDurationMs))),
       total_duration_ms: Math.min(600_000, Math.max(0, Math.round(performance.now() - startedAt))),
       prompt_sha256: promptSha256,
+      guard_decision: guardDecision,
+      pre_guard_sha256: preGuardSha256,
       product: diagnosticProduct,
       has_session: hasSession,
       client_release_id: clientReleaseId,
@@ -757,7 +783,7 @@ export async function handler(
         console.info('AI_COACHING_READINESS', JSON.stringify({ outcome }));
         return new Response(null, { status: 204, headers: responseHeaders });
       };
-      if (!readinessEnabled()) return done('disabled');
+      if (!readinessActive()) return done('disabled');
       if (typeof requestInput.leaseId !== 'string'
         || !DIAGNOSTIC_UUID.test(requestInput.leaseId) || !Number.isSafeInteger(requestInput.consentRevision)) return done('invalid_input');
       const { data: auth, error: authError } = await supabaseClient.auth.getUser();
@@ -987,10 +1013,22 @@ export async function handler(
 
     // The reviewed selection (providers/registry.ts), resolved before admission, quota and any provider call. A missing, unknown or
     // not-yet-persistable provider is the same configuration failure as a missing key: nothing is admitted, consumed or sent.
-    const liveReadiness = readinessEnabled();
+    // PO 2026-11-29 + Sam: an explicit pin beats every automatic selection. No pin → exactly the previous path. A pin that cannot
+    // be read or used FAILS CLOSED below — never the default provider in its place.
+    // Sam on #2018: ONLY an authorized synthetic run (server-issued claim naming the run and its grant) consults the pin; every
+    // other request never reads it and serves exactly as before.
+    const syntheticGrant = authorizedSyntheticGrant(userData?.user);
+    const pin = syntheticGrant ? await readCoachingPin(createServiceRoleSupabase() as never, req.signal) : { kind: 'none' as const };
+    const pinned = pin.kind === 'pinned';
+    if (pin.kind === 'unavailable') {
+      console.error('The coaching provider pin could not be verified.');
+      return finish({ error: 'AI coaching is unavailable right now. Please try again.', code: 'service_configuration' }, 503);
+    }
+    // Readiness never overrides an adopted (non-incumbent) selection (turn-key, PO directive 2026-12-01).
+    const liveReadiness = !pinned && readinessActive();
     const readiness = liveReadiness
       ? await readReadyCoachingModel(createServiceRoleSupabase(), req.signal)
-      : { kind: 'ready', model: coachingContract.model } as const;
+      : { kind: 'ready', model: pin.kind === 'pinned' ? pin.model : (servingDefault.selection()?.model ?? coachingContract.model) } as const;
     // A readiness check never refuses coaching (PO 11-27): its wait, an unverified result or an in-flight check only
     // choose the model below. The request keeps its own bounded provider-error handling.
     // A pre-rollout take can request its first review before any opted-in Start has probed.
@@ -998,17 +1036,23 @@ export async function handler(
     const useReadinessModel = liveReadiness && readiness.kind !== 'unprobed';
     const activeModel = readiness.kind === 'ready' ? readiness.model : readiness.kind === 'unprobed' ? coachingContract.model : null;
     configuredProviderModel = activeModel;
-    const expectedModelVersions = useReadinessModel
-      ? geminiReadinessModel(activeModel)?.observedVersions : undefined;
-    const provider = useReadinessModel
-      ? (activeModel ? readinessProvider(activeModel) : null)
-      : selectProvider(SELECTED_PROVIDER_ID);
-    const apiKey = provider ? Deno.env.get(provider.keyVariable) : undefined;
-    if (!provider || !apiKey) {
-      console.error(provider ? `${provider.keyVariable} is not set.` : 'The configured coaching provider is not available.');
+    // ONE serving selection for this request and every retry of it (PO 2026-11-29): provider, model, accepted observed versions,
+    // key NAME and attempt function, frozen here and never re-resolved below.
+    const selection = pin.kind === 'pinned'
+      ? pinnedServingSelection(pin)
+      : useReadinessModel
+        ? (activeModel ? servingSelectionFor(activeModel) : null)
+        : servingDefault.selection();
+    // A pinned or readiness-selected model must report one of ITS accepted versions; the reviewed default keeps no alias check.
+    // An adopted (non-incumbent) default also carries observedVersions, so its answer must name the selected model.
+    const expectedModelVersions = selection?.observedVersions;
+    // The key is read by NAME through the handler's injected secret reader (default: the environment), never from data.
+    const apiKey = selection ? readinessSecrets.providerKey(selection.keyVariable) : undefined;
+    if (!selection || !apiKey) {
+      console.error(selection ? `${selection.keyVariable} is not set.` : 'The configured coaching provider is not available.');
       return finish({ error: 'AI coaching is unavailable right now. Please try again.', code: 'service_configuration' }, 503);
     }
-    diagnosticProvider = provider.id;
+    diagnosticProvider = selection.providerId;
 
     const operationIdentity = { p_user_id: userId, p_session_id: sessionId, p_operation_id: crypto.randomUUID() };
     const { data: admission, error: admissionError } = await createServiceRoleSupabase().rpc(
@@ -1084,9 +1128,30 @@ export async function handler(
       providerStatus = null;
       providerErrorCodes = null;
       providerAnswerCodes = null;
+      // PO 2026-11-29: a METERED provider (Claude) reserves this attempt's worst case BEFORE it is sent. Refused or unverifiable →
+      // nothing is sent and the request ends now (no other provider, no further attempt).
+      let spendAttemptId: string | null = null;
+      let providerRequestId: string | null = null;
+      let metering: { cause: string; usage: Parameters<typeof settleSpend>[1]['usage'] } | null = null;
+      if (selection.metered) {
+        spendAttemptId = crypto.randomUUID();
+        // A metered selection exists only through the pin, which only an authorized synthetic run reaches; refuse otherwise.
+        const reservation = !syntheticGrant ? { reserved: false as const, why: 'no_grant' as const } : await reserveSpend(createServiceRoleSupabase() as never, {
+          attemptId: spendAttemptId, grantId: syntheticGrant.grantId, runId: syntheticGrant.runId, journey: syntheticGrant.journey, userId,
+          provider: selection.providerId, model: selection.model, requestId: diagnosticRequestId,
+          reserveNano: selection.metered.reservationNano(selection.metered.bodyBytes(prompt)),
+        }, callerSignal);
+        console.info('AI_COACHING_SPEND_RESERVE', JSON.stringify({ attempt: providerAttempt, outcome: reservation.reserved ? 'reserved' : reservation.why }));
+        if (!reservation.reserved) {
+          diagnosticPhase = 'quota';
+          return reservation.why === 'unavailable'
+            ? finish({ error: 'The coaching allowance could not be verified.', reason: 'quota_unavailable' }, 503)
+            : finish({ error: 'The coaching request allowance has been reached.', reason: 'quota_exceeded' }, 429);
+        }
+      }
       const providerStartedAt = performance.now();
       try {
-        const result = await provider.attempt({
+        const result = await selection.attempt({
           prompt,
           apiKey,
           // The caller's own abort and this attempt's timeout, composed — and told apart below by which one fired.
@@ -1094,12 +1159,14 @@ export async function handler(
           // #1258 (Codex P2 r4288823216): a received answer's status is known the moment it arrives, before either
           // body is read, so a malformed or truncated body still reports the status that actually arrived. A failure's
           // Retry-After header is read for the wait decision at the same moment and never logged or returned in raw form.
-          onResponse: (status, retryAfterHeader) => {
+          onResponse: (status, retryAfterHeader, requestId) => {
             providerStatus = status;
+            if (requestId !== undefined) providerRequestId = requestId;
             if (retryAfterHeader !== undefined) retryAfter = parseRetryAfter(retryAfterHeader, retryRuntime.wallNow());
           },
         });
 
+        metering = result.metering ?? null;
         if (!result.ok) {
           // #1258 (PM 5953504835): the provider's error body can echo anything, so it is never logged or returned.
           // PO 2026-10-12: it is DECODED instead — only `error.status` and the ErrorInfo `reason`, each kept only when
@@ -1109,7 +1176,8 @@ export async function handler(
             status: result.status, attempt: providerAttempt,
             error_status: providerErrorCodes?.error_status ?? null, error_reason: providerErrorCodes?.error_reason ?? null,
           }));
-          providerFailureIsRetryable = isRetryableProviderStatus(result.status);
+          // A spend-cap refusal (Claude) can never succeed on retry: stop now — no extra charged attempt, no other provider.
+          providerFailureIsRetryable = result.stopRetrying ? false : isRetryableProviderStatus(result.status);
           failureReason = result.status >= 500 ? 'provider_http_5xx' : 'provider_http_4xx';
         } else {
           // #1258 (PM 6203482045): a received answer whose body is malformed or truncated is NOT a transport failure — its
@@ -1140,8 +1208,10 @@ export async function handler(
             if ('suggestions' in classified) suggestions = classified.suggestions;
             else failureReason = classified.reason;
             if (suggestions && (!observedProviderModel
-              || (useReadinessModel && !expectedModelVersions?.includes(observedProviderModel)))) {
-              if (liveReadiness) suggestions = null;
+              || (expectedModelVersions !== undefined && !expectedModelVersions.includes(observedProviderModel)))) {
+              // Refused whenever the selection names its accepted versions: a pinned, readiness-selected or ADOPTED model.
+              // Only the reviewed incumbent default keeps no alias check (coordinator finding 1 on the turn-key PR).
+              if (liveReadiness || pinned || expectedModelVersions !== undefined) suggestions = null;
               failureReason = 'missing_model_version';
             }
           }
@@ -1163,6 +1233,16 @@ export async function handler(
       } finally {
         const attemptMs = Math.max(0, performance.now() - providerStartedAt);
         providerDurationMs += attemptMs;
+        if (spendAttemptId && selection.metered) {
+          // What this attempt actually cost, or `unsettled` (its reservation keeps counting) when usage is unknown. Never changes
+          // the response. A thrown attempt (timeout, transport, cancellation) has no usage.
+          const cause = metering?.cause ?? (callerSignal.aborted ? 'cancelled' : failureReason === 'provider_timeout' ? 'timeout' : 'transport');
+          const usage = metering?.usage ?? null;
+          const settled = await settleSpend(createServiceRoleSupabase() as never, {
+            attemptId: spendAttemptId, providerRequestId, cause, usage, costNano: usage ? selection.metered.costNano(usage) : null,
+          });
+          console.info('AI_COACHING_SPEND_SETTLE', JSON.stringify({ attempt: providerAttempt, outcome: settled, cause }));
+        }
         providerAttemptLog.push({
           reason: failureReason ?? (suggestions ? 'none' : 'invalid_shape'),
           status: providerStatus,
@@ -1234,14 +1314,27 @@ export async function handler(
         finish_reason: providerAnswerCodes?.finish_reason ?? null, block_reason: providerAnswerCodes?.block_reason ?? null,
         attempts: providerAttemptLog.map((a) => `${a.reason}:${a.status ?? 'none'}:${a.ms}`).join(','),
       }));
+      // PO 2026-11-29: the request failed with the selected model's terminal 503 / UNAVAILABLE, so the next opted-in Start may re-check the
+      // selection now (once per spacing) instead of after the hourly window. Bounded; never changes this response.
+      // Review of #2011: only a TERMINAL upstream 503 / UNAVAILABLE (the agreed rule), for the exact selection revision served.
+      const terminalUnavailable = providerStatus === 503 || providerErrorCodes?.error_status === 'UNAVAILABLE';
+      const servedRevision = readiness.kind === 'ready' && 'revision' in readiness && typeof readiness.revision === 'number' ? readiness.revision : null;
+      if (useReadinessModel && activeModel && terminalUnavailable && servedRevision !== null) {
+        const recheck = await requestReadinessRecheck(createServiceRoleSupabase(), { model: activeModel, revision: servedRevision }, req.signal);
+        console.info('AI_COACHING_READINESS_RECHECK', JSON.stringify({ outcome: recheck, provider_status: providerStatus }));
+      }
       return finish({ error: 'AI coaching could not be generated. Please try again.', reason }, 502);
     }
 
     // Live J3.b run 46097290741: the matcher cannot know a Focus point was missed, so a FRESH Focus answer that claims an
     // omission never reaches the save or the caller. Only the offending phrase is replaced; no provider attempt is added
     // (a schema-valid 200 is answered, not re-asked). Stored pairs are never rewritten on read. Content-free record only.
+    preGuardPair = evidencePair(suggestions);
+    preGuardSha256 = await pairSha256(preGuardPair);
+    guardDecision = guardDecisionFor(focusContext?.kind === 'focus', 0);
     if (focusContext?.kind === 'focus') {
       const guarded = guardFocusOmission(suggestions, focusContext.points);
+      guardDecision = guardDecisionFor(true, guarded.replaced.length);
       if (guarded.replaced.length > 0) {
         suggestions = guarded.suggestions;
         console.info('AI_COACHING_FOCUS_OMISSION_GUARD', JSON.stringify({
@@ -1276,6 +1369,17 @@ export async function handler(
     if (persistEntitlement?.can_start !== true || persistEntitlement?.is_pro !== true) {
       return finish({ error: 'Trial has ended' }, 403);
     }
+    // PR 2: the model's own pair, for an authorized synthetic run's own take only (service role, run-bound, short-lived).
+    // Review of #2015: written BEFORE the save, so a provider answer that then fails to save still leaves its evidence.
+    // Bounded and caught: it can never change this response.
+    const evidenceRun = evidenceRunFor(userData?.user);
+    if (evidenceRun && preGuardPair && preGuardSha256 && guardDecision && observedProviderModel) {
+      const outcome = await recordReviewEvidence(createServiceRoleSupabase() as never, {
+        sessionId, userId, requestId: diagnosticRequestId, attemptId: diagnosticAttemptId, runId: evidenceRun, provider: selection.providerId,
+        model: observedProviderModel, guardDecision, preGuard: preGuardPair, preGuardSha256,
+      }, req.signal);
+      console.info('AI_COACHING_REVIEW_EVIDENCE', JSON.stringify({ outcome }));
+    }
     // Persist the coaching value and its provider/quota authority in one service-role transaction.
     // The browser's authenticated client cannot execute this RPC or write the receipt table.
     // A lost commit reply is unknown until the atomic database operation can be reconciled.
@@ -1290,7 +1394,7 @@ export async function handler(
         p_session_id: sessionId,
         p_user_id: userId,
         p_suggestions: suggestions,
-        p_provider: provider.id,
+        p_provider: selection.providerId,
         p_model: observedProviderModel,
         p_quota_scope: 'user_utc_day',
         p_quota_utc_date: new Date().toISOString().slice(0, 10),

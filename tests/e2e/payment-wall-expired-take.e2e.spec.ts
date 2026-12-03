@@ -130,6 +130,10 @@ test.describe('#1863 payment wall in the browser', () => {
     await navigateToRoute(page, '/account');
     await expect(page.getByTestId('account-page')).toBeVisible();
     await expect(page.getByTestId('trial-payment-wall')).toHaveCount(0);
+    // J7.d reaches the exact same deletion screen from Account, independently of the trial-wall link.
+    await page.getByTestId('account-delete-link').click();
+    await expect(page).toHaveURL(/\/account\/delete$/);
+    await expect(page.getByTestId('account-deletion-page')).toBeVisible();
     await navigateToRoute(page, '/pricing');
     await expect(page).toHaveURL(/\/pricing$/);
     await expect(page.locator('main')).toBeVisible();

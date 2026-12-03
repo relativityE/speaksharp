@@ -1,6 +1,8 @@
 // @vitest-environment node
 import { describe, it, expect, vi } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { runInNewContext } from 'node:vm';
 import { load } from 'js-yaml';
@@ -261,5 +263,106 @@ describe('scheduled health and release receipts cannot borrow unserved main iden
     });
     it('a valid intent by itself never implies qualification', () => {
         expect(releaseIntent(intent)).toEqual({ allowed: true, state: 'INTENT' });
+    });
+});
+
+describe('PO 2026-11-29: frontend-only releases run in their own main-only environment; nothing else can use it', () => {
+    const dir = new URL('../../.github/workflows/', import.meta.url);
+    const all = readdirSync(dir).filter((f) => f.endsWith('.yml')).map((f) => ({ file: f, wf: load(readFileSync(new URL(f, dir), 'utf8')) }));
+    const envOf = (job) => (typeof job.environment === 'string' ? job.environment : job.environment?.name);
+    const release = all.find(({ file }) => file === 'production-release.yml').wf.jobs;
+
+    it('only release-frontend uses production-frontend; every other production mutation stays on production-db', () => {
+        const users = all.flatMap(({ file, wf }) => Object.entries(wf.jobs ?? {}).filter(([, job]) => envOf(job) === 'production-frontend').map(([name]) => `${file}:${name}`));
+        expect(users).toEqual(['production-release.yml:release-frontend']);
+        // Direct mutation jobs keep the reviewed environment; the Edge/migration releases call reusable workflows whose own jobs
+        // are on production-db (and the rule above proves no job anywhere else uses production-frontend).
+        expect(envOf(release['enable-coaching-readiness'])).toBe('production-db');
+        const reviewed = all.flatMap(({ wf }) => Object.values(wf.jobs ?? {})).filter((job) => envOf(job) === 'production-db').length;
+        expect(reviewed).toBeGreaterThan(3);
+        expect(release['release-frontend'].needs).toEqual(['production-policy', 'validate-release', 'verify-frontend-release-environment']);
+    });
+
+    it('Claude path (Sam on #2018): the test-grant setup is a production-db, main-gated, fixed-term owner write with no input reaching SQL', () => {
+        const job = release['claude-test-grant'];
+        expect(envOf(job)).toBe('production-db');
+        expect(job.needs).toEqual(['verify-coaching-readiness-release-gate']);
+        expect(job.if).toContain("inputs.operation == 'claude-test-grant'");
+        expect(release['verify-coaching-readiness-release-gate'].if).toContain("inputs.operation == 'claude-test-grant'");
+        expect(job.concurrency.group).toBe('production-database-migrations');
+        // Reviewed constants only: one stable experiment id and the approved Sonnet model; amount/runs/expiry live in the SQL.
+        expect(job.env).toEqual({ CLAUDE_TEST_EXPERIMENT_ID: 'claude-j3b-2046', CLAUDE_TEST_PREVIOUS_EXPERIMENT_ID: 'claude-j3b-2039',
+            CLAUDE_TEST_MODEL: 'claude-sonnet-5-5' });
+        const names = job.steps.map((step) => step.name).filter(Boolean);
+        // Review of #2018 5ab49cf4: the read-only migration check runs FIRST, then the main recheck, then the single write.
+        expect(names).toEqual(['Require the Claude provider migration (read-only)', 'Recheck exact green main before the production write',
+            'Create (or return) the experiment grant and its run-scoped pin']);
+        const prereq = job.steps.find((step) => step.name === 'Require the Claude provider migration (read-only)').run;
+        expect(prereq).toContain('default_transaction_read_only=on');
+        expect(prereq).toContain("version = '20261129230000'");
+        expect(prereq).not.toContain('setup_claude_test_grant_v1');
+        // No drain invalidation: two data rows, no function, migration or secret change.
+        expect(JSON.stringify(job)).not.toContain('account-closure-invalidate');
+        const write = job.steps.find((step) => step.name === 'Create (or return) the experiment grant and its run-scoped pin').run;
+        expect(write).toContain("SELECT public.setup_claude_test_grant_v1(:'experiment', :'model');");
+        // PO 2026-11-30: one transaction clears ONLY the previous experiment's pin, then creates the new grant and pin.
+        expect(write).toContain(`"BEGIN;" "DELETE FROM public.coaching_model_pin WHERE experiment_id = :'previous';"`);
+        expect(write).toContain(`"SELECT public.setup_claude_test_grant_v1(:'experiment', :'model');" "COMMIT;"`);
+        expect(write.match(/DELETE FROM/g)).toHaveLength(1);
+        expect(write).not.toMatch(/provider_spend_(grants|grant_runs|attempts)/);
+        expect(write).not.toMatch(/inputs\.|github\.event/);
+        // PO 2026-11-30: the validated grant id is printed in the log, only after the terms check, and only if it is a uuid.
+        const logLine = write.split('\n').find((line) => line.includes('Claude test grant id:'));
+        expect(write.indexOf(logLine)).toBeGreaterThan(write.indexOf('jq -e --arg model'));
+        const jqProgram = logLine.match(/jq -er '([^']+)'/)[1];
+        const runJq = (json) => spawnSync('jq', ['-er', jqProgram], { input: json, encoding: 'utf8' });
+        const ok = runJq(JSON.stringify({ grant_id: '91d05a52-5478-41e0-bfcb-86d6b0b5a404', model: 'claude-sonnet-5-5' }));
+        expect([ok.status, ok.stdout.trim()]).toEqual([0, 'Claude test grant id: 91d05a52-5478-41e0-bfcb-86d6b0b5a404']);
+        // Negative controls: a missing or malformed id prints nothing and fails the step.
+        for (const bad of [{}, { grant_id: null }, { grant_id: 'not-a-uuid; echo $SECRET' }, { grant_id: '91D05A52-5478-41E0-BFCB-86D6B0B5A404' }]) {
+            const r = runJq(JSON.stringify(bad));
+            expect({ bad, status: r.status === 0, out: r.stdout.trim() }).toEqual({ bad, status: false, out: '' });
+        }
+        expect(JSON.stringify(job)).not.toMatch(/\$\{\{\s*(inputs|github\.event)\.[a-z_]+\s*\}\}[^"]*setup_claude/);
+        // No pin-clearing operation in this PR (Sam): expired or exhausted grants already refuse.
+        expect(Object.keys(release)).not.toContain('clear-claude-pin');
+    });
+
+    it('negative control: moving an Edge or migration job onto production-frontend is caught by the same rule', () => {
+        const mutated = all.map(({ file, wf }) => ({ file, wf: structuredClone(wf) }));
+        mutated.find(({ file }) => file === 'production-release.yml').wf.jobs['release-edge'].environment = 'production-frontend';
+        const users = mutated.flatMap(({ file, wf }) => Object.entries(wf.jobs ?? {}).filter(([, job]) => envOf(job) === 'production-frontend').map(([name]) => `${file}:${name}`));
+        expect(users).not.toEqual(['production-release.yml:release-frontend']);
+    });
+
+    it('the environment check fails closed unless production-frontend allows exactly the main branch', () => {
+        const script = release['verify-frontend-release-environment'].steps[0].run;
+        const bin = mkdtempSync(join(tmpdir(), 'gh-double-'));
+        const run = (env, policies) => {
+            writeFileSync(join(bin, 'gh'), `#!/bin/bash\nif [[ "$*" == *deployment-branch-policies* ]]; then echo '${JSON.stringify(policies)}'; else echo '${JSON.stringify(env)}'; fi\n`, { mode: 0o755 });
+            return spawnSync('bash', ['-c', script], { env: { PATH: `${bin}:/usr/bin:/bin`, REPOSITORY: 'relativityE/speaksharp', GH_TOKEN: 'x' }, encoding: 'utf8', timeout: 5000 }).status;
+        };
+        const ok = { deployment_branch_policy: { custom_branch_policies: true, protected_branches: false }, protection_rules: [{ type: 'branch_policy' }] };
+        expect(run(ok, [{ branch_policies: [{ name: 'main', type: 'branch' }] }])).toBe(0);
+        expect(run(ok, [{ branch_policies: [{ name: 'main', type: 'branch' }, { name: 'release/*', type: 'branch' }] }])).not.toBe(0);
+        expect(run(ok, [{ branch_policies: [{ name: 'main', type: 'tag' }] }])).not.toBe(0);
+        expect(run(ok, [{ branch_policies: [] }])).not.toBe(0);
+        expect(run({ deployment_branch_policy: null }, [{ branch_policies: [{ name: 'main', type: 'branch' }] }])).not.toBe(0);
+        // Review of #2016: a missing or null rule type is never taken as proof of a branch rule.
+        expect(run(ok, [{ branch_policies: [{ name: 'main' }] }])).not.toBe(0);
+        expect(run(ok, [{ branch_policies: [{ name: 'main', type: null }] }])).not.toBe(0);
+    });
+
+    it('the first credentialed step (vercel pull) can only run after the environment check, and upload is re-authorized immediately before', () => {
+        const job = release['release-frontend'];
+        expect(job.needs).toContain('verify-frontend-release-environment');
+        const steps = job.steps;
+        const firstCredentialed = steps.findIndex((step) => JSON.stringify(step.env ?? {}).includes('VERCEL_ACCESS_TOKEN'));
+        expect(steps[firstCredentialed].name).toBe('Prepare the exact production build (no upload)');
+        expect(steps[firstCredentialed].run).toMatch(/vercel@[\d.]+ pull/);
+        const upload = steps.findIndex((step) => step.name === 'Upload one prebuilt production release');
+        expect(steps[upload - 1].run).toContain('node scripts/production-release-policy.mjs authorize');
+        // The check job itself holds no credential beyond the read-only GitHub token.
+        expect(JSON.stringify(release['verify-frontend-release-environment'])).not.toMatch(/VERCEL|SUPABASE|secrets\./);
     });
 });

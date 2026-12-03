@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import manifest from '../fixtures/rwt/rwt-fixtures.manifest.json';
 import {
   EDGE_MAX_PROVIDER_ATTEMPTS,
+  approvedCoachingProvider,
   buildRwtCoachingEvidenceArtifact,
   canonicalSuggestionSha256,
   coachingContract,
@@ -84,11 +85,12 @@ const take = (suffix: string, source: 'fresh' | 'cache' = 'fresh'): RwtCoachingT
     renderedSuggestions: { ...phrase },
   });
 };
-const focusTake = (suffix: string): RwtCoachingTakeEvidence => {
+type FocusFixtureKey = 'focus_points_tts' | 'focus_points_partial_tts' | 'focus_points_partial_repeat_tts';
+const focusTake = (suffix: string, fixtureKey: FocusFixtureKey = 'focus_points_tts'): RwtCoachingTakeEvidence => {
   const value = take(suffix);
-  const focusFixture = manifest.fixtures.focus_points_tts;
+  const focusFixture = manifest.fixtures[fixtureKey];
   value.product = 'focus_points';
-  value.fixtureName = 'focus_points_tts';
+  value.fixtureName = fixtureKey;
   value.fixtureSha256 = focusFixture.sha256;
   value.runOwnedBinding.fixtureSha256 = focusFixture.sha256;
   value.metrics = {
@@ -154,6 +156,38 @@ describe('RWT restricted synthetic coaching evidence', () => {
       .toThrow(/pinned synthetic fixture/);
   });
 
+  // Hosted J3.b run 46964120028 (Sam's preflight): the Practice-again take plays its own pinned repeat recording, so the
+  // repeat take is bound to that recording's name and hash, and only that pairing may differ from the first take's fixture.
+  it('binds the J3.b repeat take to its own pinned repeat recording, and rejects any other repeat fixture', () => {
+    const release = 'a'.repeat(40);
+    const artifact = buildRwtCoachingEvidenceArtifact({ releaseSha: release,
+      firstTake: focusTake('1', 'focus_points_partial_tts'), repeatTake: focusTake('2', 'focus_points_partial_repeat_tts') });
+    expect(artifact.fixture).toEqual({ name: 'focus_points_partial_tts', sha256: manifest.fixtures.focus_points_partial_tts.sha256 });
+    expect(artifact).toMatchObject({ repeatFixture: { name: 'focus_points_partial_repeat_tts',
+      sha256: manifest.fixtures.focus_points_partial_repeat_tts.sha256 } });
+    expect(artifact.repeatTake.fixtureName).toBe('focus_points_partial_repeat_tts');
+    // The first fixture replayed as the repeat (the pre-fix collector's binding) is a wrong repeat fixture.
+    expect(() => buildRwtCoachingEvidenceArtifact({ releaseSha: release,
+      firstTake: focusTake('1', 'focus_points_partial_tts'), repeatTake: focusTake('2', 'focus_points_partial_tts') }))
+      .toThrow(/first and repeat take identities are inconsistent/);
+    // Another Focus fixture as the repeat, or the repeat recording behind a different first fixture, is refused.
+    expect(() => buildRwtCoachingEvidenceArtifact({ releaseSha: release,
+      firstTake: focusTake('1', 'focus_points_partial_tts'), repeatTake: focusTake('2', 'focus_points_tts') }))
+      .toThrow(/first and repeat take identities are inconsistent/);
+    expect(() => buildRwtCoachingEvidenceArtifact({ releaseSha: release,
+      firstTake: focusTake('1', 'focus_points_tts'), repeatTake: focusTake('2', 'focus_points_partial_repeat_tts') }))
+      .toThrow(/first and repeat take identities are inconsistent/);
+    // A repeat hash that is not the pinned recording's is refused by the per-take fixture gate.
+    const forged = focusTake('2', 'focus_points_partial_repeat_tts');
+    forged.fixtureSha256 = manifest.fixtures.focus_points_partial_tts.sha256;
+    forged.runOwnedBinding.fixtureSha256 = forged.fixtureSha256;
+    expect(() => buildRwtCoachingEvidenceArtifact({ releaseSha: release,
+      firstTake: focusTake('1', 'focus_points_partial_tts'), repeatTake: forged })).toThrow(/pinned synthetic fixture/);
+    // Every other journey keeps the same-fixture rule, and its artifact has no repeat fixture.
+    const same = buildRwtCoachingEvidenceArtifact({ releaseSha: release, firstTake: focusTake('1'), repeatTake: focusTake('2') });
+    expect('repeatFixture' in same).toBe(false);
+  });
+
   it('requires the generation input to match the authenticated saved-session readback', () => {
     const mismatched = take('1');
     mismatched.savedInputReadback.transcript = 'Different transcript';
@@ -204,7 +238,7 @@ describe('RWT restricted synthetic coaching evidence', () => {
     expect(wrongModel.configuredModel).not.toBe('gemini-3.6-flash');
     expect(wrongModel.configuredModel).not.toBe('gemini-3.8-flash');
     expect(() => buildRwtCoachingEvidenceArtifact({ releaseSha: 'a'.repeat(40), firstTake: wrongModel, repeatTake: take('2') }))
-      .toThrow(/configured model is outside the approved Gemini selection/);
+      .toThrow(/configured model is outside the approved coaching selection/);
   });
 
   it('recomputes the canonical saved suggestion digest; changing the pair and matching render cannot reuse old hashes', () => {
@@ -288,6 +322,56 @@ describe('RWT restricted synthetic coaching evidence', () => {
     expect(attemptArtifact.firstTake.promptBinding).toMatchObject({
       verdict: 'FAIL', reason: 'generation_request_or_session_binding_mismatch',
     });
+  });
+
+  it('Claude (Sam on #2015 32e291b7): a pinned Claude answer passes the real binding; a wrong provider, model, request, attempt or digest refuses', () => {
+    const claude = (suffix: string, model = 'claude-haiku-5-5', provider = 'anthropic_claude'): RwtCoachingTakeEvidence => {
+      const value = take(suffix);
+      value.configuredModel = model;
+      value.authorityReceipt.provider = provider;
+      value.authorityReceipt.model = model;
+      const bound = attachPromptGenerationReceipt(value);
+      bound.promptGenerationReceipt!.response.provider = provider;
+      bound.promptGenerationReceipt!.response.configured_model = model;
+      bound.promptGenerationReceipt!.response.observed_model = model;
+      return bound;
+    };
+    expect(['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5', 'gemini-4-hydrogen', 'claude-haiku-5-5-20260101'].map(approvedCoachingProvider))
+      .toEqual(['anthropic_claude', 'anthropic_claude', null, 'google_gemini', null]);
+    const passed = buildRwtCoachingEvidenceArtifact({ releaseSha: 'a'.repeat(40), firstTake: claude('41'), repeatTake: claude('42') });
+    expect(passed.firstTake.promptBinding).toMatchObject({ verdict: 'PASS', reason: 'recomputed_from_bound_saved_prompt_inputs' });
+    expect(passed.firstTake.authorityReceipt).toMatchObject({ provider: 'anthropic_claude', model: 'claude-haiku-5-5' });
+    // Sonnet is the other approved Claude model.
+    expect(buildRwtCoachingEvidenceArtifact({ releaseSha: 'a'.repeat(40), firstTake: claude('43', 'claude-sonnet-5-5'), repeatTake: claude('44') })
+      .firstTake.promptBinding.verdict).toBe('PASS');
+
+    // Wrong provider for the model: the receipt is refused outright; a response naming another provider fails the binding.
+    expect(() => buildRwtCoachingEvidenceArtifact({ releaseSha: 'a'.repeat(40), firstTake: claude('45', 'claude-haiku-5-5', 'google_gemini'), repeatTake: claude('46') }))
+      .toThrow(/server authority receipt does not prove this saved provider result/);
+    const geminiSaysClaude = claude('47');
+    geminiSaysClaude.promptGenerationReceipt!.response.provider = 'google_gemini';
+    expect(buildRwtCoachingEvidenceArtifact({ releaseSha: 'a'.repeat(40), firstTake: geminiSaysClaude, repeatTake: claude('48') })
+      .firstTake.promptBinding).toMatchObject({ verdict: 'FAIL', reason: 'generation_request_or_session_binding_mismatch' });
+    // An unapproved Claude model, or a dated variant of an approved one, is outside the selection.
+    for (const model of ['claude-opus-5-5', 'claude-haiku-5-5-20260101']) {
+      expect(() => buildRwtCoachingEvidenceArtifact({ releaseSha: 'a'.repeat(40), firstTake: claude('49', model), repeatTake: claude('50') }))
+        .toThrow(/configured model is outside the approved coaching selection/);
+    }
+    // The observed model must be exactly the pinned one (no Gemini-style suffix allowance for Claude).
+    const otherObserved = claude('51');
+    otherObserved.promptGenerationReceipt!.response.observed_model = 'claude-sonnet-5-5';
+    expect(buildRwtCoachingEvidenceArtifact({ releaseSha: 'a'.repeat(40), firstTake: otherObserved, repeatTake: claude('52') })
+      .firstTake.promptBinding.verdict).toBe('FAIL');
+    // Mismatched request, attempt or digest still refuse for Claude exactly as for Gemini.
+    for (const mutate of [
+      (proof: NonNullable<RwtCoachingTakeEvidence['promptGenerationReceipt']>) => { proof.response.request_id = '70000000-0000-4000-8000-000000000011'; },
+      (proof: NonNullable<RwtCoachingTakeEvidence['promptGenerationReceipt']>) => { proof.response.attempt_id = '80000000-0000-4000-8000-000000000011'; },
+      (proof: NonNullable<RwtCoachingTakeEvidence['promptGenerationReceipt']>) => { proof.response.prompt_sha256 = 'b'.repeat(64); },
+    ]) {
+      const wrong = claude('53');
+      mutate(wrong.promptGenerationReceipt!);
+      expect(buildRwtCoachingEvidenceArtifact({ releaseSha: 'a'.repeat(40), firstTake: wrong, repeatTake: claude('54') }).firstTake.promptBinding.verdict).toBe('FAIL');
+    }
   });
 
   it('keeps HOLD when exact authoritative prompt inputs or the original generation response are unavailable', () => {

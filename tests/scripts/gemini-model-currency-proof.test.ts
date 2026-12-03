@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -27,6 +28,10 @@ const contract = {
   },
   promptTemplate: 'about 8-10 words each\nTranscript: {{TRANSCRIPT}}\nMetrics: {{METRICS}}',
 };
+
+/** The shipping selection line, read as inert bytes the way the workflow reads the candidate's. */
+const shippingSelection = Buffer.from(readFileSync(resolve(process.cwd(), 'backend/supabase/functions/get-ai-suggestions/coaching-selection.json'), 'utf8')
+  .replace(/"selection": "[^"]+"/, '"selection": "google_gemini:gemini-3.6-flash"'));
 
 const providerBody = (suggestions: Record<string, unknown>, modelVersion = 'gemini-3.6-flash') => JSON.stringify({
   modelVersion,
@@ -148,7 +153,7 @@ describe('trusted Gemini model proof', () => {
   });
 
   it('CONTROL: a conforming contract passes offline with zero provider requests, and the evidence states its own scope', () => {
-    const evidence = runProof({ contract, targetSha: 'e'.repeat(40) });
+    const evidence = runProof({ contract, selectionBytes: shippingSelection, targetSha: 'e'.repeat(40) });
     expect({
       success: evidence.success,
       offline: evidence.offline,
@@ -172,14 +177,65 @@ describe('trusted Gemini model proof', () => {
 
   it('CASUALTY: a validator that stopped enforcing a rule cannot report success', () => {
     // The fixtures are only evidence if a refusal is required: the over-ceiling fixture must be refused.
-    const evidence = runProof({ contract, targetSha: 'a'.repeat(40) });
+    const evidence = runProof({ contract, selectionBytes: shippingSelection, targetSha: 'a'.repeat(40) });
     expect(evidence.fixtures.refused.find((entry: { fixture: string }) => entry.fixture === 'over the character ceiling'))
       .toMatchObject({ refused: true });
     expect(evidence.success).toBe(true);
   });
 
   it('rejects a target SHA that is not a full commit', () => {
-    expect(() => runProof({ contract, targetSha: 'abc123' }))
+    expect(() => runProof({ contract, selectionBytes: shippingSelection, targetSha: 'abc123' }))
       .toThrow(/full 40-character commit/);
+  });
+});
+
+// Coordinator finding 2 on the turn-key PR: the proof's model check binds to the APPROVED selection line, not the incumbent
+// literal. The contract (prompt, limits, schema) stays pinned. Swap and revert pass with no edit to the checker.
+describe('turn-key: the currency proof follows the approved selection', () => {
+  const digest = (b: Buffer) => createHash('sha256').update(b).digest('hex');
+  const incumbent = shippingSelection;
+  const line = (pair: string) => Buffer.from(incumbent.toString('utf8').replace(/"selection": "[^"]+"/, `"selection": "${pair}"`));
+  const hydrogen = line('google_gemini:gemini-4-hydrogen');
+  const claude = line('anthropic_claude:claude-sonnet-5-5');
+  // Stand-in for the trusted qualification registry: the exact bytes each qualified pair's line has.
+  const qualified: Record<string, string> = {
+    [digest(incumbent)]: 'google_gemini:gemini-3.6-flash',
+    [digest(hydrogen)]: 'google_gemini:gemini-4-hydrogen',
+    [digest(claude)]: 'anthropic_claude:claude-sonnet-5-5',
+  };
+  const approve = (bytes: Buffer) => {
+    const id = qualified[digest(bytes)];
+    return id && JSON.parse(bytes.toString('utf8')).selection === id ? { id, sha256: digest(bytes) } : null;
+  };
+  const run = (selectionBytes: Buffer) => runProof({ contract, targetSha: 'f'.repeat(40), selectionBytes, approveSelection: approve });
+
+  it('BASELINE → ONE-LINE SWAP → REVERT: the expected model follows the line; the contract stays pinned', () => {
+    for (const [bytes, model] of [[incumbent, 'gemini-3.6-flash'], [hydrogen, 'gemini-4-hydrogen'], [incumbent, 'gemini-3.6-flash']] as const) {
+      const evidence = run(bytes);
+      expect({ success: evidence.success, model: evidence.model, contractModel: evidence.contract_model, selection: evidence.selection })
+        .toEqual({ success: true, model, contractModel: 'gemini-3.6-flash', selection: { id: `google_gemini:${model}`, sha256: digest(bytes) } });
+    }
+    // In the swapped state, an answer naming the incumbent is a wrong-model answer and is refused.
+    expect(run(hydrogen).fixtures.refused.find((e: { fixture: string }) => e.fixture === 'a response from the contract (incumbent) model'))
+      .toMatchObject({ refused: true });
+  });
+
+  it('the provider must report the selected model', () => {
+    expect(validateProviderBody(providerBody(validSuggestions, 'gemini-4-hydrogen'), contract, 'gemini-4-hydrogen').valid).toBe(true);
+    expect(validateProviderBody(providerBody(validSuggestions, 'gemini-3.6-flash'), contract, 'gemini-4-hydrogen'))
+      .toMatchObject({ valid: false, reason: expect.stringMatching(/model version mismatch/) });
+  });
+
+  it('NEGATIVE: unapproved bytes, a malformed line, a non-Gemini pair or a missing line are refused', () => {
+    expect(() => run(Buffer.from(JSON.stringify({ selection: 'google_gemini:gemini-4-hydrogen' })))).toThrow(/not an approved coaching selection/);
+    expect(() => run(Buffer.from('{"selection": '))).toThrow(/not an approved coaching selection/);
+    expect(() => run(claude)).toThrow(/not a Gemini selection/);
+    expect(() => runProof({ contract, targetSha: 'f'.repeat(40) })).toThrow(/selection/);
+  });
+
+  it('with the real trusted registry, only qualified lines pass: the incumbent passes, unqualified hydrogen is refused', () => {
+    expect(runProof({ contract, targetSha: 'f'.repeat(40), selectionBytes: incumbent }).success).toBe(true);
+    expect(() => runProof({ contract, targetSha: 'f'.repeat(40), selectionBytes: line('google_gemini:gemini-0-never-qualified') }))
+      .toThrow(/not an approved coaching selection/);
   });
 });

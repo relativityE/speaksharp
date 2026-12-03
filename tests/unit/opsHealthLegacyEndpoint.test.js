@@ -6,7 +6,6 @@ import { runInNewContext } from 'node:vm';
 import { performance } from 'node:perf_hooks';
 import { summarize, renderMarkdown, renderPublicSummary, exitCodeForRows } from '../../scripts/lib/ops-health-report.mjs';
 
-import { evaluateGeminiGeneration, evaluateHighestWorkingGemini } from '../../scripts/lib/gemini-ops-row.mjs';
 
 // Participate in the regular Vitest lane and allow dependency-free offline reproduction.
 const { test } = process.env.NODE_TEST_CONTEXT ? await import('node:test') : await import('vitest');
@@ -16,11 +15,10 @@ const supabaseUrl = 'https://supabase.example.invalid';
 const authUrl = `${supabaseUrl}/auth/v1/settings`;
 const usageUrl = `${supabaseUrl}/functions/v1/check-usage-limit`;
 
-async function runMonitor({ statuses = {}, rejects = [], environment = {}, activeModel = null, manualDiagnostics = false } = {}) {
+async function runMonitor({ statuses = {}, rejects = [], environment = {}, activeModel = null } = {}) {
   const requests = [];
   const writes = new Map();
   const unexpected = [];
-  const rejectUnexpectedGemini = async (url) => { unexpected.push(url); throw new Error('Unexpected Gemini fetch'); };
   const processMock = {
     env: {
       BASE_URL: appUrl,
@@ -46,8 +44,6 @@ async function runMonitor({ statuses = {}, rejects = [], environment = {}, activ
       assert.equal(serviceKey, null);
       return activeModel;
     },
-    evaluateGeminiGeneration: (key) => manualDiagnostics ? Promise.resolve({status:'pass', providerModelVersion:'gemini-3.5-flash-lite'}) : evaluateGeminiGeneration(key, { fetchImpl: rejectUnexpectedGemini }),
-    evaluateHighestWorkingGemini: (key) => manualDiagnostics ? Promise.resolve({status:'pass', highestWorkingModel:'gemini-4-hydrogen'}) : evaluateHighestWorkingGemini(key, { fetchImpl: rejectUnexpectedGemini }),
     evaluateGithubRow: async () => { throw new Error('Unexpected GitHub evaluation'); },
     evaluateCanaryActivity: async (_repo, token, generatedAt) => {
       assert.equal(token, '');
@@ -85,11 +81,12 @@ test('healthy active checks make only App, Auth and usage preflight requests, wi
   assert.equal(supabaseRow(result).status, 'pass');
   assert.equal(supabaseRow(result).detail, 'auth=200; check-usage-limit=200');
   assert.equal(result.exitCode, 0);
-  assert.deepEqual(result.payload.checks.filter(({ name }) => name.startsWith('Gemini')).map(({ name, status }) => ({ name, status })), [
-    { name: 'Gemini API', status: 'skip' },
-    { name: 'Gemini generation', status: 'skip' },
-    { name: 'Gemini highest working model', status: 'skip' },
+  assert.deepEqual(result.payload.checks.filter(({ name }) => name.startsWith('AI Suggestions')).map(({ name, status }) => ({ name, status })), [
+    { name: 'AI Suggestions provider', status: 'skip' },
+    { name: 'AI Suggestions generation', status: 'skip' },
+    { name: 'AI Suggestions candidates', status: 'skip' },
   ]);
+  assert.equal(result.payload.checks.some(({ name }) => name.startsWith('Gemini')), false, 'no row is named after one provider');
   assert.deepEqual(result.payload.summary, { pass: 2, warn: 0, fail: 0, skip: 8 });
 });
 
@@ -128,25 +125,29 @@ test('an unrelated active App failure still makes the monitor exit nonzero', asy
 });
 
 
-test('scheduled collection never touches Gemini even with diagnostic flag and key, but reports the live model', async () => {
-  const result = await runMonitor({ environment: { GITHUB_ACTIONS:'true', GITHUB_EVENT_NAME:'schedule',
-    OPS_HEALTH_GEMINI_DIAGNOSTICS:'true', GEMINI_API_KEY:'synthetic' },
-    activeModel:{model:'gemini-3.5-flash-lite', readiness:'verified'} });
-  assert.deepEqual(result.unexpected, []);
-  assert.ok(!result.requests.some(({ url }) => url.includes('googleapis')));
-  const row = result.payload.checks.find(({name}) => name === 'Gemini generation');
-  assert.equal(row.configuredModelVersion,'gemini-3.5-flash-lite');
-  assert.equal(row.coachingReadiness,'verified');
-  assert.equal(row.detail,'manual_diagnostic_only');
+test('PR 2: zero provider calls on any trigger, even with a key and the old diagnostic flag; the serving provider and model are reported', async () => {
+  for (const event of ['schedule', 'workflow_dispatch']) {
+    const result = await runMonitor({ environment: { GITHUB_ACTIONS:'true', GITHUB_EVENT_NAME:event,
+      OPS_HEALTH_GEMINI_DIAGNOSTICS:'true', GEMINI_API_KEY:'synthetic', ANTHROPIC_API_KEY:'synthetic' },
+      activeModel:{ provider:'google_gemini', model:'gemini-4-hydrogen', readiness:'verified', observed:{ provider:'google_gemini', model:'gemini-4-hydrogen' } } });
+    assert.deepEqual(result.unexpected, [], event);
+    assert.ok(!result.requests.some(({ url }) => /googleapis|anthropic|openai/.test(url)), event);
+    const serving = result.payload.checks.find(({ name }) => name === 'AI Suggestions provider');
+    assert.equal(serving.status, 'pass');
+    assert.equal(serving.servingProvider, 'google_gemini');
+    assert.equal(serving.configuredModelVersion, 'gemini-4-hydrogen');
+    assert.equal(serving.providerModelVersion, 'gemini-4-hydrogen');
+    const probe = result.payload.checks.find(({ name }) => name === 'AI Suggestions generation');
+    assert.equal(probe.detail, 'live_probe_disabled_pending_budget_reservation');
+  }
 });
-test('manual diagnostics report possible alternatives without changing the passive selection', async () => {
-  const manual = await runMonitor({ environment: { GITHUB_ACTIONS:'true', GITHUB_EVENT_NAME:'workflow_dispatch',
-    OPS_HEALTH_GEMINI_DIAGNOSTICS:'true', GEMINI_API_KEY:'synthetic' }, manualDiagnostics:true,
-    activeModel:{model:'gemini-3.5-flash-lite', readiness:'verified'} });
-  const list = manual.requests.find(({url}) => url.includes('googleapis'));
-  assert.equal(list.method,'GET');
-  assert.equal(list.headers['x-goog-api-key'],'synthetic');
-  assert.ok(!list.url.includes('synthetic'));
-  assert.equal(manual.payload.checks.find(({name})=>name==='Gemini generation').configuredModelVersion,'gemini-3.5-flash-lite');
-  assert.equal(manual.payload.checks.find(({name})=>name==='Gemini highest working model').highestWorkingModel,'gemini-4-hydrogen');
+test('PR 2 swap: a second provider serving is named as itself; its observed model stays unknown until a response is bound to it', async () => {
+  const swapped = await runMonitor({ activeModel:{ provider:'claude_double', model:'second-model-1', readiness:'not_checked', observed:null } });
+  const serving = swapped.payload.checks.find(({ name }) => name === 'AI Suggestions provider');
+  assert.equal(serving.servingProvider, 'claude_double');
+  assert.equal(serving.configuredModelVersion, 'second-model-1');
+  assert.equal(serving.providerModelVersion, undefined);
+  assert.match(serving.detail, /^serving=claude_double\/second-model-1; observed=unknown;/);
+  const back = await runMonitor({ activeModel:{ provider:'google_gemini', model:'gemini-4-hydrogen', readiness:'verified', observed:{ provider:'google_gemini', model:'gemini-4-hydrogen' } } });
+  assert.equal(back.payload.checks.find(({ name }) => name === 'AI Suggestions provider').servingProvider, 'google_gemini');
 });
