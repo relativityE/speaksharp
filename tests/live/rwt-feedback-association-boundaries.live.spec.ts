@@ -207,7 +207,8 @@ async function submitFeedback(
     listedTakes?: readonly [string, string],
     reviewType?: J8ReviewFeedback,
 ): Promise<StoredFeedbackReport & { acknowledged: boolean; reviewMatched?: boolean | null }> {
-    await page.goto('/analytics');
+    await page.goto(association === 'no_session_with_takes' && listedTakes
+        ? `/analytics/${encodeURIComponent(listedTakes[0])}` : '/analytics');
     await expect(page.getByTestId('nav-report-issue-button').first()).toBeVisible({ timeout: 45_000 });
     await page.getByTestId('nav-report-issue-button').first().click();
     await expect(page.getByTestId('issue-report-dialog')).toBeVisible({ timeout: 20_000 });
@@ -245,13 +246,14 @@ async function submitOpenDialog(
         }
         await selector.selectOption(sessionId);
     } else if (association === 'no_session_with_takes') {
-        // J8.c (Sam, 2026-11-15): exactly "No session" plus the two distinct saved takes, each listed once; then No session.
+        // J8.c (Sam, 2026-11-15): exactly "No session" plus the two distinct saved takes, with No session preselected.
         if (!listedTakes || new Set(listedTakes).size !== 2) throw new Error('J8.c requires the two distinct saved take ids');
         // The dialog's disabled `__sep` rule is not a choice (j8cSessionChoices).
         const options = await selector.locator('option').evaluateAll((all) => all.map((option) =>
             ({ value: (option as HTMLOptionElement).value, disabled: (option as HTMLOptionElement).disabled })));
         expect(j8cSessionChoices(options, listedTakes)).toEqual({ ok: true });
-        await selector.selectOption('__none');
+        await expect(selector.locator('option:not([disabled])')).toHaveText(['No session', 'Current session', 'Last session']);
+        await expect(selector).toHaveValue('__none'); // Do not change the picker before Send.
     } else {
         await expect(selector.locator('option[value="__none"]')).toHaveCount(1);
         await expect(selector.locator('option')).toHaveCount(1);

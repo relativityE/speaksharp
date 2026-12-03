@@ -39,6 +39,8 @@ import {
 import { emitRecordingIntent } from '@/services/telemetry/journeyEvents';
 import { beginRecordingAttempt, endRecordingAttempt } from '@/services/telemetry/journeyIdentity';
 import { applyRecordingFailureContext, captureRecordingFailureContext, type RecordingFailureContext } from '@/services/telemetry/recordingFailureContext';
+import { clearFeedbackStartFailure, rememberFeedbackStartFailure } from '@/services/telemetry/feedbackTrace';
+import { authEpoch } from '@/services/loginSessionLog';
 import { markCompletionStage } from '@/services/telemetry/completionStages';
 import { emitTranscriptAuthority } from '@/services/telemetry/transcriptAuthority';
 import { emitRetentionObservation } from '@/services/telemetry/retentionObservation';
@@ -744,6 +746,7 @@ export const useSessionLifecycle = ({
             // #1258 C10 (PM 6207105255): this press's own identity; settled only when THIS invocation returns (finally).
             const { attempt: startAttempt, settle: settleStartAttempt } = beginStartAttempt();
             let failureContext: RecordingFailureContext | null = null;
+            let failureLoginEpoch = authEpoch();
             useSessionStore.getState().setStartupWaitStartedAt(Date.now());
             try {
                 setSTTStatus({ type: 'idle', message: 'Ready to record' });
@@ -983,7 +986,9 @@ export const useSessionLifecycle = ({
                 // starts, and still before the await, so a hung start is both visible and attributable.
                 endRecordingAttempt();
                 beginRecordingAttempt();
+                clearFeedbackStartFailure();
                 failureContext = captureRecordingFailureContext();
+                failureLoginEpoch = authEpoch();
                 reportIntent('accepted');
                 // #1428 F-15 — controller Start -> authoritative RECORDING. `startRecording` deliberately
                 // remains pending across cold model preparation, so this captures the delay the user experiences
@@ -1167,6 +1172,7 @@ export const useSessionLifecycle = ({
                     Sentry.captureException(err);
                 });
                 reportIntent('failed');
+                rememberFeedbackStartFailure(user?.id, failureContext, failureLoginEpoch);
                 analyticsBuffer.push('recording_start_failed', {
                     mode: latestMode,
                     requested_mode: requestedMode,
