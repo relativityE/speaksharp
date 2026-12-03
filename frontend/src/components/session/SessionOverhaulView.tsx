@@ -57,7 +57,7 @@ const REVIEW_RECEIPT_UNBOUND_SETTLE_MS = 2_000;
 /** Source envelope resolution: finer than any track needs (a 1920px track holds 480 lines at the 4px pitch). */
 const WAVEFORM_SOURCE_LEVELS = 480;
 
-/** Default-off meaning matcher opt-in (see `config/focusMeaningMatcher.ts`): its own chunk, loaded only when shown. */
+/** Meaning-based detection (on by default behind `config/focusMeaningMatcher.ts`): its own chunk, loaded only when shown. */
 const FocusMeaningOptInLazy = React.lazy(() => import('./FocusMeaningOptIn'));
 
 /**
@@ -987,7 +987,7 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
             : coverageTerminallyUnavailable
                 ? <section data-testid="coverage-unavailable" role="status" className="rounded-2xl border border-[hsl(var(--border-strong))] bg-card p-5 text-[14px] font-semibold text-neutral-secondary">Focus Points detection is unavailable for this take.</section>
             : undefined;
-    // Default-off meaning matcher: the opt-in control is lazy-loaded and rendered ONLY when the flag is on, so a
+    // Meaning matcher: its set-up control is lazy-loaded and rendered ONLY when the flag is on, so a
     // flag-off build never requests its chunk, creates a worker, or shows consent UI.
     const meaningOptIn = isObjective && isFocusMeaningMatcherEnabled()
         ? <React.Suspense fallback={null}><FocusMeaningOptInLazy /></React.Suspense>

@@ -1,39 +1,33 @@
 /**
- * Focus Points — opt-in for meaning-based detection (default-off; `VITE_FOCUS_MEANING_MATCHER_ENABLED`).
+ * Focus Points — meaning-based detection, ON BY DEFAULT when `VITE_FOCUS_MEANING_MATCHER_ENABLED` is on (PO 2026-11-29:
+ * "There's no separate opt-in for meaning model … it's on by default").
  *
- * Renders NOTHING unless the flag is on. When on:
- *   - nothing downloads until the user presses the button; the size quoted comes from the shipped pins;
- *   - pressing records consent (read back) and starts the download with byte-level progress;
- *   - a user who consented earlier gets the model made ready from the browser's verified cache, which never
- *     touches the network for model files (a cache miss simply shows the button again);
- *   - a failure shows a retry.
+ * Renders NOTHING unless the flag is on. When on, opening Focus Points sets it up with no button:
+ *   - a browser that loaded it before is made ready from the verified cache first (no network for model files);
+ *   - otherwise (or on a cache miss) the pinned files are downloaded once, with truthful byte-level progress;
+ *   - a failure says the points will be checked by keywords and offers a retry.
  *
- * The model runs only after Stop. The live checklist during recording stays keyword-based.
+ * The model runs only after Stop, on this device. The live checklist during recording stays keyword-based, and Stop keeps
+ * the keyword verdict whenever the model is not ready yet.
  */
 import React, { useEffect } from 'react';
 import { isFocusMeaningMatcherEnabled } from '@/config/focusMeaningMatcher';
-import { getMeaningMatcher } from '@/services/objective/meaning/MeaningMatcher';
+import { setUpMeaningDetection } from '@/services/objective/meaning/setUpMeaningDetection';
 import { useMeaningMatcherStatus } from '@/services/objective/meaning/useMeaningMatcherStatus';
 import { MEANING_MODEL_APPROX_MB } from '@/services/objective/meaning/meaningAssetPins';
 
-export const MEANING_OPT_IN_LABEL = `Enable meaning-based detection (about ${MEANING_MODEL_APPROX_MB} MB, one-time download)`;
+export const MEANING_PREPARING_COPY = 'Preparing meaning-based detection…';
 export const MEANING_READY_COPY = 'Meaning-based detection is ready';
+export const MEANING_ABOUT_COPY = `Checks your points by meaning after you stop, on this device (about ${MEANING_MODEL_APPROX_MB} MB, downloaded once).`;
 
 const FocusMeaningOptInControl: React.FC = () => {
     const status = useMeaningMatcherStatus();
 
-    // A previous opt-in on this browser: load from the verified cache only. Never a download.
-    // Only on mount: a cache miss returns to `consented`, which must NOT retry in a loop.
-    useEffect(() => {
-        const matcher = getMeaningMatcher();
-        if (matcher.getStatus().kind === 'consented') void matcher.warmFromCache();
-    }, []);
+    // On by default: set up once on mount (cache first, else one download). A failure waits for the user's Try again — a remount
+    // never restarts it.
+    useEffect(() => { void setUpMeaningDetection(); }, []);
 
-    const enable = () => {
-        getMeaningMatcher().ensureLoaded().catch(() => {
-            // The status already shows the failure and offers a retry.
-        });
-    };
+    const retry = () => { void setUpMeaningDetection(undefined, { retry: true }); };
 
     return (
         <section
@@ -42,19 +36,9 @@ const FocusMeaningOptInControl: React.FC = () => {
             className="mt-3 rounded-2xl border border-neutral-border-strong bg-card p-4"
         >
             {(status.kind === 'absent' || status.kind === 'consented') && (
-                <>
-                    <button
-                        type="button"
-                        onClick={enable}
-                        data-testid="focus-meaning-enable"
-                        className="w-full rounded-lg border-2 border-focus-points px-4 py-2.5 text-[14px] font-bold text-focus-points hover:bg-focus-points-ground"
-                    >
-                        {MEANING_OPT_IN_LABEL}
-                    </button>
-                    <p className="mt-2 text-[12px] leading-snug text-neutral-secondary">
-                        Checks your points by meaning after you stop, on this device. Nothing downloads until you press this.
-                    </p>
-                </>
+                <p role="status" data-testid="focus-meaning-preparing" className="text-[13px] font-semibold text-neutral-body">
+                    {MEANING_PREPARING_COPY}
+                </p>
             )}
             {status.kind === 'downloading' && (
                 <div role="status" data-testid="focus-meaning-progress">
@@ -85,13 +69,16 @@ const FocusMeaningOptInControl: React.FC = () => {
                     </p>
                     <button
                         type="button"
-                        onClick={enable}
+                        onClick={retry}
                         data-testid="focus-meaning-retry"
                         className="mt-2 rounded-lg border border-neutral-border-strong px-3 py-1.5 text-[13px] font-bold text-neutral-body hover:bg-neutral-border-soft"
                     >
                         Try again
                     </button>
                 </div>
+            )}
+            {status.kind !== 'failed' && (
+                <p data-testid="focus-meaning-about" className="mt-2 text-[12px] leading-snug text-neutral-secondary">{MEANING_ABOUT_COPY}</p>
             )}
         </section>
     );

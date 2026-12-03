@@ -74,11 +74,11 @@ Each capability has exactly one owning component, so behavior cannot silently di
 - Vendor secrets (Stripe, service-role) live only in Edge Functions / Supabase / CI and MUST NOT be exposed to frontend code.
 
 **Focus Points meaning matcher (#1995).** An on-device natural-language-inference model (`nli-deberta-v3-xsmall`, self-hosted
-under `frontend/public/models/`, every file pinned in `meaningAssetPins.json`) runs in a Web Worker after Stop. It is fetched only
-after the user's explicit opt-in, verified against the pins, and cached; it never calls a server and the transcript never leaves the
+under `frontend/public/models/`, every file pinned in `meaningAssetPins.json`) runs in a Web Worker after Stop. It is on by default
+(PO 2026-11-29, no separate opt-in): opening Focus Points loads it from the verified cache, or downloads it once and caches it; it never calls a server and the transcript never leaves the
 device. The post-Stop verdict uses it only when it is already loaded and finishes within a bounded time; otherwise the keyword
 verdict is saved. A worker still busy at that deadline is retired and reloaded from the cache only, never re-downloaded.
-Flag: `VITE_FOCUS_MEANING_MATCHER_ENABLED` (default off).
+Flag: `VITE_FOCUS_MEANING_MATCHER_ENABLED` (on in production; off = keyword only).
 
 ## 5. Transcript & audio storage & retention boundaries
 
