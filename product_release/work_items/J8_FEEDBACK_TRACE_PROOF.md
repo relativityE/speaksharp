@@ -37,4 +37,25 @@ This document is a proof checklist, not a pass receipt. The historical 24-leg ta
 - Verify run-owned cleanup and zero residue. Do not relax the bound source or
   production write checks. No hosted test was run by opening this draft.
 
+## How the existing J8 parent route now covers this (offline-qualified, not yet run live)
+
+- **Picker outcomes, no extra submissions.** J8.b's three fault legs keep their writes
+  and caps. The Praise lost-response retry is filed on Current (the newer take); the
+  42501 and lost-request legs stay on Last, as does the final "Something broke" submit.
+  Each leg writes `feedback leg <leg>: picker selection`: the checked option reads the
+  expected label, the selection survives the failure and Retry, and exactly one report
+  is stored under the leg's key for that take. J8.c still opens from the older take and
+  leaves No session untouched. The private-review check reads the saved message, not
+  the toast.
+- **Receipt, not emission.** Before the fence cleanup, the J8.b chain row reads the
+  stored report by id through the existing owner-bound parent operation and carries
+  only `sha256(feedback_trace_ref)`. The coaching readback matches it against the
+  received `feedback_submit` storage outcome for the same canary identity, release
+  and J8.b anchor journey. No received outcome is HOLD. A missing, wrong or
+  duplicated trace, or a wrong diagnostic link, is FAIL. A result bound to a
+  different trace, or to none, cannot settle the row. No private id, feedback text or
+  delivery key enters the receipt; the browser gets no privileged credential.
+- The Gate 3 generic readback step does not carry the trace. A J8 receipt settled
+  there would be a binding error, never a PASS; J8 runs only through the parent route.
+
 Account-wide single-instance admission and its J6 proof are a separate change, not part of this feedback receipt.

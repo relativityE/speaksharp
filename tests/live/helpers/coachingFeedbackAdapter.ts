@@ -351,6 +351,12 @@ export async function feedbackDiagnosticChainRow(input: {
     observedEvents?: readonly ObservedEvent[];
     configuredModel?: string;
     product: 'open_mic' | 'focus_points';
+    /**
+     * J8 exact receipt join: also bind the received storage outcome to THIS stored report. The report's own
+     * `feedback_trace_ref` (read here by report id, before cleanup) is carried only as a SHA-256 comparison value; a report
+     * without a well-formed trace carries no binding, so the readback cannot settle the row (HOLD, never PASS).
+     */
+    bindFeedbackTrace?: boolean;
 }): Promise<void> {
     const { receipt } = input;
     const failureBindings = bindFailureReports(input.observedEvents ?? []);
@@ -386,6 +392,8 @@ export async function feedbackDiagnosticChainRow(input: {
     if (error) throw new Error(`feedback report read failed (fail closed): ${error.code ?? 'unknown'}`);
     const row = (data ?? [])[0];
     const ref = (row?.metadata as { coaching_diagnostic_ref?: unknown } | null | undefined)?.coaching_diagnostic_ref;
+    const traceRef = (row?.metadata as { feedback_trace_ref?: unknown } | null | undefined)?.feedback_trace_ref;
+    const trace = typeof traceRef === 'string' && /^[0-9a-f]{64}$/.test(traceRef) ? traceRef : null;
     const lookup = row ? buildFeedbackLookup({
         report: { id: String(row.id), sessionId: typeof row.session_id === 'string' ? row.session_id : null, coachingDiagnosticRef: typeof ref === 'string' ? ref : null, storedRows: (data ?? []).length },
         currentSessionId: input.currentSessionId,
@@ -409,16 +417,19 @@ export async function feedbackDiagnosticChainRow(input: {
     // missing page-failure evidence still prevent settlement.
     const receivedOutcome = expected.outcome === 'success' ? 'success'
         : expected.outcome !== null && expected.outcome !== 'client_network' ? 'failure' : null;
-    const settleable = v.verdict === 'HOLD' && v.reasons.length === 1 && v.reasons[0] === 'telemetry_not_received'
+    const traceBound = !input.bindFeedbackTrace || trace !== null;
+    const settleable = v.verdict === 'HOLD' && v.reasons.length === 1 && v.reasons[0] === 'telemetry_not_received' && traceBound
         && receivedOutcome !== null && expected.requestId !== null && expected.requestId !== '' && expected.attemptId !== null && expected.attemptId !== '';
     receipt.row('feedback diagnostic chain', v.verdict,
         v.verdict === 'PASS' ? 'the report resolves to the exact coaching request for this take'
             : v.verdict === 'FAIL' ? 'the report and the coaching request contradict each other' : 'the chain is incomplete',
         {
             reasons: v.reasons.join(',') || 'none', echoMismatches,
+            ...(input.bindFeedbackTrace ? { feedbackTraceStored: trace !== null } : {}),
             ...(settleable ? {
                 expectedRequestSha256: sha(expected.requestId!), expectedAttemptSha256: sha(expected.attemptId!),
                 expectedProduct: input.product, expectedConfiguredModel: configuredModel, expectedOutcome: receivedOutcome,
+                ...(input.bindFeedbackTrace && trace !== null ? { expectedFeedbackTraceSha256: sha(trace) } : {}),
             } : {}),
         });
 }
