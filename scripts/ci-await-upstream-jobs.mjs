@@ -17,6 +17,12 @@
 // listing. A pass that predates a re-run of its own upstream is stale: it is neither accepted nor allowed to block, and
 // the wait continues until the fresh result or the deadline. So an old pass cannot stand in for a newer failure.
 //
+// E2E STARTS BEFORE BUILD. Each e2e shard `needs` only scope and deps-prep, sets up its browsers while build runs, and
+// waits in-job for this attempt's build to succeed (BUILD_WAIT_POLICY, `UPSTREAM_WAIT=build`) before it downloads the
+// build. So an e2e pass counts here only if it also FINISHED AFTER build finished in this listing (`settledAfter`): a pass
+// that finished first predates this build and is stale. A failed e2e result blocks, unless it finished before this
+// build even started (an earlier round, still being re-run).
+//
 // UPSTREAM_POLICY is a fixed list. tests/unit/ciFullEvidenceUpstreamWait.test.js derives the same list and graph from
 // ci.yml and fails if a job is added to, dropped from or resized in the workflow without updating it here.
 
@@ -48,14 +54,29 @@ export function upstreamPolicy({ unitShards, e2eShards }) {
       'edge-tests': Object.freeze(['scope']),
       build: Object.freeze(['scope']),
       'health-check': Object.freeze(['scope', ...e2eNames]),
-      ...Object.fromEntries(e2eNames.map((n) => [n, Object.freeze(['scope', 'build', 'deps-prep'])])),
+      ...Object.fromEntries(e2eNames.map((n) => [n, Object.freeze(['scope', 'deps-prep'])])),
       'lighthouse-advisory': Object.freeze(['scope', 'build']),
       'j1d-smoke': Object.freeze(['scope']),
     }),
+    /** API name -> jobs it waits for in-job instead of through `needs`: a pass must finish after they finish. */
+    settledAfter: Object.freeze(Object.fromEntries(e2eNames.map((n) => [n, Object.freeze(['build'])]))),
   });
 }
 
 export const UPSTREAM_POLICY = upstreamPolicy({ unitShards: UNIT_SHARDS, e2eShards: E2E_SHARDS });
+
+/** What each e2e shard waits for before it downloads the build: this attempt's build, success, after this scope. */
+export const BUILD_WAIT_POLICY = Object.freeze({
+  jobs: Object.freeze([Object.freeze({ job: 'build', names: Object.freeze(['build']), family: 'build', must: 'success' })]),
+  needs: Object.freeze({ build: Object.freeze(['scope']) }),
+  settledAfter: Object.freeze({}),
+});
+
+/** `UPSTREAM_WAIT` -> the policy and the name its step summary and error use. Anything else is refused. */
+export const WAITS = Object.freeze({
+  'full-evidence': Object.freeze({ policy: UPSTREAM_POLICY, title: 'full-evidence upstream wait', subject: 'required upstream work is not all successful', skipping: 'evidence aggregation' }),
+  build: Object.freeze({ policy: BUILD_WAIT_POLICY, title: 'e2e build wait', subject: 'this run\'s build did not succeed', skipping: 'the e2e shard' }),
+});
 
 export const DEFAULT_DEADLINE_MINUTES = 45;
 export const DEFAULT_INTERVAL_SECONDS = 10;
@@ -109,6 +130,19 @@ export function evaluateUpstream(jobs, { runId, runAttempt, headSha, smokeRequir
       const done = records[0].status === 'completed' ? time(records[0].completed_at) : null;
       if (done === null) return `${name}: its upstream ${up} has not finished in this attempt`;
       if (started === null || started < done) return `${name}: started before its upstream ${up} finished (older result)`;
+    }
+    for (const up of policy.settledAfter?.[name] ?? []) {
+      const records = byName.get(up) ?? [];
+      if (records.length !== 1) return `${name}: its upstream ${up} is ${records.length ? 'ambiguous' : 'not listed'}`;
+      const finished = time(job.completed_at);
+      if (job.conclusion === 'success') {
+        const done = records[0].status === 'completed' ? time(records[0].completed_at) : null;
+        if (done === null) return `${name}: its upstream ${up} has not finished in this attempt`;
+        if (finished === null || finished < done) return `${name}: passed before its upstream ${up} finished (older result)`;
+      } else {
+        const began = time(records[0].started_at);
+        if (began !== null && finished !== null && finished < began) return `${name}: ended before its upstream ${up} started (older result)`;
+      }
     }
     return null;
   };
@@ -231,6 +265,8 @@ export async function awaitUpstream({
 
 async function main() {
   const env = process.env;
+  const wait = Object.hasOwn(WAITS, env.UPSTREAM_WAIT || 'full-evidence') ? WAITS[env.UPSTREAM_WAIT || 'full-evidence'] : null;
+  if (!wait) { console.log('::error::upstream wait: unknown UPSTREAM_WAIT'); process.exit(1); }
   const deadlineMinutes = Number(env.UPSTREAM_DEADLINE_MINUTES || DEFAULT_DEADLINE_MINUTES);
   const intervalSeconds = Number(env.UPSTREAM_POLL_SECONDS || DEFAULT_INTERVAL_SECONDS);
   if (!(deadlineMinutes > 0 && deadlineMinutes <= 120) || !(intervalSeconds >= 2 && intervalSeconds <= 60)) {
@@ -241,16 +277,17 @@ async function main() {
     runId: env.GITHUB_RUN_ID, runAttempt: env.GITHUB_RUN_ATTEMPT, token: env.GITHUB_TOKEN,
     headSha: env.EXPECTED_HEAD_SHA, smokeRequired: env.SMOKE_EXPECTED,
     deadlineMs: deadlineMinutes * 60_000, intervalMs: intervalSeconds * 1000, log: (line) => console.log(line),
+    policy: wait.policy,
   });
   const lines = (result.table ?? []).map((row) => `| ${row.name} | ${row.status} |`);
   const text = [`Upstream wait: ${result.state} after ${result.polls} poll(s)`, ...result.reasons.map((r) => `- ${r}`)].join('\n');
   console.log(text);
   if (env.GITHUB_STEP_SUMMARY) {
     const { appendFileSync } = await import('node:fs');
-    appendFileSync(env.GITHUB_STEP_SUMMARY, `## full-evidence upstream wait\n\n${text}\n\n| job | result |\n|---|---|\n${lines.join('\n')}\n`);
+    appendFileSync(env.GITHUB_STEP_SUMMARY, `## ${wait.title}\n\n${text}\n\n| job | result |\n|---|---|\n${lines.join('\n')}\n`);
   }
   if (result.state !== 'ready') {
-    console.log(`::error::required upstream work is not all successful for this run, attempt and head; skipping evidence aggregation (${result.reasons[0]})`);
+    console.log(`::error::${wait.subject} for this run, attempt and head; skipping ${wait.skipping} (${result.reasons[0]})`);
     process.exit(1);
   }
 }

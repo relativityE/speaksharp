@@ -513,7 +513,11 @@ jobs:
           install-native-deps: 'false'
           install-playwright: 'false'
 
+      # CI-PERF: the bounded ESLint batches run up to 3 at once here (each about 1.7 GB peak; the runner has 16 GB).
+      # Same batches, same rules, same output; any failed batch fails the gate (scripts/lint-in-bounded-batches.mjs).
       - name: Code Quality Gate
+        env:
+          LINT_CONCURRENCY: '3'
         run: pnpm quality
 
   unit-coverage-merge:
@@ -772,7 +776,14 @@ jobs:
     name: e2e-shard-${{ matrix.shard }}
     # CI-PERF: E2E consumes only the build artifact, so it no longer waits on unit work,
     # edge tests or health-check. Those still gate the overall result via `report`.
-    needs: [scope, build, deps-prep]
+    # CI-PERF: it does not `need` build either. It checks out and installs its browsers while build runs, then
+    # "Wait for this run's build" requires this attempt's build to succeed before the build is downloaded
+    # (scripts/ci-await-upstream-jobs.mjs, UPSTREAM_WAIT=build; fail closed, this run/attempt/head). A failed,
+    # cancelled or skipped build fails every shard at once, where it used to skip them.
+    permissions:
+      actions: read
+      contents: read
+    needs: [scope, deps-prep]
     if: (success() && needs.scope.outputs.full_required == 'true') && needs.scope.outputs.base_only_proof == ''
     # Pinned with rc-gates (#1839): ubuntu-latest is rolling to 26.04, where pinned Playwright 1.57 has no Chromium build and
     # apt-prefetch gets no install-deps list (main CI 43413866919). Remove with the Playwright upgrade (#1840).
@@ -794,6 +805,17 @@ jobs:
           install-playwright: 'true'
           apt-bundle: 'true'
           apt-bundle-manifest: 'playwright'
+
+      # Nothing above this step reads the build. Build normally ends as this setup does (about 2 min, at most about
+      # 3.5 min over 40 runs); the 12 min bound blocks well inside the 20 min job backstop.
+      - name: Wait for this run's build (fail closed)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          EXPECTED_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
+          UPSTREAM_WAIT: build
+          UPSTREAM_DEADLINE_MINUTES: '12'
+          UPSTREAM_POLL_SECONDS: '5'
+        run: node scripts/ci-await-upstream-jobs.mjs
 
       - name: Download Build Artifacts
         uses: actions/download-artifact@v7
