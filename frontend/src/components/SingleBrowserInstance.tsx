@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
+import { AccountAppInstance } from './AccountAppInstance';
 import { useAuthProvider } from '@/contexts/AuthProvider';
 
 import { ownBrowserInstance, type BrowserInstanceStatus } from '@/services/browserInstance';
@@ -30,7 +31,7 @@ export function SingleBrowserInstance({ children }: { children: ReactNode }) {
 
     if (!owner || (!locks && !import.meta.env.PROD)) return <>{children}</>;
     const status = !locks ? 'unavailable' : result?.owner === owner && result.attempt === attempt ? result.status : 'checking';
-    if (status === 'active') return <>{children}</>;
+    if (status === 'active') return <AccountAppInstance key={owner}>{children}</AccountAppInstance>;
     return (
         <main className="mx-auto max-w-lg px-4 py-24" aria-live="polite">
             {status === 'checking' && <p>Checking if SpeakSharp is already open…</p>}
