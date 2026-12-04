@@ -12,6 +12,7 @@ import {
   parseSuggestions,
   COACHING_WORD_TARGET_MIN,
   providerRetryHooks,
+  deadlineHooks,
 } from './index.ts';
 import { GEMINI_API_URL, GEMINI_GENERATION_CONFIG } from './providers/gemini.ts';
 import { MAX_PROVIDER_ATTEMPTS, PROVIDER_ATTEMPT_CAP_MS, PROVIDER_BUDGET_MS, type ProviderRetryRuntime } from './providerRetry.ts';
@@ -92,6 +93,12 @@ interface MockOptions {
   authorityError?: unknown;
   authorityResult?: boolean;
   authorityReadback?: Array<Record<string, unknown>>;
+  /**
+   * Sam on #2059 (second review): how long a database call takes on the injected clock (no real time passes). `consent` and
+   * `entitlement` are per read, in order (the admission read first); `persist` is the save, whose write still lands when
+   * `persistLands` (its reply is what is lost); `settle` is the admission's settlement after the response is decided.
+   */
+  slow?: { consent?: number[]; entitlement?: number[]; persist?: number; persistLands?: boolean; settle?: number; evidence?: number };
   /** #1258: the session's saved Focus Points results (objective tables). Absent = an Open Mic take. */
   focus?: {
     objective?: Record<string, unknown> | null;
@@ -182,6 +189,46 @@ providerRetryHooks.runtime = {
     return Promise.resolve(true);
   },
 };
+/**
+ * Sam on #2059 (second review): every bound the handler gives a database call, as a controllable signal on the injected clock
+ * (no real timers). A slow call that was given one is cut there: the clock stops at the bound, the bound fires, and the call
+ * answers as supabase-js answers an aborted fetch. A call given no bound simply takes its full time.
+ */
+const deadlines: Array<{ ms: number; controller: AbortController; taken: boolean }> = [];
+deadlineHooks.timeout = (ms) => {
+  const controller = new AbortController();
+  deadlines.push({ ms, controller, taken: false });
+  return controller.signal;
+};
+/** postgrest-js on a fetch its abort signal cancelled: an error RESULT (never a throw), with no data. */
+const ABORTED_FETCH = Object.freeze({ data: null, error: Object.freeze({ message: 'AbortError: signal is aborted without reason',
+  details: '', hint: 'Request was aborted (timeout or manual cancellation)', code: '' }) });
+async function timedCall(ms: number | undefined, bounded: boolean, run: () => unknown, lands = false): Promise<unknown> {
+  if (!ms) return run();
+  // The bound this call was given is the latest one the handler made and no call has used yet.
+  const bound = bounded ? deadlines.findLast((d) => !d.taken) : undefined;
+  if (bound) bound.taken = true;
+  if (bound && bound.ms < ms) {
+    retryClock.mono += bound.ms;
+    // A write can reach the database even though its reply never comes back.
+    if (lands) await run();
+    bound.controller.abort(new DOMException('Signal timed out.', 'TimeoutError'));
+    return ABORTED_FETCH;
+  }
+  retryClock.mono += ms;
+  return run();
+}
+/** A supabase-js call (awaitable, with `.abortSignal()`) that takes `ms` on the injected clock. */
+function abortableCall(ms: number | undefined, run: () => unknown, lands = false) {
+  let bounded = false;
+  let started: Promise<unknown> | null = null;
+  const call = {
+    abortSignal: (_signal: AbortSignal) => { bounded = true; return call; },
+    then: (resolve: (value: unknown) => unknown, reject?: (reason: unknown) => unknown) =>
+      (started ??= timedCall(ms, bounded, run, lands)).then(resolve, reject),
+  };
+  return call;
+}
 const APPROVED_GEMINI_ORIGIN = 'https://generativelanguage.googleapis.com';
 const sessionBindingDigest = async (userId: string, sessionId: string): Promise<string> =>
   [...new Uint8Array(await crypto.subtle.digest(
@@ -268,7 +315,9 @@ function mockSupabase(options: MockOptions = {}) {
     localRetirementArgs: null as Record<string, unknown> | null,
     legacyUpdateCount: 0,
     sessionColumns: [] as string[],
+    consentReadCount: 0,
   };
+  const slow = options.slow ?? {};
   const consentReads = [...(options.consentReads ?? [])];
   const entitlementReads = [...(options.entitlementReads ?? [])];
   const sessionSelectErrors = [...(options.sessionSelectErrors ?? [])];
@@ -288,22 +337,25 @@ function mockSupabase(options: MockOptions = {}) {
         return Promise.resolve({ data: options.admission ?? { admitted: true, operationId: args?.p_operation_id }, error: options.admissionError ?? null });
       }
       if (name === 'finish_account_coaching_local_v1') {
+        // The retirement is SENT (recorded) whether or not its reply comes back in time.
         state.localRetirementArgs = args ?? null;
-        return Promise.resolve({ data: !options.settlementError, error: options.settlementError ?? null });
+        return abortableCall(slow.settle, () => ({ data: !options.settlementError, error: options.settlementError ?? null }));
       }
       if (name === 'finish_account_coaching_failure_v1') {
         state.settlementArgs = args ?? null;
-        return Promise.resolve({ data: !options.settlementError, error: options.settlementError ?? null });
+        return abortableCall(slow.settle, () => ({ data: !options.settlementError, error: options.settlementError ?? null }));
       }
       if (name === 'check_usage_limit') {
-        state.entitlementChecks++;
-        const next = entitlementReads.shift();
-        if (next) return Promise.resolve({ data: next.data, error: next.error ?? null });
-        return Promise.resolve({
-          data: options.entitlement ?? (profile === 'free'
-            ? { can_start: false, is_pro: false, error: 'trial_expired' }
-            : { can_start: true, is_pro: true }),
-          error: options.entitlementError ?? null,
+        const read = state.entitlementChecks++;
+        return abortableCall(slow.entitlement?.[read], () => {
+          const next = entitlementReads.shift();
+          if (next) return { data: next.data, error: next.error ?? null };
+          return {
+            data: options.entitlement ?? (profile === 'free'
+              ? { can_start: false, is_pro: false, error: 'trial_expired' }
+              : { can_start: true, is_pro: true }),
+            error: options.entitlementError ?? null,
+          };
         });
       }
       if (name === 'record_ai_suggestion_cache_read_v1') {
@@ -321,16 +373,18 @@ function mockSupabase(options: MockOptions = {}) {
       if (name === 'persist_ai_suggestion_with_authority_v1' || name === 'persist_account_coaching_with_consent_v1') {
         state.authorityRpcCount++;
         state.authorityArgs = args ?? null;
-        if (options.persistThrows !== undefined) return Promise.reject(options.persistThrows);
-        if (!options.updateError) {
-          state.updated = { ai_suggestions: args?.p_suggestions };
-          state.filters.push(['id', args?.p_session_id], ['user_id', args?.p_user_id]);
-        }
-        return Promise.resolve({
-          data: 'persistData' in options ? options.persistData
-            : options.updateError ? null : (options.readback ?? args?.p_suggestions),
-          error: options.updateError ?? null,
-        });
+        return abortableCall(slow.persist, () => {
+          if (options.persistThrows !== undefined) return Promise.reject(options.persistThrows);
+          if (!options.updateError) {
+            state.updated = { ai_suggestions: args?.p_suggestions };
+            state.filters.push(['id', args?.p_session_id], ['user_id', args?.p_user_id]);
+          }
+          return {
+            data: 'persistData' in options ? options.persistData
+              : options.updateError ? null : (options.readback ?? args?.p_suggestions),
+            error: options.updateError ?? null,
+          };
+        }, slow.persistLands === true);
       }
       state.rpcCount++;
       if (name === 'consume_ai_suggestion_quota') {
@@ -363,12 +417,15 @@ function mockSupabase(options: MockOptions = {}) {
           if (table === 'coaching_model_pin') return options.pin ?? { data: null, error: null };
           return { data: null, error: null };
         };
+        let bounded = false;
         const query: Record<string, unknown> = {
           eq: (_column: string, _value: unknown) => query,
-          abortSignal: () => query,
+          abortSignal: () => { bounded = true; return query; },
           order: () => query,
           limit: () => query,
-          maybeSingle: () => Promise.resolve(focusResult()),
+          maybeSingle: () => table === 'practice_privacy_choices'
+            ? timedCall(slow.consent?.[state.consentReadCount++], bounded, focusResult)
+            : Promise.resolve(focusResult()),
           then: (resolve: (value: unknown) => unknown, reject: (reason: unknown) => unknown) =>
             Promise.resolve(focusResult()).then(resolve, reject),
           single: () => {
@@ -448,6 +505,7 @@ function resetProvider() {
   abortDuringSleep = null;
   lastAttemptTimeout = null;
   attemptTimeouts = [];
+  deadlines.length = 0;
   Deno.env.set('GEMINI_API_KEY', 'test-key');
 }
 
@@ -3878,6 +3936,8 @@ async function fallbackRun(opts: {
   pin?: { data: unknown; error: unknown }; meta?: Record<string, unknown>; product?: 'open_mic' | 'focus_points';
   /** How long each bookkeeping call takes on the injected clock, by RPC name (`readiness_recheck`: the re-check request). */
   rpcMs?: Partial<Record<string, number>>;
+  /** Sam on #2059 (second review): the user-facing database calls that can be slow (see `MockOptions.slow`). */
+  slow?: MockOptions['slow'];
 } = {}) {
   resetProvider();
   const geminiScript = [...(opts.gemini ?? [])];
@@ -3908,6 +3968,8 @@ async function fallbackRun(opts: {
       calls.push(`claude:${body.model}:${stepLabel(step)}`);
       if ('hang' in step) hang();
       const s = step as { status: number; ms?: number; body?: unknown };
+      // An answer slower than this attempt's own timeout never arrives: the timeout cuts it, as it cuts a real call.
+      if ((s.ms ?? 0) > attemptTimeouts[attemptTimeouts.length - 1]) hang();
       retryClock.mono += s.ms ?? 0;
       if (s.status !== 200) {
         return new Response(JSON.stringify(s.body ?? { type: 'error', error: { type: s.status === 529 ? 'overloaded_error' : 'api_error', message: 'x' } }),
@@ -3942,6 +4004,7 @@ async function fallbackRun(opts: {
         }), { status: 200, headers: { 'Content-Type': 'application/json' } });
       }
       const s = step as { status: number; ms?: number; version?: string | null; body?: unknown };
+      if ((s.ms ?? 0) > attemptTimeouts[attemptTimeouts.length - 1]) hang();
       retryClock.mono += s.ms ?? 0;
       if (s.status !== 200) {
         const status = s.status === 429 ? 'RESOURCE_EXHAUSTED' : s.status === 400 ? 'INVALID_ARGUMENT' : 'UNAVAILABLE';
@@ -3954,7 +4017,12 @@ async function fallbackRun(opts: {
     return savedFetch(url, init);
   };
   const mock = mockSupabase({ session: opts.product === 'focus_points' ? focusSession() : savedSession(),
-    ...(opts.product === 'focus_points' ? { focus: GOLDEN_FOCUS } : {}), ...(opts.pin ? { pin: opts.pin } : {}) });
+    ...(opts.product === 'focus_points' ? { focus: GOLDEN_FOCUS } : {}), ...(opts.pin ? { pin: opts.pin } : {}),
+    ...(opts.slow ? { slow: opts.slow } : {}) });
+  // An authorized synthetic run's review evidence (purge, then insert), which can be slow too. Kept apart from `calls`.
+  const evidence: string[] = [];
+  const evidenceFrom = (name: string) => name === 'coaching_review_evidence'
+    ? { insert: () => { evidence.push('insert'); return abortableCall(0, () => ({ error: null })); } } : null;
   const userClient = () => {
     const c = mock.create();
     return opts.meta ? { ...c, auth: { ...c.auth, getUser: () => Promise.resolve({ data: { user: { id: 'pro-user', app_metadata: opts.meta } }, error: null }) } } : c;
@@ -3976,14 +4044,19 @@ async function fallbackRun(opts: {
         record(); calls.push(name.replace('_coaching_fallback_', ':').replace('_v1', ''));
         return answer({ data: true, error: null });
       }
+      if (name === 'purge_expired_coaching_review_evidence_v1') {
+        evidence.push('purge');
+        return abortableCall(opts.slow?.evidence, () => ({ error: null }));
+      }
       if (name === 'reserve_provider_spend_v1') { record(); calls.push('grant_reserve'); return answer({ data: { reserved: true }, error: null }); }
       if (name === 'settle_provider_spend_v1') { record(); calls.push('grant_settle'); return answer({ data: true, error: null }); }
       return c.rpc(name, args);
     };
-    if (!opts.readiness) return { ...c, rpc };
+    if (!opts.readiness) return { ...c, rpc, from: (name: string) => evidenceFrom(name) ?? c.from(name) };
     const { selected, revision } = opts.readiness;
     const future = new Date(Date.now() + 60_000).toISOString();
     const from = (name: string) => {
+      if (name === 'coaching_review_evidence') return evidenceFrom(name);
       if (name !== 'coaching_model_selection') return c.from(name);
       const read = { select: () => read, eq: () => read, abortSignal: () => read,
         maybeSingle: async () => ({ data: { model: selected, revision, checked: true, verified: true, verified_until: future,
@@ -4012,7 +4085,7 @@ async function fallbackRun(opts: {
       userClient as never, service as never, () => opts.readiness !== undefined, { readbackKey: () => undefined, providerKey },
       opts.servingDefault ?? INCUMBENT_DEFAULT, opts.fallback ?? FALLBACK_ON);
     const body = await response.json();
-    return { status: response.status, body, d: body.diagnostics ?? {}, calls, rpcs, anthropicBodies, mock, selectionLog,
+    return { status: response.status, body, d: body.diagnostics ?? {}, calls, rpcs, anthropicBodies, mock, selectionLog, evidence,
       timeouts: [...attemptTimeouts], elapsed: retryClock.mono, sleeps: [...sleeps],
       rpc: (name: string) => rpcs.filter((r) => r.name === name).map((r) => r.args),
       saved: mock.state.authorityArgs as Record<string, unknown> | null };
@@ -4270,6 +4343,104 @@ Deno.test('Sam on #2059: with every bookkeeping call taking its full bound, the 
       [reserve.p_attempt_id, 'not_sent', 0, 0, 0]);
     assertEquals([r.status, r.d.fallback_claude, r.d.fallback_path], [502, 'no_time', 'selected_gemini']);
     assertEquals(r.elapsed <= PROVIDER_BUDGET_MS, true, `ends by 45 s (took ${r.elapsed} ms)`);
+  });
+});
+
+// Sam on #2059 (second review; Elon agrees): the database calls the user waits for in Auto — the consent read before each provider
+// call and before the save, the entitlement re-check, an authorized run's review evidence, the save, and the admission's settlement
+// after it — each take their full bound here, or stall far past it. Every case times the ACTUAL response on the injected clock.
+// The time each may take in full: consent read 1 s, entitlement re-check 1 s, evidence 1.5 s, save 1.5 s, settlement 1 s.
+const FULL_DB_BOUNDS = Object.freeze({ consent: 1_000, entitlement: 1_000, evidence: 1_500, persist: 1_500, settle: 1_000 });
+const STALL_MS = 60_000;
+
+Deno.test('Sam on #2059 (second review): a stalled consent read, entitlement re-check, evidence write, save or settlement is cut inside 45 s and fails closed; a lost save reply keeps its unknown-commit settlement', async (t) => {
+  const ranked = { data: { override: null, ranking: [INCUMBENT, HYDROGEN], month_used_nano_usd: 0 }, error: null };
+  const EVIDENCE_RUN = { canary: true, rwt_evidence_run: '46282594793-1' };
+  const by45 = (r: Awaited<ReturnType<typeof fallbackRun>>) =>
+    assertEquals(r.elapsed <= PROVIDER_BUDGET_MS, true, `the response must come by 45 s (it came at ${r.elapsed} ms)`);
+  // Consent reads in order: the admission's (before the 45 s starts), one before each provider call, one before the save.
+  // Entitlement: the admission's check, then the re-check before the save.
+  const consent = (beforeClaude: number, beforeSave: number) => [0, FULL_DB_BOUNDS.consent, beforeClaude, beforeSave];
+  const full = { consent: consent(FULL_DB_BOUNDS.consent, FULL_DB_BOUNDS.consent), entitlement: [0, FULL_DB_BOUNDS.entitlement],
+    evidence: FULL_DB_BOUNDS.evidence, persist: FULL_DB_BOUNDS.persist, settle: FULL_DB_BOUNDS.settle };
+  // The hardest move: the selected Gemini hangs its full 15 s, then Claude answers just inside its own 15 s, with every fallback
+  // call also taking its full bound.
+  const hardMove = (slow: NonNullable<MockOptions['slow']>, meta?: Record<string, unknown>) => fallbackRun({
+    gemini: [{ hang: true }], claude: [{ status: 200, ms: 14_999 }], state: ranked, rpcMs: SLOW_RPCS, slow, ...(meta ? { meta } : {}) });
+
+  await t.step('control: every call takes its full bound, and the Claude answer is still saved and returned inside 45 s', async () => {
+    const r = await hardMove(full, EVIDENCE_RUN);
+    by45(r);
+    assertEquals([r.status, r.saved?.p_model, r.body.suggestions.what_worked, r.evidence], [200, SONNET, suggestionB.what_worked, ['purge', 'insert']]);
+    assertEquals(r.calls, [`gemini:${INCUMBENT}:hang`, 'reserve', `claude:${SONNET}:200`, 'settle', 'set:override']);
+  });
+  await t.step('a consent read that stalls before the move to Claude: refused as unverifiable, nothing sent to Anthropic', async () => {
+    const r = await hardMove({ ...full, consent: consent(STALL_MS, FULL_DB_BOUNDS.consent) });
+    by45(r);
+    assertEquals([r.status, r.body.code, r.anthropicBodies.length, r.rpc('reserve_coaching_fallback_spend_v1').length, r.mock.state.updated],
+      [503, 'consent_unavailable', 0, 0, null]);
+    // The hang left the provider's outcome unknown: the admission is retired as unknown, never settled as refused.
+    assertEquals([r.mock.state.localRetirementArgs, r.mock.state.settlementArgs], [r.mock.state.admissionArgs, null]);
+  });
+  await t.step('a consent read that stalls before the save: refused as unverifiable, nothing saved or returned', async () => {
+    const r = await hardMove({ ...full, consent: consent(FULL_DB_BOUNDS.consent, STALL_MS) });
+    by45(r);
+    assertEquals([r.status, r.body.code, r.body.suggestions, r.mock.state.authorityRpcCount, r.mock.state.updated],
+      [503, 'consent_unavailable', undefined, 0, null]);
+    assertEquals([r.mock.state.localRetirementArgs, r.mock.state.settlementArgs], [r.mock.state.admissionArgs, null]);
+  });
+  await t.step('an entitlement re-check that stalls before the save: refused, nothing saved; Claude\'s spend is still settled', async () => {
+    const r = await hardMove({ ...full, entitlement: [0, STALL_MS] });
+    by45(r);
+    // The re-check was made (admission, then before the save) and refused: the save was never sent. On the wire a refused
+    // re-check in the save phase is today's closed `persist_failed` 503 (the display string is catalog-owned).
+    assertEquals([r.status, r.body.code, r.body.suggestions, r.mock.state.entitlementChecks, r.mock.state.authorityRpcCount, r.mock.state.updated],
+      [503, 'persist_failed', undefined, 2, 0, null]);
+    assertEquals(r.rpc('settle_coaching_fallback_spend_v1')[0].p_cause, 'answered');
+  });
+  await t.step('an authorized run\'s evidence write that stalls never changes the answer, and never holds it past 45 s', async () => {
+    const r = await hardMove({ ...full, evidence: STALL_MS }, EVIDENCE_RUN);
+    by45(r);
+    assertEquals([r.status, r.saved?.p_model, r.body.suggestions.what_worked, r.evidence[0]], [200, SONNET, suggestionB.what_worked, 'purge']);
+  });
+  // A request whose provider outcome is settled (a 503, then Claude's answer), so only the save itself can make it unknown.
+  const lostSave = (settle: number) => fallbackRun({ gemini: [{ status: 503, ms: 14_000 }], claude: [{ status: 200, ms: 14_999 }],
+    state: ranked, rpcMs: SLOW_RPCS, slow: { ...full, persist: STALL_MS, persistLands: true, settle } });
+  await t.step('a save whose write lands but whose reply never comes: 503 inside 45 s, and the outcome stays unknown', async () => {
+    const r = await lostSave(FULL_DB_BOUNDS.settle);
+    by45(r);
+    assertEquals([r.status, r.body.code, r.body.suggestions], [503, 'persist_failed', undefined]);
+    // The write reached the database, so the admission is retired as UNKNOWN (which keeps a committed result and blocks a late
+    // write), never settled as refused.
+    assertEquals([r.mock.state.updated !== null, r.mock.state.localRetirementArgs, r.mock.state.settlementArgs],
+      [true, r.mock.state.admissionArgs, null]);
+  });
+  await t.step('the same lost save with a settlement that stalls too: the retirement is still sent, and the answer still comes by 45 s', async () => {
+    const r = await lostSave(STALL_MS);
+    by45(r);
+    assertEquals([r.status, r.body.code, r.mock.state.localRetirementArgs, r.mock.state.settlementArgs],
+      [503, 'persist_failed', r.mock.state.admissionArgs, null]);
+  });
+  // A third hop that starts late (the selected Gemini's 503 took 5 s, then Claude hung its full 15 s).
+  const lateThirdHop = (otherGeminiMs: number) => fallbackRun({ readiness: { selected: HYDROGEN, revision: 7 },
+    gemini: [{ status: 503, ms: 5_000 }, { status: 200, ms: otherGeminiMs }], claude: [{ hang: true }], state: ranked, rpcMs: SLOW_RPCS, slow: full });
+  await t.step('a late third hop whose answer could not be saved in time is cut where the save still fits', async () => {
+    const r = await lateThirdHop(14_000);
+    by45(r);
+    assertEquals([r.status, r.d.fallback_path, r.mock.state.updated], [502, 'selected_gemini>claude>other_gemini', null]);
+  });
+  await t.step('control: the same late third hop answering inside that window is saved as that Gemini, inside 45 s', async () => {
+    const r = await lateThirdHop(9_000);
+    by45(r);
+    assertEquals([r.status, r.saved?.p_model, r.d.fallback_path], [200, INCUMBENT, 'selected_gemini>claude>other_gemini']);
+  });
+  await t.step('a third hop that can no longer fit its 10 s plus the after-answer window is never sent: the request stops over budget', async () => {
+    // One second later than the late third hop above: under 16 s is left when the other Gemini's turn comes.
+    const r = await fallbackRun({ readiness: { selected: HYDROGEN, revision: 7 },
+      gemini: [{ status: 503, ms: 6_000 }, { status: 200, ms: 1_000 }], claude: [{ hang: true }], state: ranked, rpcMs: SLOW_RPCS, slow: full });
+    by45(r);
+    assertEquals([r.status, r.calls.filter((c) => c.startsWith('gemini:')), r.d.fallback_path, r.d.stopped_over_budget, r.mock.state.updated],
+      [502, [`gemini:${HYDROGEN}:503`], 'selected_gemini>claude', true, null]);
   });
 });
 

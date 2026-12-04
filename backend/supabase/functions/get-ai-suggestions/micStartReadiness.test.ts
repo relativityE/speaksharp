@@ -492,6 +492,11 @@ Deno.test('coaching fallback: a passing readiness check clears the Claude overri
   // Sam on #2059: the override readiness sees when its check starts (its id), and the Gemini it is waiting to see recover.
   const overrideId = '0f0e0d0c-0b0a-4909-8807-060504030201';
   let preferred: string = contract.model;
+  // Sam on #2059 (second review): the Gemini readiness has leased (it may have promoted another while the override waits), each
+  // model a check probed, in order, and the selection its finish wrote.
+  let leaseModel: string = contract.model;
+  const probed: string[] = [];
+  let promoteTo: unknown = null;
   const fallbackRpcs: Array<[string, Record<string, unknown>]> = [];
   globalThis.fetch = async (url) => {
     const endpoint = new URL(String(url));
@@ -499,6 +504,7 @@ Deno.test('coaching fallback: a passing readiness check clears the Claude overri
       return Response.json({ models: [contract.model, hydrogen].map((id) => ({ name: 'models/' + id, supportedGenerationMethods: ['generateContent'] })) });
     }
     const id = endpoint.pathname.match(/^\/v1beta\/models\/([^:]+):generateContent$/)?.[1] ?? '';
+    probed.push(id);
     const status = statuses[id] ?? 200;
     return status === 200
       ? Response.json({ modelVersion: id, candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify({ version: contract.version,
@@ -509,8 +515,9 @@ Deno.test('coaching fallback: a passing readiness check clears the Claude overri
   const service = {
     rpc: (name: string, data: Record<string, unknown>) => {
       if (name === 'claim_coaching_model_probe_v2') {
-        return settle({ data: { kind: 'claimed', lease: { state: { model: contract.model, revision: 1 }, token: lease, deadlineMs: Date.now() + 30_000 } }, error: null });
+        return settle({ data: { kind: 'claimed', lease: { state: { model: leaseModel, revision: 1 }, token: lease, deadlineMs: Date.now() + 30_000 } }, error: null });
       }
+      if (name === 'finish_coaching_model_probe_v2') promoteTo = data.p_promote_to;
       if (name.includes('coaching_fallback')) {
         fallbackRpcs.push([name, data]);
         return settle(name === 'read_coaching_fallback_state_v1'
@@ -530,12 +537,14 @@ Deno.test('coaching fallback: a passing readiness check clears the Claude overri
   };
   const run = async (fallback: Parameters<typeof handler>[6], operation = 'admin_model_check') => {
     fallbackRpcs.length = 0;
+    probed.length = 0;
+    promoteTo = null;
     const response = await handler(new Request('http://localhost/functions/v1/get-ai-suggestions', {
       method: 'POST', headers: { 'x-ops-coaching-check-token': acceptedKey }, body: JSON.stringify({ operation }),
     }), (() => { throw Error('ordinary path reached'); }) as Parameters<typeof handler>[1],
     (() => service) as unknown as NonNullable<Parameters<typeof handler>[2]>, () => true,
     { readbackKey: () => undefined, adminKey: () => acceptedKey, providerKey: () => 'test-key' }, INCUMBENT_DEFAULT, fallback);
-    return { status: response.status, body: await response.json(), rpcs: fallbackRpcs.map(([name, data]) => [name, data]) };
+    return { status: response.status, body: await response.json(), rpcs: fallbackRpcs.map(([name, data]) => [name, data]), probed: [...probed], promoteTo };
   };
   const on = { enabled: () => true, plan: () => plan };
   const off = { enabled: () => false, plan: () => plan };
@@ -566,12 +575,27 @@ Deno.test('coaching fallback: a passing readiness check clears the Claude overri
     assert.equal(recovered.body.outcome, 'promoted');
     assert.deepEqual(recovered.rpcs.filter(([n]) => n === 'clear_coaching_fallback_override_v1'),
       [['clear_coaching_fallback_override_v1', { p_override_id: overrideId, p_reason: 'readiness_promoted', p_recovered_model: hydrogen }]]);
-    // And a healthy check of a Gemini the override is NOT waiting for proves nothing about it.
-    statuses = {};
-    const other = await run(on);
-    assert.equal(other.body.outcome, 'healthy');
-    assert.equal(other.rpcs.some(([n]) => n === 'clear_coaching_fallback_override_v1'), false);
+    // Sam on #2059 (second review): readiness had promoted ANOTHER Gemini (leased: hydrogen) while the Claude override still waits
+    // for the one it replaced (contract.model). Until now a healthy hydrogen ended every check without ever probing that Gemini,
+    // so it could not end the override however soon it recovered. Each check now probes the Gemini the override waits for first.
+    leaseModel = hydrogen;
     preferred = contract.model;
+    // Still down: it is probed, then the leased Gemini is checked as before. Hydrogen's pass proves nothing about the Gemini the
+    // override waits for, so the override stays and the selection stays on hydrogen.
+    statuses = { [contract.model]: 503 };
+    const stillDown = await run(on);
+    assert.deepEqual([stillDown.body.outcome, stillDown.probed, stillDown.promoteTo], ['healthy', [contract.model, hydrogen], null]);
+    assert.equal(stillDown.rpcs.some(([n]) => n === 'clear_coaching_fallback_override_v1'), false);
+    // It recovers: probed first, its own pass switches the selection back to it and ends that override (by id, naming it).
+    statuses = {};
+    const back = await run(on);
+    assert.deepEqual([back.body.outcome, back.probed, back.promoteTo], ['promoted', [contract.model], contract.model]);
+    assert.deepEqual(back.rpcs.filter(([n]) => n === 'clear_coaching_fallback_override_v1'),
+      [['clear_coaching_fallback_override_v1', { p_override_id: overrideId, p_reason: 'readiness_promoted', p_recovered_model: contract.model }]]);
+    // Control, switch off: the same lease with nothing to wait for probes only the leased Gemini, exactly as before.
+    const offLeased = await run(off);
+    assert.deepEqual([offLeased.body.outcome, offLeased.probed, offLeased.promoteTo, offLeased.rpcs], ['healthy', [hydrogen], null, []]);
+    leaseModel = contract.model;
     // Nothing passes: the override stays (only a PASSING check ends it early; its own 10 minutes still bound it).
     statuses = { [contract.model]: 503, [hydrogen]: 503 };
     const down = await run(on);

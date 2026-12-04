@@ -683,9 +683,13 @@ const FALLBACK_COACHING_SELECTIONS=Object.freeze({
 // The handler (per-request Auto fallback, override, cap reservation), its test, the readback, the spend guard (monthly cap), the
 // selection record (Auto plan), the Gemini catalog, the registry and the adapter contract doc change; the closure is the same
 // files. Native permissions unchanged (GEMINI_API_KEY only; the test injects the Anthropic key through the secret reader).
+// Sam on #2059 (second review): the consent reader takes Auto's deadline and the readiness check probes the Gemini a Claude
+// override waits for, so both are pinned here too; nothing else in the closure moves.
 const coachingFallbackProfiles=coachingTurnkeyProfiles.map(item=>({id:item.id,selections:FALLBACK_COACHING_SELECTIONS,files:{...item.files,
-    'backend/supabase/functions/get-ai-suggestions/index.ts':'29e4d9b88eb10da00a8aaa5d874593eb1e34b2f0d98cd067cf8aa72b47904214',
-    [coachingTest]:'1ede63d448e6e3592b4572ff852dbe59bba741112908720dc5ab1dd769c0f477',
+    'backend/supabase/functions/get-ai-suggestions/index.ts':'fc7e1cec5acd2aaf566c28f2d392cf55fae1a20c0a894358f29c6d2f81b08e2a',
+    [coachingTest]:'856a3485935bc289ef5100ed43db2cfa065dedb45cd9a1536e7987ef03c852fa',
+    'backend/supabase/functions/get-ai-suggestions/modelReadiness.ts':'70b4d92adcc91bfe8422c3d326002977aa98431d022f7bf6e7fd5a06884127e1',
+    'backend/supabase/functions/get-ai-suggestions/practicePrivacy.ts':'c00046d9e99d6e4b1250020b1b3cedf96ebef0f89c18dcc1fcfda216b3995710',
     'backend/supabase/functions/get-ai-suggestions/modelReadback.ts':'c157971a18df36ebfa37df1e42c6a3fbfa25221fd043fea1b6f79fe8436b5b54',
     'backend/supabase/functions/get-ai-suggestions/modelReadinessStore.ts':'a53c26590a217a77cce4f200bd705ffe71cb03970231992cbad111a8a11fafd1',
     'backend/supabase/functions/get-ai-suggestions/providerSpend.ts':'a88c4d2e8214aa1abb8eb66edca0a700eb474677079cec4aa4adb893141fb3a7',

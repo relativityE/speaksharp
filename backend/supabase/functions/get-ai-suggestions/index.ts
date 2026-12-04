@@ -7,8 +7,8 @@ import {
   coachingErrorDescriptor, get_error_string, type ProviderAnswerCodes, type ProviderErrorCodes,
 } from './providerDecode.ts';
 import {
-  attemptTimeoutMs, canAdmitAttempt, isRetryableProviderStatus, MAX_PROVIDER_ATTEMPTS, parseRetryAfter, planNextAttempt,
-  PROVIDER_BUDGET_MS, realProviderRetryRuntime, type ProviderRetryRuntime, type RetryAfter,
+  attemptTimeoutMs, canAdmitAttempt, isRetryableProviderStatus, MAX_PROVIDER_ATTEMPTS, MIN_ATTEMPT_MS, parseRetryAfter, planNextAttempt,
+  PROVIDER_ATTEMPT_CAP_MS, PROVIDER_BUDGET_MS, realProviderRetryRuntime, type ProviderRetryRuntime, type RetryAfter,
 } from './providerRetry.ts';
 import {
   alternateServingSelection, configuredSelectionIsAuto, defaultServingSelection, discoverReadinessModels, fallbackServingSelection,
@@ -26,7 +26,9 @@ import { measureGrounding } from './evaluation/evaluator.ts';
 import readinessFixtures from './evaluation/transcripts.json' with { type: 'json' };
 import { activeCoachingModelReadback, authorizeModelReadback } from './modelReadback.ts';
 import { guardFocusOmission } from './focusOmissionGuard.ts';
-import { evidencePair, evidenceRunFor, guardDecisionFor, pairSha256, recordReviewEvidence, type GuardDecision, type SuggestionPair } from './reviewEvidence.ts';
+import {
+  evidencePair, evidenceRunFor, guardDecisionFor, pairSha256, recordReviewEvidence, REVIEW_EVIDENCE_WRITE_MS, type GuardDecision, type SuggestionPair,
+} from './reviewEvidence.ts';
 
 function micStartReadinessEnabled(): boolean {
   // The restricted native coaching proof deliberately has no permission for this rollout flag.
@@ -47,10 +49,27 @@ function coachingFallbackEnabled(): boolean {
 
 /**
  * Claude's attempt time (plan v2, Elon + Sam; Sam on #2059): an admitted Claude call gets EXACTLY 15 s. It is admitted only when
- * what is left of the one 45 s budget covers its reservation, these 15 s, its settlement and the one override write after it,
- * and that is checked again AFTER the reservation answers; with less left then, nothing is sent and the reservation is released.
+ * what is left of the one 45 s budget covers its reservation, these 15 s, its settlement, the one override write after it and
+ * the after-answer window (AUTO_AFTER_ANSWER_MS), and that is checked again AFTER the reservation answers; with less left then,
+ * nothing is sent and the reservation is released.
  */
 export const FALLBACK_CLAUDE_MIN_MS = 15_000;
+/**
+ * Sam on #2059 (second review; Elon agrees): in Auto the 45 s run from the first fallback call to the handler's RESPONSE, so the
+ * database calls the answer still waits for are on the same clock, each with its own bound (never more than what is left):
+ * the consent read before each provider call and before the save, the entitlement re-check, an authorized run's review
+ * evidence (REVIEW_EVIDENCE_WRITE_MS), the save, and the admission's settlement in `finally`. Every provider attempt is
+ * admitted and cut so that this whole window still fits after it. A cut read or re-check refuses (fail-closed, never
+ * consent or access); a cut save stays UNKNOWN (its write may have landed) and is retired as unknown, never settled refused.
+ * Off (kill switch off), pinned and Fixed requests never use these bounds: they are exactly as before.
+ */
+export const AUTO_CONSENT_READ_MS = 1_000;
+export const AUTO_ENTITLEMENT_READ_MS = 1_000;
+export const AUTO_SAVE_RPC_MS = 1_500;
+export const AUTO_ADMISSION_SETTLE_MS = 1_000;
+/** What must still fit after an Auto provider answer: consent, entitlement, evidence, save and the admission's settlement. */
+export const AUTO_AFTER_ANSWER_MS = AUTO_CONSENT_READ_MS + AUTO_ENTITLEMENT_READ_MS + REVIEW_EVIDENCE_WRITE_MS + AUTO_SAVE_RPC_MS
+  + AUTO_ADMISSION_SETTLE_MS;
 /** Ops' "cap reached" estimate prices one typical call (the transcript ceiling plus the prompt frame), never a real prompt. */
 const CLAUDE_READBACK_PROMPT_BYTES = 12_000;
 
@@ -126,6 +145,11 @@ export const AI_PROVIDER_ATTEMPTS = MAX_PROVIDER_ATTEMPTS;
 
 /** The retry policy's clock, randomness and sleep. Tests replace `runtime`; production uses the real one. */
 export const providerRetryHooks: { runtime: ProviderRetryRuntime } = { runtime: realProviderRetryRuntime };
+/**
+ * Sam on #2059 (second review): the timer that cuts Auto's database calls at their bound on the one 45 s clock. Real time in
+ * production; tests replace it so a call can be cut on the injected clock, with no real timers.
+ */
+export const deadlineHooks: { timeout: (ms: number) => AbortSignal } = { timeout: (ms) => AbortSignal.timeout(ms) };
 
 const MAX_TRANSCRIPT_CHARS = 8000;
 // #1424 A1. Lowered from 20 with #1422's P2-4 in view: the review now fires automatically at post-save
@@ -554,7 +578,9 @@ export async function handler(
     // preferred Gemini ends that Claude override early. Neither ever changes the readiness result. Off: nothing here runs.
     // Sam on #2059: the override this check may end is the one that exists when its claim is granted, before any probe (so its
     // proof comes after the override was set), and only the Gemini this check itself proved can end it. The database repeats
-    // both conditions: it removes only that override (by id), and only when the Gemini named is its preferred one.
+    // both conditions: it removes only that override (by id), and only when the Gemini named is its preferred one. Second
+    // review: when readiness has leased ANOTHER Gemini, the check probes the override's Gemini first (`recoverTo`), so a healthy
+    // leased Gemini can no longer end every check without it.
     const fallbackOn = fallbackActive();
     let observedOverride: FallbackState['override'] = null;
     let provedModel: string | null = null;
@@ -571,6 +597,12 @@ export async function handler(
       },
       now: Date.now,
       callerSignal: req.signal,
+      // Sam on #2059 (second review): a check that leased another Gemini (readiness promoted it meanwhile) probes the one the
+      // override waits for first, so its recovery can end the override and switch the selection back to it. Off: nothing.
+      recoverTo: () => {
+        const seen = observedOverride as FallbackState['override'];
+        return fallbackOn && seen ? readinessModelFor(seen.preferredModel) : null;
+      },
       store: {
         claim: async () => {
           const claim = await privilegedStore.claim();
@@ -756,6 +788,9 @@ export async function handler(
   let coachingAdmission: { p_user_id: string; p_session_id: string; p_operation_id: string } | null = null;
   let coachingPersisted = false;
   let coachingOutcomeUnknown = false;
+  // Sam on #2059 (second review): Auto only — the admission settlement's bound in `finally` (1 s, or what is left of the 45 s).
+  // Null (Off, pinned, Fixed, or before Auto's budget starts): the settlement is awaited exactly as before.
+  let autoSettleMs: (() => number) | null = null;
   const finish = (payload: Record<string, unknown>, status: number): Response => {
     const rawReason = closedDiagnosticReason(payload, status, diagnosticPhase);
     const errorDescriptor = status >= 200 && status < 300 ? null
@@ -1210,6 +1245,8 @@ export async function handler(
     // Auto's bookkeeping calls each get their own bound or what is left of the budget, whichever is less; none starts with none.
     const bookkeepingMs = (bound: number) => Math.max(0, Math.floor(Math.min(bound, budgetLeft())));
     const autoPlan = !pinned && fallbackActive() ? fallback.plan() : null;
+    // Sam on #2059 (second review): from here to the response, Auto's admission settlement keeps 1 s of the budget.
+    if (autoPlan) autoSettleMs = () => Math.max(0, Math.floor(Math.min(AUTO_ADMISSION_SETTLE_MS, budgetLeft())));
     const readKey = (variable: string) => {
       try { return readinessSecrets.providerKey(variable); } catch { return undefined; }
     };
@@ -1222,6 +1259,14 @@ export async function handler(
       return { plan: autoPlan, state, claude, overrideOn, overrideCleared: false, order, next: 0 };
     })() : null;
     if (auto) fallbackDiagnostic = { path: [], claude: 'not_needed', override: auto.overrideOn ? 'applied' : 'none' };
+    // Sam on #2059 (second review; Elon agrees): an Auto database call the answer waits for is cut at its own bound, never later
+    // than the admission settlement's share of what is left. Off, pinned or Fixed: no bound (undefined), so each call is as before.
+    const autoDeadline = (bound: number): AbortSignal | undefined => auto
+      ? deadlineHooks.timeout(Math.max(0, Math.floor(Math.min(bound, budgetLeft() - AUTO_ADMISSION_SETTLE_MS))))
+      : undefined;
+    // Auto: a provider attempt needs its usual 10 s AND the whole after-answer window still ahead of it (it is cut where that
+    // window starts), so an answer that arrives in time can still be checked, saved and settled inside the 45 s.
+    const autoAdmitsAttempt = () => budgetLeft() - AUTO_AFTER_ANSWER_MS >= MIN_ATTEMPT_MS;
     // Leave Claude at once (Sam): a Claude failure, a cap that cannot cover a call, or no usable Claude ends the live override this
     // request SAW (Sam on #2059: by its id, so a newer override set meanwhile is never ended by this request).
     const leaveClaude = async (reason: string) => {
@@ -1244,23 +1289,33 @@ export async function handler(
     let selectedGeminiMoved: { reason: string; status: number | null; limited: boolean } | null = null;
     // Sam on #2059: whether the Gemini that just failed may move the request to Claude (its 429, 503 or own attempt timeout).
     let geminiFailureReachesClaude = false;
-    // What must still fit after an admitted Claude call's 15 s: its settlement, and the one override write that may follow it (the
-    // clear after a failure or a low cap under an override, or the set after a move).
-    const claudeTailMs = SPEND_RPC_MS + SPEND_RPC_MS;
+    // What must still fit after an admitted Claude call's 15 s: its settlement, the one override write that may follow it (the
+    // clear after a failure or a low cap under an override, or the set after a move), and the after-answer window (Sam on #2059,
+    // second review: consent, entitlement, evidence, save and the admission's settlement).
+    const claudeTailMs = SPEND_RPC_MS + SPEND_RPC_MS + AUTO_AFTER_ANSWER_MS;
     // Auto: the next usable hop in order. Claude is skipped — never sent — unless the request starts on it under an override or
     // the Gemini before it failed with a 429, a 503 or its own timeout; with no qualified model or key; with too little of the
     // budget left (before AND after its reservation); or with a refused or unverifiable cap reservation. The other Gemini needs
     // the usual 10 s. Null: none left.
+    // Sam on #2059, second review: set when nextHop skipped a Gemini hop because its answer could no longer be checked and saved
+    // inside the budget (it needs 10 s plus the after-answer window). A request that then has no hop left stopped over budget.
+    let geminiHopOutOfTime = false;
     const nextHop = async (): Promise<{ step: AutoStep; selection: ServingSelection; key: string; spendAttemptId?: string } | null> => {
+      geminiHopOutOfTime = false;
       while (auto && auto.next < auto.order.length) {
         const index = auto.next++;
         const step = auto.order[index];
-        if (step === 'selected_gemini') return { step, selection, key: apiKey };
+        if (step === 'selected_gemini') {
+          if (autoAdmitsAttempt()) return { step, selection, key: apiKey };
+          geminiHopOutOfTime = true;
+          continue;
+        }
         if (step === 'other_gemini') {
           const other = alternateServingSelection(selection.model, auto.state.ranking);
           const key = other ? readKey(other.keyVariable) : undefined;
-          if (other && key && other.model !== selection.model && canAdmitAttempt(retryRuntime.now() - budgetStartedAt)) {
-            return { step, selection: other, key };
+          if (other && key && other.model !== selection.model) {
+            if (autoAdmitsAttempt()) return { step, selection: other, key };
+            geminiHopOutOfTime = true;
           }
           continue;
         }
@@ -1311,13 +1366,15 @@ export async function handler(
     };
 
     for (let providerAttempt = 1; providerAttempt <= AI_PROVIDER_ATTEMPTS; providerAttempt += 1) {
-      const refusal = privacyRefusal(await readCoachingConsent(supabaseClient, userId), consent.revision);
+      const refusal = privacyRefusal(await readCoachingConsent(supabaseClient, userId, autoDeadline(AUTO_CONSENT_READ_MS)), consent.revision);
       if (refusal) return refusal;
       if (callerSignal.aborted) {
         callerAborted = true;
         failureReason = 'request_cancelled';
         break;
       }
+      // Auto adds each hop's own admission in nextHop (a Gemini needs 10 s plus the after-answer window; Claude its 15 s and tail),
+      // so Claude's skip is still recorded as no_time rather than ended here first.
       if (!canAdmitAttempt(retryRuntime.now() - budgetStartedAt)) {
         stoppedOverBudget = true;
         break;
@@ -1326,7 +1383,10 @@ export async function handler(
       if (auto) {
         const hop = await nextHop();
         // No usable hop left: stop, keeping the last attempt's failure.
-        if (!hop) break;
+        if (!hop) {
+          if (geminiHopOutOfTime) stoppedOverBudget = true;
+          break;
+        }
         current = hop.selection;
         currentKey = hop.key;
         currentStep = hop.step;
@@ -1340,9 +1400,11 @@ export async function handler(
       // Typed as the whole union: the adapter's onResponse hook may set it, which flow analysis cannot see.
       let retryAfter = { kind: 'absent' } as RetryAfter;
       // This attempt's own timeout, kept so its abort can be told apart from the caller's and from a malformed body. An admitted
-      // Claude call gets exactly its 15 s (its admission above guaranteed them, and its tail, inside the budget).
-      const attemptTimeout = retryRuntime.timeout(currentStep === 'claude' && auto
-        ? FALLBACK_CLAUDE_MIN_MS : attemptTimeoutMs(retryRuntime.now() - budgetStartedAt));
+      // Claude call gets exactly its 15 s (its admission above guaranteed them, and its tail, inside the budget). An Auto Gemini
+      // is cut where the after-answer window starts (Sam on #2059, second review). Off: today's timeout.
+      const attemptTimeout = retryRuntime.timeout(!auto ? attemptTimeoutMs(retryRuntime.now() - budgetStartedAt)
+        : currentStep === 'claude' ? FALLBACK_CLAUDE_MIN_MS
+        : Math.max(0, Math.min(PROVIDER_ATTEMPT_CAP_MS, budgetLeft() - AUTO_AFTER_ANSWER_MS)));
       // Sam on #2059: set only where the failure is a 429, a 503 or THIS attempt's own timeout (Auto reads it; Off never does).
       let failureReachesClaude = false;
       // Each attempt states its own outcome; the reason reported is the last attempt's.
@@ -1635,13 +1697,18 @@ export async function handler(
     }
 
     diagnosticPhase = 'persist';
-    const changedConsent = privacyRefusal(await readCoachingConsent(supabaseClient, userId), consent.revision);
+    // Sam on #2059 (second review): in Auto each call below is cut at its bound on the one 45 s clock (see AUTO_AFTER_ANSWER_MS).
+    // A cut consent read or entitlement re-check refuses; a cut save stays unknown. Off: each is awaited exactly as before.
+    const changedConsent = privacyRefusal(await readCoachingConsent(supabaseClient, userId, autoDeadline(AUTO_CONSENT_READ_MS)), consent.revision);
     if (changedConsent) return changedConsent;
     // #1899 (Codex Security P3 r4622877344): the provider loop can outlast a trial. Recheck product access immediately
     // before persistence with the same server-authoritative seam as admission, so an answer that finishes after the account
     // lost access is neither stored nor returned. This narrows the window to the recheck-to-commit interval; the
     // in-transaction check that closes it is #1900.
-    const { data: persistEntitlement, error: persistEntitlementError } = await supabaseClient.rpc('check_usage_limit');
+    const entitlementDeadline = autoDeadline(AUTO_ENTITLEMENT_READ_MS);
+    const entitlementRecheck = supabaseClient.rpc('check_usage_limit');
+    const { data: persistEntitlement, error: persistEntitlementError } = await (entitlementDeadline
+      ? entitlementRecheck.abortSignal(entitlementDeadline) : entitlementRecheck);
     if (persistEntitlementError) {
       console.error('Entitlement recheck before save failed:', persistEntitlementError);
       return finish({ error: 'Unable to verify analysis access' }, 503);
@@ -1654,10 +1721,11 @@ export async function handler(
     // Bounded and caught: it can never change this response.
     const evidenceRun = evidenceRunFor(userData?.user);
     if (evidenceRun && preGuardPair && preGuardSha256 && guardDecision && observedProviderModel) {
+      const evidenceDeadline = autoDeadline(REVIEW_EVIDENCE_WRITE_MS);
       const outcome = await recordReviewEvidence(createServiceRoleSupabase() as never, {
         sessionId, userId, requestId: diagnosticRequestId, attemptId: diagnosticAttemptId, runId: evidenceRun, provider: current.providerId,
         model: observedProviderModel, guardDecision, preGuard: preGuardPair, preGuardSha256,
-      }, req.signal);
+      }, evidenceDeadline ? AbortSignal.any([req.signal, evidenceDeadline]) : req.signal);
       console.info('AI_COACHING_REVIEW_EVIDENCE', JSON.stringify({ outcome }));
     }
     // Persist the coaching value and its provider/quota authority in one service-role transaction.
@@ -1665,7 +1733,9 @@ export async function handler(
     // A lost commit reply is unknown until the atomic database operation can be reconciled.
     const providerSettled = !coachingOutcomeUnknown;
     coachingOutcomeUnknown = true;
-    const { data: savedValue, error: updateError } = await createServiceRoleSupabase().rpc(
+    // Auto: a save cut at its bound answers as an error with no data, so it stays unknown below — its write may still land.
+    const saveDeadline = autoDeadline(AUTO_SAVE_RPC_MS);
+    const save = createServiceRoleSupabase().rpc(
       'persist_account_coaching_with_consent_v1',
       {
         p_operation_id: coachingAdmission.p_operation_id,
@@ -1683,6 +1753,7 @@ export async function handler(
         p_quota_request_number: quotaRequestNumber,
       },
     );
+    const { data: savedValue, error: updateError } = await (saveDeadline ? save.abortSignal(saveDeadline) : save);
 
     // #1684 Codex P1 r4354653671: a returned check violation (SQLSTATE 23514) with no data is the atomic RPC's own
     // definitive rejection before any write (e.g. the quota-ledger check), so the admission's uncertainty reverts to the
@@ -1721,12 +1792,16 @@ export async function handler(
         // reply was lost, its transaction and this retirement serialize on the same
         // operation locks: retain an already committed result, or block a late write.
         // The remote provider outcome remains unknown in the durable fence audit.
-        const { data, error } = coachingOutcomeUnknown
-          ? await createServiceRoleSupabase().rpc('finish_account_coaching_local_v1', coachingAdmission)
-          : await createServiceRoleSupabase().rpc('finish_account_coaching_failure_v1', {
+        const settlement = coachingOutcomeUnknown
+          ? createServiceRoleSupabase().rpc('finish_account_coaching_local_v1', coachingAdmission)
+          : createServiceRoleSupabase().rpc('finish_account_coaching_failure_v1', {
             ...coachingAdmission,
             p_outcome: 'refused',
           });
+        // Sam on #2059 (second review): Auto cuts this wait at its share of the 45 s. A cut settlement stays unverified, exactly
+        // as a failed one does: the admission stays durable for the existing recovery, never permission to delete. Off: as before.
+        const settleMs = autoSettleMs ? autoSettleMs() : null;
+        const { data, error } = await (settleMs === null ? settlement : settlement.abortSignal(deadlineHooks.timeout(settleMs)));
         if (error || data !== true) console.error('Account coaching settlement remains unverified.');
       } catch {
         // The durable admission remains unsettled. Never turn a failed settlement write into permission to delete.
