@@ -145,10 +145,22 @@ function grepFor(d) {
  * `claudeGrant` is a PO-approved one-time grant id: J1.b and J3.b never run on Gemini (PO 11-29), so a dispatch that
  * carries one of them is BLOCKED (its legs HOLD, nothing dispatched) without it.
  */
+/**
+ * The live grant contract: claudeGrantId() (tests/live/helpers/rwtJourney.ts) accepts only a lowercase v4 UUID and turns any
+ * other value into null, which leaves the run-owned account with no Claude pin, so J1.b / J3.b would run on ordinary provider
+ * selection (Gemini). The runner refuses any other id before a plan or a dispatch is built (Codex P2 on 7a8b86bb).
+ */
+const CLAUDE_GRANT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const checkGrant = (claudeGrant) => {
+    if (claudeGrant && !CLAUDE_GRANT_ID.test(claudeGrant)) {
+        throw new Error('the Claude grant id must be the lowercase v4 UUID the live spec accepts; anything else would run J1.b / J3.b off Claude');
+    }
+};
+
 function buildPlan({ mode = 'rehearsal', claudeGrant = '' } = {}) {
     const m = MODES[mode];
     if (!m) throw new Error(`unknown mode ${mode}: use rehearsal or full`);
-    if (claudeGrant && !/^[A-Za-z0-9_-]{1,80}$/.test(claudeGrant)) throw new Error('the Claude grant id is malformed');
+    checkGrant(claudeGrant);
     const steps = [];
     for (const j of JOURNEYS) {
         for (const d of DISPATCHES.filter((x) => x.journey === j.id)) {
@@ -175,6 +187,7 @@ function buildPlan({ mode = 'rehearsal', claudeGrant = '' } = {}) {
 function dispatchArgv(d, { expectedSha, claudeGrant = '' }) {
     if (!SHA.test(expectedSha ?? '')) throw new Error('a dispatch needs the exact 40-hex release SHA');
     if (d.claudeGrantFor && !claudeGrant) throw new Error(`${d.id}: needs a PO-approved Claude grant`);
+    checkGrant(claudeGrant);
     for (const leg of Object.values(d.suites).flat()) legById(leg);
     const f = (k, v) => ['-f', `${k}=${v}`];
     return [
@@ -217,7 +230,7 @@ function quotaEstimate(plan) {
 
 module.exports = {
     BLOCKED_LEGS,
-    BASE_URL, CANARY_ACK, DISPATCHES, GAP_LEGS, J1D_ON_J1A, J8_PARENT_RUNNER, MINUTES_PER_DISPATCH, MODES,
+    BASE_URL, CANARY_ACK, CLAUDE_GRANT_ID, DISPATCHES, GAP_LEGS, J1D_ON_J1A, J8_PARENT_RUNNER, MINUTES_PER_DISPATCH, MODES,
     PROVIDER_ATTEMPTS_PER_REQUEST, READINESS_REQUESTS_PER_CHECK, WRITES_ACK,
     buildPlan, dispatchArgv, grepFor, quotaEstimate,
 };

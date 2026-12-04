@@ -16,7 +16,7 @@ const { readArtifactDir } = require('../artifact-files.cjs');
 
 const SHA = 'd4e50f40bae176fa3083d9068cd8e362625a060f';
 const OTHER = '3184cd75aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
-const GRANT = 'grant-test-1';
+const GRANT = '6f1c2b3a-4d5e-4f60-8a7b-9c0d1e2f3a4b'; // a v4 UUID, the live grant contract
 const byId = (id) => seq.DISPATCHES.find((d) => d.id === id);
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'nightly-live-'));
 

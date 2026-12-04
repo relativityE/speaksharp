@@ -14,7 +14,7 @@ const run = require('../regression-run.cjs');
 
 const SHA = 'd4e50f40bae176fa3083d9068cd8e362625a060f';
 const OTHER = '3184cd75aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
-const GRANT = 'grant-test-1';
+const GRANT = '6f1c2b3a-4d5e-4f60-8a7b-9c0d1e2f3a4b'; // a v4 UUID, the live grant contract
 const REPO = path.resolve(__dirname, '..', '..', '..', '..');
 const byId = (id) => seq.DISPATCHES.find((d) => d.id === id);
 const READBACK_SUITES = new Set(['open-mic-first-session', 'focus-points-session', 'focus-points-partial', J8_SUITE]);
@@ -127,6 +127,29 @@ describe('canary-claim acknowledgement follows each spec\'s own gate', () => {
         for (const d of seq.DISPATCHES.filter((x) => gatedBy(x.spec))) {
             expect(seq.dispatchArgv(d, { expectedSha: SHA, claudeGrant: GRANT })).toContain(`rwt_canary_claim_ack=${seq.CANARY_ACK}`);
         }
+    });
+});
+
+// Codex P2 on 7a8b86bb: the live spec takes the grant through claudeGrantId() (rwtJourney.ts), which accepts only a lowercase
+// v4 UUID and turns anything else into null: no Claude pin, so J1.b / J3.b would run on ordinary provider selection (Gemini),
+// which the PO forbids (11-29). The runner refuses any other grant id before a plan or a dispatch is built.
+describe('the Claude grant id follows the live UUID contract', () => {
+    const J1 = byId('J1');
+    for (const bad of ['grant-cli-1', '6F1C2B3A-4D5E-4F60-8A7B-9C0D1E2F3A4B', '6f1c2b3a-4d5e-1f60-8a7b-9c0d1e2f3a4b',
+        '6f1c2b3a-4d5e-4f60-ca7b-9c0d1e2f3a4b', ` ${GRANT}`, `${GRANT}\n`, `${GRANT}0`]) {
+        it(`refuses ${JSON.stringify(bad)} for the plan and for the J1 dispatch`, () => {
+            expect(() => seq.buildPlan({ claudeGrant: bad })).toThrow();
+            expect(() => seq.dispatchArgv(J1, { expectedSha: SHA, claudeGrant: bad })).toThrow();
+        });
+    }
+    it('accepts a lowercase v4 UUID and carries it unchanged', () => {
+        expect(seq.dispatchArgv(J1, { expectedSha: SHA, claudeGrant: GRANT })).toContain(`rwt_claude_grant=${GRANT}`);
+    });
+    it('drift guard: the runner\'s pattern is the exact one claudeGrantId() uses', () => {
+        const src = fs.readFileSync(path.join(REPO, 'tests/live/helpers/rwtJourney.ts'), 'utf8');
+        const m = /export function claudeGrantId[\s\S]*?return \/(.+?)\/\.test\(value\)/.exec(src);
+        expect(m && m[1]).toBe(seq.CLAUDE_GRANT_ID.source);
+        expect(seq.CLAUDE_GRANT_ID.flags).toBe('');
     });
 });
 

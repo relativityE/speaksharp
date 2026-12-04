@@ -13,6 +13,7 @@ const seq = require('../regression-sequence.cjs');
 
 const SHA = 'd4e50f40bae176fa3083d9068cd8e362625a060f';
 const NIGHTLY = path.resolve(__dirname, '..');
+const GRANT = '6f1c2b3a-4d5e-4f60-8a7b-9c0d1e2f3a4b'; // a v4 UUID, the live grant contract
 
 /**
  * The fake transport, preloaded into the CLI child with `node --require`: every external call is faked, so nothing real is
@@ -109,7 +110,7 @@ function runCli() {
     const PRELOAD = path.join(scratch, 'fake-live-transport.cjs');
     fs.writeFileSync(PRELOAD, `"use strict";\n(${installFakeTransport.toString()})();\n`);
     const r = spawnSync(process.execPath, ['--require', PRELOAD, path.join(NIGHTLY, 'regression-run.cjs'), 'live', '--sha', SHA,
-        '--work-dir', workDir, '--ack', 'NIGHTLY-J1-J9-LIVE', '--claude-grant', 'grant-cli-1'],
+        '--work-dir', workDir, '--ack', 'NIGHTLY-J1-J9-LIVE', '--claude-grant', GRANT],
     { cwd: NIGHTLY, encoding: 'utf8', timeout: 60_000, env: { PATH: process.env.PATH, FAKE_SHA: SHA, FAKE_TRANSPORT_LOG: logFile, FAKE_NIGHTLY_DIR: NIGHTLY } });
     const calls = fs.readFileSync(logFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
     const verdicts = fs.existsSync(path.join(workDir, 'verdicts.json')) ? JSON.parse(fs.readFileSync(path.join(workDir, 'verdicts.json'), 'utf8')) : null;
@@ -122,7 +123,7 @@ describe('live CLI entry point (fake transport)', () => {
         expect(calls.filter((c) => c.kind === 'UNEXPECTED')).toEqual([]);
         expect(r.stderr).not.toContain('is not a function');
         expect(r.status).toBe(0);
-        const planned = seq.buildPlan({ mode: 'rehearsal', claudeGrant: 'grant-cli-1' }).steps.filter((s) => s.kind === 'dispatch').map((s) => s.id);
+        const planned = seq.buildPlan({ mode: 'rehearsal', claudeGrant: GRANT }).steps.filter((s) => s.kind === 'dispatch').map((s) => s.id);
         expect(verdicts.order).toEqual(planned);
         expect(verdicts.stopped).toBe(null);
         // Reached scoring: a dispatched leg's verdict came from its receipt, not from a stop.
