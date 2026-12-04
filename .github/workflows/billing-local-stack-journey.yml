@@ -26,7 +26,7 @@ on:
         required: true
         type: choice
         default: conversion
-        options: [conversion, renewal_recovery, portal_expiry, failed_checkout, portal_recovery, refund_period_end, restore_access, paid_account_kept, paid_value_loop]
+        options: [conversion, renewal_recovery, portal_expiry, failed_checkout, portal_recovery, refund_period_end, restore_access, paid_account_kept, webhook_redelivery, enrollment_stop, paid_value_loop]
 
 permissions:
   contents: read
@@ -345,7 +345,10 @@ jobs:
           BILLING_SANDBOX_PRICE_ID: ${{ secrets.STRIPE_TEST_PRO_PRICE_ID }}
           BILLING_SANDBOX_RELEASE_SHA: ${{ inputs.commit_sha }}
           JOURNEY: ${{ inputs.journey }}
-          # Collects all seven branches; -g below runs only the dispatched one.
+          # #2051 rollback rehearsal: arms tests/billing/user-journey/localPaymentsSwitch.sh (re-serve the local Edge functions with
+          # PAYMENTS_ENABLED off or on) for enrollment_stop only; every other journey leaves it unarmed and the script refuses.
+          BILLING_PAYMENTS_SWITCH: ${{ inputs.journey == 'enrollment_stop' && 'ISOLATED-TEST-MODE-ONLY' || '' }}
+          # Collects every full-mode branch; -g below runs only the dispatched one.
           BILLING_RUNNER_MODE: full
           PLAYWRIGHT_JSON_OUTPUT_NAME: ${{ runner.temp }}/playwright-report.json
         run: |
