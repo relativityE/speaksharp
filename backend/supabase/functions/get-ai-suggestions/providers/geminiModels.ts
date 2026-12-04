@@ -85,3 +85,13 @@ export async function discoverGeminiReadinessModels(
   } catch { /* Unavailable or incomplete catalog cannot select a model. */ }
   return null;
 }
+
+/**
+ * Auto's other-Gemini hop (coaching fallback plan v2): "the incumbent model if the first wasn't it, else the next in readiness's
+ * last ranking". The ranking is what readiness's own bounded discovery last returned (stored by the service; never a request
+ * input). With no stored ranking there is no third hop: a model this key may not serve is never guessed.
+ */
+export function geminiAlternateModel(selected: string, ranking: readonly string[] = []): string | null {
+  if (selected !== contract.model) return contract.model;
+  return ranking.find((id) => id !== selected && geminiReadinessModel(id) !== null) ?? null;
+}
