@@ -14,7 +14,7 @@ Deno.test('coaching rejects a missing, wrong or unconfirmed app instance before 
       },
       rpc: (name: string, args: unknown) => {
         assert.deepEqual(name, 'check_app_instance');
-        assert.deepEqual(args, { p_instance_id: uuid });
+        assert.deepEqual(args, { p_instance_id: value === uuid ? uuid : null });
         admissionReads++;
         return Promise.resolve({ data: false, error: null });
       },
@@ -28,6 +28,6 @@ Deno.test('coaching rejects a missing, wrong or unconfirmed app instance before 
     assert.deepEqual(reply.status, 409);
     assert.deepEqual((await reply.json()).code, 'app_instance_not_admitted');
     assert.deepEqual(takeReads, 0);
-    assert.deepEqual(admissionReads, value === uuid ? 1 : 0);
+    assert.deepEqual(admissionReads, 1);
   }
 });

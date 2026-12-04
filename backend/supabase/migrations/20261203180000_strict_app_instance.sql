@@ -1,6 +1,38 @@
 -- One admitted app instance per account, independently of the recording lease.
--- Do not apply until the matching client and Edge code are qualified for release.
+-- Install default OFF before deploying the matching client and Edge code.
+-- Activation is a separately authorized, database-operator-only action.
 BEGIN;
+
+CREATE TABLE public.app_instance_rollout (
+    singleton boolean PRIMARY KEY CHECK (singleton),
+    enforced boolean NOT NULL
+);
+INSERT INTO public.app_instance_rollout VALUES (true, false);
+ALTER TABLE public.app_instance_rollout ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.app_instance_rollout FROM PUBLIC, anon, authenticated, service_role;
+
+CREATE FUNCTION public._ss_app_instance_enforced()
+RETURNS boolean LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = '' AS $$
+    SELECT coalesce((SELECT enforced FROM public.app_instance_rollout WHERE singleton), true);
+$$;
+
+-- Share the transition lock with authenticated acquire. This closes the gap between
+-- checking for a running legacy take and preventing a new legacy take from starting.
+CREATE FUNCTION public.set_app_instance_enforcement(p_enforced boolean)
+RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+BEGIN
+    IF p_enforced IS NULL THEN RAISE EXCEPTION 'explicit enforcement state required'; END IF;
+    PERFORM pg_catalog.pg_advisory_xact_lock(80341595, 2055);
+    IF p_enforced AND NOT public._ss_app_instance_enforced() AND EXISTS (
+        SELECT 1 FROM public.active_recording_lease
+        WHERE state = 'recording' AND heartbeat_at > clock_timestamp() - interval '15 seconds'
+    ) THEN
+        RAISE EXCEPTION 'app_instance_rollout_recording_active' USING ERRCODE = '55000';
+    END IF;
+    UPDATE public.app_instance_rollout SET enforced = p_enforced WHERE singleton;
+    IF NOT FOUND THEN RAISE EXCEPTION 'app_instance_rollout_missing'; END IF;
+END;
+$$;
 
 CREATE TABLE public.active_app_instance (
     user_id uuid PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
@@ -32,6 +64,9 @@ BEGIN
         SELECT 1 FROM auth.sessions WHERE id = auth_id AND user_id = owner_id
     ) THEN RETURN false; END IF;
 
+    -- A NULL answer is the explicit compatibility phase, never a lease grant.
+    IF NOT public._ss_app_instance_enforced() THEN RETURN NULL; END IF;
+
     INSERT INTO public.active_app_instance AS active (user_id, auth_session_id, instance_id, deadline)
     VALUES (owner_id, auth_id, p_instance_id, clock_timestamp() + interval '90 seconds')
     ON CONFLICT (user_id) DO UPDATE
@@ -52,6 +87,7 @@ $$;
 CREATE FUNCTION public.renew_app_instance(p_instance_id uuid)
 RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
 BEGIN
+    IF NOT public._ss_app_instance_enforced() THEN RETURN NULL; END IF;
     UPDATE public.active_app_instance AS a SET deadline = clock_timestamp() + interval '90 seconds'
     WHERE a.user_id = auth.uid() AND a.auth_session_id = public._ss_app_auth_session()
       AND a.instance_id = p_instance_id
@@ -98,7 +134,8 @@ $$;
 
 CREATE FUNCTION public.check_app_instance(p_instance_id uuid)
 RETURNS boolean LANGUAGE sql SECURITY DEFINER SET search_path = '' AS $$
-    SELECT public._ss_app_instance_holds(p_instance_id, false);
+    SELECT CASE WHEN public._ss_app_instance_enforced()
+        THEN public._ss_app_instance_holds(p_instance_id, false) ELSE true END;
 $$;
 
 CREATE FUNCTION public._ss_app_instance_request_id()
@@ -114,7 +151,7 @@ $$;
 CREATE FUNCTION public._ss_admitted_app_write()
 RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
 BEGIN
-    IF auth.role() = 'authenticated' AND NOT public._ss_app_instance_holds(
+    IF auth.role() = 'authenticated' AND public._ss_app_instance_enforced() AND NOT public._ss_app_instance_holds(
         public._ss_app_instance_request_id(), true
     ) THEN
         RAISE EXCEPTION 'app_instance_not_admitted' USING ERRCODE = '42501';
@@ -137,6 +174,10 @@ REVOKE ALL ON FUNCTION public._ss_acquire_recording_lease_before_app_instance(uu
 CREATE FUNCTION public.acquire_recording_lease(p_lease_id uuid, p_holder_label text DEFAULT NULL, p_force boolean DEFAULT false)
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
 BEGIN
+    PERFORM pg_catalog.pg_advisory_xact_lock_shared(80341595, 2055);
+    IF NOT public._ss_app_instance_enforced() THEN
+        RETURN public._ss_acquire_recording_lease_before_app_instance(p_lease_id, p_holder_label, p_force);
+    END IF;
     IF NOT public._ss_app_instance_holds(public._ss_app_instance_request_id(), true) THEN
         RETURN jsonb_build_object('acquired', false, 'reason', 'app_instance_not_admitted');
     END IF;
@@ -144,6 +185,8 @@ BEGIN
 END;
 $$;
 
+REVOKE ALL ON FUNCTION public.set_app_instance_enforcement(boolean), public._ss_app_instance_enforced()
+    FROM PUBLIC, anon, authenticated, service_role;
 REVOKE ALL ON FUNCTION public._ss_app_auth_session(), public._ss_app_instance_request_id(),
     public._ss_app_instance_holds(uuid, boolean), public._ss_admitted_app_write()
     FROM PUBLIC, anon, authenticated, service_role;

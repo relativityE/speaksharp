@@ -27,6 +27,21 @@ describe('account-wide app admission', () => {
         await waitFor(() => expect(rpc.mock.calls[2]?.[0]).toBe('close_app_instance'));
     });
 
+    it('keeps the app available when the server explicitly reports compatibility, then requires admission on activation', async () => {
+        vi.useFakeTimers();
+        const rpc = vi.fn().mockResolvedValueOnce({ data: null, error: null })
+            .mockResolvedValueOnce({ data: true, error: null });
+        const report = vi.fn();
+        const lease = ownAppInstance(rpc, 'A', report);
+        try {
+            await vi.advanceTimersByTimeAsync(0);
+            expect(report.mock.lastCall).toEqual(['compatible']);
+            await vi.advanceTimersByTimeAsync(15_000);
+            expect(report.mock.lastCall).toEqual(['active']);
+            expect(rpc.mock.calls.map(([op]) => op)).toEqual(['open_app_instance', 'open_app_instance']);
+        } finally { lease.stop(); }
+    });
+
     it('tolerates a transient interruption and never tries to acquire again from a stale heartbeat', async () => {
         vi.useFakeTimers();
         const rpc = vi.fn().mockResolvedValueOnce({ data: true, error: null })

@@ -88,6 +88,13 @@ export const CLAUDE_PROVIDER_MIGRATION = Object.freeze({
 export const COACHING_CHAIN = Object.freeze([COACHING_READINESS_MIGRATION, COACHING_CHECKS_MIGRATION, FOCUS_PARTIAL_MIGRATION,
     REVIEW_EVIDENCE_MIGRATION, CLAUDE_PROVIDER_MIGRATION]);
 
+export const STRICT_APP_INSTANCE_MIGRATION = Object.freeze({
+    version: '20261203180000',
+    file: '20261203180000_strict_app_instance.sql',
+    sha256: 'f199ce6928e038d895d8faf41e32af426eff900f15590f3bb0603142e5530378',
+    classification: 'staged',
+});
+
 export const EXACT_MIGRATION_ALLOWLIST = Object.freeze([
     Object.freeze({
         version: '20260811143000',
@@ -407,6 +414,7 @@ export const EXACT_MIGRATION_ALLOWLIST = Object.freeze([
     CLAUDE_PROVIDER_MIGRATION,
     ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION,
     ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION,
+    STRICT_APP_INSTANCE_MIGRATION,
     Object.freeze({
         version: '20260812042000',
         file: '20260812042000_trial_activation_stamp_1282.sql',
@@ -486,6 +494,7 @@ export function resolveExactMigrationConfig(env = process.env) {
         const privacyVersions = new Set([ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION.version,
             ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION.version]);
         const inPrivacyRollout = privacyVersions.has(target.version);
+        const inAppInstanceRollout = target === STRICT_APP_INSTANCE_MIGRATION;
         const chainBefore = new Set(COACHING_CHAIN.slice(0, Math.max(chainIndex, 0)).map(({ version }) => version));
         const chainVersions = new Set(COACHING_CHAIN.map(({ version }) => version));
         // Coaching is additive and independent of completion billing. Leave that migration
@@ -501,10 +510,11 @@ export function resolveExactMigrationConfig(env = process.env) {
             requiredAppliedVersions: [
                 APPLIED_WEBHOOK_PREREQUISITE,
                 ...EXACT_MIGRATION_ALLOWLIST.slice(0, targetIndex).map(({ version }) => version)
-                    .filter(version => (!inChain || version !== independentBilling.version)
+                    .filter(version => (!(inChain || inAppInstanceRollout) || version !== independentBilling.version)
                         // Each chain member sits after (and requires) its chain predecessors, matching the T2 ledger order.
-                        && (!chainVersions.has(version) || chainBefore.has(version) || inPrivacyRollout)
-                        && (!privacyVersions.has(version) || inPrivacyRollout)),
+                        && (!chainVersions.has(version) || chainBefore.has(version) || inPrivacyRollout || inAppInstanceRollout)
+                        && (!privacyVersions.has(version) || inPrivacyRollout)
+                        && (version !== STRICT_APP_INSTANCE_MIGRATION.version || target.classification !== 'commercial-activation')),
             ],
             excludedMigrations: uniqueExclusions([
                 ...EXACT_MIGRATION_ALLOWLIST.slice(targetIndex + 1)
@@ -514,9 +524,10 @@ export function resolveExactMigrationConfig(env = process.env) {
                 ...(target.version === RETIREMENT_WITHHELD_BILLING.version ? [ABANDONMENT_WITHHELD_REFUND] : []),
                 ...(inPrivacyRollout ? [ABANDONMENT_WITHHELD_REFUND, ...(target === ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION
                     ? [{ ...ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION, mustRemainPending: true }] : [])] : []),
-                ...(inChain ? [independentBilling, ABANDONMENT_WITHHELD_REFUND, COMPLETION_QUALIFICATION_WITHHELD] : []),
+                ...(inChain || inAppInstanceRollout ? [independentBilling, ABANDONMENT_WITHHELD_REFUND, COMPLETION_QUALIFICATION_WITHHELD] : []),
+                ...(inAppInstanceRollout ? [ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION] : []),
                 ...(target.classification === 'commercial-activation'
-                    ? [...COACHING_CHAIN, ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION, ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION]
+                    ? [...COACHING_CHAIN, ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION, ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION, STRICT_APP_INSTANCE_MIGRATION]
                         .map(({ version, file }) => ({ version, file })) : []),
             ]),
             allowlisted: true,

@@ -778,8 +778,9 @@ export async function handler(
     // Refuse a second instance before reading a take, spending quota or calling a provider.
     const appInstance = req.headers.get('x-speaksharp-app-instance');
     const admittedApp = async () => {
-      if (!appInstance || !DIAGNOSTIC_UUID.test(appInstance)) return false;
-      const { data, error } = await supabaseClient.rpc('check_app_instance', { p_instance_id: appInstance });
+      // The database owns rollout state: null is accepted only during the default-off compatibility phase.
+      const instance = appInstance && DIAGNOSTIC_UUID.test(appInstance) ? appInstance : null;
+      const { data, error } = await supabaseClient.rpc('check_app_instance', { p_instance_id: instance });
       return !error && data === true;
     };
 

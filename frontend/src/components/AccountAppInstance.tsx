@@ -38,7 +38,7 @@ export function AccountAppInstance({ children }: { children: ReactNode }) {
     }, [attempt]);
 
     const status = result?.attempt === attempt ? result.status : 'checking';
-    if (status === 'active') return <>{children}</>;
+    if (status === 'active' || status === 'compatible') return <>{children}</>;
     return (
         <main className="mx-auto max-w-lg px-4 py-24" aria-live="polite" data-testid="app-instance-admission">
             {status === 'checking' && <p>Checking if SpeakSharp is already open…</p>}

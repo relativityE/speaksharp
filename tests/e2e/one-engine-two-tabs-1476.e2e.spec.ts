@@ -1,7 +1,7 @@
 /** Browser regression for strict second-tab refusal and retained recording authority. */
 import type { Page } from '@playwright/test';
 import { test, expect } from './fixtures';
-import { navigateToRoute, programmaticLoginWithRoutes, startRecording, stopRecording, waitForModelReady } from './helpers';
+import { mockLiveTranscript, navigateToRoute, programmaticLoginWithRoutes, startRecording, stopRecording, waitForModelReady } from './helpers';
 
 const SAME_BROWSER_TAB = 'SpeakSharp is already open in another tab. Close that tab before continuing here.';
 const PROGRESS_HELD = 'Finishing up your last session — this will retry automatically. You can start again once it completes.';
@@ -33,12 +33,15 @@ async function pressStart(page: Page) {
 }
 
 test.describe('#1476 one account, one engine — two tabs', () => {
-    test('the second tab is refused before Start and the first keeps recording', async ({ proPage: tabA }) => {
+    test('the second tab is refused before Start and the first finishes and saves', async ({ proPage: tabA }) => {
         test.setTimeout(120_000);
         await optIntoSharedLease(tabA);
         await navigateToRoute(tabA, '/session');
         await startRecording(tabA);
         expect(await engine(tabA)).toEqual(recording);
+        const speech = 'The first device keeps recording and saves exactly this take.';
+        await mockLiveTranscript(tabA, [speech]);
+        await expect(tabA.getByTestId('live-transcript')).toContainText(speech);
 
         const tabB = await tabA.context().newPage();
         await programmaticLoginWithRoutes(tabB, { userType: 'pro', expectOccupiedApp: true });
@@ -47,8 +50,11 @@ test.describe('#1476 one account, one engine — two tabs', () => {
         expect(notRecording(await engine(tabB))).toBe(true);
         expect(await engine(tabA)).toEqual(recording);
 
+        await tabA.waitForTimeout(5_200); // Product minimum-duration save guard.
         await stopRecording(tabA);
         await expect.poll(async () => notRecording(await engine(tabA))).toBe(true);
+        await expect(tabA.locator('html')).toHaveAttribute('data-session-persisted', 'true');
+        await expect(tabA.locator('html')).toHaveAttribute('data-session-persisted-id', /\S+/);
         await tabA.close();
         await tabB.getByRole('button', { name: 'Try again' }).click();
         await expect(tabB.getByText(SAME_BROWSER_TAB)).toHaveCount(0);

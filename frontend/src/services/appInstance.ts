@@ -1,4 +1,4 @@
-export type AppInstanceStatus = 'checking' | 'active' | 'occupied' | 'unavailable';
+export type AppInstanceStatus = 'checking' | 'compatible' | 'active' | 'occupied' | 'unavailable';
 type Operation = 'open_app_instance' | 'renew_app_instance' | 'close_app_instance';
 export type InstanceRpc = (operation: Operation, instance: string) => Promise<{ data: unknown; error: unknown }>;
 
@@ -45,6 +45,7 @@ export function ownAppInstance(
 ): { refresh: () => void; stop: () => void } {
     let disposed = false;
     let held = false;
+    let compatible = false;
     let busy = false;
     let terminal = false;
     let deadline: ReturnType<typeof setTimeout> | undefined;
@@ -68,11 +69,22 @@ export function ownAppInstance(
                 if (!error && data === true) release();
                 return;
             }
+            if (!error && data === null) {
+                if (held) release();
+                forget();
+                held = false;
+                compatible = true;
+                clearTimeout(deadline);
+                deadline = setTimeout(() => finish('unavailable'), LOCAL_DEADLINE_MS);
+                update('compatible');
+                return;
+            }
             if (error || typeof data !== 'boolean') {
-                if (!held) finish('unavailable');
+                if (!held && !compatible) finish('unavailable');
                 return;
             }
             if (!data) { finish('occupied'); return; }
+            compatible = false;
             held = true;
             activeInstance = instance;
             clearTimeout(deadline);
@@ -80,7 +92,7 @@ export function ownAppInstance(
             deadline = setTimeout(() => finish('unavailable'), started + LOCAL_DEADLINE_MS - Date.now());
             update('active');
         } catch {
-            if (!held && !disposed && !terminal) finish('unavailable');
+            if (!held && !compatible && !disposed && !terminal) finish('unavailable');
         } finally {
             busy = false;
         }

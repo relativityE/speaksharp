@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PGlite } from '@electric-sql/pglite';
 
-const migration = readFileSync('backend/supabase/migration-candidates/20261203180000_strict_app_instance.sql', 'utf8');
+const migration = readFileSync('backend/supabase/migrations/20261203180000_strict_app_instance.sql', 'utf8');
 const U = '10000000-0000-4000-8000-000000000001';
 const V = '10000000-0000-4000-8000-000000000002';
 const A = '20000000-0000-4000-8000-000000000001';
@@ -65,6 +65,25 @@ beforeAll(async () => {
 afterAll(async () => { if (db) await db.close(); });
 
 describe('strict app-instance migration, disposable in-memory schema', () => {
+    it('installs default off, lets a legacy take save, and refuses to activate over its live recording', async () => {
+        await identity(U, A);
+        expect(await call('open_app_instance', X)).toBeNull();
+        expect(await call('check_app_instance', null)).toBe(true);
+        await expect(db.query('SELECT public.set_app_instance_enforcement(true)')).rejects.toMatchObject({ code: '42501' });
+        expect(await call('acquire_recording_lease', take)).toEqual({ acquired: true, force: false });
+        await db.query('INSERT INTO public.sessions VALUES ($1,$2,$3)', [take,U,'active']);
+        await expect(ownerSql('SELECT public.set_app_instance_enforcement(true)')).rejects.toMatchObject({ code: '55000' });
+        await identity(U, A);
+        await db.query("UPDATE public.sessions SET status='completed' WHERE id=$1", [take]);
+        expect((await db.query('SELECT status FROM public.sessions WHERE id=$1', [take])).rows[0].status).toBe('completed');
+        await ownerSql("DELETE FROM public.sessions");
+        await ownerSql("DELETE FROM public.active_recording_lease");
+        await ownerSql('SELECT public.set_app_instance_enforcement(true)');
+        await identity(U, A);
+        expect(await call('check_app_instance', null)).toBe(false);
+        expect(await call('acquire_recording_lease', take)).toEqual({ acquired: false, reason: 'app_instance_not_admitted' });
+    });
+
     it('keeps the first recording and exact save intact while refusing every second-instance attempt', async () => {
         await identity(U, A, X);
         expect(await call('open_app_instance', X)).toBe(true);
