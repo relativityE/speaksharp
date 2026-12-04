@@ -93,7 +93,7 @@ export const PrivacyPage = () => (
       },
       {
         heading: 'Service Providers',
-        body: 'SpeakSharp uses providers such as Supabase, Stripe, PostHog, Sentry, and Google Gemini for authentication and data storage, billing infrastructure, analytics, monitoring, and AI coaching. Speech audio is never sent to any of them. Saved transcripts are stored with Supabase. AI coaching sends a saved session’s transcript (up to 8,000 characters), its speaking measurements, and, for Focus Points, its topic, points and results to Google Gemini to write your review. Coaching currently starts automatically after a session is saved.',
+        body: 'SpeakSharp uses providers such as Supabase, Stripe, PostHog, Sentry, Gemini, and Claude for authentication and data storage, billing infrastructure, analytics, monitoring, and AI coaching. Speech audio is never sent to any of them. Saved transcripts are stored with Supabase. If you enable AI coaching, SpeakSharp sends up to 8,000 characters of your saved session’s transcript and your speaking measurements to Gemini or Claude to generate your review. For Focus Points sessions, this also includes your topic, points, and results. Your speech audio is never sent to either service.',
       },
       {
         heading: 'Control',

@@ -1,7 +1,7 @@
 **Status:** Authoritative for the bounded current work routing below; wider canonical reconciliation remains open under #1318.
 **Owner:** Product Owner (relativityE)
 **Last Reviewed:** 2026-10-28 — bounded source/component currency correction; independent review and qualification remain required.
-**Last Verified:** 2026-12-03. Served frontend `daa2af5b` (frontend-only release [47197752708](https://github.com/relativityE/speaksharp/actions/runs/47197752708)), Edge `b1b6dca5`; source main is `3184cd75` ([#2054](https://github.com/relativityE/speaksharp/pull/2054) merged after that release; `3184cd75` is not yet released). Deployment is not launch acceptance.
+**Last Verified:** 2026-12-04. Source main `bb2ddd3b`; served frontend `d4e50f40` (frontend-only [47231694717](https://github.com/relativityE/speaksharp/actions/runs/47231694717)); verified Edge `d6b4efe8` ([47386901157](https://github.com/relativityE/speaksharp/actions/runs/47386901157)). Coaching fallback is OFF. Deployment is not launch acceptance.
 **Applies To:** RWT/Alpha, MVP/Beta sequencing and explicitly deferred SpeakSharp work.
 **Class:** Open gap / risk.
 **Authority:** The source for Now / Next / Later / Declined work and implementation order.
@@ -35,7 +35,7 @@ restate them.
 ## Receiving and acceptance ownership
 
 The [5 November source reconciliation](./RELEASE_STATUS.md#5-november-2026-source-reconciliation-and-r10-hold)
-is the dated source-currency receipt for the earlier baseline `8f9f9451` (current source baseline `3184cd75`; scope and history are in RELEASE_STATUS). It preserves the open
+is the dated source-currency receipt for the earlier baseline `8f9f9451` (current source baseline `bb2ddd3b`; scope and history are in RELEASE_STATUS). It preserves the open
 acceptance obligations below. Historical queue assignments do not restart writers;
 current file handoffs remain in the owning issue/PR thread.
 
@@ -76,11 +76,11 @@ dated source/release receipt and does not independently verify GitHub or Product
 Routing here grants no deployment, activation or acceptance authority.
 
 <!-- CURRENCY-BLOCK
-# 2026-12-03: source main 3184cd75 (#2054 after the release); frontend-only release 47197752708 serves daa2af5b;
-# Edge unchanged at b1b6dca5 (46889676415).
-baseline: 3184cd7527c1c655a0f1019704b1977848760e78
-deployed-release: daa2af5bcba96c09d6867b7b7a92b3cc66368477
-verified-on: 2026-12-03
+# 2026-12-04: source main bb2ddd3b; served frontend d4e50f40 (47231694717); verified Edge d6b4efe8 (47386901157).
+# Coaching fallback OFF; 0/9 current release-bound journeys. Historical 24/24 credit is unchanged.
+baseline: bb2ddd3ba9ce2b9c09f206a0cb0d53c49c273477
+deployed-release: d4e50f40bae176fa3083d9068cd8e362625a060f
+verified-on: 2026-12-04
 release-blocker: production-journey-recovery
 retention-campaign: off-critical-path
 task-1304-1: merged
