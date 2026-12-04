@@ -22,7 +22,10 @@ export interface ReadbackCatalog { providerFor: (model: string, bootstrap: boole
 export async function activeCoachingModelReadback(client: () => SupabaseClient, enabled: boolean, signal: AbortSignal,
   catalog: ReadbackCatalog = { providerFor, modelFor: (id) => servingSelectionFor(String(id)) },
   // The ordinary default the handler serves (the selection line); the handler passes its own so tests can inject it.
-  configured: () => string = configuredModel) {
+  configured: () => string = configuredModel,
+  // Coaching fallback (PO 2026-12-04): Auto's state — mode, Claude model, cap use and any override. Passed ONLY while the kill
+  // switch is on, so with it off the readback (and the admin-check wire golden) is exactly as before.
+  fallback?: () => Promise<Record<string, unknown>>) {
   // `provider`/`model` = what SERVES the next request (the live selection the handler reads). `observed` = the last response
   // bound to THIS selection revision (a verified check of this model), else null: a late or cached answer from a previous
   // selection never makes the new one look observed.
@@ -34,7 +37,8 @@ export async function activeCoachingModelReadback(client: () => SupabaseClient, 
   const syntheticRunPin = pin.kind === 'none' ? null
     : pinned ? { provider: pinned.providerId, model: pinned.model } : 'unavailable' as const;
   const state = await liveReadback(client, enabled, signal, catalog, bootstrap);
-  return state ? { ...state, syntheticRunPin } : state;
+  if (!state) return state;
+  return fallback ? { ...state, syntheticRunPin, fallback: await fallback() } : { ...state, syntheticRunPin };
 }
 
 // The configured ordinary-traffic model (the one selection line), not the incumbent contract literal (turn-key, PO 2026-12-01).

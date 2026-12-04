@@ -3,8 +3,11 @@ const assertEquals = (a: unknown, b: unknown) => assert.deepEqual(a, b);
 import contract from './contract.json' with { type: 'json' };
 import { activeCoachingModelReadback, type ReadbackCatalog } from './modelReadback.ts';
 import selectionLine from './coaching-selection.json' with { type: 'json' };
-/** The configured model, parsed from the one selection line (independent of the registry the readback resolves through). */
-const CONFIGURED_MODEL = String(selectionLine.selection).split(':')[1];
+/**
+ * The configured model, parsed from the one selection line (independent of the registry the readback resolves through). `auto`
+ * serves Auto's default Gemini, the incumbent contract model (coaching fallback plan v2); a named pair serves that pair's model.
+ */
+const CONFIGURED_MODEL = selectionLine.selection === 'auto' ? contract.model : String(selectionLine.selection).split(':')[1];
 
 /**
  * PR 2 (PO 2026-11-29): Ops Health reads WHAT SERVES the next request — provider and model — from the same live selection

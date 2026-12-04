@@ -1,6 +1,7 @@
 import { assert, assertEquals } from 'https://deno.land/std@0.224.0/assert/mod.ts';
-import { APPROVED_ORDINARY_SELECTIONS, CONFIGURED_SELECTION_ID, resolveApprovedSelection } from './approvedSelections.ts';
-import { configuredSelectionIsIncumbent, defaultServingSelection, PROVIDERS } from './registry.ts';
+import { APPROVED_ORDINARY_SELECTIONS, CONFIGURED_SELECTION_ID, configuredServingPair } from './approvedSelections.ts';
+import { PROVIDER_CATALOG } from './catalog.ts';
+import { defaultServingSelection, PROVIDERS } from './registry.ts';
 
 /**
  * Turn-key coaching (PO directive 2026-12-01): the ONE `selection` line in coaching-selection.json decides which qualified
@@ -26,7 +27,8 @@ async function routeOnce(): Promise<{ seen: Seen[]; providerId: string; model: s
 }
 
 Deno.test('turn-key: one offline request goes to exactly the configured, qualified provider/model', async () => {
-  const expected = resolveApprovedSelection(CONFIGURED_SELECTION_ID);
+  // `auto` serves Auto's default Gemini (the incumbent); a named pair serves exactly that pair (coaching fallback plan v2).
+  const expected = configuredServingPair(CONFIGURED_SELECTION_ID);
   assert(expected, 'the configured selection must be in the qualification record');
   const r = await routeOnce();
   console.log(JSON.stringify({ configured: CONFIGURED_SELECTION_ID, provider: r.providerId, model: r.model, url: r.seen[0]?.url, observedVersions: r.observed ?? null }));
@@ -36,7 +38,7 @@ Deno.test('turn-key: one offline request goes to exactly the configured, qualifi
   // The adapter is the shipped one for that provider (no new integration in an adoption).
   assertEquals(PROVIDERS[expected.provider]?.id, expected.provider);
   // An adopted (non-incumbent) model must report itself; the incumbent keeps the pre-turn-key behaviour.
-  if (configuredSelectionIsIncumbent()) assertEquals(r.observed, undefined);
+  if (expected.model === PROVIDER_CATALOG.find((d) => d.id === expected.provider)?.model) assertEquals(r.observed, undefined);
   else assertEquals(r.observed, [expected.model]);
 });
 
@@ -46,6 +48,8 @@ Deno.test('turn-key NEGATIVE: unknown, unqualified and malformed selections refu
   assertEquals(defaultServingSelection('anthropic_claude:claude-haiku-5-5'), null);
   assertEquals(defaultServingSelection(''), null);
   assertEquals(defaultServingSelection(42), null);
+  // `auto` is a mode, not a pair: with no valid `auto` block it refuses too (an invalid Auto plan fails closed).
+  assertEquals(defaultServingSelection('auto', APPROVED_ORDINARY_SELECTIONS, null), null);
   // A qualified pair whose provider no shipped adapter serves also refuses.
   assertEquals(defaultServingSelection('nope:m', { 'nope:m': { provider: 'nope', model: 'm' } }), null);
 });
