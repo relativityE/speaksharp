@@ -6,10 +6,10 @@
 // The shipped #1863 server (20261114170000_payment_wall_product_access_1863.sql) closes access AT the expiry instant for
 // every product RPC, the save included, so today that take is refused. This file records both sides on the real migration
 // chain, offline (PGlite):
-// - the expected behaviour as `it.fails`: it fails on the shipped server, which keeps this file green while the gap is
-//   open, and turns red the day the server admits the in-session save, so the marker must then be removed. This is the
-//   J1.e blocker, linked to #1900 (product access inside the persistence transaction);
-// - today's refusal, as a plain baseline;
+// - today's refusal, as a plain baseline. This is the J1.e blocker, linked to #1900 (product access inside the
+//   persistence transaction). It turns red the day the server admits the in-session save; replace it then with the
+//   expected assertion (the save succeeds and stores exactly one session). No `it.fails`: the exact-head quality
+//   evidence qualifier refuses expected-failure tasks;
 // - a baseline only: after expiry a new start is refused. It is NOT proof of the approved fresh-sign-in behaviour,
 //   which needs a test that actually signs out and back in (Sam, 12-04).
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -63,15 +63,6 @@ describe('J1.e: a take that crosses the trial expiry (blocker linked to #1900)',
             [JSON.stringify({ title: 'synthetic J1.e take', duration: 42, total_words: 0, lease_id: lease })])).rows[0].r);
         return { uid, startedInTrial, admitted, before, saved, after: await sessions(uid) };
     }
-
-    it.fails('EXPECTED (PO: expiry at the next sign-in): the take started in trial finishes and saves after crossing expiry', async () => {
-        const t = await takeAcrossExpiry();
-        expect(t.startedInTrial).toMatchObject({ can_start: true });
-        expect(t.admitted).toMatchObject({ acquired: true });
-        expect(t.saved.error ?? null).toBeNull();
-        expect(t.saved.new_session).toBeTruthy();
-        expect(t.after).toBe(t.before + 1);
-    });
 
     it('BASELINE (shipped #1863): the same save is refused at the expiry instant and stores nothing (the J1.e blocker)', async () => {
         const t = await takeAcrossExpiry();
