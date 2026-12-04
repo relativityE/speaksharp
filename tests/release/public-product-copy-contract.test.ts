@@ -82,15 +82,16 @@ describe('Private-only public product copy contract (#1254)', () => {
   });
 
   // Privacy copy must match the code: audio is transcribed on-device and never uploaded, but a saved transcript is
-  // stored in the user's account (Supabase) and AI coaching sends it to Google Gemini (get-ai-suggestions,
+  // stored in the user's account (Supabase) and AI coaching sends it to Gemini, or Claude as the #2059 fallback (get-ai-suggestions,
   // MAX_TRANSCRIPT_CHARS = 8000), automatically after a take is saved. Akin 2026-11-11: product copy says "an AI
   // service" so it survives a provider change; the Privacy Policy's Service Providers section names the provider.
   it('states where a saved transcript goes instead of implying it never leaves the device', () => {
     expect(surfaces.legal).toContain('The audio is never uploaded or saved.');
     expect(surfaces.legal).toContain('its transcript text, measurements, and coaching results are stored with the session in your account');
-    expect(surfaces.legal).toContain('to Google Gemini to write your review');
+    expect(surfaces.legal).toContain('to Gemini or Claude to generate your review');
     expect(surfaces.legal).toContain('up to 8,000 characters');
-    expect(surfaces.legal).toContain('Coaching currently starts automatically after a session is saved.');
+    expect(surfaces.legal).toContain('For Focus Points sessions, this also includes your topic, points, and results.');
+    expect(surfaces.legal).toContain('Your speech audio is never sent to either service.');
     expect(surfaces.faq).toContain('sent to an AI service to write your review');
     const landingPrivate = read('frontend/src/components/landing/PrivateRepeatSection.tsx');
     expect(landingPrivate).toContain('Saved transcripts are stored in your account and sent to an AI service for coaching.');
