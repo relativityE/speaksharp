@@ -56,6 +56,10 @@ export const SQL_CONTRACTS=Object.freeze([
   // in PGlite over the actual receipt migration. No live database is involved.
   Object.freeze({consumer:'tests/db/claude-provider.test.ts',
     files:Object.freeze(['backend/supabase/migrations/20261129230000_claude_provider.sql'])}),
+  // PO 2026-12-04 coaching fallback: the override, ranking, monthly cap and spend ledger migration executes in PGlite with the real
+  // chain's default privileges mirrored; native contention for the cap runs in coaching-fallback-realpg. No live database is involved.
+  Object.freeze({consumer:'tests/db/coaching-fallback.test.ts',
+    files:Object.freeze(['backend/supabase/migrations/20261204120000_coaching_fallback.sql'])}),
   // Focus Points partial coverage: the integration suite executes the exact migration over the full PGlite chain, proves the
   // finalize behavior (and its negative cases) as the owning user, and writes its witness. No live database is involved.
   Object.freeze({consumer:'tests/db/objective-evidence-partial-coverage.integration.test.ts',
@@ -644,12 +648,21 @@ export const COACHING_SELECTION_FILE='backend/supabase/functions/get-ai-suggesti
 const INCUMBENT_COACHING_SELECTIONS=Object.freeze({
   '4be7fe6a9bae98d0b42fe95f09e599b4fc1f6600ea1608275da0ccb49668ae31':'google_gemini:gemini-3.6-flash',
 });
-/** The approved pair for these exact selection-file bytes, or null (unapproved bytes, malformed file, or a pair mismatch). */
+/**
+ * The approved pair for these exact selection-file bytes, or null (unapproved bytes, malformed file, or a pair mismatch).
+ * A string entry is a Fixed line: the file must name exactly that pair. An Auto entry (coaching fallback, PO 2026-12-04) is
+ * `{selection:'auto', serving, claude}`: the file must be `auto` naming exactly that Claude hop, and the id returned is the Gemini
+ * pair Auto serves by default, so every release-evidence reader keeps binding to the model ordinary traffic is served by.
+ */
 export function matchApprovedSelection(bytes,selections) {
-  const sha256=hash(bytes),pair=Object.hasOwn(selections,sha256)?selections[sha256]:null;
-  if(typeof pair!=='string')return null;
+  const sha256=hash(bytes),entry=Object.hasOwn(selections,sha256)?selections[sha256]:null;
+  if(typeof entry!=='string'&&!(entry&&typeof entry==='object'))return null;
   let parsed;try{parsed=JSON.parse(bytes.toString('utf8'));}catch{return null;}
-  return parsed&&typeof parsed==='object'&&parsed.selection===pair?{id:pair,sha256}:null;
+  if(!parsed||typeof parsed!=='object')return null;
+  if(typeof entry==='string')return parsed.selection===entry?{id:entry,sha256}:null;
+  if(entry.selection!=='auto'||typeof entry.serving!=='string'||typeof entry.claude!=='string')return null;
+  return parsed.selection==='auto'&&parsed.auto&&typeof parsed.auto==='object'&&parsed.auto.claude===entry.claude
+    ?{id:entry.serving,sha256,mode:'auto',fallback:entry.claude}:null;
 }
 const coachingTurnkeyProfiles=coachingClaudeProfiles.map(item=>({id:item.id,selections:INCUMBENT_COACHING_SELECTIONS,files:{...item.files,
     'backend/supabase/functions/get-ai-suggestions/index.ts':'8581901b233eee0a2ce8f8008047c7401bc08d052216f3e454e5d5f846fa1e29',
@@ -657,6 +670,33 @@ const coachingTurnkeyProfiles=coachingClaudeProfiles.map(item=>({id:item.id,sele
     [coachingTest]:'5ccfd93bbe9843f6cd116100105679e6b1fd470bf4009802081006e6627a1259',
     'backend/supabase/functions/get-ai-suggestions/providers/registry.ts':'1c04c46950ac91069ab1f12feb8760f94595c18472114b067a6c45bc860f6f32',
     'backend/supabase/functions/get-ai-suggestions/providers/approvedSelections.ts':'32226a9cb05a724d49c4af322081a7018d918224d68b5f2d94fdab1975ce496a',
+}}));
+// PO 2026-12-04 coaching fallback (plan v2, Auto mode only): the reviewed Auto line (Claude Sonnet 5.5 second, $5 monthly cap,
+// 10-minute override) and the one-line revert to Fixed on the incumbent. Auto serves the incumbent Gemini by default (readiness
+// picks exactly as the incumbent line did); the kill switch (COACHING_FALLBACK_ENABLED) is off unless separately approved.
+// Changing the Claude model, order, cap or override length is a reviewed one-line edit that adds its digest here.
+const FALLBACK_COACHING_SELECTIONS=Object.freeze({
+  'c6eaa8e8a999a936ec93b5eda7194e1a3451e84a9fa5f6572074c107f7794e96':Object.freeze({selection:'auto',
+    serving:'google_gemini:gemini-3.6-flash',claude:'anthropic_claude:claude-sonnet-5-5'}),
+  '6ad8bd2f9fe7b6ec4f328dc9e4dd3b3866703f28bac51ad3f34d27148d128620':'google_gemini:gemini-3.6-flash',
+});
+// The handler (per-request Auto fallback, override, cap reservation), its test, the readback, the spend guard (monthly cap), the
+// selection record (Auto plan), the Gemini catalog, the registry and the adapter contract doc change; the closure is the same
+// files. Native permissions unchanged (GEMINI_API_KEY only; the test injects the Anthropic key through the secret reader).
+// Sam on #2059 (second review): the consent reader takes Auto's deadline and the readiness check probes the Gemini a Claude
+// override waits for, so both are pinned here too; nothing else in the closure moves.
+const coachingFallbackProfiles=coachingTurnkeyProfiles.map(item=>({id:item.id,selections:FALLBACK_COACHING_SELECTIONS,files:{...item.files,
+    'backend/supabase/functions/get-ai-suggestions/index.ts':'fc7e1cec5acd2aaf566c28f2d392cf55fae1a20c0a894358f29c6d2f81b08e2a',
+    [coachingTest]:'856a3485935bc289ef5100ed43db2cfa065dedb45cd9a1536e7987ef03c852fa',
+    'backend/supabase/functions/get-ai-suggestions/modelReadiness.ts':'70b4d92adcc91bfe8422c3d326002977aa98431d022f7bf6e7fd5a06884127e1',
+    'backend/supabase/functions/get-ai-suggestions/practicePrivacy.ts':'c00046d9e99d6e4b1250020b1b3cedf96ebef0f89c18dcc1fcfda216b3995710',
+    'backend/supabase/functions/get-ai-suggestions/modelReadback.ts':'c157971a18df36ebfa37df1e42c6a3fbfa25221fd043fea1b6f79fe8436b5b54',
+    'backend/supabase/functions/get-ai-suggestions/modelReadinessStore.ts':'a53c26590a217a77cce4f200bd705ffe71cb03970231992cbad111a8a11fafd1',
+    'backend/supabase/functions/get-ai-suggestions/providerSpend.ts':'a88c4d2e8214aa1abb8eb66edca0a700eb474677079cec4aa4adb893141fb3a7',
+    'backend/supabase/functions/get-ai-suggestions/providers/approvedSelections.ts':'1c8d74ea7d26471cfc750786d94f7479dacc2657caeb792d08c67921a455f855',
+    'backend/supabase/functions/get-ai-suggestions/providers/geminiModels.ts':'1a002ecc3cfdc6ef4347c8edff938bc75b7529a84e92bec686c43c43323b630e',
+    'backend/supabase/functions/get-ai-suggestions/providers/registry.ts':'35d33b5b7cba1db9037023c62172857a51484e7401aea9ea3ea4d15dbaa0f596',
+    'backend/supabase/functions/get-ai-suggestions/providers/types.ts':'7f181f81d89a291fbf800d4cc66243fe416ba700d555a8047bef097ff148a287',
 }}));
 export function nativeDenoPolicy(file) {
   const billing=isBillingDenoTest(file);
@@ -666,7 +706,7 @@ export function nativeDenoPolicy(file) {
     write:'denied',run:'denied',prompt:'denied',warmupEnvironment:'denied',
     ...(billing?{profile:BILLING_DENO_PROFILE.id,config:BILLING_DENO_PROFILE.config,lock:BILLING_DENO_PROFILE.lock}:{})};
 }
-const ALL_COACHING_PROFILES=()=>[...coachingProfiles,...coachingEfficacyProfiles,...coachingBackoffProfiles,...coachingNeverBlocksProfiles,...coachingTimeoutFallbackProfiles,...coachingFocusOmissionGuardProfiles,...coachingOneRequestProofProfiles,...coachingRecheckProfiles,...coachingAdapterProfiles,...coachingEvidenceProfiles,...coachingClaudeProfiles,...coachingTurnkeyProfiles];
+const ALL_COACHING_PROFILES=()=>[...coachingProfiles,...coachingEfficacyProfiles,...coachingBackoffProfiles,...coachingNeverBlocksProfiles,...coachingTimeoutFallbackProfiles,...coachingFocusOmissionGuardProfiles,...coachingOneRequestProofProfiles,...coachingRecheckProfiles,...coachingAdapterProfiles,...coachingEvidenceProfiles,...coachingClaudeProfiles,...coachingTurnkeyProfiles,...coachingFallbackProfiles];
 /**
  * The trusted qualification registry for the coaching selection line: the pair these exact selection-file bytes were
  * approved for at qualification, or null. Release-evidence checkers bind their expected model to this (turn-key).

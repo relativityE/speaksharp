@@ -24,8 +24,10 @@ export interface ProviderAttemptResult {
   /** A readable 2xx answer: the candidate text (unvalidated — the handler classifies it), the safe model id, closed codes. */
   answer: { text: unknown; modelVersion: string | null; codes: ProviderAnswerCodes } | null;
   /**
-   * The adapter knows no retry can succeed (Claude: a spend-cap 429), so the handler stops NOW — no further charged attempt and no
-   * other provider. Absent for every other result: the handler's own retry rules apply unchanged.
+   * The adapter knows no retry can succeed (Claude: a spend-cap 429), so the handler stops NOW: no further charged attempt of this
+   * provider. Outside Auto that also means no other provider. In Auto (coaching fallback, PO 2026-12-04) it is a Claude failure like
+   * any other: Claude is never re-asked and the request moves on to the free other Gemini if the budget allows. Absent for every
+   * other result: the handler's own retry rules apply unchanged.
    */
   stopRetrying?: true;
   /** A metered provider's server-side evidence for this attempt: closed cause and the reported usage (null when unknown). */
