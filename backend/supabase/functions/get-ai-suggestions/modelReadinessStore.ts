@@ -96,8 +96,9 @@ export type RecheckOutcome = 'requested' | 'not_needed' | 'unavailable';
  *   - only after a SUCCESSFUL last check (`healthy` / `promoted`): during a sustained outage the recovery check itself ends
  *     unavailable/inconclusive, which stops further recoveries until a normal check succeeds again.
  * A project-wide provider wait (`provider_check_after`) is never touched, and the check still runs through the single claimed
- * lease, whose claim reserves the window again. Bounded (700 ms); never throws; never changes the serving decision.
+ * lease, whose claim reserves the window again. Bounded (READINESS_RECHECK_MS); never throws; never changes the serving decision.
  */
+export const READINESS_RECHECK_MS = 700;
 export async function requestReadinessRecheck(client: SupabaseClient, failed: { model: string; revision: number }, signal: AbortSignal, now: () => number = Date.now): Promise<RecheckOutcome> {
   try {
     const at = now();
@@ -112,7 +113,7 @@ export async function requestReadinessRecheck(client: SupabaseClient, failed: { 
       .in('last_check_outcome', ['healthy', 'promoted'])
       .is('probe_deadline', null)
       .select('single')
-      .abortSignal(AbortSignal.any([signal, AbortSignal.timeout(700)]));
+      .abortSignal(AbortSignal.any([signal, AbortSignal.timeout(READINESS_RECHECK_MS)]));
     if (error) return 'unavailable';
     return Array.isArray(data) && data.length === 1 ? 'requested' : 'not_needed';
   } catch {

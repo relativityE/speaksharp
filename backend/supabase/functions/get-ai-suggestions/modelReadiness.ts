@@ -38,7 +38,14 @@ export async function runMicStartReadiness(
     modelFor: (id: string) => ReadinessModel | null;
     discover: (signal: AbortSignal) => Promise<readonly ReadinessModel[] | null>;
     probe: Probe; now: () => number; callerSignal?: AbortSignal;
-    candidateTimeout?: (ms: number) => AbortSignal },
+    candidateTimeout?: (ms: number) => AbortSignal;
+    /**
+     * Coaching fallback (Sam on #2059, second review): the Gemini a live Claude override is waiting for, read once the claim is
+     * granted. When another model is leased it is probed FIRST: only its own pass switches the selection back to it (and may end
+     * that override); its failure leaves the leased check exactly as below. Absent or null (switch off, no override, or the
+     * override waits for the leased model itself): the check is exactly as before.
+     */
+    recoverTo?: () => ReadinessModel | null },
 ): Promise<CheckResult> {
   if (input.recordingConfirmed !== true || input.coachingSelected !== true) return 'not_requested';
   const { store, modelFor, discover, probe, now, callerSignal, candidateTimeout = AbortSignal.timeout } = options;
@@ -46,6 +53,8 @@ export async function runMicStartReadiness(
   if (claim.kind !== 'claimed') return 'shared';
   const { lease } = claim;
   const active = modelFor(lease.state.model);
+  const recoverCandidate = options.recoverTo?.() ?? null;
+  const recover = active && recoverCandidate && recoverCandidate.id !== active.id ? recoverCandidate : null;
   // undefined is SQL NULL: uncertainty must not clear the last verified state.
   let verified: boolean | undefined;
   let blocked = false;
@@ -89,7 +98,13 @@ export async function runMicStartReadiness(
   let accepted = false;
   let outcome: CheckOutcome = 'inconclusive';
   try {
-    if (active) {
+    // Its pass is a promotion like any other (verified, one transaction with the release); anything else proves nothing about
+    // the leased model, which is then checked as before.
+    if (recover && await check(recover) === 'valid') {
+      verified = true;
+      promoteTo = recover.id;
+    }
+    if (active && !promoteTo) {
       const status = await check(active);
       if (status === 'valid') verified = true;
       else if (status === 'blocked') blocked = true;
@@ -101,7 +116,8 @@ export async function runMicStartReadiness(
         const candidates = signal ? await discover(signal).catch(() => null) : null;
         if (!candidates || !signal || signal.aborted || !canContinue()) blocked = true;
         else {
-          const seen = new Set([active.id]);
+          // A model to recover was already probed in this check: discovery does not probe it again.
+          const seen = new Set(recover ? [active.id, recover.id] : [active.id]);
           for (const candidate of candidates) {
             if (seen.size > MAX_FALLBACKS) break;
             if (!canContinue()) { blocked = true; break; }

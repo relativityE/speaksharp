@@ -1,9 +1,19 @@
 {
   "$comment": [
-    "THE SOLE SELECTOR for ordinary-traffic coaching (turn-key, PO directive 2026-12-01): one stable '<provider>:<model>' id.",
-    "Adopting a qualified pair is a one-line change here plus the normal Edge release; reverting the line rolls back.",
-    "Only pairs registered in providers/approvedSelections.ts (the separate qualification step) resolve; anything else",
-    "fails closed. Synthetic Claude runs keep their separately scoped database pin."
+    "THE SOLE SELECTOR for ordinary-traffic coaching (turn-key, PO directive 2026-12-01). Three modes, one line each:",
+    "  \"auto\": readiness picks the Gemini model; with COACHING_FALLBACK_ENABLED on, only a Gemini 429, 503 or its own attempt",
+    "  timeout moves to Claude within the same request (selected Gemini, then Claude within the monthly cap for exactly 15 s, then",
+    "  another Gemini); any other Gemini failure may move only to the other Gemini. Kill switch off: exactly as before.",
+    "  \"<provider>:<model>\": Fixed. That qualified pair serves every request and never moves (adoption is this one line).",
+    "Only pairs registered in providers/approvedSelections.ts resolve; anything else fails closed. Each `auto` value is one line:",
+    "the Claude model, the order, the monthly Claude cap in USD (resets on the 1st, UTC) and the override length (at most 10 min).",
+    "Synthetic Claude runs keep their separately scoped database pin, which beats every mode."
   ],
-  "selection": "google_gemini:gemini-3.6-flash"
+  "selection": "auto",
+  "auto": {
+    "claude": "anthropic_claude:claude-sonnet-5-5",
+    "order": ["selected_gemini", "claude", "other_gemini"],
+    "claudeMonthlyCapUsd": 5,
+    "overrideMinutes": 10
+  }
 }

@@ -18,7 +18,7 @@ try {
     env: { ...process.env, PGOPTIONS: `${process.env.PGOPTIONS || ''} -c default_transaction_read_only=on` },
   }).trim().split('\n');
   if (mode === 'verify' && ['release', 'edge-release', 'account-closure-release', 'coaching-checks-release', 'focus-partial-release',
-    'review-evidence-release', 'claude-provider-release'].includes(version)) {
+    'review-evidence-release', 'claude-provider-release', 'coaching-fallback-release'].includes(version)) {
     const candidate = read(`BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; ${t2ReleaseLedgerQuery()} COMMIT;`);
     if (candidate.length !== 1) throw new Error('incomplete T2 release ledger');
     const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -36,6 +36,9 @@ try {
     }
     if (version === 'claude-provider-release' && !contract.claudeProvider) {
       throw new Error('T2 Claude provider migration must be installed for this verification');
+    }
+    if (version === 'coaching-fallback-release' && !contract.coachingFallback) {
+      throw new Error('T2 coaching fallback migration must be installed for this verification');
     }
     // The account-closure-only route (deletion rollout step 5) is admitted ONLY on the post-129 ledger, whose snapshot
     // also proves the settlement function exact and completion OFF and unbound. Any other ledger fails closed here.

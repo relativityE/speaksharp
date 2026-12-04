@@ -482,14 +482,25 @@ test('turn-key coaching selection: the one-line file must match a digest approve
     f.write(COACHING_SELECTION_FILE,original);
   };
   try {
-    // The receipt records the selected pair and the approved digest it matched.
+    // The receipt records the selected pair and the approved digest it matched. Coaching fallback (PO 2026-12-04): the line is
+    // Auto, so the pair is the Gemini Auto serves by default (the incumbent), with the mode and the approved Claude hop.
     const admitted=validateSyntheticSource(f.dir,entry);
-    assert.deepEqual(admitted.selection,{id:JSON.parse(original.toString('utf8')).selection,sha256:hash(original)});
+    assert.equal(JSON.parse(original.toString('utf8')).selection,'auto');
+    assert.deepEqual(admitted.selection,{id:'google_gemini:gemini-3.6-flash',sha256:hash(original),mode:'auto',
+      fallback:'anthropic_claude:claude-sonnet-5-5'});
     assert.equal(admitted.files[COACHING_SELECTION_FILE],hash(original));
     refuse(Buffer.from(JSON.stringify(JSON.parse(original.toString('utf8')))),'approved pair, unapproved bytes');
     refuse(Buffer.from('{"selection": '),'malformed selection file');
     refuse(line('google_gemini:gemini-0-never-qualified'),'one-line edit to a pair with no approved digest');
     refuse(line('anthropic_claude:claude-sonnet-5-5'),'Claude stays synthetic-pin only');
+    // An Auto line with another Claude hop or cap is a new reviewed digest, never admitted by these bytes' approval.
+    refuse(Buffer.from(original.toString('utf8').replace('"claude": "anthropic_claude:claude-sonnet-5-5"','"claude": "anthropic_claude:claude-haiku-5-5"')),'other Claude hop');
+    refuse(Buffer.from(original.toString('utf8').replace('"claudeMonthlyCapUsd": 5','"claudeMonthlyCapUsd": 50')),'other monthly cap');
+    // The one-line revert to Fixed on the incumbent is approved: the same pair, no mode.
+    const fixed=line('google_gemini:gemini-3.6-flash');
+    f.write(COACHING_SELECTION_FILE,fixed);
+    assert.deepEqual(validateSyntheticSource(f.dir,entry).selection,{id:'google_gemini:gemini-3.6-flash',sha256:hash(fixed)});
+    f.write(COACHING_SELECTION_FILE,original);
     assert.equal(validateSyntheticSource(f.dir,entry).id,'coaching-focus-omission-guard');
   }finally{f.clean();}
 });
@@ -501,6 +512,18 @@ test('an approved selection digest admits exactly its own pair: no reuse for ano
   assert.equal(matchApprovedSelection(bytes,Object.create({[digest]:'google_gemini:a'})),null);
   const malformed=Buffer.from('{"selection": ');
   assert.equal(matchApprovedSelection(malformed,{[hash(malformed)]:'google_gemini:a'}),null);
+});
+test('an approved Auto digest admits only an Auto line naming its exact Claude hop, and returns the Gemini it serves',()=>{
+  const auto=Buffer.from('{"selection": "auto", "auto": {"claude": "anthropic_claude:c"}}\n'),digest=hash(auto);
+  const entry={selection:'auto',serving:'google_gemini:a',claude:'anthropic_claude:c'};
+  assert.deepEqual(matchApprovedSelection(auto,{[digest]:entry}),{id:'google_gemini:a',sha256:digest,mode:'auto',fallback:'anthropic_claude:c'});
+  assert.equal(matchApprovedSelection(auto,{[digest]:{...entry,claude:'anthropic_claude:d'}}),null);
+  assert.equal(matchApprovedSelection(auto,{[digest]:{...entry,selection:'google_gemini:a'}}),null);
+  assert.equal(matchApprovedSelection(auto,{[digest]:{selection:'auto',claude:'anthropic_claude:c'}}),null);
+  assert.equal(matchApprovedSelection(auto,{[digest]:'google_gemini:a'}),null);
+  assert.equal(matchApprovedSelection(auto,Object.create({[digest]:entry})),null);
+  const fixed=Buffer.from('{"selection": "google_gemini:a", "auto": {"claude": "anthropic_claude:c"}}\n');
+  assert.equal(matchApprovedSelection(fixed,{[hash(fixed)]:entry}),null);
 });
 test('owned frozen import warmup is separate and cannot disappear, fail, drift or grant test permissions',()=>{
   const binding={cwd:'/owned/copy',cacheDirectory:'/owned/copy/.native-deno-cache',testFile:'actual.test.ts',
