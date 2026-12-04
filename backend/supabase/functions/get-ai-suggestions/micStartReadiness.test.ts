@@ -13,12 +13,12 @@ import { APPROVED_ORDINARY_SELECTIONS } from './providers/approvedSelections.ts'
  * Injected ordinary defaults, so state-specific tests run in EVERY adoption state: native execution evidence admits a Deno
  * suite only with zero skipped tests, so nothing here may be `ignore`d by state.
  */
-const INCUMBENT_DEFAULT = { selection: () => defaultServingSelection(`google_gemini:${contract.model}`), incumbent: () => true };
+const INCUMBENT_DEFAULT = { selection: () => defaultServingSelection(`google_gemini:${contract.model}`), auto: () => true };
 const ADOPTED_MODEL = contract.model === 'gemini-4-hydrogen' ? 'gemini-3.5-flash-lite' : 'gemini-4-hydrogen';
 const ADOPTED_DEFAULT = {
   selection: () => defaultServingSelection(`google_gemini:${ADOPTED_MODEL}`,
     { ...APPROVED_ORDINARY_SELECTIONS, [`google_gemini:${ADOPTED_MODEL}`]: { provider: 'google_gemini', model: ADOPTED_MODEL } }),
-  incumbent: () => false,
+  auto: () => false,
 };
 
 const user = '0da395d5-2ee3-4c84-9200-5ae232b20c00';
@@ -472,6 +472,108 @@ Deno.test('turn-key: an ADOPTED selection is never probed around or reported as 
     assert.equal((await call('mic_start_readiness', { Authorization: 'Bearer synthetic' })).status, 204);
     assert.deepEqual([fetches, rowReads, rpcs], [0, 0, 0]);
     assert.deepEqual(userTables, ['user_profiles']);
+  } finally {
+    globalThis.fetch = savedFetch;
+  }
+});
+
+// Coaching fallback (PO 2026-12-04, plan v2): readiness tests the preferred Gemini first; when it passes (or a discovered Gemini is
+// promoted) a Claude override ends early, and discovery's ranking is kept for Auto's third hop. Ops sees Auto's state. All of it
+// only with the kill switch on — off, readiness and both readbacks are exactly today's (control below; golden above).
+Deno.test('coaching fallback: a passing readiness check clears the Claude override; discovery keeps its ranking; Ops shows Auto — only with the switch on', async () => {
+  const savedFetch = globalThis.fetch;
+  const acceptedKey = 'f'.repeat(40);
+  const hydrogen = 'gemini-4-hydrogen';
+  const plan = Object.freeze({ claude: Object.freeze({ provider: 'anthropic_claude', model: 'claude-sonnet-5-5' }),
+    order: Object.freeze(['selected_gemini', 'claude', 'other_gemini'] as const), capNanoUsd: 5_000_000_000, overrideMs: 600_000 });
+  const expiresAt = new Date(Date.now() + 240_000).toISOString();
+  let statuses: Record<string, number> = {};
+  let monthUsed = 1_000_000_000;
+  const fallbackRpcs: Array<[string, Record<string, unknown>]> = [];
+  globalThis.fetch = async (url) => {
+    const endpoint = new URL(String(url));
+    if (endpoint.pathname === '/v1beta/models') {
+      return Response.json({ models: [contract.model, hydrogen].map((id) => ({ name: 'models/' + id, supportedGenerationMethods: ['generateContent'] })) });
+    }
+    const id = endpoint.pathname.match(/^\/v1beta\/models\/([^:]+):generateContent$/)?.[1] ?? '';
+    const status = statuses[id] ?? 200;
+    return status === 200
+      ? Response.json({ modelVersion: id, candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify({ version: contract.version,
+        what_worked: 'You opened with the onboarding checklist.', what_to_try_next: 'Give one concrete example of the expected improvement.' }) }] } }] })
+      : Response.json({ error: { status: 'UNAVAILABLE', message: 'echo' } }, { status });
+  };
+  const settle = <T>(value: T) => Object.assign(Promise.resolve(value), { abortSignal: () => Promise.resolve(value) });
+  const service = {
+    rpc: (name: string, data: Record<string, unknown>) => {
+      if (name === 'claim_coaching_model_probe_v2') {
+        return settle({ data: { kind: 'claimed', lease: { state: { model: contract.model, revision: 1 }, token: lease, deadlineMs: Date.now() + 30_000 } }, error: null });
+      }
+      if (name.includes('coaching_fallback')) {
+        fallbackRpcs.push([name, data]);
+        return settle(name === 'read_coaching_fallback_state_v1'
+          ? { data: { ranking: [hydrogen], month_used_nano_usd: monthUsed, override: { provider: 'anthropic_claude', model: 'claude-sonnet-5-5',
+            preferred_model: contract.model, expires_at: expiresAt } }, error: null }
+          : { data: true, error: null });
+      }
+      return settle({ data: true, error: null });
+    },
+    from: (table: string) => {
+      if (table === 'coaching_model_pin') return noPin();
+      const q = { select: () => q, eq: () => q, abortSignal: () => q,
+        maybeSingle: async () => ({ data: { model: contract.model, revision: 2, checked: true, verified: true, probe_deadline: null,
+          last_check_outcome: 'healthy' }, error: null }) };
+      return q;
+    },
+  };
+  const run = async (fallback: Parameters<typeof handler>[6], operation = 'admin_model_check') => {
+    fallbackRpcs.length = 0;
+    const response = await handler(new Request('http://localhost/functions/v1/get-ai-suggestions', {
+      method: 'POST', headers: { 'x-ops-coaching-check-token': acceptedKey }, body: JSON.stringify({ operation }),
+    }), (() => { throw Error('ordinary path reached'); }) as Parameters<typeof handler>[1],
+    (() => service) as unknown as NonNullable<Parameters<typeof handler>[2]>, () => true,
+    { readbackKey: () => undefined, adminKey: () => acceptedKey, providerKey: () => 'test-key' }, INCUMBENT_DEFAULT, fallback);
+    return { status: response.status, body: await response.json(), rpcs: fallbackRpcs.map(([name, data]) => [name, data]) };
+  };
+  const on = { enabled: () => true, plan: () => plan };
+  const off = { enabled: () => false, plan: () => plan };
+  const expectedFallback = (used: number, capReached: boolean) => ({ mode: 'auto', claude: 'claude-sonnet-5-5', order: 'selected_gemini>claude>other_gemini',
+    capNanoUsd: 5_000_000_000, overrideMaxMinutes: 10, stateReadable: true, monthUsedNanoUsd: used, capReached,
+    override: { provider: 'anthropic_claude', model: 'claude-sonnet-5-5', preferredModel: contract.model, expiresAt } });
+  try {
+    // The preferred Gemini passes: the override ends at once; no discovery, so no ranking write.
+    statuses = {};
+    const healthy = await run(on);
+    assert.equal(healthy.body.outcome, 'healthy');
+    assert.deepEqual(healthy.rpcs.filter(([n]) => n !== 'read_coaching_fallback_state_v1'),
+      [['clear_coaching_fallback_override_v1', { p_reason: 'readiness_healthy' }]]);
+    assert.deepEqual(healthy.body.state.fallback, expectedFallback(1_000_000_000, false));
+    // The preferred Gemini fails and discovery promotes another: the ranking is kept for the third hop, and the override ends.
+    statuses = { [contract.model]: 503 };
+    const promoted = await run(on);
+    assert.equal(promoted.body.outcome, 'promoted');
+    const writes = promoted.rpcs.filter(([n]) => n !== 'read_coaching_fallback_state_v1');
+    assert.deepEqual(writes.map(([n]) => n), ['record_coaching_fallback_ranking_v1', 'clear_coaching_fallback_override_v1']);
+    assert.deepEqual((writes[0][1] as { p_models: string[] }).p_models.toSorted(), [contract.model, hydrogen].toSorted());
+    assert.deepEqual(writes[1][1], { p_reason: 'readiness_promoted' });
+    // Nothing passes: the override stays (only a PASSING check ends it early; its own 10 minutes still bound it).
+    statuses = { [contract.model]: 503, [hydrogen]: 503 };
+    const down = await run(on);
+    assert.notEqual(down.body.outcome, 'healthy');
+    assert.notEqual(down.body.outcome, 'promoted');
+    assert.equal(down.rpcs.some(([n]) => n === 'clear_coaching_fallback_override_v1'), false);
+    // Ops: a cap that cannot cover one more typical call reads as reached; the passive readback shows the same state.
+    statuses = {};
+    monthUsed = 4_999_990_000;
+    const passive = await run(on, 'admin_model_readback');
+    assert.deepEqual(passive.body.state.fallback, expectedFallback(4_999_990_000, true));
+    assert.deepEqual(passive.rpcs.map(([n]) => n), ['read_coaching_fallback_state_v1'], 'a passive readback writes nothing');
+    // Control — switch off: the same checks make no fallback read or write and the readback carries no fallback field.
+    for (const [operation, codes] of [['admin_model_check', {}], ['admin_model_check', { [contract.model]: 503 }], ['admin_model_readback', {}]] as const) {
+      statuses = { ...codes };
+      const r = await run(off, operation);
+      assert.deepEqual(r.rpcs, [], operation);
+      assert.equal('fallback' in (r.body.state ?? {}), false, operation);
+    }
   } finally {
     globalThis.fetch = savedFetch;
   }

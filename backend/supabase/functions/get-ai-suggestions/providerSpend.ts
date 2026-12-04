@@ -102,3 +102,131 @@ export async function settleSpend(client: SpendClient, attempt: {
     return 'failed';
   }
 }
+
+// ── COACHING FALLBACK (PO 2026-12-04): Auto mode's monthly Claude cap and its short-lived override ─────────────────────────
+// Separate ledger from the synthetic grants above: ordinary traffic never draws on a grant and a grant run never draws on the
+// cap. Every call is service-role, bounded (SPEND_RPC_MS) and fails closed: an unverifiable reservation is a refusal (Claude is
+// skipped, nothing is sent), an unreadable override is "no override", and a failed write never changes the coaching response.
+export type FallbackRefusal = 'cap_reached' | 'unavailable';
+export type FallbackReservation = { reserved: true; remainingNano: number } | { reserved: false; why: FallbackRefusal };
+
+export async function reserveFallbackSpend(client: SpendClient, attempt: {
+  attemptId: string; requestId: string; provider: string; model: string; capNano: number; reserveNano: number;
+}, callerSignal: AbortSignal, ms = SPEND_RPC_MS): Promise<FallbackReservation> {
+  if (!Number.isSafeInteger(attempt.reserveNano) || attempt.reserveNano <= 0
+    || !Number.isSafeInteger(attempt.capNano) || attempt.capNano <= 0) return { reserved: false, why: 'unavailable' };
+  const signal = AbortSignal.any([callerSignal, AbortSignal.timeout(ms)]);
+  try {
+    const { data, error } = await client.rpc('reserve_coaching_fallback_spend_v1', {
+      p_attempt_id: attempt.attemptId, p_request_id: attempt.requestId, p_provider: attempt.provider, p_model: attempt.model,
+      p_cap_nano_usd: attempt.capNano, p_reserve_nano_usd: attempt.reserveNano,
+    }).abortSignal(signal);
+    if (error || !data || typeof data !== 'object') return { reserved: false, why: 'unavailable' };
+    const d = data as { reserved?: unknown; reason?: unknown; remaining_nano_usd?: unknown };
+    if (d.reserved === true && Number.isSafeInteger(d.remaining_nano_usd) && Number(d.remaining_nano_usd) >= 0) {
+      return { reserved: true, remainingNano: Number(d.remaining_nano_usd) };
+    }
+    return { reserved: false, why: d.reserved === false && d.reason === 'cap_reached' ? 'cap_reached' : 'unavailable' };
+  } catch {
+    return { reserved: false, why: 'unavailable' };
+  }
+}
+
+export async function settleFallbackSpend(client: SpendClient, attempt: {
+  attemptId: string; providerRequestId: string | null; cause: string;
+  usage: { inputTokens: number; outputTokens: number; cacheWriteTokens: number; cacheReadTokens: number } | null;
+  costNano: number | null;
+}, ms = SPEND_RPC_MS): Promise<SettleOutcome> {
+  const signal = AbortSignal.timeout(ms);
+  const known = attempt.usage !== null && attempt.costNano !== null;
+  try {
+    const { data, error } = await client.rpc('settle_coaching_fallback_spend_v1', {
+      p_attempt_id: attempt.attemptId, p_provider_request_id: attempt.providerRequestId, p_cause: attempt.cause,
+      p_input_tokens: known ? attempt.usage!.inputTokens : null, p_output_tokens: known ? attempt.usage!.outputTokens : null,
+      p_cache_creation_input_tokens: known ? attempt.usage!.cacheWriteTokens : null,
+      p_cache_read_input_tokens: known ? attempt.usage!.cacheReadTokens : null,
+      p_settled_nano_usd: known ? attempt.costNano : null,
+    }).abortSignal(signal);
+    if (error || data !== true) return 'failed';
+    return known ? 'settled' : 'unsettled';
+  } catch {
+    return 'failed';
+  }
+}
+
+/** The override (only an approved Claude pair, never longer than its database CHECK allows) and readiness's stored ranking. */
+export type FallbackState = {
+  override: { provider: string; model: string; preferredModel: string; expiresAt: string } | null;
+  ranking: readonly string[];
+  /** This UTC month's Claude use against the cap (settled cost, else the reservation), nano-USD; null when unreadable. */
+  monthUsedNano: number | null;
+  /** False when the state could not be read (the request then simply starts on its selected Gemini). */
+  readable: boolean;
+};
+const GEMINI_ID = /^gemini-[A-Za-z0-9._-]{1,120}$/;
+const EMPTY_STATE: FallbackState = Object.freeze({ override: null, ranking: Object.freeze([]) as readonly string[], monthUsedNano: null,
+  readable: false });
+
+/** Bounded; an unreadable or malformed state is "no override, no ranking" — the request simply starts on its selected Gemini. */
+export async function readFallbackState(client: SpendClient, callerSignal: AbortSignal, now: () => number = Date.now,
+  ms = SPEND_RPC_MS): Promise<FallbackState> {
+  const signal = AbortSignal.any([callerSignal, AbortSignal.timeout(ms)]);
+  try {
+    const { data, error } = await client.rpc('read_coaching_fallback_state_v1', {}).abortSignal(signal);
+    if (error || !data || typeof data !== 'object') return EMPTY_STATE;
+    const d = data as { override?: unknown; ranking?: unknown; month_used_nano_usd?: unknown };
+    const ranking = Array.isArray(d.ranking) && d.ranking.length <= 16 && d.ranking.every((id) => typeof id === 'string' && GEMINI_ID.test(id))
+      ? Object.freeze([...d.ranking as string[]]) : EMPTY_STATE.ranking;
+    const o = d.override as Record<string, unknown> | null | undefined;
+    const expires = typeof o?.expires_at === 'string' ? Date.parse(o.expires_at) : NaN;
+    const override = o && typeof o.provider === 'string' && typeof o.model === 'string'
+      && typeof o.preferred_model === 'string' && GEMINI_ID.test(o.preferred_model) && Number.isFinite(expires) && expires > now()
+      ? { provider: o.provider, model: o.model, preferredModel: o.preferred_model, expiresAt: o.expires_at as string } : null;
+    const used = d.month_used_nano_usd;
+    return { override, ranking, monthUsedNano: Number.isSafeInteger(used) && Number(used) >= 0 ? Number(used) : null, readable: true };
+  } catch {
+    return EMPTY_STATE;
+  }
+}
+
+export type OverrideWrite = 'written' | 'not_written' | 'failed';
+/** Start the override after a request moved to Claude. Never extends a live one (the database refuses): at most 10 minutes. */
+export async function setFallbackOverride(client: SpendClient, o: {
+  provider: string; model: string; preferredModel: string; reason: string; ttlMs: number;
+}, ms = SPEND_RPC_MS): Promise<OverrideWrite> {
+  try {
+    const { data, error } = await client.rpc('set_coaching_fallback_override_v1', {
+      p_provider: o.provider, p_model: o.model, p_preferred_model: o.preferredModel, p_reason: o.reason, p_ttl_ms: o.ttlMs,
+    }).abortSignal(AbortSignal.timeout(ms));
+    if (error) return 'failed';
+    return data === true ? 'written' : 'not_written';
+  } catch {
+    return 'failed';
+  }
+}
+
+/** Leave Claude: a Claude failure, a cap that cannot cover another call, or readiness proving the preferred Gemini again. */
+export async function clearFallbackOverride(client: SpendClient, reason: string, ms = SPEND_RPC_MS): Promise<OverrideWrite> {
+  try {
+    const { data, error } = await client.rpc('clear_coaching_fallback_override_v1', { p_reason: reason })
+      .abortSignal(AbortSignal.timeout(ms));
+    if (error) return 'failed';
+    return data === true ? 'written' : 'not_written';
+  } catch {
+    return 'failed';
+  }
+}
+
+/** Readiness's own ranked discovery, kept for the third hop. Bounded; never changes the readiness result. */
+export async function recordFallbackRanking(client: SpendClient, models: readonly string[], ms = SPEND_RPC_MS): Promise<OverrideWrite> {
+  const ranked = models.filter((id) => GEMINI_ID.test(id)).slice(0, 16);
+  if (ranked.length === 0) return 'not_written';
+  try {
+    const { data, error } = await client.rpc('record_coaching_fallback_ranking_v1', { p_models: ranked })
+      .abortSignal(AbortSignal.timeout(ms));
+    if (error) return 'failed';
+    return data === true ? 'written' : 'not_written';
+  } catch {
+    return 'failed';
+  }
+}

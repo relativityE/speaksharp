@@ -1168,6 +1168,9 @@ export const REVIEWED_UNRELATED_MIGRATIONS=Object.freeze([
   // the inner writer, body otherwise byte-identical), and adds service-role-only pin, grant and spend tables with no session or
   // account foreign keys. No closure, admission, completion or deletion object changes; the receipt still cascades with its take.
   Object.freeze({name:'20261129230000_claude_provider.sql',version:'20261129230000',sha256:'2b74870c09a38bbc9235f4da37b1612d5da081815fb5ade813da47bb29a30f49'}),
+  // Coaching fallback (PO 2026-12-04): service-role-only override, ranking, month and spend-attempt tables plus SECURITY DEFINER
+  // RPCs, with no session, account, receipt or user foreign keys. No closure, admission, completion or deletion object changes.
+  Object.freeze({name:'20261204120000_coaching_fallback.sql',version:'20261204120000',sha256:'b57a47893dc80586683f70f41600c1dd453c065f7c8a468a2c6a2af32f1efd32'}),
 ]);
 // #1835 changes session/coaching behavior; withheld from every profile before main-practice-privacy-133, which stages it
 // after the payment wall. Elsewhere this pin recognizes repository presence, not installed privacy behavior.

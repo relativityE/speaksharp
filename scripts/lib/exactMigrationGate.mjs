@@ -84,9 +84,17 @@ export const CLAUDE_PROVIDER_MIGRATION = Object.freeze({
     version: '20261129230000', file: '20261129230000_claude_provider.sql',
     sha256: '2b74870c09a38bbc9235f4da37b1612d5da081815fb5ade813da47bb29a30f49', classification: 'staged',
 });
+// PO 2026-12-04 (coaching fallback, Auto mode only): the Gemini -> Claude coaching fallback's override, ranking, monthly
+// Claude cap and spend ledger. Additive and service-role-scoped, independent of billing and of the account/privacy rollout;
+// it requires the Claude provider (and so the whole chain) and leaves the qualification and retention entries in whatever
+// state the ledger holds, so either order with the privacy rollout stays applicable.
+export const COACHING_FALLBACK_MIGRATION = Object.freeze({
+    version: '20261204120000', file: '20261204120000_coaching_fallback.sql',
+    sha256: 'b57a47893dc80586683f70f41600c1dd453c065f7c8a468a2c6a2af32f1efd32', classification: 'staged',
+});
 // The independent coaching chain, in production-ledger order: each requires its predecessors, never billing.
 export const COACHING_CHAIN = Object.freeze([COACHING_READINESS_MIGRATION, COACHING_CHECKS_MIGRATION, FOCUS_PARTIAL_MIGRATION,
-    REVIEW_EVIDENCE_MIGRATION, CLAUDE_PROVIDER_MIGRATION]);
+    REVIEW_EVIDENCE_MIGRATION, CLAUDE_PROVIDER_MIGRATION, COACHING_FALLBACK_MIGRATION]);
 
 export const EXACT_MIGRATION_ALLOWLIST = Object.freeze([
     Object.freeze({
@@ -407,6 +415,8 @@ export const EXACT_MIGRATION_ALLOWLIST = Object.freeze([
     CLAUDE_PROVIDER_MIGRATION,
     ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION,
     ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION,
+    // After the privacy entries so their required sets stay unchanged; the fallback requires none of them (see below).
+    COACHING_FALLBACK_MIGRATION,
     Object.freeze({
         version: '20260812042000',
         file: '20260812042000_trial_activation_stamp_1282.sql',
@@ -488,6 +498,9 @@ export function resolveExactMigrationConfig(env = process.env) {
         const inPrivacyRollout = privacyVersions.has(target.version);
         const chainBefore = new Set(COACHING_CHAIN.slice(0, Math.max(chainIndex, 0)).map(({ version }) => version));
         const chainVersions = new Set(COACHING_CHAIN.map(({ version }) => version));
+        // The fallback is allowlisted after the privacy entries but independent of them: it neither requires them nor
+        // requires them pending (an applied qualification or retention row stays applied; a pending one stays pending).
+        const isFallback = target === COACHING_FALLBACK_MIGRATION;
         // Coaching is additive and independent of completion billing. Leave that migration
         // in its existing ledger state, and do not hide it if it is already applied.
         const independentBilling = { version: RETIREMENT_WITHHELD_BILLING.version, file: RETIREMENT_WITHHELD_BILLING.file, sha256: RETIREMENT_WITHHELD_BILLING.sha256 };
@@ -514,7 +527,9 @@ export function resolveExactMigrationConfig(env = process.env) {
                 ...(target.version === RETIREMENT_WITHHELD_BILLING.version ? [ABANDONMENT_WITHHELD_REFUND] : []),
                 ...(inPrivacyRollout ? [ABANDONMENT_WITHHELD_REFUND, ...(target === ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION
                     ? [{ ...ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION, mustRemainPending: true }] : [])] : []),
-                ...(inChain ? [independentBilling, ABANDONMENT_WITHHELD_REFUND, COMPLETION_QUALIFICATION_WITHHELD] : []),
+                ...(inChain ? [independentBilling, ...(isFallback
+                    ? [ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION, ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION].map(({ version, file }) => ({ version, file }))
+                    : []), ABANDONMENT_WITHHELD_REFUND, ...(isFallback ? [] : [COMPLETION_QUALIFICATION_WITHHELD])] : []),
                 ...(target.classification === 'commercial-activation'
                     ? [...COACHING_CHAIN, ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION, ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION]
                         .map(({ version, file }) => ({ version, file })) : []),
@@ -910,6 +925,8 @@ export const TARGET_POSTFLIGHT_GATES = Object.freeze([
     Object.freeze({ id: 'postflight_20261129230000', targetFile: '20261129230000_claude_provider' }),
     Object.freeze({ id: 'postflight_20261128220000', targetFile: '20261128220000_account_completion_qualification_single_use' }),
     Object.freeze({ id: 'postflight_20261129233000', targetFile: '20261129233000_account_closure_terminal_email_minimization' }),
+    // Coaching fallback: service-role read-only tables, forced RLS, closed RPC ACLs and the approved-pair override CHECK (read-only).
+    Object.freeze({ id: 'postflight_20261204120000', targetFile: '20261204120000_coaching_fallback' }),
 ]);
 
 /**

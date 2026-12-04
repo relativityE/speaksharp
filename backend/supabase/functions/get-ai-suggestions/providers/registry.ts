@@ -3,9 +3,12 @@ import { type AdapterFamily, parseProviderDescriptor, PROVIDER_CATALOG, type Pro
 import { createClaudeAdapter } from './claude.ts';
 import { claudeModel } from './claudeModels.ts';
 import { createGeminiAdapter } from './gemini.ts';
-import { discoverGeminiReadinessModels, geminiReadinessModel } from './geminiModels.ts';
+import { discoverGeminiReadinessModels, geminiAlternateModel, geminiReadinessModel } from './geminiModels.ts';
 import type { CoachingProvider } from './types.ts';
-import { type ApprovedSelection, APPROVED_ORDINARY_SELECTIONS, CONFIGURED_SELECTION_ID, resolveApprovedSelection } from './approvedSelections.ts';
+import {
+  type ApprovedSelection, APPROVED_ORDINARY_SELECTIONS, AUTO_SELECTION_ID, type AutoPlan, CONFIGURED_AUTO_PLAN, CONFIGURED_SELECTION_ID,
+  configuredServingPair,
+} from './approvedSelections.ts';
 
 /**
  * The provider ids the database can persist today. The authority receipt table's CHECK and `persist_ai_suggestion_with_authority_v1`
@@ -18,7 +21,7 @@ export const PERSISTABLE_PROVIDER_IDS: ReadonlySet<string> = new Set(['google_ge
  * Gemini model is a reviewed contract.json change), never a runtime drop-in. It deliberately does not live in contract.json, whose exact
  * key set and bytes are pinned by the model-currency proof and the native coaching evidence profiles.
  */
-export const SELECTED_PROVIDER_ID: string | null = resolveApprovedSelection(CONFIGURED_SELECTION_ID)?.provider ?? null;
+export const SELECTED_PROVIDER_ID: string | null = configuredServingPair(CONFIGURED_SELECTION_ID)?.provider ?? null;
 
 /** The installed wire protocols. A descriptor of an installed family is data; a new family is reviewed code here. */
 export const ADAPTERS: Readonly<Record<AdapterFamily, (descriptor: ProviderDescriptor) => CoachingProvider>> = Object.freeze({
@@ -76,10 +79,13 @@ interface MakerCatalog {
   readonly forId: (id: unknown) => ReadinessModel | null;
   /** The maker's bounded, ranked model discovery; null when it is unavailable or incomplete. */
   readonly discover: (apiKey: string, signal: AbortSignal) => Promise<ReadinessModel[] | null>;
+  /** Auto's other-model hop (coaching fallback): a different model of this maker for a selected one, or null. */
+  readonly alternate: (selected: string, ranking: readonly string[]) => string | null;
 }
 const GEMINI_DESCRIPTOR = PROVIDER_CATALOG.find((d) => d.id === 'google_gemini');
 const MAKERS: readonly MakerCatalog[] = Object.freeze(GEMINI_DESCRIPTOR
-  ? [{ descriptor: GEMINI_DESCRIPTOR, forId: geminiReadinessModel, discover: (key, signal) => discoverGeminiReadinessModels(key, signal) }]
+  ? [{ descriptor: GEMINI_DESCRIPTOR, forId: geminiReadinessModel, discover: (key, signal) => discoverGeminiReadinessModels(key, signal),
+    alternate: geminiAlternateModel }]
   : []);
 
 /** The candidate a model id names (the readiness sweep and the selection-row check), or null. */
@@ -103,9 +109,11 @@ export async function discoverReadinessModels(
 
 /**
  * ONE SERVING SELECTION, LOCKED (PO 2026-11-29): the provider, the resolved model, its accepted observed versions, the key NAME
- * and the attempt function, frozen once. The handler resolves it once per coaching request and every attempt of that request,
- * including each retry, goes through this same object; nothing re-selects mid-request and nothing fails over to another provider.
- * (The readiness sweep is deliberately not locked: it visits candidates in turn.)
+ * and the attempt function, frozen once. The handler resolves it once per coaching request. A pinned or Fixed request, and Auto
+ * with the kill switch off, send every attempt (each retry included) through this same object: nothing re-selects mid-request.
+ * The one exception is Auto with the kill switch on (coaching fallback, PO 2026-12-04): the request's ORDER is resolved once —
+ * the selected Gemini, Claude (capped) and another Gemini, each its own locked selection, each tried at most once — and a 429,
+ * 5xx, timeout or transport failure moves to the next. (The readiness sweep is deliberately not locked: it visits candidates.)
  */
 export interface ServingSelection {
   readonly providerId: string;
@@ -144,8 +152,10 @@ export function servingSelectionFor(id: string): ServingSelection | null {
 export function defaultServingSelection(
   selectionId: unknown = CONFIGURED_SELECTION_ID,
   approved: Readonly<Record<string, ApprovedSelection>> = APPROVED_ORDINARY_SELECTIONS,
+  plan: AutoPlan | null = CONFIGURED_AUTO_PLAN,
 ): ServingSelection | null {
-  const pair = resolveApprovedSelection(selectionId, approved);
+  // `auto` serves Auto's default Gemini (the incumbent) exactly as the incumbent line did; an invalid `auto` block fails closed.
+  const pair = configuredServingPair(selectionId, plan, approved);
   if (!pair) return null;
   const provider = selectProvider(pair.provider);
   const descriptor = provider ? PROVIDER_CATALOG.find((d) => d.id === provider.id) : undefined;
@@ -156,17 +166,15 @@ export function defaultServingSelection(
 }
 
 /**
- * True when the configured selection is the selected provider's catalogue (incumbent) model. Readiness may keep choosing among
- * Gemini models ONLY then; once a different qualified pair is adopted through the selection line, readiness must not override it
- * (turn-key, PO directive 2026-12-01).
+ * True when the configured line is Auto (with a valid `auto` block). Readiness may keep choosing among Gemini models ONLY then —
+ * exactly what the incumbent line allowed before. A line that names a pair (an adopted model, or the incumbent named on purpose)
+ * is Fixed: readiness never probes around it and it never moves (turn-key, PO directive 2026-12-01; Sam on the fallback plan).
  */
-export function configuredSelectionIsIncumbent(
+export function configuredSelectionIsAuto(
   selectionId: unknown = CONFIGURED_SELECTION_ID,
-  approved: Readonly<Record<string, ApprovedSelection>> = APPROVED_ORDINARY_SELECTIONS,
+  plan: AutoPlan | null = CONFIGURED_AUTO_PLAN,
 ): boolean {
-  const pair = resolveApprovedSelection(selectionId, approved);
-  const descriptor = pair ? PROVIDER_CATALOG.find((d) => d.id === pair.provider) : undefined;
-  return Boolean(pair && descriptor && pair.model === descriptor.model);
+  return selectionId === AUTO_SELECTION_ID && plan !== null;
 }
 
 /**
@@ -176,10 +184,36 @@ export function configuredSelectionIsIncumbent(
  * cannot be used never silently becomes Gemini.
  */
 export function pinnedServingSelection(pin: { provider: unknown; model: unknown }): ServingSelection | null {
-  if (pin.provider !== 'anthropic_claude' || !PERSISTABLE_PROVIDER_IDS.has('anthropic_claude')) return null;
-  const model = claudeModel(pin.model);
+  return pin.provider === 'anthropic_claude' ? claudeServingSelection(pin.model) : null;
+}
+
+/** An approved Claude model as a locked, metered selection whose answer must report exactly that model; else null. */
+function claudeServingSelection(id: unknown): ServingSelection | null {
+  if (!PERSISTABLE_PROVIDER_IDS.has('anthropic_claude')) return null;
+  const model = claudeModel(id);
   const descriptor = PROVIDER_CATALOG.find((d) => d.id === 'anthropic_claude');
   if (!model || !descriptor) return null;
   const provider = ADAPTERS[descriptor.family](parseProviderDescriptor({ ...descriptor, model: model.id }));
   return provider.id === 'anthropic_claude' ? lock(provider, model.id, [model.id]) : null;
+}
+
+/**
+ * Auto's paid hop (coaching fallback, PO 2026-12-04): the plan's qualified Claude model, metered like the pin (every attempt
+ * reserves first, here against the monthly ordinary-traffic cap) and checked like the pin (the answer must name that model).
+ */
+export function fallbackServingSelection(plan: AutoPlan): ServingSelection | null {
+  return plan.claude.provider === 'anthropic_claude' ? claudeServingSelection(plan.claude.model) : null;
+}
+
+/**
+ * Auto's other-Gemini hop: a model different from the one this request selected (the incumbent when the selected model is not
+ * it, else the next in readiness's stored ranking), locked with its own accepted version (a moved answer must name that model).
+ */
+export function alternateServingSelection(selectedModel: string, ranking: readonly string[] = []): ServingSelection | null {
+  for (const maker of MAKERS) {
+    if (!maker.forId(selectedModel)) continue;
+    const alternate = maker.alternate(selectedModel, ranking);
+    return alternate && alternate !== selectedModel ? servingSelectionFor(alternate) : null;
+  }
+  return null;
 }

@@ -4,7 +4,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync, lstatSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
-import { ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION, ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION, CLAUDE_PROVIDER_MIGRATION, COACHING_CHECKS_MIGRATION, COACHING_READINESS_MIGRATION, EXACT_MIGRATION_ALLOWLIST, FOCUS_PARTIAL_MIGRATION, resolveExactMigrationConfig, REVIEW_EVIDENCE_MIGRATION } from './exactMigrationGate.mjs';
+import { ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION, ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION, CLAUDE_PROVIDER_MIGRATION, COACHING_CHECKS_MIGRATION, COACHING_FALLBACK_MIGRATION, COACHING_READINESS_MIGRATION, EXACT_MIGRATION_ALLOWLIST, FOCUS_PARTIAL_MIGRATION, resolveExactMigrationConfig, REVIEW_EVIDENCE_MIGRATION } from './exactMigrationGate.mjs';
 import { completionSettlementContract, completionSettlementSnapshotQuery } from './completionSettlementMigrationPostflight.mjs';
 import { C1_VERSIONS, c1Contract, c1CatalogQuery, functionDefinitions } from './c1MigrationPostflight.mjs';
 import { RETIREMENT_CATALOG_DELTA } from './retirementCatalogPins.mjs';
@@ -514,16 +514,23 @@ export function t2ReleaseContract(root, installed, options = {}) {
     if (!lstatSync(file).isFile() || realpathSync(file) !== file
       || createHash('sha256').update(readFileSync(file)).digest('hex') !== migration.sha256) throw new Error(message);
   };
+  // PO 2026-12-04 (coaching fallback): 20261204120000 sorts after every privacy entry, so it is admitted only as the ledger's
+  // last row, only after the Claude provider (checked below) and only with its exact reviewed bytes. The privacy entries
+  // before it may be present or absent: the fallback neither requires nor withholds them.
+  const fallbackMessage = 'T2 coaching fallback migration source or predecessor mismatch';
+  const coachingFallback = Array.isArray(ledgerIn) && ledgerIn.includes(COACHING_FALLBACK_MIGRATION.version);
+  if (coachingFallback && ledgerIn.at(-1) !== COACHING_FALLBACK_MIGRATION.version) throw new Error(fallbackMessage);
+  const ledgerCore = coachingFallback ? ledgerIn.slice(0, -1) : ledgerIn;
   const qualificationVersion = ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION.version;
   const retentionVersion = ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION.version;
-  const closureReplayRetention = Array.isArray(ledgerIn) && ledgerIn.includes(retentionVersion);
-  const completionQualification = Array.isArray(ledgerIn) && ledgerIn.includes(qualificationVersion);
+  const closureReplayRetention = Array.isArray(ledgerCore) && ledgerCore.includes(retentionVersion);
+  const completionQualification = Array.isArray(ledgerCore) && ledgerCore.includes(qualificationVersion);
   if (closureReplayRetention && !completionQualification) throw new Error('T2 replay retention requires completion qualification');
   const beforePrivacy = completionQualification
-    ? ledgerIn.filter(version => version !== qualificationVersion && version !== retentionVersion) : ledgerIn;
+    ? ledgerCore.filter(version => version !== qualificationVersion && version !== retentionVersion) : ledgerCore;
   if (completionQualification) {
     const admitted = [...beforePrivacy, qualificationVersion, ...(closureReplayRetention ? [retentionVersion] : [])].sort();
-    if (JSON.stringify(ledgerIn) !== JSON.stringify(admitted)
+    if (JSON.stringify(ledgerCore) !== JSON.stringify(admitted)
       || beforePrivacy.at(-1) !== CLAUDE_PROVIDER_MIGRATION.version
       || !beforePrivacy.includes(NEXT_RELEASE_SOURCE.version)) {
       throw new Error('T2 completion qualification predecessor or ledger order mismatch');
@@ -537,6 +544,10 @@ export function t2ReleaseContract(root, installed, options = {}) {
   if (claudeProvider) {
     if (!reviewEvidence) throw new Error('T2 Claude provider migration source or predecessor mismatch');
     exactSource(CLAUDE_PROVIDER_MIGRATION, 'T2 Claude provider migration source or predecessor mismatch');
+  }
+  if (coachingFallback) {
+    if (!claudeProvider) throw new Error(fallbackMessage);
+    exactSource(COACHING_FALLBACK_MIGRATION, fallbackMessage);
   }
   const observed = reviewEvidence ? beforeClaude.slice(0, -1) : beforeClaude;
   // Focus Points partial coverage (20261127210000) sits after the coaching checks on the production ledger.
@@ -675,7 +686,7 @@ export function t2ReleaseContract(root, installed, options = {}) {
   // Post-129 the settle family is no longer known-absent: it must be present and exact, with completion OFF/unbound.
   const settlement = settled ? completionSettlementContract(root, 'after', NEXT_RELEASE_SOURCE.version).expectedFunction : null;
   return { profile, catalogContext, stage, ledger: [...ledgerIn], pins, inventory, expected, c1, settlement, ...readiness && { readiness }, ...coachingChecks && { coachingChecks }, ...focusPartial && { focusPartial },
-    ...reviewEvidence && { reviewEvidence }, ...claudeProvider && { claudeProvider },
+    ...reviewEvidence && { reviewEvidence }, ...claudeProvider && { claudeProvider }, ...coachingFallback && { coachingFallback },
     ...completionQualification && { completionQualification }, ...closureReplayRetention && { closureReplayRetention },
     knownAbsent: { ...NEXT_RELEASE_SOURCE, families: [...absentFamilies, ...(stage < 3 ? RETIREMENT_FUNCTIONS : []),
       ...(stage < 4 ? ABANDONMENT_FUNCTIONS : []), ...(stage < 5 ? FEEDBACK_FENCE_FUNCTIONS : [])],
@@ -713,7 +724,8 @@ export function assertT2ReleaseSnapshot(contract, rows) {
   // The coaching chain's catalog rows trail the snapshot in ledger order, one per installed member.
   const chain = [['readiness', 'T2 coaching readiness catalog or ACL mismatch'], ['coachingChecks', 'T2 coaching checks catalog or ACL mismatch'],
     ['focusPartial', 'T2 Focus Points partial coverage catalog or ACL mismatch'], ['reviewEvidence', 'T2 review evidence catalog or ACL mismatch'],
-    ['claudeProvider', 'T2 Claude provider catalog or ACL mismatch']].filter(([key]) => contract[key]);
+    ['claudeProvider', 'T2 Claude provider catalog or ACL mismatch'],
+    ['coachingFallback', 'T2 coaching fallback catalog or ACL mismatch']].filter(([key]) => contract[key]);
   if (rows.length !== 6 + Number(Boolean(contract.settlement)) + chain.length) throw new Error('incomplete T2 release evidence');
   chain.forEach(([, message], index) => { if (rows.at(index - chain.length) !== 'true') throw new Error(message); });
   if (rows[5] !== 'true') throw new Error('T2 release known129 function family must be absent');
@@ -838,6 +850,39 @@ export function claudeProviderCatalogQuery() {
   ) IS TRUE)::text AS ok;`;
 }
 
+/** 20261204120000: the coaching fallback — override, state, month and attempt tables READ-ONLY to the service role (no
+ * inherited writes) with forced RLS and no client access; every RPC service-role only; the override can name only an
+ * approved Claude pair for at most ten minutes. */
+export const COACHING_FALLBACK_APPROVED_PAIR_CHECK = "CHECK ((((provider = 'anthropic_claude'::text) AND (model = 'claude-sonnet-5-5'::text)) OR ((provider = 'anthropic_claude'::text) AND (model = 'claude-haiku-5-5'::text))))";
+export const COACHING_FALLBACK_WINDOW_CHECK = "CHECK (((expires_at > set_at) AND (expires_at <= (set_at + '00:10:00'::interval))))";
+const sqlLiteral = (text) => `'${String(text).replaceAll("'", "''")}'`;
+
+export function coachingFallbackCatalogQuery() {
+  const tables = ['coaching_fallback_override', 'coaching_fallback_state', 'coaching_fallback_months', 'coaching_fallback_attempts'];
+  const readOnly = tables.map((t) => `1 = (SELECT count(*) FROM pg_class WHERE oid = to_regclass('public.${t}') AND relrowsecurity AND relforcerowsecurity)
+    AND has_table_privilege('service_role', 'public.${t}', 'SELECT')
+    AND NOT has_table_privilege('service_role', 'public.${t}', 'INSERT') AND NOT has_table_privilege('service_role', 'public.${t}', 'UPDATE')
+    AND NOT has_table_privilege('service_role', 'public.${t}', 'DELETE') AND NOT has_table_privilege('service_role', 'public.${t}', 'TRUNCATE')
+    AND NOT has_table_privilege('authenticated', 'public.${t}', 'SELECT') AND NOT has_table_privilege('anon', 'public.${t}', 'SELECT')`).join('\n    AND ');
+  const functions = ['reserve_coaching_fallback_spend_v1(uuid,uuid,text,text,bigint,bigint)',
+    'settle_coaching_fallback_spend_v1(uuid,text,text,integer,integer,integer,integer,bigint)', 'read_coaching_fallback_state_v1()',
+    'set_coaching_fallback_override_v1(text,text,text,text,integer)', 'clear_coaching_fallback_override_v1(text)',
+    'record_coaching_fallback_ranking_v1(text[])'];
+  const serviceOnly = functions.map((f) => `1 = (SELECT count(*) FROM pg_proc p WHERE p.oid = to_regprocedure('public.${f}') AND p.prosecdef
+      AND has_function_privilege('service_role', p.oid, 'EXECUTE')
+      AND NOT has_function_privilege('authenticated', p.oid, 'EXECUTE') AND NOT has_function_privilege('anon', p.oid, 'EXECUTE'))`).join('\n    AND ');
+  return `SELECT ((
+    ${readOnly}
+    AND ${serviceOnly}
+    -- The override can only name an approved Claude pair (the two the Claude provider migration approved) for at most 10 minutes:
+    -- both CHECKs must read back exactly as reviewed, so a widened pair list or window fails closed.
+    AND (SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = to_regclass('public.coaching_fallback_override')
+      AND conname = 'coaching_fallback_override_approved_pair') = ${sqlLiteral(COACHING_FALLBACK_APPROVED_PAIR_CHECK)}
+    AND (SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = to_regclass('public.coaching_fallback_override')
+      AND conname = 'coaching_fallback_override_window') = ${sqlLiteral(COACHING_FALLBACK_WINDOW_CHECK)}
+  ) IS TRUE)::text AS ok;`;
+}
+
 export function t2ReleaseSnapshotQuery(contract) {
   return `BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL search_path=public,pg_temp;
 ${t2ReleaseLedgerQuery()}
@@ -852,5 +897,6 @@ ${contract.coachingChecks ? coachingChecksCatalogQuery() : ''}
 ${contract.focusPartial ? focusPartialCatalogQuery() : ''}
 ${contract.reviewEvidence ? reviewEvidenceCatalogQuery() : ''}
 ${contract.claudeProvider ? claudeProviderCatalogQuery() : ''}
+${contract.coachingFallback ? coachingFallbackCatalogQuery() : ''}
 COMMIT;`;
 }

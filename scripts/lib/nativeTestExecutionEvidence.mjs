@@ -56,6 +56,10 @@ export const SQL_CONTRACTS=Object.freeze([
   // in PGlite over the actual receipt migration. No live database is involved.
   Object.freeze({consumer:'tests/db/claude-provider.test.ts',
     files:Object.freeze(['backend/supabase/migrations/20261129230000_claude_provider.sql'])}),
+  // PO 2026-12-04 coaching fallback: the override, ranking, monthly cap and spend ledger migration executes in PGlite with the real
+  // chain's default privileges mirrored; native contention for the cap runs in coaching-fallback-realpg. No live database is involved.
+  Object.freeze({consumer:'tests/db/coaching-fallback.test.ts',
+    files:Object.freeze(['backend/supabase/migrations/20261204120000_coaching_fallback.sql'])}),
   // Focus Points partial coverage: the integration suite executes the exact migration over the full PGlite chain, proves the
   // finalize behavior (and its negative cases) as the owning user, and writes its witness. No live database is involved.
   Object.freeze({consumer:'tests/db/objective-evidence-partial-coverage.integration.test.ts',
@@ -644,12 +648,21 @@ export const COACHING_SELECTION_FILE='backend/supabase/functions/get-ai-suggesti
 const INCUMBENT_COACHING_SELECTIONS=Object.freeze({
   '4be7fe6a9bae98d0b42fe95f09e599b4fc1f6600ea1608275da0ccb49668ae31':'google_gemini:gemini-3.6-flash',
 });
-/** The approved pair for these exact selection-file bytes, or null (unapproved bytes, malformed file, or a pair mismatch). */
+/**
+ * The approved pair for these exact selection-file bytes, or null (unapproved bytes, malformed file, or a pair mismatch).
+ * A string entry is a Fixed line: the file must name exactly that pair. An Auto entry (coaching fallback, PO 2026-12-04) is
+ * `{selection:'auto', serving, claude}`: the file must be `auto` naming exactly that Claude hop, and the id returned is the Gemini
+ * pair Auto serves by default, so every release-evidence reader keeps binding to the model ordinary traffic is served by.
+ */
 export function matchApprovedSelection(bytes,selections) {
-  const sha256=hash(bytes),pair=Object.hasOwn(selections,sha256)?selections[sha256]:null;
-  if(typeof pair!=='string')return null;
+  const sha256=hash(bytes),entry=Object.hasOwn(selections,sha256)?selections[sha256]:null;
+  if(typeof entry!=='string'&&!(entry&&typeof entry==='object'))return null;
   let parsed;try{parsed=JSON.parse(bytes.toString('utf8'));}catch{return null;}
-  return parsed&&typeof parsed==='object'&&parsed.selection===pair?{id:pair,sha256}:null;
+  if(!parsed||typeof parsed!=='object')return null;
+  if(typeof entry==='string')return parsed.selection===entry?{id:entry,sha256}:null;
+  if(entry.selection!=='auto'||typeof entry.serving!=='string'||typeof entry.claude!=='string')return null;
+  return parsed.selection==='auto'&&parsed.auto&&typeof parsed.auto==='object'&&parsed.auto.claude===entry.claude
+    ?{id:entry.serving,sha256,mode:'auto',fallback:entry.claude}:null;
 }
 const coachingTurnkeyProfiles=coachingClaudeProfiles.map(item=>({id:item.id,selections:INCUMBENT_COACHING_SELECTIONS,files:{...item.files,
     'backend/supabase/functions/get-ai-suggestions/index.ts':'8581901b233eee0a2ce8f8008047c7401bc08d052216f3e454e5d5f846fa1e29',
@@ -657,6 +670,28 @@ const coachingTurnkeyProfiles=coachingClaudeProfiles.map(item=>({id:item.id,sele
     [coachingTest]:'5ccfd93bbe9843f6cd116100105679e6b1fd470bf4009802081006e6627a1259',
     'backend/supabase/functions/get-ai-suggestions/providers/registry.ts':'1c04c46950ac91069ab1f12feb8760f94595c18472114b067a6c45bc860f6f32',
     'backend/supabase/functions/get-ai-suggestions/providers/approvedSelections.ts':'32226a9cb05a724d49c4af322081a7018d918224d68b5f2d94fdab1975ce496a',
+}}));
+// PO 2026-12-04 coaching fallback (plan v2, Auto mode only): the reviewed Auto line (Claude Sonnet 5.5 second, $5 monthly cap,
+// 10-minute override) and the one-line revert to Fixed on the incumbent. Auto serves the incumbent Gemini by default (readiness
+// picks exactly as the incumbent line did); the kill switch (COACHING_FALLBACK_ENABLED) is off unless separately approved.
+// Changing the Claude model, order, cap or override length is a reviewed one-line edit that adds its digest here.
+const FALLBACK_COACHING_SELECTIONS=Object.freeze({
+  'e1d1d53779e5e59f5b22218c5b368a776b368cd39def5b9552e7f3f3f86e2ec9':Object.freeze({selection:'auto',
+    serving:'google_gemini:gemini-3.6-flash',claude:'anthropic_claude:claude-sonnet-5-5'}),
+  '07c58fe993997e64ac8ee76231fcf793b23b0ca2d67b6251adbc98d9dd0399ad':'google_gemini:gemini-3.6-flash',
+});
+// The handler (per-request Auto fallback, override, cap reservation), its test, the readback, the spend guard (monthly cap), the
+// selection record (Auto plan), the Gemini catalog, the registry and the adapter contract doc change; the closure is the same
+// files. Native permissions unchanged (GEMINI_API_KEY only; the test injects the Anthropic key through the secret reader).
+const coachingFallbackProfiles=coachingTurnkeyProfiles.map(item=>({id:item.id,selections:FALLBACK_COACHING_SELECTIONS,files:{...item.files,
+    'backend/supabase/functions/get-ai-suggestions/index.ts':'441897a00d440e81da01e3820638a65de82c5bfd4f809e73cf54f163969a11c2',
+    [coachingTest]:'35cfe0474215c870db0289f31306b009132627c7ef62ec2ca734e35a792d1782',
+    'backend/supabase/functions/get-ai-suggestions/modelReadback.ts':'c157971a18df36ebfa37df1e42c6a3fbfa25221fd043fea1b6f79fe8436b5b54',
+    'backend/supabase/functions/get-ai-suggestions/providerSpend.ts':'63b83748c1e7d853e4032e2326458b39af7d23b3b566ef7b41753b6a4623a0eb',
+    'backend/supabase/functions/get-ai-suggestions/providers/approvedSelections.ts':'21667c8e3c4040fec3c9bd2e1a2c416c95b07e0f7f148cca5598ac582f630a1c',
+    'backend/supabase/functions/get-ai-suggestions/providers/geminiModels.ts':'1a002ecc3cfdc6ef4347c8edff938bc75b7529a84e92bec686c43c43323b630e',
+    'backend/supabase/functions/get-ai-suggestions/providers/registry.ts':'6480a183f459b9efb9cfa8e6af052aac060d961cba51b3c92b0b2382e1699958',
+    'backend/supabase/functions/get-ai-suggestions/providers/types.ts':'7f181f81d89a291fbf800d4cc66243fe416ba700d555a8047bef097ff148a287',
 }}));
 export function nativeDenoPolicy(file) {
   const billing=isBillingDenoTest(file);
@@ -666,7 +701,7 @@ export function nativeDenoPolicy(file) {
     write:'denied',run:'denied',prompt:'denied',warmupEnvironment:'denied',
     ...(billing?{profile:BILLING_DENO_PROFILE.id,config:BILLING_DENO_PROFILE.config,lock:BILLING_DENO_PROFILE.lock}:{})};
 }
-const ALL_COACHING_PROFILES=()=>[...coachingProfiles,...coachingEfficacyProfiles,...coachingBackoffProfiles,...coachingNeverBlocksProfiles,...coachingTimeoutFallbackProfiles,...coachingFocusOmissionGuardProfiles,...coachingOneRequestProofProfiles,...coachingRecheckProfiles,...coachingAdapterProfiles,...coachingEvidenceProfiles,...coachingClaudeProfiles,...coachingTurnkeyProfiles];
+const ALL_COACHING_PROFILES=()=>[...coachingProfiles,...coachingEfficacyProfiles,...coachingBackoffProfiles,...coachingNeverBlocksProfiles,...coachingTimeoutFallbackProfiles,...coachingFocusOmissionGuardProfiles,...coachingOneRequestProofProfiles,...coachingRecheckProfiles,...coachingAdapterProfiles,...coachingEvidenceProfiles,...coachingClaudeProfiles,...coachingTurnkeyProfiles,...coachingFallbackProfiles];
 /**
  * The trusted qualification registry for the coaching selection line: the pair these exact selection-file bytes were
  * approved for at qualification, or null. Release-evidence checkers bind their expected model to this (turn-key).
