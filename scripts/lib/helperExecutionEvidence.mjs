@@ -102,6 +102,12 @@ export const HELPER_CONTRACTS = Object.freeze([{
   // J9.b restore_access: the walled-then-restored history, the single $10 test-mode charge and the portal plan checks (visible text only).
   helperFile:'tests/billing/user-journey/restoreAccess.ts',testFile:'tests/billing/user-journey/restoreAccess.test.ts',
   callables:['assertTakeReadable','assertHistoryWalled','assertHistoryRestored','assertSingleCharge','portalShowsPlan','portalPlanMiss','visiblePlanChains'],
+}, {
+  // #2051 rehearsals (webhook_redelivery, enrollment_stop): the stripe listen / webhook log reads, the ledger, subscription and
+  // refusal checks and the payments-switch failure names. The browser legs run only in the protected local-stack workflow.
+  helperFile:'tests/billing/user-journey/rollbackRehearsal.ts',testFile:'tests/billing/user-journey/rollbackRehearsal.test.ts',
+  callables:['listenAnswers','webhookSkips','assertFirstDeliveryOnly','redeliveryAnswered','assertLedgerUnchanged',
+    'assertOneSubscription','assertPaymentsDisabled','switchFailure'],
 }, {helperFile:"tests/billing/user-journey/paidValueLoop.ts",testFile:"tests/billing/user-journey/paidValueLoop.test.ts",callables:["paidValueLoopReceipt", "assertSavedTake", "assertEligibleEvaluation", "savedCoaching", "coachingShownAsSaved", "assertRecommendation", "comparisonExpectation", "assertComparisonShown"]}, {helperFile:"tests/billing/user-journey/localStackResources.mjs",testFile:"tests/billing/user-journey/localStackResources.test.ts",callables:["captureStackIdentity", "assertIdentityShape", "stackIdentitySha256", "verifyStackDestroyed"]}, {helperFile:"tests/billing/user-journey/localStackReceipt.mjs",testFile:"tests/billing/user-journey/contract.test.ts",callables:["journeyReceiptDefects", "destructionDefects", "finaliseLocalStackReceipt"]}, {helperFile:"tests/billing/user-journey/runnerPlan.mjs",testFile:"tests/billing/user-journey/fullMode.test.ts",callables:["workflowDispatch", "planRun", "finaliseModeReceipt"]}, {helperFile:"tests/billing/user-journey/runnerPreflight.mjs",testFile:"tests/billing/user-journey/runnerPreflight.test.ts",callables:["fingerprint", "assertTestKeys", "assertKeysMatchStack", "assertLocalSupabaseKeys", "probeLocalBackend", "runnerPreflight"]}, {
   // J1.f / J7.d on the disposable billing stack: the deletion link, the page's final message, the loop step, the leg receipts,
   // the retained-data verdict against the retention policy and the post-deletion sign-in outcome.
