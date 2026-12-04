@@ -10,7 +10,7 @@ const assert = require('node:assert/strict');
 const { expect } = require('./expect-lite.cjs');
 const seq = require('../regression-sequence.cjs');
 const run = require('../regression-run.cjs');
-const { ARTIFACT, J8_ARTIFACT, createLiveExecutor } = require('../regression-live-executor.cjs');
+const { ARTIFACT, ExecutorStop, J8_ARTIFACT, createLiveExecutor } = require('../regression-live-executor.cjs');
 const { J8_SUITE } = require('../j8-receipt-mapping.cjs');
 const { readArtifactDir } = require('../artifact-files.cjs');
 
@@ -30,7 +30,7 @@ function receipt(suite) {
  * A fake gh. `runs` maps a run id to the sequence of run JSON states the API returns (the last one repeats).
  * `dispatchOut` is what `gh workflow run` prints; `download(dir)` writes the artifact files.
  */
-function fakeGh({ dispatchOut = 'https://github.com/relativityE/speaksharp/actions/runs/101\n', dispatchCode = 0, runs, download, downloadCode = 0, main = SHA } = {}) {
+function fakeGh({ dispatchOut = 'https://github.com/relativityE/speaksharp/actions/runs/101\n', dispatchCode = 0, runs, download, downloadCode = 0, writeOnFailure = false, main = SHA } = {}) {
     const calls = [];
     const polls = new Map();
     const state = runs ?? { 101: [{ status: 'queued' }, { status: 'in_progress' }, { status: 'completed', conclusion: 'failure' }] };
@@ -49,7 +49,7 @@ function fakeGh({ dispatchOut = 'https://github.com/relativityE/speaksharp/actio
         }
         if (args[0] === 'run' && args[1] === 'download') {
             const dir = args[args.indexOf('-D') + 1];
-            if (downloadCode === 0 && download) download(dir);
+            if ((downloadCode === 0 || writeOnFailure) && download) download(dir);
             return { code: downloadCode, stdout: '', stderr: downloadCode ? 'no artifact' : '' };
         }
         return { code: 99, stdout: '', stderr: 'unexpected call' };
@@ -160,14 +160,23 @@ describe('live executor: binding to the dispatch', () => {
         expect(dispatchCalls(calls)).toHaveLength(1);
     });
 
-    it('a failed download leaves no receipt, which the scorer turns into a STOP (absence is never PASS)', async () => {
-        const d = byId('J4');
-        const { ex } = make({}, { downloadCode: 1 });
-        const out = await ex.run(d, argvFor(d));
-        assert.match(out.notes.join(' '), /not downloaded/);
-        expect(out.files.size).toBe(0);
-        assert.match(run.scoreDispatch(d, out.files, SHA).stop, /no receipt/);
-    });
+    // Sam on 192afe5e: a nonzero download used to be only a note, and whatever it had already written was settled, finalized
+    // and scored. A partial download that left a convincing receipt (or J8 runner log) must STOP before any of that.
+    for (const id of ['J4', 'J8']) {
+        it(`${id}: a nonzero download STOPs before settling, finalizing or scoring, even if it wrote convincing evidence`, async () => {
+            const d = byId(id);
+            const partial = id === 'J8'
+                ? (dir) => {
+                    fs.writeFileSync(path.join(dir, `${J8_SUITE}.receipt.json`), JSON.stringify(receipt(J8_SUITE)));
+                    fs.writeFileSync(path.join(dir, 'j8-runner.result.log'), `J8_RUNNER_RESULT ${JSON.stringify({ exitCode: 0, legs: { 'J8.a': 'PASS', 'J8.b': 'PASS', 'J8.c': 'PASS' }, cleanup: 'complete', createJournal: 'resolved' })}\n`);
+                }
+                : writeArtifact(d);
+            const { ex, finals, settles } = make({}, { download: partial, downloadCode: 1, writeOnFailure: true });
+            await assert.rejects(ex.run(d, argvFor(d)), (e) => e instanceof ExecutorStop && /download/.test(e.message) && /exit 1/.test(e.message));
+            expect(finals).toHaveLength(0);
+            expect(settles).toHaveLength(0);
+        });
+    }
 
     it('never mixes evidence: a pre-existing run directory is refused', async () => {
         const d = byId('J4');

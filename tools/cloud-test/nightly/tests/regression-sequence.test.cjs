@@ -142,7 +142,7 @@ describe('serial run', () => {
         const res = await run.runSequence({ mode: 'rehearsal', expectedSha: SHA, claudeGrant: GRANT, executor: ex });
         expect(ex.overlap).toBe(false);
         expect(ex.calls).toEqual(['J1', 'J3.a', 'J3.b', 'J4', 'J5.a', 'J5.bc', 'J6', 'J7.a', 'J7.bc']);
-        expect(ex.preflights).toBe(9);
+        expect(ex.preflights).toBe(10); // one per dispatch, plus the recheck after the last one
         expect(res.stopped).toBe(null);
         for (const leg of ['J1.a', 'J1.b', 'J1.c', 'J1.d', 'J3.a', 'J3.b', 'J4.a', 'J4.b', 'J5.a', 'J5.b', 'J5.c', 'J6', 'J7.b', 'J7.c']) expect(legOutcome(res, leg)).toBe('PASS');
         expect(legOutcome(res, 'J7.a')).toBe('HOLD');
@@ -351,6 +351,75 @@ describe('J8 through its parent runner', () => {
             for (const leg of ['J8.a', 'J8.b', 'J8.c']) expect(s.legs.get(leg)?.outcome).not.toBe('PASS');
         });
     }
+});
+
+// Sam on 192afe5e: main and served were checked only BEFORE each dispatch, so drift during the last one was never seen. They are
+// rechecked once more after the last dispatch, and drift or an unreadable recheck there stops the run before it can be called passed.
+describe('release recheck after the last dispatch', () => {
+    const LAST = 9; // rehearsal dispatches
+    for (const [name, pf, why] of [
+        ['served moving during the last dispatch', (n) => ({ served: n >= LAST ? OTHER : SHA, main: SHA }), 'served'],
+        ['main moving during the last dispatch', (n) => ({ served: SHA, main: n >= LAST ? OTHER : SHA }), 'main'],
+    ]) {
+        it(`${name} is caught after it, and the run is not accepted`, async () => {
+            const ex = executor({ preflight: pf });
+            const res = await run.runSequence({ mode: 'rehearsal', expectedSha: SHA, claudeGrant: GRANT, executor: ex });
+            expect(ex.calls).toHaveLength(LAST);
+            expect(ex.preflights).toBe(LAST + 1);
+            expect(res.stopped).toContain('after the last dispatch');
+            expect(res.stopped).toContain(why);
+            expect(res.run.reason).toContain('after the last dispatch');
+            expect(res.run.scope.summary).toContain('No acceptance');
+        });
+    }
+    it('an unreadable recheck after the last dispatch is not a pass either', async () => {
+        const ex = executor({ preflight: (n) => { if (n >= LAST) throw new Error('production unreadable'); return { served: SHA, main: SHA }; } });
+        const res = await run.runSequence({ mode: 'rehearsal', expectedSha: SHA, claudeGrant: GRANT, executor: ex });
+        expect(res.stopped).toContain('after the last dispatch');
+        expect(res.stopped).toContain('production unreadable');
+    });
+    it('no drift: the recheck runs once after the last dispatch and does not stop the run', async () => {
+        const ex = executor();
+        const res = await run.runSequence({ mode: 'rehearsal', expectedSha: SHA, claudeGrant: GRANT, executor: ex });
+        expect(ex.preflights).toBe(LAST + 1);
+        expect(res.stopped).toBe(null);
+    });
+});
+
+// Codex P2 on 192afe5e: a cleanup stop must not erase what the product did. The run still stops, but an observed product FAIL
+// in the same receipt is scored FAIL with its first useful error; legs that passed are HOLD (their cleanup is unproven).
+describe('a cleanup stop keeps the observed product failures', () => {
+    const productFail = { step: 'duplicate session refused', verdict: 'FAIL', detail: 'a second session was created' };
+    for (const [name, opts] of [['failed cleanup', { cleanup: 'FAIL' }], ['missing cleanup', { omitCleanup: true }]]) {
+        it(`${name} + a product FAIL: the run stops, the leg is FAIL and the first error is the product's`, async () => {
+            const bad = receipt('pending-start-navigation', { ...opts, rows: [productFail] });
+            const ex = executor({ files: { 'J5.a': (d) => artifact(d, { 'pending-start-navigation': bad }) } });
+            const res = await run.runSequence({ expectedSha: SHA, claudeGrant: GRANT, executor: ex });
+            expect(res.stopped).toContain('cleanup');
+            expect(legOutcome(res, 'J5.a')).toBe('FAIL');
+            expect(res.journeys.get('J5').firstError).toContain('duplicate session refused');
+            expect(res.run.outcome).toBe('FAIL');
+            expect(legOutcome(res, 'J6')).toBe('NOT RUN');
+        });
+    }
+    it('a failed feedback fence cleanup also keeps the product FAIL', () => {
+        const d = byId('J5.a');
+        const bad = receipt('pending-start-navigation', { rows: [productFail, { step: 'feedback fence cleanup', verdict: 'FAIL', detail: 'fence left' }] });
+        const s = run.scoreDispatch(d, artifact(d, { 'pending-start-navigation': bad }), SHA);
+        expect(s.stop).toContain('fence');
+        expect(s.legs.get('J5.a').outcome).toBe('FAIL');
+        expect(s.suites[0].firstError).toContain('duplicate session refused');
+    });
+    it('J8: incomplete cleanup or an unresolved journal still STOPs, but a FAIL leg from the bound summary stays FAIL; no leg passes', () => {
+        const d = byId('J8');
+        for (const extra of [{ cleanup: 'incomplete' }, { createJournal: 'unresolved' }]) {
+            const f = new Map([[`${J8_SUITE}.receipt.json`, JSON.stringify(receipt(J8_SUITE))], ['j8-runner.result.log',
+                `J8_RUNNER_RESULT ${JSON.stringify({ exitCode: 1, legs: { 'J8.a': 'PASS', 'J8.b': 'FAIL', 'J8.c': 'HOLD' }, cleanup: 'complete', createJournal: 'resolved', ...extra })}\n`]]);
+            const s = run.scoreDispatch(d, f, SHA);
+            expect(typeof s.stop).toBe('string');
+            expect([s.legs.get('J8.a').outcome, s.legs.get('J8.b').outcome, s.legs.get('J8.c').outcome]).toEqual(['HOLD', 'FAIL', 'HOLD']);
+        }
+    });
 });
 
 describe('quota', () => {

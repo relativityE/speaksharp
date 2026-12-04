@@ -166,8 +166,10 @@ function createLiveExecutor({
         fs.mkdirSync(dir, { recursive: true });
         const artifact = d.parentRunner ? J8_ARTIFACT : ARTIFACT;
         const dl = await gh(['run', 'download', runId, '-R', REPO, '-n', artifact, '-D', dir], { timeoutMs: 300_000 });
+        // Sam on 192afe5e: a failed download can leave a partial, convincing receipt or runner log behind. Nothing from it is
+        // settled, finalized or scored: the dispatch STOPs here (it is never repeated).
+        if (dl.code !== 0) throw new ExecutorStop(`${d.id}: artifact ${artifact} download from run ${runId} failed (gh exit ${dl.code}); nothing it wrote is scored`);
         const notes = [];
-        if (dl.code !== 0) notes.push(`artifact ${artifact} not downloaded (gh exit ${dl.code}); no receipt is evidence of nothing`);
         // J8's parent runner already settled its own readback and evaluation; its summary is scored as written.
         if (d.parentRunner) return { runUrl, artifact, conclusion: latest.conclusion ?? null, notes, files: readArtifactDir(dir) };
 

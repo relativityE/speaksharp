@@ -92,11 +92,14 @@ function scoreSuite(d, suite, files, expectedSha) {
     if (receipt.release !== expectedSha) throw new Stop(`${suite}: release drift: the receipt ran on ${String(receipt.release).slice(0, 12)}, expected ${expectedSha.slice(0, 12)}`);
     const owner = d.cleanupBy[suite] ?? suite;
     const ownerReceipt = owner === suite ? receipt : readJson(files, `${owner}.receipt.json`)?.json;
+    // Codex P2 on 192afe5e: unproven cleanup still STOPS the run, but only after the receipt's product rows are scored, so an
+    // observed product FAIL (and its first useful error) is kept; legs that passed become HOLD, since their cleanup is unproven.
     const cleanup = ownerReceipt?.rows?.find((x) => x.step === CLEANUP_ROW);
-    if (!cleanup) throw new Stop(`${suite}: no "${CLEANUP_ROW}" row in ${owner}'s receipt, so cleanup is not proven`);
-    if (cleanup.verdict !== 'PASS') throw new Stop(`${suite}: cleanup not proven (${cleanup.verdict}): ${short(cleanup.detail)}`);
     const fence = receipt.rows.find((x) => x.step === FENCE_CLEANUP_ROW);
-    if (fence && fence.verdict !== 'PASS') throw new Stop(`${suite}: feedback fence cleanup not proven (${fence.verdict}): ${short(fence.detail)}`);
+    const cleanupStop = !cleanup ? `${suite}: no "${CLEANUP_ROW}" row in ${owner}'s receipt, so cleanup is not proven`
+        : cleanup.verdict !== 'PASS' ? `${suite}: cleanup not proven (${cleanup.verdict}): ${short(cleanup.detail)}`
+            : fence && fence.verdict !== 'PASS' ? `${suite}: feedback fence cleanup not proven (${fence.verdict}): ${short(fence.detail)}`
+                : null;
 
     const notes = [];
     // Codex P2 on c85ff7fe: while the human worksheet is still blank, the automated half of finalization (automatedEvaluation,
@@ -105,7 +108,8 @@ function scoreSuite(d, suite, files, expectedSha) {
     // the human checks are not in it and stay open.
     const readbackText = files.has(`${suite}.readback-verdicts.json`) ? files.get(`${suite}.readback-verdicts.json`) : null;
     const settled = settledRows(readJson(files, `${suite}.automated.json`), { suite, expectedSha, receiptText: r.text, readbackText }, notes);
-    const folded = foldRows(settled ? { ...receipt, rows: [...settled, ...receipt.rows.filter((x) => x.verdict === 'HUMAN')] } : receipt);
+    const scoredRows = settled ? [...settled, ...receipt.rows.filter((x) => x.verdict === 'HUMAN')] : receipt.rows;
+    const folded = foldRows({ ...receipt, rows: scoredRows });
     let outcome = folded.outcome;
     let reason = outcome === 'PASS' ? `every checked step passed (${folded.pass} of ${folded.total})`
         : `${folded.pass} of ${folded.total} checks passed; not passing: ${folded.notPassing.slice(0, 4).join(', ')}${folded.notPassing.length > 4 ? ', ...' : ''}`;
@@ -150,7 +154,18 @@ function scoreSuite(d, suite, files, expectedSha) {
         const v = legs.get(leg);
         if (v && v.outcome === 'PASS') legs.set(leg, { outcome: cap.outcome, reason: `${cap.reason} (the receipt itself passed)` });
     }
-    return { suite, outcome, reason, legs, firstError: folded.firstError, checks: { pass: folded.pass, total: folded.total }, notes, cleanup: `${owner}: ${cleanup.verdict}` };
+    let firstError = folded.firstError;
+    if (cleanupStop) {
+        // Only a product row decides FAIL here: an unproven cleanup is the stop itself, not a product failure.
+        const product = foldRows({ ...receipt, rows: scoredRows.filter((x) => x.step !== CLEANUP_ROW && x.step !== FENCE_CLEANUP_ROW) });
+        outcome = product.outcome === 'FAIL' ? 'FAIL' : 'HOLD';
+        firstError = product.outcome === 'FAIL' ? product.firstError : null;
+        for (const leg of legs.keys()) {
+            legs.set(leg, outcome === 'FAIL' ? { outcome: 'FAIL', reason: `${reason}; then ${cleanupStop}` } : { outcome: 'HOLD', reason: `stopped: ${cleanupStop}` });
+        }
+    }
+    return { suite, outcome, reason, legs, firstError, checks: { pass: folded.pass, total: folded.total }, notes,
+        cleanup: `${owner}: ${cleanup?.verdict ?? 'missing'}${fence && fence.verdict !== 'PASS' ? `, fence ${fence.verdict}` : ''}`, stop: cleanupStop };
 }
 
 /**
@@ -176,8 +191,21 @@ function scoreJ8Runner(d, files, expectedSha) {
     const r = readJson(files, `${suite}.receipt.json`);
     if (!r || !r.json || r.json.suite !== suite) return stop('no readable spec receipt, so the run cannot be bound to this release');
     if (r.json.release !== expectedSha) return stop(`release drift: the receipt ran on ${String(r.json.release).slice(0, 12)}, expected ${expectedSha.slice(0, 12)}`);
-    if (sum.cleanup !== 'complete') return stop(`cleanup not proven: the parent runner reported cleanup ${String(sum.cleanup)}`);
-    if (sum.createJournal !== 'resolved') return stop(`the run's create journal is ${String(sum.createJournal)}, so the account is not proven gone`);
+    // Codex P2 on 192afe5e: past this point the summary is bound to this release, so an unproven cleanup or journal still STOPS
+    // but keeps any leg the runner observed FAIL (with its error); every other leg is HOLD, and nothing passes on it.
+    const blocker = sum.cleanup !== 'complete' ? `cleanup not proven: the parent runner reported cleanup ${String(sum.cleanup)}`
+        : sum.createJournal !== 'resolved' ? `the run's create journal is ${String(sum.createJournal)}, so the account is not proven gone` : null;
+    if (blocker) {
+        const res = stop(blocker);
+        for (const leg of d.suites[suite]) {
+            res.legs.set(leg, sum.legs?.[leg] === 'FAIL' ? { outcome: 'FAIL', reason: `J8 parent runner: FAIL; ${blocker}` } : { outcome: 'HOLD', reason: `stopped: ${blocker}` });
+        }
+        const failed = [...res.legs].filter(([, v]) => v.outcome === 'FAIL').map(([l]) => l);
+        res.suites = [{ suite, outcome: failed.length ? 'FAIL' : 'HOLD', reason: `J8 parent runner (exit ${sum.exitCode}); ${blocker}`, legs: res.legs,
+            firstError: failed.length ? `${failed.join(', ')} FAIL (see the J8 runner receipt)` : null, checks: null, notes: [],
+            cleanup: `J8 parent runner: cleanup ${String(sum.cleanup)}, create journal ${String(sum.createJournal)}` }];
+        return res;
+    }
     let outcome = 'PASS';
     for (const leg of d.suites[suite]) {
         const v = sum.legs?.[leg];
@@ -206,6 +234,7 @@ function scoreDispatch(d, files, expectedSha) {
         }
         suites.push(s);
         for (const [leg, v] of s.legs) legs.set(leg, v);
+        if (s.stop) return { stop: s.stop, suites, legs };
     }
     return { stop: null, suites, legs };
 }
@@ -268,6 +297,18 @@ async function runSequence({ mode = 'rehearsal', expectedSha, claudeGrant = '', 
             j.firstError ??= scored.stop;
             j.cleanup.push(`STOP: ${scored.stop}`);
             for (const leg of step.legs.filter((l) => !scored.legs.has(l))) record(leg, 'HOLD', `stopped: ${scored.stop}`);
+        }
+    }
+    // Sam on 192afe5e: the per-dispatch preflight never sees drift during the LAST dispatch. Recheck main and served once
+    // after it (and its cleanup), before the run can be called passed; drift or an unreadable recheck stops it.
+    if (!stopped && order.length) {
+        try {
+            const post = await executor.preflight();
+            if (post.served !== expectedSha || post.main !== expectedSha) {
+                stopped = `release drift after the last dispatch (${order[order.length - 1]}): served ${String(post.served).slice(0, 12)}, main ${String(post.main).slice(0, 12)}, expected ${expectedSha.slice(0, 12)}`;
+            }
+        } catch (e) {
+            stopped = `release recheck after the last dispatch (${order[order.length - 1]}) failed: ${short(e?.message ?? e, 300)}`;
         }
     }
     const verdicts = ledger.verdicts();
