@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import yaml from 'js-yaml';
 import { describe, it, expect } from 'vitest';
 import { REQUIRED_JOBS } from '../../scripts/ci-merge-qualification.mjs';
+import { UPSTREAM_POLICY } from '../../scripts/ci-await-upstream-jobs.mjs';
 
 const workflow = yaml.load(readFileSync('.github/workflows/ci.yml', 'utf8'));
 const quality = workflow.jobs.quality;
@@ -25,7 +26,12 @@ describe('parallel quality preserves required merge evidence', () => {
   it('keeps quality upstream of the existing required coverage gate and report', () => {
     expect(coverage.needs).toEqual(['scope', 'unit-shard', 'quality']);
     expect(guard.env.QUALITY_RESULT).toBe('${{ needs.quality.result }}');
-    expect(workflow.jobs['full-evidence'].needs).toContain('unit-coverage-merge');
+    // full-evidence needs only scope and waits in-job for the same upstream results (ciFullEvidenceUpstreamWait.test.js).
+    const required = (policy) => policy.jobs.filter((e) => e.must === 'success' && !e.onlyWhen).map((e) => e.job);
+    expect(workflow.jobs['full-evidence'].needs).toEqual(['scope']);
+    expect(required(UPSTREAM_POLICY)).toContain('unit-coverage-merge');
+    // Dropped-job control: a wait list without the coverage merge is caught.
+    expect(required({ jobs: UPSTREAM_POLICY.jobs.filter((e) => e.job !== 'unit-coverage-merge') })).not.toContain('unit-coverage-merge');
     expect(workflow.jobs.report.needs).toContain('unit-coverage-merge');
   });
 

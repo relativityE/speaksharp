@@ -100,7 +100,7 @@ const ORACLE_COLUMNS = {
     identity: ['distinct_id'],
     coaching: ['event', 'diagnostic_request_id', 'diagnostic_attempt_id', 'outcome', 'product', 'configured_model',
         'observed_model', 'status', 'provider_status', 'client_release_id', 'coaching_diagnostic_id', 'source',
-        'provider_attempts', 'uuid', 'client_attempt'],
+        'journey_id', 'feedback_trace_ref', 'provider_attempts', 'uuid', 'client_attempt'],
     readback: ['event', 'timestamp', 'journey_id', 'boot_id', 'outcome', 'to_state', 'acquired_candidate_id',
         'expected_candidate_id', 'candidate_id', 'engine', 'runtime_version', 'attempt_id', 'attempt_seq',
         'subject_boot_id', 'subject_journey_id', 'subject_attempt_id', 'subject_attempt_seq', 'attribution_status',

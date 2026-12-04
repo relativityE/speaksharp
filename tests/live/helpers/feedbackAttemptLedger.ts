@@ -384,7 +384,7 @@ export function feedbackLegRows(leg: FeedbackFaultLeg, o: LegObservation, attemp
     const lost = Object.entries(kept).filter(([, v]) => v === false).map(([k]) => k);
     if (lost.length > 0) push(names.dialog, 'FAIL', `after the failure the form lost: ${lost.join(', ')}`, kept);
     else if (Object.values(kept).some((v) => v === null)) push(names.dialog, 'HOLD', 'the form after the failure could not be read whole', kept);
-    else push(names.dialog, 'PASS', 'the dialog stayed open with the description, type and older session kept, and Submit enabled', kept);
+    else push(names.dialog, 'PASS', 'the dialog stayed open with the description, type and selected session kept, and Submit enabled', kept);
 
     // 4. The Retry is the same draft under the same key.
     const keyEv: Evidence = { attempts: attempts.length, retryAfterMark: retry?.afterRetryMark ?? null };
@@ -425,8 +425,8 @@ export function feedbackLegRows(leg: FeedbackFaultLeg, o: LegObservation, attemp
     if (oneKey(first) === null) push(names.stored, 'HOLD', 'the leg\'s idempotency key was not observed, so no stored row is bound to it', storedEv);
     else if (o.storedRows === null) push(names.stored, 'HOLD', 'the rows under the leg\'s key could not be read', storedEv);
     else if (o.storedRows !== 1) push(names.stored, 'FAIL', `${o.storedRows} rows are stored under the leg's key; exactly one is required`, storedEv);
-    else if (o.storedSessionMatches !== true) push(names.stored, 'FAIL', 'the leg\'s stored row does not reference the selected older take', storedEv);
-    else push(names.stored, 'PASS', 'exactly one row is stored under the leg\'s key, for the selected older take', storedEv);
+    else if (o.storedSessionMatches !== true) push(names.stored, 'FAIL', 'the leg\'s stored row does not reference the selected take', storedEv);
+    else push(names.stored, 'PASS', 'exactly one row is stored under the leg\'s key, for the selected take', storedEv);
     return rows;
 }
 

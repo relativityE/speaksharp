@@ -324,7 +324,8 @@ async function main(): Promise<void> {
                    properties.configured_model AS configured_model, properties.observed_model AS observed_model,
                    properties.status AS status, properties.provider_status AS provider_status,
                    properties.client_release_id AS client_release_id, properties.coaching_diagnostic_id AS coaching_diagnostic_id,
-                   properties.source AS source, properties.provider_attempts AS provider_attempts, uuid, properties.client_attempt AS client_attempt
+                   properties.source AS source, properties.journey_id AS journey_id, properties.feedback_trace_ref AS feedback_trace_ref,
+                   properties.provider_attempts AS provider_attempts, uuid, properties.client_attempt AS client_attempt
             FROM events
             WHERE event IN ('ai_coaching_diagnostic', 'feedback_submit')
               AND timestamp > now() - INTERVAL ${Math.floor(windowHours)} HOUR
@@ -344,10 +345,12 @@ async function main(): Promise<void> {
                 source: row.source, providerAttempts: row.provider_attempts,
                 // Smoke item 3: identity diagnostics only — reported as counts/closed values, never as raw ids.
                 uuid: row.uuid, clientAttempt: row.client_attempt,
+                // J8 exact receipt join: hashed in the evaluator, never printed.
+                journeyId: row.journey_id, feedbackTraceRef: row.feedback_trace_ref,
             };
         });
         const sha256 = (value: string) => createHash('sha256').update(value, 'utf8').digest('hex');
-        const outcome = evaluateCoachingDiagnosticReceipt(received, expected, releaseSha, sha256);
+        const outcome = evaluateCoachingDiagnosticReceipt(received, expected, releaseSha, sha256, journeyId);
         console.log(`COACHING_DIAGNOSTIC_RECEIPT ${JSON.stringify({ release_sha: releaseSha, anchor_journey_id: journeyId, traffic_type: trafficType, ...outcome })}`);
         process.exit(outcome.verdict === 'PASS' ? 0 : outcome.verdict === 'FAIL' ? READBACK_FAIL_EXIT : 1);
     }

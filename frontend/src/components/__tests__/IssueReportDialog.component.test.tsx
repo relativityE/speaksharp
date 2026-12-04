@@ -26,7 +26,7 @@ const submit = vi.mocked(issueReportService.submit);
 const UUID = '130bbc6c-5d89-465d-91e6-51f5a5951e34';
 
 const open = async (route = '/session', userId = 'u1') => {
-  const user = userEvent.setup();
+  const user = userEvent.setup({ delay: null });
   render(<IssueReportDialog userId={userId} sttMode="private" plan="pro" />, { route });
   await user.click(screen.getByTestId('nav-report-issue-button'));
   await screen.findByRole('heading', { name: 'Share feedback' });

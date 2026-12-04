@@ -322,6 +322,30 @@ describe('J8 nightly entry', () => {
             coaching: () => ({ verdict: 'PASS', reasons: [], release: RELEASE, expected }) }).deps);
         expect(bound.readback.coachingDiagnostic).toEqual({ verdict: 'PASS', reasons: [], release: RELEASE, expected });
     });
+    it('J8 receipt proof: the chain row\'s hashed report trace travels into the coaching expectation, and only when present', async () => {
+        const T = 't'.repeat(64);
+        const chain = { step: 'J8.b: feedback diagnostic chain', verdict: 'HOLD', detail: '', evidence: { reasons: 'telemetry_not_received', feedbackTraceStored: true,
+            expectedRequestSha256: 'r'.repeat(64), expectedAttemptSha256: 'a'.repeat(64), expectedProduct: 'p', expectedConfiguredModel: 'm', expectedOutcome: 'o',
+            expectedFeedbackTraceSha256: T } };
+        const d = dirs();
+        const f = fixtures(d.runDir, { spec: (adm) => receiptFor(adm.createAttempt.attemptId, [chain]), coaching: () => ({ verdict: 'PASS', reasons: [] }) });
+        await run(d, f.deps);
+        expect(f.calls.coaching[0].expectation).toEqual({ requestSha256: 'r'.repeat(64), attemptSha256: 'a'.repeat(64), product: 'p', configuredModel: 'm',
+            outcome: 'o', feedbackTraceSha256: T });
+        // A bound result that dropped the trace reaches the finalizer exactly as returned (never re-bound here); the finalizer's
+        // binding check refuses it (rwtCoachingReadback1258: 'a trace-bound J8.b row settles only from a result bound to the SAME trace').
+        const e = dirs();
+        const { feedbackTraceSha256: _t, ...dropped } = f.calls.coaching[0].expectation;
+        const out = await run(e, fixtures(e.runDir, { spec: (adm) => receiptFor(adm.createAttempt.attemptId, [chain]),
+            coaching: () => ({ verdict: 'PASS', reasons: [], release: RELEASE, expected: dropped }) }).deps);
+        expect(out.readback.coachingDiagnostic).toEqual({ verdict: 'PASS', reasons: [], release: RELEASE, expected: dropped });
+        // No trace on the row: none is invented for the expectation.
+        const n = dirs();
+        const { expectedFeedbackTraceSha256: _x, ...plain } = chain.evidence;
+        const g = fixtures(n.runDir, { spec: (adm) => receiptFor(adm.createAttempt.attemptId, [{ ...chain, evidence: plain }]), coaching: () => ({ verdict: 'PASS', reasons: [] }) });
+        await run(n, g.deps);
+        expect('feedbackTraceSha256' in g.calls.coaching[0].expectation).toBe(false);
+    });
     it('CLEANUP is the parent\'s (route (b)): found, bound, deleted on the scoped path, every store read at zero, then cleared', async () => {
         const d = dirs();
         const f = fixtures(d.runDir);
