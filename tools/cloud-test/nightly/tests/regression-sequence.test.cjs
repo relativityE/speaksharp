@@ -106,6 +106,30 @@ describe('plan', () => {
     });
 });
 
+// Codex P1 on b7b9a43b: J4, J5.a, J5.bc and J6 (and J7, through rwtAdverseJourney) refuse to sign up their run-owned account
+// unless RWT_CANARY_CLAIM_ACK carries the exact acknowledgement, which rc-gates takes straight from the dispatch input. Without
+// it each halts at preflight ("HOLD before Production writes") and never exercises its journey. Derived from the spec source,
+// so a spec that adds the gate later cannot be dispatched without the acknowledgement.
+describe('canary-claim acknowledgement follows each spec\'s own gate', () => {
+    const GATE = /process\.env\.RWT_CANARY_CLAIM_ACK\s*!==\s*RWT_CANARY_CLAIM_ACK_VALUE|\bprepareRunOwnedAccount\(|J8_CANARY_ACK/;
+    const gatedBy = (spec) => {
+        const src = fs.readFileSync(path.join(REPO, spec), 'utf8');
+        if (GATE.test(src)) return spec;
+        for (const m of src.matchAll(/from '\.\/helpers\/([A-Za-z0-9]+)'/g)) {
+            const helper = `tests/live/helpers/${m[1]}.ts`;
+            if (fs.existsSync(path.join(REPO, helper)) && GATE.test(fs.readFileSync(path.join(REPO, helper), 'utf8'))) return helper;
+        }
+        return null;
+    };
+    it('every dispatch whose spec gates its account on the acknowledgement passes it', () => {
+        const gated = seq.DISPATCHES.filter((d) => gatedBy(d.spec)).map((d) => d.id);
+        expect(gated).toEqual(['J4', 'J5.a', 'J5.bc', 'J6', 'J7.a', 'J7.bc', 'J8']);
+        for (const d of seq.DISPATCHES.filter((x) => gatedBy(x.spec))) {
+            expect(seq.dispatchArgv(d, { expectedSha: SHA, claudeGrant: GRANT })).toContain(`rwt_canary_claim_ack=${seq.CANARY_ACK}`);
+        }
+    });
+});
+
 describe('dispatch arguments', () => {
     it('pins the exact release, the ref, the acknowledgements and the consent mode', () => {
         const a = seq.dispatchArgv(byId('J1'), { expectedSha: SHA, claudeGrant: GRANT });
@@ -114,7 +138,7 @@ describe('dispatch arguments', () => {
             `rwt_canary_claim_ack=${seq.CANARY_ACK}`, `rwt_j1d_leg=${seq.J1D_ON_J1A}`, `rwt_claude_grant=${GRANT}`]) expect(a).toContain(kv);
         const j4 = seq.dispatchArgv(byId('J4'), { expectedSha: SHA });
         expect(j4).toContain('rwt_practice_consent=save_on');
-        expect(j4.some((x) => x.startsWith('rwt_canary_claim_ack='))).toBe(false);
+        expect(j4).toContain(`rwt_canary_claim_ack=${seq.CANARY_ACK}`);
         expect(j4.some((x) => x.startsWith('rwt_claude_grant='))).toBe(false);
         expect(seq.dispatchArgv(byId('J7.a'), { expectedSha: SHA })).toContain('rwt_practice_consent=save_off');
         expect(() => seq.dispatchArgv(byId('J4'), { expectedSha: 'main' })).toThrow();
