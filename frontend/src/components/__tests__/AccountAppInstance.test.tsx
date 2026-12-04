@@ -1,7 +1,8 @@
-import { cleanup, render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, cleanup, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AccountAppInstance } from '../AccountAppInstance';
 import { getSupabaseClient } from '@/lib/supabaseClient';
+import { useSessionStore } from '@/stores/useSessionStore';
 import { appInstanceFetch, ownAppInstance } from '@/services/appInstance';
 
 vi.mock('@/lib/supabaseClient', () => ({ getSupabaseClient: vi.fn() }));
@@ -9,7 +10,7 @@ const stubClient = (rpc: ReturnType<typeof vi.fn>) => {
     vi.mocked(getSupabaseClient).mockReturnValue({ rpc } as unknown as ReturnType<typeof getSupabaseClient>);
 };
 
-afterEach(() => { cleanup(); vi.useRealTimers(); vi.clearAllMocks(); });
+afterEach(() => { cleanup(); useSessionStore.setState({ engineSelectionLocked: false }); vi.useRealTimers(); vi.clearAllMocks(); });
 
 describe('account-wide app admission', () => {
     it('blocks product controls until the server admits this browser, including a restored login', async () => {
@@ -58,6 +59,74 @@ describe('account-wide app admission', () => {
         expect(rpc.mock.calls.map(([op]) => op))
             .toEqual(['open_app_instance', 'renew_app_instance', 'renew_app_instance', 'renew_app_instance']);
         lease.stop();
+    });
+
+    it('does not take down an explicitly compatible app during a long outage, and still honors server refusal', async () => {
+        vi.useFakeTimers();
+        const rpc = vi.fn().mockResolvedValueOnce({ data: null, error: null })
+            .mockResolvedValue({ data: null, error: { code: 'PGRST202' } });
+        const report = vi.fn();
+        const lease = ownAppInstance(rpc, 'A', report);
+        try {
+            await vi.advanceTimersByTimeAsync(105_000);
+            expect(report.mock.lastCall).toEqual(['compatible']);
+            rpc.mockResolvedValue({ data: false, error: null });
+            await vi.advanceTimersByTimeAsync(15_000);
+            expect(report.mock.lastCall).toEqual(['occupied']);
+        } finally { lease.stop(); }
+    });
+
+    it('keeps cold start closed on an unknown response but automatically recovers without a reload', async () => {
+        vi.useFakeTimers();
+        const rpc = vi.fn().mockResolvedValueOnce({ data: null, error: { code: 'PGRST202' } })
+            .mockResolvedValue({ data: true, error: null });
+        const report = vi.fn();
+        const lease = ownAppInstance(rpc, 'A', report);
+        try {
+            await vi.advanceTimersByTimeAsync(0);
+            expect(report.mock.lastCall).toEqual(['unavailable']);
+            await vi.advanceTimersByTimeAsync(15_000);
+            expect(report.mock.lastCall).toEqual(['active']);
+        } finally { lease.stop(); }
+    });
+
+    it('renews the same generation after a long enforced outage and never reacquires following refusal', async () => {
+        vi.useFakeTimers();
+        const rpc = vi.fn().mockResolvedValueOnce({ data: true, error: null })
+            .mockRejectedValue(new Error('offline'));
+        const report = vi.fn();
+        const lease = ownAppInstance(rpc, 'A', report);
+        try {
+            await vi.advanceTimersByTimeAsync(105_000);
+            expect(report.mock.lastCall).toEqual(['reconnecting']);
+            rpc.mockResolvedValue({ data: true, error: null });
+            await vi.advanceTimersByTimeAsync(15_000);
+            expect(report.mock.lastCall).toEqual(['active']);
+            rpc.mockResolvedValue({ data: false, error: null });
+            await vi.advanceTimersByTimeAsync(30_000);
+            expect(report.mock.lastCall).toEqual(['occupied']);
+            expect(rpc.mock.calls.slice(1).every(([op]) => op === 'renew_app_instance')).toBe(true);
+        } finally { lease.stop(); }
+    });
+
+    it('keeps the same mounted recording and Stop control while a lease is unconfirmed', async () => {
+        vi.useFakeTimers();
+        useSessionStore.setState({ engineSelectionLocked: true });
+        const rpc = vi.fn().mockResolvedValueOnce({ data: true, error: null })
+            .mockRejectedValue(new Error('offline'));
+        stubClient(rpc);
+        render(<AccountAppInstance><button type="button">Stop recording</button></AccountAppInstance>);
+        await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+        const stop = screen.getByRole('button', { name: 'Stop recording' });
+        await act(async () => { await vi.advanceTimersByTimeAsync(105_000); });
+        expect(screen.getByRole('status').textContent).toMatch(/Reconnecting/);
+        expect(screen.getByRole('button', { name: 'Stop recording' })).toBe(stop);
+
+        // A definitive refusal is not a disconnect. Stop exposing product controls once the server refuses renewal.
+        rpc.mockResolvedValue({ data: false, error: null });
+        await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+        expect(screen.queryByRole('button', { name: 'Stop recording' })).toBeNull();
+        expect(screen.getByText(/already open on another device/)).toBeTruthy();
     });
 
     it('sends the opaque capability only to the configured project product requests', async () => {

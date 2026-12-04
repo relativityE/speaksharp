@@ -1,4 +1,4 @@
-export type AppInstanceStatus = 'checking' | 'compatible' | 'active' | 'occupied' | 'unavailable';
+export type AppInstanceStatus = 'checking' | 'compatible' | 'active' | 'reconnecting' | 'occupied' | 'unavailable';
 type Operation = 'open_app_instance' | 'renew_app_instance' | 'close_app_instance';
 export type InstanceRpc = (operation: Operation, instance: string) => Promise<{ data: unknown; error: unknown }>;
 
@@ -51,12 +51,12 @@ export function ownAppInstance(
     let deadline: ReturnType<typeof setTimeout> | undefined;
     const release = () => { void Promise.resolve().then(() => rpc('close_app_instance', instance)).catch(() => undefined); };
     const forget = () => { if (activeInstance === instance) activeInstance = null; };
-    const finish = (status: AppInstanceStatus) => {
+    const refuse = () => {
         terminal = true;
         forget();
         clearInterval(timer);
         clearTimeout(deadline);
-        update(status);
+        update('occupied');
     };
     const attempt = async () => {
         if (disposed || terminal || busy) return;
@@ -75,30 +75,34 @@ export function ownAppInstance(
                 held = false;
                 compatible = true;
                 clearTimeout(deadline);
-                deadline = setTimeout(() => finish('unavailable'), LOCAL_DEADLINE_MS);
+                // The server confirmed rollout is OFF. This is not a lease, so it has no local expiry.
+                // Keep polling for activation; the database still fences every write once enforcement turns on.
                 update('compatible');
                 return;
             }
             if (error || typeof data !== 'boolean') {
-                if (!held && !compatible) finish('unavailable');
+                if (!held && !compatible) update('unavailable');
                 return;
             }
-            if (!data) { finish('occupied'); return; }
+            if (!data) { refuse(); return; }
             compatible = false;
             held = true;
             activeInstance = instance;
             clearTimeout(deadline);
-            if (started + LOCAL_DEADLINE_MS <= Date.now()) { finish('unavailable'); return; }
-            deadline = setTimeout(() => finish('unavailable'), started + LOCAL_DEADLINE_MS - Date.now());
+            // Uncertainty isn't revocation. Keep the generation (so the same take can recover), but don't
+            // offer entry to the idle app until renewal succeeds. The server remains the authority on writes.
+            const remaining = started + LOCAL_DEADLINE_MS - Date.now();
+            if (remaining <= 0) { update('reconnecting'); return; }
+            deadline = setTimeout(() => update('reconnecting'), remaining);
             update('active');
         } catch {
-            if (!held && !compatible && !disposed && !terminal) finish('unavailable');
+            if (!held && !compatible && !disposed && !terminal) update('unavailable');
         } finally {
             busy = false;
         }
     };
     const timer = setInterval(() => { void attempt(); }, HEARTBEAT_MS);
-    deadline = setTimeout(() => finish('unavailable'), HEARTBEAT_MS);
+    deadline = setTimeout(() => update('unavailable'), HEARTBEAT_MS);
     void attempt();
     return {
         refresh: () => { void attempt(); },
