@@ -123,6 +123,12 @@ export const PHASES = [
     proves: 'paid practice with coaching, a linked repeat, comparison and a returning sign-in on one paid account',
     runtimeNeeds: ['GEMINI_API_KEY in the protected environment (coaching)'],
   }),
+  // Run 47418828925: a runner proof, in no mode, so no plan ever counts it. Dispatched on its own, it makes its fixture, stalls
+  // past a short test timeout and stays red; the workflow's Stripe residue check then shows the teardown still removed it.
+  browser('teardown_timeout', [], {
+    events: [],
+    proves: 'a journey stuck past its test timeout still has its own Stripe test fixture removed (never billing evidence)',
+  }),
 ];
 
 /** Things a dry run cannot settle; listed so a plan never reads as more ready than it is. */
