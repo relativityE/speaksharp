@@ -7,7 +7,7 @@ import yaml from 'js-yaml';
 import { describe, it, expect } from 'vitest';
 import {
   UPSTREAM_POLICY, E2E_SHARDS, UNIT_SHARDS, upstreamPolicy, evaluateUpstream as evaluateWith, readAttemptJobs, awaitUpstream,
-  readSuiteJobs, FALLBACK_MIN_PAUSE_MS,
+  readSuiteJobs, proveSuiteRead, FALLBACK_MIN_PAUSE_MS,
 } from '../../scripts/ci-await-upstream-jobs.mjs';
 
 const workflow = yaml.load(readFileSync('.github/workflows/ci.yml', 'utf8'));
@@ -143,7 +143,7 @@ describe('full-evidence starts after scope and keeps its evidence in one job', (
     expect(fullEvidence.needs).toEqual(['scope']);
     expect(fullEvidence.if).toBe("(always() && !cancelled() && needs.scope.outputs.full_required == 'true') && needs.scope.outputs.base_only_proof == ''");
     expect(fullEvidence['runs-on']).toBe('ubuntu-26.04');
-    expect(fullEvidence.permissions).toEqual({ actions: 'read', contents: 'read', 'pull-requests': 'read' });
+    expect(fullEvidence.permissions).toEqual({ actions: 'read', checks: 'read', contents: 'read', 'pull-requests': 'read' });
     expect(at('Require Upstream Success')).toBe(-1);
   });
 
@@ -162,6 +162,7 @@ describe('full-evidence starts after scope and keeps its evidence in one job', (
       GITHUB_TOKEN: '${{ github.token }}',
       EXPECTED_HEAD_SHA: '${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}',
       SMOKE_EXPECTED: '${{ needs.scope.outputs.j1d_smoke_required }}',
+      UPSTREAM_PROVE_SUITE: '1',
     });
     // No step before the wait reads downloaded evidence, build output or test results.
     const before = JSON.stringify(steps.slice(0, wait));
@@ -590,4 +591,53 @@ describe('fallback to the run\'s own check suite when the job listing errors', (
       expect(out.reasons[1]).toBe(`listing not usable: HTTP 502; check-suite read: ${reason}`);
     });
   }
+
+  describe('proof on every run that the fallback works with the job\'s own token', () => {
+    const prove = (fetchImpl, extra = {}) => proveSuiteRead({ ...target, headSha: green.headSha, smokeRequired: 'false', fetchImpl,
+      sleep: async () => {}, policy: RECORDED_POLICY, listingJobs: green.jobs, ...extra });
+
+    it('proven when the suite gives the same verdict and the same records as the listing', async () => {
+      expect(await prove(api())).toEqual({ state: 'proven', reason: `${green.jobs.length} check-suite records, same verdict and records as the job listing` });
+    });
+
+    it('fails on a permission refusal: a fallback that cannot read must not wait for the next outage to be found', async () => {
+      for (const status of [401, 403, 404]) {
+        const out = await prove(async (url) => (url.includes('/check-suites/') ? json({}, status) : api()(url)));
+        expect(out).toEqual({ state: 'failed', reason: `check suite: HTTP ${status}` });
+      }
+    });
+
+    it('fails when the suite\'s verdict or a record differs from the listing', async () => {
+      const failed = set(green.jobs, 'build', { conclusion: 'failure' });
+      expect((await prove(api({ jobs: failed }))).state).toBe('failed');
+      expect(await prove(api({ patchRun: (c) => (c.name === 'quality' ? { ...c, head_sha: 'f'.repeat(40) } : c) })))
+        .toEqual({ state: 'failed', reason: 'job quality: head_sha differs' });
+      const missing = green.jobs.filter((j) => j.name !== 'lighthouse-advisory');
+      expect((await prove(api({ jobs: missing }), { listingJobs: green.jobs })).state).toBe('failed');
+    });
+
+    it('fails on any bound refusal, as the fallback itself would', async () => {
+      for (const [, opts, reason] of refusals) expect(await prove(api(opts))).toEqual({ state: 'failed', reason });
+    });
+
+    it('GitHub down on all three tries is unavailable, never proven and never a failure; a recovery on a retry is proven', async () => {
+      let n = 0;
+      const down = async () => { n += 1; return json({}, 502); };
+      expect(await prove(down)).toEqual({ state: 'unavailable', reason: 'run: HTTP 502' });
+      expect(n).toBe(3);
+      let m = 0;
+      const ok = api();
+      expect((await prove(async (url) => (url.includes('/actions/runs/') && (m += 1) === 1 ? json({}, 503) : ok(url)))).state).toBe('proven');
+    });
+
+    it('skipped on a rerun attempt, and refuses to call an empty listing proven', async () => {
+      expect((await prove(api(), { runAttempt: 2 })).state).toBe('skipped');
+      expect(await prove(api(), { listingJobs: [] })).toEqual({ state: 'failed', reason: 'no job listing to compare' });
+    });
+
+    it('the wait says where its answer came from, so a wait answered by the suite counts as proof', async () => {
+      expect((await run(api())).source).toBe('check suite');
+      expect((await listingVerdict()).source).toBe('job listing');
+    });
+  });
 });

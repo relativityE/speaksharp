@@ -1,3 +1,6 @@
+import { realpathSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 // CI critical path: full-evidence starts after `scope` and runs its independent setup and same-job package proof
 // while the test jobs run. Before it downloads or consumes any upstream evidence, this wait requires the SAME upstream
 // results that `needs:` + "Require Upstream Success" required before:
@@ -287,11 +290,45 @@ export async function readSuiteJobs({ fetchImpl, apiUrl, repository, runId, runA
     if (jobs.length > total) return { ok: false, reason: 'check suite: more records than its total' };
     if (jobs.length === total) {
       if (new Set(jobs.map((j) => j.id)).size !== jobs.length) return { ok: false, reason: 'check suite: duplicate ids' };
-      return { ok: true, jobs };
+      return { ok: true, jobs, source: 'check suite' };
     }
     if (body.check_runs.length === 0) return { ok: false, reason: 'check suite: ended before its total' };
   }
   return { ok: false, reason: 'check suite: too many pages' };
+}
+
+/**
+ * Proof that the fallback works with this job's own token (UPSTREAM_PROVE_SUITE=1). After the wait is ready from the job
+ * listing, read this run's check suite once more and require the same verdict and, for every listed job, the same
+ * record (name, status, conclusion, head). A refusal (401/403/404, a bound, a different verdict or record) fails the step:
+ * a fallback that would not work must not sit unnoticed until the next outage. A 5xx or failed request on all three tries
+ * is GitHub being down, not the fallback being wrong: it is reported as unavailable, never as proven, and never fails.
+ */
+export async function proveSuiteRead({ fetchImpl = globalThis.fetch, sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
+  apiUrl, repository, runId, runAttempt, token, headSha, smokeRequired, policy, listingJobs, tries = 3, pauseMs = 5_000 }) {
+  if (String(runAttempt) !== '1') return { state: 'skipped', reason: 'check-suite read is only for attempt 1' };
+  if (!Array.isArray(listingJobs) || listingJobs.length === 0) return { state: 'failed', reason: 'no job listing to compare' };
+  let read;
+  for (let i = 1; i <= tries; i += 1) {
+    read = await readSuiteJobs({ fetchImpl, apiUrl, repository, runId, runAttempt, token, headSha });
+    if (read.ok || !/(HTTP 5\d\d|request failed: .*)$/.test(read.reason)) break;
+    if (i < tries) await sleep(pauseMs);
+  }
+  if (!read.ok) {
+    return /(HTTP 5\d\d|request failed: .*)$/.test(read.reason)
+      ? { state: 'unavailable', reason: read.reason } : { state: 'failed', reason: read.reason };
+  }
+  const verdict = evaluateUpstream(read.jobs, { runId, runAttempt, headSha, smokeRequired }, policy);
+  if (verdict.state !== 'ready') return { state: 'failed', reason: `check suite verdict ${verdict.state}: ${verdict.reasons.join('; ')}` };
+  const byId = new Map(read.jobs.map((j) => [String(j.id), j]));
+  for (const job of listingJobs) {
+    const c = byId.get(String(job.id));
+    if (!c) return { state: 'failed', reason: `job ${job.name} is not in the check suite` };
+    for (const key of ['name', 'status', 'conclusion', 'head_sha']) {
+      if (job.status === 'completed' && c[key] !== job[key]) return { state: 'failed', reason: `job ${job.name}: ${key} differs` };
+    }
+  }
+  return { state: 'proven', reason: `${read.jobs.length} check-suite records, same verdict and records as the job listing` };
 }
 
 /** Poll until ready, blocked, or the deadline. Clock, sleep and fetch are injected for tests. */
@@ -319,7 +356,7 @@ export async function awaitUpstream({
     }
     if (read.ok) {
       last = evaluateUpstream(read.jobs, { runId, runAttempt, headSha, smokeRequired }, policy);
-      if (last.state !== 'wait') return { ...last, polls };
+      if (last.state !== 'wait') return { ...last, polls, jobs: read.jobs, source: read.source ?? 'job listing' };
     } else {
       last = { state: 'wait', reasons: [`listing not usable: ${read.reason}`], table: last.table };
       if (read.retryAfterMs) pause = Math.max(pause, read.retryAfterMs);
@@ -358,6 +395,26 @@ async function main() {
     console.log(`::error::${wait.subject} for this run, attempt and head; skipping ${wait.skipping} (${result.reasons[0]})`);
     process.exit(1);
   }
+  if (env.UPSTREAM_PROVE_SUITE === '1') {
+    const proof = result.source === 'check suite'
+      ? { state: 'proven', reason: 'this wait was answered from the check suite itself (job listing unavailable)' }
+      : await proveSuiteRead({
+        apiUrl: env.GITHUB_API_URL || 'https://api.github.com', repository: env.GITHUB_REPOSITORY, runId: env.GITHUB_RUN_ID,
+        runAttempt: env.GITHUB_RUN_ATTEMPT, token: env.GITHUB_TOKEN, headSha: env.EXPECTED_HEAD_SHA,
+        smokeRequired: env.SMOKE_EXPECTED, policy: wait.policy, listingJobs: result.jobs,
+      });
+    const line = `Check-suite fallback with this job's token: ${proof.state} (${proof.reason})`;
+    console.log(proof.state === 'failed' ? `::error::${line}` : proof.state === 'unavailable' ? `::warning::${line}` : line);
+    if (env.GITHUB_STEP_SUMMARY) {
+      const { appendFileSync } = await import('node:fs');
+      appendFileSync(env.GITHUB_STEP_SUMMARY, `\n${line}\n`);
+    }
+    if (proof.state === 'failed') process.exit(1);
+  }
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) await main();
+// Entry check on real paths: import.meta.url is URL-encoded, so a raw `file://${argv[1]}` comparison is false from a
+// path with a space, %, # or non-ASCII character, and the wait would exit 0 without waiting.
+const isEntry = () => Boolean(process.argv[1])
+  && realpathSync(fileURLToPath(import.meta.url)) === realpathSync(path.resolve(process.argv[1]));
+if (isEntry()) await main();

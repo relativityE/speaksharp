@@ -782,6 +782,7 @@ jobs:
     # cancelled or skipped build fails every shard at once, where it used to skip them.
     permissions:
       actions: read
+      checks: read
       contents: read
     needs: [scope, deps-prep]
     if: (success() && needs.scope.outputs.full_required == 'true') && needs.scope.outputs.base_only_proof == ''
@@ -814,7 +815,11 @@ jobs:
           EXPECTED_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
           UPSTREAM_WAIT: build
           UPSTREAM_DEADLINE_MINUTES: '12'
-          UPSTREAM_POLL_SECONDS: '5'
+          # 10 s, not 5: four shards plus full-evidence share this repository's token rate limit on a slow build.
+          UPSTREAM_POLL_SECONDS: '10'
+          # Read the run's check suite once after the wait is ready and require the same verdict: proves on every run that
+          # the fallback the wait takes when GitHub's job listing returns 5xx works with this job's token (checks: read).
+          UPSTREAM_PROVE_SUITE: '1'
         run: node scripts/ci-await-upstream-jobs.mjs
 
       - name: Download Build Artifacts
@@ -946,6 +951,7 @@ jobs:
   full-evidence:
     permissions:
       actions: read
+      checks: read
       contents: read
       pull-requests: read
     name: full-evidence
@@ -1053,6 +1059,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           EXPECTED_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
           SMOKE_EXPECTED: ${{ needs.scope.outputs.j1d_smoke_required }}
+          UPSTREAM_PROVE_SUITE: '1'
         run: node scripts/ci-await-upstream-jobs.mjs
 
       - name: Download Named Artifacts

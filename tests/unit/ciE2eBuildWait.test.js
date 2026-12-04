@@ -3,7 +3,9 @@
 // These tests hold that wait fail closed on every build outcome, hold full-evidence's freshness rule for an e2e
 // pass to "finished after build finished", and tie both to ci.yml so neither can drift from the workflow.
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import yaml from 'js-yaml';
 import { describe, it, expect } from 'vitest';
 import {
@@ -46,10 +48,10 @@ const set = (jobs, name, patch) => jobs.map((j) => (j.name === name ? { ...j, ..
 describe('e2e no longer needs build; it waits for it in-job, fail closed', () => {
   const wait = at(WAIT_STEP);
 
-  it('needs scope and deps-prep only, with actions:read to list this run\'s jobs', () => {
+  it('needs scope and deps-prep only, with actions:read to list this run\'s jobs and checks:read for the fallback', () => {
     expect(e2e.needs).toEqual(['scope', 'deps-prep']);
     expect(e2e.if).toBe("(success() && needs.scope.outputs.full_required == 'true') && needs.scope.outputs.base_only_proof == ''");
-    expect(e2e.permissions).toEqual({ actions: 'read', contents: 'read' });
+    expect(e2e.permissions).toEqual({ actions: 'read', checks: 'read', contents: 'read' });
   });
 
   it('waits right after setup and right before the build download, and the wait cannot be skipped', () => {
@@ -64,7 +66,8 @@ describe('e2e no longer needs build; it waits for it in-job, fail closed', () =>
       EXPECTED_HEAD_SHA: fullEvidenceWait.env.EXPECTED_HEAD_SHA,
       UPSTREAM_WAIT: 'build',
       UPSTREAM_DEADLINE_MINUTES: '12',
-      UPSTREAM_POLL_SECONDS: '5',
+      UPSTREAM_POLL_SECONDS: '10',
+      UPSTREAM_PROVE_SUITE: '1',
     });
     // The bound blocks well inside the job backstop, so a stuck build is a clear wait failure, not a job timeout.
     expect(Number(steps[wait].env.UPSTREAM_DEADLINE_MINUTES)).toBeLessThan(e2e['timeout-minutes'] - 5);
@@ -171,6 +174,42 @@ describe('full-evidence: an e2e pass counts only if it finished after this build
     expect(decide(set(greenListing(), 'build', { conclusion: 'failure' })).state).toBe('blocked');
     expect(decide(greenListing().filter((j) => j.name !== 'build')).state).toBe('wait');
     expect(decide([...greenListing(), job('build', 0.4, 2.7)]).state).toBe('blocked');
+  });
+});
+
+describe('the command runs as the entry from any checkout path', () => {
+  // import.meta.url is URL-encoded: a raw `file://${argv[1]}` entry check is false from a path with a space, %, # or
+  // non-ASCII character, and both scripts would then exit 0 having done nothing. Copy each into such a path and require
+  // that it reaches main (a deliberately bad setting makes main fail loudly, so reaching it is observable).
+  const odd = () => mkdtempSync(path.join(tmpdir(), 'ci entry %20 #é '));
+  const runFrom = (dir, script, env) => {
+    mkdirSync(path.join(dir, 'scripts'), { recursive: true });
+    copyFileSync(script, path.join(dir, 'scripts', path.basename(script)));
+    return spawnSync(process.execPath, [path.join(dir, 'scripts', path.basename(script))], { encoding: 'utf8', cwd: dir, env: { PATH: process.env.PATH, ...env } });
+  };
+
+  it('the upstream wait reaches main (and fails closed) from a path with a space, %, # and é', () => {
+    const dir = odd();
+    try {
+      const out = runFrom(dir, 'scripts/ci-await-upstream-jobs.mjs', { UPSTREAM_WAIT: 'everything' });
+      expect(out.status).toBe(1);
+      expect(out.stdout).toContain('::error::upstream wait: unknown UPSTREAM_WAIT');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('the bounded lint reaches main (and fails on a bad setting) from the same kind of path', () => {
+    const dir = odd();
+    try {
+      const out = runFrom(dir, 'scripts/lint-in-bounded-batches.mjs', { LINT_CONCURRENCY: 'all' });
+      expect(out.status).not.toBe(0);
+      expect(out.stderr).toContain('LINT_CONCURRENCY must be an integer from 1 to 4');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('importing either script does not run it', async () => {
+    const lint = await import('../../scripts/lint-in-bounded-batches.mjs');
+    expect(typeof lint.lintConcurrency).toBe('function');
+    expect(typeof WAITS).toBe('object');
   });
 });
 

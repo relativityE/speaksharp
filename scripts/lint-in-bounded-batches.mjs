@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { readdirSync } from 'node:fs';
+import { readdirSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -128,4 +128,9 @@ async function main() {
   process.exit(await runBatchesConcurrently(batches, limit));
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) await main();
+// Run main only when this file is the entry. import.meta.url is URL-encoded, so a raw `file://${argv[1]}` comparison is
+// false from a path with a space, %, # or non-ASCII character, and `pnpm lint` would lint nothing and exit 0.
+// Compare real filesystem paths instead.
+const isEntry = () => Boolean(process.argv[1])
+  && realpathSync(fileURLToPath(import.meta.url)) === realpathSync(path.resolve(process.argv[1]));
+if (isEntry()) await main();
