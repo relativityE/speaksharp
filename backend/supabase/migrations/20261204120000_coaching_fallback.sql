@@ -5,7 +5,9 @@
 -- override row below, whose CHECK admits only the approved Claude pairs and at most 10 minutes.
 --
 -- 1. coaching_fallback_override: at most one row. An approved Claude pair, the Gemini the request moved from, why, and an
---    expiry at most 10 minutes after it was set. Setting never extends or replaces a live override; clearing removes it.
+--    expiry at most 10 minutes after it was set. Setting never extends or replaces a live override. Each override has its own
+--    id, and a clear must name the id it saw (Sam on #2059): a request or readiness check that saw an EARLIER override can never
+--    end a newer one, and readiness ends one only by naming the Gemini that passed, which must be that override's own.
 -- 2. coaching_fallback_state: one row. Readiness's last ranked Gemini discovery (read for Auto's third hop) and when the
 --    override was last set and cleared, and why (for Ops).
 -- 3. coaching_fallback_months + coaching_fallback_attempts: the monthly Claude cap ledger for ordinary traffic, separate from
@@ -13,12 +15,15 @@
 --    attempt. The worst case is reserved before the request is sent, atomically against the cap the request names (concurrent
 --    callers serialize on the month row, so two reservations cannot overspend), idempotent per attempt id. Settlement records
 --    Anthropic's usage and request id; an attempt whose usage is unknown keeps counting at its reservation. Months are UTC
---    calendar months, so the cap resets on the 1st. Amounts are nano-USD (1e-9 USD). Counts only, never text.
+--    calendar months, so the cap resets on the 1st. Amounts are nano-USD (1e-9 USD). Counts only, never text. A reservation
+--    whose call was never sent (too little of the 45 s was left once it answered) is released at zero (`not_sent`).
 -- 4. The Edge principal (service_role) may only READ the tables and EXECUTE the functions below.
 
 -- ── 1. The override ──────────────────────────────────────────────────────────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS public.coaching_fallback_override (
   singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+  -- New for every override that is set: what a clear must name (a stale clear names an id that is gone).
+  id uuid NOT NULL DEFAULT gen_random_uuid(),
   provider text NOT NULL,
   model text NOT NULL,
   -- The Gemini model the request moved from (readiness tests it first and clears the override when it passes).
@@ -80,7 +85,7 @@ CREATE TABLE IF NOT EXISTS public.coaching_fallback_attempts (
   -- Anthropic's request id, kept as soon as headers arrive (billing reconciliation).
   provider_request_id text CHECK (provider_request_id ~ '^[A-Za-z0-9_-]{1,128}$'),
   cause text CHECK (cause IN ('answered', 'refusal', 'max_tokens', 'no_answer', 'spend_cap', 'rate_limit', 'overloaded',
-    'server_error', 'client_error', 'unreadable', 'transport', 'timeout', 'cancelled')),
+    'server_error', 'client_error', 'unreadable', 'transport', 'timeout', 'cancelled', 'not_sent')),
   input_tokens integer CHECK (input_tokens >= 0),
   output_tokens integer CHECK (output_tokens >= 0),
   cache_creation_input_tokens integer CHECK (cache_creation_input_tokens >= 0),
@@ -89,7 +94,9 @@ CREATE TABLE IF NOT EXISTS public.coaching_fallback_attempts (
   reserved_at timestamptz NOT NULL DEFAULT now(),
   settled_at timestamptz,
   CHECK ((state = 'settled') = (settled_nano_usd IS NOT NULL AND input_tokens IS NOT NULL AND output_tokens IS NOT NULL)),
-  CHECK ((state = 'reserved') = (settled_at IS NULL))
+  CHECK ((state = 'reserved') = (settled_at IS NULL)),
+  -- A call that was never sent costs nothing: released at exactly zero, never at a guess.
+  CHECK (cause IS DISTINCT FROM 'not_sent' OR (state = 'settled' AND settled_nano_usd = 0 AND input_tokens = 0 AND output_tokens = 0))
 );
 CREATE INDEX IF NOT EXISTS coaching_fallback_attempts_month_idx ON public.coaching_fallback_attempts (month);
 ALTER TABLE public.coaching_fallback_attempts ENABLE ROW LEVEL SECURITY;
@@ -138,7 +145,8 @@ END;
 $$;
 
 -- Record what happened. Only a reserved attempt changes, once. Known usage → `settled` at the priced cost; unknown usage →
--- `unsettled` (the reservation keeps counting). The provider request id and the closed cause are kept either way.
+-- `unsettled` (the reservation keeps counting). The provider request id and the closed cause are kept either way. A call that
+-- was never sent is released as `not_sent` at zero, which frees its room under the cap at once.
 CREATE OR REPLACE FUNCTION public.settle_coaching_fallback_spend_v1(
   p_attempt_id uuid, p_provider_request_id text, p_cause text,
   p_input_tokens integer, p_output_tokens integer, p_cache_creation_input_tokens integer, p_cache_read_input_tokens integer,
@@ -169,8 +177,8 @@ BEGIN
 END;
 $$;
 
--- What a request needs before it starts: the live override (an expired row reads as none), readiness's last ranking and this
--- UTC month's Claude use. Also the last override set/clear, for Ops. Content-free.
+-- What a request needs before it starts: the live override with its id (an expired row reads as none), readiness's last
+-- ranking and this UTC month's Claude use. Also the last override set/clear, for Ops. Content-free.
 CREATE OR REPLACE FUNCTION public.read_coaching_fallback_state_v1()
 RETURNS jsonb
 LANGUAGE sql
@@ -179,7 +187,7 @@ SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $$
   SELECT jsonb_build_object(
-    'override', (SELECT jsonb_build_object('provider', o.provider, 'model', o.model, 'preferred_model', o.preferred_model,
+    'override', (SELECT jsonb_build_object('id', o.id, 'provider', o.provider, 'model', o.model, 'preferred_model', o.preferred_model,
         'reason', o.reason, 'set_at', o.set_at, 'expires_at', o.expires_at)
       FROM public.coaching_fallback_override o WHERE o.expires_at > now()),
     'ranking', COALESCE((SELECT to_jsonb(s.ranking) FROM public.coaching_fallback_state s), '[]'::jsonb),
@@ -224,8 +232,11 @@ END;
 $$;
 
 -- Leave Claude: a Claude failure, a cap that cannot cover another call, or readiness proving the preferred Gemini again.
--- True only when a live override was removed (an expired row is removed silently).
-CREATE OR REPLACE FUNCTION public.clear_coaching_fallback_override_v1(p_reason text)
+-- Bound to the override the caller SAW (Sam on #2059): only the row with that id is removed, so a clear from a request or a
+-- check that saw an earlier override ends nothing. A readiness clear (`readiness_*`) must also name the Gemini that passed, and
+-- removes the override only when that is the override's own preferred Gemini; no other clear names a model.
+-- True only when a live override was removed (an expired row with that id is removed silently).
+CREATE OR REPLACE FUNCTION public.clear_coaching_fallback_override_v1(p_override_id uuid, p_reason text, p_recovered_model text)
 RETURNS boolean
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -235,10 +246,14 @@ DECLARE
   v_now timestamptz := now();
   v_live boolean;
 BEGIN
-  IF p_reason IS NULL OR p_reason !~ '^[a-z0-9_]{1,40}$' THEN
+  IF p_override_id IS NULL OR p_reason IS NULL OR p_reason !~ '^[a-z0-9_]{1,40}$'
+     OR (p_reason ~ '^readiness_') IS DISTINCT FROM (p_recovered_model IS NOT NULL)
+     OR (p_recovered_model IS NOT NULL AND p_recovered_model !~ '^gemini-[A-Za-z0-9._-]{1,120}$') THEN
     RAISE EXCEPTION 'invalid coaching fallback override clear' USING ERRCODE = '23514';
   END IF;
-  DELETE FROM public.coaching_fallback_override RETURNING expires_at > v_now INTO v_live;
+  DELETE FROM public.coaching_fallback_override
+   WHERE id = p_override_id AND (p_recovered_model IS NULL OR preferred_model = p_recovered_model)
+  RETURNING expires_at > v_now INTO v_live;
   IF v_live IS NOT TRUE THEN
     RETURN false;
   END IF;
@@ -279,12 +294,12 @@ REVOKE ALL ON FUNCTION public.settle_coaching_fallback_spend_v1(uuid, text, text
   FROM PUBLIC, anon, authenticated, service_role;
 REVOKE ALL ON FUNCTION public.read_coaching_fallback_state_v1() FROM PUBLIC, anon, authenticated, service_role;
 REVOKE ALL ON FUNCTION public.set_coaching_fallback_override_v1(text, text, text, text, integer) FROM PUBLIC, anon, authenticated, service_role;
-REVOKE ALL ON FUNCTION public.clear_coaching_fallback_override_v1(text) FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION public.clear_coaching_fallback_override_v1(uuid, text, text) FROM PUBLIC, anon, authenticated, service_role;
 REVOKE ALL ON FUNCTION public.record_coaching_fallback_ranking_v1(text[]) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.reserve_coaching_fallback_spend_v1(uuid, uuid, text, text, bigint, bigint) TO service_role;
 GRANT EXECUTE ON FUNCTION public.settle_coaching_fallback_spend_v1(uuid, text, text, integer, integer, integer, integer, bigint)
   TO service_role;
 GRANT EXECUTE ON FUNCTION public.read_coaching_fallback_state_v1() TO service_role;
 GRANT EXECUTE ON FUNCTION public.set_coaching_fallback_override_v1(text, text, text, text, integer) TO service_role;
-GRANT EXECUTE ON FUNCTION public.clear_coaching_fallback_override_v1(text) TO service_role;
+GRANT EXECUTE ON FUNCTION public.clear_coaching_fallback_override_v1(uuid, text, text) TO service_role;
 GRANT EXECUTE ON FUNCTION public.record_coaching_fallback_ranking_v1(text[]) TO service_role;

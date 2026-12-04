@@ -676,21 +676,22 @@ const coachingTurnkeyProfiles=coachingClaudeProfiles.map(item=>({id:item.id,sele
 // picks exactly as the incumbent line did); the kill switch (COACHING_FALLBACK_ENABLED) is off unless separately approved.
 // Changing the Claude model, order, cap or override length is a reviewed one-line edit that adds its digest here.
 const FALLBACK_COACHING_SELECTIONS=Object.freeze({
-  'e1d1d53779e5e59f5b22218c5b368a776b368cd39def5b9552e7f3f3f86e2ec9':Object.freeze({selection:'auto',
+  'c6eaa8e8a999a936ec93b5eda7194e1a3451e84a9fa5f6572074c107f7794e96':Object.freeze({selection:'auto',
     serving:'google_gemini:gemini-3.6-flash',claude:'anthropic_claude:claude-sonnet-5-5'}),
-  '07c58fe993997e64ac8ee76231fcf793b23b0ca2d67b6251adbc98d9dd0399ad':'google_gemini:gemini-3.6-flash',
+  '6ad8bd2f9fe7b6ec4f328dc9e4dd3b3866703f28bac51ad3f34d27148d128620':'google_gemini:gemini-3.6-flash',
 });
 // The handler (per-request Auto fallback, override, cap reservation), its test, the readback, the spend guard (monthly cap), the
 // selection record (Auto plan), the Gemini catalog, the registry and the adapter contract doc change; the closure is the same
 // files. Native permissions unchanged (GEMINI_API_KEY only; the test injects the Anthropic key through the secret reader).
 const coachingFallbackProfiles=coachingTurnkeyProfiles.map(item=>({id:item.id,selections:FALLBACK_COACHING_SELECTIONS,files:{...item.files,
-    'backend/supabase/functions/get-ai-suggestions/index.ts':'441897a00d440e81da01e3820638a65de82c5bfd4f809e73cf54f163969a11c2',
-    [coachingTest]:'35cfe0474215c870db0289f31306b009132627c7ef62ec2ca734e35a792d1782',
+    'backend/supabase/functions/get-ai-suggestions/index.ts':'29e4d9b88eb10da00a8aaa5d874593eb1e34b2f0d98cd067cf8aa72b47904214',
+    [coachingTest]:'1ede63d448e6e3592b4572ff852dbe59bba741112908720dc5ab1dd769c0f477',
     'backend/supabase/functions/get-ai-suggestions/modelReadback.ts':'c157971a18df36ebfa37df1e42c6a3fbfa25221fd043fea1b6f79fe8436b5b54',
-    'backend/supabase/functions/get-ai-suggestions/providerSpend.ts':'63b83748c1e7d853e4032e2326458b39af7d23b3b566ef7b41753b6a4623a0eb',
-    'backend/supabase/functions/get-ai-suggestions/providers/approvedSelections.ts':'21667c8e3c4040fec3c9bd2e1a2c416c95b07e0f7f148cca5598ac582f630a1c',
+    'backend/supabase/functions/get-ai-suggestions/modelReadinessStore.ts':'a53c26590a217a77cce4f200bd705ffe71cb03970231992cbad111a8a11fafd1',
+    'backend/supabase/functions/get-ai-suggestions/providerSpend.ts':'a88c4d2e8214aa1abb8eb66edca0a700eb474677079cec4aa4adb893141fb3a7',
+    'backend/supabase/functions/get-ai-suggestions/providers/approvedSelections.ts':'1c8d74ea7d26471cfc750786d94f7479dacc2657caeb792d08c67921a455f855',
     'backend/supabase/functions/get-ai-suggestions/providers/geminiModels.ts':'1a002ecc3cfdc6ef4347c8edff938bc75b7529a84e92bec686c43c43323b630e',
-    'backend/supabase/functions/get-ai-suggestions/providers/registry.ts':'6480a183f459b9efb9cfa8e6af052aac060d961cba51b3c92b0b2382e1699958',
+    'backend/supabase/functions/get-ai-suggestions/providers/registry.ts':'35d33b5b7cba1db9037023c62172857a51484e7401aea9ea3ea4d15dbaa0f596',
     'backend/supabase/functions/get-ai-suggestions/providers/types.ts':'7f181f81d89a291fbf800d4cc66243fe416ba700d555a8047bef097ff148a287',
 }}));
 export function nativeDenoPolicy(file) {

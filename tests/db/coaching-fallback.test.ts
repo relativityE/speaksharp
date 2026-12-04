@@ -79,7 +79,10 @@ it('coaching fallback migration: override, ranking and monthly Claude cap, fail 
     // 2. The override (as the Edge would call it): approved pairs only, never extended, cleared on demand.
     const set = async (model = 'claude-sonnet-5-5', ttl = 600_000, provider = 'anthropic_claude', preferred = 'gemini-3.6-flash') =>
       (await one<{ v: boolean }>('SELECT public.set_coaching_fallback_override_v1($1, $2, $3, $4, $5) AS v', [provider, model, preferred, 'provider_429', ttl]))!.v;
-    const clear = async (reason: string) => (await one<{ v: boolean }>('SELECT public.clear_coaching_fallback_override_v1($1) AS v', [reason]))!.v;
+    // Sam on #2059: a clear names the override it saw (its id); a readiness clear also names the Gemini that passed.
+    const clear = async (id: string | null, reason: string, recovered: string | null = null) => (await one<{ v: boolean }>(
+      'SELECT public.clear_coaching_fallback_override_v1($1, $2, $3) AS v', [id, reason, recovered]))!.v;
+    const live = async () => (await state()).override as Record<string, string> | null;
     assert.deepEqual(await state(), { override: null, ranking: [], month: (await state()).month, month_used_nano_usd: 0, last_override_set_at: null,
       last_override_reason: null, last_override_cleared_at: null, last_clear_reason: null });
     await assert.rejects(set('claude-opus-5-5'), /check constraint/, 'an unapproved Claude model');
@@ -88,19 +91,39 @@ it('coaching fallback migration: override, ranking and monthly Claude cap, fail 
     await assert.rejects(set('claude-sonnet-5-5', 600_001), /invalid coaching fallback override/, 'more than 10 minutes');
     await assert.rejects(set('claude-sonnet-5-5', 0), /invalid coaching fallback override/);
     assert.equal(await set(), true);
-    const first = (await state()).override as Record<string, string>;
+    const first = (await live())!;
     assert.deepEqual([first.provider, first.model, first.preferred_model, first.reason], ['anthropic_claude', 'claude-sonnet-5-5', 'gemini-3.6-flash', 'provider_429']);
+    assert.match(first.id, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/, 'every override names its id');
     assert.equal(Date.parse(first.expires_at) - Date.parse(first.set_at), 600_000);
     assert.equal(await set('claude-haiku-5-5', 60_000), false, 'a live override is never replaced or extended');
     assert.deepEqual((await state()).override, first);
-    assert.equal(await clear('claude_failed'), true);
+    assert.equal(await clear(first.id, 'claude_failed'), true);
     const cleared = await state();
     assert.equal(cleared.override, null);
     assert.equal(cleared.last_clear_reason, 'claude_failed');
     assert.equal(cleared.last_override_reason, 'provider_429');
-    assert.equal(await clear('readiness_healthy'), false, 'nothing to clear');
+    assert.equal(await clear(first.id, 'readiness_healthy', 'gemini-3.6-flash'), false, 'nothing to clear');
     assert.equal((await state()).last_clear_reason, 'claude_failed', 'a no-op clear changes nothing');
-    await assert.rejects(clear('Not A Reason!'), /invalid coaching fallback override clear/);
+    await assert.rejects(clear(first.id, 'Not A Reason!'), /invalid coaching fallback override clear/);
+    await assert.rejects(clear(null, 'claude_failed'), /invalid coaching fallback override clear/, 'a clear must name the override it saw');
+    await assert.rejects(clear(first.id, 'readiness_healthy'), /invalid coaching fallback override clear/, 'readiness must name the Gemini that passed');
+    await assert.rejects(clear(first.id, 'claude_failed', 'gemini-3.6-flash'), /invalid coaching fallback override clear/,
+      'only a readiness clear names a recovered Gemini');
+    await assert.rejects(clear(first.id, 'readiness_healthy', 'claude-sonnet-5-5'), /invalid coaching fallback override clear/);
+    // Sam on #2059: a STALE clear — from a request or check that saw an earlier override — never ends a newer one.
+    assert.equal(await set(), true);
+    const newer = (await live())!;
+    assert.notEqual(newer.id, first.id);
+    assert.equal(await clear(first.id, 'claude_failed'), false, 'the override that request saw is gone');
+    assert.equal(await clear(first.id, 'readiness_healthy', 'gemini-3.6-flash'), false);
+    assert.deepEqual(await live(), newer, 'the newer override is untouched');
+    // Sam on #2059: readiness ends an override only with proof that ITS preferred Gemini recovered — another Gemini passing is not.
+    assert.equal(await clear(newer.id, 'readiness_promoted', 'gemini-4-hydrogen'), false);
+    assert.deepEqual(await live(), newer, 'a different Gemini passing leaves the override in place');
+    assert.equal((await state()).last_clear_reason, 'claude_failed');
+    assert.equal(await clear(newer.id, 'readiness_healthy', 'gemini-3.6-flash'), true, 'its own preferred Gemini passing ends it');
+    assert.equal((await state()).override, null);
+    assert.equal((await state()).last_clear_reason, 'readiness_healthy');
     // An expired override reads as none, a new move may start a fresh one, and clearing an expired row reports nothing cleared.
     assert.equal(await set(), true);
     await pg.exec('RESET ROLE');
@@ -114,9 +137,10 @@ it('coaching fallback migration: override, ranking and monthly Claude cap, fail 
     assert.equal(await set('claude-haiku-5-5', 120_000), true, 'an expired override does not block a new one');
     assert.equal(((await state()).override as Record<string, string>).model, 'claude-haiku-5-5');
     await pg.exec('RESET ROLE');
+    const expiring = (await pg.query<{ id: string }>('SELECT id::text AS id FROM public.coaching_fallback_override')).rows[0].id;
     await pg.exec(`UPDATE public.coaching_fallback_override SET set_at = now() - interval '9 minutes', expires_at = now() - interval '1 second'`);
     await pg.exec('SET ROLE service_role');
-    assert.equal(await clear('readiness_promoted'), false, 'an expired override is removed but was not live');
+    assert.equal(await clear(expiring, 'readiness_promoted', 'gemini-3.6-flash'), false, 'an expired override is removed but was not live');
     assert.equal(Number((await one<{ n: number }>('SELECT count(*)::int AS n FROM public.coaching_fallback_override'))!.n), 0);
 
     // 3. Readiness's ranking: 1 to 16 distinct Gemini ids, replacing the previous one.
@@ -158,6 +182,18 @@ it('coaching fallback migration: override, ranking and monthly Claude cap, fail 
     assert.deepEqual(await one('SELECT state, cause, provider_request_id, input_tokens FROM public.coaching_fallback_attempts WHERE attempt_id = $1', [late]),
       { state: 'unsettled', cause: 'timeout', provider_request_id: 'req_011CTest', input_tokens: null });
     assert.equal(await used(), 7_000_000 + 0.7 * DOLLAR);
+    // Sam on #2059: a reservation whose call was never sent (too little of the 45 s left once it answered) is released at zero.
+    const unsent = A(3);
+    assert.equal((await reserve(0.2 * DOLLAR, { attempt: unsent })).reserved, true);
+    assert.equal(await used(), 7_000_000 + 0.9 * DOLLAR);
+    assert.equal(await settle(unsent, [0, 0], 0, 'not_sent'), true);
+    assert.deepEqual(await one('SELECT state, cause, settled_nano_usd::int AS settled FROM public.coaching_fallback_attempts WHERE attempt_id = $1', [unsent]),
+      { state: 'settled', cause: 'not_sent', settled: 0 });
+    assert.equal(await used(), 7_000_000 + 0.7 * DOLLAR, 'its room is free again');
+    const guessed = A(4);
+    assert.equal((await reserve(0.2 * DOLLAR, { attempt: guessed })).reserved, true);
+    await assert.rejects(settle(guessed, [10, 10], 5, 'not_sent'), /check constraint/, 'a call never sent is released at exactly zero');
+    assert.equal(await settle(guessed, [0, 0], 0, 'not_sent'), true);
     for (const [why, o, nano] of [['zero reservation', {}, 0], ['a Gemini provider', { provider: 'google_gemini' }, 1],
       ['an unapproved model', { model: 'claude-opus-5-5' }, 1], ['a zero cap', { cap: 0 }, 1], ['a cap above $100', { cap: 100 * DOLLAR + 1 }, 1]] as const) {
       await assert.rejects(reserve(nano, o), /invalid coaching fallback reservation/, why);

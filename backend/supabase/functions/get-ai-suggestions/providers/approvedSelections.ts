@@ -16,8 +16,10 @@ import selectionConfig from '../coaching-selection.json' with { type: 'json' };
  *   - Fixed: `"selection": "<provider>:<model>"` naming one qualified pair (an adopted model, or the incumbent named on
  *     purpose). That model serves every request; it never moves, in a request or through readiness.
  *   - Auto: `"selection": "auto"` plus the `auto` block. Readiness picks the Gemini model (exactly the incumbent line's previous
- *     behaviour). With the kill switch (COACHING_FALLBACK_ENABLED) on, a request whose selected Gemini fails with a 429, a 5xx, a
- *     timeout or a transport failure moves within the same request: selected Gemini → Claude (capped) → another Gemini.
+ *     behaviour). With the kill switch (COACHING_FALLBACK_ENABLED) on, a request whose selected Gemini fails with a 429, a 503
+ *     or its own attempt timeout moves within the same request: selected Gemini → Claude (capped, exactly 15 s) → another
+ *     Gemini. Any other retryable failure (a 408, another 5xx, a transport error, an unreadable answer) never reaches Claude: it
+ *     may move only to the free other Gemini (Sam on #2059).
  */
 export interface ApprovedSelection {
   readonly provider: string;

@@ -158,7 +158,7 @@ const REVIEW_EVIDENCE=Object.freeze({name:'20261129190000_coaching_review_eviden
 // Claude adapter (PO 2026-11-29): receipt provider widened + service-role pin/grant/spend tables: reviewed-unrelated inventory.
 const CLAUDE_PROVIDER=Object.freeze({name:'20261129230000_claude_provider.sql',version:'20261129230000',sha256:'2b74870c09a38bbc9235f4da37b1612d5da081815fb5ade813da47bb29a30f49'});
 // Coaching fallback (PO 2026-12-04): service-role-only override/ranking/month/spend tables + RPCs: reviewed-unrelated inventory.
-const COACHING_FALLBACK=Object.freeze({name:'20261204120000_coaching_fallback.sql',version:'20261204120000',sha256:'b57a47893dc80586683f70f41600c1dd453c065f7c8a468a2c6a2af32f1efd32'});
+const COACHING_FALLBACK=Object.freeze({name:'20261204120000_coaching_fallback.sql',version:'20261204120000',sha256:'ce0b43dd37b1da0e0ea303f9ffd581239ecdb70d76f2d97aa8e71c5c011dc7ed'});
 const TERMINAL_EMAIL_MINIMIZATION=Object.freeze({name:'20261129233000_account_closure_terminal_email_minimization.sql',
   version:'20261129233000',sha256:'cf795d22b37683b089d58a78269aab532d9d534fb2775d079ed6e4934e87c2dd'});
 const physical=repositoryPhysical.filter(row=>![WITHHELD.name,START_ABANDONMENT.name,REFUND.name,FEEDBACK_FENCE.name,PAYMENT_WALL.name,PRACTICE_PRIVACY.name,REPEAT_TIP.name,SAVE_JOURNAL_CLEANUP.name,COACHING_READINESS.name,COACHING_CHECKS.name,FOCUS_PARTIAL.name,COMPLETION_QUALIFICATION.name,REVIEW_EVIDENCE.name,CLAUDE_PROVIDER.name,TERMINAL_EMAIL_MINIMIZATION.name,COACHING_FALLBACK.name].includes(row.name));

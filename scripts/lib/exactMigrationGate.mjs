@@ -90,7 +90,7 @@ export const CLAUDE_PROVIDER_MIGRATION = Object.freeze({
 // state the ledger holds, so either order with the privacy rollout stays applicable.
 export const COACHING_FALLBACK_MIGRATION = Object.freeze({
     version: '20261204120000', file: '20261204120000_coaching_fallback.sql',
-    sha256: 'b57a47893dc80586683f70f41600c1dd453c065f7c8a468a2c6a2af32f1efd32', classification: 'staged',
+    sha256: 'ce0b43dd37b1da0e0ea303f9ffd581239ecdb70d76f2d97aa8e71c5c011dc7ed', classification: 'staged',
 });
 // The independent coaching chain, in production-ledger order: each requires its predecessors, never billing.
 export const COACHING_CHAIN = Object.freeze([COACHING_READINESS_MIGRATION, COACHING_CHECKS_MIGRATION, FOCUS_PARTIAL_MIGRATION,
@@ -476,7 +476,9 @@ function parseExcludedMigrations(env) {
 /** Resolve the workflow-pinned exact-migration contract, retaining the webhook gate as the default. */
 // Allowlisted targets whose version sorts before already-applied migrations. `supabase db push` refuses such a file
 // without --include-all; the isolated workspace leaves it the ONLY pending file, and the dry-run gate proves that.
-export const OUT_OF_ORDER_TARGETS = Object.freeze([RETIREMENT_WITHHELD_BILLING.version, ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION.version]);
+// Retention joins them with the coaching fallback (PO 2026-12-04): once 20261204120000 is applied, 20261129233000 sorts before it.
+export const OUT_OF_ORDER_TARGETS = Object.freeze([RETIREMENT_WITHHELD_BILLING.version, ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION.version,
+    ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION.version]);
 
 // One exclusion per version: an allowlisted later entry and a reviewed hold can name the same migration (129 is both).
 const uniqueExclusions = rows => {

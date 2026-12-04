@@ -113,6 +113,11 @@ test('coaching fallback: native contention for the last room under the cap, a ra
         ALTER TABLE public.coaching_fallback_override ADD CONSTRAINT coaching_fallback_override_window
           CHECK (expires_at > set_at AND expires_at <= set_at + interval '10 minutes')`);
       assert.equal(sql(coachingFallbackCatalogQuery()), 'true');
+      // Sam on #2059: an unbound clear (one that ends whichever override exists) left beside the bound one fails the postflight.
+      sql(`CREATE FUNCTION public.clear_coaching_fallback_override_v1(p_reason text) RETURNS boolean LANGUAGE sql SECURITY DEFINER AS 'SELECT false'`);
+      assert.equal(sql(coachingFallbackCatalogQuery()), 'false');
+      sql('DROP FUNCTION public.clear_coaching_fallback_override_v1(text)');
+      assert.equal(sql(coachingFallbackCatalogQuery()), 'true');
     });
 
     await insideOneMonth();
@@ -163,6 +168,25 @@ test('coaching fallback: native contention for the last room under the cap, a ra
       assert.equal(ra.stdout.trim().split('\n').at(-1), 't');
       assert.equal(rb.stdout.trim().split('\n').at(-1), 'f');
       assert.equal(sql('SELECT count(*)||\'|\'||max(model) FROM public.coaching_fallback_override'), '1|claude-sonnet-5-5');
+    });
+
+    await t.test('Sam on #2059: a stale clear never ends a newer override; readiness ends one only when its own preferred Gemini passed', () => {
+      const asEdge = text => sql(`SET ROLE service_role; ${text}`).split('\n').at(-1);
+      const liveId = () => sql('SELECT id FROM public.coaching_fallback_override');
+      const clearSql = (id, reason, recovered) =>
+        `SELECT public.clear_coaching_fallback_override_v1('${id}','${reason}',${recovered === null ? 'NULL' : `'${recovered}'`});`;
+      const seen = liveId(); // the override the race above left, as a request would have read it
+      assert.match(seen, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+      assert.equal(asEdge(clearSql(seen, 'claude_failed', null)), 't');
+      assert.equal(asEdge(`SELECT public.set_coaching_fallback_override_v1('anthropic_claude','claude-sonnet-5-5','gemini-3.6-flash','provider_429',600000);`), 't');
+      const newer = liveId();
+      assert.notEqual(newer, seen);
+      assert.equal(asEdge(clearSql(seen, 'claude_failed', null)), 'f', 'a stale request ends nothing');
+      assert.equal(asEdge(clearSql(seen, 'readiness_healthy', 'gemini-3.6-flash')), 'f', 'a stale check ends nothing');
+      assert.equal(asEdge(clearSql(newer, 'readiness_promoted', 'gemini-4-hydrogen')), 'f', 'another Gemini passing is no proof');
+      assert.equal(liveId(), newer);
+      assert.equal(asEdge(clearSql(newer, 'readiness_healthy', 'gemini-3.6-flash')), 't', 'its own preferred Gemini passing ends it');
+      assert.equal(sql('SELECT count(*) FROM public.coaching_fallback_override'), '0');
     });
 
     await insideOneMonth();

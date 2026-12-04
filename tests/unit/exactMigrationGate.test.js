@@ -518,8 +518,9 @@ describe('exact migration gate', () => {
             expect(verifyMigrationSourceIdentity(source, config).targetSha256).toBe(target.sha256);
             actualPhrases.push(expectedAuthorizationPhrase(sha, config));
             const prefix = target.classification === 'commercial-activation' ? 'ACTIVATE COMMERCIAL TRIAL WITH' : 'APPLY';
-            // Migration 129 sorts before already-applied entries, so its phrase discloses the isolated --include-all too.
-            const outOfOrderDisclosure = ['20260811143000', '20261027192550', '20261128220000'].includes(target.version) ? ' USING ISOLATED --include-all' : '';
+            // Migration 129 sorts before already-applied entries, so its phrase discloses the isolated --include-all too; so do
+            // both privacy targets, which sort before applied history once the coaching fallback (20261204120000) is applied.
+            const outOfOrderDisclosure = ['20260811143000', '20261027192550', '20261128220000', '20261129233000'].includes(target.version) ? ' USING ISOLATED --include-all' : '';
             expectedPhrases.push(`${prefix} ${target.version} ${target.file} SHA256 ${target.sha256}${outOfOrderDisclosure} AT ${sha}`);
         }
         expect(actualPhrases).toEqual(expectedPhrases);
@@ -615,8 +616,9 @@ describe('exact migration gate', () => {
                 : ['20261112133000', '20261114100000', '20261114170000', '20261117105700', '20261119120000', '20261119200000'].includes(target.version) ? [billing, refund]
                     : isFallback ? [refund] : isReadiness ? [refund, qualification] : target.version === billing.version ? [refund]
                         : isPrivacy ? [refund, ...(target.version === qualification.version ? [{ ...retention, mustRemainPending: true }] : [])] : [];
-            // Only #1276 and migration 129 sort before already-applied history; both push from an isolated workspace.
-            expect(config.requiresIncludeAll).toBe(targetIndex === 0 || [billing.version, qualification.version].includes(target.version));
+            // #1276, migration 129 and both privacy targets (once the coaching fallback is applied) sort before already-applied
+            // history; each pushes from an isolated workspace.
+            expect(config.requiresIncludeAll).toBe(targetIndex === 0 || [billing.version, qualification.version, retention.version].includes(target.version));
             expect(config.requiredAppliedVersions).toEqual([
                 '20260812002000',
                 ...EXACT_MIGRATION_ALLOWLIST.slice(0, targetIndex).map(({ version }) => version).filter(version => !optionalVersions.includes(version)),

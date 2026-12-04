@@ -98,6 +98,26 @@ describe('coaching fallback migration in the exact allowlist', () => {
         expect(() => assertExactDryRun(`Would push these migrations:\n • ${FALLBACK_FILE}\n • ${REFUND}_stripe_refund_followups.sql`, config)).toThrow();
     });
 
+    it('leaves the privacy rollout applicable after it: both privacy targets sort before it and push from an isolated --include-all', () => {
+        // `supabase db push` refuses a pending file that sorts before applied history unless --include-all is given, and the
+        // workflow adds that flag only when the target's config requires it. Both privacy versions sort before the fallback.
+        for (const version of [QUALIFICATION, RETENTION]) {
+            expect(version < FALLBACK).toBe(true);
+            const privacy = resolveExactMigrationConfig({ SELECTED_TARGET_VERSION: version });
+            expect(privacy.requiresIncludeAll).toBe(true);
+            expect(expectedAuthorizationPhrase('a'.repeat(40), privacy)).toContain(' USING ISOLATED --include-all AT ');
+        }
+        // Production's pending set, the fallback applied first, then qualification, then retention: each moves only its own row.
+        const afterFallback = applied(ledger(productionInstalled()), FALLBACK);
+        const q = resolveExactMigrationConfig({ SELECTED_TARGET_VERSION: QUALIFICATION });
+        expect(assertBeforeApply(afterFallback, q).pending).toEqual([QUALIFICATION, RETENTION, REFUND]);
+        const afterQualification = applied(afterFallback, QUALIFICATION);
+        expect(assertAfterApply(afterFallback, afterQualification, q).appliedDelta).toBe(`${QUALIFICATION}:pending->applied`);
+        const r = resolveExactMigrationConfig({ SELECTED_TARGET_VERSION: RETENTION });
+        expect(assertBeforeApply(afterQualification, r).pending).toEqual([RETENTION, REFUND]);
+        expect(assertAfterApply(afterQualification, applied(afterQualification, RETENTION), r).appliedDelta).toBe(`${RETENTION}:pending->applied`);
+    });
+
     it('every other target leaves the fallback as it is, and none requires it', () => {
         for (const target of EXACT_MIGRATION_ALLOWLIST.filter(row => row.version !== FALLBACK)) {
             const other = resolveExactMigrationConfig({ SELECTED_TARGET_VERSION: target.version });

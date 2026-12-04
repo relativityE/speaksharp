@@ -866,14 +866,23 @@ export function coachingFallbackCatalogQuery() {
     AND NOT has_table_privilege('authenticated', 'public.${t}', 'SELECT') AND NOT has_table_privilege('anon', 'public.${t}', 'SELECT')`).join('\n    AND ');
   const functions = ['reserve_coaching_fallback_spend_v1(uuid,uuid,text,text,bigint,bigint)',
     'settle_coaching_fallback_spend_v1(uuid,text,text,integer,integer,integer,integer,bigint)', 'read_coaching_fallback_state_v1()',
-    'set_coaching_fallback_override_v1(text,text,text,text,integer)', 'clear_coaching_fallback_override_v1(text)',
+    // Sam on #2059: a clear names the override it saw (its id) and, for readiness, the Gemini that passed.
+    'set_coaching_fallback_override_v1(text,text,text,text,integer)', 'clear_coaching_fallback_override_v1(uuid,text,text)',
     'record_coaching_fallback_ranking_v1(text[])'];
   const serviceOnly = functions.map((f) => `1 = (SELECT count(*) FROM pg_proc p WHERE p.oid = to_regprocedure('public.${f}') AND p.prosecdef
       AND has_function_privilege('service_role', p.oid, 'EXECUTE')
       AND NOT has_function_privilege('authenticated', p.oid, 'EXECUTE') AND NOT has_function_privilege('anon', p.oid, 'EXECUTE'))`).join('\n    AND ');
+  // Exactly one function by each name: an older overload left beside the reviewed one (an unbound clear that ends whichever
+  // override exists) fails closed.
+  const oneOverload = functions.map((f) => `1 = (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace
+      AND proname = ${sqlLiteral(f.slice(0, f.indexOf('(')))})`).join('\n    AND ');
   return `SELECT ((
     ${readOnly}
     AND ${serviceOnly}
+    AND ${oneOverload}
+    -- Every override carries the id a clear must name.
+    AND EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('public.coaching_fallback_override') AND attname = 'id'
+      AND atttypid = 'uuid'::regtype AND attnotnull AND NOT attisdropped)
     -- The override can only name an approved Claude pair (the two the Claude provider migration approved) for at most 10 minutes:
     -- both CHECKs must read back exactly as reviewed, so a widened pair list or window fails closed.
     AND (SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = to_regclass('public.coaching_fallback_override')

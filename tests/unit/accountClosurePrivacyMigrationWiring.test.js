@@ -26,7 +26,8 @@ describe('exact account/privacy rollout', () => {
         expect(q.requiredAppliedVersions).toContain('20261129230000');
         expect(q.requiresIncludeAll).toBe(true);
         expect(r.requiredAppliedVersions).toContain(qualification.version);
-        expect(r.requiresIncludeAll).toBe(false);
+        // The coaching fallback (20261204120000) may be applied first, after which retention sorts before applied history.
+        expect(r.requiresIncludeAll).toBe(true);
         for (const c of [q, r]) {
             expect(c.excludedMigrations.find(x => x.version === refund)?.mustRemainPending).toBe(true);
             expect(createHash('sha256').update(readFileSync(`backend/supabase/migrations/${c.targetFile}`)).digest('hex'))

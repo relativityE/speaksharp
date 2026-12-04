@@ -105,8 +105,9 @@ export async function settleSpend(client: SpendClient, attempt: {
 
 // ── COACHING FALLBACK (PO 2026-12-04): Auto mode's monthly Claude cap and its short-lived override ─────────────────────────
 // Separate ledger from the synthetic grants above: ordinary traffic never draws on a grant and a grant run never draws on the
-// cap. Every call is service-role, bounded (SPEND_RPC_MS) and fails closed: an unverifiable reservation is a refusal (Claude is
-// skipped, nothing is sent), an unreadable override is "no override", and a failed write never changes the coaching response.
+// cap. Every call is service-role, bounded (SPEND_RPC_MS, or less when the handler passes what is left of its 45 s) and fails
+// closed: an unverifiable reservation is a refusal (Claude is skipped, nothing is sent), an unreadable override is "no override",
+// and a failed write never changes the coaching response.
 export type FallbackRefusal = 'cap_reached' | 'unavailable';
 export type FallbackReservation = { reserved: true; remainingNano: number } | { reserved: false; why: FallbackRefusal };
 
@@ -154,9 +155,13 @@ export async function settleFallbackSpend(client: SpendClient, attempt: {
   }
 }
 
-/** The override (only an approved Claude pair, never longer than its database CHECK allows) and readiness's stored ranking. */
+/**
+ * The override (only an approved Claude pair, never longer than its database CHECK allows) and readiness's stored ranking.
+ * Sam on #2059: the override carries its id, and a clear names it, so a request or a readiness check can end only the override
+ * it saw, never a newer one set meanwhile.
+ */
 export type FallbackState = {
-  override: { provider: string; model: string; preferredModel: string; expiresAt: string } | null;
+  override: { id: string; provider: string; model: string; preferredModel: string; expiresAt: string } | null;
   ranking: readonly string[];
   /** This UTC month's Claude use against the cap (settled cost, else the reservation), nano-USD; null when unreadable. */
   monthUsedNano: number | null;
@@ -179,9 +184,11 @@ export async function readFallbackState(client: SpendClient, callerSignal: Abort
       ? Object.freeze([...d.ranking as string[]]) : EMPTY_STATE.ranking;
     const o = d.override as Record<string, unknown> | null | undefined;
     const expires = typeof o?.expires_at === 'string' ? Date.parse(o.expires_at) : NaN;
-    const override = o && typeof o.provider === 'string' && typeof o.model === 'string'
+    // An override without a valid id cannot be bound to a clear, so it is no override (the request starts on its Gemini).
+    const override = o && typeof o.id === 'string' && UUID.test(o.id) && typeof o.provider === 'string' && typeof o.model === 'string'
       && typeof o.preferred_model === 'string' && GEMINI_ID.test(o.preferred_model) && Number.isFinite(expires) && expires > now()
-      ? { provider: o.provider, model: o.model, preferredModel: o.preferred_model, expiresAt: o.expires_at as string } : null;
+      ? { id: o.id.toLowerCase(), provider: o.provider, model: o.model, preferredModel: o.preferred_model, expiresAt: o.expires_at as string }
+      : null;
     const used = d.month_used_nano_usd;
     return { override, ranking, monthUsedNano: Number.isSafeInteger(used) && Number(used) >= 0 ? Number(used) : null, readable: true };
   } catch {
@@ -205,11 +212,18 @@ export async function setFallbackOverride(client: SpendClient, o: {
   }
 }
 
-/** Leave Claude: a Claude failure, a cap that cannot cover another call, or readiness proving the preferred Gemini again. */
-export async function clearFallbackOverride(client: SpendClient, reason: string, ms = SPEND_RPC_MS): Promise<OverrideWrite> {
+/**
+ * Leave Claude: a Claude failure, a cap that cannot cover another call, or readiness proving the preferred Gemini again.
+ * Sam on #2059: bound to the override the caller SAW (its id); the database removes only that row. A readiness clear also names
+ * the Gemini that passed, and the database ends the override only when that is the override's own preferred Gemini.
+ */
+export async function clearFallbackOverride(client: SpendClient, clear: {
+  overrideId: string; reason: string; recoveredModel: string | null;
+}, ms = SPEND_RPC_MS): Promise<OverrideWrite> {
   try {
-    const { data, error } = await client.rpc('clear_coaching_fallback_override_v1', { p_reason: reason })
-      .abortSignal(AbortSignal.timeout(ms));
+    const { data, error } = await client.rpc('clear_coaching_fallback_override_v1', {
+      p_override_id: clear.overrideId, p_reason: clear.reason, p_recovered_model: clear.recoveredModel,
+    }).abortSignal(AbortSignal.timeout(ms));
     if (error) return 'failed';
     return data === true ? 'written' : 'not_written';
   } catch {

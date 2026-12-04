@@ -112,8 +112,9 @@ export async function discoverReadinessModels(
  * and the attempt function, frozen once. The handler resolves it once per coaching request. A pinned or Fixed request, and Auto
  * with the kill switch off, send every attempt (each retry included) through this same object: nothing re-selects mid-request.
  * The one exception is Auto with the kill switch on (coaching fallback, PO 2026-12-04): the request's ORDER is resolved once —
- * the selected Gemini, Claude (capped) and another Gemini, each its own locked selection, each tried at most once — and a 429,
- * 5xx, timeout or transport failure moves to the next. (The readiness sweep is deliberately not locked: it visits candidates.)
+ * the selected Gemini, Claude (capped) and another Gemini, each its own locked selection, each tried at most once. Only a 429,
+ * a 503 or the attempt's own timeout moves a Gemini's request to Claude; any other retryable failure moves only to the free other
+ * Gemini (Sam on #2059). (The readiness sweep is deliberately not locked: it visits candidates.)
  */
 export interface ServingSelection {
   readonly providerId: string;

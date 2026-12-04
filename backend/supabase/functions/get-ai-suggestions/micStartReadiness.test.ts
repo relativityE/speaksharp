@@ -489,6 +489,9 @@ Deno.test('coaching fallback: a passing readiness check clears the Claude overri
   const expiresAt = new Date(Date.now() + 240_000).toISOString();
   let statuses: Record<string, number> = {};
   let monthUsed = 1_000_000_000;
+  // Sam on #2059: the override readiness sees when its check starts (its id), and the Gemini it is waiting to see recover.
+  const overrideId = '0f0e0d0c-0b0a-4909-8807-060504030201';
+  let preferred: string = contract.model;
   const fallbackRpcs: Array<[string, Record<string, unknown>]> = [];
   globalThis.fetch = async (url) => {
     const endpoint = new URL(String(url));
@@ -511,8 +514,8 @@ Deno.test('coaching fallback: a passing readiness check clears the Claude overri
       if (name.includes('coaching_fallback')) {
         fallbackRpcs.push([name, data]);
         return settle(name === 'read_coaching_fallback_state_v1'
-          ? { data: { ranking: [hydrogen], month_used_nano_usd: monthUsed, override: { provider: 'anthropic_claude', model: 'claude-sonnet-5-5',
-            preferred_model: contract.model, expires_at: expiresAt } }, error: null }
+          ? { data: { ranking: [hydrogen], month_used_nano_usd: monthUsed, override: { id: overrideId, provider: 'anthropic_claude',
+            model: 'claude-sonnet-5-5', preferred_model: preferred, expires_at: expiresAt } }, error: null }
           : { data: true, error: null });
       }
       return settle({ data: true, error: null });
@@ -540,21 +543,35 @@ Deno.test('coaching fallback: a passing readiness check clears the Claude overri
     capNanoUsd: 5_000_000_000, overrideMaxMinutes: 10, stateReadable: true, monthUsedNanoUsd: used, capReached,
     override: { provider: 'anthropic_claude', model: 'claude-sonnet-5-5', preferredModel: contract.model, expiresAt } });
   try {
-    // The preferred Gemini passes: the override ends at once; no discovery, so no ranking write.
+    // The preferred Gemini passes: the override ends at once; no discovery, so no ranking write. Sam on #2059: the clear names the
+    // override seen when the check started and the Gemini that passed, so it can end only that override, and only as its proof.
     statuses = {};
+    preferred = contract.model;
     const healthy = await run(on);
     assert.equal(healthy.body.outcome, 'healthy');
     assert.deepEqual(healthy.rpcs.filter(([n]) => n !== 'read_coaching_fallback_state_v1'),
-      [['clear_coaching_fallback_override_v1', { p_reason: 'readiness_healthy' }]]);
+      [['clear_coaching_fallback_override_v1', { p_override_id: overrideId, p_reason: 'readiness_healthy', p_recovered_model: contract.model }]]);
     assert.deepEqual(healthy.body.state.fallback, expectedFallback(1_000_000_000, false));
-    // The preferred Gemini fails and discovery promotes another: the ranking is kept for the third hop, and the override ends.
+    // Sam on #2059: the preferred Gemini fails and discovery promotes ANOTHER: the ranking is kept for the third hop, but the
+    // override stays — only the Gemini it waits for may end it early (its own 10 minutes still bound it).
     statuses = { [contract.model]: 503 };
     const promoted = await run(on);
     assert.equal(promoted.body.outcome, 'promoted');
     const writes = promoted.rpcs.filter(([n]) => n !== 'read_coaching_fallback_state_v1');
-    assert.deepEqual(writes.map(([n]) => n), ['record_coaching_fallback_ranking_v1', 'clear_coaching_fallback_override_v1']);
+    assert.deepEqual(writes.map(([n]) => n), ['record_coaching_fallback_ranking_v1']);
     assert.deepEqual((writes[0][1] as { p_models: string[] }).p_models.toSorted(), [contract.model, hydrogen].toSorted());
-    assert.deepEqual(writes[1][1], { p_reason: 'readiness_promoted' });
+    // The same promotion when the override waits for the Gemini that was promoted: that is its proof, so it ends.
+    preferred = hydrogen;
+    const recovered = await run(on);
+    assert.equal(recovered.body.outcome, 'promoted');
+    assert.deepEqual(recovered.rpcs.filter(([n]) => n === 'clear_coaching_fallback_override_v1'),
+      [['clear_coaching_fallback_override_v1', { p_override_id: overrideId, p_reason: 'readiness_promoted', p_recovered_model: hydrogen }]]);
+    // And a healthy check of a Gemini the override is NOT waiting for proves nothing about it.
+    statuses = {};
+    const other = await run(on);
+    assert.equal(other.body.outcome, 'healthy');
+    assert.equal(other.rpcs.some(([n]) => n === 'clear_coaching_fallback_override_v1'), false);
+    preferred = contract.model;
     // Nothing passes: the override stays (only a PASSING check ends it early; its own 10 minutes still bound it).
     statuses = { [contract.model]: 503, [hydrogen]: 503 };
     const down = await run(on);

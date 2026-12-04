@@ -3856,7 +3856,19 @@ const FALLBACK_OFF = { enabled: () => false, plan: () => FALLBACK_PLAN };
 const SONNET = 'claude-sonnet-5-5';
 const HYDROGEN = 'gemini-4-hydrogen';
 const INCUMBENT = coachingContract.model;
-type FallbackStep = { status: number; ms?: number; version?: string | null; body?: unknown } | { hang: true };
+// Sam on #2059: besides an HTTP status, a provider call can fail as a thrown transport error, a timeout error that is NOT this
+// attempt's own timeout, a 200 whose body is unreadable, or a 200 whose body stalls past this attempt's own timeout.
+type FallbackStep = { status: number; ms?: number; version?: string | null; body?: unknown } | { hang: true }
+  | { transport: 'TypeError' | 'TimeoutError' } | { unreadable: 'malformed' | 'stalled' };
+const stepLabel = (step: FallbackStep) => 'hang' in step ? 'hang' : 'transport' in step ? step.transport
+  : 'unreadable' in step ? step.unreadable : String(step.status);
+// The override as the database returns it: since Sam's review it carries the id a clear must name.
+const OVERRIDE_ID = '0f0e0d0c-0b0a-4909-8807-060504030201';
+// Sam on #2059 (point 2): every bookkeeping call taking its full bound on the injected clock — the spend and override calls 1.5 s,
+// the readiness re-check request 0.7 s.
+const SLOW_RPCS = Object.freeze({ read_coaching_fallback_state_v1: 1_500, reserve_coaching_fallback_spend_v1: 1_500,
+  settle_coaching_fallback_spend_v1: 1_500, set_coaching_fallback_override_v1: 1_500, clear_coaching_fallback_override_v1: 1_500,
+  readiness_recheck: 700 });
 
 async function fallbackRun(opts: {
   gemini?: FallbackStep[]; claude?: FallbackStep[];
@@ -3864,6 +3876,8 @@ async function fallbackRun(opts: {
   anthropicKey?: boolean; servingDefault?: Parameters<typeof handler>[5]; fallback?: Parameters<typeof handler>[6];
   readiness?: { selected: string; revision: number };
   pin?: { data: unknown; error: unknown }; meta?: Record<string, unknown>; product?: 'open_mic' | 'focus_points';
+  /** How long each bookkeeping call takes on the injected clock, by RPC name (`readiness_recheck`: the re-check request). */
+  rpcMs?: Partial<Record<string, number>>;
 } = {}) {
   resetProvider();
   const geminiScript = [...(opts.gemini ?? [])];
@@ -3891,7 +3905,7 @@ async function fallbackRun(opts: {
       const body = JSON.parse(String((init as RequestInit).body));
       anthropicBodies.push(body);
       const step = next(claudeScript, lastClaude);
-      calls.push(`claude:${body.model}:${'hang' in step ? 'hang' : step.status}`);
+      calls.push(`claude:${body.model}:${stepLabel(step)}`);
       if ('hang' in step) hang();
       const s = step as { status: number; ms?: number; body?: unknown };
       retryClock.mono += s.ms ?? 0;
@@ -3908,8 +3922,25 @@ async function fallbackRun(opts: {
       outboundRequests.push(target.toString());
       const model = target.pathname.split('/models/')[1].split(':')[0];
       const step = next(geminiScript, lastGemini);
-      calls.push(`gemini:${model}:${'hang' in step ? 'hang' : step.status}`);
+      calls.push(`gemini:${model}:${stepLabel(step)}`);
       if ('hang' in step) hang();
+      if ('transport' in step) {
+        if (step.transport === 'TimeoutError') throw new DOMException('Signal timed out.', 'TimeoutError');
+        throw new TypeError('error sending request');
+      }
+      if ('unreadable' in step) {
+        if (step.unreadable === 'malformed') {
+          return new Response('{"candidates":[{"content":', { status: 200, headers: { 'Content-Type': 'application/json' } });
+        }
+        // Headers arrive, then the body stalls until this attempt's own timeout fires.
+        return new Response(new ReadableStream<Uint8Array>({
+          pull(controller) {
+            retryClock.mono += attemptTimeouts[attemptTimeouts.length - 1];
+            lastAttemptTimeout?.abort(new DOMException('Signal timed out.', 'TimeoutError'));
+            controller.error(new DOMException('Signal timed out.', 'TimeoutError'));
+          },
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
       const s = step as { status: number; ms?: number; version?: string | null; body?: unknown };
       retryClock.mono += s.ms ?? 0;
       if (s.status !== 200) {
@@ -3931,8 +3962,9 @@ async function fallbackRun(opts: {
   const state = opts.state ?? { data: { override: null, ranking: [], month_used_nano_usd: 0 }, error: null };
   const service = () => {
     const c = mock.create();
-    const answer = (result: unknown) => ({ abortSignal: () => Promise.resolve(result) });
     const rpc = (name: string, args?: Record<string, unknown>) => {
+      // Each call takes its configured time on the injected clock when it is awaited.
+      const answer = (result: unknown) => ({ abortSignal: () => { retryClock.mono += opts.rpcMs?.[name] ?? 0; return Promise.resolve(result); } });
       const record = () => rpcs.push({ name, args: args ?? {} });
       if (name === 'read_coaching_fallback_state_v1') { record(); return answer(state); }
       if (name === 'reserve_coaching_fallback_spend_v1') {
@@ -3963,7 +3995,10 @@ async function fallbackRun(opts: {
         for (const op of ['eq', 'gt', 'lt', 'in', 'is']) chain[op] = (col: string, v: unknown) => { filters.push(`${op}:${col}:${JSON.stringify(v)}`); return chain; };
         chain.select = () => chain;
         chain.abortSignal = () => chain;
-        chain.then = (resolve: (v: unknown) => void) => resolve({ data: [{ single: true }], error: null });
+        chain.then = (resolve: (v: unknown) => void) => {
+          retryClock.mono += opts.rpcMs?.readiness_recheck ?? 0;
+          resolve({ data: [{ single: true }], error: null });
+        };
         return chain;
       } };
     };
@@ -4091,8 +4126,10 @@ Deno.test('PO 2026-12-04 fallback: a Claude failure, a refused cap or no Claude 
 });
 
 Deno.test('PO 2026-12-04 fallback: the override starts the next request on Claude for at most 10 minutes; it expires; any Claude failure or a low cap ends it at once', async (t) => {
-  const override = (minutes: number, model = SONNET) => ({ data: { ranking: [], month_used_nano_usd: 0, override: {
-    provider: 'anthropic_claude', model, preferred_model: INCUMBENT, expires_at: new Date(Date.now() + minutes * 60_000).toISOString() } }, error: null });
+  // id null: the override row carries no id at all (a default parameter would turn an explicit undefined back into OVERRIDE_ID).
+  const override = (minutes: number, model = SONNET, id: string | null = OVERRIDE_ID) => ({ data: { ranking: [], month_used_nano_usd: 0, override: {
+    ...(id === null ? {} : { id }), provider: 'anthropic_claude', model, preferred_model: INCUMBENT,
+    expires_at: new Date(Date.now() + minutes * 60_000).toISOString() } }, error: null });
   await t.step('a live override starts on Claude; nothing reaches the selected Gemini; the override is never extended', async () => {
     const r = await fallbackRun({ state: override(9) });
     assertEquals(r.status, 200);
@@ -4109,20 +4146,30 @@ Deno.test('PO 2026-12-04 fallback: the override starts the next request on Claud
     const r = await fallbackRun({ state: override(9), claude: [{ status: 529 }] });
     assertEquals(r.status, 200);
     assertEquals(r.calls, ['reserve', `claude:${SONNET}:529`, 'settle', 'clear:override', `gemini:${INCUMBENT}:200`]);
-    assertEquals(r.rpc('clear_coaching_fallback_override_v1'), [{ p_reason: 'claude_failed' }]);
+    // Sam on #2059: the clear names the override this request SAW, so a stale request can never end a newer one.
+    assertEquals(r.rpc('clear_coaching_fallback_override_v1'), [{ p_override_id: OVERRIDE_ID, p_reason: 'claude_failed', p_recovered_model: null }]);
     assertEquals([r.d.fallback_path, r.d.fallback_override, r.saved?.p_provider], ['claude>selected_gemini', 'cleared', 'google_gemini']);
   });
   await t.step('a cap that cannot cover the call clears the override before anything is sent to Claude', async () => {
     const r = await fallbackRun({ state: override(9), reserve: [{ data: { reserved: false, reason: 'cap_reached' }, error: null }] });
     assertEquals(r.calls, ['reserve', 'clear:override', `gemini:${INCUMBENT}:200`]);
-    assertEquals(r.rpc('clear_coaching_fallback_override_v1'), [{ p_reason: 'cap_reached' }]);
+    assertEquals(r.rpc('clear_coaching_fallback_override_v1'), [{ p_override_id: OVERRIDE_ID, p_reason: 'cap_reached', p_recovered_model: null }]);
   });
   await t.step('a cap that cannot cover ANOTHER call: the answer is kept, the override ends now; a moved request starts none', async () => {
     const low = { data: { reserved: true, remaining_nano_usd: 1_000 }, error: null };
     const live = await fallbackRun({ state: override(9), reserve: [low] });
-    assertEquals([live.status, live.calls.at(-1), live.rpc('clear_coaching_fallback_override_v1')], [200, 'clear:override', [{ p_reason: 'cap_low' }]]);
+    assertEquals([live.status, live.calls.at(-1), live.rpc('clear_coaching_fallback_override_v1')],
+      [200, 'clear:override', [{ p_override_id: OVERRIDE_ID, p_reason: 'cap_low', p_recovered_model: null }]]);
     const moved = await fallbackRun({ gemini: [{ status: 503 }], reserve: [low] });
     assertEquals([moved.status, moved.rpc('set_coaching_fallback_override_v1').length, moved.d.fallback_override], [200, 0, 'none']);
+  });
+  await t.step('Sam on #2059: an override that does not name its id cannot be bound, so it is no override (control: with its id it applies)', async () => {
+    for (const id of [null, 'not-a-uuid']) {
+      const r = await fallbackRun({ state: override(9, SONNET, id) });
+      assertEquals([r.status, r.calls, r.d.fallback_override], [200, [`gemini:${INCUMBENT}:200`], 'none'], String(id));
+    }
+    const bound = await fallbackRun({ state: override(9) });
+    assertEquals([bound.calls[0], bound.d.fallback_override], ['reserve', 'applied']);
   });
   await t.step('an unreadable fallback state is "no override": the request starts on the selected Gemini', async () => {
     const r = await fallbackRun({ state: { data: null, error: { code: '57014' } } });
@@ -4146,6 +4193,86 @@ Deno.test('PO 2026-12-04 fallback: the selected Gemini\'s 429 (now, not only a t
   assertEquals([capped.status, capped.calls, capped.saved?.p_model], [200, [`gemini:${HYDROGEN}:503`, 'reserve', `gemini:${INCUMBENT}:200`], INCUMBENT]);
 });
 
+Deno.test('Sam on #2059: only a selected-Gemini 429, 503 or real attempt timeout reaches Claude; any other failure never reserves or calls Claude', async (t) => {
+  const ranked = { data: { override: null, ranking: [INCUMBENT, HYDROGEN], month_used_nano_usd: 0 }, error: null };
+  const outside: Array<[string, FallbackStep]> = [
+    ['408', { status: 408 }], ['500', { status: 500 }], ['502', { status: 502 }], ['504', { status: 504 }],
+    ['a transport error', { transport: 'TypeError' }],
+    ['a timeout error that is not this attempt\'s own timeout', { transport: 'TimeoutError' }],
+    ['a 200 whose body cannot be read', { unreadable: 'malformed' }],
+  ];
+  for (const [label, step] of outside) {
+    await t.step(`${label}: no reservation and nothing sent to Anthropic; the free other Gemini answers`, async () => {
+      const r = await fallbackRun({ gemini: [step, { status: 200 }], state: ranked });
+      assertEquals(r.status, 200, label);
+      assertEquals(r.calls, [`gemini:${INCUMBENT}:${stepLabel(step)}`, `gemini:${HYDROGEN}:200`], label);
+      assertEquals([r.anthropicBodies.length, r.rpc('reserve_coaching_fallback_spend_v1').length, r.rpc('settle_coaching_fallback_spend_v1').length],
+        [0, 0, 0], label);
+      assertEquals([r.d.fallback_path, r.d.fallback_claude, r.d.fallback_override], ['selected_gemini>other_gemini', 'not_eligible', 'none'], label);
+      assertEquals([r.saved?.p_provider, r.saved?.p_model, r.rpc('set_coaching_fallback_override_v1').length], ['google_gemini', HYDROGEN, 0], label);
+    });
+  }
+  await t.step('with no other Gemini to try, the same failures end with today\'s error after the one try: still no Claude', async () => {
+    for (const [label, step] of outside) {
+      const r = await fallbackRun({ gemini: [step] });
+      assertEquals([r.status, r.calls, r.anthropicBodies.length, r.rpc('reserve_coaching_fallback_spend_v1').length],
+        [502, [`gemini:${INCUMBENT}:${stepLabel(step)}`], 0, 0], label);
+    }
+  });
+  await t.step('control: a 429, a 503, a hang and a body stalled past the attempt timeout each reserve and reach Claude', async () => {
+    for (const step of [{ status: 429 }, { status: 503 }, { hang: true }, { unreadable: 'stalled' }] as FallbackStep[]) {
+      const r = await fallbackRun({ gemini: [step], state: ranked });
+      assertEquals([r.status, r.calls.slice(0, 3), r.d.fallback_claude],
+        [200, [`gemini:${INCUMBENT}:${stepLabel(step)}`, 'reserve', `claude:${SONNET}:200`], 'reserved'], stepLabel(step));
+    }
+  });
+});
+
+Deno.test('Sam on #2059: with every bookkeeping call taking its full bound, the whole Auto path ends inside 45 s and an admitted Claude gets exactly 15 s', async (t) => {
+  const ranked = { data: { override: null, ranking: [INCUMBENT, HYDROGEN], month_used_nano_usd: 0 }, error: null };
+  const readiness = { selected: HYDROGEN, revision: 7 };
+  // The attempt timeouts are recorded in call order, so Claude's is the one at its place among the provider calls.
+  const claudeTimeout = (r: Awaited<ReturnType<typeof fallbackRun>>) =>
+    r.timeouts[r.calls.filter((c) => c.startsWith('gemini:') || c.startsWith('claude:')).findIndex((c) => c.startsWith('claude:'))];
+  for (const [label, first] of [['a selected Gemini that hangs', { hang: true }], ['a selected Gemini whose 503 takes 14 s', { status: 503, ms: 14_000 }]] as const) {
+    await t.step(`${label}, then a hanging Claude and a hanging other Gemini`, async () => {
+      const r = await fallbackRun({ readiness, gemini: [first, { hang: true }], claude: [{ hang: true }], state: ranked, rpcMs: SLOW_RPCS });
+      assertEquals(r.status, 502);
+      assertEquals(r.calls.slice(0, 4), [`gemini:${HYDROGEN}:${stepLabel(first)}`, 'reserve', `claude:${SONNET}:hang`, 'settle']);
+      assertEquals(claudeTimeout(r), 15_000, 'Claude, once admitted, gets exactly its 15 s');
+      assertEquals(r.elapsed <= PROVIDER_BUDGET_MS, true, `the whole Auto path, bookkeeping included, ends by 45 s (took ${r.elapsed} ms)`);
+    });
+  }
+  await t.step('a live override: Claude hangs, its settlement and the clear follow, then the selected Gemini hangs', async () => {
+    const state = { data: { ranking: [INCUMBENT, HYDROGEN], month_used_nano_usd: 0, override: { id: OVERRIDE_ID, provider: 'anthropic_claude', model: SONNET,
+      preferred_model: HYDROGEN, expires_at: new Date(Date.now() + 540_000).toISOString() } }, error: null };
+    const r = await fallbackRun({ readiness, state, claude: [{ hang: true }], gemini: [{ hang: true }, { hang: true }], rpcMs: SLOW_RPCS });
+    assertEquals(r.status, 502);
+    assertEquals(r.calls.slice(0, 5), ['reserve', `claude:${SONNET}:hang`, 'settle', 'clear:override', `gemini:${HYDROGEN}:hang`]);
+    assertEquals(claudeTimeout(r), 15_000);
+    assertEquals(r.elapsed <= PROVIDER_BUDGET_MS, true, `ends by 45 s (took ${r.elapsed} ms)`);
+  });
+  await t.step('control: Claude answers after a move and its settlement, the re-check request and the new override still all happen', async () => {
+    const r = await fallbackRun({ readiness, gemini: [{ status: 503 }], claude: [{ status: 200, ms: 14_000 }], state: ranked, rpcMs: SLOW_RPCS });
+    assertEquals(r.status, 200);
+    assertEquals(r.calls, [`gemini:${HYDROGEN}:503`, 'reserve', `claude:${SONNET}:200`, 'settle', 'set:override']);
+    assertEquals([claudeTimeout(r), r.d.fallback_override, r.selectionLog.length], [15_000, 'set', 1]);
+    assertEquals(r.elapsed <= PROVIDER_BUDGET_MS, true, `ends by 45 s (took ${r.elapsed} ms)`);
+  });
+  await t.step('a reservation that answers late: the full 15 s is checked again AFTER it, nothing is sent with less, and the reservation is released', async () => {
+    const r = await fallbackRun({ gemini: [{ hang: true }], state: ranked, rpcMs: { reserve_coaching_fallback_spend_v1: 25_000 } });
+    assertEquals(r.anthropicBodies.length, 0, 'Claude is never sent with less than its 15 s');
+    assertEquals(r.calls, [`gemini:${INCUMBENT}:hang`, 'reserve', 'settle']);
+    const [reserve] = r.rpc('reserve_coaching_fallback_spend_v1');
+    const [release] = r.rpc('settle_coaching_fallback_spend_v1');
+    // Never sent, so it cost nothing: settled at zero, which frees the reservation's room under the cap at once.
+    assertEquals([release.p_attempt_id, release.p_cause, release.p_input_tokens, release.p_output_tokens, release.p_settled_nano_usd],
+      [reserve.p_attempt_id, 'not_sent', 0, 0, 0]);
+    assertEquals([r.status, r.d.fallback_claude, r.d.fallback_path], [502, 'no_time', 'selected_gemini']);
+    assertEquals(r.elapsed <= PROVIDER_BUDGET_MS, true, `ends by 45 s (took ${r.elapsed} ms)`);
+  });
+});
+
 Deno.test('PO 2026-12-04 fallback: a 400 or a safety block is answered, never moved (control: a 503 moves)', async () => {
   const bad = await fallbackRun({ gemini: [{ status: 400 }] });
   assertEquals([bad.status, bad.calls], [502, [`gemini:${INCUMBENT}:400`]]);
@@ -4160,7 +4287,7 @@ Deno.test('PO 2026-12-04 fallback: a 400 or a safety block is answered, never mo
 Deno.test('PO 2026-12-04 fallback: a FIXED pair and a PIN never move and never read the fallback state (control: Auto moves)', async (t) => {
   await t.step('Fixed: three 503s stay on the fixed model with today\'s retries; no Claude, no cap, no override read', async () => {
     const fixed = await fallbackRun({ servingDefault: ADOPTED_DEFAULT, gemini: [{ status: 503 }],
-      state: { data: { ranking: [], month_used_nano_usd: 0, override: { provider: 'anthropic_claude', model: SONNET, preferred_model: INCUMBENT,
+      state: { data: { ranking: [], month_used_nano_usd: 0, override: { id: OVERRIDE_ID, provider: 'anthropic_claude', model: SONNET, preferred_model: INCUMBENT,
         expires_at: new Date(Date.now() + 300_000).toISOString() } }, error: null } });
     assertEquals([fixed.status, fixed.calls], [502, [1, 2, 3].map(() => `gemini:${ADOPTED_MODEL}:503`)]);
     assertEquals([fixed.rpcs.length, fixed.anthropicBodies.length, 'fallback_mode' in fixed.d], [0, 0, false]);
@@ -4170,7 +4297,7 @@ Deno.test('PO 2026-12-04 fallback: a FIXED pair and a PIN never move and never r
   await t.step('pin: a pinned Claude 529 retries on Claude only (grant ledger), never reaches Gemini, never reads the override', async () => {
     const GRANT = '7a1c2e3d-4b5f-4a6b-8c7d-9e0f1a2b3c4d';
     const meta = { canary: true, rwt_evidence_run: '46282594793-1', rwt_claude_grant: GRANT, rwt_claude_journey: 'J3.b' };
-    const sonnetOverride = { data: { ranking: [HYDROGEN], month_used_nano_usd: 0, override: { provider: 'anthropic_claude', model: SONNET,
+    const sonnetOverride = { data: { ranking: [HYDROGEN], month_used_nano_usd: 0, override: { id: OVERRIDE_ID, provider: 'anthropic_claude', model: SONNET,
       preferred_model: INCUMBENT, expires_at: new Date(Date.now() + 300_000).toISOString() } }, error: null };
     const pinned = await fallbackRun({ meta, pin: { data: { provider: 'anthropic_claude', model: 'claude-haiku-5-5' }, error: null },
       claude: [{ status: 529 }], state: sonnetOverride });

@@ -20,7 +20,7 @@ import {
   reserveFallbackSpend, reserveSpend, setFallbackOverride, settleFallbackSpend, settleSpend, SPEND_RPC_MS,
 } from './providerSpend.ts';
 import { runMicStartReadiness, type ProbeResult } from './modelReadiness.ts';
-import { createReadinessStore, readReadyCoachingModel, requestReadinessRecheck } from './modelReadinessStore.ts';
+import { createReadinessStore, READINESS_RECHECK_MS, readReadyCoachingModel, requestReadinessRecheck } from './modelReadinessStore.ts';
 import { evaluationPrompt, type EvaluationItem } from './evaluation/prompt.ts';
 import { measureGrounding } from './evaluation/evaluator.ts';
 import readinessFixtures from './evaluation/transcripts.json' with { type: 'json' };
@@ -45,7 +45,11 @@ function coachingFallbackEnabled(): boolean {
   catch { return false; }
 }
 
-/** Claude's guaranteed minimum (plan v2, Elon + Sam): it is tried only when at least this much of the 45 s budget is left. */
+/**
+ * Claude's attempt time (plan v2, Elon + Sam; Sam on #2059): an admitted Claude call gets EXACTLY 15 s. It is admitted only when
+ * what is left of the one 45 s budget covers its reservation, these 15 s, its settlement and the one override write after it,
+ * and that is checked again AFTER the reservation answers; with less left then, nothing is sent and the reservation is released.
+ */
 export const FALLBACK_CLAUDE_MIN_MS = 15_000;
 /** Ops' "cap reached" estimate prices one typical call (the transcript ceiling plus the prompt frame), never a real prompt. */
 const CLAUDE_READBACK_PROMPT_BYTES = 12_000;
@@ -546,9 +550,14 @@ export async function handler(
   async function runReadiness(allowed: () => Promise<boolean>, admin = false,
     onJoin?: (id: string) => void) {
     const privilegedStore = createReadinessStore(createServiceRoleSupabase(), admin);
-    // Coaching fallback: readiness keeps its own last ranking for Auto's third hop, and a passing check of the preferred Gemini
-    // (or of a promoted one) ends a Claude override early. Neither ever changes the readiness result. Off: nothing here runs.
+    // Coaching fallback: readiness keeps its own last ranking for Auto's third hop, and a passing check of an override's own
+    // preferred Gemini ends that Claude override early. Neither ever changes the readiness result. Off: nothing here runs.
+    // Sam on #2059: the override this check may end is the one that exists when its claim is granted, before any probe (so its
+    // proof comes after the override was set), and only the Gemini this check itself proved can end it. The database repeats
+    // both conditions: it removes only that override (by id), and only when the Gemini named is its preferred one.
     const fallbackOn = fallbackActive();
+    let observedOverride: FallbackState['override'] = null;
+    let provedModel: string | null = null;
     const outcome = await runMicStartReadiness({ recordingConfirmed: true, coachingSelected: true }, {
       modelFor: readinessModelFor,
       discover: async (signal) => {
@@ -566,11 +575,16 @@ export async function handler(
         claim: async () => {
           const claim = await privilegedStore.claim();
           if (claim.kind === 'busy' && claim.checkId) onJoin?.(claim.checkId);
+          if (fallbackOn && claim.kind === 'claimed') {
+            observedOverride = (await readFallbackState(createServiceRoleSupabase() as never, req.signal)).override;
+          }
           return claim;
         },
         finish: async (lease, result, outcome) => {
           const canFinish = !req.signal.aborted && await allowed();
           const committed = await privilegedStore.finish(lease, canFinish ? result : {}, canFinish ? outcome : 'cancelled');
+          // What this check itself proved: the leased model passed (healthy), or the discovered model it promoted passed.
+          if (canFinish && committed) provedModel = outcome === 'healthy' ? lease.state.model : outcome === 'promoted' ? result.promoteTo ?? null : null;
           return canFinish && committed;
         },
       },
@@ -613,8 +627,12 @@ export async function handler(
         return { status: result.status === 404 ? 'model_unavailable' : 'failed' };
       },
     });
-    if (fallbackOn && (outcome === 'healthy' || outcome === 'promoted')) {
-      const cleared = await clearFallbackOverride(createServiceRoleSupabase() as never, `readiness_${outcome}`);
+    // (Read through casts: both are assigned inside the run's callbacks, which control-flow narrowing does not follow.)
+    const seen = observedOverride as FallbackState['override'];
+    const proved = provedModel as string | null;
+    if (fallbackOn && (outcome === 'healthy' || outcome === 'promoted') && seen && proved !== null && proved === seen.preferredModel) {
+      const cleared = await clearFallbackOverride(createServiceRoleSupabase() as never,
+        { overrideId: seen.id, reason: `readiness_${outcome}`, recoveredModel: proved });
       console.info('AI_COACHING_FALLBACK_OVERRIDE', JSON.stringify({ action: 'clear', reason: `readiness_${outcome}`, outcome: cleared }));
     }
     return outcome;
@@ -1176,11 +1194,21 @@ export async function handler(
     let callerAborted = false;
 
     // COACHING FALLBACK (PO 2026-12-04, plan v2): Auto with the kill switch on — never a pin, never a Fixed pair. The request's
-    // ORDER is resolved once, here: the selected Gemini (one try, cut at 15 s), Claude (inside the monthly cap, at least 15 s) and
-    // another Gemini (if at least 10 s are left), per the `auto` block. Each model is tried at most once; a 429, 5xx, timeout,
-    // stalled body or transport failure moves to the next with no backoff. A 400, a safety block, an invalid answer or a wrong
-    // model version is answered, never moved. An unexpired Claude override (set after an earlier move) starts on Claude.
+    // ORDER is resolved once, here: the selected Gemini (one try, cut at 15 s), Claude (inside the monthly cap, exactly 15 s) and
+    // another Gemini (if at least 10 s are left), per the `auto` block. Each model is tried at most once, with no backoff.
+    // Sam on #2059: only a Gemini's 429, 503 or its own attempt timeout (no answer, or a body that stalled past it) moves the
+    // request to the paid Claude. A 408, any other 5xx, a transport error, a timeout error that is not the attempt's own, or an
+    // unreadable answer never reserves or calls Claude: it may move on only to the free other Gemini. A 400, a safety block, an
+    // invalid answer or a wrong model version is answered, never moved. An unexpired Claude override (set after an earlier move)
+    // starts on Claude. The one 45 s budget covers the WHOLE Auto path — the state read, every reservation, settlement and
+    // override write, and the readiness re-check request — not only the provider calls (see FALLBACK_CLAUDE_MIN_MS).
     // Off (null), nothing below differs from before: one locked selection and today's retries.
+    // #1258 option A: ONE budget, started immediately before attempt 1 (Auto: before its state read), covering every attempt and
+    // every wait. Off, nothing is awaited between here and attempt 1, exactly as before.
+    const budgetStartedAt = retryRuntime.now();
+    const budgetLeft = () => PROVIDER_BUDGET_MS - (retryRuntime.now() - budgetStartedAt);
+    // Auto's bookkeeping calls each get their own bound or what is left of the budget, whichever is less; none starts with none.
+    const bookkeepingMs = (bound: number) => Math.max(0, Math.floor(Math.min(bound, budgetLeft())));
     const autoPlan = !pinned && fallbackActive() ? fallback.plan() : null;
     const readKey = (variable: string) => {
       try { return readinessSecrets.providerKey(variable); } catch { return undefined; }
@@ -1194,17 +1222,19 @@ export async function handler(
       return { plan: autoPlan, state, claude, overrideOn, overrideCleared: false, order, next: 0 };
     })() : null;
     if (auto) fallbackDiagnostic = { path: [], claude: 'not_needed', override: auto.overrideOn ? 'applied' : 'none' };
-    // Leave Claude at once (Sam): a Claude failure, a cap that cannot cover a call, or no usable Claude ends a live override.
+    // Leave Claude at once (Sam): a Claude failure, a cap that cannot cover a call, or no usable Claude ends the live override this
+    // request SAW (Sam on #2059: by its id, so a newer override set meanwhile is never ended by this request).
     const leaveClaude = async (reason: string) => {
-      if (!auto?.overrideOn || auto.overrideCleared) return;
+      const seen = auto?.overrideOn && !auto.overrideCleared ? auto.state.override : null;
+      if (!auto || !seen) return;
       auto.overrideCleared = true;
-      const cleared = await clearFallbackOverride(createServiceRoleSupabase() as never, reason);
-      fallbackDiagnostic!.override = 'cleared';
+      const ms = bookkeepingMs(SPEND_RPC_MS);
+      const cleared = ms > 0
+        ? await clearFallbackOverride(createServiceRoleSupabase() as never, { overrideId: seen.id, reason, recoveredModel: null }, ms)
+        : 'no_time';
+      fallbackDiagnostic!.override = cleared === 'no_time' ? 'clear_skipped' : 'cleared';
       console.info('AI_COACHING_FALLBACK_OVERRIDE', JSON.stringify({ action: 'clear', reason, outcome: cleared }));
     };
-
-    // #1258 option A: ONE budget, started immediately before attempt 1, covering every attempt and every wait.
-    const budgetStartedAt = retryRuntime.now();
     // The hop this attempt serves, and its key. Off, pinned or Fixed: always the one locked selection, exactly as before.
     let current: ServingSelection = selection;
     let currentKey: string = apiKey;
@@ -1212,11 +1242,19 @@ export async function handler(
     // Auto only: what is left of the month's cap after Claude's reservation, and why the selected Gemini moved the request.
     let fallbackCapRemaining: number | null = null;
     let selectedGeminiMoved: { reason: string; status: number | null; limited: boolean } | null = null;
-    // Auto: the next usable hop in order. Claude is skipped — never sent — with no qualified model or key, less than its
-    // guaranteed time left, or a refused or unverifiable cap reservation. The other Gemini needs the usual 10 s. Null: none left.
+    // Sam on #2059: whether the Gemini that just failed may move the request to Claude (its 429, 503 or own attempt timeout).
+    let geminiFailureReachesClaude = false;
+    // What must still fit after an admitted Claude call's 15 s: its settlement, and the one override write that may follow it (the
+    // clear after a failure or a low cap under an override, or the set after a move).
+    const claudeTailMs = SPEND_RPC_MS + SPEND_RPC_MS;
+    // Auto: the next usable hop in order. Claude is skipped — never sent — unless the request starts on it under an override or
+    // the Gemini before it failed with a 429, a 503 or its own timeout; with no qualified model or key; with too little of the
+    // budget left (before AND after its reservation); or with a refused or unverifiable cap reservation. The other Gemini needs
+    // the usual 10 s. Null: none left.
     const nextHop = async (): Promise<{ step: AutoStep; selection: ServingSelection; key: string; spendAttemptId?: string } | null> => {
       while (auto && auto.next < auto.order.length) {
-        const step = auto.order[auto.next++];
+        const index = auto.next++;
+        const step = auto.order[index];
         if (step === 'selected_gemini') return { step, selection, key: apiKey };
         if (step === 'other_gemini') {
           const other = alternateServingSelection(selection.model, auto.state.ranking);
@@ -1226,6 +1264,11 @@ export async function handler(
           }
           continue;
         }
+        // Sam on #2059: the paid hop only after a Gemini 429, 503 or real attempt timeout (or first, under a live override).
+        if (index > 0 && !geminiFailureReachesClaude) {
+          fallbackDiagnostic!.claude = 'not_eligible';
+          continue;
+        }
         const claude = auto.claude;
         const key = claude ? readKey(claude.keyVariable) : undefined;
         if (!claude?.metered || !key) {
@@ -1233,7 +1276,7 @@ export async function handler(
           await leaveClaude('claude_unavailable');
           continue;
         }
-        if (PROVIDER_BUDGET_MS - (retryRuntime.now() - budgetStartedAt) < FALLBACK_CLAUDE_MIN_MS + SPEND_RPC_MS) {
+        if (budgetLeft() < SPEND_RPC_MS + FALLBACK_CLAUDE_MIN_MS + claudeTailMs) {
           fallbackDiagnostic!.claude = 'no_time';
           continue;
         }
@@ -1241,11 +1284,23 @@ export async function handler(
         const reservation = await reserveFallbackSpend(createServiceRoleSupabase() as never, {
           attemptId: spendAttemptId, requestId: diagnosticRequestId, provider: claude.providerId, model: claude.model,
           capNano: auto.plan.capNanoUsd, reserveNano: claude.metered.reservationNano(claude.metered.bodyBytes(prompt)),
-        }, callerSignal);
+        }, callerSignal, bookkeepingMs(SPEND_RPC_MS));
         console.info('AI_COACHING_FALLBACK_SPEND_RESERVE', JSON.stringify({ outcome: reservation.reserved ? 'reserved' : reservation.why }));
         if (!reservation.reserved) {
           fallbackDiagnostic!.claude = reservation.why === 'cap_reached' ? 'cap_reached' : 'cap_unavailable';
           await leaveClaude(reservation.why);
+          continue;
+        }
+        // Sam on #2059: checked again AFTER the reservation answered — Claude is sent only with its full 15 s and its tail still
+        // inside the budget. Otherwise nothing is sent and the reservation is released at zero (its room is free again at once).
+        if (budgetLeft() < FALLBACK_CLAUDE_MIN_MS + claudeTailMs) {
+          const ms = bookkeepingMs(SPEND_RPC_MS);
+          const released = ms > 0 ? await settleFallbackSpend(createServiceRoleSupabase() as never, {
+            attemptId: spendAttemptId, providerRequestId: null, cause: 'not_sent',
+            usage: { inputTokens: 0, outputTokens: 0, cacheWriteTokens: 0, cacheReadTokens: 0 }, costNano: 0,
+          }, ms) : 'no_time';
+          console.info('AI_COACHING_FALLBACK_SPEND_SETTLE', JSON.stringify({ outcome: released, cause: 'not_sent' }));
+          fallbackDiagnostic!.claude = 'no_time';
           continue;
         }
         fallbackDiagnostic!.claude = 'reserved';
@@ -1284,8 +1339,12 @@ export async function handler(
       let providerFailureIsRetryable = false;
       // Typed as the whole union: the adapter's onResponse hook may set it, which flow analysis cannot see.
       let retryAfter = { kind: 'absent' } as RetryAfter;
-      // This attempt's own timeout, kept so its abort can be told apart from the caller's and from a malformed body.
-      const attemptTimeout = retryRuntime.timeout(attemptTimeoutMs(retryRuntime.now() - budgetStartedAt));
+      // This attempt's own timeout, kept so its abort can be told apart from the caller's and from a malformed body. An admitted
+      // Claude call gets exactly its 15 s (its admission above guaranteed them, and its tail, inside the budget).
+      const attemptTimeout = retryRuntime.timeout(currentStep === 'claude' && auto
+        ? FALLBACK_CLAUDE_MIN_MS : attemptTimeoutMs(retryRuntime.now() - budgetStartedAt));
+      // Sam on #2059: set only where the failure is a 429, a 503 or THIS attempt's own timeout (Auto reads it; Off never does).
+      let failureReachesClaude = false;
       // Each attempt states its own outcome; the reason reported is the last attempt's.
       suggestions = null;
       failureReason = null;
@@ -1345,6 +1404,7 @@ export async function handler(
           // is a Claude failure like any other, so the request moves on to the (free) other Gemini; Claude is never re-asked.
           providerFailureIsRetryable = result.stopRetrying ? auto !== null : isRetryableProviderStatus(result.status);
           failureReason = result.status >= 500 ? 'provider_http_5xx' : 'provider_http_4xx';
+          failureReachesClaude = result.status === 429 || result.status === 503;
         } else {
           // #1258 (PM 6203482045): a received answer whose body is malformed or truncated is NOT a transport failure — its
           // status already arrived. Named for what it is; still retryable (a truncated body is typically transient).
@@ -1360,6 +1420,7 @@ export async function handler(
               // timeout, not a malformed answer. Retryable; the received status stays in the attempt evidence.
               providerFailureIsRetryable = true;
               failureReason = 'provider_timeout';
+              failureReachesClaude = true;
             } else {
               providerFailureIsRetryable = true;
               failureReason = 'provider_malformed_response';
@@ -1398,6 +1459,8 @@ export async function handler(
           const timedOut = errorName === 'TimeoutError' || errorName === 'AbortError';
           providerFailureIsRetryable = true;
           failureReason = timedOut ? 'provider_timeout' : 'provider_transport';
+          // Only THIS attempt's own timeout: an error that merely names itself a timeout is a transport failure for Auto.
+          failureReachesClaude = attemptTimeout.aborted;
         }
       } finally {
         const attemptMs = Math.max(0, performance.now() - providerStartedAt);
@@ -1407,10 +1470,11 @@ export async function handler(
           // the response. A thrown attempt (timeout, transport, cancellation) has no usage. Auto settles against the monthly cap.
           const cause = metering?.cause ?? (callerSignal.aborted ? 'cancelled' : failureReason === 'provider_timeout' ? 'timeout' : 'transport');
           const usage = metering?.usage ?? null;
-          const settle = auto ? settleFallbackSpend : settleSpend;
-          const settled = await settle(createServiceRoleSupabase() as never, {
-            attemptId: spendAttemptId, providerRequestId, cause, usage, costNano: usage ? current.metered.costNano(usage) : null,
-          });
+          const record = { attemptId: spendAttemptId, providerRequestId, cause, usage, costNano: usage ? current.metered.costNano(usage) : null };
+          // Auto: inside what is left of the budget (Claude's admission kept its full bound); an unsettled reservation keeps counting.
+          const settleMs = auto ? bookkeepingMs(SPEND_RPC_MS) : SPEND_RPC_MS;
+          const settled = !auto ? await settleSpend(createServiceRoleSupabase() as never, record)
+            : settleMs > 0 ? await settleFallbackSpend(createServiceRoleSupabase() as never, record, settleMs) : 'no_time';
           console.info(auto ? 'AI_COACHING_FALLBACK_SPEND_SETTLE' : 'AI_COACHING_SPEND_SETTLE',
             JSON.stringify({ attempt: providerAttempt, outcome: settled, cause }));
         }
@@ -1433,6 +1497,7 @@ export async function handler(
         retryAfterS = retryAfter.kind === 'valid' ? Math.min(60, Math.round(retryAfter.ms / 1000)) : null;
       }
       if (auto) {
+        geminiFailureReachesClaude = currentStep !== 'claude' && failureReachesClaude;
         if (currentStep === 'selected_gemini') {
           const status: number | null = providerStatus;
           const codes: ProviderErrorCodes | null = providerErrorCodes;
@@ -1441,6 +1506,14 @@ export async function handler(
             status,
             limited: status === 429 || status === 503 || codes?.error_status === 'UNAVAILABLE' || codes?.error_status === 'RESOURCE_EXHAUSTED',
           };
+          // The selected Gemini was limited (429) or unavailable (503): readiness may re-check it now, whatever this request's
+          // outcome — the same bounded, revision-bound eligibility as #2011, now after a 429 too (plan v2). Asked HERE, as soon as
+          // the failure is known (Sam on #2059: inside the 45 s, before the next hop's admission is decided). Never changes the response.
+          const servedRevision = readiness.kind === 'ready' && 'revision' in readiness && typeof readiness.revision === 'number' ? readiness.revision : null;
+          if (selectedGeminiMoved.limited && useReadinessModel && activeModel && servedRevision !== null && budgetLeft() >= READINESS_RECHECK_MS) {
+            const recheck = await requestReadinessRecheck(createServiceRoleSupabase(), { model: activeModel, revision: servedRevision }, req.signal);
+            console.info('AI_COACHING_READINESS_RECHECK', JSON.stringify({ outcome: recheck, provider_status: selectedGeminiMoved.status }));
+          }
         }
         // The next hop is a DIFFERENT model: no same-model retry and no backoff. It is re-admitted at the top with the fresh budget.
         continue;
@@ -1487,23 +1560,17 @@ export async function handler(
     }
 
     if (auto) {
-      // The selected Gemini was limited (429) or unavailable (503): readiness may re-check it now, whatever this request's
-      // outcome — the same bounded, revision-bound eligibility as #2011, now after a 429 too (plan v2). Never changes the response.
-      const servedRevision = readiness.kind === 'ready' && 'revision' in readiness && typeof readiness.revision === 'number' ? readiness.revision : null;
-      if (selectedGeminiMoved?.limited && useReadinessModel && activeModel && servedRevision !== null) {
-        const recheck = await requestReadinessRecheck(createServiceRoleSupabase(), { model: activeModel, revision: servedRevision }, req.signal);
-        console.info('AI_COACHING_READINESS_RECHECK', JSON.stringify({ outcome: recheck, provider_status: selectedGeminiMoved.status }));
-      }
       // Claude answered. A request that MOVED there starts the override (never extending a live one: at most 10 minutes), but only
       // while the cap can cover another call; an override-started request whose cap can no longer cover a call leaves Claude now.
       if (suggestions && observedProviderModel && currentStep === 'claude' && current.metered) {
         const nextCall = current.metered.reservationNano(current.metered.bodyBytes(prompt));
         const capCoversAnother = fallbackCapRemaining !== null && fallbackCapRemaining >= nextCall;
         if (!auto.overrideOn && selectedGeminiMoved && capCoversAnother) {
-          const written = await setFallbackOverride(createServiceRoleSupabase() as never, {
+          const ms = bookkeepingMs(SPEND_RPC_MS);
+          const written = ms > 0 ? await setFallbackOverride(createServiceRoleSupabase() as never, {
             provider: current.providerId, model: current.model, preferredModel: selection.model,
             reason: selectedGeminiMoved.reason, ttlMs: auto.plan.overrideMs,
-          });
+          }, ms) : 'no_time';
           fallbackDiagnostic!.override = written === 'written' ? 'set' : 'not_set';
           console.info('AI_COACHING_FALLBACK_OVERRIDE', JSON.stringify({ action: 'set', reason: selectedGeminiMoved.reason, outcome: written }));
         } else if (!capCoversAnother) {
