@@ -1070,7 +1070,8 @@ describe('#1432 PM RETURN `5654016276` — the validator, schema and template fo
 
   it('CASUALTY: the locked model is the approved selection line\'s; the uncached daily cap is the Edge contract value', () => {
     const selection = JSON.parse(readFileSync('backend/supabase/functions/get-ai-suggestions/coaching-selection.json', 'utf8')).selection;
-    expect(`google_gemini:${LOCKED_GEMINI_CONTRACT.model}`).toBe(selection);
+    // Coaching fallback (PO 2026-12-04): Auto serves the incumbent contract Gemini by default; a Fixed line names its pair.
+    expect(`google_gemini:${LOCKED_GEMINI_CONTRACT.model}`).toBe(selection === 'auto' ? `google_gemini:${edge.model}` : selection);
     expect(LOCKED_GEMINI_CONTRACT.uncachedRequestsPerUserUtcDay).toBe(edge.uncachedGenerationCapPerUtcDay);
     const validatorSource = readFileSync('scripts/human-test/modelDownselectionEvidence.mjs', 'utf8');
     expect(validatorSource).toContain("'../../backend/supabase/functions/get-ai-suggestions/contract.json'");
