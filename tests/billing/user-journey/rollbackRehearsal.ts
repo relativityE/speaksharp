@@ -15,8 +15,9 @@ import { requireFact } from './contract';
 export const ROLLBACK_REHEARSAL_JOURNEYS = Object.freeze(['webhook_redelivery', 'enrollment_stop'] as const);
 
 const EVENT_ID = /^evt_[A-Za-z0-9]{8,64}$/;
-// eslint-disable-next-line no-control-regex
-const ANSI = /\u001b\[[0-9;]*m/g;
+// Built from the escape char code so the pattern holds no control-character literal.
+const ESC = String.fromCharCode(27);
+const ANSI = new RegExp(`${ESC}\\[[0-9;]*m`, 'g');
 
 export function assertEventId(value: unknown): asserts value is string {
   requireFact(typeof value === 'string' && EVENT_ID.test(value), 'redelivery_event_unbound');
