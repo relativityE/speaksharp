@@ -21,6 +21,7 @@ const { VerdictLedger, runVerdict } = require('./leg-verdicts.cjs');
 const { outcomeOf } = require('./case-results.cjs');
 const { J8_SUITE, mapJ8Receipt } = require('./j8-receipt-mapping.cjs');
 const { buildPlan, dispatchArgv, quotaEstimate } = require('./regression-sequence.cjs');
+const { J8_RUNNER_LOG, readArtifactDir } = require('./artifact-files.cjs');
 
 const RANK = Object.freeze({ PASS: 0, 'NOT RUN': 1, HOLD: 2, FAIL: 3 });
 const worse = (a, b) => (RANK[b] > RANK[a] ? b : a);
@@ -65,6 +66,21 @@ function foldRows(receipt) {
     return { outcome, pass, total, human, external, notPassing, firstError: first ? `${first.step}: ${short(first.detail)}` : null };
 }
 
+/** The automated rows settled with the readback, or null (with a note) when the settlement file is absent, unbound or errored. */
+function settledRows(a, { suite, expectedSha, receiptText, readbackText }, notes) {
+    if (!a) return null;
+    const j = a.json;
+    const why = !j || typeof j !== 'object' ? 'is unreadable'
+        : j.suite !== suite || j.release !== expectedSha ? 'names another suite or release'
+            : j.receiptSha256 !== sha256(receiptText) ? 'is not bound to this exact receipt'
+                : j.readbackSha256 !== (readbackText === null ? null : sha256(readbackText)) ? 'is not bound to this exact readback'
+                    : !Array.isArray(j.errors) || j.errors.length ? `reported ${Array.isArray(j.errors) ? j.errors.length : 'unknown'} error(s)`
+                        : !Array.isArray(j.rows) || j.rows.some((x) => !x || typeof x.step !== 'string' || x.verdict === 'HUMAN') ? 'has malformed rows'
+                            : null;
+    if (why) { notes.push(`automated readback settlement ${why}, so it is ignored and the raw receipt is scored`); return null; }
+    return j.rows;
+}
+
 /** One suite's result, from its receipt (and its final.json / readback verdicts when present). Throws Stop on a run-stopping fault. */
 function scoreSuite(d, suite, files, expectedSha) {
     const r = readJson(files, `${suite}.receipt.json`);
@@ -82,8 +98,14 @@ function scoreSuite(d, suite, files, expectedSha) {
     const fence = receipt.rows.find((x) => x.step === FENCE_CLEANUP_ROW);
     if (fence && fence.verdict !== 'PASS') throw new Stop(`${suite}: feedback fence cleanup not proven (${fence.verdict}): ${short(fence.detail)}`);
 
-    const folded = foldRows(receipt);
     const notes = [];
+    // Codex P2 on c85ff7fe: while the human worksheet is still blank, the automated half of finalization (automatedEvaluation,
+    // written by the live executor as <suite>.automated.json) settles the readback into the automated rows, so an observed
+    // telemetry FAIL is scored FAIL now. It is used only when bound to these exact receipt and readback bytes and error-free;
+    // the human checks are not in it and stay open.
+    const readbackText = files.has(`${suite}.readback-verdicts.json`) ? files.get(`${suite}.readback-verdicts.json`) : null;
+    const settled = settledRows(readJson(files, `${suite}.automated.json`), { suite, expectedSha, receiptText: r.text, readbackText }, notes);
+    const folded = foldRows(settled ? { ...receipt, rows: [...settled, ...receipt.rows.filter((x) => x.verdict === 'HUMAN')] } : receipt);
     let outcome = folded.outcome;
     let reason = outcome === 'PASS' ? `every checked step passed (${folded.pass} of ${folded.total})`
         : `${folded.pass} of ${folded.total} checks passed; not passing: ${folded.notPassing.slice(0, 4).join(', ')}${folded.notPassing.length > 4 ? ', ...' : ''}`;
@@ -131,8 +153,46 @@ function scoreSuite(d, suite, files, expectedSha) {
     return { suite, outcome, reason, legs, firstError: folded.firstError, checks: { pass: folded.pass, total: folded.total }, notes, cleanup: `${owner}: ${cleanup.verdict}` };
 }
 
+/**
+ * J8 runs in rc-gates' own j8-runner job (Codex P2 on c85ff7fe). Its artifact holds the spec's receipt and the parent runner's
+ * one summary line (`J8_RUNNER_RESULT {...}`, j8RunSummary): per-leg verdicts already settled by the runner's own readback and
+ * evaluation, the cleanup result and the create journal. The legs count only with positive zero-residue cleanup (`complete`,
+ * which the runner grants only after the spec's own zero-residue row and the parent's landed-and-cleaned reads) and a
+ * resolved create journal; anything missing, duplicated, refused or from another release STOPS, and nothing passes on it.
+ */
+function scoreJ8Runner(d, files, expectedSha) {
+    const legs = new Map();
+    const stop = (why) => ({ stop: `${J8_SUITE}: ${why}`, suites: [], legs });
+    const [suite] = Object.keys(d.suites);
+    const unexpected = [...files.keys()].filter((f) => f.endsWith('.receipt.json') && f !== `${suite}.receipt.json`);
+    if (unexpected.length) return stop(`unexpected receipt(s) ${unexpected.join(', ')}: this dispatch wrote outside its plan`);
+    const log = files.has(J8_RUNNER_LOG) ? files.get(J8_RUNNER_LOG) : null;
+    const lines = log === null ? [] : log.split('\n').filter((l) => l.startsWith('J8_RUNNER_RESULT '));
+    if (lines.length !== 1) return stop(`expected exactly one J8 runner summary in ${J8_RUNNER_LOG}, found ${log === null ? 'no log' : lines.length}`);
+    let sum;
+    try { sum = JSON.parse(lines[0].slice('J8_RUNNER_RESULT '.length)); } catch { return stop('the J8 runner summary is unreadable'); }
+    if (!sum || typeof sum !== 'object') return stop('the J8 runner summary is unreadable');
+    if (sum.refused) return stop(`the J8 parent runner refused before running (exit ${sum.exitCode})`);
+    const r = readJson(files, `${suite}.receipt.json`);
+    if (!r || !r.json || r.json.suite !== suite) return stop('no readable spec receipt, so the run cannot be bound to this release');
+    if (r.json.release !== expectedSha) return stop(`release drift: the receipt ran on ${String(r.json.release).slice(0, 12)}, expected ${expectedSha.slice(0, 12)}`);
+    if (sum.cleanup !== 'complete') return stop(`cleanup not proven: the parent runner reported cleanup ${String(sum.cleanup)}`);
+    if (sum.createJournal !== 'resolved') return stop(`the run's create journal is ${String(sum.createJournal)}, so the account is not proven gone`);
+    let outcome = 'PASS';
+    for (const leg of d.suites[suite]) {
+        const v = sum.legs?.[leg];
+        const o = v === 'PASS' || v === 'FAIL' || v === 'HOLD' ? v : 'HOLD';
+        legs.set(leg, { outcome: o, reason: v === o ? `J8 parent runner: ${o}` : 'the J8 parent runner reported no verdict for this leg' });
+        outcome = worse(outcome, o);
+    }
+    const reason = `J8 parent runner (exit ${sum.exitCode}): ${[...legs].map(([l, v]) => `${l} ${v.outcome}`).join(', ')}`;
+    const firstError = outcome === 'PASS' ? null : `${[...legs].find(([, v]) => v.outcome === outcome)[0]} ${outcome} (see the J8 runner receipt)`;
+    return { stop: null, legs, suites: [{ suite, outcome, reason, legs, firstError, checks: null, notes: [], cleanup: `J8 parent runner: cleanup ${sum.cleanup}, create journal ${sum.createJournal}` }] };
+}
+
 /** Score one dispatch's downloaded artifact. Returns { stop, suites, legs }: stop is the run-stopping reason or null. */
 function scoreDispatch(d, files, expectedSha) {
+    if (d.parentRunner) return scoreJ8Runner(d, files, expectedSha);
     const expected = new Set(Object.keys(d.suites));
     const unexpected = [...files.keys()].filter((f) => f.endsWith('.receipt.json')).map((f) => f.slice(0, -'.receipt.json'.length)).filter((s) => !expected.has(s));
     if (unexpected.length) return { stop: `unexpected receipt(s) ${unexpected.join(', ')}: this dispatch wrote outside its plan`, suites: [], legs: new Map() };
@@ -246,13 +306,6 @@ function renderReport(result, { expectedSha }) {
     lines.push('', `Full suite: ${result.run.reason}`, result.run.scope ? `Runnable scope: ${result.run.scope.summary}` : '', '',
         `Provider quota for this plan: ${q.coachingRequests} coaching requests (Claude ${q.claude.requests}, worst ${q.claude.worstCalls} calls; Gemini ${q.gemini.requests}, worst ${q.gemini.worstCalls} calls) + Gemini readiness ${q.gemini.readinessChecksHappy}–${q.gemini.readinessChecksWorst} checks (worst ${q.gemini.readinessCallsWorst} calls) over about ${q.minutes} minutes.`);
     return lines.join('\n');
-}
-
-/** Read a downloaded artifact directory into the Map the scorer takes (receipt, final, readback-verdicts files only). */
-function readArtifactDir(dir) {
-    const files = new Map();
-    for (const f of fs.readdirSync(dir)) if (/\.(receipt|final|readback-verdicts)\.json$/.test(f)) files.set(f, fs.readFileSync(path.join(dir, f), 'utf8'));
-    return files;
 }
 
 if (require.main === module) {

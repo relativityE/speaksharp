@@ -264,11 +264,93 @@ describe('honest scoring', () => {
         expect(s.legs.get('J7.a')).toMatchObject({ outcome: 'HOLD' });
         expect(s.legs.get('J7.a').reason).toContain('re-grant');
     });
-    it('FULL: a J8 receipt without its mapped steps and readback binding is never a pass', async () => {
+    it('FULL: J8 without its parent runner\'s summary stops at J8 and is never a pass', async () => {
         const res = await run.runSequence({ mode: 'full', expectedSha: SHA, claudeGrant: GRANT, executor: executor() });
         for (const leg of ['J8.a', 'J8.b', 'J8.c']) expect(legOutcome(res, leg)).not.toBe('PASS');
-        expect(res.stopped).toBe(null);
+        expect(res.stopped).toContain('J8');
+        expect(res.stopped).toContain('runner summary');
     });
+
+    // Codex P2 on c85ff7fe: the live executor finalizes the uploaded, still-blank worksheet, so the readback was never merged
+    // and a real telemetry FAIL stayed HOLD. The automated half of finalization (automatedEvaluation) settles it.
+    describe('automated readback settlement while human checks are open', () => {
+        const hex = (t) => createHash('sha256').update(t).digest('hex');
+        const r = receipt(suite, { rows: [
+            { step: 'journey telemetry received', verdict: 'HOLD', detail: 'awaiting the readback' },
+            { step: 'human: coaching is about this speech', verdict: 'HUMAN', detail: 'pending' },
+        ] });
+        const setup = (telemetry, extra = {}) => {
+            const files = artifact(d, { [suite]: r });
+            const rows = r.rows.filter((x) => x.verdict !== 'HUMAN').map((x) => (x.step === 'journey telemetry received' ? { ...x, verdict: telemetry } : x));
+            files.set(`${suite}.automated.json`, JSON.stringify({ suite, release: SHA, receiptSha256: hex(files.get(`${suite}.receipt.json`)),
+                readbackSha256: hex(files.get(`${suite}.readback-verdicts.json`)), errors: [], rows, ...extra }));
+            return files;
+        };
+        it('a telemetry FAIL from the readback stays FAIL even though a human check is still open', () => {
+            const s = run.scoreDispatch(d, setup('FAIL'), SHA);
+            expect(s.stop).toBe(null);
+            expect(s.legs.get('J3.a').outcome).toBe('FAIL');
+            expect(s.suites[0].firstError).toContain('journey telemetry received');
+        });
+        it('a human-only open row stays HOLD when every automated row settled PASS', () => {
+            const s = run.scoreDispatch(d, setup('PASS'), SHA);
+            expect(s.legs.get('J3.a').outcome).toBe('HOLD');
+            expect(s.suites[0].notes.join(' ')).toContain('awaiting rwt:finalize');
+        });
+        it('settled rows bound to another receipt or readback, or with evaluation errors, are ignored: never a FAIL or PASS from them', () => {
+            for (const extra of [{ receiptSha256: '0'.repeat(64) }, { readbackSha256: '0'.repeat(64) }, { release: OTHER }, { suite: 'other-suite' },
+                { errors: ['readback verdicts are for a different release'] }]) {
+                const s = run.scoreDispatch(d, setup('FAIL', extra), SHA);
+                expect(s.legs.get('J3.a').outcome).toBe('HOLD');
+                expect(s.suites[0].notes.join(' ')).toContain('automated readback settlement');
+            }
+        });
+        it('without a settlement file the raw receipt is scored as before (HOLD), never PASS', () => {
+            expect(run.scoreDispatch(d, artifact(d, { [suite]: r }), SHA).legs.get('J3.a').outcome).toBe('HOLD');
+        });
+    });
+});
+
+// Codex P2 on c85ff7fe: J8 runs in rc-gates' own j8-runner job, which uploads rwt-j8-runner-attempt-N with the spec's receipt and
+// the parent runner's summary line (`J8_RUNNER_RESULT {...}` in j8-runner.result.log), and no readback files. Its cleanup verdict
+// is the runner's, so J8 is scored from that summary: positive zero-residue cleanup and a resolved create journal, or a STOP.
+describe('J8 through its parent runner', () => {
+    const d = byId('J8');
+    const line = (o = {}) => `J8_RUNNER_RESULT ${JSON.stringify({ exitCode: 0, legs: { 'J8.a': 'PASS', 'J8.b': 'PASS', 'J8.c': 'PASS' },
+        cleanup: 'complete', createJournal: 'resolved', stepDeadline: 'clear', ...o })}`;
+    const files = ({ log, rec, extra } = {}) => {
+        const f = new Map([[`${J8_SUITE}.receipt.json`, JSON.stringify(rec ?? receipt(J8_SUITE))]]);
+        if (log !== null) f.set('j8-runner.result.log', log ?? `J8 runner started\n${line(extra)}\n`);
+        return f;
+    };
+    it('takes each leg from the runner summary only with complete zero-residue cleanup and a resolved create journal', () => {
+        const ok = run.scoreDispatch(d, files(), SHA);
+        expect(ok.stop).toBe(null);
+        for (const leg of ['J8.a', 'J8.b', 'J8.c']) expect(ok.legs.get(leg).outcome).toBe('PASS');
+        const failed = run.scoreDispatch(d, files({ extra: { exitCode: 1, legs: { 'J8.a': 'PASS', 'J8.b': 'FAIL', 'J8.c': 'HOLD' } } }), SHA);
+        expect(failed.stop).toBe(null);
+        expect([failed.legs.get('J8.a').outcome, failed.legs.get('J8.b').outcome, failed.legs.get('J8.c').outcome]).toEqual(['PASS', 'FAIL', 'HOLD']);
+        const missingLeg = run.scoreDispatch(d, files({ extra: { legs: { 'J8.a': 'PASS', 'J8.b': 'PASS' } } }), SHA);
+        expect(missingLeg.legs.get('J8.c').outcome).toBe('HOLD');
+    });
+    for (const [name, opts, why] of [
+        ['no runner summary', { log: null }, 'runner summary'],
+        ['two runner summaries', { log: `${line()}\n${line()}\n` }, 'runner summary'],
+        ['an unreadable runner summary', { log: 'J8_RUNNER_RESULT {not json\n' }, 'runner summary'],
+        ['a refused run', { log: 'J8_RUNNER_RESULT {"exitCode":78,"refused":true}\n' }, 'refused'],
+        ['incomplete cleanup', { extra: { cleanup: 'incomplete' } }, 'cleanup'],
+        ['an unresolved create journal', { extra: { createJournal: 'unresolved' } }, 'create journal'],
+        ['a receipt from another release', { rec: receipt(J8_SUITE, { release: OTHER }) }, 'release drift'],
+        ['no spec receipt', { rec: null }, 'receipt'],
+    ]) {
+        it(`STOPs on ${name}; J8 never passes on it`, () => {
+            const f = files(opts);
+            if (opts.rec === null) f.delete(`${J8_SUITE}.receipt.json`);
+            const s = run.scoreDispatch(d, f, SHA);
+            expect(s.stop).toContain(why);
+            for (const leg of ['J8.a', 'J8.b', 'J8.c']) expect(s.legs.get(leg)?.outcome).not.toBe('PASS');
+        });
+    }
 });
 
 describe('quota', () => {

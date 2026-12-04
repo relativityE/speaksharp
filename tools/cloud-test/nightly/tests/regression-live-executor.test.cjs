@@ -10,7 +10,9 @@ const assert = require('node:assert/strict');
 const { expect } = require('./expect-lite.cjs');
 const seq = require('../regression-sequence.cjs');
 const run = require('../regression-run.cjs');
-const { ARTIFACT, createLiveExecutor } = require('../regression-live-executor.cjs');
+const { ARTIFACT, J8_ARTIFACT, createLiveExecutor } = require('../regression-live-executor.cjs');
+const { J8_SUITE } = require('../j8-receipt-mapping.cjs');
+const { readArtifactDir } = require('../artifact-files.cjs');
 
 const SHA = 'd4e50f40bae176fa3083d9068cd8e362625a060f';
 const OTHER = '3184cd75aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
@@ -63,12 +65,14 @@ const writeArtifact = (d, { worksheet = true } = {}) => (dir) => {
 function make(opts = {}, ghOpts = {}) {
     const f = fakeGh(ghOpts);
     const finals = [];
+    const settles = [];
     const ex = createLiveExecutor({
         expectedSha: SHA, workDir: opts.workDir ?? tmp(), gh: f.gh, readServed: opts.readServed ?? (async () => SHA),
         finalize: opts.finalize ?? (async (a) => { finals.push(a); return { code: 2 }; }), sleep: async () => {},
+        settle: opts.settle ?? (async (a) => { settles.push(a); return { code: 0 }; }),
         now: opts.now ?? (() => 0), deadlineMs: opts.deadlineMs ?? 60_000, pollMs: 1,
     });
-    return { ex, calls: f.calls, finals };
+    return { ex, calls: f.calls, finals, settles };
 }
 const argvFor = (d) => seq.dispatchArgv(d, { expectedSha: SHA, claudeGrant: GRANT });
 const dispatchCalls = (calls) => calls.filter((c) => c[0] === 'workflow');
@@ -222,5 +226,64 @@ describe('runSequence with an executor fault', () => {
         expect(n).toBe(0);
         assert.match(res.stopped, /^J1: preflight: production-unreadable/);
         expect(res.verdicts.get('J1.a').outcome).toBe('NOT RUN');
+    });
+});
+
+// Codex P2 on c85ff7fe (two findings): J8's evidence is its own job's artifact; and the readback must be settled into the score
+// while the human worksheet is still blank.
+describe('live executor: J8 artifact and automated readback settlement', () => {
+    it('J8 downloads rwt-j8-runner-attempt-1 from the bound run, never the Gate 3 artifact, and runs no finalizer on it', async () => {
+        const d = byId('J8');
+        const line = `J8_RUNNER_RESULT ${JSON.stringify({ exitCode: 0, legs: { 'J8.a': 'PASS', 'J8.b': 'PASS', 'J8.c': 'PASS' }, cleanup: 'complete', createJournal: 'resolved' })}`;
+        const { ex, calls, finals, settles } = make({}, { download: (dir) => {
+            fs.writeFileSync(path.join(dir, `${J8_SUITE}.receipt.json`), JSON.stringify(receipt(J8_SUITE)));
+            fs.writeFileSync(path.join(dir, 'j8-runner.result.log'), `${line}\n`);
+        } });
+        const out = await ex.run(d, seq.dispatchArgv(d, { expectedSha: SHA }));
+        const dl = calls.find((c) => c[0] === 'run');
+        expect(J8_ARTIFACT).toBe('rwt-j8-runner-attempt-1');
+        expect(dl[dl.indexOf('-n') + 1]).toBe(J8_ARTIFACT);
+        expect(out.artifact).toBe(J8_ARTIFACT);
+        expect(finals).toHaveLength(0);
+        expect(settles).toHaveLength(0);
+        expect(out.files.get('j8-runner.result.log')).toContain('J8_RUNNER_RESULT');
+        const scored = run.scoreDispatch(d, out.files, SHA);
+        expect(scored.stop).toBe(null);
+        expect(scored.legs.get('J8.b').outcome).toBe('PASS');
+    });
+
+    it('settles every receipt\'s automated rows with its readback, and the settlement file reaches the scorer', async () => {
+        const d = byId('J3.a');
+        const suite = 'focus-points-session';
+        const { ex, settles } = make({ settle: async (a) => {
+            settles.push(a);
+            fs.writeFileSync(a.out, JSON.stringify({ suite, settled: true }));
+            return { code: 0 };
+        } }, { download: (dir) => {
+            writeArtifact(d)(dir);
+            fs.writeFileSync(path.join(dir, `${suite}.readback-verdicts.json`), JSON.stringify({ suite, release: SHA, journeys: [], missingBindings: [] }));
+        } });
+        const settlesRef = settles;
+        const out = await ex.run(d, argvFor(d));
+        expect(settlesRef).toHaveLength(1);
+        expect(path.basename(settlesRef[0].receipt)).toBe(`${suite}.receipt.json`);
+        expect(path.basename(settlesRef[0].readback)).toBe(`${suite}.readback-verdicts.json`);
+        expect(path.basename(settlesRef[0].out)).toBe(`${suite}.automated.json`);
+        expect(JSON.parse(out.files.get(`${suite}.automated.json`))).toEqual({ suite, settled: true });
+    });
+
+    it('a failed settlement is a note, not a verdict: the raw receipt is scored', async () => {
+        const d = byId('J4');
+        const { ex } = make({ settle: async () => ({ code: 1 }) }, { download: writeArtifact(d) });
+        const out = await ex.run(d, argvFor(d));
+        expect(out.notes.join(' ')).toContain('automated readback settlement');
+        expect([...out.files.keys()].some((k) => k.endsWith('.automated.json'))).toBe(false);
+    });
+
+    it('the shared artifact reader keeps only evidence files', () => {
+        const dir = tmp();
+        for (const f of ['a.receipt.json', 'a.final.json', 'a.readback-verdicts.json', 'a.automated.json', 'j8-runner.result.log', 'a.human-worksheet.md', 'notes.txt'])
+            fs.writeFileSync(path.join(dir, f), '{}');
+        expect([...readArtifactDir(dir).keys()].sort()).toEqual(['a.automated.json', 'a.final.json', 'a.readback-verdicts.json', 'a.receipt.json', 'j8-runner.result.log']);
     });
 });

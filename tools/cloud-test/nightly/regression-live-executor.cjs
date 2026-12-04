@@ -3,8 +3,11 @@
 //   preflight  read production's served `window.__APP_RELEASE__` and main's head; the sequence stops on any drift.
 //   run        dispatch rc-gates.yml ONCE, bind to the exact workflow_run_id that dispatch returned (never "the latest
 //              run"), check that run's workflow, event, branch, head SHA and attempt, wait for it to complete, download
-//              its own `rwt-receipts-attempt-1` artifact into a fresh directory, run the existing bound finalizer
-//              (`pnpm rwt:finalize`) on every receipt that has a worksheet, and hand the files to the scorer.
+//              its own artifact into a fresh directory (`rwt-receipts-attempt-1`; J8: its own job's `rwt-j8-runner-attempt-1`),
+//              run the existing bound finalizer (`pnpm rwt:finalize`) on every receipt that has a worksheet, settle each
+//              receipt's automated rows with its readback (automatedEvaluation, so an observed telemetry FAIL is not held
+//              behind the blank human worksheet), and hand the files to the scorer. J8's runner already finalized its own
+//              evidence; its artifact is scored from the runner's summary.
 //
 // Fail-closed rules (Sam, 12-04):
 // - A dispatch is never repeated. If the dispatch does not return exactly one run link, or the run cannot be bound,
@@ -17,11 +20,15 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { execFile } = require('node:child_process');
-const { readArtifactDir } = require('./regression-run.cjs');
+const { createHash } = require('node:crypto');
+// Not from regression-run.cjs: that module requires this one before its exports exist when it is the CLI (Codex P1 on c85ff7fe).
+const { readArtifactDir } = require('./artifact-files.cjs');
 
 const REPO = 'relativityE/speaksharp';
 const WORKFLOW_PATH = '.github/workflows/rc-gates.yml';
 const ARTIFACT = 'rwt-receipts-attempt-1';
+/** rc-gates' j8-runner job uploads `rwt-j8-runner-attempt-${run_attempt}`; only attempt 1 is this run's evidence. */
+const J8_ARTIFACT = 'rwt-j8-runner-attempt-1';
 const SHA = /^[0-9a-f]{40}$/;
 const RUN_LINK = /https:\/\/github\.com\/relativityE\/speaksharp\/actions\/runs\/(\d+)\b/g;
 const short = (t, n = 200) => { const s = String(t ?? '').replace(/\s+/g, ' ').trim(); return s.length > n ? `${s.slice(0, n - 3)}...` : s; };
@@ -55,12 +62,35 @@ function defaultFinalize({ receipt, worksheet, readback, repoRoot }) {
     });
 }
 
+/**
+ * Default settlement: the reviewed finalizer's automated half (scripts/rwt-automated-evaluation.mts, the same CLI J8's runner
+ * uses) over the receipt and its readback, with an explicit PATH-only env (it reads only its two files). Its one JSON line is
+ * written to `out`, bound to the exact receipt and readback bytes. Exit 0 = written; anything else wrote nothing.
+ */
+function defaultSettle({ receipt, readback, out, repoRoot }) {
+    const tsx = path.join(repoRoot, 'node_modules', '.bin', 'tsx');
+    const args = [path.join(repoRoot, 'scripts', 'rwt-automated-evaluation.mts'), receipt, ...(readback ? [readback] : [])];
+    return new Promise((resolve) => {
+        execFile(tsx, args, { cwd: repoRoot, encoding: 'utf8', maxBuffer: 4 * 1024 * 1024, timeout: 120_000, env: { PATH: process.env.PATH ?? '' } }, (err, stdout) => {
+            if (err) { resolve({ code: typeof err.code === 'number' ? err.code : 1 }); return; }
+            let ev;
+            try { ev = JSON.parse(String(stdout).trim().split('\n').pop()); } catch { resolve({ code: 65 }); return; }
+            const digest = (f) => createHash('sha256').update(fs.readFileSync(f)).digest('hex');
+            fs.writeFileSync(out, `${JSON.stringify({ suite: ev?.suite ?? null, release: ev?.release ?? null, receiptSha256: digest(receipt),
+                readbackSha256: readback ? digest(readback) : null, errors: Array.isArray(ev?.errors) ? ev.errors : ['no errors list'],
+                rows: Array.isArray(ev?.rows) ? ev.rows.map((r) => ({ step: r.step, verdict: r.verdict, detail: r.detail })) : [] }, null, 2)}\n`);
+            resolve({ code: 0 });
+        });
+    });
+}
+
 function createLiveExecutor({
     expectedSha,
     workDir,
     gh = defaultGh,
     readServed = defaultReadServed,
     finalize = defaultFinalize,
+    settle = defaultSettle,
     sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
     now = () => Date.now(),
     pollMs = 30_000,
@@ -134,10 +164,23 @@ function createLiveExecutor({
         const dir = path.join(workDir, `${d.id}-${runId}`);
         if (fs.existsSync(dir)) throw new ExecutorStop(`${d.id}: ${dir} already exists; evidence is never mixed across runs`);
         fs.mkdirSync(dir, { recursive: true });
-        const dl = await gh(['run', 'download', runId, '-R', REPO, '-n', ARTIFACT, '-D', dir], { timeoutMs: 300_000 });
+        const artifact = d.parentRunner ? J8_ARTIFACT : ARTIFACT;
+        const dl = await gh(['run', 'download', runId, '-R', REPO, '-n', artifact, '-D', dir], { timeoutMs: 300_000 });
         const notes = [];
-        if (dl.code !== 0) notes.push(`artifact ${ARTIFACT} not downloaded (gh exit ${dl.code}); no receipt is evidence of nothing`);
+        if (dl.code !== 0) notes.push(`artifact ${artifact} not downloaded (gh exit ${dl.code}); no receipt is evidence of nothing`);
+        // J8's parent runner already settled its own readback and evaluation; its summary is scored as written.
+        if (d.parentRunner) return { runUrl, artifact, conclusion: latest.conclusion ?? null, notes, files: readArtifactDir(dir) };
 
+        for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.receipt.json'))) {
+            const suite = f.slice(0, -'.receipt.json'.length);
+            const readbackPath = path.join(dir, `${suite}.readback-verdicts.json`);
+            const out = path.join(dir, `${suite}.automated.json`);
+            const st = await settle({ receipt: path.join(dir, f), readback: fs.existsSync(readbackPath) ? readbackPath : null, out, repoRoot });
+            if (st.code !== 0) {
+                fs.rmSync(out, { force: true });
+                notes.push(`${suite}: automated readback settlement exited ${st.code}; the raw receipt is scored`);
+            }
+        }
         for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.receipt.json'))) {
             const suite = f.slice(0, -'.receipt.json'.length);
             const worksheet = path.join(dir, `${suite}.human-worksheet.md`);
@@ -146,10 +189,10 @@ function createLiveExecutor({
             const fin = await finalize({ receipt: path.join(dir, f), worksheet, readback: fs.existsSync(readbackPath) ? readbackPath : null, repoRoot });
             if (![0, 1, 2].includes(fin.code)) notes.push(`${suite}: rwt:finalize exited ${fin.code}; the raw receipt is scored`);
         }
-        return { runUrl, artifact: ARTIFACT, conclusion: latest.conclusion ?? null, notes, files: readArtifactDir(dir) };
+        return { runUrl, artifact, conclusion: latest.conclusion ?? null, notes, files: readArtifactDir(dir) };
     }
 
     return { preflight, run };
 }
 
-module.exports = { ARTIFACT, ExecutorStop, REPO, WORKFLOW_PATH, createLiveExecutor };
+module.exports = { ARTIFACT, ExecutorStop, J8_ARTIFACT, REPO, WORKFLOW_PATH, createLiveExecutor };
