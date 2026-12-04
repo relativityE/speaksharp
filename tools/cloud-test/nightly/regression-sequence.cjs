@@ -1,0 +1,223 @@
+"use strict";
+// Real-product J1–J9 nightly regression: the ORDERED plan (PO, 4 Dec, while J8 is on hold).
+//
+// One run, in order J1 → J2 → … → J9, on one verified release, scored as nine journey rows mapped to the 24 legs of
+// journey-plan.cjs. Every journey that runs uses an EXISTING live spec through the existing rc-gates.yml Gate 3 diagnostic
+// route (J8: its dedicated parent-runner route). Nothing here writes a second version of a journey; this file only names
+// which spec, which exact test titles, which consent mode and which receipts each step must produce.
+//
+// Offline only. This module builds plans and `gh` argument vectors; it never dispatches, and nothing calls it on a
+// schedule. Dispatching is a separate, approved action.
+const { ALL_LEGS, JOURNEYS, legById } = require('./journey-plan.cjs');
+const J8 = require('./j8-live-adapters.cjs');
+const { J8_SUITE } = require('./j8-receipt-mapping.cjs');
+
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const SHA = /^[0-9a-f]{40}$/;
+
+// The exact acknowledgement values rc-gates.yml accepts (see its workflow_dispatch input descriptions).
+const WRITES_ACK = 'RWT-DISPOSABLE-ACCOUNT-WRITES';
+const CANARY_ACK = 'RWT-CANARY-CLAIM-RUN-OWNED';
+const J1D_ON_J1A = 'J1D-ON-J1A';
+const J8_PARENT_RUNNER = 'J8-PARENT-RUNNER';
+const BASE_URL = 'https://speaksharp-public.vercel.app';
+const WORKFLOW = 'rc-gates.yml';
+/** Each coaching request may cost up to this many provider attempts (providerRetry.ts MAX_PROVIDER_ATTEMPTS). */
+const PROVIDER_ATTEMPTS_PER_REQUEST = 3;
+/** One readiness check may probe the serving model and up to 8 fallbacks (modelReadiness.ts, Gemini-only today). */
+const READINESS_REQUESTS_PER_CHECK = 9;
+/** Measured wall time of one RWT diagnostic dispatch (11-29 runs: about 15 minutes each). */
+const MINUTES_PER_DISPATCH = 15;
+
+/**
+ * The dispatches, in run order. `suites` maps every receipt the dispatch must produce to the legs it proves; a receipt
+ * outside this list is an unexpected write and stops the run. `coaching` is the number of real coaching requests the
+ * dispatch sends on the happy path (save_on means AI coaching No, so 0).
+ */
+const DISPATCHES = Object.freeze([
+    {
+        id: 'J1', journey: 'J1', spec: 'tests/live/rwt-open-mic-first-session.live.spec.ts',
+        describe: ['RWT — Open Mic first session @live'], tests: ['a new person completes a first Open Mic session end to end'],
+        consent: 'save_on_coaching_on', canaryClaim: true, inputs: { rwt_j1d_leg: J1D_ON_J1A },
+        suites: { 'open-mic-first-session': ['J1.a', 'J1.b', 'J1.c'], 'returning-signout-j1d': ['J1.d'] },
+        // J1.d never signs up: it reuses J1.a's account in J1.a's worker, so J1.a's receipt carries the deletion.
+        cleanupBy: { 'returning-signout-j1d': 'open-mic-first-session' },
+        coaching: 4, claudeGrantFor: 'J1.b',
+        notes: ['one receipt proves J1.a, J1.b and J1.c together, so they share its verdict',
+            'J1.b: the uh/ah conditional waiver (PO 12-01) is Sam\'s adjudication from the receipt; this scorer never applies it'],
+    },
+    {
+        id: 'J3.a', journey: 'J3', spec: 'tests/live/rwt-focus-points-session.live.spec.ts',
+        describe: ['RWT — Focus Points @live'], tests: ['PO corpus — all four points detected live'],
+        consent: 'save_on_coaching_on', canaryClaim: true, suites: { 'focus-points-session': ['J3.a'] }, coaching: 7,
+    },
+    {
+        id: 'J3.b', journey: 'J3', spec: 'tests/live/rwt-focus-points-partial.live.spec.ts',
+        describe: ['RWT — Focus Points @live'], tests: ['partial fixture — one paraphrased and one absent point'],
+        consent: 'save_on_coaching_on', canaryClaim: true, suites: { 'focus-points-partial': ['J3.b'] }, coaching: 4, claudeGrantFor: 'J3.b',
+        notes: ['includes the repeat take'],
+    },
+    {
+        id: 'J4', journey: 'J4', spec: 'tests/live/rwt-save-retry-recovery.live.spec.ts',
+        describe: ['RWT — Retry Save and recovery @live'],
+        tests: ['request lost: the completion never reaches the server; Retry Save saves the take once',
+            'response lost: the server saved but the page was not told; Retry Save does not save it twice'],
+        consent: 'save_on', suites: { 'save-retry-recovery-request-lost': ['J4.a'], 'save-retry-recovery-response-lost': ['J4.b'] }, coaching: 0,
+        notes: ['both paths (request lost and response lost) in one dispatch and one J4 result'],
+    },
+    {
+        id: 'J5.a', journey: 'J5', spec: 'tests/live/rwt-pending-start-navigation.live.spec.ts',
+        describe: [], tests: ['leaving during a cold Start does not leave a recording or session behind @live'],
+        consent: 'save_on', suites: { 'pending-start-navigation': ['J5.a'] }, coaching: 0,
+    },
+    {
+        id: 'J5.bc', journey: 'J5', spec: 'tests/live/rwt-abandon-and-two-tabs.live.spec.ts',
+        describe: ['RWT — leaving a recording, and two tabs @live'],
+        tests: ['navigate away mid-recording, return, and the next take saves only itself',
+            'close the tab mid-recording, reopen, and the next take saves only itself'],
+        consent: 'save_on', suites: { 'abandon-and-two-tabs-navigate-away': ['J5.b'], 'abandon-and-two-tabs-close-tab': ['J5.c'] }, coaching: 0,
+    },
+    {
+        id: 'J6', journey: 'J6', spec: 'tests/live/rwt-abandon-and-two-tabs.live.spec.ts',
+        describe: ['RWT — leaving a recording, and two tabs @live'],
+        tests: ['one account, two places: a same-browser tab is refused locally; another device is refused by the lease and takes over the one engine'],
+        consent: 'save_on', suites: { 'abandon-and-two-tabs-take-over': ['J6'] }, coaching: 0,
+        exceptions: ['tests TODAY\'s behaviour, where the other device takes over; the PO\'s one-app-instance rule (#2055, "Block it") is not what this asserts'],
+    },
+    {
+        id: 'J7.a', journey: 'J7', spec: 'tests/live/rwt-adverse-mic-denied.live.spec.ts',
+        describe: ['RWT — adverse microphone and model states @live', 'mic denied (real permission decision)'],
+        tests: ['mic denied: stated truthfully, capture never starts, no take saved, no Cloud; same-page recovery untested'],
+        consent: 'save_off', suites: { 'adverse-mic-model-mic-denied': ['J7.a'] }, coaching: 0,
+        // The leg is "denied, then granted in the same browser"; the spec proves only the denial half.
+        cap: { 'J7.a': { outcome: 'HOLD', reason: 'coverage gap: the same-page microphone re-grant is not tested, so the denial half alone cannot pass J7.a' } },
+    },
+    {
+        id: 'J7.bc', journey: 'J7', spec: 'tests/live/rwt-adverse-mic-model.live.spec.ts',
+        describe: ['RWT — adverse microphone and model states @live'],
+        tests: ['model download fails: Retry, never ready, stays Private, no Cloud; fixed → Retry saves a take',
+            'offline mid-download: Retry, never ready, stays Private, no Cloud; back online → Retry saves a take'],
+        consent: 'save_on', suites: { 'adverse-mic-model-download-fails': ['J7.b'], 'adverse-mic-model-offline-mid-download': ['J7.c'] }, coaching: 0,
+    },
+    {
+        id: 'J8', journey: 'J8', spec: J8.SPEC, grep: J8.SPEC_GREP, describe: [J8.J8_DESCRIBE], tests: [J8.J8_TEST],
+        consent: 'save_on_coaching_on', canaryClaim: true, inputs: { rwt_j8_runner: J8_PARENT_RUNNER },
+        suites: { [J8_SUITE]: ['J8.a', 'J8.b', 'J8.c'] }, coaching: 2, parentRunner: true,
+        notes: ['runs through its own parent runner; legs are split by j8-receipt-mapping.cjs'],
+    },
+].map((d) => Object.freeze({ inputs: {}, cleanupBy: {}, cap: {}, notes: [], exceptions: [], ...d })));
+
+/** Legs with no live adapter, or that must not run: NOT RUN with the named gap, every night, until a reviewed change. */
+const GAP_LEGS = Object.freeze({
+    'J1.f': 'coverage gap: no live spec yet for deleting the account from the trial wall',
+    J2: 'NOT RUN: opening live Stripe Checkout on production stays off until a reviewed cleanup expires the session; no test-mode substitute is counted',
+    'J7.d': 'coverage gap: no live spec yet for deleting the account from the Account page during the trial',
+    'J9.a': 'candidate exception only: billing-local-stack-journey.yml paid_account_kept is a Stripe test-mode run on a local stack, not a production-paid result; not dispatched or counted without the PO',
+    'J9.b': 'NOT RUN by design: no safe, approved way to hold a paid account on production; no test account is ever charged for real',
+});
+
+/**
+ * Legs blocked by a known product gap: HOLD (never NOT RUN, never PASS) with the blocker named. J1.e (Sam, 12-04): the
+ * PO's rule enforces expiry at the NEXT sign-in, so a take started in trial that crosses the expiry instant must finish
+ * and save; the shipped #1863 server refuses that save at the expiry instant. Recorded offline on the real migration
+ * chain by tests/db/j1e-take-crosses-trial-expiry-1900.integration.test.ts (expected behaviour as it.fails).
+ */
+const BLOCKED_LEGS = Object.freeze({
+    'J1.e': 'BLOCKER (#1900): expected per the PO, a take started in trial crosses expiry, finishes and saves, and only the next sign-in is refused; the shipped #1863 server refuses that save at the expiry instant (tests/db/j1e-take-crosses-trial-expiry-1900). No live spec until the server matches; its live run also needs a PO-approved trial-expiry write on the run-owned account',
+});
+
+const MODES = Object.freeze({
+    // First rehearsal (PO): same order, J8 marked NOT RUN under the PO hold, and the run continues to J9.
+    rehearsal: Object.freeze({ held: Object.freeze({ J8: 'NOT RUN (PO hold: J8 waits for the coaching fallback to be live)' }) }),
+    full: Object.freeze({ held: Object.freeze({}) }),
+});
+
+/** The exact Playwright --grep for a dispatch: describe path then the test title(s), anchored at the end (as J8's adapter does). */
+function grepFor(d) {
+    if (d.grep) return d.grep;
+    const prefix = d.describe.length ? `${d.describe.map(escapeRe).join(' ')} ` : '';
+    const titles = d.tests.map(escapeRe);
+    return `${prefix}${titles.length === 1 ? titles[0] : `(?:${titles.join('|')})`}$`;
+}
+
+/**
+ * The ordered plan for a mode. Every one of the 24 legs appears exactly once: in a dispatch, as a named gap, or held.
+ * `claudeGrant` is a PO-approved one-time grant id: J1.b and J3.b never run on Gemini (PO 11-29), so a dispatch that
+ * carries one of them is BLOCKED (its legs HOLD, nothing dispatched) without it.
+ */
+function buildPlan({ mode = 'rehearsal', claudeGrant = '' } = {}) {
+    const m = MODES[mode];
+    if (!m) throw new Error(`unknown mode ${mode}: use rehearsal or full`);
+    if (claudeGrant && !/^[A-Za-z0-9_-]{1,80}$/.test(claudeGrant)) throw new Error('the Claude grant id is malformed');
+    const steps = [];
+    for (const j of JOURNEYS) {
+        for (const d of DISPATCHES.filter((x) => x.journey === j.id)) {
+            const legs = Object.values(d.suites).flat();
+            if (m.held[d.id]) { steps.push({ kind: 'held', id: d.id, journey: j.id, legs, reason: m.held[d.id] }); continue; }
+            if (d.claudeGrantFor && !claudeGrant) {
+                steps.push({ kind: 'blocked', id: d.id, journey: j.id, legs, reason: `needs a PO-approved Claude grant: ${d.claudeGrantFor} never runs on Gemini (PO 11-29)` });
+                continue;
+            }
+            steps.push({ kind: 'dispatch', id: d.id, journey: j.id, legs, dispatch: d });
+        }
+        for (const leg of j.legs.map((l) => l.id).filter((id) => BLOCKED_LEGS[id])) steps.push({ kind: 'blocked', id: leg, journey: j.id, legs: [leg], reason: BLOCKED_LEGS[leg] });
+        for (const leg of j.legs.map((l) => l.id).filter((id) => GAP_LEGS[id])) steps.push({ kind: 'gap', id: leg, journey: j.id, legs: [leg], reason: GAP_LEGS[leg] });
+    }
+    // Fail closed: the plan must account for each of the 24 legs exactly once.
+    const seen = steps.flatMap((s) => s.legs);
+    const want = ALL_LEGS.map((l) => l.id);
+    if (seen.length !== want.length || want.some((id) => seen.filter((x) => x === id).length !== 1))
+        throw new Error(`the plan does not cover the 24 legs exactly once: ${seen.join(',')}`);
+    return Object.freeze({ mode, steps: Object.freeze(steps) });
+}
+
+/** The `gh` argument vector for one dispatch, pinned to the expected release. Built only; never executed here. */
+function dispatchArgv(d, { expectedSha, claudeGrant = '' }) {
+    if (!SHA.test(expectedSha ?? '')) throw new Error('a dispatch needs the exact 40-hex release SHA');
+    if (d.claudeGrantFor && !claudeGrant) throw new Error(`${d.id}: needs a PO-approved Claude grant`);
+    for (const leg of Object.values(d.suites).flat()) legById(leg);
+    const f = (k, v) => ['-f', `${k}=${v}`];
+    return [
+        'workflow', 'run', WORKFLOW, '--ref', 'main',
+        ...f('gate', 'gate-3-dast'), ...f('base_url', BASE_URL),
+        ...f('diagnostic_dast_spec', d.spec), ...f('diagnostic_dast_grep', grepFor(d)),
+        ...f('diagnostic_release_sha', expectedSha),
+        ...f('rwt_writes_ack', WRITES_ACK), ...f('rwt_practice_consent', d.consent),
+        ...(d.canaryClaim ? f('rwt_canary_claim_ack', CANARY_ACK) : []),
+        ...Object.entries(d.inputs).flatMap(([k, v]) => f(k, v)),
+        ...(d.claudeGrantFor ? f('rwt_claude_grant', claudeGrant) : []),
+    ];
+}
+
+/**
+ * Real-provider quota for one run of the plan. Happy path: one provider call per coaching request. Worst case: every
+ * request uses all its attempts, plus readiness checks (one per hourly window the run spans, plus one forced re-check
+ * after each coaching dispatch that fails) at up to 9 requests each. Readiness counts are an upper bound: whether a
+ * run-owned trial account triggers the mic-start check at all is not verified offline.
+ */
+function quotaEstimate(plan) {
+    const run = plan.steps.filter((s) => s.kind === 'dispatch');
+    const coachingDispatches = run.filter((s) => s.dispatch.coaching > 0);
+    const onClaude = coachingDispatches.filter((s) => s.dispatch.claudeGrantFor);
+    const onGemini = coachingDispatches.filter((s) => !s.dispatch.claudeGrantFor);
+    const sum = (xs) => xs.reduce((n, s) => n + s.dispatch.coaching, 0);
+    const minutes = run.length * MINUTES_PER_DISPATCH;
+    const readinessWindows = Math.ceil(minutes / 60) + 1;
+    const readinessChecksWorst = readinessWindows + coachingDispatches.length;
+    return Object.freeze({
+        dispatches: run.length, minutes,
+        coachingRequests: sum(coachingDispatches),
+        claude: Object.freeze({ requests: sum(onClaude), worstCalls: sum(onClaude) * PROVIDER_ATTEMPTS_PER_REQUEST, dispatches: onClaude.map((s) => s.id) }),
+        gemini: Object.freeze({
+            requests: sum(onGemini), worstCalls: sum(onGemini) * PROVIDER_ATTEMPTS_PER_REQUEST, dispatches: onGemini.map((s) => s.id),
+            readinessChecksHappy: readinessWindows, readinessChecksWorst, readinessCallsWorst: readinessChecksWorst * READINESS_REQUESTS_PER_CHECK,
+        }),
+    });
+}
+
+module.exports = {
+    BLOCKED_LEGS,
+    BASE_URL, CANARY_ACK, DISPATCHES, GAP_LEGS, J1D_ON_J1A, J8_PARENT_RUNNER, MINUTES_PER_DISPATCH, MODES,
+    PROVIDER_ATTEMPTS_PER_REQUEST, READINESS_REQUESTS_PER_CHECK, WRITES_ACK,
+    buildPlan, dispatchArgv, grepFor, quotaEstimate,
+};

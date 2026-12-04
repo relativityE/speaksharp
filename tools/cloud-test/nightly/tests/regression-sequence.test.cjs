@@ -1,0 +1,282 @@
+"use strict";
+// Real-product J1–J9 nightly regression, offline: serial order, both J4 paths, J8 held only in the rehearsal, failures
+// reported and passed, and a hard stop on release drift, unexpected writes and missing cleanup. No network, no dispatch.
+const fs = require('node:fs');
+const path = require('node:path');
+const { createHash } = require('node:crypto');
+const { describe, it } = require('node:test');
+const { expect } = require('./expect-lite.cjs');
+const { ALL_LEGS } = require('../journey-plan.cjs');
+const J8 = require('../j8-live-adapters.cjs');
+const { J8_SUITE } = require('../j8-receipt-mapping.cjs');
+const seq = require('../regression-sequence.cjs');
+const run = require('../regression-run.cjs');
+
+const SHA = 'd4e50f40bae176fa3083d9068cd8e362625a060f';
+const OTHER = '3184cd75aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+const GRANT = 'grant-test-1';
+const REPO = path.resolve(__dirname, '..', '..', '..', '..');
+const byId = (id) => seq.DISPATCHES.find((d) => d.id === id);
+const READBACK_SUITES = new Set(['open-mic-first-session', 'focus-points-session', 'focus-points-partial', J8_SUITE]);
+
+/** A content-free receipt as rwtJourney.ts writes it: report-only HOLD, product rows, cleanup row, readback block. */
+function receipt(suite, { release = SHA, rows = [], cleanup = 'PASS', testStatus = 'passed', omitCleanup = false } = {}) {
+    const all = [{ step: 'base_q4 primary', verdict: 'HOLD', detail: 'report-only' }, { step: 'product step', verdict: 'PASS', detail: 'ok' }, ...rows];
+    if (!omitCleanup && suite !== 'returning-signout-j1d') all.push({ step: 'run-owned cleanup', verdict: cleanup, detail: cleanup === 'PASS' ? 'deleted, zero residue' : 'residue unproven' });
+    return {
+        suite, release, meta: {}, rows: all, nonGating: [{ step: 'base_q4 primary', verdict: 'HOLD' }],
+        readback: { journeys: READBACK_SUITES.has(suite) ? [{ journeyId: 'j-1', stages: ['session_during'] }] : [], missingBindings: [] }, testStatus,
+    };
+}
+/** A dispatch's artifact files: one passing receipt per planned suite, plus readback verdicts where declared. */
+function artifact(d, edit = {}) {
+    const files = new Map();
+    for (const suite of Object.keys(d.suites)) {
+        const r = edit[suite] === undefined ? receipt(suite) : edit[suite];
+        if (r === null) continue;
+        files.set(`${suite}.receipt.json`, typeof r === 'string' ? r : JSON.stringify(r));
+        if (READBACK_SUITES.has(suite)) files.set(`${suite}.readback-verdicts.json`, JSON.stringify({ suite, release: SHA, journeys: [{ journeyId: 'j-1', verdict: 'QUALIFIED' }], missingBindings: [] }));
+    }
+    return files;
+}
+/** A fake executor: records calls, enforces that no two dispatches overlap, and serves per-dispatch artifacts. */
+function executor({ files = {}, preflight = () => ({ served: SHA, main: SHA }) } = {}) {
+    const ex = { calls: [], argv: [], active: 0, overlap: false, preflights: 0 };
+    ex.preflight = async () => { ex.preflights += 1; return preflight(ex.calls.length); };
+    ex.run = async (d, argv) => {
+        ex.active += 1;
+        if (ex.active > 1) ex.overlap = true;
+        ex.calls.push(d.id);
+        ex.argv.push(argv);
+        await new Promise((r) => setTimeout(r, 1));
+        ex.active -= 1;
+        const f = files[d.id];
+        return { runUrl: `https://github.com/example/actions/runs/${ex.calls.length}`, artifact: 'rwt-receipts-attempt-1', files: typeof f === 'function' ? f(d) : f ?? artifact(d) };
+    };
+    return ex;
+}
+const legOutcome = (res, leg) => res.verdicts.get(leg)?.outcome;
+
+describe('plan', () => {
+    it('covers each of the 24 legs exactly once, in journey order J1 → J9', () => {
+        for (const mode of ['rehearsal', 'full']) {
+            const plan = seq.buildPlan({ mode, claudeGrant: GRANT });
+            const legs = plan.steps.flatMap((s) => s.legs);
+            expect(legs.length).toBe(24);
+            expect([...new Set(legs)].sort()).toEqual(ALL_LEGS.map((l) => l.id).sort());
+            const journeys = plan.steps.map((s) => Number(s.journey.slice(1)));
+            expect(journeys).toEqual([...journeys].sort((a, b) => a - b));
+        }
+    });
+    it('rehearsal dispatches J1, J3, J4, J5, J6, J7 in order, holds J8 and continues to J9', () => {
+        const plan = seq.buildPlan({ mode: 'rehearsal', claudeGrant: GRANT });
+        expect(plan.steps.filter((s) => s.kind === 'dispatch').map((s) => s.id)).toEqual(['J1', 'J3.a', 'J3.b', 'J4', 'J5.a', 'J5.bc', 'J6', 'J7.a', 'J7.bc']);
+        const j8 = plan.steps.find((s) => s.id === 'J8');
+        expect(j8.kind).toBe('held');
+        expect(j8.reason).toContain('PO hold');
+        expect(plan.steps.slice(plan.steps.indexOf(j8) + 1).map((s) => s.id)).toEqual(['J9.a', 'J9.b']);
+    });
+    it('full mode dispatches J8 through its parent runner, and only full mode does', () => {
+        const plan = seq.buildPlan({ mode: 'full', claudeGrant: GRANT });
+        expect(plan.steps.find((s) => s.id === 'J8').kind).toBe('dispatch');
+        expect(seq.dispatchArgv(byId('J8'), { expectedSha: SHA })).toContain(`rwt_j8_runner=${seq.J8_PARENT_RUNNER}`);
+    });
+    it('names every gap leg NOT RUN with its reason; J2 never opens live Checkout; J9.a is a candidate exception only', () => {
+        const plan = seq.buildPlan({ claudeGrant: GRANT });
+        const gaps = Object.fromEntries(plan.steps.filter((s) => s.kind === 'gap').map((s) => [s.id, s.reason]));
+        expect(Object.keys(gaps)).toEqual(['J1.f', 'J2', 'J7.d', 'J9.a', 'J9.b']);
+        expect(gaps.J2).toContain('Checkout');
+        expect(gaps['J9.a']).toContain('not a production-paid result');
+    });
+    it('J1.e is BLOCKED by the #1900 product gap: HOLD with the blocker named, in every mode, never NOT RUN or PASS', () => {
+        for (const mode of ['rehearsal', 'full']) {
+            const step = seq.buildPlan({ mode, claudeGrant: GRANT }).steps.find((s) => s.id === 'J1.e');
+            expect(step.kind).toBe('blocked');
+            expect(step.legs).toEqual(['J1.e']);
+            expect(step.reason).toContain('#1900');
+            expect(step.reason).toContain('next sign-in');
+        }
+    });
+    it('without a PO-approved Claude grant, J1 and J3.b are BLOCKED (never sent to Gemini) and their argv is refused', () => {
+        const plan = seq.buildPlan({ mode: 'rehearsal' });
+        expect(plan.steps.filter((s) => s.kind === 'blocked' && s.reason.includes('Claude grant')).map((s) => s.id)).toEqual(['J1', 'J3.b']);
+        expect(plan.steps.filter((s) => s.kind === 'blocked').map((s) => s.id)).toEqual(['J1', 'J1.e', 'J3.b']);
+        expect(() => seq.dispatchArgv(byId('J1'), { expectedSha: SHA })).toThrow();
+        expect(() => seq.buildPlan({ claudeGrant: 'bad grant;rm' })).toThrow();
+    });
+});
+
+describe('dispatch arguments', () => {
+    it('pins the exact release, the ref, the acknowledgements and the consent mode', () => {
+        const a = seq.dispatchArgv(byId('J1'), { expectedSha: SHA, claudeGrant: GRANT });
+        expect(a.slice(0, 5)).toEqual(['workflow', 'run', 'rc-gates.yml', '--ref', 'main']);
+        for (const kv of [`diagnostic_release_sha=${SHA}`, 'gate=gate-3-dast', `rwt_writes_ack=${seq.WRITES_ACK}`, 'rwt_practice_consent=save_on_coaching_on',
+            `rwt_canary_claim_ack=${seq.CANARY_ACK}`, `rwt_j1d_leg=${seq.J1D_ON_J1A}`, `rwt_claude_grant=${GRANT}`]) expect(a).toContain(kv);
+        const j4 = seq.dispatchArgv(byId('J4'), { expectedSha: SHA });
+        expect(j4).toContain('rwt_practice_consent=save_on');
+        expect(j4.some((x) => x.startsWith('rwt_canary_claim_ack='))).toBe(false);
+        expect(j4.some((x) => x.startsWith('rwt_claude_grant='))).toBe(false);
+        expect(seq.dispatchArgv(byId('J7.a'), { expectedSha: SHA })).toContain('rwt_practice_consent=save_off');
+        expect(() => seq.dispatchArgv(byId('J4'), { expectedSha: 'main' })).toThrow();
+    });
+    it('each grep selects exactly its own tests and none of its siblings in the same spec', () => {
+        const title = (d, t) => [...d.describe, t].join(' ');
+        for (const d of seq.DISPATCHES) {
+            const re = new RegExp(seq.grepFor(d));
+            for (const t of d.tests) expect(re.test(`chromium ${title(d, t)}`)).toBe(true);
+            for (const o of seq.DISPATCHES.filter((x) => x !== d)) for (const t of o.tests) expect(re.test(title(o, t))).toBe(false);
+        }
+        expect(seq.grepFor(byId('J8'))).toBe(J8.SPEC_GREP);
+    });
+    it('every spec file, describe title and test title exists verbatim in tests/live (no drift)', () => {
+        for (const d of seq.DISPATCHES) {
+            const src = fs.readFileSync(path.join(REPO, d.spec), 'utf8');
+            for (const t of [...d.describe, ...d.tests]) expect(src.includes(`'${t}'`) || src.includes(`\`${t}\``) || src.includes(t)).toBe(true);
+        }
+    });
+});
+
+describe('serial run', () => {
+    it('REHEARSAL: one dispatch at a time in order, J8 NOT RUN (PO hold), J9 NOT RUN, nine report rows', async () => {
+        const ex = executor();
+        const res = await run.runSequence({ mode: 'rehearsal', expectedSha: SHA, claudeGrant: GRANT, executor: ex });
+        expect(ex.overlap).toBe(false);
+        expect(ex.calls).toEqual(['J1', 'J3.a', 'J3.b', 'J4', 'J5.a', 'J5.bc', 'J6', 'J7.a', 'J7.bc']);
+        expect(ex.preflights).toBe(9);
+        expect(res.stopped).toBe(null);
+        for (const leg of ['J1.a', 'J1.b', 'J1.c', 'J1.d', 'J3.a', 'J3.b', 'J4.a', 'J4.b', 'J5.a', 'J5.b', 'J5.c', 'J6', 'J7.b', 'J7.c']) expect(legOutcome(res, leg)).toBe('PASS');
+        expect(legOutcome(res, 'J7.a')).toBe('HOLD');
+        for (const leg of ['J8.a', 'J8.b', 'J8.c']) {
+            expect(legOutcome(res, leg)).toBe('NOT RUN');
+            expect(res.verdicts.get(leg).reason).toContain('PO hold');
+        }
+        for (const leg of ['J1.f', 'J2', 'J7.d', 'J9.a', 'J9.b']) expect(legOutcome(res, leg)).toBe('NOT RUN');
+        expect(legOutcome(res, 'J1.e')).toBe('HOLD');
+        expect(res.run.outcome).toBe('INCOMPLETE');
+        const report = run.renderReport(res, { expectedSha: SHA });
+        expect(report.split('\n').filter((l) => /^\| [1-9] \| J[1-9] /.test(l))).toHaveLength(9);
+        expect(report).toContain('J8.a NOT RUN');
+    });
+    it('J4: both paths run in one dispatch and are scored separately; a missing path is never a pass', async () => {
+        const d = byId('J4');
+        expect(d.tests).toHaveLength(2);
+        const ok = run.scoreDispatch(d, artifact(d), SHA);
+        expect([ok.legs.get('J4.a').outcome, ok.legs.get('J4.b').outcome]).toEqual(['PASS', 'PASS']);
+        const missing = run.scoreDispatch(d, artifact(d, { 'save-retry-recovery-response-lost': null }), SHA);
+        expect(missing.stop).toContain('no receipt');
+        expect(missing.legs.get('J4.b')).toBe(undefined);
+    });
+    it('a cleanly torn-down product FAIL is reported with its first error and the run moves on', async () => {
+        const failing = receipt('save-retry-recovery-response-lost', { rows: [{ step: 'saved exactly once', verdict: 'FAIL', detail: 'two rows saved for one take' }] });
+        const ex = executor({ files: { J4: (d) => artifact(d, { 'save-retry-recovery-response-lost': failing }) } });
+        const res = await run.runSequence({ expectedSha: SHA, claudeGrant: GRANT, executor: ex });
+        expect(legOutcome(res, 'J4.b')).toBe('FAIL');
+        expect(legOutcome(res, 'J4.a')).toBe('PASS');
+        expect(ex.calls.slice(ex.calls.indexOf('J4') + 1)).toEqual(['J5.a', 'J5.bc', 'J6', 'J7.a', 'J7.bc']);
+        expect(res.journeys.get('J4').firstError).toContain('saved exactly once: two rows saved for one take');
+        expect(run.journeyVerdict('J4', res.verdicts).outcome).toBe('FAIL');
+        expect(res.run.outcome).toBe('FAIL');
+    });
+});
+
+describe('stops', () => {
+    it('release drift before a dispatch stops the run; nothing later is dispatched and every later leg is NOT RUN', async () => {
+        const ex = executor({ preflight: (n) => ({ served: n >= 4 ? OTHER : SHA, main: SHA }) });
+        const res = await run.runSequence({ expectedSha: SHA, claudeGrant: GRANT, executor: ex });
+        expect(ex.calls).toEqual(['J1', 'J3.a', 'J3.b', 'J4']);
+        expect(res.stopped).toContain('release drift');
+        for (const leg of ['J5.a', 'J5.b', 'J6', 'J7.b', 'J9.b']) {
+            expect(legOutcome(res, leg)).toBe('NOT RUN');
+            expect(res.verdicts.get(leg).reason).toContain('not reached');
+        }
+        expect(res.run.outcome).toBe('INCOMPLETE');
+    });
+    it('main moving off the release also stops the run', async () => {
+        const ex = executor({ preflight: (n) => ({ served: SHA, main: n >= 1 ? OTHER : SHA }) });
+        const res = await run.runSequence({ expectedSha: SHA, claudeGrant: GRANT, executor: ex });
+        expect(ex.calls).toEqual(['J1']);
+        expect(res.stopped).toContain('main');
+    });
+    it('a receipt from another release stops the run', async () => {
+        const ex = executor({ files: { 'J3.a': (d) => artifact(d, { 'focus-points-session': receipt('focus-points-session', { release: OTHER }) }) } });
+        const res = await run.runSequence({ expectedSha: SHA, claudeGrant: GRANT, executor: ex });
+        expect(ex.calls).toEqual(['J1', 'J3.a']);
+        expect(res.stopped).toContain('release drift');
+        expect(legOutcome(res, 'J3.a')).toBe('HOLD');
+        expect(legOutcome(res, 'J3.b')).toBe('NOT RUN');
+    });
+    it('missing or failed cleanup evidence stops the run, even when the product rows passed', async () => {
+        for (const bad of [receipt('pending-start-navigation', { omitCleanup: true }), receipt('pending-start-navigation', { cleanup: 'FAIL' })]) {
+            const ex = executor({ files: { 'J5.a': (d) => artifact(d, { 'pending-start-navigation': bad }) } });
+            const res = await run.runSequence({ expectedSha: SHA, claudeGrant: GRANT, executor: ex });
+            expect(ex.calls[ex.calls.length - 1]).toBe('J5.a');
+            expect(res.stopped).toContain('cleanup');
+            expect(legOutcome(res, 'J5.a')).toBe('HOLD');
+            expect(legOutcome(res, 'J6')).toBe('NOT RUN');
+        }
+    });
+    it('J1.d has no account of its own: its cleanup is J1.a\'s, and a J1 receipt without cleanup stops at J1', () => {
+        const d = byId('J1');
+        expect(run.scoreDispatch(d, artifact(d), SHA).stop).toBe(null);
+        const s = run.scoreDispatch(d, artifact(d, { 'open-mic-first-session': receipt('open-mic-first-session', { omitCleanup: true }) }), SHA);
+        expect(s.stop).toContain('cleanup');
+    });
+    it('a receipt this dispatch should not write is an unexpected write and stops the run', () => {
+        const d = byId('J6');
+        const files = artifact(d);
+        files.set('abandon-and-two-tabs-close-tab.receipt.json', JSON.stringify(receipt('abandon-and-two-tabs-close-tab')));
+        expect(run.scoreDispatch(d, files, SHA).stop).toContain('unexpected receipt');
+    });
+    it('a redacted leak receipt (no rows) or an unreadable one stops the run', () => {
+        const d = byId('J6');
+        expect(run.scoreDispatch(d, artifact(d, { 'abandon-and-two-tabs-take-over': { ...receipt('abandon-and-two-tabs-take-over'), rows: [] } }), SHA).stop).toContain('redacted');
+        expect(run.scoreDispatch(d, artifact(d, { 'abandon-and-two-tabs-take-over': '{not json' }), SHA).stop).toContain('unreadable');
+    });
+});
+
+describe('honest scoring', () => {
+    const d = byId('J3.a');
+    const suite = 'focus-points-session';
+    it('open human checks hold the suite until rwt:finalize; a bound final.json decides it; an unbound one is ignored', () => {
+        const r = receipt(suite, { rows: [{ step: 'human: coaching is about this speech', verdict: 'HUMAN', detail: 'pending' }] });
+        const files = artifact(d, { [suite]: r });
+        const held = run.scoreDispatch(d, files, SHA);
+        expect(held.legs.get('J3.a').outcome).toBe('HOLD');
+        expect(held.suites[0].notes.join(' ')).toContain('awaiting rwt:finalize');
+        const bytes = files.get(`${suite}.receipt.json`);
+        const final = { suite, release: SHA, receiptSha256: createHash('sha256').update(bytes).digest('hex'), status: 'final', finalAcceptance: 'PASS' };
+        files.set(`${suite}.final.json`, JSON.stringify(final));
+        expect(run.scoreDispatch(d, files, SHA).legs.get('J3.a').outcome).toBe('PASS');
+        files.set(`${suite}.final.json`, JSON.stringify({ ...final, receiptSha256: '0'.repeat(64) }));
+        expect(run.scoreDispatch(d, files, SHA).legs.get('J3.a').outcome).toBe('HOLD');
+    });
+    it('missing readback verdicts, an EXTERNAL provider outage, or a failed test status are HOLD, never PASS', () => {
+        const noReadback = artifact(d);
+        noReadback.delete(`${suite}.readback-verdicts.json`);
+        expect(run.scoreDispatch(d, noReadback, SHA).legs.get('J3.a').outcome).toBe('HOLD');
+        const ext = run.scoreDispatch(d, artifact(d, { [suite]: receipt(suite, { rows: [{ step: 'coaching rendered', verdict: 'EXTERNAL', detail: 'provider 503' }] }) }), SHA);
+        expect(ext.legs.get('J3.a').outcome).toBe('HOLD');
+        expect(ext.suites[0].notes.join(' ')).toContain('not a product failure');
+        expect(run.scoreDispatch(d, artifact(d, { [suite]: receipt(suite, { testStatus: 'timedOut' }) }), SHA).legs.get('J3.a').outcome).toBe('HOLD');
+    });
+    it('J7.a is capped at HOLD: the receipt proves only the denial half', () => {
+        const s = run.scoreDispatch(byId('J7.a'), artifact(byId('J7.a')), SHA);
+        expect(s.legs.get('J7.a')).toMatchObject({ outcome: 'HOLD' });
+        expect(s.legs.get('J7.a').reason).toContain('re-grant');
+    });
+    it('FULL: a J8 receipt without its mapped steps and readback binding is never a pass', async () => {
+        const res = await run.runSequence({ mode: 'full', expectedSha: SHA, claudeGrant: GRANT, executor: executor() });
+        for (const leg of ['J8.a', 'J8.b', 'J8.c']) expect(legOutcome(res, leg)).not.toBe('PASS');
+        expect(res.stopped).toBe(null);
+    });
+});
+
+describe('quota', () => {
+    it('counts the real coaching requests, Claude for J1/J3.b, and the readiness upper bound', () => {
+        const r = seq.quotaEstimate(seq.buildPlan({ mode: 'rehearsal', claudeGrant: GRANT }));
+        expect(r).toMatchObject({ dispatches: 9, coachingRequests: 15, claude: { requests: 8, worstCalls: 24 }, gemini: { requests: 7, worstCalls: 21 } });
+        expect(r.gemini.readinessCallsWorst).toBe(r.gemini.readinessChecksWorst * seq.READINESS_REQUESTS_PER_CHECK);
+        const full = seq.quotaEstimate(seq.buildPlan({ mode: 'full', claudeGrant: GRANT }));
+        expect(full).toMatchObject({ dispatches: 10, coachingRequests: 17, gemini: { requests: 9 } });
+    });
+});

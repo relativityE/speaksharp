@@ -19,12 +19,16 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 NIGHTLY = ROOT / "nightly"
-EXPECTED_TESTS = 575
+EXPECTED_TESTS = 623  # on Linux; macOS skips 5 /proc-only process-runner tests
 REPO = ROOT.parents[1]
 OFFLINE_PATCH = ROOT / "tests" / "fixtures" / "j4a-offline-packet.patch.fixture"
-OFFLINE_PATCH_SHA256 = "632ea67bb88c10a2d380ac017db62960a0be974ed2846ca7205140036ebfb529"
-HISTORICAL_CODE_SHA256 = "d2926261e3c6253168c694b306f4d0bbe8a7fc2ea2295a3c39a25f3635b3319c"
-CANDIDATE_CODE_SHA256 = "92b47ee01a6a35d40607fe1d73e997090921fb070030269eb5c15bdcea6bda64"
+OFFLINE_PATCH_SHA256 = "46e131f1680a24de69a59c19f3b6fefeb7861bb797da1400fd4c098ce5b8eaf2"
+# The code manifest the retained aggregate is bound to. #1996 resealed the packet without re-pinning the aggregate; the four
+# historical components and their root are unchanged (manifest-only re-pin, offline regeneration report reviewed by the PM).
+HISTORICAL_CODE_SHA256 = "023819883f1e4f262db00c2d96f74b00bab36243df3f6e56e190e6cad131bb81"
+# The active packet the candidate patch is rebased on (config harness.expectedCodeManifestSha256).
+ACTIVE_CODE_SHA256 = "023819883f1e4f262db00c2d96f74b00bab36243df3f6e56e190e6cad131bb81"
+CANDIDATE_CODE_SHA256 = "47ceba3a9b34d3c0984cc50d94a7a0dc14d81881a833b3033f5080adf16b4466"
 
 
 def code_hash(cloud_test):
@@ -72,7 +76,7 @@ class NightlySuite(unittest.TestCase):
 
     @contextmanager
     def isolated_candidate(self):
-        self.assertEqual(code_hash(ROOT), HISTORICAL_CODE_SHA256)
+        self.assertEqual(code_hash(ROOT), ACTIVE_CODE_SHA256)
         self.assertFalse(OFFLINE_PATCH.is_symlink())
         patch = OFFLINE_PATCH.read_bytes()
         self.assertEqual(hashlib.sha256(patch).hexdigest(), OFFLINE_PATCH_SHA256)
@@ -112,7 +116,7 @@ class NightlySuite(unittest.TestCase):
                 self.assertFalse(executable.exists())
                 shutil.copyfile(fixture, executable)
             yield nightly, env
-        self.assertEqual(code_hash(ROOT), HISTORICAL_CODE_SHA256)
+        self.assertEqual(code_hash(ROOT), ACTIVE_CODE_SHA256)
 
     def test_every_nightly_node_test_passes_and_none_is_skipped(self):
         with self.isolated_candidate() as (nightly, env):

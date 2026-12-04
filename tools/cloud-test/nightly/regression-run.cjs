@@ -1,0 +1,302 @@
+"use strict";
+// Real-product J1–J9 nightly regression: score each dispatch's receipts and run the ordered plan serially, offline.
+//
+// Rules (PO, 4 Dec):
+// - Missing evidence is HOLD or NOT RUN, never PASS. A diagnostic run always ends red in rc-gates; that is not a product
+//   failure, so the verdict is read from the receipts, never from the run's conclusion.
+// - A product failure that was torn down cleanly is recorded and the run moves on to the next journey; it stays visible.
+// - The run STOPS (every later leg NOT RUN "not reached") on release drift, unexpected writes (a receipt this dispatch
+//   should not produce, or a redacted leak receipt) or missing cleanup evidence.
+// - A mock or sandbox result is never a live pass: only receipts written by the live specs on the expected release count.
+// - Where `pnpm rwt:finalize` has written `<suite>.final.json` bound to the exact receipt bytes, its acceptance is used;
+//   otherwise open human checks keep the suite HOLD.
+//
+// The executor that dispatches, watches and downloads is injected: offline tests pass a fake one; the live one is
+// regression-live-executor.cjs, used only by the `live` command, which needs an explicit acknowledgement.
+const fs = require('node:fs');
+const path = require('node:path');
+const { createHash } = require('node:crypto');
+const { JOURNEYS } = require('./journey-plan.cjs');
+const { VerdictLedger, runVerdict } = require('./leg-verdicts.cjs');
+const { outcomeOf } = require('./case-results.cjs');
+const { J8_SUITE, mapJ8Receipt } = require('./j8-receipt-mapping.cjs');
+const { buildPlan, dispatchArgv, quotaEstimate } = require('./regression-sequence.cjs');
+
+const RANK = Object.freeze({ PASS: 0, 'NOT RUN': 1, HOLD: 2, FAIL: 3 });
+const worse = (a, b) => (RANK[b] > RANK[a] ? b : a);
+const SHA = /^[0-9a-f]{40}$/;
+const CLEANUP_ROW = 'run-owned cleanup';
+const FENCE_CLEANUP_ROW = 'feedback fence cleanup';
+const sha256 = (s) => createHash('sha256').update(s).digest('hex');
+const short = (t, n = 140) => { const s = String(t ?? '').replace(/\s+/g, ' ').trim(); return s.length > n ? `${s.slice(0, n - 3)}...` : s; };
+
+class Stop extends Error {}
+const LIVE_ACK = 'NIGHTLY-J1-J9-LIVE';
+
+/** Parse one artifact file, or null when absent. `files` maps a file name to its exact text. */
+function readJson(files, name) {
+    if (!files.has(name)) return null;
+    try { return { text: files.get(name), json: JSON.parse(files.get(name)) }; } catch { return { text: files.get(name), json: undefined }; }
+}
+
+/** The receipt rows folded the way the finalizer folds them: FAIL fails; HOLD, HUMAN and EXTERNAL hold; report-only HOLDs are skipped. */
+function foldRows(receipt) {
+    const nonGating = new Set((Array.isArray(receipt.nonGating) ? receipt.nonGating : []).filter((n) => n && n.verdict === 'HOLD').map((n) => n.step));
+    let outcome = 'PASS';
+    let firstFail = null;
+    let firstHold = null;
+    let pass = 0;
+    let total = 0;
+    const human = [];
+    const external = [];
+    const notPassing = [];
+    for (const r of receipt.rows) {
+        if (nonGating.has(r.step) && r.verdict === 'HOLD') continue;
+        total += 1;
+        if (r.verdict === 'PASS') { pass += 1; continue; }
+        notPassing.push(r.step);
+        if (r.verdict === 'FAIL') { outcome = 'FAIL'; firstFail ??= r; continue; }
+        outcome = worse(outcome, 'HOLD');
+        firstHold ??= r;
+        if (r.verdict === 'HUMAN') human.push(r.step);
+        if (r.verdict === 'EXTERNAL') external.push(r.step);
+    }
+    const first = firstFail ?? firstHold;
+    return { outcome, pass, total, human, external, notPassing, firstError: first ? `${first.step}: ${short(first.detail)}` : null };
+}
+
+/** One suite's result, from its receipt (and its final.json / readback verdicts when present). Throws Stop on a run-stopping fault. */
+function scoreSuite(d, suite, files, expectedSha) {
+    const r = readJson(files, `${suite}.receipt.json`);
+    if (!r) throw new Stop(`${suite}: no receipt, so its cleanup cannot be proven`);
+    const receipt = r.json;
+    if (!receipt || typeof receipt !== 'object' || receipt.suite !== suite) throw new Stop(`${suite}: the receipt is unreadable or names another suite`);
+    if (!Array.isArray(receipt.rows) || receipt.rows.length === 0)
+        throw new Stop(`${suite}: a redacted receipt with no rows (the leak guard found a registered value), so nothing in it can be trusted`);
+    if (receipt.release !== expectedSha) throw new Stop(`${suite}: release drift: the receipt ran on ${String(receipt.release).slice(0, 12)}, expected ${expectedSha.slice(0, 12)}`);
+    const owner = d.cleanupBy[suite] ?? suite;
+    const ownerReceipt = owner === suite ? receipt : readJson(files, `${owner}.receipt.json`)?.json;
+    const cleanup = ownerReceipt?.rows?.find((x) => x.step === CLEANUP_ROW);
+    if (!cleanup) throw new Stop(`${suite}: no "${CLEANUP_ROW}" row in ${owner}'s receipt, so cleanup is not proven`);
+    if (cleanup.verdict !== 'PASS') throw new Stop(`${suite}: cleanup not proven (${cleanup.verdict}): ${short(cleanup.detail)}`);
+    const fence = receipt.rows.find((x) => x.step === FENCE_CLEANUP_ROW);
+    if (fence && fence.verdict !== 'PASS') throw new Stop(`${suite}: feedback fence cleanup not proven (${fence.verdict}): ${short(fence.detail)}`);
+
+    const folded = foldRows(receipt);
+    const notes = [];
+    let outcome = folded.outcome;
+    let reason = outcome === 'PASS' ? `every checked step passed (${folded.pass} of ${folded.total})`
+        : `${folded.pass} of ${folded.total} checks passed; not passing: ${folded.notPassing.slice(0, 4).join(', ')}${folded.notPassing.length > 4 ? ', ...' : ''}`;
+    if (folded.external.length) notes.push(`provider outage recorded as EXTERNAL (${folded.external.join(', ')}): not a product failure and not a pass`);
+
+    const final = readJson(files, `${suite}.final.json`)?.json;
+    if (final) {
+        if (final.receiptSha256 !== sha256(r.text) || final.suite !== suite || final.release !== expectedSha) {
+            outcome = worse(outcome, 'HOLD');
+            notes.push('final.json is not bound to this exact receipt and release, so it is ignored');
+        } else if (final.status === 'final') {
+            // The reviewed finalizer re-scores every row, including the human checks and readback settlement.
+            outcome = final.finalAcceptance === 'PASS' ? 'PASS' : final.finalAcceptance === 'FAIL' ? 'FAIL' : 'HOLD';
+            reason = `finalized by pnpm rwt:finalize: ${final.finalAcceptance}`;
+        } else {
+            outcome = worse(outcome, 'HOLD');
+            notes.push(`rwt:finalize reported ${String(final.status)}`);
+        }
+    } else if (folded.human.length) {
+        notes.push(`awaiting rwt:finalize: ${folded.human.length} human check(s) open (${folded.human.join(', ')})`);
+    }
+    // Readback is required wherever the receipt declares journeys to read back; its absence is HOLD, never PASS.
+    const declared = Array.isArray(receipt.readback?.journeys) && receipt.readback.journeys.length > 0;
+    const readback = readJson(files, `${suite}.readback-verdicts.json`)?.json;
+    if (declared && !readback && outcome === 'PASS') { outcome = 'HOLD'; reason = 'telemetry readback verdicts are missing'; }
+    if (outcome === 'PASS' && receipt.testStatus !== 'passed') { outcome = 'HOLD'; reason = `every row passed but the test ended ${String(receipt.testStatus)}`; }
+
+    // Per-leg verdicts: J8 splits through its reviewed mapping; any other suite gives its verdict to each leg it proves.
+    const legs = new Map();
+    if (suite === J8_SUITE) {
+        const mapped = mapJ8Receipt(receipt, readback ?? undefined);
+        for (const a of mapped.assertions) {
+            const o = outcomeOf(a.result);
+            const had = legs.get(a.leg);
+            legs.set(a.leg, { outcome: had ? worse(had.outcome, o) : o, reason: had?.reason ?? 'split by j8-receipt-mapping' });
+        }
+        for (const [leg, v] of legs) legs.set(leg, { outcome: worse(v.outcome, outcome === 'FAIL' ? 'FAIL' : 'PASS'), reason: v.outcome === 'PASS' ? reason : `${v.outcome} by the J8 mapping; ${reason}` });
+    } else {
+        for (const leg of d.suites[suite]) legs.set(leg, { outcome, reason });
+    }
+    for (const [leg, cap] of Object.entries(d.cap)) {
+        const v = legs.get(leg);
+        if (v && v.outcome === 'PASS') legs.set(leg, { outcome: cap.outcome, reason: `${cap.reason} (the receipt itself passed)` });
+    }
+    return { suite, outcome, reason, legs, firstError: folded.firstError, checks: { pass: folded.pass, total: folded.total }, notes, cleanup: `${owner}: ${cleanup.verdict}` };
+}
+
+/** Score one dispatch's downloaded artifact. Returns { stop, suites, legs }: stop is the run-stopping reason or null. */
+function scoreDispatch(d, files, expectedSha) {
+    const expected = new Set(Object.keys(d.suites));
+    const unexpected = [...files.keys()].filter((f) => f.endsWith('.receipt.json')).map((f) => f.slice(0, -'.receipt.json'.length)).filter((s) => !expected.has(s));
+    if (unexpected.length) return { stop: `unexpected receipt(s) ${unexpected.join(', ')}: this dispatch wrote outside its plan`, suites: [], legs: new Map() };
+    const suites = [];
+    const legs = new Map();
+    for (const suite of expected) {
+        let s;
+        try { s = scoreSuite(d, suite, files, expectedSha); } catch (e) {
+            if (e instanceof Stop) return { stop: e.message, suites, legs };
+            throw e;
+        }
+        suites.push(s);
+        for (const [leg, v] of s.legs) legs.set(leg, v);
+    }
+    return { stop: null, suites, legs };
+}
+
+/**
+ * Run the plan serially. `executor.preflight()` returns the served and main SHAs; `executor.run(dispatch, argv)` runs one
+ * dispatch TO COMPLETION and returns { runUrl, artifact, files } (files: Map name → text). The next dispatch starts only
+ * after the previous one returned (Gemini's free-tier per-minute limit is shared across journeys).
+ */
+async function runSequence({ mode = 'rehearsal', expectedSha, claudeGrant = '', executor }) {
+    if (!SHA.test(expectedSha ?? '')) throw new Error('the run needs the exact 40-hex release SHA');
+    const plan = buildPlan({ mode, claudeGrant });
+    const ledger = new VerdictLedger();
+    const record = (leg, outcome, reason) => ledger.record({ leg, outcome, reason });
+    const journeys = new Map(JOURNEYS.map((j) => [j.id, { journey: j.id, title: j.title, runs: [], firstError: null, exceptions: [], notes: [], cleanup: [], served: null, saw: [] }]));
+    const order = [];
+    let stopped = null;
+    for (const step of plan.steps) {
+        const j = journeys.get(step.journey);
+        if (stopped) { for (const leg of step.legs) record(leg, 'NOT RUN', `not reached: the run stopped (${stopped})`); continue; }
+        if (step.kind !== 'dispatch') {
+            const outcome = step.kind === 'blocked' ? 'HOLD' : 'NOT RUN';
+            for (const leg of step.legs) record(leg, outcome, step.reason);
+            (step.kind === 'gap' ? j.exceptions : j.notes).push(`${step.id}: ${step.reason}`);
+            continue;
+        }
+        const d = step.dispatch;
+        // An executor fault (unreadable production, an unbound dispatch, a run that never completed) stops the run: the
+        // dispatch is never repeated, and nothing after it can be trusted to start from a known state.
+        const fault = (what, e) => {
+            stopped = `${d.id}: ${what}: ${short(e?.message ?? e, 300)}`;
+            j.firstError ??= stopped;
+            for (const leg of step.legs) record(leg, what === 'preflight' ? 'NOT RUN' : 'HOLD', `stopped: ${stopped}`);
+        };
+        let pre;
+        try { pre = await executor.preflight(); } catch (e) { fault('preflight', e); continue; }
+        if (pre.served !== expectedSha || pre.main !== expectedSha) {
+            stopped = `release drift before ${d.id}: served ${String(pre.served).slice(0, 12)}, main ${String(pre.main).slice(0, 12)}, expected ${expectedSha.slice(0, 12)}`;
+            for (const leg of step.legs) record(leg, 'NOT RUN', `not reached: ${stopped}`);
+            continue;
+        }
+        j.served = pre.served;
+        order.push(d.id);
+        let out;
+        try { out = await executor.run(d, dispatchArgv(d, { expectedSha, claudeGrant })); } catch (e) { fault('executor', e); continue; }
+        j.runs.push(`${d.id}: ${out.runUrl ?? 'no run link'}${out.artifact ? ` (${out.artifact})` : ''}`);
+        j.notes.push(...(out.notes ?? []).map((n) => `${d.id}: ${n}`));
+        j.notes.push(...d.notes.map((n) => `${d.id}: ${n}`));
+        j.exceptions.push(...d.exceptions.map((n) => `${d.id}: ${n}`), ...Object.entries(d.cap).map(([leg, c]) => `${leg}: ${c.reason}`));
+        const scored = scoreDispatch(d, out.files ?? new Map(), expectedSha);
+        for (const s of scored.suites) {
+            j.cleanup.push(s.cleanup);
+            j.notes.push(...s.notes.map((n) => `${s.suite}: ${n}`));
+            j.saw.push(`${s.suite}: ${s.reason}`);
+            if (s.firstError && !j.firstError) j.firstError = `${s.suite} → ${s.firstError}`;
+        }
+        for (const [leg, v] of scored.legs) record(leg, v.outcome, v.reason);
+        if (scored.stop) {
+            stopped = `${d.id}: ${scored.stop}`;
+            j.firstError ??= scored.stop;
+            j.cleanup.push(`STOP: ${scored.stop}`);
+            for (const leg of step.legs.filter((l) => !scored.legs.has(l))) record(leg, 'HOLD', `stopped: ${scored.stop}`);
+        }
+    }
+    const verdicts = ledger.verdicts();
+    const scope = plan.steps.filter((s) => s.kind === 'dispatch').flatMap((s) => s.legs);
+    return { plan, order, stopped, verdicts, journeys, run: runVerdict(verdicts, scope, stopped), quota: quotaEstimate(plan) };
+}
+
+/** A journey's row: FAIL if any leg failed, HOLD if any held, PASS only if every leg passed, NOT RUN if none ran; otherwise PARTIAL. */
+function journeyVerdict(jid, verdicts) {
+    const legs = JOURNEYS.find((j) => j.id === jid).legs.map((l) => ({ leg: l.id, ...(verdicts.get(l.id) ?? { outcome: 'NOT RUN' }) }));
+    const outs = legs.map((l) => l.outcome);
+    const outcome = outs.includes('FAIL') ? 'FAIL' : outs.includes('HOLD') ? 'HOLD' : outs.every((o) => o === 'PASS') ? 'PASS'
+        : outs.every((o) => o === 'NOT RUN') ? 'NOT RUN' : 'PARTIAL';
+    return { outcome, legs };
+}
+
+const cell = (s) => String(s ?? '').replace(/\|/g, '/').replace(/\n/g, ' ');
+
+/** The nine-row markdown report. */
+function renderReport(result, { expectedSha }) {
+    const lines = [
+        `# J1–J9 nightly regression — ${result.plan.mode}`, '',
+        `Release: \`${expectedSha}\` · Order run: ${result.order.join(' → ') || 'none'} · Run verdict: **${result.run.outcome}**`,
+        result.stopped ? `**STOPPED:** ${result.stopped}` : 'Not stopped.', '',
+        '| # | Journey | Verdict | Legs (24-leg map) | Served SHA | Runs / receipts | What the user saw | First useful error | Exceptions | Cleanup |',
+        '|---|---|---|---|---|---|---|---|---|---|',
+    ];
+    let n = 0;
+    for (const [jid, j] of result.journeys) {
+        n += 1;
+        const v = journeyVerdict(jid, result.verdicts);
+        const legs = v.legs.map((l) => `${l.leg} ${l.outcome}`).join('<br>');
+        lines.push(`| ${n} | ${jid} ${cell(j.title)} | **${v.outcome}** | ${legs} | ${j.served ? `\`${j.served.slice(0, 12)}\`` : '—'} | ${cell(j.runs.join('<br>')) || '—'} | ${cell(j.saw.join('<br>')) || '—'} | ${cell(j.firstError) || '—'} | ${cell([...j.exceptions, ...j.notes].join('<br>')) || '—'} | ${cell(j.cleanup.join('<br>')) || '—'} |`);
+    }
+    const q = result.quota;
+    lines.push('', `Full suite: ${result.run.reason}`, result.run.scope ? `Runnable scope: ${result.run.scope.summary}` : '', '',
+        `Provider quota for this plan: ${q.coachingRequests} coaching requests (Claude ${q.claude.requests}, worst ${q.claude.worstCalls} calls; Gemini ${q.gemini.requests}, worst ${q.gemini.worstCalls} calls) + Gemini readiness ${q.gemini.readinessChecksHappy}–${q.gemini.readinessChecksWorst} checks (worst ${q.gemini.readinessCallsWorst} calls) over about ${q.minutes} minutes.`);
+    return lines.join('\n');
+}
+
+/** Read a downloaded artifact directory into the Map the scorer takes (receipt, final, readback-verdicts files only). */
+function readArtifactDir(dir) {
+    const files = new Map();
+    for (const f of fs.readdirSync(dir)) if (/\.(receipt|final|readback-verdicts)\.json$/.test(f)) files.set(f, fs.readFileSync(path.join(dir, f), 'utf8'));
+    return files;
+}
+
+if (require.main === module) {
+    // node regression-run.cjs plan [--mode rehearsal|full] [--claude-grant <id>] --sha <40-hex>
+    // node regression-run.cjs score --dispatch <id> --dir <artifact dir> --sha <40-hex>
+    const arg = (k, dflt = '') => { const i = process.argv.indexOf(`--${k}`); return i > 0 ? process.argv[i + 1] : dflt; };
+    const cmd = process.argv[2];
+    if (cmd === 'plan') {
+        const plan = buildPlan({ mode: arg('mode', 'rehearsal'), claudeGrant: arg('claude-grant') });
+        for (const s of plan.steps) {
+            if (s.kind !== 'dispatch') { console.log(`${s.id}\t${s.kind.toUpperCase()}\t${s.reason}`); continue; }
+            console.log(`${s.id}\tDISPATCH\tgh ${dispatchArgv(s.dispatch, { expectedSha: arg('sha'), claudeGrant: arg('claude-grant') }).map((a) => (/[\s'"$()|]/.test(a) ? `'${a.replace(/'/g, `'\\''`)}'` : a)).join(' ')}`);
+        }
+        console.log(JSON.stringify(quotaEstimate(plan)));
+    } else if (cmd === 'score') {
+        const { DISPATCHES } = require('./regression-sequence.cjs');
+        const d = DISPATCHES.find((x) => x.id === arg('dispatch'));
+        if (!d) { console.error('unknown --dispatch'); process.exit(2); }
+        const s = scoreDispatch(d, readArtifactDir(arg('dir')), arg('sha'));
+        console.log(JSON.stringify({ stop: s.stop, legs: Object.fromEntries(s.legs), suites: s.suites.map((x) => ({ suite: x.suite, outcome: x.outcome, reason: x.reason, firstError: x.firstError, notes: x.notes })) }, null, 2));
+        process.exit(s.stop ? 3 : 0);
+    } else if (cmd === 'live') {
+        // node regression-run.cjs live --sha <40-hex> --work-dir <absolute new dir> --ack NIGHTLY-J1-J9-LIVE [--mode rehearsal|full] [--claude-grant <id>]
+        // Dispatches real rc-gates runs against production, one at a time. Needs the PO's approval for that exact run.
+        if (arg('ack') !== LIVE_ACK) { console.error(`live dispatch needs --ack ${LIVE_ACK} (the PO's approval for this exact run)`); process.exit(2); }
+        const workDir = arg('work-dir');
+        if (!workDir || !path.isAbsolute(workDir) || (fs.existsSync(workDir) && fs.readdirSync(workDir).length)) {
+            console.error('--work-dir must be an absolute path to a new or empty directory'); process.exit(2);
+        }
+        fs.mkdirSync(workDir, { recursive: true });
+        const { createLiveExecutor } = require('./regression-live-executor.cjs');
+        const expectedSha = arg('sha');
+        const executor = createLiveExecutor({ expectedSha, workDir, log: (m) => console.error(`[${new Date().toISOString()}] ${m}`) });
+        runSequence({ mode: arg('mode', 'rehearsal'), expectedSha, claudeGrant: arg('claude-grant'), executor }).then((result) => {
+            const report = renderReport(result, { expectedSha });
+            fs.writeFileSync(path.join(workDir, 'report.md'), `${report}\n`);
+            fs.writeFileSync(path.join(workDir, 'verdicts.json'), `${JSON.stringify({ release: expectedSha, mode: result.plan.mode, order: result.order, stopped: result.stopped, run: result.run, verdicts: Object.fromEntries(result.verdicts) }, null, 2)}\n`);
+            console.log(report);
+            process.exit(result.stopped ? 3 : 0);
+        }, (e) => { console.error(`live run aborted: ${e?.message ?? e}`); process.exit(1); });
+    } else {
+        console.error('usage: regression-run.cjs plan --sha <sha> [--mode rehearsal|full] [--claude-grant <id>] | score --dispatch <id> --dir <dir> --sha <sha>');
+        process.exit(2);
+    }
+}
+
+module.exports = { LIVE_ACK, foldRows, journeyVerdict, readArtifactDir, renderReport, runSequence, scoreDispatch, scoreSuite };

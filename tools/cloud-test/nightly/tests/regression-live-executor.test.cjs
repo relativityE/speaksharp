@@ -1,0 +1,226 @@
+"use strict";
+// The nightly's live executor, offline: a fake `gh`, a fake production reader and a fake finalizer. It must bind to the
+// exact run its own dispatch returned, never dispatch twice, never accept a rerun attempt or another workflow's run,
+// and turn every fault into a STOP rather than a verdict. No network, no dispatch.
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { describe, it } = require('node:test');
+const assert = require('node:assert/strict');
+const { expect } = require('./expect-lite.cjs');
+const seq = require('../regression-sequence.cjs');
+const run = require('../regression-run.cjs');
+const { ARTIFACT, createLiveExecutor } = require('../regression-live-executor.cjs');
+
+const SHA = 'd4e50f40bae176fa3083d9068cd8e362625a060f';
+const OTHER = '3184cd75aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+const GRANT = 'grant-test-1';
+const byId = (id) => seq.DISPATCHES.find((d) => d.id === id);
+const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'nightly-live-'));
+
+function receipt(suite) {
+    const rows = [{ step: 'product step', verdict: 'PASS', detail: 'ok' }];
+    if (suite !== 'returning-signout-j1d') rows.push({ step: 'run-owned cleanup', verdict: 'PASS', detail: 'deleted, zero residue' });
+    return { suite, release: SHA, meta: {}, rows, nonGating: [], readback: { journeys: [], missingBindings: [] }, testStatus: 'passed' };
+}
+
+/**
+ * A fake gh. `runs` maps a run id to the sequence of run JSON states the API returns (the last one repeats).
+ * `dispatchOut` is what `gh workflow run` prints; `download(dir)` writes the artifact files.
+ */
+function fakeGh({ dispatchOut = 'https://github.com/relativityE/speaksharp/actions/runs/101\n', dispatchCode = 0, runs, download, downloadCode = 0, main = SHA } = {}) {
+    const calls = [];
+    const polls = new Map();
+    const state = runs ?? { 101: [{ status: 'queued' }, { status: 'in_progress' }, { status: 'completed', conclusion: 'failure' }] };
+    const gh = async (args) => {
+        calls.push(args);
+        if (args[0] === 'workflow') return { code: dispatchCode, stdout: dispatchOut, stderr: '' };
+        if (args[0] === 'api' && args[1].endsWith('/git/ref/heads/main')) return { code: 0, stdout: `${main}\n`, stderr: '' };
+        const m = /actions\/runs\/(\d+)$/.exec(args[1] ?? '');
+        if (args[0] === 'api' && m) {
+            const seqs = state[m[1]];
+            if (!seqs) return { code: 1, stdout: '', stderr: 'HTTP 404' };
+            const i = polls.get(m[1]) ?? 0;
+            polls.set(m[1], i + 1);
+            const s = seqs[Math.min(i, seqs.length - 1)];
+            return { code: 0, stdout: JSON.stringify({ id: Number(m[1]), path: '.github/workflows/rc-gates.yml', event: 'workflow_dispatch', head_branch: 'main', head_sha: SHA, run_attempt: 1, ...s }), stderr: '' };
+        }
+        if (args[0] === 'run' && args[1] === 'download') {
+            const dir = args[args.indexOf('-D') + 1];
+            if (downloadCode === 0 && download) download(dir);
+            return { code: downloadCode, stdout: '', stderr: downloadCode ? 'no artifact' : '' };
+        }
+        return { code: 99, stdout: '', stderr: 'unexpected call' };
+    };
+    return { gh, calls };
+}
+const writeArtifact = (d, { worksheet = true } = {}) => (dir) => {
+    for (const suite of Object.keys(d.suites)) {
+        fs.writeFileSync(path.join(dir, `${suite}.receipt.json`), JSON.stringify(receipt(suite)));
+        if (worksheet) fs.writeFileSync(path.join(dir, `${suite}.human-worksheet.md`), '# worksheet\n');
+    }
+};
+function make(opts = {}, ghOpts = {}) {
+    const f = fakeGh(ghOpts);
+    const finals = [];
+    const ex = createLiveExecutor({
+        expectedSha: SHA, workDir: opts.workDir ?? tmp(), gh: f.gh, readServed: opts.readServed ?? (async () => SHA),
+        finalize: opts.finalize ?? (async (a) => { finals.push(a); return { code: 2 }; }), sleep: async () => {},
+        now: opts.now ?? (() => 0), deadlineMs: opts.deadlineMs ?? 60_000, pollMs: 1,
+    });
+    return { ex, calls: f.calls, finals };
+}
+const argvFor = (d) => seq.dispatchArgv(d, { expectedSha: SHA, claudeGrant: GRANT });
+const dispatchCalls = (calls) => calls.filter((c) => c[0] === 'workflow');
+
+describe('live executor: binding to the dispatch', () => {
+    it('dispatches once, binds the returned run id, waits for completion, downloads that run\'s own artifact and finalizes', async () => {
+        const d = byId('J4');
+        const { ex, calls, finals } = make({}, { download: writeArtifact(d) });
+        const out = await ex.run(d, argvFor(d));
+        expect(dispatchCalls(calls)).toHaveLength(1);
+        expect(dispatchCalls(calls)[0].slice(-2)).toEqual(['-R', 'relativityE/speaksharp']);
+        expect(out.runUrl).toBe('https://github.com/relativityE/speaksharp/actions/runs/101');
+        expect(out.conclusion).toBe('failure');
+        const dl = calls.find((c) => c[0] === 'run');
+        expect(dl.slice(0, 3)).toEqual(['run', 'download', '101']);
+        expect(dl[dl.indexOf('-n') + 1]).toBe(ARTIFACT);
+        expect(finals.map((f) => path.basename(f.receipt)).sort()).toEqual(Object.keys(d.suites).map((s) => `${s}.receipt.json`).sort());
+        expect([...out.files.keys()].filter((k) => k.endsWith('.receipt.json'))).toHaveLength(Object.keys(d.suites).length);
+        // the run's red conclusion is not a verdict: the receipts are.
+        const scored = run.scoreDispatch(d, out.files, SHA);
+        expect(scored.stop).toBe(null);
+    });
+
+    for (const [name, out, code] of [
+        ['no run link', 'Created workflow_dispatch event for rc-gates.yml at main\n', 0],
+        ['two different run links', 'https://github.com/relativityE/speaksharp/actions/runs/101\nhttps://github.com/relativityE/speaksharp/actions/runs/102\n', 0],
+        ['a failed dispatch', 'https://github.com/relativityE/speaksharp/actions/runs/101\n', 1],
+        ['another repository\'s run link', 'https://github.com/someone/else/actions/runs/101\n', 0],
+    ]) {
+        it(`STOPs on ${name} and never dispatches again`, async () => {
+            const d = byId('J4');
+            const { ex, calls } = make({}, { dispatchOut: out, dispatchCode: code });
+            await assert.rejects(ex.run(d, argvFor(d)), /not re-dispatched/);
+            expect(dispatchCalls(calls)).toHaveLength(1);
+            expect(calls.some((c) => c[0] === 'run')).toBe(false);
+        });
+    }
+
+    it('refuses to dispatch the same step twice in one sequence', async () => {
+        const d = byId('J4');
+        const { ex, calls } = make({}, { download: writeArtifact(d) });
+        await ex.run(d, argvFor(d));
+        await assert.rejects(ex.run(d, argvFor(d)), /never repeated/);
+        expect(dispatchCalls(calls)).toHaveLength(1);
+    });
+
+    it('refuses an argv that is not rc-gates.yml on main', async () => {
+        const d = byId('J4');
+        const { ex, calls } = make();
+        const bad = argvFor(d).slice(); bad[4] = 'my-branch';
+        await assert.rejects(ex.run(d, bad), /refusing an argv/);
+        expect(calls).toHaveLength(0);
+    });
+
+    for (const [name, patch, when] of [
+        ['another workflow', { path: '.github/workflows/ci.yml' }, 'at dispatch'],
+        ['another event', { event: 'push' }, 'at dispatch'],
+        ['another branch', { head_branch: 'feature' }, 'at dispatch'],
+        ['another head SHA', { head_sha: OTHER }, 'at dispatch'],
+        ['a rerun attempt', { run_attempt: 2 }, 'at dispatch'],
+    ]) {
+        it(`STOPs when the bound run is ${name}`, async () => {
+            const d = byId('J4');
+            const { ex, calls } = make({}, { runs: { 101: [{ status: 'queued', ...patch }, { status: 'completed', ...patch }] }, download: writeArtifact(d) });
+            await assert.rejects(ex.run(d, argvFor(d)), new RegExp(`not this dispatch's evidence`));
+            expect(calls.some((c) => c[0] === 'run')).toBe(false);
+        });
+    }
+
+    it('STOPs when the run was rerun before completion (attempt 2 at the end)', async () => {
+        const d = byId('J4');
+        const { ex, calls } = make({}, { runs: { 101: [{ status: 'queued' }, { status: 'completed', run_attempt: 2 }] } });
+        await assert.rejects(ex.run(d, argvFor(d)), /at completion is not this dispatch's evidence \(attempt 2\)/);
+        expect(calls.some((c) => c[0] === 'run')).toBe(false);
+    });
+
+    it('STOPs at the deadline without cancelling or re-dispatching', async () => {
+        const d = byId('J4');
+        let t = 0;
+        const { ex, calls } = make({ now: () => (t += 10_000), deadlineMs: 30_000 }, { runs: { 101: [{ status: 'in_progress' }] } });
+        await assert.rejects(ex.run(d, argvFor(d)), /did not complete within 1 min .*not cancelled and not re-dispatched/);
+        expect(calls.some((c) => c.includes('cancel'))).toBe(false);
+        // the clock is read once per poll: 10 s steps against a 30 s deadline allow only a handful of polls.
+        expect(calls.filter((c) => c[0] === 'api').length).toBeLessThan(6);
+        expect(dispatchCalls(calls)).toHaveLength(1);
+    });
+
+    it('a failed download leaves no receipt, which the scorer turns into a STOP (absence is never PASS)', async () => {
+        const d = byId('J4');
+        const { ex } = make({}, { downloadCode: 1 });
+        const out = await ex.run(d, argvFor(d));
+        assert.match(out.notes.join(' '), /not downloaded/);
+        expect(out.files.size).toBe(0);
+        assert.match(run.scoreDispatch(d, out.files, SHA).stop, /no receipt/);
+    });
+
+    it('never mixes evidence: a pre-existing run directory is refused', async () => {
+        const d = byId('J4');
+        const workDir = tmp();
+        fs.mkdirSync(path.join(workDir, 'J4-101'));
+        const { ex } = make({ workDir }, { download: writeArtifact(d) });
+        await assert.rejects(ex.run(d, argvFor(d)), /already exists/);
+    });
+
+    it('a finalizer crash is a visible note and the raw receipt is scored; no worksheet means not finalized', async () => {
+        const d = byId('J4');
+        const a = make({ finalize: async () => ({ code: 9 }) }, { download: writeArtifact(d) });
+        assert.match((await a.ex.run(d, argvFor(d))).notes.join(' '), /rwt:finalize exited 9/);
+        const b = make({}, { download: writeArtifact(d, { worksheet: false }) });
+        const out = await b.ex.run(d, argvFor(d));
+        expect(b.finals).toHaveLength(0);
+        assert.match(out.notes.join(' '), /no worksheet, not finalized/);
+    });
+});
+
+describe('live executor: preflight', () => {
+    it('reports the served release and main head; an unreadable main is null (which runSequence treats as drift)', async () => {
+        expect(await make().ex.preflight()).toEqual({ served: SHA, main: SHA });
+        expect(await make({ readServed: async () => OTHER }).ex.preflight()).toEqual({ served: OTHER, main: SHA });
+        expect((await make({}, { main: 'not-a-sha' }).ex.preflight()).main).toBe(null);
+    });
+
+    it('needs the exact SHA and an absolute work directory', () => {
+        assert.throws(() => createLiveExecutor({ expectedSha: 'd4e50f40', workDir: tmp() }), /40-hex/);
+        assert.throws(() => createLiveExecutor({ expectedSha: SHA, workDir: 'relative/dir' }), /absolute/);
+    });
+});
+
+describe('runSequence with an executor fault', () => {
+    it('an executor STOP holds that step, leaves every later leg NOT RUN and dispatches nothing more', async () => {
+        const dispatched = [];
+        const executor = {
+            preflight: async () => ({ served: SHA, main: SHA }),
+            run: async (d) => { dispatched.push(d.id); if (d.id === 'J4') throw new Error('J4: the dispatch did not return exactly one run link'); return { runUrl: 'x', files: new Map() }; },
+        };
+        // Every dispatch before J4 returns no receipts (a STOP of its own), so give J1..J3.b clean artifacts instead.
+        const clean = (d) => { const m = new Map(); for (const s of Object.keys(d.suites)) m.set(`${s}.receipt.json`, JSON.stringify(receipt(s))); return m; };
+        executor.run = async (d) => { dispatched.push(d.id); if (d.id === 'J4') throw new Error('J4: the dispatch did not return exactly one run link'); return { runUrl: 'x', files: clean(d) }; };
+        const res = await run.runSequence({ expectedSha: SHA, claudeGrant: GRANT, executor });
+        expect(dispatched).toEqual(['J1', 'J3.a', 'J3.b', 'J4']);
+        assert.match(res.stopped, /^J4: executor: J4: the dispatch did not return exactly one run link/);
+        expect(res.verdicts.get('J4.a').outcome).toBe('HOLD');
+        expect(res.verdicts.get('J4.b').outcome).toBe('HOLD');
+        for (const leg of ['J5.a', 'J6', 'J7.b']) expect(res.verdicts.get(leg).outcome).toBe('NOT RUN');
+    });
+
+    it('a preflight fault stops before any dispatch', async () => {
+        let n = 0;
+        const executor = { preflight: async () => { throw new Error('production-unreadable'); }, run: async () => { n += 1; return {}; } };
+        const res = await run.runSequence({ expectedSha: SHA, claudeGrant: GRANT, executor });
+        expect(n).toBe(0);
+        assert.match(res.stopped, /^J1: preflight: production-unreadable/);
+        expect(res.verdicts.get('J1.a').outcome).toBe('NOT RUN');
+    });
+});
