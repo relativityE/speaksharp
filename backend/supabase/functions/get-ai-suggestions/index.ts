@@ -70,6 +70,27 @@ export const AUTO_ADMISSION_SETTLE_MS = 1_000;
 /** What must still fit after an Auto provider answer: consent, entitlement, evidence, save and the admission's settlement. */
 export const AUTO_AFTER_ANSWER_MS = AUTO_CONSENT_READ_MS + AUTO_ENTITLEMENT_READ_MS + REVIEW_EVIDENCE_WRITE_MS + AUTO_SAVE_RPC_MS
   + AUTO_ADMISSION_SETTLE_MS;
+/**
+ * PO 2026-12-04 (pre-timer bounds): the 45 s budget starts only once a request is admitted, so the calls BEFORE it get their own
+ * bound, in every mode:
+ * - PRE_CLOCK_READ_MS for a check that is never retried: the signed-in user check, the entitlement check, a replay's
+ *   authority read.
+ * - PRE_CLOCK_RETRIED_READ_MS for a table read (the profile, the session, each Focus Points read, the first consent read).
+ *   postgrest-js retries such a GET after a 503, a 520 or a network error, the first time 1 s later; a 1 s bound would always
+ *   cut that retry, so a read that recovers today on its retry (a schema-cache reload, for one) would fail instead. Its bound
+ *   keeps the first attempt, the 1 s wait and one retry, and still ends any stall.
+ * - PRE_CLOCK_WRITE_MS for a write: the admission and its repeat, the quota, a replay's receipt, and the admission's settlement
+ *   when the request ends before the budget starts (Auto bounds it by its share of the budget; after the budget starts the
+ *   other modes settle exactly as before).
+ * A cut read or check fails safe with today's refusal for that step, never as access, consent or coaching; a cut session read
+ * is a 503, never "not found". A cut admission or quota is an UNKNOWN outcome, like a cut save: its write may have landed. The
+ * admission is claimed again under the same operation id (one row per id, so a landed write is found, a lost one is written
+ * now and a late one adds nothing) and settled refused, since nothing reached a provider. With nothing stalled, nothing else
+ * differs, Off included: the same calls, in the same order, with the same answers.
+ */
+export const PRE_CLOCK_READ_MS = 1_000;
+export const PRE_CLOCK_RETRIED_READ_MS = 2_500;
+export const PRE_CLOCK_WRITE_MS = 1_500;
 /** Ops' "cap reached" estimate prices one typical call (the transcript ceiling plus the prompt frame), never a real prompt. */
 const CLAUDE_READBACK_PROMPT_BYTES = 12_000;
 
@@ -150,6 +171,30 @@ export const providerRetryHooks: { runtime: ProviderRetryRuntime } = { runtime: 
  * production; tests replace it so a call can be cut on the injected clock, with no real timers.
  */
 export const deadlineHooks: { timeout: (ms: number) => AbortSignal } = { timeout: (ms) => AbortSignal.timeout(ms) };
+/**
+ * PO 2026-12-04 (pre-timer bounds): a call that takes no abort signal (auth-js `getUser`) is bounded by racing it against its
+ * deadline. Null once the deadline fires; the late answer, or a late failure, is ignored.
+ */
+async function withinBound<T>(call: Promise<T>, deadline: AbortSignal): Promise<T | null> {
+  if (deadline.aborted) {
+    call.catch(() => {});
+    return null;
+  }
+  let onAbort = () => {};
+  const cut = new Promise<null>((resolve) => {
+    onAbort = () => resolve(null);
+    deadline.addEventListener('abort', onAbort, { once: true });
+  });
+  try {
+    return await Promise.race([call, cut]);
+  } finally {
+    deadline.removeEventListener('abort', onAbort);
+  }
+}
+/** A query given `signal` (when there is one) as its abort signal: a cut query answers as an error, as postgrest-js does. */
+function boundQuery<Q extends { abortSignal(signal: AbortSignal): Q }>(query: Q, signal: AbortSignal | undefined): Q {
+  return signal ? query.abortSignal(signal) : query;
+}
 
 const MAX_TRANSCRIPT_CHARS = 8000;
 // #1424 A1. Lowered from 20 with #1422's P2-4 in view: the review now fires automatically at post-save
@@ -404,21 +449,26 @@ export type FocusContext =
 const FOCUS_VERDICTS = new Set(['detected', 'not_detected', 'unavailable']);
 const MAX_FOCUS_LABEL_CHARS = 200;
 
-export async function loadFocusContext(client: SupabaseClient, sessionId: string): Promise<FocusContext> {
-  const { data: objective, error: objectiveError } = await client
+/**
+ * PO 2026-12-04 (pre-timer bounds): `deadline` gives the objective read one bound and the three reads after it, which run
+ * together, one shared bound. A cut read is an error, so the context is `error`: today's 503. Without it, exactly as before.
+ */
+export async function loadFocusContext(client: SupabaseClient, sessionId: string, deadline?: () => AbortSignal): Promise<FocusContext> {
+  const { data: objective, error: objectiveError } = await boundQuery(client
     .from('objective_session')
     .select('id, brief_id')
     .eq('source_session_id', sessionId)
     .order('created_at', { ascending: false })
-    .limit(1)
+    .limit(1), deadline?.())
     .maybeSingle();
   if (objectiveError) return { kind: 'error' };
   if (!objective) return { kind: 'none' };
   const { id: objectiveId, brief_id: briefId } = objective as { id: string; brief_id: string };
+  const together = deadline?.();
   const [brief, points, evidence] = await Promise.all([
-    client.from('objective_brief').select('event_goal').eq('id', briefId).maybeSingle(),
-    client.from('objective_brief_point').select('id, label, sort_order').eq('brief_id', briefId).order('sort_order', { ascending: true }),
-    client.from('objective_evidence').select('brief_point_id, verdict, detected_at_seconds, coverage').eq('session_id', objectiveId),
+    boundQuery(client.from('objective_brief').select('event_goal').eq('id', briefId), together).maybeSingle(),
+    boundQuery(client.from('objective_brief_point').select('id, label, sort_order').eq('brief_id', briefId).order('sort_order', { ascending: true }), together),
+    boundQuery(client.from('objective_evidence').select('brief_point_id, verdict, detected_at_seconds, coverage').eq('session_id', objectiveId), together),
   ]);
   if (brief.error || points.error || evidence.error) return { kind: 'error' };
   const pointRows = (points.data ?? []) as Array<{ id: string; label: string }>;
@@ -789,8 +839,11 @@ export async function handler(
   let coachingPersisted = false;
   let coachingOutcomeUnknown = false;
   // Sam on #2059 (second review): Auto only — the admission settlement's bound in `finally` (1 s, or what is left of the 45 s).
-  // Null (Off, pinned, Fixed, or before Auto's budget starts): the settlement is awaited exactly as before.
+  // Null (Off, pinned, Fixed, or before Auto's budget starts): see `budgetStarted`.
   let autoSettleMs: (() => number) | null = null;
+  // PO 2026-12-04 (pre-timer bounds): false until the 45 s budget starts. A request that ends before it settles its admission
+  // within PRE_CLOCK_WRITE_MS; after it, Off, pinned and Fixed settle exactly as before.
+  let budgetStarted = false;
   const finish = (payload: Record<string, unknown>, status: number): Response => {
     const rawReason = closedDiagnosticReason(payload, status, diagnosticPhase);
     const errorDescriptor = status >= 200 && status < 300 ? null
@@ -876,9 +929,14 @@ export async function handler(
 
     // RLS policy on user_profiles enforces that users can only access their own profile
     // This eliminates the redundant getUser() + eq('id', user.id) pattern
+    // PO 2026-12-04 (pre-timer bounds): every call before the 45 s budget is bounded; see PRE_CLOCK_READ_MS.
+    const preClockRead = () => deadlineHooks.timeout(PRE_CLOCK_READ_MS);
+    const preClockTableRead = () => deadlineHooks.timeout(PRE_CLOCK_RETRIED_READ_MS);
+    const profileDeadline = preClockTableRead();
     const { error: profileError } = await supabaseClient
       .from('user_profiles')
       .select('id')
+      .abortSignal(profileDeadline)
       .single();
 
     if (profileError) {
@@ -897,6 +955,11 @@ export async function handler(
           error: 'AI coaching is unavailable right now.',
           code: 'service_configuration',
         }, 503);
+      }
+      // A read cut at its bound proves nothing about the account: a 503 the client may retry (profile_unavailable).
+      if (profileDeadline.aborted) {
+        console.error('Profile read did not answer within its bound.');
+        return finish({ error: 'Unable to verify account access. Please try again.' }, 503);
       }
       console.error('Profile fetch error:', profileError);
       return finish({ error: 'Failed to fetch user profile' }, 500);
@@ -949,7 +1012,15 @@ export async function handler(
       return finish({ error: 'Session ID is required' }, 400);
     }
 
-    const { data: userData, error: userError } = await supabaseClient.auth.getUser();
+    // auth-js takes no abort signal: the check is raced against its bound, and a cut one is a 503 (profile_unavailable), never
+    // "not signed in".
+    const userDeadline = preClockRead();
+    const userAnswer = await withinBound(supabaseClient.auth.getUser(), userDeadline);
+    if (!userAnswer) {
+      console.error('The signed-in user check did not answer within its bound.');
+      return finish({ error: 'Unable to verify account access. Please try again.' }, 503);
+    }
+    const { data: userData, error: userError } = userAnswer;
     const userId = userData?.user?.id ?? null;
     if (userError || !userId) {
       return finish({ error: 'Authentication failed' }, 401);
@@ -957,15 +1028,25 @@ export async function handler(
 
     // The saved, RLS-owned session is the only coaching evidence authority. Caller-supplied
     // transcript/metrics are deliberately ignored so one session cannot be relabelled as another.
-    const readSession = (columns: string) => supabaseClient
-      .from('sessions')
-      .select(columns)
-      .eq('id', sessionId)
-      .eq('user_id', userId)
-      .single();
-    let { data: sessionData, error: sessionError } = await readSession(`${SESSION_EVIDENCE_COLUMNS}, product`);
+    const readSession = async (columns: string) => {
+      const deadline = preClockTableRead();
+      const answer = await supabaseClient
+        .from('sessions')
+        .select(columns)
+        .eq('id', sessionId)
+        .eq('user_id', userId)
+        .abortSignal(deadline)
+        .single();
+      return { data: answer.data, error: answer.error, cut: answer.error !== null && deadline.aborted };
+    };
+    let { data: sessionData, error: sessionError, cut: sessionCut } = await readSession(`${SESSION_EVIDENCE_COLUMNS}, product`);
     if (isMissingProductColumn(sessionError as { code?: string; message?: string } | null)) {
-      ({ data: sessionData, error: sessionError } = await readSession(SESSION_EVIDENCE_COLUMNS));
+      ({ data: sessionData, error: sessionError, cut: sessionCut } = await readSession(SESSION_EVIDENCE_COLUMNS));
+    }
+    // A read cut at its bound is not "not found": a 503 the client may retry. The phase stays as before (Off diagnostics).
+    if (sessionCut) {
+      console.error('Session read did not answer within its bound.');
+      return finish({ error: 'The coaching request could not be completed. Please try again.', reason: 'internal_error' }, 503);
     }
 
     if (sessionError || !sessionData) {
@@ -1015,7 +1096,7 @@ export async function handler(
     // evidence that it was a Focus take makes the assertion a mismatch (PM RETURN 5850253992), never Focus coaching
     // handed to an Open Mic caller.
     if (expectsFocusPoints || (!marker && requestedProduct === 'open_mic')) {
-      focusContext = await loadFocusContext(supabaseClient, sessionId);
+      focusContext = await loadFocusContext(supabaseClient, sessionId, preClockTableRead);
       const refused = refuseFocusRead(focusContext);
       if (refused) return refused;
       if (!marker && requestedProduct === 'open_mic' && focusContext.kind === 'focus') {
@@ -1033,7 +1114,7 @@ export async function handler(
     if (cachedSuggestions && cachedSuggestions.version === 'gemini_coaching_v1' && marker !== 'open_mic') {
       if (!focusContext) {
         diagnosticPhase = 'focus';
-        focusContext = await loadFocusContext(supabaseClient, sessionId);
+        focusContext = await loadFocusContext(supabaseClient, sessionId, preClockTableRead);
         const refused = refuseFocusRead(focusContext);
         if (refused) return refused;
       }
@@ -1043,7 +1124,8 @@ export async function handler(
       // PO 2026-11-14 payment wall: an expired, unpaid account has no access to saved work, so a saved coaching pair
       // is replayed only through the same server entitlement seam as new analysis. Refused before any cache receipt.
       diagnosticPhase = 'entitlement';
-      const { data: replayEntitlement, error: replayEntitlementError } = await supabaseClient.rpc('check_usage_limit');
+      const { data: replayEntitlement, error: replayEntitlementError } = await supabaseClient.rpc('check_usage_limit')
+        .abortSignal(preClockRead());
       if (replayEntitlementError) {
         console.error('Entitlement check failed:', replayEntitlementError);
         return finish({ error: 'Unable to verify analysis access' }, 503);
@@ -1058,7 +1140,7 @@ export async function handler(
       const { data: cacheRecorded, error: cacheReceiptError } = await createServiceRoleSupabase().rpc(
         'record_ai_suggestion_cache_read_v1',
         { p_session_id: sessionId, p_user_id: userId },
-      );
+      ).abortSignal(deadlineHooks.timeout(PRE_CLOCK_WRITE_MS));
       if (cacheReceiptError || cacheRecorded !== true) {
         // Legacy cached coaching predates the authority receipt. Keep the already-saved product result
         // readable; the trusted evidence collector still HOLDs because no receipt/cache count exists.
@@ -1069,7 +1151,7 @@ export async function handler(
       try {
         const { data: rows, error } = await createServiceRoleSupabase().rpc('read_ai_suggestion_authority_v1', {
           p_session_ids: [sessionId],
-        });
+        }).abortSignal(preClockRead());
         const row = Array.isArray(rows) ? rows[0] as Record<string, unknown> | undefined : undefined;
         if (!error && row?.session_id === sessionId && row?.user_id === userId
           && typeof row?.provider === 'string' && PERSISTABLE_PROVIDER_IDS.has(row.provider) && row?.provider_request_made === true
@@ -1099,7 +1181,7 @@ export async function handler(
     // cached for a Focus take and later replayed as its Focus coaching.
     if (!focusContext) {
       diagnosticPhase = 'focus';
-      focusContext = await loadFocusContext(supabaseClient, sessionId);
+      focusContext = await loadFocusContext(supabaseClient, sessionId, preClockTableRead);
       const refused = refuseFocusRead(focusContext);
       if (refused) return refused;
     }
@@ -1118,14 +1200,15 @@ export async function handler(
       }
       return null;
     };
-    const consent = await readCoachingConsent(supabaseClient, userId);
+    const consent = await readCoachingConsent(supabaseClient, userId, preClockTableRead());
     if (consent.kind !== 'granted') return privacyRefusal(consent)!;
 
     diagnosticPhase = 'entitlement';
     // Generating new coaching is an analysis operation, so it uses the same server-authoritative
     // commercial entitlement seam as recording. A marked active trial and a paid subscription both
     // pass; an expired/unpaid account fails closed, as it does for the cached replay above.
-    const { data: entitlement, error: entitlementError } = await supabaseClient.rpc('check_usage_limit');
+    const { data: entitlement, error: entitlementError } = await supabaseClient.rpc('check_usage_limit')
+      .abortSignal(preClockRead());
     if (entitlementError) {
       console.error('Entitlement check failed:', entitlementError);
       return finish({ error: 'Unable to verify analysis access' }, 503);
@@ -1182,9 +1265,21 @@ export async function handler(
     diagnosticProvider = selection.providerId;
 
     const operationIdentity = { p_user_id: userId, p_session_id: sessionId, p_operation_id: crypto.randomUUID() };
-    const { data: admission, error: admissionError } = await createServiceRoleSupabase().rpc(
-      'begin_account_coaching_v1', operationIdentity,
-    );
+    const claimAdmission = async () => {
+      const deadline = deadlineHooks.timeout(PRE_CLOCK_WRITE_MS);
+      const answer = await createServiceRoleSupabase().rpc('begin_account_coaching_v1', operationIdentity).abortSignal(deadline);
+      return { data: answer.data, error: answer.error, cut: answer.error !== null && deadline.aborted };
+    };
+    const { data: admission, error: admissionError, cut: admissionCut } = await claimAdmission();
+    if (admissionCut) {
+      // PO 2026-12-04 (pre-timer bounds): the reply was cut, so the write may have landed (or may land late) and would leave an
+      // unsettled row. Claim the SAME id again, bounded: one row per operation id, so this finds a landed row, writes a lost one
+      // now, and a late one then adds nothing. Whatever it answers, `finally` settles that id as refused: nothing was sent.
+      const again = await claimAdmission();
+      if (again.cut) console.error('Account coaching admission did not answer within its bound, twice.');
+      coachingAdmission = operationIdentity;
+      return finish({ error: 'Unable to verify account access for new coaching. Please try again.', code: 'account_admission_unverified', reason: 'authority_unverified' }, 503);
+    }
     if (admissionError || admission?.admitted !== true || admission.operationId !== operationIdentity.p_operation_id) {
       if (!admissionError && admission?.admitted === false && admission.reason === 'account_closure_pending') {
         return finish({ error: 'Account closure is pending. New coaching is unavailable.', code: 'account_closure_pending', reason: 'access_denied' }, 423);
@@ -1194,12 +1289,16 @@ export async function handler(
     coachingAdmission = operationIdentity;
 
     diagnosticPhase = 'quota';
+    const quotaDeadline = deadlineHooks.timeout(PRE_CLOCK_WRITE_MS);
     const { data: quota, error: quotaError } = await supabaseClient.rpc('consume_ai_suggestion_quota', {
       p_limit: AI_SUGGESTION_DAILY_LIMIT,
-    });
+    }).abortSignal(quotaDeadline);
 
     if (quotaError) {
-      console.error('AI suggestion quota check failed:', quotaError);
+      // A cut quota call is an unknown outcome: today's unit may have been spent. Nothing is sent, so the admission is settled
+      // refused in `finally`, exactly as for a failed quota call.
+      if (quotaDeadline.aborted) console.error('AI suggestion quota did not answer within its bound; a daily unit may have been spent.');
+      else console.error('AI suggestion quota check failed:', quotaError);
       return finish({ error: 'Unable to verify AI coaching quota. Please try again.' }, 503);
     }
 
@@ -1235,12 +1334,14 @@ export async function handler(
     // request to the paid Claude. A 408, any other 5xx, a transport error, a timeout error that is not the attempt's own, or an
     // unreadable answer never reserves or calls Claude: it may move on only to the free other Gemini. A 400, a safety block, an
     // invalid answer or a wrong model version is answered, never moved. An unexpired Claude override (set after an earlier move)
-    // starts on Claude. The one 45 s budget covers the WHOLE Auto path — the state read, every reservation, settlement and
-    // override write, and the readiness re-check request — not only the provider calls (see FALLBACK_CLAUDE_MIN_MS).
+    // starts on Claude. The one 45 s budget covers Auto from here to the response — the state read, every reservation,
+    // settlement and override write, and the readiness re-check request — not only the provider calls (see
+    // FALLBACK_CLAUDE_MIN_MS). The calls before it have their own pre-timer bounds (PRE_CLOCK_READ_MS, PO 2026-12-04).
     // Off (null), nothing below differs from before: one locked selection and today's retries.
     // #1258 option A: ONE budget, started immediately before attempt 1 (Auto: before its state read), covering every attempt and
     // every wait. Off, nothing is awaited between here and attempt 1, exactly as before.
     const budgetStartedAt = retryRuntime.now();
+    budgetStarted = true;
     const budgetLeft = () => PROVIDER_BUDGET_MS - (retryRuntime.now() - budgetStartedAt);
     // Auto's bookkeeping calls each get their own bound or what is left of the budget, whichever is less; none starts with none.
     const bookkeepingMs = (bound: number) => Math.max(0, Math.floor(Math.min(bound, budgetLeft())));
@@ -1799,8 +1900,10 @@ export async function handler(
             p_outcome: 'refused',
           });
         // Sam on #2059 (second review): Auto cuts this wait at its share of the 45 s. A cut settlement stays unverified, exactly
-        // as a failed one does: the admission stays durable for the existing recovery, never permission to delete. Off: as before.
-        const settleMs = autoSettleMs ? autoSettleMs() : null;
+        // as a failed one does: the admission stays durable for the existing recovery, never permission to delete.
+        // PO 2026-12-04 (pre-timer bounds): a request that ended before the budget started is settled within PRE_CLOCK_WRITE_MS,
+        // so a stalled settlement never holds that response either. Otherwise (Off, pinned, Fixed): as before.
+        const settleMs = autoSettleMs ? autoSettleMs() : budgetStarted ? null : PRE_CLOCK_WRITE_MS;
         const { data, error } = await (settleMs === null ? settlement : settlement.abortSignal(deadlineHooks.timeout(settleMs)));
         if (error || data !== true) console.error('Account coaching settlement remains unverified.');
       } catch {
