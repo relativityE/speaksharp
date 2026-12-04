@@ -448,6 +448,74 @@ describe('a cleanup stop keeps the observed product failures', () => {
     });
 });
 
+// Codex P2 on 91d82517: every nightly dispatch is a diagnostic run, and the real finalizer bounds a diagnostic PASS to
+// INCOMPLETE (scopedAcceptance) so it can never stand as Gate 3 acceptance. That scope word is not a journey observation: a
+// bound, final, diagnostic-scope result whose automated rows all passed, with every human check PASS and nothing EXTERNAL,
+// is the journey's PASS (labelled not-Gate-3). Anything else the finalizer reported stays as it was.
+describe('diagnostic scope is not a journey verdict', () => {
+    const d = byId('J4');
+    const suite = Object.keys(d.suites)[0];
+    const sha = (t) => createHash('sha256').update(t).digest('hex');
+    const scored = ({ runScope = 'diagnostic', final = {} } = {}) => {
+        const files = artifact(d);
+        const rec = { ...JSON.parse(files.get(`${suite}.receipt.json`)), meta: runScope === null ? {} : { runScope } };
+        const text = JSON.stringify(rec);
+        files.set(`${suite}.receipt.json`, text);
+        files.set(`${suite}.final.json`, JSON.stringify({ suite, release: SHA, receiptSha256: sha(text), status: 'final', finalAcceptance: 'INCOMPLETE',
+            automatedRowsAllPass: true, external: [], successfulCoachingOutstanding: false, humanObservations: [], errors: [], ...final }));
+        return run.scoreDispatch(d, files, SHA);
+    };
+    it('a diagnostic run whose automated rows and human checks all passed is the journey PASS, labelled not Gate 3', () => {
+        const s = scored();
+        expect(s.stop).toBe(null);
+        expect(s.suites[0].outcome).toBe('PASS');
+        expect(s.suites[0].reason).toContain('diagnostic');
+        expect(s.suites[0].reason).toContain('not a Gate 3 acceptance');
+    });
+    for (const [name, opts, want] of [
+        ['an unscoped receipt', { runScope: null }, 'HOLD'],
+        ['a full-gate receipt reporting INCOMPLETE', { runScope: 'full-gate' }, 'HOLD'],
+        ['an automated row not passing', { final: { automatedRowsAllPass: false } }, 'HOLD'],
+        ['a pending human check', { final: { humanObservations: [{ id: 'h1', runbookRow: '', result: 'pending' }] } }, 'HOLD'],
+        ['an optional human check not observed', { final: { humanObservations: [{ id: 'h1', runbookRow: '', result: 'optional_not_observed' }] } }, 'HOLD'],
+        ['an EXTERNAL provider outage', { final: { external: [{ step: 'coaching', detail: 'outage' }], successfulCoachingOutstanding: true } }, 'HOLD'],
+        ['a binding error', { final: { status: 'binding_error' } }, 'HOLD'],
+        ['a finalized FAIL', { final: { finalAcceptance: 'FAIL' } }, 'FAIL'],
+    ]) {
+        it(`${name} is not lifted to PASS (${want})`, () => {
+            expect(scored(opts).suites[0].outcome).toBe(want);
+        });
+    }
+});
+
+// Codex P2 on 91d82517: the RWT finalizer does not register J1.d's receipt contract (requiredHumanObservations has no
+// returning-signout-j1d case), so finalizing it always writes a binding_error. J1.d has no human check and no readback; its
+// raw content-free receipt is scored with J1.a's cleanup, and any final.json or automated settlement for it is ignored.
+describe('J1.d is scored from its raw receipt, never through the finalizer', () => {
+    const d = byId('J1');
+    const sha = (t) => createHash('sha256').update(t).digest('hex');
+    it('a bound binding_error final.json for J1.d does not hold an otherwise passing J1.d', () => {
+        const files = artifact(d);
+        const text = files.get('returning-signout-j1d.receipt.json');
+        files.set('returning-signout-j1d.final.json', JSON.stringify({ suite: 'returning-signout-j1d', release: SHA, receiptSha256: sha(text), status: 'binding_error',
+            finalAcceptance: 'INCOMPLETE', errors: ['unknown RWT suite returning-signout-j1d'] }));
+        const s = run.scoreDispatch(d, files, SHA);
+        expect(s.stop).toBe(null);
+        expect(s.legs.get('J1.d').outcome).toBe('PASS');
+        expect(s.suites.find((x) => x.suite === 'returning-signout-j1d').notes.join(' ')).toContain('not registered with the RWT finalizer');
+    });
+    it('a J1.d product FAIL is still FAIL from the raw receipt', () => {
+        const s = run.scoreDispatch(d, artifact(d, { 'returning-signout-j1d': receipt('returning-signout-j1d', { rows: [{ step: 'history preserved', verdict: 'FAIL', detail: 'empty' }] }) }), SHA);
+        expect(s.legs.get('J1.d').outcome).toBe('FAIL');
+    });
+    it('drift guard: the finalizer still does not know J1.d (if it learns it, drop the raw-scored exception)', () => {
+        const src = fs.readFileSync(path.join(REPO, 'tests/live/helpers/rwtAcceptance.ts'), 'utf8');
+        expect(src.includes('returning-signout-j1d')).toBe(false);
+        expect(src.includes('J1D_SUITE')).toBe(false);
+        expect(require('../artifact-files.cjs').UNFINALIZED_SUITES).toEqual(['returning-signout-j1d']);
+    });
+});
+
 describe('quota', () => {
     it('counts the real coaching requests, Claude for J1/J3.b, and the readiness upper bound', () => {
         const r = seq.quotaEstimate(seq.buildPlan({ mode: 'rehearsal', claudeGrant: GRANT }));

@@ -96,6 +96,15 @@ describe('live executor: binding to the dispatch', () => {
         expect(scored.stop).toBe(null);
     });
 
+    it('J1: finalizes and settles J1.a only; J1.d is never fed to a finalizer that does not know its suite (Codex P2 on 91d82517)', async () => {
+        const d = byId('J1');
+        const { ex, finals, settles } = make({}, { download: writeArtifact(d) });
+        const out = await ex.run(d, argvFor(d));
+        expect(finals.map((f) => path.basename(f.receipt))).toEqual(['open-mic-first-session.receipt.json']);
+        expect(settles.map((f) => path.basename(f.receipt))).toEqual(['open-mic-first-session.receipt.json']);
+        assert.match(out.notes.join(' '), /returning-signout-j1d: .*not registered with the RWT finalizer/);
+    });
+
     for (const [name, out, code] of [
         ['no run link', 'Created workflow_dispatch event for rc-gates.yml at main\n', 0],
         ['two different run links', 'https://github.com/relativityE/speaksharp/actions/runs/101\nhttps://github.com/relativityE/speaksharp/actions/runs/102\n', 0],

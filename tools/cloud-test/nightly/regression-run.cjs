@@ -21,7 +21,7 @@ const { VerdictLedger, runVerdict } = require('./leg-verdicts.cjs');
 const { outcomeOf } = require('./case-results.cjs');
 const { J8_SUITE, mapJ8Receipt } = require('./j8-receipt-mapping.cjs');
 const { buildPlan, dispatchArgv, quotaEstimate } = require('./regression-sequence.cjs');
-const { J8_RUNNER_LOG, readArtifactDir } = require('./artifact-files.cjs');
+const { J8_RUNNER_LOG, UNFINALIZED_NOTE, UNFINALIZED_SUITES, readArtifactDir } = require('./artifact-files.cjs');
 
 const RANK = Object.freeze({ PASS: 0, 'NOT RUN': 1, HOLD: 2, FAIL: 3 });
 const worse = (a, b) => (RANK[b] > RANK[a] ? b : a);
@@ -81,6 +81,17 @@ function settledRows(a, { suite, expectedSha, receiptText, readbackText }, notes
     return j.rows;
 }
 
+/**
+ * Whether a bound, final result is INCOMPLETE only because the run is diagnostic (rwtAcceptance scopedAcceptance): the
+ * receipt records `runScope: 'diagnostic'`, every gating automated row passed, every human check PASSed and nothing was
+ * EXTERNAL. Anything less (pending or optional-not-observed human checks, an outage, an unscoped receipt) is not lifted.
+ */
+function diagnosticScopeOnly(final, receipt) {
+    return final.finalAcceptance === 'INCOMPLETE' && receipt.meta?.runScope === 'diagnostic' && final.automatedRowsAllPass === true
+        && Array.isArray(final.external) && final.external.length === 0 && final.successfulCoachingOutstanding === false
+        && Array.isArray(final.humanObservations) && final.humanObservations.every((h) => h && h.result === 'PASS');
+}
+
 /** One suite's result, from its receipt (and its final.json / readback verdicts when present). Throws Stop on a run-stopping fault. */
 function scoreSuite(d, suite, files, expectedSha) {
     const r = readJson(files, `${suite}.receipt.json`);
@@ -107,7 +118,10 @@ function scoreSuite(d, suite, files, expectedSha) {
     // telemetry FAIL is scored FAIL now. It is used only when bound to these exact receipt and readback bytes and error-free;
     // the human checks are not in it and stay open.
     const readbackText = files.has(`${suite}.readback-verdicts.json`) ? files.get(`${suite}.readback-verdicts.json`) : null;
-    const settled = settledRows(readJson(files, `${suite}.automated.json`), { suite, expectedSha, receiptText: r.text, readbackText }, notes);
+    // Codex P2 on 91d82517: a suite the finalizer does not register is scored from its raw receipt only.
+    const unfinalized = UNFINALIZED_SUITES.includes(suite);
+    if (unfinalized) notes.push(UNFINALIZED_NOTE);
+    const settled = unfinalized ? null : settledRows(readJson(files, `${suite}.automated.json`), { suite, expectedSha, receiptText: r.text, readbackText }, notes);
     const scoredRows = settled ? [...settled, ...receipt.rows.filter((x) => x.verdict === 'HUMAN')] : receipt.rows;
     const folded = foldRows({ ...receipt, rows: scoredRows });
     let outcome = folded.outcome;
@@ -115,11 +129,17 @@ function scoreSuite(d, suite, files, expectedSha) {
         : `${folded.pass} of ${folded.total} checks passed; not passing: ${folded.notPassing.slice(0, 4).join(', ')}${folded.notPassing.length > 4 ? ', ...' : ''}`;
     if (folded.external.length) notes.push(`provider outage recorded as EXTERNAL (${folded.external.join(', ')}): not a product failure and not a pass`);
 
-    const final = readJson(files, `${suite}.final.json`)?.json;
+    const final = unfinalized ? null : readJson(files, `${suite}.final.json`)?.json;
     if (final) {
         if (final.receiptSha256 !== sha256(r.text) || final.suite !== suite || final.release !== expectedSha) {
             outcome = worse(outcome, 'HOLD');
             notes.push('final.json is not bound to this exact receipt and release, so it is ignored');
+        } else if (final.status === 'final' && diagnosticScopeOnly(final, receipt)) {
+            // Codex P2 on 91d82517: every nightly dispatch is a diagnostic run, and the finalizer bounds a diagnostic PASS to
+            // INCOMPLETE so it can never be Gate 3 acceptance. That is a scope word, not an unresolved journey check: with every
+            // automated row and human check PASS and nothing EXTERNAL, the journey observation is a PASS, labelled as such.
+            outcome = 'PASS';
+            reason = 'finalized by pnpm rwt:finalize: every automated row and human check passed (diagnostic scope: a journey observation, not a Gate 3 acceptance)';
         } else if (final.status === 'final') {
             // The reviewed finalizer re-scores every row, including the human checks and readback settlement.
             outcome = final.finalAcceptance === 'PASS' ? 'PASS' : final.finalAcceptance === 'FAIL' ? 'FAIL' : 'HOLD';

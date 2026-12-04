@@ -22,7 +22,7 @@ const path = require('node:path');
 const { execFile } = require('node:child_process');
 const { createHash } = require('node:crypto');
 // Not from regression-run.cjs: that module requires this one before its exports exist when it is the CLI (Codex P1 on c85ff7fe).
-const { readArtifactDir } = require('./artifact-files.cjs');
+const { UNFINALIZED_NOTE, UNFINALIZED_SUITES, readArtifactDir } = require('./artifact-files.cjs');
 
 const REPO = 'relativityE/speaksharp';
 const WORKFLOW_PATH = '.github/workflows/rc-gates.yml';
@@ -173,7 +173,9 @@ function createLiveExecutor({
         // J8's parent runner already settled its own readback and evaluation; its summary is scored as written.
         if (d.parentRunner) return { runUrl, artifact, conclusion: latest.conclusion ?? null, notes, files: readArtifactDir(dir) };
 
-        for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.receipt.json'))) {
+        const unfinalized = (f) => UNFINALIZED_SUITES.includes(f.slice(0, -'.receipt.json'.length));
+        for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.receipt.json') && unfinalized(x))) notes.push(`${f.slice(0, -'.receipt.json'.length)}: ${UNFINALIZED_NOTE}`);
+        for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.receipt.json') && !unfinalized(x))) {
             const suite = f.slice(0, -'.receipt.json'.length);
             const readbackPath = path.join(dir, `${suite}.readback-verdicts.json`);
             const out = path.join(dir, `${suite}.automated.json`);
@@ -183,7 +185,7 @@ function createLiveExecutor({
                 notes.push(`${suite}: automated readback settlement exited ${st.code}; the raw receipt is scored`);
             }
         }
-        for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.receipt.json'))) {
+        for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.receipt.json') && !unfinalized(x))) {
             const suite = f.slice(0, -'.receipt.json'.length);
             const worksheet = path.join(dir, `${suite}.human-worksheet.md`);
             if (!fs.existsSync(worksheet)) { notes.push(`${suite}: no worksheet, not finalized`); continue; }
