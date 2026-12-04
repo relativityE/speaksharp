@@ -292,7 +292,7 @@ describe('PO 2026-11-29: frontend-only releases run in their own main-only envir
         expect(release['verify-coaching-readiness-release-gate'].if).toContain("inputs.operation == 'claude-test-grant'");
         expect(job.concurrency.group).toBe('production-database-migrations');
         // Reviewed constants only: one stable experiment id and the approved Sonnet model; amount/runs/expiry live in the SQL.
-        expect(job.env).toEqual({ CLAUDE_TEST_EXPERIMENT_ID: 'claude-j3b-2046', CLAUDE_TEST_PREVIOUS_EXPERIMENT_ID: 'claude-j3b-2039',
+        expect(job.env).toEqual({ CLAUDE_TEST_EXPERIMENT_ID: 'claude-j3b-2061', CLAUDE_TEST_PREVIOUS_EXPERIMENT_ID: 'claude-j3b-2046',
             CLAUDE_TEST_MODEL: 'claude-sonnet-5-5' });
         const names = job.steps.map((step) => step.name).filter(Boolean);
         // Review of #2018 5ab49cf4: the read-only migration check runs FIRST, then the main recheck, then the single write.
