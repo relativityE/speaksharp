@@ -46,7 +46,7 @@ test('billing registrations require the actual helper consumer and every registe
   const helper='tests/billing/user-journey/contract.ts';
   assert.deepEqual(registeredHelper(helper),{helperFile:helper,testFile:'tests/billing/user-journey/contract.test.ts',
     callables:['requireFact','safeFailureReason','receipt','assertTestPrice','assertInvoice','isCorrelatedDelivery','assertSandboxConfiguration',
-      'historySeedFailure','retentionActive','retentionActivationFailure','retentionRowsFailure','retentionViewFailure']});
+      'historySeedFailure','retentionActive','retentionActivationFailure','retentionRowsFailure','retentionViewFailure','portalClickBlocker']});
   assert.equal(executionRoute(helper,root).runner,'vitest-helper');
   assert.equal(executionRoute(helper,root).applicable,true);
   assert.equal(executionRoute('tests/billing/user-journey/unregistered.ts',root),null);

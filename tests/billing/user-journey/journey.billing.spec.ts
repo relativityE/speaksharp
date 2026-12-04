@@ -12,7 +12,7 @@ import { BILLING_JOURNEYS, FULL_MODE_JOURNEYS, selectRunnerJourneys, receipt, re
   assertFullRefund, isRefundCancellation, assertCheckoutGrantedNothing, assertDeclinedCheckoutGrantedNothing, assertNoAppAccess, assertSubscriptionsAllowed, declinedSubscriptionStatuses, assertOnePaidRetrySubscription,
   checkoutSessionFromUrl, assertCheckoutIdentity, newlyAddedCard, assertNoSecondCharge,
   type RunnerJourney, type BillingEvent, hostedFieldUnavailable, hostedEmailDecision, type HostedField,
-  HOSTED_ACTION_MS, HOSTED_READ_MS, HOSTED_LINK_OPT_IN_NOT_CLEARED, progressLine, HOSTED_SELECTORS, checkoutNotReturned, hostedFieldNotEditable, hostedSubmitUnavailable, invalidFieldToken, hostedFormNotConfirmable, fixtureCustomerFields, firstVisibleControl, cleanupFailureCode, proveStripeFixtureDeleted,
+  HOSTED_ACTION_MS, HOSTED_READ_MS, HOSTED_LINK_OPT_IN_NOT_CLEARED, progressLine, HOSTED_SELECTORS, checkoutNotReturned, hostedFieldNotEditable, hostedSubmitUnavailable, invalidFieldToken, hostedFormNotConfirmable, fixtureCustomerFields, firstVisibleControl, cleanupFailureCode, proveStripeFixtureDeleted, PORTAL_ACTION_MS, portalClickBlocker,
   observeCaptureLive, holdThenStop, APP_TOO_SHORT_STATUS, WATCH_INSTALL_SCRIPT, takeStatusScript, stopGateScript, pageScript, takeOutcome,
   type StopGateResult, privacyBuildState, PRIVACY_PROMPT, optInThroughPrompt, type PrivacyTableRead, trustedCheckoutFrame, historySeedFailure, seedProgressFailure,
   retentionActive, retentionActivationFailure, retentionRowsFailure, retentionViewFailure, RETENTION_ROW_COLUMNS, type RetentionDetailFacts } from './contract';
@@ -282,6 +282,36 @@ class SandboxJourney {
     } catch {
       this.checkpoint('portal_plan_probe_unreadable');
     }
+  }
+
+  /**
+   * Cancel in the Stripe portal as the member does: the plan's Cancel button, then, if the portal asks, its confirmation's own
+   * Cancel button. Every click is bounded (run 47418828925 waited out the test timeout on the first one, so cleanup never ran);
+   * a blocked click is named by portalClickBlocker. Only Stripe's own subscription state counts as scheduled.
+   */
+  async portalCancel(): Promise<Obj> {
+    const scheduled = (s: Obj) => s.cancel_at_period_end === true && s.status === 'active';
+    const read = () => this.stripe(`subscriptions/${this.subscription}`);
+    const click = async (stage: 'plan' | 'confirm') => {
+      const button = this.page.getByRole('button', { name: /Cancel (plan|subscription)/i }).last();
+      try { await button.click({ timeout: PORTAL_ACTION_MS }); } catch (error) {
+        const blocker = portalClickBlocker(error);
+        this.checkpoint(`portal_cancel_${stage}_${blocker}`);
+        throw new Error(`BILLING_JOURNEY:portal_cancel_${stage}_click_${blocker}`);
+      }
+    };
+    await click('plan');
+    const deadline = Date.now() + 20_000;
+    while (Date.now() < deadline) {
+      if (scheduled(await read())) return this.poll(read, scheduled, 'portal_did_not_schedule_cancellation');
+      await sleep(1500);
+    }
+    // Not scheduled by the first click: the portal is showing its confirmation step.
+    this.checkpoint('portal_cancel_confirmation_shown');
+    await expect(this.page.getByRole('button', { name: /Cancel (plan|subscription)/i }).last()).toBeVisible()
+      .catch(() => { throw new Error('BILLING_JOURNEY:portal_cancel_confirm_unavailable'); });
+    await click('confirm');
+    return this.poll(read, scheduled, 'portal_did_not_schedule_cancellation');
   }
 
   async account(label: RegExp): Promise<void> {
@@ -1115,12 +1145,10 @@ class SandboxJourney {
       await this.record();
       await this.account(/Pro · Active/);
       await this.page.getByRole('button', { name: 'Cancel membership', exact: true }).click();
-      await this.page.waitForURL(url => url.origin === 'https://billing.stripe.com');
+      await this.page.waitForURL(url => url.origin === 'https://billing.stripe.com', { timeout: 60_000 });
       await expect(this.page.getByRole('button', { name: /Cancel (plan|subscription)/i }).last()).toBeVisible();
       this.steps.add('portal_opened');
-      await this.page.getByRole('button', { name: /Cancel (plan|subscription)/i }).last().click();
-      const ending = await this.poll(() => this.stripe(`subscriptions/${this.subscription}`),
-        s => s.cancel_at_period_end === true && s.status === 'active', 'portal_did_not_schedule_cancellation');
+      const ending = await this.portalCancel();
       this.steps.add('portal_cancelled');
       await this.paidUntilPeriodEnd(ending);
     } else {
