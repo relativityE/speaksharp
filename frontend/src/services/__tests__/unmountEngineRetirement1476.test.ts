@@ -745,7 +745,7 @@ describe('#1476 — unmount retires the engine before the account lease is relea
         expect(lease.release, 'another device stays blocked while this engine may run').not.toHaveBeenCalled();
         expect(useSessionStore.getState().sttStatus).toEqual({
             type: 'error',
-            message: "SpeakSharp could not confirm the last recording stopped, so this tab still holds your account's recording. Reload or close this tab to end it, or start on another device and take over.",
+            message: "SpeakSharp could not confirm the last recording stopped, so this tab still holds your account's recording. Reload or close this tab, then try again.",
         });
     });
 
@@ -765,7 +765,7 @@ describe('#1476 — unmount retires the engine before the account lease is relea
         expect(lease.release, 'another device stays blocked while this engine may run').not.toHaveBeenCalled();
         expect(useSessionStore.getState().sttStatus).toEqual({
             type: 'error',
-            message: "SpeakSharp could not confirm the last recording stopped, so this tab still holds your account's recording. Reload or close this tab to end it, or start on another device and take over.",
+            message: "SpeakSharp could not confirm the last recording stopped, so this tab still holds your account's recording. Reload or close this tab, then try again.",
         });
     });
 
