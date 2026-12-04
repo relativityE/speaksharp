@@ -20,6 +20,11 @@ on:
         description: 'Type RELEASE <operation> AT <exact SHA>'
         type: string
         required: true
+      emergency_docs_waiver:
+        description: 'Emergency Edge only, normally empty: WAIVE DOCS AGE FOR edge-functions AT <exact SHA>: <incident or reason>'
+        type: string
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -65,8 +70,35 @@ jobs:
           case "$OPERATION" in frontend|edge-functions|account-closure-only|enable-coaching-readiness|claude-test-grant) ;; *) exit 1 ;; esac
           [ "$CONFIRM" = "RELEASE $OPERATION AT $EXPECTED_HEAD_SHA" ]
 
-  release-edge:
+  # P8 (PO 2026-12-04): release-docs staleness blocks a code release, not a pull request. On the exact authorized SHA
+  # and full history: 1-4 commits behind warn, the 5th blocks frontend and Edge publishing. Operations that publish no
+  # code (account-closure-only, enable-coaching-readiness, claude-test-grant) never wait on it, and frontend rollback is
+  # a Vercel action outside this workflow. An emergency Edge fix may waive the age threshold only (step comment below).
+  # No environment and no credential: it only reads Git.
+  release-docs-currency:
     needs: [production-policy, validate-release]
+    if: ${{ inputs.deploy_production == true && needs.production-policy.outputs.allowed == 'true' && (inputs.operation == 'frontend' || inputs.operation == 'edge-functions') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.expected_head_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      # Emergency Edge only (Sam, 2026-12-04): a non-empty waiver for the exact SHA, with a reason, waives the AGE
+      # threshold alone and is recorded in the run summary; a frontend waiver and broken baseline evidence still fail.
+      - name: Require current release docs for this exact SHA
+        env:
+          EXPECTED_HEAD_SHA: ${{ inputs.expected_head_sha }}
+          OPERATION: ${{ inputs.operation }}
+          DOCS_AGE_WAIVER: ${{ inputs.emergency_docs_waiver }}
+        run: node scripts/check-docs-currency.mjs --mode=release
+
+  release-edge:
+    needs: [production-policy, validate-release, release-docs-currency]
     if: ${{ inputs.deploy_production == true && needs.production-policy.outputs.allowed == 'true' && inputs.operation == 'edge-functions' }}
     uses: ./.github/workflows/deploy-supabase-migrations.yml
     with:
@@ -283,7 +315,7 @@ jobs:
             jq -e '[.[].branch_policies[] | [.name, .type]] == [["main", "branch"]]' >/dev/null
 
   release-frontend:
-    needs: [production-policy, validate-release, verify-frontend-release-environment]
+    needs: [production-policy, validate-release, release-docs-currency, verify-frontend-release-environment]
     if: ${{ inputs.deploy_production == true && needs.production-policy.outputs.allowed == 'true' && inputs.operation == 'frontend' }}
     environment: production-frontend
     concurrency:

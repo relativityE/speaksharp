@@ -280,7 +280,8 @@ describe('PO 2026-11-29: frontend-only releases run in their own main-only envir
         expect(envOf(release['enable-coaching-readiness'])).toBe('production-db');
         const reviewed = all.flatMap(({ wf }) => Object.values(wf.jobs ?? {})).filter((job) => envOf(job) === 'production-db').length;
         expect(reviewed).toBeGreaterThan(3);
-        expect(release['release-frontend'].needs).toEqual(['production-policy', 'validate-release', 'verify-frontend-release-environment']);
+        expect(release['release-frontend'].needs).toEqual(['production-policy', 'validate-release', 'release-docs-currency',
+            'verify-frontend-release-environment']);
     });
 
     it('Claude path (Sam on #2018): the test-grant setup is a production-db, main-gated, fixed-term owner write with no input reaching SQL', () => {
@@ -364,5 +365,72 @@ describe('PO 2026-11-29: frontend-only releases run in their own main-only envir
         expect(steps[upload - 1].run).toContain('node scripts/production-release-policy.mjs authorize');
         // The check job itself holds no credential beyond the read-only GitHub token.
         expect(JSON.stringify(release['verify-frontend-release-environment'])).not.toMatch(/VERCEL|SUPABASE|secrets\./);
+    });
+});
+
+// P8 (PO 2026-12-04): release-docs staleness blocks a frontend or Edge RELEASE, not a pull request. The check runs on the
+// exact authorized SHA before either publish job; operations that publish no code (grant, readiness toggle, account
+// closure) and every recovery path outside this workflow are never held by docs age.
+describe('release-docs currency gates frontend and Edge publishing only', () => {
+    const wf = workflow('production-release');
+    const job = wf.jobs['release-docs-currency'];
+    const GATED = ['frontend', 'edge-functions'];
+    const UNGATED = ['account-closure-only', 'enable-coaching-readiness', 'claude-test-grant'];
+    const closure = (name, seen = new Set()) => {
+        for (const dep of [wf.jobs[name].needs ?? []].flat()) if (!seen.has(dep)) { seen.add(dep); closure(dep, seen); }
+        return seen;
+    };
+
+    it('runs after the policy and confirmation, only for frontend and Edge, with no environment or credential', () => {
+        expect(job.needs).toEqual(['production-policy', 'validate-release']);
+        for (const operation of GATED) expect(condition(job.if, true, 'true', operation)).toBe(true);
+        for (const operation of UNGATED) expect(condition(job.if, true, 'true', operation)).toBe(false);
+        expect(condition(job.if, false, 'true', 'frontend')).toBe(false);
+        expect(condition(job.if, true, 'false', 'frontend')).toBe(false);
+        expect(job.environment).toBeUndefined();
+        expect(JSON.stringify(job)).not.toMatch(/secrets\.|VERCEL|SUPABASE/);
+    });
+
+    it('measures the exact authorized SHA on full history, in release mode', () => {
+        const checkout = job.steps.find((step) => String(step.uses).startsWith('actions/checkout@'));
+        expect(checkout.with).toEqual({ ref: '${{ inputs.expected_head_sha }}', 'fetch-depth': 0, 'persist-credentials': false });
+        const check = job.steps.find((step) => String(step.run ?? '').includes('check-docs-currency'));
+        expect(check.run.trim()).toBe('node scripts/check-docs-currency.mjs --mode=release');
+        expect(check.env).toEqual({ EXPECTED_HEAD_SHA: '${{ inputs.expected_head_sha }}', OPERATION: '${{ inputs.operation }}',
+            DOCS_AGE_WAIVER: '${{ inputs.emergency_docs_waiver }}' });
+        expect(job.steps.indexOf(checkout)).toBeLessThan(job.steps.indexOf(check));
+    });
+
+    it('the emergency waiver is an optional, default-empty input read ONLY by the docs check (no other approval changes)', () => {
+        expect(wf.on.workflow_dispatch.inputs.emergency_docs_waiver).toMatchObject({ type: 'string', required: false, default: '' });
+        const text = readFileSync('.github/workflows/production-release.yml', 'utf8');
+        expect(text.match(/inputs\.emergency_docs_waiver/g)).toHaveLength(1);
+        // The confirmation contract is untouched by the waiver.
+        expect(wf.jobs['validate-release'].steps[0].env).toEqual({ OPERATION: '${{ inputs.operation }}',
+            EXPECTED_HEAD_SHA: '${{ inputs.expected_head_sha }}', CONFIRM: '${{ inputs.confirm }}' });
+    });
+
+    it('both publish jobs wait on it', () => {
+        expect(wf.jobs['release-frontend'].needs).toContain('release-docs-currency');
+        expect(wf.jobs['release-edge'].needs).toContain('release-docs-currency');
+    });
+
+    it.each(UNGATED)('control: %s never waits on docs age, directly or through another job', (operation) => {
+        const selected = Object.entries(wf.jobs).filter(([, value]) => {
+            try { return condition(value.if, true, 'true', operation); } catch { return false; }
+        }).map(([name]) => name);
+        expect(selected.length).toBeGreaterThan(0);
+        for (const name of selected) {
+            expect(name).not.toBe('release-docs-currency');
+            expect(closure(name).has('release-docs-currency')).toBe(false);
+        }
+    });
+
+    it('control: nothing outside the release workflow and the PR-mode CI step calls the check (rollback paths stay free)', () => {
+        const dir = new URL('../../.github/workflows/', import.meta.url);
+        const callers = readdirSync(dir).filter((f) => f.endsWith('.yml'))
+            .filter((f) => readFileSync(new URL(f, dir), 'utf8').includes('check-docs-currency')).sort();
+        expect(callers).toEqual(['ci.yml', 'production-release.yml']);
+        expect(readFileSync(new URL('ci.yml', dir), 'utf8')).not.toMatch(/check-docs-currency\.mjs --mode=release/);
     });
 });
