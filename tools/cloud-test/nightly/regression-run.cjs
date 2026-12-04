@@ -226,17 +226,21 @@ function scoreDispatch(d, files, expectedSha) {
     if (unexpected.length) return { stop: `unexpected receipt(s) ${unexpected.join(', ')}: this dispatch wrote outside its plan`, suites: [], legs: new Map() };
     const suites = [];
     const legs = new Map();
+    // Codex P2 on b79bc728: an unproven cleanup stops the RUN, not the scoring of this completed dispatch. Its other receipts
+    // already ran (J1.d writes its own receipt while J1.a owns the cleanup), so they are still scored and their product
+    // failures kept. An untrusted receipt (unreadable, redacted or from another release) still stops scoring at once.
+    const stops = [];
     for (const suite of expected) {
         let s;
         try { s = scoreSuite(d, suite, files, expectedSha); } catch (e) {
-            if (e instanceof Stop) return { stop: e.message, suites, legs };
+            if (e instanceof Stop) return { stop: [...stops, e.message].join('; '), suites, legs };
             throw e;
         }
         suites.push(s);
         for (const [leg, v] of s.legs) legs.set(leg, v);
-        if (s.stop) return { stop: s.stop, suites, legs };
+        if (s.stop) stops.push(s.stop);
     }
-    return { stop: null, suites, legs };
+    return { stop: stops.length ? stops.join('; ') : null, suites, legs };
 }
 
 /**

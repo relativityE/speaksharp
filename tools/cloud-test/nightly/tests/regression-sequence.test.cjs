@@ -402,6 +402,32 @@ describe('a cleanup stop keeps the observed product failures', () => {
             expect(legOutcome(res, 'J6')).toBe('NOT RUN');
         });
     }
+    // Codex P2 on b79bc728: the dispatch loop returned at the first cleanup stop, so a later receipt of the same completed
+    // dispatch was never scored. J1.d writes its own receipt but J1.a owns its cleanup: a J1.d FAIL must survive J1.a's.
+    it('a cleanup stop in one receipt still scores the dispatch\'s other receipts: a J1.d FAIL survives J1.a\'s failed cleanup', async () => {
+        const j1dFail = receipt('returning-signout-j1d', { rows: [{ step: 'signed back in to the saved session', verdict: 'FAIL', detail: 'history was empty' }] });
+        const files = (d) => artifact(d, { 'open-mic-first-session': receipt('open-mic-first-session', { cleanup: 'FAIL' }), 'returning-signout-j1d': j1dFail });
+        const s = run.scoreDispatch(byId('J1'), files(byId('J1')), SHA);
+        expect(s.stop).toContain('open-mic-first-session: cleanup not proven');
+        expect(s.suites.map((x) => x.suite)).toEqual(['open-mic-first-session', 'returning-signout-j1d']);
+        expect(s.legs.get('J1.d').outcome).toBe('FAIL');
+        expect(s.legs.get('J1.a').outcome).toBe('HOLD');
+        const ex = executor({ files: { J1: files } });
+        const res = await run.runSequence({ expectedSha: SHA, claudeGrant: GRANT, executor: ex });
+        expect(ex.calls).toEqual(['J1']);
+        expect(legOutcome(res, 'J1.d')).toBe('FAIL');
+        expect(res.journeys.get('J1').firstError).toContain('signed back in to the saved session');
+        expect(res.stopped).toContain('cleanup not proven');
+        expect(legOutcome(res, 'J3.a')).toBe('NOT RUN');
+    });
+    it('an untrusted later receipt still stops at once, and keeps the earlier cleanup stop in the reason', () => {
+        const d = byId('J1');
+        const s = run.scoreDispatch(d, artifact(d, { 'open-mic-first-session': receipt('open-mic-first-session', { cleanup: 'FAIL' }),
+            'returning-signout-j1d': receipt('returning-signout-j1d', { release: OTHER }) }), SHA);
+        expect(s.stop).toContain('cleanup not proven');
+        expect(s.stop).toContain('release drift');
+        expect(s.legs.get('J1.d')?.outcome).not.toBe('PASS');
+    });
     it('a failed feedback fence cleanup also keeps the product FAIL', () => {
         const d = byId('J5.a');
         const bad = receipt('pending-start-navigation', { rows: [productFail, { step: 'feedback fence cleanup', verdict: 'FAIL', detail: 'fence left' }] });
