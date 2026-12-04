@@ -131,9 +131,12 @@ function scoreSuite(d, suite, files, expectedSha) {
 
     const final = unfinalized ? null : readJson(files, `${suite}.final.json`)?.json;
     if (final) {
-        if (final.receiptSha256 !== sha256(r.text) || final.suite !== suite || final.release !== expectedSha) {
+        // Codex P2 on de0f5446: also bound to the readback it was finalized with (null when there was none), so a stale final
+        // result cannot overwrite a current, bound readback settlement.
+        if (final.receiptSha256 !== sha256(r.text) || final.suite !== suite || final.release !== expectedSha
+            || final.readbackSha256 !== (readbackText === null ? null : sha256(readbackText))) {
             outcome = worse(outcome, 'HOLD');
-            notes.push('final.json is not bound to this exact receipt and release, so it is ignored');
+            notes.push('final.json is not bound to this exact receipt, readback and release, so it is ignored');
         } else if (final.status === 'final' && diagnosticScopeOnly(final, receipt)) {
             // Codex P2 on 91d82517: every nightly dispatch is a diagnostic run, and the finalizer bounds a diagnostic PASS to
             // INCOMPLETE so it can never be Gate 3 acceptance. That is a scope word, not an unresolved journey check: with every

@@ -244,7 +244,8 @@ describe('honest scoring', () => {
         expect(held.legs.get('J3.a').outcome).toBe('HOLD');
         expect(held.suites[0].notes.join(' ')).toContain('awaiting rwt:finalize');
         const bytes = files.get(`${suite}.receipt.json`);
-        const final = { suite, release: SHA, receiptSha256: createHash('sha256').update(bytes).digest('hex'), status: 'final', finalAcceptance: 'PASS' };
+        const final = { suite, release: SHA, receiptSha256: createHash('sha256').update(bytes).digest('hex'), status: 'final', finalAcceptance: 'PASS',
+            readbackSha256: createHash('sha256').update(files.get(`${suite}.readback-verdicts.json`)).digest('hex') };
         files.set(`${suite}.final.json`, JSON.stringify(final));
         expect(run.scoreDispatch(d, files, SHA).legs.get('J3.a').outcome).toBe('PASS');
         files.set(`${suite}.final.json`, JSON.stringify({ ...final, receiptSha256: '0'.repeat(64) }));
@@ -304,6 +305,33 @@ describe('honest scoring', () => {
                 expect(s.legs.get('J3.a').outcome).toBe('HOLD');
                 expect(s.suites[0].notes.join(' ')).toContain('automated readback settlement');
             }
+        });
+        // Codex P2 on de0f5446: a final.json is bound to the readback it was finalized with. Rescoring after the readback was
+        // refreshed must not let an older passing final result overwrite a current, bound telemetry FAIL.
+        it('a final.json finalized on another readback is ignored: the current bound telemetry FAIL stays FAIL', () => {
+            const files = setup('FAIL');
+            const finalFor = (readbackSha256) => JSON.stringify({ suite, release: SHA, receiptSha256: hex(files.get(`${suite}.receipt.json`)), readbackSha256,
+                status: 'final', finalAcceptance: 'PASS' });
+            files.set(`${suite}.final.json`, finalFor(hex('an older readback')));
+            const stale = run.scoreDispatch(d, files, SHA);
+            expect(stale.legs.get('J3.a').outcome).toBe('FAIL');
+            expect(stale.suites[0].notes.join(' ')).toContain('not bound to this exact');
+            files.set(`${suite}.final.json`, finalFor(null));
+            expect(run.scoreDispatch(d, files, SHA).legs.get('J3.a').outcome).toBe('FAIL');
+            files.set(`${suite}.final.json`, JSON.stringify({ ...JSON.parse(finalFor(null)), readbackSha256: undefined }));
+            expect(run.scoreDispatch(d, files, SHA).legs.get('J3.a').outcome).toBe('FAIL');
+            files.set(`${suite}.final.json`, finalFor(hex(files.get(`${suite}.readback-verdicts.json`))));
+            expect(run.scoreDispatch(d, files, SHA).legs.get('J3.a').outcome).toBe('PASS');
+        });
+        it('a final.json that names a readback is ignored when no readback is present now', () => {
+            const files = artifact(d, { [suite]: r });
+            const rb = files.get(`${suite}.readback-verdicts.json`);
+            files.delete(`${suite}.readback-verdicts.json`);
+            files.set(`${suite}.final.json`, JSON.stringify({ suite, release: SHA, receiptSha256: hex(files.get(`${suite}.receipt.json`)), readbackSha256: hex(rb),
+                status: 'final', finalAcceptance: 'PASS' }));
+            const s = run.scoreDispatch(d, files, SHA);
+            expect(s.legs.get('J3.a').outcome).toBe('HOLD');
+            expect(s.suites[0].notes.join(' ')).toContain('not bound to this exact');
         });
         it('without a settlement file the raw receipt is scored as before (HOLD), never PASS', () => {
             expect(run.scoreDispatch(d, artifact(d, { [suite]: r }), SHA).legs.get('J3.a').outcome).toBe('HOLD');
@@ -461,7 +489,7 @@ describe('diagnostic scope is not a journey verdict', () => {
         const rec = { ...JSON.parse(files.get(`${suite}.receipt.json`)), meta: runScope === null ? {} : { runScope } };
         const text = JSON.stringify(rec);
         files.set(`${suite}.receipt.json`, text);
-        files.set(`${suite}.final.json`, JSON.stringify({ suite, release: SHA, receiptSha256: sha(text), status: 'final', finalAcceptance: 'INCOMPLETE',
+        files.set(`${suite}.final.json`, JSON.stringify({ suite, release: SHA, receiptSha256: sha(text), readbackSha256: null, status: 'final', finalAcceptance: 'INCOMPLETE',
             automatedRowsAllPass: true, external: [], successfulCoachingOutstanding: false, humanObservations: [], errors: [], ...final }));
         return run.scoreDispatch(d, files, SHA);
     };
