@@ -196,8 +196,8 @@ jobs:
     # rotate only that experiment's pin. Its grant, runs and spend receipts remain intact;
     # the existing grant setup still refuses to overwrite an unrelated pin.
     env:
-      CLAUDE_TEST_EXPERIMENT_ID: claude-j3b-2046
-      CLAUDE_TEST_PREVIOUS_EXPERIMENT_ID: claude-j3b-2039
+      CLAUDE_TEST_EXPERIMENT_ID: claude-j3b-2061
+      CLAUDE_TEST_PREVIOUS_EXPERIMENT_ID: claude-j3b-2046
       CLAUDE_TEST_MODEL: claude-sonnet-5-5
     steps:
       - uses: actions/checkout@v6
