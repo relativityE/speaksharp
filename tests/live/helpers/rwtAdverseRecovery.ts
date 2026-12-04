@@ -176,13 +176,20 @@ export function betweenFilesGate(read: ModelBytesRead | null, files: BetweenFile
  *  - `setup-failed`: FAILED / FAILED_VISIBLE reached from THIS attempt's ENGINE_INITIALIZING, with no READY before it. Only that
  *    order binds a failure to the attempt's setup; a bare FAILED is never read as one;
  *  - `unattributed-failure`: FAILED / FAILED_VISIBLE without this attempt's ENGINE_INITIALIZING before it;
- *  - `left-setup`: the engine became READY, or the runtime left setup without failing (IDLE / TERMINATED after it): no download;
+ *  - `left-setup`: the engine became READY, or the runtime was torn down without failing (TERMINATED after it): no download;
  *  - `in-setup`: the last state is ENGINE_INITIALIZING. Download OR engine init — only the network can tell (`betweenFilesGate`);
  *  - `pre-setup`: nothing decisive yet; `unobserved`: no log in this document (replaced document), or an index beyond the log.
+ *
+ * A trailing IDLE after this attempt's ENGINE_INITIALIZING is NOT decisive, so it reads `pre-setup`, never `left-setup`. The service
+ * publishes IDLE for DOWNLOAD_REQUIRED, DOWNLOAD_COMPLETE and its reset (`mapToRuntimeState`), so one cold attempt passes through IDLE
+ * between its engine check (the model is missing) and its download: ENGINE_INITIALIZING, IDLE, ENGINE_INITIALIZING (Elon's isolated
+ * real-worker run, below). Reading that transient as `left-setup` ended J7.c's wait for the held file before the download began
+ * (#2058 run 47230587053, e2e-shard-4: `left-setup before any next model file was held`, passed on retry). An attempt that really
+ * parks at IDLE requests no next file, so the wait still ends `not-exercised` at its bound, never PASS.
  */
 export const RECORDING_RUNTIME_STATES = ['RECORDING', 'STOPPING'] as const;
 const FAILED_RUNTIME_STATES = ['FAILED', 'FAILED_VISIBLE'];
-const LEFT_SETUP_RUNTIME_STATES = ['READY', 'IDLE', 'TERMINATED'];
+const LEFT_SETUP_RUNTIME_STATES = ['READY', 'TERMINATED'];
 export type RuntimeStateLog = { observed: boolean; states: readonly string[] };
 export type AttemptPhase = 'unobserved' | 'pre-setup' | 'in-setup' | 'left-setup' | 'recorded' | 'setup-failed' | 'unattributed-failure';
 export function attemptPhase(log: RuntimeStateLog | null, fromIndex: number): AttemptPhase {
