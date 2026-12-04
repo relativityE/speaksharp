@@ -1,3 +1,4 @@
+import { strict as assert } from 'node:assert';
 // @vitest-environment node
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -68,7 +69,7 @@ beforeAll(async () => {
     const beforeSha256 = sha256(bytes);
     await db.exec(bytes.toString('utf8'));
     const afterSha256 = sha256(readFileSync(migrationFile));
-    expect(afterSha256).toBe(beforeSha256);
+    assert.equal(afterSha256, beforeSha256, "SQL bytes remain unchanged across execution");
     consumed.push({ file: migrationFile, sha256: beforeSha256, beforeSha256, afterSha256 });
 }, 20_000);
 afterAll(async () => {
