@@ -2381,11 +2381,24 @@ export async function shareFeedbackRows(
     admin: { from: (t: string) => { select: (c: string) => { eq: (c: string, v: string) => { gte: (c: string, v: string) => Promise<{ data: Array<{ id: unknown }> | null; error: { code?: string } | null }> } } } },
     uid: string,
     tap?: AnalyticsTap,
+    /**
+     * #2050 made "No session" the dialog's default, so a report links to a take only when the person picks it. A caller
+     * whose diagnostic chain expects the report to resolve to its saved take passes that take here; the helper selects it
+     * by its exact option value (never by inference). Omitted or null keeps "No session".
+     */
+    linkSessionId?: string | null,
 ): Promise<string | null> {
     const since = new Date(Date.now() - 1_000).toISOString();
     const feedbackBefore = tap?.sent('feedback_submit').length ?? 0;
     await page.getByTestId('nav-report-issue-button').first().click();
     await expect(page.getByTestId('issue-report-dialog')).toBeVisible({ timeout: 20_000 });
+    let sessionLinked: boolean | null = null;
+    if (linkSessionId) {
+        const selector = page.getByTestId('feedback-session-select');
+        const option = selector.locator(`option[value="${linkSessionId}"]`);
+        sessionLinked = await expect(option).toHaveCount(1, { timeout: 10_000 }).then(() => true).catch(() => false);
+        if (sessionLinked) await selector.selectOption(linkSessionId);
+    }
     await page.getByTestId('feedback-type-praise').click();
     await page.getByTestId('issue-report-description').fill('RWT automated journey check from a disposable account. Please ignore.');
     await tap?.captureActionBindingSettled(page, 'share_feedback', expectedReleaseSha(), process.env.GITHUB_RUN_ID ?? '', process.env.GITHUB_RUN_ATTEMPT ?? '');
@@ -2404,7 +2417,7 @@ export async function shareFeedbackRows(
         : await readFeedbackUiState(page, { boundMs: STEP_DIAGNOSTIC_BOUND_MS, readTimeoutMs: STEP_DIAGNOSTIC_READ_MS, kindTestId: 'feedback-type-praise' });
     receipt.row('feedback', acknowledged && storedOnce ? 'PASS' : 'FAIL',
         acknowledged ? (storedOnce ? 'acknowledged and stored once' : 'acknowledged but not stored exactly once') : 'no acknowledgement shown',
-        { stored: data?.length ?? 0, ...(ui ? { errorShown: ui.errorShown, dialogOpen: ui.dialogOpen, submitEnabled: ui.submitEnabled, kindChosen: ui.kindChosen, diagnosticTimedOut: ui.timedOut } : {}) });
+        { stored: data?.length ?? 0, ...(sessionLinked === null ? {} : { sessionLinked }), ...(ui ? { errorShown: ui.errorShown, dialogOpen: ui.dialogOpen, submitEnabled: ui.submitEnabled, kindChosen: ui.kindChosen, diagnosticTimedOut: ui.timedOut } : {}) });
     const id = storedOnce ? data?.[0]?.id : null;
     return typeof id === 'string' || typeof id === 'number' ? String(id) : null;
 }
