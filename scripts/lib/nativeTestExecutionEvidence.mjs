@@ -71,6 +71,9 @@ export const SQL_CONTRACTS=Object.freeze([
   // the native database runs in the account-closure full-chain proof workflow (profile main-repeat-tip-134).
   Object.freeze({consumer:'tests/db/repeatTipPostflight.integration.test.ts',
     files:Object.freeze(['backend/supabase/migrations/20261119120000_repeat_practised_tip.sql'])}),
+  // #2055: execute the exact staged SQL in a disposable PGlite schema, including compatibility and strict refusal.
+  Object.freeze({consumer:'tests/unit/strictAppInstanceMigration.test.js',
+    files:Object.freeze(['backend/supabase/migrations/20261203180000_strict_app_instance.sql'])}),
 ]);
 export const sqlContract=file=>SQL_CONTRACTS.find(item=>item.files.includes(file));
 export const NATIVE_HELPERS=Object.freeze([
