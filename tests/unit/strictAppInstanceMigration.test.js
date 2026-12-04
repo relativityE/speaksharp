@@ -1,9 +1,13 @@
 // @vitest-environment node
-import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PGlite } from '@electric-sql/pglite';
 
-const migration = readFileSync('backend/supabase/migrations/20261203180000_strict_app_instance.sql', 'utf8');
+const migrationFile = 'backend/supabase/migrations/20261203180000_strict_app_instance.sql';
+const sqlConsumer = 'tests/unit/strictAppInstanceMigration.test.js';
+const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+const consumed = [];
 const U = '10000000-0000-4000-8000-000000000001';
 const V = '10000000-0000-4000-8000-000000000002';
 const A = '20000000-0000-4000-8000-000000000001';
@@ -60,9 +64,24 @@ beforeAll(async () => {
     `);
     await db.query('INSERT INTO auth.users VALUES ($1), ($2)', [U, V]);
     await db.query('INSERT INTO auth.sessions VALUES ($1,$4), ($2,$4), ($3,$5)', [A, B, C, U, V]);
-    await db.exec(migration);
+    const bytes = readFileSync(migrationFile);
+    const beforeSha256 = sha256(bytes);
+    await db.exec(bytes.toString('utf8'));
+    const afterSha256 = sha256(readFileSync(migrationFile));
+    expect(afterSha256).toBe(beforeSha256);
+    consumed.push({ file: migrationFile, sha256: beforeSha256, beforeSha256, afterSha256 });
 }, 20_000);
-afterAll(async () => { if (db) await db.close(); });
+afterAll(async () => {
+    if (db) await db.close();
+    const binding = JSON.parse(process.env.TEST_EFFICACY_BINDING ?? 'null');
+    if (binding?.sql) writeFileSync(binding.sql.witnessFile, JSON.stringify({
+        schemaVersion: 1,
+        phaseId: binding.phaseId,
+        bindingSha256: sha256(JSON.stringify(binding)),
+        consumer: sqlConsumer,
+        consumed,
+    }));
+});
 
 describe('strict app-instance migration, disposable in-memory schema', () => {
     it('installs default off, lets a legacy take save, and refuses to activate over its live recording', async () => {
