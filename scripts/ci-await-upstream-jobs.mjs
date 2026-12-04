@@ -233,6 +233,67 @@ export async function readAttemptJobs({ fetchImpl, apiUrl, repository, runId, ru
   return { ok: false, reason: 'too many pages' };
 }
 
+/** Listing failures that may be GitHub's side alone (a 5xx or no response), where the check-suite read is tried instead. */
+export const FALLBACK_REASON = /^(HTTP 5\d\d|request failed: .*)$/;
+/** At most one fallback read per this many ms: it costs two requests where the listing costs one. */
+export const FALLBACK_MIN_PAUSE_MS = 15_000;
+
+/**
+ * FALLBACK when the jobs listing itself errors (GitHub returned 5xx on `attempts/{n}/jobs` for whole runs on 2026-12-04,
+ * while the check-suite read kept working). Reads THIS run's own check suite and returns the same job-shaped records
+ * for evaluateUpstream, or {ok: false} (never success) on anything unexpected. Bound to this run and attempt by construction:
+ *  - the run is read by its own id, and must be this id, this head and attempt 1. A later attempt can exist only after this
+ *    attempt has completed, and this job is still running, so every check run in the suite is this attempt's. Any other
+ *    attempt is refused here (the listing stays the only source for re-runs);
+ *  - the suite is the run's own `check_suite_id`; every record must name that suite and come from the github-actions app;
+ *  - pages must agree on total_count and end exactly at it, with no duplicate ids (as the listing).
+ * The records keep their own head SHA, so evaluateUpstream's head binding still applies to each.
+ */
+export async function readSuiteJobs({ fetchImpl, apiUrl, repository, runId, runAttempt, token, headSha }) {
+  const get = async (url) => {
+    let response;
+    try {
+      response = await fetchImpl(url, { headers: { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28' } });
+    } catch (error) {
+      return { ok: false, reason: `request failed: ${error?.name ?? 'error'}` };
+    }
+    if (!response || response.status !== 200) return { ok: false, reason: `HTTP ${response?.status ?? 'none'}` };
+    try { return { ok: true, body: await response.json() }; } catch { return { ok: false, reason: 'unreadable JSON' }; }
+  };
+  if (String(runAttempt) !== '1') return { ok: false, reason: 'check-suite read is only for attempt 1' };
+  const run = await get(`${apiUrl}/repos/${repository}/actions/runs/${runId}`);
+  if (!run.ok) return { ok: false, reason: `run: ${run.reason}` };
+  const r = run.body;
+  if (!r || String(r.id) !== String(runId)) return { ok: false, reason: 'run: not this run' };
+  if (String(r.run_attempt) !== '1') return { ok: false, reason: 'run: not attempt 1' };
+  if (r.head_sha !== headSha) return { ok: false, reason: 'run: not this head' };
+  if (!Number.isInteger(r.check_suite_id)) return { ok: false, reason: 'run: no check suite' };
+  const suite = r.check_suite_id;
+  const jobs = [];
+  let total = null;
+  for (let page = 1; page <= MAX_PAGES; page += 1) {
+    const read = await get(`${apiUrl}/repos/${repository}/check-suites/${suite}/check-runs?filter=all&per_page=100&page=${page}`);
+    if (!read.ok) return { ok: false, reason: `check suite: ${read.reason}` };
+    const body = read.body;
+    if (!body || !Number.isInteger(body.total_count) || !Array.isArray(body.check_runs)) return { ok: false, reason: 'check suite: unexpected shape' };
+    if (total === null) total = body.total_count;
+    else if (total !== body.total_count) return { ok: false, reason: 'check suite: count changed between pages' };
+    for (const c of body.check_runs) {
+      if (c?.check_suite?.id !== suite) return { ok: false, reason: 'check suite: a record names another suite' };
+      if (c?.app?.slug !== 'github-actions') return { ok: false, reason: 'check suite: a record is not from github-actions' };
+      jobs.push({ id: c.id, name: c.name, status: c.status, conclusion: c.conclusion, started_at: c.started_at,
+        completed_at: c.completed_at, head_sha: c.head_sha, run_id: r.id, run_attempt: r.run_attempt });
+    }
+    if (jobs.length > total) return { ok: false, reason: 'check suite: more records than its total' };
+    if (jobs.length === total) {
+      if (new Set(jobs.map((j) => j.id)).size !== jobs.length) return { ok: false, reason: 'check suite: duplicate ids' };
+      return { ok: true, jobs };
+    }
+    if (body.check_runs.length === 0) return { ok: false, reason: 'check suite: ended before its total' };
+  }
+  return { ok: false, reason: 'check suite: too many pages' };
+}
+
 /** Poll until ready, blocked, or the deadline. Clock, sleep and fetch are injected for tests. */
 export async function awaitUpstream({
   fetchImpl = globalThis.fetch, now = () => Date.now(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
@@ -247,8 +308,15 @@ export async function awaitUpstream({
   let polls = 0, last = { state: 'wait', reasons: ['no complete listing read yet'], table: [] };
   for (;;) {
     polls += 1;
-    const read = await readAttemptJobs({ fetchImpl, apiUrl, repository, runId, runAttempt, token });
+    let read = await readAttemptJobs({ fetchImpl, apiUrl, repository, runId, runAttempt, token });
     let pause = intervalMs;
+    if (!read.ok && FALLBACK_REASON.test(read.reason)) {
+      const listing = read.reason;
+      read = await readSuiteJobs({ fetchImpl, apiUrl, repository, runId, runAttempt, token, headSha });
+      pause = Math.max(pause, FALLBACK_MIN_PAUSE_MS);
+      if (!read.ok) read = { ...read, reason: `${listing}; check-suite read: ${read.reason}` };
+      else log(`poll ${polls}: job listing ${listing}; read this run's check suite instead`);
+    }
     if (read.ok) {
       last = evaluateUpstream(read.jobs, { runId, runAttempt, headSha, smokeRequired }, policy);
       if (last.state !== 'wait') return { ...last, polls };
