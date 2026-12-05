@@ -21,10 +21,15 @@ function spy() {
     calls.createSupabase++;
     return {
       from: () => ({
-        select: () => ({
-          single: () =>
-            Promise.resolve({ data: null, error: { code: "PGRST116" } }),
-        }),
+        // As postgrest-js does, the profile read takes an abort signal (its pre-timer bound) before `.single()`.
+        select: () => {
+          const query = {
+            abortSignal: () => query,
+            single: () =>
+              Promise.resolve({ data: null, error: { code: "PGRST116" } }),
+          };
+          return query;
+        },
       }),
     } as any;
   };
