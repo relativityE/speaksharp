@@ -37,6 +37,9 @@ const AFTER_D2 = [
     // in trial (every other line identical; v2's retention pin re-pinned), and the coaching persist wrapper gains a product-access
     // check. No sessions trigger, attempt column or receipt change; the D2 save and retention oracles below run on the new v2.
     '20261205030000_take_crosses_trial_expiry_1900.sql',
+    // #2079: create_session_and_update_usage only, so Stop's at-cap create records the take's own lease (every other line
+    // identical; its retention pin re-pinned). No sessions trigger, attempt column or receipt change.
+    '20261205160000_at_cap_save_keeps_take_lease_2079.sql',
 ];
 
 /** Only what Supabase provides outside the migrations (verbatim from the trial current-chain suite). */
