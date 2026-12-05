@@ -1,0 +1,48 @@
+name: "Merge Train (read-only pilot)"
+
+# Read-only pilot of a serial merge train (PO approval 2026-12-05; scope confirmed by the PM).
+# It reports what a train WOULD do next for PRs labelled `merge-train`, and does nothing:
+# - no branch update, no merge, no label, comment or status write. The token below has no write scope.
+# - approval records are a dispatch input and HYPOTHETICAL: nothing here authenticates who approved.
+#   A label is queue metadata, never approval.
+# - Edge, workflow, migration, permissions and settings changes are always HOLD (scripts/merge-train/plan.mjs).
+# - real merges stay with scripts/pre-merge-gate.mjs, unchanged. Branch protection and required checks are unchanged.
+# Going live (branch updates and merges) needs a separate PO approval and a separate change.
+
+on:
+  workflow_dispatch:
+    inputs:
+      approvals_json:
+        description: "HYPOTHETICAL approval records (JSON array of {repository, pr, patchHash, scope:'merge'}). Not authenticated approval."
+        required: false
+        default: "[]"
+
+# Each scope is a named read in scripts/merge-train/report.mjs. Nothing else is granted.
+permissions:
+  contents: read
+  pull-requests: read
+  checks: read
+
+concurrency:
+  group: merge-train-pilot
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: merge-train-plan (read-only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # Trusted default-branch scripts only; candidate code is never executed, only its git objects are read.
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Plan the next train action (no writes)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          MERGE_TRAIN_APPROVALS_JSON: ${{ inputs.approvals_json }}
+          MERGE_TRAIN_RECEIPT_FILE: ${{ runner.temp }}/merge-train-receipt.json
+        run: node scripts/merge-train/report.mjs
