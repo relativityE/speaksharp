@@ -129,6 +129,65 @@ describe('account-wide app admission', () => {
         expect(screen.getByText(/already open on another device/)).toBeTruthy();
     });
 
+    it('renews one stale generation before concurrent heartbeat and save, without ever reopening it', async () => {
+        vi.useFakeTimers();
+        const order: string[] = [];
+        const rpc = vi.fn().mockResolvedValueOnce({ data: true, error: null }).mockRejectedValue(new Error('offline'));
+        const lease = ownAppInstance(rpc, 'A', vi.fn());
+        const send = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
+            expect(new Headers(init?.headers).get('x-speaksharp-app-instance')).toBe('A');
+            order.push(String(input).split('/').at(-1)!);
+            return new Response(null, { status: 200 });
+        });
+        try {
+            await vi.advanceTimersByTimeAsync(105_000);
+            rpc.mockImplementation(async (op, id) => {
+                expect([op, id]).toEqual(['renew_app_instance', 'A']);
+                order.push(op);
+                return { data: true, error: null };
+            });
+            const transport = appInstanceFetch('https://project.test', send);
+            await Promise.all(['heartbeat_recording_lease', 'complete_session_v2'].map(name =>
+                transport('https://project.test/rest/v1/rpc/' + name, { method: 'POST' })));
+            expect(order).toEqual(['renew_app_instance', 'heartbeat_recording_lease', 'complete_session_v2']);
+        } finally { lease.stop(); }
+    });
+
+    it('does not send a stale save if renewing the same generation is refused', async () => {
+        vi.useFakeTimers();
+        const rpc = vi.fn().mockResolvedValueOnce({ data: true, error: null }).mockRejectedValue(new Error('offline'));
+        const lease = ownAppInstance(rpc, 'A', vi.fn());
+        try {
+            await vi.advanceTimersByTimeAsync(105_000);
+            rpc.mockResolvedValue({ data: false, error: null });
+            const send = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 200 }));
+            const reply = await appInstanceFetch('https://project.test', send)(
+                'https://project.test/rest/v1/rpc/create_session_and_update_usage', { method: 'POST' });
+            expect(reply.status).toBe(503);
+            expect(send).not.toHaveBeenCalled();
+            expect(rpc.mock.lastCall).toEqual(['renew_app_instance', 'A']);
+        } finally { lease.stop(); }
+    });
+
+    it('bounds the wait for a stalled renewal and never sends the unsent save later', async () => {
+        vi.useFakeTimers();
+        const rpc = vi.fn().mockResolvedValueOnce({ data: true, error: null }).mockRejectedValue(new Error('offline'));
+        const lease = ownAppInstance(rpc, 'A', vi.fn());
+        try {
+            await vi.advanceTimersByTimeAsync(105_000);
+            let finish!: (result: { data: boolean; error: null }) => void;
+            rpc.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+            const send = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 200 }));
+            const pending = appInstanceFetch('https://project.test', send)(
+                'https://project.test/rest/v1/rpc/complete_session_v2', { method: 'POST' });
+            await vi.advanceTimersByTimeAsync(2_000);
+            expect((await pending).status).toBe(503);
+            finish({ data: true, error: null });
+            await vi.advanceTimersByTimeAsync(0);
+            expect(send).not.toHaveBeenCalled();
+        } finally { lease.stop(); }
+    });
+
     it('sends the opaque capability only to the configured project product requests', async () => {
         const rpc = vi.fn().mockResolvedValue({ data: true, error: null });
         const onStatus = vi.fn();

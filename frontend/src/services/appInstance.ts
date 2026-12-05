@@ -6,6 +6,11 @@ const HEARTBEAT_MS = 15_000;
 const LOCAL_DEADLINE_MS = 90_000;
 const HEADER = 'x-speaksharp-app-instance';
 let activeInstance: string | null = null;
+let activeClaim: { instance: string; validUntil: number; renew: () => Promise<void> } | null = null;
+const RECONNECT_BUDGET_MS = 2_000;
+const CONTINUATION_RPC = new Set([
+    'heartbeat_recording_lease', 'heartbeat_session', 'create_session_and_update_usage', 'complete_session_v2',
+]);
 
 /** Release while Auth can still authenticate the request. Timeout leaves normal expiry as fallback. */
 export async function closeActiveAppInstance(rpc: InstanceRpc): Promise<void> {
@@ -34,7 +39,28 @@ export function appInstanceFetch(projectUrl: string, send: typeof fetch = global
         if (!activeInstance) return send(input, isClose ? { ...init, keepalive: true } : init);
         const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
         headers.set(HEADER, activeInstance);
-        return send(input, { ...init, headers, ...(isClose ? { keepalive: true } : {}) });
+        const sendOriginal = () => send(input, { ...init, headers, ...(isClose ? { keepalive: true } : {}) });
+        const claim = activeClaim;
+        const continuation = rest && url.pathname.startsWith(`${base}/rest/v1/rpc/`)
+            && CONTINUATION_RPC.has(url.pathname.split('/').at(-1) ?? '');
+        if (!continuation || !claim || claim.validUntil > Date.now()) return sendOriginal();
+        // Renew only the original claim before sending an unsent write. Never replay a mutating request or borrow a new claim.
+        return (async () => {
+            let limit: ReturnType<typeof setTimeout> | undefined;
+            try {
+                await Promise.race([
+                    claim.renew(),
+                    new Promise<void>((resolve) => { limit = setTimeout(resolve, RECONNECT_BUDGET_MS); }),
+                ]);
+            } finally { clearTimeout(limit); }
+            if (activeClaim?.instance !== claim.instance || activeClaim.validUntil <= Date.now()) {
+                return new Response(JSON.stringify({
+                    code: 'app_instance_unconfirmed',
+                    message: 'Reconnect to SpeakSharp and try the save again.',
+                }), { status: 503, headers: { 'Content-Type': 'application/json' } });
+            }
+            return sendOriginal();
+        })();
     };
 }
 
@@ -46,11 +72,14 @@ export function ownAppInstance(
     let disposed = false;
     let held = false;
     let compatible = false;
-    let busy = false;
+    let inFlight: Promise<void> | undefined;
     let terminal = false;
     let deadline: ReturnType<typeof setTimeout> | undefined;
     const release = () => { void Promise.resolve().then(() => rpc('close_app_instance', instance)).catch(() => undefined); };
-    const forget = () => { if (activeInstance === instance) activeInstance = null; };
+    const forget = () => {
+        if (activeInstance === instance) activeInstance = null;
+        if (activeClaim?.instance === instance) activeClaim = null;
+    };
     const refuse = () => {
         terminal = true;
         forget();
@@ -58,9 +87,8 @@ export function ownAppInstance(
         clearTimeout(deadline);
         update('occupied');
     };
-    const attempt = async () => {
-        if (disposed || terminal || busy) return;
-        busy = true;
+    const runAttempt = async () => {
+        if (disposed || terminal) return;
         const started = Date.now();
         try {
             const { data, error } = await rpc(held ? 'renew_app_instance' : 'open_app_instance', instance);
@@ -91,15 +119,19 @@ export function ownAppInstance(
             clearTimeout(deadline);
             // Uncertainty isn't revocation. Keep the generation (so the same take can recover), but don't
             // offer entry to the idle app until renewal succeeds. The server remains the authority on writes.
-            const remaining = started + LOCAL_DEADLINE_MS - Date.now();
+            const validUntil = started + LOCAL_DEADLINE_MS;
+            activeClaim = { instance, validUntil, renew: attempt };
+            const remaining = validUntil - Date.now();
             if (remaining <= 0) { update('reconnecting'); return; }
             deadline = setTimeout(() => update('reconnecting'), remaining);
             update('active');
         } catch {
             if (!held && !compatible && !disposed && !terminal) update('unavailable');
-        } finally {
-            busy = false;
         }
+    };
+    const attempt = () => {
+        inFlight ??= runAttempt().finally(() => { inFlight = undefined; });
+        return inFlight;
     };
     const timer = setInterval(() => { void attempt(); }, HEARTBEAT_MS);
     deadline = setTimeout(() => update('unavailable'), HEARTBEAT_MS);
