@@ -23,6 +23,11 @@ on:
         type: string
         required: false
         default: ''
+      docs_age_waiver:
+        description: 'From production-release.yml emergency_docs_waiver only; a direct dispatch has no waiver'
+        type: string
+        required: false
+        default: ''
   workflow_dispatch:
     inputs:
       deploy_production:
@@ -131,6 +136,19 @@ jobs:
           else
             echo 'account_closure_only=false' >> "$GITHUB_OUTPUT"
           fi
+
+      # P8 at the shared Edge boundary (Codex review of #2066): a direct dispatch of this workflow that publishes Edge
+      # code (edge-functions, migrations-and-edge-functions, all) is held by release-docs age exactly like the gated
+      # production-release.yml route, before any production mutation. The checkout is the authorized SHA (the policy
+      # step requires github.sha == expected_head_sha). Operations that publish no Edge code resolve false and never wait.
+      # The Edge-only emergency waiver arrives only through production-release.yml; integrity errors always fail.
+      - name: Require current release docs before publishing Edge code
+        if: ${{ steps.resolve.outputs.deploy_edge_functions == 'true' }}
+        env:
+          EXPECTED_HEAD_SHA: ${{ inputs.expected_head_sha }}
+          OPERATION: ${{ inputs.operation }}
+          DOCS_AGE_WAIVER: ${{ inputs.docs_age_waiver }}
+        run: node scripts/check-docs-currency.mjs --mode=release
 
   verify-t2-database-prerequisites:
     needs: validate-edge-configuration
