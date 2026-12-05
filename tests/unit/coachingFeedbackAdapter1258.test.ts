@@ -269,7 +269,14 @@ describe('#1258 coaching → feedback adapter', () => {
                 { observed_model: 'claude-sonnet-5-5', provider: 'anthropic_claude' },
                 { observed_model: 'claude-sonnet-5-5', provider: 'anthropic_claude', fallback_mode: 'auto', fallback_moved: false, fallback_path: 'gemini' },
                 { observed_model: 'claude-sonnet-5-5', provider: 'anthropic_claude', fallback_mode: 'auto', fallback_moved: true, fallback_path: '' },
-                { observed_model: 'claude-sonnet-5-5', provider: 'anthropic_claude', fallback_mode: 'off', fallback_moved: true, fallback_path: 'gemini>claude' },
+                { observed_model: 'claude-sonnet-5-5', provider: 'anthropic_claude', fallback_mode: 'off', fallback_moved: true, fallback_path: 'selected_gemini>claude' },
+                // The Auto step must belong to the provider that served: a hop that ended on Gemini, or an override path that never reached Claude.
+                { observed_model: 'claude-sonnet-5-5', provider: 'anthropic_claude', fallback_mode: 'auto', fallback_moved: true, fallback_path: 'claude>selected_gemini' },
+                { observed_model: 'claude-sonnet-5-5', provider: 'anthropic_claude', fallback_mode: 'auto', fallback_moved: false, fallback_override: 'applied', fallback_path: 'selected_gemini' },
+                // No hop and no applied override: an override the Edge did not apply authorizes nothing.
+                { observed_model: 'claude-sonnet-5-5', provider: 'anthropic_claude', fallback_mode: 'auto', fallback_moved: false, fallback_override: 'none', fallback_path: 'claude' },
+                // Only a cache replay is exempt from the Auto step; a fresh answer claiming a cached provenance is not.
+                { observed_model: 'claude-sonnet-5-5', provider: 'anthropic_claude', source: 'unknown' },
             ]) {
                 const row = await run({ exchanges: [older(diag), newer()], linked: OLD_REQ });
                 expect(row).toEqual({ step: 'feedback diagnostic chain', verdict: 'FAIL', evidence: { reasons: 'serving_model_not_authorized' } });
@@ -277,7 +284,7 @@ describe('#1258 coaching → feedback adapter', () => {
         });
 
         it('an unapproved serving model, or a provider that does not offer it, FAILs even with a moved fallback', async () => {
-            const moved = { fallback_mode: 'auto', fallback_moved: true, fallback_path: 'gemini>claude' };
+            const moved = { fallback_mode: 'auto', fallback_moved: true, fallback_path: 'selected_gemini>claude' };
             expect(await run({ exchanges: [older({ observed_model: 'claude-opus-5-5', provider: 'anthropic_claude', ...moved }), newer()], linked: OLD_REQ }))
                 .toEqual({ step: 'feedback diagnostic chain', verdict: 'FAIL', evidence: { reasons: 'serving_model_not_approved' } });
             expect(await run({ exchanges: [older({ observed_model: 'claude-sonnet-5-5', provider: 'google_gemini', ...moved }), newer()], linked: OLD_REQ }))
@@ -286,8 +293,25 @@ describe('#1258 coaching → feedback adapter', () => {
 
         it('a legitimate Auto fallback (configured Gemini, served by approved Claude after a moved hop) keeps the configured model as the binding', async () => {
             const row = await run({ exchanges: [older({ observed_model: 'claude-sonnet-5-5', provider: 'anthropic_claude',
-                fallback_mode: 'auto', fallback_moved: true, fallback_path: 'gemini>claude' }), newer()], linked: OLD_REQ });
+                fallback_mode: 'auto', fallback_moved: true, fallback_path: 'selected_gemini>claude' }), newer()], linked: OLD_REQ });
             expect(row).toMatchObject({ verdict: 'HOLD', evidence: { reasons: 'telemetry_not_received', expectedConfiguredModel: 'gemini-4-hydrogen' } });
+        });
+
+        it('Codex P2 r4811331330: a live override the Edge applied (served straight on Claude, no hop) keeps the configured model as the binding', async () => {
+            const row = await run({ exchanges: [older({ observed_model: 'claude-sonnet-5-5', provider: 'anthropic_claude',
+                fallback_mode: 'auto', fallback_moved: false, fallback_override: 'applied', fallback_path: 'claude' }), newer()], linked: OLD_REQ });
+            expect(row).toMatchObject({ verdict: 'HOLD', evidence: { reasons: 'telemetry_not_received', expectedConfiguredModel: 'gemini-4-hydrogen' } });
+        });
+
+        it('Codex P2 r4811331332: a cache replay is served by the model its authority receipt recorded, which may differ from today\'s default', async () => {
+            const cached = { source: 'cache', provider_attempts: 0, provider_status: null, provider_duration_ms: 0 };
+            const row = await run({ exchanges: [older({ ...cached, configured_model: 'gemini-3.6-flash', observed_model: 'gemini-4-hydrogen', provider: 'google_gemini' }), newer()], linked: OLD_REQ });
+            expect(row).toMatchObject({ verdict: 'HOLD', evidence: { reasons: 'telemetry_not_received', expectedConfiguredModel: 'gemini-3.6-flash' } });
+            // The recorded model still has to be in policy and offered by the recorded provider.
+            expect(await run({ exchanges: [older({ ...cached, configured_model: 'gemini-3.6-flash', observed_model: 'gemini-2.0-flash', provider: 'google_gemini' }), newer()], linked: OLD_REQ }))
+                .toEqual({ step: 'feedback diagnostic chain', verdict: 'FAIL', evidence: { reasons: 'serving_model_not_approved' } });
+            expect(await run({ exchanges: [older({ ...cached, configured_model: 'gemini-3.6-flash', observed_model: 'gemini-4-hydrogen', provider: 'anthropic_claude' }), newer()], linked: OLD_REQ }))
+                .toEqual({ step: 'feedback diagnostic chain', verdict: 'FAIL', evidence: { reasons: 'serving_provider_mismatch' } });
         });
 
         it('servingModelPolicyReason: same model or a dated version of it is consistent; nothing reported is left to the contract', () => {

@@ -325,8 +325,12 @@ export function takeExpectation(input: {
  * reason (FAIL). An approved name alone never passes:
  *   - no serving model reported → null here (the contract HOLDs a success without one, `observed_model_missing`);
  *   - the serving model is the configured one, or a dated version of it (`<configured>-NNN`) → consistent;
- *   - any other serving model must itself be approved AND the Edge must report an Auto fallback that actually moved
- *     (`fallback_mode` auto, `fallback_moved` true, a non-empty `fallback_path`); otherwise `serving_model_not_authorized`;
+ *   - a cache replay (`source` cache) is served by the model its digest-verified authority receipt recorded when the answer
+ *     was first generated, which may differ from today's configured model; it makes no provider call and has no Auto fields,
+ *     so only that recorded model's policy and provider are checked;
+ *   - any other serving model must itself be approved AND the Edge must report the Auto step that served it: a fallback that
+ *     moved (`fallback_moved` true) or a live override it applied (`fallback_override` applied), with `fallback_mode` auto and
+ *     a `fallback_path` whose last step belongs to the serving provider; otherwise `serving_model_not_authorized`;
  *   - a serving model outside the approved policy → `serving_model_not_approved`;
  *   - a provider that does not offer the serving model → `serving_provider_mismatch`.
  */
@@ -340,10 +344,13 @@ export function servingModelPolicyReason(exchange: CoachingExchange | undefined)
         || (observed.startsWith(configured) && /^-\d{3}$/.test(observed.slice(configured.length)));
     const servingProvider = sameModel ? approvedCoachingProvider(configured) : approvedCoachingProvider(observed);
     if (servingProvider === null) return 'serving_model_not_approved';
-    if (!sameModel) {
-        const moved = d.fallback_mode === 'auto' && d.fallback_moved === true
-            && typeof d.fallback_path === 'string' && d.fallback_path.length > 0;
-        if (!moved) return 'serving_model_not_authorized';
+    if (!sameModel && d.source !== 'cache') {
+        const path = typeof d.fallback_path === 'string' && d.fallback_path.length > 0 ? d.fallback_path.split('>') : [];
+        const lastStep = path[path.length - 1];
+        const stepProvider = lastStep === 'claude' ? 'anthropic_claude'
+            : lastStep === 'selected_gemini' || lastStep === 'other_gemini' ? 'google_gemini' : null;
+        const autoStep = d.fallback_mode === 'auto' && (d.fallback_moved === true || d.fallback_override === 'applied');
+        if (!autoStep || stepProvider !== servingProvider) return 'serving_model_not_authorized';
     }
     if (typeof d.provider === 'string' && d.provider !== 'none' && d.provider !== servingProvider) return 'serving_provider_mismatch';
     return null;
