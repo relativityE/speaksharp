@@ -1,4 +1,4 @@
-import { isApprovedCoachingSelection } from './rwtCoachingEvidence';
+import { approvedCoachingProvider, isApprovedCoachingSelection } from './rwtCoachingEvidence';
 /**
  * #1258 (PM 6114590729) — adapter from the #1589 coaching diagnostics to the #1590 feedback-diagnostic contract.
  *
@@ -318,6 +318,37 @@ export function takeExpectation(input: {
     };
 }
 
+/**
+ * The model that SERVED one take, checked against the approved model policy (PO: "no LLM version should be fixed. There should
+ * be a single system of record for LLM version to use"). The configured selection comes from the Edge's own answer for the exact
+ * request; this is the serving side of that answer. Null when the serving model is consistent with policy, otherwise a closed
+ * reason (FAIL). An approved name alone never passes:
+ *   - no serving model reported → null here (the contract HOLDs a success without one, `observed_model_missing`);
+ *   - the serving model is the configured one, or a dated version of it (`<configured>-NNN`) → consistent;
+ *   - any other serving model must itself be approved AND the Edge must report an Auto fallback that actually moved
+ *     (`fallback_mode` auto, `fallback_moved` true, a non-empty `fallback_path`); otherwise `serving_model_not_authorized`;
+ *   - a serving model outside the approved policy → `serving_model_not_approved`;
+ *   - a provider that does not offer the serving model → `serving_provider_mismatch`.
+ */
+export function servingModelPolicyReason(exchange: CoachingExchange | undefined):
+    'serving_model_not_approved' | 'serving_model_not_authorized' | 'serving_provider_mismatch' | null {
+    const d = exchange?.diagnostics ?? null;
+    const configured = typeof d?.configured_model === 'string' ? d.configured_model : null;
+    const observed = typeof d?.observed_model === 'string' && d.observed_model.length > 0 ? d.observed_model : null;
+    if (!d || configured === null || observed === null) return null;
+    const sameModel = observed === configured
+        || (observed.startsWith(configured) && /^-\d{3}$/.test(observed.slice(configured.length)));
+    const servingProvider = sameModel ? approvedCoachingProvider(configured) : approvedCoachingProvider(observed);
+    if (servingProvider === null) return 'serving_model_not_approved';
+    if (!sameModel) {
+        const moved = d.fallback_mode === 'auto' && d.fallback_moved === true
+            && typeof d.fallback_path === 'string' && d.fallback_path.length > 0;
+        if (!moved) return 'serving_model_not_authorized';
+    }
+    if (typeof d.provider === 'string' && d.provider !== 'none' && d.provider !== servingProvider) return 'serving_provider_mismatch';
+    return null;
+}
+
 interface ReceiptLike {
     readonly rows: ReadonlyArray<{ step: string; verdict: string }>;
     row(step: string, verdict: 'PASS' | 'FAIL' | 'HOLD', detail: string, evidence?: Record<string, string | number | boolean | null>): void;
@@ -366,14 +397,22 @@ export async function feedbackDiagnosticChainRow(input: {
             { reasons: input.reportId ? 'no_saved_take' : 'report_not_found' });
         return;
     }
-    // In the dynamic J1.b lane, compare the received telemetry to the model
-    // reported by the Edge response for the exact browser request, not a global pin.
-    const observedSelection = terminalFor(input.exchanges, reportedSessionId)?.diagnostics?.configured_model;
+    // No global pin (PO: "no LLM version should be fixed"): unless a caller fixes the model on purpose (a Pin/Fixed check),
+    // the expected model is the approved selection the Edge reported for the exact request of the REPORTED take, and the
+    // received telemetry is later compared to that. The model that served the take must also fit the approved policy.
+    const reportedTerminal = terminalFor(input.exchanges, reportedSessionId);
+    const observedSelection = reportedTerminal?.diagnostics?.configured_model;
     const configuredModel = input.configuredModel ?? (typeof observedSelection === 'string'
         && isApprovedCoachingSelection(observedSelection) ? observedSelection : null);
     if (configuredModel === null) {
         receipt.row('feedback diagnostic chain', 'HOLD', 'the selected model for the reported take is unavailable',
             { reasons: 'configured_model_not_proven' });
+        return;
+    }
+    const servingReason = input.configuredModel === undefined ? servingModelPolicyReason(reportedTerminal) : null;
+    if (servingReason !== null) {
+        receipt.row('feedback diagnostic chain', 'FAIL', 'the model that served the reported take is outside the approved policy',
+            { reasons: servingReason });
         return;
     }
     const expected = takeExpectation({ reportId: input.reportId, reportedSessionId, currentSessionId: input.currentSessionId, exchanges: input.exchanges, configuredModel });

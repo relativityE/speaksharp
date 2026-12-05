@@ -45,7 +45,6 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { resolve as resolvePath } from 'node:path';
 import { captureConsentGate, settleFixedConsentOnPractice, type CaptureConsentGate } from './helpers/rwtPracticeConsent';
 import { currentRunBinding } from './helpers/runBinding';
-import { coachingContract } from './helpers/rwtCoachingEvidence';
 import { openProductsItem } from './helpers/productsMenu';
 import { FINALIZE_CLEANUP_MS, FINALIZE_SETTLE_MS, FinalizationSteps, OwnedCleanup, aliveReceipt, finalizeOwnedCleanup, JourneyFinalizer, armWatchdog, watchProfileFor } from './helpers/rwtWatchdog';
 import {
@@ -798,7 +797,7 @@ test.describe('RWT — Share Feedback association boundaries @live', () => {
             await feedbackDiagnosticChainRow({
                 receipt, admin: admin as never, userId: owner.uid, reportId, currentSessionId: newerId, reportedSessionId: olderId,
                 acknowledgementVisible: stored.acknowledged,
-                exchanges: generations.exchanges, observedEvents: tap.events, configuredModel: coachingContract.model, product: 'open_mic',
+                exchanges: generations.exchanges, observedEvents: tap.events, product: 'open_mic',
             });
             writeOlderTakeBindingRow(receipt, stored, olderRequests, newerRequests);
         } catch (error) {
@@ -1025,7 +1024,7 @@ test.describe('RWT — Share Feedback association boundaries @live', () => {
                 await feedbackDiagnosticChainRow({
                     receipt: legReceipt(receipt, 'J8.b'), admin: (parentOps ? parentReportReader(parentOps) : admin) as never, userId: owner.uid, reportId: storedB.id, currentSessionId: newerId,
                     reportedSessionId: olderId, acknowledgementVisible: storedB.acknowledged,
-                    exchanges: generations.exchanges, observedEvents: tap.events, configuredModel: coachingContract.model, product: 'open_mic',
+                    exchanges: generations.exchanges, observedEvents: tap.events, product: 'open_mic',
                     // Exact receipt join: the readback must find THIS stored report's trace in J8.b's received storage outcome.
                     bindFeedbackTrace: true,
                 });
