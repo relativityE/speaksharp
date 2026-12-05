@@ -1394,6 +1394,44 @@ describe('#1662 RETURNs on 2cab5b0c / 65dd8b8f — browser-stated request proven
         expect(await recordRows(w)).toEqual([expect.objectContaining({ verdict: 'PASS' })]);
     });
 
+    // J5.c rehearsal run 47447341407 (7f5c307d): CDP's Inspector.detached can reach the tracker BEFORE Playwright reports the
+    // planned close (isClosed() still false). The detach was judged a loss that the following close could not undo.
+    it('a planned close whose CDP detach arrives BEFORE Playwright reports the close still ends normally (PASS)', async () => {
+        const { b, w } = await setup();
+        b.send('L1', [saved('boot-1', b.wallMs())]);
+        expect(await w.tick()).toBeNull();
+        b.cdp.emit('Inspector.detached', { reason: 'target_closed' });
+        b.page.closed = true; b.page.emit('close');
+        expect(await recordRows(w)).toEqual([expect.objectContaining({ verdict: 'PASS' })]);
+    });
+
+    it('a detach that no close ever follows stays unproven (HOLD), even with reason target_closed', async () => {
+        const { b, w } = await setup();
+        b.send('L1', [saved('boot-1', b.wallMs())]);
+        b.cdp.emit('Inspector.detached', { reason: 'target_closed' });
+        expect(await recordRows(w)).toEqual([expect.objectContaining({ verdict: 'HOLD', evidence: expect.objectContaining({ unprovenPages: 1 }) })]);
+    });
+
+    it('detach-before-close with a browser continuation still pending stays HOLD', async () => {
+        const { b, w } = await setup();
+        let done!: (v: unknown) => void;
+        b.cdp.continuation = () => new Promise((r) => { done = r; });
+        b.send('L1', [saved('boot-1', b.wallMs())]);
+        b.cdp.emit('Inspector.detached', { reason: 'target_closed' });
+        b.page.closed = true; b.page.emit('close');
+        done({}); await flush();
+        expect(await recordRows(w)).toEqual([expect.objectContaining({ verdict: 'HOLD', evidence: expect.objectContaining({ unprovenPages: 1 }) })]);
+    });
+
+    it('a crash between a detach and the close is still a loss (HOLD)', async () => {
+        const { b, w } = await setup();
+        b.send('L1', [saved('boot-1', b.wallMs())]);
+        b.cdp.emit('Inspector.detached', { reason: 'target_closed' });
+        b.page.emit('crash');
+        b.page.closed = true; b.page.emit('close');
+        expect(await recordRows(w)).toEqual([expect.objectContaining({ verdict: 'HOLD', evidence: expect.objectContaining({ unprovenPages: 1 }) })]);
+    });
+
     it('a worker request (empty loader) or a loader with no browser start is never attributed', async () => {
         const worker = await setup();
         worker.b.send('', [step('boot-1', worker.b.wallMs())]);
