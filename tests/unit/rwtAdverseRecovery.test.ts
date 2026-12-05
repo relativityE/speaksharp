@@ -170,13 +170,13 @@ describe('rwtAdverseJourney.ts — Start-press budgets cite every press', () => 
         const lines = src.split('\n');
         const cited = new Set([...budgetComment(src).matchAll(/rwtAdverseJourney\.ts:(\d+)|, :(\d+)\)/g)].map((m) => Number(m[1] ?? m[2])));
         const presses = new Set(lines.flatMap((l, i) => (START_CLICK.test(l) ? [i + 1] : [])));
-        expect(presses.size).toBe(5);
+        expect(presses.size).toBe(6);
         for (const n of cited) expect(lines[n - 1], `line ${n}`).toMatch(START_CLICK);
         expect([...cited].sort((a, b) => a - b)).toEqual([...presses].sort((a, b) => a - b));
     });
-    it('the budgets are the designed presses: AHT-12 one (the denied press, either id; J7.a), AHT-13/14 exactly download, Retry, Start', () => {
+    it('the budgets are the designed presses: AHT-12 two (the denied press, then ONE same-page recovery press; J7.a), AHT-13/14 exactly download, Retry, Start', () => {
         const src = aj();
-        expect(src).toContain("const AHT12_START_PRESS_BUDGET: StartPressBudget = { total: 1, perControl: { 'mic-download': 1, 'mic-start': 1 } };");
+        expect(src).toContain("const AHT12_START_PRESS_BUDGET: StartPressBudget = { total: 2, perControl: { 'mic-download': 1, 'mic-start': 2 } };");
         for (const c of ['AHT13', 'AHT14']) {
             expect(src).toContain(`const ${c}_START_PRESS_BUDGET: StartPressBudget = { total: 3, perControl: { 'mic-download': 1, 'mic-retry': 1, 'mic-start': 1 } };`);
         }
@@ -1230,13 +1230,13 @@ describe('AHT-12: the stand-in labels stay truthful; J7.a runs no stand-in and r
         expect(AHT12_STAND_IN_LABEL).toMatch(/does not prove Allow → Retry on the original denied page/);
         expect(AHT12_CATALOG_CASE_OPEN).toMatch(/separate requirement this test does not meet/);
     });
-    it('J7.a writes no fresh-browser stand-in row, and records same-page recovery as UNTESTED instead', () => {
+    it('J7.a writes no fresh-browser stand-in row; it recovers on the SAME page and records whether that was exercised (PO 2026-12-05)', () => {
         expect(src).not.toContain('AHT12_STAND_IN_LABEL');
         expect(src).not.toContain('standIn: true');
-        expect(src).toContain('receipt.meta.samePageRecovery = SAME_PAGE_RECOVERY;');
+        expect(src).toContain('receipt.meta.samePageRecovery = samePageRecoveryState({ pressed: plan.press, acquisition, boundAfterPress });');
     });
-    it('the catalog still asks three Starts for AHT-12 (not silently changed); J7.a is designed for the one denied press', () => {
+    it('the catalog still asks three Starts for AHT-12 (not silently changed); J7.a is designed for the denied press plus one recovery press', () => {
         expect(findCase(catalog)?.minimumStarts).toBe(3);
-        expect(src).toContain("const AHT12_START_PRESS_BUDGET: StartPressBudget = { total: 1,");
+        expect(src).toContain("const AHT12_START_PRESS_BUDGET: StartPressBudget = { total: 2,");
     });
 });

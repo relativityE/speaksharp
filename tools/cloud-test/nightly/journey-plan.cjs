@@ -136,9 +136,9 @@ const JOURNEYS = Object.freeze([
     {
         id: 'J7', title: 'First-time setup goes wrong, then leaving', account: 'fresh-run-owned', coachingMax: 3,
         legs: [
-            leg('J7.a', 'mic denied then granted in the same deny-launched browser', {
-                context: 'deny-launched-browser', coachingRequests: 1,
-                gates: [{ kind: 'unqualified', outcome: 'HOLD', reason: 'granting the microphone inside a deny-launched browser is not yet qualified' }],
+            leg('J7.a', 'mic denied, then allowed on the same page; a take saves and reopens', {
+                context: 'same-page-site-setting', coachingRequests: 1,
+                gates: [{ kind: 'unqualified', outcome: 'HOLD', reason: 'the harness route has no J7.a same-page recovery adapter; J7.a is scored through the nightly sequence (regression-sequence.cjs, samePageRecovery EXERCISED)' }],
             }),
             leg('J7.b', 'model request fails before any byte, retry', { context: 'fresh-cold-context', coachingRequests: 1 }),
             leg('J7.c', 'connection drops after bytes arrive, retry', { context: 'fresh-cold-context', coachingRequests: 1 }),

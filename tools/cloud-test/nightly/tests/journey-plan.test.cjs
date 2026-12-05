@@ -72,7 +72,7 @@ describe('nightly plan structure (#1864 design)', () => {
     });
     it('isolates the browser conditions the design names', () => {
         expect(legById('J5.a').context).toBe('fresh-cold-context');
-        expect(legById('J7.a').context).toBe('deny-launched-browser');
+        expect(legById('J7.a').context).toBe('same-page-site-setting');
         expect(legById('J7.b').context).toBe('fresh-cold-context');
         expect(legById('J7.c').context).toBe('fresh-cold-context');
         expect(legById('J6').context).toBe('two-contexts');
