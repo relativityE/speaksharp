@@ -14,8 +14,11 @@ export function AccountAppInstance({ children }: { children: ReactNode }) {
         let lease: ReturnType<typeof ownAppInstance>;
         try {
             const client = getSupabaseClient();
-            lease = ownAppInstance(async (operation, instance) => {
-                const { data, error } = await client.rpc(operation, { p_instance_id: instance });
+            lease = ownAppInstance(async (operation, instance, signal) => {
+                const request = client.rpc(operation, { p_instance_id: instance });
+                const { data, error } = await (signal && typeof request.abortSignal === 'function'
+                    ? request.abortSignal(signal)
+                    : request);
                 return { data, error };
             }, crypto.randomUUID(), update);
         } catch {

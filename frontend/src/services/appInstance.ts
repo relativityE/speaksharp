@@ -1,6 +1,6 @@
 export type AppInstanceStatus = 'checking' | 'compatible' | 'active' | 'reconnecting' | 'occupied' | 'unavailable';
 type Operation = 'open_app_instance' | 'renew_app_instance' | 'close_app_instance';
-export type InstanceRpc = (operation: Operation, instance: string) => Promise<{ data: unknown; error: unknown }>;
+export type InstanceRpc = (operation: Operation, instance: string, signal?: AbortSignal) => Promise<{ data: unknown; error: unknown }>;
 
 const HEARTBEAT_MS = 15_000;
 const LOCAL_DEADLINE_MS = 90_000;
@@ -90,8 +90,29 @@ export function ownAppInstance(
     const runAttempt = async () => {
         if (disposed || terminal) return;
         const started = Date.now();
+        const controller = new AbortController();
+        let limit: ReturnType<typeof setTimeout> | undefined;
         try {
-            const { data, error } = await rpc(held ? 'renew_app_instance' : 'open_app_instance', instance);
+            const request = rpc(held ? 'renew_app_instance' : 'open_app_instance', instance, controller.signal);
+            // A test double or a server that already accepted the request can still finish after abort.
+            // Ignore a late answer while this same generation can retry; release only if it is retired.
+            void request.then(({ data, error }) => {
+                if (controller.signal.aborted && (disposed || terminal) && !error && data === true) release();
+            }, () => undefined);
+            const result = await Promise.race([
+                request,
+                new Promise<null>((resolve) => {
+                    limit = setTimeout(() => {
+                        resolve(null);
+                        controller.abort();
+                    }, RECONNECT_BUDGET_MS);
+                }),
+            ]);
+            if (!result) {
+                if (!held && !compatible && !disposed && !terminal) update('unavailable');
+                return;
+            }
+            const { data, error } = result;
             if (disposed || terminal) {
                 // Clean up a successful grant whose response got back after the page stopped waiting.
                 if (!error && data === true) release();
@@ -127,6 +148,8 @@ export function ownAppInstance(
             update('active');
         } catch {
             if (!held && !compatible && !disposed && !terminal) update('unavailable');
+        } finally {
+            clearTimeout(limit);
         }
     };
     const attempt = () => {

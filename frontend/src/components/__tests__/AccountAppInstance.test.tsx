@@ -166,7 +166,7 @@ describe('account-wide app admission', () => {
                 'https://project.test/rest/v1/rpc/create_session_and_update_usage', { method: 'POST' });
             expect(reply.status).toBe(503);
             expect(send).not.toHaveBeenCalled();
-            expect(rpc.mock.lastCall).toEqual(['renew_app_instance', 'A']);
+            expect(rpc.mock.lastCall?.slice(0, 2)).toEqual(['renew_app_instance', 'A']);
         } finally { lease.stop(); }
     });
 
@@ -186,6 +186,34 @@ describe('account-wide app admission', () => {
             finish({ data: true, error: null });
             await vi.advanceTimersByTimeAsync(0);
             expect(send).not.toHaveBeenCalled();
+        } finally { lease.stop(); }
+    });
+
+    it('aborts a stalled renewal and retries the same generation without accepting a late refusal', async () => {
+        vi.useFakeTimers();
+        let finishStale!: (value: { data: boolean; error: null }) => void;
+        let stalledSignal: AbortSignal | undefined;
+        const rpc = vi.fn().mockResolvedValueOnce({ data: true, error: null })
+            .mockImplementationOnce((_op, _id, signal: AbortSignal) => {
+                stalledSignal = signal;
+                return new Promise(resolve => { finishStale = resolve; });
+            })
+            .mockResolvedValue({ data: true, error: null });
+        const report = vi.fn();
+        const lease = ownAppInstance(rpc, 'A', report);
+        try {
+            await vi.advanceTimersByTimeAsync(17_000);
+            expect(stalledSignal?.aborted).toBe(true);
+            lease.refresh();
+            await vi.advanceTimersByTimeAsync(0);
+            expect(rpc.mock.calls.map(([op, id]) => [op, id])).toEqual([
+                ['open_app_instance', 'A'], ['renew_app_instance', 'A'], ['renew_app_instance', 'A'],
+            ]);
+            const calls = report.mock.calls.length;
+            finishStale({ data: false, error: null });
+            await vi.advanceTimersByTimeAsync(0);
+            expect(report.mock.calls).toHaveLength(calls);
+            expect(report.mock.lastCall).toEqual(['active']);
         } finally { lease.stop(); }
     });
 

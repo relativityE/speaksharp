@@ -397,7 +397,8 @@ export function AuthProvider({ children, initialSession = null }: AuthProviderPr
     // Set BEFORE anything is cleared: every render in the sign-out window must already know where a
     // protected route should send the now-anonymous user.
     setSignedOutByUser(true);
-    const owner = sessionStateRef.current?.user?.id;
+    const signingOutSession = sessionStateRef.current;
+    const owner = signingOutSession?.user?.id;
     // Capture the same content-free, owner-bound interruption as a page close, while the
     // recording store is still intact. Never retain another account's or ownerless draft.
     let recovery: ReturnType<typeof getRecoverableDraftForUser> = null;
@@ -408,11 +409,14 @@ export function AuthProvider({ children, initialSession = null }: AuthProviderPr
       logger.warn({ error }, '[AuthProvider] Could not preserve interrupted recording state on sign-out');
     }
 
-    // Start release with the current credentials, but do not wait to clear local identity.
-    const release = closeActiveAppInstance(async (operation, instance) => {
-      const { data, error } = await supabase.rpc(operation, { p_instance_id: instance });
+    // Pin the current bearer on this one RPC before wiping auth storage. The Supabase
+    // builder is lazy, so starting it without the explicit header can send the anon key.
+    const token = signingOutSession?.access_token;
+    const release = token ? closeActiveAppInstance(async (operation, instance) => {
+      const { data, error } = await supabase.rpc(operation, { p_instance_id: instance })
+        .setHeader('Authorization', `Bearer ${token}`);
       return { data, error };
-    });
+    }) : Promise.resolve();
     setCurrentLogin(null, null);
     sessionStateRef.current = null;
     setSessionState(null);
