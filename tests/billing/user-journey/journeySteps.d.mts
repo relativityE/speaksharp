@@ -4,7 +4,8 @@ export declare const FULL_MODE_JOURNEYS: readonly ['failed_checkout', 'portal_re
 export declare const RUNNER_JOURNEYS: readonly [...typeof BILLING_JOURNEYS, ...typeof FULL_MODE_JOURNEYS];
 export type RunnerJourney = typeof RUNNER_JOURNEYS[number];
 export declare const PAID_LOOP_JOURNEYS: readonly ['paid_value_loop'];
-export declare const LOCAL_STACK_JOURNEYS: readonly [...typeof RUNNER_JOURNEYS, ...typeof PAID_LOOP_JOURNEYS];
+export declare const PROOF_JOURNEYS: readonly ['teardown_timeout'];
+export declare const LOCAL_STACK_JOURNEYS: readonly [...typeof RUNNER_JOURNEYS, ...typeof PAID_LOOP_JOURNEYS, ...typeof PROOF_JOURNEYS];
 export type LocalStackJourney = typeof LOCAL_STACK_JOURNEYS[number];
 export declare const RUNNER_MODES: readonly ['smoke', 'full'];
 export type RunnerMode = typeof RUNNER_MODES[number];
