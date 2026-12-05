@@ -1,4 +1,4 @@
-import { test, expect, type Page } from '@playwright/test';
+import { test as base, expect, type Page } from '@playwright/test';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { randomUUID } from 'node:crypto';
 import sandboxTarget from './sandbox-target.json' with { type: 'json' };
@@ -11,6 +11,10 @@ import { paidValueLoopReceipt, assertSavedTake, assertEligibleEvaluation, savedC
 import { PROGRESS_FORMULA, LEGACY_PHRASE, type PanelObservation, type ServerAttempt, type ServerEvidence }
   from '../../live/helpers/repeatMetricWording';
 import { cleanupRunOwnedAccount } from '../../live/helpers/runOwnedCleanup';
+import { withStripeTeardown, onceOnly } from './teardownBudget';
+
+// Run 47418828925: the Stripe teardown also runs from a fixture with its own time budget, so a test timeout cannot skip it.
+const test = withStripeTeardown(base);
 import { selectBenchmarkMode, preparePrivateModelIfPrompted, startBenchmarkRecording, expectBenchmarkRecordingStarted,
   expectBenchmarkDraftActivity, stopBenchmarkRecording, waitForBenchmarkSaveCandidate, expectFinalizedTranscriptOutput }
   from '../../live/helpers/benchmark-utils';
@@ -467,6 +471,9 @@ class PaidValueLoop {
 
   // ── Cleanup: same contract as journey.billing.spec.ts ───────────────────────────────────────────────────
 
+  /** One teardown for this run, shared by the test body's `finally` and the stripeTeardown fixture: never deletes twice. */
+  readonly teardown = onceOnly(() => this.cleanup());
+
   async cleanup(): Promise<void> {
     let stripeClean = !this.clock && !this.customer;
     let stripeFailed = false;
@@ -498,16 +505,16 @@ class PaidValueLoop {
 }
 
 test('billing paid_value_loop: one paid test-mode account through coaching, linked repeat, comparison and return',
-  async ({ page }, info) => {
+  async ({ page, stripeTeardown }, info) => {
     test.setTimeout(2_400_000);
     let run: PaidValueLoop | undefined;
     let failed = false;
     let reason: string | null = null;
     let cleanupFailed = false;
-    try { run = new PaidValueLoop(page); await run.run(); }
+    try { run = new PaidValueLoop(page); stripeTeardown.own(run.teardown); await run.run(); }
     catch (error) { failed = true; reason = safeFailureReason(error); }
     finally {
-      if (run) { try { await run.cleanup(); } catch { cleanupFailed = true; } }
+      if (run) { try { await run.teardown(); } catch { cleanupFailed = true; } }
       const result = paidValueLoopReceipt(run?.steps ?? new Set());
       // Exactly the billing journeys' receipt (journey.billing.spec.ts): on the local stack it never says PASSED
       // or VERIFIED by itself; the workflow finalises it only after the checked teardown and destruction proof.
