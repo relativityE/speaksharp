@@ -1393,7 +1393,8 @@ export function runMainClosureProof() {
     mkdirSync(join(directory, 'migrations'), { recursive: true });
     // Fresh, unlinked configuration: never copy project-ref, seed, functions or
     // operator credentials from the application or an installed local stack.
-    writeFileSync(join(directory, 'config.toml'), `project_id = "${id}"\n[db]\nmajor_version = 17\n[db.seed]\nenabled = false\n`);
+    // The proof sends no mail, so the mail catcher stays off; its host port (54324) is one fewer to collide on a runner.
+    writeFileSync(join(directory, 'config.toml'), `project_id = "${id}"\n[db]\nmajor_version = 17\n[db.seed]\nenabled = false\n[inbucket]\nenabled = false\n`);
     // Supported CLI selector; fresh staging only, never an installed/project DB.
     mkdirSync(join(directory, '.temp'), { recursive: true });
     writeFileSync(join(directory, '.temp', 'postgres-version'), postgresVersion);
@@ -1416,6 +1417,11 @@ export function runMainClosureProof() {
     const imagePin = proofPostgresImage(postgresVersion);
     run('docker', ['pull', '--platform', 'linux/amd64', imagePin.repositoryDigest]);
     run('docker', ['tag', imagePin.repositoryDigest, imagePin.tag]);
+    // The stack publishes fixed loopback ports (54320-54329) inside Linux's ephemeral range (32768-60999). A loopback
+    // client socket that got one as its source port blocks the bind while it is open and for its 60 s TIME_WAIT, so
+    // "supabase start" failed with "address already in use" (run 47543618159, 127.0.0.1:54324). Reserved ports are never
+    // handed out as source ports, so the stack's own connections during start cannot take them.
+    run('sudo', ['sysctl', '-w', 'net.ipv4.ip_local_reserved_ports=54320-54329']);
     cli(['start', '--network-id', network.Id, '--exclude', 'studio,imgproxy,realtime,edge-runtime,logflare,vector,supavisor']);
     const container = JSON.parse(run('docker', ['inspect', containerName]))[0];
     assert.deepEqual(Object.keys(container.NetworkSettings.Networks), [networkName], 'database escaped the owned internal network');
