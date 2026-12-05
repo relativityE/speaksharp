@@ -123,8 +123,7 @@ describe('coaching fallback migration in the exact allowlist', () => {
     it('other targets leave the fallback as it is, except the separately staged app-instance migration', () => {
         for (const target of EXACT_MIGRATION_ALLOWLIST.filter(row => row.version !== FALLBACK)) {
             const other = resolveExactMigrationConfig({ SELECTED_TARGET_VERSION: target.version });
-            if (target.version === APP_INSTANCE) expect(other.requiredAppliedVersions).toContain(FALLBACK);
-            else expect(other.requiredAppliedVersions).not.toContain(FALLBACK);
+            expect(other.requiredAppliedVersions.includes(FALLBACK)).toBe(target.version === APP_INSTANCE);
             // Targets from the coaching chain and later exclude it explicitly; none may force it to stay pending.
             const heldPending = other.excludedMigrations.filter(row => row.version === FALLBACK).map(row => row.mustRemainPending === true);
             expect(heldPending).not.toContain(true);
