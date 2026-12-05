@@ -1682,7 +1682,7 @@ const STEP_DIAGNOSTIC_READ_MS = 3_000;
 export type StartRefusalClass = 'engine_unconfirmed' | 'lease_blocked' | 'finishing_up' | 'prior_unsaved' | 'start_error' | 'none_visible';
 const START_REFUSAL_PATTERNS: ReadonlyArray<readonly [StartRefusalClass, RegExp]> = [
     ['engine_unconfirmed', /could not confirm the last recording stopped/i],
-    ['lease_blocked', /A recording is active on .*press Start again to take over/i],
+    ['lease_blocked', /A recording is active on .+?\. Stop it there(?:, or press Start again to take over here| before trying again here)/i],
     ['finishing_up', /Finishing up your last session/i],
     // #1600 review (6133231405): the controller's refusal while a previous recording is unresolved — the likely next-Start
     // refusal in runs 38298685079 / 38304068207. Before `start_error`, whose generic "save" wording it would otherwise hit.

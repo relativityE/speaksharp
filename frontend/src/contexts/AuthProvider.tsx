@@ -1,3 +1,6 @@
+import { closeActiveAppInstance } from '@/services/appInstance';
+import { speechRuntimeController } from '@/services/SpeechRuntimeController';
+import { getRecoverableDraftForUser, saveSessionRecoveryDraft } from '@/services/sessionRecoveryDraft';
 import React, { useState, useEffect, useRef, ReactNode, useMemo, useCallback, useContext, createContext } from 'react';
 import { getSupabaseClient } from '../lib/supabaseClient';
 import { Session, User } from '@supabase/supabase-js';
@@ -56,6 +59,7 @@ export function AuthProvider({ children, initialSession = null }: AuthProviderPr
   const supabase = getSupabaseClient();
   const queryClient = useQueryClient();
   const initialCheckRef = useRef(false);
+  const signOutPendingRef = useRef(false);
   const identifiedAnalyticsUserRef = useRef<string | null>(null);
   /** The claims last handed to the buffer, so a same-account refresh can tell changed from unchanged. */
   const appliedClaimSignatureRef = useRef<string | null>(null);
@@ -238,7 +242,7 @@ export function AuthProvider({ children, initialSession = null }: AuthProviderPr
 
         if (error) {
           logger.error({ error: error.message, durationMs: duration }, '[AuthProvider] getSession fallback failed');
-        } else if (session) {
+        } else if (session && !signOutPendingRef.current) {
           logger.info({ userId: session.user.id, durationMs: duration }, '[AuthProvider] getSession fallback resolved');
           sessionStateRef.current = session;
           setSessionState(session);
@@ -273,6 +277,9 @@ export function AuthProvider({ children, initialSession = null }: AuthProviderPr
 
     const { data: { subscription } } = supabase.auth.onAuthStateChange(
       (event, newSession) => {
+        // The release/auth calls can still be in flight while the old token refresh completes.
+        // That event must not remount an authenticated app after its local data was cleared.
+        if (newSession && signOutPendingRef.current && event !== 'PASSWORD_RECOVERY') return;
         const timestamp = new Date().toISOString();
         const assignSession = (nextSession: Session | null) => {
           // #1416 — ERASE THE FEEDBACK DRAFT WHERE THE DIALOG CANNOT.
@@ -385,30 +392,47 @@ export function AuthProvider({ children, initialSession = null }: AuthProviderPr
   }, [loading, sessionState]);
 
   const signOut = useCallback(async () => {
+    if (signOutPendingRef.current) return;
+    signOutPendingRef.current = true;
     // Set BEFORE anything is cleared: every render in the sign-out window must already know where a
     // protected route should send the now-anonymous user.
     setSignedOutByUser(true);
-    // #1573 Codex P1 4223862191: sign-out INTENT ends the bound identity now — the auth epoch advances synchronously, so
-    // in-flight bound work (a session PDF) is discarded even if `supabase.auth.signOut()` is slow, fails or never emits
-    // SIGNED_OUT. Nothing below restores it.
-    setCurrentLogin(null, null);
+    const owner = sessionStateRef.current?.user?.id;
+    // Capture the same content-free, owner-bound interruption as a page close, while the
+    // recording store is still intact. Never retain another account's or ownerless draft.
+    let recovery: ReturnType<typeof getRecoverableDraftForUser> = null;
     try {
-      queryClient.clear();
-      logger.info('[AuthProvider] QueryClient cache cleared');
-      useSessionStore.getState().resetSession();
-      clearConfidencePilot();
-      logger.info('[AuthProvider] Zustand session memory purged');
-      // J7.c: everything is cleared except the unsettled recording-start records, which only their own account settles.
-      clearLocalStorageExceptUnsettledStarts();
-      window.sessionStorage.clear();
-      logger.info('[AuthProvider] Window storage cleared');
-      await supabase.auth.signOut();
-    } catch (err: unknown) {
-      logger.error({ err }, '[AuthProvider] Error during signOut');
+      if (owner) speechRuntimeController.persistActiveRecoveryDraft();
+      recovery = getRecoverableDraftForUser(owner);
+    } catch (error) {
+      logger.warn({ error }, '[AuthProvider] Could not preserve interrupted recording state on sign-out');
     }
+
+    // Start release with the current credentials, but do not wait to clear local identity.
+    const release = closeActiveAppInstance(async (operation, instance) => {
+      const { data, error } = await supabase.rpc(operation, { p_instance_id: instance });
+      return { data, error };
+    });
+    setCurrentLogin(null, null);
     sessionStateRef.current = null;
     setSessionState(null);
     setIdentityAnswered(true);
+    queryClient.clear();
+    useSessionStore.getState().resetSession();
+    clearConfidencePilot();
+    clearLocalStorageExceptUnsettledStarts();
+    if (recovery) saveSessionRecoveryDraft(recovery);
+    try { window.sessionStorage.clear(); } catch { /* storage may be unavailable */ }
+
+    try {
+      await release;
+      const { error } = await supabase.auth.signOut();
+      if (error) logger.error({ err: error }, '[AuthProvider] Error during signOut');
+    } catch (err: unknown) {
+      logger.error({ err }, '[AuthProvider] Error during signOut');
+    } finally {
+      signOutPendingRef.current = false;
+    }
   }, [supabase, queryClient]);
 
   // A session existing again (sign-in, magic-link return) ends the signed-out state.

@@ -6,6 +6,8 @@ import { AuthProvider, AuthContext } from '../AuthProvider';
 import React, { useContext } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import * as supabaseClient from '../../lib/supabaseClient';
+import { ownAppInstance } from '@/services/appInstance';
+import { getRecoverableDraftForUser, saveSessionRecoveryDraft } from '@/services/sessionRecoveryDraft';
 
 // Mock dependencies
 vi.mock('../../lib/supabaseClient', () => ({
@@ -87,6 +89,7 @@ describe('#1259 the analytics double covers the real interface', () => {
 describe('AuthProvider', () => {
     let mockSupabase: {
         auth: { getSession: Mock; onAuthStateChange: Mock; signOut: Mock };
+        rpc: Mock;
         from: Mock;
         select: Mock;
         eq: Mock;
@@ -107,6 +110,7 @@ describe('AuthProvider', () => {
                 onAuthStateChange: vi.fn().mockReturnValue({ data: { subscription: { unsubscribe: vi.fn() } } }),
                 signOut: vi.fn().mockResolvedValue({ error: null }),
             },
+            rpc: vi.fn().mockResolvedValue({ data: true, error: null }),
             from: vi.fn().mockReturnThis(),
             select: vi.fn().mockReturnThis(),
             eq: vi.fn().mockReturnThis(),
@@ -164,6 +168,41 @@ describe('AuthProvider', () => {
         screen.getByText('Sign Out').click();
 
         await waitFor(() => expect(mockSupabase.auth.signOut).toHaveBeenCalled());
+    });
+
+    it('signs out locally while the instance release is pending and retains only the owner’s content-free recovery', async () => {
+        const owner = 'user-123';
+        mockSupabase.auth.getSession.mockResolvedValue({ data: { session: { user: { id: owner } } }, error: null });
+        let settleRelease: () => void = () => undefined;
+        const release = new Promise<{ data: boolean; error: null }>((resolve) => {
+            settleRelease = () => resolve({ data: true, error: null });
+        });
+        mockSupabase.rpc.mockReturnValue(release);
+        const admitted = vi.fn();
+        const lease = ownAppInstance(async () => ({ data: true, error: null }), 'test-instance', admitted);
+        try {
+            render(<QueryClientProvider client={queryClient}><AuthProvider><TestConsumer /></AuthProvider></QueryClientProvider>);
+            await screen.findByText('Sign Out');
+            expect(admitted).toHaveBeenCalledWith('active');
+            localStorage.setItem('private-test-key', 'remove');
+            sessionStorage.setItem('private-test-key', 'remove');
+            saveSessionRecoveryDraft({ sessionId: 'test-take', userId: owner, durationSeconds: 7,
+                recoveryState: 'active_interrupted', mode: 'unknown', metrics: { totalWords: 2 } });
+            act(() => screen.getByText('Sign Out').click());
+            expect(screen.getByText('Unauthenticated')).toBeInTheDocument();
+            const clientCallback = mockSupabase.auth.onAuthStateChange.mock.calls[0]?.[0];
+            act(() => { void clientCallback('TOKEN_REFRESHED', { user: { id: owner } }); });
+            expect(screen.getByText('Unauthenticated')).toBeInTheDocument();
+            expect(localStorage.getItem('private-test-key')).toBeNull();
+            expect(sessionStorage.getItem('private-test-key')).toBeNull();
+            expect(getRecoverableDraftForUser(owner)?.sessionId).toBe('test-take');
+            expect(getRecoverableDraftForUser('other-owner')).toBeNull();
+            expect(mockSupabase.auth.signOut).not.toHaveBeenCalled();
+        } finally {
+            await act(async () => { settleRelease(); });
+            lease.stop();
+            localStorage.clear();
+        }
     });
 
     it('marks a user-initiated sign-out until a session exists again (protected routes send them to /)', async () => {

@@ -1,0 +1,152 @@
+import { act, cleanup, render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { AccountAppInstance } from '../AccountAppInstance';
+import { getSupabaseClient } from '@/lib/supabaseClient';
+import { useSessionStore } from '@/stores/useSessionStore';
+import { appInstanceFetch, ownAppInstance } from '@/services/appInstance';
+
+vi.mock('@/lib/supabaseClient', () => ({ getSupabaseClient: vi.fn() }));
+const stubClient = (rpc: ReturnType<typeof vi.fn>) => {
+    vi.mocked(getSupabaseClient).mockReturnValue({ rpc } as unknown as ReturnType<typeof getSupabaseClient>);
+};
+
+afterEach(() => { cleanup(); useSessionStore.setState({ engineSelectionLocked: false }); vi.useRealTimers(); vi.clearAllMocks(); });
+
+describe('account-wide app admission', () => {
+    it('blocks product controls until the server admits this browser, including a restored login', async () => {
+        const rpc = vi.fn().mockResolvedValueOnce({ data: false, error: null }).mockResolvedValue({ data: true, error: null });
+        stubClient(rpc);
+        const { unmount } = render(<AccountAppInstance><button type="button">Start recording</button></AccountAppInstance>);
+        expect(screen.queryByText('Start recording')).toBeNull();
+        expect(await screen.findByText(/already open on another device/)).toBeTruthy();
+        expect(screen.queryByText('Start recording')).toBeNull();
+        const original = rpc.mock.calls[0]?.[1].p_instance_id;
+        fireEvent.click(screen.getByText('Try again'));
+        expect(await screen.findByText('Start recording')).toBeTruthy();
+        expect(rpc.mock.calls[1]?.[1].p_instance_id).not.toBe(original);
+        unmount();
+        await waitFor(() => expect(rpc.mock.calls[2]?.[0]).toBe('close_app_instance'));
+    });
+
+    it('keeps the app available when the server explicitly reports compatibility, then requires admission on activation', async () => {
+        vi.useFakeTimers();
+        const rpc = vi.fn().mockResolvedValueOnce({ data: null, error: null })
+            .mockResolvedValueOnce({ data: true, error: null });
+        const report = vi.fn();
+        const lease = ownAppInstance(rpc, 'A', report);
+        try {
+            await vi.advanceTimersByTimeAsync(0);
+            expect(report.mock.lastCall).toEqual(['compatible']);
+            await vi.advanceTimersByTimeAsync(15_000);
+            expect(report.mock.lastCall).toEqual(['active']);
+            expect(rpc.mock.calls.map(([op]) => op)).toEqual(['open_app_instance', 'open_app_instance']);
+        } finally { lease.stop(); }
+    });
+
+    it('tolerates a transient interruption and never tries to acquire again from a stale heartbeat', async () => {
+        vi.useFakeTimers();
+        const rpc = vi.fn().mockResolvedValueOnce({ data: true, error: null })
+            .mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({ data: true, error: null })
+            .mockResolvedValue({ data: false, error: null });
+        const report = vi.fn();
+        const lease = ownAppInstance(rpc, 'A', report);
+        await vi.advanceTimersByTimeAsync(15_000);
+        expect(report.mock.lastCall).toEqual(['active']);
+        await vi.advanceTimersByTimeAsync(15_000);
+        expect(report.mock.lastCall).toEqual(['active']);
+        await vi.advanceTimersByTimeAsync(15_000);
+        expect(report.mock.lastCall).toEqual(['occupied']);
+        expect(rpc.mock.calls.map(([op]) => op))
+            .toEqual(['open_app_instance', 'renew_app_instance', 'renew_app_instance', 'renew_app_instance']);
+        lease.stop();
+    });
+
+    it('does not take down an explicitly compatible app during a long outage, and still honors server refusal', async () => {
+        vi.useFakeTimers();
+        const rpc = vi.fn().mockResolvedValueOnce({ data: null, error: null })
+            .mockResolvedValue({ data: null, error: { code: 'PGRST202' } });
+        const report = vi.fn();
+        const lease = ownAppInstance(rpc, 'A', report);
+        try {
+            await vi.advanceTimersByTimeAsync(105_000);
+            expect(report.mock.lastCall).toEqual(['compatible']);
+            rpc.mockResolvedValue({ data: false, error: null });
+            await vi.advanceTimersByTimeAsync(15_000);
+            expect(report.mock.lastCall).toEqual(['occupied']);
+        } finally { lease.stop(); }
+    });
+
+    it('keeps cold start closed on an unknown response but automatically recovers without a reload', async () => {
+        vi.useFakeTimers();
+        const rpc = vi.fn().mockResolvedValueOnce({ data: null, error: { code: 'PGRST202' } })
+            .mockResolvedValue({ data: true, error: null });
+        const report = vi.fn();
+        const lease = ownAppInstance(rpc, 'A', report);
+        try {
+            await vi.advanceTimersByTimeAsync(0);
+            expect(report.mock.lastCall).toEqual(['unavailable']);
+            await vi.advanceTimersByTimeAsync(15_000);
+            expect(report.mock.lastCall).toEqual(['active']);
+        } finally { lease.stop(); }
+    });
+
+    it('renews the same generation after a long enforced outage and never reacquires following refusal', async () => {
+        vi.useFakeTimers();
+        const rpc = vi.fn().mockResolvedValueOnce({ data: true, error: null })
+            .mockRejectedValue(new Error('offline'));
+        const report = vi.fn();
+        const lease = ownAppInstance(rpc, 'A', report);
+        try {
+            await vi.advanceTimersByTimeAsync(105_000);
+            expect(report.mock.lastCall).toEqual(['reconnecting']);
+            rpc.mockResolvedValue({ data: true, error: null });
+            await vi.advanceTimersByTimeAsync(15_000);
+            expect(report.mock.lastCall).toEqual(['active']);
+            rpc.mockResolvedValue({ data: false, error: null });
+            await vi.advanceTimersByTimeAsync(30_000);
+            expect(report.mock.lastCall).toEqual(['occupied']);
+            expect(rpc.mock.calls.slice(1).every(([op]) => op === 'renew_app_instance')).toBe(true);
+        } finally { lease.stop(); }
+    });
+
+    it('keeps the same mounted recording and Stop control while a lease is unconfirmed', async () => {
+        vi.useFakeTimers();
+        useSessionStore.setState({ engineSelectionLocked: true });
+        const rpc = vi.fn().mockResolvedValueOnce({ data: true, error: null })
+            .mockRejectedValue(new Error('offline'));
+        stubClient(rpc);
+        render(<AccountAppInstance><button type="button">Stop recording</button></AccountAppInstance>);
+        await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+        const stop = screen.getByRole('button', { name: 'Stop recording' });
+        await act(async () => { await vi.advanceTimersByTimeAsync(105_000); });
+        expect(screen.getByRole('status').textContent).toMatch(/Reconnecting/);
+        expect(screen.getByRole('button', { name: 'Stop recording' })).toBe(stop);
+
+        // A definitive refusal is not a disconnect. Stop exposing product controls once the server refuses renewal.
+        rpc.mockResolvedValue({ data: false, error: null });
+        await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+        expect(screen.queryByRole('button', { name: 'Stop recording' })).toBeNull();
+        expect(screen.getByText(/already open on another device/)).toBeTruthy();
+    });
+
+    it('sends the opaque capability only to the configured project product requests', async () => {
+        const rpc = vi.fn().mockResolvedValue({ data: true, error: null });
+        const onStatus = vi.fn();
+        const lease = ownAppInstance(rpc, 'A', onStatus);
+        try {
+            await waitFor(() => expect(onStatus).toHaveBeenCalledWith('active'));
+            const send = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 200 }));
+            const transport = appInstanceFetch('https://project.test', send);
+            await transport('https://project.test/rest/v1/rpc/create_session_and_update_usage', { method: 'POST' });
+            await transport('https://project.test/functions/v1/get-ai-suggestions');
+            await transport('https://project.test/auth/v1/token');
+            await transport('https://other.test/rest/v1/rpc/create_session_and_update_usage');
+            await transport('https://project.test/rest/v1/sessions');
+            expect(new Headers(send.mock.calls[0]?.[1]?.headers).get('x-speaksharp-app-instance')).toBe('A');
+            expect(new Headers(send.mock.calls[1]?.[1]?.headers).get('x-speaksharp-app-instance')).toBe('A');
+            expect(send.mock.calls[2]?.[1]).toBeUndefined();
+            expect(send.mock.calls[3]?.[1]).toBeUndefined();
+            expect(send.mock.calls[4]?.[1]).toBeUndefined();
+        } finally { lease.stop(); }
+    });
+});
