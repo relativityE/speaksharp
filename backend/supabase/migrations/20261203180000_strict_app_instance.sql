@@ -158,10 +158,15 @@ $$;
 CREATE FUNCTION public._ss_admitted_app_write()
 RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
 BEGIN
-    IF auth.role() = 'authenticated' AND public._ss_app_instance_enforced() AND NOT public._ss_app_instance_holds(
-        public._ss_app_instance_request_id(), true
-    ) THEN
-        RAISE EXCEPTION 'app_instance_not_admitted' USING ERRCODE = '42501';
+    IF auth.role() = 'authenticated' THEN
+        -- Legacy save/start RPCs may insert a recording lease directly instead of using the wrapped RPC.
+        -- Take the shared transition lock even while OFF, before deciding whether this write may proceed.
+        PERFORM pg_catalog.pg_advisory_xact_lock_shared(80341595, 2055);
+        IF public._ss_app_instance_enforced() AND NOT public._ss_app_instance_holds(
+            public._ss_app_instance_request_id(), true
+        ) THEN
+            RAISE EXCEPTION 'app_instance_not_admitted' USING ERRCODE = '42501';
+        END IF;
     END IF;
     IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
     RETURN NEW;

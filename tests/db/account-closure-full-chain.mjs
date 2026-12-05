@@ -1194,7 +1194,7 @@ const TERMINAL_EMAIL_MINIMIZATION=Object.freeze({name:'20261129233000_account_cl
   version:'20261129233000',sha256:'cf795d22b37683b089d58a78269aab532d9d534fb2775d079ed6e4934e87c2dd'});
 // #2055: recognize these exact bytes in repository inventory; no historical account profile applies it.
 const STRICT_APP_INSTANCE=Object.freeze({name:'20261203180000_strict_app_instance.sql',
-  version:'20261203180000',sha256:'1124fc9b0486dcad2ad61b66e3be524b00fc52924fa743456df26e169bf94a0c'});
+  version:'20261203180000',sha256:'df952050eb596337568fea8876516696a9286b11c1cd4148e31da6d7eabe1f55'});
 const COMMON_WITHHELD_MIGRATIONS=Object.freeze([
   PAYMENT_WALL_MIGRATION,
   ...REVIEWED_UNRELATED_MIGRATIONS,

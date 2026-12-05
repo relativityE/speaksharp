@@ -99,7 +99,7 @@ export const COACHING_CHAIN = Object.freeze([COACHING_READINESS_MIGRATION, COACH
 export const STRICT_APP_INSTANCE_MIGRATION = Object.freeze({
     version: '20261203180000',
     file: '20261203180000_strict_app_instance.sql',
-    sha256: '1124fc9b0486dcad2ad61b66e3be524b00fc52924fa743456df26e169bf94a0c',
+    sha256: 'df952050eb596337568fea8876516696a9286b11c1cd4148e31da6d7eabe1f55',
     classification: 'staged',
 });
 

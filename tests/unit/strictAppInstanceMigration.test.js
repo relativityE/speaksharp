@@ -104,6 +104,18 @@ describe('strict app-instance migration, disposable in-memory schema', () => {
         }
     });
 
+    it('takes the activation lock before an implicit legacy lease insert even with enforcement OFF', async () => {
+        await ownerSql('GRANT INSERT ON public.active_recording_lease TO authenticated');
+        await identity(U, A);
+        await db.exec('BEGIN');
+        try {
+            await db.query("INSERT INTO public.active_recording_lease VALUES ($1,$2,'recording',clock_timestamp())", [U,take]);
+            const { rows } = await db.query(`SELECT mode, granted FROM pg_locks WHERE locktype='advisory'
+                AND classid=80341595::oid AND objid=2055::oid AND pid=pg_backend_pid()`);
+            expect(rows).toEqual([{ mode: 'ShareLock', granted: true }]);
+        } finally { await db.exec('ROLLBACK'); }
+    });
+
     it('installs default off, lets a legacy take save, and refuses to activate over its live recording', async () => {
         await identity(U, A);
         expect(await call('open_app_instance', X)).toBeNull();

@@ -510,7 +510,7 @@ export const STRICT_APP_INSTANCE_CATALOG_DELTA = Object.freeze({
   "function:public._ss_app_auth_session()": "38150d2df9c52394ead54fd65c6b46c0",
   "function:public._ss_app_instance_request_id()": "ba275fcf9aa1686ada96ecd5cfdf442d",
   "function:public._ss_app_instance_holds(uuid, boolean)": "4fb8f658bc496ef0d7329801e22643bf",
-  "function:public._ss_admitted_app_write()": "f50f720060092c83c4c71004b951dc8c",
+  "function:public._ss_admitted_app_write()": "bf176d09365401bf7544197409e87d15",
   "function:public.acquire_recording_lease(uuid, text, boolean)": "eaf52dd06838468ce11ae2cdca9647e8",
   "table:public.app_instance_rollout": "a1ac8be170098a8ba0c76e21b7687706",
   "table:public.active_app_instance": "e5176669ae998dcd7ac1827a8f1c79a2",
