@@ -196,7 +196,10 @@ export default { test: { environment: 'node', include: ['cases/**/*.test.js'], p
       { cwd: dir, encoding: 'utf8', timeout: 30000 });
     expect(list.status).toBe(0);
 
-    const pass = spawnSync(process.execPath, [checker, 'discovered.json', 'coverage'], { cwd: dir, encoding: 'utf8' });
+    // The checker reads the expected shard count from UNIT_SHARDS, which CI sets for the real matrix (8). This test
+    // builds its own 4 shards, so it states that count rather than inheriting the job's.
+    const checkerEnv = { ...process.env, UNIT_SHARDS: '4' };
+    const pass = spawnSync(process.execPath, [checker, 'discovered.json', 'coverage'], { cwd: dir, encoding: 'utf8', env: checkerEnv });
     expect(pass.status).toBe(0);
     expect(pass.stdout).toContain('discovered=9 executed=9');
 
@@ -206,7 +209,7 @@ export default { test: { environment: 'node', include: ['cases/**/*.test.js'], p
     const data = JSON.parse(readFileSync(target, 'utf8'));
     const dropped = data.files.pop();
     writeFileSync(target, JSON.stringify(data));
-    const fail = spawnSync(process.execPath, [checker, 'discovered.json', 'coverage'], { cwd: dir, encoding: 'utf8' });
+    const fail = spawnSync(process.execPath, [checker, 'discovered.json', 'coverage'], { cwd: dir, encoding: 'utf8', env: checkerEnv });
     expect(fail.status).not.toBe(0);
     expect(fail.stdout).toContain(`${PARTITION_HOLD.NOT_EXECUTED}:${dropped.path}`);
   } finally {
