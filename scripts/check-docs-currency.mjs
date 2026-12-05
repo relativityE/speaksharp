@@ -1,6 +1,20 @@
-// Release-docs currency check (#1258 guard, PO 2026-11-28 "warn after 4, fail on 5th commit", option A).
+// Release-docs currency check (#1258 guard, PO 2026-11-28 "warn after 4, fail on 5th commit", option A; moved to
+// release time by the PO's 2026-12-04 adoption of P8).
 //
-// Runs ONCE in CI's `scope` job, after the `fetch-depth: 0` checkout, because it needs real history. The unit
+// Two explicit modes, and no default:
+//   --mode=pr       CI's `scope` job. Staleness only WARNS, however far behind: a stale baseline says the next
+//                   frontend or Edge release will block, but it never stops a pull request or a push to main.
+//   --mode=release  production-release.yml, before frontend or Edge publishing, on the exact authorized SHA
+//                   (EXPECTED_HEAD_SHA). 1-4 behind warn; the 5th blocks the release.
+// Emergency (Sam, 2026-12-04): an Edge-only staleness override, default off (DOCS_AGE_WAIVER, from the release
+// workflow's optional `emergency_docs_waiver` input). It must read exactly
+//   WAIVE DOCS AGE FOR edge-functions AT <the authorized SHA>: <incident reference or reason>
+// and waives ONLY the age threshold; it is recorded in the run summary. A frontend (or any other) release with a
+// waiver is refused, not silently ignored. Frontend rollback is a Vercel action and never reaches this check.
+// Integrity errors fail in BOTH modes, waiver or not: a missing or malformed baseline, a baseline that is not a commit or not an
+// ancestor, or an unresolvable origin/main is never downgraded to a warning.
+//
+// Needs real history (a `fetch-depth: 0` checkout). The unit
 // suite (tests/config/documentationContract.test.ts) keeps the content contradictions; it is re-executed by the
 // evidence harness in a history-less copy, so it must not read Git.
 //
@@ -43,8 +57,35 @@ export function recordedBaseline(markdown) {
  *   full-lane dispatch on a PR branch, or an unknown ref) is judged as the prospective squash (+1), because that is
  *   the commit it would add (review of #2000 at bddc7cbd: a PR-branch dispatch must not qualify the 5th stale commit).
  */
-export function measureCurrency({ cwd, ref }) {
+export const MODES = Object.freeze(['pr', 'release']);
+export const WAIVER_FORM = 'WAIVE DOCS AGE FOR edge-functions AT <exact SHA>: <incident reference or reason, 10-200 chars>';
+
+/**
+ * The Edge-only emergency docs-age waiver, or null when none was supplied. Throws on any waiver that is not exactly
+ * the Edge form for the exact authorized SHA with a single-line reason (no newline can reach a workflow command).
+ * @param {{ waiver?: string, operation?: string, expectedSha?: string }} input
+ */
+export function emergencyWaiver({ waiver, operation, expectedSha }) {
+  if (waiver === undefined || waiver === '') return null;
+  if (operation !== 'edge-functions') throw new Error(`the emergency docs-age waiver is for only an edge-functions release, not ${operation}`);
+  const match = /^WAIVE DOCS AGE FOR edge-functions AT ([0-9a-f]{40}): ([A-Za-z0-9 #._,:()/-]{10,200})$/.exec(waiver);
+  if (!match || match[1] !== expectedSha) throw new Error(`the emergency docs-age waiver must read exactly: ${WAIVER_FORM}`);
+  return { sha: match[1], reason: match[2] };
+}
+
+/**
+ * @param {{ cwd: string, ref?: string, mode?: 'pr' | 'release', expectedSha?: string }} input In release mode the
+ *   checkout must BE `expectedSha` (the authorized release SHA), and the distance is the commits that SHA ships past the
+ *   baseline; a release is never a prospective squash.
+ */
+export function measureCurrency({ cwd, ref, mode = 'pr', expectedSha }) {
+  if (!MODES.includes(mode)) throw new Error(`mode must be pr or release, not ${mode}`);
   const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  if (mode === 'release') {
+    if (!/^[0-9a-f]{40}$/.test(expectedSha ?? '')) throw new Error('release mode needs the exact 40-hex authorized release SHA');
+    const head = git('rev-parse', 'HEAD');
+    if (head !== expectedSha) throw new Error(`checkout ${head} is not the authorized release SHA ${expectedSha}`);
+  }
   const baseline = recordedBaseline(readFileSync(path.join(cwd, 'product_release/RELEASE_STATUS.md'), 'utf8'));
   try { git('cat-file', '-e', `${baseline}^{commit}`); }
   catch { throw new Error(`recorded baseline ${baseline} is not a commit in this repository`); }
@@ -55,31 +96,55 @@ export function measureCurrency({ cwd, ref }) {
     try { git('merge-base', '--is-ancestor', baseline, tip); }
     catch { throw new Error(`recorded baseline ${baseline} is not an ancestor of ${name}`); }
   }
-  const behind = Number(git('rev-list', '--count', `${baseline}..${mainline}`));
+  const shipped = mode === 'release' ? 'HEAD' : mainline;
+  const behind = Number(git('rev-list', '--count', `${baseline}..${shipped}`));
   if (!Number.isInteger(behind)) throw new Error('unreadable distance');
-  const prospective = ref !== 'refs/heads/main';
+  const prospective = mode === 'pr' && ref !== 'refs/heads/main';
   const distance = behind + (prospective ? 1 : 0);
   return { baseline, mainline, behind, prospective, distance, ...stalenessVerdict(distance) };
 }
 
-export function report(result) {
-  const where = result.prospective ? 'once this change lands on origin/main' : 'behind origin/main';
+/**
+ * @param {'pr' | 'release'} mode Staleness blocks only in release mode; pr mode warns ahead of the release.
+ * @param {{ sha: string, reason: string } | null} [waiver] From emergencyWaiver(); release mode only.
+ */
+export function report(result, mode, waiver = null) {
+  if (!MODES.includes(mode)) throw new Error(`mode must be pr or release, not ${mode}`);
+  if (waiver && mode !== 'release') throw new Error('the emergency docs-age waiver applies in release mode only');
+  const where = result.prospective ? 'once this change lands on origin/main'
+    : mode === 'release' ? 'behind this release SHA' : 'behind origin/main';
   const counted = `${result.distance} commit${result.distance === 1 ? '' : 's'} ${where}`;
+  if (result.verdict === 'block' && mode === 'pr') {
+    return { exitCode: 0, line: `::warning title=Stale release docs::RELEASE_STATUS/ROADMAP baseline is ${counted}, `
+      + `past ${STALE_WARNINGS_BEFORE_BLOCK} warnings. This does not block CI, but it will block the next frontend or Edge release. `
+      + 'Refresh the release docs before releasing.' };
+  }
+  if (result.verdict === 'block' && waiver) {
+    return { exitCode: 0, line: `::warning title=Stale release docs WAIVED::RELEASE_STATUS/ROADMAP baseline is ${counted}, `
+      + `past ${STALE_WARNINGS_BEFORE_BLOCK} warnings. Emergency Edge release at ${waiver.sha} proceeds under the docs-age waiver: `
+      + `${waiver.reason}. Refresh the release docs next.` };
+  }
   if (result.verdict === 'block') {
     return { exitCode: 1, line: `::error title=Stale release docs::RELEASE_STATUS/ROADMAP baseline is ${counted}, `
-      + `past ${STALE_WARNINGS_BEFORE_BLOCK} warnings. Refresh the release docs first.` };
+      + `past ${STALE_WARNINGS_BEFORE_BLOCK} warnings. Refresh the release docs before this release.` };
   }
   if (result.verdict === 'warn') {
     return { exitCode: 0, line: `::warning title=Stale release docs::RELEASE_STATUS/ROADMAP baseline is ${counted} `
-      + `(warning ${result.warnings} of ${STALE_WARNINGS_BEFORE_BLOCK}; ${result.remaining} left before this blocks CI). Refresh the release docs.` };
+      + `(warning ${result.warnings} of ${STALE_WARNINGS_BEFORE_BLOCK}; ${result.remaining} left before this blocks a frontend or Edge release). Refresh the release docs.` };
   }
   return { exitCode: 0, line: `Release docs current: baseline ${result.baseline.slice(0, 8)} is origin/main.` };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   try {
-    const result = measureCurrency({ cwd: process.cwd(), ref: process.env.GITHUB_REF });
-    const { exitCode, line } = report(result);
+    const flag = process.argv.slice(2).find((a) => a.startsWith('--mode='));
+    const mode = flag?.slice('--mode='.length);
+    if (!MODES.includes(mode)) throw new Error('--mode=pr or --mode=release is required');
+    const expectedSha = process.env.EXPECTED_HEAD_SHA;
+    const waiver = mode === 'release'
+      ? emergencyWaiver({ waiver: process.env.DOCS_AGE_WAIVER, operation: process.env.OPERATION, expectedSha }) : null;
+    const result = measureCurrency({ cwd: process.cwd(), ref: process.env.GITHUB_REF, mode, expectedSha });
+    const { exitCode, line } = report(result, mode, waiver);
     console.log(line);
     if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${line.replace(/^::\w+ title=[^:]+::/, '')}\n`);
     process.exitCode = exitCode;

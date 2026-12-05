@@ -64,12 +64,13 @@ jobs:
         with:
           fetch-depth: 0
 
-      # #1258 release-docs currency on REAL history (PO 2026-11-28 option A: 1-4 commits behind warn, the 5th
-      # blocks; a pull request counts its own prospective squash on the live base). Runs before any unchanged-tree
-      # evidence reuse below, because the docs can age without a tree change. Fail-closed: a missing baseline,
+      # #1258 release-docs currency on REAL history, PR mode (PO 2026-12-04, P8): staleness only WARNS here, however
+      # far behind, and says the next frontend or Edge release will block; the block itself is in production-release.yml.
+      # A pull request counts its own prospective squash on the live base. Runs before any unchanged-tree evidence
+      # reuse below, because the docs can age without a tree change. Integrity still fails closed: a missing baseline,
       # broken ancestry or unresolvable origin/main is an error, never a pass.
       - name: Check release-docs currency
-        run: node scripts/check-docs-currency.mjs
+        run: node scripts/check-docs-currency.mjs --mode=pr
 
       - name: Bind disposable smoke scope and quality comparison to this checkout
         id: smoke_scope
