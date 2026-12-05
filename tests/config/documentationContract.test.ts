@@ -446,7 +446,8 @@ describe('#1258 currency guard — release status and roadmap must not contradic
     const ci = fs.readFileSync(path.resolve(DOCS, '../.github/workflows/ci.yml'), 'utf8');
     const scope = ci.slice(ci.indexOf('\n  scope:\n'), ci.indexOf('\n      - name: Verify exact prior full evidence for an unchanged-tree base refresh'));
     expect(scope).toMatch(/fetch-depth: 0/);
-    expect(scope).toMatch(/run: node scripts\/check-docs-currency\.mjs\s*\n/);
+    // P8 (PO 2026-12-04): CI only warns about staleness; the block moved to production-release.yml (release mode).
+    expect(scope).toMatch(/run: node scripts\/check-docs-currency\.mjs --mode=pr\s*\n/);
     expect(scope.indexOf('fetch-depth: 0')).toBeLessThan(scope.indexOf('scripts/check-docs-currency.mjs'));
     // From `main`: the file must SAY that it cannot read the moving authorities, so a reader is
     // not misled into thinking this local guard verified GitHub or Production.
