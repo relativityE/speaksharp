@@ -64,12 +64,22 @@ const micOff = (m: MicState | null, where: string): Verdict => {
 
 /** Everything the J1D spec observed, as content-free facts. Every field is null when it was not observed. */
 export interface J1dObservations {
-    /** J1.a's known saved takes (digests), from J1.a in memory. */
+    /**
+     * The owner's saved takes (digests) established before sign-out: J1.a's captured pair first (the deep link's take is take 1),
+     * then every other listable take the owner saved in this run (j1dKnownTakes). J1 saves four takes; only two ids are captured.
+     */
     knownTakeDigests: readonly string[];
+    /** Why the owner's saved takes could not be fully established before sign-out (history-preserved is then HOLD); null when they were. */
+    knownTakesHold: string | null;
+    /** The product's own history read after the return (isOwnerHistoryRead): its take digests in the product's order, newest first. */
+    historyResponse: readonly string[] | null;
     /** The signed-in owner before sign-out, and after the return (digest of the user id the page's session names). */
     ownerBefore: string | null;
     ownerAfterReturn: string | null;
-    /** Take digests listed in history after the return, and which known takes reopened to their own detail. */
+    /**
+     * Of the history read's first RECENT_SESSIONS_SHOWN takes, the digests shown as Recent sessions rows after the return; and which
+     * known takes reopened to their own detail.
+     */
     listedAfterReturn: readonly string[] | null;
     reopened: Readonly<Record<string, boolean>> | null;
     /** The mic on the page that signed out, just after sign-out completed. */
@@ -99,15 +109,76 @@ const signedOutVerdict = (s: J1dObservations['signOut'], what: string): Verdict 
     return { status: 'PASS', detail: `${what}: logout completed and no session remained` };
 };
 
+/**
+ * Progress "Recent sessions" shows exactly the first two rows of the owner's history read (AnalyticsDashboard, #G4 §5: the retention
+ * window, not a truncation). Run 47440480848 judged J1.a's captured pair (takes 1-2) by visible rows after J1 had saved takes 3-4,
+ * so "2 known take(s) missing" was the window, not lost history: take 1's deep link rendered its own saved review in that run.
+ */
+export const RECENT_SESSIONS_SHOWN = 2;
+
+/**
+ * The owner's saved takes before sign-out, from a service-role read of the owner's own rows (id and status). Listable takes are the
+ * ones the product's history lists (`completed`, or legacy null status). The inventory must be EXACTLY the journey's designed saved
+ * takes (`expectedSaved`, J1's four): distinct, J1.a's two captured ids first and among them, nothing missing and nothing extra
+ * (Sam, #2076 at 5fcc62d2: a two-take inventory would let every later check PASS without testing takes 3-4). An unreadable read or an
+ * incomplete or ambiguous inventory is a HOLD reason; the takes are never silently narrowed.
+ */
+export function j1dKnownTakes(captured: readonly string[], rows: ReadonlyArray<{ id: string; status: string | null }> | null,
+    expectedSaved: number): { takeIds: string[]; hold: string | null } {
+    const pair = captured.filter((id) => typeof id === 'string' && id.length > 0);
+    if (pair.length !== 2 || pair[0] === pair[1]) return { takeIds: [...new Set(pair)], hold: "J1.a's captured pair is incomplete" };
+    if (rows === null) return { takeIds: pair, hold: "the owner's saved takes could not be read before sign-out" };
+    const saved = [...new Set(rows.filter((r) => r.status === 'completed' || r.status === null).map((r) => r.id))];
+    if (!pair.every((id) => saved.includes(id))) return { takeIds: pair, hold: "a captured take was not among the owner's saved takes before sign-out" };
+    if (saved.length !== expectedSaved) {
+        return { takeIds: pair, hold: `the owner had ${saved.length} saved take(s) before sign-out, not the journey's ${expectedSaved} designed saves` };
+    }
+    return { takeIds: [...pair, ...saved.filter((id) => !pair.includes(id))], hold: null };
+}
+
+/**
+ * The product's history list read (storage.ts getSessionHistory): GET sessions for this owner, listable statuses only, newest first,
+ * ranged (offset). Not the narrow continuity read (limit 1, no range), not a single-take detail read, not a write.
+ */
+export function isOwnerHistoryRead(method: string, url: string, backendOrigin: string, ownerUid: string): boolean {
+    if (method !== 'GET') return false;
+    let u: URL;
+    try { u = new URL(url); } catch { return false; }
+    const q = u.searchParams;
+    return u.origin === backendOrigin && u.pathname === '/rest/v1/sessions' && q.get('user_id') === `eq.${ownerUid}`
+        && (q.get('order') ?? '').startsWith('created_at.desc') && (q.get('or') ?? '').includes('status.eq.completed')
+        && q.get('offset') === '0';
+}
+
+/** The take ids of a history read's body, in its order; null (not observed) for anything that is not a list of rows with ids. */
+export function historyResponseIds(body: unknown): string[] | null {
+    if (!Array.isArray(body)) return null;
+    const ids = body.map((row) => (row && typeof row === 'object' ? (row as { id?: unknown }).id : undefined));
+    return ids.every((id): id is string => typeof id === 'string' && id.length > 0) ? ids : null;
+}
+
+/**
+ * Three separate checks (Sam, 5 Dec): every known take is in the owner's history read; the read's two most recent takes are the
+ * visible Recent sessions rows; every known take reopens to its own detail.
+ */
 export function historyPreservedVerdict(o: J1dObservations): Verdict {
+    if (o.knownTakesHold) return { status: 'HOLD', detail: o.knownTakesHold };
     if (o.knownTakeDigests.length === 0) return { status: 'HOLD', detail: 'no known saved takes to check' };
-    if (o.listedAfterReturn === null || o.reopened === null) return { status: 'HOLD', detail: 'the history after the return was not observed' };
-    const missing = o.knownTakeDigests.filter((t) => !o.listedAfterReturn!.includes(t));
-    if (missing.length > 0) return { status: 'FAIL', detail: `${missing.length} known take(s) missing from the history after the return` };
+    if (o.historyResponse === null) return { status: 'HOLD', detail: "the owner's history response after the return was not observed" };
+    const missing = o.knownTakeDigests.filter((t) => !o.historyResponse!.includes(t));
+    if (missing.length > 0) return { status: 'FAIL', detail: `${missing.length} known take(s) missing from the owner's history response after the return` };
+    const recent = o.historyResponse.slice(0, RECENT_SESSIONS_SHOWN);
+    if (o.listedAfterReturn === null) return { status: 'HOLD', detail: 'the Recent sessions rows after the return were not observed' };
+    const notShown = recent.filter((t) => !o.listedAfterReturn!.includes(t));
+    if (notShown.length > 0) {
+        return { status: 'FAIL', detail: `${notShown.length} of the ${recent.length} most recent take(s) not shown in Recent sessions after the return` };
+    }
+    if (o.reopened === null) return { status: 'HOLD', detail: 'the known takes were not reopened after the return' };
     const unopened = o.knownTakeDigests.filter((t) => o.reopened![t] !== true);
     if (unopened.some((t) => o.reopened![t] === false)) return { status: 'FAIL', detail: 'a known take did not reopen to its own detail' };
     if (unopened.length > 0) return { status: 'HOLD', detail: 'not every known take was reopened' };
-    return { status: 'PASS', detail: `all ${o.knownTakeDigests.length} known take(s) are listed and reopen after the return` };
+    return { status: 'PASS', detail: `all ${o.knownTakeDigests.length} known take(s) are in the owner's history, the ${recent.length} most recent `
+        + 'are shown as Recent sessions, and each reopens to its own detail after the return' };
 }
 
 export function returnOwnerPreservedVerdict(o: J1dObservations): Verdict {
