@@ -18,7 +18,7 @@ import { resolve } from 'node:path';
 const DIR = resolve(process.cwd(), 'backend', 'supabase', 'migrations');
 const SHIPPED = readdirSync(DIR).filter((f) => /^\d{8,14}_.+\.sql$/.test(f)).sort();
 const D2 = '20261119120000_repeat_practised_tip.sql';
-// Both successors are part of the shipped chain, without replacing the D2 target or its save/retention oracles.
+// Later migrations are part of the shipped chain, without replacing the D2 target or its save/retention oracles.
 const AFTER_D2 = [
     '20261119200000_deleted_account_save_journal_cleanup_1643.sql',
     '20261126005433_coaching_model_readiness.sql',
@@ -31,6 +31,7 @@ const AFTER_D2 = [
     // Claude adapter: receipt provider widened (writer body otherwise identical) + service-role pin/grant/spend tables; no sessions trigger or attempt column.
     '20261129230000_claude_provider.sql',
     '20261129233000_account_closure_terminal_email_minimization.sql',
+    '20261203180000_strict_app_instance.sql',
     // Coaching fallback: service-role-only override/ranking/month/spend tables + RPCs; no sessions trigger, attempt column or receipt change.
     '20261204120000_coaching_fallback.sql',
     // #1900 J1.e: complete_session_v2 and update_user_usage gain only an exemption from the expiry gate for the one take admitted
@@ -51,6 +52,7 @@ DO $r$ BEGIN
 END $r$;
 CREATE SCHEMA IF NOT EXISTS auth;
 CREATE TABLE auth.users (id uuid PRIMARY KEY, email text, created_at timestamptz DEFAULT now(), raw_user_meta_data jsonb DEFAULT '{}'::jsonb);
+CREATE TABLE auth.sessions (id uuid PRIMARY KEY, user_id uuid NOT NULL REFERENCES auth.users(id));
 CREATE OR REPLACE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS $f$ SELECT nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $f$;
 CREATE OR REPLACE FUNCTION auth.role() RETURNS text LANGUAGE sql STABLE AS $f$ SELECT nullif(current_setting('request.jwt.claim.role', true), '')::text $f$;
 CREATE OR REPLACE FUNCTION auth.jwt() RETURNS jsonb LANGUAGE sql STABLE AS $f$ SELECT '{}'::jsonb $f$;

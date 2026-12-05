@@ -11,7 +11,8 @@ import { join } from 'node:path';
 import { T2_VERSIONS, TAKE_CROSSES_EXPIRY_CATALOG_DELTA, t2EdgeReleaseContract, t2ReleaseContract, t2ReleaseSnapshotQuery,
   assertT2ReleaseSnapshot } from '../../scripts/lib/t2MigrationPostflight.mjs';
 import { CLAUDE_PROVIDER_MIGRATION, COACHING_FALLBACK_MIGRATION, COACHING_CHECKS_MIGRATION, COACHING_READINESS_MIGRATION,
-  FOCUS_PARTIAL_MIGRATION, REVIEW_EVIDENCE_MIGRATION, TAKE_CROSSES_EXPIRY_MIGRATION } from '../../scripts/lib/exactMigrationGate.mjs';
+  FOCUS_PARTIAL_MIGRATION, REVIEW_EVIDENCE_MIGRATION, STRICT_APP_INSTANCE_MIGRATION, TAKE_CROSSES_EXPIRY_MIGRATION }
+  from '../../scripts/lib/exactMigrationGate.mjs';
 import { assertTakeCrossesExpirySnapshot, takeCrossesExpiryContract, takeCrossesExpirySnapshotQuery }
   from '../../scripts/lib/takeCrossesExpiryMigrationPostflight.mjs';
 
@@ -49,6 +50,28 @@ it('#1900 T2: admitted only as the last ledger row on a stage-9 ledger, with or 
   const rows = (...tail) => [JSON.stringify([...STAGE9, MINE]), null, null, 'true', null, 'true', ...tail];
   expect(() => assertT2ReleaseSnapshot(plain, rows('false'))).toThrow(/T2 take-crosses-expiry catalog or ACL mismatch/);
   expect(() => assertT2ReleaseSnapshot(plain, rows())).toThrow(/incomplete/);
+});
+
+it('#1900 T2 with #2062 installed: both rows admitted in version order, each pinned and each checked by its own snapshot row', () => {
+  const instance = STRICT_APP_INSTANCE_MIGRATION.version;
+  const both = [...STAGE9, ...CHAIN, instance, MINE].sort();
+  const contract = t2EdgeReleaseContract(process.cwd(), both);
+  expect(contract.ledger).toEqual(both);
+  expect(contract.strictAppInstance).toBe(true);
+  expect(contract.takeCrossesExpiry.c1.signature.startsWith('public.complete_session_v2(')).toBe(true);
+  expect(contract.pins.slice(-2)).toEqual([{ version: instance, sha256: STRICT_APP_INSTANCE_MIGRATION.sha256 },
+    { version: MINE, sha256: TAKE_CROSSES_EXPIRY_MIGRATION.sha256 }]);
+  // On top of #2062, #1900 still moves only its own T2 catalog row.
+  const instanceOnly = t2EdgeReleaseContract(process.cwd(), both.filter(version => version !== MINE));
+  expect(Object.keys(contract.expected).filter(key => contract.expected[key] !== instanceOnly.expected[key]))
+    .toEqual(Object.keys(TAKE_CROSSES_EXPIRY_CATALOG_DELTA));
+  // #2062 does not stand in for #1900's predecessors: #1900 is still refused before the save-journal cleanup.
+  expect(() => t2ReleaseContract(process.cwd(), [...STAGE9.slice(0, -1), ...CHAIN, instance, MINE].sort())).toThrow(/T2 /);
+  // Every chain row passes; then #1900's row, then #2062's: each failure is reported as its own.
+  const ok = Array(CHAIN.length).fill('true');
+  const rows = (take, strict) => [JSON.stringify(both), null, null, 'true', null, 'true', ...ok, take, strict];
+  expect(() => assertT2ReleaseSnapshot(contract, rows('false', 'true'))).toThrow(/T2 take-crosses-expiry catalog or ACL mismatch/);
+  expect(() => assertT2ReleaseSnapshot(contract, rows('true', 'false'))).toThrow(/T2 strict app-instance rollout row missing or malformed/);
 });
 
 it('#1900 postflight: the contract is derived from the exact source and its predecessors, and refuses another target', () => {

@@ -1217,6 +1217,9 @@ export const TAKE_CROSSES_EXPIRY_MIGRATION=Object.freeze({name:'20261205030000_t
 // main-at-cap-lease-139, which stages it after #1900. A byte change must update this pin (and the exact-apply allowlist's).
 export const AT_CAP_LEASE_MIGRATION=Object.freeze({name:'20261205160000_at_cap_save_keeps_take_lease_2079.sql',
   version:'20261205160000',sha256:'0dfb17983d08c0589e3149145d271abd1dd2367032f42352553f8705973b9625'});
+// #2055: recognize these exact bytes in repository inventory; no historical account profile applies it.
+const STRICT_APP_INSTANCE=Object.freeze({name:'20261203180000_strict_app_instance.sql',
+  version:'20261203180000',sha256:'df952050eb596337568fea8876516696a9286b11c1cd4148e31da6d7eabe1f55'});
 const COMMON_WITHHELD_MIGRATIONS=Object.freeze([
   PAYMENT_WALL_MIGRATION,
   ...REVIEWED_UNRELATED_MIGRATIONS,
@@ -1261,7 +1264,7 @@ export function buildMainU1ReplayPlan(rows, profile = 'main-120') {
   assert.equal(new Set(actual.map(row => row.name)).size, actual.length, 'duplicate migration name');
   const repositoryVersioned = actual.filter(row => row.version !== null);
   assert.equal(new Set(repositoryVersioned.map(row => row.version)).size, repositoryVersioned.length, 'duplicate migration version');
-  const withheldPins=profile===RETIREMENT_PROFILE
+  const historicalWithheldPins=profile===RETIREMENT_PROFILE
     ?[MAIN_COMPLETION_BILLING_MIGRATION,START_ABANDONMENT_MIGRATION,FEEDBACK_FENCE_MIGRATION,...COMMON_WITHHELD_MIGRATIONS]
     :profile===ABANDONMENT_PROFILE?[MAIN_COMPLETION_BILLING_MIGRATION,FEEDBACK_FENCE_MIGRATION,...COMMON_WITHHELD_MIGRATIONS]
     :profile===FEEDBACK_FENCE_PROFILE?[MAIN_COMPLETION_BILLING_MIGRATION,...COMMON_WITHHELD_MIGRATIONS]
@@ -1272,6 +1275,7 @@ export function buildMainU1ReplayPlan(rows, profile = 'main-120') {
     :profile===AT_CAP_LEASE_PROFILE?[MAIN_COMPLETION_BILLING_MIGRATION,...REVIEWED_UNRELATED_MIGRATIONS,COMPLETION_QUALIFICATION_MIGRATION,TERMINAL_EMAIL_MINIMIZATION]
     :FROM_SAVE_JOURNAL.includes(profile)?[MAIN_COMPLETION_BILLING_MIGRATION,...REVIEWED_UNRELATED_MIGRATIONS,COMPLETION_QUALIFICATION_MIGRATION,TERMINAL_EMAIL_MINIMIZATION,TAKE_CROSSES_EXPIRY_MIGRATION,AT_CAP_LEASE_MIGRATION]
     :REVIEWED_WITHHELD_MIGRATIONS;
+  const withheldPins=[...historicalWithheldPins,STRICT_APP_INSTANCE];
   const withheld=actual.filter(row=>withheldPins.some(pin=>pin.name===row.name));
   for(const row of withheld) assert.equal(row.sha256,withheldPins.find(pin=>pin.name===row.name).sha256,
     'reviewed withheld migration digest changed: '+row.name);

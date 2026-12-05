@@ -11,7 +11,8 @@ import { join } from 'node:path';
 import { AT_CAP_LEASE_CATALOG_DELTA, T2_VERSIONS, t2EdgeReleaseContract, t2ReleaseContract, t2ReleaseSnapshotQuery,
   assertT2ReleaseSnapshot } from '../../scripts/lib/t2MigrationPostflight.mjs';
 import { AT_CAP_LEASE_MIGRATION, CLAUDE_PROVIDER_MIGRATION, COACHING_FALLBACK_MIGRATION, COACHING_CHECKS_MIGRATION,
-  COACHING_READINESS_MIGRATION, FOCUS_PARTIAL_MIGRATION, REVIEW_EVIDENCE_MIGRATION, TAKE_CROSSES_EXPIRY_MIGRATION }
+  COACHING_READINESS_MIGRATION, FOCUS_PARTIAL_MIGRATION, REVIEW_EVIDENCE_MIGRATION, STRICT_APP_INSTANCE_MIGRATION,
+  TAKE_CROSSES_EXPIRY_MIGRATION }
   from '../../scripts/lib/exactMigrationGate.mjs';
 import { assertAtCapLeaseSnapshot, atCapLeaseContract, atCapLeaseSnapshotQuery } from '../../scripts/lib/atCapLeaseMigrationPostflight.mjs';
 
@@ -52,6 +53,24 @@ it('#2079 T2: admitted only as the last ledger row, directly after #1900, with o
   expect(() => t2ReleaseContract(process.cwd(), [...STAGE9, MINE, TAKE])).toThrow(refused);
   expect(() => t2ReleaseContract(process.cwd(), [...STAGE9, TAKE, MINE, ...CHAIN])).toThrow(refused);
   expect(() => t2ReleaseContract(process.cwd(), [...STAGE9, ...CHAIN.slice(0, -1), TAKE, MINE, CHAIN.at(-1)])).toThrow(refused);
+});
+
+it('#2079 T2 with #2062 installed: #2062 admitted in its version place, then #1900 and #2079 last, each pinned in version order', () => {
+  const instance = STRICT_APP_INSTANCE_MIGRATION.version;
+  const all = [...STAGE9, ...CHAIN, instance, TAKE, MINE].sort();
+  const contract = t2EdgeReleaseContract(process.cwd(), all);
+  expect(contract.ledger).toEqual(all);
+  expect(contract.strictAppInstance).toBe(true);
+  expect(contract.takeCrossesExpiry).toBeDefined();
+  expect(contract.atCapLease).toBe(true);
+  expect(contract.pins.slice(-3)).toEqual([{ version: instance, sha256: STRICT_APP_INSTANCE_MIGRATION.sha256 },
+    { version: TAKE, sha256: TAKE_CROSSES_EXPIRY_MIGRATION.sha256 }, { version: MINE, sha256: AT_CAP_LEASE_MIGRATION.sha256 }]);
+  // On top of #2062 and #1900, #2079 still moves only create_session_and_update_usage.
+  const without = t2EdgeReleaseContract(process.cwd(), all.filter(version => version !== MINE));
+  expect(Object.keys(contract.expected).filter(key => contract.expected[key] !== without.expected[key]))
+    .toEqual(Object.keys(AT_CAP_LEASE_CATALOG_DELTA));
+  // #2062 does not stand in for #1900: without #1900, #2079 is refused.
+  expect(() => t2ReleaseContract(process.cwd(), all.filter(version => version !== TAKE))).toThrow(refused);
 });
 
 it('#2079 postflight: the contract is derived from the exact source and its predecessor, and refuses another target', () => {

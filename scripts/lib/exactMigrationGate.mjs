@@ -112,6 +112,13 @@ export const AT_CAP_LEASE_MIGRATION = Object.freeze({
 export const COACHING_CHAIN = Object.freeze([COACHING_READINESS_MIGRATION, COACHING_CHECKS_MIGRATION, FOCUS_PARTIAL_MIGRATION,
     REVIEW_EVIDENCE_MIGRATION, CLAUDE_PROVIDER_MIGRATION, COACHING_FALLBACK_MIGRATION]);
 
+export const STRICT_APP_INSTANCE_MIGRATION = Object.freeze({
+    version: '20261203180000',
+    file: '20261203180000_strict_app_instance.sql',
+    sha256: 'df952050eb596337568fea8876516696a9286b11c1cd4148e31da6d7eabe1f55',
+    classification: 'staged',
+});
+
 export const EXACT_MIGRATION_ALLOWLIST = Object.freeze([
     Object.freeze({
         version: '20260811143000',
@@ -437,6 +444,8 @@ export const EXACT_MIGRATION_ALLOWLIST = Object.freeze([
     TAKE_CROSSES_EXPIRY_MIGRATION,
     // #2079: directly after #1900, requiring it and, like it, the coaching chain and none of the privacy entries.
     AT_CAP_LEASE_MIGRATION,
+    // #2055/#2062: after #1900 and #2079 and independent of both (neither side requires the other; each leaves the other as it is).
+    STRICT_APP_INSTANCE_MIGRATION,
     Object.freeze({
         version: '20260812042000',
         file: '20260812042000_trial_activation_stamp_1282.sql',
@@ -498,7 +507,7 @@ function parseExcludedMigrations(env) {
 // without --include-all; the isolated workspace leaves it the ONLY pending file, and the dry-run gate proves that.
 // Retention joins them with the coaching fallback (PO 2026-12-04): once 20261204120000 is applied, 20261129233000 sorts before it.
 export const OUT_OF_ORDER_TARGETS = Object.freeze([RETIREMENT_WITHHELD_BILLING.version, ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION.version,
-    ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION.version]);
+    ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION.version, STRICT_APP_INSTANCE_MIGRATION.version]);
 
 // One exclusion per version: an allowlisted later entry and a reviewed hold can name the same migration (129 is both).
 const uniqueExclusions = rows => {
@@ -518,6 +527,7 @@ export function resolveExactMigrationConfig(env = process.env) {
         const privacyVersions = new Set([ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION.version,
             ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION.version]);
         const inPrivacyRollout = privacyVersions.has(target.version);
+        const inAppInstanceRollout = target === STRICT_APP_INSTANCE_MIGRATION;
         const chainBefore = new Set(COACHING_CHAIN.slice(0, Math.max(chainIndex, 0)).map(({ version }) => version));
         const chainVersions = new Set(COACHING_CHAIN.map(({ version }) => version));
         // The fallback is allowlisted after the privacy entries but independent of them: it neither requires them nor
@@ -544,10 +554,12 @@ export function resolveExactMigrationConfig(env = process.env) {
             requiredAppliedVersions: [
                 APPLIED_WEBHOOK_PREREQUISITE,
                 ...EXACT_MIGRATION_ALLOWLIST.slice(0, targetIndex).map(({ version }) => version)
-                    .filter(version => (!(inChain || afterChain) || version !== independentBilling.version)
+                    .filter(version => (!(inChain || afterChain || inAppInstanceRollout) || version !== independentBilling.version)
                         // Each chain member sits after (and requires) its chain predecessors, matching the T2 ledger order.
-                        && (!coachingVersions.has(version) || chainBefore.has(version) || inPrivacyRollout || afterChain)
-                        && (!privacyVersions.has(version) || inPrivacyRollout)),
+                        && (!coachingVersions.has(version) || chainBefore.has(version) || inPrivacyRollout || afterChain
+                            || (inAppInstanceRollout && chainVersions.has(version)))
+                        && (!privacyVersions.has(version) || inPrivacyRollout)
+                        && (version !== STRICT_APP_INSTANCE_MIGRATION.version || target.classification !== 'commercial-activation')),
             ],
             excludedMigrations: uniqueExclusions([
                 ...EXACT_MIGRATION_ALLOWLIST.slice(targetIndex + 1)
@@ -557,11 +569,13 @@ export function resolveExactMigrationConfig(env = process.env) {
                 ...(target.version === RETIREMENT_WITHHELD_BILLING.version ? [ABANDONMENT_WITHHELD_REFUND] : []),
                 ...(inPrivacyRollout ? [ABANDONMENT_WITHHELD_REFUND, ...(target === ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION
                     ? [{ ...ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION, mustRemainPending: true }] : [])] : []),
-                ...(inChain || afterChain ? [independentBilling, ...(independentOfPrivacy
-                    ? [ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION, ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION].map(({ version, file }) => ({ version, file }))
-                    : []), ABANDONMENT_WITHHELD_REFUND, ...(independentOfPrivacy ? [] : [COMPLETION_QUALIFICATION_WITHHELD])] : []),
+                ...((inChain || afterChain || inAppInstanceRollout) ? [independentBilling, ...((independentOfPrivacy || inAppInstanceRollout)
+                    // #2062 also leaves #1900 and #2079 as they are (allowlisted before it, not required): applied stays applied, pending stays pending.
+                    ? [ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION, ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION, ...(inAppInstanceRollout ? [TAKE_CROSSES_EXPIRY_MIGRATION, AT_CAP_LEASE_MIGRATION] : [])]
+                        .map(({ version, file }) => ({ version, file }))
+                    : []), ABANDONMENT_WITHHELD_REFUND, ...((independentOfPrivacy || inAppInstanceRollout) ? [] : [COMPLETION_QUALIFICATION_WITHHELD])] : []),
                 ...(target.classification === 'commercial-activation'
-                    ? [...COACHING_CHAIN, TAKE_CROSSES_EXPIRY_MIGRATION, AT_CAP_LEASE_MIGRATION, ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION, ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION]
+                    ? [...COACHING_CHAIN, TAKE_CROSSES_EXPIRY_MIGRATION, AT_CAP_LEASE_MIGRATION, ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION, ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION, STRICT_APP_INSTANCE_MIGRATION]
                         .map(({ version, file }) => ({ version, file })) : []),
             ]),
             allowlisted: true,
@@ -961,6 +975,7 @@ export const TARGET_POSTFLIGHT_GATES = Object.freeze([
     Object.freeze({ id: 'postflight_20261205030000', targetFile: '20261205030000_take_crosses_trial_expiry_1900' }),
     // #2079: create_session_and_update_usage exact against its source, its ACL unchanged and the retention pins (read-only).
     Object.freeze({ id: 'postflight_20261205160000', targetFile: '20261205160000_at_cap_save_keeps_take_lease_2079' }),
+    Object.freeze({ id: 'postflight_20261203180000', targetFile: '20261203180000_strict_app_instance' }),
 ]);
 
 /**

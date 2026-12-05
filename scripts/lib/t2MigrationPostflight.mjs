@@ -4,7 +4,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync, lstatSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
-import { ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION, ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION, CLAUDE_PROVIDER_MIGRATION, COACHING_CHECKS_MIGRATION, COACHING_FALLBACK_MIGRATION, COACHING_READINESS_MIGRATION, EXACT_MIGRATION_ALLOWLIST, FOCUS_PARTIAL_MIGRATION, resolveExactMigrationConfig, REVIEW_EVIDENCE_MIGRATION, TAKE_CROSSES_EXPIRY_MIGRATION, AT_CAP_LEASE_MIGRATION } from './exactMigrationGate.mjs';
+import { ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION, ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION, CLAUDE_PROVIDER_MIGRATION, COACHING_CHECKS_MIGRATION, COACHING_FALLBACK_MIGRATION, COACHING_READINESS_MIGRATION, EXACT_MIGRATION_ALLOWLIST, FOCUS_PARTIAL_MIGRATION, resolveExactMigrationConfig, REVIEW_EVIDENCE_MIGRATION, STRICT_APP_INSTANCE_MIGRATION, TAKE_CROSSES_EXPIRY_MIGRATION, AT_CAP_LEASE_MIGRATION } from './exactMigrationGate.mjs';
 import { completionSettlementContract, completionSettlementSnapshotQuery } from './completionSettlementMigrationPostflight.mjs';
 import { C1_VERSIONS, c1Contract, c1CatalogQuery, functionDefinitions } from './c1MigrationPostflight.mjs';
 import { RETIREMENT_CATALOG_DELTA } from './retirementCatalogPins.mjs';
@@ -517,6 +517,29 @@ export const AT_CAP_LEASE_CATALOG_DELTA = Object.freeze({
   "function:public.create_session_and_update_usage(jsonb, text, uuid, text, text, text)": "41e33b1f31359fb51164fd27823b4e7c",
 });
 const AT_CAP_LEASE_C1 = 'public.create_session_and_update_usage(jsonb,text,uuid,text,text,text)';
+// #2062: exact postflight fingerprints reproduced by replaying the checked-in schema on a disposable PostgreSQL catalog.
+// This includes the wrapped lease RPC, its now-private predecessor, every added RPC, the private tables and both write guards.
+export const STRICT_APP_INSTANCE_CATALOG_DELTA = Object.freeze({
+  "function:public.check_app_instance(uuid)": "e0322c57125b95e20ad9cdac01e1f3e4",
+  "function:public.renew_app_instance(uuid)": "56ae3541f183b4cd0b9bf2beef0fb9b1",
+  "function:public._ss_acquire_recording_lease_before_app_instance(uuid, text, boolean)": "97959cd2ef99da5d60ab752597c6225e",
+  "function:public.open_app_instance(uuid)": "c14b5553b6907ac26a3e6d0929eb931f",
+  "function:public.close_app_instance(uuid)": "c932916cfc69fd48fb8a8dbeb049e693",
+  "function:public.set_app_instance_enforcement(boolean)": "0016b4060fd44272f43b2f57befdf518",
+  "function:public._ss_app_instance_enforced()": "cab743ab51803fa0ec0510e30dca53df",
+  "function:public._ss_app_auth_session()": "38150d2df9c52394ead54fd65c6b46c0",
+  "function:public._ss_app_instance_request_id()": "ba275fcf9aa1686ada96ecd5cfdf442d",
+  "function:public._ss_app_instance_holds(uuid, boolean)": "4fb8f658bc496ef0d7329801e22643bf",
+  "function:public._ss_admitted_app_write()": "bf176d09365401bf7544197409e87d15",
+  "function:public.acquire_recording_lease(uuid, text, boolean)": "eaf52dd06838468ce11ae2cdca9647e8",
+  "table:public.app_instance_rollout": "a1ac8be170098a8ba0c76e21b7687706",
+  "table:public.active_app_instance": "e5176669ae998dcd7ac1827a8f1c79a2",
+  "trigger:public.sessions.ss_admitted_app_write": "689448e157f3e9fb281cebd6550e8905",
+  "trigger:public.active_recording_lease.ss_admitted_app_recording_write": "01ff3b9278c7730d961d104502d1c616"
+});
+const strictAppInstanceNames = (kind) => Object.keys(STRICT_APP_INSTANCE_CATALOG_DELTA)
+  .filter(key => key.startsWith(kind + ':public.'))
+  .map(key => kind === 'trigger' ? key.split('.').at(-1) : key.split(':public.')[1].split('(')[0]);
 
 export function t2ReleaseContract(root, installed, options = {}) {
   if (!options || typeof options !== 'object' || Array.isArray(options)
@@ -527,7 +550,16 @@ export function t2ReleaseContract(root, installed, options = {}) {
   if (!['native-replay', 'retained-production'].includes(catalogContext)) {
     throw new Error('T2 release catalog context unknown');
   }
-  const ledgerRaw = typeof installed === 'string' ? JSON.parse(installed) : installed;
+  const originalLedger = typeof installed === 'string' ? JSON.parse(installed) : installed;
+  // The history query sorts by version, not by wall-clock apply order. Admit this one exact row in its version place,
+  // then validate every earlier/later migration with the same existing contract. Reject disorder and duplicate rows.
+  const instanceVersion = STRICT_APP_INSTANCE_MIGRATION.version;
+  const strictAppInstance = Array.isArray(originalLedger) && originalLedger.includes(instanceVersion);
+  const instanceMessage = 'T2 strict app-instance migration source, predecessor or ledger mismatch';
+  if (strictAppInstance && JSON.stringify(originalLedger) !== JSON.stringify([...new Set(originalLedger)].sort())) {
+    throw new Error(instanceMessage);
+  }
+  const ledgerRaw = strictAppInstance ? originalLedger.filter(version => version !== instanceVersion) : originalLedger;
   // PO 2026-11-29 (Claude path): the review evidence table (20261129190000) follows Focus partial coverage, and the Claude
   // provider migration (20261129230000) follows it. Each is admitted only with its predecessor and its exact reviewed bytes.
   const exactSource = (migration, message) => {
@@ -643,6 +675,12 @@ export function t2ReleaseContract(root, installed, options = {}) {
     throw new Error('T2 release ledger unknown, mixed or incomplete');
   }
   const stage = ledger.length - T2_VERSIONS.length;
+  if (strictAppInstance) {
+    const required = resolveExactMigrationConfig({ SELECTED_TARGET_VERSION: instanceVersion })
+      .requiredAppliedVersions.filter(version => version >= T2_VERSIONS[0]);
+    if (stage < 9 || required.some(version => !ledgerIn.includes(version))) throw new Error(instanceMessage);
+    exactSource(STRICT_APP_INSTANCE_MIGRATION, instanceMessage);
+  }
   let takeCrossesExpiryContract = null;
   if (takeCrossesExpiry) {
     if (stage < 9) throw new Error(takeMessage);
@@ -683,23 +721,24 @@ export function t2ReleaseContract(root, installed, options = {}) {
       pins.push({ version, sha256 });
     }
   }
+  if (strictAppInstance) pins.push({ version: instanceVersion, sha256: STRICT_APP_INSTANCE_MIGRATION.sha256 });
   if (takeCrossesExpiry) pins.push({ version: TAKE_CROSSES_EXPIRY_MIGRATION.version, sha256: TAKE_CROSSES_EXPIRY_MIGRATION.sha256 });
   if (atCapLease) pins.push({ version: AT_CAP_LEASE_MIGRATION.version, sha256: AT_CAP_LEASE_MIGRATION.sha256 });
   const c1Sources = [...C1_VERSIONS.slice(0, stage), ...(stage >= 3 ? [RETIREMENT_VERSION] : []),
     ...(stage >= 4 ? [ABANDONMENT_VERSION] : []), ...(stage >= 5 ? [FEEDBACK_FENCE_VERSION] : [])].map(version => sources[version]);
   const inventory = {
-    functions: [...new Set([...T2_INVENTORY.functions,
+    functions: [...new Set([...T2_INVENTORY.functions, ...(strictAppInstance ? strictAppInstanceNames('function') : []),
       ...(completionQualification ? ['grant_account_completion_qualification_v1', 'revoke_account_completion_qualification_v1'] : []),
       ...(closureReplayRetention ? ['_account_closure_attempt_email_v1', '_drop_terminal_account_completion_coverage_v1',
         '_keep_closure_trial_binding_v1', '_minimize_terminal_account_closure_email_v1',
         'purge_expired_account_closure_replay_v1'] : []), ...c1Sources.flatMap(source =>
       functionDefinitions(source).map(fn => fn.signature.split('(')[0].slice(7)))])].sort(),
-    tables: [...new Set([...T2_INVENTORY.tables, ...c1Sources.flatMap(source =>
+    tables: [...new Set([...T2_INVENTORY.tables, ...(strictAppInstance ? strictAppInstanceNames('table') : []), ...c1Sources.flatMap(source =>
       [...source.matchAll(/CREATE TABLE public\.([a-z_0-9]+)/g)].map(match => match[1])),
       ...(stage >= 2 ? ['transcript_retention_expiry_grants'] : []),
       ...(completionQualification ? ['account_completion_qualification_grants'] : []),
       ...(closureReplayRetention ? ['trial_entitlements'] : [])])].sort(),
-    triggers: [...new Set([...T2_INVENTORY.triggers, ...c1Sources.flatMap(source =>
+    triggers: [...new Set([...T2_INVENTORY.triggers, ...(strictAppInstance ? strictAppInstanceNames('trigger') : []), ...c1Sources.flatMap(source =>
       [...source.matchAll(/CREATE TRIGGER ([a-z_0-9]+)/g)].map(match => match[1]))])].sort(),
   };
   const expected = Object.assign({}, T2_CATALOG_STATES.at(-1), ...T2_C1_RELEASE_DELTAS.slice(0, stage),
@@ -709,6 +748,7 @@ export function t2ReleaseContract(root, installed, options = {}) {
     stage >= 7 ? PRACTICE_PRIVACY_T2_CATALOG_DELTA : {}, claudeProvider ? CLAUDE_PROVIDER_CATALOG_DELTA : {},
     completionQualification ? COMPLETION_QUALIFICATION_CATALOG_DELTA : {},
     closureReplayRetention ? CLOSURE_REPLAY_RETENTION_CATALOG_DELTA : {},
+    strictAppInstance ? STRICT_APP_INSTANCE_CATALOG_DELTA : {},
     takeCrossesExpiry ? TAKE_CROSSES_EXPIRY_CATALOG_DELTA : {}, atCapLease ? AT_CAP_LEASE_CATALOG_DELTA : {});
   // The independent source-derived C1 checker also refuses future/partial
   // objects and old body/ACL/trigger shapes, even before their ledger entry.
@@ -757,7 +797,7 @@ export function t2ReleaseContract(root, installed, options = {}) {
     : stage === 3 ? 'post-128-retirement' : `post-${126 + stage}`;
   // Post-129 the settle family is no longer known-absent: it must be present and exact, with completion OFF/unbound.
   const settlement = settled ? completionSettlementContract(root, 'after', NEXT_RELEASE_SOURCE.version).expectedFunction : null;
-  return { profile, catalogContext, stage, ledger: [...ledgerRaw], pins, inventory, expected, c1, settlement, ...readiness && { readiness }, ...coachingChecks && { coachingChecks }, ...focusPartial && { focusPartial },
+  return { profile, catalogContext, stage, ledger: [...originalLedger], pins, inventory, expected, c1, settlement, ...strictAppInstance && { strictAppInstance }, ...readiness && { readiness }, ...coachingChecks && { coachingChecks }, ...focusPartial && { focusPartial },
     ...reviewEvidence && { reviewEvidence }, ...claudeProvider && { claudeProvider }, ...coachingFallback && { coachingFallback },
     ...completionQualification && { completionQualification }, ...closureReplayRetention && { closureReplayRetention },
     ...takeCrossesExpiryContract && { takeCrossesExpiry: takeCrossesExpiryContract }, ...atCapLease && { atCapLease: true },
@@ -799,7 +839,8 @@ export function assertT2ReleaseSnapshot(contract, rows) {
     ['focusPartial', 'T2 Focus Points partial coverage catalog or ACL mismatch'], ['reviewEvidence', 'T2 review evidence catalog or ACL mismatch'],
     ['claudeProvider', 'T2 Claude provider catalog or ACL mismatch'],
     ['coachingFallback', 'T2 coaching fallback catalog or ACL mismatch'],
-    ['takeCrossesExpiry', 'T2 take-crosses-expiry catalog or ACL mismatch']].filter(([key]) => contract[key]);
+    ['takeCrossesExpiry', 'T2 take-crosses-expiry catalog or ACL mismatch'],
+    ['strictAppInstance', 'T2 strict app-instance rollout row missing or malformed']].filter(([key]) => contract[key]);
   if (rows.length !== 6 + Number(Boolean(contract.settlement)) + chain.length) throw new Error('incomplete T2 release evidence');
   chain.forEach(([, message], index) => { if (rows.at(index - chain.length) !== 'true') throw new Error(message); });
   if (rows[5] !== 'true') throw new Error('T2 release known129 function family must be absent');
@@ -1004,5 +1045,6 @@ ${contract.reviewEvidence ? reviewEvidenceCatalogQuery() : ''}
 ${contract.claudeProvider ? claudeProviderCatalogQuery() : ''}
 ${contract.coachingFallback ? coachingFallbackCatalogQuery() : ''}
 ${contract.takeCrossesExpiry ? takeCrossesExpiryCatalogQuery(contract.takeCrossesExpiry) : ''}
+${contract.strictAppInstance ? "SELECT ((SELECT count(*) = 1 AND bool_and(singleton AND enforced IS NOT NULL) FROM public.app_instance_rollout) IS TRUE)::text;" : ''}
 COMMIT;`;
 }
