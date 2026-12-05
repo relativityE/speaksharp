@@ -397,6 +397,7 @@ function mockSupabase(options: MockOptions = {}) {
       },
     },
     rpc: (name: string, args?: Record<string, unknown>) => {
+      if (name === 'check_app_instance') return Promise.resolve({ data: true, error: null });
       if (name === 'begin_account_coaching_v1') {
         state.admissionArgs = args ?? null;
         state.admissionCalls.push({ ...(args ?? {}) });
@@ -578,7 +579,7 @@ function mockSupabase(options: MockOptions = {}) {
 function request(body: Record<string, unknown> = { sessionId: 'session-a' }, signal?: AbortSignal) {
   return new Request('http://localhost/get-ai-suggestions', {
     method: 'POST',
-    headers: { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' },
+    headers: { 'x-speaksharp-app-instance': '11111111-1111-4111-8111-111111111111', Authorization: 'Bearer test-token', 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
     signal,
   });
@@ -3163,6 +3164,7 @@ Deno.test('LLM evaluator parity: the handler sends exactly the evaluator prompt 
   function account() {
     const counts = { quota: 0, persisted: [] as unknown[], providerCalls: 0 };
     const rpcAnswer = (name: string, args?: Record<string, unknown>) => {
+      if (name === 'check_app_instance') return Promise.resolve({ data: true, error: null });
       if (name === 'check_usage_limit') return Promise.resolve({ data: { can_start: true, is_pro: true }, error: null });
       if (name === 'begin_account_coaching_v1') return Promise.resolve({ data: { admitted: true, operationId: args?.p_operation_id }, error: null });
       if (name === 'finish_account_coaching_failure_v1' || name === 'finish_account_coaching_local_v1') return Promise.resolve({ data: true, error: null });
@@ -3270,7 +3272,7 @@ Deno.test('LLM evaluator parity: the handler sends exactly the evaluator prompt 
     try {
       res = await handler(new Request('http://localhost/get-ai-suggestions', {
         method: 'POST',
-        headers: { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' },
+        headers: { 'x-speaksharp-app-instance': '11111111-1111-4111-8111-111111111111', Authorization: 'Bearer test-token', 'Content-Type': 'application/json' },
         body: JSON.stringify({ sessionId: TAKE, product: 'open_mic', client_attempt: clientAttempt, accepted_coaching_versions: ['gemini_coaching_v1', 'gemini_coaching_focus_v1'] }),
       }), acct.create);
     } finally {
@@ -3716,6 +3718,7 @@ Deno.test('PR 2 review evidence: an authorized synthetic run records the model\'
         : store === 'throw' ? Promise.reject(new Error('network')) : Promise.resolve(v) });
       return { ...c,
         rpc: (name: string, args?: Record<string, unknown>) => {
+      if (name === 'check_app_instance') return Promise.resolve({ data: true, error: null });
           if (name === 'purge_expired_coaching_review_evidence_v1') { calls.push('purge'); return settle({ error: null }); }
           if (persistFails && name === 'persist_account_coaching_with_consent_v1') { calls.push('persist'); return Promise.resolve({ data: null, error: { code: '08006' } }); }
           if (name === 'persist_account_coaching_with_consent_v1') calls.push('persist');
@@ -3859,6 +3862,7 @@ Deno.test('PO 2026-11-29 Claude: pin beats automatic selection, every attempt is
     const service = () => {
       const c = mock.create();
       return { ...c, rpc: (name: string, args?: Record<string, unknown>) => {
+      if (name === 'check_app_instance') return Promise.resolve({ data: true, error: null });
         if (name === 'reserve_provider_spend_v1') {
           order.push('reserve'); reserves.push(args ?? {});
           const next = reserveScript.length > 0 ? reserveScript.shift()! : { data: { reserved: true }, error: null };
@@ -4642,7 +4646,8 @@ Deno.test('PO 2026-12-04 pre-timer bounds: a table read keeps postgrest-js\'s re
     const flakyFetch: typeof fetch = async (_input, init) => {
       attempts++;
       // As fetch does: a request whose signal has already fired fails with the signal's reason.
-      if (init?.signal?.aborted) throw init.signal.reason;
+      const signal = (init as { signal?: AbortSignal } | undefined)?.signal;
+      if (signal?.aborted) throw signal.reason;
       if (attempts === 1) {
         await new Promise((resolve) => setTimeout(resolve, 50));
         return new Response(JSON.stringify({ message: 'schema cache is reloading' }), { status: 503 });

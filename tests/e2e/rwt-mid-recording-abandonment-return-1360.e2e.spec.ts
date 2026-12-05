@@ -10,7 +10,7 @@ import { test, expect } from './fixtures';
 import { mockLiveTranscript, navigateToRoute, programmaticLoginWithRoutes, startRecording, waitForModelReady } from './helpers';
 
 const LEASE_KEY = '__e2e_shared_lease_1476';
-const BLOCKED = /A recording is active on .+\. Stop it there, or press Start again to take over here/;
+const BLOCKED = /A recording is active on .+\. Stop it there before trying again here/;
 const TRANSCRIPT = 'This later take belongs to the returning Open Mic session.';
 
 type Lease = { lease_id: string; heartbeat_at: number; started_at: string };
@@ -205,8 +205,9 @@ for (const checkpoint of ['held before first periodic success', 'after one succe
             await expect(returned.getByText(BLOCKED)).toBeVisible({ timeout: 15_000 });
             expect((await engine(returned)).controllerState).not.toBe('RECORDING');
             expect((await engine(returned)).micHeld).toBe(false);
-            // The UI's next explicit Start is a deliberate takeover, so keep this negative control to one blocked
-            // action and observe that the refusal persists while the original lease is still fresh.
+            // A repeated press is still refused while the original lease is fresh; it never arms takeover.
+            await returned.getByTestId('mic-start').click();
+            await expect(returned.getByText(BLOCKED)).toBeVisible();
             for (let observation = 0; observation < 5; observation += 1) {
                 await returned.waitForTimeout(200);
                 expect((await engine(returned)).controllerState).not.toBe('RECORDING');
