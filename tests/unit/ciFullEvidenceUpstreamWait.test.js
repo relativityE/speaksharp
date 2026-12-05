@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import yaml from 'js-yaml';
 import { describe, it, expect } from 'vitest';
 import {
-  UPSTREAM_POLICY, E2E_SHARDS, UNIT_SHARDS, evaluateUpstream, readAttemptJobs, awaitUpstream,
+  UPSTREAM_POLICY, E2E_SHARDS, UNIT_SHARDS, upstreamPolicy, evaluateUpstream as evaluateWith, readAttemptJobs, awaitUpstream,
 } from '../../scripts/ci-await-upstream-jobs.mjs';
 
 const workflow = yaml.load(readFileSync('.github/workflows/ci.yml', 'utf8'));
@@ -92,6 +92,11 @@ const fixture = {"_source":"GitHub Actions attempts/{attempt}/jobs listings for 
   ]}
 ]};
 const [green, failedAttempt, rerunAttempt] = fixture.runs;
+// The recorded runs predate the 8-shard unit matrix: they replay against the policy their own matrix had (4 unit and
+// 4 e2e shards), built by the same function as production. The production policy itself is held to ci.yml below, and
+// a recorded 4-shard listing must never qualify under it.
+const RECORDED_POLICY = upstreamPolicy({ unitShards: [1, 2, 3, 4], e2eShards: [1, 2, 3, 4] });
+const evaluateUpstream = (jobs, bind) => evaluateWith(jobs, bind, RECORDED_POLICY);
 const bindOf = (run, extra = {}) => ({ runId: run.runId, runAttempt: run.runAttempt, headSha: run.headSha, smokeRequired: 'false', ...extra });
 const set = (jobs, name, patch) => jobs.map((j) => (j.name === name ? { ...j, ...patch } : j));
 
@@ -287,6 +292,27 @@ describe('the decision on one complete listing', () => {
   });
 });
 
+describe('the production policy is the 8-shard unit matrix, and an old 4-shard listing never qualifies under it', () => {
+  const merge = () => green.jobs.find((j) => j.name === 'unit-coverage-merge');
+  const withShards = (extra, patch = {}) => [...green.jobs, ...extra.map((n, i) => ({
+    ...green.jobs.find((j) => j.name === 'unit-shard-1'), id: 900 + i, name: `unit-shard-${n}`, ...(patch[n] ?? {}),
+  }))];
+
+  it('the recorded green run alone waits: shards 5-8 are missing upstreams of the merge', () => {
+    const d = evaluateWith(green.jobs, bindOf(green));
+    expect(d.state).toBe('wait');
+    expect(d.reasons.join()).toMatch(/unit-coverage-merge: its upstream unit-shard-5 is not listed/);
+    expect(merge().conclusion).toBe('success');
+  });
+
+  it('with shards 5-8 finished before the merge started it is ready; a failed or unfinished one is not', () => {
+    expect(evaluateWith(withShards([5, 6, 7, 8]), bindOf(green)).state).toBe('ready');
+    expect(evaluateWith(withShards([5, 6, 7, 8], { 7: { status: 'in_progress', completed_at: null, conclusion: null } }), bindOf(green)).state).toBe('wait');
+    expect(evaluateWith(withShards([5, 6, 7, 8], { 8: { completed_at: '2099-01-01T00:00:00Z' } }), bindOf(green)).state).toBe('wait');
+    expect(evaluateWith(withShards([5, 6, 7, 8, 8]), bindOf(green)).state).toBe('wait'); // duplicate shard: ambiguous upstream
+  });
+});
+
 describe('reruns: carried results are reused, an older pass never stands in for a newer result', () => {
   it('real Re-run failed jobs attempt: carried passes plus the re-run shard and merge are ready', () => {
     expect(evaluateUpstream(rerunAttempt.jobs, bindOf(rerunAttempt))).toMatchObject({ state: 'ready' });
@@ -411,7 +437,7 @@ describe('polling with a deadline', () => {
     return { now: () => t, sleep: async (ms) => { t += ms; } };
   };
   const run = (fetchImpl, extra = {}) => awaitUpstream({ ...target, headSha: green.headSha, smokeRequired: 'false', fetchImpl, ...clock(),
-    deadlineMs: 60_000, intervalMs: 10_000, ...extra });
+    deadlineMs: 60_000, intervalMs: 10_000, policy: RECORDED_POLICY, ...extra });
 
   it('delayed job creation, then success: ready', async () => {
     let n = 0;

@@ -21,33 +21,41 @@
 // ci.yml and fails if a job is added to, dropped from or resized in the workflow without updating it here.
 
 export const E2E_SHARDS = Object.freeze([1, 2, 3, 4]);
-export const UNIT_SHARDS = Object.freeze([1, 2, 3, 4]);
-const e2eNames = E2E_SHARDS.map((n) => `e2e-shard-${n}`);
-const unitNames = UNIT_SHARDS.map((n) => `unit-shard-${n}`);
+export const UNIT_SHARDS = Object.freeze([1, 2, 3, 4, 5, 6, 7, 8]);
 
-export const UPSTREAM_POLICY = Object.freeze({
-  /** ci.yml job id -> the job names the Actions API lists for it, and what it must end as. */
-  jobs: Object.freeze([
-    { job: 'unit-coverage-merge', names: ['unit-coverage-merge'], family: 'unit-coverage-merge', must: 'success' },
-    { job: 'edge-tests', names: ['edge-tests'], family: 'edge-tests', must: 'success' },
-    { job: 'build', names: ['build'], family: 'build', must: 'success' },
-    { job: 'health-check', names: ['health-check'], family: 'health-check', must: 'success' },
-    { job: 'e2e', names: e2eNames, family: 'e2e', must: 'success' },
-    { job: 'lighthouse-advisory', names: ['lighthouse-advisory'], family: 'lighthouse-advisory', must: 'finished' },
-    // A reusable-workflow job is listed as "<caller> / <called job>" when it runs and as the bare caller id when skipped.
-    { job: 'j1d-smoke', names: null, prefix: 'j1d-smoke / ', family: 'j1d-smoke', must: 'success', onlyWhen: 'smokeRequired' },
-  ].map((entry) => Object.freeze({ ...entry, names: entry.names && Object.freeze(entry.names) }))),
-  /** API name -> the API names it `needs` in ci.yml (for the freshness check). Every chain starts at scope. */
-  needs: Object.freeze({
-    'unit-coverage-merge': Object.freeze(['scope', ...unitNames, 'quality']),
-    'edge-tests': Object.freeze(['scope']),
-    build: Object.freeze(['scope']),
-    'health-check': Object.freeze(['scope', ...e2eNames]),
-    ...Object.fromEntries(e2eNames.map((n) => [n, Object.freeze(['scope', 'build', 'deps-prep'])])),
-    'lighthouse-advisory': Object.freeze(['scope', 'build']),
-    'j1d-smoke': Object.freeze(['scope']),
-  }),
-});
+/**
+ * The wait policy for a given matrix. Production uses UPSTREAM_POLICY (the ci.yml matrix); the replay tests build the
+ * policy a recorded run actually had, so real job listings from before a matrix resize still replay exactly.
+ */
+export function upstreamPolicy({ unitShards, e2eShards }) {
+  const e2eNames = e2eShards.map((n) => `e2e-shard-${n}`);
+  const unitNames = unitShards.map((n) => `unit-shard-${n}`);
+  return Object.freeze({
+    /** ci.yml job id -> the job names the Actions API lists for it, and what it must end as. */
+    jobs: Object.freeze([
+      { job: 'unit-coverage-merge', names: ['unit-coverage-merge'], family: 'unit-coverage-merge', must: 'success' },
+      { job: 'edge-tests', names: ['edge-tests'], family: 'edge-tests', must: 'success' },
+      { job: 'build', names: ['build'], family: 'build', must: 'success' },
+      { job: 'health-check', names: ['health-check'], family: 'health-check', must: 'success' },
+      { job: 'e2e', names: e2eNames, family: 'e2e', must: 'success' },
+      { job: 'lighthouse-advisory', names: ['lighthouse-advisory'], family: 'lighthouse-advisory', must: 'finished' },
+      // A reusable-workflow job is listed as "<caller> / <called job>" when it runs and as the bare caller id when skipped.
+      { job: 'j1d-smoke', names: null, prefix: 'j1d-smoke / ', family: 'j1d-smoke', must: 'success', onlyWhen: 'smokeRequired' },
+    ].map((entry) => Object.freeze({ ...entry, names: entry.names && Object.freeze(entry.names) }))),
+    /** API name -> the API names it `needs` in ci.yml (for the freshness check). Every chain starts at scope. */
+    needs: Object.freeze({
+      'unit-coverage-merge': Object.freeze(['scope', ...unitNames, 'quality']),
+      'edge-tests': Object.freeze(['scope']),
+      build: Object.freeze(['scope']),
+      'health-check': Object.freeze(['scope', ...e2eNames]),
+      ...Object.fromEntries(e2eNames.map((n) => [n, Object.freeze(['scope', 'build', 'deps-prep'])])),
+      'lighthouse-advisory': Object.freeze(['scope', 'build']),
+      'j1d-smoke': Object.freeze(['scope']),
+    }),
+  });
+}
+
+export const UPSTREAM_POLICY = upstreamPolicy({ unitShards: UNIT_SHARDS, e2eShards: E2E_SHARDS });
 
 export const DEFAULT_DEADLINE_MINUTES = 45;
 export const DEFAULT_INTERVAL_SECONDS = 10;
@@ -60,11 +68,11 @@ const time = (value) => {
 };
 
 /** The family a listed name belongs to, so an unexpected name such as an unexpanded skipped matrix is never ignored. */
-function familyOf(name) {
+function familyOf(name, policy) {
   if (typeof name !== 'string') return null;
   if (name === 'e2e' || name.startsWith('e2e-shard-')) return 'e2e';
   if (name === 'j1d-smoke' || name.startsWith('j1d-smoke ')) return 'j1d-smoke';
-  for (const entry of UPSTREAM_POLICY.jobs) if (entry.names?.includes(name)) return entry.family;
+  for (const entry of policy.jobs) if (entry.names?.includes(name)) return entry.family;
   return null;
 }
 
@@ -80,7 +88,7 @@ function bindingProblem(job, bind) {
  * Pure decision on one complete listing of this attempt's jobs.
  * @returns {{state: 'ready'|'wait'|'blocked', reasons: string[], table: Array<{name: string, status: string}>}}
  */
-export function evaluateUpstream(jobs, { runId, runAttempt, headSha, smokeRequired }) {
+export function evaluateUpstream(jobs, { runId, runAttempt, headSha, smokeRequired }, policy = UPSTREAM_POLICY) {
   const blocked = [], waiting = [], table = [];
   if (!Array.isArray(jobs)) return { state: 'blocked', reasons: ['job listing is not a list'], table };
   if (!SHA.test(String(headSha ?? ''))) return { state: 'blocked', reasons: ['expected head is not a 40-hex SHA'], table };
@@ -95,7 +103,7 @@ export function evaluateUpstream(jobs, { runId, runAttempt, headSha, smokeRequir
   // Freshness: a finished result counts only if it started after every job it needs completed in THIS listing.
   const stale = (name, job) => {
     const started = time(job.started_at);
-    for (const up of UPSTREAM_POLICY.needs[familyOf(name) === 'j1d-smoke' ? 'j1d-smoke' : name] ?? ['scope']) {
+    for (const up of policy.needs[familyOf(name, policy) === 'j1d-smoke' ? 'j1d-smoke' : name] ?? ['scope']) {
       const records = byName.get(up) ?? [];
       if (records.length !== 1) return `${name}: its upstream ${up} is ${records.length ? 'ambiguous' : 'not listed'}`;
       const done = records[0].status === 'completed' ? time(records[0].completed_at) : null;
@@ -120,7 +128,7 @@ export function evaluateUpstream(jobs, { runId, runAttempt, headSha, smokeRequir
     if (conclusion !== 'success') blocked.push(`${name}: ${conclusion}`);
   };
 
-  for (const entry of UPSTREAM_POLICY.jobs) {
+  for (const entry of policy.jobs) {
     if (entry.onlyWhen === 'smokeRequired' && !smoke) continue;
     if (entry.prefix) {
       const ran = [...byName.entries()].filter(([name]) => name.startsWith(entry.prefix));
@@ -140,8 +148,8 @@ export function evaluateUpstream(jobs, { runId, runAttempt, headSha, smokeRequir
   // Unexpected names in a required family (e.g. "e2e-shard-${{ matrix.shard }}" when the matrix was skipped, or a resized
   // matrix): a finished one blocks, an unfinished one is waited on. None is silently ignored.
   for (const [name, records] of byName) {
-    const family = familyOf(name);
-    const entry = UPSTREAM_POLICY.jobs.find((e) => e.family === family);
+    const family = familyOf(name, policy);
+    const entry = policy.jobs.find((e) => e.family === family);
     if (!entry || (entry.onlyWhen === 'smokeRequired' && !smoke)) continue;
     if (entry.names?.includes(name) || (entry.prefix && (name.startsWith(entry.prefix) || name === entry.job))) continue;
     for (const job of records) {
@@ -196,6 +204,7 @@ export async function awaitUpstream({
   fetchImpl = globalThis.fetch, now = () => Date.now(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
   apiUrl, repository, runId, runAttempt, token, headSha, smokeRequired,
   deadlineMs = DEFAULT_DEADLINE_MINUTES * 60_000, intervalMs = DEFAULT_INTERVAL_SECONDS * 1000, log = () => {},
+  policy = UPSTREAM_POLICY,
 }) {
   for (const [key, value] of Object.entries({ apiUrl, repository, runId, runAttempt, token, headSha })) {
     if (!value) return { state: 'blocked', reasons: [`missing ${key}`], polls: 0 };
@@ -207,7 +216,7 @@ export async function awaitUpstream({
     const read = await readAttemptJobs({ fetchImpl, apiUrl, repository, runId, runAttempt, token });
     let pause = intervalMs;
     if (read.ok) {
-      last = evaluateUpstream(read.jobs, { runId, runAttempt, headSha, smokeRequired });
+      last = evaluateUpstream(read.jobs, { runId, runAttempt, headSha, smokeRequired }, policy);
       if (last.state !== 'wait') return { ...last, polls };
     } else {
       last = { state: 'wait', reasons: [`listing not usable: ${read.reason}`], table: last.table };
