@@ -46,7 +46,7 @@ test('billing registrations require the actual helper consumer and every registe
   const helper='tests/billing/user-journey/contract.ts';
   assert.deepEqual(registeredHelper(helper),{helperFile:helper,testFile:'tests/billing/user-journey/contract.test.ts',
     callables:['requireFact','safeFailureReason','receipt','assertTestPrice','assertInvoice','isCorrelatedDelivery','assertSandboxConfiguration',
-      'historySeedFailure','retentionActive','retentionActivationFailure','retentionRowsFailure','retentionViewFailure']});
+      'historySeedFailure','retentionActive','retentionActivationFailure','retentionRowsFailure','retentionViewFailure','portalClickBlocker']});
   assert.equal(executionRoute(helper,root).runner,'vitest-helper');
   assert.equal(executionRoute(helper,root).applicable,true);
   assert.equal(executionRoute('tests/billing/user-journey/unregistered.ts',root),null);
@@ -519,4 +519,7 @@ for(const helper of ["tests/billing/user-journey/accountDeletionJourney.ts","tes
 {const file="tests/billing/user-journey/paidLoopSteps.d.mts";const proof=inspectSourceContract(root,file);assert.equal(proof.liveExecution,'NOT RUN');assert.ok(proof.detectedFaults>0);}
 {const file="tests/billing/user-journey/runnerPlan.d.mts";const proof=inspectSourceContract(root,file);assert.equal(proof.liveExecution,'NOT RUN');assert.ok(proof.detectedFaults>0);}
 {const file="tests/billing/user-journey/runnerPreflight.d.mts";const proof=inspectSourceContract(root,file);assert.equal(proof.liveExecution,'NOT RUN');assert.ok(proof.detectedFaults>0);}
+{const file="tests/billing/user-journey/localPaymentsSwitch.sh";const proof=inspectSourceContract(root,file);assert.equal(proof.kind,'text-contract');assert.equal(proof.liveExecution,'NOT RUN');assert.equal(proof.detectedFaults,8);}
+assert.equal(executionRoute("tests/billing/user-journey/rollbackRehearsal.ts",root).runner,'vitest-helper');
+assert.equal(executionRoute("tests/billing/user-journey/rollbackRehearsal.ts",root).applicable,true);
 });
