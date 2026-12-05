@@ -4,7 +4,7 @@
  * The DB (acquire/heartbeat/release_recording_lease) is the AUTHORITY; this module just turns its
  * results into a client action + friendly copy, so the controller/UX logic is unit-testable and the
  * messaging never leaks raw ids. Decisions (locked with product): one active recording per account;
- * a live other device BLOCKS by default and the user may explicitly take over.
+ * a live other device blocks, with no takeover.
  */
 
 export interface AcquireLeaseResult {
@@ -34,10 +34,7 @@ export function interpretAcquireResult(result: AcquireLeaseResult | null | undef
             action: 'blocked',
             holderLabel,
             startedAt: result.started_at ?? null,
-            // Friendly, no raw ids; offers the take-over path. Default action (no choice) = stay blocked.
-            // #1476: a second Start while this notice shows is the explicit take-over (no hidden default).
-            // PM directive on dae853fb: B sees the consequence BEFORE choosing the take-over.
-            message: `A recording is active on ${holderLabel}. Stop it there, or press Start again to take over here — that stops the recording there, and what it recorded so far is saved.`,
+            message: `A recording is active on ${holderLabel}. Stop it there before trying again here.`,
         };
     }
     if (result.reason === 'unauthenticated') {
@@ -74,8 +71,8 @@ export function buildHolderLabel(platform?: string): string {
 export const LEASE_UNCONFIRMED_MESSAGE = 'Could not check your other devices. Please try again.';
 
 export const LEASE_NOT_HELD_MESSAGE =
-    'Recording could not start: another device is recording on this account. Press Start again to take over here.';
+    'Recording could not start: another device is recording on this account. Stop it there before trying again here.';
 
 /** #1476: this device's take was displaced — another device took over the account's one engine. */
 export const LEASE_REVOKED_MESSAGE =
-    'This recording stopped because another device took over. What was recorded here is being saved.';
+    'This recording stopped because SpeakSharp could no longer confirm its recording lease. What was recorded here is being saved.';

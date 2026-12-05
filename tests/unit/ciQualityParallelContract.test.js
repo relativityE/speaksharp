@@ -26,9 +26,9 @@ describe('parallel quality preserves required merge evidence', () => {
   it('keeps quality upstream of the existing required coverage gate and report', () => {
     expect(coverage.needs).toEqual(['scope', 'unit-shard', 'quality']);
     expect(guard.env.QUALITY_RESULT).toBe('${{ needs.quality.result }}');
-    // full-evidence needs only scope and waits in-job for the same upstream results (ciFullEvidenceUpstreamWait.test.js).
+    // full-evidence needs the coverage merge and verifies the same upstream results in-job (ciFullEvidenceUpstreamWait.test.js).
     const required = (policy) => policy.jobs.filter((e) => e.must === 'success' && !e.onlyWhen).map((e) => e.job);
-    expect(workflow.jobs['full-evidence'].needs).toEqual(['scope']);
+    expect(workflow.jobs['full-evidence'].needs).toContain('unit-coverage-merge');
     expect(required(UPSTREAM_POLICY)).toContain('unit-coverage-merge');
     // Dropped-job control: a wait list without the coverage merge is caught.
     expect(required({ jobs: UPSTREAM_POLICY.jobs.filter((e) => e.job !== 'unit-coverage-merge') })).not.toContain('unit-coverage-merge');

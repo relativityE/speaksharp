@@ -914,6 +914,9 @@ export async function setupE2EManifest(
         const readLease = (): { lease_id: string; holder_label: string; heartbeat_at: number; started_at: string } | null => {
           try { return JSON.parse(localStorage.getItem(LEASE_KEY) || 'null'); } catch { return null; }
         };
+        if (['open_app_instance', 'renew_app_instance', 'close_app_instance'].includes(fn)) {
+          return { data: true, error: null };
+        }
         if (fn === 'acquire_recording_lease') {
           if (!sharedLease) return { data: { acquired: true, took_over: false }, error: null };
           const held = readLease();
