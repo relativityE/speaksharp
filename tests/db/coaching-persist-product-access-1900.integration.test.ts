@@ -11,8 +11,8 @@
 // tests/db/coaching-persist-product-access-1900-realpg.test.mjs.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PGlite } from '@electric-sql/pglite';
-import { readFileSync, readdirSync } from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 
@@ -26,12 +26,23 @@ const NEXT_ACTION = JSON.stringify({
     value: 0.08, comparator: 'above_baseline', templateVersion: 'rec_v1',
 });
 type Admitted = { uid: string; session: string; operation: string };
+const CANDIDATE = 'backend/supabase/migrations/20261205030000_take_crosses_trial_expiry_1900.sql';
+const sha256 = (bytes: string | Buffer) => createHash('sha256').update(bytes).digest('hex');
+/** The #1900 migration bytes as executed (scripts/lib/nativeTestExecutionEvidence.mjs SQL_CONTRACTS witness). */
+const consumed: { file: string; sha256: string; beforeSha256: string; afterSha256: string }[] = [];
 
-async function chain(): Promise<PGlite> {
+async function chain(record = false): Promise<PGlite> {
     const db = new PGlite();
     await db.exec(BOOTSTRAP);
     for (const file of readdirSync(DIR).filter((f) => /^\d{8,14}_.+\.sql$/.test(f)).sort()) {
-        await db.exec(readFileSync(resolve(DIR, file), 'utf8'));
+        const bytes = readFileSync(resolve(DIR, file));
+        await db.exec(bytes.toString('utf8'));
+        if (record && `backend/supabase/migrations/${file}` === CANDIDATE) {
+            const beforeSha256 = sha256(bytes);
+            const afterSha256 = sha256(readFileSync(resolve(process.cwd(), CANDIDATE)));
+            expect(afterSha256).toBe(beforeSha256);
+            consumed.push({ file: CANDIDATE, sha256: beforeSha256, beforeSha256, afterSha256 });
+        }
     }
     await db.exec('GRANT SELECT ON public.user_profiles TO authenticated');
     await db.exec('ALTER TABLE auth.users ADD COLUMN IF NOT EXISTS email_confirmed_at timestamptz');
@@ -91,8 +102,17 @@ function fixtures(db: () => PGlite) {
 describe('#1900: coaching persistence checks product access inside its own transaction', () => {
     let db: PGlite;
     const f = fixtures(() => db);
-    beforeAll(async () => { db = await chain(); }, 120_000);
-    afterAll(async () => { await db?.close(); });
+    beforeAll(async () => {
+        db = await chain(true);
+        expect(consumed).toHaveLength(1);
+    }, 120_000);
+    afterAll(async () => {
+        await db?.close();
+        const binding = JSON.parse(process.env.TEST_EFFICACY_BINDING ?? 'null');
+        if (binding?.sql) writeFileSync(binding.sql.witnessFile, JSON.stringify({ schemaVersion: 1,
+            phaseId: binding.phaseId, bindingSha256: sha256(JSON.stringify(binding)),
+            consumer: 'tests/db/coaching-persist-product-access-1900.integration.test.ts', consumed }));
+    });
 
     it('CONTROL: admitted and persisted while the trial is live, the coaching is stored', async () => {
         const a = await f.admitted();

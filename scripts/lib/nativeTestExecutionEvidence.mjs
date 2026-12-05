@@ -60,6 +60,11 @@ export const SQL_CONTRACTS=Object.freeze([
   // chain's default privileges mirrored; native contention for the cap runs in coaching-fallback-realpg. No live database is involved.
   Object.freeze({consumer:'tests/db/coaching-fallback.test.ts',
     files:Object.freeze(['backend/supabase/migrations/20261204120000_coaching_fallback.sql'])}),
+  // #1900 / J1.e: the exact migration executes over the full PGlite chain; a coaching result admitted in trial is refused at the
+  // wall clock once the trial ends. The native two-session race and the full-chain replay (profile main-take-crosses-expiry-138)
+  // run in the account-closure full-chain proof workflow.
+  Object.freeze({consumer:'tests/db/coaching-persist-product-access-1900.integration.test.ts',
+    files:Object.freeze(['backend/supabase/migrations/20261205030000_take_crosses_trial_expiry_1900.sql'])}),
   // Focus Points partial coverage: the integration suite executes the exact migration over the full PGlite chain, proves the
   // finalize behavior (and its negative cases) as the owning user, and writes its witness. No live database is involved.
   Object.freeze({consumer:'tests/db/objective-evidence-partial-coverage.integration.test.ts',

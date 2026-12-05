@@ -116,7 +116,7 @@ CREATE OR REPLACE FUNCTION public.update_user_usage(p_session_duration_seconds i
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public', 'pg_temp'
+ SET search_path = public, pg_temp
 AS $$
 DECLARE
   v_effective_tier TEXT;
@@ -250,7 +250,7 @@ CREATE OR REPLACE FUNCTION public.complete_session_v2(p_session_id uuid, p_statu
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public', 'pg_temp'
+ SET search_path = public, pg_temp
 AS $$
 DECLARE
     v_session public.sessions%ROWTYPE;
