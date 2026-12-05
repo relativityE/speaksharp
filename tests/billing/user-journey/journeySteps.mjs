@@ -17,8 +17,14 @@ export const RUNNER_JOURNEYS = Object.freeze([...BILLING_JOURNEYS, ...FULL_MODE_
  * local stack and goes through the same receipt path.
  */
 export const PAID_LOOP_JOURNEYS = Object.freeze(['paid_value_loop']);
+/**
+ * Proofs about the runner itself, never billing evidence, and in no runner mode. `teardown_timeout` (run 47418828925): a journey
+ * that makes its own Stripe test fixture, then stalls past a short test timeout, so the workflow's own Stripe residue check shows
+ * the teardown still ran. It can never pass: its stall step is never reached.
+ */
+export const PROOF_JOURNEYS = Object.freeze(['teardown_timeout']);
 /** Every journey the local-stack workflow may dispatch, and so every journey its combined receipt accepts. */
-export const LOCAL_STACK_JOURNEYS = Object.freeze([...RUNNER_JOURNEYS, ...PAID_LOOP_JOURNEYS]);
+export const LOCAL_STACK_JOURNEYS = Object.freeze([...RUNNER_JOURNEYS, ...PAID_LOOP_JOURNEYS, ...PROOF_JOURNEYS]);
 export const RUNNER_MODES = Object.freeze(['smoke', 'full']);
 
 const PAID = ['hosted_checkout', 'first_invoice', 'stripe_delivery', 'paid_entitlement'];
@@ -66,6 +72,8 @@ export const REQUIRED_STEPS = Object.freeze({
     'renewal_delivery', 'cleanup']),
   // Outcome 8 (#1822) owns this list in paidLoopSteps.mjs; this file only lists it.
   paid_value_loop: PAID_LOOP_STEPS,
+  // Its own fixture is made, then the test times out on purpose: `stalled_past_timeout` is never recorded, so it never passes.
+  teardown_timeout: Object.freeze(['fixture_ready', 'stalled_past_timeout', 'cleanup']),
 });
 
 /**

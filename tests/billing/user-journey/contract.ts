@@ -1,9 +1,9 @@
 /** Billing acceptance is separate from the fixed 15 practice journeys. No network or secrets here. */
 import { BILLING_JOURNEYS, FULL_MODE_JOURNEYS, RUNNER_JOURNEYS, RUNNER_MODES, REQUIRED_STEPS, PENDING_POLICY,
-  POLICY_PENDING_STEPS, LOCAL_STACK_JOURNEYS, type BillingJourney, type RunnerJourney, type RunnerMode,
+  POLICY_PENDING_STEPS, LOCAL_STACK_JOURNEYS, PROOF_JOURNEYS, type BillingJourney, type RunnerJourney, type RunnerMode,
   type LocalStackJourney } from './journeySteps.mjs';
 export { BILLING_JOURNEYS, FULL_MODE_JOURNEYS, RUNNER_JOURNEYS, RUNNER_MODES, REQUIRED_STEPS, PENDING_POLICY,
-  POLICY_PENDING_STEPS, LOCAL_STACK_JOURNEYS, type BillingJourney, type RunnerJourney, type RunnerMode,
+  POLICY_PENDING_STEPS, LOCAL_STACK_JOURNEYS, PROOF_JOURNEYS, type BillingJourney, type RunnerJourney, type RunnerMode,
   type LocalStackJourney };
 
 /**

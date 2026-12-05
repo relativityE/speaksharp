@@ -149,3 +149,28 @@ test('both billing specs register their teardown with the fixture, inside the jo
   // 10-minute journey test + teardown budget fit the 60-minute job; the 40-minute paid loop + budget fit its 90-minute job.
   assert.ok(600_000 + STRIPE_TEARDOWN_MS < 60 * 60_000 && 2_400_000 + STRIPE_TEARDOWN_MS < 90 * 60_000);
 });
+
+// PO's yes (Dec 4): one teardown_timeout option on the billing workflow, so the forced timeout can also run on the real Stripe test account.
+test('teardown_timeout: dispatchable, in no runner mode, collected only when dispatched, and it can never pass', async () => {
+  const { LOCAL_STACK_JOURNEYS, PROOF_JOURNEYS, REQUIRED_STEPS, RUNNER_JOURNEYS } = await import('./journeySteps.mjs');
+  const { MODES, PHASES, planRun } = await import('./runnerPlan.mjs');
+  const { receipt } = await import('./contract');
+  assert.deepEqual([...PROOF_JOURNEYS], ['teardown_timeout']);
+  assert.equal(LOCAL_STACK_JOURNEYS[LOCAL_STACK_JOURNEYS.length - 1], 'teardown_timeout');
+  assert.ok(!(RUNNER_JOURNEYS as readonly string[]).includes('teardown_timeout'), 'never a billing branch');
+  assert.deepEqual(PHASES.find(phase => phase.id === 'teardown_timeout')!.modes, []);
+  for (const mode of MODES) assert.ok(planRun(mode).phases.every(phase => phase.id !== 'teardown_timeout'), mode);
+  // Every step but the stall: still INCOMPLETE, so even a run that somehow finished could not be read as a pass.
+  assert.equal(receipt('teardown_timeout', new Set(['fixture_ready', 'cleanup'])).result, 'INCOMPLETE');
+  assert.deepEqual([...REQUIRED_STEPS.teardown_timeout], ['fixture_ready', 'stalled_past_timeout', 'cleanup']);
+  const spec = fs.readFileSync(path.join(root, 'tests/billing/user-journey/journey.billing.spec.ts'), 'utf8');
+  assert.doesNotMatch(spec, /steps\.add\('stalled_past_timeout'\)/, 'the stall step is never recorded');
+  assert.match(spec, /^if \(env\.JOURNEY === 'teardown_timeout'\) journeyTest\('teardown_timeout'\);$/m);
+  assert.match(spec, /if \(this\.journey === 'teardown_timeout'\) return this\.stallPastTimeout\(\);\n {4}await this\.checkout\(\);/);
+  assert.match(spec, /if \(journey === 'teardown_timeout'\) test\.setTimeout\(TEARDOWN_PROOF_TIMEOUT_MS\);/);
+  const stall = spec.slice(spec.indexOf('  async stallPastTimeout(): Promise<void> {'), spec.indexOf('  async cleanup(): Promise<void> {'));
+  assert.match(stall, /requireFact\(this\.clock && this\.customer, 'teardown_timeout_fixture_missing'\);/);
+  assert.match(stall, /\.click\(\{ timeout: 0 \}\);\n {4}throw new Error\('BILLING_JOURNEY:teardown_timeout_did_not_stall'\);/);
+  const workflow = fs.readFileSync(path.join(root, '.github/workflows/billing-local-stack-journey.yml'), 'utf8');
+  assert.match(workflow, /options: \[conversion, renewal_recovery, portal_expiry, failed_checkout, portal_recovery, refund_period_end, restore_access, paid_account_kept, webhook_redelivery, enrollment_stop, paid_value_loop, teardown_timeout\]/);
+});
