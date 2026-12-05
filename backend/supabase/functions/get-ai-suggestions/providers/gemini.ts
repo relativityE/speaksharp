@@ -65,11 +65,33 @@ async function geminiAttempt(url: string, model: string, { prompt, apiKey, signa
   return {
     status: response.status, ok: true, errorCodes: null, bodyUnreadable: false,
     answer: {
-      text: data?.candidates?.[0]?.content?.parts?.[0]?.text,
+      text: geminiAnswerText(data),
       modelVersion: typeof data?.modelVersion === 'string' && SAFE_MODEL_ID.test(data.modelVersion) ? data.modelVersion : null,
       codes: decodeProviderAnswer(data),
     },
   };
+}
+
+/**
+ * J3.a (rehearsal run 47442123302): the answer text exactly as Google's own SDK reads it (@google/genai
+ * GenerateContentResponse.text) — every text part of the FIRST candidate, joined in order, with thought parts skipped; undefined
+ * when there is no non-thought text part. Reading parts[0] alone refused a valid answer the model sent in two parts, or after a
+ * thought part, as invalid_shape, and would have taken a thought part's text as the answer. The joined text is only the candidate:
+ * the handler still applies every shape, version and size rule to it, unchanged. The Claude adapter already joins its text blocks.
+ */
+export function geminiAnswerText(data: unknown): string | undefined {
+  const parts = (data as { candidates?: Array<{ content?: { parts?: unknown } }> } | null)?.candidates?.[0]?.content?.parts;
+  if (!Array.isArray(parts)) return undefined;
+  let text = '';
+  let anyText = false;
+  for (const part of parts) {
+    if (!part || typeof part !== 'object') continue;
+    const { text: partText, thought } = part as { text?: unknown; thought?: unknown };
+    if (typeof partText !== 'string' || thought === true) continue;
+    text += partText;
+    anyText = true;
+  }
+  return anyText ? text : undefined;
 }
 
 /** Google Gemini, unchanged behind the adapter boundary: same URL, key placement, headers, body and decoding. */
