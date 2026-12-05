@@ -42,7 +42,7 @@ describe("#2079: Stop's at-cap save keeps the take's lease", () => {
             if (`backend/supabase/migrations/${file}` === CANDIDATE) {
                 const beforeSha256 = sha256(bytes);
                 const afterSha256 = sha256(readFileSync(resolve(process.cwd(), CANDIDATE)));
-                expect(afterSha256).toBe(beforeSha256);
+                if (afterSha256 !== beforeSha256) throw new Error('candidate migration changed while it was being applied');
                 consumed.push({ file: CANDIDATE, sha256: beforeSha256, beforeSha256, afterSha256 });
             }
         }
