@@ -12,7 +12,8 @@ import { createHash } from 'node:crypto';
 import { coherentCoachingResult } from '../../../frontend/src/services/telemetry/coachingDiagnosticReceipt';
 import { SAVE_RETRY_SUITE } from './rwtSaveRetry';
 import { ABANDON_SUITE, TWO_TAB_SUITE } from './rwtAbandonTakeover';
-import { ADVERSE_SUITE, MIC_DENIED_RECOVERY_ROWS, NO_TAKE_SAVED_ROW, SAME_PAGE_RECOVERY } from './rwtAdverse';
+import { ADVERSE_SUITE, MIC_DENIED_RECOVERY_ROWS, NO_TAKE_SAVED_ROW } from './rwtAdverse';
+import { SAME_PAGE_RECOVERY_STATES } from './rwtMicRecovery';
 
 /** #1532 Codex P1 r4119969323 — one journey and the qualification stages IT exercised. */
 /** `firstDownload`: this binding carries the run's first actual model download, so its readback requires the cold-download receipt. */
@@ -225,14 +226,19 @@ export function externalParentProofGaps(row: ReceiptRow): string[] {
 }
 
 /**
- * J7.a (PO and Sam, 2026-11-19): a mic-denied receipt must record same-page recovery as UNTESTED. Recovery is never counted
- * as a pass, and a receipt that is silent about it, or claims any other value, is not finalized.
+ * J7.a same-page recovery (PO 2026-12-05; Sam's review): a mic-denied receipt must record whether the recovery was exercised
+ * (`EXERCISED` or `NOT_EXERCISED`, `rwtMicRecovery.ts`), apart from any verdict. A recovery row may PASS only when the recovery
+ * was EXERCISED: a passing row beside NOT_EXERCISED, or a receipt silent about it or claiming any other value, is not finalized.
  */
-export function samePageRecoveryErrors(receipt: { suite: string; meta?: Record<string, unknown> }): string[] {
+export function samePageRecoveryErrors(receipt: { suite: string; meta?: Record<string, unknown>; rows?: readonly ReceiptRow[] }): string[] {
     if (receipt.suite !== ADVERSE_MIC_DENIED_SUITE) return [];
     const recorded = receipt.meta?.samePageRecovery;
-    return recorded === SAME_PAGE_RECOVERY ? []
-        : [`the ${receipt.suite} receipt must record same-page recovery as ${SAME_PAGE_RECOVERY}, not ${recorded === undefined ? 'nothing' : String(recorded)}`];
+    if (!(SAME_PAGE_RECOVERY_STATES as readonly unknown[]).includes(recorded)) {
+        return [`the ${receipt.suite} receipt must record same-page recovery as ${SAME_PAGE_RECOVERY_STATES.join(' or ')}, not ${recorded === undefined ? 'nothing' : String(recorded)}`];
+    }
+    const passed = (receipt.rows ?? []).filter((r) => MIC_DENIED_RECOVERY_ROWS.includes(r.step) && r.verdict === 'PASS');
+    return recorded === 'EXERCISED' || passed.length === 0 ? []
+        : [`the ${receipt.suite} receipt passes ${passed.map((r) => `"${r.step}"`).join(', ')} although same-page recovery was ${String(recorded)}`];
 }
 
 /** Every EXTERNAL row in an INPUT receipt must sit inside its suite's closed scope (see `EXTERNAL_SCOPES`). */
@@ -699,16 +705,16 @@ export const ADVERSE_MIC_DENIED_SUITE = `${ADVERSE_SUITE}-mic-denied`;
 export const ADVERSE_DOWNLOAD_FAILS_SUITE = `${ADVERSE_SUITE}-download-fails`;
 export const ADVERSE_OFFLINE_SUITE = `${ADVERSE_SUITE}-offline-mid-download`;
 /**
- * J7.a (PO and Sam, 2026-11-19): the mic-denied suite proves the denial only. The page states the block, capture never
- * starts, and no take is saved for the test account. Recovery after allowing the microphone is not exercised: its two former
- * rows must be absent, and the receipt must record same-page recovery as UNTESTED (`samePageRecoveryErrors`).
- * All three J7 suites require 'practice privacy choice' (#1835): the run's own account made the variant's fixed choice (J7.a
- * Save No; J7.b/c Save Yes, Coaching No) and it was read back before the first Start-control press. A pre-#1835 or unknown
- * build records it FAIL or HOLD, never PASS.
+ * J7.a: the page states the block, capture never starts, and no take is saved for the test account. Then (PO 2026-12-05)
+ * same-page recovery: the take recorded after allowing the microphone saves and reopens. Both recovery rows are required, and
+ * the receipt records whether the recovery was exercised (`samePageRecoveryErrors`).
+ * All three J7 suites require 'practice privacy choice' (#1835): the run's own account made the variant's fixed choice (Save
+ * Yes, Coaching No; J7.a's recovered take is judged by its saved row too) and it was read back before the first Start-control
+ * press. A pre-#1835 or unknown build records it FAIL or HOLD, never PASS.
  */
 const ADVERSE_MIC_PRODUCT_ROWS = Object.freeze([
     ...SUPPLEMENTAL_ACCOUNT_ROWS, 'practice privacy choice', 'blocked microphone is stated truthfully', NO_TAKE_SAVED_ROW,
-    'no Cloud STT request', 'coaching request budget',
+    'no Cloud STT request', 'coaching request budget', ...MIC_DENIED_RECOVERY_ROWS,
 ]);
 const ADVERSE_DOWNLOAD_PRODUCT_ROWS = Object.freeze([
     ...SUPPLEMENTAL_ACCOUNT_ROWS, 'practice privacy choice', 'model download failure is stated truthfully', 'Retry downloads the model and a take saves',
@@ -762,7 +768,7 @@ export function requiredAutomatedRows(suite: string): { required: readonly strin
                 absent: [...JOURNEY_READBACK_ROWS, ...NO_COACHING_RESULT_ROWS] };
         case ADVERSE_MIC_DENIED_SUITE:
             return { required: [...ALWAYS_AUTOMATED_ROWS, RUN_OWNED_CLEANUP_ROW], product: ADVERSE_MIC_PRODUCT_ROWS,
-                absent: [...JOURNEY_READBACK_ROWS, ...NO_COACHING_RESULT_ROWS, ...MIC_DENIED_RECOVERY_ROWS] };
+                absent: [...JOURNEY_READBACK_ROWS, ...NO_COACHING_RESULT_ROWS] };
         case ADVERSE_DOWNLOAD_FAILS_SUITE:
         case ADVERSE_OFFLINE_SUITE:
             return { required: [...ALWAYS_AUTOMATED_ROWS, RUN_OWNED_CLEANUP_ROW], product: ADVERSE_DOWNLOAD_PRODUCT_ROWS,
