@@ -27,6 +27,7 @@ const LATER_REVIEW_EVIDENCE = '20261129190000';
 // Claude adapter (PO 2026-11-29): receipt provider widened + service-role pin/grant/spend tables; a later, unrelated successor.
 const LATER_CLAUDE_PROVIDER = '20261129230000';
 const LATER_TERMINAL_EMAIL = '20261129233000';
+const LATER_APP_INSTANCE = '20261203180000';
 // Coaching fallback (PO 2026-12-04): service-role-only override/ranking/month/spend tables + RPCs; a later, unrelated successor.
 const LATER_COACHING_FALLBACK = '20261204120000';
 const UNRELEASED_BEFORE_TARGET = ['20261119120000']; // #1827 repeat tip: merged, not yet in production
@@ -118,11 +119,12 @@ describe('#1906 save-journal cleanup: exact bytes in installed order on the prod
   it('applies directly after the last migration production holds, with nothing between and the withheld migrations still absent', () => {
     assert.equal(ledgerBefore.at(-1), LAST_IN_PRODUCTION, 'the predecessor ledger ends where production does');
     const later = readdirSync(DIR).map(f => f.split('_')[0]).filter(v => /^\d{14}$/.test(v) && v > LAST_IN_PRODUCTION);
-    assert.deepEqual(later, [...UNRELEASED_BEFORE_TARGET, TARGET, ...LATER_COACHING_READINESS, LATER_COMPLETION_QUALIFICATION, LATER_REVIEW_EVIDENCE, LATER_CLAUDE_PROVIDER, LATER_TERMINAL_EMAIL, LATER_COACHING_FALLBACK], 'only the reviewed successors may follow the predecessor');
+    assert.deepEqual(later, [...UNRELEASED_BEFORE_TARGET, TARGET, ...LATER_COACHING_READINESS, LATER_COMPLETION_QUALIFICATION, LATER_REVIEW_EVIDENCE, LATER_CLAUDE_PROVIDER, LATER_TERMINAL_EMAIL, LATER_APP_INSTANCE, LATER_COACHING_FALLBACK], 'only the reviewed successors may follow the predecessor');
     assert.ok(!ledgerAfter.includes(LATER_REVIEW_EVIDENCE), 'the later review-evidence migration is not part of this apply');
     assert.ok(!ledgerAfter.includes(LATER_CLAUDE_PROVIDER), 'the later Claude provider migration is not part of this apply');
     assert.ok(!ledgerAfter.includes(LATER_TERMINAL_EMAIL), 'the later closure retention migration is not part of this apply');
     assert.ok(!ledgerAfter.includes(LATER_COACHING_FALLBACK), 'the later coaching fallback migration is not part of this apply');
+    assert.ok(!ledgerAfter.includes(LATER_APP_INSTANCE), 'the later app-instance migration is not part of this apply');
     assert.ok(LATER_COACHING_READINESS.every((v) => !ledgerAfter.includes(v)), 'the later coaching migration is not part of this apply');
     assert.ok(!ledgerAfter.includes(LATER_COMPLETION_QUALIFICATION), 'the later completion-qualification migration is not part of this apply');
     assert.deepEqual(ledgerAfter, [...ledgerBefore, TARGET]);

@@ -20,6 +20,7 @@ import {
 } from '../../scripts/lib/exactMigrationGate.mjs';
 
 const FALLBACK = '20261204120000';
+const APP_INSTANCE = '20261203180000';
 const FALLBACK_FILE = '20261204120000_coaching_fallback.sql';
 const CHAIN = ['20261126005433', '20261127144500', '20261127210000', '20261129190000', '20261129230000'];
 const CLAUDE = '20261129230000';
@@ -47,7 +48,8 @@ describe('coaching fallback migration in the exact allowlist', () => {
         expect(COACHING_FALLBACK_MIGRATION).toMatchObject({ version: FALLBACK, file: FALLBACK_FILE });
         const order = EXACT_MIGRATION_ALLOWLIST.map(({ version }) => version);
         expect(order.indexOf(FALLBACK)).toBe(order.indexOf(RETENTION) + 1);
-        expect(order.indexOf(ACTIVATION)).toBe(order.indexOf(FALLBACK) + 1);
+        expect(order.indexOf(APP_INSTANCE)).toBe(order.indexOf(FALLBACK) + 1);
+        expect(order.indexOf(ACTIVATION)).toBe(order.indexOf(APP_INSTANCE) + 1);
         expect(COACHING_CHAIN.at(-1)).toBe(COACHING_FALLBACK_MIGRATION);
         expect(config).toMatchObject({ targetVersion: FALLBACK, targetFile: FALLBACK_FILE, requiresIncludeAll: false });
         expect(expectedAuthorizationPhrase('a'.repeat(40), config))
@@ -60,16 +62,16 @@ describe('coaching fallback migration in the exact allowlist', () => {
         for (const version of [BILLING, QUALIFICATION, RETENTION, ACTIVATION, REFUND]) expect(config.requiredAppliedVersions).not.toContain(version);
         // Billing, activation and both privacy migrations are left as they are; only the refund follow-up must stay pending.
         expect(config.excludedMigrations.map(({ version, mustRemainPending }) => [version, Boolean(mustRemainPending)])).toEqual([
-            [ACTIVATION, false], [BILLING, false], [QUALIFICATION, false], [RETENTION, false], [REFUND, true],
+            [APP_INSTANCE, false], [ACTIVATION, false], [BILLING, false], [QUALIFICATION, false], [RETENTION, false], [REFUND, true],
         ]);
     });
 
     it('accepts the real Production pending set and moves only its own row', () => {
         const before = ledger(productionInstalled());
-        expect(assertBeforeApply(before, config).pending).toEqual([QUALIFICATION, RETENTION, FALLBACK, REFUND]);
+        expect(assertBeforeApply(before, config).pending).toEqual([QUALIFICATION, RETENTION, FALLBACK, APP_INSTANCE, REFUND]);
         expect(assertExactDryRun(`Would push these migrations:\n • ${FALLBACK_FILE}`, config)).toEqual({ files: [FALLBACK_FILE] });
         const after = applied(before, FALLBACK);
-        expect(assertAfterApply(before, after, config)).toEqual({ pending: [QUALIFICATION, RETENTION, REFUND], appliedDelta: `${FALLBACK}:pending->applied` });
+        expect(assertAfterApply(before, after, config)).toEqual({ pending: [QUALIFICATION, RETENTION, APP_INSTANCE, REFUND], appliedDelta: `${FALLBACK}:pending->applied` });
         // Any other row moving with it is refused.
         expect(() => assertAfterApply(before, applied(after, QUALIFICATION), config)).toThrow();
     });
@@ -78,12 +80,12 @@ describe('coaching fallback migration in the exact allowlist', () => {
         for (const privacy of [[QUALIFICATION], [QUALIFICATION, RETENTION]]) {
             const before = ledger(new Set([...productionInstalled(), ...privacy]));
             const left = [QUALIFICATION, RETENTION].filter(version => !privacy.includes(version));
-            expect(assertBeforeApply(before, config).pending).toEqual([...left, FALLBACK, REFUND]);
+            expect(assertBeforeApply(before, config).pending).toEqual([...left, FALLBACK, APP_INSTANCE, REFUND]);
             expect(assertAfterApply(before, applied(before, FALLBACK), config).appliedDelta).toBe(`${FALLBACK}:pending->applied`);
         }
         // With the 129 settlement still pending too, it is left pending.
         const noBilling = productionInstalled(); noBilling.delete(BILLING);
-        expect(assertBeforeApply(ledger(noBilling), config).pending).toEqual([BILLING, QUALIFICATION, RETENTION, FALLBACK, REFUND]);
+        expect(assertBeforeApply(ledger(noBilling), config).pending).toEqual([BILLING, QUALIFICATION, RETENTION, FALLBACK, APP_INSTANCE, REFUND]);
     });
 
     it('refuses to run before the Claude provider, after the refund follow-up, or with any other file in the push set', () => {
@@ -110,18 +112,18 @@ describe('coaching fallback migration in the exact allowlist', () => {
         // Production's pending set, the fallback applied first, then qualification, then retention: each moves only its own row.
         const afterFallback = applied(ledger(productionInstalled()), FALLBACK);
         const q = resolveExactMigrationConfig({ SELECTED_TARGET_VERSION: QUALIFICATION });
-        expect(assertBeforeApply(afterFallback, q).pending).toEqual([QUALIFICATION, RETENTION, REFUND]);
+        expect(assertBeforeApply(afterFallback, q).pending).toEqual([QUALIFICATION, RETENTION, APP_INSTANCE, REFUND]);
         const afterQualification = applied(afterFallback, QUALIFICATION);
         expect(assertAfterApply(afterFallback, afterQualification, q).appliedDelta).toBe(`${QUALIFICATION}:pending->applied`);
         const r = resolveExactMigrationConfig({ SELECTED_TARGET_VERSION: RETENTION });
-        expect(assertBeforeApply(afterQualification, r).pending).toEqual([RETENTION, REFUND]);
+        expect(assertBeforeApply(afterQualification, r).pending).toEqual([RETENTION, APP_INSTANCE, REFUND]);
         expect(assertAfterApply(afterQualification, applied(afterQualification, RETENTION), r).appliedDelta).toBe(`${RETENTION}:pending->applied`);
     });
 
-    it('every other target leaves the fallback as it is, and none requires it', () => {
+    it('other targets leave the fallback as it is, except the separately staged app-instance migration', () => {
         for (const target of EXACT_MIGRATION_ALLOWLIST.filter(row => row.version !== FALLBACK)) {
             const other = resolveExactMigrationConfig({ SELECTED_TARGET_VERSION: target.version });
-            expect(other.requiredAppliedVersions).not.toContain(FALLBACK);
+            expect(other.requiredAppliedVersions.includes(FALLBACK)).toBe(target.version === APP_INSTANCE);
             // Targets from the coaching chain and later exclude it explicitly; none may force it to stay pending.
             const heldPending = other.excludedMigrations.filter(row => row.version === FALLBACK).map(row => row.mustRemainPending === true);
             expect(heldPending).not.toContain(true);
