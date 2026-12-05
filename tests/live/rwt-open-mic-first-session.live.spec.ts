@@ -28,7 +28,7 @@
 import { createClient } from '@supabase/supabase-js';
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve as resolvePath } from 'node:path';
-import { J1D_LEG, J1D_ROWS, J1D_SUITE, j1dCaseAssertions, j1dRunnerAdmission, j1dVerdicts, loadedReviewSessionId } from './helpers/rwtJ1dJourney';
+import { J1D_LEG, J1D_ROWS, J1D_SUITE, j1dCaseAssertions, j1dKnownTakes, j1dRunnerAdmission, j1dVerdicts, loadedReviewSessionId } from './helpers/rwtJ1dJourney';
 import { runJ1dLeg } from './helpers/rwtJ1dLeg';
 import { J1C_LEG, J1C_ROW, sessionRowsReader, shortStopRow, shortStopTakeOf, type ShortStopTake } from './helpers/rwtShortStop';
 import { test } from './helpers/rwtProductionTest';
@@ -1405,11 +1405,17 @@ test.describe('RWT — Open Mic first session @live', () => {
                 await test.step('J1.d — sign out, deep link, sign back in, history preserved', async () => {
                     const j1d = new RwtReceipt(J1D_SUITE);
                     j1d.forbid(createdEmail, capturedUid, persistedId, repeatSessionId, SERVICE_ROLE);
-                    const takeIds = [persistedId, repeatSessionId].filter((id): id is string => typeof id === 'string' && id.length > 0);
+                    // The owner's saved takes before sign-out: J1.a's captured pair first, then the other takes J1 saved (takes 3-4 are
+                    // lease-proven only). Recent sessions shows just the two most recent, so the pair is judged in the history read.
+                    const captured = [persistedId, repeatSessionId].filter((id): id is string => typeof id === 'string' && id.length > 0);
+                    const known = j1dKnownTakes(captured, capturedUid ? await sessionRowsReader(admin as never, capturedUid)() : null,
+                        AHT01_DESIGNED_SAVES.filter((x) => x !== 'probe').length);
+                    const takeIds = known.takeIds;
+                    j1d.forbid(...takeIds);
                     const origin = (() => { try { return new URL(SUPABASE_URL).origin; } catch { return ''; } })();
                     try {
                         if (!signInOnShownForm || !capturedUid || takeIds.length === 0 || !origin) throw new Error('J1.a left no account, sign-in or saved take');
-                        const obs = await runJ1dLeg({ page, backendOrigin: origin, ownerUid: capturedUid, takeIds, signInOnShownForm });
+                        const obs = await runJ1dLeg({ page, backendOrigin: origin, ownerUid: capturedUid, takeIds, knownTakesHold: known.hold, signInOnShownForm });
                         const verdicts = j1dVerdicts(obs);
                         for (const a of j1dCaseAssertions(verdicts)) j1d.row(a.id, a.result, verdicts[a.id.slice(J1D_LEG.length + 1) as keyof typeof verdicts].detail);
                     } catch (error) {

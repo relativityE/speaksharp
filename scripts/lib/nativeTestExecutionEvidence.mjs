@@ -701,11 +701,25 @@ const coachingFallbackProfiles=coachingTurnkeyProfiles.map(item=>({id:item.id,se
     'backend/supabase/functions/get-ai-suggestions/providers/registry.ts':'35d33b5b7cba1db9037023c62172857a51484e7401aea9ea3ea4d15dbaa0f596',
     'backend/supabase/functions/get-ai-suggestions/providers/types.ts':'7f181f81d89a291fbf800d4cc66243fe416ba700d555a8047bef097ff148a287',
 }}));
+// PO 2026-12-04 (pre-timer bounds): every call before the 45 s budget has its own bound, so the handler, its test and the
+// consent reader's comment change; nothing else in the closure moves. Native permissions unchanged (GEMINI_API_KEY only).
+const coachingPretimerProfiles=coachingFallbackProfiles.map(item=>({id:item.id,selections:item.selections,files:{...item.files,
+    'backend/supabase/functions/get-ai-suggestions/index.ts':'e0a67a89cc45a28fdfa02e9e5a57ee198972a378dce74df377691f394e2aa7ac',
+    [coachingTest]:'de3b831d00eb1aa5d7aab5ee9bc3a91a9d4f567053baec062f16fb8c9d26dc40',
+    'backend/supabase/functions/get-ai-suggestions/practicePrivacy.ts':'c362d008b4a45ed3175b0a0237ac001e056d29ff7a6c310fba2abc313a728f90',
+}}));
 // J3.a (rehearsal run 47442123302): the Gemini adapter reads the whole first-candidate answer (every non-thought text part,
 // joined in order) instead of parts[0] alone, and the handler test adds the split-answer and thought-part cases. Only those two
 // files move; the closure, the approved selections and the native permissions are unchanged (GEMINI_API_KEY only).
 const coachingAnswerPartsProfiles=coachingFallbackProfiles.map(item=>({id:item.id,selections:item.selections,files:{...item.files,
     [coachingTest]:'34975c53e835cc15fe519b492198661b039c80cca6bc1646f1633c31d7c04550',
+    'backend/supabase/functions/get-ai-suggestions/providers/gemini.ts':'4ce7e37767ed4580d38e1c436c5f7ecc5d600482aeb48cd4bdc35c636a28eb50',
+}}));
+// #2063 + #2069 together (Dec 5, main a0d87104): the handler test now holds both the pre-timer bound cases and the J3.a
+// answer-parts cases, so only its bytes differ from the two layers above. The pre-timer handler and consent reader and the J3.a
+// Gemini adapter keep exactly the bytes those layers pinned. Native permissions unchanged (GEMINI_API_KEY only).
+const coachingPretimerAnswerPartsProfiles=coachingPretimerProfiles.map(item=>({id:item.id,selections:item.selections,files:{...item.files,
+    [coachingTest]:'caac2109aa3706a99d8cfc884c1b3326ae17921072007d172e3c4bde50296ab6',
     'backend/supabase/functions/get-ai-suggestions/providers/gemini.ts':'4ce7e37767ed4580d38e1c436c5f7ecc5d600482aeb48cd4bdc35c636a28eb50',
 }}));
 export function nativeDenoPolicy(file) {
@@ -716,7 +730,7 @@ export function nativeDenoPolicy(file) {
     write:'denied',run:'denied',prompt:'denied',warmupEnvironment:'denied',
     ...(billing?{profile:BILLING_DENO_PROFILE.id,config:BILLING_DENO_PROFILE.config,lock:BILLING_DENO_PROFILE.lock}:{})};
 }
-const ALL_COACHING_PROFILES=()=>[...coachingProfiles,...coachingEfficacyProfiles,...coachingBackoffProfiles,...coachingNeverBlocksProfiles,...coachingTimeoutFallbackProfiles,...coachingFocusOmissionGuardProfiles,...coachingOneRequestProofProfiles,...coachingRecheckProfiles,...coachingAdapterProfiles,...coachingEvidenceProfiles,...coachingClaudeProfiles,...coachingTurnkeyProfiles,...coachingFallbackProfiles,...coachingAnswerPartsProfiles];
+const ALL_COACHING_PROFILES=()=>[...coachingProfiles,...coachingEfficacyProfiles,...coachingBackoffProfiles,...coachingNeverBlocksProfiles,...coachingTimeoutFallbackProfiles,...coachingFocusOmissionGuardProfiles,...coachingOneRequestProofProfiles,...coachingRecheckProfiles,...coachingAdapterProfiles,...coachingEvidenceProfiles,...coachingClaudeProfiles,...coachingTurnkeyProfiles,...coachingFallbackProfiles,...coachingPretimerProfiles,...coachingAnswerPartsProfiles,...coachingPretimerAnswerPartsProfiles];
 /**
  * The trusted qualification registry for the coaching selection line: the pair these exact selection-file bytes were
  * approved for at qualification, or null. Release-evidence checkers bind their expected model to this (turn-key).
