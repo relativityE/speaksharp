@@ -46,6 +46,12 @@ function checkState(checks) {
   return { state: 'not_green', detail: Object.fromEntries(states) };
 }
 
+/**
+ * Behind main: the PR head does not contain the current main tip. GraphQL's baseRefOid already reads the current tip, not the
+ * base its checks ran on, so mergeStateStatus BEHIND is the verified signal; a differing baseSha also counts.
+ */
+const isBehind = (c, mainSha) => c.baseSha !== mainSha || c.mergeStateStatus === 'BEHIND';
+
 /** Reasons that take a PR out of the queue. Order does not matter; every reason is reported. */
 function holdReasons(c, { repository, records }) {
   const reasons = [];
@@ -58,7 +64,8 @@ function holdReasons(c, { repository, records }) {
   if (!c.threadsComplete) reasons.push('review_threads_unverified');
   else if (c.unresolvedThreads > 0) reasons.push('unresolved_review_threads');
   if (c.mergeStateStatus === 'DIRTY') reasons.push('merge_conflict');
-  if (checkState(c.checks).state === 'failed' && c.baseSha === c.mainSha) reasons.push('required_check_failed');
+  // A failure on a stale base is recovered by the catch-up (update-branch + fresh CI), so it holds only on a current PR.
+  if (checkState(c.checks).state === 'failed' && !isBehind(c, c.mainSha)) reasons.push('required_check_failed');
   const approval = approvalHold(records, { repository, pr: c.number, fingerprint: c.fingerprint });
   if (approval) reasons.push(approval);
   return reasons;
@@ -96,8 +103,7 @@ export function planTrain({ repository, mainShaAtStart, mainShaAtEnd, candidates
       continue;
     }
     receipt.front = c.number;
-    const behind = c.baseSha !== mainShaAtStart || c.mergeStateStatus === 'BEHIND';
-    if (behind) {
+    if (isBehind(c, mainShaAtStart)) {
       receipt.actions.push({ pr: c.number, action: 'update-branch', executed: false,
         reasons: ['behind_main', 'github_token_update_does_not_start_ci'],
         recheckAfterUpdate: ['exact_head', 'approval_fingerprint', 'current_base', 'required_checks'] });

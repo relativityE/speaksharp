@@ -133,6 +133,16 @@ describe('merge-train pilot: required checks on the exact head and current base'
     expect(only(plan([candidate({ checks })])).reasons).toEqual(['required_check_failed']);
   });
 
+  it('a failed required check on a PR that is BEHIND (baseRefOid already reads current main) plans the catch-up, not a hold', () => {
+    // GraphQL baseRefOid is the current main tip, not the base the failed check ran on: BEHIND is the verified stale-base signal.
+    const checks = { ...green, report: 'FAILURE' };
+    const action = only(plan([candidate({ checks, mergeStateStatus: 'BEHIND' })]));
+    expect(action).toMatchObject({ action: 'update-branch', executed: false });
+    expect(action.reasons).toContain('behind_main');
+    // Negative control: the same failure on a PR that is current still holds.
+    expect(only(plan([candidate({ checks, mergeStateStatus: 'BLOCKED' })])).reasons).toEqual(['required_check_failed']);
+  });
+
   it('green but not CLEAN waits', () => {
     expect(only(plan([candidate({ mergeStateStatus: 'BLOCKED' })]))).toMatchObject({ action: 'wait', reasons: ['merge_state_blocked'] });
   });
