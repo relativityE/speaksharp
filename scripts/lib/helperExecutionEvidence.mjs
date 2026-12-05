@@ -229,6 +229,10 @@ export const HELPER_CONTRACTS = Object.freeze([{
     "ModelTransferTracker#snapshot","ModelTransferTracker#onResponse","ModelTransferTracker#finishedForNext","BetweenFilesHold#startAttempt","BetweenFilesHold#onRoute","BetweenFilesHold#held","BetweenFilesHold#release",
     "BetweenFilesHold#releaseAll"],
 }, {
+  // J7.a same-page microphone recovery (PO 2026-12-05): the recovery gates G1–G7, through their own unit consumer.
+  helperFile:'tests/live/helpers/rwtMicRecovery.ts',testFile:'tests/unit/rwtMicDeniedJ7a.test.ts',
+  callables:["micRecoveryPlan","recoveryAcquisition","samePageRecoveryState","micRecoverySavedVerdict","sameDocument"],
+}, {
   // J7.c option B (#1941): the isolated build's refusal of repo-root dotenv files, through its own unit consumer.
   helperFile:'tests/e2e/helpers/isolatedBuildDotenv.ts',testFile:'tests/unit/j7cIsolatedBuildDotenv.test.ts',
   callables:["rootDotenvFiles","assertNoRootDotenv"],
