@@ -180,6 +180,7 @@ export class ModelTransferTracker<R = unknown> {
     private faultArmed = false;
     private readonly requested = new Set<R>();
     private readonly ended = new Map<R, 'finished' | 'failed'>();
+    private readonly answered = new Set<R>();
     private finished = 0;
     private failedUnderFault = 0;
     /** The person's download press: the requests it starts from now on are this attempt's. */
@@ -189,6 +190,8 @@ export class ModelTransferTracker<R = unknown> {
     /** The cause is removed: later requests and failures are not this attempt's fault window. */
     disarm(): void { this.faultArmed = false; this.attemptOpen = false; }
     onRequest(request: R, url: string): void { if (this.attemptOpen && MODEL_ASSET.test(url)) this.requested.add(request); }
+    /** Its response headers arrived: the body is on its way (Playwright `response`). */
+    onResponse(request: R): void { if (this.requested.has(request)) this.answered.add(request); }
     onFinished(request: R): void {
         if (!this.requested.delete(request)) return;
         this.ended.set(request, 'finished');
@@ -208,7 +211,33 @@ export class ModelTransferTracker<R = unknown> {
     snapshot(): { finished: number; failedUnderFault: number } {
         return { finished: this.finished, failedUnderFault: this.failedUnderFault };
     }
+    /**
+     * CI run 47445905649 (e2e shard 4, first attempt; passed on retry): config.json had been read, so the worker asked for the
+     * files that need it, but its FINISH event reached the test after their routes did. Each of them saw `finished` 0, none was
+     * held, and the model loaded untouched ("left-setup before any next model file was held"). Chromium can report a load as
+     * finished after the page has already read its body and started the next request.
+     *
+     * So, for a request that could be held: how many of this attempt's files have finished, counting a late finish only from a
+     * file whose response had ALREADY ARRIVED when this request was routed, and waiting for that finish at most `boundMs`. A file
+     * still unanswered when this request started never counts, so files the page asks for together are never held against each
+     * other.
+     */
+    async finishedForNext(request: R,
+        opts: { boundMs: number; pollMs: number; sleep: (ms: number) => Promise<void>; now: () => number }): Promise<number> {
+        if (this.finished >= 1) return this.finished;
+        const answeredBefore = [...this.requested].filter((r) => r !== request && this.answered.has(r));
+        if (answeredBefore.length === 0) return 0;
+        const deadline = opts.now() + opts.boundMs;
+        for (;;) {
+            if (answeredBefore.some((r) => this.ended.get(r) === 'finished')) return this.finished;
+            if (answeredBefore.every((r) => this.ended.has(r)) || opts.now() >= deadline) return 0;
+            await opts.sleep(opts.pollMs);
+        }
+    }
 }
+
+/** How long a request that could be held waits for the finish of a file already answered (CI run 47445905649). */
+export const FINISH_REPORT_BOUND_MS = 2_000;
 
 /**
  * J7.c option B: THE NEXT FILE, HELD AT ITS START. Installed as the context's route for model assets, it lets every request
@@ -224,9 +253,14 @@ export class BetweenFilesHold<R = unknown> {
     private continueHeld: (() => Promise<boolean>) | null = null;
     /** The person's download press: from now on the next file of this attempt may be held. */
     startAttempt(): void { this.attemptOpen = true; }
-    /** The route's handler. `finished` is how many of this attempt's model files have finished so far. */
-    async onRoute(request: R, url: string, finished: number, proceed: () => Promise<void>): Promise<void> {
-        if (!this.attemptOpen || this.taken || !MODEL_ASSET.test(url) || finished < 1) return proceed();
+    /**
+     * The route's handler. `finished` is how many of this attempt's model files have finished so far, or a function that answers
+     * it (`ModelTransferTracker#finishedForNext`), asked only for a request that could be held.
+     */
+    async onRoute(request: R, url: string, finished: number | (() => Promise<number>), proceed: () => Promise<void>): Promise<void> {
+        if (!this.attemptOpen || this.taken || !MODEL_ASSET.test(url)) return proceed();
+        const done = typeof finished === 'number' ? finished : await finished();
+        if (!this.attemptOpen || this.taken || done < 1) return proceed();
         this.taken = true;
         this.request = request;
         await new Promise<void>((settle) => {

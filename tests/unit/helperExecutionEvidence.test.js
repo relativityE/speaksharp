@@ -31,7 +31,7 @@ const AHT1811_HELPERS=[
   // AHT-14 (#1868; J7.c option B): the attempt's model files and the held next file behind the offline gate.
   ['tests/live/helpers/rwtAdverse.ts','tests/unit/rwtAdverseRecovery.test.ts',["downloadFailureVerdict","ModelTransferTracker#startAttempt","ModelTransferTracker#armFault","ModelTransferTracker#disarm",
     "ModelTransferTracker#onRequest","ModelTransferTracker#onFinished","ModelTransferTracker#onFailed","ModelTransferTracker#stateOf",
-    "ModelTransferTracker#snapshot","BetweenFilesHold#startAttempt","BetweenFilesHold#onRoute","BetweenFilesHold#held","BetweenFilesHold#release",
+    "ModelTransferTracker#snapshot","ModelTransferTracker#onResponse","ModelTransferTracker#finishedForNext","BetweenFilesHold#startAttempt","BetweenFilesHold#onRoute","BetweenFilesHold#held","BetweenFilesHold#release",
     "BetweenFilesHold#releaseAll"]],
   // J7.c option B (#1941): the isolated build refuses while a repo-root dotenv file exists.
   ['tests/e2e/helpers/isolatedBuildDotenv.ts','tests/unit/j7cIsolatedBuildDotenv.test.ts',["rootDotenvFiles","assertNoRootDotenv"]],

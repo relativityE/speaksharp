@@ -1053,7 +1053,7 @@ test.describe('RWT — Open Mic first session @live', () => {
                     receipt.row('feedback', 'HOLD', 'no confirmed feedback fence for this run, so no feedback was written');
                     return;
                 }
-                feedbackReportId = await shareFeedbackRows(page, receipt, admin as never, capturedUid, tap);
+                feedbackReportId = await shareFeedbackRows(page, receipt, admin as never, capturedUid, tap, persistedId);
             });
 
             // ── Row 7 (continued) — the stored report resolves to the exact coaching request (#1589 → #1590, PM 6114590729).
