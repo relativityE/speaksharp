@@ -1408,7 +1408,8 @@ test.describe('RWT — Open Mic first session @live', () => {
                     // The owner's saved takes before sign-out: J1.a's captured pair first, then the other takes J1 saved (takes 3-4 are
                     // lease-proven only). Recent sessions shows just the two most recent, so the pair is judged in the history read.
                     const captured = [persistedId, repeatSessionId].filter((id): id is string => typeof id === 'string' && id.length > 0);
-                    const known = j1dKnownTakes(captured, capturedUid ? await sessionRowsReader(admin as never, capturedUid)() : null);
+                    const known = j1dKnownTakes(captured, capturedUid ? await sessionRowsReader(admin as never, capturedUid)() : null,
+                        AHT01_DESIGNED_SAVES.filter((x) => x !== 'probe').length);
                     const takeIds = known.takeIds;
                     j1d.forbid(...takeIds);
                     const origin = (() => { try { return new URL(SUPABASE_URL).origin; } catch { return ''; } })();

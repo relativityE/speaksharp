@@ -160,17 +160,36 @@ describe('j1dKnownTakes: the owner\'s saved takes before sign-out', () => {
         { id: 'take-b', status: 'completed' }, { id: 'take-c', status: 'completed' }, { id: 'take-a', status: 'completed' },
         { id: 'take-d', status: null }, { id: 'take-e', status: 'failed' }, { id: 'take-f', status: 'recording' },
     ];
-    it('keeps the captured pair first (the deep link\'s take stays take 1), then every other listable saved take', () => {
-        expect(j1dKnownTakes(['take-a', 'take-b'], rows)).toEqual({ takeIds: ['take-a', 'take-b', 'take-c', 'take-d'], hold: null });
+    const FOUR = 4;
+    it('keeps the captured pair first (the deep link\'s take stays take 1), then the other designed saved takes', () => {
+        expect(j1dKnownTakes(['take-a', 'take-b'], rows, FOUR)).toEqual({ takeIds: ['take-a', 'take-b', 'take-c', 'take-d'], hold: null });
     });
     it('holds when the owner\'s rows could not be read (never narrows to the captured pair silently)', () => {
-        expect(j1dKnownTakes(['take-a', 'take-b'], null)).toEqual({ takeIds: ['take-a', 'take-b'], hold: "the owner's saved takes could not be read before sign-out" });
+        expect(j1dKnownTakes(['take-a', 'take-b'], null, FOUR)).toEqual({ takeIds: ['take-a', 'take-b'], hold: "the owner's saved takes could not be read before sign-out" });
     });
     it('holds when a captured take is not among the owner\'s saved takes', () => {
-        expect(j1dKnownTakes(['take-a', 'take-x'], rows).hold).toBe("a captured take was not among the owner's saved takes before sign-out");
+        expect(j1dKnownTakes(['take-a', 'take-x'], rows, FOUR).hold).toBe("a captured take was not among the owner's saved takes before sign-out");
     });
-    it('ignores empty captured ids', () => {
-        expect(j1dKnownTakes(['take-a', ''], rows).takeIds).toEqual(['take-a', 'take-b', 'take-c', 'take-d']);
+    // Sam (5 Dec, #2076 at 5fcc62d2): an inventory holding only the captured pair would let every later check PASS without testing
+    // takes 3-4. The inventory must be exactly the designed saved takes: distinct, both captured ids, nothing missing or extra.
+    it('control: a two-take inventory (only the captured pair) holds, it never passes the history checks', () => {
+        const two = [{ id: 'take-a', status: 'completed' }, { id: 'take-b', status: 'completed' }];
+        expect(j1dKnownTakes(['take-a', 'take-b'], two, FOUR)).toEqual({ takeIds: ['take-a', 'take-b'],
+            hold: "the owner had 2 saved take(s) before sign-out, not the journey's 4 designed saves" });
+    });
+    it('holds on an extra saved take (ambiguous: J1.c\'s short Stop may have saved)', () => {
+        expect(j1dKnownTakes(['take-a', 'take-b'], [...rows, { id: 'take-g', status: 'completed' }], FOUR).hold)
+            .toBe("the owner had 5 saved take(s) before sign-out, not the journey's 4 designed saves");
+    });
+    it('counts distinct takes: a duplicated row does not stand in for a missing take', () => {
+        const dup = [{ id: 'take-a', status: 'completed' }, { id: 'take-b', status: 'completed' }, { id: 'take-c', status: 'completed' },
+            { id: 'take-c', status: 'completed' }];
+        expect(j1dKnownTakes(['take-a', 'take-b'], dup, FOUR).hold).toBe("the owner had 3 saved take(s) before sign-out, not the journey's 4 designed saves");
+    });
+    it('holds when the captured pair is incomplete or not distinct', () => {
+        expect(j1dKnownTakes(['take-a', ''], rows, FOUR).hold).toBe("J1.a's captured pair is incomplete");
+        expect(j1dKnownTakes(['take-a'], rows, FOUR).hold).toBe("J1.a's captured pair is incomplete");
+        expect(j1dKnownTakes(['take-a', 'take-a'], rows, FOUR).hold).toBe("J1.a's captured pair is incomplete");
     });
 });
 

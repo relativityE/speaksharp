@@ -118,15 +118,21 @@ export const RECENT_SESSIONS_SHOWN = 2;
 
 /**
  * The owner's saved takes before sign-out, from a service-role read of the owner's own rows (id and status). Listable takes are the
- * ones the product's history lists (`completed`, or legacy null status). The captured pair stays first and must be among them.
- * An unreadable read, or a captured take that is not saved, is a HOLD reason; the takes are never silently narrowed.
+ * ones the product's history lists (`completed`, or legacy null status). The inventory must be EXACTLY the journey's designed saved
+ * takes (`expectedSaved`, J1's four): distinct, J1.a's two captured ids first and among them, nothing missing and nothing extra
+ * (Sam, #2076 at 5fcc62d2: a two-take inventory would let every later check PASS without testing takes 3-4). An unreadable read or an
+ * incomplete or ambiguous inventory is a HOLD reason; the takes are never silently narrowed.
  */
-export function j1dKnownTakes(captured: readonly string[], rows: ReadonlyArray<{ id: string; status: string | null }> | null):
-    { takeIds: string[]; hold: string | null } {
+export function j1dKnownTakes(captured: readonly string[], rows: ReadonlyArray<{ id: string; status: string | null }> | null,
+    expectedSaved: number): { takeIds: string[]; hold: string | null } {
     const pair = captured.filter((id) => typeof id === 'string' && id.length > 0);
+    if (pair.length !== 2 || pair[0] === pair[1]) return { takeIds: [...new Set(pair)], hold: "J1.a's captured pair is incomplete" };
     if (rows === null) return { takeIds: pair, hold: "the owner's saved takes could not be read before sign-out" };
-    const saved = rows.filter((r) => r.status === 'completed' || r.status === null).map((r) => r.id);
+    const saved = [...new Set(rows.filter((r) => r.status === 'completed' || r.status === null).map((r) => r.id))];
     if (!pair.every((id) => saved.includes(id))) return { takeIds: pair, hold: "a captured take was not among the owner's saved takes before sign-out" };
+    if (saved.length !== expectedSaved) {
+        return { takeIds: pair, hold: `the owner had ${saved.length} saved take(s) before sign-out, not the journey's ${expectedSaved} designed saves` };
+    }
     return { takeIds: [...pair, ...saved.filter((id) => !pair.includes(id))], hold: null };
 }
 
