@@ -8,7 +8,7 @@ import { RUNNER_JOURNEYS, POLICY_PENDING_STEPS, REQUIRED_STEPS, receipt, assertT
   APP_MIN_SESSION_DURATION_SECONDS, RECORDING_HOLD_MS, recordingHoldRemainingMs, holdThenStop, observeCaptureLive, APP_TOO_SHORT_STATUS, WATCH_INSTALL_SCRIPT, takeStatusScript, stopGateScript, takeOutcome, optInThroughPrompt,
   privacyOptInFact, PRIVACY_PROMPT, privacyBuildState, PRIVACY_MIGRATION, privacyAnswerRecorded, historySeedFailure, seedProgressFailure,
   retentionActive, retentionActivationFailure, retentionRowsFailure, retentionViewFailure, RETENTION_POLICY_VERSION, type RetentionRowFacts,
-  type RetentionDetailFacts } from './contract';
+  type RetentionDetailFacts, portalClickBlocker, PORTAL_ACTION_MS } from './contract';
 import { finaliseLocalStackReceipt, RECEIPT_KEYS } from './localStackReceipt.mjs';
 import { stackIdentitySha256 } from './localStackResources.mjs';
 
@@ -87,6 +87,22 @@ test('unreviewed targets and caller-declared alternative backends are refused be
   assert.throws(() => assertSandboxConfiguration(env, { ...target, status: 'UNCONFIGURED' }));
   assert.throws(() => assertSandboxConfiguration(env, { ...target, apiOrigin: null }));
   assert.throws(() => assertSandboxConfiguration({ ...env, BILLING_SANDBOX_SUPABASE_URL: 'https://other.example.com' }, target));
+});
+test('a blocked Stripe portal click is named by a fixed code and never by its message (run 47418828925)', () => {
+  const pw = (detail: string) => new Error(`locator.click: Timeout ${PORTAL_ACTION_MS}ms exceeded.\nCall log:\n  - ${detail}\n  - retrying click action`);
+  assert.equal(portalClickBlocker(pw('<div class="Overlay">https://billing.stripe.com/p/x</div> intercepts pointer events')), 'intercepted');
+  assert.equal(portalClickBlocker(pw('element is not enabled')), 'disabled');
+  assert.equal(portalClickBlocker(pw('element is not stable')), 'unstable');
+  assert.equal(portalClickBlocker(pw('element is not visible')), 'hidden');
+  assert.equal(portalClickBlocker(pw('element is outside of the viewport')), 'hidden');
+  assert.equal(portalClickBlocker(pw('element is not attached to the DOM')), 'detached');
+  assert.equal(portalClickBlocker(pw('waiting for getByRole(\'button\')')), 'timeout');
+  for (const value of [new Error('provider said something else'), null, 'intercepts pointer events']) assert.equal(portalClickBlocker(value), 'other');
+  // The code it feeds stays inside the receipt's closed alphabet.
+  for (const blocker of ['intercepted', 'disabled', 'unstable', 'hidden', 'detached', 'timeout', 'other']) {
+    assert.equal(safeFailureReason(new Error(`BILLING_JOURNEY:portal_cancel_plan_click_${blocker}`)), `portal_cancel_plan_click_${blocker}`);
+  }
+  assert.ok(PORTAL_ACTION_MS < 600_000 / 4);
 });
 test('failure receipts preserve safe codes, not raw provider/credential-bearing errors', () => {
   assert.equal(safeFailureReason(new Error('BILLING_JOURNEY:checkout_unavailable')), 'checkout_unavailable');

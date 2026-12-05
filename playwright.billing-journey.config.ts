@@ -9,6 +9,9 @@ export default defineConfig({
   reporter: [['list']], outputDir: 'test-results/billing-user-journey',
   use: {
     browserName: 'chromium', baseURL: process.env.BILLING_SANDBOX_APP_URL,
+    // Run 47418828925: an unbounded click waited out the 10-minute test timeout and the journey's cleanup never ran. No single
+    // action or navigation may now outlast 2 minutes, so a stuck step fails by name and cleanup still has time to run.
+    actionTimeout: 120_000, navigationTimeout: 120_000,
     trace: 'off', video: 'off', screenshot: 'off',
     permissions: ['microphone'],
     launchOptions: { args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream',
