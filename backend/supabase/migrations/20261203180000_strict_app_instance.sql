@@ -30,7 +30,14 @@ BEGIN
         RAISE EXCEPTION 'app_instance_rollout_recording_active' USING ERRCODE = '55000';
     END IF;
     UPDATE public.app_instance_rollout SET enforced = p_enforced WHERE singleton;
-    IF NOT FOUND THEN RAISE EXCEPTION 'app_instance_rollout_missing'; END IF;
+    IF NOT FOUND THEN
+        -- Missing still enforces. An operator can explicitly restore the OFF row,
+        -- but must not use a missing row to enable or skip the activation checks.
+        IF p_enforced THEN RAISE EXCEPTION 'app_instance_rollout_missing'; END IF;
+        INSERT INTO public.app_instance_rollout (singleton, enforced)
+        VALUES (true, false)
+        ON CONFLICT (singleton) DO UPDATE SET enforced = false;
+    END IF;
 END;
 $$;
 

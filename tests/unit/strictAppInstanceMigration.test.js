@@ -85,6 +85,25 @@ afterAll(async () => {
 });
 
 describe('strict app-instance migration, disposable in-memory schema', () => {
+    it('fails closed on a missing setting but lets the operator restore OFF without granting activation', async () => {
+        await ownerSql('DELETE FROM public.app_instance_rollout WHERE singleton');
+        try {
+            expect((await ownerSql('SELECT public._ss_app_instance_enforced() AS v')).rows[0].v).toBe(true);
+            await expect(ownerSql('SELECT public.set_app_instance_enforcement(true)')).rejects.toThrow('app_instance_rollout_missing');
+            await identity(U, A);
+            await expect(db.query('SELECT public.set_app_instance_enforcement(false)')).rejects.toMatchObject({ code: '42501' });
+            expect(await call('check_app_instance', null)).toBe(false);
+            await ownerSql('SELECT public.set_app_instance_enforcement(false)');
+            expect((await ownerSql('SELECT singleton, enforced FROM public.app_instance_rollout')).rows).toEqual([
+                { singleton: true, enforced: false },
+            ]);
+            await identity(U, A);
+            expect(await call('check_app_instance', null)).toBe(true);
+        } finally {
+            await ownerSql('INSERT INTO public.app_instance_rollout VALUES (true, false) ON CONFLICT (singleton) DO NOTHING');
+        }
+    });
+
     it('installs default off, lets a legacy take save, and refuses to activate over its live recording', async () => {
         await identity(U, A);
         expect(await call('open_app_instance', X)).toBeNull();
