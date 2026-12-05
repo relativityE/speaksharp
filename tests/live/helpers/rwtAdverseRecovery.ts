@@ -214,6 +214,35 @@ export function attemptPhase(log: RuntimeStateLog | null, fromIndex: number): At
 }
 
 /**
+ * The mic control as one page read shows it: `disabled`, and `starting` (its own "Starting…" state). null: unreadable.
+ */
+export type MicControlRead = { disabled: boolean; starting: boolean } | null;
+export type PendingStartPhase = AttemptPhase | 'start-unreadable';
+/**
+ * The J7.c :194 flake (CI run 47516793819; Sam, 5 Dec): one pending Start can publish IDLE for ~67 ms between two
+ * ENGINE_INITIALIZING states, and a poll landing in it read the attempt as `left-setup` (the last state decides). The product
+ * keeps that same Start locked through it: the mic control stays disabled and "Starting…" (the start wait is cleared only when
+ * that Start's own invocation ends, on capture, or on STOPPING / FAILED / TERMINATED; never on IDLE). So an IDLE after this
+ * attempt's setup is read as still `in-setup` ONLY while the mic control shows that same Start pending AND the log since that
+ * setup holds nothing but ENGINE_INITIALIZING / IDLE (the blip, tied to the original Start). READY, TERMINATED (even with a
+ * later IDLE) and any other state there stay confirmed exits. The log and control come from ONE page snapshot
+ * (`readPendingStartSnapshot`). An IDLE with the Start settled is a confirmed exit (`left-setup`); an IDLE whose control is
+ * unreadable is `start-unreadable` (HOLD, never in-setup). Every other phase is `attemptPhase` unchanged, so a transient IDLE can never make
+ * the fault exercised: only `setup-failed` does.
+ */
+export function phaseAcrossPendingStart(log: RuntimeStateLog | null, fromIndex: number, control: MicControlRead): PendingStartPhase {
+    const phase = attemptPhase(log, fromIndex);
+    if (phase !== 'left-setup' || !log) return phase;
+    const states = log.states.slice(fromIndex);
+    if (states[states.length - 1] !== 'IDLE' || states.includes('READY')) return phase;
+    // Only the blip itself is tentative: from this attempt's setup on, nothing but ENGINE_INITIALIZING and IDLE. Any other state
+    // (TERMINATED, a new Start's INITIATING, ...) is a confirmed exit that a later IDLE and a "Starting…" control cannot hide.
+    if (!states.slice(states.indexOf(SETUP_RUNTIME_STATE)).every((s) => s === SETUP_RUNTIME_STATE || s === 'IDLE')) return phase;
+    if (control === null) return 'start-unreadable';
+    return control.disabled && control.starting ? 'in-setup' : 'left-setup';
+}
+
+/**
  * The page and context the between-files fault drives, injected so every interleaving is unit-tested without a browser. `phase()`
  * reads the attempt's phase from the complete log; `files()` is this attempt's model files from the network and how the held next
  * file stands; `read()` is one read of the page (`ModelBytesRead`); `release()` sends the held file's request on (false when it
@@ -223,6 +252,11 @@ export function attemptPhase(log: RuntimeStateLog | null, fromIndex: number): At
 export interface OfflineFaultIo {
     setOffline(offline: boolean): Promise<boolean>;
     phase(): Promise<AttemptPhase>;
+    /**
+     * Optional: the phase from ONE log read plus the mic control (`phaseAcrossPendingStart`). When present, the run decides from
+     * it, so a transient IDLE inside the same pending Start is not an exit; absent, the run uses `phase()` as before.
+     */
+    phaseAcrossPendingStart?(): Promise<PendingStartPhase>;
     files(): BetweenFilesSnapshot;
     read(): Promise<ModelBytesRead | null>;
     release(): Promise<boolean>;
@@ -273,12 +307,15 @@ export async function runBetweenFilesFault(io: OfflineFaultIo,
     };
     // 1. The next file of this attempt, held. Until then the download runs untouched; a recording or a lost log stops the wait.
     const holdDeadline = io.now() + opts.holdBoundMs;
+    const phaseNow = (): Promise<PendingStartPhase> => (io.phaseAcrossPendingStart ? io.phaseAcrossPendingStart() : io.phase());
+    const unreadableStart = 'the attempt showed IDLE and its Start state was unreadable';
     // A held file the network events have not reported yet ('unseen') is waited on too: the gate needs it seen and still pending.
     const heldSeen = (): boolean => !['none', 'unseen'].includes(io.files().held);
     for (;;) {
         if (heldSeen()) break;
-        const phase = await io.phase();
+        const phase = await phaseNow();
         if (heldSeen()) break;
+        if (phase === 'start-unreadable') return sendOnline({ kind: 'not-exercised', reason: `${unreadableStart} before any next model file was held`, restored: true });
         if (UNSAFE_PHASES.includes(phase)) {
             return sendOnline({ kind: 'fail-closed', reason: `the attempt was ${phase} before any next model file was held`, restored: true });
         }
@@ -291,11 +328,21 @@ export async function runBetweenFilesFault(io: OfflineFaultIo,
         await io.sleep(opts.pollMs);
     }
     // 2. The gate, from one page read and the files. Refused: the held file goes on, online.
-    const gateRead = await io.read();
-    const gateFiles = io.files();
-    const gate = betweenFilesGate(gateRead, gateFiles);
+    let gateRead = await io.read();
+    let gateFiles = io.files();
+    let gate = betweenFilesGate(gateRead, gateFiles);
+    // A gate read that landed in the same pending Start's transient IDLE is read again (bounded by the hold deadline); a confirmed
+    // exit, READY or any other refusal is final.
+    while (!gate.inject && gateRead?.runtimeState === 'IDLE' && io.phaseAcrossPendingStart && io.now() < holdDeadline
+        && (await phaseNow()) === 'in-setup') {
+        await io.sleep(opts.pollMs);
+        gateRead = await io.read();
+        gateFiles = io.files();
+        gate = betweenFilesGate(gateRead, gateFiles);
+    }
     if (!gate.inject) return sendOnline({ kind: 'not-exercised', reason: gate.reason, restored: true }, gateRead, gateFiles);
-    const before = await io.phase();
+    const before = await phaseNow();
+    if (before === 'start-unreadable') return sendOnline({ kind: 'not-exercised', reason: `${unreadableStart} at the gate`, restored: true }, gateRead, gateFiles);
     if (before !== 'in-setup') {
         return sendOnline(UNSAFE_PHASES.includes(before)
             ? { kind: 'fail-closed', reason: `the attempt was ${before} before going offline`, restored: true }
@@ -328,8 +375,9 @@ export async function runBetweenFilesFault(io: OfflineFaultIo,
     // 4. The window: decided from the log and the files on every poll.
     const deadline = io.now() + opts.boundMs;
     for (;;) {
-        const phase = await io.phase();
+        const phase = await phaseNow();
         if (phase === 'setup-failed') return run({ kind: 'exercised', settled: true }, gateRead, gateFiles);
+        if (phase === 'start-unreadable') return benignOrClosed(`${unreadableStart} under the fault`);
         if (UNSAFE_PHASES.includes(phase)) {
             const restored = await restore();
             return run({ kind: 'fail-closed', reason: `the attempt was ${phase} under the fault`, restored }, gateRead, gateFiles);

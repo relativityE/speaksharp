@@ -165,6 +165,23 @@ export function readRuntimeStateLog(): { token: string | null; states: string[] 
 }
 
 /**
+ * Browser-side, ONE synchronous snapshot for `phaseAcrossPendingStart` (J7.c :194): this attempt's runtime-state log (same
+ * shape and token as `readRuntimeStateLog`) and the mic card's primary control (MicCard: `mic-download` | `mic-retry` |
+ * `mic-start`; disabled, and whether it shows the pending Start, its "Starting…" aria-label), read in the same task so a
+ * timing bug can never pair an old IDLE with a newer control state. `control` is null when the control is not on the page.
+ * Self-contained (page.evaluate serialises only this function).
+ */
+export function readPendingStartSnapshot(): { token: string | null; states: string[]; control: { disabled: boolean; starting: boolean } | null } {
+    const w = window as unknown as Record<string, unknown>;
+    const log = w.__rwtRuntimeStateLog__ as { token: string; states: string[]; observer: MutationObserver; record: (r: MutationRecord[]) => void } | undefined;
+    const el = document.querySelector('[data-testid="mic-card"] button[data-testid^="mic-"]');
+    const control = el instanceof HTMLButtonElement ? { disabled: el.disabled, starting: el.getAttribute('aria-label') === 'Starting…' } : null;
+    if (!log) return { token: null, states: [], control };
+    log.record(log.observer.takeRecords());
+    return { token: log.token, states: log.states.slice(), control };
+}
+
+/**
  * J7.c option B (PO, 2026-11-22 "Yes to all 4"; Elon's options of 2026-11-21): THE FILES OF THIS ATTEMPT, from the network.
  * Chromium's offline switch blocks new requests but lets a response that is already streaming finish (Elon's Chromium 143
  * probe), so J7.c drops the network BETWEEN model files: after one file of this attempt has finished, at the start of the next.
