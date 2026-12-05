@@ -12,6 +12,9 @@ import { test as base } from '@playwright/test';
  */
 export const STRIPE_TEARDOWN_MS = 180_000;
 
+/** The teardown_timeout proof journey's own test timeout: long enough to make its fixture, short enough to stall past. */
+export const TEARDOWN_PROOF_TIMEOUT_MS = 90_000;
+
 export type StripeTeardown = {
   /** Registers this run's own teardown. Called at most once per test; a second owner is refused. */
   own(teardown: () => Promise<void>): void;
