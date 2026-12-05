@@ -7,8 +7,9 @@ export type CoachingConsent =
 
 /**
  * The authenticated row is the authority, never a caller flag, a default or old browser state.
- * Sam on #2059 (second review): Auto passes `signal`, the read's share of the one 45 s clock. A read it cuts answers as an
- * error, so it is `unavailable` — refused, never consent. Without a signal the query is exactly as before.
+ * `signal` bounds the read: the first read before the 45 s clock gets its pre-timer bound (PO 2026-12-04), and Auto's reads
+ * on the clock get their share of it (Sam on #2059, second review). A read it cuts answers as an error, so it is
+ * `unavailable` — refused, never consent. Without a signal the query is exactly as before.
  */
 export async function readCoachingConsent(client: SupabaseClient, userId: string, signal?: AbortSignal): Promise<CoachingConsent> {
   try {
