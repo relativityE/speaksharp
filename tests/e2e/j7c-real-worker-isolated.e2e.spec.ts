@@ -35,7 +35,7 @@ import { assertNoRootDotenv } from './helpers/isolatedBuildDotenv';
 import { MOCK_SESSION } from '@shared/test-fixtures';
 import { navigateToRoute } from './helpers';
 import { setupE2EMocks } from './mock-routes';
-import { BetweenFilesHold, MODEL_ASSETS, ModelTransferTracker, armRuntimeStateLog, readRuntimeStateLog } from '../live/helpers/rwtAdverse';
+import { BetweenFilesHold, FINISH_REPORT_BOUND_MS, MODEL_ASSETS, ModelTransferTracker, armRuntimeStateLog, readRuntimeStateLog } from '../live/helpers/rwtAdverse';
 import {
     attemptPhase, betweenFilesGate, pollShownFailure, runBetweenFilesFault, shownFailureVerdict, shownToastTexts, type BetweenFilesSnapshot, type ModelBytesRead,
 } from '../live/helpers/rwtAdverseRecovery';
@@ -200,13 +200,17 @@ isolatedTest.describe('J7.c isolated: the network drops between model files', ()
         // and page routes come before context routes) and before the guard. Page routes see a dedicated worker's fetches.
         const transfer = new ModelTransferTracker<object>();
         const hold = new BetweenFilesHold<object>();
-        await page.route(MODEL_ASSETS, (route) => hold.onRoute(route.request(), route.request().url(), transfer.snapshot().finished, () => route.continue()));
+        // A finish reported after the next request's route still counts when that file had already answered (CI run 47445905649).
+        await page.route(MODEL_ASSETS, (route) => hold.onRoute(route.request(), route.request().url(),
+            () => transfer.finishedForNext(route.request(), { boundMs: FINISH_REPORT_BOUND_MS, pollMs: 20, sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)), now: () => Date.now() }),
+            () => route.continue()));
         await isolate(page, blocked);
         await signIn(page);
         const workers: string[] = [];
         page.on('worker', (w) => workers.push(new URL(w.url()).pathname));
         const context = page.context();
         context.on('request', (r) => transfer.onRequest(r, r.url()));
+        context.on('response', (r) => transfer.onResponse(r.request()));
         context.on('requestfinished', (r) => transfer.onFinished(r));
         context.on('requestfailed', (r) => transfer.onFailed(r));
 
