@@ -198,13 +198,15 @@ export async function runJ1dLeg(ctx: J1dLegContext): Promise<J1dObservations> {
 
         // History after the return, three separate facts (Sam, 5 Dec): the product's own history read (every known take in it), its
         // two most recent takes as the visible Recent sessions rows (the product shows exactly those), and each known take reopening.
-        // The read is armed before the navigation; an async wrapper turns any synchronous throw into "not observed".
+        // The read is armed before the navigation; an async wrapper turns any synchronous throw into "not observed". Only a successful
+        // answer is the history: before the transcript_state migration the product's first select is rejected and its legacy select
+        // answers (storage.ts getSessionHistory), so a rejected answer keeps the wait going; reads that only ever fail stay not observed.
         const historyRead = (async () => page.waitForResponse(
-            (res) => isOwnerHistoryRead(res.request().method(), res.url(), backendOrigin, ownerUid), { timeout: 45_000 }))().catch(() => null);
+            (res) => res.ok() && isOwnerHistoryRead(res.request().method(), res.url(), backendOrigin, ownerUid), { timeout: 45_000 }))().catch(() => null);
         await page.goto('/progress');
         await waitForAppVisibleReady(page, 45_000).catch(() => undefined);
         const historyAnswer = await historyRead;
-        const historyIds = historyAnswer && historyAnswer.ok() ? historyResponseIds(await historyAnswer.json().catch(() => undefined)) : null;
+        const historyIds = historyAnswer ? historyResponseIds(await historyAnswer.json().catch(() => undefined)) : null;
         obs.historyResponse = historyIds === null ? null : historyIds.map(digestOf);
         if (historyIds !== null) {
             const listed: string[] = [];
