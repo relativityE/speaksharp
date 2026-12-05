@@ -37,3 +37,17 @@ export function prFingerprint(cwd, mainSha, headSha) {
   if (!hash) return { ok: false, reason: 'fingerprint_empty_patch' };
   return { ok: true, mergeBase, hash };
 }
+
+/**
+ * Every path the PR's own change touches, from the verified merge base, with rename detection OFF:
+ * a rename is a deletion of the source plus an addition of the destination, so both sides are classified.
+ * (GraphQL's changed-file list names only a rename's destination.)
+ * @returns {{ ok: true, paths: string[] } | { ok: false, reason: string }}
+ */
+export function prChangedPaths(cwd, mergeBase, headSha) {
+  if (!SHA.test(mergeBase ?? '') || !SHA.test(headSha ?? '')) return { ok: false, reason: 'changed_paths_invalid_ref' };
+  const result = spawnSync('git', ['--no-replace-objects', 'diff', '--no-renames', '--no-ext-diff', '--name-only', '-z', mergeBase, headSha],
+    { cwd, timeout: 45_000, maxBuffer: 4 * 1024 * 1024 });
+  if (result.error || result.status !== 0) return { ok: false, reason: 'changed_paths_git_unavailable' };
+  return { ok: true, paths: result.stdout.toString().split('\0').filter(Boolean) };
+}

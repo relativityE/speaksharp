@@ -7,7 +7,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { approvalHold, parseHypotheticalApprovals } from '../../scripts/merge-train/approval-record.mjs';
 import { prFingerprint } from '../../scripts/merge-train/fingerprint.mjs';
 import { planTrain, protectedReasons, REQUIRED_CHECKS } from '../../scripts/merge-train/plan.mjs';
-import { requiredCheckStates } from '../../scripts/merge-train/report.mjs';
+import { requiredCheckStates, toCandidate } from '../../scripts/merge-train/report.mjs';
 import { patchHash } from '../../scripts/review-carry-forward.mjs';
 
 const REPO = 'sample/speech';
@@ -217,6 +217,48 @@ describe('merge-train pilot: fingerprint is the PR own diff from the verified me
     git('add', '-A');
     git('commit', '-q', '-m', 'mode only');
     expect(prFingerprint(dir, movedMain, git('rev-parse', 'HEAD')).hash).not.toBe(original.hash);
+  });
+});
+
+describe('merge-train pilot: a rename is classified on both sides (GraphQL lists only the destination path)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'merge-train-rename-'));
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid',
+    '-c', 'commit.gpgsign=false', ...args], { cwd: dir }).toString().trim();
+  git('init', '-q', '-b', 'main');
+  writeFileSync(join(dir, 'vercel.json'), '{"rewrites":[]}\n');
+  writeFileSync(join(dir, 'notes.md'), 'notes\n');
+  git('add', '-A'); git('commit', '-q', '-m', 'base');
+  const base = git('rev-parse', 'HEAD');
+  const renameTo = (from, to, branch) => {
+    git('checkout', '-q', '-b', branch, base);
+    execFileSync('mkdir', ['-p', join(dir, 'archive')]);
+    git('mv', from, to); git('commit', '-q', '-m', `move ${from}`);
+    return git('rev-parse', 'HEAD');
+  };
+  const graphqlPr = (headRefOid, destination) => ({
+    number: 10, isDraft: false, headRefOid, baseRefName: 'main', baseRefOid: base, mergeStateStatus: 'CLEAN',
+    headRepository: { nameWithOwner: REPO },
+    timelineItems: { nodes: [{ createdAt: '2026-12-05T01:00:00Z', label: { name: 'merge-train' } }] },
+    files: { nodes: [{ path: destination }], pageInfo: { hasNextPage: false } },
+    reviewThreads: { nodes: [], pageInfo: { hasNextPage: false } },
+    commits: { nodes: [{ commit: { oid: headRefOid, statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false },
+      nodes: REQUIRED_CHECKS.map(name => ({ __typename: 'CheckRun', name, status: 'COMPLETED', conclusion: 'SUCCESS' })) } } } }] },
+  });
+  const planFor = (from, to, branch) => {
+    const head = renameTo(from, to, branch);
+    const c = toCandidate(graphqlPr(head, to), { label: 'merge-train', mainSha: base, cwd: dir, fetchObjects: false });
+    const records = [record({ patchHash: c.fingerprint.hash })];
+    return only(planTrain({ repository: REPO, mainShaAtStart: base, mainShaAtEnd: base, candidates: [c], records }));
+  };
+
+  it('moving vercel.json into an unprotected folder holds as a deploy-settings change, not merge-eligible', () => {
+    expect(planFor('vercel.json', 'archive/vercel.json', 'rename-protected'))
+      .toMatchObject({ action: 'hold', reasons: ['protected_deploy_settings_change'] });
+  });
+
+  it('negative control: the same move of an unprotected file stays merge-eligible', () => {
+    expect(planFor('notes.md', 'archive/notes.md', 'rename-plain')).toMatchObject({ action: 'merge-eligible' });
   });
 });
 

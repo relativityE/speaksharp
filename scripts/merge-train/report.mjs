@@ -13,7 +13,7 @@ import { spawnSync } from 'node:child_process';
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { parseHypotheticalApprovals } from './approval-record.mjs';
-import { prFingerprint } from './fingerprint.mjs';
+import { prChangedPaths, prFingerprint } from './fingerprint.mjs';
 import { planTrain, REQUIRED_CHECKS } from './plan.mjs';
 
 export const QUEUE_LABEL = 'merge-train';
@@ -68,6 +68,10 @@ function fetchHead(cwd, number) {
 
 export function toCandidate(pr, { label, mainSha, cwd, fetchObjects }) {
   const fetched = fetchObjects ? fetchHead(cwd, pr.number) : true;
+  const fingerprint = fetched ? prFingerprint(cwd, mainSha, pr.headRefOid) : { ok: false, reason: 'fingerprint_head_fetch_failed' };
+  // GraphQL names only a rename's destination; git (renames off) adds the source side. Without git paths, files are unverified.
+  const gitPaths = fingerprint.ok ? prChangedPaths(cwd, fingerprint.mergeBase, pr.headRefOid) : { ok: false };
+  const graphqlPaths = (pr.files?.nodes ?? []).map(n => n.path);
   return {
     number: pr.number,
     labeledAt: labeledAt(pr, label),
@@ -77,12 +81,12 @@ export function toCandidate(pr, { label, mainSha, cwd, fetchObjects }) {
     baseSha: pr.baseRefOid,
     headRepository: pr.headRepository?.nameWithOwner ?? null,
     mergeStateStatus: pr.mergeStateStatus,
-    files: (pr.files?.nodes ?? []).map(n => n.path),
-    filesComplete: pr.files?.pageInfo?.hasNextPage === false,
+    files: [...new Set([...graphqlPaths, ...(gitPaths.ok ? gitPaths.paths : [])])].sort(),
+    filesComplete: pr.files?.pageInfo?.hasNextPage === false && gitPaths.ok,
     unresolvedThreads: (pr.reviewThreads?.nodes ?? []).filter(n => !n.isResolved).length,
     threadsComplete: pr.reviewThreads?.pageInfo?.hasNextPage === false,
     checks: requiredCheckStates(pr),
-    fingerprint: fetched ? prFingerprint(cwd, mainSha, pr.headRefOid) : { ok: false, reason: 'fingerprint_head_fetch_failed' },
+    fingerprint,
   };
 }
 
