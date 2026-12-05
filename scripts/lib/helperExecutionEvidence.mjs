@@ -10,6 +10,10 @@ export const HELPER_CONTRACTS = Object.freeze([{
   testFile: 'tests/evidence/normalization/__tests__/officialNormalizer.goldens.test.ts',
   callables: ['normalizeOfficialCore', 'normalizeOfficialTrackA', 'normalizeOfficialTrackB'],
 }, {
+  // Run 47418828925: the Stripe teardown's own time budget, forced through a real Playwright timeout by its own test.
+  helperFile:'tests/billing/user-journey/teardownBudget.ts', testFile:'tests/billing/user-journey/teardownBudget.test.ts',
+  callables:['onceOnly','stripeTeardownFixture','withStripeTeardown'],
+}, {
   helperFile: 'frontend/tests/test-utils/practicePrivacy.ts',
   testFile: 'tests/unit/practicePrivacyFixture1835.test.ts',
   callables: ['grantPracticePrivacy'],

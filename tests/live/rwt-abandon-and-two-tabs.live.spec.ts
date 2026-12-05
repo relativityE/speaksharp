@@ -29,7 +29,7 @@ import { type RunOwner, prepareRunOwnedAccount } from './helpers/rwtDisposableAc
 import { bindReadbackJourneys } from './helpers/rwtOracles';
 import { CoachingGenerationTap } from './helpers/coachingGenerationTap';
 import { coachingRequestBudgetRow } from './helpers/rwtCoachingCollector';
-import { FINALIZE_SETTLE_MS, FinalizationSteps, OwnedCleanup, aliveReceipt, finalizeOwnedCleanup, JourneyFinalizer, armWatchdog, watchProfileFor } from './helpers/rwtWatchdog';
+import { FINALIZE_SETTLE_MS, FinalizationSteps, OwnedCleanup, aliveReceipt, finalizeOwnedCleanup, JourneyFinalizer, armWatchdog, planPageClose, watchProfileFor } from './helpers/rwtWatchdog';
 import { HarnessParityTap, type StartPressBudget } from './helpers/rwtHarnessParity';
 import { openProductsItem } from './helpers/productsMenu';
 import type { RecoveryRead } from './helpers/rwtRecoveryFence1593';
@@ -172,18 +172,18 @@ const finalizer = new JourneyFinalizer();
  * (startBenchmarkRecording, benchmark-utils.ts:862, after waitForPrivateEngineReady). Refusal-then-take-over presses count.
  * AHT-09 (navigate away) and AHT-10 (close the tab), the same path through `abandonAndReturn`:
  *   1. the first take — startFirstPrivateTake (this file:280): `mic-download` cold, else `mic-start`;
- *   2. the return Start — `mic-start` (pressCaptureControl, this file:399);
- *   3. only after the product's refusal copy, the person's second press — `mic-start` (pressCaptureControl, this file:410).
+ *   2. the return Start — `mic-start` (pressCaptureControl, this file:401);
+ *   3. only after the product's refusal copy, the person's second press — `mic-start` (pressCaptureControl, this file:412).
  * So: 3 in all; `mic-start` at most 3, `mic-download` at most 1, no Retry press.
  */
 const AHT09_START_PRESS_BUDGET: StartPressBudget = { total: 3, perControl: { 'mic-start': 3, 'mic-download': 1 } };
 const AHT10_START_PRESS_BUDGET: StartPressBudget = { total: 3, perControl: { 'mic-start': 3, 'mic-download': 1 } };
 /**
  * AHT-11 (one account, two places):
- *   1. tab A's first take — startFirstPrivateTake (this file:500): `mic-download` cold, else `mic-start`;
- *   2. the same-browser tab's Start — `mic-start` (pressCaptureControl, this file:516);
+ *   1. tab A's first take — startFirstPrivateTake (this file:502): `mic-download` cold, else `mic-start`;
+ *   2. the same-browser tab's Start — `mic-start` (pressCaptureControl, this file:518);
  *   3. the other device's first press — pressPrivateStartForLease (rwtAbandonTakeover.ts:67, through pressCaptureControl): `mic-download` cold, else `mic-start`;
- *   4. the explicit take-over press — `mic-start` or the still-cold `mic-download` (pressCaptureControl, this file:591).
+ *   4. the explicit take-over press — `mic-start` or the still-cold `mic-download` (pressCaptureControl, this file:593).
  * So: 4 in all; `mic-start` at most 4, `mic-download` at most 3 (tab A, then both device-B presses, all cold), no Retry press.
  */
 const AHT11_START_PRESS_BUDGET: StartPressBudget = { total: 4, perControl: { 'mic-start': 4, 'mic-download': 3 } };
@@ -340,6 +340,8 @@ async function abandonAndReturn(page: Page, testInfo: TestInfo, variant: Abandon
             });
             const context = page.context();
             const closed = page.waitForEvent('close', { timeout: 30_000 }).then(() => true).catch(() => false);
+            // #2072: this close is planned, so a CDP detach that reports before Playwright's `close` is not a lost source.
+            planPageClose(page);
             await page.close({ runBeforeUnload: true });
             const tabClosed = await closed;
             receipt.row('leaving mid-recording releases the microphone', tabClosed ? 'PASS' : 'FAIL', tabClosed
