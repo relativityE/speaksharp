@@ -96,6 +96,13 @@ export const COACHING_FALLBACK_MIGRATION = Object.freeze({
 export const COACHING_CHAIN = Object.freeze([COACHING_READINESS_MIGRATION, COACHING_CHECKS_MIGRATION, FOCUS_PARTIAL_MIGRATION,
     REVIEW_EVIDENCE_MIGRATION, CLAUDE_PROVIDER_MIGRATION, COACHING_FALLBACK_MIGRATION]);
 
+export const STRICT_APP_INSTANCE_MIGRATION = Object.freeze({
+    version: '20261203180000',
+    file: '20261203180000_strict_app_instance.sql',
+    sha256: 'df952050eb596337568fea8876516696a9286b11c1cd4148e31da6d7eabe1f55',
+    classification: 'staged',
+});
+
 export const EXACT_MIGRATION_ALLOWLIST = Object.freeze([
     Object.freeze({
         version: '20260811143000',
@@ -417,6 +424,7 @@ export const EXACT_MIGRATION_ALLOWLIST = Object.freeze([
     ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION,
     // After the privacy entries so their required sets stay unchanged; the fallback requires none of them (see below).
     COACHING_FALLBACK_MIGRATION,
+    STRICT_APP_INSTANCE_MIGRATION,
     Object.freeze({
         version: '20260812042000',
         file: '20260812042000_trial_activation_stamp_1282.sql',
@@ -478,7 +486,7 @@ function parseExcludedMigrations(env) {
 // without --include-all; the isolated workspace leaves it the ONLY pending file, and the dry-run gate proves that.
 // Retention joins them with the coaching fallback (PO 2026-12-04): once 20261204120000 is applied, 20261129233000 sorts before it.
 export const OUT_OF_ORDER_TARGETS = Object.freeze([RETIREMENT_WITHHELD_BILLING.version, ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION.version,
-    ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION.version]);
+    ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION.version, STRICT_APP_INSTANCE_MIGRATION.version]);
 
 // One exclusion per version: an allowlisted later entry and a reviewed hold can name the same migration (129 is both).
 const uniqueExclusions = rows => {
@@ -498,6 +506,7 @@ export function resolveExactMigrationConfig(env = process.env) {
         const privacyVersions = new Set([ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION.version,
             ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION.version]);
         const inPrivacyRollout = privacyVersions.has(target.version);
+        const inAppInstanceRollout = target === STRICT_APP_INSTANCE_MIGRATION;
         const chainBefore = new Set(COACHING_CHAIN.slice(0, Math.max(chainIndex, 0)).map(({ version }) => version));
         const chainVersions = new Set(COACHING_CHAIN.map(({ version }) => version));
         // The fallback is allowlisted after the privacy entries but independent of them: it neither requires them nor
@@ -516,10 +525,11 @@ export function resolveExactMigrationConfig(env = process.env) {
             requiredAppliedVersions: [
                 APPLIED_WEBHOOK_PREREQUISITE,
                 ...EXACT_MIGRATION_ALLOWLIST.slice(0, targetIndex).map(({ version }) => version)
-                    .filter(version => (!inChain || version !== independentBilling.version)
+                    .filter(version => (!(inChain || inAppInstanceRollout) || version !== independentBilling.version)
                         // Each chain member sits after (and requires) its chain predecessors, matching the T2 ledger order.
-                        && (!chainVersions.has(version) || chainBefore.has(version) || inPrivacyRollout)
-                        && (!privacyVersions.has(version) || inPrivacyRollout)),
+                        && (!chainVersions.has(version) || chainBefore.has(version) || inPrivacyRollout || inAppInstanceRollout)
+                        && (!privacyVersions.has(version) || inPrivacyRollout)
+                        && (version !== STRICT_APP_INSTANCE_MIGRATION.version || target.classification !== 'commercial-activation')),
             ],
             excludedMigrations: uniqueExclusions([
                 ...EXACT_MIGRATION_ALLOWLIST.slice(targetIndex + 1)
@@ -529,11 +539,11 @@ export function resolveExactMigrationConfig(env = process.env) {
                 ...(target.version === RETIREMENT_WITHHELD_BILLING.version ? [ABANDONMENT_WITHHELD_REFUND] : []),
                 ...(inPrivacyRollout ? [ABANDONMENT_WITHHELD_REFUND, ...(target === ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION
                     ? [{ ...ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION, mustRemainPending: true }] : [])] : []),
-                ...(inChain ? [independentBilling, ...(isFallback
+                ...((inChain || inAppInstanceRollout) ? [independentBilling, ...((isFallback || inAppInstanceRollout)
                     ? [ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION, ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION].map(({ version, file }) => ({ version, file }))
-                    : []), ABANDONMENT_WITHHELD_REFUND, ...(isFallback ? [] : [COMPLETION_QUALIFICATION_WITHHELD])] : []),
+                    : []), ABANDONMENT_WITHHELD_REFUND, ...((isFallback || inAppInstanceRollout) ? [] : [COMPLETION_QUALIFICATION_WITHHELD])] : []),
                 ...(target.classification === 'commercial-activation'
-                    ? [...COACHING_CHAIN, ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION, ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION]
+                    ? [...COACHING_CHAIN, ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION, ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION, STRICT_APP_INSTANCE_MIGRATION]
                         .map(({ version, file }) => ({ version, file })) : []),
             ]),
             allowlisted: true,
@@ -929,6 +939,7 @@ export const TARGET_POSTFLIGHT_GATES = Object.freeze([
     Object.freeze({ id: 'postflight_20261129233000', targetFile: '20261129233000_account_closure_terminal_email_minimization' }),
     // Coaching fallback: service-role read-only tables, forced RLS, closed RPC ACLs and the approved-pair override CHECK (read-only).
     Object.freeze({ id: 'postflight_20261204120000', targetFile: '20261204120000_coaching_fallback' }),
+    Object.freeze({ id: 'postflight_20261203180000', targetFile: '20261203180000_strict_app_instance' }),
 ]);
 
 /**
