@@ -2371,6 +2371,28 @@ export async function canaryClaimRow(page: Page, receipt: RwtReceipt, claimed: b
 }
 
 /**
+ * #2050: with the Share Feedback dialog open, select the exact saved take by its option value (never by inference).
+ * When the take is not offered (absent or ambiguous), the step FAILs here, the dialog is dismissed and nothing is
+ * submitted, so no "No session" report stands in for the one the chain expects. `sessionSelected` says only that the
+ * option was selected; the diagnostic chain proves whether the stored report actually links to it.
+ */
+export async function selectFeedbackTake(
+    page: Pick<Page, 'getByTestId' | 'keyboard'>,
+    receipt: Pick<RwtReceipt, 'row'>,
+    sessionId: string,
+    timeoutMs = 10_000,
+): Promise<boolean> {
+    const selector = page.getByTestId('feedback-session-select');
+    const offered = await selector.locator(`option[value="${sessionId}"]`).waitFor({ state: 'attached', timeout: timeoutMs })
+        .then(() => true).catch(() => false);
+    if (offered) { await selector.selectOption(sessionId); return true; }
+    await page.keyboard.press('Escape').catch(() => undefined);
+    receipt.row('feedback', 'FAIL', 'the saved take this report must link was not offered in the session picker, so nothing was submitted',
+        { sessionSelected: false, submitted: false });
+    return false;
+}
+
+/**
  * SHARE FEEDBACK through the product's own dialog: acknowledgement shown, stored exactly once for this account.
  * Returns the stored report's id (kept in memory only) so retention can be proven AFTER the account is deleted
  * (`feedbackRetentionAfterDeletionRow`, #1532 Codex P1 r4105978630) — a pre-deletion read proves only insertion.
@@ -2381,11 +2403,23 @@ export async function shareFeedbackRows(
     admin: { from: (t: string) => { select: (c: string) => { eq: (c: string, v: string) => { gte: (c: string, v: string) => Promise<{ data: Array<{ id: unknown }> | null; error: { code?: string } | null }> } } } },
     uid: string,
     tap?: AnalyticsTap,
+    /**
+     * #2050 made "No session" the dialog's default, so a report links to a take only when the person picks it. A caller
+     * whose diagnostic chain expects the report to resolve to its saved take passes that take here; the helper selects it
+     * by its exact option value (never by inference); if that take is not offered, the step FAILs without submitting.
+     * Omitted or null keeps "No session".
+     */
+    linkSessionId?: string | null,
 ): Promise<string | null> {
     const since = new Date(Date.now() - 1_000).toISOString();
     const feedbackBefore = tap?.sent('feedback_submit').length ?? 0;
     await page.getByTestId('nav-report-issue-button').first().click();
     await expect(page.getByTestId('issue-report-dialog')).toBeVisible({ timeout: 20_000 });
+    let sessionSelected: boolean | null = null;
+    if (linkSessionId) {
+        sessionSelected = await selectFeedbackTake(page, receipt, linkSessionId);
+        if (!sessionSelected) return null;
+    }
     await page.getByTestId('feedback-type-praise').click();
     await page.getByTestId('issue-report-description').fill('RWT automated journey check from a disposable account. Please ignore.');
     await tap?.captureActionBindingSettled(page, 'share_feedback', expectedReleaseSha(), process.env.GITHUB_RUN_ID ?? '', process.env.GITHUB_RUN_ATTEMPT ?? '');
@@ -2404,7 +2438,7 @@ export async function shareFeedbackRows(
         : await readFeedbackUiState(page, { boundMs: STEP_DIAGNOSTIC_BOUND_MS, readTimeoutMs: STEP_DIAGNOSTIC_READ_MS, kindTestId: 'feedback-type-praise' });
     receipt.row('feedback', acknowledged && storedOnce ? 'PASS' : 'FAIL',
         acknowledged ? (storedOnce ? 'acknowledged and stored once' : 'acknowledged but not stored exactly once') : 'no acknowledgement shown',
-        { stored: data?.length ?? 0, ...(ui ? { errorShown: ui.errorShown, dialogOpen: ui.dialogOpen, submitEnabled: ui.submitEnabled, kindChosen: ui.kindChosen, diagnosticTimedOut: ui.timedOut } : {}) });
+        { stored: data?.length ?? 0, ...(sessionSelected === null ? {} : { sessionSelected }), ...(ui ? { errorShown: ui.errorShown, dialogOpen: ui.dialogOpen, submitEnabled: ui.submitEnabled, kindChosen: ui.kindChosen, diagnosticTimedOut: ui.timedOut } : {}) });
     const id = storedOnce ? data?.[0]?.id : null;
     return typeof id === 'string' || typeof id === 'number' ? String(id) : null;
 }

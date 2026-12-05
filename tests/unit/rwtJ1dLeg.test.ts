@@ -4,7 +4,9 @@
  * (every J1.d row HOLD, never PASS or FAIL from absent evidence), never throw, and always remove its context listeners.
  */
 import { describe, expect, it } from 'vitest';
-import { j1dVerdicts, J1D_ROWS } from '../live/helpers/rwtJ1dJourney';
+import { digestOf, historyPreservedVerdict, j1dVerdicts, J1D_ROWS } from '../live/helpers/rwtJ1dJourney';
+
+const v_history = (obs: Parameters<typeof historyPreservedVerdict>[0]) => historyPreservedVerdict(obs).status;
 import { runJ1dLeg } from '../live/helpers/rwtJ1dLeg';
 
 function silentPage() {
@@ -27,6 +29,50 @@ function silentPage() {
     return { page, listeners, removed };
 }
 
+/**
+ * The product's history read before the transcript_state migration (storage.ts getSessionHistory): the full select is rejected,
+ * then the legacy select answers. Both are the owner's history read; the leg must keep observing to the successful answer.
+ */
+function pageWithHistoryAnswers(answers: ReadonlyArray<{ status: number; body: unknown }>) {
+    const base = silentPage();
+    const url = 'https://proj.supabase.co/rest/v1/sessions?select=id&user_id=eq.owner-1&or=(status.is.null,status.eq.completed)&order=created_at.desc&offset=0&limit=50';
+    const responses = answers.map(({ status, body }) => ({
+        request: () => ({ method: () => 'GET' }), url: () => url, status: () => status, ok: () => status >= 200 && status < 300,
+        json: async () => body,
+    }));
+    const page = {
+        ...base.page,
+        waitForResponse: async (predicate: (res: unknown) => boolean) => {
+            for (const res of responses) if (predicate(res)) return res;
+            throw new Error('timed out');
+        },
+    };
+    return { ...base, page };
+}
+
+describe('runJ1dLeg observes the history read through the legacy-select retry', () => {
+    it('a rejected first select followed by the successful legacy answer yields that answer\'s takes, not "not observed"', async () => {
+        const { page } = pageWithHistoryAnswers([
+            { status: 400, body: { code: '42703', message: 'column sessions.transcript_state does not exist' } },
+            { status: 200, body: [{ id: 'take-b' }, { id: 'take-a' }] },
+        ]);
+        const obs = await runJ1dLeg({
+            page: page as never, backendOrigin: 'https://proj.supabase.co', ownerUid: 'owner-1', takeIds: [],
+            signInOnShownForm: async () => undefined,
+        });
+        expect(obs.historyResponse).toEqual(['take-b', 'take-a'].map(digestOf));
+    });
+    it('negative control: a history read that only ever fails stays not observed (HOLD), never an empty list', async () => {
+        const { page } = pageWithHistoryAnswers([{ status: 400, body: { code: '42703' } }, { status: 500, body: null }]);
+        const obs = await runJ1dLeg({
+            page: page as never, backendOrigin: 'https://proj.supabase.co', ownerUid: 'owner-1', takeIds: [],
+            signInOnShownForm: async () => undefined,
+        });
+        expect(obs.historyResponse).toBeNull();
+        expect(v_history(obs)).toBe('HOLD');
+    });
+});
+
 describe('runJ1dLeg fails closed with no evidence', () => {
     it('a failed sign-in on the shown form reaches the spec (which writes every row HOLD) and still removes all four listeners', async () => {
         const { page, listeners, removed } = silentPage();
@@ -48,6 +94,10 @@ describe('runJ1dLeg fails closed with no evidence', () => {
         });
         expect(signIns).toBe(0);
         expect(obs.deepLink).toBeNull();
+        // The page has no history read to observe (no waitForResponse at all): history is not observed, never an empty list.
+        expect(obs.historyResponse).toBeNull();
+        expect(obs.listedAfterReturn).toBeNull();
+        expect(v_history(obs)).toBe('HOLD');
         const v = j1dVerdicts(obs);
         for (const row of J1D_ROWS) expect([row, v[row].status]).not.toEqual([row, 'PASS']);
         // An unreadable mic counter is unknown, not zero: the write row cannot PASS on absent evidence.
