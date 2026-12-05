@@ -1,0 +1,9 @@
+import { it, expect } from 'vitest';
+import { countFillerWords } from '../fillerWordUtils';
+it('SCRATCH counter positive control', () => {
+  const app = 'Ah, I propose a shared board. Um, deadlines live here.';
+  const truth = 'Uh, I propose a shared board. Um, deadlines live here.';
+  const a = countFillerWords(app); const t = countFillerWords(truth);
+  console.log('APP', JSON.stringify({ uh: a.uh?.count, um: a.um?.count, ah: a.ah?.count }), 'TRUTH', JSON.stringify({ uh: t.uh?.count, um: t.um?.count, ah: t.ah?.count }));
+  expect(t.uh?.count).toBe(1);
+});
