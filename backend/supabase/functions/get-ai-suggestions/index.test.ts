@@ -4492,3 +4492,48 @@ Deno.test('PO 2026-12-04 fallback: with the kill switch OFF Auto is today\'s han
   const on = await fallbackRun({ gemini: [{ status: 503 }] });
   assertEquals([on.status, on.calls[2], on.d.fallback_mode], [200, `claude:${SONNET}:200`, 'auto']);
 });
+
+// ── J3.a (rehearsal run 47442123302, Dec 4): FOCUS COACHING 502 invalid_shape AFTER A GEMINI 200 / STOP ────────────────────────
+// What production recorded (content-free diagnostic, 22:56:30Z): Auto, readiness-selected gemini-4-hydrogen, Focus Points,
+// provider 200, finishReason STOP, 79 output tokens (a full-size answer: the same model's accepted Focus answers were 71–81), one
+// attempt, then 502 invalid_shape. The Edge read only `candidates[0].content.parts[0].text`. Google's own SDK reads the answer as
+// every text part of the first candidate joined in order, thought parts skipped (@google/genai GenerateContentResponse.text), and
+// our own Claude adapter already joins its text blocks. So a valid answer the model sent in more than one part, or after a thought
+// part, was refused here as the wrong shape. Each case replays that exact request; the shape rules themselves do not change.
+const J3A_USAGE = { promptTokenCount: 1159, candidatesTokenCount: 79, thoughtsTokenCount: 341, totalTokenCount: 1579 };
+const j3aAnswer = (parts: unknown[]) => ({ status: 200, body: { modelVersion: HYDROGEN, usageMetadata: J3A_USAGE,
+  candidates: [{ finishReason: 'STOP', content: { role: 'model', parts } }] } });
+const PAIR_JSON = JSON.stringify(suggestionA);
+const CUT = PAIR_JSON.indexOf('Move the');
+
+Deno.test('J3.a: a valid Focus answer Gemini sends in more than one part is the answer, not a 502 (no Claude call, fallback unchanged)', async (t) => {
+  const accepted: Array<[string, unknown[]]> = [
+    ['the JSON split across two text parts', [{ text: PAIR_JSON.slice(0, CUT) }, { text: PAIR_JSON.slice(CUT) }]],
+    ['a thought-summary part before the answer', [{ text: 'Thinking about pacing between the four points.', thought: true }, { text: PAIR_JSON }]],
+    ['the answer, then a signature-only part (passes before and after the fix)', [{ text: PAIR_JSON }, { text: '', thoughtSignature: 'c2ln' }]],
+  ];
+  for (const [label, parts] of accepted) {
+    await t.step(label, async () => {
+      const r = await fallbackRun({ readiness: { selected: HYDROGEN, revision: 7 }, product: 'focus_points', gemini: [j3aAnswer(parts)] });
+      assertEquals([r.status, r.body.reason ?? null], [200, null], label);
+      assertEquals(r.body.suggestions, focusSuggestionA, 'exactly the pair the model sent, labelled as Focus coaching');
+      assertEquals(r.calls, [`gemini:${HYDROGEN}:200`], 'one Gemini call; nothing reserved, no Claude');
+      assertEquals([r.anthropicBodies.length, r.saved?.p_provider, r.saved?.p_model], [0, 'google_gemini', HYDROGEN]);
+      assertEquals(JSON.stringify(r.body).includes('Thinking about pacing'), false, 'a thought part never reaches the user');
+    });
+  }
+  // The joined text meets every existing shape rule unchanged: each of these stays a 502 invalid_shape, still with no Claude call.
+  const refused: Array<[string, unknown[], string]> = [
+    ['prose in one part, the JSON in the next', [{ text: 'Here is your coaching:\n' }, { text: PAIR_JSON }], 'invalid_shape'],
+    ['fenced JSON across parts', [{ text: '```json\n' + PAIR_JSON.slice(0, CUT) }, { text: PAIR_JSON.slice(CUT) + '\n```' }], 'invalid_shape'],
+    ['an extra key in the second part', [{ text: PAIR_JSON.slice(0, -1) }, { text: ',"extra":true}' }], 'invalid_shape'],
+    ['a pair that exists only as thought text', [{ text: PAIR_JSON, thought: true }], 'missing_text'],
+  ];
+  for (const [label, parts, reason] of refused) {
+    await t.step(`still refused: ${label}`, async () => {
+      const r = await fallbackRun({ readiness: { selected: HYDROGEN, revision: 7 }, product: 'focus_points', gemini: [j3aAnswer(parts)] });
+      assertEquals([r.status, r.body.reason, r.calls], [502, reason, [`gemini:${HYDROGEN}:200`]], label);
+      assertEquals([r.anthropicBodies.length, r.saved], [0, null], 'a shape failure never reaches Claude and saves nothing');
+    });
+  }
+});
