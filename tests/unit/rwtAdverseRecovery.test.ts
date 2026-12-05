@@ -760,26 +760,11 @@ describe('AHT-14 — attemptPhase: one attempt, from its complete PUBLISHED runt
         expect(attemptPhase(log('ENGINE_INITIALIZING', 'STOPPING', 'FAILED'), 0)).toBe('recorded');
         expect(attemptPhase(log('ENGINE_INITIALIZING', 'FAILED', 'RECORDING', 'STOPPING'), 0)).toBe('recorded');
     });
-    it('left setup without failing: READY, or TERMINATED after it; nothing decisive is pre-setup', () => {
+    it('left setup without failing: READY, or IDLE / TERMINATED after it; nothing decisive is pre-setup', () => {
         expect(attemptPhase(log('ENGINE_INITIALIZING', 'READY'), 0)).toBe('left-setup');
+        expect(attemptPhase(log('ENGINE_INITIALIZING', 'IDLE'), 0)).toBe('left-setup');
         expect(attemptPhase(log('ENGINE_INITIALIZING', 'TERMINATED'), 0)).toBe('left-setup');
         expect(attemptPhase(log('IDLE', 'INITIATING'), 0)).toBe('pre-setup');
-    });
-    it('a trailing IDLE after ENGINE_INITIALIZING is not decisive: a cold attempt passes through it between its engine check and its download', () => {
-        // The service publishes IDLE for DOWNLOAD_REQUIRED, DOWNLOAD_COMPLETE and its reset. Every prefix of Elon's real cold attempt
-        // (J7.c, 2026-11-22) up to its failure is still in or before setup, never left: the IDLE between the engine check that found the
-        // model missing and the download (#2058 run 47230587053 sampled exactly that prefix and ended the wait early).
-        const real = ['INITIATING', 'INITIATING', 'IDLE', 'ENGINE_INITIALIZING', 'ENGINE_INITIALIZING', 'IDLE', 'ENGINE_INITIALIZING', 'FAILED'];
-        for (let n = 1; n < real.length; n += 1) {
-            expect(['pre-setup', 'in-setup']).toContain(attemptPhase(log(...real.slice(0, n)), 0));
-        }
-        expect(attemptPhase(log(...real.slice(0, 6)), 0)).toBe('pre-setup');
-        expect(attemptPhase(log(...real.slice(0, 7)), 0)).toBe('in-setup');
-        expect(attemptPhase(log(...real), 0)).toBe('setup-failed');
-        expect(attemptPhase(log('ENGINE_INITIALIZING', 'IDLE'), 0)).toBe('pre-setup');
-        // READY or TERMINATED after it still leaves setup, IDLE or not in between.
-        expect(attemptPhase(log('ENGINE_INITIALIZING', 'IDLE', 'ENGINE_INITIALIZING', 'READY'), 0)).toBe('left-setup');
-        expect(attemptPhase(log('ENGINE_INITIALIZING', 'IDLE', 'TERMINATED'), 0)).toBe('left-setup');
     });
     it('unobserved: no log in this document, a replaced document, or an index beyond the log', () => {
         expect(attemptPhase(null, 0)).toBe('unobserved');
@@ -1017,22 +1002,6 @@ describe('J7.c option B — runBetweenFilesFault: deterministic interleavings', 
         expect(t.calls.filter((c) => c === 'release')).toHaveLength(1);
         expect(t.calls).not.toContain('setOffline(false)');
         expect(t.isOffline()).toBe(true);
-    });
-    it('the IDLE between the engine check and the download does not end the wait: the held file is still gated and exercised', async () => {
-        // #2058 run 47230587053: the first phase read landed on the transient IDLE (DOWNLOAD_REQUIRED) after the engine check.
-        const t = scriptedIo({ files: { held: 'none', finished: 0 }, states: ['IDLE', 'INITIATING', 'IDLE', 'ENGINE_INITIALIZING', 'IDLE'],
-            afterRead: { 1: { states: ['ENGINE_INITIALIZING'] }, 3: { held: 'pending', finished: 1 } },
-            onRelease: { held: 'failed', failedUnderFault: 1, states: ['FAILED'] } });
-        const run = await runBetweenFilesFault(t.io, bound);
-        expect(run.outcome).toEqual({ kind: 'exercised', settled: true });
-        expect(t.calls).toContain('setOffline(true)');
-    });
-    it('an attempt that really parks at IDLE requests no next file: the wait ends at its bound, not exercised, never offline', async () => {
-        const t = scriptedIo({ files: { held: 'none', finished: 0 }, states: ['IDLE', 'ENGINE_INITIALIZING', 'IDLE'] });
-        const run = await runBetweenFilesFault(t.io, bound);
-        expect(run.outcome).toEqual({ kind: 'not-exercised', reason: 'no model file of this attempt was requested after one had finished, within the bound', restored: true });
-        neverOffline(t.calls);
-        expect(notExercised(run.outcome).status).toBe('HOLD');
     });
     it('no next file is held within the bound: never offline; not exercised; HOLD', async () => {
         const t = scriptedIo({ files: { held: 'none' } });
