@@ -1,7 +1,7 @@
 **Status:** Authoritative for the bounded current work routing below; wider canonical reconciliation remains open under #1318.
 **Owner:** Product Owner (relativityE)
 **Last Reviewed:** 2026-10-28 — bounded source/component currency correction; independent review and qualification remain required.
-**Last Verified:** 2026-12-04. Source main `bb2ddd3b`; served frontend `d4e50f40` (frontend-only [47231694717](https://github.com/relativityE/speaksharp/actions/runs/47231694717)); verified Edge `d6b4efe8` ([47386901157](https://github.com/relativityE/speaksharp/actions/runs/47386901157)). Coaching fallback is OFF. Deployment is not launch acceptance.
+**Last Verified:** 2026-12-05. Source main `c5686851`; served frontend `7f5c307d` (frontend-only [47418406444](https://github.com/relativityE/speaksharp/actions/runs/47418406444)); verified Edge `d6b4efe8` ([47386901157](https://github.com/relativityE/speaksharp/actions/runs/47386901157)). [#2069](https://github.com/relativityE/speaksharp/pull/2069) is merged but not deployed. Coaching fallback was last recorded OFF on 4 December and is not re-read here. Deployment is not launch acceptance.
 **Applies To:** RWT/Alpha, MVP/Beta sequencing and explicitly deferred SpeakSharp work.
 **Class:** Open gap / risk.
 **Authority:** The source for Now / Next / Later / Declined work and implementation order.
@@ -35,7 +35,7 @@ restate them.
 ## Receiving and acceptance ownership
 
 The [5 November source reconciliation](./RELEASE_STATUS.md#5-november-2026-source-reconciliation-and-r10-hold)
-is the dated source-currency receipt for the earlier baseline `8f9f9451` (current source baseline `bb2ddd3b`; scope and history are in RELEASE_STATUS). It preserves the open
+is the dated source-currency receipt for the earlier baseline `8f9f9451` (current source baseline `c5686851`; scope and history are in RELEASE_STATUS). It preserves the open
 acceptance obligations below. Historical queue assignments do not restart writers;
 current file handoffs remain in the owning issue/PR thread.
 
@@ -76,11 +76,11 @@ dated source/release receipt and does not independently verify GitHub or Product
 Routing here grants no deployment, activation or acceptance authority.
 
 <!-- CURRENCY-BLOCK
-# 2026-12-04: source main bb2ddd3b; served frontend d4e50f40 (47231694717); verified Edge d6b4efe8 (47386901157).
-# Coaching fallback OFF; 0/9 current release-bound journeys. Historical 24/24 credit is unchanged.
-baseline: bb2ddd3ba9ce2b9c09f206a0cb0d53c49c273477
-deployed-release: d4e50f40bae176fa3083d9068cd8e362625a060f
-verified-on: 2026-12-04
+# 2026-12-05: source main c5686851 (#2069 not deployed, #2070, #2071); served frontend 7f5c307d (47418406444); verified Edge d6b4efe8 (47386901157).
+# Fallback last recorded OFF (4 December); no release-bound J1-J9 acceptance. Historical 24/24 credit is unchanged.
+baseline: c5686851d210e954f6b0dda0acc56a1be7fc4994
+deployed-release: 7f5c307dbc2386414bab9659ac18939ba1c1229b
+verified-on: 2026-12-05
 release-blocker: production-journey-recovery
 retention-campaign: off-critical-path
 task-1304-1: merged
