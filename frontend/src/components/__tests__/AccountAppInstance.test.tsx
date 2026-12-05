@@ -136,7 +136,8 @@ describe('account-wide app admission', () => {
         const lease = ownAppInstance(rpc, 'A', vi.fn());
         const send = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
             expect(new Headers(init?.headers).get('x-speaksharp-app-instance')).toBe('A');
-            order.push(String(input).split('/').at(-1)!);
+            const path = String(input);
+            order.push(path.slice(path.lastIndexOf('/') + 1));
             return new Response(null, { status: 200 });
         });
         try {

@@ -42,7 +42,7 @@ export function appInstanceFetch(projectUrl: string, send: typeof fetch = global
         const sendOriginal = () => send(input, { ...init, headers, ...(isClose ? { keepalive: true } : {}) });
         const claim = activeClaim;
         const continuation = rest && url.pathname.startsWith(`${base}/rest/v1/rpc/`)
-            && CONTINUATION_RPC.has(url.pathname.split('/').at(-1) ?? '');
+            && CONTINUATION_RPC.has(url.pathname.slice(url.pathname.lastIndexOf('/') + 1));
         if (!continuation || !claim || claim.validUntil > Date.now()) return sendOriginal();
         // Renew only the original claim before sending an unsent write. Never replay a mutating request or borrow a new claim.
         return (async () => {
