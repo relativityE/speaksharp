@@ -1,0 +1,173 @@
+export type AppInstanceStatus = 'checking' | 'compatible' | 'active' | 'reconnecting' | 'occupied' | 'unavailable';
+type Operation = 'open_app_instance' | 'renew_app_instance' | 'close_app_instance';
+export type InstanceRpc = (operation: Operation, instance: string, signal?: AbortSignal) => Promise<{ data: unknown; error: unknown }>;
+
+const HEARTBEAT_MS = 15_000;
+const LOCAL_DEADLINE_MS = 90_000;
+const HEADER = 'x-speaksharp-app-instance';
+let activeInstance: string | null = null;
+let activeClaim: { instance: string; validUntil: number; renew: () => Promise<void> } | null = null;
+const RECONNECT_BUDGET_MS = 2_000;
+const CONTINUATION_RPC = new Set([
+    'heartbeat_recording_lease', 'heartbeat_session', 'create_session_and_update_usage', 'complete_session_v2',
+]);
+
+/** Release while Auth can still authenticate the request. Timeout leaves normal expiry as fallback. */
+export async function closeActiveAppInstance(rpc: InstanceRpc): Promise<void> {
+    if (!activeInstance) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+        await Promise.race([
+            rpc('close_app_instance', activeInstance),
+            new Promise<void>((resolve) => { timer = setTimeout(resolve, 1_000); }),
+        ]);
+    } catch { /* a lost connection falls back to expiry */ }
+    finally { clearTimeout(timer); }
+}
+
+/** Carry the in-memory capability only to this configured project, never in auth storage, URLs or telemetry. */
+export function appInstanceFetch(projectUrl: string, send: typeof fetch = globalThis.fetch.bind(globalThis)): typeof fetch {
+    const project = new URL(projectUrl);
+    const base = project.pathname.replace(/\/$/, '');
+    return (input, init) => {
+        const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
+        const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
+        const rest = url.pathname.startsWith(`${base}/rest/v1/`) && !['GET', 'HEAD', 'OPTIONS'].includes(method);
+        const coaching = url.pathname === `${base}/functions/v1/get-ai-suggestions`;
+        if (url.origin !== project.origin || (!rest && !coaching)) return send(input, init);
+        const isClose = url.pathname === `${base}/rest/v1/rpc/close_app_instance`;
+        if (!activeInstance) return send(input, isClose ? { ...init, keepalive: true } : init);
+        const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+        headers.set(HEADER, activeInstance);
+        const sendOriginal = () => send(input, { ...init, headers, ...(isClose ? { keepalive: true } : {}) });
+        const claim = activeClaim;
+        const continuation = rest && url.pathname.startsWith(`${base}/rest/v1/rpc/`)
+            && CONTINUATION_RPC.has(url.pathname.slice(url.pathname.lastIndexOf('/') + 1));
+        if (!continuation || !claim || claim.validUntil > Date.now()) return sendOriginal();
+        // Renew only the original claim before sending an unsent write. Never replay a mutating request or borrow a new claim.
+        return (async () => {
+            let limit: ReturnType<typeof setTimeout> | undefined;
+            try {
+                await Promise.race([
+                    claim.renew(),
+                    new Promise<void>((resolve) => { limit = setTimeout(resolve, RECONNECT_BUDGET_MS); }),
+                ]);
+            } finally { clearTimeout(limit); }
+            if (activeClaim?.instance !== claim.instance || activeClaim.validUntil <= Date.now()) {
+                return new Response(JSON.stringify({
+                    code: 'app_instance_unconfirmed',
+                    message: 'Reconnect to SpeakSharp and try the save again.',
+                }), { status: 503, headers: { 'Content-Type': 'application/json' } });
+            }
+            return sendOriginal();
+        })();
+    };
+}
+
+export function ownAppInstance(
+    rpc: InstanceRpc,
+    instance: string,
+    update: (status: AppInstanceStatus) => void,
+): { refresh: () => void; stop: () => void } {
+    let disposed = false;
+    let held = false;
+    let compatible = false;
+    let inFlight: Promise<void> | undefined;
+    let terminal = false;
+    let deadline: ReturnType<typeof setTimeout> | undefined;
+    const release = () => { void Promise.resolve().then(() => rpc('close_app_instance', instance)).catch(() => undefined); };
+    const forget = () => {
+        if (activeInstance === instance) activeInstance = null;
+        if (activeClaim?.instance === instance) activeClaim = null;
+    };
+    const refuse = () => {
+        terminal = true;
+        forget();
+        clearInterval(timer);
+        clearTimeout(deadline);
+        update('occupied');
+    };
+    const runAttempt = async () => {
+        if (disposed || terminal) return;
+        const started = Date.now();
+        const controller = new AbortController();
+        let limit: ReturnType<typeof setTimeout> | undefined;
+        try {
+            const request = rpc(held ? 'renew_app_instance' : 'open_app_instance', instance, controller.signal);
+            // A test double or a server that already accepted the request can still finish after abort.
+            // Ignore a late answer while this same generation can retry; release only if it is retired.
+            void request.then(({ data, error }) => {
+                if (controller.signal.aborted && (disposed || terminal) && !error && data === true) release();
+            }, () => undefined);
+            const result = await Promise.race([
+                request,
+                new Promise<null>((resolve) => {
+                    limit = setTimeout(() => {
+                        resolve(null);
+                        controller.abort();
+                    }, RECONNECT_BUDGET_MS);
+                }),
+            ]);
+            if (!result) {
+                if (!held && !compatible && !disposed && !terminal) update('unavailable');
+                return;
+            }
+            const { data, error } = result;
+            if (disposed || terminal) {
+                // Clean up a successful grant whose response got back after the page stopped waiting.
+                if (!error && data === true) release();
+                return;
+            }
+            if (!error && data === null) {
+                if (held) release();
+                forget();
+                held = false;
+                compatible = true;
+                clearTimeout(deadline);
+                // The server confirmed rollout is OFF. This is not a lease, so it has no local expiry.
+                // Keep polling for activation; the database still fences every write once enforcement turns on.
+                update('compatible');
+                return;
+            }
+            if (error || typeof data !== 'boolean') {
+                if (!held && !compatible) update('unavailable');
+                return;
+            }
+            if (!data) { refuse(); return; }
+            compatible = false;
+            held = true;
+            activeInstance = instance;
+            clearTimeout(deadline);
+            // Uncertainty isn't revocation. Keep the generation (so the same take can recover), but don't
+            // offer entry to the idle app until renewal succeeds. The server remains the authority on writes.
+            const validUntil = started + LOCAL_DEADLINE_MS;
+            activeClaim = { instance, validUntil, renew: attempt };
+            const remaining = validUntil - Date.now();
+            if (remaining <= 0) { update('reconnecting'); return; }
+            deadline = setTimeout(() => update('reconnecting'), remaining);
+            update('active');
+        } catch {
+            if (!held && !compatible && !disposed && !terminal) update('unavailable');
+        } finally {
+            clearTimeout(limit);
+        }
+    };
+    const attempt = () => {
+        inFlight ??= runAttempt().finally(() => { inFlight = undefined; });
+        return inFlight;
+    };
+    const timer = setInterval(() => { void attempt(); }, HEARTBEAT_MS);
+    deadline = setTimeout(() => update('unavailable'), HEARTBEAT_MS);
+    void attempt();
+    return {
+        refresh: () => { void attempt(); },
+        stop: () => {
+            if (disposed) return;
+            disposed = true;
+            clearInterval(timer);
+            clearTimeout(deadline);
+            forget();
+            if (held) release();
+        },
+    };
+}

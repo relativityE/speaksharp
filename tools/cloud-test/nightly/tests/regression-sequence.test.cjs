@@ -163,7 +163,7 @@ describe('dispatch arguments', () => {
         expect(j4).toContain('rwt_practice_consent=save_on');
         expect(j4).toContain(`rwt_canary_claim_ack=${seq.CANARY_ACK}`);
         expect(j4.some((x) => x.startsWith('rwt_claude_grant='))).toBe(false);
-        expect(seq.dispatchArgv(byId('J7.a'), { expectedSha: SHA })).toContain('rwt_practice_consent=save_off');
+        expect(seq.dispatchArgv(byId('J7.a'), { expectedSha: SHA })).toContain('rwt_practice_consent=save_on');
         expect(() => seq.dispatchArgv(byId('J4'), { expectedSha: 'main' })).toThrow();
     });
     it('each grep selects exactly its own tests and none of its siblings in the same spec', () => {
@@ -307,10 +307,27 @@ describe('honest scoring', () => {
         expect(ext.suites[0].notes.join(' ')).toContain('not a product failure');
         expect(run.scoreDispatch(d, artifact(d, { [suite]: receipt(suite, { testStatus: 'timedOut' }) }), SHA).legs.get('J3.a').outcome).toBe('HOLD');
     });
-    it('J7.a is capped at HOLD: the receipt proves only the denial half', () => {
-        const s = run.scoreDispatch(byId('J7.a'), artifact(byId('J7.a')), SHA);
-        expect(s.legs.get('J7.a')).toMatchObject({ outcome: 'HOLD' });
-        expect(s.legs.get('J7.a').reason).toContain('re-grant');
+    // J7.a same-page recovery (#2081): only an EXERCISED recovery can pass; the denial half alone stays HOLD (Sam, 12-05).
+    const j7a = (meta, rows = []) => run.scoreDispatch(byId('J7.a'),
+        artifact(byId('J7.a'), { 'adverse-mic-model-mic-denied': { ...receipt('adverse-mic-model-mic-denied', { rows }), meta } }), SHA).legs.get('J7.a');
+    it('J7.a passes only when the receipt records the same-page recovery as EXERCISED', () => {
+        expect(j7a({ samePageRecovery: 'EXERCISED' })).toMatchObject({ outcome: 'PASS' });
+    });
+    it('NEGATIVE: J7.a with the recovery NOT_EXERCISED, missing or unknown is HOLD, never PASS, even when every row passed', () => {
+        for (const meta of [{ samePageRecovery: 'NOT_EXERCISED' }, {}, { samePageRecovery: 'exercised' }, { samePageRecovery: true }]) {
+            const v = j7a(meta);
+            expect(v.outcome).toBe('HOLD');
+            expect(v.reason).toContain('same-page recovery was not exercised');
+        }
+    });
+    it('a J7.a product FAIL stays FAIL whatever the recovery meta says', () => {
+        const failed = [{ step: 'after allowing the microphone a take saves', verdict: 'FAIL', detail: 'refused' }];
+        expect(j7a({ samePageRecovery: 'NOT_EXERCISED' }, failed).outcome).toBe('FAIL');
+        expect(j7a({ samePageRecovery: 'EXERCISED' }, failed).outcome).toBe('FAIL');
+    });
+    it('J7.a dispatches with Save Yes / Coaching No (save_on): the recovery saves a take', () => {
+        expect(seq.dispatchArgv(byId('J7.a'), { expectedSha: SHA })).toContain('rwt_practice_consent=save_on');
+        expect(byId('J7.a').cap).toEqual({});
     });
     it('FULL: J8 without its parent runner\'s summary stops at J8 and is never a pass', async () => {
         const res = await run.runSequence({ mode: 'full', expectedSha: SHA, claudeGrant: GRANT, executor: executor() });
@@ -598,5 +615,29 @@ describe('quota', () => {
         expect(r.gemini.readinessCallsWorst).toBe(r.gemini.readinessChecksWorst * seq.READINESS_REQUESTS_PER_CHECK);
         const full = seq.quotaEstimate(seq.buildPlan({ mode: 'full', claudeGrant: GRANT }));
         expect(full).toMatchObject({ dispatches: 10, coachingRequests: 17, gemini: { requests: 9 } });
+    });
+});
+
+/**
+ * Sam (12-05): each dispatch's selector matches EXACTLY ONE test per planned title in its spec as it is today, so a renamed
+ * test can never leave a step that runs zero tests (the J7.a title change in #2081). Titles are read from the spec source.
+ */
+describe('every planned test title selects exactly one test in its spec', () => {
+    const TITLE = /\btest(?:\.(?:only|fixme|skip))?\(\s*(['"`])((?:\\.|(?!\1).)*)\1/g;
+    const titlesIn = (spec) => [...fs.readFileSync(path.join(REPO, spec), 'utf8').matchAll(TITLE)].map((m) => m[2]);
+    for (const d of seq.DISPATCHES.filter((x) => !x.grep)) {
+        it(`${d.id}: ${d.tests.length} title(s), each matching exactly one test; every describe present`, () => {
+            const titles = titlesIn(d.spec);
+            const source = fs.readFileSync(path.join(REPO, d.spec), 'utf8');
+            for (const t of d.tests) expect(titles.filter((x) => x === t)).toHaveLength(1);
+            for (const name of d.describe) expect(source.includes(`test.describe('${name}'`)).toBe(true);
+            // The anchored grep matches exactly the planned titles among the spec's tests (no other test ends the same way).
+            const grep = new RegExp(`(?:${d.tests.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})$`);
+            expect(titles.filter((x) => grep.test(x))).toHaveLength(d.tests.length);
+        });
+    }
+    it('NEGATIVE: a stale title (the pre-#2081 J7.a name) selects zero tests', () => {
+        const stale = 'mic denied: stated truthfully, capture never starts, no take saved, no Cloud; same-page recovery untested';
+        expect(titlesIn(byId('J7.a').spec).filter((x) => x === stale)).toHaveLength(0);
     });
 });

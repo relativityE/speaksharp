@@ -87,10 +87,13 @@ const DISPATCHES = Object.freeze([
     {
         id: 'J7.a', journey: 'J7', spec: 'tests/live/rwt-adverse-mic-denied.live.spec.ts',
         describe: ['RWT — adverse microphone and model states @live', 'mic denied (real permission decision)'],
-        tests: ['mic denied: stated truthfully, capture never starts, no take saved, no Cloud; same-page recovery untested'],
-        consent: 'save_off', canaryClaim: true, suites: { 'adverse-mic-model-mic-denied': ['J7.a'] }, coaching: 0,
-        // The leg is "denied, then granted in the same browser"; the spec proves only the denial half.
-        cap: { 'J7.a': { outcome: 'HOLD', reason: 'coverage gap: the same-page microphone re-grant is not tested, so the denial half alone cannot pass J7.a' } },
+        tests: ['mic denied: stated truthfully, capture never starts, no take saved, no Cloud; then allowed on the same page, a take saves and reopens'],
+        // #2081: the recovery saves a take, so Save Yes / Coaching No (MIC_DENIED_CONSENT_MODE in rwtPracticeConsent.ts).
+        consent: 'save_on', canaryClaim: true, suites: { 'adverse-mic-model-mic-denied': ['J7.a'] }, coaching: 0,
+        // The leg is "denied, then allowed on the same page": a receipt whose recovery was NOT exercised proves only the
+        // denial half, so it can never pass J7.a (rwtMicRecovery.ts SAME_PAGE_RECOVERY_STATES; Sam, 12-05).
+        requireMeta: { 'J7.a': { key: 'samePageRecovery', value: 'EXERCISED', outcome: 'HOLD',
+            reason: 'the same-page recovery was not exercised (receipt meta samePageRecovery is not EXERCISED), so the denial half alone cannot pass J7.a' } },
     },
     {
         id: 'J7.bc', journey: 'J7', spec: 'tests/live/rwt-adverse-mic-model.live.spec.ts',
@@ -105,7 +108,7 @@ const DISPATCHES = Object.freeze([
         suites: { [J8_SUITE]: ['J8.a', 'J8.b', 'J8.c'] }, coaching: 2, parentRunner: true,
         notes: ['runs through its own parent runner; legs are split by j8-receipt-mapping.cjs'],
     },
-].map((d) => Object.freeze({ inputs: {}, cleanupBy: {}, cap: {}, notes: [], exceptions: [], ...d })));
+].map((d) => Object.freeze({ inputs: {}, cleanupBy: {}, cap: {}, requireMeta: {}, notes: [], exceptions: [], ...d })));
 
 /** Legs with no live adapter, or that must not run: NOT RUN with the named gap, every night, until a reviewed change. */
 const GAP_LEGS = Object.freeze({
