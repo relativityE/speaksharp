@@ -17,7 +17,10 @@ import { BILLING_JOURNEYS, FULL_MODE_JOURNEYS, selectRunnerJourneys, receipt, re
   retentionActive, retentionActivationFailure, retentionRowsFailure, retentionViewFailure, RETENTION_ROW_COLUMNS, type RetentionDetailFacts } from './contract';
 import { fillHostedEmail } from './hostedEmail';
 import { cleanupRunOwnedAccount } from '../../live/helpers/runOwnedCleanup';
-import { withStripeTeardown, onceOnly } from './teardownBudget';
+import { withStripeTeardown, onceOnly, TEARDOWN_PROOF_TIMEOUT_MS } from './teardownBudget';
+import type { PROOF_JOURNEYS } from './journeySteps.mjs';
+
+type ProofJourney = typeof PROOF_JOURNEYS[number];
 
 // Run 47418828925: the Stripe teardown also runs from a fixture with its own time budget, so a test timeout cannot skip it.
 const test = withStripeTeardown(base);
@@ -95,7 +98,7 @@ class SandboxJourney {
   get stage(): string { return this.currentStage; }
   set stage(name: string) { this.currentStage = name; this.checkpoint(name, 'stage'); }
   startedAt = Math.floor(Date.now() / 1000) - 5;
-  constructor(readonly journey: RunnerJourney, readonly page: Page) {}
+  constructor(readonly journey: RunnerJourney | ProofJourney, readonly page: Page) {}
 
   async stripe(path: string, method = 'GET', fields: Record<string, string> = {}): Promise<Obj> {
     // Paths are private in-memory identifiers. No provider error body is ever emitted.
@@ -992,6 +995,7 @@ class SandboxJourney {
     // price the local Edge functions were served with, and a loopback stack that answers (runnerPreflight.mjs).
     if (useLocalStack) await runnerPreflight(env);
     await this.setup();
+    if (this.journey === 'teardown_timeout') return this.stallPastTimeout();
     await this.checkout();
     this.stage = this.journey;
     if (this.journey === 'conversion') {
@@ -1200,6 +1204,18 @@ class SandboxJourney {
   /** One teardown for this run, shared by the test body's `finally` and the stripeTeardown fixture: never deletes twice. */
   readonly teardown = onceOnly(() => this.cleanup());
 
+  /**
+   * Run 47418828925 proof: this run's own clock and customer exist, then a click waits on a control that never appears, as the
+   * portal click did, until the short test timeout. Only the stripeTeardown fixture can then remove the fixture.
+   */
+  async stallPastTimeout(): Promise<void> {
+    requireFact(this.clock && this.customer, 'teardown_timeout_fixture_missing');
+    this.steps.add('fixture_ready');
+    this.checkpoint('stalling_past_timeout');
+    await this.page.getByTestId('teardown-timeout-proof-never-present').click({ timeout: 0 });
+    throw new Error('BILLING_JOURNEY:teardown_timeout_did_not_stall');
+  }
+
   async cleanup(): Promise<void> {
     // Test Clock deletion owns its customer/subscriptions; confirm the customer is marked deleted.
     let stripeClean = !this.clock && !this.customer;
@@ -1245,8 +1261,9 @@ class SandboxJourney {
 // Not serial: one failed branch cannot suppress collection/execution of the others. No skips or retries.
 // No mode keeps today's three journeys; BILLING_RUNNER_MODE=smoke or full selects the runner's branches.
 const { journeys: RUN_JOURNEYS } = selectRunnerJourneys(env.BILLING_RUNNER_MODE);
-function journeyTest(journey: RunnerJourney): void {
+function journeyTest(journey: RunnerJourney | ProofJourney): void {
   test(`billing ${journey}: genuine Stripe sandbox delivery`, async ({ page, stripeTeardown }, info) => {
+    if (journey === 'teardown_timeout') test.setTimeout(TEARDOWN_PROOF_TIMEOUT_MS);
     let run: SandboxJourney | undefined;
     let failed = false;
     let reason: string | null = null;
@@ -1282,3 +1299,5 @@ function journeyTest(journey: RunnerJourney): void {
 // The three lifecycle branches first, then the full-mode branches, each only when the mode selects it.
 for (const journey of BILLING_JOURNEYS) if (RUN_JOURNEYS.includes(journey)) journeyTest(journey);
 for (const journey of FULL_MODE_JOURNEYS) if (RUN_JOURNEYS.includes(journey)) journeyTest(journey);
+// Run 47418828925 proof (billing teardown_timeout:): collected only when the workflow is dispatched for it, never in a mode.
+if (env.JOURNEY === 'teardown_timeout') journeyTest('teardown_timeout');
