@@ -33,6 +33,10 @@ const AFTER_D2 = [
     '20261129233000_account_closure_terminal_email_minimization.sql',
     // Coaching fallback: service-role-only override/ranking/month/spend tables + RPCs; no sessions trigger, attempt column or receipt change.
     '20261204120000_coaching_fallback.sql',
+    // #1900 J1.e: complete_session_v2 and update_user_usage gain only an exemption from the expiry gate for the one take admitted
+    // in trial (every other line identical; v2's retention pin re-pinned), and the coaching persist wrapper gains a product-access
+    // check. No sessions trigger, attempt column or receipt change; the D2 save and retention oracles below run on the new v2.
+    '20261205030000_take_crosses_trial_expiry_1900.sql',
 ];
 
 /** Only what Supabase provides outside the migrations (verbatim from the trial current-chain suite). */
