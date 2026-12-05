@@ -30,7 +30,15 @@ export function deniedAfterPress(log: readonly { id: number; outcome: string }[]
     return log.find((a) => a.id >= acquisitionsBeforePress)?.outcome === 'NotAllowedError';
 }
 
-export function micDeniedVerdict(o: { deniedAtAcquisition: boolean; blockedCopyShown: boolean; tab: TabState }): Verdict {
+/**
+ * J7.a same-page recovery (PO 2026-12-05): when the journey passes `siteSetting` (the site's microphone permission read right
+ * after the block), the refusal is attributed to the blocked site setting only when it reads `denied`. Local probes (Chromium 143)
+ * showed a launch flag can refuse every acquisition whatever the site setting says, so a NotAllowedError alone is not the block.
+ */
+export function micDeniedVerdict(o: { deniedAtAcquisition: boolean; blockedCopyShown: boolean; tab: TabState; siteSetting?: string | null }): Verdict {
+    if ('siteSetting' in o && o.siteSetting !== 'denied') {
+        return { status: 'HOLD', detail: `the site's microphone setting did not read blocked (${o.siteSetting ?? 'unreadable'}), so the refusal is not attributed to it` };
+    }
     if (!o.deniedAtAcquisition) return { status: 'HOLD', detail: 'the page\'s microphone acquisition was never refused with NotAllowedError, so the case was not exercised' };
     if (!o.blockedCopyShown) return { status: 'FAIL', detail: 'the page did not say the microphone is blocked' };
     if (o.tab.runtimeState === 'RECORDING' || o.tab.recorderVisible) return { status: 'FAIL', detail: 'the page shows a recording although the microphone is blocked' };
@@ -39,16 +47,13 @@ export function micDeniedVerdict(o: { deniedAtAcquisition: boolean; blockedCopyS
 }
 
 /**
- * J7.a (PO and Sam, 2026-11-19): the agreed scope is the denial alone. The browser blocks the microphone, the page says so,
- * capture never starts, and no take is saved for the test account. The app never tries to unblock the microphone and the
- * test never grants it, so recovery after allowing the microphone on the same page is not exercised. It is recorded as
- * UNTESTED in the receipt's meta, never as a row and never as a pass.
+ * J7.a: the browser blocks the site's microphone, the page says so, capture never starts, and no take is saved for the test
+ * account. Then (PO 2026-12-05, extending the 2026-11-19 denial-only scope; Sam's review) the test allows the site's microphone
+ * and presses the page's own Start once more on the SAME page: the take must save and reopen (`rwtMicRecovery.ts`). Denial and
+ * recovery keep separate rows; `receipt.meta.samePageRecovery` records EXERCISED or NOT_EXERCISED, never a pass.
  */
 export const NO_TAKE_SAVED_ROW = 'no take is saved after the blocked Start';
-export const SAME_PAGE_RECOVERY = 'UNTESTED';
-export const SAME_PAGE_RECOVERY_REASON =
-    'not exercised: J7.a covers the blocked microphone only; the test never allows the microphone on the denied page';
-/** The rows the J7.a scope removed: a mic-denied receipt that carries either one is not this test's receipt. */
+/** The two recovery rows every mic-denied receipt carries (PASS, FAIL or HOLD), after the denial rows. */
 export const MIC_DENIED_RECOVERY_ROWS = Object.freeze(['after allowing the microphone a take saves', 'the recovered take reopens from Analytics']);
 
 /** One read of the account's session ids, bound to the account it was read for. Null when the read failed. */

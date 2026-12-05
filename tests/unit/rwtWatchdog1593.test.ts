@@ -1617,15 +1617,19 @@ describe('#1593 cases 9–11 — every RWT live spec is collectable', () => {
         }
     });
 
-    it('the adverse variants keep their exact titles across the two files, mic denied with its own =deny launch', () => {
+    it('the adverse variants keep their exact titles across the two files, mic denied with its own full-Chromium launch and no fake-UI flag', () => {
         const model = readFileSync('tests/live/rwt-adverse-mic-model.live.spec.ts', 'utf8');
         const denied = readFileSync('tests/live/rwt-adverse-mic-denied.live.spec.ts', 'utf8');
         expect(model).toContain("test('model download fails: Retry, never ready, stays Private, no Cloud; fixed → Retry saves a take'");
         expect(model).toContain("test('offline mid-download: Retry, never ready, stays Private, no Cloud; back online → Retry saves a take'");
         expect(model).not.toContain("'mic-denied'");
-        expect(denied).toContain("test('mic denied: stated truthfully, capture never starts, no take saved, no Cloud; same-page recovery untested'");
+        expect(denied).toContain("test('mic denied: stated truthfully, capture never starts, no take saved, no Cloud; then allowed on the same page, a take saves and reopens'");
         expect(denied).toMatch(/^test\.use\(\{\n {4}permissions: \[\], /m);
-        expect(denied).toContain("'--use-fake-ui-for-media-stream=deny'");
+        // J7.a same-page recovery (2026-12-05 probes): the site setting decides the microphone only on full Chromium with NO
+        // fake-UI flag; `=deny` refused even an allowed microphone, and the plain flag granted a blocked one.
+        expect(denied).toContain("channel: 'chromium',");
+        expect(denied).toContain(".filter((a) => !a.startsWith('--use-fake-ui-for-media-stream'))");
+        expect(denied).not.toContain("'--use-fake-ui-for-media-stream=deny'");
         for (const spec of [model, denied]) {
             expect(spec).toContain("import { test } from './helpers/rwtProductionTest';");
             expect(spec).toContain("import { finalizer, fixture, runVariant } from './helpers/rwtAdverseJourney';");
