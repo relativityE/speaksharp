@@ -1,7 +1,7 @@
 **Status:** Authoritative for the bounded current work routing below; wider canonical reconciliation remains open under #1318.
 **Owner:** Product Owner (relativityE)
 **Last Reviewed:** 2026-10-28 — bounded source/component currency correction; independent review and qualification remain required.
-**Last Verified:** 2026-12-05. Source main `c5686851`; served frontend `7f5c307d` (frontend-only [47418406444](https://github.com/relativityE/speaksharp/actions/runs/47418406444)); verified Edge `d6b4efe8` ([47386901157](https://github.com/relativityE/speaksharp/actions/runs/47386901157)). [#2069](https://github.com/relativityE/speaksharp/pull/2069) is merged but not deployed. Coaching fallback was last recorded OFF on 4 December and is not re-read here. Deployment is not launch acceptance.
+**Last Verified:** 2026-12-05. Source main `c5686851`; served frontend `7f5c307d` (frontend-only [47418406444](https://github.com/relativityE/speaksharp/actions/runs/47418406444)); verified Edge `d6b4efe8` ([47386901157](https://github.com/relativityE/speaksharp/actions/runs/47386901157)). [#2069](https://github.com/relativityE/speaksharp/pull/2069) is merged but not deployed. Coaching fallback was enabled in configuration on 4 December (Edge config refresh v231 on the same source; Auto plan Claude Sonnet 5.5, $5 monthly cap); an automatic fallback call is not yet proven. Deployment is not launch acceptance.
 **Applies To:** RWT/Alpha, MVP/Beta sequencing and explicitly deferred SpeakSharp work.
 **Class:** Open gap / risk.
 **Authority:** The source for Now / Next / Later / Declined work and implementation order.
@@ -77,7 +77,7 @@ Routing here grants no deployment, activation or acceptance authority.
 
 <!-- CURRENCY-BLOCK
 # 2026-12-05: source main c5686851 (#2069 not deployed, #2070, #2071); served frontend 7f5c307d (47418406444); verified Edge d6b4efe8 (47386901157).
-# Fallback last recorded OFF (4 December); no release-bound J1-J9 acceptance. Historical 24/24 credit is unchanged.
+# Fallback enabled in configuration 4 December (v231, same Edge source); automatic fallback not yet proven; no release-bound J1-J9 acceptance. Historical 24/24 credit is unchanged.
 baseline: c5686851d210e954f6b0dda0acc56a1be7fc4994
 deployed-release: 7f5c307dbc2386414bab9659ac18939ba1c1229b
 verified-on: 2026-12-05
