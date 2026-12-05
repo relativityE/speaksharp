@@ -16,10 +16,13 @@ import { pathToFileURL } from 'node:url';
 import { createNativeT2CatalogProof } from './t2-native-catalog-proof.mjs';
 import { finalizeEditedTakeProof, runRequiredEditedTakeProof } from './retention-edited-take-full-chain.mjs';
 import { T2_INVENTORY, T2_VERSIONS, t2CatalogQuery, t2ExpectedCatalog, assertT2Catalog,
-  t2ReleaseLedgerQuery, t2ReleaseContract, t2ReleaseSnapshotQuery, assertT2ReleaseSnapshot } from '../../scripts/lib/t2MigrationPostflight.mjs';
+  t2ReleaseLedgerQuery, t2ReleaseContract, t2ReleaseSnapshotQuery, assertT2ReleaseSnapshot,
+  TAKE_CROSSES_EXPIRY_CATALOG_DELTA, AT_CAP_LEASE_CATALOG_DELTA } from '../../scripts/lib/t2MigrationPostflight.mjs';
 import { retirementContract, retirementSnapshotQuery, assertRetirementSnapshot } from '../../scripts/lib/retirementMigrationPostflight.mjs';
 import { saveJournalCleanupContract, saveJournalCleanupSnapshotQuery, assertSaveJournalCleanupSnapshot } from '../../scripts/lib/saveJournalCleanupMigrationPostflight.mjs';
 import { completionSettlementContract, completionSettlementSnapshotQuery, assertCompletionSettlementSnapshot } from '../../scripts/lib/completionSettlementMigrationPostflight.mjs';
+import { takeCrossesExpiryContract, takeCrossesExpirySnapshotQuery, assertTakeCrossesExpirySnapshot } from '../../scripts/lib/takeCrossesExpiryMigrationPostflight.mjs';
+import { atCapLeaseContract, atCapLeaseSnapshotQuery, assertAtCapLeaseSnapshot } from '../../scripts/lib/atCapLeaseMigrationPostflight.mjs';
 
 // Installed successor evidence is separate from every historical replay. The
 // operational pre/post verifier is used unchanged, including its before receipt.
@@ -134,7 +137,8 @@ function observeSuccessorReleaseCatalog({ sql, root, apply, retain, from, to, mu
     const snapshot = t2ReleaseSnapshotQuery(contract).replace(/^BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;/, '').replace(/COMMIT;\s*$/, '');
     for (const [name, mutation] of mutations) {
       const changed = sql(`BEGIN; ${mutation}\n${snapshot}\nROLLBACK;`).trim().split('\n');
-      assert.throws(() => assertT2ReleaseSnapshot(contract, changed), /catalog mismatch|known129/);
+      // A trailing release row (e.g. #1900's helpers and replaced functions) refuses as "catalog or ACL mismatch".
+      assert.throws(() => assertT2ReleaseSnapshot(contract, changed), /catalog (or ACL )?mismatch|known129/);
       receipt.negatives.push({ name, refused: true, rollback: true, rows: changed }); save();
     }
     const restored = sql(t2ReleaseSnapshotQuery(contract)).trim().split('\n');
@@ -1112,7 +1116,15 @@ const SETTLEMENT_PROFILE='main-completion-settlement-136';
 // #1643 completion qualification (single use): the full settlement rehearsal (136), then 20261128220000 alone by its own exact
 // step, then its real-schema oracle. Like 129, it stays out of the version-sorted stages and is checked against the ledger.
 const QUALIFICATION_PROFILE='main-completion-qualification-137';
-const FROM_SAVE_JOURNAL=[SAVE_JOURNAL_PROFILE,SETTLEMENT_PROFILE,QUALIFICATION_PROFILE];
+// #1900 / J1.e (take crosses trial expiry): the full save-journal profile, then 20261205030000 alone as its own version-sorted
+// stage, the way the exact apply runs it after the post-#1906 ledger. Not followed by 129/qualification: the exact gate
+// neither requires nor needs them, and this migration replaces none of their objects.
+const TAKE_CROSSES_EXPIRY_PROFILE='main-take-crosses-expiry-138';
+// #2079 (at-cap save keeps the take's lease): the #1900 profile, then 20261205160000 alone as its own version-sorted stage, the
+// way the exact apply runs it after #1900.
+const AT_CAP_LEASE_PROFILE='main-at-cap-lease-139';
+const FROM_TAKE_CROSSES_EXPIRY=[TAKE_CROSSES_EXPIRY_PROFILE,AT_CAP_LEASE_PROFILE];
+const FROM_SAVE_JOURNAL=[SAVE_JOURNAL_PROFILE,SETTLEMENT_PROFILE,QUALIFICATION_PROFILE,...FROM_TAKE_CROSSES_EXPIRY];
 const FROM_REPEAT_TIP=[REPEAT_TIP_PROFILE,...FROM_SAVE_JOURNAL];
 const FROM_PRACTICE_PRIVACY=[PRACTICE_PRIVACY_PROFILE,...FROM_REPEAT_TIP];
 const FROM_PAYMENT_WALL=[PAYMENT_WALL_PROFILE,...FROM_PRACTICE_PRIVACY];
@@ -1134,7 +1146,9 @@ function selectedAdditions(profile) {
     ...(FROM_PAYMENT_WALL.includes(profile)?[{...PAYMENT_WALL_MIGRATION,stage:'payment-wall'}]:[]),
     ...(FROM_PRACTICE_PRIVACY.includes(profile)?[{...PRACTICE_PRIVACY_MIGRATION,stage:'practice-privacy'}]:[]),
     ...(FROM_REPEAT_TIP.includes(profile)?[{...REPEAT_TIP_MIGRATION,stage:'repeat-tip'}]:[]),
-    ...(FROM_SAVE_JOURNAL.includes(profile)?[{...SAVE_JOURNAL_CLEANUP_MIGRATION,stage:'save-journal-cleanup'}]:[])];
+    ...(FROM_SAVE_JOURNAL.includes(profile)?[{...SAVE_JOURNAL_CLEANUP_MIGRATION,stage:'save-journal-cleanup'}]:[]),
+    ...(FROM_TAKE_CROSSES_EXPIRY.includes(profile)?[{...TAKE_CROSSES_EXPIRY_MIGRATION,stage:'take-crosses-expiry'}]:[]),
+    ...(profile===AT_CAP_LEASE_PROFILE?[{...AT_CAP_LEASE_MIGRATION,stage:'at-cap-lease'}]:[])];
   return rows.sort((a,b)=>a.name.localeCompare(b.name,'en'));
 }
 const MAIN_DRAIN = '20261016180000_account_closure_drain_enforcement.sql';
@@ -1192,6 +1206,17 @@ export const COMPLETION_QUALIFICATION_MIGRATION=Object.freeze({name:'20261128220
 // not in any of the historical replay profiles.
 const TERMINAL_EMAIL_MINIMIZATION=Object.freeze({name:'20261129233000_account_closure_terminal_email_minimization.sql',
   version:'20261129233000',sha256:'cf795d22b37683b089d58a78269aab532d9d534fb2775d079ed6e4934e87c2dd'});
+// #1900 / J1.e: a take begun in trial finishes and saves; coaching saved after expiry is refused. It replaces update_user_usage,
+// persist_account_coaching_with_consent_v1 and complete_session_v2 (save/admission behavior), so it is NOT reviewed-unrelated.
+// Withheld by every profile but main-take-crosses-expiry-138, which stages it after the save-journal cleanup. A byte change
+// must update this pin (and the exact-apply allowlist's).
+export const TAKE_CROSSES_EXPIRY_MIGRATION=Object.freeze({name:'20261205030000_take_crosses_trial_expiry_1900.sql',
+  version:'20261205030000',sha256:'33d633d56cf1372dea7b0626ecfd5872e656c84994f22bcaffcc5b54e286b75a'});
+// #2079: Stop's at-cap save keeps the take's lease, so a take admitted in trial saves after expiry. It replaces
+// create_session_and_update_usage (save behavior), so it is NOT reviewed-unrelated. Withheld by every profile but
+// main-at-cap-lease-139, which stages it after #1900. A byte change must update this pin (and the exact-apply allowlist's).
+export const AT_CAP_LEASE_MIGRATION=Object.freeze({name:'20261205160000_at_cap_save_keeps_take_lease_2079.sql',
+  version:'20261205160000',sha256:'0dfb17983d08c0589e3149145d271abd1dd2367032f42352553f8705973b9625'});
 // #2055: recognize these exact bytes in repository inventory; no historical account profile applies it.
 const STRICT_APP_INSTANCE=Object.freeze({name:'20261203180000_strict_app_instance.sql',
   version:'20261203180000',sha256:'df952050eb596337568fea8876516696a9286b11c1cd4148e31da6d7eabe1f55'});
@@ -1203,6 +1228,8 @@ const COMMON_WITHHELD_MIGRATIONS=Object.freeze([
   SAVE_JOURNAL_CLEANUP_MIGRATION,
   COMPLETION_QUALIFICATION_MIGRATION,
   TERMINAL_EMAIL_MINIMIZATION,
+  TAKE_CROSSES_EXPIRY_MIGRATION,
+  AT_CAP_LEASE_MIGRATION,
 ]);
 export const REVIEWED_WITHHELD_MIGRATIONS=Object.freeze([
   START_ABANDONMENT_MIGRATION,
@@ -1241,10 +1268,12 @@ export function buildMainU1ReplayPlan(rows, profile = 'main-120') {
     ?[MAIN_COMPLETION_BILLING_MIGRATION,START_ABANDONMENT_MIGRATION,FEEDBACK_FENCE_MIGRATION,...COMMON_WITHHELD_MIGRATIONS]
     :profile===ABANDONMENT_PROFILE?[MAIN_COMPLETION_BILLING_MIGRATION,FEEDBACK_FENCE_MIGRATION,...COMMON_WITHHELD_MIGRATIONS]
     :profile===FEEDBACK_FENCE_PROFILE?[MAIN_COMPLETION_BILLING_MIGRATION,...COMMON_WITHHELD_MIGRATIONS]
-    :profile===PAYMENT_WALL_PROFILE?[MAIN_COMPLETION_BILLING_MIGRATION,...REVIEWED_UNRELATED_MIGRATIONS,PRACTICE_PRIVACY_MIGRATION,REPEAT_TIP_MIGRATION,SAVE_JOURNAL_CLEANUP_MIGRATION,COMPLETION_QUALIFICATION_MIGRATION,TERMINAL_EMAIL_MINIMIZATION]
-    :profile===PRACTICE_PRIVACY_PROFILE?[MAIN_COMPLETION_BILLING_MIGRATION,...REVIEWED_UNRELATED_MIGRATIONS,REPEAT_TIP_MIGRATION,SAVE_JOURNAL_CLEANUP_MIGRATION,COMPLETION_QUALIFICATION_MIGRATION,TERMINAL_EMAIL_MINIMIZATION]
-    :profile===REPEAT_TIP_PROFILE?[MAIN_COMPLETION_BILLING_MIGRATION,...REVIEWED_UNRELATED_MIGRATIONS,SAVE_JOURNAL_CLEANUP_MIGRATION,COMPLETION_QUALIFICATION_MIGRATION,TERMINAL_EMAIL_MINIMIZATION]
-    :FROM_SAVE_JOURNAL.includes(profile)?[MAIN_COMPLETION_BILLING_MIGRATION,...REVIEWED_UNRELATED_MIGRATIONS,COMPLETION_QUALIFICATION_MIGRATION,TERMINAL_EMAIL_MINIMIZATION]
+    :profile===PAYMENT_WALL_PROFILE?[MAIN_COMPLETION_BILLING_MIGRATION,...REVIEWED_UNRELATED_MIGRATIONS,PRACTICE_PRIVACY_MIGRATION,REPEAT_TIP_MIGRATION,SAVE_JOURNAL_CLEANUP_MIGRATION,COMPLETION_QUALIFICATION_MIGRATION,TERMINAL_EMAIL_MINIMIZATION,TAKE_CROSSES_EXPIRY_MIGRATION,AT_CAP_LEASE_MIGRATION]
+    :profile===PRACTICE_PRIVACY_PROFILE?[MAIN_COMPLETION_BILLING_MIGRATION,...REVIEWED_UNRELATED_MIGRATIONS,REPEAT_TIP_MIGRATION,SAVE_JOURNAL_CLEANUP_MIGRATION,COMPLETION_QUALIFICATION_MIGRATION,TERMINAL_EMAIL_MINIMIZATION,TAKE_CROSSES_EXPIRY_MIGRATION,AT_CAP_LEASE_MIGRATION]
+    :profile===REPEAT_TIP_PROFILE?[MAIN_COMPLETION_BILLING_MIGRATION,...REVIEWED_UNRELATED_MIGRATIONS,SAVE_JOURNAL_CLEANUP_MIGRATION,COMPLETION_QUALIFICATION_MIGRATION,TERMINAL_EMAIL_MINIMIZATION,TAKE_CROSSES_EXPIRY_MIGRATION,AT_CAP_LEASE_MIGRATION]
+    :profile===TAKE_CROSSES_EXPIRY_PROFILE?[MAIN_COMPLETION_BILLING_MIGRATION,...REVIEWED_UNRELATED_MIGRATIONS,COMPLETION_QUALIFICATION_MIGRATION,TERMINAL_EMAIL_MINIMIZATION,AT_CAP_LEASE_MIGRATION]
+    :profile===AT_CAP_LEASE_PROFILE?[MAIN_COMPLETION_BILLING_MIGRATION,...REVIEWED_UNRELATED_MIGRATIONS,COMPLETION_QUALIFICATION_MIGRATION,TERMINAL_EMAIL_MINIMIZATION]
+    :FROM_SAVE_JOURNAL.includes(profile)?[MAIN_COMPLETION_BILLING_MIGRATION,...REVIEWED_UNRELATED_MIGRATIONS,COMPLETION_QUALIFICATION_MIGRATION,TERMINAL_EMAIL_MINIMIZATION,TAKE_CROSSES_EXPIRY_MIGRATION,AT_CAP_LEASE_MIGRATION]
     :REVIEWED_WITHHELD_MIGRATIONS;
   const withheldPins=[...historicalWithheldPins,STRICT_APP_INSTANCE];
   const withheld=actual.filter(row=>withheldPins.some(pin=>pin.name===row.name));
@@ -1261,7 +1290,7 @@ export function buildMainU1ReplayPlan(rows, profile = 'main-120') {
   }
   for (const row of expected) assert.ok(replay.some(value => value.name === row.name), 'reviewed migration missing: ' + row.name);
   const history = excluded => versioned.filter(row => !excluded.includes(row.name)).map(row => row.version);
-  const late=[MAIN_U1_MIGRATION.name,MAIN_ANALYTICS_MIGRATION.name,...MAIN_T2_ACCOUNT_MIGRATIONS.map(row=>row.name),MAIN_T2_FENCE_MIGRATION.name,MAIN_T2_RETENTION_MIGRATION.name,MAIN_COMPLETION_BILLING_MIGRATION.name,RETIREMENT_MIGRATION.name,START_ABANDONMENT_MIGRATION.name,FEEDBACK_FENCE_MIGRATION.name,PAYMENT_WALL_MIGRATION.name,PRACTICE_PRIVACY_MIGRATION.name,REPEAT_TIP_MIGRATION.name,SAVE_JOURNAL_CLEANUP_MIGRATION.name];
+  const late=[MAIN_U1_MIGRATION.name,MAIN_ANALYTICS_MIGRATION.name,...MAIN_T2_ACCOUNT_MIGRATIONS.map(row=>row.name),MAIN_T2_FENCE_MIGRATION.name,MAIN_T2_RETENTION_MIGRATION.name,MAIN_COMPLETION_BILLING_MIGRATION.name,RETIREMENT_MIGRATION.name,START_ABANDONMENT_MIGRATION.name,FEEDBACK_FENCE_MIGRATION.name,PAYMENT_WALL_MIGRATION.name,PRACTICE_PRIVACY_MIGRATION.name,REPEAT_TIP_MIGRATION.name,SAVE_JOURNAL_CLEANUP_MIGRATION.name,TAKE_CROSSES_EXPIRY_MIGRATION.name,AT_CAP_LEASE_MIGRATION.name];
   const stages = [
     { name: 'baseline-before-drain', versions: history([MAIN_DRAIN, MAIN_RECOVERY, ...late]) },
     { name: 'drain-enforcement', versions: history([MAIN_RECOVERY, ...late]) },
@@ -1295,6 +1324,8 @@ export function runMainClosureProof() {
   const billingT2=args.profile===BILLING_PROFILE;
   const saveJournalT2=FROM_SAVE_JOURNAL.includes(args.profile);
   const qualificationT2=args.profile===QUALIFICATION_PROFILE;
+  const takeCrossesExpiryT2=FROM_TAKE_CROSSES_EXPIRY.includes(args.profile);
+  const atCapLeaseT2=args.profile===AT_CAP_LEASE_PROFILE;
   const settlementT2=args.profile===SETTLEMENT_PROFILE||qualificationT2;
   const repeatTipT2=FROM_REPEAT_TIP.includes(args.profile);
   const practicePrivacyT2=args.profile===PRACTICE_PRIVACY_PROFILE||repeatTipT2;
@@ -1397,7 +1428,7 @@ export function runMainClosureProof() {
     // Supported CLI selector; fresh staging only, never an installed/project DB.
     mkdirSync(join(directory, '.temp'), { recursive: true });
     writeFileSync(join(directory, '.temp', 'postgres-version'), postgresVersion);
-    for (const file of plan.replayFiles.filter((name) => ![candidate,recovery,MAIN_U1_MIGRATION.name,MAIN_ANALYTICS_MIGRATION.name,...MAIN_T2_ACCOUNT_MIGRATIONS.map(row=>row.name),MAIN_T2_FENCE_MIGRATION.name,MAIN_T2_RETENTION_MIGRATION.name,MAIN_COMPLETION_BILLING_MIGRATION.name,RETIREMENT_MIGRATION.name,START_ABANDONMENT_MIGRATION.name,FEEDBACK_FENCE_MIGRATION.name,PAYMENT_WALL_MIGRATION.name,PRACTICE_PRIVACY_MIGRATION.name,REPEAT_TIP_MIGRATION.name,SAVE_JOURNAL_CLEANUP_MIGRATION.name].includes(name))) cpSync(join(root, file), join(directory, 'migrations', file));
+    for (const file of plan.replayFiles.filter((name) => ![candidate,recovery,MAIN_U1_MIGRATION.name,MAIN_ANALYTICS_MIGRATION.name,...MAIN_T2_ACCOUNT_MIGRATIONS.map(row=>row.name),MAIN_T2_FENCE_MIGRATION.name,MAIN_T2_RETENTION_MIGRATION.name,MAIN_COMPLETION_BILLING_MIGRATION.name,RETIREMENT_MIGRATION.name,START_ABANDONMENT_MIGRATION.name,FEEDBACK_FENCE_MIGRATION.name,PAYMENT_WALL_MIGRATION.name,PRACTICE_PRIVACY_MIGRATION.name,REPEAT_TIP_MIGRATION.name,SAVE_JOURNAL_CLEANUP_MIGRATION.name,TAKE_CROSSES_EXPIRY_MIGRATION.name,AT_CAP_LEASE_MIGRATION.name].includes(name))) cpSync(join(root, file), join(directory, 'migrations', file));
     // Internal-only bridges do not publish the localhost DB port used by the
     // pinned CLI. Use a loopback-published bridge with an owned egress DROP rule
     // established before starting any database/service container instead.
@@ -1756,6 +1787,95 @@ export function runMainClosureProof() {
       const after=check('after');
       writeFileSync(join(evidence,'save-journal-installed-catalog.json'),JSON.stringify({before,after},null,2));
     }
+    if(takeCrossesExpiryT2) {
+      // #1900 / J1.e on the native chain, the way the exact apply runs it: the verified post-#1906 ledger, then 20261205030000
+      // alone. The operational pre/post verifier (scripts/take-crosses-expiry-migration-postflight.mjs) is used unchanged,
+      // including its before receipt, and the T2 release verifier judges the same installed catalog. Its save/expiry semantics
+      // and two-session race are proven separately (tests/db/coaching-persist-product-access-1900*.test.*).
+      const sourceRoot=process.cwd(), version=TAKE_CROSSES_EXPIRY_MIGRATION.version;
+      const query=`SET LOCAL search_path TO pg_catalog; ${takeCrossesExpirySnapshotQuery()}`;
+      const read=() => JSON.parse(sql(`BEGIN READ ONLY; ${query} COMMIT;`));
+      const beforeSnapshot=read();
+      const before=assertTakeCrossesExpirySnapshot(takeCrossesExpiryContract(sourceRoot,'before',version),beforeSnapshot);
+      const release=observeSuccessorReleaseCatalog({ sql, root: sourceRoot, from: 'post-1906-save-journal-cleanup', to: 'post-1906-save-journal-cleanup',
+        apply: () => {
+          cpSync(join(root,TAKE_CROSSES_EXPIRY_MIGRATION.name),join(directory,'migrations',TAKE_CROSSES_EXPIRY_MIGRATION.name));
+          cli(['migration','up','--local']);
+          assert.deepEqual(history(),plan.stages.find(row=>row.name==='take-crosses-expiry').versions,'take-crosses-expiry installed ledger differs');
+        },
+        mutations: [
+          // The helpers are owner-only, exact-config and single-overload; complete_session_v2 is re-pinned; the inventory still holds.
+          ['access-helper-authenticated-execute', 'GRANT EXECUTE ON FUNCTION public._ss_product_access_at_clock_1900(uuid) TO authenticated;'],
+          ['admission-helper-search-path', 'ALTER FUNCTION public._ss_take_admitted_in_trial_1900(uuid,uuid) SET search_path TO public;'],
+          ['admission-helper-extra-overload', 'CREATE FUNCTION public._ss_take_admitted_in_trial_1900(text) RETURNS boolean LANGUAGE sql AS $$ SELECT true $$;'],
+          ['complete-session-search-path', 'ALTER FUNCTION public.complete_session_v2(uuid,text,integer,text,jsonb,integer,double precision,double precision,jsonb,jsonb,text) SET search_path TO pg_catalog;'],
+          ['analytics-wrapper-anon-execute', 'GRANT EXECUTE ON FUNCTION public.get_analytics_summary(uuid) TO anon;'],
+        ],
+        retain: receipt => writeFileSync(join(evidence,'take-crosses-expiry-installed-t2.json'),JSON.stringify(receipt,null,2)) });
+      // The inventory changes in exactly complete_session_v2 (the migration re-declares it); every other key is unchanged.
+      assert.deepEqual(release.changedFromPredecessor, TAKE_CROSSES_EXPIRY_CATALOG_DELTA, 'take-crosses-expiry T2 inventory drift');
+      const afterContract=takeCrossesExpiryContract(sourceRoot,'after',version);
+      const afterSnapshot=read();
+      const after=assertTakeCrossesExpirySnapshot(afterContract,afterSnapshot,beforeSnapshot);
+      // The pre/post verifier's own refusals on the installed catalog, each rolled back.
+      const negatives=[];
+      for (const [name, mutation, reason] of [
+        ['access-helper-authenticated-execute', 'GRANT EXECUTE ON FUNCTION public._ss_product_access_at_clock_1900(uuid) TO authenticated;', /helper executable by an API role/],
+        ['usage-acl-changed', 'GRANT EXECUTE ON FUNCTION public.update_user_usage(integer,text,uuid) TO service_role WITH GRANT OPTION;', /replaced function ACL changed/],
+        ['legacy-usage-overload-changed', 'ALTER FUNCTION public.update_user_usage(integer) SET search_path TO pg_catalog, public;', /another overload changed/],
+      ]) {
+        const changed=JSON.parse(sql(`BEGIN; ${mutation}\n${query}\nROLLBACK;`));
+        assert.throws(() => assertTakeCrossesExpirySnapshot(afterContract,changed,beforeSnapshot), reason);
+        negatives.push({ name, refused: true, rollback: true });
+      }
+      assert.deepEqual(read(),afterSnapshot,'take-crosses-expiry negative controls did not restore');
+      writeFileSync(join(evidence,'take-crosses-expiry-installed-catalog.json'),JSON.stringify({before,after,negatives},null,2));
+      console.log('TAKE CROSSES TRIAL EXPIRY FULL-CHAIN CATALOG PASSED');
+    }
+    if(atCapLeaseT2) {
+      // #2079 on the native chain, the way the exact apply runs it: the #1900 ledger above, then 20261205160000 alone. The
+      // operational pre/post verifier (scripts/at-cap-lease-migration-postflight.mjs) is used unchanged, including its before
+      // receipt, and the T2 release verifier judges the same installed catalog. Its save semantics are proven separately
+      // (tests/db/at-cap-save-keeps-take-lease-2079.integration.test.ts).
+      const sourceRoot=process.cwd(), version=AT_CAP_LEASE_MIGRATION.version;
+      const signature='public.create_session_and_update_usage(jsonb,text,uuid,text,text,text)';
+      const query=`SET LOCAL search_path TO pg_catalog; ${atCapLeaseSnapshotQuery()}`;
+      const read=() => JSON.parse(sql(`BEGIN READ ONLY; ${query} COMMIT;`));
+      const beforeSnapshot=read();
+      const before=assertAtCapLeaseSnapshot(atCapLeaseContract(sourceRoot,'before',version),beforeSnapshot);
+      const release=observeSuccessorReleaseCatalog({ sql, root: sourceRoot, from: 'post-1906-save-journal-cleanup', to: 'post-1906-save-journal-cleanup',
+        apply: () => {
+          cpSync(join(root,AT_CAP_LEASE_MIGRATION.name),join(directory,'migrations',AT_CAP_LEASE_MIGRATION.name));
+          cli(['migration','up','--local']);
+          assert.deepEqual(history(),plan.stages.find(row=>row.name==='at-cap-lease').versions,'at-cap-lease installed ledger differs');
+        },
+        mutations: [
+          // The replaced function is exact-config and re-pinned; the rest of the inventory still holds.
+          ['create-session-search-path', `ALTER FUNCTION ${signature} SET search_path TO pg_catalog;`],
+          ['analytics-wrapper-anon-execute', 'GRANT EXECUTE ON FUNCTION public.get_analytics_summary(uuid) TO anon;'],
+        ],
+        retain: receipt => writeFileSync(join(evidence,'at-cap-lease-installed-t2.json'),JSON.stringify(receipt,null,2)) });
+      // The inventory changes in exactly create_session_and_update_usage; every other key is unchanged.
+      assert.deepEqual(release.changedFromPredecessor, AT_CAP_LEASE_CATALOG_DELTA, 'at-cap-lease T2 inventory drift');
+      const afterContract=atCapLeaseContract(sourceRoot,'after',version);
+      const afterSnapshot=read();
+      const after=assertAtCapLeaseSnapshot(afterContract,afterSnapshot,beforeSnapshot);
+      // The pre/post verifier's own refusals on the installed catalog, each rolled back.
+      const negatives=[];
+      for (const [name, mutation, reason] of [
+        // The retention pin covers the whole definition, so it refuses first.
+        ['create-session-search-path', `ALTER FUNCTION ${signature} SET search_path TO pg_catalog;`, /content-free retention pins do not hold/],
+        ['create-session-acl-changed', `GRANT EXECUTE ON FUNCTION ${signature} TO service_role WITH GRANT OPTION;`, /replaced function ACL changed/],
+        ['create-session-extra-overload', 'CREATE FUNCTION public.create_session_and_update_usage(text) RETURNS boolean LANGUAGE sql AS $$ SELECT true $$;', /another overload changed/],
+      ]) {
+        const changed=JSON.parse(sql(`BEGIN; ${mutation}\n${query}\nROLLBACK;`));
+        assert.throws(() => assertAtCapLeaseSnapshot(afterContract,changed,beforeSnapshot), reason);
+        negatives.push({ name, refused: true, rollback: true });
+      }
+      assert.deepEqual(read(),afterSnapshot,'at-cap-lease negative controls did not restore');
+      writeFileSync(join(evidence,'at-cap-lease-installed-catalog.json'),JSON.stringify({before,after,negatives},null,2));
+      console.log('AT-CAP SAVE KEEPS TAKE LEASE FULL-CHAIN CATALOG PASSED');
+    }
     if(settlementT2) {
       // Native PG17 rehearsal of the exact Production order: the verified post-#1906 ledger, then 129 alone.
       const sourceRoot=process.cwd(), version=MAIN_COMPLETION_BILLING_MIGRATION.version;
@@ -1825,6 +1945,12 @@ export function runMainClosureProof() {
       't','withheld practice-privacy catalog must remain absent');
     if(!repeatTipT2) assert.equal(sql(`SELECT NOT EXISTS(SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
       WHERE n.nspname='public' AND p.proname LIKE '\\_prec\\_att\\_%');`),'t','withheld repeat-tip catalog must remain absent');
+    if(!takeCrossesExpiryT2) assert.equal(sql(`SELECT NOT EXISTS(SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+      WHERE n.nspname='public' AND p.proname IN ('_ss_take_admitted_in_trial_1900','_ss_product_access_at_clock_1900'));`),
+      't','withheld take-crosses-expiry catalog must remain absent');
+    if(!atCapLeaseT2) assert.equal(sql(`SELECT NOT EXISTS(SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+      WHERE n.nspname='public' AND p.proname='create_session_and_update_usage' AND p.prosrc LIKE '%SS079%');`),
+      't','withheld at-cap-lease body must remain absent');
   } catch (error) {
     primaryError = error;
   } finally {
