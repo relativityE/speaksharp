@@ -28,7 +28,7 @@ import { FINALIZE_SETTLE_MS, FinalizationSteps, OwnedCleanup, aliveReceipt, fina
 import { HarnessParityTap, type StartPressBudget } from './rwtHarnessParity';
 import {
     ADVERSE_SUITE, type AdverseVariant, MIC_BLOCKED_COPY, MODEL_ASSETS, MODEL_FAILED_STATES, downloadFailureVerdict, armModelStatusLog, readModelStatusLog, AttemptFaultCounter,
-    armRuntimeStateLog, readRuntimeStateLog, ModelTransferTracker, BetweenFilesHold,
+    armRuntimeStateLog, readMicControl, readRuntimeStateLog, ModelTransferTracker, BetweenFilesHold,
     deniedAfterPress, micDeniedVerdict,
     NO_TAKE_SAVED_ROW, SAME_PAGE_RECOVERY, SAME_PAGE_RECOVERY_REASON, type AccountSessionRead, noTakeSavedAfterDenialVerdict,
 } from './rwtAdverse';
@@ -36,7 +36,7 @@ import type { SessionRowFacts } from './rwtSaveRetry';
 import {
     type ModelBytesRead, type RecoveryAttempt, type RecoveryControl, type ReopenObservation, RECOVERY_CONTROLS, isRecoveryControl,
     type AttemptPhase, type BetweenFilesSnapshot, type ShownFailure, attemptPhase, coldTakeSettledVerdict, betweenFilesFailureVerdict,
-    betweenFilesGate, faultUnprovenRecoveryVerdict, offlineNotExercisedVerdict, runBetweenFilesFault, shownFailureVerdict, unprovenRestoreVerdict,
+    betweenFilesGate, faultUnprovenRecoveryVerdict, offlineNotExercisedVerdict, phaseAcrossPendingStart, runBetweenFilesFault, shownFailureVerdict, unprovenRestoreVerdict,
     worstVerdict, NOT_SUPPORTED_WORDING, pollShownFailure, shownToastTexts,
     recoverySavedVerdict, retrySetupOutcome, reviewReopenVerdict, savedTranscriptDigest,
 } from './rwtAdverseRecovery';
@@ -525,6 +525,12 @@ export async function runVariant(page: Page, browser: Browser, testInfo: TestInf
                 const run = await runBetweenFilesFault({
                     setOffline: (offline) => context.setOffline(offline).then(() => true, () => false),
                     phase: () => attemptPhaseOf(page, pressIndex),
+                    // J7.c :194: one log read plus the mic control, so the same pending Start's transient IDLE is not an exit.
+                    phaseAcrossPendingStart: async () => {
+                        const log = await page.evaluate(readRuntimeStateLog).catch(() => ({ token: null, states: [] as string[] }));
+                        const control = await page.evaluate(readMicControl).catch(() => null);
+                        return phaseAcrossPendingStart({ observed: log.token === runtimeStateToken, states: log.states }, pressIndex, control);
+                    },
                     files,
                     read: () => readModelBytes(page),
                     release: () => hold.release(),

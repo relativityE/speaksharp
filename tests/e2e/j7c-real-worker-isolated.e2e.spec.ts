@@ -35,9 +35,9 @@ import { assertNoRootDotenv } from './helpers/isolatedBuildDotenv';
 import { MOCK_SESSION } from '@shared/test-fixtures';
 import { navigateToRoute } from './helpers';
 import { setupE2EMocks } from './mock-routes';
-import { BetweenFilesHold, FINISH_REPORT_BOUND_MS, MODEL_ASSETS, ModelTransferTracker, armRuntimeStateLog, readRuntimeStateLog } from '../live/helpers/rwtAdverse';
+import { BetweenFilesHold, FINISH_REPORT_BOUND_MS, MODEL_ASSETS, ModelTransferTracker, armRuntimeStateLog, readMicControl, readRuntimeStateLog } from '../live/helpers/rwtAdverse';
 import {
-    attemptPhase, betweenFilesGate, pollShownFailure, runBetweenFilesFault, shownFailureVerdict, shownToastTexts, type BetweenFilesSnapshot, type ModelBytesRead,
+    attemptPhase, betweenFilesGate, phaseAcrossPendingStart, pollShownFailure, runBetweenFilesFault, shownFailureVerdict, shownToastTexts, type BetweenFilesSnapshot, type ModelBytesRead,
 } from '../live/helpers/rwtAdverseRecovery';
 
 const PINNED = JSON.parse(readFileSync(join(process.cwd(), 'frontend', 'src', 'services', 'transcription', 'selfHostedAssetPins.json'), 'utf8')) as
@@ -240,6 +240,12 @@ isolatedTest.describe('J7.c isolated: the network drops between model files', ()
         const run = await runBetweenFilesFault({
             setOffline: (offline) => context.setOffline(offline).then(() => true, () => false),
             phase: () => phaseOf(pressIndex),
+            // J7.c :194 (CI run 47516793819): one log read plus the mic control, so the same pending Start's transient IDLE is not an exit.
+            phaseAcrossPendingStart: async () => {
+                const log = await page.evaluate(readRuntimeStateLog).catch(() => ({ token: null, states: [] as string[] }));
+                const control = await page.evaluate(readMicControl).catch(() => null);
+                return phaseAcrossPendingStart({ observed: log.token === token, states: log.states }, pressIndex, control);
+            },
             files,
             read: readBytes,
             release: () => hold.release(),

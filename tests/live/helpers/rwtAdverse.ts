@@ -165,6 +165,17 @@ export function readRuntimeStateLog(): { token: string | null; states: string[] 
 }
 
 /**
+ * Browser-side, one read of the mic card's primary control (MicCard: `mic-download` | `mic-retry` | `mic-start`): whether it is
+ * disabled and whether it shows the pending Start ("Starting…", its aria-label). null when the control is not on the page.
+ * Pairs with `readRuntimeStateLog` for `phaseAcrossPendingStart` (J7.c :194).
+ */
+export function readMicControl(): { disabled: boolean; starting: boolean } | null {
+    const control = document.querySelector('[data-testid="mic-card"] button[data-testid^="mic-"]');
+    if (!(control instanceof HTMLButtonElement)) return null;
+    return { disabled: control.disabled, starting: control.getAttribute('aria-label') === 'Starting…' };
+}
+
+/**
  * J7.c option B (PO, 2026-11-22 "Yes to all 4"; Elon's options of 2026-11-21): THE FILES OF THIS ATTEMPT, from the network.
  * Chromium's offline switch blocks new requests but lets a response that is already streaming finish (Elon's Chromium 143
  * probe), so J7.c drops the network BETWEEN model files: after one file of this attempt has finished, at the start of the next.
