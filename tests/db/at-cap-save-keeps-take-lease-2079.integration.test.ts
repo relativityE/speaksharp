@@ -13,8 +13,8 @@
 // Timing is deterministic: the trial is ended strictly after the admission (a real wait, then expiry 1 ms in the past).
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PGlite } from '@electric-sql/pglite';
-import { readFileSync, readdirSync } from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 
@@ -26,6 +26,10 @@ const NEXT_ACTION = JSON.stringify({
     value: 0.08, comparator: 'above_baseline', templateVersion: 'rec_v1',
 });
 type Json = Record<string, unknown>;
+const CANDIDATE = 'backend/supabase/migrations/20261205160000_at_cap_save_keeps_take_lease_2079.sql';
+const sha256 = (bytes: string | Buffer) => createHash('sha256').update(bytes).digest('hex');
+/** The #2079 migration bytes as executed (scripts/lib/nativeTestExecutionEvidence.mjs SQL_CONTRACTS witness). */
+const consumed: { file: string; sha256: string; beforeSha256: string; afterSha256: string }[] = [];
 
 describe("#2079: Stop's at-cap save keeps the take's lease", () => {
     let db: PGlite;
@@ -33,12 +37,27 @@ describe("#2079: Stop's at-cap save keeps the take's lease", () => {
         db = new PGlite();
         await db.exec(BOOTSTRAP);
         for (const file of readdirSync(DIR).filter((f) => /^\d{8,14}_.+\.sql$/.test(f)).sort()) {
-            await db.exec(readFileSync(resolve(DIR, file), 'utf8'));
+            const bytes = readFileSync(resolve(DIR, file));
+            await db.exec(bytes.toString('utf8'));
+            if (`backend/supabase/migrations/${file}` === CANDIDATE) {
+                const beforeSha256 = sha256(bytes);
+                const afterSha256 = sha256(readFileSync(resolve(process.cwd(), CANDIDATE)));
+                expect(afterSha256).toBe(beforeSha256);
+                consumed.push({ file: CANDIDATE, sha256: beforeSha256, beforeSha256, afterSha256 });
+            }
         }
+        // Setup guard: the candidate migration was applied exactly once (a throw here fails every case below).
+        if (consumed.length !== 1) throw new Error(`candidate migration consumed ${consumed.length} times, expected once`);
         await db.exec('GRANT SELECT ON public.user_profiles TO authenticated');
         await db.exec('ALTER TABLE auth.users ADD COLUMN IF NOT EXISTS email_confirmed_at timestamptz');
     }, 120_000);
-    afterAll(async () => { await db?.close(); });
+    afterAll(async () => {
+        await db?.close();
+        const binding = JSON.parse(process.env.TEST_EFFICACY_BINDING ?? 'null');
+        if (binding?.sql) writeFileSync(binding.sql.witnessFile, JSON.stringify({ schemaVersion: 1,
+            phaseId: binding.phaseId, bindingSha256: sha256(JSON.stringify(binding)),
+            consumer: 'tests/db/at-cap-save-keeps-take-lease-2079.integration.test.ts', consumed }));
+    });
 
     async function asUser<T>(uid: string, work: () => Promise<T>): Promise<T> {
         await db.query("SELECT set_config('request.jwt.claim.sub',$1,false)", [uid]);
