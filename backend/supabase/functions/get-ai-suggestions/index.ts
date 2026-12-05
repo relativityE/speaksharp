@@ -7,25 +7,71 @@ import {
   coachingErrorDescriptor, get_error_string, type ProviderAnswerCodes, type ProviderErrorCodes,
 } from './providerDecode.ts';
 import {
-  attemptTimeoutMs, canAdmitAttempt, isRetryableProviderStatus, MAX_PROVIDER_ATTEMPTS, parseRetryAfter, planNextAttempt,
-  realProviderRetryRuntime, type ProviderRetryRuntime, type RetryAfter,
+  attemptTimeoutMs, canAdmitAttempt, isRetryableProviderStatus, MAX_PROVIDER_ATTEMPTS, MIN_ATTEMPT_MS, parseRetryAfter, planNextAttempt,
+  PROVIDER_ATTEMPT_CAP_MS, PROVIDER_BUDGET_MS, realProviderRetryRuntime, type ProviderRetryRuntime, type RetryAfter,
 } from './providerRetry.ts';
-import { configuredSelectionIsIncumbent, defaultServingSelection, discoverReadinessModels, PERSISTABLE_PROVIDER_IDS, pinnedServingSelection, readinessModelFor, servingSelectionFor, type ServingSelection } from './providers/registry.ts';
-import { authorizedSyntheticGrant, readCoachingPin, reserveSpend, settleSpend } from './providerSpend.ts';
+import {
+  alternateServingSelection, configuredSelectionIsAuto, defaultServingSelection, discoverReadinessModels, fallbackServingSelection,
+  PERSISTABLE_PROVIDER_IDS, pinnedServingSelection, readinessModelFor, servingSelectionFor, type ServingSelection,
+} from './providers/registry.ts';
+import { type AutoPlan, type AutoStep, CONFIGURED_AUTO_PLAN } from './providers/approvedSelections.ts';
+import {
+  authorizedSyntheticGrant, clearFallbackOverride, type FallbackState, readCoachingPin, readFallbackState, recordFallbackRanking,
+  reserveFallbackSpend, reserveSpend, setFallbackOverride, settleFallbackSpend, settleSpend, SPEND_RPC_MS,
+} from './providerSpend.ts';
 import { runMicStartReadiness, type ProbeResult } from './modelReadiness.ts';
-import { createReadinessStore, readReadyCoachingModel, requestReadinessRecheck } from './modelReadinessStore.ts';
+import { createReadinessStore, READINESS_RECHECK_MS, readReadyCoachingModel, requestReadinessRecheck } from './modelReadinessStore.ts';
 import { evaluationPrompt, type EvaluationItem } from './evaluation/prompt.ts';
 import { measureGrounding } from './evaluation/evaluator.ts';
 import readinessFixtures from './evaluation/transcripts.json' with { type: 'json' };
 import { activeCoachingModelReadback, authorizeModelReadback } from './modelReadback.ts';
 import { guardFocusOmission } from './focusOmissionGuard.ts';
-import { evidencePair, evidenceRunFor, guardDecisionFor, pairSha256, recordReviewEvidence, type GuardDecision, type SuggestionPair } from './reviewEvidence.ts';
+import {
+  evidencePair, evidenceRunFor, guardDecisionFor, pairSha256, recordReviewEvidence, REVIEW_EVIDENCE_WRITE_MS, type GuardDecision, type SuggestionPair,
+} from './reviewEvidence.ts';
 
 function micStartReadinessEnabled(): boolean {
   // The restricted native coaching proof deliberately has no permission for this rollout flag.
   try { return Deno.env.get('COACHING_MODEL_READINESS_ENABLED') === 'true'; }
   catch { return false; }
 }
+
+/**
+ * COACHING FALLBACK KILL SWITCH (PO 2026-12-04): Auto mode moves a failed request to Claude and then another Gemini ONLY while
+ * this is exactly 'true'. Off (unset, anything else, or unreadable — the restricted native proof has no permission for it), the
+ * handler is byte-for-byte today's: one selection, today's retries, no new reads, writes, logs or diagnostic fields.
+ * Turning it on is a separate PO approval, after the privacy page names Anthropic.
+ */
+function coachingFallbackEnabled(): boolean {
+  try { return Deno.env.get('COACHING_FALLBACK_ENABLED') === 'true'; }
+  catch { return false; }
+}
+
+/**
+ * Claude's attempt time (plan v2, Elon + Sam; Sam on #2059): an admitted Claude call gets EXACTLY 15 s. It is admitted only when
+ * what is left of the one 45 s budget covers its reservation, these 15 s, its settlement, the one override write after it and
+ * the after-answer window (AUTO_AFTER_ANSWER_MS), and that is checked again AFTER the reservation answers; with less left then,
+ * nothing is sent and the reservation is released.
+ */
+export const FALLBACK_CLAUDE_MIN_MS = 15_000;
+/**
+ * Sam on #2059 (second review; Elon agrees): in Auto the 45 s run from the first fallback call to the handler's RESPONSE, so the
+ * database calls the answer still waits for are on the same clock, each with its own bound (never more than what is left):
+ * the consent read before each provider call and before the save, the entitlement re-check, an authorized run's review
+ * evidence (REVIEW_EVIDENCE_WRITE_MS), the save, and the admission's settlement in `finally`. Every provider attempt is
+ * admitted and cut so that this whole window still fits after it. A cut read or re-check refuses (fail-closed, never
+ * consent or access); a cut save stays UNKNOWN (its write may have landed) and is retired as unknown, never settled refused.
+ * Off (kill switch off), pinned and Fixed requests never use these bounds: they are exactly as before.
+ */
+export const AUTO_CONSENT_READ_MS = 1_000;
+export const AUTO_ENTITLEMENT_READ_MS = 1_000;
+export const AUTO_SAVE_RPC_MS = 1_500;
+export const AUTO_ADMISSION_SETTLE_MS = 1_000;
+/** What must still fit after an Auto provider answer: consent, entitlement, evidence, save and the admission's settlement. */
+export const AUTO_AFTER_ANSWER_MS = AUTO_CONSENT_READ_MS + AUTO_ENTITLEMENT_READ_MS + REVIEW_EVIDENCE_WRITE_MS + AUTO_SAVE_RPC_MS
+  + AUTO_ADMISSION_SETTLE_MS;
+/** Ops' "cap reached" estimate prices one typical call (the transcript ceiling plus the prompt frame), never a real prompt. */
+const CLAUDE_READBACK_PROMPT_BYTES = 12_000;
 
 
 // Provider-adapter groundwork: the provider call now lives behind `providers/` (types, the Gemini adapter, the reviewed registry).
@@ -99,6 +145,11 @@ export const AI_PROVIDER_ATTEMPTS = MAX_PROVIDER_ATTEMPTS;
 
 /** The retry policy's clock, randomness and sleep. Tests replace `runtime`; production uses the real one. */
 export const providerRetryHooks: { runtime: ProviderRetryRuntime } = { runtime: realProviderRetryRuntime };
+/**
+ * Sam on #2059 (second review): the timer that cuts Auto's database calls at their bound on the one 45 s clock. Real time in
+ * production; tests replace it so a call can be cut on the injected clock, with no real timers.
+ */
+export const deadlineHooks: { timeout: (ms: number) => AbortSignal } = { timeout: (ms) => AbortSignal.timeout(ms) };
 
 const MAX_TRANSCRIPT_CHARS = 8000;
 // #1424 A1. Lowered from 20 with #1422's P2-4 in view: the review now fires automatically at post-save
@@ -487,16 +538,24 @@ export async function handler(
     adminKey: () => Deno.env.get('OPS_COACHING_CHECK_TOKEN'),
     providerKey: (name) => Deno.env.get(name),
   },
-  // The ordinary-traffic default (the one selection line, resolved through the approved record) and whether it is the incumbent.
-  // Injected only so tests can exercise an ADOPTED pair in every run; production always uses the configured line.
-  servingDefault: { selection: () => ServingSelection | null; incumbent: () => boolean } = {
+  // The ordinary-traffic default (the one selection line, resolved through the approved record) and whether the line is Auto.
+  // Injected only so tests can exercise a FIXED pair in every run; production always uses the configured line.
+  servingDefault: { selection: () => ServingSelection | null; auto: () => boolean } = {
     selection: () => defaultServingSelection(),
-    incumbent: () => configuredSelectionIsIncumbent(),
+    auto: () => configuredSelectionIsAuto(),
+  },
+  // Coaching fallback (PO 2026-12-04): the kill switch and the Auto plan (Claude model, order, monthly cap, override length).
+  // Injected only so tests can turn it on; production reads COACHING_FALLBACK_ENABLED and coaching-selection.json.
+  fallback: { enabled: () => boolean; plan: () => AutoPlan | null } = {
+    enabled: coachingFallbackEnabled,
+    plan: () => CONFIGURED_AUTO_PLAN,
   },
 ) {
-  // Turn-key (PO 2026-12-01): readiness may probe, choose or report a Gemini model ONLY while the incumbent is the selected
-  // pair. An adopted selection is never probed around, auto-replaced or reported as anything but itself (coordinator review of f857340e).
-  const readinessActive = () => readinessEnabled() && servingDefault.incumbent();
+  // Turn-key (PO 2026-12-01): readiness may probe, choose or report a Gemini model ONLY in Auto (`"selection": "auto"`). A Fixed
+  // pair is never probed around, auto-replaced or reported as anything but itself (coordinator review of f857340e; Sam, plan v2).
+  const readinessActive = () => readinessEnabled() && servingDefault.auto();
+  // Auto with the kill switch on. Read only where it can matter, so a Fixed or pinned request never consults the switch.
+  const fallbackActive = () => servingDefault.auto() && fallback.enabled();
   const configuredDefaultModel = () => servingDefault.selection()?.model ?? coachingContract.model;
   // Exact-origin CORS guard: reject hostile/unapproved origins and answer preflight BEFORE any
   // auth or Supabase/AI provider access.
@@ -515,23 +574,49 @@ export async function handler(
   async function runReadiness(allowed: () => Promise<boolean>, admin = false,
     onJoin?: (id: string) => void) {
     const privilegedStore = createReadinessStore(createServiceRoleSupabase(), admin);
-    return await runMicStartReadiness({ recordingConfirmed: true, coachingSelected: true }, {
+    // Coaching fallback: readiness keeps its own last ranking for Auto's third hop, and a passing check of an override's own
+    // preferred Gemini ends that Claude override early. Neither ever changes the readiness result. Off: nothing here runs.
+    // Sam on #2059: the override this check may end is the one that exists when its claim is granted, before any probe (so its
+    // proof comes after the override was set), and only the Gemini this check itself proved can end it. The database repeats
+    // both conditions: it removes only that override (by id), and only when the Gemini named is its preferred one. Second
+    // review: when readiness has leased ANOTHER Gemini, the check probes the override's Gemini first (`recoverTo`), so a healthy
+    // leased Gemini can no longer end every check without it.
+    const fallbackOn = fallbackActive();
+    let observedOverride: FallbackState['override'] = null;
+    let provedModel: string | null = null;
+    const outcome = await runMicStartReadiness({ recordingConfirmed: true, coachingSelected: true }, {
       modelFor: readinessModelFor,
       discover: async (signal) => {
         if (req.signal.aborted || signal.aborted || !await allowed()) return null;
-        return await discoverReadinessModels(readinessSecrets.providerKey, AbortSignal.any([signal, req.signal]));
+        const ranked = await discoverReadinessModels(readinessSecrets.providerKey, AbortSignal.any([signal, req.signal]));
+        if (fallbackOn && ranked && ranked.length > 0) {
+          const recorded = await recordFallbackRanking(createServiceRoleSupabase() as never, ranked.map((m) => m.id));
+          console.info('AI_COACHING_FALLBACK_RANKING', JSON.stringify({ outcome: recorded, models: Math.min(ranked.length, 16) }));
+        }
+        return ranked;
       },
       now: Date.now,
       callerSignal: req.signal,
+      // Sam on #2059 (second review): a check that leased another Gemini (readiness promoted it meanwhile) probes the one the
+      // override waits for first, so its recovery can end the override and switch the selection back to it. Off: nothing.
+      recoverTo: () => {
+        const seen = observedOverride as FallbackState['override'];
+        return fallbackOn && seen ? readinessModelFor(seen.preferredModel) : null;
+      },
       store: {
         claim: async () => {
           const claim = await privilegedStore.claim();
           if (claim.kind === 'busy' && claim.checkId) onJoin?.(claim.checkId);
+          if (fallbackOn && claim.kind === 'claimed') {
+            observedOverride = (await readFallbackState(createServiceRoleSupabase() as never, req.signal)).override;
+          }
           return claim;
         },
         finish: async (lease, result, outcome) => {
           const canFinish = !req.signal.aborted && await allowed();
           const committed = await privilegedStore.finish(lease, canFinish ? result : {}, canFinish ? outcome : 'cancelled');
+          // What this check itself proved: the leased model passed (healthy), or the discovered model it promoted passed.
+          if (canFinish && committed) provedModel = outcome === 'healthy' ? lease.state.model : outcome === 'promoted' ? result.promoteTo ?? null : null;
           return canFinish && committed;
         },
       },
@@ -574,7 +659,34 @@ export async function handler(
         return { status: result.status === 404 ? 'model_unavailable' : 'failed' };
       },
     });
+    // (Read through casts: both are assigned inside the run's callbacks, which control-flow narrowing does not follow.)
+    const seen = observedOverride as FallbackState['override'];
+    const proved = provedModel as string | null;
+    if (fallbackOn && (outcome === 'healthy' || outcome === 'promoted') && seen && proved !== null && proved === seen.preferredModel) {
+      const cleared = await clearFallbackOverride(createServiceRoleSupabase() as never,
+        { overrideId: seen.id, reason: `readiness_${outcome}`, recoveredModel: proved });
+      console.info('AI_COACHING_FALLBACK_OVERRIDE', JSON.stringify({ action: 'clear', reason: `readiness_${outcome}`, outcome: cleared }));
+    }
+    return outcome;
   }
+  // Ops (plan v2 "what shows who served"): with the kill switch on, the readbacks add Auto's state — the Claude model, the cap and
+  // this month's use, whether the cap is reached, and any override. Off: undefined, and the readbacks are exactly as before.
+  const fallbackReadback = (): (() => Promise<Record<string, unknown>>) | undefined => {
+    const plan = fallbackActive() ? fallback.plan() : null;
+    if (!plan) return undefined;
+    return async () => {
+      const state = await readFallbackState(createServiceRoleSupabase() as never, req.signal);
+      const claude = fallbackServingSelection(plan);
+      const nextCall = claude?.metered ? claude.metered.reservationNano(CLAUDE_READBACK_PROMPT_BYTES) : null;
+      return {
+        mode: 'auto', claude: plan.claude.model, order: plan.order.join('>'), capNanoUsd: plan.capNanoUsd,
+        overrideMaxMinutes: plan.overrideMs / 60_000, stateReadable: state.readable, monthUsedNanoUsd: state.monthUsedNano,
+        capReached: state.monthUsedNano !== null && nextCall !== null ? state.monthUsedNano + nextCall > plan.capNanoUsd : null,
+        override: state.override ? { provider: state.override.provider, model: state.override.model,
+          preferredModel: state.override.preferredModel, expiresAt: state.override.expiresAt } : null,
+      };
+    };
+  };
   if (requestInput.operation === 'admin_model_check' || requestInput.operation === 'admin_model_readback') {
     const headers = { ...responseHeaders, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' };
     const key = readinessSecrets.adminKey?.();
@@ -608,7 +720,8 @@ export async function handler(
           }
         }
       }
-      const state = await activeCoachingModelReadback(createServiceRoleSupabase, enabled, req.signal, undefined, configuredDefaultModel);
+      const state = await activeCoachingModelReadback(createServiceRoleSupabase, enabled, req.signal, undefined, configuredDefaultModel,
+        fallbackReadback());
       return new Response(JSON.stringify({ outcome, joinedOutcome, state }), { status: state ? 200 : 503, headers });
     } catch {
       return new Response(JSON.stringify({ outcome: 'check_error', state: null }), { status: 503, headers });
@@ -618,7 +731,8 @@ export async function handler(
     const headers = { ...responseHeaders, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' };
     if (!authorizeModelReadback(req, readinessSecrets.readbackKey())) return new Response(null, { status: 403, headers });
     try {
-      const state = await activeCoachingModelReadback(createServiceRoleSupabase, readinessActive(), req.signal, undefined, configuredDefaultModel);
+      const state = await activeCoachingModelReadback(createServiceRoleSupabase, readinessActive(), req.signal, undefined,
+        configuredDefaultModel, fallbackReadback());
       return new Response(JSON.stringify(state ?? { readiness: 'unavailable' }), { status: state ? 200 : 503, headers });
     } catch {
       return new Response(JSON.stringify({ readiness: 'unavailable' }), { status: 503, headers });
@@ -657,6 +771,9 @@ export async function handler(
   let retryAfterMalformed = false;
   let retryAfterS: number | null = null;
   let stoppedOverBudget = false;
+  // Coaching fallback (Auto with the kill switch on ONLY; null otherwise, so today's diagnostic is unchanged): the hops tried in
+  // order, Claude's cap/eligibility outcome and what happened to the override. Closed vocabularies, content-free.
+  let fallbackDiagnostic: { path: AutoStep[]; claude: string; override: string } | null = null;
   let promptSha256: string | null = null;
   // PR 2 (PO 2026-11-29): the guard's decision and the digest of the model's own pair, for any provider. Content-free.
   let guardDecision: GuardDecision | null = null;
@@ -671,6 +788,9 @@ export async function handler(
   let coachingAdmission: { p_user_id: string; p_session_id: string; p_operation_id: string } | null = null;
   let coachingPersisted = false;
   let coachingOutcomeUnknown = false;
+  // Sam on #2059 (second review): Auto only — the admission settlement's bound in `finally` (1 s, or what is left of the 45 s).
+  // Null (Off, pinned, Fixed, or before Auto's budget starts): the settlement is awaited exactly as before.
+  let autoSettleMs: (() => number) | null = null;
   const finish = (payload: Record<string, unknown>, status: number): Response => {
     const rawReason = closedDiagnosticReason(payload, status, diagnosticPhase);
     const errorDescriptor = status >= 200 && status < 300 ? null
@@ -723,6 +843,13 @@ export async function handler(
       retry_after_malformed: retryAfterMalformed,
       retry_after_s: retryAfterS,
       stopped_over_budget: stoppedOverBudget,
+      ...(fallbackDiagnostic ? {
+        fallback_mode: 'auto',
+        fallback_path: fallbackDiagnostic.path.join('>') || null,
+        fallback_moved: fallbackDiagnostic.path.length > 1,
+        fallback_claude: fallbackDiagnostic.claude,
+        fallback_override: fallbackDiagnostic.override,
+      } : {}),
     };
     // Structured, content-free log line is the fallback diagnostic path when Sentry is absent.
     console.info('AI_COACHING_DIAGNOSTIC', JSON.stringify(diagnostic));
@@ -1097,31 +1224,189 @@ export async function handler(
     let suggestions: AISuggestions | null = null;
     let failureReason: CoachingFailureReason | null = null;
 
-    // #1258 option A: ONE budget, started immediately before attempt 1, covering every attempt and every wait.
     const retryRuntime = providerRetryHooks.runtime;
-    const budgetStartedAt = retryRuntime.now();
     const callerSignal = req.signal;
     let callerAborted = false;
 
+    // COACHING FALLBACK (PO 2026-12-04, plan v2): Auto with the kill switch on — never a pin, never a Fixed pair. The request's
+    // ORDER is resolved once, here: the selected Gemini (one try, cut at 15 s), Claude (inside the monthly cap, exactly 15 s) and
+    // another Gemini (if at least 10 s are left), per the `auto` block. Each model is tried at most once, with no backoff.
+    // Sam on #2059: only a Gemini's 429, 503 or its own attempt timeout (no answer, or a body that stalled past it) moves the
+    // request to the paid Claude. A 408, any other 5xx, a transport error, a timeout error that is not the attempt's own, or an
+    // unreadable answer never reserves or calls Claude: it may move on only to the free other Gemini. A 400, a safety block, an
+    // invalid answer or a wrong model version is answered, never moved. An unexpired Claude override (set after an earlier move)
+    // starts on Claude. The one 45 s budget covers the WHOLE Auto path — the state read, every reservation, settlement and
+    // override write, and the readiness re-check request — not only the provider calls (see FALLBACK_CLAUDE_MIN_MS).
+    // Off (null), nothing below differs from before: one locked selection and today's retries.
+    // #1258 option A: ONE budget, started immediately before attempt 1 (Auto: before its state read), covering every attempt and
+    // every wait. Off, nothing is awaited between here and attempt 1, exactly as before.
+    const budgetStartedAt = retryRuntime.now();
+    const budgetLeft = () => PROVIDER_BUDGET_MS - (retryRuntime.now() - budgetStartedAt);
+    // Auto's bookkeeping calls each get their own bound or what is left of the budget, whichever is less; none starts with none.
+    const bookkeepingMs = (bound: number) => Math.max(0, Math.floor(Math.min(bound, budgetLeft())));
+    const autoPlan = !pinned && fallbackActive() ? fallback.plan() : null;
+    // Sam on #2059 (second review): from here to the response, Auto's admission settlement keeps 1 s of the budget.
+    if (autoPlan) autoSettleMs = () => Math.max(0, Math.floor(Math.min(AUTO_ADMISSION_SETTLE_MS, budgetLeft())));
+    const readKey = (variable: string) => {
+      try { return readinessSecrets.providerKey(variable); } catch { return undefined; }
+    };
+    const auto = autoPlan ? await (async () => {
+      const state: FallbackState = await readFallbackState(createServiceRoleSupabase() as never, callerSignal);
+      const claude = fallbackServingSelection(autoPlan);
+      const overrideOn = state.override !== null && claude !== null
+        && state.override.provider === claude.providerId && state.override.model === claude.model;
+      const order: AutoStep[] = overrideOn ? ['claude', ...autoPlan.order.filter((step) => step !== 'claude')] : [...autoPlan.order];
+      return { plan: autoPlan, state, claude, overrideOn, overrideCleared: false, order, next: 0 };
+    })() : null;
+    if (auto) fallbackDiagnostic = { path: [], claude: 'not_needed', override: auto.overrideOn ? 'applied' : 'none' };
+    // Sam on #2059 (second review; Elon agrees): an Auto database call the answer waits for is cut at its own bound, never later
+    // than the admission settlement's share of what is left. Off, pinned or Fixed: no bound (undefined), so each call is as before.
+    const autoDeadline = (bound: number): AbortSignal | undefined => auto
+      ? deadlineHooks.timeout(Math.max(0, Math.floor(Math.min(bound, budgetLeft() - AUTO_ADMISSION_SETTLE_MS))))
+      : undefined;
+    // Auto: a provider attempt needs its usual 10 s AND the whole after-answer window still ahead of it (it is cut where that
+    // window starts), so an answer that arrives in time can still be checked, saved and settled inside the 45 s.
+    const autoAdmitsAttempt = () => budgetLeft() - AUTO_AFTER_ANSWER_MS >= MIN_ATTEMPT_MS;
+    // Leave Claude at once (Sam): a Claude failure, a cap that cannot cover a call, or no usable Claude ends the live override this
+    // request SAW (Sam on #2059: by its id, so a newer override set meanwhile is never ended by this request).
+    const leaveClaude = async (reason: string) => {
+      const seen = auto?.overrideOn && !auto.overrideCleared ? auto.state.override : null;
+      if (!auto || !seen) return;
+      auto.overrideCleared = true;
+      const ms = bookkeepingMs(SPEND_RPC_MS);
+      const cleared = ms > 0
+        ? await clearFallbackOverride(createServiceRoleSupabase() as never, { overrideId: seen.id, reason, recoveredModel: null }, ms)
+        : 'no_time';
+      fallbackDiagnostic!.override = cleared === 'no_time' ? 'clear_skipped' : 'cleared';
+      console.info('AI_COACHING_FALLBACK_OVERRIDE', JSON.stringify({ action: 'clear', reason, outcome: cleared }));
+    };
+    // The hop this attempt serves, and its key. Off, pinned or Fixed: always the one locked selection, exactly as before.
+    let current: ServingSelection = selection;
+    let currentKey: string = apiKey;
+    let currentStep: AutoStep | null = null;
+    // Auto only: what is left of the month's cap after Claude's reservation, and why the selected Gemini moved the request.
+    let fallbackCapRemaining: number | null = null;
+    let selectedGeminiMoved: { reason: string; status: number | null; limited: boolean } | null = null;
+    // Sam on #2059: whether the Gemini that just failed may move the request to Claude (its 429, 503 or own attempt timeout).
+    let geminiFailureReachesClaude = false;
+    // What must still fit after an admitted Claude call's 15 s: its settlement, the one override write that may follow it (the
+    // clear after a failure or a low cap under an override, or the set after a move), and the after-answer window (Sam on #2059,
+    // second review: consent, entitlement, evidence, save and the admission's settlement).
+    const claudeTailMs = SPEND_RPC_MS + SPEND_RPC_MS + AUTO_AFTER_ANSWER_MS;
+    // Auto: the next usable hop in order. Claude is skipped — never sent — unless the request starts on it under an override or
+    // the Gemini before it failed with a 429, a 503 or its own timeout; with no qualified model or key; with too little of the
+    // budget left (before AND after its reservation); or with a refused or unverifiable cap reservation. The other Gemini needs
+    // the usual 10 s. Null: none left.
+    // Sam on #2059, second review: set when nextHop skipped a Gemini hop because its answer could no longer be checked and saved
+    // inside the budget (it needs 10 s plus the after-answer window). A request that then has no hop left stopped over budget.
+    let geminiHopOutOfTime = false;
+    const nextHop = async (): Promise<{ step: AutoStep; selection: ServingSelection; key: string; spendAttemptId?: string } | null> => {
+      geminiHopOutOfTime = false;
+      while (auto && auto.next < auto.order.length) {
+        const index = auto.next++;
+        const step = auto.order[index];
+        if (step === 'selected_gemini') {
+          if (autoAdmitsAttempt()) return { step, selection, key: apiKey };
+          geminiHopOutOfTime = true;
+          continue;
+        }
+        if (step === 'other_gemini') {
+          const other = alternateServingSelection(selection.model, auto.state.ranking);
+          const key = other ? readKey(other.keyVariable) : undefined;
+          if (other && key && other.model !== selection.model) {
+            if (autoAdmitsAttempt()) return { step, selection: other, key };
+            geminiHopOutOfTime = true;
+          }
+          continue;
+        }
+        // Sam on #2059: the paid hop only after a Gemini 429, 503 or real attempt timeout (or first, under a live override).
+        if (index > 0 && !geminiFailureReachesClaude) {
+          fallbackDiagnostic!.claude = 'not_eligible';
+          continue;
+        }
+        const claude = auto.claude;
+        const key = claude ? readKey(claude.keyVariable) : undefined;
+        if (!claude?.metered || !key) {
+          fallbackDiagnostic!.claude = 'unavailable';
+          await leaveClaude('claude_unavailable');
+          continue;
+        }
+        if (budgetLeft() < SPEND_RPC_MS + FALLBACK_CLAUDE_MIN_MS + claudeTailMs) {
+          fallbackDiagnostic!.claude = 'no_time';
+          continue;
+        }
+        const spendAttemptId = crypto.randomUUID();
+        const reservation = await reserveFallbackSpend(createServiceRoleSupabase() as never, {
+          attemptId: spendAttemptId, requestId: diagnosticRequestId, provider: claude.providerId, model: claude.model,
+          capNano: auto.plan.capNanoUsd, reserveNano: claude.metered.reservationNano(claude.metered.bodyBytes(prompt)),
+        }, callerSignal, bookkeepingMs(SPEND_RPC_MS));
+        console.info('AI_COACHING_FALLBACK_SPEND_RESERVE', JSON.stringify({ outcome: reservation.reserved ? 'reserved' : reservation.why }));
+        if (!reservation.reserved) {
+          fallbackDiagnostic!.claude = reservation.why === 'cap_reached' ? 'cap_reached' : 'cap_unavailable';
+          await leaveClaude(reservation.why);
+          continue;
+        }
+        // Sam on #2059: checked again AFTER the reservation answered — Claude is sent only with its full 15 s and its tail still
+        // inside the budget. Otherwise nothing is sent and the reservation is released at zero (its room is free again at once).
+        if (budgetLeft() < FALLBACK_CLAUDE_MIN_MS + claudeTailMs) {
+          const ms = bookkeepingMs(SPEND_RPC_MS);
+          const released = ms > 0 ? await settleFallbackSpend(createServiceRoleSupabase() as never, {
+            attemptId: spendAttemptId, providerRequestId: null, cause: 'not_sent',
+            usage: { inputTokens: 0, outputTokens: 0, cacheWriteTokens: 0, cacheReadTokens: 0 }, costNano: 0,
+          }, ms) : 'no_time';
+          console.info('AI_COACHING_FALLBACK_SPEND_SETTLE', JSON.stringify({ outcome: released, cause: 'not_sent' }));
+          fallbackDiagnostic!.claude = 'no_time';
+          continue;
+        }
+        fallbackDiagnostic!.claude = 'reserved';
+        fallbackCapRemaining = reservation.remainingNano;
+        return { step, selection: claude, key, spendAttemptId };
+      }
+      return null;
+    };
+
     for (let providerAttempt = 1; providerAttempt <= AI_PROVIDER_ATTEMPTS; providerAttempt += 1) {
-      const refusal = privacyRefusal(await readCoachingConsent(supabaseClient, userId), consent.revision);
+      const refusal = privacyRefusal(await readCoachingConsent(supabaseClient, userId, autoDeadline(AUTO_CONSENT_READ_MS)), consent.revision);
       if (refusal) return refusal;
       if (callerSignal.aborted) {
         callerAborted = true;
         failureReason = 'request_cancelled';
         break;
       }
+      // Auto adds each hop's own admission in nextHop (a Gemini needs 10 s plus the after-answer window; Claude its 15 s and tail),
+      // so Claude's skip is still recorded as no_time rather than ended here first.
       if (!canAdmitAttempt(retryRuntime.now() - budgetStartedAt)) {
         stoppedOverBudget = true;
         break;
+      }
+      let hopSpendAttemptId: string | null = null;
+      if (auto) {
+        const hop = await nextHop();
+        // No usable hop left: stop, keeping the last attempt's failure.
+        if (!hop) {
+          if (geminiHopOutOfTime) stoppedOverBudget = true;
+          break;
+        }
+        current = hop.selection;
+        currentKey = hop.key;
+        currentStep = hop.step;
+        hopSpendAttemptId = hop.spendAttemptId ?? null;
+        diagnosticProvider = current.providerId;
+        fallbackDiagnostic!.path.push(hop.step);
       }
       providerAttempts = providerAttempt;
       // Only a failure in the retry set earns another attempt (`providerRetry.ts`). Set where the failure is known.
       let providerFailureIsRetryable = false;
       // Typed as the whole union: the adapter's onResponse hook may set it, which flow analysis cannot see.
       let retryAfter = { kind: 'absent' } as RetryAfter;
-      // This attempt's own timeout, kept so its abort can be told apart from the caller's and from a malformed body.
-      const attemptTimeout = retryRuntime.timeout(attemptTimeoutMs(retryRuntime.now() - budgetStartedAt));
+      // This attempt's own timeout, kept so its abort can be told apart from the caller's and from a malformed body. An admitted
+      // Claude call gets exactly its 15 s (its admission above guaranteed them, and its tail, inside the budget). An Auto Gemini
+      // is cut where the after-answer window starts (Sam on #2059, second review). Off: today's timeout.
+      const attemptTimeout = retryRuntime.timeout(!auto ? attemptTimeoutMs(retryRuntime.now() - budgetStartedAt)
+        : currentStep === 'claude' ? FALLBACK_CLAUDE_MIN_MS
+        : Math.max(0, Math.min(PROVIDER_ATTEMPT_CAP_MS, budgetLeft() - AUTO_AFTER_ANSWER_MS)));
+      // Sam on #2059: set only where the failure is a 429, a 503 or THIS attempt's own timeout (Auto reads it; Off never does).
+      let failureReachesClaude = false;
       // Each attempt states its own outcome; the reason reported is the last attempt's.
       suggestions = null;
       failureReason = null;
@@ -1129,17 +1414,18 @@ export async function handler(
       providerErrorCodes = null;
       providerAnswerCodes = null;
       // PO 2026-11-29: a METERED provider (Claude) reserves this attempt's worst case BEFORE it is sent. Refused or unverifiable →
-      // nothing is sent and the request ends now (no other provider, no further attempt).
-      let spendAttemptId: string | null = null;
+      // nothing is sent and the request ends now (no other provider, no further attempt). Auto's Claude hop reserved against the
+      // monthly cap in nextHop() instead, and a refusal there skipped Claude rather than ending the request.
+      let spendAttemptId: string | null = hopSpendAttemptId;
       let providerRequestId: string | null = null;
       let metering: { cause: string; usage: Parameters<typeof settleSpend>[1]['usage'] } | null = null;
-      if (selection.metered) {
+      if (!auto && current.metered) {
         spendAttemptId = crypto.randomUUID();
         // A metered selection exists only through the pin, which only an authorized synthetic run reaches; refuse otherwise.
         const reservation = !syntheticGrant ? { reserved: false as const, why: 'no_grant' as const } : await reserveSpend(createServiceRoleSupabase() as never, {
           attemptId: spendAttemptId, grantId: syntheticGrant.grantId, runId: syntheticGrant.runId, journey: syntheticGrant.journey, userId,
-          provider: selection.providerId, model: selection.model, requestId: diagnosticRequestId,
-          reserveNano: selection.metered.reservationNano(selection.metered.bodyBytes(prompt)),
+          provider: current.providerId, model: current.model, requestId: diagnosticRequestId,
+          reserveNano: current.metered.reservationNano(current.metered.bodyBytes(prompt)),
         }, callerSignal);
         console.info('AI_COACHING_SPEND_RESERVE', JSON.stringify({ attempt: providerAttempt, outcome: reservation.reserved ? 'reserved' : reservation.why }));
         if (!reservation.reserved) {
@@ -1151,9 +1437,9 @@ export async function handler(
       }
       const providerStartedAt = performance.now();
       try {
-        const result = await selection.attempt({
+        const result = await current.attempt({
           prompt,
-          apiKey,
+          apiKey: currentKey,
           // The caller's own abort and this attempt's timeout, composed — and told apart below by which one fired.
           signal: AbortSignal.any([callerSignal, attemptTimeout]),
           // #1258 (Codex P2 r4288823216): a received answer's status is known the moment it arrives, before either
@@ -1176,9 +1462,11 @@ export async function handler(
             status: result.status, attempt: providerAttempt,
             error_status: providerErrorCodes?.error_status ?? null, error_reason: providerErrorCodes?.error_reason ?? null,
           }));
-          // A spend-cap refusal (Claude) can never succeed on retry: stop now — no extra charged attempt, no other provider.
-          providerFailureIsRetryable = result.stopRetrying ? false : isRetryableProviderStatus(result.status);
+          // A spend-cap refusal (Claude) can never succeed on retry: stop now — no extra charged attempt, no other provider. In Auto it
+          // is a Claude failure like any other, so the request moves on to the (free) other Gemini; Claude is never re-asked.
+          providerFailureIsRetryable = result.stopRetrying ? auto !== null : isRetryableProviderStatus(result.status);
           failureReason = result.status >= 500 ? 'provider_http_5xx' : 'provider_http_4xx';
+          failureReachesClaude = result.status === 429 || result.status === 503;
         } else {
           // #1258 (PM 6203482045): a received answer whose body is malformed or truncated is NOT a transport failure — its
           // status already arrived. Named for what it is; still retryable (a truncated body is typically transient).
@@ -1194,6 +1482,7 @@ export async function handler(
               // timeout, not a malformed answer. Retryable; the received status stays in the attempt evidence.
               providerFailureIsRetryable = true;
               failureReason = 'provider_timeout';
+              failureReachesClaude = true;
             } else {
               providerFailureIsRetryable = true;
               failureReason = 'provider_malformed_response';
@@ -1207,11 +1496,14 @@ export async function handler(
             const classified = classifyGeneratedSuggestions(result.answer.text);
             if ('suggestions' in classified) suggestions = classified.suggestions;
             else failureReason = classified.reason;
+            // Auto: each hop names its own accepted versions (Claude and the other Gemini always do), so a moved answer that reports
+            // any other model is refused, never saved. Off: exactly the one selection's versions, as before.
+            const acceptedVersions = auto ? current.observedVersions : expectedModelVersions;
             if (suggestions && (!observedProviderModel
-              || (expectedModelVersions !== undefined && !expectedModelVersions.includes(observedProviderModel)))) {
+              || (acceptedVersions !== undefined && !acceptedVersions.includes(observedProviderModel)))) {
               // Refused whenever the selection names its accepted versions: a pinned, readiness-selected or ADOPTED model.
               // Only the reviewed incumbent default keeps no alias check (coordinator finding 1 on the turn-key PR).
-              if (liveReadiness || pinned || expectedModelVersions !== undefined) suggestions = null;
+              if (liveReadiness || pinned || acceptedVersions !== undefined) suggestions = null;
               failureReason = 'missing_model_version';
             }
           }
@@ -1229,19 +1521,24 @@ export async function handler(
           const timedOut = errorName === 'TimeoutError' || errorName === 'AbortError';
           providerFailureIsRetryable = true;
           failureReason = timedOut ? 'provider_timeout' : 'provider_transport';
+          // Only THIS attempt's own timeout: an error that merely names itself a timeout is a transport failure for Auto.
+          failureReachesClaude = attemptTimeout.aborted;
         }
       } finally {
         const attemptMs = Math.max(0, performance.now() - providerStartedAt);
         providerDurationMs += attemptMs;
-        if (spendAttemptId && selection.metered) {
+        if (spendAttemptId && current.metered) {
           // What this attempt actually cost, or `unsettled` (its reservation keeps counting) when usage is unknown. Never changes
-          // the response. A thrown attempt (timeout, transport, cancellation) has no usage.
+          // the response. A thrown attempt (timeout, transport, cancellation) has no usage. Auto settles against the monthly cap.
           const cause = metering?.cause ?? (callerSignal.aborted ? 'cancelled' : failureReason === 'provider_timeout' ? 'timeout' : 'transport');
           const usage = metering?.usage ?? null;
-          const settled = await settleSpend(createServiceRoleSupabase() as never, {
-            attemptId: spendAttemptId, providerRequestId, cause, usage, costNano: usage ? selection.metered.costNano(usage) : null,
-          });
-          console.info('AI_COACHING_SPEND_SETTLE', JSON.stringify({ attempt: providerAttempt, outcome: settled, cause }));
+          const record = { attemptId: spendAttemptId, providerRequestId, cause, usage, costNano: usage ? current.metered.costNano(usage) : null };
+          // Auto: inside what is left of the budget (Claude's admission kept its full bound); an unsettled reservation keeps counting.
+          const settleMs = auto ? bookkeepingMs(SPEND_RPC_MS) : SPEND_RPC_MS;
+          const settled = !auto ? await settleSpend(createServiceRoleSupabase() as never, record)
+            : settleMs > 0 ? await settleFallbackSpend(createServiceRoleSupabase() as never, record, settleMs) : 'no_time';
+          console.info(auto ? 'AI_COACHING_FALLBACK_SPEND_SETTLE' : 'AI_COACHING_SPEND_SETTLE',
+            JSON.stringify({ attempt: providerAttempt, outcome: settled, cause }));
         }
         providerAttemptLog.push({
           reason: failureReason ?? (suggestions ? 'none' : 'invalid_shape'),
@@ -1252,12 +1549,36 @@ export async function handler(
 
       // A complete answer ends the loop. So does a failure a second ask cannot change.
       if (suggestions && observedProviderModel) break;
+      // Auto: any Claude failure leaves Claude at once (Sam), whether or not the request moves on.
+      if (currentStep === 'claude') await leaveClaude('claude_failed');
       if (!providerFailureIsRetryable) break;
 
       if (retryAfter.kind !== 'absent') {
         retryAfterPresent = true;
         retryAfterMalformed = retryAfter.kind === 'malformed';
         retryAfterS = retryAfter.kind === 'valid' ? Math.min(60, Math.round(retryAfter.ms / 1000)) : null;
+      }
+      if (auto) {
+        geminiFailureReachesClaude = currentStep !== 'claude' && failureReachesClaude;
+        if (currentStep === 'selected_gemini') {
+          const status: number | null = providerStatus;
+          const codes: ProviderErrorCodes | null = providerErrorCodes;
+          selectedGeminiMoved = {
+            reason: status === 429 ? 'provider_429' : failureReason ?? 'provider_transport',
+            status,
+            limited: status === 429 || status === 503 || codes?.error_status === 'UNAVAILABLE' || codes?.error_status === 'RESOURCE_EXHAUSTED',
+          };
+          // The selected Gemini was limited (429) or unavailable (503): readiness may re-check it now, whatever this request's
+          // outcome — the same bounded, revision-bound eligibility as #2011, now after a 429 too (plan v2). Asked HERE, as soon as
+          // the failure is known (Sam on #2059: inside the 45 s, before the next hop's admission is decided). Never changes the response.
+          const servedRevision = readiness.kind === 'ready' && 'revision' in readiness && typeof readiness.revision === 'number' ? readiness.revision : null;
+          if (selectedGeminiMoved.limited && useReadinessModel && activeModel && servedRevision !== null && budgetLeft() >= READINESS_RECHECK_MS) {
+            const recheck = await requestReadinessRecheck(createServiceRoleSupabase(), { model: activeModel, revision: servedRevision }, req.signal);
+            console.info('AI_COACHING_READINESS_RECHECK', JSON.stringify({ outcome: recheck, provider_status: selectedGeminiMoved.status }));
+          }
+        }
+        // The next hop is a DIFFERENT model: no same-model retry and no backoff. It is re-admitted at the top with the fresh budget.
+        continue;
       }
       const step = planNextAttempt({
         attemptsDone: providerAttempt,
@@ -1300,6 +1621,26 @@ export async function handler(
       return finish({ error: 'AI coaching request was cancelled.', reason: 'request_cancelled' }, 499);
     }
 
+    if (auto) {
+      // Claude answered. A request that MOVED there starts the override (never extending a live one: at most 10 minutes), but only
+      // while the cap can cover another call; an override-started request whose cap can no longer cover a call leaves Claude now.
+      if (suggestions && observedProviderModel && currentStep === 'claude' && current.metered) {
+        const nextCall = current.metered.reservationNano(current.metered.bodyBytes(prompt));
+        const capCoversAnother = fallbackCapRemaining !== null && fallbackCapRemaining >= nextCall;
+        if (!auto.overrideOn && selectedGeminiMoved && capCoversAnother) {
+          const ms = bookkeepingMs(SPEND_RPC_MS);
+          const written = ms > 0 ? await setFallbackOverride(createServiceRoleSupabase() as never, {
+            provider: current.providerId, model: current.model, preferredModel: selection.model,
+            reason: selectedGeminiMoved.reason, ttlMs: auto.plan.overrideMs,
+          }, ms) : 'no_time';
+          fallbackDiagnostic!.override = written === 'written' ? 'set' : 'not_set';
+          console.info('AI_COACHING_FALLBACK_OVERRIDE', JSON.stringify({ action: 'set', reason: selectedGeminiMoved.reason, outcome: written }));
+        } else if (!capCoversAnother) {
+          await leaveClaude('cap_low');
+        }
+      }
+    }
+
     // #1538: a pair generated from the saved Focus results carries that provenance in its version.
     if (suggestions) {
       suggestions = { ...suggestions, version: focusContext?.kind === 'focus' ? 'gemini_coaching_focus_v1' : 'gemini_coaching_v1' };
@@ -1319,7 +1660,8 @@ export async function handler(
       // Review of #2011: only a TERMINAL upstream 503 / UNAVAILABLE (the agreed rule), for the exact selection revision served.
       const terminalUnavailable = providerStatus === 503 || providerErrorCodes?.error_status === 'UNAVAILABLE';
       const servedRevision = readiness.kind === 'ready' && 'revision' in readiness && typeof readiness.revision === 'number' ? readiness.revision : null;
-      if (useReadinessModel && activeModel && terminalUnavailable && servedRevision !== null) {
+      // Auto with the kill switch on asked for its re-check above (after the SELECTED Gemini's failure, not the last hop's).
+      if (!auto && useReadinessModel && activeModel && terminalUnavailable && servedRevision !== null) {
         const recheck = await requestReadinessRecheck(createServiceRoleSupabase(), { model: activeModel, revision: servedRevision }, req.signal);
         console.info('AI_COACHING_READINESS_RECHECK', JSON.stringify({ outcome: recheck, provider_status: providerStatus }));
       }
@@ -1355,13 +1697,18 @@ export async function handler(
     }
 
     diagnosticPhase = 'persist';
-    const changedConsent = privacyRefusal(await readCoachingConsent(supabaseClient, userId), consent.revision);
+    // Sam on #2059 (second review): in Auto each call below is cut at its bound on the one 45 s clock (see AUTO_AFTER_ANSWER_MS).
+    // A cut consent read or entitlement re-check refuses; a cut save stays unknown. Off: each is awaited exactly as before.
+    const changedConsent = privacyRefusal(await readCoachingConsent(supabaseClient, userId, autoDeadline(AUTO_CONSENT_READ_MS)), consent.revision);
     if (changedConsent) return changedConsent;
     // #1899 (Codex Security P3 r4622877344): the provider loop can outlast a trial. Recheck product access immediately
     // before persistence with the same server-authoritative seam as admission, so an answer that finishes after the account
     // lost access is neither stored nor returned. This narrows the window to the recheck-to-commit interval; the
     // in-transaction check that closes it is #1900.
-    const { data: persistEntitlement, error: persistEntitlementError } = await supabaseClient.rpc('check_usage_limit');
+    const entitlementDeadline = autoDeadline(AUTO_ENTITLEMENT_READ_MS);
+    const entitlementRecheck = supabaseClient.rpc('check_usage_limit');
+    const { data: persistEntitlement, error: persistEntitlementError } = await (entitlementDeadline
+      ? entitlementRecheck.abortSignal(entitlementDeadline) : entitlementRecheck);
     if (persistEntitlementError) {
       console.error('Entitlement recheck before save failed:', persistEntitlementError);
       return finish({ error: 'Unable to verify analysis access' }, 503);
@@ -1374,10 +1721,11 @@ export async function handler(
     // Bounded and caught: it can never change this response.
     const evidenceRun = evidenceRunFor(userData?.user);
     if (evidenceRun && preGuardPair && preGuardSha256 && guardDecision && observedProviderModel) {
+      const evidenceDeadline = autoDeadline(REVIEW_EVIDENCE_WRITE_MS);
       const outcome = await recordReviewEvidence(createServiceRoleSupabase() as never, {
-        sessionId, userId, requestId: diagnosticRequestId, attemptId: diagnosticAttemptId, runId: evidenceRun, provider: selection.providerId,
+        sessionId, userId, requestId: diagnosticRequestId, attemptId: diagnosticAttemptId, runId: evidenceRun, provider: current.providerId,
         model: observedProviderModel, guardDecision, preGuard: preGuardPair, preGuardSha256,
-      }, req.signal);
+      }, evidenceDeadline ? AbortSignal.any([req.signal, evidenceDeadline]) : req.signal);
       console.info('AI_COACHING_REVIEW_EVIDENCE', JSON.stringify({ outcome }));
     }
     // Persist the coaching value and its provider/quota authority in one service-role transaction.
@@ -1385,7 +1733,9 @@ export async function handler(
     // A lost commit reply is unknown until the atomic database operation can be reconciled.
     const providerSettled = !coachingOutcomeUnknown;
     coachingOutcomeUnknown = true;
-    const { data: savedValue, error: updateError } = await createServiceRoleSupabase().rpc(
+    // Auto: a save cut at its bound answers as an error with no data, so it stays unknown below — its write may still land.
+    const saveDeadline = autoDeadline(AUTO_SAVE_RPC_MS);
+    const save = createServiceRoleSupabase().rpc(
       'persist_account_coaching_with_consent_v1',
       {
         p_operation_id: coachingAdmission.p_operation_id,
@@ -1394,7 +1744,8 @@ export async function handler(
         p_session_id: sessionId,
         p_user_id: userId,
         p_suggestions: suggestions,
-        p_provider: selection.providerId,
+        // The provider that ANSWERED (Auto may have moved; off, pinned or Fixed it is always the one selection).
+        p_provider: current.providerId,
         p_model: observedProviderModel,
         p_quota_scope: 'user_utc_day',
         p_quota_utc_date: new Date().toISOString().slice(0, 10),
@@ -1402,6 +1753,7 @@ export async function handler(
         p_quota_request_number: quotaRequestNumber,
       },
     );
+    const { data: savedValue, error: updateError } = await (saveDeadline ? save.abortSignal(saveDeadline) : save);
 
     // #1684 Codex P1 r4354653671: a returned check violation (SQLSTATE 23514) with no data is the atomic RPC's own
     // definitive rejection before any write (e.g. the quota-ledger check), so the admission's uncertainty reverts to the
@@ -1440,12 +1792,16 @@ export async function handler(
         // reply was lost, its transaction and this retirement serialize on the same
         // operation locks: retain an already committed result, or block a late write.
         // The remote provider outcome remains unknown in the durable fence audit.
-        const { data, error } = coachingOutcomeUnknown
-          ? await createServiceRoleSupabase().rpc('finish_account_coaching_local_v1', coachingAdmission)
-          : await createServiceRoleSupabase().rpc('finish_account_coaching_failure_v1', {
+        const settlement = coachingOutcomeUnknown
+          ? createServiceRoleSupabase().rpc('finish_account_coaching_local_v1', coachingAdmission)
+          : createServiceRoleSupabase().rpc('finish_account_coaching_failure_v1', {
             ...coachingAdmission,
             p_outcome: 'refused',
           });
+        // Sam on #2059 (second review): Auto cuts this wait at its share of the 45 s. A cut settlement stays unverified, exactly
+        // as a failed one does: the admission stays durable for the existing recovery, never permission to delete. Off: as before.
+        const settleMs = autoSettleMs ? autoSettleMs() : null;
+        const { data, error } = await (settleMs === null ? settlement : settlement.abortSignal(deadlineHooks.timeout(settleMs)));
         if (error || data !== true) console.error('Account coaching settlement remains unverified.');
       } catch {
         // The durable admission remains unsettled. Never turn a failed settlement write into permission to delete.

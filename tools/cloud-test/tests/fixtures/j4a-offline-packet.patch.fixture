@@ -1,13 +1,13 @@
 diff --git a/tools/cloud-test/config/test-config.v1.json b/tools/cloud-test/config/test-config.v1.json
-index f2c6d4d99..a64fc90c5 100644
+index 416361e1a19a8d88e6b4bc6206ed85ce51dc0ac0..036bdcb60265054cde48603bd27f20dae6aa1ce2 100644
 --- a/tools/cloud-test/config/test-config.v1.json
 +++ b/tools/cloud-test/config/test-config.v1.json
 @@ -6,7 +6,7 @@
    "note": "Active fail-closed receiver for the reviewed retained four-file aggregate. Current request, served-release identity, journal head and reconciliation remain occurrence-bound runtime evidence and are never admitted from this retained bundle."
   },
    "schema": "speaksharp.cloud-test.config.v1",
--  "configVersion": "1.4.0",
-+  "configVersion": "1.4.1",
+-  "configVersion": "1.4.3",
++  "configVersion": "1.4.4",
    "workflowVersion": "1.5.0",
    "target": {
      "url": "https://speaksharp-public.vercel.app",
@@ -15,23 +15,23 @@ index f2c6d4d99..a64fc90c5 100644
    ],
    "harness": {
      "packetDir": "tools/cloud-test/harness",
--    "expectedCodeManifestSha256": "d2926261e3c6253168c694b306f4d0bbe8a7fc2ea2295a3c39a25f3635b3319c",
+-    "expectedCodeManifestSha256": "023819883f1e4f262db00c2d96f74b00bab36243df3f6e56e190e6cad131bb81",
 -    "note": "r15 candidate hash, pending Product Owner approval. Vendor the packet (README section 3); the execute job recomputes CODE.sha256 and refuses to run on any difference. Changing this value is a versioned config change.",
-+    "expectedCodeManifestSha256": "92b47ee01a6a35d40607fe1d73e997090921fb070030269eb5c15bdcea6bda64",
++    "expectedCodeManifestSha256": "47ceba3a9b34d3c0984cc50d94a7a0dc14d81881a833b3033f5080adf16b4466",
 +    "note": "r15 J4.a candidate hashes for offline CI; no live execution, package approval, or compatibility grant follows. Vendor the packet (README section 3); the execute job recomputes CODE.sha256 and refuses to run on any difference. Changing this value is a versioned config change.",
      "planBuilder": "tools/cloud-test/harness-adapter/build_plan.py",
--    "expectedPacketManifestSha256": "09b602a3d94731ae9358aa4e58501dfe24326d99ba58b514a1ccf43bd6ee263f"
-+    "expectedPacketManifestSha256": "b8eb197c551a0cf5e19fc08c255cda6b2f0733d0d732d4f4fef6a3d883386d52"
+-    "expectedPacketManifestSha256": "c666aad6614966443447596bf475841369a2403790cbe5f1d95cbf6e06c077b7"
++    "expectedPacketManifestSha256": "ecc42283d909f33c5353832da9e74c16b6bfff0a833dcc022452c4d0e4589ec5"
    },
    "credentials": {
      "note": "Names only. The GitHub control plane (preflight and report) uses NO credentials and its workflow references none. The credentials below exist only in the run environment (the Claude task environment where the harness admission accepts the runtime attestation), and each stage receives only what it needs. Values are never written to this package.",
 diff --git a/tools/cloud-test/harness/PACKET-MANIFEST.sha256 b/tools/cloud-test/harness/PACKET-MANIFEST.sha256
-index 858891a00..4c51aab46 100644
+index 9337b2bda215d2d63a2bc4bbea16e30d8d0abc14..51df7e6675b6138b44e8596920e14c06046ee48b 100644
 --- a/tools/cloud-test/harness/PACKET-MANIFEST.sha256
 +++ b/tools/cloud-test/harness/PACKET-MANIFEST.sha256
 @@ -1,4 +1,4 @@
--d2926261e3c6253168c694b306f4d0bbe8a7fc2ea2295a3c39a25f3635b3319c  bundle/CODE.sha256
-+92b47ee01a6a35d40607fe1d73e997090921fb070030269eb5c15bdcea6bda64  bundle/CODE.sha256
+-023819883f1e4f262db00c2d96f74b00bab36243df3f6e56e190e6cad131bb81  bundle/CODE.sha256
++47ceba3a9b34d3c0984cc50d94a7a0dc14d81881a833b3033f5080adf16b4466  bundle/CODE.sha256
  61e4f0d2868a2a7ee77cdaa4d13a4a27cb7e60cdf0fa0c23c25353e090b798ff  bundle/config/admission.TEMPLATE.json
  373a1d00e902f6224dec9f841448f58fe16fd8fc68de782c778c30d7a735351b  bundle/config/campaign-plan.TEMPLATE.json
  17d6a2b1220aa08ea86ede35a4198a4dbedd61f63926b9c738f7478bd61ee347  bundle/config/cases/AHT-01.TEMPLATE.json
@@ -39,8 +39,8 @@ index 858891a00..4c51aab46 100644
  f52a00ba546cd6e87afde55efce389e70633294824ab734f44acff77f02f5793  bundle/config/policy.production.TEMPLATE.json
  74bb80906973dee5933c3d47c73f658a591a9aeff1fc7ca280cac0f29072923e  bundle/config/producer-receiver.TEMPLATE.json
  8c48c59655a31a0fbc9c972f8b55091edb1757477422472b54b4317648f7e2cf  bundle/config/provider-contract-evidence.TEMPLATE.json
--6bee085b54b56fb73744f9b6714b3e86397c69696cf52f543d70b8aa0aace6df  bundle/config/reviewed-steps.EXAMPLE.json
-+4a419cea7de74b0ace6ac9a45a10e2311e85be8bfd43b2835349f8c30aa6cf9b  bundle/config/reviewed-steps.EXAMPLE.json
+-e25c0dcdbecc4639743df492e3080d85fa007341ba86b9a8563f09edabe09c48  bundle/config/reviewed-steps.EXAMPLE.json
++c3a1f3d33f81585045e7a8dc378a9a0024788e1d9751f2d57802113296e88a0b  bundle/config/reviewed-steps.EXAMPLE.json
  68cbcbb474a0ce2307e2a00a209f5ac9429e9f947ab1bf0bca600a8da065debc  bundle/config/reviewed-steps.TEMPLATE.json
  b96f5f984a5bc58834d39a30fdaea76609f4774b1cdd13cc3490697a3afdb511  bundle/config/runtime-attestation.TEMPLATE.json
  cf12bb5d77aa43818cfecbf1076646b09dc1da06a8e7699e36afed7ab58dff84  bundle/config/save-oracle.TEMPLATE.json
@@ -89,7 +89,7 @@ index 858891a00..4c51aab46 100644
  15dde05bf0b5ecf2aa43599151f8a9a61ca43d0b41d3d6bcd42f5b99a7ecebce  bundle/harness/runtime-selection.cjs
  1b05b5822bb8a7c6454ff39da0b89491678cdc9e68b0252c1a673f8cec980b34  bundle/harness/stimulus-receipt.cjs
 @@ -131,7 +131,7 @@ b86f09e7bb6e607141495998497cd01ee8e4efbacfed61718fdf25fbe9e3459c  draft-adapters
- 06ad70c6e465f63d9a0634b6abc4ad1d47020ee832ed9e4b935db918be6ae5c2  draft-adapters/SOURCE.sha256.json
+ 659ff615c0d5d29f1f4e46320c2189e3779daeee2e287d471d830c98bdbf1b8b  draft-adapters/SOURCE.sha256.json
  75c38e4483044aac94b84030b9a695c9a579741541139923311aadfb75c80130  draft-adapters/audio-timing.cjs
  d683db10146c3539a1fb4c9d2489a694ff85b53ecc80686668fe090d4b595cc6  draft-adapters/auth-controls.cjs
 -d19c91fa14afbb2f53946e42fad148e8a3434f96eefa29dbdf99b3e177bad676  draft-adapters/browser-actions.cjs
@@ -109,15 +109,15 @@ index 858891a00..4c51aab46 100644
  6b011922e95eefd52316138362438b83c44dc03b30c779eb5dcf2a1ef03cbbdc  draft-adapters/source/AnalyticsDashboard.tsx
  869c21919bd18b804d45945589f69e6b9efcb275dab3b4db814ebb76c1e2f80d  draft-adapters/source/AnalyticsPage.tsx
 diff --git a/tools/cloud-test/harness/bundle/CODE.sha256 b/tools/cloud-test/harness/bundle/CODE.sha256
-index 1c23437ed..a1cf7f267 100644
+index 6e4177b32144c0aa10df28c755e23196fc3e84bc..4657c098c588bce1a6d4b2923cd411cf5169703a 100644
 --- a/tools/cloud-test/harness/bundle/CODE.sha256
 +++ b/tools/cloud-test/harness/bundle/CODE.sha256
 @@ -19,14 +19,14 @@ ce5873a401dcbde1c2c076379c9a75bef6ac74cd4d71b7963f7288b179fa9461  config/cases/A
  f52a00ba546cd6e87afde55efce389e70633294824ab734f44acff77f02f5793  config/policy.production.TEMPLATE.json
  74bb80906973dee5933c3d47c73f658a591a9aeff1fc7ca280cac0f29072923e  config/producer-receiver.TEMPLATE.json
  8c48c59655a31a0fbc9c972f8b55091edb1757477422472b54b4317648f7e2cf  config/provider-contract-evidence.TEMPLATE.json
--6bee085b54b56fb73744f9b6714b3e86397c69696cf52f543d70b8aa0aace6df  config/reviewed-steps.EXAMPLE.json
-+4a419cea7de74b0ace6ac9a45a10e2311e85be8bfd43b2835349f8c30aa6cf9b  config/reviewed-steps.EXAMPLE.json
+-e25c0dcdbecc4639743df492e3080d85fa007341ba86b9a8563f09edabe09c48  config/reviewed-steps.EXAMPLE.json
++c3a1f3d33f81585045e7a8dc378a9a0024788e1d9751f2d57802113296e88a0b  config/reviewed-steps.EXAMPLE.json
  68cbcbb474a0ce2307e2a00a209f5ac9429e9f947ab1bf0bca600a8da065debc  config/reviewed-steps.TEMPLATE.json
  b96f5f984a5bc58834d39a30fdaea76609f4774b1cdd13cc3490697a3afdb511  config/runtime-attestation.TEMPLATE.json
  cf12bb5d77aa43818cfecbf1076646b09dc1da06a8e7699e36afed7ab58dff84  config/save-oracle.TEMPLATE.json
@@ -166,7 +166,7 @@ index 1c23437ed..a1cf7f267 100644
  15dde05bf0b5ecf2aa43599151f8a9a61ca43d0b41d3d6bcd42f5b99a7ecebce  harness/runtime-selection.cjs
  1b05b5822bb8a7c6454ff39da0b89491678cdc9e68b0252c1a673f8cec980b34  harness/stimulus-receipt.cjs
 diff --git a/tools/cloud-test/harness/bundle/config/reviewed-steps.EXAMPLE.json b/tools/cloud-test/harness/bundle/config/reviewed-steps.EXAMPLE.json
-index 3e03bbd60..24dc2ee2e 100644
+index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8fc16eb24d 100644
 --- a/tools/cloud-test/harness/bundle/config/reviewed-steps.EXAMPLE.json
 +++ b/tools/cloud-test/harness/bundle/config/reviewed-steps.EXAMPLE.json
 @@ -20,7 +20,7 @@
@@ -650,7 +650,7 @@ index 3e03bbd60..24dc2ee2e 100644
          {
            "path": "draft-adapters/source-control-crosswalk.json",
 diff --git a/tools/cloud-test/harness/bundle/harness/admission.cjs b/tools/cloud-test/harness/bundle/harness/admission.cjs
-index ac1346e36..620919db6 100644
+index ac1346e3621dff718a7d084116fb7c31198f7210..620919db60a96fbddfbc89576343b93929346c56 100644
 --- a/tools/cloud-test/harness/bundle/harness/admission.cjs
 +++ b/tools/cloud-test/harness/bundle/harness/admission.cjs
 @@ -17,11 +17,26 @@ function supervisedCommand(cmd,argv,options,deps={}){
@@ -702,7 +702,7 @@ index ac1346e36..620919db6 100644
  }
  function adapter(out){
 diff --git a/tools/cloud-test/harness/bundle/harness/campaign-runner.cjs b/tools/cloud-test/harness/bundle/harness/campaign-runner.cjs
-index 9b591dbf5..51ef8dc93 100644
+index 9b591dbf5789186d64436a7f976a2166d4a09a60..51ef8dc933fdcc72057f95723bc00df4a888b9f5 100644
 --- a/tools/cloud-test/harness/bundle/harness/campaign-runner.cjs
 +++ b/tools/cloud-test/harness/bundle/harness/campaign-runner.cjs
 @@ -13,7 +13,14 @@ function canonicalOutputAncestor(dir){let p=path.resolve(dir);while(!fs.existsSy
@@ -837,7 +837,7 @@ index 9b591dbf5..51ef8dc93 100644
 -module.exports={createAdapter,main,readBound,capDenialReasons,evaluateCaseBoundary,validateCampaignPaths,caseEnvironment,validateReusedAdmission};
 +module.exports={createAdapter,main,loadPinnedCampaign,withoutParentSecrets,readBound,capDenialReasons,evaluateCaseBoundary,validateCampaignPaths,caseEnvironment,validateReusedAdmission};
 diff --git a/tools/cloud-test/harness/bundle/harness/guard-proxy.cjs b/tools/cloud-test/harness/bundle/harness/guard-proxy.cjs
-index 315932dc0..eddaee788 100644
+index 315932dc081bf5b5685092a13e13050e8238d3e2..eddaee7889a346d3ae7f79ee95e6187f72d6b60f 100644
 --- a/tools/cloud-test/harness/bundle/harness/guard-proxy.cjs
 +++ b/tools/cloud-test/harness/bundle/harness/guard-proxy.cjs
 @@ -199,6 +199,13 @@ class Guard {
@@ -896,7 +896,7 @@ index 315932dc0..eddaee788 100644
        const status = ur.statusCode;
        if (status >= 300 && status < 400) {
 diff --git a/tools/cloud-test/harness/bundle/harness/launch.cjs b/tools/cloud-test/harness/bundle/harness/launch.cjs
-index f90474dfb..aeb03ba6b 100644
+index f90474dfba0f73c972b85cc53ac365ad2b5604c9..aeb03ba6b489a42ca78a05af703d5983dcdb07a1 100644
 --- a/tools/cloud-test/harness/bundle/harness/launch.cjs
 +++ b/tools/cloud-test/harness/bundle/harness/launch.cjs
 @@ -48,7 +48,7 @@ async function launchGuarded(opts) {
@@ -911,7 +911,7 @@ index f90474dfb..aeb03ba6b 100644
 @@ -136,4 +136,15 @@ async function sandboxReport(context) {
    } finally { await p.close(); }
  }
-
+ 
 -module.exports = { launchGuarded, browserFlags, inspectDescendants, checkSandboxedProcesses, sandboxReport, FORBIDDEN_FLAGS };
 +// Observe the browser close promise, not just the end of a bounded wait. A late
 +// success (or rejection) cannot change a timed-out observation into a clean one.
@@ -926,7 +926,7 @@ index f90474dfb..aeb03ba6b 100644
 +
 +module.exports = { observeBrowserClose, launchGuarded, browserFlags, inspectDescendants, checkSandboxedProcesses, sandboxReport, FORBIDDEN_FLAGS };
 diff --git a/tools/cloud-test/harness/bundle/harness/reviewed-oracle-loader.cjs b/tools/cloud-test/harness/bundle/harness/reviewed-oracle-loader.cjs
-index e25cff925..0d6054f9d 100644
+index e25cff925f8eb0148ff296f4516c9f9d5e888e71..0d6054f9d7ced22b741728793b31b4a5318d12ea 100644
 --- a/tools/cloud-test/harness/bundle/harness/reviewed-oracle-loader.cjs
 +++ b/tools/cloud-test/harness/bundle/harness/reviewed-oracle-loader.cjs
 @@ -13,6 +13,7 @@ const nonempty = s => typeof s === 'string' && s.trim().length > 0 && s.length <
@@ -978,11 +978,11 @@ index e25cff925..0d6054f9d 100644
 @@ -149,4 +163,4 @@ function loadReviewedOracle(options) {
    sessionFactories.add(factory);return factory;
  }
-
+ 
 -module.exports = { loadReviewedOracle, normalizeReadbackBinding, readbackRequestHash, isReviewedOracle, isReviewedSessionOracleFactory, sessionReadbackBinding };
 +module.exports = { GUARDED_SIGNUP_OWNER, loadReviewedOracle, normalizeReadbackBinding, readbackRequestHash, isReviewedOracle, isReviewedSessionOracleFactory, sessionReadbackBinding };
 diff --git a/tools/cloud-test/harness/bundle/harness/run-guarded.cjs b/tools/cloud-test/harness/bundle/harness/run-guarded.cjs
-index 08b2e2e4e..ee52446b7 100644
+index 08b2e2e4e2a0fe71b3fb991293f205a3e292f69c..ee52446b745f54eaf007f273f9a2fafcf87b695a 100644
 --- a/tools/cloud-test/harness/bundle/harness/run-guarded.cjs
 +++ b/tools/cloud-test/harness/bundle/harness/run-guarded.cjs
 @@ -21,7 +21,7 @@ const { requireRuntimeQualification } = require('./runtime-admission.cjs');
@@ -991,7 +991,7 @@ index 08b2e2e4e..ee52446b7 100644
  const path = require('path');
 -const { launchGuarded, inspectDescendants, checkSandboxedProcesses, sandboxReport } = require('./launch.cjs');
 +const { observeBrowserClose, launchGuarded, inspectDescendants, checkSandboxedProcesses, sandboxReport } = require('./launch.cjs');
-
+ 
  const a = {}; const argv = process.argv.slice(2);
  for (let i = 0; i < argv.length; i += 2) a[argv[i].replace(/^--/, '')] = argv[i + 1];
 @@ -40,7 +40,7 @@ const producerAbort=new AbortController();
@@ -1000,9 +1000,9 @@ index 08b2e2e4e..ee52446b7 100644
  let authenticationRejected=false,actionBudget=null;
 -let h = null; let stopping = null; let caseRecorder=null; let caseConfig=null;
 +let h = null; let stopping = null; let caseRecorder=null; let caseConfig=null; let j4aNightly=null;
-
+ 
  function stepLog(msg) { fs.appendFileSync(path.join(runDir, 'step.log'), new Date().toISOString() + ' ' + msg + '\n'); }
-
+ 
 @@ -58,8 +58,8 @@ async function stop(reason, code) {
        if(pendingLaunch){try{h=await pendingLaunch;}catch(e){if(e?.cleanupErrors?.length){res.launchCleanupFailure=true;res.exitCode=3;}}}
        if (h) {
@@ -1048,7 +1048,7 @@ index 08b2e2e4e..ee52446b7 100644
      authenticationRejected=returned?.executionSignals?.authenticationRejected===true;
      if(caseRecorder) caseRecorder.finish(returned);
 diff --git a/tools/cloud-test/harness/draft-adapters/browser-actions.cjs b/tools/cloud-test/harness/draft-adapters/browser-actions.cjs
-index 36b9012f4..02fb19576 100644
+index 36b9012f4d1ac547fd4fab59d9a033fbea5d8ac9..02fb1957644f2a2de5082836ce5755b0bedf1636 100644
 --- a/tools/cloud-test/harness/draft-adapters/browser-actions.cjs
 +++ b/tools/cloud-test/harness/draft-adapters/browser-actions.cjs
 @@ -9,7 +9,9 @@ async function pressStart(page,control,options={timeout:15000}){if(!START_CONTRO
@@ -1082,7 +1082,7 @@ index 36b9012f4..02fb19576 100644
 +}
 +module.exports={signUpDisposable,stopReason,guardDenyCode,NET_ERRORS,TRAIL_EVENTS,TRAIL_ROUTES,navigationTrail,trackedGoto,productsSnapshot,productsDiagnostic,KNOWN_UI_COPY,uiCopyIds,safeErrorSummary,currentStage,failurePage,failureStage,controlTrace,installControlTrace,bindStartPressRecorder,pressStart,submitLogin:auth.submit,visible,attr,login,products,privateMode,openMic,primary,recording,start,stop,saved,speak,take,repeat,setupFocus,closeFocus,reopen,fingerprint,sessionCleared,signout};
 diff --git a/tools/cloud-test/harness/draft-adapters/save-fault-binding.cjs b/tools/cloud-test/harness/draft-adapters/save-fault-binding.cjs
-index d6bd099a5..bd1533725 100644
+index d6bd099a5c41c5e059937b683a2509e3e261768f..bd15337250fc3a122c9bedc9d216645d9abc84ea 100644
 --- a/tools/cloud-test/harness/draft-adapters/save-fault-binding.cjs
 +++ b/tools/cloud-test/harness/draft-adapters/save-fault-binding.cjs
 @@ -15,13 +15,16 @@ function requireThat(value,message){if(!value)unavailable(message);}
@@ -1105,7 +1105,7 @@ index d6bd099a5..bd1533725 100644
    return true;
  }
 diff --git a/tools/cloud-test/harness/draft-adapters/source-adapters.cjs b/tools/cloud-test/harness/draft-adapters/source-adapters.cjs
-index 210281a0c..b04c2122c 100644
+index 210281a0c8d5fcc5e8f0b56328fc1aa55722ee39..b04c2122c7e2e3cf87fd064b201b840394646218 100644
 --- a/tools/cloud-test/harness/draft-adapters/source-adapters.cjs
 +++ b/tools/cloud-test/harness/draft-adapters/source-adapters.cjs
 @@ -22,6 +22,7 @@ const finiteDenominator=require('./finite-aht-denominator.json');
@@ -1176,7 +1176,7 @@ index 210281a0c..b04c2122c 100644
     leaseFacts=await smokeLeaseBoundary(page,c);
     requireThat(leaseFacts.ready,'pre-case lease boundary is unreadable or live; no expiry inferred and no forced release');
 diff --git a/tools/cloud-test/tests/node/proof/helpers/fake-run.cjs b/tools/cloud-test/tests/node/proof/helpers/fake-run.cjs
-index a7fa37e1c..7dd8d8d95 100644
+index a7fa37e1ce6ced1b98d1ced07be7cae8c6dbefbb..7dd8d8d95442b7d860314194a98ebd4f25f0e39c 100644
 --- a/tools/cloud-test/tests/node/proof/helpers/fake-run.cjs
 +++ b/tools/cloud-test/tests/node/proof/helpers/fake-run.cjs
 @@ -14,7 +14,7 @@ const SOURCE_ADAPTERS=fs.realpathSync(P+'/draft-adapters/source-adapters.cjs');

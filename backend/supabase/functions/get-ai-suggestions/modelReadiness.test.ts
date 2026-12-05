@@ -268,3 +268,27 @@ Deno.test('caller cancellation or lease expiry wins over a simultaneous candidat
     assert.deepEqual(h.results[0], { promoteTo: undefined, verified: undefined, retryAfterMs: undefined });
   }
 });
+// Sam on #2059 (second review): the Gemini a live Claude override waits for (`recoverTo`) is probed FIRST when another is leased,
+// so a healthy leased Gemini can no longer end every check without it. Only its own pass switches the selection back to it; its
+// failure leaves the leased check exactly as before, and never demotes the leased model.
+Deno.test('fallback recovery: the Gemini an override waits for is probed first when another is leased; only its pass switches back', async () => {
+  const recoverTo = () => models[1];
+  // Recovered: probed first; its pass switches back (verified, as any promotion); the leased model need not be probed.
+  const back = harness(valid);
+  assert.equal(await runMicStartReadiness(live, { ...back.options, recoverTo }), 'promoted');
+  assert.deepEqual([back.calls, back.results[0].promoteTo, back.results[0].verified, back.discoveries()], [['alt:open_mic'], 'alt', true, 0]);
+  // Still limited: probed, then the leased model is checked as before (healthy: no switch, no demotion).
+  const still = harness((id) => id === 'alt' ? provider(429, 'model') : valid(id));
+  assert.equal(await runMicStartReadiness(live, { ...still.options, recoverTo }), 'healthy');
+  assert.deepEqual([still.calls, still.results[0].promoteTo, still.results[0].verified], [['alt:open_mic', 'incumbent:open_mic'], undefined, true]);
+  // Still limited and the leased model fails too: discovery does not probe it a second time in the same check.
+  const both = harness((id) => id === 'alt' ? provider(429, 'model') : provider(503, 'model'));
+  assert.equal(await runMicStartReadiness(live, { ...both.options, recoverTo }), 'unavailable');
+  assert.deepEqual([both.calls, both.results[0].promoteTo, both.results[0].verified], [['alt:open_mic', 'incumbent:open_mic'], undefined, false]);
+  // Control: nothing to wait for, or the override waits for the leased model itself: exactly the check before this change.
+  for (const none of [() => null, () => models[0]]) {
+    const h = harness(valid);
+    assert.equal(await runMicStartReadiness(live, { ...h.options, recoverTo: none }), 'healthy');
+    assert.deepEqual([h.calls, h.results[0].promoteTo, h.discoveries()], [['incumbent:open_mic'], undefined, 0]);
+  }
+});

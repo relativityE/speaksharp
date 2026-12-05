@@ -31,7 +31,10 @@ describe('PrivacyPage provider detail (#1820)', () => {
     const section = document.getElementById('service-providers');
     expect(section).not.toBeNull();
     expect(section?.querySelector('h2')?.textContent).toBe('Service Providers');
-    expect(section?.textContent).toMatch(/Google Gemini/);
+    // #2059 coaching fallback: both coaching providers are named, without company names (PO, 2026-12-04).
+    expect(section?.textContent).toContain('Sentry, Gemini, and Claude for');
+    expect(section?.textContent).toContain('to Gemini or Claude to generate your review.');
+    expect(section?.textContent).not.toMatch(/Google|Anthropic/);
     expect(legalSectionId('Service Providers')).toBe(PROVIDER_DETAIL_HREF.split('#')[1]);
   });
 });

@@ -67,6 +67,29 @@ Deno.test('a readable answer is normalized: candidate text, a safe model id only
   });
 });
 
+Deno.test('J3.a: the answer text is every non-thought text part of the first candidate, joined in order (Google SDK reading)', async () => {
+  // @google/genai GenerateContentResponse.text: "the concatenation of all text parts from the first candidate", thought parts
+  // excluded. The Edge read parts[0] only, so a valid answer in two parts, or after a thought part, was refused as invalid_shape.
+  const cases: Array<[string, unknown, unknown]> = [
+    ['two text parts', [{ text: '{"a":' }, { text: '1}' }], '{"a":1}'],
+    ['a thought part first', [{ text: 'reasoning', thought: true }, { text: '{"a":1}' }], '{"a":1}'],
+    ['a signature-only part after the text', [{ text: '{"a":1}' }, { text: '', thoughtSignature: 'c2ln' }], '{"a":1}'],
+    ['only a thought part: no answer text', [{ text: '{"a":1}', thought: true }], undefined],
+    ['parts that carry no text', [{ inlineData: { mimeType: 'text/plain', data: 'eA==' } }, { text: 7 }], undefined],
+    ['an empty parts list', [], undefined],
+    ['parts that is not a list', { text: '{"a":1}' }, undefined],
+  ];
+  for (const [label, parts, expected] of cases) {
+    await withFetch(() => json({ modelVersion: 'gemini-4-hydrogen', candidates: [{ finishReason: 'STOP', content: { parts } }] }), async () => {
+      assertEquals((await attempt([])).answer?.text, expected, label);
+    });
+  }
+  // Only the FIRST candidate is the answer; a second candidate's text is never joined in.
+  await withFetch(() => json({ candidates: [{ content: { parts: [{ text: 'first' }] } }, { content: { parts: [{ text: 'second' }] } }] }), async () => {
+    assertEquals((await attempt([])).answer?.text, 'first');
+  });
+});
+
 Deno.test('a failure reports its status and raw Retry-After before the body, and only closed error codes after it', async () => {
   const errorBody = { error: { code: 429, status: 'RESOURCE_EXHAUSTED', message: 'quota text that must never be read',
     details: [{ '@type': 'type.googleapis.com/google.rpc.ErrorInfo', reason: 'RATE_LIMIT_EXCEEDED' }] } };

@@ -19,7 +19,11 @@ const approve = (bytes) => { const id = qualified[digest(bytes)]; return id && J
 
 describe('turn-key: the downselection evidence expects the approved selection model', () => {
   it('the module expects the configured selection model and the contract cap', () => {
-    expect(`google_gemini:${LOCKED_GEMINI_CONTRACT.model}`).toBe(JSON.parse(current.toString('utf8')).selection);
+    // Coaching fallback (PO 2026-12-04): the line is Auto, which serves the incumbent Gemini by default (readiness picks exactly
+    // as the incumbent line did); a Fixed line names its pair directly.
+    const selection = JSON.parse(current.toString('utf8')).selection;
+    expect(selection).toBe('auto');
+    expect(`google_gemini:${LOCKED_GEMINI_CONTRACT.model}`).toBe(selection === 'auto' ? `google_gemini:${contract.model}` : selection);
     expect(LOCKED_GEMINI_CONTRACT.uncachedRequestsPerUserUtcDay).toBe(contract.uncachedGenerationCapPerUtcDay);
   });
   it('BASELINE → ONE-LINE SWAP → REVERT: the expected model follows the approved line; the cap stays the contract cap', () => {
@@ -35,5 +39,15 @@ describe('turn-key: the downselection evidence expects the approved selection mo
   });
   it('with the real trusted registry, an unqualified line fails closed', () => {
     expect(() => lockedGeminiContract(contract, line('google_gemini:gemini-0-never-qualified'))).toThrow(/not an approved coaching selection/);
+  });
+  it('with the real trusted registry, the reviewed Auto line and its one-line Fixed revert both expect the incumbent; an Auto line with another Claude hop or cap fails closed', () => {
+    expect(lockedGeminiContract(contract, current).model).toBe(contract.model);
+    expect(lockedGeminiContract(contract, incumbent).model).toBe(contract.model);
+    const haiku = Buffer.from(current.toString('utf8').replace('"claude": "anthropic_claude:claude-sonnet-5-5"', '"claude": "anthropic_claude:claude-haiku-5-5"'));
+    const cap = Buffer.from(current.toString('utf8').replace('"claudeMonthlyCapUsd": 5', '"claudeMonthlyCapUsd": 50'));
+    for (const bytes of [haiku, cap]) {
+      expect(bytes.equals(current)).toBe(false);
+      expect(() => lockedGeminiContract(contract, bytes)).toThrow(/not an approved coaching selection/);
+    }
   });
 });

@@ -32,6 +32,8 @@ const AFTER_D2 = [
     '20261129230000_claude_provider.sql',
     '20261129233000_account_closure_terminal_email_minimization.sql',
     '20261203180000_strict_app_instance.sql',
+    // Coaching fallback: service-role-only override/ranking/month/spend tables + RPCs; no sessions trigger, attempt column or receipt change.
+    '20261204120000_coaching_fallback.sql',
 ];
 
 /** Only what Supabase provides outside the migrations (verbatim from the trial current-chain suite). */

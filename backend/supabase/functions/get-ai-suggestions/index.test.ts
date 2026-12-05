@@ -12,11 +12,12 @@ import {
   parseSuggestions,
   COACHING_WORD_TARGET_MIN,
   providerRetryHooks,
+  deadlineHooks,
 } from './index.ts';
 import { GEMINI_API_URL, GEMINI_GENERATION_CONFIG } from './providers/gemini.ts';
 import { MAX_PROVIDER_ATTEMPTS, PROVIDER_ATTEMPT_CAP_MS, PROVIDER_BUDGET_MS, type ProviderRetryRuntime } from './providerRetry.ts';
 import coachingContract from './contract.json' with { type: 'json' };
-import { configuredSelectionIsIncumbent, defaultServingSelection as configuredServingSelection } from './providers/registry.ts';
+import { configuredSelectionIsAuto, defaultServingSelection as configuredServingSelection } from './providers/registry.ts';
 import { APPROVED_ORDINARY_SELECTIONS } from './providers/approvedSelections.ts';
 /**
  * Turn-key coaching (PO directive 2026-12-01): the model ordinary traffic SERVES is whatever the one selection line names
@@ -24,18 +25,18 @@ import { APPROVED_ORDINARY_SELECTIONS } from './providers/approvedSelections.ts'
  * qualified pair needs no test edit; incumbent-specific contract checks keep using coachingContract.model.
  */
 const SERVED_MODEL = configuredServingSelection()!.model;
-/** Readiness may choose among Gemini models only while the incumbent is selected; its own tests run in that state. */
-const INCUMBENT_SELECTED = configuredSelectionIsIncumbent();
+/** Readiness may choose among Gemini models only in Auto (`"selection": "auto"`); its own tests run in that state. */
+const INCUMBENT_SELECTED = configuredSelectionIsAuto();
 /**
  * Injected ordinary defaults, so state-specific tests run in EVERY adoption state: native execution evidence admits this
  * suite only with zero skipped tests, so nothing here may be `ignore`d by state.
  */
-const INCUMBENT_DEFAULT = { selection: () => configuredServingSelection(`google_gemini:${coachingContract.model}`), incumbent: () => true };
+const INCUMBENT_DEFAULT = { selection: () => configuredServingSelection(`google_gemini:${coachingContract.model}`), auto: () => true };
 const ADOPTED_MODEL = coachingContract.model === 'gemini-4-hydrogen' ? 'gemini-3.5-flash-lite' : 'gemini-4-hydrogen';
 const ADOPTED_DEFAULT = {
   selection: () => configuredServingSelection(`google_gemini:${ADOPTED_MODEL}`,
     { ...APPROVED_ORDINARY_SELECTIONS, [`google_gemini:${ADOPTED_MODEL}`]: { provider: 'google_gemini', model: ADOPTED_MODEL } }),
-  incumbent: () => false,
+  auto: () => false,
 };
 import { classifyOmission, isServableOmissionForm } from './focusOmissionGuard.ts';
 import { assertEquals, assertNotEquals, assertStringIncludes } from 'https://deno.land/std@0.224.0/assert/mod.ts';
@@ -92,6 +93,12 @@ interface MockOptions {
   authorityError?: unknown;
   authorityResult?: boolean;
   authorityReadback?: Array<Record<string, unknown>>;
+  /**
+   * Sam on #2059 (second review): how long a database call takes on the injected clock (no real time passes). `consent` and
+   * `entitlement` are per read, in order (the admission read first); `persist` is the save, whose write still lands when
+   * `persistLands` (its reply is what is lost); `settle` is the admission's settlement after the response is decided.
+   */
+  slow?: { consent?: number[]; entitlement?: number[]; persist?: number; persistLands?: boolean; settle?: number; evidence?: number };
   /** #1258: the session's saved Focus Points results (objective tables). Absent = an Open Mic take. */
   focus?: {
     objective?: Record<string, unknown> | null;
@@ -182,6 +189,46 @@ providerRetryHooks.runtime = {
     return Promise.resolve(true);
   },
 };
+/**
+ * Sam on #2059 (second review): every bound the handler gives a database call, as a controllable signal on the injected clock
+ * (no real timers). A slow call that was given one is cut there: the clock stops at the bound, the bound fires, and the call
+ * answers as supabase-js answers an aborted fetch. A call given no bound simply takes its full time.
+ */
+const deadlines: Array<{ ms: number; controller: AbortController; taken: boolean }> = [];
+deadlineHooks.timeout = (ms) => {
+  const controller = new AbortController();
+  deadlines.push({ ms, controller, taken: false });
+  return controller.signal;
+};
+/** postgrest-js on a fetch its abort signal cancelled: an error RESULT (never a throw), with no data. */
+const ABORTED_FETCH = Object.freeze({ data: null, error: Object.freeze({ message: 'AbortError: signal is aborted without reason',
+  details: '', hint: 'Request was aborted (timeout or manual cancellation)', code: '' }) });
+async function timedCall(ms: number | undefined, bounded: boolean, run: () => unknown, lands = false): Promise<unknown> {
+  if (!ms) return run();
+  // The bound this call was given is the latest one the handler made and no call has used yet.
+  const bound = bounded ? deadlines.findLast((d) => !d.taken) : undefined;
+  if (bound) bound.taken = true;
+  if (bound && bound.ms < ms) {
+    retryClock.mono += bound.ms;
+    // A write can reach the database even though its reply never comes back.
+    if (lands) await run();
+    bound.controller.abort(new DOMException('Signal timed out.', 'TimeoutError'));
+    return ABORTED_FETCH;
+  }
+  retryClock.mono += ms;
+  return run();
+}
+/** A supabase-js call (awaitable, with `.abortSignal()`) that takes `ms` on the injected clock. */
+function abortableCall(ms: number | undefined, run: () => unknown, lands = false) {
+  let bounded = false;
+  let started: Promise<unknown> | null = null;
+  const call = {
+    abortSignal: (_signal: AbortSignal) => { bounded = true; return call; },
+    then: (resolve: (value: unknown) => unknown, reject?: (reason: unknown) => unknown) =>
+      (started ??= timedCall(ms, bounded, run, lands)).then(resolve, reject),
+  };
+  return call;
+}
 const APPROVED_GEMINI_ORIGIN = 'https://generativelanguage.googleapis.com';
 const sessionBindingDigest = async (userId: string, sessionId: string): Promise<string> =>
   [...new Uint8Array(await crypto.subtle.digest(
@@ -268,7 +315,9 @@ function mockSupabase(options: MockOptions = {}) {
     localRetirementArgs: null as Record<string, unknown> | null,
     legacyUpdateCount: 0,
     sessionColumns: [] as string[],
+    consentReadCount: 0,
   };
+  const slow = options.slow ?? {};
   const consentReads = [...(options.consentReads ?? [])];
   const entitlementReads = [...(options.entitlementReads ?? [])];
   const sessionSelectErrors = [...(options.sessionSelectErrors ?? [])];
@@ -288,22 +337,25 @@ function mockSupabase(options: MockOptions = {}) {
         return Promise.resolve({ data: options.admission ?? { admitted: true, operationId: args?.p_operation_id }, error: options.admissionError ?? null });
       }
       if (name === 'finish_account_coaching_local_v1') {
+        // The retirement is SENT (recorded) whether or not its reply comes back in time.
         state.localRetirementArgs = args ?? null;
-        return Promise.resolve({ data: !options.settlementError, error: options.settlementError ?? null });
+        return abortableCall(slow.settle, () => ({ data: !options.settlementError, error: options.settlementError ?? null }));
       }
       if (name === 'finish_account_coaching_failure_v1') {
         state.settlementArgs = args ?? null;
-        return Promise.resolve({ data: !options.settlementError, error: options.settlementError ?? null });
+        return abortableCall(slow.settle, () => ({ data: !options.settlementError, error: options.settlementError ?? null }));
       }
       if (name === 'check_usage_limit') {
-        state.entitlementChecks++;
-        const next = entitlementReads.shift();
-        if (next) return Promise.resolve({ data: next.data, error: next.error ?? null });
-        return Promise.resolve({
-          data: options.entitlement ?? (profile === 'free'
-            ? { can_start: false, is_pro: false, error: 'trial_expired' }
-            : { can_start: true, is_pro: true }),
-          error: options.entitlementError ?? null,
+        const read = state.entitlementChecks++;
+        return abortableCall(slow.entitlement?.[read], () => {
+          const next = entitlementReads.shift();
+          if (next) return { data: next.data, error: next.error ?? null };
+          return {
+            data: options.entitlement ?? (profile === 'free'
+              ? { can_start: false, is_pro: false, error: 'trial_expired' }
+              : { can_start: true, is_pro: true }),
+            error: options.entitlementError ?? null,
+          };
         });
       }
       if (name === 'record_ai_suggestion_cache_read_v1') {
@@ -321,16 +373,18 @@ function mockSupabase(options: MockOptions = {}) {
       if (name === 'persist_ai_suggestion_with_authority_v1' || name === 'persist_account_coaching_with_consent_v1') {
         state.authorityRpcCount++;
         state.authorityArgs = args ?? null;
-        if (options.persistThrows !== undefined) return Promise.reject(options.persistThrows);
-        if (!options.updateError) {
-          state.updated = { ai_suggestions: args?.p_suggestions };
-          state.filters.push(['id', args?.p_session_id], ['user_id', args?.p_user_id]);
-        }
-        return Promise.resolve({
-          data: 'persistData' in options ? options.persistData
-            : options.updateError ? null : (options.readback ?? args?.p_suggestions),
-          error: options.updateError ?? null,
-        });
+        return abortableCall(slow.persist, () => {
+          if (options.persistThrows !== undefined) return Promise.reject(options.persistThrows);
+          if (!options.updateError) {
+            state.updated = { ai_suggestions: args?.p_suggestions };
+            state.filters.push(['id', args?.p_session_id], ['user_id', args?.p_user_id]);
+          }
+          return {
+            data: 'persistData' in options ? options.persistData
+              : options.updateError ? null : (options.readback ?? args?.p_suggestions),
+            error: options.updateError ?? null,
+          };
+        }, slow.persistLands === true);
       }
       state.rpcCount++;
       if (name === 'consume_ai_suggestion_quota') {
@@ -363,12 +417,15 @@ function mockSupabase(options: MockOptions = {}) {
           if (table === 'coaching_model_pin') return options.pin ?? { data: null, error: null };
           return { data: null, error: null };
         };
+        let bounded = false;
         const query: Record<string, unknown> = {
           eq: (_column: string, _value: unknown) => query,
-          abortSignal: () => query,
+          abortSignal: () => { bounded = true; return query; },
           order: () => query,
           limit: () => query,
-          maybeSingle: () => Promise.resolve(focusResult()),
+          maybeSingle: () => table === 'practice_privacy_choices'
+            ? timedCall(slow.consent?.[state.consentReadCount++], bounded, focusResult)
+            : Promise.resolve(focusResult()),
           then: (resolve: (value: unknown) => unknown, reject: (reason: unknown) => unknown) =>
             Promise.resolve(focusResult()).then(resolve, reject),
           single: () => {
@@ -448,6 +505,7 @@ function resetProvider() {
   abortDuringSleep = null;
   lastAttemptTimeout = null;
   attemptTimeouts = [];
+  deadlines.length = 0;
   Deno.env.set('GEMINI_API_KEY', 'test-key');
 }
 
@@ -3383,7 +3441,8 @@ function selectedModelService(base: ReturnType<ReturnType<typeof mockSupabase>['
   };
   return () => ({ ...base, from });
 }
-async function coachingWireScenarios() {
+/** `fallback` is passed through as the handler's kill switch and plan (undefined: the production default, off). */
+async function coachingWireScenarios(fallback?: Parameters<typeof handler>[6]) {
   const out: Record<string, unknown> = {};
   const run = async (name: string, setup: () => void, options: MockOptions, body: Record<string, unknown>, selected?: string) => {
     resetProvider();
@@ -3391,8 +3450,8 @@ async function coachingWireScenarios() {
     const mock = mockSupabase(options);
     const selection: unknown[] = [];
     const response = selected
-      ? await handler(request(body), mock.create, selectedModelService(mock.create(), selected, selection), () => true)
-      : await handler(request(body), mock.create);
+      ? await handler(request(body), mock.create, selectedModelService(mock.create(), selected, selection), () => true, undefined, undefined, fallback)
+      : await handler(request(body), mock.create, undefined, undefined, undefined, undefined, fallback);
     out[name] = stable({ status: response.status, body: await response.json(), wire: wireLog.map((w) => ({ ...w })),
       persisted: mock.state.updated, quotaCount: mock.state.quotaCount, authorityArgs: mock.state.authorityArgs, selection });
   };
@@ -3425,57 +3484,62 @@ Deno.test('adapter refactor: coaching wire, telemetry and persistence are byte-i
   // The quota day is read by the handler during the scenarios; bound it by the UTC dates read just before and just after,
   // so a run that crosses 00:00 UTC still accepts exactly the dates the handler could have read.
   const utcDay = () => new Date().toISOString().slice(0, 10);
-  const dayBefore = utcDay();
-  const actual = JSON.parse(JSON.stringify(await coachingWireScenarios()));
-  const dayAfter = utcDay();
-  // Regenerate only deliberately, from reviewed pre-change code: deno test --allow-all index.test.ts -- --write-golden
-  if (Deno.args.includes('--write-golden')) {
-    await Deno.writeTextFile(new URL('./__golden__/coaching-wire.json', import.meta.url), `${JSON.stringify(actual, null, 2)}\n`);
-    return;
+  // Coaching fallback (PO 2026-12-04): the production default (switch unset) AND the switch explicitly off must both be today's
+  // wire byte for byte. The switch ON is a different wire by design (its own tests below, each with a moving control).
+  for (const fallback of [undefined, FALLBACK_OFF]) {
+    const dayBefore = utcDay();
+    const actual = JSON.parse(JSON.stringify(await coachingWireScenarios(fallback)));
+    const dayAfter = utcDay();
+    // Regenerate only deliberately, from reviewed pre-change code: deno test --allow-all index.test.ts -- --write-golden
+    if (Deno.args.includes('--write-golden')) {
+      await Deno.writeTextFile(new URL('./__golden__/coaching-wire.json', import.meta.url), `${JSON.stringify(actual, null, 2)}\n`);
+      return;
+    }
+    // Recorded for the incumbent; an adopted (qualified) selection serves its own model in the same wire, so only the model id is
+    // substituted — every other byte stays exact (turn-key, PO directive 2026-12-01).
+    const golden = JSON.parse(INCUMBENT_SELECTED ? JSON.stringify(goldenCoachingWire)
+      : JSON.stringify(goldenCoachingWire).replaceAll(coachingContract.model, SERVED_MODEL));
+    // The quota day is the request's own UTC date, not a recorded constant: the golden was captured on 2026-11-29 and a
+    // literal comparison failed every run after midnight UTC. Prove each recorded date is the run's UTC date (bounded above),
+    // then compare the rest byte-for-byte against the golden's recorded value. Every other field stays exact.
+    const runDays = new Set([dayBefore, dayAfter]);
+    let dated = 0;
+    const pinQuotaDate = (value: unknown, recorded: unknown): unknown => {
+      if (Array.isArray(value)) return value.map((item, i) => pinQuotaDate(item, Array.isArray(recorded) ? recorded[i] : undefined));
+      if (!value || typeof value !== 'object') return value;
+      return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([key, item]) => {
+        const was = recorded && typeof recorded === 'object' ? (recorded as Record<string, unknown>)[key] : undefined;
+        if (key !== 'p_quota_utc_date') return [key, pinQuotaDate(item, was)];
+        // Only the run's own UTC date may stand in for the recorded one; anything else stays as observed and fails the compare.
+        if (typeof item !== 'string' || !runDays.has(item) || typeof was !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(was)) return [key, item];
+        dated += 1;
+        return [key, was];
+      }));
+    };
+    // Under an ADOPTED selection readiness is never consulted (asserted by its own test), so the readiness-store interactions the
+    // incumbent recording captured are left out of this comparison; every other recorded byte stays exact.
+    const withoutReadinessStore = (rows: unknown) => INCUMBENT_SELECTED ? rows : Object.fromEntries(
+      Object.entries(rows as Record<string, Record<string, unknown>>).map(([k, row]) => [k, { ...row, selection: [] }]));
+    assertEquals(withoutReadinessStore(pinQuotaDate(actual, golden)), withoutReadinessStore(golden));
+    assertEquals(dated, 4);
+    if (fallback !== undefined) continue;
+    // Negative control: a date that is not today is never substituted, so it still differs from the golden.
+    const stale = structuredClone(actual) as Record<string, { authorityArgs: Record<string, unknown> | null }>;
+    const withDate = Object.values(stale).find((row) => row?.authorityArgs?.p_quota_utc_date)!;
+    withDate.authorityArgs!.p_quota_utc_date = '1999-01-01';
+    dated = 0;
+    assertNotEquals(pinQuotaDate(stale, golden), golden);
+    // Negative control: one changed body byte, or the key moved from the query to a header, is a different wire.
+    const scenario = (golden as Record<string, { wire: Array<{ url: string; body: string | null; headers: Array<[string, string]> }> }>).open_mic_ok;
+    const mutated = structuredClone(scenario);
+    mutated.wire[0].body = mutated.wire[0].body!.replace('"low"', '"high"');
+    assertNotEquals(mutated, scenario);
+    const moved = structuredClone(scenario);
+    moved.wire[0].url = moved.wire[0].url.replace('?key=<KEY>', '');
+    moved.wire[0].headers.push(['x-goog-api-key', '<KEY>']);
+    assertNotEquals(moved, scenario);
+    assertEquals(scenario.wire[0].url.endsWith('?key=<KEY>'), true);
   }
-  // Recorded for the incumbent; an adopted (qualified) selection serves its own model in the same wire, so only the model id is
-  // substituted — every other byte stays exact (turn-key, PO directive 2026-12-01).
-  const golden = JSON.parse(INCUMBENT_SELECTED ? JSON.stringify(goldenCoachingWire)
-    : JSON.stringify(goldenCoachingWire).replaceAll(coachingContract.model, SERVED_MODEL));
-  // The quota day is the request's own UTC date, not a recorded constant: the golden was captured on 2026-11-29 and a
-  // literal comparison failed every run after midnight UTC. Prove each recorded date is the run's UTC date (bounded above),
-  // then compare the rest byte-for-byte against the golden's recorded value. Every other field stays exact.
-  const runDays = new Set([dayBefore, dayAfter]);
-  let dated = 0;
-  const pinQuotaDate = (value: unknown, recorded: unknown): unknown => {
-    if (Array.isArray(value)) return value.map((item, i) => pinQuotaDate(item, Array.isArray(recorded) ? recorded[i] : undefined));
-    if (!value || typeof value !== 'object') return value;
-    return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([key, item]) => {
-      const was = recorded && typeof recorded === 'object' ? (recorded as Record<string, unknown>)[key] : undefined;
-      if (key !== 'p_quota_utc_date') return [key, pinQuotaDate(item, was)];
-      // Only the run's own UTC date may stand in for the recorded one; anything else stays as observed and fails the compare.
-      if (typeof item !== 'string' || !runDays.has(item) || typeof was !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(was)) return [key, item];
-      dated += 1;
-      return [key, was];
-    }));
-  };
-  // Under an ADOPTED selection readiness is never consulted (asserted by its own test), so the readiness-store interactions the
-  // incumbent recording captured are left out of this comparison; every other recorded byte stays exact.
-  const withoutReadinessStore = (rows: unknown) => INCUMBENT_SELECTED ? rows : Object.fromEntries(
-    Object.entries(rows as Record<string, Record<string, unknown>>).map(([k, row]) => [k, { ...row, selection: [] }]));
-  assertEquals(withoutReadinessStore(pinQuotaDate(actual, golden)), withoutReadinessStore(golden));
-  assertEquals(dated, 4);
-  // Negative control: a date that is not today is never substituted, so it still differs from the golden.
-  const stale = structuredClone(actual) as Record<string, { authorityArgs: Record<string, unknown> | null }>;
-  const withDate = Object.values(stale).find((row) => row?.authorityArgs?.p_quota_utc_date)!;
-  withDate.authorityArgs!.p_quota_utc_date = '1999-01-01';
-  dated = 0;
-  assertNotEquals(pinQuotaDate(stale, golden), golden);
-  // Negative control: one changed body byte, or the key moved from the query to a header, is a different wire.
-  const scenario = (golden as Record<string, { wire: Array<{ url: string; body: string | null; headers: Array<[string, string]> }> }>).open_mic_ok;
-  const mutated = structuredClone(scenario);
-  mutated.wire[0].body = mutated.wire[0].body!.replace('"low"', '"high"');
-  assertNotEquals(mutated, scenario);
-  const moved = structuredClone(scenario);
-  moved.wire[0].url = moved.wire[0].url.replace('?key=<KEY>', '');
-  moved.wire[0].headers.push(['x-goog-api-key', '<KEY>']);
-  assertNotEquals(moved, scenario);
-  assertEquals(scenario.wire[0].url.endsWith('?key=<KEY>'), true);
 });
 
 Deno.test('adapter refactor: one provider and model per coaching request — every retry stays on the selection made at the start', async () => {
@@ -3832,4 +3896,644 @@ Deno.test('turn-key: an ADOPTED selection is never overridden by readiness — t
   assertEquals(response.status, 200);
   assertEquals(reads, 0);
   assertEquals(new URL(lastRequestUrl).pathname, `/v1beta/models/${ADOPTED_MODEL}:generateContent`);
+});
+
+// ── COACHING FALLBACK (PO 2026-12-04, plan v2; Elon + Sam) ──────────────────────────────────────────────────────────────────
+// Auto with the kill switch on: the selected Gemini (one try, cut at 15 s) → Claude Sonnet 5.5 (inside the monthly cap, at least
+// 15 s) → another approved Gemini (if at least 10 s are left), all within the one 45 s budget. Fixed pairs and pins never move.
+// The switch and the plan are INJECTED (the native runner admits only GEMINI_API_KEY); production reads the switch, off by default.
+// Every guard below runs beside a control that moves, so a handler without the fallback fails the test instead of passing vacuously.
+const FALLBACK_PLAN = Object.freeze({
+  claude: Object.freeze({ provider: 'anthropic_claude', model: 'claude-sonnet-5-5' }),
+  order: Object.freeze(['selected_gemini', 'claude', 'other_gemini'] as const),
+  capNanoUsd: 5_000_000_000,
+  overrideMs: 600_000,
+});
+const FALLBACK_ON = { enabled: () => true, plan: () => FALLBACK_PLAN };
+const FALLBACK_OFF = { enabled: () => false, plan: () => FALLBACK_PLAN };
+const SONNET = 'claude-sonnet-5-5';
+const HYDROGEN = 'gemini-4-hydrogen';
+const INCUMBENT = coachingContract.model;
+// Sam on #2059: besides an HTTP status, a provider call can fail as a thrown transport error, a timeout error that is NOT this
+// attempt's own timeout, a 200 whose body is unreadable, or a 200 whose body stalls past this attempt's own timeout.
+type FallbackStep = { status: number; ms?: number; version?: string | null; body?: unknown } | { hang: true }
+  | { transport: 'TypeError' | 'TimeoutError' } | { unreadable: 'malformed' | 'stalled' };
+const stepLabel = (step: FallbackStep) => 'hang' in step ? 'hang' : 'transport' in step ? step.transport
+  : 'unreadable' in step ? step.unreadable : String(step.status);
+// The override as the database returns it: since Sam's review it carries the id a clear must name.
+const OVERRIDE_ID = '0f0e0d0c-0b0a-4909-8807-060504030201';
+// Sam on #2059 (point 2): every bookkeeping call taking its full bound on the injected clock — the spend and override calls 1.5 s,
+// the readiness re-check request 0.7 s.
+const SLOW_RPCS = Object.freeze({ read_coaching_fallback_state_v1: 1_500, reserve_coaching_fallback_spend_v1: 1_500,
+  settle_coaching_fallback_spend_v1: 1_500, set_coaching_fallback_override_v1: 1_500, clear_coaching_fallback_override_v1: 1_500,
+  readiness_recheck: 700 });
+
+async function fallbackRun(opts: {
+  gemini?: FallbackStep[]; claude?: FallbackStep[];
+  state?: { data: unknown; error: unknown }; reserve?: Array<{ data: unknown; error: unknown }>;
+  anthropicKey?: boolean; servingDefault?: Parameters<typeof handler>[5]; fallback?: Parameters<typeof handler>[6];
+  readiness?: { selected: string; revision: number };
+  pin?: { data: unknown; error: unknown }; meta?: Record<string, unknown>; product?: 'open_mic' | 'focus_points';
+  /** How long each bookkeeping call takes on the injected clock, by RPC name (`readiness_recheck`: the re-check request). */
+  rpcMs?: Partial<Record<string, number>>;
+  /** Sam on #2059 (second review): the user-facing database calls that can be slow (see `MockOptions.slow`). */
+  slow?: MockOptions['slow'];
+} = {}) {
+  resetProvider();
+  const geminiScript = [...(opts.gemini ?? [])];
+  const claudeScript = [...(opts.claude ?? [])];
+  const reserveScript = [...(opts.reserve ?? [])];
+  const next = (script: FallbackStep[], last: { value: FallbackStep }) => {
+    if (script.length > 0) last.value = script.shift()!;
+    return last.value;
+  };
+  const lastGemini = { value: { status: 200 } as FallbackStep };
+  const lastClaude = { value: { status: 200 } as FallbackStep };
+  const calls: string[] = [];
+  const rpcs: Array<{ name: string; args: Record<string, unknown> }> = [];
+  const anthropicBodies: Array<Record<string, unknown>> = [];
+  const selectionLog: unknown[] = [];
+  const savedFetch = globalThis.fetch;
+  const hang = () => {
+    retryClock.mono += attemptTimeouts[attemptTimeouts.length - 1];
+    lastAttemptTimeout?.abort(new DOMException('Signal timed out.', 'TimeoutError'));
+    throw new DOMException('Signal timed out.', 'TimeoutError');
+  };
+  globalThis.fetch = async (url, init) => {
+    const target = new URL(url.toString());
+    if (target.origin === 'https://api.anthropic.com') {
+      const body = JSON.parse(String((init as RequestInit).body));
+      anthropicBodies.push(body);
+      const step = next(claudeScript, lastClaude);
+      calls.push(`claude:${body.model}:${stepLabel(step)}`);
+      if ('hang' in step) hang();
+      const s = step as { status: number; ms?: number; body?: unknown };
+      // An answer slower than this attempt's own timeout never arrives: the timeout cuts it, as it cuts a real call.
+      if ((s.ms ?? 0) > attemptTimeouts[attemptTimeouts.length - 1]) hang();
+      retryClock.mono += s.ms ?? 0;
+      if (s.status !== 200) {
+        return new Response(JSON.stringify(s.body ?? { type: 'error', error: { type: s.status === 529 ? 'overloaded_error' : 'api_error', message: 'x' } }),
+          { status: s.status, headers: { 'request-id': `req_${anthropicBodies.length}` } });
+      }
+      return Response.json(s.body ?? { model: body.model, stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify(suggestionB) }],
+        usage: { input_tokens: 1500, output_tokens: 400, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } },
+      { headers: { 'request-id': `req_${anthropicBodies.length}` } });
+    }
+    if (target.origin === APPROVED_GEMINI_ORIGIN && target.pathname.endsWith(':generateContent')) {
+      fetchCount++;
+      outboundRequests.push(target.toString());
+      const model = target.pathname.split('/models/')[1].split(':')[0];
+      const step = next(geminiScript, lastGemini);
+      calls.push(`gemini:${model}:${stepLabel(step)}`);
+      if ('hang' in step) hang();
+      if ('transport' in step) {
+        if (step.transport === 'TimeoutError') throw new DOMException('Signal timed out.', 'TimeoutError');
+        throw new TypeError('error sending request');
+      }
+      if ('unreadable' in step) {
+        if (step.unreadable === 'malformed') {
+          return new Response('{"candidates":[{"content":', { status: 200, headers: { 'Content-Type': 'application/json' } });
+        }
+        // Headers arrive, then the body stalls until this attempt's own timeout fires.
+        return new Response(new ReadableStream<Uint8Array>({
+          pull(controller) {
+            retryClock.mono += attemptTimeouts[attemptTimeouts.length - 1];
+            lastAttemptTimeout?.abort(new DOMException('Signal timed out.', 'TimeoutError'));
+            controller.error(new DOMException('Signal timed out.', 'TimeoutError'));
+          },
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      const s = step as { status: number; ms?: number; version?: string | null; body?: unknown };
+      if ((s.ms ?? 0) > attemptTimeouts[attemptTimeouts.length - 1]) hang();
+      retryClock.mono += s.ms ?? 0;
+      if (s.status !== 200) {
+        const status = s.status === 429 ? 'RESOURCE_EXHAUSTED' : s.status === 400 ? 'INVALID_ARGUMENT' : 'UNAVAILABLE';
+        return new Response(JSON.stringify(s.body ?? { error: { code: s.status, status } }), { status: s.status });
+      }
+      const version = s.version === undefined ? model : s.version;
+      return Response.json(s.body ?? { ...(version === null ? {} : { modelVersion: version }),
+        candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify(suggestionA) }] } }] });
+    }
+    return savedFetch(url, init);
+  };
+  const mock = mockSupabase({ session: opts.product === 'focus_points' ? focusSession() : savedSession(),
+    ...(opts.product === 'focus_points' ? { focus: GOLDEN_FOCUS } : {}), ...(opts.pin ? { pin: opts.pin } : {}),
+    ...(opts.slow ? { slow: opts.slow } : {}) });
+  // An authorized synthetic run's review evidence (purge, then insert), which can be slow too. Kept apart from `calls`.
+  const evidence: string[] = [];
+  const evidenceFrom = (name: string) => name === 'coaching_review_evidence'
+    ? { insert: () => { evidence.push('insert'); return abortableCall(0, () => ({ error: null })); } } : null;
+  const userClient = () => {
+    const c = mock.create();
+    return opts.meta ? { ...c, auth: { ...c.auth, getUser: () => Promise.resolve({ data: { user: { id: 'pro-user', app_metadata: opts.meta } }, error: null }) } } : c;
+  };
+  const state = opts.state ?? { data: { override: null, ranking: [], month_used_nano_usd: 0 }, error: null };
+  const service = () => {
+    const c = mock.create();
+    const rpc = (name: string, args?: Record<string, unknown>) => {
+      // Each call takes its configured time on the injected clock when it is awaited.
+      const answer = (result: unknown) => ({ abortSignal: () => { retryClock.mono += opts.rpcMs?.[name] ?? 0; return Promise.resolve(result); } });
+      const record = () => rpcs.push({ name, args: args ?? {} });
+      if (name === 'read_coaching_fallback_state_v1') { record(); return answer(state); }
+      if (name === 'reserve_coaching_fallback_spend_v1') {
+        record(); calls.push('reserve');
+        return answer(reserveScript.length > 0 ? reserveScript.shift()! : { data: { reserved: true, remaining_nano_usd: 4_900_000_000 }, error: null });
+      }
+      if (name === 'settle_coaching_fallback_spend_v1') { record(); calls.push('settle'); return answer({ data: true, error: null }); }
+      if (['set_coaching_fallback_override_v1', 'clear_coaching_fallback_override_v1', 'record_coaching_fallback_ranking_v1'].includes(name)) {
+        record(); calls.push(name.replace('_coaching_fallback_', ':').replace('_v1', ''));
+        return answer({ data: true, error: null });
+      }
+      if (name === 'purge_expired_coaching_review_evidence_v1') {
+        evidence.push('purge');
+        return abortableCall(opts.slow?.evidence, () => ({ error: null }));
+      }
+      if (name === 'reserve_provider_spend_v1') { record(); calls.push('grant_reserve'); return answer({ data: { reserved: true }, error: null }); }
+      if (name === 'settle_provider_spend_v1') { record(); calls.push('grant_settle'); return answer({ data: true, error: null }); }
+      return c.rpc(name, args);
+    };
+    if (!opts.readiness) return { ...c, rpc, from: (name: string) => evidenceFrom(name) ?? c.from(name) };
+    const { selected, revision } = opts.readiness;
+    const future = new Date(Date.now() + 60_000).toISOString();
+    const from = (name: string) => {
+      if (name === 'coaching_review_evidence') return evidenceFrom(name);
+      if (name !== 'coaching_model_selection') return c.from(name);
+      const read = { select: () => read, eq: () => read, abortSignal: () => read,
+        maybeSingle: async () => ({ data: { model: selected, revision, checked: true, verified: true, verified_until: future,
+          next_probe_at: future, probe_deadline: null }, error: null }) };
+      return { ...read, update: (values: Record<string, unknown>) => {
+        const filters: string[] = [];
+        selectionLog.push({ update: Object.keys(values).sort(), filters });
+        const chain: Record<string, unknown> = {};
+        for (const op of ['eq', 'gt', 'lt', 'in', 'is']) chain[op] = (col: string, v: unknown) => { filters.push(`${op}:${col}:${JSON.stringify(v)}`); return chain; };
+        chain.select = () => chain;
+        chain.abortSignal = () => chain;
+        chain.then = (resolve: (v: unknown) => void) => {
+          retryClock.mono += opts.rpcMs?.readiness_recheck ?? 0;
+          resolve({ data: [{ single: true }], error: null });
+        };
+        return chain;
+      } };
+    };
+    return { ...c, rpc, from };
+  };
+  const providerKey = (name: string) => name === 'ANTHROPIC_API_KEY' ? (opts.anthropicKey === false ? undefined : 'anthropic-test-key')
+    : name === 'GEMINI_API_KEY' ? Deno.env.get('GEMINI_API_KEY') : undefined;
+  try {
+    const response = await handler(
+      request({ sessionId: 'session-a', product: opts.product ?? 'open_mic', accepted_coaching_versions: CAPABLE_CLIENT }),
+      userClient as never, service as never, () => opts.readiness !== undefined, { readbackKey: () => undefined, providerKey },
+      opts.servingDefault ?? INCUMBENT_DEFAULT, opts.fallback ?? FALLBACK_ON);
+    const body = await response.json();
+    return { status: response.status, body, d: body.diagnostics ?? {}, calls, rpcs, anthropicBodies, mock, selectionLog, evidence,
+      timeouts: [...attemptTimeouts], elapsed: retryClock.mono, sleeps: [...sleeps],
+      rpc: (name: string) => rpcs.filter((r) => r.name === name).map((r) => r.args),
+      saved: mock.state.authorityArgs as Record<string, unknown> | null };
+  } finally {
+    globalThis.fetch = savedFetch;
+  }
+}
+
+Deno.test('PO 2026-12-04 fallback: in Auto a selected-Gemini 503, 429 or 15 s hang reaches Claude in the SAME request, saved as Claude', async (t) => {
+  for (const [label, step, moveReason] of [
+    ['503', { status: 503 }, 'provider_http_5xx'],
+    ['429', { status: 429 }, 'provider_429'],
+    ['15 s hang', { hang: true }, 'provider_timeout'],
+  ] as const) {
+    await t.step(label, async () => {
+      const r = await fallbackRun({ gemini: [step] });
+      assertEquals(r.status, 200, label);
+      const geminiOutcome = 'hang' in step ? 'hang' : String(step.status);
+      // One try on the selected Gemini, then Claude — reserved against the monthly cap BEFORE it is sent, settled after.
+      assertEquals(r.calls, [`gemini:${INCUMBENT}:${geminiOutcome}`, 'reserve', `claude:${SONNET}:200`, 'settle', 'set:override']);
+      assertEquals(r.sleeps, [], 'a move is to a DIFFERENT model: no backoff before it');
+      assertEquals(r.timeouts, [15_000, 15_000], 'the selected Gemini is cut at 15 s and Claude gets its full 15 s');
+      assertEquals(r.elapsed, 'hang' in step ? 15_000 : 0);
+      // Every answer records the model that answered.
+      assertEquals([r.saved?.p_provider, r.saved?.p_model], ['anthropic_claude', SONNET]);
+      assertEquals([r.d.provider, r.d.observed_model, r.d.fallback_mode, r.d.fallback_path, r.d.fallback_moved, r.d.fallback_claude, r.d.fallback_override],
+        ['anthropic_claude', SONNET, 'auto', 'selected_gemini>claude', true, 'reserved', 'set']);
+      assertEquals(r.body.suggestions.what_worked, suggestionB.what_worked);
+      // The move never spends a second daily coaching slot.
+      assertEquals(r.mock.state.quotaCount, 1);
+      const [reserve] = r.rpc('reserve_coaching_fallback_spend_v1');
+      assertEquals([reserve.p_provider, reserve.p_model, reserve.p_cap_nano_usd, reserve.p_request_id], ['anthropic_claude', SONNET, 5_000_000_000, r.d.request_id]);
+      assertEquals(Number.isSafeInteger(reserve.p_reserve_nano_usd) && Number(reserve.p_reserve_nano_usd) > 20_480_000, true, 'worst case: the whole output ceiling and more');
+      const [settle] = r.rpc('settle_coaching_fallback_spend_v1');
+      // Sonnet 5.5: 1500 x 2000 + 400 x 10000 nano-USD.
+      assertEquals([settle.p_attempt_id, settle.p_cause, settle.p_settled_nano_usd], [reserve.p_attempt_id, 'answered', 7_000_000]);
+      // The override after a move: Claude only, never longer than the plan's 10 minutes, remembering the Gemini it left.
+      const [set] = r.rpc('set_coaching_fallback_override_v1');
+      assertEquals(set, { p_provider: 'anthropic_claude', p_model: SONNET, p_preferred_model: INCUMBENT, p_reason: moveReason, p_ttl_ms: 600_000 });
+      // The ordinary synthetic-grant ledger is never touched by ordinary traffic.
+      assertEquals(r.rpc('reserve_provider_spend_v1').length, 0);
+    });
+  }
+});
+
+Deno.test('PO 2026-12-04 fallback: a Claude failure, a refused cap or no Claude key moves on to another approved Gemini; Claude is never re-asked', async (t) => {
+  const ranked = { data: { override: null, ranking: [INCUMBENT, HYDROGEN, 'gemini-4-neon'], month_used_nano_usd: 0 }, error: null };
+  await t.step('Claude 529 → the next ranked Gemini answers and is saved as that model', async () => {
+    const r = await fallbackRun({ gemini: [{ status: 503 }, { status: 200 }], claude: [{ status: 529 }], state: ranked });
+    assertEquals(r.status, 200);
+    assertEquals(r.calls, [`gemini:${INCUMBENT}:503`, 'reserve', `claude:${SONNET}:529`, 'settle', `gemini:${HYDROGEN}:200`]);
+    assertEquals([r.saved?.p_provider, r.saved?.p_model, r.d.fallback_path, r.d.fallback_claude, r.d.fallback_override],
+      ['google_gemini', HYDROGEN, 'selected_gemini>claude>other_gemini', 'reserved', 'none']);
+    assertEquals(r.rpc('settle_coaching_fallback_spend_v1')[0].p_cause, 'overloaded');
+    assertEquals(r.rpc('set_coaching_fallback_override_v1').length, 0, 'only a Claude ANSWER starts the override');
+    assertEquals(r.timeouts, [15_000, 15_000, 15_000]);
+  });
+  await t.step('an Anthropic spend-limit 429 (never retried on Claude) still moves on to the free Gemini', async () => {
+    const r = await fallbackRun({ gemini: [{ status: 503 }, { status: 200 }], state: ranked,
+      claude: [{ status: 429, body: { type: 'error', error: { type: 'rate_limit_error', message: 'x', details: { error_code: 'enforced_spend_limit_reached' } } } }] });
+    assertEquals(r.status, 200);
+    assertEquals(r.calls, [`gemini:${INCUMBENT}:503`, 'reserve', `claude:${SONNET}:429`, 'settle', `gemini:${HYDROGEN}:200`]);
+  });
+  for (const [label, reserve, claudeOutcome] of [
+    ['the monthly cap is reached', { data: { reserved: false, reason: 'cap_reached' }, error: null }, 'cap_reached'],
+    ['the cap cannot be verified', { data: null, error: { code: '08006' } }, 'cap_unavailable'],
+  ] as const) {
+    await t.step(`${label}: Claude is skipped — nothing is sent to Anthropic — and the other Gemini serves`, async () => {
+      const r = await fallbackRun({ gemini: [{ status: 503 }, { status: 200 }], reserve: [reserve], state: ranked });
+      assertEquals(r.status, 200);
+      assertEquals(r.calls, [`gemini:${INCUMBENT}:503`, 'reserve', `gemini:${HYDROGEN}:200`]);
+      assertEquals([r.anthropicBodies.length, r.d.fallback_path, r.d.fallback_claude], [0, 'selected_gemini>other_gemini', claudeOutcome]);
+    });
+  }
+  await t.step('no Anthropic key: Claude is skipped without a reservation', async () => {
+    const r = await fallbackRun({ gemini: [{ status: 503 }, { status: 200 }], anthropicKey: false, state: ranked });
+    assertEquals(r.calls, [`gemini:${INCUMBENT}:503`, `gemini:${HYDROGEN}:200`]);
+    assertEquals([r.status, r.d.fallback_claude, r.rpc('reserve_coaching_fallback_spend_v1').length], [200, 'unavailable', 0]);
+  });
+  await t.step('all three fail: today\'s error and Retry, one coaching slot, nothing saved', async () => {
+    const r = await fallbackRun({ gemini: [{ status: 503 }, { status: 503 }], claude: [{ hang: true }], state: ranked });
+    assertEquals(r.status, 502);
+    assertEquals(r.calls, [`gemini:${INCUMBENT}:503`, 'reserve', `claude:${SONNET}:hang`, 'settle', `gemini:${HYDROGEN}:503`]);
+    assertEquals(r.rpc('settle_coaching_fallback_spend_v1')[0].p_cause, 'timeout');
+    assertEquals([r.mock.state.quotaCount, r.mock.state.updated, r.d.fallback_path], [1, null, 'selected_gemini>claude>other_gemini']);
+    assertEquals(r.elapsed <= PROVIDER_BUDGET_MS, true, 'all within the one 45 s budget');
+  });
+  await t.step('a moved answer that names another model is refused and NOT saved (Gemini and Claude alike)', async () => {
+    const gemini = await fallbackRun({ gemini: [{ status: 503 }, { status: 200, version: INCUMBENT }], claude: [{ status: 529 }], state: ranked });
+    assertEquals([gemini.status, gemini.d.reason, gemini.mock.state.updated], [502, 'missing_model_version', null]);
+    assertEquals(gemini.calls.at(-1), `gemini:${HYDROGEN}:200`);
+    const claude = await fallbackRun({ gemini: [{ status: 503 }], state: ranked, claude: [{ status: 200, body: { model: 'claude-haiku-5-5',
+      stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify(suggestionB) }], usage: { input_tokens: 10, output_tokens: 10 } } }] });
+    assertEquals([claude.status, claude.d.reason, claude.mock.state.updated], [502, 'missing_model_version', null]);
+    assertEquals(claude.calls, [`gemini:${INCUMBENT}:503`, 'reserve', `claude:${SONNET}:200`, 'settle'], 'an answered request is never moved');
+    assertEquals(claude.rpc('set_coaching_fallback_override_v1').length, 0);
+  });
+  await t.step('with no stored ranking and the incumbent selected there is no third hop', async () => {
+    const r = await fallbackRun({ gemini: [{ status: 503 }], claude: [{ status: 529 }] });
+    assertEquals([r.status, r.calls.filter((c) => c.startsWith('gemini:')).length], [502, 1]);
+  });
+  await t.step('Claude-last order: Claude is tried only with its guaranteed 15 s (plus the reservation) left', async () => {
+    const lastOrder = { enabled: () => true, plan: () => ({ ...FALLBACK_PLAN, order: ['selected_gemini', 'other_gemini', 'claude'] as const }) };
+    const r = await fallbackRun({ gemini: [{ hang: true }, { hang: true }], state: ranked, fallback: lastOrder });
+    assertEquals(r.calls, [`gemini:${INCUMBENT}:hang`, `gemini:${HYDROGEN}:hang`]);
+    assertEquals([r.status, r.d.fallback_claude, r.anthropicBodies.length, r.elapsed], [502, 'no_time', 0, 30_000]);
+    // Control: with time left, the same order reaches Claude third.
+    const ok = await fallbackRun({ gemini: [{ status: 503 }, { status: 503 }], state: ranked, fallback: lastOrder });
+    assertEquals(ok.calls, [`gemini:${INCUMBENT}:503`, `gemini:${HYDROGEN}:503`, 'reserve', `claude:${SONNET}:200`, 'settle', 'set:override']);
+  });
+});
+
+Deno.test('PO 2026-12-04 fallback: the override starts the next request on Claude for at most 10 minutes; it expires; any Claude failure or a low cap ends it at once', async (t) => {
+  // id null: the override row carries no id at all (a default parameter would turn an explicit undefined back into OVERRIDE_ID).
+  const override = (minutes: number, model = SONNET, id: string | null = OVERRIDE_ID) => ({ data: { ranking: [], month_used_nano_usd: 0, override: {
+    ...(id === null ? {} : { id }), provider: 'anthropic_claude', model, preferred_model: INCUMBENT,
+    expires_at: new Date(Date.now() + minutes * 60_000).toISOString() } }, error: null });
+  await t.step('a live override starts on Claude; nothing reaches the selected Gemini; the override is never extended', async () => {
+    const r = await fallbackRun({ state: override(9) });
+    assertEquals(r.status, 200);
+    assertEquals(r.calls, ['reserve', `claude:${SONNET}:200`, 'settle']);
+    assertEquals([r.d.fallback_path, r.d.fallback_override, r.d.fallback_moved, r.saved?.p_provider], ['claude', 'applied', false, 'anthropic_claude']);
+  });
+  await t.step('an expired override (or one naming another Claude model) is ignored: the selected Gemini serves', async () => {
+    for (const state of [override(-1), override(9, 'claude-haiku-5-5')]) {
+      const r = await fallbackRun({ state });
+      assertEquals([r.status, r.calls, r.d.fallback_override], [200, [`gemini:${INCUMBENT}:200`], 'none']);
+    }
+  });
+  await t.step('a Claude failure under the override clears it at once and the request moves back to the selected Gemini', async () => {
+    const r = await fallbackRun({ state: override(9), claude: [{ status: 529 }] });
+    assertEquals(r.status, 200);
+    assertEquals(r.calls, ['reserve', `claude:${SONNET}:529`, 'settle', 'clear:override', `gemini:${INCUMBENT}:200`]);
+    // Sam on #2059: the clear names the override this request SAW, so a stale request can never end a newer one.
+    assertEquals(r.rpc('clear_coaching_fallback_override_v1'), [{ p_override_id: OVERRIDE_ID, p_reason: 'claude_failed', p_recovered_model: null }]);
+    assertEquals([r.d.fallback_path, r.d.fallback_override, r.saved?.p_provider], ['claude>selected_gemini', 'cleared', 'google_gemini']);
+  });
+  await t.step('a cap that cannot cover the call clears the override before anything is sent to Claude', async () => {
+    const r = await fallbackRun({ state: override(9), reserve: [{ data: { reserved: false, reason: 'cap_reached' }, error: null }] });
+    assertEquals(r.calls, ['reserve', 'clear:override', `gemini:${INCUMBENT}:200`]);
+    assertEquals(r.rpc('clear_coaching_fallback_override_v1'), [{ p_override_id: OVERRIDE_ID, p_reason: 'cap_reached', p_recovered_model: null }]);
+  });
+  await t.step('a cap that cannot cover ANOTHER call: the answer is kept, the override ends now; a moved request starts none', async () => {
+    const low = { data: { reserved: true, remaining_nano_usd: 1_000 }, error: null };
+    const live = await fallbackRun({ state: override(9), reserve: [low] });
+    assertEquals([live.status, live.calls.at(-1), live.rpc('clear_coaching_fallback_override_v1')],
+      [200, 'clear:override', [{ p_override_id: OVERRIDE_ID, p_reason: 'cap_low', p_recovered_model: null }]]);
+    const moved = await fallbackRun({ gemini: [{ status: 503 }], reserve: [low] });
+    assertEquals([moved.status, moved.rpc('set_coaching_fallback_override_v1').length, moved.d.fallback_override], [200, 0, 'none']);
+  });
+  await t.step('Sam on #2059: an override that does not name its id cannot be bound, so it is no override (control: with its id it applies)', async () => {
+    for (const id of [null, 'not-a-uuid']) {
+      const r = await fallbackRun({ state: override(9, SONNET, id) });
+      assertEquals([r.status, r.calls, r.d.fallback_override], [200, [`gemini:${INCUMBENT}:200`], 'none'], String(id));
+    }
+    const bound = await fallbackRun({ state: override(9) });
+    assertEquals([bound.calls[0], bound.d.fallback_override], ['reserve', 'applied']);
+  });
+  await t.step('an unreadable fallback state is "no override": the request starts on the selected Gemini', async () => {
+    const r = await fallbackRun({ state: { data: null, error: { code: '57014' } } });
+    assertEquals([r.status, r.calls], [200, [`gemini:${INCUMBENT}:200`]]);
+  });
+});
+
+Deno.test('PO 2026-12-04 fallback: the selected Gemini\'s 429 (now, not only a terminal 503) asks readiness for the bounded re-check of the served revision', async () => {
+  for (const status of [429, 503]) {
+    const r = await fallbackRun({ readiness: { selected: HYDROGEN, revision: 7 }, gemini: [{ status }] });
+    assertEquals([r.status, r.calls[0], r.saved?.p_provider], [200, `gemini:${HYDROGEN}:${status}`, 'anthropic_claude'], String(status));
+    const updates = r.selectionLog as Array<{ update: string[]; filters: string[] }>;
+    assertEquals(updates.length, 1, `one re-check request after ${status}`);
+    assertEquals(updates[0].filters.includes('eq:revision:7') && updates[0].filters.includes(`eq:model:${JSON.stringify(HYDROGEN)}`), true);
+    // The move remembers the readiness-chosen Gemini as the one to return to.
+    assertEquals(r.rpc('set_coaching_fallback_override_v1')[0].p_preferred_model, HYDROGEN);
+  }
+  // A readiness-chosen model's other Gemini is the incumbent, which must name itself too.
+  const capped = await fallbackRun({ readiness: { selected: HYDROGEN, revision: 7 }, gemini: [{ status: 503 }, { status: 200 }],
+    reserve: [{ data: { reserved: false, reason: 'cap_reached' }, error: null }] });
+  assertEquals([capped.status, capped.calls, capped.saved?.p_model], [200, [`gemini:${HYDROGEN}:503`, 'reserve', `gemini:${INCUMBENT}:200`], INCUMBENT]);
+});
+
+Deno.test('Sam on #2059: only a selected-Gemini 429, 503 or real attempt timeout reaches Claude; any other failure never reserves or calls Claude', async (t) => {
+  const ranked = { data: { override: null, ranking: [INCUMBENT, HYDROGEN], month_used_nano_usd: 0 }, error: null };
+  const outside: Array<[string, FallbackStep]> = [
+    ['408', { status: 408 }], ['500', { status: 500 }], ['502', { status: 502 }], ['504', { status: 504 }],
+    ['a transport error', { transport: 'TypeError' }],
+    ['a timeout error that is not this attempt\'s own timeout', { transport: 'TimeoutError' }],
+    ['a 200 whose body cannot be read', { unreadable: 'malformed' }],
+  ];
+  for (const [label, step] of outside) {
+    await t.step(`${label}: no reservation and nothing sent to Anthropic; the free other Gemini answers`, async () => {
+      const r = await fallbackRun({ gemini: [step, { status: 200 }], state: ranked });
+      assertEquals(r.status, 200, label);
+      assertEquals(r.calls, [`gemini:${INCUMBENT}:${stepLabel(step)}`, `gemini:${HYDROGEN}:200`], label);
+      assertEquals([r.anthropicBodies.length, r.rpc('reserve_coaching_fallback_spend_v1').length, r.rpc('settle_coaching_fallback_spend_v1').length],
+        [0, 0, 0], label);
+      assertEquals([r.d.fallback_path, r.d.fallback_claude, r.d.fallback_override], ['selected_gemini>other_gemini', 'not_eligible', 'none'], label);
+      assertEquals([r.saved?.p_provider, r.saved?.p_model, r.rpc('set_coaching_fallback_override_v1').length], ['google_gemini', HYDROGEN, 0], label);
+    });
+  }
+  await t.step('with no other Gemini to try, the same failures end with today\'s error after the one try: still no Claude', async () => {
+    for (const [label, step] of outside) {
+      const r = await fallbackRun({ gemini: [step] });
+      assertEquals([r.status, r.calls, r.anthropicBodies.length, r.rpc('reserve_coaching_fallback_spend_v1').length],
+        [502, [`gemini:${INCUMBENT}:${stepLabel(step)}`], 0, 0], label);
+    }
+  });
+  await t.step('control: a 429, a 503, a hang and a body stalled past the attempt timeout each reserve and reach Claude', async () => {
+    for (const step of [{ status: 429 }, { status: 503 }, { hang: true }, { unreadable: 'stalled' }] as FallbackStep[]) {
+      const r = await fallbackRun({ gemini: [step], state: ranked });
+      assertEquals([r.status, r.calls.slice(0, 3), r.d.fallback_claude],
+        [200, [`gemini:${INCUMBENT}:${stepLabel(step)}`, 'reserve', `claude:${SONNET}:200`], 'reserved'], stepLabel(step));
+    }
+  });
+});
+
+Deno.test('Sam on #2059: with every bookkeeping call taking its full bound, the whole Auto path ends inside 45 s and an admitted Claude gets exactly 15 s', async (t) => {
+  const ranked = { data: { override: null, ranking: [INCUMBENT, HYDROGEN], month_used_nano_usd: 0 }, error: null };
+  const readiness = { selected: HYDROGEN, revision: 7 };
+  // The attempt timeouts are recorded in call order, so Claude's is the one at its place among the provider calls.
+  const claudeTimeout = (r: Awaited<ReturnType<typeof fallbackRun>>) =>
+    r.timeouts[r.calls.filter((c) => c.startsWith('gemini:') || c.startsWith('claude:')).findIndex((c) => c.startsWith('claude:'))];
+  for (const [label, first] of [['a selected Gemini that hangs', { hang: true }], ['a selected Gemini whose 503 takes 14 s', { status: 503, ms: 14_000 }]] as const) {
+    await t.step(`${label}, then a hanging Claude and a hanging other Gemini`, async () => {
+      const r = await fallbackRun({ readiness, gemini: [first, { hang: true }], claude: [{ hang: true }], state: ranked, rpcMs: SLOW_RPCS });
+      assertEquals(r.status, 502);
+      assertEquals(r.calls.slice(0, 4), [`gemini:${HYDROGEN}:${stepLabel(first)}`, 'reserve', `claude:${SONNET}:hang`, 'settle']);
+      assertEquals(claudeTimeout(r), 15_000, 'Claude, once admitted, gets exactly its 15 s');
+      assertEquals(r.elapsed <= PROVIDER_BUDGET_MS, true, `the whole Auto path, bookkeeping included, ends by 45 s (took ${r.elapsed} ms)`);
+    });
+  }
+  await t.step('a live override: Claude hangs, its settlement and the clear follow, then the selected Gemini hangs', async () => {
+    const state = { data: { ranking: [INCUMBENT, HYDROGEN], month_used_nano_usd: 0, override: { id: OVERRIDE_ID, provider: 'anthropic_claude', model: SONNET,
+      preferred_model: HYDROGEN, expires_at: new Date(Date.now() + 540_000).toISOString() } }, error: null };
+    const r = await fallbackRun({ readiness, state, claude: [{ hang: true }], gemini: [{ hang: true }, { hang: true }], rpcMs: SLOW_RPCS });
+    assertEquals(r.status, 502);
+    assertEquals(r.calls.slice(0, 5), ['reserve', `claude:${SONNET}:hang`, 'settle', 'clear:override', `gemini:${HYDROGEN}:hang`]);
+    assertEquals(claudeTimeout(r), 15_000);
+    assertEquals(r.elapsed <= PROVIDER_BUDGET_MS, true, `ends by 45 s (took ${r.elapsed} ms)`);
+  });
+  await t.step('control: Claude answers after a move and its settlement, the re-check request and the new override still all happen', async () => {
+    const r = await fallbackRun({ readiness, gemini: [{ status: 503 }], claude: [{ status: 200, ms: 14_000 }], state: ranked, rpcMs: SLOW_RPCS });
+    assertEquals(r.status, 200);
+    assertEquals(r.calls, [`gemini:${HYDROGEN}:503`, 'reserve', `claude:${SONNET}:200`, 'settle', 'set:override']);
+    assertEquals([claudeTimeout(r), r.d.fallback_override, r.selectionLog.length], [15_000, 'set', 1]);
+    assertEquals(r.elapsed <= PROVIDER_BUDGET_MS, true, `ends by 45 s (took ${r.elapsed} ms)`);
+  });
+  await t.step('a reservation that answers late: the full 15 s is checked again AFTER it, nothing is sent with less, and the reservation is released', async () => {
+    const r = await fallbackRun({ gemini: [{ hang: true }], state: ranked, rpcMs: { reserve_coaching_fallback_spend_v1: 25_000 } });
+    assertEquals(r.anthropicBodies.length, 0, 'Claude is never sent with less than its 15 s');
+    assertEquals(r.calls, [`gemini:${INCUMBENT}:hang`, 'reserve', 'settle']);
+    const [reserve] = r.rpc('reserve_coaching_fallback_spend_v1');
+    const [release] = r.rpc('settle_coaching_fallback_spend_v1');
+    // Never sent, so it cost nothing: settled at zero, which frees the reservation's room under the cap at once.
+    assertEquals([release.p_attempt_id, release.p_cause, release.p_input_tokens, release.p_output_tokens, release.p_settled_nano_usd],
+      [reserve.p_attempt_id, 'not_sent', 0, 0, 0]);
+    assertEquals([r.status, r.d.fallback_claude, r.d.fallback_path], [502, 'no_time', 'selected_gemini']);
+    assertEquals(r.elapsed <= PROVIDER_BUDGET_MS, true, `ends by 45 s (took ${r.elapsed} ms)`);
+  });
+});
+
+// Sam on #2059 (second review; Elon agrees): the database calls the user waits for in Auto — the consent read before each provider
+// call and before the save, the entitlement re-check, an authorized run's review evidence, the save, and the admission's settlement
+// after it — each take their full bound here, or stall far past it. Every case times the ACTUAL response on the injected clock.
+// The time each may take in full: consent read 1 s, entitlement re-check 1 s, evidence 1.5 s, save 1.5 s, settlement 1 s.
+const FULL_DB_BOUNDS = Object.freeze({ consent: 1_000, entitlement: 1_000, evidence: 1_500, persist: 1_500, settle: 1_000 });
+const STALL_MS = 60_000;
+
+Deno.test('Sam on #2059 (second review): a stalled consent read, entitlement re-check, evidence write, save or settlement is cut inside 45 s and fails closed; a lost save reply keeps its unknown-commit settlement', async (t) => {
+  const ranked = { data: { override: null, ranking: [INCUMBENT, HYDROGEN], month_used_nano_usd: 0 }, error: null };
+  const EVIDENCE_RUN = { canary: true, rwt_evidence_run: '46282594793-1' };
+  const by45 = (r: Awaited<ReturnType<typeof fallbackRun>>) =>
+    assertEquals(r.elapsed <= PROVIDER_BUDGET_MS, true, `the response must come by 45 s (it came at ${r.elapsed} ms)`);
+  // Consent reads in order: the admission's (before the 45 s starts), one before each provider call, one before the save.
+  // Entitlement: the admission's check, then the re-check before the save.
+  const consent = (beforeClaude: number, beforeSave: number) => [0, FULL_DB_BOUNDS.consent, beforeClaude, beforeSave];
+  const full = { consent: consent(FULL_DB_BOUNDS.consent, FULL_DB_BOUNDS.consent), entitlement: [0, FULL_DB_BOUNDS.entitlement],
+    evidence: FULL_DB_BOUNDS.evidence, persist: FULL_DB_BOUNDS.persist, settle: FULL_DB_BOUNDS.settle };
+  // The hardest move: the selected Gemini hangs its full 15 s, then Claude answers just inside its own 15 s, with every fallback
+  // call also taking its full bound.
+  const hardMove = (slow: NonNullable<MockOptions['slow']>, meta?: Record<string, unknown>) => fallbackRun({
+    gemini: [{ hang: true }], claude: [{ status: 200, ms: 14_999 }], state: ranked, rpcMs: SLOW_RPCS, slow, ...(meta ? { meta } : {}) });
+
+  await t.step('control: every call takes its full bound, and the Claude answer is still saved and returned inside 45 s', async () => {
+    const r = await hardMove(full, EVIDENCE_RUN);
+    by45(r);
+    assertEquals([r.status, r.saved?.p_model, r.body.suggestions.what_worked, r.evidence], [200, SONNET, suggestionB.what_worked, ['purge', 'insert']]);
+    assertEquals(r.calls, [`gemini:${INCUMBENT}:hang`, 'reserve', `claude:${SONNET}:200`, 'settle', 'set:override']);
+  });
+  await t.step('a consent read that stalls before the move to Claude: refused as unverifiable, nothing sent to Anthropic', async () => {
+    const r = await hardMove({ ...full, consent: consent(STALL_MS, FULL_DB_BOUNDS.consent) });
+    by45(r);
+    assertEquals([r.status, r.body.code, r.anthropicBodies.length, r.rpc('reserve_coaching_fallback_spend_v1').length, r.mock.state.updated],
+      [503, 'consent_unavailable', 0, 0, null]);
+    // The hang left the provider's outcome unknown: the admission is retired as unknown, never settled as refused.
+    assertEquals([r.mock.state.localRetirementArgs, r.mock.state.settlementArgs], [r.mock.state.admissionArgs, null]);
+  });
+  await t.step('a consent read that stalls before the save: refused as unverifiable, nothing saved or returned', async () => {
+    const r = await hardMove({ ...full, consent: consent(FULL_DB_BOUNDS.consent, STALL_MS) });
+    by45(r);
+    assertEquals([r.status, r.body.code, r.body.suggestions, r.mock.state.authorityRpcCount, r.mock.state.updated],
+      [503, 'consent_unavailable', undefined, 0, null]);
+    assertEquals([r.mock.state.localRetirementArgs, r.mock.state.settlementArgs], [r.mock.state.admissionArgs, null]);
+  });
+  await t.step('an entitlement re-check that stalls before the save: refused, nothing saved; Claude\'s spend is still settled', async () => {
+    const r = await hardMove({ ...full, entitlement: [0, STALL_MS] });
+    by45(r);
+    // The re-check was made (admission, then before the save) and refused: the save was never sent. On the wire a refused
+    // re-check in the save phase is today's closed `persist_failed` 503 (the display string is catalog-owned).
+    assertEquals([r.status, r.body.code, r.body.suggestions, r.mock.state.entitlementChecks, r.mock.state.authorityRpcCount, r.mock.state.updated],
+      [503, 'persist_failed', undefined, 2, 0, null]);
+    assertEquals(r.rpc('settle_coaching_fallback_spend_v1')[0].p_cause, 'answered');
+  });
+  await t.step('an authorized run\'s evidence write that stalls never changes the answer, and never holds it past 45 s', async () => {
+    const r = await hardMove({ ...full, evidence: STALL_MS }, EVIDENCE_RUN);
+    by45(r);
+    assertEquals([r.status, r.saved?.p_model, r.body.suggestions.what_worked, r.evidence[0]], [200, SONNET, suggestionB.what_worked, 'purge']);
+  });
+  // A request whose provider outcome is settled (a 503, then Claude's answer), so only the save itself can make it unknown.
+  const lostSave = (settle: number) => fallbackRun({ gemini: [{ status: 503, ms: 14_000 }], claude: [{ status: 200, ms: 14_999 }],
+    state: ranked, rpcMs: SLOW_RPCS, slow: { ...full, persist: STALL_MS, persistLands: true, settle } });
+  await t.step('a save whose write lands but whose reply never comes: 503 inside 45 s, and the outcome stays unknown', async () => {
+    const r = await lostSave(FULL_DB_BOUNDS.settle);
+    by45(r);
+    assertEquals([r.status, r.body.code, r.body.suggestions], [503, 'persist_failed', undefined]);
+    // The write reached the database, so the admission is retired as UNKNOWN (which keeps a committed result and blocks a late
+    // write), never settled as refused.
+    assertEquals([r.mock.state.updated !== null, r.mock.state.localRetirementArgs, r.mock.state.settlementArgs],
+      [true, r.mock.state.admissionArgs, null]);
+  });
+  await t.step('the same lost save with a settlement that stalls too: the retirement is still sent, and the answer still comes by 45 s', async () => {
+    const r = await lostSave(STALL_MS);
+    by45(r);
+    assertEquals([r.status, r.body.code, r.mock.state.localRetirementArgs, r.mock.state.settlementArgs],
+      [503, 'persist_failed', r.mock.state.admissionArgs, null]);
+  });
+  // A third hop that starts late (the selected Gemini's 503 took 5 s, then Claude hung its full 15 s).
+  const lateThirdHop = (otherGeminiMs: number) => fallbackRun({ readiness: { selected: HYDROGEN, revision: 7 },
+    gemini: [{ status: 503, ms: 5_000 }, { status: 200, ms: otherGeminiMs }], claude: [{ hang: true }], state: ranked, rpcMs: SLOW_RPCS, slow: full });
+  await t.step('a late third hop whose answer could not be saved in time is cut where the save still fits', async () => {
+    const r = await lateThirdHop(14_000);
+    by45(r);
+    assertEquals([r.status, r.d.fallback_path, r.mock.state.updated], [502, 'selected_gemini>claude>other_gemini', null]);
+  });
+  await t.step('control: the same late third hop answering inside that window is saved as that Gemini, inside 45 s', async () => {
+    const r = await lateThirdHop(9_000);
+    by45(r);
+    assertEquals([r.status, r.saved?.p_model, r.d.fallback_path], [200, INCUMBENT, 'selected_gemini>claude>other_gemini']);
+  });
+  await t.step('a third hop that can no longer fit its 10 s plus the after-answer window is never sent: the request stops over budget', async () => {
+    // One second later than the late third hop above: under 16 s is left when the other Gemini's turn comes.
+    const r = await fallbackRun({ readiness: { selected: HYDROGEN, revision: 7 },
+      gemini: [{ status: 503, ms: 6_000 }, { status: 200, ms: 1_000 }], claude: [{ hang: true }], state: ranked, rpcMs: SLOW_RPCS, slow: full });
+    by45(r);
+    assertEquals([r.status, r.calls.filter((c) => c.startsWith('gemini:')), r.d.fallback_path, r.d.stopped_over_budget, r.mock.state.updated],
+      [502, [`gemini:${HYDROGEN}:503`], 'selected_gemini>claude', true, null]);
+  });
+});
+
+Deno.test('PO 2026-12-04 fallback: a 400 or a safety block is answered, never moved (control: a 503 moves)', async () => {
+  const bad = await fallbackRun({ gemini: [{ status: 400 }] });
+  assertEquals([bad.status, bad.calls], [502, [`gemini:${INCUMBENT}:400`]]);
+  const blocked = await fallbackRun({ gemini: [{ status: 200, body: { modelVersion: INCUMBENT, candidates: [{ finishReason: 'SAFETY' }],
+    promptFeedback: { blockReason: 'SAFETY' } } }] });
+  assertEquals([blocked.status, blocked.calls], [502, [`gemini:${INCUMBENT}:200`]]);
+  for (const r of [bad, blocked]) assertEquals([r.anthropicBodies.length, r.rpc('reserve_coaching_fallback_spend_v1').length], [0, 0]);
+  const control = await fallbackRun({ gemini: [{ status: 503 }] });
+  assertEquals(control.calls.slice(0, 3), [`gemini:${INCUMBENT}:503`, 'reserve', `claude:${SONNET}:200`]);
+});
+
+Deno.test('PO 2026-12-04 fallback: a FIXED pair and a PIN never move and never read the fallback state (control: Auto moves)', async (t) => {
+  await t.step('Fixed: three 503s stay on the fixed model with today\'s retries; no Claude, no cap, no override read', async () => {
+    const fixed = await fallbackRun({ servingDefault: ADOPTED_DEFAULT, gemini: [{ status: 503 }],
+      state: { data: { ranking: [], month_used_nano_usd: 0, override: { id: OVERRIDE_ID, provider: 'anthropic_claude', model: SONNET, preferred_model: INCUMBENT,
+        expires_at: new Date(Date.now() + 300_000).toISOString() } }, error: null } });
+    assertEquals([fixed.status, fixed.calls], [502, [1, 2, 3].map(() => `gemini:${ADOPTED_MODEL}:503`)]);
+    assertEquals([fixed.rpcs.length, fixed.anthropicBodies.length, 'fallback_mode' in fixed.d], [0, 0, false]);
+    const auto = await fallbackRun({ gemini: [{ status: 503 }] });
+    assertEquals(auto.calls.slice(0, 3), [`gemini:${INCUMBENT}:503`, 'reserve', `claude:${SONNET}:200`]);
+  });
+  await t.step('pin: a pinned Claude 529 retries on Claude only (grant ledger), never reaches Gemini, never reads the override', async () => {
+    const GRANT = '7a1c2e3d-4b5f-4a6b-8c7d-9e0f1a2b3c4d';
+    const meta = { canary: true, rwt_evidence_run: '46282594793-1', rwt_claude_grant: GRANT, rwt_claude_journey: 'J3.b' };
+    const sonnetOverride = { data: { ranking: [HYDROGEN], month_used_nano_usd: 0, override: { id: OVERRIDE_ID, provider: 'anthropic_claude', model: SONNET,
+      preferred_model: INCUMBENT, expires_at: new Date(Date.now() + 300_000).toISOString() } }, error: null };
+    const pinned = await fallbackRun({ meta, pin: { data: { provider: 'anthropic_claude', model: 'claude-haiku-5-5' }, error: null },
+      claude: [{ status: 529 }], state: sonnetOverride });
+    assertEquals(pinned.status, 502);
+    assertEquals(pinned.calls, [1, 2, 3].flatMap(() => ['grant_reserve', 'claude:claude-haiku-5-5:529', 'grant_settle']));
+    assertEquals([pinned.rpc('read_coaching_fallback_state_v1').length, pinned.rpc('reserve_coaching_fallback_spend_v1').length, 'fallback_mode' in pinned.d],
+      [0, 0, false]);
+    // Control: the same authorized owner with NO pin row is ordinary Auto traffic: it reads the override and starts on Claude.
+    const unpinned = await fallbackRun({ meta, pin: { data: null, error: null }, state: sonnetOverride });
+    assertEquals(unpinned.calls, ['reserve', `claude:${SONNET}:200`, 'settle']);
+  });
+});
+
+Deno.test('PO 2026-12-04 fallback: with the kill switch OFF Auto is today\'s handler (no reads, writes or fields); ON, the same failure moves', async () => {
+  for (const [label, fallback] of [['off', FALLBACK_OFF], ['plan unresolvable', { enabled: () => true, plan: () => null }]] as const) {
+    const off = await fallbackRun({ gemini: [{ status: 503 }], fallback });
+    assertEquals(off.calls, [1, 2, 3].map(() => `gemini:${INCUMBENT}:503`), label);
+    assertEquals([off.status, off.rpcs.length, off.anthropicBodies.length, Object.keys(off.d).some((k) => k.startsWith('fallback_'))],
+      [502, 0, 0, false], label);
+  }
+  const on = await fallbackRun({ gemini: [{ status: 503 }] });
+  assertEquals([on.status, on.calls[2], on.d.fallback_mode], [200, `claude:${SONNET}:200`, 'auto']);
+});
+
+// ── J3.a (rehearsal run 47442123302, Dec 4): FOCUS COACHING 502 invalid_shape AFTER A GEMINI 200 / STOP ────────────────────────
+// What production recorded (content-free diagnostic, 22:56:30Z): Auto, readiness-selected gemini-4-hydrogen, Focus Points,
+// provider 200, finishReason STOP, 79 output tokens (a full-size answer: the same model's accepted Focus answers were 71–81), one
+// attempt, then 502 invalid_shape. The Edge read only `candidates[0].content.parts[0].text`. Google's own SDK reads the answer as
+// every text part of the first candidate joined in order, thought parts skipped (@google/genai GenerateContentResponse.text), and
+// our own Claude adapter already joins its text blocks. So a valid answer the model sent in more than one part, or after a thought
+// part, was refused here as the wrong shape. Each case replays that exact request; the shape rules themselves do not change.
+const J3A_USAGE = { promptTokenCount: 1159, candidatesTokenCount: 79, thoughtsTokenCount: 341, totalTokenCount: 1579 };
+const j3aAnswer = (parts: unknown[]) => ({ status: 200, body: { modelVersion: HYDROGEN, usageMetadata: J3A_USAGE,
+  candidates: [{ finishReason: 'STOP', content: { role: 'model', parts } }] } });
+const PAIR_JSON = JSON.stringify(suggestionA);
+const CUT = PAIR_JSON.indexOf('Move the');
+
+Deno.test('J3.a: a valid Focus answer Gemini sends in more than one part is the answer, not a 502 (no Claude call, fallback unchanged)', async (t) => {
+  const accepted: Array<[string, unknown[]]> = [
+    ['the JSON split across two text parts', [{ text: PAIR_JSON.slice(0, CUT) }, { text: PAIR_JSON.slice(CUT) }]],
+    ['a thought-summary part before the answer', [{ text: 'Thinking about pacing between the four points.', thought: true }, { text: PAIR_JSON }]],
+    ['the answer, then a signature-only part (passes before and after the fix)', [{ text: PAIR_JSON }, { text: '', thoughtSignature: 'c2ln' }]],
+  ];
+  for (const [label, parts] of accepted) {
+    await t.step(label, async () => {
+      const r = await fallbackRun({ readiness: { selected: HYDROGEN, revision: 7 }, product: 'focus_points', gemini: [j3aAnswer(parts)] });
+      assertEquals([r.status, r.body.reason ?? null], [200, null], label);
+      assertEquals(r.body.suggestions, focusSuggestionA, 'exactly the pair the model sent, labelled as Focus coaching');
+      assertEquals(r.calls, [`gemini:${HYDROGEN}:200`], 'one Gemini call; nothing reserved, no Claude');
+      assertEquals([r.anthropicBodies.length, r.saved?.p_provider, r.saved?.p_model], [0, 'google_gemini', HYDROGEN]);
+      assertEquals(JSON.stringify(r.body).includes('Thinking about pacing'), false, 'a thought part never reaches the user');
+    });
+  }
+  // The joined text meets every existing shape rule unchanged: each of these stays a 502 invalid_shape, still with no Claude call.
+  const refused: Array<[string, unknown[], string]> = [
+    ['prose in one part, the JSON in the next', [{ text: 'Here is your coaching:\n' }, { text: PAIR_JSON }], 'invalid_shape'],
+    ['fenced JSON across parts', [{ text: '```json\n' + PAIR_JSON.slice(0, CUT) }, { text: PAIR_JSON.slice(CUT) + '\n```' }], 'invalid_shape'],
+    ['an extra key in the second part', [{ text: PAIR_JSON.slice(0, -1) }, { text: ',"extra":true}' }], 'invalid_shape'],
+    ['a pair that exists only as thought text', [{ text: PAIR_JSON, thought: true }], 'missing_text'],
+  ];
+  for (const [label, parts, reason] of refused) {
+    await t.step(`still refused: ${label}`, async () => {
+      const r = await fallbackRun({ readiness: { selected: HYDROGEN, revision: 7 }, product: 'focus_points', gemini: [j3aAnswer(parts)] });
+      assertEquals([r.status, r.body.reason, r.calls], [502, reason, [`gemini:${HYDROGEN}:200`]], label);
+      assertEquals([r.anthropicBodies.length, r.saved], [0, null], 'a shape failure never reaches Claude and saves nothing');
+    });
+  }
 });
