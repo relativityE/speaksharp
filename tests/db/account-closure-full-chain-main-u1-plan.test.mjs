@@ -163,7 +163,9 @@ const TERMINAL_EMAIL_MINIMIZATION=Object.freeze({name:'20261129233000_account_cl
   version:'20261129233000',sha256:'cf795d22b37683b089d58a78269aab532d9d534fb2775d079ed6e4934e87c2dd'});
 // #1900 / J1.e take crosses trial expiry: save/admission behavior, withheld by every profile but main-take-crosses-expiry-138.
 const TAKE_CROSSES_EXPIRY=Object.freeze({name:'20261205030000_take_crosses_trial_expiry_1900.sql',version:'20261205030000',sha256:'33d633d56cf1372dea7b0626ecfd5872e656c84994f22bcaffcc5b54e286b75a'});
-const physical=repositoryPhysical.filter(row=>![WITHHELD.name,START_ABANDONMENT.name,REFUND.name,FEEDBACK_FENCE.name,PAYMENT_WALL.name,PRACTICE_PRIVACY.name,REPEAT_TIP.name,SAVE_JOURNAL_CLEANUP.name,COACHING_READINESS.name,COACHING_CHECKS.name,FOCUS_PARTIAL.name,COMPLETION_QUALIFICATION.name,REVIEW_EVIDENCE.name,CLAUDE_PROVIDER.name,TERMINAL_EMAIL_MINIMIZATION.name,COACHING_FALLBACK.name,TAKE_CROSSES_EXPIRY.name].includes(row.name));
+// #2079 at-cap save keeps the take lease: withheld by every profile but main-at-cap-lease-139.
+const AT_CAP_LEASE=Object.freeze({name:'20261205160000_at_cap_save_keeps_take_lease_2079.sql',version:'20261205160000',sha256:'0dfb17983d08c0589e3149145d271abd1dd2367032f42352553f8705973b9625'});
+const physical=repositoryPhysical.filter(row=>![WITHHELD.name,START_ABANDONMENT.name,REFUND.name,FEEDBACK_FENCE.name,PAYMENT_WALL.name,PRACTICE_PRIVACY.name,REPEAT_TIP.name,SAVE_JOURNAL_CLEANUP.name,COACHING_READINESS.name,COACHING_CHECKS.name,FOCUS_PARTIAL.name,COMPLETION_QUALIFICATION.name,REVIEW_EVIDENCE.name,CLAUDE_PROVIDER.name,TERMINAL_EMAIL_MINIMIZATION.name,COACHING_FALLBACK.name,TAKE_CROSSES_EXPIRY.name,AT_CAP_LEASE.name].includes(row.name));
 const main = physical.filter(row => ![U1.name, ANALYTICS.name, ...ACCOUNT.map(row=>row.name), FENCE.name, RETENTION.name, BILLING.name].includes(row.name));
 const receiving = [...main, U1].sort((a, b) => a.name.localeCompare(b.name, 'en'));
 const analyticsReceiving=[...receiving,ANALYTICS].sort((a,b)=>a.name.localeCompare(b.name,'en'));
@@ -192,8 +194,8 @@ test('reviewed withheld retirement is repository inventory, never historical rep
   // Adding the exact withheld pin does not let an old profile accept later applied members.
   assert.throws(()=>buildMainU1ReplayPlan(repositoryPhysical,'main-t2-retention-128'),/unreviewed migration/);
   const plan=buildMainU1ReplayPlan(repositoryPhysical,'main-completion-billing-129');
-  assert.equal(plan.migrations,129);assert.equal(plan.repositoryMigrations,146);
-  assert.deepEqual(plan.withheld.map(row=>row.name),[WITHHELD.name,REFUND.name,START_ABANDONMENT.name,FEEDBACK_FENCE.name,PAYMENT_WALL.name,PRACTICE_PRIVACY.name,REPEAT_TIP.name,SAVE_JOURNAL_CLEANUP.name,COACHING_READINESS.name,COACHING_CHECKS.name,FOCUS_PARTIAL.name,COMPLETION_QUALIFICATION.name,REVIEW_EVIDENCE.name,CLAUDE_PROVIDER.name,TERMINAL_EMAIL_MINIMIZATION.name,COACHING_FALLBACK.name,TAKE_CROSSES_EXPIRY.name]);
+  assert.equal(plan.migrations,129);assert.equal(plan.repositoryMigrations,147);
+  assert.deepEqual(plan.withheld.map(row=>row.name),[WITHHELD.name,REFUND.name,START_ABANDONMENT.name,FEEDBACK_FENCE.name,PAYMENT_WALL.name,PRACTICE_PRIVACY.name,REPEAT_TIP.name,SAVE_JOURNAL_CLEANUP.name,COACHING_READINESS.name,COACHING_CHECKS.name,FOCUS_PARTIAL.name,COMPLETION_QUALIFICATION.name,REVIEW_EVIDENCE.name,CLAUDE_PROVIDER.name,TERMINAL_EMAIL_MINIMIZATION.name,COACHING_FALLBACK.name,TAKE_CROSSES_EXPIRY.name,AT_CAP_LEASE.name]);
 });
 // Repository registration is NOT an installed-schema or release attestation.
 test('the feedback fence is pinned and excluded from every profile before main-feedback-fence-131',()=>{
@@ -280,8 +282,8 @@ test('the refund follow-up migration is pinned inventory that no profile replays
     assert.throws(()=>buildMainU1ReplayPlan([...rows,{...REFUND,sha256:'0'.repeat(64)}],profile),/withheld migration digest changed/);
   }
   const plan=buildMainU1ReplayPlan(repositoryPhysical,'main-coaching-retirement-129');
-  assert.equal(plan.migrations,129);assert.equal(plan.repositoryMigrations,146);
-  assert.deepEqual(plan.withheld.map(row=>row.name),[BILLING.name,REFUND.name,START_ABANDONMENT.name,FEEDBACK_FENCE.name,PAYMENT_WALL.name,PRACTICE_PRIVACY.name,REPEAT_TIP.name,SAVE_JOURNAL_CLEANUP.name,COACHING_READINESS.name,COACHING_CHECKS.name,FOCUS_PARTIAL.name,COMPLETION_QUALIFICATION.name,REVIEW_EVIDENCE.name,CLAUDE_PROVIDER.name,TERMINAL_EMAIL_MINIMIZATION.name,COACHING_FALLBACK.name,TAKE_CROSSES_EXPIRY.name]);
+  assert.equal(plan.migrations,129);assert.equal(plan.repositoryMigrations,147);
+  assert.deepEqual(plan.withheld.map(row=>row.name),[BILLING.name,REFUND.name,START_ABANDONMENT.name,FEEDBACK_FENCE.name,PAYMENT_WALL.name,PRACTICE_PRIVACY.name,REPEAT_TIP.name,SAVE_JOURNAL_CLEANUP.name,COACHING_READINESS.name,COACHING_CHECKS.name,FOCUS_PARTIAL.name,COMPLETION_QUALIFICATION.name,REVIEW_EVIDENCE.name,CLAUDE_PROVIDER.name,TERMINAL_EMAIL_MINIMIZATION.name,COACHING_FALLBACK.name,TAKE_CROSSES_EXPIRY.name,AT_CAP_LEASE.name]);
 });
 test('the deleted-account save-journal cleanup is digest-pinned inventory that no profile replays',()=>{
   const observed=repositoryPhysical.find(row=>row.name===SAVE_JOURNAL_CLEANUP.name);
@@ -472,7 +474,7 @@ test('retention128 is staged after the fence with catalog and non-activation evi
     'retention_content_free_compatible()', 'retention-catalog.json', 'retention catalog/ACL',
     'completion must remain disabled after retention', 'CONTENT-FREE RETENTION FULL-CHAIN CATALOG PASSED'])
     assert.ok(tail.includes(token),token);
-  assert.ok(driver.includes('MAIN_T2_FENCE_MIGRATION.name,MAIN_T2_RETENTION_MIGRATION.name,MAIN_COMPLETION_BILLING_MIGRATION.name,RETIREMENT_MIGRATION.name,START_ABANDONMENT_MIGRATION.name,FEEDBACK_FENCE_MIGRATION.name,PAYMENT_WALL_MIGRATION.name,PRACTICE_PRIVACY_MIGRATION.name,REPEAT_TIP_MIGRATION.name,SAVE_JOURNAL_CLEANUP_MIGRATION.name,TAKE_CROSSES_EXPIRY_MIGRATION.name].includes(name)'));
+  assert.ok(driver.includes('MAIN_T2_FENCE_MIGRATION.name,MAIN_T2_RETENTION_MIGRATION.name,MAIN_COMPLETION_BILLING_MIGRATION.name,RETIREMENT_MIGRATION.name,START_ABANDONMENT_MIGRATION.name,FEEDBACK_FENCE_MIGRATION.name,PAYMENT_WALL_MIGRATION.name,PRACTICE_PRIVACY_MIGRATION.name,REPEAT_TIP_MIGRATION.name,SAVE_JOURNAL_CLEANUP_MIGRATION.name,TAKE_CROSSES_EXPIRY_MIGRATION.name,AT_CAP_LEASE_MIGRATION.name].includes(name)'));
 });
 test('fence127 runtime applies the fence only after the completion proof and native catalog finish',()=>{
   const driver=read('tests/db/account-closure-full-chain.mjs');
@@ -591,7 +593,7 @@ for (const { path, sha256 } of unchangedProofs) test('original proof/helper unch
 test('U1 is excluded from initial staging and all four final proof layers remain explicit', () => {
   const driver = read('tests/db/account-closure-full-chain.mjs');
   const replay = driver.indexOf("if (args.profile !== 'main-120')");
-  assert.ok(driver.includes('![candidate,recovery,MAIN_U1_MIGRATION.name,MAIN_ANALYTICS_MIGRATION.name,...MAIN_T2_ACCOUNT_MIGRATIONS.map(row=>row.name),MAIN_T2_FENCE_MIGRATION.name,MAIN_T2_RETENTION_MIGRATION.name,MAIN_COMPLETION_BILLING_MIGRATION.name,RETIREMENT_MIGRATION.name,START_ABANDONMENT_MIGRATION.name,FEEDBACK_FENCE_MIGRATION.name,PAYMENT_WALL_MIGRATION.name,PRACTICE_PRIVACY_MIGRATION.name,REPEAT_TIP_MIGRATION.name,SAVE_JOURNAL_CLEANUP_MIGRATION.name,TAKE_CROSSES_EXPIRY_MIGRATION.name].includes(name)'));
+  assert.ok(driver.includes('![candidate,recovery,MAIN_U1_MIGRATION.name,MAIN_ANALYTICS_MIGRATION.name,...MAIN_T2_ACCOUNT_MIGRATIONS.map(row=>row.name),MAIN_T2_FENCE_MIGRATION.name,MAIN_T2_RETENTION_MIGRATION.name,MAIN_COMPLETION_BILLING_MIGRATION.name,RETIREMENT_MIGRATION.name,START_ABANDONMENT_MIGRATION.name,FEEDBACK_FENCE_MIGRATION.name,PAYMENT_WALL_MIGRATION.name,PRACTICE_PRIVACY_MIGRATION.name,REPEAT_TIP_MIGRATION.name,SAVE_JOURNAL_CLEANUP_MIGRATION.name,TAKE_CROSSES_EXPIRY_MIGRATION.name,AT_CAP_LEASE_MIGRATION.name].includes(name)'));
   const final = driver.slice(replay, driver.indexOf('} catch (error)', replay));
   assert.ok(replay > driver.indexOf("console.log('CHECKOUT REJECTION RECOVERY INVARIANTS PASSED')"));
   for (const token of [
@@ -614,13 +616,16 @@ test('existing workflow collects Node tests and explicitly selects the exact129 
   const collection = workflow.indexOf('run: node --test tests/db/account-closure-full-chain-main-u1-plan.test.mjs');
   assert.ok(collection > workflow.indexOf('actions/setup-node@v6'));
   assert.ok(collection < workflow.indexOf('- name: Install pinned Supabase CLI (bounded, verified)'));
-  assert.ok(workflow.includes('profile: [main-completion-billing-129, main-coaching-retirement-129, main-start-abandonment-130, main-feedback-fence-131, main-payment-wall-132, main-practice-privacy-133, main-repeat-tip-134, main-save-journal-cleanup-135, main-completion-settlement-136, main-completion-qualification-137, main-take-crosses-expiry-138]'));
+  assert.ok(workflow.includes('profile: [main-completion-billing-129, main-coaching-retirement-129, main-start-abandonment-130, main-feedback-fence-131, main-payment-wall-132, main-practice-privacy-133, main-repeat-tip-134, main-save-journal-cleanup-135, main-completion-settlement-136, main-completion-qualification-137, main-take-crosses-expiry-138, main-at-cap-lease-139]'));
   assert.ok(workflow.includes('run: node tests/db/account-closure-full-chain.mjs --profile=${{ matrix.profile }}'));
   // #1900 / J1.e: its native two-session expiry race runs on the exact head, and its pre/post verifier triggers the proof.
   assert.ok(workflow.indexOf('node --test tests/db/coaching-persist-product-access-1900-realpg.test.mjs') > workflow.indexOf('[ "$actual_head" = "$PROOF_HEAD_SHA" ]'));
   for (const file of ['scripts/lib/takeCrossesExpiryMigrationPostflight.mjs', 'scripts/take-crosses-expiry-migration-postflight.mjs',
     'tests/db/coaching-persist-product-access-1900-realpg.test.mjs'])
     assert.ok(workflow.includes("- '" + file + "'"), 'missing #1900 proof trigger: ' + file);
+  // #2079: its pre/post verifier triggers the proof (its native catalog check runs in main-at-cap-lease-139).
+  for (const file of ['scripts/lib/atCapLeaseMigrationPostflight.mjs', 'scripts/at-cap-lease-migration-postflight.mjs'])
+    assert.ok(workflow.includes("- '" + file + "'"), 'missing #2079 proof trigger: ' + file);
   assert.ok(workflow.includes('run: node tests/db/account-closure-full-chain.mjs --cleanup --profile=${{ matrix.profile }}'));
   assert.ok(!workflow.includes('--profile=main-t2-retention-128'),'the billing file makes retention128 refuse the real tree');
   assert.ok(workflow.includes("- 'tests/db/account-completion-billing-full-chain-invariants.sql'"));

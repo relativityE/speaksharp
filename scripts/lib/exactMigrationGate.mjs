@@ -101,6 +101,13 @@ export const TAKE_CROSSES_EXPIRY_MIGRATION = Object.freeze({
     version: '20261205030000', file: '20261205030000_take_crosses_trial_expiry_1900.sql',
     sha256: '33d633d56cf1372dea7b0626ecfd5872e656c84994f22bcaffcc5b54e286b75a', classification: 'staged',
 });
+// #2079 (follows #1900): Stop's at-cap save keeps the take's lease, so the one take admitted in trial still saves after expiry
+// when its first save is the at-cap create. Replaces only create_session_and_update_usage (re-pinning its retention pin).
+// Allowlisted directly after #1900, which it requires: the admission it relies on is #1900's.
+export const AT_CAP_LEASE_MIGRATION = Object.freeze({
+    version: '20261205160000', file: '20261205160000_at_cap_save_keeps_take_lease_2079.sql',
+    sha256: '0dfb17983d08c0589e3149145d271abd1dd2367032f42352553f8705973b9625', classification: 'staged',
+});
 // The independent coaching chain, in production-ledger order: each requires its predecessors, never billing.
 export const COACHING_CHAIN = Object.freeze([COACHING_READINESS_MIGRATION, COACHING_CHECKS_MIGRATION, FOCUS_PARTIAL_MIGRATION,
     REVIEW_EVIDENCE_MIGRATION, CLAUDE_PROVIDER_MIGRATION, COACHING_FALLBACK_MIGRATION]);
@@ -428,6 +435,8 @@ export const EXACT_MIGRATION_ALLOWLIST = Object.freeze([
     COACHING_FALLBACK_MIGRATION,
     // #1900: after the fallback, requiring the coaching chain and none of the privacy entries (see below).
     TAKE_CROSSES_EXPIRY_MIGRATION,
+    // #2079: directly after #1900, requiring it and, like it, the coaching chain and none of the privacy entries.
+    AT_CAP_LEASE_MIGRATION,
     Object.freeze({
         version: '20260812042000',
         file: '20260812042000_trial_activation_stamp_1282.sql',
@@ -516,11 +525,12 @@ export function resolveExactMigrationConfig(env = process.env) {
         const isFallback = target === COACHING_FALLBACK_MIGRATION;
         // #1900 follows the whole coaching chain (required, as Production holds it) and is as independent of billing and of the
         // privacy entries as the fallback is.
-        const afterChain = target === TAKE_CROSSES_EXPIRY_MIGRATION;
+        // #2079 sits directly after #1900 and requires it, on the same terms.
+        const afterChain = target === TAKE_CROSSES_EXPIRY_MIGRATION || target === AT_CAP_LEASE_MIGRATION;
         const independentOfPrivacy = isFallback || afterChain;
         // A target that is neither in the chain nor #1900 (commercial activation, allowlisted after both) requires neither and
         // leaves them as they are, exactly as its exclusions say.
-        const coachingVersions = new Set([...chainVersions, TAKE_CROSSES_EXPIRY_MIGRATION.version]);
+        const coachingVersions = new Set([...chainVersions, TAKE_CROSSES_EXPIRY_MIGRATION.version, AT_CAP_LEASE_MIGRATION.version]);
         // Coaching is additive and independent of completion billing. Leave that migration
         // in its existing ledger state, and do not hide it if it is already applied.
         const independentBilling = { version: RETIREMENT_WITHHELD_BILLING.version, file: RETIREMENT_WITHHELD_BILLING.file, sha256: RETIREMENT_WITHHELD_BILLING.sha256 };
@@ -551,7 +561,7 @@ export function resolveExactMigrationConfig(env = process.env) {
                     ? [ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION, ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION].map(({ version, file }) => ({ version, file }))
                     : []), ABANDONMENT_WITHHELD_REFUND, ...(independentOfPrivacy ? [] : [COMPLETION_QUALIFICATION_WITHHELD])] : []),
                 ...(target.classification === 'commercial-activation'
-                    ? [...COACHING_CHAIN, TAKE_CROSSES_EXPIRY_MIGRATION, ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION, ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION]
+                    ? [...COACHING_CHAIN, TAKE_CROSSES_EXPIRY_MIGRATION, AT_CAP_LEASE_MIGRATION, ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION, ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION]
                         .map(({ version, file }) => ({ version, file })) : []),
             ]),
             allowlisted: true,
@@ -949,6 +959,8 @@ export const TARGET_POSTFLIGHT_GATES = Object.freeze([
     Object.freeze({ id: 'postflight_20261204120000', targetFile: '20261204120000_coaching_fallback' }),
     // #1900: replaced bodies exact against their source, owner-only helpers, unchanged ACLs and the retention pins (read-only).
     Object.freeze({ id: 'postflight_20261205030000', targetFile: '20261205030000_take_crosses_trial_expiry_1900' }),
+    // #2079: create_session_and_update_usage exact against its source, its ACL unchanged and the retention pins (read-only).
+    Object.freeze({ id: 'postflight_20261205160000', targetFile: '20261205160000_at_cap_save_keeps_take_lease_2079' }),
 ]);
 
 /**
