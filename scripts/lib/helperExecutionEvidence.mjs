@@ -238,7 +238,7 @@ export const HELPER_CONTRACTS = Object.freeze([{
   helperFile:'tests/live/helpers/rwtJ1dJourney.ts',testFile:'tests/unit/rwtJ1dJourney.test.ts',
   callables:["j1dRunnerAdmission","historyPreservedVerdict","returnOwnerPreservedVerdict","noRecordingOrSessionWriteVerdict",
     "deepLinkExactReturnVerdict","deepLinkRenderedOwnDetailVerdict","j1dVerdicts","j1dCaseAssertions","classifyJourneyWrite",
-    "loadedReviewSessionId","pollUntil","digestOf"],
+    "loadedReviewSessionId","pollUntil","digestOf","j1dKnownTakes","isOwnerHistoryRead","historyResponseIds"],
 }, {
   helperFile:'tests/live/helpers/rwtSignOutRecorder.ts',testFile:'tests/unit/rwtSignOutRecorder.test.ts',
   callables:["routeOf","signOutUnauthorizedReadVerdict","signOutStaleRequestVerdict","SignOutRecorder#onRequest","SignOutRecorder#onResponse",

@@ -2,9 +2,9 @@
 import { createRequire } from 'node:module';
 import { describe, expect, it } from 'vitest';
 import {
-    deepLinkExactReturnVerdict, deepLinkRenderedOwnDetailVerdict, digestOf, historyPreservedVerdict, J1D_ADMISSION_ENV, J1D_ROWS,
-    J1D_SUITE, j1dCaseAssertions, type J1dObservations, j1dRunnerAdmission, j1dVerdicts, noRecordingOrSessionWriteVerdict,
-    returnOwnerPreservedVerdict,
+    deepLinkExactReturnVerdict, deepLinkRenderedOwnDetailVerdict, digestOf, historyPreservedVerdict, historyResponseIds,
+    isOwnerHistoryRead, J1D_ADMISSION_ENV, J1D_ROWS, J1D_SUITE, j1dCaseAssertions, j1dKnownTakes, type J1dObservations,
+    j1dRunnerAdmission, j1dVerdicts, noRecordingOrSessionWriteVerdict, RECENT_SESSIONS_SHOWN, returnOwnerPreservedVerdict,
 } from '../live/helpers/rwtJ1dJourney';
 import { SIGNOUT_MIN_OBSERVATION_MS, type SignOutObservation } from '../live/helpers/rwtSignOutRecorder';
 
@@ -15,6 +15,9 @@ const plan = createRequire(import.meta.url)('../../tools/cloud-test/nightly/jour
 
 const TAKE_A = digestOf('take-a');
 const TAKE_B = digestOf('take-b');
+// Takes 3 and 4: J1 saves them after the captured pair (lease- and recorder-proven, ids not captured by J1.a).
+const TAKE_C = digestOf('take-c');
+const TAKE_D = digestOf('take-d');
 const OWNER = digestOf('owner-1');
 const OTHER = digestOf('owner-2');
 const OFF = { recording: false, liveTracks: 0 };
@@ -28,9 +31,11 @@ const recorderPass = (): SignOutObservation => ({
 
 /** A complete, passing J1.d observation. Each failing control below changes exactly one fact. */
 const good = (over: Partial<J1dObservations> = {}): J1dObservations => ({
-    knownTakeDigests: [TAKE_A, TAKE_B],
+    knownTakeDigests: [TAKE_A, TAKE_B, TAKE_C, TAKE_D], knownTakesHold: null,
     ownerBefore: OWNER, ownerAfterReturn: OWNER,
-    listedAfterReturn: [TAKE_B, TAKE_A], reopened: { [TAKE_A]: true, [TAKE_B]: true },
+    // The product's history read, newest first; Recent sessions shows its first two rows.
+    historyResponse: [TAKE_D, TAKE_C, TAKE_B, TAKE_A],
+    listedAfterReturn: [TAKE_D, TAKE_C], reopened: { [TAKE_A]: true, [TAKE_B]: true, [TAKE_C]: true, [TAKE_D]: true },
     micAfterSignOut: OFF,
     signOut: { logoutCompleted: true, sessionAfter: false },
     deepLink: { requested: '/session/abc?tab=review', landed: '/session/abc?tab=review' },
@@ -94,7 +99,8 @@ describe('j1dVerdicts', () => {
     });
     it('holds every row when nothing was observed', () => {
         const none: J1dObservations = {
-            knownTakeDigests: [], ownerBefore: null, ownerAfterReturn: null, listedAfterReturn: null, reopened: null, micAfterSignOut: null,
+            knownTakeDigests: [], knownTakesHold: null, historyResponse: null,
+            ownerBefore: null, ownerAfterReturn: null, listedAfterReturn: null, reopened: null, micAfterSignOut: null,
             signOut: null, deepLink: null, rendered: null, requestedTakeDigest: null, micAtReturnEntry: null, micOnDeepLink: null, writes: null,
             finalSignOut: null, recorder: null,
         };
@@ -104,17 +110,101 @@ describe('j1dVerdicts', () => {
 });
 
 describe('history-preserved', () => {
-    it('fails when a known take is missing after the return', () => {
-        expect(historyPreservedVerdict(good({ listedAfterReturn: [TAKE_B] })).status).toBe('FAIL');
+    // Run 47440480848 (7f5c307d): J1 saved four takes and Recent sessions shows the two most recent (AnalyticsDashboard,
+    // #G4 §5). The captured pair (takes 1-2) is therefore never a visible row; it is still in the owner's history and reopens.
+    it('passes the four-save shape: all four in the owner\'s history, the two most recent shown, all four reopen', () => {
+        const v = historyPreservedVerdict(good());
+        expect(v.status).toBe('PASS');
+        expect(RECENT_SESSIONS_SHOWN).toBe(2);
+        // The captured pair is not among the visible rows, by design.
+        expect(good().listedAfterReturn).not.toContain(TAKE_A);
+        expect(good().listedAfterReturn).not.toContain(TAKE_B);
+    });
+    it('fails when a known take is missing from the owner\'s history response', () => {
+        const v = historyPreservedVerdict(good({ historyResponse: [TAKE_D, TAKE_C, TAKE_B] }));
+        expect(v).toEqual({ status: 'FAIL', detail: "1 known take(s) missing from the owner's history response after the return" });
+    });
+    it('fails when one of the two most recent takes is not shown in Recent sessions', () => {
+        expect(historyPreservedVerdict(good({ listedAfterReturn: [TAKE_D] })).status).toBe('FAIL');
+    });
+    it('the recent rows follow the product\'s own order, not the journey\'s', () => {
+        // If the history read put take 1 first, take 1 must be a visible row.
+        expect(historyPreservedVerdict(good({ historyResponse: [TAKE_A, TAKE_D, TAKE_C, TAKE_B] })).status).toBe('FAIL');
+        expect(historyPreservedVerdict(good({ historyResponse: [TAKE_A, TAKE_D, TAKE_C, TAKE_B], listedAfterReturn: [TAKE_A, TAKE_D] })).status)
+            .toBe('PASS');
     });
     it('fails when a known take does not reopen', () => {
-        expect(historyPreservedVerdict(good({ reopened: { [TAKE_A]: false, [TAKE_B]: true } })).status).toBe('FAIL');
+        expect(historyPreservedVerdict(good({ reopened: { [TAKE_A]: false, [TAKE_B]: true, [TAKE_C]: true, [TAKE_D]: true } })).status).toBe('FAIL');
+        expect(historyPreservedVerdict(good({ reopened: { [TAKE_A]: true, [TAKE_B]: true, [TAKE_C]: false, [TAKE_D]: true } })).status).toBe('FAIL');
     });
     it('holds when not every known take was reopened', () => {
-        expect(historyPreservedVerdict(good({ reopened: { [TAKE_A]: true } })).status).toBe('HOLD');
+        expect(historyPreservedVerdict(good({ reopened: { [TAKE_A]: true, [TAKE_B]: true, [TAKE_C]: true } })).status).toBe('HOLD');
     });
-    it('an arbitrary nonempty list is not proof', () => {
-        expect(historyPreservedVerdict(good({ listedAfterReturn: [digestOf('someone-else')] })).status).toBe('FAIL');
+    it('an arbitrary nonempty history is not proof', () => {
+        expect(historyPreservedVerdict(good({ historyResponse: [digestOf('someone-else')], listedAfterReturn: [digestOf('someone-else')] })).status)
+            .toBe('FAIL');
+    });
+    it.each([
+        ['the history response was not observed', { historyResponse: null }],
+        ['the Recent sessions rows were not observed', { listedAfterReturn: null }],
+        ['the reopen was not observed', { reopened: null }],
+        ['the owner\'s saved takes were not established before sign-out', { knownTakesHold: 'the owner\'s saved takes could not be read before sign-out' }],
+        ['no known take', { knownTakeDigests: [] }],
+    ])('holds when %s', (_name, over) => {
+        expect(historyPreservedVerdict(good(over as Partial<J1dObservations>)).status).toBe('HOLD');
+    });
+});
+
+describe('j1dKnownTakes: the owner\'s saved takes before sign-out', () => {
+    const rows = [
+        { id: 'take-b', status: 'completed' }, { id: 'take-c', status: 'completed' }, { id: 'take-a', status: 'completed' },
+        { id: 'take-d', status: null }, { id: 'take-e', status: 'failed' }, { id: 'take-f', status: 'recording' },
+    ];
+    it('keeps the captured pair first (the deep link\'s take stays take 1), then every other listable saved take', () => {
+        expect(j1dKnownTakes(['take-a', 'take-b'], rows)).toEqual({ takeIds: ['take-a', 'take-b', 'take-c', 'take-d'], hold: null });
+    });
+    it('holds when the owner\'s rows could not be read (never narrows to the captured pair silently)', () => {
+        expect(j1dKnownTakes(['take-a', 'take-b'], null)).toEqual({ takeIds: ['take-a', 'take-b'], hold: "the owner's saved takes could not be read before sign-out" });
+    });
+    it('holds when a captured take is not among the owner\'s saved takes', () => {
+        expect(j1dKnownTakes(['take-a', 'take-x'], rows).hold).toBe("a captured take was not among the owner's saved takes before sign-out");
+    });
+    it('ignores empty captured ids', () => {
+        expect(j1dKnownTakes(['take-a', ''], rows).takeIds).toEqual(['take-a', 'take-b', 'take-c', 'take-d']);
+    });
+});
+
+describe('isOwnerHistoryRead: the product\'s own history read', () => {
+    const ORIGIN = 'https://proj.supabase.co';
+    const url = (q: string) => `${ORIGIN}/rest/v1/sessions?${q}`;
+    const HISTORY = 'select=id%2Ccreated_at&user_id=eq.owner-1&or=%28status.is.null%2Cstatus.eq.completed%29&order=created_at.desc&offset=0&limit=50';
+    it('matches the history list read (getSessionHistory: owner, listable statuses, newest first, ranged)', () => {
+        expect(isOwnerHistoryRead('GET', url(HISTORY), ORIGIN, 'owner-1')).toBe(true);
+    });
+    it.each([
+        ['a write', 'POST', url(HISTORY), 'owner-1'],
+        ['another owner', 'GET', url(HISTORY), 'owner-2'],
+        ['another origin', 'GET', `https://other.supabase.co/rest/v1/sessions?${HISTORY}`, 'owner-1'],
+        ['another table', 'GET', `${ORIGIN}/rest/v1/profiles?${HISTORY}`, 'owner-1'],
+        ['the narrow continuity read (limit 1, no range)', 'GET',
+            url('select=id%2Ccreated_at&user_id=eq.owner-1&or=%28status.is.null%2Cstatus.eq.completed%29&order=created_at.desc&limit=1'), 'owner-1'],
+        ['a single-take detail read', 'GET', url('select=*&id=eq.take-a'), 'owner-1'],
+        ['an unordered read', 'GET', url('select=id&user_id=eq.owner-1&or=%28status.is.null%2Cstatus.eq.completed%29&offset=0&limit=50'), 'owner-1'],
+        ['a read including failed takes', 'GET', url('select=id&user_id=eq.owner-1&order=created_at.desc&offset=0&limit=50'), 'owner-1'],
+        ['not a URL', 'GET', 'not a url', 'owner-1'],
+    ])('does not match %s', (_name, method, u, uid) => {
+        expect(isOwnerHistoryRead(method, u, ORIGIN, uid)).toBe(false);
+    });
+});
+
+describe('historyResponseIds', () => {
+    it('reads ids in the response order', () => {
+        expect(historyResponseIds([{ id: 'd', x: 1 }, { id: 'c' }])).toEqual(['d', 'c']);
+        expect(historyResponseIds([])).toEqual([]);
+    });
+    it.each([['not an array', { id: 'a' }], ['an element without an id', [{ id: 'a' }, {}]], ['an empty id', [{ id: '' }]],
+        ['undefined', undefined]])('is null (not observed) for %s', (_name, body) => {
+        expect(historyResponseIds(body)).toBeNull();
     });
 });
 

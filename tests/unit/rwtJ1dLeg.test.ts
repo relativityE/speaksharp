@@ -4,7 +4,9 @@
  * (every J1.d row HOLD, never PASS or FAIL from absent evidence), never throw, and always remove its context listeners.
  */
 import { describe, expect, it } from 'vitest';
-import { j1dVerdicts, J1D_ROWS } from '../live/helpers/rwtJ1dJourney';
+import { historyPreservedVerdict, j1dVerdicts, J1D_ROWS } from '../live/helpers/rwtJ1dJourney';
+
+const v_history = (obs: Parameters<typeof historyPreservedVerdict>[0]) => historyPreservedVerdict(obs).status;
 import { runJ1dLeg } from '../live/helpers/rwtJ1dLeg';
 
 function silentPage() {
@@ -48,6 +50,10 @@ describe('runJ1dLeg fails closed with no evidence', () => {
         });
         expect(signIns).toBe(0);
         expect(obs.deepLink).toBeNull();
+        // The page has no history read to observe (no waitForResponse at all): history is not observed, never an empty list.
+        expect(obs.historyResponse).toBeNull();
+        expect(obs.listedAfterReturn).toBeNull();
+        expect(v_history(obs)).toBe('HOLD');
         const v = j1dVerdicts(obs);
         for (const row of J1D_ROWS) expect([row, v[row].status]).not.toEqual([row, 'PASS']);
         // An unreadable mic counter is unknown, not zero: the write row cannot PASS on absent evidence.
