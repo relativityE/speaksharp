@@ -165,14 +165,20 @@ export function readRuntimeStateLog(): { token: string | null; states: string[] 
 }
 
 /**
- * Browser-side, one read of the mic card's primary control (MicCard: `mic-download` | `mic-retry` | `mic-start`): whether it is
- * disabled and whether it shows the pending Start ("Starting…", its aria-label). null when the control is not on the page.
- * Pairs with `readRuntimeStateLog` for `phaseAcrossPendingStart` (J7.c :194).
+ * Browser-side, ONE synchronous snapshot for `phaseAcrossPendingStart` (J7.c :194): this attempt's runtime-state log (same
+ * shape and token as `readRuntimeStateLog`) and the mic card's primary control (MicCard: `mic-download` | `mic-retry` |
+ * `mic-start`; disabled, and whether it shows the pending Start, its "Starting…" aria-label), read in the same task so a
+ * timing bug can never pair an old IDLE with a newer control state. `control` is null when the control is not on the page.
+ * Self-contained (page.evaluate serialises only this function).
  */
-export function readMicControl(): { disabled: boolean; starting: boolean } | null {
-    const control = document.querySelector('[data-testid="mic-card"] button[data-testid^="mic-"]');
-    if (!(control instanceof HTMLButtonElement)) return null;
-    return { disabled: control.disabled, starting: control.getAttribute('aria-label') === 'Starting…' };
+export function readPendingStartSnapshot(): { token: string | null; states: string[]; control: { disabled: boolean; starting: boolean } | null } {
+    const w = window as unknown as Record<string, unknown>;
+    const log = w.__rwtRuntimeStateLog__ as { token: string; states: string[]; observer: MutationObserver; record: (r: MutationRecord[]) => void } | undefined;
+    const el = document.querySelector('[data-testid="mic-card"] button[data-testid^="mic-"]');
+    const control = el instanceof HTMLButtonElement ? { disabled: el.disabled, starting: el.getAttribute('aria-label') === 'Starting…' } : null;
+    if (!log) return { token: null, states: [], control };
+    log.record(log.observer.takeRecords());
+    return { token: log.token, states: log.states.slice(), control };
 }
 
 /**

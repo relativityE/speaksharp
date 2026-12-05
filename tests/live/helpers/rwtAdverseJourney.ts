@@ -28,7 +28,7 @@ import { FINALIZE_SETTLE_MS, FinalizationSteps, OwnedCleanup, aliveReceipt, fina
 import { HarnessParityTap, type StartPressBudget } from './rwtHarnessParity';
 import {
     ADVERSE_SUITE, type AdverseVariant, MIC_BLOCKED_COPY, MODEL_ASSETS, MODEL_FAILED_STATES, downloadFailureVerdict, armModelStatusLog, readModelStatusLog, AttemptFaultCounter,
-    armRuntimeStateLog, readMicControl, readRuntimeStateLog, ModelTransferTracker, BetweenFilesHold,
+    armRuntimeStateLog, readPendingStartSnapshot, readRuntimeStateLog, ModelTransferTracker, BetweenFilesHold,
     deniedAfterPress, micDeniedVerdict,
     NO_TAKE_SAVED_ROW, SAME_PAGE_RECOVERY, SAME_PAGE_RECOVERY_REASON, type AccountSessionRead, noTakeSavedAfterDenialVerdict,
 } from './rwtAdverse';
@@ -525,11 +525,12 @@ export async function runVariant(page: Page, browser: Browser, testInfo: TestInf
                 const run = await runBetweenFilesFault({
                     setOffline: (offline) => context.setOffline(offline).then(() => true, () => false),
                     phase: () => attemptPhaseOf(page, pressIndex),
-                    // J7.c :194: one log read plus the mic control, so the same pending Start's transient IDLE is not an exit.
+                    // J7.c :194: one snapshot of the log and the mic control, so the same pending Start's transient IDLE is not an exit.
                     phaseAcrossPendingStart: async () => {
-                        const log = await page.evaluate(readRuntimeStateLog).catch(() => ({ token: null, states: [] as string[] }));
-                        const control = await page.evaluate(readMicControl).catch(() => null);
-                        return phaseAcrossPendingStart({ observed: log.token === runtimeStateToken, states: log.states }, pressIndex, control);
+                        // ONE snapshot: the log and the control from the same browser task, never an old IDLE paired with a newer control.
+                        const snap = await page.evaluate(readPendingStartSnapshot).catch(() => null);
+                        if (!snap) return phaseAcrossPendingStart(null, pressIndex, null);
+                        return phaseAcrossPendingStart({ observed: snap.token === runtimeStateToken, states: snap.states }, pressIndex, snap.control);
                     },
                     files,
                     read: () => readModelBytes(page),

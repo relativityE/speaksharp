@@ -216,9 +216,11 @@ export type PendingStartPhase = AttemptPhase | 'start-unreadable';
  * ENGINE_INITIALIZING states, and a poll landing in it read the attempt as `left-setup` (the last state decides). The product
  * keeps that same Start locked through it: the mic control stays disabled and "Starting…" (the start wait is cleared only when
  * that Start's own invocation ends, on capture, or on STOPPING / FAILED / TERMINATED; never on IDLE). So an IDLE after this
- * attempt's setup is read as still `in-setup` ONLY while the mic control shows that same Start pending. READY and TERMINATED
- * stay immediate exits; an IDLE with the Start settled is a confirmed exit (`left-setup`); an IDLE whose control is unreadable is
- * `start-unreadable` (HOLD, never in-setup). Every other phase is `attemptPhase` unchanged, so a transient IDLE can never make
+ * attempt's setup is read as still `in-setup` ONLY while the mic control shows that same Start pending AND the log since that
+ * setup holds nothing but ENGINE_INITIALIZING / IDLE (the blip, tied to the original Start). READY, TERMINATED (even with a
+ * later IDLE) and any other state there stay confirmed exits. The log and control come from ONE page snapshot
+ * (`readPendingStartSnapshot`). An IDLE with the Start settled is a confirmed exit (`left-setup`); an IDLE whose control is
+ * unreadable is `start-unreadable` (HOLD, never in-setup). Every other phase is `attemptPhase` unchanged, so a transient IDLE can never make
  * the fault exercised: only `setup-failed` does.
  */
 export function phaseAcrossPendingStart(log: RuntimeStateLog | null, fromIndex: number, control: MicControlRead): PendingStartPhase {
@@ -226,6 +228,9 @@ export function phaseAcrossPendingStart(log: RuntimeStateLog | null, fromIndex: 
     if (phase !== 'left-setup' || !log) return phase;
     const states = log.states.slice(fromIndex);
     if (states[states.length - 1] !== 'IDLE' || states.includes('READY')) return phase;
+    // Only the blip itself is tentative: from this attempt's setup on, nothing but ENGINE_INITIALIZING and IDLE. Any other state
+    // (TERMINATED, a new Start's INITIATING, ...) is a confirmed exit that a later IDLE and a "Starting…" control cannot hide.
+    if (!states.slice(states.indexOf(SETUP_RUNTIME_STATE)).every((s) => s === SETUP_RUNTIME_STATE || s === 'IDLE')) return phase;
     if (control === null) return 'start-unreadable';
     return control.disabled && control.starting ? 'in-setup' : 'left-setup';
 }

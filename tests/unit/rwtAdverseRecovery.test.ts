@@ -14,7 +14,7 @@ import {
 } from '../live/helpers/rwtAdverseRecovery';
 import { mapToRuntimeState } from '../../frontend/src/lib/forensicAnchors';
 import { createProgressAggregator } from '../../frontend/src/services/transcription/engines/progressAggregator';
-import { BetweenFilesHold, ModelTransferTracker } from '../live/helpers/rwtAdverse';
+import { BetweenFilesHold, ModelTransferTracker, readPendingStartSnapshot } from '../live/helpers/rwtAdverse';
 import type { SessionRowFacts } from '../live/helpers/rwtSaveRetry';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -917,6 +917,59 @@ describe('J7.c :194 — a transient IDLE inside the same pending Start is not an
         expect((await runBetweenFilesFault(t.io, bound)).outcome)
             .toEqual({ kind: 'not-exercised', reason: 'no model file of this attempt was requested after one had finished, within the bound', restored: true });
         neverOffline(t.calls);
+    });
+
+    it('control: a confirmed exit wins over a later IDLE while the control still looks pending (TERMINATED → IDLE)', () => {
+        expect(phaseAcrossPendingStart(log([E, 'TERMINATED', 'IDLE']), 0, pending)).toBe('left-setup');
+        expect(phaseAcrossPendingStart(log([E, 'IDLE', E, 'TERMINATED', 'IDLE']), 0, pending)).toBe('left-setup');
+        // A new Start (INITIATING after this attempt's setup) is not the original Start's blip either.
+        expect(phaseAcrossPendingStart(log([E, 'IDLE', 'INITIATING', 'IDLE']), 0, pending)).toBe('left-setup');
+        expect(phaseAcrossPendingStart(log([E, 'TERMINATED', 'IDLE']), 0, null)).toBe('left-setup');
+        // Before this attempt's setup the pre-Start states are not the window (the CI sequence still counts as the blip).
+        expect(phaseAcrossPendingStart(log(['IDLE', 'INITIATING', 'INITIATING', 'IDLE', E, E, 'IDLE']), 0, pending)).toBe('in-setup');
+    });
+
+    it('control: TERMINATED → IDLE with the control still "Starting…" ends the run not exercised; the fault is never injected', async () => {
+        const t = scriptedIo({ states: [E, 'TERMINATED', 'IDLE'], files: { held: 'none' }, control: () => pending });
+        const { outcome } = await runBetweenFilesFault(t.io, bound);
+        expect(outcome).toEqual({ kind: 'not-exercised', reason: 'the attempt was left-setup before any next model file was held', restored: true });
+        neverOffline(t.calls);
+        // The same exit arriving while the held file waits at the gate: the gate is not re-read into an injection.
+        let gateReads = 0;
+        const g = scriptedIo({ states: [E, 'TERMINATED', 'IDLE'], files: { held: 'pending' }, control: () => pending });
+        const realRead = g.io.read;
+        g.io.read = async () => { gateReads += 1; return gateReads === 1 ? { ...gateOk, runtimeState: 'IDLE' } : realRead(); };
+        expect((await runBetweenFilesFault(g.io, bound)).outcome.kind).toBe('not-exercised');
+        expect(gateReads).toBe(1);
+        neverOffline(g.calls);
+    });
+
+    it('ONE snapshot: the log and the mic control come from a single browser read, tied to the armed attempt token', () => {
+        const w = window as unknown as Record<string, unknown>;
+        const states = [E, 'IDLE'];
+        let flushed = 0;
+        w.__rwtRuntimeStateLog__ = { token: 'tok-1', states, observer: { takeRecords: () => [] }, record: () => { flushed += 1; } };
+        document.body.innerHTML = '<div data-testid="mic-card"><button data-testid="mic-start" aria-label="Starting…" disabled>Starting…</button></div>';
+        try {
+            const snap = readPendingStartSnapshot();
+            expect(snap).toEqual({ token: 'tok-1', states: [E, 'IDLE'], control: { disabled: true, starting: true } });
+            expect(flushed).toBe(1);
+            states.push(E); // a later transition does not leak into a snapshot already taken
+            expect(snap.states).toEqual([E, 'IDLE']);
+            document.body.innerHTML = '';
+            expect(readPendingStartSnapshot().control).toBeNull();
+            delete w.__rwtRuntimeStateLog__;
+            expect(readPendingStartSnapshot()).toEqual({ token: null, states: [], control: null });
+        } finally { delete w.__rwtRuntimeStateLog__; document.body.innerHTML = ''; }
+        // Both wirings read the pair with exactly one page.evaluate, never a separate log read and control read.
+        for (const file of ['../live/helpers/rwtAdverseJourney.ts', '../e2e/j7c-real-worker-isolated.e2e.spec.ts']) {
+            const src = readFileSync(path.resolve(here, file), 'utf8');
+            const at = src.indexOf('phaseAcrossPendingStart: async () => {');
+            expect(at).toBeGreaterThan(0);
+            const body = src.slice(at, src.indexOf('},', at));
+            expect(body.match(/page\.evaluate\(/g)).toHaveLength(1);
+            expect(body).toContain('page.evaluate(readPendingStartSnapshot)');
+        }
     });
 
     it('a gate read that landed in the blip is read again while the same Start is pending; a READY gate read is final', async () => {
