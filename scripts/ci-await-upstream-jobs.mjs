@@ -1,8 +1,8 @@
 import { realpathSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-// CI critical path: full-evidence starts after `scope` and runs its independent setup and same-job package proof
-// while the test jobs run. Before it downloads or consumes any upstream evidence, this wait requires the SAME upstream
+// full-evidence waits for its upstream jobs through `needs:` (so it holds no runner and has no deadline to miss while
+// they queue), then, before it downloads or consumes any upstream evidence, this check requires the SAME upstream
 // results that `needs:` + "Require Upstream Success" required before:
 //
 //   unit-coverage-merge, edge-tests, build, health-check and every e2e shard: success;
