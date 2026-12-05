@@ -104,7 +104,8 @@ describe('#1900: coaching persistence checks product access inside its own trans
     const f = fixtures(() => db);
     beforeAll(async () => {
         db = await chain(true);
-        expect(consumed).toHaveLength(1);
+        // Setup guard: the candidate migration was applied exactly once (a throw here fails every case below).
+        if (consumed.length !== 1) throw new Error(`candidate migration consumed ${consumed.length} times, expected once`);
     }, 120_000);
     afterAll(async () => {
         await db?.close();
@@ -198,7 +199,8 @@ describe('#1900: the wall-clock rule is load-bearing (a now()-based check would 
         // MUTANT, isolated database only: the same helper evaluated at transaction start instead of the wall clock.
         const def = (await db.query<{ d: string }>(
             "SELECT pg_get_functiondef('public._ss_product_access_at_clock_1900(uuid)'::regprocedure) AS d")).rows[0].d;
-        expect(def.split('clock_timestamp()')).toHaveLength(2);
+        // Setup guard: the helper reads the wall clock exactly once, so the mutant replaces exactly that read.
+        if (def.split('clock_timestamp()').length !== 2) throw new Error('helper does not read clock_timestamp() exactly once');
         await db.exec(def.replace('clock_timestamp()', 'now()'));
     }, 120_000);
     afterAll(async () => { await db?.close(); });

@@ -163,16 +163,20 @@ describe('J1.e: a take that crosses the trial expiry (#1900)', () => {
         expect(await complete(uid, session)).toMatchObject({ success: true });
     });
 
-    it('bounded to the hour before expiry: a lease 59 minutes old admits, one 61 minutes old is refused', async () => {
-        for (const [minutes, admitted] of [[59, true], [61, false]] as const) {
-            const { uid, lease } = await admittedLease(`age-${minutes}`);
-            // Superuser fixture only: the take began this long before the instant (the lease is not client-writable).
-            await db.query(`UPDATE public.active_recording_lease SET started_at=now()-interval '${minutes} minutes' WHERE user_id=$1`, [uid]);
-            await expire(uid);
-            const saved = await create(uid, lease, 42);
-            if (admitted) expect(saved.error ?? null).toBeNull();
-            else expect(saved).toMatchObject({ new_session: null, usage_exceeded: true, error: 'trial_expired' });
-        }
+    // Superuser fixture only: the take began this many minutes before the instant (the lease is not client-writable).
+    const saveAfterLeaseAged = async (minutes: number) => {
+        const { uid, lease } = await admittedLease(`age-${minutes}`);
+        await db.query(`UPDATE public.active_recording_lease SET started_at=now()-interval '${minutes} minutes' WHERE user_id=$1`, [uid]);
+        await expire(uid);
+        return create(uid, lease, 42);
+    };
+
+    it('bounded to the hour before expiry: a lease 59 minutes old admits', async () => {
+        expect((await saveAfterLeaseAged(59)).error ?? null).toBeNull();
+    });
+
+    it('bounded to the hour before expiry: a lease 61 minutes old is refused', async () => {
+        expect(await saveAfterLeaseAged(61)).toMatchObject({ new_session: null, usage_exceeded: true, error: 'trial_expired' });
     });
 
     it('trial expiry only: a paid account that lapses mid-take is refused at heartbeat and at save', async () => {

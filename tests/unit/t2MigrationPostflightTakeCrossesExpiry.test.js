@@ -74,7 +74,8 @@ describe('#1900 on the shipped chain (PGlite)', () => {
     await pg.exec(boot);
     const files = readdirSync(dir).filter(f => /^\d{8,14}_.+\.sql$/.test(f)).sort()
       .filter(f => f.slice(0, 14) < T2_VERSIONS[0] || ledger.includes(f.slice(0, 14)));
-    expect(files.at(-1)).toBe(TAKE_CROSSES_EXPIRY_MIGRATION.file);
+    // Setup guard: the #1900 migration is the last file and is withheld until the case applies it.
+    if (files.at(-1) !== TAKE_CROSSES_EXPIRY_MIGRATION.file) throw new Error(`last migration is ${files.at(-1)}, expected ${TAKE_CROSSES_EXPIRY_MIGRATION.file}`);
     for (const file of files.slice(0, -1)) await pg.exec(readFileSync(join(dir, file), 'utf8'));
     await pg.exec(`CREATE SCHEMA IF NOT EXISTS supabase_migrations;
       CREATE TABLE IF NOT EXISTS supabase_migrations.schema_migrations(version text PRIMARY KEY);
@@ -135,17 +136,20 @@ describe('#1900 on the shipped chain (PGlite)', () => {
       'REVOKE EXECUTE ON FUNCTION public.update_user_usage(integer) FROM service_role', /another overload changed/],
   };
   const postflightOnly = ['update_user_usage newly granted to anon', 'the legacy update_user_usage(integer) overload changed'];
-  for (const [name, build] of Object.entries(mutations)) {
-    it(`refused by the postflight and the T2 row: ${name}`, async () => {
-      const [mutate, undo, reason] = await build();
-      await pg.exec(mutate);
-      try {
-        await expect(snapshot().then(s => assertTakeCrossesExpirySnapshot(after, s, before))).rejects.toThrow(reason);
-        if (!postflightOnly.includes(name)) {
-          await expect(t2().then(rows => assertT2ReleaseSnapshot(release, rows))).rejects.toThrow(/T2 /);
-        }
-      } finally { await pg.exec(undo); }
-      expect(assertTakeCrossesExpirySnapshot(after, await snapshot(), before).target).toBe('exact');
-    });
+  const refusedBy = async (name, refuse) => {
+    const [mutate, undo, reason] = await mutations[name]();
+    await pg.exec(mutate);
+    try { await refuse(reason); } finally { await pg.exec(undo); }
+    expect(assertTakeCrossesExpirySnapshot(after, await snapshot(), before).target).toBe('exact');
+  };
+  const postflight = () => snapshot().then(s => assertTakeCrossesExpirySnapshot(after, s, before));
+  for (const name of Object.keys(mutations).filter(name => !postflightOnly.includes(name))) {
+    it(`refused by the postflight and the T2 row: ${name}`, () => refusedBy(name, async reason => {
+      await expect(postflight()).rejects.toThrow(reason);
+      await expect(t2().then(rows => assertT2ReleaseSnapshot(release, rows))).rejects.toThrow(/T2 /);
+    }));
+  }
+  for (const name of postflightOnly) {
+    it(`refused by the postflight: ${name}`, () => refusedBy(name, reason => expect(postflight()).rejects.toThrow(reason)));
   }
 });
