@@ -6,7 +6,8 @@ import { readFileSync } from 'node:fs';
 import yaml from 'js-yaml';
 import { describe, it, expect } from 'vitest';
 import {
-  UPSTREAM_POLICY, E2E_SHARDS, UNIT_SHARDS, evaluateUpstream, readAttemptJobs, awaitUpstream,
+  UPSTREAM_POLICY, E2E_SHARDS, UNIT_SHARDS, upstreamPolicy, evaluateUpstream as evaluateWith, readAttemptJobs, awaitUpstream,
+  readSuiteJobs, proveSuiteRead, FALLBACK_MIN_PAUSE_MS,
 } from '../../scripts/ci-await-upstream-jobs.mjs';
 
 const workflow = yaml.load(readFileSync('.github/workflows/ci.yml', 'utf8'));
@@ -92,6 +93,11 @@ const fixture = {"_source":"GitHub Actions attempts/{attempt}/jobs listings for 
   ]}
 ]};
 const [green, failedAttempt, rerunAttempt] = fixture.runs;
+// The recorded runs predate the 8-shard unit matrix: they replay against the policy their own matrix had (4 unit and
+// 4 e2e shards), built by the same function as production. The production policy itself is held to ci.yml below, and
+// a recorded 4-shard listing must never qualify under it.
+const RECORDED_POLICY = upstreamPolicy({ unitShards: [1, 2, 3, 4], e2eShards: [1, 2, 3, 4] });
+const evaluateUpstream = (jobs, bind) => evaluateWith(jobs, bind, RECORDED_POLICY);
 const bindOf = (run, extra = {}) => ({ runId: run.runId, runAttempt: run.runAttempt, headSha: run.headSha, smokeRequired: 'false', ...extra });
 const set = (jobs, name, patch) => jobs.map((j) => (j.name === name ? { ...j, ...patch } : j));
 
@@ -137,7 +143,7 @@ describe('full-evidence starts after scope and keeps its evidence in one job', (
     expect(fullEvidence.needs).toEqual(['scope']);
     expect(fullEvidence.if).toBe("(always() && !cancelled() && needs.scope.outputs.full_required == 'true') && needs.scope.outputs.base_only_proof == ''");
     expect(fullEvidence['runs-on']).toBe('ubuntu-26.04');
-    expect(fullEvidence.permissions).toEqual({ actions: 'read', contents: 'read', 'pull-requests': 'read' });
+    expect(fullEvidence.permissions).toEqual({ actions: 'read', checks: 'read', contents: 'read', 'pull-requests': 'read' });
     expect(at('Require Upstream Success')).toBe(-1);
   });
 
@@ -156,6 +162,7 @@ describe('full-evidence starts after scope and keeps its evidence in one job', (
       GITHUB_TOKEN: '${{ github.token }}',
       EXPECTED_HEAD_SHA: '${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}',
       SMOKE_EXPECTED: '${{ needs.scope.outputs.j1d_smoke_required }}',
+      UPSTREAM_PROVE_SUITE: '1',
     });
     // No step before the wait reads downloaded evidence, build output or test results.
     const before = JSON.stringify(steps.slice(0, wait));
@@ -287,6 +294,27 @@ describe('the decision on one complete listing', () => {
   });
 });
 
+describe('the production policy is the 8-shard unit matrix, and an old 4-shard listing never qualifies under it', () => {
+  const merge = () => green.jobs.find((j) => j.name === 'unit-coverage-merge');
+  const withShards = (extra, patch = {}) => [...green.jobs, ...extra.map((n, i) => ({
+    ...green.jobs.find((j) => j.name === 'unit-shard-1'), id: 900 + i, name: `unit-shard-${n}`, ...(patch[n] ?? {}),
+  }))];
+
+  it('the recorded green run alone waits: shards 5-8 are missing upstreams of the merge', () => {
+    const d = evaluateWith(green.jobs, bindOf(green));
+    expect(d.state).toBe('wait');
+    expect(d.reasons.join()).toMatch(/unit-coverage-merge: its upstream unit-shard-5 is not listed/);
+    expect(merge().conclusion).toBe('success');
+  });
+
+  it('with shards 5-8 finished before the merge started it is ready; a failed or unfinished one is not', () => {
+    expect(evaluateWith(withShards([5, 6, 7, 8]), bindOf(green)).state).toBe('ready');
+    expect(evaluateWith(withShards([5, 6, 7, 8], { 7: { status: 'in_progress', completed_at: null, conclusion: null } }), bindOf(green)).state).toBe('wait');
+    expect(evaluateWith(withShards([5, 6, 7, 8], { 8: { completed_at: '2099-01-01T00:00:00Z' } }), bindOf(green)).state).toBe('wait');
+    expect(evaluateWith(withShards([5, 6, 7, 8, 8]), bindOf(green)).state).toBe('wait'); // duplicate shard: ambiguous upstream
+  });
+});
+
 describe('reruns: carried results are reused, an older pass never stands in for a newer result', () => {
   it('real Re-run failed jobs attempt: carried passes plus the re-run shard and merge are ready', () => {
     expect(evaluateUpstream(rerunAttempt.jobs, bindOf(rerunAttempt))).toMatchObject({ state: 'ready' });
@@ -411,7 +439,7 @@ describe('polling with a deadline', () => {
     return { now: () => t, sleep: async (ms) => { t += ms; } };
   };
   const run = (fetchImpl, extra = {}) => awaitUpstream({ ...target, headSha: green.headSha, smokeRequired: 'false', fetchImpl, ...clock(),
-    deadlineMs: 60_000, intervalMs: 10_000, ...extra });
+    deadlineMs: 60_000, intervalMs: 10_000, policy: RECORDED_POLICY, ...extra });
 
   it('delayed job creation, then success: ready', async () => {
     let n = 0;
@@ -422,7 +450,12 @@ describe('polling with a deadline', () => {
 
   it('API errors and rate limits are retried, never accepted', async () => {
     let n = 0;
-    const fetchImpl = async () => { n += 1; return n === 1 ? page([], 0, 502) : n === 2 ? page([], 0, 403, { 'retry-after': '20' }) : page(green.jobs, green.jobs.length); };
+    // The job listing errors twice; the check-suite fallback (taken on the 5xx) errors too, so only the listing's own
+    // third read can make the wait ready.
+    const fetchImpl = async (url) => {
+      if (!url.includes('/attempts/')) return page([], 0, 503);
+      n += 1; return n === 1 ? page([], 0, 502) : n === 2 ? page([], 0, 403, { 'retry-after': '20' }) : page(green.jobs, green.jobs.length);
+    };
     expect(await run(fetchImpl, { deadlineMs: 120_000 })).toMatchObject({ state: 'ready', polls: 3 });
     const always = async () => page([], 0, 500);
     const out = await run(always);
@@ -445,5 +478,166 @@ describe('polling with a deadline', () => {
 
   it('missing configuration blocks without polling', async () => {
     expect(await run(async () => page(green.jobs, green.jobs.length), { token: '' })).toMatchObject({ state: 'blocked', polls: 0 });
+  });
+});
+
+
+// GitHub's attempts/{n}/jobs listing returned 5xx for long stretches on 2026-12-04 (run 47238811577's e2e build wait
+// went red on it while every job it waited on was green). The wait then reads this run's own check suite: the same
+// records (same id, name, status, conclusion, times, head) under another endpoint, bound to this run, attempt 1,
+// this head, this suite and the github-actions app. Every bound is tested to refuse, and the policy is unchanged.
+describe('fallback to the run\'s own check suite when the job listing errors', () => {
+  const SUITE = 555;
+  const runBody = (patch = {}) => ({ id: green.runId, run_attempt: 1, head_sha: green.headSha, check_suite_id: SUITE, ...patch });
+  const checkRun = (j, patch = {}) => ({ id: j.id, name: j.name, status: j.status, conclusion: j.conclusion, started_at: j.started_at,
+    completed_at: j.completed_at, head_sha: j.head_sha, check_suite: { id: SUITE }, app: { slug: 'github-actions' }, ...patch });
+  const json = (body, status = 200) => ({ status, headers: { get: () => null }, json: async () => body });
+  // A fake API: the job listing answers `listing`; the run and check-suite endpoints serve `jobs` as check runs.
+  const api = ({ listing = 502, run = runBody(), jobs = green.jobs, perPage = 100, patchRun = (c) => c, total, urls = [] } = {}) => async (url) => {
+    urls.push(url);
+    if (url.includes('/attempts/')) return typeof listing === 'number' ? page([], 0, listing) : listing;
+    if (url.endsWith(`/actions/runs/${green.runId}`)) return typeof run === 'number' ? json({}, run) : json(run);
+    const m = url.match(/\/check-suites\/(\d+)\/check-runs\?filter=all&per_page=100&page=(\d+)$/);
+    if (m && Number(m[1]) === SUITE) {
+      const p = Number(m[2]);
+      return json({ total_count: total ?? jobs.length, check_runs: jobs.slice((p - 1) * perPage, p * perPage).map((j) => patchRun(checkRun(j))) });
+    }
+    return json({}, 404);
+  };
+  const clock = () => { let t = 0; const sleeps = []; return { now: () => t, sleep: async (ms) => { sleeps.push(ms); t += ms; }, sleeps }; };
+  const run = (fetchImpl, extra = {}) => { const c = clock(); return awaitUpstream({ ...target, headSha: green.headSha, smokeRequired: 'false',
+    fetchImpl, now: c.now, sleep: c.sleep, deadlineMs: 60_000, intervalMs: 10_000, policy: RECORDED_POLICY, ...extra }).then((o) => ({ ...o, sleeps: c.sleeps })); };
+  const listingVerdict = () => awaitUpstream({ ...target, headSha: green.headSha, smokeRequired: 'false', now: () => 0, sleep: async () => {},
+    fetchImpl: async () => page(green.jobs, green.jobs.length), deadlineMs: 60_000, intervalMs: 10_000, policy: RECORDED_POLICY });
+
+  it('a 502 listing with a green suite gives the same verdict as the listing would, bound to this run in the URLs', async () => {
+    const urls = [];
+    const out = await run(api({ urls }));
+    const direct = await listingVerdict();
+    expect(direct.state).toBe('ready');
+    expect(out).toMatchObject({ state: 'ready', polls: 1 });
+    expect(out.reasons).toEqual(direct.reasons);
+    expect(urls).toEqual([
+      `https://api.example/repos/o/r/actions/runs/${green.runId}/attempts/1/jobs?per_page=100&page=1`,
+      `https://api.example/repos/o/r/actions/runs/${green.runId}`,
+      `https://api.example/repos/o/r/check-suites/${SUITE}/check-runs?filter=all&per_page=100&page=1`,
+    ]);
+  });
+
+  it('a failure read through the suite still stops the wait at once', async () => {
+    const failed = set(green.jobs, 'build', { conclusion: 'failure' });
+    expect(await run(api({ jobs: failed }))).toMatchObject({ state: 'blocked', polls: 1 });
+  });
+
+  it('an unfinished job read through the suite still waits, and polls no faster than every 15 s', async () => {
+    const running = set(green.jobs, 'health-check', { status: 'in_progress', conclusion: null });
+    const out = await run(api({ jobs: running }), { intervalMs: 5_000 });
+    expect(out.state).toBe('blocked');
+    expect(out.reasons).toEqual(expect.arrayContaining(['deadline reached', 'health-check: in_progress']));
+    expect(out.sleeps).toEqual([FALLBACK_MIN_PAUSE_MS, FALLBACK_MIN_PAUSE_MS, FALLBACK_MIN_PAUSE_MS, FALLBACK_MIN_PAUSE_MS]);
+    expect(out.polls).toBe(5);
+  });
+
+  it('reads every page of the suite', async () => {
+    const urls = [];
+    expect(await run(api({ perPage: 7, urls }))).toMatchObject({ state: 'ready' });
+    expect(urls.filter((u) => u.includes('/check-runs')).length).toBe(Math.ceil(green.jobs.length / 7));
+  });
+
+  it('a 5xx or a failed request takes the fallback; 403, 404 and 429 do not', async () => {
+    for (const listing of [500, 502, 503, 504]) expect((await run(api({ listing }))).state).toBe('ready');
+    const failing = api();
+    expect((await run(async (url) => { if (url.includes('/attempts/')) throw new TypeError('fetch failed'); return failing(url); })).state).toBe('ready');
+    for (const listing of [403, 404, 429]) {
+      const urls = [];
+      const out = await run(api({ listing, urls }));
+      expect(out.state).toBe('blocked');
+      expect(urls.every((u) => u.includes('/attempts/'))).toBe(true);
+    }
+  });
+
+  it('both reads failing ends blocked at the deadline, naming both', async () => {
+    const out = await run(api({ run: 502 }));
+    expect(out.state).toBe('blocked');
+    expect(out.reasons[0]).toBe('deadline reached');
+    expect(out.reasons[1]).toBe('listing not usable: HTTP 502; check-suite read: run: HTTP 502');
+  });
+
+  it('refuses a rerun attempt: the suite holds only the latest attempt\'s records', async () => {
+    const urls = [];
+    const out = await run(api({ urls }), { runAttempt: 2 });
+    expect(out.state).toBe('blocked');
+    expect(out.reasons[1]).toMatch(/check-suite read is only for attempt 1/);
+    expect(urls.some((u) => u.includes('/check-suites/'))).toBe(false);
+  });
+
+  const refusals = [
+    ['another run', { run: runBody({ id: 1 }) }, 'run: not this run'],
+    ['the run is on a later attempt', { run: runBody({ run_attempt: 2 }) }, 'run: not attempt 1'],
+    ['another head', { run: runBody({ head_sha: 'f'.repeat(40) }) }, 'run: not this head'],
+    ['no suite id', { run: runBody({ check_suite_id: null }) }, 'run: no check suite'],
+    ['a record from another suite', { patchRun: (c) => (c.name === 'build' ? { ...c, check_suite: { id: 9 } } : c) }, 'check suite: a record names another suite'],
+    ['a record from another app', { patchRun: (c) => (c.name === 'build' ? { ...c, app: { slug: 'some-app' } } : c) }, 'check suite: a record is not from github-actions'],
+    ['a total larger than the records', { total: green.jobs.length + 1 }, 'check suite: ended before its total'],
+    ['a total smaller than the records', { total: green.jobs.length - 1 }, 'check suite: more records than its total'],
+    ['duplicate ids', { patchRun: (c) => (c.name === 'build' ? { ...c, id: green.jobs[0].id } : c) }, 'check suite: duplicate ids'],
+  ];
+  for (const [label, opts, reason] of refusals) {
+    it(`refuses ${label}, even when every job is green`, async () => {
+      const direct = await readSuiteJobs({ fetchImpl: api(opts), ...target, headSha: green.headSha });
+      expect(direct).toEqual({ ok: false, reason });
+      const out = await run(api(opts));
+      expect(out.state).toBe('blocked');
+      expect(out.reasons[1]).toBe(`listing not usable: HTTP 502; check-suite read: ${reason}`);
+    });
+  }
+
+  describe('proof on every run that the fallback works with the job\'s own token', () => {
+    const prove = (fetchImpl, extra = {}) => proveSuiteRead({ ...target, headSha: green.headSha, smokeRequired: 'false', fetchImpl,
+      sleep: async () => {}, policy: RECORDED_POLICY, listingJobs: green.jobs, ...extra });
+
+    it('proven when the suite gives the same verdict and the same records as the listing', async () => {
+      expect(await prove(api())).toEqual({ state: 'proven', reason: `${green.jobs.length} check-suite records, same verdict and records as the job listing` });
+    });
+
+    it('fails on a permission refusal: a fallback that cannot read must not wait for the next outage to be found', async () => {
+      for (const status of [401, 403, 404]) {
+        const out = await prove(async (url) => (url.includes('/check-suites/') ? json({}, status) : api()(url)));
+        expect(out).toEqual({ state: 'failed', reason: `check suite: HTTP ${status}` });
+      }
+    });
+
+    it('fails when the suite\'s verdict or a record differs from the listing', async () => {
+      const failed = set(green.jobs, 'build', { conclusion: 'failure' });
+      expect((await prove(api({ jobs: failed }))).state).toBe('failed');
+      expect(await prove(api({ patchRun: (c) => (c.name === 'quality' ? { ...c, head_sha: 'f'.repeat(40) } : c) })))
+        .toEqual({ state: 'failed', reason: 'job quality: head_sha differs' });
+      const missing = green.jobs.filter((j) => j.name !== 'lighthouse-advisory');
+      expect((await prove(api({ jobs: missing }), { listingJobs: green.jobs })).state).toBe('failed');
+    });
+
+    it('fails on any bound refusal, as the fallback itself would', async () => {
+      for (const [, opts, reason] of refusals) expect(await prove(api(opts))).toEqual({ state: 'failed', reason });
+    });
+
+    it('GitHub down on all three tries is unavailable, never proven and never a failure; a recovery on a retry is proven', async () => {
+      let n = 0;
+      const down = async () => { n += 1; return json({}, 502); };
+      expect(await prove(down)).toEqual({ state: 'unavailable', reason: 'run: HTTP 502' });
+      expect(n).toBe(3);
+      let m = 0;
+      const ok = api();
+      expect((await prove(async (url) => (url.includes('/actions/runs/') && (m += 1) === 1 ? json({}, 503) : ok(url)))).state).toBe('proven');
+    });
+
+    it('skipped on a rerun attempt, and refuses to call an empty listing proven', async () => {
+      expect((await prove(api(), { runAttempt: 2 })).state).toBe('skipped');
+      expect(await prove(api(), { listingJobs: [] })).toEqual({ state: 'failed', reason: 'no job listing to compare' });
+    });
+
+    it('the wait says where its answer came from, so a wait answered by the suite counts as proof', async () => {
+      expect((await run(api())).source).toBe('check suite');
+      expect((await listingVerdict()).source).toBe('job listing');
+    });
   });
 });

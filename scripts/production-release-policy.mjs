@@ -6,7 +6,8 @@ const SHA = /^[0-9a-f]{40}$/;
 const REPOSITORY = 'relativityE/speaksharp';
 export const REQUIRED_RELEASE_JOBS = ['build', 'edge-tests', 'unit-coverage-merge', 'health-check',
     'full-evidence', 'exact-head-review-qualification', 'merge-qualification',
-    ...[1, 2, 3, 4].flatMap((shard) => [`unit-shard-${shard}`, `e2e-shard-${shard}`])];
+    ...[1, 2, 3, 4, 5, 6, 7, 8].map((shard) => `unit-shard-${shard}`),
+    ...[1, 2, 3, 4].map((shard) => `e2e-shard-${shard}`)];
 
 async function boundedBody(response) {
     const reader = response.body?.getReader();

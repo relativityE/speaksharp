@@ -385,13 +385,20 @@ jobs:
     # #1311 job-level backstop: bounds a stalled setup phase well above the 300s apt timeout but far
     # below GitHub's 6h default, so a hang fast-fails instead of zombie-running.
     timeout-minutes: 20
+    env:
+      # Must equal the length of matrix.shard below (tests/unit/ciUnitShardCount.test.js). Read by the shard command
+      # here and by the partition check, hint refresh and coverage merge in unit-coverage-merge.
+      UNIT_SHARDS: '8'
     strategy:
       fail-fast: false
       # #1311: established 4-wide/default concurrency. Containment is the 300s fail-closed apt bounds +
       # the 20-min job backstop above — NOT a throttle. (A 2-wide throttle was trialed and dropped: one
       # green run neither proved contention nor justified a permanent ~60% CI-time cost.)
+      # 8 shards, not 4: each shard's wall time follows its runner, and about one runner in four is 1.3-1.6x
+      # slower on identical files. With 4 shards that slow runner set the whole unit stage (12-13 min vs 8.5).
+      # Halving each shard's work halves what a slow runner can add, so the unit stage ends inside the e2e stage.
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - name: Checkout Code
         uses: actions/checkout@v6
@@ -452,7 +459,7 @@ jobs:
           VITEST_MAX_FORKS: '2'
           # #2034 diagnostic: set on shard 3 only; empty (inert) on the other shards.
           VITEST_DIAG_DIR: ${{ matrix.shard == 3 && format('{0}/diag-2034', runner.temp) || '' }}
-        run: pnpm ci:unit:shard ${{ matrix.shard }} 4
+        run: pnpm ci:unit:shard ${{ matrix.shard }} "$UNIT_SHARDS"
 
       - name: Rename Unit Metrics
         if: always()
@@ -507,7 +514,11 @@ jobs:
           install-native-deps: 'false'
           install-playwright: 'false'
 
+      # CI-PERF: the bounded ESLint batches run up to 3 at once here (each about 1.7 GB peak; the runner has 16 GB).
+      # Same batches, same rules, same output; any failed batch fails the gate (scripts/lint-in-bounded-batches.mjs).
       - name: Code Quality Gate
+        env:
+          LINT_CONCURRENCY: '3'
         run: pnpm quality
 
   unit-coverage-merge:
@@ -517,6 +528,9 @@ jobs:
     # Pinned with rc-gates (#1839): ubuntu-latest is rolling to 26.04, where pinned Playwright 1.57 has no Chromium build and
     # apt-prefetch gets no install-deps list (main CI 43413866919). Remove with the Playwright upgrade (#1840).
     runs-on: ubuntu-24.04
+    env:
+      # The unit-shard matrix size: every expected shard must be present (merge-coverage.mjs, ci-unit-partition-check.mjs).
+      UNIT_SHARDS: '8'
     steps:
       - name: Require Upstream Success
         env:
@@ -763,7 +777,15 @@ jobs:
     name: e2e-shard-${{ matrix.shard }}
     # CI-PERF: E2E consumes only the build artifact, so it no longer waits on unit work,
     # edge tests or health-check. Those still gate the overall result via `report`.
-    needs: [scope, build, deps-prep]
+    # CI-PERF: it does not `need` build either. It checks out and installs its browsers while build runs, then
+    # "Wait for this run's build" requires this attempt's build to succeed before the build is downloaded
+    # (scripts/ci-await-upstream-jobs.mjs, UPSTREAM_WAIT=build; fail closed, this run/attempt/head). A failed,
+    # cancelled or skipped build fails every shard at once, where it used to skip them.
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+    needs: [scope, deps-prep]
     if: (success() && needs.scope.outputs.full_required == 'true') && needs.scope.outputs.base_only_proof == ''
     # Pinned with rc-gates (#1839): ubuntu-latest is rolling to 26.04, where pinned Playwright 1.57 has no Chromium build and
     # apt-prefetch gets no install-deps list (main CI 43413866919). Remove with the Playwright upgrade (#1840).
@@ -785,6 +807,21 @@ jobs:
           install-playwright: 'true'
           apt-bundle: 'true'
           apt-bundle-manifest: 'playwright'
+
+      # Nothing above this step reads the build. Build normally ends as this setup does (about 2 min, at most about
+      # 3.5 min over 40 runs); the 12 min bound blocks well inside the 20 min job backstop.
+      - name: Wait for this run's build (fail closed)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          EXPECTED_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
+          UPSTREAM_WAIT: build
+          UPSTREAM_DEADLINE_MINUTES: '12'
+          # 10 s, not 5: four shards plus full-evidence share this repository's token rate limit on a slow build.
+          UPSTREAM_POLL_SECONDS: '10'
+          # Read the run's check suite once after the wait is ready and require the same verdict: proves on every run that
+          # the fallback the wait takes when GitHub's job listing returns 5xx works with this job's token (checks: read).
+          UPSTREAM_PROVE_SUITE: '1'
+        run: node scripts/ci-await-upstream-jobs.mjs
 
       - name: Download Build Artifacts
         uses: actions/download-artifact@v7
@@ -915,6 +952,7 @@ jobs:
   full-evidence:
     permissions:
       actions: read
+      checks: read
       contents: read
       pull-requests: read
     name: full-evidence
@@ -1022,6 +1060,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           EXPECTED_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
           SMOKE_EXPECTED: ${{ needs.scope.outputs.j1d_smoke_required }}
+          UPSTREAM_PROVE_SUITE: '1'
         run: node scripts/ci-await-upstream-jobs.mjs
 
       - name: Download Named Artifacts
