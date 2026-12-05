@@ -49,12 +49,16 @@ function keyedStore({ crossWired = false } = {}) {
   const quotaOrPersist: string[] = [];
   const client = {
     auth: { getUser: () => Promise.resolve({ data: { user: { id: OWNER } }, error: null }) },
+    // As postgrest-js does, an RPC call and a query take an abort signal (the pre-timer bounds give every call before the 45 s one).
     rpc: (name: string) => {
-      if (name === 'check_usage_limit') return Promise.resolve({ data: { can_start: true, is_pro: true }, error: null });
-      if (name === 'record_ai_suggestion_cache_read_v1') return Promise.resolve({ data: true, error: null });
-      if (name === 'read_ai_suggestion_authority_v1') return Promise.resolve({ data: [], error: null });
-      quotaOrPersist.push(name);
-      return Promise.resolve({ data: null, error: { code: 'not_in_this_check' } });
+      const answer = (() => {
+        if (name === 'check_usage_limit') return Promise.resolve({ data: { can_start: true, is_pro: true }, error: null });
+        if (name === 'record_ai_suggestion_cache_read_v1') return Promise.resolve({ data: true, error: null });
+        if (name === 'read_ai_suggestion_authority_v1') return Promise.resolve({ data: [], error: null });
+        quotaOrPersist.push(name);
+        return Promise.resolve({ data: null, error: { code: 'not_in_this_check' } });
+      })();
+      return Object.assign(answer, { abortSignal: () => answer });
     },
     from: (table: string) => ({
       select: (_columns: string) => {
@@ -80,6 +84,7 @@ function keyedStore({ crossWired = false } = {}) {
           eq: (column: string, value: unknown) => { filters[column] = value; return query; },
           order: () => query,
           limit: () => query,
+          abortSignal: () => query,
           single: () => Promise.resolve(result()),
           maybeSingle: () => Promise.resolve(result()),
           then: (resolve: (v: unknown) => unknown, reject: (r: unknown) => unknown) => Promise.resolve(result()).then(resolve, reject),

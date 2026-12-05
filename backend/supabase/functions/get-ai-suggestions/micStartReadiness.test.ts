@@ -89,7 +89,8 @@ Deno.test('real Edge handler: only authenticated matching opt-in and fresh owned
     },
     from: (name: string) => {
       assert.ok(['user_profiles', 'practice_privacy_choices', 'active_recording_lease'].includes(name));
-      const q = { select: () => q, eq: () => q, single: async () => ({ data: { id: user }, error: null }),
+      // As postgrest-js does, the profile read takes an abort signal (its pre-timer bound) before `.single()`.
+      const q = { select: () => q, eq: () => q, abortSignal: () => q, single: async () => ({ data: { id: user }, error: null }),
         maybeSingle: async () => ({ data: name === 'practice_privacy_choices'
           ? { transcript_save: true, ai_coaching: aiCoaching, choice_revision: readRevision, consent_version: 1 }
           : { heartbeat_at: new Date(Date.now() - (fresh ? 5 : 20_000)).toISOString() }, error: null }) };
@@ -452,7 +453,7 @@ Deno.test('turn-key: an ADOPTED selection is never probed around or reported as 
   const userTables: string[] = [];
   const user = { auth: { getUser: async () => ({ data: { user: { id: '0da395d5-2ee3-4c84-9200-5ae232b20c00' } }, error: null }) },
     rpc: () => { throw Error('entitlement reached'); },
-    from: (name: string) => { userTables.push(name); const q = { select: () => q, eq: () => q,
+    from: (name: string) => { userTables.push(name); const q = { select: () => q, eq: () => q, abortSignal: () => q,
       single: async () => ({ data: { id: '0da395d5-2ee3-4c84-9200-5ae232b20c00' }, error: null }), maybeSingle: async () => ({ data: null, error: null }) }; return q; } };
   const adminKey = 'x'.repeat(43);
   const call = (operation: string, headers: Record<string, string>) => handler(new Request('http://localhost/functions/v1/get-ai-suggestions', {
