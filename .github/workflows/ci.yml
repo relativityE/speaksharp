@@ -956,10 +956,11 @@ jobs:
       contents: read
       pull-requests: read
     name: full-evidence
-    # Starts after scope so its independent setup, same-job package proof and conformance run alongside the tests.
-    # Before any upstream evidence is downloaded, "Wait for required upstream results" requires the same upstream
-    # results the former needs list required (scripts/ci-await-upstream-jobs.mjs; fail closed, this run/attempt/head).
-    needs: [scope]
+    # Waits for its upstream jobs through needs, so it takes no runner while the tests run and has no deadline to miss
+    # when runners are scarce. Before any upstream evidence is downloaded, "Wait for required upstream results" still
+    # verifies those results fail closed (scripts/ci-await-upstream-jobs.mjs; this run/attempt/head); with needs met it
+    # finds them all finished on its first read.
+    needs: [scope, unit-coverage-merge, edge-tests, build, health-check, e2e, lighthouse-advisory, j1d-smoke]
     if: (always() && !cancelled() && needs.scope.outputs.full_required == 'true') && needs.scope.outputs.base_only_proof == ''
     # The cloud-test browser baseline is Chrome >=156 with no download/install.
     # ubuntu-24.04's rolling pool can still assign image 20261018.96.1 (Chrome 155),
