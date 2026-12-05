@@ -1048,7 +1048,7 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                     receipt.row('feedback', 'HOLD', 'no confirmed feedback fence for this run, so no feedback was written');
                     return;
                 }
-                feedbackReportId = await shareFeedbackRows(page, receipt, admin as never, owner.uid, tap);
+                feedbackReportId = await shareFeedbackRows(page, receipt, admin as never, owner.uid, tap, persistedId);
             });
             await test.step('feedback diagnostic chain', async () => {
                 await generations.settle();

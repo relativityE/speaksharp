@@ -14,6 +14,7 @@ import {
   providerRetryHooks,
   deadlineHooks,
 } from './index.ts';
+import { createClient } from 'npm:@supabase/supabase-js@2';
 import { GEMINI_API_URL, GEMINI_GENERATION_CONFIG } from './providers/gemini.ts';
 import { MAX_PROVIDER_ATTEMPTS, PROVIDER_ATTEMPT_CAP_MS, PROVIDER_BUDGET_MS, type ProviderRetryRuntime } from './providerRetry.ts';
 import coachingContract from './contract.json' with { type: 'json' };
@@ -98,7 +99,19 @@ interface MockOptions {
    * `entitlement` are per read, in order (the admission read first); `persist` is the save, whose write still lands when
    * `persistLands` (its reply is what is lost); `settle` is the admission's settlement after the response is decided.
    */
-  slow?: { consent?: number[]; entitlement?: number[]; persist?: number; persistLands?: boolean; settle?: number; evidence?: number };
+  slow?: { consent?: number[]; entitlement?: number[]; persist?: number; persistLands?: boolean; settle?: number; evidence?: number;
+    /**
+     * PO 2026-12-04 (pre-timer bounds): the calls made BEFORE the 45 s budget starts. `getUserRejects`: the signed-in user
+     * check's late answer is a failure (a dropped connection) instead of the user. `session` is per read (the legacy column
+     * retry second); `focus.objective` is the Focus objective read, and `focus.brief`, `focus.batch` (the points) and
+     * `focus.evidence` the three reads that share a bound; `admission` is per claim, in order (the first, then any repeat), and
+     * `admissionLands` says whether a cut claim's write still reached the database before its reply was lost ('before'), only
+     * after the handler answered ('after'), or never (the default). `quotaLands`: a cut quota call still spent its unit.
+     */
+    profile?: number; getUser?: number; getUserRejects?: boolean; session?: number[];
+    focus?: { objective?: number; brief?: number; batch?: number; evidence?: number };
+    admission?: number[]; admissionLands?: Array<'before' | 'after' | 'never'>; quota?: number; quotaLands?: boolean;
+    cacheReceipt?: number; authorityRead?: number };
   /** #1258: the session's saved Focus Points results (objective tables). Absent = an Open Mic take. */
   focus?: {
     objective?: Record<string, unknown> | null;
@@ -203,15 +216,28 @@ deadlineHooks.timeout = (ms) => {
 /** postgrest-js on a fetch its abort signal cancelled: an error RESULT (never a throw), with no data. */
 const ABORTED_FETCH = Object.freeze({ data: null, error: Object.freeze({ message: 'AbortError: signal is aborted without reason',
   details: '', hint: 'Request was aborted (timeout or manual cancellation)', code: '' }) });
-async function timedCall(ms: number | undefined, bounded: boolean, run: () => unknown, lands = false): Promise<unknown> {
-  if (!ms) return run();
-  // The bound this call was given is the latest one the handler made and no call has used yet.
-  const bound = bounded ? deadlines.findLast((d) => !d.taken) : undefined;
+/**
+ * PO 2026-12-04 (pre-timer bounds): what reaches the database, or comes back from a call, only AFTER the handler has answered:
+ * a cut write that lands late, or the late answer of a call that takes no signal. A test runs it once the response is in.
+ */
+const afterResponse: Array<() => unknown> = [];
+async function runAfterResponse(): Promise<void> {
+  for (const work of afterResponse.splice(0)) await work();
+}
+async function timedCall(ms: number | undefined, bounded: boolean, run: () => unknown, lands: boolean | 'later' = false,
+  signal?: AbortSignal): Promise<unknown> {
+  // The bound this call was given: the one whose signal it was handed (calls can share one), else the latest one the handler
+  // made and no call has used yet (a signal combined with another one).
+  const bound = bounded ? deadlines.find((d) => d.controller.signal === signal) ?? deadlines.findLast((d) => !d.taken) : undefined;
   if (bound) bound.taken = true;
+  // A call handed a bound that has already fired fails at once, as a fetch with an aborted signal does.
+  if (bound?.controller.signal.aborted) return ABORTED_FETCH;
+  if (!ms) return run();
   if (bound && bound.ms < ms) {
     retryClock.mono += bound.ms;
-    // A write can reach the database even though its reply never comes back.
-    if (lands) await run();
+    // A write can reach the database even though its reply never comes back — or reach it only after the handler answered.
+    if (lands === true) await run();
+    else if (lands === 'later') afterResponse.push(run);
     bound.controller.abort(new DOMException('Signal timed out.', 'TimeoutError'));
     return ABORTED_FETCH;
   }
@@ -219,13 +245,14 @@ async function timedCall(ms: number | undefined, bounded: boolean, run: () => un
   return run();
 }
 /** A supabase-js call (awaitable, with `.abortSignal()`) that takes `ms` on the injected clock. */
-function abortableCall(ms: number | undefined, run: () => unknown, lands = false) {
+function abortableCall(ms: number | undefined, run: () => unknown, lands: boolean | 'later' = false) {
   let bounded = false;
+  let given: AbortSignal | undefined;
   let started: Promise<unknown> | null = null;
   const call = {
-    abortSignal: (_signal: AbortSignal) => { bounded = true; return call; },
+    abortSignal: (signal: AbortSignal) => { bounded = true; given = signal; return call; },
     then: (resolve: (value: unknown) => unknown, reject?: (reason: unknown) => unknown) =>
-      (started ??= timedCall(ms, bounded, run, lands)).then(resolve, reject),
+      (started ??= timedCall(ms, bounded, run, lands, given)).then(resolve, reject),
   };
   return call;
 }
@@ -316,6 +343,13 @@ function mockSupabase(options: MockOptions = {}) {
     legacyUpdateCount: 0,
     sessionColumns: [] as string[],
     consentReadCount: 0,
+    // PO 2026-12-04 (pre-timer bounds): the operation rows as the database keeps them (one per operation id), every claim
+    // sent and what each claim that came back answered, the session reads made, and the daily units a quota call spent.
+    operations: new Map<string, string>(),
+    admissionCalls: [] as Array<Record<string, unknown>>,
+    admissionAnswers: [] as unknown[],
+    sessionReads: 0,
+    quotaUnitsSpent: 0,
   };
   const slow = options.slow ?? {};
   const consentReads = [...(options.consentReads ?? [])];
@@ -325,25 +359,79 @@ function mockSupabase(options: MockOptions = {}) {
   const userId = options.userId === undefined ? 'pro-user' : options.userId;
   const session = options.session === undefined ? savedSession() : options.session;
 
+  // The database's own transitions for an operation row (migrations 20261019202856 and 20261110173548).
+  const operationPhase = (args: Record<string, unknown> | undefined, next: (phase: string) => string | null) => {
+    const id = String(args?.p_operation_id);
+    const phase = state.operations.get(id);
+    const moved = phase === undefined ? null : next(phase);
+    if (moved) state.operations.set(id, moved);
+  };
   const client = {
     auth: {
-      getUser: () => Promise.resolve(userId
-        ? { data: { user: { id: userId } }, error: null }
-        : { data: { user: null }, error: { message: 'Unauthorized' } }),
+      getUser: () => {
+        const answer = userId
+          ? { data: { user: { id: userId } }, error: null }
+          : { data: { user: null }, error: { message: 'Unauthorized' } };
+        const ms = slow.getUser;
+        if (!ms) return Promise.resolve(answer);
+        // auth-js takes no abort signal. A bound the handler made for this check fires on the injected clock, and the answer
+        // itself still comes, late: once the test has the response (or, if nothing raced it, after a real 2 s, with the
+        // clock at the full stall so the test fails instead of hanging).
+        const bound = deadlines.findLast((d) => !d.taken);
+        if (bound) bound.taken = true;
+        if (!bound || bound.ms >= ms) {
+          retryClock.mono += ms;
+          return Promise.resolve(answer);
+        }
+        retryClock.mono += bound.ms;
+        bound.controller.abort(new DOMException('Signal timed out.', 'TimeoutError'));
+        return new Promise<typeof answer>((resolve, reject) => {
+          const timer = setTimeout(() => { retryClock.mono += ms - bound.ms; release(); }, 2_000);
+          const release = () => {
+            clearTimeout(timer);
+            if (slow.getUserRejects) reject(new TypeError('error sending request: connection closed before message completed'));
+            else resolve(answer);
+          };
+          afterResponse.push(release);
+        });
+      },
     },
     rpc: (name: string, args?: Record<string, unknown>) => {
       if (name === 'begin_account_coaching_v1') {
         state.admissionArgs = args ?? null;
-        return Promise.resolve({ data: options.admission ?? { admitted: true, operationId: args?.p_operation_id }, error: options.admissionError ?? null });
+        state.admissionCalls.push({ ...(args ?? {}) });
+        const claim = state.admissionCalls.length - 1;
+        const write = () => {
+          let answer: { data: unknown; error: unknown };
+          if (options.admission !== undefined || options.admissionError !== undefined) {
+            answer = { data: options.admission ?? { admitted: true, operationId: args?.p_operation_id }, error: options.admissionError ?? null };
+          } else if (state.operations.has(String(args?.p_operation_id))) {
+            // One row per operation id: a repeated claim finds it and admits nothing new.
+            answer = { data: { admitted: false, reason: 'operation_already_recorded' }, error: null };
+          } else {
+            state.operations.set(String(args?.p_operation_id), 'admitted');
+            answer = { data: { admitted: true, operationId: args?.p_operation_id }, error: null };
+          }
+          state.admissionAnswers[claim] = answer.data;
+          return answer;
+        };
+        const lands = slow.admissionLands?.[claim];
+        return abortableCall(slow.admission?.[claim], write, lands === 'before' ? true : lands === 'after' ? 'later' : false);
       }
       if (name === 'finish_account_coaching_local_v1') {
         // The retirement is SENT (recorded) whether or not its reply comes back in time.
         state.localRetirementArgs = args ?? null;
-        return abortableCall(slow.settle, () => ({ data: !options.settlementError, error: options.settlementError ?? null }));
+        return abortableCall(slow.settle, () => {
+          if (!options.settlementError) operationPhase(args, (phase) => phase === 'admitted' || phase === 'unknown' ? 'fenced_local' : null);
+          return { data: !options.settlementError, error: options.settlementError ?? null };
+        });
       }
       if (name === 'finish_account_coaching_failure_v1') {
         state.settlementArgs = args ?? null;
-        return abortableCall(slow.settle, () => ({ data: !options.settlementError, error: options.settlementError ?? null }));
+        return abortableCall(slow.settle, () => {
+          if (!options.settlementError) operationPhase(args, (phase) => phase === 'admitted' ? String(args?.p_outcome) : null);
+          return { data: !options.settlementError, error: options.settlementError ?? null };
+        });
       }
       if (name === 'check_usage_limit') {
         const read = state.entitlementChecks++;
@@ -361,14 +449,14 @@ function mockSupabase(options: MockOptions = {}) {
       if (name === 'record_ai_suggestion_cache_read_v1') {
         state.authorityRpcCount++;
         state.authorityArgs = args ?? null;
-        return Promise.resolve({
+        return abortableCall(slow.cacheReceipt, () => ({
           data: options.authorityResult ?? true,
           error: options.authorityError ?? null,
-        });
+        }));
       }
       if (name === 'read_ai_suggestion_authority_v1') {
         state.authorityReadCount++;
-        return Promise.resolve({ data: options.authorityReadback ?? [], error: null });
+        return abortableCall(slow.authorityRead, () => ({ data: options.authorityReadback ?? [], error: null }));
       }
       if (name === 'persist_ai_suggestion_with_authority_v1' || name === 'persist_account_coaching_with_consent_v1') {
         state.authorityRpcCount++;
@@ -378,6 +466,9 @@ function mockSupabase(options: MockOptions = {}) {
           if (!options.updateError) {
             state.updated = { ai_suggestions: args?.p_suggestions };
             state.filters.push(['id', args?.p_session_id], ['user_id', args?.p_user_id]);
+            if (args?.p_operation_id) {
+              operationPhase(args, (phase) => phase === 'unknown' || args?.p_provider_settled === false ? 'unknown' : 'completed');
+            }
           }
           return {
             data: 'persistData' in options ? options.persistData
@@ -390,6 +481,10 @@ function mockSupabase(options: MockOptions = {}) {
       if (name === 'consume_ai_suggestion_quota') {
         state.quotaArgs = args ?? {};
         state.quotaCount++;
+        return abortableCall(slow.quota, () => {
+          state.quotaUnitsSpent++;
+          return { data: options.quota ?? { allowed: true, remaining: 19, limit: 20, used: 1 }, error: options.quotaError ?? null };
+        }, slow.quotaLands === true);
       }
       return Promise.resolve({
         data: options.quota ?? { allowed: true, remaining: 19, limit: 20, used: 1 },
@@ -418,26 +513,39 @@ function mockSupabase(options: MockOptions = {}) {
           return { data: null, error: null };
         };
         let bounded = false;
+        let given: AbortSignal | undefined;
         const query: Record<string, unknown> = {
           eq: (_column: string, _value: unknown) => query,
-          abortSignal: () => { bounded = true; return query; },
+          abortSignal: (signal: AbortSignal) => { bounded = true; given = signal; return query; },
           order: () => query,
           limit: () => query,
           maybeSingle: () => table === 'practice_privacy_choices'
-            ? timedCall(slow.consent?.[state.consentReadCount++], bounded, focusResult)
-            : Promise.resolve(focusResult()),
+            ? timedCall(slow.consent?.[state.consentReadCount++], bounded, focusResult, false, given)
+            : table === 'objective_session'
+              ? timedCall(slow.focus?.objective, bounded, focusResult, false, given)
+              : table === 'objective_brief'
+                ? timedCall(slow.focus?.brief, bounded, focusResult, false, given)
+                : Promise.resolve(focusResult()),
           then: (resolve: (value: unknown) => unknown, reject: (reason: unknown) => unknown) =>
-            Promise.resolve(focusResult()).then(resolve, reject),
+            (table === 'objective_brief_point'
+              ? timedCall(slow.focus?.batch, bounded, focusResult, false, given)
+              : table === 'objective_evidence'
+                ? timedCall(slow.focus?.evidence, bounded, focusResult, false, given)
+                : Promise.resolve(focusResult())).then(resolve, reject),
           single: () => {
             if (table === 'user_profiles') {
-              if (options.profileError) return Promise.resolve({ data: null, error: options.profileError });
-              return profile === 'unauthenticated'
-                ? Promise.resolve({ data: null, error: { code: 'PGRST116' } })
-                : Promise.resolve({ data: { subscription_status: profile }, error: null });
+              return timedCall(slow.profile, bounded, () => {
+                if (options.profileError) return { data: null, error: options.profileError };
+                return profile === 'unauthenticated'
+                  ? { data: null, error: { code: 'PGRST116' } }
+                  : { data: { subscription_status: profile }, error: null };
+              }, false, given);
             }
             if (table === 'sessions') {
-              if (sessionSelectErrors.length > 0) return Promise.resolve({ data: null, error: sessionSelectErrors.shift() });
-              return Promise.resolve({ data: session, error: options.sessionError ?? (session ? null : { code: 'PGRST116' }) });
+              return timedCall(slow.session?.[state.sessionReads++], bounded, () => {
+                if (sessionSelectErrors.length > 0) return { data: null, error: sessionSelectErrors.shift() };
+                return { data: session, error: options.sessionError ?? (session ? null : { code: 'PGRST116' }) };
+              }, false, given);
             }
             return Promise.resolve({ data: null, error: null });
           },
@@ -506,6 +614,7 @@ function resetProvider() {
   lastAttemptTimeout = null;
   attemptTimeouts = [];
   deadlines.length = 0;
+  afterResponse.length = 0;
   Deno.env.set('GEMINI_API_KEY', 'test-key');
 }
 
@@ -3053,24 +3162,29 @@ Deno.test('LLM evaluator parity: the handler sends exactly the evaluator prompt 
   /** One saved take, the owner's quota, and the persistence call, counted. */
   function account() {
     const counts = { quota: 0, persisted: [] as unknown[], providerCalls: 0 };
+    const rpcAnswer = (name: string, args?: Record<string, unknown>) => {
+      if (name === 'check_usage_limit') return Promise.resolve({ data: { can_start: true, is_pro: true }, error: null });
+      if (name === 'begin_account_coaching_v1') return Promise.resolve({ data: { admitted: true, operationId: args?.p_operation_id }, error: null });
+      if (name === 'finish_account_coaching_failure_v1' || name === 'finish_account_coaching_local_v1') return Promise.resolve({ data: true, error: null });
+      if (name === 'read_ai_suggestion_authority_v1') return Promise.resolve({ data: [], error: null });
+      if (name === 'persist_account_coaching_with_consent_v1') {
+        assertEquals(args?.p_choice_revision, 1);
+        assertEquals(args?.p_user_id, OWNER);
+        counts.persisted.push(args?.p_suggestions);
+        return Promise.resolve({ data: args?.p_suggestions, error: null });
+      }
+      if (name === 'consume_ai_suggestion_quota') {
+        counts.quota += 1;
+        return Promise.resolve({ data: { allowed: true, remaining: 20 - counts.quota, limit: 20, used: counts.quota }, error: null });
+      }
+      return Promise.resolve({ data: null, error: { code: 'not_in_this_check' } });
+    };
     const client = {
       auth: { getUser: () => Promise.resolve({ data: { user: { id: OWNER } }, error: null }) },
+      // As postgrest-js does, an RPC call takes an abort signal (the pre-timer bounds give one to every call before the 45 s).
       rpc: (name: string, args?: Record<string, unknown>) => {
-        if (name === 'check_usage_limit') return Promise.resolve({ data: { can_start: true, is_pro: true }, error: null });
-        if (name === 'begin_account_coaching_v1') return Promise.resolve({ data: { admitted: true, operationId: args?.p_operation_id }, error: null });
-        if (name === 'finish_account_coaching_failure_v1' || name === 'finish_account_coaching_local_v1') return Promise.resolve({ data: true, error: null });
-        if (name === 'read_ai_suggestion_authority_v1') return Promise.resolve({ data: [], error: null });
-        if (name === 'persist_account_coaching_with_consent_v1') {
-          assertEquals(args?.p_choice_revision, 1);
-          assertEquals(args?.p_user_id, OWNER);
-          counts.persisted.push(args?.p_suggestions);
-          return Promise.resolve({ data: args?.p_suggestions, error: null });
-        }
-        if (name === 'consume_ai_suggestion_quota') {
-          counts.quota += 1;
-          return Promise.resolve({ data: { allowed: true, remaining: 20 - counts.quota, limit: 20, used: counts.quota }, error: null });
-        }
-        return Promise.resolve({ data: null, error: { code: 'not_in_this_check' } });
+        const answer = rpcAnswer(name, args);
+        return Object.assign(answer, { abortSignal: () => answer });
       },
       from: (table: string) => ({
         select: (_columns: string) => {
@@ -4301,7 +4415,7 @@ Deno.test('Sam on #2059: only a selected-Gemini 429, 503 or real attempt timeout
   });
 });
 
-Deno.test('Sam on #2059: with every bookkeeping call taking its full bound, the whole Auto path ends inside 45 s and an admitted Claude gets exactly 15 s', async (t) => {
+Deno.test('Sam on #2059: with every bookkeeping call taking its full bound, Auto from its first provider call to the response ends inside 45 s and an admitted Claude gets exactly 15 s', async (t) => {
   const ranked = { data: { override: null, ranking: [INCUMBENT, HYDROGEN], month_used_nano_usd: 0 }, error: null };
   const readiness = { selected: HYDROGEN, revision: 7 };
   // The attempt timeouts are recorded in call order, so Claude's is the one at its place among the provider calls.
@@ -4313,7 +4427,7 @@ Deno.test('Sam on #2059: with every bookkeeping call taking its full bound, the 
       assertEquals(r.status, 502);
       assertEquals(r.calls.slice(0, 4), [`gemini:${HYDROGEN}:${stepLabel(first)}`, 'reserve', `claude:${SONNET}:hang`, 'settle']);
       assertEquals(claudeTimeout(r), 15_000, 'Claude, once admitted, gets exactly its 15 s');
-      assertEquals(r.elapsed <= PROVIDER_BUDGET_MS, true, `the whole Auto path, bookkeeping included, ends by 45 s (took ${r.elapsed} ms)`);
+      assertEquals(r.elapsed <= PROVIDER_BUDGET_MS, true, `Auto from its first provider call, bookkeeping included, ends by 45 s (took ${r.elapsed} ms)`);
     });
   }
   await t.step('a live override: Claude hangs, its settlement and the clear follow, then the selected Gemini hangs', async () => {
@@ -4491,4 +4605,246 @@ Deno.test('PO 2026-12-04 fallback: with the kill switch OFF Auto is today\'s han
   }
   const on = await fallbackRun({ gemini: [{ status: 503 }] });
   assertEquals([on.status, on.calls[2], on.d.fallback_mode], [200, `claude:${SONNET}:200`, 'auto']);
+});
+
+// PO 2026-12-04 (pre-timer bounds, "Yes, build it locally"): every call a request makes BEFORE the 45 s budget starts gets its
+// own bound: a check that is never retried (the signed-in user, the entitlement, a replay's authority read) 1 s; a table read
+// (the profile, the session, the Focus Points reads, the first consent read) 2.5 s, which keeps postgrest-js's one retry after
+// a 503, a 520 or a network error; a write (the admission, the quota, a replay's receipt, the admission's settlement when the
+// request ends before the budget) 1.5 s. A stalled one fails safe with today's refusal for that step. Each case stalls ONE call
+// far past its bound and times the ACTUAL response on the injected clock. These run with the kill switch off, which is the
+// path the bounds change.
+const PRE_CLOCK_READ_BOUND_MS = 1_000;
+const PRE_CLOCK_TABLE_READ_BOUND_MS = 2_500;
+const PRE_CLOCK_WRITE_BOUND_MS = 1_500;
+/** The phases an operation row can be deleted in (guard_unsettled_account_coaching_delete_v1, migration 20261110173548). */
+const DELETABLE_PHASES = new Set(['completed', 'refused', 'fenced_unknown', 'fenced_expired', 'fenced_local']);
+
+async function preClockRun(options: MockOptions = {}, body?: Record<string, unknown>, arrange?: () => void) {
+  resetProvider();
+  arrange?.();
+  const mock = mockSupabase(options);
+  const response = await handler(request(body), mock.create);
+  // The response is in: what reaches the database (or comes back) only after it happens now, and cannot change the time.
+  const elapsed = retryClock.mono;
+  const result = await response.json();
+  await runAfterResponse();
+  return { status: response.status, body: result, d: result.diagnostics ?? {}, elapsed, state: mock.state, sent: fetchCount };
+}
+
+// Why a table read gets 2.5 s, not 1 s: postgrest-js retries a GET after a 503 or a 520 (PostgREST's schema-cache reload, a
+// gateway blip) or a network error, the first time 1 s later. This runs the REAL library the handler uses, on real time, with
+// a fetch whose first answer is a 503 and whose retry answers. FAULT control: the same read under a 1 s bound is cut before its
+// retry answers, so a read that recovers today would fail instead.
+Deno.test('PO 2026-12-04 pre-timer bounds: a table read keeps postgrest-js\'s retry after a 503 inside its 2.5 s bound (real library, real time); a 1 s bound would cut it', async (t) => {
+  const read = async (boundMs: number) => {
+    let attempts = 0;
+    const flakyFetch: typeof fetch = async (_input, init) => {
+      attempts++;
+      // As fetch does: a request whose signal has already fired fails with the signal's reason.
+      if (init?.signal?.aborted) throw init.signal.reason;
+      if (attempts === 1) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        return new Response(JSON.stringify({ message: 'schema cache is reloading' }), { status: 503 });
+      }
+      return new Response(JSON.stringify({ id: 'user-a' }), { status: 200 });
+    };
+    const client = createClient('https://project.supabase.co', 'anon-key', {
+      global: { fetch: flakyFetch }, auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+    });
+    const deadline = new AbortController();
+    const timer = setTimeout(() => deadline.abort(new DOMException('Signal timed out.', 'TimeoutError')), boundMs);
+    const started = performance.now();
+    try {
+      const answer = await client.from('user_profiles').select('id').eq('id', 'user-a').abortSignal(deadline.signal).single();
+      return { answer, attempts, tookMs: performance.now() - started, cut: deadline.signal.aborted };
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  await t.step('2.5 s: the 503 is retried 1 s later and the read answers', async () => {
+    const r = await read(PRE_CLOCK_TABLE_READ_BOUND_MS);
+    assertEquals([r.answer.error, r.answer.data, r.attempts, r.cut], [null, { id: 'user-a' }, 2, false]);
+    assertEquals(r.tookMs >= 1_000 && r.tookMs < PRE_CLOCK_TABLE_READ_BOUND_MS, true, `took ${Math.round(r.tookMs)} ms`);
+  });
+  await t.step('FAULT control, 1 s: the same read is cut before its retry answers', async () => {
+    const r = await read(PRE_CLOCK_READ_BOUND_MS);
+    assertEquals([r.answer.data, r.answer.error !== null, r.cut], [null, true, true]);
+  });
+});
+
+Deno.test('PO 2026-12-04 pre-timer bounds: a call that stalls before the 45 s budget starts is cut at its bound and fails safe; a cut admission is claimed again and settled', async (t) => {
+  const READ = PRE_CLOCK_READ_BOUND_MS;
+  const TABLE = PRE_CLOCK_TABLE_READ_BOUND_MS;
+  const WRITE = PRE_CLOCK_WRITE_BOUND_MS;
+  const nothingSpent = (r: Awaited<ReturnType<typeof preClockRun>>, label?: string) =>
+    assertEquals([r.state.admissionCalls.length, r.state.quotaCount, r.sent], [0, 0, 0], label ?? 'nothing admitted, spent or sent');
+  const focusBody = { sessionId: 'session-a', product: 'focus_points', accepted_coaching_versions: CAPABLE_CLIENT };
+  const focusTake = { session: focusSession(), focus: GOLDEN_FOCUS };
+
+  await t.step('the profile read: 503 by 2.5 s, nothing else read', async () => {
+    const r = await preClockRun({ slow: { profile: STALL_MS } });
+    assertEquals([r.status, r.body.code, r.elapsed, r.state.sessionColumns], [503, 'profile_unavailable', TABLE, []]);
+    nothingSpent(r);
+  });
+  await t.step('the signed-in user check (it takes no signal; its late answer, user or failure, is ignored): 503 by 1 s', async () => {
+    for (const getUserRejects of [false, true]) {
+      const r = await preClockRun({ slow: { getUser: STALL_MS, getUserRejects } });
+      assertEquals([r.status, r.body.code, r.elapsed, r.state.sessionColumns], [503, 'profile_unavailable', READ, []],
+        `late answer is ${getUserRejects ? 'a failure' : 'the user'}`);
+      nothingSpent(r);
+    }
+  });
+  await t.step('the session read, and the legacy column retry after it: 503 by 2.5 s, never "session not found", and a cut read is never taken for a missing column', async () => {
+    const r = await preClockRun({ slow: { session: [STALL_MS] } });
+    assertEquals([r.status, r.body.code, r.elapsed, r.state.sessionColumns.length, r.state.consentReadCount],
+      [503, 'internal_error', TABLE, 1, 0]);
+    nothingSpent(r);
+    const retry = await preClockRun({ sessionSelectErrors: [{ code: '42703', message: 'column sessions.product does not exist' }],
+      slow: { session: [0, STALL_MS] } });
+    assertEquals([retry.status, retry.body.code, retry.elapsed, retry.state.sessionColumns.length], [503, 'internal_error', TABLE, 2]);
+    nothingSpent(retry);
+  });
+  await t.step('the Focus Points reads, each of the four: a cut answers exactly as today\'s failed read does, by 2.5 s', async () => {
+    const failedRead = await preClockRun({ ...focusTake, focus: { ...GOLDEN_FOCUS, objectiveError: { code: 'XX000' } } }, focusBody);
+    assertEquals(failedRead.status, 503);
+    for (const [label, slow] of [
+      ['the objective read', { focus: { objective: STALL_MS } }],
+      ['the brief read, one of the three that share a bound', { focus: { brief: STALL_MS } }],
+      ['the points read, one of the three that share a bound', { focus: { batch: STALL_MS } }],
+      ['the evidence read, one of the three that share a bound', { focus: { evidence: STALL_MS } }],
+    ] as const) {
+      const r = await preClockRun({ ...focusTake, slow }, focusBody);
+      assertEquals([r.status, r.body.code, r.d.reason, r.d.phase, r.elapsed],
+        [failedRead.status, failedRead.body.code, failedRead.d.reason, failedRead.d.phase, TABLE], label);
+      nothingSpent(r, label);
+    }
+  });
+  await t.step('the first consent read: refused as unverifiable by 2.5 s, never consent', async () => {
+    const r = await preClockRun({ slow: { consent: [STALL_MS] } });
+    assertEquals([r.status, r.body.code, r.elapsed, r.state.entitlementChecks], [503, 'consent_unavailable', TABLE, 0]);
+    nothingSpent(r);
+  });
+  await t.step('the entitlement check: refused by 1 s exactly as today\'s failed check is, never access', async () => {
+    const failedCheck = await preClockRun({ entitlementError: { code: 'XX000' } });
+    const r = await preClockRun({ slow: { entitlement: [STALL_MS] } });
+    assertEquals([r.status, r.body.code, r.d.reason, r.elapsed], [failedCheck.status, failedCheck.body.code, failedCheck.d.reason, READ]);
+    assertEquals(r.status, 503);
+    nothingSpent(r);
+  });
+  await t.step('a saved review\'s replay: a stalled entitlement check is refused by 1 s; a stalled receipt and authority read still replay by 2.5 s', async () => {
+    const cached = { session: savedSession({ ai_suggestions: suggestionA }) };
+    const refused = await preClockRun({ ...cached, slow: { entitlement: [STALL_MS] } });
+    assertEquals([refused.status, refused.elapsed, refused.state.authorityRpcCount], [503, READ, 0]);
+    const replay = await preClockRun({ ...cached, slow: { cacheReceipt: STALL_MS, authorityRead: STALL_MS } });
+    assertEquals([replay.status, replay.body.suggestions?.what_worked, replay.elapsed], [200, suggestionA.what_worked, WRITE + READ]);
+    nothingSpent(replay);
+  });
+  await t.step('an admission whose write landed but whose reply was cut: 503 by 1.5 s; the same id is claimed again and settled refused, so the account stays deletable', async () => {
+    const r = await preClockRun({ slow: { admission: [STALL_MS], admissionLands: ['before'] } });
+    assertEquals([r.status, r.body.code, r.elapsed], [503, 'account_admission_unverified', WRITE]);
+    const [first, again] = r.state.admissionCalls;
+    // Two claims for ONE operation id: the repeat found the row the cut write left.
+    assertEquals([r.state.admissionCalls.length, again, r.state.admissionAnswers[1]],
+      [2, first, { admitted: false, reason: 'operation_already_recorded' }]);
+    assertEquals([r.state.settlementArgs, r.state.localRetirementArgs], [{ ...first, p_outcome: 'refused' }, null]);
+    assertEquals([...r.state.operations.values()], ['refused']);
+    assertEquals([...r.state.operations.values()].every((phase) => DELETABLE_PHASES.has(phase)), true);
+    assertEquals([r.state.quotaCount, r.sent], [0, 0]);
+  });
+  await t.step('an admission whose write reaches the database only after the response: the repeat writes the row, it is settled refused, and the late write adds nothing', async () => {
+    const r = await preClockRun({ slow: { admission: [STALL_MS], admissionLands: ['after'] } });
+    assertEquals([r.status, r.body.code, r.elapsed], [503, 'account_admission_unverified', WRITE]);
+    const id = r.state.admissionCalls[0].p_operation_id;
+    // The late write (answered last) found the row the repeat wrote.
+    assertEquals(r.state.admissionAnswers, [{ admitted: false, reason: 'operation_already_recorded' }, { admitted: true, operationId: id }]);
+    assertEquals([r.state.operations.size, r.state.operations.get(String(id))], [1, 'refused']);
+    assertEquals([r.state.quotaCount, r.sent], [0, 0]);
+  });
+  await t.step('the admission, its repeat and the settlement all stall: the response still comes by 4.5 s, and the settlement is still sent for that id', async () => {
+    const r = await preClockRun({ slow: { admission: [STALL_MS, STALL_MS], admissionLands: ['after', 'never'], settle: STALL_MS } });
+    assertEquals([r.status, r.body.code, r.elapsed], [503, 'account_admission_unverified', 3 * WRITE]);
+    assertEquals(r.state.settlementArgs, { ...r.state.admissionCalls[0], p_outcome: 'refused' });
+    // The one case left: both claims lost in transit and the first reaching the database only after the settlement leaves an
+    // admitted row. Only the existing operator recovery retires it (the expiry fence, after 15 minutes, during a confirmed
+    // closure); closing this case in the handler would need an expiry rule, which is a migration.
+    assertEquals([...r.state.operations.values()], ['admitted']);
+  });
+  await t.step('a quota call cut after it spent the unit: 503 by 1.5 s, nothing sent to a provider, the admission settled refused', async () => {
+    const r = await preClockRun({ slow: { quota: STALL_MS, quotaLands: true } });
+    assertEquals([r.status, r.body.code, r.elapsed, r.sent], [503, 'quota_unavailable', WRITE, 0]);
+    assertEquals([r.state.quotaUnitsSpent, [...r.state.operations.values()], r.state.settlementArgs],
+      [1, ['refused'], { ...r.state.admissionArgs, p_outcome: 'refused' }]);
+  });
+  await t.step('control, kill switch off: once the 45 s budget has started, the admission\'s settlement is waited for exactly as before (no new bound)', async () => {
+    const r = await preClockRun({ slow: { settle: STALL_MS } }, undefined, () => { fetchStatus = 400; });
+    assertEquals([r.status, r.elapsed, r.state.settlementArgs?.p_outcome], [502, STALL_MS, 'refused']);
+  });
+  await t.step('Auto: a cut admission is handled the same way, before the 45 s start; the fallback state is never read', async () => {
+    const r = await fallbackRun({ slow: { admission: [STALL_MS], admissionLands: ['before'] } });
+    assertEquals([r.status, r.body.code, r.elapsed, r.rpc('read_coaching_fallback_state_v1').length, r.anthropicBodies.length],
+      [503, 'account_admission_unverified', WRITE, 0, 0]);
+    assertEquals([...r.mock.state.operations.values()], ['refused']);
+  });
+  await t.step('control: every one of those calls taking its full bound is not cut, and the review is saved', async () => {
+    const r = await preClockRun({ slow: { profile: TABLE, getUser: READ, session: [TABLE], consent: [TABLE], entitlement: [READ],
+      admission: [WRITE], quota: WRITE } });
+    assertEquals([r.status, r.body.suggestions?.what_worked, r.elapsed], [200, suggestionA.what_worked, 3 * TABLE + 2 * READ + 2 * WRITE]);
+    assertEquals([r.state.admissionCalls.length, [...r.state.operations.values()]], [1, ['completed']]);
+    const baseline = await preClockRun(focusTake, focusBody);
+    for (const [label, slow] of [
+      ['the objective read', { focus: { objective: TABLE } }],
+      ['the brief read', { focus: { brief: TABLE } }],
+      ['the points read', { focus: { batch: TABLE } }],
+      ['the evidence read', { focus: { evidence: TABLE } }],
+    ] as const) {
+      const focus = await preClockRun({ ...focusTake, slow }, focusBody);
+      assertEquals([focus.status, focus.body.code, focus.elapsed], [baseline.status, baseline.body.code, TABLE], label);
+    }
+  });
+});
+
+// ── J3.a (rehearsal run 47442123302, Dec 4): FOCUS COACHING 502 invalid_shape AFTER A GEMINI 200 / STOP ────────────────────────
+// What production recorded (content-free diagnostic, 22:56:30Z): Auto, readiness-selected gemini-4-hydrogen, Focus Points,
+// provider 200, finishReason STOP, 79 output tokens (a full-size answer: the same model's accepted Focus answers were 71–81), one
+// attempt, then 502 invalid_shape. The Edge read only `candidates[0].content.parts[0].text`. Google's own SDK reads the answer as
+// every text part of the first candidate joined in order, thought parts skipped (@google/genai GenerateContentResponse.text), and
+// our own Claude adapter already joins its text blocks. So a valid answer the model sent in more than one part, or after a thought
+// part, was refused here as the wrong shape. Each case replays that exact request; the shape rules themselves do not change.
+const J3A_USAGE = { promptTokenCount: 1159, candidatesTokenCount: 79, thoughtsTokenCount: 341, totalTokenCount: 1579 };
+const j3aAnswer = (parts: unknown[]) => ({ status: 200, body: { modelVersion: HYDROGEN, usageMetadata: J3A_USAGE,
+  candidates: [{ finishReason: 'STOP', content: { role: 'model', parts } }] } });
+const PAIR_JSON = JSON.stringify(suggestionA);
+const CUT = PAIR_JSON.indexOf('Move the');
+
+Deno.test('J3.a: a valid Focus answer Gemini sends in more than one part is the answer, not a 502 (no Claude call, fallback unchanged)', async (t) => {
+  const accepted: Array<[string, unknown[]]> = [
+    ['the JSON split across two text parts', [{ text: PAIR_JSON.slice(0, CUT) }, { text: PAIR_JSON.slice(CUT) }]],
+    ['a thought-summary part before the answer', [{ text: 'Thinking about pacing between the four points.', thought: true }, { text: PAIR_JSON }]],
+    ['the answer, then a signature-only part (passes before and after the fix)', [{ text: PAIR_JSON }, { text: '', thoughtSignature: 'c2ln' }]],
+  ];
+  for (const [label, parts] of accepted) {
+    await t.step(label, async () => {
+      const r = await fallbackRun({ readiness: { selected: HYDROGEN, revision: 7 }, product: 'focus_points', gemini: [j3aAnswer(parts)] });
+      assertEquals([r.status, r.body.reason ?? null], [200, null], label);
+      assertEquals(r.body.suggestions, focusSuggestionA, 'exactly the pair the model sent, labelled as Focus coaching');
+      assertEquals(r.calls, [`gemini:${HYDROGEN}:200`], 'one Gemini call; nothing reserved, no Claude');
+      assertEquals([r.anthropicBodies.length, r.saved?.p_provider, r.saved?.p_model], [0, 'google_gemini', HYDROGEN]);
+      assertEquals(JSON.stringify(r.body).includes('Thinking about pacing'), false, 'a thought part never reaches the user');
+    });
+  }
+  // The joined text meets every existing shape rule unchanged: each of these stays a 502 invalid_shape, still with no Claude call.
+  const refused: Array<[string, unknown[], string]> = [
+    ['prose in one part, the JSON in the next', [{ text: 'Here is your coaching:\n' }, { text: PAIR_JSON }], 'invalid_shape'],
+    ['fenced JSON across parts', [{ text: '```json\n' + PAIR_JSON.slice(0, CUT) }, { text: PAIR_JSON.slice(CUT) + '\n```' }], 'invalid_shape'],
+    ['an extra key in the second part', [{ text: PAIR_JSON.slice(0, -1) }, { text: ',"extra":true}' }], 'invalid_shape'],
+    ['a pair that exists only as thought text', [{ text: PAIR_JSON, thought: true }], 'missing_text'],
+  ];
+  for (const [label, parts, reason] of refused) {
+    await t.step(`still refused: ${label}`, async () => {
+      const r = await fallbackRun({ readiness: { selected: HYDROGEN, revision: 7 }, product: 'focus_points', gemini: [j3aAnswer(parts)] });
+      assertEquals([r.status, r.body.reason, r.calls], [502, reason, [`gemini:${HYDROGEN}:200`]], label);
+      assertEquals([r.anthropicBodies.length, r.saved], [0, null], 'a shape failure never reaches Claude and saves nothing');
+    });
+  }
 });

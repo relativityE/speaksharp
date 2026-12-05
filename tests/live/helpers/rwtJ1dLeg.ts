@@ -5,14 +5,16 @@
  *
  * Order: owner reads the exact take (paired control, before) → sign out through the app with the recorder armed → anonymous probe
  * of the exact take from the page's own signed-out state → open the take's deep link signed out → sign in on the shown form →
- * the exact deep link renders that take → the mic stays off → every known take is listed and reopens → owner reopens the exact
+ * the exact deep link renders that take → the mic stays off → every known take is in the owner's history read, its two most recent
+ * are the Recent sessions rows, and every known take reopens → owner reopens the exact
  * take (paired control, after) → final sign-out. Content-free: digests, counts, booleans, routes and statuses only.
  */
 import type { Page, Request } from '@playwright/test';
 import { extractUidFromAuthStorage } from './proofAuthority';
 import { waitForAppVisibleReady } from '../../e2e/helpers';
 import { liveMicTracks, micAcquisitions, signOutThroughProduct } from './rwtJourney';
-import { classifyJourneyWrite, digestOf, pollUntil, type J1dObservations, loadedReviewSessionId, type MicState } from './rwtJ1dJourney';
+import { classifyJourneyWrite, digestOf, historyResponseIds, isOwnerHistoryRead, pollUntil, RECENT_SESSIONS_SHOWN, type J1dObservations,
+    loadedReviewSessionId, type MicState } from './rwtJ1dJourney';
 import { routeOf, SignOutRecorder } from './rwtSignOutRecorder';
 
 export interface J1dLegContext {
@@ -21,8 +23,10 @@ export interface J1dLegContext {
     backendOrigin: string;
     /** J1.a's run-owned account (its UID, in memory only). */
     ownerUid: string;
-    /** J1.a's saved takes, in memory only; the first is the deep link's requested take. */
+    /** The owner's saved takes (j1dKnownTakes), in memory only; the first is the deep link's requested take. */
     takeIds: readonly string[];
+    /** Why the owner's saved takes could not be fully established before sign-out (j1dKnownTakes); null or absent when they were. */
+    knownTakesHold?: string | null;
     /** J1.a's closure: sign in on the auth form the page already shows. */
     signInOnShownForm: () => Promise<void>;
 }
@@ -124,7 +128,8 @@ export async function runJ1dLeg(ctx: J1dLegContext): Promise<J1dObservations> {
     const micStarts = () => [...acquisitionsByDocument.values()].reduce((a, b) => a + b, 0);
 
     const obs: J1dObservations = {
-        knownTakeDigests, ownerBefore: null, ownerAfterReturn: null, listedAfterReturn: null, reopened: null, micAfterSignOut: null,
+        knownTakeDigests, knownTakesHold: ctx.knownTakesHold ?? null, historyResponse: null,
+        ownerBefore: null, ownerAfterReturn: null, listedAfterReturn: null, reopened: null, micAfterSignOut: null,
         signOut: null, deepLink: null, rendered: null, requestedTakeDigest: requestedId ? digestOf(requestedId) : null,
         micAtReturnEntry: null, micOnDeepLink: null, writes: null, finalSignOut: null, recorder: null,
     };
@@ -191,15 +196,26 @@ export async function runJ1dLeg(ctx: J1dLegContext): Promise<J1dObservations> {
             await countAcquisitions();
         }
 
-        // History after the return: every known take listed, and each reopens to its own detail.
+        // History after the return, three separate facts (Sam, 5 Dec): the product's own history read (every known take in it), its
+        // two most recent takes as the visible Recent sessions rows (the product shows exactly those), and each known take reopening.
+        // The read is armed before the navigation; an async wrapper turns any synchronous throw into "not observed". Only a successful
+        // answer is the history: before the transcript_state migration the product's first select is rejected and its legacy select
+        // answers (storage.ts getSessionHistory), so a rejected answer keeps the wait going; reads that only ever fail stay not observed.
+        const historyRead = (async () => page.waitForResponse(
+            (res) => res.ok() && isOwnerHistoryRead(res.request().method(), res.url(), backendOrigin, ownerUid), { timeout: 45_000 }))().catch(() => null);
         await page.goto('/progress');
         await waitForAppVisibleReady(page, 45_000).catch(() => undefined);
-        const listed: string[] = [];
-        for (const id of known) {
-            const row = page.getByTestId(`download-pdf-btn-${id}`).or(page.getByTestId(`download-pdf-btn-mobile-${id}`)).first();
-            if (await row.waitFor({ state: 'visible', timeout: 30_000 }).then(() => true).catch(() => false)) listed.push(digestOf(id));
+        const historyAnswer = await historyRead;
+        const historyIds = historyAnswer ? historyResponseIds(await historyAnswer.json().catch(() => undefined)) : null;
+        obs.historyResponse = historyIds === null ? null : historyIds.map(digestOf);
+        if (historyIds !== null) {
+            const listed: string[] = [];
+            for (const id of historyIds.slice(0, RECENT_SESSIONS_SHOWN)) {
+                const row = page.getByTestId(`download-pdf-btn-${id}`).or(page.getByTestId(`download-pdf-btn-mobile-${id}`)).first();
+                if (await row.waitFor({ state: 'visible', timeout: 30_000 }).then(() => true).catch(() => false)) listed.push(digestOf(id));
+            }
+            obs.listedAfterReturn = listed;
         }
-        obs.listedAfterReturn = listed;
         await countAcquisitions();
         const reopened: Record<string, boolean> = {};
         for (const id of known) {

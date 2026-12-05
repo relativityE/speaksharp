@@ -1,4 +1,4 @@
-import { test, expect, type Page, type Locator } from '@playwright/test';
+import { test as base, expect, type Page, type Locator } from '@playwright/test';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { randomUUID } from 'node:crypto';
 import { readdirSync } from 'node:fs';
@@ -17,6 +17,10 @@ import { BILLING_JOURNEYS, FULL_MODE_JOURNEYS, selectRunnerJourneys, receipt, re
   retentionActive, retentionActivationFailure, retentionRowsFailure, retentionViewFailure, RETENTION_ROW_COLUMNS, type RetentionDetailFacts } from './contract';
 import { fillHostedEmail } from './hostedEmail';
 import { cleanupRunOwnedAccount } from '../../live/helpers/runOwnedCleanup';
+import { withStripeTeardown, onceOnly } from './teardownBudget';
+
+// Run 47418828925: the Stripe teardown also runs from a fixture with its own time budget, so a test timeout cannot skip it.
+const test = withStripeTeardown(base);
 import { SESSION_FACT_COLUMNS, sessionFactsFromRows, type SessionRowFacts } from '../../live/helpers/rwtNavigationRows';
 import { assertTakeReadable, assertMemberIsRunAccount, assertHistoryWalled, assertHistoryRestored, assertSingleCharge, firstInvoiceCharge,
   portalPlanVerdict, assertPortalSubscription, portalPlanSplit, portalPlanSplitCheckpoint, visiblePlanSample, planSampleChains, portalPlanObserver, PLAN_PROBE_ARGS, type PortalPlanMiss,
@@ -1193,6 +1197,9 @@ class SandboxJourney {
     this.steps.add('history_retained');
   }
 
+  /** One teardown for this run, shared by the test body's `finally` and the stripeTeardown fixture: never deletes twice. */
+  readonly teardown = onceOnly(() => this.cleanup());
+
   async cleanup(): Promise<void> {
     // Test Clock deletion owns its customer/subscriptions; confirm the customer is marked deleted.
     let stripeClean = !this.clock && !this.customer;
@@ -1239,15 +1246,15 @@ class SandboxJourney {
 // No mode keeps today's three journeys; BILLING_RUNNER_MODE=smoke or full selects the runner's branches.
 const { journeys: RUN_JOURNEYS } = selectRunnerJourneys(env.BILLING_RUNNER_MODE);
 function journeyTest(journey: RunnerJourney): void {
-  test(`billing ${journey}: genuine Stripe sandbox delivery`, async ({ page }, info) => {
+  test(`billing ${journey}: genuine Stripe sandbox delivery`, async ({ page, stripeTeardown }, info) => {
     let run: SandboxJourney | undefined;
     let failed = false;
     let reason: string | null = null;
     let cleanupFailed = false;
-    try { run = new SandboxJourney(journey, page); await run.run(); }
+    try { run = new SandboxJourney(journey, page); stripeTeardown.own(run.teardown); await run.run(); }
     catch (error) { failed = true; reason = safeFailureReason(error); }
     finally {
-      if (run) { try { await run.cleanup(); } catch (error) { cleanupFailed = true; reason ??= safeFailureReason(error); } }
+      if (run) { try { await run.teardown(); } catch (error) { cleanupFailed = true; reason ??= safeFailureReason(error); } }
       const result = receipt(journey, run?.steps ?? new Set());
       // On the local stack the receipt never says PASSED/VERIFIED by itself; the workflow finalises it only
       // after the checked teardown and destruction proof (localStackReceipt.mjs).

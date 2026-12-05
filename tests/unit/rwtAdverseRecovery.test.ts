@@ -626,6 +626,93 @@ describe('J7.c option B — BetweenFilesHold: the next model file, held at its s
     });
 });
 
+describe('J7.c option B — a finish reported after the next request is routed (CI run 47445905649)', () => {
+    const CONFIG = 'https://x.test/models/whisper-base.en/config.json';
+    const ENCODER = 'https://x.test/models/whisper-base.en/onnx/encoder_model_quantized.onnx';
+    const clockFor = () => {
+        let t = 0;
+        return { now: () => t, sleep: async (ms: number) => { t += ms; await Promise.resolve(); }, advance: (ms: number) => { t += ms; } };
+    };
+    it('the CI failure, replayed: config.json answered, its finish lags the next route; the next file is now held, not let through', async () => {
+        const run = async (withLateFinishRead: boolean) => {
+            const t = new ModelTransferTracker<object>(); const h = new BetweenFilesHold<object>(); const clock = clockFor();
+            const sent: string[] = [];
+            t.startAttempt(); h.startAttempt();
+            const config = {}; t.onRequest(config, CONFIG);
+            await h.onRoute(config, CONFIG, 0, async () => { sent.push('config'); });
+            t.onResponse(config); // the page has its headers and reads its body; the FINISH event has not reached the test yet
+            const encoder = {}; t.onRequest(encoder, ENCODER);
+            const finished = withLateFinishRead
+                ? () => t.finishedForNext(encoder, { boundMs: 2_000, pollMs: 20, sleep: async (ms) => { await clock.sleep(ms); t.onFinished(config); }, now: clock.now })
+                : t.snapshot().finished; // the old read: a number taken at route time
+            const handler = h.onRoute(encoder, ENCODER, finished, async () => { sent.push('encoder'); });
+            await new Promise((resolve) => setTimeout(resolve, 0)); // let the route handler decide
+            const held = h.held();
+            t.onFinished(config);
+            await h.releaseAll(); await handler;
+            return { held, sent };
+        };
+        const before = await run(false);
+        expect(before.held).toBeNull(); // the defect: nothing held, the download ran on untouched
+        expect(before.sent).toEqual(['config', 'encoder']);
+        const after = await run(true);
+        expect(after.held).not.toBeNull(); // the fix: held once config.json's finish is reported
+        expect(after.sent).toEqual(['config', 'encoder']); // and still only ever continued, never dropped
+    });
+    it('files the page asks for together are never held against each other: an earlier file still unanswered never counts', async () => {
+        const t = new ModelTransferTracker<object>(); const clock = clockFor();
+        t.startAttempt();
+        const tokenizer = {}; const config = {};
+        t.onRequest(tokenizer, 'https://x.test/models/whisper-base.en/tokenizer.json'); t.onRequest(config, CONFIG);
+        const waited = t.finishedForNext(config, { boundMs: 2_000, pollMs: 20, sleep: clock.sleep, now: clock.now });
+        t.onResponse(tokenizer); t.onFinished(tokenizer); // tokenizer.json answers and finishes AFTER config.json was routed
+        expect(await waited).toBe(0);
+        expect(clock.now()).toBe(0); // and it never waited: nothing had answered when config.json was routed
+    });
+    it('an answered file that fails, or never reports within the bound, counts for nothing; one already counted answers at once', async () => {
+        const failing = new ModelTransferTracker<object>(); const c1 = clockFor();
+        failing.startAttempt();
+        const a = {}; const next = {};
+        failing.onRequest(a, CONFIG); failing.onResponse(a); failing.onRequest(next, ENCODER);
+        const failed = failing.finishedForNext(next, { boundMs: 2_000, pollMs: 20, sleep: async (ms) => { await c1.sleep(ms); failing.onFailed(a); }, now: c1.now });
+        expect(await failed).toBe(0);
+        expect(c1.now()).toBe(20); // decided as soon as the answered file ended
+
+        const silent = new ModelTransferTracker<object>(); const c2 = clockFor();
+        silent.startAttempt();
+        const b = {}; const next2 = {};
+        silent.onRequest(b, CONFIG); silent.onResponse(b); silent.onRequest(next2, ENCODER);
+        expect(await silent.finishedForNext(next2, { boundMs: 2_000, pollMs: 20, sleep: c2.sleep, now: c2.now })).toBe(0);
+        expect(c2.now()).toBe(2_000); // bounded: never longer than boundMs
+
+        const counted = new ModelTransferTracker<object>(); const c3 = clockFor();
+        counted.startAttempt();
+        const c = {}; counted.onRequest(c, CONFIG); counted.onFinished(c);
+        expect(await counted.finishedForNext({}, { boundMs: 2_000, pollMs: 20, sleep: c3.sleep, now: c3.now })).toBe(1);
+        expect(c3.now()).toBe(0);
+    });
+    it('a response for a request this attempt never started is ignored; the finished count is asked only for a request that could be held', async () => {
+        const t = new ModelTransferTracker<object>(); const clock = clockFor();
+        const old = {}; t.onResponse(old); // before the press: not this attempt's
+        t.startAttempt();
+        const next = {}; t.onRequest(next, ENCODER);
+        expect(await t.finishedForNext(next, { boundMs: 2_000, pollMs: 20, sleep: clock.sleep, now: clock.now })).toBe(0);
+        const asked: string[] = []; const sent: string[] = [];
+        const ask = (name: string) => async () => { asked.push(name); return 1; };
+        const h = new BetweenFilesHold<object>();
+        await h.onRoute({}, ENCODER, ask('before-press'), async () => { sent.push('before-press'); });
+        h.startAttempt();
+        await h.onRoute({}, 'https://x.test/api/thing', ask('api'), async () => { sent.push('api'); });
+        const handler = h.onRoute({}, ENCODER, ask('candidate'), async () => { sent.push('candidate'); });
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        await h.onRoute({}, CONFIG, ask('after-taken'), async () => { sent.push('after-taken'); });
+        expect(asked).toEqual(['candidate']);
+        expect(sent).toEqual(['before-press', 'api', 'after-taken']);
+        await h.releaseAll(); await handler;
+        expect(sent).toEqual(['before-press', 'api', 'after-taken', 'candidate']);
+    });
+});
+
 describe('J7.c option B — with the REAL publisher: sequential files and stale progress (Sam, #1868 on 887a76f6)', () => {
     // The product's own aggregator, fed per-file events in the order transformers.js reports them.
     const pctAfter = (events: Parameters<ReturnType<typeof createProgressAggregator>>[0][]) => {

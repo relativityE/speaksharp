@@ -17,6 +17,8 @@
 import type { BrowserContext, Page } from '@playwright/test';
 import type { AnalyticsTap, DocumentRef, RwtReceipt, SentEvent } from './rwtJourney';
 import { documentTrackerIfAny } from './rwtDocumentIdentity';
+/** #2072: a journey that closes its own page marks the close as planned, through the watchdog it already imports. */
+export { planPageClose } from './rwtDocumentIdentity';
 import { COACHING_SETTLE_BOUND_MS } from './rwtCoachingEvidence';
 import { cleanupFailureStep } from './runOwnedCleanup';
 
