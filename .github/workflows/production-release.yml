@@ -106,6 +106,7 @@ jobs:
       expected_head_sha: ${{ inputs.expected_head_sha }}
       deploy_edge_functions: true
       operation: edge-functions
+      docs_age_waiver: ${{ inputs.emergency_docs_waiver }}
     secrets: inherit
 
   # Deletion rollout step 5 (plan #1952): exactly the account-closure bundle; no other function and no authority

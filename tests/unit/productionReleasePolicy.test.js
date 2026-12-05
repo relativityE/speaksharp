@@ -404,7 +404,12 @@ describe('release-docs currency gates frontend and Edge publishing only', () => 
     it('the emergency waiver is an optional, default-empty input read ONLY by the docs check (no other approval changes)', () => {
         expect(wf.on.workflow_dispatch.inputs.emergency_docs_waiver).toMatchObject({ type: 'string', required: false, default: '' });
         const text = readFileSync('.github/workflows/production-release.yml', 'utf8');
-        expect(text.match(/inputs\.emergency_docs_waiver/g)).toHaveLength(1);
+        // Read twice: by this workflow's docs check and passed to the shared Edge boundary for the same exact SHA.
+        expect(text.match(/inputs\.emergency_docs_waiver/g)).toHaveLength(2);
+        expect(wf.jobs['release-edge'].with.docs_age_waiver).toBe('${{ inputs.emergency_docs_waiver }}');
+        for (const name of Object.keys(wf.jobs).filter((n) => n !== 'release-edge' && n !== 'release-docs-currency')) {
+            expect(JSON.stringify(wf.jobs[name])).not.toMatch(/emergency_docs_waiver/);
+        }
         // The confirmation contract is untouched by the waiver.
         expect(wf.jobs['validate-release'].steps[0].env).toEqual({ OPERATION: '${{ inputs.operation }}',
             EXPECTED_HEAD_SHA: '${{ inputs.expected_head_sha }}', CONFIRM: '${{ inputs.confirm }}' });
@@ -430,7 +435,55 @@ describe('release-docs currency gates frontend and Edge publishing only', () => 
         const dir = new URL('../../.github/workflows/', import.meta.url);
         const callers = readdirSync(dir).filter((f) => f.endsWith('.yml'))
             .filter((f) => readFileSync(new URL(f, dir), 'utf8').includes('check-docs-currency')).sort();
-        expect(callers).toEqual(['ci.yml', 'production-release.yml']);
+        expect(callers).toEqual(['ci.yml', 'deploy-supabase-migrations.yml', 'production-release.yml']);
         expect(readFileSync(new URL('ci.yml', dir), 'utf8')).not.toMatch(/check-docs-currency\.mjs --mode=release/);
+    });
+});
+
+// Codex review of #2066 at 892ca21c: a DIRECT deploy-supabase-migrations.yml dispatch (edge-functions,
+// migrations-and-edge-functions or all) publishes Edge code without production-release.yml. The release-mode docs gate
+// therefore also sits at that shared Edge boundary, before any job that mutates production.
+describe('release-docs currency at the shared Edge deployment boundary', () => {
+    const deploy = workflow('deploy-supabase-migrations');
+    const validate = deploy.jobs['validate-edge-configuration'];
+    const steps = validate.steps;
+    const resolve = steps.findIndex((step) => step.id === 'resolve');
+    const gate = steps.findIndex((step) => String(step.run ?? '').includes('check-docs-currency'));
+    const closure = (name, seen = new Set()) => {
+        for (const dep of [deploy.jobs[name].needs ?? []].flat()) if (!seen.has(dep)) { seen.add(dep); closure(dep, seen); }
+        return seen;
+    };
+
+    it('validate-edge-configuration runs the release-mode check on the exact SHA whenever Edge publishing is resolved on', () => {
+        expect(gate).toBeGreaterThan(resolve);
+        expect(resolve).toBeGreaterThan(-1);
+        const step = steps[gate];
+        expect(step.if).toBe("${{ steps.resolve.outputs.deploy_edge_functions == 'true' }}");
+        expect(step.run.trim()).toBe('node scripts/check-docs-currency.mjs --mode=release');
+        expect(step.env).toEqual({ EXPECTED_HEAD_SHA: '${{ inputs.expected_head_sha }}', OPERATION: '${{ inputs.operation }}',
+            DOCS_AGE_WAIVER: '${{ inputs.docs_age_waiver }}' });
+        // The checkout it measures is the authorized SHA (authorize requires github.sha == expected_head_sha) on full history.
+        const checkout = steps.find((s) => String(s.uses).startsWith('actions/checkout@'));
+        expect(checkout.with).toEqual({ ref: '${{ github.sha }}', 'fetch-depth': 0, 'persist-credentials': false });
+        expect(steps.findIndex((s) => s.id === 'policy')).toBeLessThan(gate);
+    });
+
+    it('every production-mutating job depends on that validation, and Edge publishing requires its success', () => {
+        for (const name of Object.keys(deploy.jobs).filter((n) => n !== 'validate-edge-configuration')) {
+            expect(closure(name).has('validate-edge-configuration')).toBe(true);
+        }
+        expect(deploy.jobs['deploy-edge-functions'].if).toContain("needs.validate-edge-configuration.result == 'success'");
+    });
+
+    it('the waiver reaches the boundary only from the gated wrapper: a workflow_call input, not a direct-dispatch input', () => {
+        expect(deploy.on.workflow_call.inputs.docs_age_waiver).toMatchObject({ type: 'string', required: false, default: '' });
+        expect(deploy.on.workflow_dispatch.inputs.docs_age_waiver).toBeUndefined();
+        expect(deploy.on.workflow_dispatch.inputs.emergency_docs_waiver).toBeUndefined();
+    });
+
+    it('control: operations that publish no Edge code resolve deploy_edge_functions=false, so docs age never holds them', () => {
+        const run = steps[resolve].run;
+        expect(run).toMatch(/edge-functions\|migrations-and-edge-functions\|all\) deploy_edge=true/);
+        expect(run).toMatch(/migrations\|secrets\|account-closure-only\) deploy_edge=false/);
     });
 });
