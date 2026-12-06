@@ -89,7 +89,7 @@ describe('#1259 the analytics double covers the real interface', () => {
 
 describe('AuthProvider', () => {
     let mockSupabase: {
-        auth: { getSession: Mock; onAuthStateChange: Mock; signOut: Mock };
+        auth: { getSession: Mock; onAuthStateChange: Mock; signOut: Mock; admin: { signOut: Mock } };
         rpc: Mock;
         from: Mock;
         select: Mock;
@@ -110,6 +110,7 @@ describe('AuthProvider', () => {
                 getSession: vi.fn().mockResolvedValue({ data: { session: null }, error: null }),
                 onAuthStateChange: vi.fn().mockReturnValue({ data: { subscription: { unsubscribe: vi.fn() } } }),
                 signOut: vi.fn().mockResolvedValue({ error: null }),
+                admin: { signOut: vi.fn().mockResolvedValue({ error: null }) },
             },
             rpc: vi.fn().mockResolvedValue({ data: true, error: null }),
             from: vi.fn().mockReturnThis(),
@@ -213,6 +214,11 @@ describe('AuthProvider', () => {
             await waitFor(() => expect(sent).toHaveBeenCalledTimes(1));
             expect(String(sent.mock.calls[0]?.[0])).toBe('https://auth-release.test/rest/v1/rpc/close_app_instance');
             expect(new Headers(sent.mock.calls[0]?.[1]?.headers).get('Authorization')).toBe('Bearer ' + token);
+            expect(mockSupabase.auth.admin.signOut).not.toHaveBeenCalled();
+            await act(async () => { settleRelease(); });
+            await waitFor(() => expect(mockSupabase.auth.admin.signOut).toHaveBeenCalledWith(token, 'local'));
+            expect(mockSupabase.auth.signOut).toHaveBeenCalledWith({ scope: 'local' });
+
         } finally {
             await act(async () => { settleRelease(); });
             lease.stop();

@@ -430,7 +430,12 @@ export function AuthProvider({ children, initialSession = null }: AuthProviderPr
 
     try {
       await release;
-      const { error } = await supabase.auth.signOut();
+      if (token) {
+        // Use the captured session's own bearer: local storage has already been cleared.
+        const { error } = await supabase.auth.admin.signOut(token, 'local');
+        if (error) logger.error({ err: error }, '[AuthProvider] Error revoking the current login');
+      }
+      const { error } = await supabase.auth.signOut({ scope: 'local' });
       if (error) logger.error({ err: error }, '[AuthProvider] Error during signOut');
     } catch (err: unknown) {
       logger.error({ err }, '[AuthProvider] Error during signOut');
