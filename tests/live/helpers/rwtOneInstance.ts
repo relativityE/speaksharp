@@ -18,7 +18,9 @@
  *        confirmed close, or too near the lapse, entry is not judged (HOLD).
  *  - G4b the other device stays signed in through one normal auth refresh after A signed out, and still reaches the app
  *        (Sam, 12-06: admission on a cached access token alone does not pass). Reported apart from admission.
- *  - G4c A's sign-out reached the server (an auth logout answered 2xx), so A's login is revoked, not only its app slot.
+ *  - G4c A's sign-out reached the server, scoped to the closing login only (`scope=local`, never every device), AND A's old
+ *        login is proven revoked: its own prior refresh credential, replayed inside A's page after sign-out, is refused. A 2xx
+ *        logout alone is not proof (Sam, 12-06).
  *
  * Free of Playwright so each rule is unit-tested with its failing controls. Inputs are content-free: HTTP statuses, the
  * boolean/null RPC bodies, booleans and counts. Every row fails closed: what could not be observed is HOLD, never PASS.
@@ -224,12 +226,29 @@ export function staysSignedInVerdict(o: RefreshObservation): Verdict {
     return { status: 'PASS', detail: 'the other device stayed signed in through a normal auth refresh and still reaches the app' };
 }
 
-/** G4c: A's sign-out reached the server and was accepted (2xx), so its login is revoked, not only its app slot. */
-export function serverSignOutVerdict(logouts: readonly number[] | null): Verdict {
-    if (logouts === null) return { status: 'HOLD', detail: 'the first browser\'s sign-out requests could not be observed' };
-    if (logouts.length === 0) return { status: 'FAIL', detail: 'no sign-out request reached the server, so the first browser\'s login stays valid there' };
-    if (logouts.some((status) => status >= 200 && status < 300)) return { status: 'PASS', detail: 'the first browser\'s sign-out was accepted by the server' };
-    return { status: 'FAIL', detail: `the server refused the first browser's sign-out (${logouts.join(', ')})` };
+export interface SignOutObservation {
+    /** Every auth logout the first browser sent during sign-out: its HTTP status and the `scope` query it named. */
+    logouts: ReadonlyArray<{ status: number; scope: string | null }> | null;
+    /**
+     * The status the server gave A's own prior refresh credential, replayed inside A's page after sign-out (the credential
+     * never leaves the page); null when the probe could not run.
+     */
+    priorRefresh: number | null;
+}
+
+/** G4c: A's login revoked on the server — one accepted logout scoped to this login, and its prior credential refused. */
+export function serverSignOutVerdict(o: SignOutObservation): Verdict {
+    if (o.logouts === null) return { status: 'HOLD', detail: 'the first browser\'s sign-out requests could not be observed' };
+    if (o.logouts.length === 0) return { status: 'FAIL', detail: 'no sign-out request reached the server, so the first browser\'s login stays valid there' };
+    const accepted = o.logouts.filter((l) => l.status >= 200 && l.status < 300);
+    if (accepted.length === 0) return { status: 'FAIL', detail: `the server refused the first browser's sign-out (${o.logouts.map((l) => l.status).join(', ')})` };
+    if (accepted.some((l) => l.scope !== 'local')) {
+        return { status: 'FAIL', detail: 'the first browser\'s sign-out was not scoped to its own login (it can sign every device out)' };
+    }
+    if (o.priorRefresh === null) return { status: 'HOLD', detail: 'the first browser\'s old login could not be probed, so its revocation is unproven' };
+    if (o.priorRefresh >= 200 && o.priorRefresh < 300) return { status: 'FAIL', detail: 'the first browser\'s old login still refreshes after sign-out' };
+    if (![400, 401, 403].includes(o.priorRefresh)) return { status: 'HOLD', detail: `the old-login probe answered ${o.priorRefresh}, which is not a clear refusal` };
+    return { status: 'PASS', detail: 'the first browser\'s sign-out was scoped to its own login and its old login is refused by the server' };
 }
 
 /**

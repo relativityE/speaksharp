@@ -206,7 +206,12 @@ const ONE_INSTANCE_START_PRESS_BUDGET: StartPressBudget = { total: 1, perControl
  * every such request that failed without an answer (unobserved, never a value). Bodies are the RPC's boolean/null only.
  */
 function recordInstanceRpc(page: Page) {
-    const log = { opens: [] as RpcRead[], renews: [] as RpcRead[], closes: [] as RpcRead[], logouts: [] as number[], refreshes: [] as number[], pending: [] as Promise<unknown>[] };
+    const log = {
+        opens: [] as RpcRead[], renews: [] as RpcRead[], closes: [] as RpcRead[], logouts: [] as Array<{ status: number; scope: string | null }>,
+        refreshes: [] as number[], pending: [] as Promise<unknown>[],
+        /** The project's auth base and public apikey as the page itself sent them; handed back only to this page's own probe. */
+        auth: null as { base: string; apikey: string } | null,
+    };
     const pathOf = (url: string): string | null => { try { return new URL(url).pathname; } catch { return null; } };
     const bucket = (url: string): RpcRead[] | null => {
         const path = pathOf(url);
@@ -216,16 +221,23 @@ function recordInstanceRpc(page: Page) {
     page.on('response', (response) => {
         const path = pathOf(response.url()) ?? '';
         // Auth outcomes by status only: a sign-out's logout and a refresh-token grant. Bodies (tokens) are never read.
-        if (AUTH_LOGOUT_PATH.test(path)) log.logouts.push(response.status());
+        if (AUTH_LOGOUT_PATH.test(path)) log.logouts.push({ status: response.status(), scope: new URL(response.url()).searchParams.get('scope') });
         if (AUTH_TOKEN_PATH.test(path) && new URL(response.url()).searchParams.get('grant_type') === 'refresh_token') log.refreshes.push(response.status());
         const into = bucket(response.url());
         if (into) log.pending.push(readRpc(response, Date.now, requestInstance(response.request().postData())).then((read) => { into.push(read); }));
+    });
+    page.on('request', (request) => {
+        const path = pathOf(request.url()) ?? '';
+        const at = path.indexOf('/auth/v1/');
+        const apikey = request.headers()['apikey'];
+        if (at >= 0 && apikey) log.auth = { base: new URL(request.url()).origin + path.slice(0, at), apikey };
     });
     page.on('requestfailed', (request) => {
         bucket(request.url())?.push({ state: 'unobserved', reason: 'the request failed without an answer', instance: requestInstance(request.postData()) });
     });
     return {
         opens: log.opens, renews: log.renews, closes: log.closes, logouts: log.logouts, refreshes: log.refreshes,
+        auth: () => log.auth,
         settle: async () => { await Promise.allSettled(log.pending); },
         /** The latest observed open by arrival time; null when none arrived. */
         latestOpen: (): RpcRead | null => [...log.opens].sort((x, y) => (x.state === 'observed' ? x.at : 0) - (y.state === 'observed' ? y.at : 0)).pop() ?? null,
@@ -256,6 +268,36 @@ const holdsSessionFor = (page: Page, uid: string): Promise<boolean | null> => pa
     .some((k) => {
         try { const v = JSON.parse(localStorage.getItem(k) ?? '{}') as { user?: { id?: unknown } }; return v.user?.id === expected; } catch { return false; }
     }), uid).catch(() => null);
+
+/**
+ * G4c: keep this page's CURRENT refresh credential in page memory only (never returned to the test), so that after sign-out
+ * the same page can ask the server whether that login was revoked. Returns whether a credential was kept.
+ */
+const keepPriorLogin = (page: Page): Promise<boolean> => page.evaluate(() => {
+    const key = Object.keys(localStorage).find((k) => /^sb-.*-auth-token$/.test(k));
+    const v = key ? JSON.parse(localStorage.getItem(key) ?? 'null') as { refresh_token?: unknown } | null : null;
+    const w = window as unknown as { __rwtPriorLogin__?: string };
+    if (typeof v?.refresh_token === 'string') w.__rwtPriorLogin__ = v.refresh_token;
+    return typeof w.__rwtPriorLogin__ === 'string';
+}).catch(() => false);
+
+/** G4c: replay the kept credential once from inside the page and return only the server's HTTP status; null if it cannot run. */
+const probePriorLogin = (page: Page, auth: { base: string; apikey: string } | null): Promise<number | null> => (auth
+    ? page.evaluate(async ({ base, apikey }) => {
+        const w = window as unknown as { __rwtPriorLogin__?: string };
+        const token = w.__rwtPriorLogin__;
+        delete w.__rwtPriorLogin__;
+        if (!token) return null;
+        try {
+            const r = await fetch(`${base}/auth/v1/token?grant_type=refresh_token`, {
+                method: 'POST', headers: { apikey, 'Content-Type': 'application/json' }, body: JSON.stringify({ refresh_token: token }),
+            });
+            return r.status;
+        } catch {
+            return null;
+        }
+    }, auth).catch(() => null)
+    : Promise.resolve(null));
 
 /** Model-asset requests from one page (URLs only), counted from attach. */
 function countModelRequests(page: Page): { count: number } {
@@ -876,6 +918,7 @@ test.describe('RWT — leaving a recording, and two tabs @live', () => {
             // enter, and early enough that A's slot could not have lapsed by itself.
             const closedFrom = Date.now();
             const logoutsBefore = rpcA.logouts.length;
+            const keptPriorLogin = await keepPriorLogin(tabA);
             await signOutThroughProduct(tabA as never);
             await tabA.waitForTimeout(2_000);
             await rpcA.settle();
@@ -892,8 +935,13 @@ test.describe('RWT — leaving a recording, and two tabs @live', () => {
             receipt.row('the other device enters only after the first browser\'s close is confirmed', g4.status, g4.detail, { ...g4.evidence });
 
             // G4c: A's sign-out revoked its login on the server, not only its app slot. Reported on its own.
-            const g4c = serverSignOutVerdict(rpcA.logouts.slice(logoutsBefore));
-            receipt.row('the first browser\'s sign-out reaches the server', g4c.status, g4c.detail, { logoutAnswers: rpcA.logouts.length - logoutsBefore });
+            const logouts = rpcA.logouts.slice(logoutsBefore);
+            const priorRefresh = keptPriorLogin ? await probePriorLogin(tabA, rpcA.auth()) : null;
+            const g4c = serverSignOutVerdict({ logouts, priorRefresh });
+            receipt.row('the first browser\'s login is revoked on the server, and only that login', g4c.status, g4c.detail, {
+                logoutAnswers: logouts.length, localScoped: logouts.length > 0 && logouts.every((l) => l.scope === 'local'),
+                keptPriorLogin, priorRefreshStatus: priorRefresh ?? -1,
+            });
 
             // G4b (Sam, 12-06): B's own client runs one normal refresh; B must stay signed in and still reach the app. Admission on
             // a cached access token alone does not pass. Reported apart from admission.

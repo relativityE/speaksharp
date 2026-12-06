@@ -158,15 +158,23 @@ describe('G4b the other device stays signed in through one normal refresh', () =
     });
 });
 
-describe('G4c A\'s sign-out reaches the server', () => {
-    it('passes on a 2xx logout', () => {
-        expect(serverSignOutVerdict([204]).status).toBe('PASS');
-        expect(serverSignOutVerdict([401, 204]).status).toBe('PASS');
+describe('G4c A\'s login revoked on the server, scoped to it alone', () => {
+    const local = { status: 204, scope: 'local' };
+    it('passes on an accepted local-scope logout and a refused prior credential', () => {
+        expect(serverSignOutVerdict({ logouts: [local], priorRefresh: 400 }).status).toBe('PASS');
+        expect(serverSignOutVerdict({ logouts: [{ status: 401, scope: 'local' }, local], priorRefresh: 401 }).status).toBe('PASS');
     });
-    it('FAIL when no logout reached the server (today\'s storage-cleared-first path) or it was refused; HOLD unobserved', () => {
-        expect(serverSignOutVerdict([]).status).toBe('FAIL');
-        expect(serverSignOutVerdict([401]).status).toBe('FAIL');
-        expect(serverSignOutVerdict(null).status).toBe('HOLD');
+    it.each<[string, Parameters<typeof serverSignOutVerdict>[0], 'FAIL' | 'HOLD']>([
+        ['no logout reached the server (storage cleared first)', { logouts: [], priorRefresh: 200 }, 'FAIL'],
+        ['logout refused', { logouts: [{ status: 401, scope: 'local' }], priorRefresh: 400 }, 'FAIL'],
+        ['logout scoped global (signs every device out)', { logouts: [{ status: 204, scope: 'global' }], priorRefresh: 400 }, 'FAIL'],
+        ['logout with no scope', { logouts: [{ status: 204, scope: null }], priorRefresh: 400 }, 'FAIL'],
+        ['2xx logout but the old login still refreshes', { logouts: [local], priorRefresh: 200 }, 'FAIL'],
+        ['probe could not run', { logouts: [local], priorRefresh: null }, 'HOLD'],
+        ['probe answered a 500', { logouts: [local], priorRefresh: 500 }, 'HOLD'],
+        ['logouts unobserved', { logouts: null, priorRefresh: 400 }, 'HOLD'],
+    ])('negative control: %s', (_label, o, status) => {
+        expect(serverSignOutVerdict(o).status).toBe(status);
     });
 });
 
