@@ -49,8 +49,8 @@ import { DISPLACED_FENCE_COLUMNS, type FenceRowRead, LOCAL_TAB_LOCK_COPY, displa
 import {
     ADMISSION_TEST_ID, AUTH_LOGOUT_PATH, AUTH_TOKEN_PATH, CLOSE_RPC, OCCUPIED_COPY, ONE_INSTANCE_META_KEY, ONE_INSTANCE_SUITE, OPEN_RPC,
     RENEW_RPC, SAME_BROWSER_COPY, type RefusalObservation, type RpcRead, type StartedObservation, type Verdict as OneInstanceVerdict,
-    admittedAfterCloseVerdict, enforcementVerdict, readRpc, refusedAtBoundaryVerdict, requestInstance, sameBrowserTabVerdict,
-    serverSignOutVerdict, staysSignedInVerdict,
+    REVOKED_SESSION_CODES, type PriorLoginProbe, admittedAfterCloseVerdict, enforcementVerdict, readRpc, refusedAtBoundaryVerdict,
+    requestInstance, sameBrowserTabVerdict, serverSignOutVerdict, staysSignedInVerdict,
 } from './helpers/rwtOneInstance';
 import { reopenSavedTake } from './helpers/rwtAdverseJourney';
 import { reviewReopenVerdict, savedTranscriptDigest } from './helpers/rwtAdverseRecovery';
@@ -281,9 +281,12 @@ const keepPriorLogin = (page: Page): Promise<boolean> => page.evaluate(() => {
     return typeof w.__rwtPriorLogin__ === 'string';
 }).catch(() => false);
 
-/** G4c: replay the kept credential once from inside the page and return only the server's HTTP status; null if it cannot run. */
-const probePriorLogin = (page: Page, auth: { base: string; apikey: string } | null): Promise<number | null> => (auth
-    ? page.evaluate(async ({ base, apikey }) => {
+/**
+ * G4c: replay the kept credential once from inside the page. Only the HTTP status and a CLOSED error code (one of the explicit
+ * revoked-session codes, `other`, or `none`) leave the page; null when it cannot run or gets no answer (bounded at 15 s).
+ */
+const probePriorLogin = (page: Page, auth: { base: string; apikey: string } | null): Promise<PriorLoginProbe> => (auth
+    ? page.evaluate(async ({ base, apikey, revoked }) => {
         const w = window as unknown as { __rwtPriorLogin__?: string };
         const token = w.__rwtPriorLogin__;
         delete w.__rwtPriorLogin__;
@@ -291,12 +294,15 @@ const probePriorLogin = (page: Page, auth: { base: string; apikey: string } | nu
         try {
             const r = await fetch(`${base}/auth/v1/token?grant_type=refresh_token`, {
                 method: 'POST', headers: { apikey, 'Content-Type': 'application/json' }, body: JSON.stringify({ refresh_token: token }),
+                signal: AbortSignal.timeout(15_000),
             });
-            return r.status;
+            const body = await r.json().catch(() => null) as { error_code?: unknown } | null;
+            const code = body?.error_code;
+            return { status: r.status, code: code === undefined || code === null ? 'none' : revoked.includes(code as string) ? code as string : 'other' };
         } catch {
             return null;
         }
-    }, auth).catch(() => null)
+    }, { ...auth, revoked: [...REVOKED_SESSION_CODES] as string[] }).then((p) => p as PriorLoginProbe, () => null)
     : Promise.resolve(null));
 
 /** Model-asset requests from one page (URLs only), counted from attach. */
@@ -940,7 +946,7 @@ test.describe('RWT — leaving a recording, and two tabs @live', () => {
             const g4c = serverSignOutVerdict({ logouts, priorRefresh });
             receipt.row('the first browser\'s login is revoked on the server, and only that login', g4c.status, g4c.detail, {
                 logoutAnswers: logouts.length, localScoped: logouts.length > 0 && logouts.every((l) => l.scope === 'local'),
-                keptPriorLogin, priorRefreshStatus: priorRefresh ?? -1,
+                keptPriorLogin, priorRefreshStatus: priorRefresh?.status ?? -1, priorRefreshCode: priorRefresh?.code ?? 'unobserved',
             });
 
             // G4b (Sam, 12-06): B's own client runs one normal refresh; B must stay signed in and still reach the app. Admission on

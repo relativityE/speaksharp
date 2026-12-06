@@ -226,17 +226,34 @@ export function staysSignedInVerdict(o: RefreshObservation): Verdict {
     return { status: 'PASS', detail: 'the other device stayed signed in through a normal auth refresh and still reaches the app' };
 }
 
+/**
+ * The Auth `error_code`s that explicitly say a refresh credential's session no longer exists (revoked by sign-out). Only these
+ * prove revocation; a rate limit, timeout, generic error or missing answer proves nothing (Sam, 12-06).
+ */
+export const REVOKED_SESSION_CODES = ['refresh_token_not_found', 'session_not_found'] as const;
+export type PriorLoginProbe = { status: number; code: (typeof REVOKED_SESSION_CODES)[number] | 'other' | 'none' } | null;
+
+/** Reduce an Auth answer body to a closed code, so no other text (and never a credential) leaves the page. */
+export function revokedCodeOf(body: unknown): 'refresh_token_not_found' | 'session_not_found' | 'other' | 'none' {
+    const code = (body as { error_code?: unknown } | null)?.error_code;
+    if (code === undefined || code === null) return 'none';
+    return (REVOKED_SESSION_CODES as readonly unknown[]).includes(code) ? code as (typeof REVOKED_SESSION_CODES)[number] : 'other';
+}
+
 export interface SignOutObservation {
     /** Every auth logout the first browser sent during sign-out: its HTTP status and the `scope` query it named. */
     logouts: ReadonlyArray<{ status: number; scope: string | null }> | null;
     /**
-     * The status the server gave A's own prior refresh credential, replayed inside A's page after sign-out (the credential
-     * never leaves the page); null when the probe could not run.
+     * The Auth answer to A's own prior refresh credential, replayed inside A's page after sign-out (the credential never leaves
+     * the page): its status and closed error code; null when the probe could not run or got no answer.
      */
-    priorRefresh: number | null;
+    priorRefresh: PriorLoginProbe;
 }
 
-/** G4c: A's login revoked on the server — one accepted logout scoped to this login, and its prior credential refused. */
+/**
+ * G4c: A's login revoked on the server — one accepted logout scoped to this login, and the server explicitly rejecting A's
+ * prior credential because its session is gone. Anything less explicit is HOLD, never proof of sign-out.
+ */
 export function serverSignOutVerdict(o: SignOutObservation): Verdict {
     if (o.logouts === null) return { status: 'HOLD', detail: 'the first browser\'s sign-out requests could not be observed' };
     if (o.logouts.length === 0) return { status: 'FAIL', detail: 'no sign-out request reached the server, so the first browser\'s login stays valid there' };
@@ -245,10 +262,13 @@ export function serverSignOutVerdict(o: SignOutObservation): Verdict {
     if (accepted.some((l) => l.scope !== 'local')) {
         return { status: 'FAIL', detail: 'the first browser\'s sign-out was not scoped to its own login (it can sign every device out)' };
     }
-    if (o.priorRefresh === null) return { status: 'HOLD', detail: 'the first browser\'s old login could not be probed, so its revocation is unproven' };
-    if (o.priorRefresh >= 200 && o.priorRefresh < 300) return { status: 'FAIL', detail: 'the first browser\'s old login still refreshes after sign-out' };
-    if (![400, 401, 403].includes(o.priorRefresh)) return { status: 'HOLD', detail: `the old-login probe answered ${o.priorRefresh}, which is not a clear refusal` };
-    return { status: 'PASS', detail: 'the first browser\'s sign-out was scoped to its own login and its old login is refused by the server' };
+    const probe = o.priorRefresh;
+    if (probe === null) return { status: 'HOLD', detail: 'the first browser\'s old login could not be probed, so its revocation is unproven' };
+    if (probe.status >= 200 && probe.status < 300) return { status: 'FAIL', detail: 'the first browser\'s old login still refreshes after sign-out' };
+    if (probe.code === 'refresh_token_not_found' || probe.code === 'session_not_found') {
+        return { status: 'PASS', detail: 'the first browser\'s sign-out was scoped to its own login, and Auth rejects its old login as revoked' };
+    }
+    return { status: 'HOLD', detail: `the old-login probe answered ${probe.status} without an explicit revoked-session code, so revocation is unproven` };
 }
 
 /**

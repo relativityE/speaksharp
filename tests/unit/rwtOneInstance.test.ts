@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 import {
     ADMISSION_TEST_ID, CLOSE_RPC, OCCUPIED_COPY, SAME_BROWSER_COPY, OPEN_RPC, ONE_INSTANCE_META_KEY, ONE_INSTANCE_SUITE, STRICT_ENFORCED,
     type RefusalObservation, type RpcRead, type SameBrowserObservation, LAPSE_MARGIN_MS, SLOT_DEADLINE_MS, admittedAfterCloseVerdict, enforcementOf,
-    enforcementVerdict, readRpc, refusedAtBoundaryVerdict, requestInstance, sameBrowserTabVerdict, serverSignOutVerdict, staysSignedInVerdict,
+    enforcementVerdict, readRpc, refusedAtBoundaryVerdict, requestInstance, revokedCodeOf, sameBrowserTabVerdict, serverSignOutVerdict, staysSignedInVerdict,
 } from '../live/helpers/rwtOneInstance';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -160,21 +160,33 @@ describe('G4b the other device stays signed in through one normal refresh', () =
 
 describe('G4c A\'s login revoked on the server, scoped to it alone', () => {
     const local = { status: 204, scope: 'local' };
-    it('passes on an accepted local-scope logout and a refused prior credential', () => {
-        expect(serverSignOutVerdict({ logouts: [local], priorRefresh: 400 }).status).toBe('PASS');
-        expect(serverSignOutVerdict({ logouts: [{ status: 401, scope: 'local' }, local], priorRefresh: 401 }).status).toBe('PASS');
+    const revoked = { status: 400, code: 'refresh_token_not_found' } as const;
+    it('passes on an accepted local-scope logout and an explicit revoked-session rejection', () => {
+        expect(serverSignOutVerdict({ logouts: [local], priorRefresh: revoked }).status).toBe('PASS');
+        expect(serverSignOutVerdict({ logouts: [{ status: 401, scope: 'local' }, local], priorRefresh: { status: 403, code: 'session_not_found' } }).status).toBe('PASS');
     });
     it.each<[string, Parameters<typeof serverSignOutVerdict>[0], 'FAIL' | 'HOLD']>([
-        ['no logout reached the server (storage cleared first)', { logouts: [], priorRefresh: 200 }, 'FAIL'],
-        ['logout refused', { logouts: [{ status: 401, scope: 'local' }], priorRefresh: 400 }, 'FAIL'],
-        ['logout scoped global (signs every device out)', { logouts: [{ status: 204, scope: 'global' }], priorRefresh: 400 }, 'FAIL'],
-        ['logout with no scope', { logouts: [{ status: 204, scope: null }], priorRefresh: 400 }, 'FAIL'],
-        ['2xx logout but the old login still refreshes', { logouts: [local], priorRefresh: 200 }, 'FAIL'],
-        ['probe could not run', { logouts: [local], priorRefresh: null }, 'HOLD'],
-        ['probe answered a 500', { logouts: [local], priorRefresh: 500 }, 'HOLD'],
-        ['logouts unobserved', { logouts: null, priorRefresh: 400 }, 'HOLD'],
+        ['no logout reached the server (storage cleared first)', { logouts: [], priorRefresh: { status: 200, code: 'none' } }, 'FAIL'],
+        ['logout refused', { logouts: [{ status: 401, scope: 'local' }], priorRefresh: revoked }, 'FAIL'],
+        ['logout scoped global (signs every device out)', { logouts: [{ status: 204, scope: 'global' }], priorRefresh: revoked }, 'FAIL'],
+        ['logout with no scope', { logouts: [{ status: 204, scope: null }], priorRefresh: revoked }, 'FAIL'],
+        ['2xx logout but the old login still refreshes', { logouts: [local], priorRefresh: { status: 200, code: 'none' } }, 'FAIL'],
+        ['probe could not run / no answer', { logouts: [local], priorRefresh: null }, 'HOLD'],
+        ['rate limited (429)', { logouts: [local], priorRefresh: { status: 429, code: 'other' } }, 'HOLD'],
+        ['generic 400 with another code', { logouts: [local], priorRefresh: { status: 400, code: 'other' } }, 'HOLD'],
+        ['400 with no code', { logouts: [local], priorRefresh: { status: 400, code: 'none' } }, 'HOLD'],
+        ['server error', { logouts: [local], priorRefresh: { status: 500, code: 'none' } }, 'HOLD'],
+        ['logouts unobserved', { logouts: null, priorRefresh: revoked }, 'HOLD'],
     ])('negative control: %s', (_label, o, status) => {
         expect(serverSignOutVerdict(o).status).toBe(status);
+    });
+    it('revokedCodeOf keeps only the two explicit codes; everything else is other/none', () => {
+        expect(revokedCodeOf({ error_code: 'refresh_token_not_found' })).toBe('refresh_token_not_found');
+        expect(revokedCodeOf({ error_code: 'session_not_found' })).toBe('session_not_found');
+        expect(revokedCodeOf({ error_code: 'over_request_rate_limit' })).toBe('other');
+        expect(revokedCodeOf({ error_code: 'refresh_token_already_used' })).toBe('other');
+        expect(revokedCodeOf({ msg: 'x' })).toBe('none');
+        expect(revokedCodeOf(null)).toBe('none');
     });
 });
 
