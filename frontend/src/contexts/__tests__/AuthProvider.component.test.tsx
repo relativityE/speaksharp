@@ -197,6 +197,8 @@ describe('AuthProvider', () => {
             expect(admitted).toHaveBeenCalledWith('active');
             localStorage.setItem('private-test-key', 'remove');
             localStorage.setItem('auth-release-test-token', token);
+            const authKey = `sb-${new URL(import.meta.env.VITE_SUPABASE_URL).hostname.split('.')[0]}-auth-token`;
+            localStorage.setItem(authKey, JSON.stringify({ access_token: token, user: { id: owner } }));
             sessionStorage.setItem('private-test-key', 'remove');
             saveSessionRecoveryDraft({ sessionId: 'test-take', userId: owner, durationSeconds: 7,
                 recoveryState: 'active_interrupted', mode: 'unknown', metrics: { totalWords: 2 } });
@@ -214,10 +216,14 @@ describe('AuthProvider', () => {
             await waitFor(() => expect(sent).toHaveBeenCalledTimes(1));
             expect(String(sent.mock.calls[0]?.[0])).toBe('https://auth-release.test/rest/v1/rpc/close_app_instance');
             expect(new Headers(sent.mock.calls[0]?.[1]?.headers).get('Authorization')).toBe('Bearer ' + token);
-            expect(mockSupabase.auth.admin.signOut).not.toHaveBeenCalled();
-            const authKey = `sb-${new URL(import.meta.env.VITE_SUPABASE_URL).hostname.split('.')[0]}-auth-token`;
+            expect(mockSupabase.auth.admin.signOut).toHaveBeenCalledWith(token, 'local');
+            expect(localStorage.getItem(authKey)).toBeNull();
             const replacementLogin = JSON.stringify({ access_token: 'different-login-access-token', user: { id: owner } });
             localStorage.setItem(authKey, replacementLogin);
+            act(() => { void clientCallback('SIGNED_IN', JSON.parse(replacementLogin)); });
+            expect(screen.getByTestId('user-id')).toHaveTextContent(owner);
+            act(() => { void clientCallback('TOKEN_REFRESHED', { user: { id: owner }, access_token: token }); });
+            expect(screen.getByTestId('user-id')).toHaveTextContent(owner);
             await act(async () => { settleRelease(); });
             await waitFor(() => expect(mockSupabase.auth.admin.signOut).toHaveBeenCalledWith(token, 'local'));
             expect(mockSupabase.auth.signOut).not.toHaveBeenCalled();
@@ -228,6 +234,23 @@ describe('AuthProvider', () => {
             lease.stop();
             localStorage.clear();
         }
+    });
+
+    it('clears only the sibling tab still holding the removed browser login', async () => {
+        const user = { id: 'user-123' };
+        const token = 'current-login-access-token';
+        mockSupabase.auth.getSession.mockResolvedValue({ data: { session: { user, access_token: token } }, error: null });
+        const key = `sb-${new URL(import.meta.env.VITE_SUPABASE_URL).hostname.split('.')[0]}-auth-token`;
+        render(<QueryClientProvider client={queryClient}><AuthProvider><TestConsumer /></AuthProvider></QueryClientProvider>);
+        await screen.findByText('Sign Out');
+        const removed = (access_token: string) => new StorageEvent('storage', {
+            key, storageArea: window.localStorage, oldValue: JSON.stringify({ user, access_token }), newValue: null,
+        });
+        act(() => window.dispatchEvent(removed('different-login-access-token')));
+        expect(screen.getByText('Sign Out')).toBeInTheDocument();
+        act(() => window.dispatchEvent(removed(token)));
+        expect(screen.getByText('Unauthenticated')).toBeInTheDocument();
+        expect(mockSupabase.auth.admin.signOut).not.toHaveBeenCalled();
     });
 
     it('marks a user-initiated sign-out until a session exists again (protected routes send them to /)', async () => {

@@ -13,6 +13,17 @@ const stubClient = (rpc: ReturnType<typeof vi.fn>) => {
 afterEach(() => { cleanup(); useSessionStore.setState({ engineSelectionLocked: false }); vi.useRealTimers(); vi.clearAllMocks(); });
 
 describe('account-wide app admission', () => {
+    it('keeps only the configured project’s local logout alive through navigation', async () => {
+        const send = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 204 }));
+        const request = appInstanceFetch('https://project.test', send);
+        await request('https://project.test/auth/v1/logout?scope=local', { method: 'POST' });
+        await request('https://project.test/auth/v1/logout?scope=global', { method: 'POST' });
+        await request('https://other.test/auth/v1/logout?scope=local', { method: 'POST' });
+        expect(send.mock.calls[0]?.[1]).toEqual({ method: 'POST', keepalive: true, redirect: 'error' });
+        expect(send.mock.calls[1]?.[1]).toEqual({ method: 'POST' });
+        expect(send.mock.calls[2]?.[1]).toEqual({ method: 'POST' });
+    });
+
     it('sends a keepalive close synchronously on pagehide even when the client RPC would stall', async () => {
         const endpoint = 'http://127.0.0.1:54321';
         const send = vi.fn<typeof fetch>().mockResolvedValue(new Response('true'));

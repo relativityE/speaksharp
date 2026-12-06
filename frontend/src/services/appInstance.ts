@@ -32,6 +32,12 @@ export function appInstanceFetch(projectUrl: string, send: typeof fetch = global
     return (input, init) => {
         const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
         const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
+        // A user may reload immediately after the app removes local auth. Keep only the exact,
+        // caller-scoped logout request alive through that navigation; never attach an instance.
+        if (url.origin === project.origin && method === 'POST' && url.pathname === `${base}/auth/v1/logout`
+            && url.search === '?scope=local') {
+            return send(input, { ...init, keepalive: true, redirect: 'error' });
+        }
         const rest = url.pathname.startsWith(`${base}/rest/v1/`) && !['GET', 'HEAD', 'OPTIONS'].includes(method);
         const coaching = url.pathname === `${base}/functions/v1/get-ai-suggestions`;
         if (url.origin !== project.origin || (!rest && !coaching)) return send(input, init);
