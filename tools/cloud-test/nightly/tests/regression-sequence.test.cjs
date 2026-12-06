@@ -191,8 +191,10 @@ describe('serial run', () => {
         expect(ex.calls).toEqual(['J1', 'J3.a', 'J3.b', 'J4', 'J5.a', 'J5.bc', 'J6', 'J7.a', 'J7.bc']);
         expect(ex.preflights).toBe(10); // one per dispatch, plus the recheck after the last one
         expect(res.stopped).toBe(null);
-        for (const leg of ['J1.a', 'J1.b', 'J1.c', 'J1.d', 'J3.a', 'J3.b', 'J4.a', 'J4.b', 'J5.a', 'J5.b', 'J5.c', 'J6', 'J7.b', 'J7.c']) expect(legOutcome(res, leg)).toBe('PASS');
+        for (const leg of ['J1.a', 'J1.b', 'J1.c', 'J1.d', 'J3.a', 'J3.b', 'J4.a', 'J4.b', 'J5.a', 'J5.b', 'J5.c', 'J7.b', 'J7.c']) expect(legOutcome(res, leg)).toBe('PASS');
+        // The default fixture receipt carries no meta: J7.a's recovery and J6's enforcement are unproven, so both HOLD.
         expect(legOutcome(res, 'J7.a')).toBe('HOLD');
+        expect(legOutcome(res, 'J6')).toBe('HOLD');
         for (const leg of ['J8.a', 'J8.b', 'J8.c']) {
             expect(legOutcome(res, leg)).toBe('NOT RUN');
             expect(res.verdicts.get(leg).reason).toContain('PO hold');
@@ -276,8 +278,17 @@ describe('stops', () => {
     });
     it('a redacted leak receipt (no rows) or an unreadable one stops the run', () => {
         const d = byId('J6');
-        expect(run.scoreDispatch(d, artifact(d, { 'abandon-and-two-tabs-take-over': { ...receipt('abandon-and-two-tabs-take-over'), rows: [] } }), SHA).stop).toContain('redacted');
-        expect(run.scoreDispatch(d, artifact(d, { 'abandon-and-two-tabs-take-over': '{not json' }), SHA).stop).toContain('unreadable');
+        expect(run.scoreDispatch(d, artifact(d, { 'one-instance-strict': { ...receipt('one-instance-strict'), rows: [] } }), SHA).stop).toContain('redacted');
+        expect(run.scoreDispatch(d, artifact(d, { 'one-instance-strict': '{not json' }), SHA).stop).toContain('unreadable');
+    });
+    it('J6: the legacy take-over receipt is an unexpected write, never a J6 result', () => {
+        const d = byId('J6');
+        const files = artifact(d);
+        files.set('abandon-and-two-tabs-take-over.receipt.json', JSON.stringify(receipt('abandon-and-two-tabs-take-over')));
+        expect(run.scoreDispatch(d, files, SHA).stop).toContain('unexpected receipt');
+        const legacyOnly = artifact(d, { 'one-instance-strict': null });
+        legacyOnly.set('abandon-and-two-tabs-take-over.receipt.json', JSON.stringify({ ...receipt('abandon-and-two-tabs-take-over'), meta: { oneInstance: 'STRICT_ENFORCED' } }));
+        expect(run.scoreDispatch(d, legacyOnly, SHA).legs.get('J6')?.outcome).not.toBe('PASS');
     });
 });
 
@@ -324,6 +335,30 @@ describe('honest scoring', () => {
         const failed = [{ step: 'after allowing the microphone a take saves', verdict: 'FAIL', detail: 'refused' }];
         expect(j7a({ samePageRecovery: 'NOT_EXERCISED' }, failed).outcome).toBe('FAIL');
         expect(j7a({ samePageRecovery: 'EXERCISED' }, failed).outcome).toBe('FAIL');
+    });
+    // J6 strict one-instance (PO 2026-12-06): only a receipt whose first browser proved enforcement ON can pass.
+    const j6 = (meta, rows = []) => run.scoreDispatch(byId('J6'),
+        artifact(byId('J6'), { 'one-instance-strict': { ...receipt('one-instance-strict', { rows }), meta } }), SHA).legs.get('J6');
+    it('J6 passes only when the receipt records oneInstance STRICT_ENFORCED', () => {
+        expect(j6({ oneInstance: 'STRICT_ENFORCED' })).toMatchObject({ outcome: 'PASS' });
+    });
+    it('NEGATIVE: J6 with enforcement OFF, unverified, missing or a near-miss value is HOLD, never PASS, even when every row passed', () => {
+        for (const meta of [{ oneInstance: 'OFF' }, { oneInstance: 'UNVERIFIED' }, {}, { oneInstance: 'strict_enforced' }, { oneInstance: true }]) {
+            const v = j6(meta);
+            expect(v.outcome).toBe('HOLD');
+            expect(v.reason).toContain('enforcement was not proven ON');
+        }
+    });
+    it('a J6 product FAIL stays FAIL whatever the enforcement meta says', () => {
+        const failed = [{ step: 'another device is refused at the app boundary', verdict: 'FAIL', detail: 'admitted' }];
+        expect(j6({ oneInstance: 'OFF' }, failed).outcome).toBe('FAIL');
+        expect(j6({ oneInstance: 'STRICT_ENFORCED' }, failed).outcome).toBe('FAIL');
+    });
+    it('J6 runs the strict test only, with no exception that excuses today\'s take-over', () => {
+        const d = byId('J6');
+        expect(d.tests).toEqual(['one account, one open app: a second tab and another device are refused until the first is closed']);
+        expect(Object.keys(d.suites)).toEqual(['one-instance-strict']);
+        expect(d.exceptions).toEqual([]);
     });
     it('J7.a dispatches with Save Yes / Coaching No (save_on): the recovery saves a take', () => {
         expect(seq.dispatchArgv(byId('J7.a'), { expectedSha: SHA })).toContain('rwt_practice_consent=save_on');

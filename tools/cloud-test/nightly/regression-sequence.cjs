@@ -80,9 +80,13 @@ const DISPATCHES = Object.freeze([
     {
         id: 'J6', journey: 'J6', spec: 'tests/live/rwt-abandon-and-two-tabs.live.spec.ts',
         describe: ['RWT — leaving a recording, and two tabs @live'],
-        tests: ['one account, two places: a same-browser tab is refused locally; another device is refused by the lease and takes over the one engine'],
-        consent: 'save_on', canaryClaim: true, suites: { 'abandon-and-two-tabs-take-over': ['J6'] }, coaching: 0,
-        exceptions: ['tests TODAY\'s behaviour, where the other device takes over; the PO\'s one-app-instance rule (#2055, "Block it") is not what this asserts'],
+        tests: ['one account, one open app: a second tab and another device are refused until the first is closed'],
+        consent: 'save_on', canaryClaim: true, suites: { 'one-instance-strict': ['J6'] }, coaching: 0,
+        // PO 2026-12-06: strict refusal for MVP; a login is valid until it is closed. The receipt proves enforcement was ON only
+        // when the first browser's own open answered exactly true (rwtOneInstance.ts G0); OFF, unverified or a legacy
+        // take-over receipt can never pass J6.
+        requireMeta: { J6: { key: 'oneInstance', value: 'STRICT_ENFORCED', outcome: 'HOLD',
+            reason: 'one-instance enforcement was not proven ON for this run (receipt meta oneInstance is not STRICT_ENFORCED), so the strict rule was not judged' } },
     },
     {
         id: 'J7.a', journey: 'J7', spec: 'tests/live/rwt-adverse-mic-denied.live.spec.ts',

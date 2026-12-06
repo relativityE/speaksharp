@@ -98,8 +98,9 @@ describe('every RWT scenario runs with it, and the dispatch can choose it', () =
             'rwt-pending-start-navigation.live.spec.ts', 'rwt-products-navigation.live.spec.ts', 'rwt-save-retry-recovery.live.spec.ts',
         ]);
         const journeys = specs.map((spec) => (readFileSync(path.join(live, spec), 'utf8').match(/^\s*test\(\s*['"`]/gm) ?? []).length);
-        // 15 campaign journeys, plus J8's same-account adapter in rwt-feedback-association-boundaries (#1870).
-        expect(journeys.reduce((a, b) => a + b, 0)).toBe(16);
+        // 15 campaign journeys, plus J8's same-account adapter in rwt-feedback-association-boundaries (#1870), plus J6's strict
+        // one-instance journey in rwt-abandon-and-two-tabs (PO 2026-12-06).
+        expect(journeys.reduce((a, b) => a + b, 0)).toBe(17);
         for (const spec of specs) {
             const src = readFileSync(path.join(live, spec), 'utf8');
             expect({ spec, usesRwtBase: /from '\.\/helpers\/rwtProductionTest'/.test(src) }).toEqual({ spec, usesRwtBase: true });
