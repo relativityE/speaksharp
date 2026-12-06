@@ -841,7 +841,7 @@ test.describe('RWT — leaving a recording, and two tabs @live', () => {
             await steps.step('telemetry settle', () => tap.settleEveryPage((ms) => new Promise((resolve) => setTimeout(resolve, ms))));
             await steps.step('watchdog', () => watch.record(receipt));
             await finishJourney(receipt, testInfo, tap, generations, owner, claimed, cloud, takes, rowsBeforeFirst, { tap: parity, budget: ONE_INSTANCE_START_PRESS_BUDGET }, steps, async () => {
-                await steps.step('same-browser tab close', () => sameBrowserTab?.close());
+                await steps.step('same-browser tab close', () => { if (!sameBrowserTab) return undefined; planPageClose(sameBrowserTab); return sameBrowserTab.close(); });
                 await steps.step('other device close', () => otherDevice?.close());
             });
         });
@@ -882,6 +882,8 @@ test.describe('RWT — leaving a recording, and two tabs @live', () => {
             });
             receipt.row('a second tab of the same browser is refused at the app boundary', g1.status, g1.detail);
             watch.setPage(tabA);
+            // Codex P2 on 856e5796: this close is planned, so a CDP detach that reports before Playwright's `close` is not a lost source.
+            planPageClose(sameBrowserTab);
             await sameBrowserTab.close();
             sameBrowserTab = null;
 

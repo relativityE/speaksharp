@@ -256,6 +256,21 @@ describe('J5.b/c and J6: the run\'s own account opts in before any Start (#1835;
         expect(strictJ6).not.toMatch(STANDALONE_CONFIRM);
         expect(strictJ6).not.toMatch(LOCATOR_CAPTURE_CLICK);
     });
+    // Codex P2 on 856e5796: an unplanned close lets an early CDP detach mark the tab's provenance lost, so the watchdog HOLDs
+    // an otherwise passing J6. Every close of the same-browser tab (journey and cleanup) is planned immediately before it.
+    it('J6 strict: every close of the same-browser tab is planned immediately before it', () => {
+        const closes = [...strictJ6.matchAll(/sameBrowserTab\??\.close\(/g)];
+        expect(closes).toHaveLength(2);
+        for (const c of closes) {
+            const before = strictJ6.slice(Math.max(0, (c.index ?? 0) - 120), c.index);
+            expect(before).toMatch(/planPageClose\(sameBrowserTab\);\s*(?:return\s+)?(?:await\s+)?$/);
+        }
+    });
+    it('J6 strict negative control: the planned-close pin rejects an unplanned close', () => {
+        const unplanned = 'watch.setPage(tabA);\n            await sameBrowserTab.close();';
+        const at = unplanned.indexOf('sameBrowserTab.close(');
+        expect(unplanned.slice(Math.max(0, at - 120), at)).not.toMatch(/planPageClose\(sameBrowserTab\);\s*(?:return\s+)?(?:await\s+)?$/);
+    });
 
     // Caller-level controls (Sam, Nov 20): the journey's order offline, with the spec's own helpers and its fixed mode. A press
     // happens only after the confirm before it passed, as in the spec; `presses` counts later presses (return Start, second
