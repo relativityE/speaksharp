@@ -68,7 +68,8 @@ export function ownAppInstance(
     rpc: InstanceRpc,
     instance: string,
     update: (status: AppInstanceStatus) => void,
-): { refresh: () => void; stop: () => void } {
+    closeOnHide?: () => boolean,
+): { refresh: () => void; stop: (unloading?: boolean) => void } {
     let disposed = false;
     let held = false;
     let compatible = false;
@@ -161,13 +162,13 @@ export function ownAppInstance(
     void attempt();
     return {
         refresh: () => { void attempt(); },
-        stop: () => {
+        stop: (unloading = false) => {
             if (disposed) return;
             disposed = true;
             clearInterval(timer);
             clearTimeout(deadline);
             forget();
-            if (held) release();
+            if (held && !(unloading && closeOnHide?.())) release();
         },
     };
 }

@@ -215,9 +215,13 @@ describe('AuthProvider', () => {
             expect(String(sent.mock.calls[0]?.[0])).toBe('https://auth-release.test/rest/v1/rpc/close_app_instance');
             expect(new Headers(sent.mock.calls[0]?.[1]?.headers).get('Authorization')).toBe('Bearer ' + token);
             expect(mockSupabase.auth.admin.signOut).not.toHaveBeenCalled();
+            const authKey = `sb-${new URL(import.meta.env.VITE_SUPABASE_URL).hostname.split('.')[0]}-auth-token`;
+            const replacementLogin = JSON.stringify({ access_token: 'different-login-access-token', user: { id: owner } });
+            localStorage.setItem(authKey, replacementLogin);
             await act(async () => { settleRelease(); });
             await waitFor(() => expect(mockSupabase.auth.admin.signOut).toHaveBeenCalledWith(token, 'local'));
-            expect(mockSupabase.auth.signOut).toHaveBeenCalledWith({ scope: 'local' });
+            expect(mockSupabase.auth.signOut).not.toHaveBeenCalled();
+            expect(localStorage.getItem(authKey)).toBe(replacementLogin);
 
         } finally {
             await act(async () => { settleRelease(); });

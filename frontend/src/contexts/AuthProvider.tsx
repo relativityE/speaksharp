@@ -409,9 +409,35 @@ export function AuthProvider({ children, initialSession = null }: AuthProviderPr
       logger.warn({ error }, '[AuthProvider] Could not preserve interrupted recording state on sign-out');
     }
 
+    let pendingAuthKey: string | undefined;
+    try {
+      const configuredUrl = import.meta.env.VITE_SUPABASE_URL;
+      if (configuredUrl) pendingAuthKey = `sb-${new URL(configuredUrl).hostname.split('.')[0]}-auth-token`;
+    } catch { /* invalid test configuration has no auth storage key */ }
     // Pin the current bearer on this one RPC before wiping auth storage. The Supabase
     // builder is lazy, so starting it without the explicit header can send the anon key.
     const token = signingOutSession?.access_token;
+    // Read this convenience claim only to identify the old local login, never to authorize a request.
+    const sessionIdOf = (bearer: string): string | null => {
+      try {
+        const payload = bearer.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+        const id: unknown = JSON.parse(atob(payload)).session_id;
+        return typeof id === 'string' && id ? id : null;
+      } catch { return null; }
+    };
+    const oldSessionId = token ? sessionIdOf(token) : null;
+    const clearCapturedLogin = () => {
+      if (!pendingAuthKey || !token) return;
+      try {
+        const stored = window.localStorage.getItem(pendingAuthKey);
+        if (stored === null) return;
+        const storedToken: unknown = JSON.parse(stored)?.access_token;
+        if (typeof storedToken !== 'string') return;
+        if (storedToken === token || (oldSessionId !== null && sessionIdOf(storedToken) === oldSessionId)) {
+          window.localStorage.removeItem(pendingAuthKey);
+        }
+      } catch { /* never remove a login we couldn't identify */ }
+    };
     const release = token ? closeActiveAppInstance(async (operation, instance) => {
       const { data, error } = await supabase.rpc(operation, { p_instance_id: instance })
         .setHeader('Authorization', `Bearer ${token}`);
@@ -424,22 +450,27 @@ export function AuthProvider({ children, initialSession = null }: AuthProviderPr
     queryClient.clear();
     useSessionStore.getState().resetSession();
     clearConfidencePilot();
-    clearLocalStorageExceptUnsettledStarts();
+    // Clear private app state immediately, but leave the SDK’s sign-out-complete marker
+    // present until the old claim has had its chance to close and that login is revoked.
+    clearLocalStorageExceptUnsettledStarts(pendingAuthKey);
     if (recovery) saveSessionRecoveryDraft(recovery);
     try { window.sessionStorage.clear(); } catch { /* storage may be unavailable */ }
 
     try {
       await release;
       if (token) {
-        // Use the captured session's own bearer: local storage has already been cleared.
+        // Revoke only the captured login, not whatever login the SDK sees after the wait.
         const { error } = await supabase.auth.admin.signOut(token, 'local');
         if (error) logger.error({ err: error }, '[AuthProvider] Error revoking the current login');
       }
-      const { error } = await supabase.auth.signOut({ scope: 'local' });
-      if (error) logger.error({ err: error }, '[AuthProvider] Error during signOut');
+      if (!token || !pendingAuthKey) {
+        const { error } = await supabase.auth.signOut({ scope: 'local' });
+        if (error) logger.error({ err: error }, '[AuthProvider] Error during signOut');
+      }
     } catch (err: unknown) {
       logger.error({ err }, '[AuthProvider] Error during signOut');
     } finally {
+      clearCapturedLogin();
       signOutPendingRef.current = false;
     }
   }, [supabase, queryClient]);

@@ -13,6 +13,41 @@ const stubClient = (rpc: ReturnType<typeof vi.fn>) => {
 afterEach(() => { cleanup(); useSessionStore.setState({ engineSelectionLocked: false }); vi.useRealTimers(); vi.clearAllMocks(); });
 
 describe('account-wide app admission', () => {
+    it('sends a keepalive close synchronously on pagehide even when the client RPC would stall', async () => {
+        const endpoint = 'http://127.0.0.1:54321';
+        const send = vi.fn<typeof fetch>().mockResolvedValue(new Response('true'));
+        const rpc = vi.fn((operation: string) => operation === 'close_app_instance'
+            ? new Promise(() => undefined)
+            : Promise.resolve({ data: true, error: null }));
+        const session = { access_token: 'test-access-token', user: { id: 'test-user' } };
+        vi.stubEnv('VITE_SUPABASE_URL', endpoint);
+        vi.stubEnv('VITE_SUPABASE_ANON_KEY', 'test-anon-key');
+        vi.stubGlobal('fetch', send);
+        vi.mocked(getSupabaseClient).mockReturnValue({
+            rpc,
+            auth: {
+                getSession: vi.fn().mockResolvedValue({ data: { session }, error: null }),
+                onAuthStateChange: vi.fn().mockReturnValue({ data: { subscription: { unsubscribe: vi.fn() } } }),
+            },
+        } as unknown as ReturnType<typeof getSupabaseClient>);
+        try {
+            render(<AccountAppInstance><button type="button">Start recording</button></AccountAppInstance>);
+            await screen.findByText('Start recording');
+            const first = rpc.mock.calls[0] as unknown as [string, { p_instance_id: string }];
+            window.dispatchEvent(new Event('pagehide'));
+            expect(send).toHaveBeenCalledTimes(1);
+            const [url, init] = send.mock.calls[0]!;
+            expect(String(url)).toBe(endpoint + '/rest/v1/rpc/close_app_instance');
+            expect(init?.keepalive).toBe(true);
+            expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer test-access-token');
+            expect(JSON.parse(String(init?.body))).toEqual({ p_instance_id: first[1].p_instance_id });
+        } finally {
+            cleanup();
+            vi.unstubAllGlobals();
+            vi.unstubAllEnvs();
+        }
+    });
+
     it('blocks product controls until the server admits this browser, including a restored login', async () => {
         const rpc = vi.fn().mockResolvedValueOnce({ data: false, error: null }).mockResolvedValue({ data: true, error: null });
         stubClient(rpc);
