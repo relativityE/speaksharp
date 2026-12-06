@@ -332,6 +332,11 @@ export const HELPER_CONTRACTS = Object.freeze([{
   helperFile:'tests/live/helpers/rwtTwoPlaces.ts',testFile:'tests/unit/rwtTwoPlaces.test.ts',
   callables:["sameBrowserRefusedVerdict","displacedFenceVerdict"],
 }, {
+  // #2055 strict J6: the one-instance gates (G0-G4c) and their response readers, through their own unit consumer.
+  helperFile:'tests/live/helpers/rwtOneInstance.ts',testFile:'tests/unit/rwtOneInstance.test.ts',
+  callables:["enforcementOf","enforcementVerdict","sameBrowserTabVerdict","refusedAtBoundaryVerdict","admittedAfterCloseVerdict",
+    "staysSignedInVerdict","revokedCodeOf","serverSignOutVerdict","readRpc","requestInstance"],
+}, {
   // #1835 (J5.b/c, J6): the lease press reads consent back at the click; its verdicts and that press run offline.
   helperFile:'tests/live/helpers/rwtAbandonTakeover.ts',testFile:'tests/unit/rwtAbandonTakeover1258.test.ts',
   callables:["pressPrivateStartForLease","releasedVerdict","answerLeaveDialog","leavePromptVerdict","returnStartVerdict","classifyRecoveryClaim","newRowsSince","priorTakeSaved","leftTakeSavedOnce","leftTakeSavedVerdict","recoveryNoticeVerdict","nextTakeOnlyItselfVerdict","modelWorkBeforeRefusal","secondTabBlockedVerdict","leaseRefusalWindowVerdict","takeOverVerdict","noCloudVerdict","takeOverRowsVerdict"],

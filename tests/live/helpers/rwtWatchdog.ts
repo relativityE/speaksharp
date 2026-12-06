@@ -164,6 +164,8 @@ export const WATCH_PROFILES: Readonly<Record<string, WatchProfile>> = Object.fre
     'abandon-and-two-tabs-navigate-away': { allowStartRefused: true, allowFailureCodes: [...LEASE_CODES, 'aborted'] },
     'abandon-and-two-tabs-close-tab': { allowStartRefused: true, allowFailureCodes: [...LEASE_CODES, 'aborted'] },
     'abandon-and-two-tabs-take-over': { allowStartRefused: true, allowFailureCodes: [...LEASE_CODES, 'aborted'] },
+    // J6 strict one-instance: refused places never render the app, so nothing is excused (strictest profile, declared).
+    'one-instance-strict': {},
     // The denied microphone must fail the Start truthfully; RECORDING during that step trips (`setForbidRecording`).
     'adverse-mic-model-mic-denied': {
         // AHT-12 (run 43156420645): the served release fails the denied Start as ENGINE_INITIALIZING -> FAILED with
