@@ -6,8 +6,8 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
     ADMISSION_TEST_ID, CLOSE_RPC, OCCUPIED_COPY, SAME_BROWSER_COPY, OPEN_RPC, ONE_INSTANCE_META_KEY, ONE_INSTANCE_SUITE, STRICT_ENFORCED,
-    type RefusalObservation, type RpcRead, type SameBrowserObservation, admittedAfterCloseVerdict, enforcementOf, enforcementVerdict, readRpc, refusedAtBoundaryVerdict,
-    sameBrowserTabVerdict,
+    type RefusalObservation, type RpcRead, type SameBrowserObservation, LAPSE_MARGIN_MS, SLOT_DEADLINE_MS, admittedAfterCloseVerdict, enforcementOf,
+    enforcementVerdict, readRpc, refusedAtBoundaryVerdict, requestInstance, sameBrowserTabVerdict, serverSignOutVerdict, staysSignedInVerdict,
 } from '../live/helpers/rwtOneInstance';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -93,36 +93,89 @@ describe('G2 another device refused at the app boundary', () => {
     });
 });
 
-describe('G4 entry only after a confirmed close, never on a timer', () => {
-    it('passes when the only admitting open comes at or after the confirmed close', () => {
-        const v = admittedAfterCloseVerdict({ closes: [ok(true, 100)], opens: [ok(false, 50), ok(true, 100)], admitted: true });
+const A = '11111111-1111-4111-8111-111111111111';
+const OLD = '22222222-2222-4222-8222-222222222222';
+const as = (r: RpcRead, instance: string | null): RpcRead => ({ ...r, instance });
+const http = (status: number, body: unknown, at: number, instance: string | null = A): RpcRead => ({ state: 'observed', status, body, at, instance });
+
+describe('G4 entry only after a confirmed close of A\'s own instance, never on a lapse', () => {
+    const held = [as(ok(true, 0), A), as(ok(true, 15_000), A)];
+    const good = { held, closes: [http(401, { code: 'PGRST301' }, 19_000), http(200, true, 20_000)], opens: [ok(false, 10_000), ok(true, 21_000)], admitted: true };
+    it('passes: an authenticated true close of A\'s instance (after a 401), entry after it and well before the lapse', () => {
+        const v = admittedAfterCloseVerdict(good);
         expect(v.status).toBe('PASS');
-        expect(v.evidence).toEqual({ closeConfirmed: true, openedBeforeClose: 0, admittingOpens: 1 });
+        expect(v.evidence).toMatchObject({ instanceKnown: true, closeAnswers: 2, unauthenticatedCloses: 1, closeConfirmed: true, openedBeforeClose: 0, admittingOpens: 1 });
+        expect(v.evidence.lapseMarginMs).toBe(15_000 + SLOT_DEADLINE_MS - 21_000);
     });
     it('FAIL: admitted before the close was confirmed', () => {
-        expect(admittedAfterCloseVerdict({ closes: [ok(true, 100)], opens: [ok(true, 99)], admitted: true }).status).toBe('FAIL');
+        expect(admittedAfterCloseVerdict({ ...good, opens: [ok(true, 19_999)] }).status).toBe('FAIL');
     });
-    it('HOLD: no close observed — an entry could rest on the slot lapsing', () => {
-        const v = admittedAfterCloseVerdict({ closes: [], opens: [ok(true, 200)], admitted: true });
-        expect(v.status).toBe('HOLD');
-        expect(v.evidence.closeConfirmed).toBe(false);
+    it('HOLD: a true close of ANOTHER instance does not count', () => {
+        expect(admittedAfterCloseVerdict({ ...good, closes: [http(200, true, 20_000, OLD)] }).status).toBe('HOLD');
+    });
+    it('HOLD: A\'s admitted instance unknown', () => {
+        expect(admittedAfterCloseVerdict({ ...good, held: [as(ok(true, 0), null)] }).status).toBe('HOLD');
+        expect(admittedAfterCloseVerdict({ ...good, held: [] }).status).toBe('HOLD');
+    });
+    it('HOLD: no close observed', () => {
+        expect(admittedAfterCloseVerdict({ ...good, closes: [] }).status).toBe('HOLD');
     });
     it.each([
-        ['false (refused while recording)', ok(false, 100)],
-        ['null', ok(null, 100)],
-        ['unobserved', lost],
-        ['true with a 500', { state: 'observed', status: 500, body: true, at: 100 } as RpcRead],
+        ['only a 401', http(401, { code: 'PGRST301' }, 20_000)],
+        ['false (refused while recording)', http(200, false, 20_000)],
+        ['null', http(200, null, 20_000)],
+        ['true with a 500', http(500, true, 20_000)],
+        ['unobserved', { state: 'unobserved', reason: 'gone', instance: A } as RpcRead],
     ])('HOLD: close answered %s is not a confirmed close', (_label, close) => {
-        expect(admittedAfterCloseVerdict({ closes: [close], opens: [ok(true, 200)], admitted: true }).status).toBe('HOLD');
+        expect(admittedAfterCloseVerdict({ ...good, closes: [close] }).status).toBe('HOLD');
+    });
+    it('HOLD: entry too near the slot\'s own deadline (could be a lapse, not the close)', () => {
+        const late = 15_000 + SLOT_DEADLINE_MS - LAPSE_MARGIN_MS + 1;
+        expect(admittedAfterCloseVerdict({ ...good, opens: [ok(true, late)] }).status).toBe('HOLD');
     });
     it('FAIL: confirmed close but Try again still refused', () => {
-        expect(admittedAfterCloseVerdict({ closes: [ok(true, 100)], opens: [ok(false, 150)], admitted: false }).status).toBe('FAIL');
+        expect(admittedAfterCloseVerdict({ ...good, opens: [ok(false, 21_000)], admitted: false }).status).toBe('FAIL');
     });
-    it('FAIL: server admitted but the page stayed on the admission screen', () => {
-        expect(admittedAfterCloseVerdict({ closes: [ok(true, 100)], opens: [ok(true, 150)], admitted: false }).status).toBe('FAIL');
+    it('FAIL: server admitted but the page stayed on the admission screen; HOLD if unreadable', () => {
+        expect(admittedAfterCloseVerdict({ ...good, admitted: false }).status).toBe('FAIL');
+        expect(admittedAfterCloseVerdict({ ...good, admitted: null }).status).toBe('HOLD');
     });
-    it('HOLD: page unreadable after admission', () => {
-        expect(admittedAfterCloseVerdict({ closes: [ok(true, 100)], opens: [ok(true, 150)], admitted: null }).status).toBe('HOLD');
+});
+
+describe('G4b the other device stays signed in through one normal refresh', () => {
+    it('passes on a 200 refresh, a kept session and the app reached', () => {
+        expect(staysSignedInVerdict({ refreshes: [200], signedIn: true, reachesApp: true }).status).toBe('PASS');
+    });
+    it.each<[string, Parameters<typeof staysSignedInVerdict>[0], 'FAIL' | 'HOLD']>([
+        ['refresh refused (revoked by A\'s global sign-out)', { refreshes: [400], signedIn: false, reachesApp: false }, 'FAIL'],
+        ['no refresh sent', { refreshes: [], signedIn: true, reachesApp: true }, 'HOLD'],
+        ['refresh unobserved', { refreshes: null, signedIn: true, reachesApp: true }, 'HOLD'],
+        ['session lost after a 200', { refreshes: [200], signedIn: false, reachesApp: true }, 'FAIL'],
+        ['app not reached after a 200', { refreshes: [200], signedIn: true, reachesApp: false }, 'FAIL'],
+        ['unreadable after refresh', { refreshes: [200], signedIn: null, reachesApp: true }, 'HOLD'],
+    ])('negative control: %s', (_label, o, status) => {
+        expect(staysSignedInVerdict(o).status).toBe(status);
+    });
+});
+
+describe('G4c A\'s sign-out reaches the server', () => {
+    it('passes on a 2xx logout', () => {
+        expect(serverSignOutVerdict([204]).status).toBe('PASS');
+        expect(serverSignOutVerdict([401, 204]).status).toBe('PASS');
+    });
+    it('FAIL when no logout reached the server (today\'s storage-cleared-first path) or it was refused; HOLD unobserved', () => {
+        expect(serverSignOutVerdict([]).status).toBe('FAIL');
+        expect(serverSignOutVerdict([401]).status).toBe('FAIL');
+        expect(serverSignOutVerdict(null).status).toBe('HOLD');
+    });
+});
+
+describe('requestInstance', () => {
+    it('reads only a UUID-shaped p_instance_id', () => {
+        expect(requestInstance(JSON.stringify({ p_instance_id: A }))).toBe(A);
+        expect(requestInstance(JSON.stringify({ p_instance_id: 'x' }))).toBe(null);
+        expect(requestInstance(null)).toBe(null);
+        expect(requestInstance('not json')).toBe(null);
     });
 });
 
@@ -130,7 +183,7 @@ describe('readRpc', () => {
     it('stamps the time before awaiting the body, and parses exact JSON', async () => {
         let clock = 10;
         const r = await readRpc({ status: () => 200, text: async () => { clock = 99; return 'true'; } }, () => clock);
-        expect(r).toEqual({ state: 'observed', status: 200, body: true, at: 10 });
+        expect(r).toEqual({ state: 'observed', status: 200, body: true, at: 10, instance: null });
         expect(await readRpc({ status: () => 200, text: async () => 'null' })).toMatchObject({ body: null });
     });
     it('an unreadable or non-JSON body is unobserved, never a value', async () => {

@@ -47,9 +47,10 @@ import {
 } from './helpers/rwtAbandonTakeover';
 import { DISPLACED_FENCE_COLUMNS, type FenceRowRead, LOCAL_TAB_LOCK_COPY, displacedFenceVerdict, sameBrowserRefusedVerdict } from './helpers/rwtTwoPlaces';
 import {
-    ADMISSION_TEST_ID, CLOSE_RPC, OCCUPIED_COPY, ONE_INSTANCE_META_KEY, ONE_INSTANCE_SUITE, OPEN_RPC, SAME_BROWSER_COPY,
-    type RefusalObservation, type RpcRead, type StartedObservation, type Verdict as OneInstanceVerdict, admittedAfterCloseVerdict,
-    enforcementVerdict, readRpc, refusedAtBoundaryVerdict, sameBrowserTabVerdict,
+    ADMISSION_TEST_ID, AUTH_LOGOUT_PATH, AUTH_TOKEN_PATH, CLOSE_RPC, OCCUPIED_COPY, ONE_INSTANCE_META_KEY, ONE_INSTANCE_SUITE, OPEN_RPC,
+    RENEW_RPC, SAME_BROWSER_COPY, type RefusalObservation, type RpcRead, type StartedObservation, type Verdict as OneInstanceVerdict,
+    admittedAfterCloseVerdict, enforcementVerdict, readRpc, refusedAtBoundaryVerdict, requestInstance, sameBrowserTabVerdict,
+    serverSignOutVerdict, staysSignedInVerdict,
 } from './helpers/rwtOneInstance';
 import { reopenSavedTake } from './helpers/rwtAdverseJourney';
 import { reviewReopenVerdict, savedTranscriptDigest } from './helpers/rwtAdverseRecovery';
@@ -205,26 +206,56 @@ const ONE_INSTANCE_START_PRESS_BUDGET: StartPressBudget = { total: 1, perControl
  * every such request that failed without an answer (unobserved, never a value). Bodies are the RPC's boolean/null only.
  */
 function recordInstanceRpc(page: Page) {
-    const log = { opens: [] as RpcRead[], closes: [] as RpcRead[], pending: [] as Promise<unknown>[] };
+    const log = { opens: [] as RpcRead[], renews: [] as RpcRead[], closes: [] as RpcRead[], logouts: [] as number[], refreshes: [] as number[], pending: [] as Promise<unknown>[] };
+    const pathOf = (url: string): string | null => { try { return new URL(url).pathname; } catch { return null; } };
     const bucket = (url: string): RpcRead[] | null => {
-        let path: string;
-        try { path = new URL(url).pathname; } catch { return null; }
-        return OPEN_RPC.test(path) ? log.opens : CLOSE_RPC.test(path) ? log.closes : null;
+        const path = pathOf(url);
+        if (path === null) return null;
+        return OPEN_RPC.test(path) ? log.opens : RENEW_RPC.test(path) ? log.renews : CLOSE_RPC.test(path) ? log.closes : null;
     };
     page.on('response', (response) => {
+        const path = pathOf(response.url()) ?? '';
+        // Auth outcomes by status only: a sign-out's logout and a refresh-token grant. Bodies (tokens) are never read.
+        if (AUTH_LOGOUT_PATH.test(path)) log.logouts.push(response.status());
+        if (AUTH_TOKEN_PATH.test(path) && new URL(response.url()).searchParams.get('grant_type') === 'refresh_token') log.refreshes.push(response.status());
         const into = bucket(response.url());
-        if (into) log.pending.push(readRpc(response).then((read) => { into.push(read); }));
+        if (into) log.pending.push(readRpc(response, Date.now, requestInstance(response.request().postData())).then((read) => { into.push(read); }));
     });
     page.on('requestfailed', (request) => {
-        bucket(request.url())?.push({ state: 'unobserved', reason: 'the request failed without an answer' });
+        bucket(request.url())?.push({ state: 'unobserved', reason: 'the request failed without an answer', instance: requestInstance(request.postData()) });
     });
     return {
-        opens: log.opens, closes: log.closes,
+        opens: log.opens, renews: log.renews, closes: log.closes, logouts: log.logouts, refreshes: log.refreshes,
         settle: async () => { await Promise.allSettled(log.pending); },
         /** The latest observed open by arrival time; null when none arrived. */
         latestOpen: (): RpcRead | null => [...log.opens].sort((x, y) => (x.state === 'observed' ? x.at : 0) - (y.state === 'observed' ? y.at : 0)).pop() ?? null,
     };
 }
+
+/**
+ * G4b: make the other device's OWN auth client run one normal refresh. Only the stored session's `expires_at` is moved into
+ * the past (no token is read out of the page), then the client's visibility handler recovers the session from storage and,
+ * finding it expired, refreshes it with its stored refresh token. Returns whether the page could be prepared.
+ */
+async function forceNormalAuthRefresh(page: Page): Promise<boolean> {
+    return page.evaluate(() => {
+        const key = Object.keys(localStorage).find((k) => /^sb-.*-auth-token$/.test(k));
+        if (!key) return false;
+        const session = JSON.parse(localStorage.getItem(key) ?? 'null') as { expires_at?: number } | null;
+        if (!session) return false;
+        session.expires_at = Math.floor(Date.now() / 1000) - 60;
+        localStorage.setItem(key, JSON.stringify(session));
+        window.dispatchEvent(new Event('visibilitychange'));
+        return true;
+    }).catch(() => false);
+}
+
+/** Whether this page's stored session still belongs to the run's account (compared in the page; only a boolean leaves). */
+const holdsSessionFor = (page: Page, uid: string): Promise<boolean | null> => page.evaluate((expected) => Object.keys(localStorage)
+    .filter((k) => /^sb-.*-auth-token(-user)?$/.test(k))
+    .some((k) => {
+        try { const v = JSON.parse(localStorage.getItem(k) ?? '{}') as { user?: { id?: unknown } }; return v.user?.id === expected; } catch { return false; }
+    }), uid).catch(() => null);
 
 /** Model-asset requests from one page (URLs only), counted from attach. */
 function countModelRequests(page: Page): { count: number } {
@@ -841,21 +872,44 @@ test.describe('RWT — leaving a recording, and two tabs @live', () => {
             const reopen = reviewReopenVerdict({ ...seen, savedId, savedDigest: saved.digest });
             receipt.row('the first browser\'s take reopens by id', reopen.status, reopen.detail, { listed: seen.listed, detailShown: seen.detailShown, reloadShown: seen.reloadShown });
 
-            // G4: A signs out through the product (its close is the release); only then does B's Try again enter.
+            // G4: A signs out through the product (its close of its own instance is the release); only then does B's Try again
+            // enter, and early enough that A's slot could not have lapsed by itself.
             const closedFrom = Date.now();
+            const logoutsBefore = rpcA.logouts.length;
             await signOutThroughProduct(tabA as never);
+            await tabA.waitForTimeout(2_000);
             await rpcA.settle();
-            const admitAt = Date.now();
             watch.setPage(deviceB);
             await deviceB.getByTestId(ADMISSION_TEST_ID).getByRole('button', { name: 'Try again' }).click({ timeout: 15_000 });
             const admitted = await deviceB.getByTestId(ADMISSION_TEST_ID).waitFor({ state: 'detached', timeout: 30_000 }).then(() => true, () => false);
             await rpcB.settle();
             const g4 = admittedAfterCloseVerdict({
+                held: [...rpcA.opens, ...rpcA.renews],
                 closes: rpcA.closes.filter((r) => r.state !== 'observed' || r.at >= closedFrom),
                 opens: rpcB.opens.filter((r) => r.state !== 'observed' || r.at >= retryAt),
                 admitted,
             });
-            receipt.row('the other device enters only after the first browser\'s close is confirmed', g4.status, g4.detail, { ...g4.evidence, retriedAfterCloseMs: admitAt - closedFrom });
+            receipt.row('the other device enters only after the first browser\'s close is confirmed', g4.status, g4.detail, { ...g4.evidence });
+
+            // G4c: A's sign-out revoked its login on the server, not only its app slot. Reported on its own.
+            const g4c = serverSignOutVerdict(rpcA.logouts.slice(logoutsBefore));
+            receipt.row('the first browser\'s sign-out reaches the server', g4c.status, g4c.detail, { logoutAnswers: rpcA.logouts.length - logoutsBefore });
+
+            // G4b (Sam, 12-06): B's own client runs one normal refresh; B must stay signed in and still reach the app. Admission on
+            // a cached access token alone does not pass. Reported apart from admission.
+            const refreshFrom = rpcB.refreshes.length;
+            const prepared = admitted && await forceNormalAuthRefresh(deviceB);
+            if (prepared) await expect.poll(() => rpcB.refreshes.length, { timeout: 30_000 }).toBeGreaterThan(refreshFrom).catch(() => undefined);
+            await deviceB.waitForTimeout(3_000);
+            const appB = await deviceB.locator('[data-testid="mic-start"], [data-testid="mic-download"]').first()
+                .waitFor({ timeout: 30_000 }).then(() => true, () => false);
+            const g4b = staysSignedInVerdict({
+                refreshes: prepared ? rpcB.refreshes.slice(refreshFrom) : null,
+                signedIn: await holdsSessionFor(deviceB, owner.uid),
+                reachesApp: appB && !(await deviceB.getByTestId(ADMISSION_TEST_ID).isVisible().catch(() => true)),
+            });
+            receipt.row('the other device stays signed in through a normal refresh', g4b.status, g4b.detail,
+                { refreshAnswers: rpcB.refreshes.length - refreshFrom, prepared });
         } catch (error) {
             receipt.row('scenario execution', 'FAIL', error instanceof Error ? error.name : 'scenario_error');
             throw error;

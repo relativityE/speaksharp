@@ -12,8 +12,13 @@
  *        the admission screen with the occupied copy, nothing started; and its explicit Try again while A is live is refused
  *        again.
  *  - G3  A stops, its take saves once and reopens by id (reviewReopenVerdict, rwtAdverseRecovery.ts).
- *  - G4  the other device enters only after A's explicit close was CONFIRMED (`close_app_instance` answered `true`), never
- *        before it, and never on a timer: without a confirmed close, entry is not judged (HOLD).
+ *  - G4  the other device enters only after A's explicit close of ITS OWN admitted instance was CONFIRMED (an authenticated
+ *        200 `true`; earlier 401s are allowed), never before it, and early enough that the slot could not have lapsed on its
+ *        own (independent slot evidence: entry precedes A's last renewal + the 90 s deadline, with a margin). Without a
+ *        confirmed close, or too near the lapse, entry is not judged (HOLD).
+ *  - G4b the other device stays signed in through one normal auth refresh after A signed out, and still reaches the app
+ *        (Sam, 12-06: admission on a cached access token alone does not pass). Reported apart from admission.
+ *  - G4c A's sign-out reached the server (an auth logout answered 2xx), so A's login is revoked, not only its app slot.
  *
  * Free of Playwright so each rule is unit-tested with its failing controls. Inputs are content-free: HTTP statuses, the
  * boolean/null RPC bodies, booleans and counts. Every row fails closed: what could not be observed is HOLD, never PASS.
@@ -32,12 +37,21 @@ export const SAME_BROWSER_COPY = 'SpeakSharp is already open in another tab. Clo
 /** The RPC paths the app sends (appInstance.ts); matched on the request URL's path only. */
 export const OPEN_RPC = /\/rest\/v1\/rpc\/open_app_instance$/;
 export const CLOSE_RPC = /\/rest\/v1\/rpc\/close_app_instance$/;
+export const RENEW_RPC = /\/rest\/v1\/rpc\/renew_app_instance$/;
+/** The auth endpoints a normal refresh and a sign-out use (path only; tokens are never read). */
+export const AUTH_TOKEN_PATH = /\/auth\/v1\/token$/;
+export const AUTH_LOGOUT_PATH = /\/auth\/v1\/logout$/;
+/** The server's slot deadline (open/renew set `now + 90 seconds`) and the margin G4 keeps from it. */
+export const SLOT_DEADLINE_MS = 90_000;
+export const LAPSE_MARGIN_MS = 10_000;
 
 export type Status = 'PASS' | 'FAIL' | 'HOLD';
 export type Verdict = { status: Status; detail: string };
 
 /** One RPC answer as the page received it: the HTTP status and the parsed JSON body, or why it was not observed. */
-export type RpcRead = { state: 'observed'; status: number; body: unknown; at: number } | { state: 'unobserved'; reason: string };
+export type RpcRead =
+    | { state: 'observed'; status: number; body: unknown; at: number; instance?: string | null }
+    | { state: 'unobserved'; reason: string; instance?: string | null };
 
 export type Enforcement = 'STRICT_ENFORCED' | 'OFF' | 'REFUSED' | 'UNVERIFIED';
 
@@ -135,7 +149,9 @@ export function refusedAtBoundaryVerdict(place: string, o: RefusalObservation): 
 }
 
 export interface CloseThenAdmitObservation {
-    /** Every `close_app_instance` answer the first browser received during its sign-out. */
+    /** Every `open_app_instance` and `renew_app_instance` answer the first browser received, with the instance it named. */
+    held: readonly RpcRead[];
+    /** Every `close_app_instance` answer the first browser received during its sign-out, with the instance it named. */
     closes: readonly RpcRead[];
     /** Every `open_app_instance` answer the other device received from its Try again onward. */
     opens: readonly RpcRead[];
@@ -143,40 +159,100 @@ export interface CloseThenAdmitObservation {
     admitted: boolean | null;
 }
 
+const isTrue200 = (r: RpcRead): r is Extract<RpcRead, { state: 'observed' }> => r.state === 'observed' && r.status === 200 && r.body === true;
+
+export type CloseEvidence = {
+    instanceKnown: boolean; closeAnswers: number; unauthenticatedCloses: number; closeConfirmed: boolean;
+    openedBeforeClose: number; admittingOpens: number; lapseMarginMs: number;
+};
+
 /**
- * G4: entry only after a CONFIRMED close. The first `true` close is the release; every open answered before it must be
- * `false`, and the first `true` open must come at or after it. No confirmed close: HOLD, because an entry could then rest on
- * the slot lapsing, which the PO's rule does not count as a close.
+ * G4: entry only after a CONFIRMED close of A's own admitted instance, and before that slot could have lapsed by itself.
+ * The admitted instance is the one named by A's latest `true` open. Its first authenticated 200 `true` close is the release;
+ * an open admitted before it is a FAIL. Entry later than A's last `true` open/renew + 90 s − margin is HOLD: the slot could
+ * have expired on its own, and a lapse is not a close.
  */
-export function admittedAfterCloseVerdict(o: CloseThenAdmitObservation): Verdict & { evidence: { closeConfirmed: boolean; openedBeforeClose: number; admittingOpens: number } } {
-    const closed = o.closes.find((r) => r.state === 'observed' && r.status === 200 && r.body === true);
-    const closedAt = closed && closed.state === 'observed' ? closed.at : null;
-    const truthy = o.opens.filter((r) => enforcementOf(r) === 'STRICT_ENFORCED');
-    const early = closedAt === null ? truthy.length : truthy.filter((r) => r.state === 'observed' && r.at < closedAt).length;
-    const evidence = { closeConfirmed: closedAt !== null, openedBeforeClose: early, admittingOpens: truthy.length };
-    if (closedAt !== null && early > 0) return { status: 'FAIL', detail: 'the other device was admitted before the first browser\'s close was confirmed', evidence };
-    if (closedAt === null) {
-        return { status: 'HOLD', detail: o.closes.length === 0
-            ? 'the first browser sent no observed close, so an entry could only rest on the slot lapsing'
-            : 'the first browser\'s close was not confirmed (no exact true), so an entry could only rest on the slot lapsing', evidence };
+export function admittedAfterCloseVerdict(o: CloseThenAdmitObservation): Verdict & { evidence: CloseEvidence } {
+    const heldTrue = o.held.filter(isTrue200).sort((x, y) => x.at - y.at);
+    const instance = heldTrue.length ? heldTrue[heldTrue.length - 1].instance ?? null : null;
+    const mine = o.closes.filter((r) => instance !== null && r.instance === instance);
+    const closed = mine.filter(isTrue200).sort((x, y) => x.at - y.at)[0] ?? null;
+    const admits = o.opens.filter(isTrue200).sort((x, y) => x.at - y.at);
+    const early = closed ? admits.filter((r) => r.at < closed.at).length : admits.length;
+    const lastHeld = closed ? heldTrue.filter((r) => r.instance === instance && r.at <= closed.at).pop() ?? null : null;
+    const lapseMarginMs = lastHeld && admits.length ? lastHeld.at + SLOT_DEADLINE_MS - admits[0].at : -1;
+    const evidence: CloseEvidence = {
+        instanceKnown: instance !== null, closeAnswers: mine.length,
+        unauthenticatedCloses: mine.filter((r) => r.state === 'observed' && r.status === 401).length,
+        closeConfirmed: closed !== null, openedBeforeClose: early, admittingOpens: admits.length, lapseMarginMs,
+    };
+    if (instance === null) return { status: 'HOLD', detail: 'the first browser\'s admitted instance is unknown, so its close cannot be bound to it', evidence };
+    if (closed && early > 0) return { status: 'FAIL', detail: 'the other device was admitted before the first browser\'s close was confirmed', evidence };
+    if (!closed) {
+        return { status: 'HOLD', detail: mine.length === 0
+            ? 'the first browser sent no observed close for its own instance, so an entry could only rest on the slot lapsing'
+            : 'the first browser\'s close was never an authenticated exact true, so an entry could only rest on the slot lapsing', evidence };
     }
-    if (truthy.length === 0) return { status: 'FAIL', detail: 'after the confirmed close, the other device\'s Try again was not admitted', evidence };
+    if (admits.length === 0) return { status: 'FAIL', detail: 'after the confirmed close, the other device\'s Try again was not admitted', evidence };
+    if (lapseMarginMs < LAPSE_MARGIN_MS) {
+        return { status: 'HOLD', detail: 'the other device entered too near the first slot\'s own deadline to tell a close from a lapse', evidence };
+    }
     if (o.admitted === null) return { status: 'HOLD', detail: 'the other device\'s page could not be read after admission', evidence };
     if (!o.admitted) return { status: 'FAIL', detail: 'the server admitted the other device but its page stayed on the admission screen', evidence };
-    return { status: 'PASS', detail: 'the other device entered only after the first browser\'s close was confirmed', evidence };
+    return { status: 'PASS', detail: 'the other device entered only after the first browser\'s own close was confirmed, well before its slot could lapse', evidence };
+}
+
+export interface RefreshObservation {
+    /** Status of each auth refresh the other device sent after the forced expiry; empty when none was sent. */
+    refreshes: readonly number[] | null;
+    /** The other device still holds a session for the run's account after the refresh. */
+    signedIn: boolean | null;
+    /** It still shows the app, not the admission screen or sign-in. */
+    reachesApp: boolean | null;
+}
+
+/** G4b: one normal refresh after A signed out succeeds, and B is still signed in and in the app. */
+export function staysSignedInVerdict(o: RefreshObservation): Verdict {
+    if (o.refreshes === null) return { status: 'HOLD', detail: 'the other device\'s auth refresh could not be observed' };
+    if (o.refreshes.length === 0) return { status: 'HOLD', detail: 'no auth refresh was sent, so the other device\'s login was not tested' };
+    if (!o.refreshes.some((status) => status === 200)) {
+        return { status: 'FAIL', detail: `the other device's normal auth refresh was refused (${o.refreshes.join(', ')}): signing out the first browser also signed it out` };
+    }
+    if (o.signedIn === null || o.reachesApp === null) return { status: 'HOLD', detail: 'the other device could not be read after its refresh' };
+    if (!o.signedIn) return { status: 'FAIL', detail: 'the other device lost its session after the refresh' };
+    if (!o.reachesApp) return { status: 'FAIL', detail: 'the other device refreshed but no longer reaches the app' };
+    return { status: 'PASS', detail: 'the other device stayed signed in through a normal auth refresh and still reaches the app' };
+}
+
+/** G4c: A's sign-out reached the server and was accepted (2xx), so its login is revoked, not only its app slot. */
+export function serverSignOutVerdict(logouts: readonly number[] | null): Verdict {
+    if (logouts === null) return { status: 'HOLD', detail: 'the first browser\'s sign-out requests could not be observed' };
+    if (logouts.length === 0) return { status: 'FAIL', detail: 'no sign-out request reached the server, so the first browser\'s login stays valid there' };
+    if (logouts.some((status) => status >= 200 && status < 300)) return { status: 'PASS', detail: 'the first browser\'s sign-out was accepted by the server' };
+    return { status: 'FAIL', detail: `the server refused the first browser's sign-out (${logouts.join(', ')})` };
 }
 
 /**
  * Parse one RPC response body as JSON; an unreadable body is unobserved, never a value. `at` is taken when the response event
  * is handled, BEFORE the body is awaited, so a slow body read cannot move an early admission after a later close.
  */
-export async function readRpc(response: { status(): number; text(): Promise<string> }, now: () => number = Date.now): Promise<RpcRead> {
+export async function readRpc(response: { status(): number; text(): Promise<string> }, now: () => number = Date.now, instance: string | null = null): Promise<RpcRead> {
     const at = now();
     try {
         const status = response.status();
         const text = await response.text();
-        return { state: 'observed', status, body: JSON.parse(text) as unknown, at };
+        return { state: 'observed', status, body: JSON.parse(text) as unknown, at, instance };
     } catch {
-        return { state: 'unobserved', reason: 'the response body could not be read' };
+        return { state: 'unobserved', reason: 'the response body could not be read', instance };
+    }
+}
+
+/** The instance id a request named (`p_instance_id` in its JSON body), or null. The id is a random UUID, kept out of receipts. */
+export function requestInstance(postData: string | null): string | null {
+    try {
+        const id = (JSON.parse(postData ?? 'null') as { p_instance_id?: unknown } | null)?.p_instance_id;
+        return typeof id === 'string' && /^[0-9a-f-]{36}$/i.test(id) ? id : null;
+    } catch {
+        return null;
     }
 }
