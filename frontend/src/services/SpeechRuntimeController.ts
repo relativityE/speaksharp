@@ -5966,11 +5966,14 @@ export class SpeechRuntimeController {
                                 engine: mode,
                                 ...stopProductMarker,
                             };
+                            // #2087: the take's recording identity, as the placeholder save and the save-only Retry Save
+                            // send it. Without it a repeated create (a resent request, or a Retry Save after the answer was
+                            // lost) found nothing to replay and saved and counted the same take a second time.
                             const saveResult = await saveSession(
                                 fallbackSessionData,
                                 { id: userId } as UserProfile,
                                 mode,
-                                undefined,
+                                stopRecordingId ?? undefined,
                                 metadata
                             );
 
