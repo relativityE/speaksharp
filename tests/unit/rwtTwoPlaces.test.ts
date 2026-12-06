@@ -114,7 +114,7 @@ describe('takeover-fences-old-owner — the displaced take\'s server fence stamp
 
 describe('the AHT-11 spec wiring', () => {
     const spec = src('tests/live/rwt-abandon-and-two-tabs.live.spec.ts');
-    const test11 = spec.slice(spec.indexOf("test('one account, two places"));
+    const test11 = spec.slice(spec.indexOf("test('one account, two places"), spec.indexOf("test('one account, one open app"));
 
     it('the same-browser tab is judged by its own copy observation and the case-only verdict, never the lease-or-local locator', () => {
         const press = test11.indexOf("await pressCaptureControl(sameBrowserTab, ['mic-start'], { beforeClick: () => requireGate(consentGate).confirm() });");
@@ -161,7 +161,8 @@ describe('J5.b/c and J6: the run\'s own account opts in before any Start (#1835;
     const openFn = spec.slice(spec.indexOf('async function openOpenMic'), spec.indexOf('async function startFirstPrivateTake'));
     const firstTake = spec.slice(spec.indexOf('async function startFirstPrivateTake'), spec.indexOf('/** #1593 (live case 12)'));
     const abandon = spec.slice(spec.indexOf('async function abandonAndReturn'), spec.indexOf("test.describe('RWT — leaving a recording"));
-    const test11 = spec.slice(spec.indexOf("test('one account, two places"));
+    const test11 = spec.slice(spec.indexOf("test('one account, two places"), spec.indexOf("test('one account, one open app"));
+    const strictJ6 = spec.slice(spec.indexOf("test('one account, one open app"));
     const CONSENT = 'practice privacy choice';
     /** #1835 (Sam, #1916): a direct capture-capable press reads the owner's row back INSIDE the press, at its click. */
     const pressAtClick = (page: string, ids: string) => `await pressCaptureControl(${page}, [${ids}], { beforeClick: () => requireGate(consentGate).confirm() });`;
@@ -241,7 +242,19 @@ describe('J5.b/c and J6: the run\'s own account opts in before any Start (#1835;
     });
     it('a press before the first visit settled the gate is refused', () => {
         expect(spec).toContain("if (!gate) throw new Error('HOLD practice consent: not_settled');");
-        expect(spec.match(/let consentGate: CaptureConsentGate \| null = null;/g)).toHaveLength(2);
+        expect(spec.match(/let consentGate: CaptureConsentGate \| null = null;/g)).toHaveLength(3);
+    });
+    it('J6 strict: tab A\'s first visit settles it and A\'s one take is confirmed first; no refused place ever presses a capture control', () => {
+        const claimed = strictJ6.indexOf('if (!claimed) return;');
+        const open = strictJ6.indexOf('await openOpenMic(tabA, async () => { consentGate = await settleRunConsent(tabA, receipt, owner); });');
+        const take = strictJ6.indexOf("await startFirstPrivateTake(tabA, 'one-instance-a', requireGate(consentGate));");
+        expect(claimed).toBeGreaterThan(0);
+        expect(claimed).toBeLessThan(open);
+        expect(open).toBeLessThan(take);
+        expect(strictJ6.match(/settleRunConsent\(/g)).toHaveLength(1);
+        expect(strictJ6).not.toContain('pressCaptureControl(');
+        expect(strictJ6).not.toMatch(STANDALONE_CONFIRM);
+        expect(strictJ6).not.toMatch(LOCATOR_CAPTURE_CLICK);
     });
 
     // Caller-level controls (Sam, Nov 20): the journey's order offline, with the spec's own helpers and its fixed mode. A press

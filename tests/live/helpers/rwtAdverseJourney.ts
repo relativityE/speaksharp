@@ -411,7 +411,7 @@ const detailTranscriptDigest = (page: Page): Promise<string | null> => page.getB
  * `open-session-detail-<id>` control, digest the detail's transcript, reload, digest again. Case-local: rwtJourney.ts's
  * `analyticsThroughActions` starts from the post-save action and digests untrimmed text, so it is not reused here.
  */
-async function reopenSavedTake(page: Page, sessionId: string): Promise<ReopenObservation> {
+export async function reopenSavedTake(page: Page, sessionId: string): Promise<ReopenObservation> {
     const seen: ReopenObservation = { listed: false, detailShown: false, before: null, reloadShown: false, after: null };
     const detail = page.getByTestId('session-detail-transcript');
     await page.goto('/analytics', { waitUntil: 'domcontentloaded', timeout: 45_000 });

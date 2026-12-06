@@ -19,8 +19,8 @@ import { cleanupRunOwnedAccount } from './helpers/runOwnedCleanup';
 import { routeVercelBypass } from './helpers/deployedLiveTest';
 import { applyRwtIdentity, rwtIdentityFor, rwtPageReady } from './helpers/rwtBrowserIdentity';
 import {
-    AnalyticsTap, RWT_ACCOUNT_PREFIX, RwtReceipt, installMicAcquisitionCounter, loadRwtFixture, rwtLaunchArgs,
-    suppressPageSnapshot, telemetryClassRows,
+    AnalyticsTap, RWT_ACCOUNT_PREFIX, RwtReceipt, installMicAcquisitionCounter, loadRwtFixture, micAcquisitions, rwtLaunchArgs,
+    signOutThroughProduct, suppressPageSnapshot, telemetryClassRows,
 } from './helpers/rwtJourney';
 import { flatTabState, isRecording, observeCloudStt, persistedId, tabState } from './helpers/rwtPageState';
 import { markBeforeLeave, waitForLeaveDestinationReady } from './helpers/rwtLeaveDestinationReady';
@@ -46,6 +46,13 @@ import {
     addCompletedTakeIds, installModelStatusHistory, leaseRefusalWindowVerdict, openObservationWindow, closeObservationWindow, armTakeoverGesture, measureRealmClock, crossRealmBoundary, type ObservationClose, refreshCompletedTakeIds, returnStartVerdict, takeOverRowsVerdict, takeOverVerdict, pressPrivateStartForLease,
 } from './helpers/rwtAbandonTakeover';
 import { DISPLACED_FENCE_COLUMNS, type FenceRowRead, LOCAL_TAB_LOCK_COPY, displacedFenceVerdict, sameBrowserRefusedVerdict } from './helpers/rwtTwoPlaces';
+import {
+    ADMISSION_TEST_ID, CLOSE_RPC, OCCUPIED_COPY, ONE_INSTANCE_META_KEY, ONE_INSTANCE_SUITE, OPEN_RPC, SAME_BROWSER_COPY,
+    type RefusalObservation, type RpcRead, type StartedObservation, type Verdict as OneInstanceVerdict, admittedAfterCloseVerdict,
+    enforcementVerdict, readRpc, refusedAtBoundaryVerdict, sameBrowserTabVerdict,
+} from './helpers/rwtOneInstance';
+import { reopenSavedTake } from './helpers/rwtAdverseJourney';
+import { reviewReopenVerdict, savedTranscriptDigest } from './helpers/rwtAdverseRecovery';
 import {
     ABANDON_TWO_PLACES_CONSENT_MODE, captureConsentGate, settleFixedConsentOnPractice, type CaptureConsentGate, type ChoiceClient, type ConsentRowRecorder,
 } from './helpers/rwtPracticeConsent';
@@ -189,6 +196,86 @@ const AHT10_START_PRESS_BUDGET: StartPressBudget = { total: 3, perControl: { 'mi
 const AHT11_START_PRESS_BUDGET: StartPressBudget = { total: 4, perControl: { 'mic-start': 4, 'mic-download': 3 } };
 /** The page-close step's own bound: each page close is itself bounded at 15 s inside it. */
 const PARITY_CLOSE_STEP_MS = 60_000;
+
+/** J6 strict: A presses once to record (Download & start on a cold model, or Start); no other place may press at all. */
+const ONE_INSTANCE_START_PRESS_BUDGET: StartPressBudget = { total: 1, perControl: { 'mic-start': 1, 'mic-download': 1 } };
+
+/**
+ * J6 strict: every `open_app_instance` / `close_app_instance` answer one page receives, stamped on arrival (readRpc), and
+ * every such request that failed without an answer (unobserved, never a value). Bodies are the RPC's boolean/null only.
+ */
+function recordInstanceRpc(page: Page) {
+    const log = { opens: [] as RpcRead[], closes: [] as RpcRead[], pending: [] as Promise<unknown>[] };
+    const bucket = (url: string): RpcRead[] | null => {
+        let path: string;
+        try { path = new URL(url).pathname; } catch { return null; }
+        return OPEN_RPC.test(path) ? log.opens : CLOSE_RPC.test(path) ? log.closes : null;
+    };
+    page.on('response', (response) => {
+        const into = bucket(response.url());
+        if (into) log.pending.push(readRpc(response).then((read) => { into.push(read); }));
+    });
+    page.on('requestfailed', (request) => {
+        bucket(request.url())?.push({ state: 'unobserved', reason: 'the request failed without an answer' });
+    });
+    return {
+        opens: log.opens, closes: log.closes,
+        settle: async () => { await Promise.allSettled(log.pending); },
+        /** The latest observed open by arrival time; null when none arrived. */
+        latestOpen: (): RpcRead | null => [...log.opens].sort((x, y) => (x.state === 'observed' ? x.at : 0) - (y.state === 'observed' ? y.at : 0)).pop() ?? null,
+    };
+}
+
+/** Model-asset requests from one page (URLs only), counted from attach. */
+function countModelRequests(page: Page): { count: number } {
+    const seen = { count: 0 };
+    page.on('request', (r) => { if (/\/models\//.test(r.url())) seen.count += 1; });
+    return seen;
+}
+
+/** What a refused page started (nothing, if the rule holds) and how the first browser stands. Unreadable reads are null. */
+async function startedObservation(page: Page, models: { count: number }, first: Page): Promise<StartedObservation> {
+    const appContentShown = await page.locator(`[data-testid="mic-start"], [data-testid="mic-download"], [data-testid="${RECORDER_BAR}"]`)
+        .count().then((n) => n > 0, () => null);
+    const mics = await micAcquisitions(page).then((m) => m.length, () => null);
+    const a = await tabState(first).then((s) => ({ recording: s.runtimeState === 'RECORDING' && s.recorderVisible, liveTracks: s.liveTracks }),
+        () => ({ recording: null, liveTracks: null }));
+    return { appContentShown, micAcquisitions: mics, modelRequests: models.count, a };
+}
+
+/** G2: the admission screen and its occupied wording after the server answered, and the opens since `from`. */
+async function refusalObservation(page: Page, rpc: ReturnType<typeof recordInstanceRpc>, models: { count: number }, from: number, first: Page): Promise<RefusalObservation> {
+    const occupied = page.getByTestId(ADMISSION_TEST_ID).getByText(OCCUPIED_COPY, { exact: true });
+    await occupied.waitFor({ timeout: 30_000 }).catch(() => undefined);
+    await rpc.settle();
+    return {
+        opens: rpc.opens.filter((r) => r.state !== 'observed' || r.at >= from),
+        admissionShown: await page.getByTestId(ADMISSION_TEST_ID).isVisible().catch(() => null),
+        occupiedCopyShown: await occupied.isVisible().catch(() => null),
+        ...await startedObservation(page, models, first),
+    };
+}
+
+/**
+ * G3: exactly one new row for the page-bound take, completed, with an available transcript; its trimmed digest for the
+ * reopen comparison. Text is digested here and never leaves; a failed read is HOLD.
+ */
+async function readSavedTake(uid: string, baseline: readonly RowFacts[] | null, savedId: string | null): Promise<OneInstanceVerdict & { digest: string | null; evidence: Record<string, number | boolean> }> {
+    if (!savedId) return { status: 'FAIL', detail: 'the first browser bound no saved take after Stop', digest: null, evidence: { newRows: -1 } };
+    if (!admin || !baseline) return { status: 'HOLD', detail: 'no service-role read or baseline for the saved take', digest: null, evidence: { newRows: -1 } };
+    const { data, error } = await admin.from('sessions').select('id,status,transcript_state,transcript').eq('user_id', uid);
+    if (error || !Array.isArray(data)) return { status: 'HOLD', detail: `the saved take could not be read (${error?.code ?? 'unreadable'})`, digest: null, evidence: { newRows: -1 } };
+    const before = new Set(baseline.map((r) => r.id));
+    const fresh = data.filter((r) => !before.has(String(r.id)));
+    const own = fresh.find((r) => String(r.id) === savedId);
+    const evidence = { newRows: fresh.length, bound: Boolean(own), completed: own?.status === 'completed' };
+    if (fresh.length !== 1 || !own) return { status: 'FAIL', detail: `expected exactly one new row for the bound take, found ${fresh.length}`, digest: null, evidence };
+    if (own.status !== 'completed') return { status: 'FAIL', detail: 'the bound take was not completed', digest: null, evidence };
+    const digest = savedTranscriptDigest(own);
+    return digest
+        ? { status: 'PASS', detail: 'the first browser\'s take saved once, completed, with a transcript', digest, evidence }
+        : { status: 'HOLD', detail: 'the saved take has no available transcript to compare on reopen', digest: null, evidence };
+}
 
 async function finishJourney(receipt: RwtReceipt, testInfo: TestInfo, tap: AnalyticsTap, generations: CoachingGenerationTap,
     owner: RunOwner, claimed: boolean, cloud: { requests: number }, takes: string[], takeBaseline: readonly RowFacts[] | null,
@@ -640,6 +727,135 @@ test.describe('RWT — leaving a recording, and two tabs @live', () => {
             // displaced — read by the service role, after both takes saved (the stamp is never cleared). No ids in the receipt.
             const oldOwnerFence = displacedFenceVerdict({ read: await readDisplacedFence(displacedId), displacedId, takeOverId, ownerId: owner.uid });
             receipt.row('displaced take is permanently fenced', oldOwnerFence.status, oldOwnerFence.detail, { ...oldOwnerFence.evidence });
+        } catch (error) {
+            receipt.row('scenario execution', 'FAIL', error instanceof Error ? error.name : 'scenario_error');
+            throw error;
+        } finally {
+            await finish();
+        }
+    });
+
+    // J6 strict one-instance (PO 2026-12-06: "One-instance rule for MVP --- keeps strict refusal"; a login is valid until it is
+    // closed). G0–G4 are judged by rwtOneInstance.ts; the receipt meta `oneInstance` is set ONLY from G0, and the runner passes
+    // J6 only when it is STRICT_ENFORCED (regression-sequence.cjs requireMeta). Nothing here waits out a lapse: entry after a
+    // timer is not a close.
+    test('one account, one open app: a second tab and another device are refused until the first is closed', async ({ page: tabA, browser, baseURL }, testInfo) => {
+        test.setTimeout(1_800_000);
+        const receipt = new RwtReceipt(ONE_INSTANCE_SUITE);
+        receipt.meta[ONE_INSTANCE_META_KEY] = 'UNVERIFIED';
+        const tap = new AnalyticsTap();
+        const generations = new CoachingGenerationTap();
+        const cloud = { requests: 0 };
+        observe(tabA, tap, generations, cloud);
+        const parity = new HarnessParityTap();
+        const owner: RunOwner = { email: '', uid: '' };
+        const takes: string[] = [];
+        let claimed = false;
+        let rowsBeforeFirst: RowFacts[] | null = null;
+        let sameBrowserTab: Page | null = null;
+        let otherDevice: BrowserContext | null = null;
+        let consentGate: CaptureConsentGate | null = null;
+        const rpcA = recordInstanceRpc(tabA);
+        const watch = armWatchdog({ page: tabA, tap, profile: watchProfileFor(ONE_INSTANCE_SUITE), label: ONE_INSTANCE_SUITE, contexts: () => [otherDevice] });
+        const finish = finalizer.once(async () => {
+            const steps = new FinalizationSteps();
+            await steps.step('telemetry settle', () => tap.settleEveryPage((ms) => new Promise((resolve) => setTimeout(resolve, ms))));
+            await steps.step('watchdog', () => watch.record(receipt));
+            await finishJourney(receipt, testInfo, tap, generations, owner, claimed, cloud, takes, rowsBeforeFirst, { tap: parity, budget: ONE_INSTANCE_START_PRESS_BUDGET }, steps, async () => {
+                await steps.step('same-browser tab close', () => sameBrowserTab?.close());
+                await steps.step('other device close', () => otherDevice?.close());
+            });
+        });
+        try {
+            await parity.attach(tabA.context());
+            await suppressPageSnapshot(testInfo);
+            claimed = await prepareRunOwnedAccount(tabA, receipt, owner, 'one-instance', admin, SERVICE_ROLE);
+            if (!claimed) return;
+            rowsBeforeFirst = await readRows(owner.uid);
+            await openOpenMic(tabA, async () => { consentGate = await settleRunConsent(tabA, receipt, owner); });
+
+            // G0: the answer that admitted THIS page decides — the latest open A received before its take. Only an exact true
+            // proves enforcement ON; the meta is written from this verdict alone.
+            await rpcA.settle();
+            const g0 = enforcementVerdict(rpcA.latestOpen());
+            receipt.meta[ONE_INSTANCE_META_KEY] = g0.mode;
+            receipt.row('one-instance enforcement is on for this run', g0.status, g0.detail, { mode: g0.mode, opensSeenA: rpcA.opens.length });
+            if (g0.mode !== 'STRICT_ENFORCED') return; // OFF or unverified: the strict rule cannot be judged; the runner HOLDs J6.
+
+            await startFirstPrivateTake(tabA, 'one-instance-a', requireGate(consentGate));
+            await tabA.waitForTimeout(3_000);
+
+            // G1: a second tab of the SAME browser. It loads the app and must stop at the admission screen.
+            sameBrowserTab = await tabA.context().newPage();
+            await rwtPageReady(sameBrowserTab);
+            observe(sameBrowserTab, tap, generations, cloud);
+            watch.setPage(sameBrowserTab);
+            await installMicAcquisitionCounter(sameBrowserTab);
+            const rpcTab = recordInstanceRpc(sameBrowserTab);
+            const modelsTab = countModelRequests(sameBrowserTab);
+            await sameBrowserTab.goto('/session', { waitUntil: 'domcontentloaded', timeout: 45_000 });
+            await sameBrowserTab.getByText(SAME_BROWSER_COPY, { exact: true }).waitFor({ timeout: 30_000 }).catch(() => undefined);
+            await sameBrowserTab.waitForTimeout(2_000);
+            await rpcTab.settle();
+            const g1 = sameBrowserTabVerdict({
+                opens: rpcTab.opens, localCopyShown: await sameBrowserTab.getByText(SAME_BROWSER_COPY, { exact: true }).isVisible().catch(() => null),
+                ...await startedObservation(sameBrowserTab, modelsTab, tabA),
+            });
+            receipt.row('a second tab of the same browser is refused at the app boundary', g1.status, g1.detail);
+            watch.setPage(tabA);
+            await sameBrowserTab.close();
+            sameBrowserTab = null;
+
+            // G2: another device, signed in normally to the same account; then its explicit Try again while A still records.
+            otherDevice = await browser.newContext({ baseURL, permissions: ['microphone'] });
+            await parity.attach(otherDevice);
+            await routeVercelBypass(otherDevice, baseURL);
+            const deviceB = await otherDevice.newPage();
+            watch.setPage(deviceB);
+            await applyRwtIdentity(otherDevice, deviceB, await rwtIdentityFor(browser));
+            observe(deviceB, tap, generations, cloud);
+            await installMicAcquisitionCounter(deviceB);
+            const rpcB = recordInstanceRpc(deviceB);
+            const modelsB = countModelRequests(deviceB);
+            if (!owner.signInOn) throw new Error('the run-owned account cannot sign in on another device');
+            await owner.signInOn(deviceB);
+            await deviceB.goto('/session', { waitUntil: 'domcontentloaded', timeout: 45_000 });
+            const g2 = refusedAtBoundaryVerdict('another device', await refusalObservation(deviceB, rpcB, modelsB, 0, tabA));
+            receipt.row('another device is refused at the app boundary', g2.status, g2.detail);
+            const retryAt = Date.now();
+            await deviceB.getByTestId(ADMISSION_TEST_ID).getByRole('button', { name: 'Try again' }).click({ timeout: 15_000 });
+            await deviceB.waitForTimeout(3_000);
+            const g2b = refusedAtBoundaryVerdict('Try again while the first records', await refusalObservation(deviceB, rpcB, modelsB, retryAt, tabA));
+            receipt.row('Try again while the first browser records is still refused', g2b.status, g2b.detail);
+            watch.setPage(tabA);
+
+            // G3: A stops; its take saves once and reopens by id.
+            await stopBenchmarkRecording(tabA, 'one-instance-a', 180_000);
+            await expect(tabA.locator('html')).toHaveAttribute('data-session-persisted', 'true', { timeout: 180_000 }).catch(() => undefined);
+            const savedId = await persistedId(tabA);
+            if (savedId) takes.push(savedId);
+            const saved = await readSavedTake(owner.uid, rowsBeforeFirst, savedId);
+            receipt.row('the first browser\'s take saved once', saved.status, saved.detail, saved.evidence);
+            const seen = savedId && saved.digest ? await reopenSavedTake(tabA, savedId)
+                : { listed: false, detailShown: false, before: null, reloadShown: false, after: null };
+            const reopen = reviewReopenVerdict({ ...seen, savedId, savedDigest: saved.digest });
+            receipt.row('the first browser\'s take reopens by id', reopen.status, reopen.detail, { listed: seen.listed, detailShown: seen.detailShown, reloadShown: seen.reloadShown });
+
+            // G4: A signs out through the product (its close is the release); only then does B's Try again enter.
+            const closedFrom = Date.now();
+            await signOutThroughProduct(tabA as never);
+            await rpcA.settle();
+            const admitAt = Date.now();
+            watch.setPage(deviceB);
+            await deviceB.getByTestId(ADMISSION_TEST_ID).getByRole('button', { name: 'Try again' }).click({ timeout: 15_000 });
+            const admitted = await deviceB.getByTestId(ADMISSION_TEST_ID).waitFor({ state: 'detached', timeout: 30_000 }).then(() => true, () => false);
+            await rpcB.settle();
+            const g4 = admittedAfterCloseVerdict({
+                closes: rpcA.closes.filter((r) => r.state !== 'observed' || r.at >= closedFrom),
+                opens: rpcB.opens.filter((r) => r.state !== 'observed' || r.at >= retryAt),
+                admitted,
+            });
+            receipt.row('the other device enters only after the first browser\'s close is confirmed', g4.status, g4.detail, { ...g4.evidence, retriedAfterCloseMs: admitAt - closedFrom });
         } catch (error) {
             receipt.row('scenario execution', 'FAIL', error instanceof Error ? error.name : 'scenario_error');
             throw error;
