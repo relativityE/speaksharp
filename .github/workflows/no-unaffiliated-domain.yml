@@ -9,8 +9,10 @@ on:
 permissions:
   contents: read
 
+# A pull request's newer push cancels its older run. Each push to main gets its own group keyed on its commit, so a
+# later merge never cancels main's run (a release needs main's own run at that commit to pass).
 concurrency:
-  group: no-unaffiliated-domain-${{ github.event.pull_request.number || github.ref }}
+  group: no-unaffiliated-domain-${{ github.event.pull_request.number || (github.event_name == 'push' && github.sha) || github.ref }}
   cancel-in-progress: true
 
 jobs:

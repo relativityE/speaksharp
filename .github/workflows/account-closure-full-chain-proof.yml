@@ -61,6 +61,13 @@ on:
       # Coaching fallback (PO 2026-12-04): the monthly Claude cap's native two-session contention, racing replay, racing override
       # starts and the no-lock control.
       - 'tests/db/coaching-fallback-realpg.test.mjs'
+      # #1900 / J1.e take crosses trial expiry: its exact pre/post verifier and the native two-session expiry race.
+      - 'scripts/lib/takeCrossesExpiryMigrationPostflight.mjs'
+      - 'scripts/take-crosses-expiry-migration-postflight.mjs'
+      - 'tests/db/coaching-persist-product-access-1900-realpg.test.mjs'
+      # #2079 at-cap save keeps the take lease: its exact pre/post verifier (the migration is under migrations/**).
+      - 'scripts/lib/atCapLeaseMigrationPostflight.mjs'
+      - 'scripts/at-cap-lease-migration-postflight.mjs'
       # #1643 UNKNOWN-coaching fence: its native and PGlite proofs and every source they consume, so a test-only or
       # fixture-only change cannot skip the proof.
       - 'tests/db/account-coaching-fence.realpg.mjs'
@@ -91,7 +98,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        profile: [main-completion-billing-129, main-coaching-retirement-129, main-start-abandonment-130, main-feedback-fence-131, main-payment-wall-132, main-practice-privacy-133, main-repeat-tip-134, main-save-journal-cleanup-135, main-completion-settlement-136, main-completion-qualification-137]
+        profile: [main-completion-billing-129, main-coaching-retirement-129, main-start-abandonment-130, main-feedback-fence-131, main-payment-wall-132, main-practice-privacy-133, main-repeat-tip-134, main-save-journal-cleanup-135, main-completion-settlement-136, main-completion-qualification-137, main-take-crosses-expiry-138, main-at-cap-lease-139]
     # Pinned with #1839/#1841/#1845: on ubuntu-26.04 the historical Supabase replay refuses ('running image configuration
     # differs from immutable pin', run 43467911148); the last green proof ran on ubuntu-24.04. Remove with #1840.
     runs-on: ubuntu-24.04
@@ -160,6 +167,9 @@ jobs:
           # Coaching fallback: two sessions race the last room under the monthly Claude cap (exactly one wins), a replayed
           # attempt, two racing override starts, and the control without the month-row lock (over-commits).
           node --test tests/db/coaching-fallback-realpg.test.mjs
+          # #1900 / J1.e: a coaching persist that waits on the profile lock across the trial expiry instant is refused; the
+          # control (lock released before expiry) stores it; the transaction-start mutant stores it too.
+          node --test tests/db/coaching-persist-product-access-1900-realpg.test.mjs
       - name: Replay actual baseline and closure migration; prove invariants
         run: node tests/db/account-closure-full-chain.mjs --profile=${{ matrix.profile }}
       - name: Recover owned disposable resources after interruption
