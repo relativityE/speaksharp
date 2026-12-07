@@ -457,8 +457,8 @@ export function AuthProvider({ children, initialSession = null }: AuthProviderPr
     }
 
     const pendingAuthKey = authStorageKey();
-    // Pin the current bearer on this one RPC before wiping auth storage. The Supabase
-    // builder is lazy, so starting it without the explicit header can send the anon key.
+    // Capture the bearer before wiping Auth. The real client's exact close can be queued without
+    // waiting for the SDK's session lookup; injected clients use the bearer-bound RPC fallback.
     const token = signingOutSession?.access_token;
     closingBearerRef.current = token ?? null;
     if (token) retiredLoginIdRef.current = loginIdOf(token);
@@ -475,7 +475,7 @@ export function AuthProvider({ children, initialSession = null }: AuthProviderPr
       const { data, error } = await supabase.rpc(operation, { p_instance_id: instance })
         .setHeader('Authorization', `Bearer ${token}`);
       return { data, error };
-    }) : Promise.resolve();
+    }, { client: supabase, bearer: token }) : Promise.resolve();
     setCurrentLogin(null, null);
     sessionStateRef.current = null;
     setSessionState(null);
