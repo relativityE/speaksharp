@@ -37,7 +37,7 @@ import { focusCapturedTakes, focusDesignedSaves } from './rwtFocusSaveIsolation'
 import { CoachingGenerationTap } from './coachingGenerationTap';
 import { feedbackDiagnosticChainRow } from './coachingFeedbackAdapter';
 import { coachingPromptBindingRow, coachingRequestBudgetRow, createCoachingTakeCapture } from './rwtCoachingCollector';
-import { journeyDocument, journeyDocumentFence, readBoundReviewPairOnPage, routeInJourneyDocument, stillInJourneyDocumentOn, unchangedDocument } from './rwtOnePageReview';
+import { journeyDocument, journeyDocumentFence, openFreshSessionInJourneyDocument, readBoundReviewPairOnPage, routeInJourneyDocument, stillInJourneyDocumentOn, unchangedDocument } from './rwtOnePageReview';
 import { UNAVAILABLE_HEADLINES, coachingTelemetryVerdict, failureTelemetryBinding, takeExchangeEvidence } from './coachingExternal';
 import {
     AnalyticsTap,
@@ -1196,7 +1196,7 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
             const next = await nextStartEvidence(page, `${suite}-next`, async () => {
                 await captureGate().confirm();
                 await pressFence('the next Start');
-            }, { openSession: (route) => routeInJourneyDocument(page, route, journeyDoc) });
+            }, { openSession: () => openFreshSessionInJourneyDocument(page, journeyDoc) });
             nextStartRows(receipt, next);
         });
 

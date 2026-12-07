@@ -73,6 +73,39 @@ export async function routeInJourneyDocument(page: Page, route: string, token: s
     return moved && await unchangedDocument(page, token);
 }
 
+const SESSION_PAGE = '[data-testid="session-page"]';
+/** Where the journey steps out of `/session`: the app's own Progress page, a different route key. */
+const SESSION_LEAVE_ROUTE = '/progress';
+
+/**
+ * #2106 (Codex P2): open a FRESH session page for the next Start, in the journey's one document. App.tsx keys each route by
+ * `location.pathname`, so a router move from `/session` to `/session` keeps the mounted SessionPage in its after state (its
+ * lifecycle state is component state) and never shows the rest state. When the session page is mounted, it first leaves
+ * through `/progress` — as a person does through the app's own navigation — and proves the session page UNMOUNTED there in
+ * the same document before it routes back to `/session`, which then mounts fresh. True only when every move stayed in
+ * `token`'s document; false (the caller HOLDs, nothing is pressed) for a null/foreign token, an unreadable page, a session
+ * page that never unmounted within `leaveMs`, or any document change.
+ */
+export async function openFreshSessionInJourneyDocument(page: Page, token: string | null,
+    o: { leaveMs?: number; pollMs?: number; now?: () => number } = {}): Promise<boolean> {
+    if (!(await unchangedDocument(page, token))) return false;
+    const mounted = () => page.evaluate((sel) => document.querySelector(sel) !== null, SESSION_PAGE).catch(() => null);
+    const before = await mounted();
+    if (before === null) return false;
+    if (before) {
+        if (!(await routeInJourneyDocument(page, SESSION_LEAVE_ROUTE, token))) return false;
+        const now = o.now ?? Date.now;
+        const deadline = now() + (o.leaveMs ?? 15_000);
+        for (;;) {
+            const still = await mounted();
+            if (still === false && await stillInJourneyDocumentOn(page, token, SESSION_LEAVE_ROUTE)) break;
+            if (still === null || now() >= deadline || !(await unchangedDocument(page, token))) return false;
+            await page.waitForTimeout(o.pollMs ?? 100);
+        }
+    }
+    return routeInJourneyDocument(page, '/session', token);
+}
+
 /** The journey's document changed before a press: the press clicks nothing (thrown from the press's own readback hook). */
 export class JourneyDocumentChanged extends Error {
     constructor(readonly press: string) {

@@ -352,7 +352,7 @@ describe('J3 runner source: every capture-capable press reads back at its click'
     const src = readFileSync('tests/live/helpers/rwtFocusPointsJourney.ts', 'utf8');
     const saveConsentHook = /again = await practiceAgainEvidence\([^\n]+\n\s*\{ saveTakeMs, openDetail: \(route\) => routeInJourneyDocument\(page, route, journeyDoc\), beforeCapture: async \(\) => \{\s*if \(cueAligned\) await resetFixtureAudioToStart\(page\);\s*if \(repeatFixture\) await swapFixtureAudio\(page, repeatFixture\.path\);\s*await captureGate\(\)\.confirm\(\);\s*(?:\/\/[^\n]*\n\s*)*await pressFence\('a Practice-again press'\);\s*\},/;
     // #2106 (Sam): the next Start's hook confirms, then fences to the journey's one document, last before its click.
-    const nextStartHook = /const next = await nextStartEvidence\(page, `\$\{suite\}-next`, async \(\) => \{\s*await captureGate\(\)\.confirm\(\);\s*await pressFence\('the next Start'\);\s*\}, \{ openSession: \(route\) => routeInJourneyDocument\(page, route, journeyDoc\) \}\);/;
+    const nextStartHook = /const next = await nextStartEvidence\(page, `\$\{suite\}-next`, async \(\) => \{\s*await captureGate\(\)\.confirm\(\);\s*await pressFence\('the next Start'\);\s*\}, \{ openSession: \(\) => openFreshSessionInJourneyDocument\(page, journeyDoc\) \}\);/;
     it('the cold model helper and each of the four direct Starts pass the click-time readback, and nothing confirms outside it', () => {
         for (const press of [
             'const setup = await preparePrivateModelIfPrompted(page, 900_000, atClick());',

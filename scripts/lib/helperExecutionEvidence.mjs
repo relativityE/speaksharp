@@ -195,7 +195,7 @@ export const HELPER_CONTRACTS = Object.freeze([{
 }, {
   // #2055 one app instance per user: the Focus journey's saved-review reads in its ONE page, bound to the take's exact card.
   helperFile:'tests/live/helpers/rwtOnePageReview.ts',testFile:'tests/unit/rwtFocusOnePageReads2055.test.ts',
-  callables:['journeyDocument','journeyDocumentFence','readBoundReviewPairOnPage','routeInJourneyDocument','stillInJourneyDocumentOn','unchangedDocument'],
+  callables:['journeyDocument','journeyDocumentFence','openFreshSessionInJourneyDocument','readBoundReviewPairOnPage','routeInJourneyDocument','stillInJourneyDocumentOn','unchangedDocument'],
 }, {
   // #2106 (#2055): J1's interrupted take — the in-window timing claim and the after-Stop visible claim in the admitted document.
   helperFile:'tests/live/helpers/rwtInterruptedTakeClaims.ts',testFile:'tests/unit/rwtInterruptedTakeClaims2106.test.ts',

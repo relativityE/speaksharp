@@ -128,7 +128,7 @@ import { feedbackDiagnosticChainRow } from './helpers/coachingFeedbackAdapter';
 import { capturedTakesDifferVerdict, coachingPromptBindingRow, coachingRequestBudgetRow, createCoachingTakeCapture } from './helpers/rwtCoachingCollector';
 import { LATE_COACHING_ROW, answerOrder, deferredLateCoachingSink, latestAnsweredAt, ownerSessionReader } from './helpers/rwtLateCoaching';
 import { combineInterruptedClaims, interruptedTimingClaim, interruptedVisibleClaim, type Claim, type TimingObservation } from './helpers/rwtInterruptedTakeClaims';
-import { journeyDocument, journeyDocumentFence, routeInJourneyDocument, stillInJourneyDocumentOn, unchangedDocument } from './helpers/rwtOnePageReview';
+import { journeyDocument, journeyDocumentFence, openFreshSessionInJourneyDocument, routeInJourneyDocument, stillInJourneyDocumentOn, unchangedDocument } from './helpers/rwtOnePageReview';
 import { observeActive } from './helpers/rwtNumericActive';
 import { openProductsItem } from './helpers/productsMenu';
 import { OPEN_MIC_FIRST_SESSION_CONSENT_MODE, captureConsentGate, settleFixedConsentOnPractice, type CaptureConsentGate, type ChoiceClient } from './helpers/rwtPracticeConsent';
@@ -1174,7 +1174,7 @@ test.describe('RWT — Open Mic first session @live', () => {
                 // Option B: take 4 is a SAVE take too, held past the 5 s minimum (live run 44955832135 stopped it at ~2 s: discarded).
                 // #2055 (#2106): /session by a router move in the journey's own document, the Start fenced to it before its click.
                 const next = await nextStartEvidence(page, `${SUITE}-next`, async () => { await captureGate().confirm(); await pressFence('the next Start'); },
-                    { holdPastSaveMinimum: true, openSession: (route) => routeInJourneyDocument(page, route, journeyDoc) });
+                    { holdPastSaveMinimum: true, openSession: () => openFreshSessionInJourneyDocument(page, journeyDoc) });
                 nextStartRows(receipt, next);
             });
 

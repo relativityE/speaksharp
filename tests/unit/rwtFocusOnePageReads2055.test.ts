@@ -11,7 +11,7 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Page } from '@playwright/test';
-import { JourneyDocumentChanged, journeyDocument, journeyDocumentFence, readBoundReviewPairOnPage, routeInJourneyDocument, stillInJourneyDocumentOn, unchangedDocument } from '../live/helpers/rwtOnePageReview';
+import { JourneyDocumentChanged, journeyDocument, journeyDocumentFence, openFreshSessionInJourneyDocument, readBoundReviewPairOnPage, routeInJourneyDocument, stillInJourneyDocumentOn, unchangedDocument } from '../live/helpers/rwtOnePageReview';
 
 const A = '00000000-0000-4000-8000-00000000000a';
 const B = '00000000-0000-4000-8000-00000000000b';
@@ -107,7 +107,7 @@ describe('#2055: the journey never opens a second page or a new document (struct
     });
     it('#2106: the Repeat and the next Start are fenced last inside their press readbacks; /session is a router move', () => {
         expect(journey).toMatch(/await captureGate\(\)\.confirm\(\);\s*\/\/[^\n]*\n\s*\/\/[^\n]*\n\s*await pressFence\('a Practice-again press'\);\s*\}/);
-        expect(journey).toMatch(/await captureGate\(\)\.confirm\(\);\s*await pressFence\('the next Start'\);\s*\}, \{ openSession: \(route\) => routeInJourneyDocument\(page, route, journeyDoc\) \}\);/);
+        expect(journey).toMatch(/await captureGate\(\)\.confirm\(\);\s*await pressFence\('the next Start'\);\s*\}, \{ openSession: \(\) => openFreshSessionInJourneyDocument\(page, journeyDoc\) \}\);/);
         expect(journey).toMatch(/const pressFence = \(press: string\): Promise<void> => journeyDocumentFence\(page, journeyDoc,[\s\S]{0,400}receipt\.row\(JOURNEY_STOPPED_ROW, 'HOLD'[\s\S]{0,300}throw new RwtJourneyStopped\(where\);/);
     });
     it('B/Progress → next product step: a changed document stops the journey (HOLD) before the next product step', () => {
@@ -345,5 +345,78 @@ describe('#2106 (Sam 0e933a05): every direct reader re-proves document AND route
         expect(step.slice(after, step.indexOf('numericComparisonRow(receipt, result, repeatEligibility, saveTakeMs);'))).toMatch(/\} catch \(e\) \{\s*result = \(e as \{ code\?: string \}\)\?\.code === 'NOT_RUN' \? \{ result: 'NOT RUN'/);
         expect(step.slice(observe, after)).not.toMatch(/numericComparisonRow\(/);
         expect(step).toContain("const panelRoute = `/progress/${persistedId}`;");
+    });
+});
+
+/**
+ * #2106 Codex P2: the next Start needs a FRESH session page. App.tsx keys each route by `location.pathname`, so a router
+ * move from `/session` to `/session` keeps the mounted SessionPage — still in its after state (lifecycle `useState`), with
+ * no `mic-status` — and the next Start would wait out its rest check without pressing. This stand-in router models that
+ * keying: a push to the path already shown keeps the mounted page; a different path mounts that route's page fresh.
+ */
+describe('#2106 (Codex P2): the next Start opens a FRESH session page in the same document', () => {
+    const fresh = '<main data-testid="session-page" data-state="before"><p data-testid="mic-status">Mic ready on this device</p></main>';
+    const after = '<main data-testid="session-page" data-state="after"></main>';
+    const progress = '<main data-testid="progress-page"></main>';
+    const keyed = (start: string, routes: Record<string, string>) => {
+        let shown = start;
+        return (path: string) => {
+            const same = path === shown;
+            shown = path;
+            return same ? document.body.innerHTML : (routes[path] ?? '');
+        };
+    };
+    const state = () => document.querySelector('[data-testid="session-page"]')?.getAttribute('data-state') ?? null;
+    const quick = (h: ReturnType<typeof onePage>) => ({ leaveMs: 1_000, now: h.now });
+
+    it('reproduction: a /session → /session router move keeps the after state (the finding)', async () => {
+        const h = harness(keyed('/session', { '/session': fresh, '/progress': progress }), { path: '/session', html: after });
+        const token = await journeyDocument(h.page);
+        await expect(routeInJourneyDocument(h.page, '/session', token)).resolves.toBe(true);
+        expect(state()).toBe('after'); // the same mounted page: no rest state, no mic-status
+        expect(document.querySelector('[data-testid="mic-status"]')).toBeNull();
+    });
+
+    it('from the after state on /session: leaves through /progress, proves the unmount, returns to a fresh page', async () => {
+        const h = harness(keyed('/session', { '/session': fresh, '/progress': progress }), { path: '/session', html: after });
+        const token = await journeyDocument(h.page);
+        await expect(openFreshSessionInJourneyDocument(h.page, token, quick(h))).resolves.toBe(true);
+        expect(window.location.pathname).toBe('/session');
+        expect(state()).toBe('before');
+        expect(document.querySelector('[data-testid="mic-status"]')?.textContent).toBe('Mic ready on this device');
+        await expect(unchangedDocument(h.page, token)).resolves.toBe(true);
+        expect(h.refused).toEqual([]); // no goto, no reload, no second page
+    });
+
+    it('from another route (the saved review): one move to /session, a fresh page', async () => {
+        const h = harness(keyed(`/progress/${A}`, { '/session': fresh }), { path: `/progress/${A}`, html: card(A, 'A') });
+        const token = await journeyDocument(h.page);
+        const pushes = vi.mocked(window.history.pushState);
+        await expect(openFreshSessionInJourneyDocument(h.page, token, quick(h))).resolves.toBe(true);
+        expect(pushes.mock.calls.map((c) => c[2])).toEqual(['/session']);
+        expect(state()).toBe('before');
+    });
+
+    it('control: the session page never unmounts → false, and /session is never re-entered', async () => {
+        const h = harness(keyed('/session', { '/session': fresh, '/progress': after }), { path: '/session', html: after });
+        const token = await journeyDocument(h.page);
+        await expect(openFreshSessionInJourneyDocument(h.page, token, quick(h))).resolves.toBe(false);
+        expect(window.location.pathname).toBe('/progress');
+    });
+
+    it('control: the document is replaced on the way out → false, /session is never re-entered', async () => {
+        const h = harness(keyed('/session', { '/session': fresh, '/progress': progress }), { path: '/session', html: after }, '/progress');
+        const token = await journeyDocument(h.page);
+        await expect(openFreshSessionInJourneyDocument(h.page, token, quick(h))).resolves.toBe(false);
+        expect(window.location.pathname).toBe('/progress');
+    });
+
+    it('control: no token or an already-replaced document → false, nothing is pushed', async () => {
+        const h = harness(keyed('/session', { '/session': fresh, '/progress': progress }), { path: '/session', html: after });
+        const pushes = vi.mocked(window.history.pushState);
+        await expect(openFreshSessionInJourneyDocument(h.page, null, quick(h))).resolves.toBe(false);
+        await expect(openFreshSessionInJourneyDocument(h.page, 'not-this-document', quick(h))).resolves.toBe(false);
+        expect(pushes).not.toHaveBeenCalled();
+        expect(state()).toBe('after');
     });
 });
