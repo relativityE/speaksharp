@@ -315,6 +315,44 @@ function setDisposableEnforcement(enabled: boolean): void {
     if (result !== expected) throw new Error('Disposable enforcement state did not read back');
 }
 
+// Closed codes only; do not retain request bodies, tokens, user IDs, URLs or screen text.
+type CrossedTakeScreen = 'wall' | 'product' | 'admission_checking' | 'admission_occupied'
+    | 'admission_unavailable' | 'entitlement_checking' | 'sign_in' | 'other' | 'unread';
+const crossedTakeScreen = (page: Page): Promise<CrossedTakeScreen> => page.evaluate((): CrossedTakeScreen => {
+    const shown = (id: string) => {
+        const marker = document.querySelector('[data-testid="' + id + '"]');
+        return marker instanceof HTMLElement && marker.getClientRects().length > 0
+            && getComputedStyle(marker).visibility === 'visible';
+    };
+    if (shown('trial-payment-wall')) return 'wall';
+    if (shown('practice-root') || shown('session-page')) return 'product';
+    if (shown('app-instance-admission')) {
+        const copy = document.querySelector('[data-testid="app-instance-admission"] p')?.textContent ?? '';
+        if (copy.startsWith('Checking if SpeakSharp')) return 'admission_checking';
+        if (copy.startsWith('SpeakSharp is already open')) return 'admission_occupied';
+        return 'admission_unavailable';
+    }
+    if (shown('trial-access-checking')) return 'entitlement_checking';
+    if (location.pathname === '/auth/signin') return 'sign_in';
+    return 'other';
+}).catch(() => 'unread' as const);
+type InstanceReply = 'accepted' | 'refused' | 'compatible' | 'unread';
+function crossedTakeInstanceReplies(page: Page, rpc: 'open_app_instance' | 'close_app_instance'): {
+    observed: Set<InstanceReply>; stop: () => void;
+} {
+    const observed = new Set<InstanceReply>();
+    const route = new URL(API.replace(/\/$/, '') + '/rest/v1/rpc/' + rpc);
+    const listener = (response: import('@playwright/test').Response) => {
+        if (response.url() !== route.href || response.request().method() !== 'POST') return;
+        if (!response.ok()) { observed.add('unread'); return; }
+        void response.json().then((body: unknown) => {
+            observed.add(body === true ? 'accepted' : body === false ? 'refused' : body === null ? 'compatible' : 'unread');
+        }).catch(() => { observed.add('unread'); });
+    };
+    page.on('response', listener);
+    return { observed, stop: () => { page.off('response', listener); } };
+}
+
 // Opt-in browser draft, strictly loopback. It does not replace the idle-page smoke or qualify a production run.
 if (process.env.J1E_LOOPBACK_CROSSED_TAKE === '1') test.describe('J1.e crossed-take browser proof', () => {
     test('the admitted take saves once past expiry; fresh sign-in shows the trial wall', async () => {
@@ -330,6 +368,12 @@ if (process.env.J1E_LOOPBACK_CROSSED_TAKE === '1') test.describe('J1.e crossed-t
         let stopAt = 0;
         let enforcementAttempted = false;
         let enforcementOnVerified = false;
+        let freshSignInReadback: {
+            firstScreen: CrossedTakeScreen; finalScreen: CrossedTakeScreen;
+            route: 'practice' | 'sign_in' | 'other' | 'unread';
+            oldCloseReplies: InstanceReply[]; freshOpenReplies: InstanceReply[];
+            usage: 'expired' | 'allowed' | 'other_refusal' | 'unread';
+        } | null = null;
         let cleanup = 'not_created';
         try {
             enforcementAttempted = true;
@@ -397,16 +441,39 @@ if (process.env.J1E_LOOPBACK_CROSSED_TAKE === '1') test.describe('J1.e crossed-t
             }, 135_000);
             await step('fresh sign-in meets the trial wall', async () => {
                 const owner = account!;
-                await signOutThroughApp(open!.page);
-                await expect.poll(() => sessionUid(open!.page), { timeout: 30_000 }).toBe(null);
-                await open!.context.close();
+                const close = crossedTakeInstanceReplies(open!.page, 'close_app_instance');
+                try {
+                    await signOutThroughApp(open!.page);
+                    await expect.poll(() => sessionUid(open!.page), { timeout: 30_000 }).toBe(null);
+                    await open!.context.close();
+                } finally { close.stop(); }
                 open = null;
                 fresh = await freshPage(browser!);
-                await signInFromHomepage(fresh.page, owner.email, owner.password);
-                const signedIn = await expect.poll(() => sessionUid(fresh!.page), { timeout: 30_000 }).toBe(owner.uid).then(() => true, () => false);
-                await fresh.page.goto(APP + '/practice');
-                const wallShown = await fresh.page.getByTestId(WALL).waitFor({ state: 'visible', timeout: 30_000 }).then(() => true, () => false);
-                return freshSignInWallVerdict({ signedIn, wallShown, productShown: await visible(fresh.page, 'practice-root') || await visible(fresh.page, SESSION) });
+                const page = fresh.page;
+                const arrival = crossedTakeInstanceReplies(page, 'open_app_instance');
+                try {
+                    await signInFromHomepage(page, owner.email, owner.password);
+                    const signedIn = await expect.poll(() => sessionUid(page), { timeout: 30_000 })
+                        .toBe(owner.uid).then(() => true, () => false);
+                    const firstScreen = await crossedTakeScreen(page);
+                    // SignInPage's PostAuthRedirect owns this navigation. No reload or manual lease operation.
+                    const wallShown = await page.getByTestId(WALL).waitFor({ state: 'visible', timeout: 30_000 })
+                        .then(() => true, () => false);
+                    const finalScreen = await crossedTakeScreen(page);
+                    const route = await page.evaluate((): 'practice' | 'sign_in' | 'other' => location.pathname === '/practice' ? 'practice'
+                        : location.pathname === '/auth/signin' ? 'sign_in' : 'other').catch(() => 'unread' as const);
+                    const verdict = freshSignInWallVerdict({ signedIn, wallShown: wallShown && route === 'practice',
+                        productShown: firstScreen === 'product' || finalScreen === 'product'
+                            || await visible(page, 'practice-root') || await visible(page, SESSION) });
+                    // An independent non-persistent login reads server usage only AFTER the UI verdict; it never opens an app instance.
+                    const usage = await usageCheck(await userClient(owner.email, owner.password)).catch(() => null);
+                    freshSignInReadback = {
+                        firstScreen, finalScreen, route, oldCloseReplies: [...close.observed], freshOpenReplies: [...arrival.observed],
+                        usage: !usage ? 'unread' : usage.can_start === true ? 'allowed'
+                            : usage.can_start === false && usage.error === 'trial_expired' ? 'expired' : 'other_refusal',
+                    };
+                    return verdict;
+                } finally { arrival.stop(); }
             }, 90_000);
         } finally {
             const [o, f, a] = [open as Ctx | null, fresh as Ctx | null, account as Account | null];
@@ -420,7 +487,7 @@ if (process.env.J1E_LOOPBACK_CROSSED_TAKE === '1') test.describe('J1.e crossed-t
             }
             writeReceipt(join(dirname(RECEIPT), 'j1e-crossed-take-receipt.json'), {
                 kind: 'j1e-crossed-take-smoke', disposable: true, productionAcceptance: false, commit: process.env.J1D_SMOKE_COMMIT ?? 'unknown',
-                run: RUN, enforcementOnVerified, assertions: rows, cleanup, observedStartBeforeExpiry: recordingAt > 0 && recordingAt < deadline,
+                run: RUN, enforcementOnVerified, freshSignInReadback, assertions: rows, cleanup, observedStartBeforeExpiry: recordingAt > 0 && recordingAt < deadline,
                 observedStopAfterExpiry: stopAt > deadline && deadline > 0,
             }, [a?.uid ?? '', a?.password ?? '', a?.email ?? '', SERVICE_ROLE, ANON]);
         }
