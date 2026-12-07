@@ -106,7 +106,7 @@ export const TAKE_CROSSES_EXPIRY_MIGRATION = Object.freeze({
 // Allowlisted directly after #1900, which it requires: the admission it relies on is #1900's.
 export const AT_CAP_LEASE_MIGRATION = Object.freeze({
     version: '20261205160000', file: '20261205160000_at_cap_save_keeps_take_lease_2079.sql',
-    sha256: 'ebe1d60783ac4bcab9abef872e9cf6dfc0ed3b1210efebfe6c96aee906d1d17d', classification: 'staged',
+    sha256: '10496d376cbdd3fd6308235486eaebea45f058749a28aeaae226d1d28f5909c3', classification: 'staged',
 });
 // The independent coaching chain, in production-ledger order: each requires its predecessors, never billing.
 export const COACHING_CHAIN = Object.freeze([COACHING_READINESS_MIGRATION, COACHING_CHECKS_MIGRATION, FOCUS_PARTIAL_MIGRATION,

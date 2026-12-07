@@ -521,8 +521,9 @@ $compatibility_2079$;
 -- The lease's start, kept past release. The take's save obligation (one owner-only row per account and lease, written by
 -- the lease's own trigger, kept until the take is saved) now carries it. It follows the lease row: written when the lease
 -- is acquired, moved when the same lease is acquired again (acquire restarts it), never written by a client. A completed
--- obligation is left as it is. Existing open obligations take the start of their live lease; one with no live lease stays
--- NULL and admits nothing new.
+-- obligation is left as it is. Every existing obligation whose lease is still live takes that lease's start, the start #1900
+-- reads while the lease is live, so a take already saved before this migration still answers its replay after release; one
+-- with no live lease stays NULL and admits nothing new.
 ALTER TABLE public.account_save_obligations ADD COLUMN lease_started_at timestamptz;
 COMMENT ON COLUMN public.account_save_obligations.lease_started_at IS
   '#2079: when this lease was last acquired (active_recording_lease.started_at), kept after the lease is released. '
@@ -530,7 +531,7 @@ COMMENT ON COLUMN public.account_save_obligations.lease_started_at IS
 UPDATE public.account_save_obligations AS o
    SET lease_started_at = l.started_at
   FROM public.active_recording_lease AS l
- WHERE l.user_id = o.user_id AND l.lease_id = o.lease_id AND o.phase <> 'completed';
+ WHERE l.user_id = o.user_id AND l.lease_id = o.lease_id;
 
 -- 20261112133000's lease obligation trigger, with only the lines marked #2079 changed.
 CREATE OR REPLACE FUNCTION public._account_save_lease_obligation_v1()

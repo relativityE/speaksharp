@@ -9,7 +9,10 @@
 //   already carries, and a paid account that lapses mid-take are all still refused after expiry, record no lease and leave
 //   the lease's save obligation as it was;
 // - nothing else moves: before expiry the same creates save as they did (the forged lease records nothing), and a
-//   save-only Retry Save still records no lease and takes no slot.
+//   save-only Retry Save still records no lease and takes no slot;
+// - the upgrade over #1900 with takes in flight: a lease live when this migration installs keeps its start past release (a
+//   late row saves once, an already-saved take answers its replay), and an obligation whose lease was already released has
+//   no trustworthy start and gains no admission.
 // Timing is deterministic: the trial is ended strictly after the admission (a real wait, then expiry 1 ms in the past).
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PGlite } from '@electric-sql/pglite';
@@ -215,5 +218,152 @@ describe("#2079: Stop's at-cap save keeps the take's lease", () => {
         const take = await stopCreate(uid, lease, 42);
         expect(take.error ?? null).toBeNull();
         expect(await row((take.new_session as { id: string }).id)).toMatchObject({ status: 'active', duration: 42, lease_id: lease });
+    });
+});
+
+// Sam's pre-merge upgrade controls (#2080 over #2077): the chain is installed up to #1900 (20261205030000), takes are left in
+// flight, and only then is 20261205160000 applied, as production will apply it. A lease that is live when the migration
+// installs keeps its start past release; an obligation whose lease was already released has no trustworthy start and gains
+// no admission. These fixtures are built before the candidate exists, so its bytes are not this file's witness (above).
+describe('#2079 installed over #1900 with takes in flight (upgrade controls)', () => {
+    let db: PGlite;
+    const fixtures: Record<string, { uid: string; lease: string; session?: string }> = {};
+    /** What #1900 alone answered while the fixtures were built, before the candidate existed. */
+    const onBase: Record<string, Json> = {};
+    async function asUser<T>(uid: string, work: () => Promise<T>): Promise<T> {
+        await db.query("SELECT set_config('request.jwt.claim.sub',$1,false)", [uid]);
+        await db.query("SELECT set_config('request.jwt.claim.role','authenticated',false)");
+        await db.exec('SET ROLE authenticated');
+        try { return await work(); } finally { await db.exec('RESET ROLE'); }
+    }
+    const one = async (uid: string, sql: string, params: unknown[] = []) =>
+        asUser(uid, async () => (await db.query<{ r: Json }>(sql, params)).rows[0].r);
+    const expire = async (uid: string) => {
+        await wait(25);
+        await db.query("UPDATE public.user_profiles SET trial_expires_at=now()-interval '1 millisecond' WHERE id=$1", [uid]);
+    };
+    const counted = async (uid: string) => Number((await db.query<{ s: string }>(
+        'SELECT COALESCE(sum(incremental_seconds),0) AS s FROM public.usage_checkpoints WHERE user_id=$1', [uid])).rows[0].s);
+    const rows = async (uid: string) => (await db.query<Json>(
+        'SELECT status, duration, total_words FROM public.sessions WHERE user_id=$1 ORDER BY created_at', [uid])).rows;
+    const keptStart = async (uid: string, lease: string) => (await db.query<{ k: string | null }>(
+        'SELECT lease_started_at::text AS k FROM public.account_save_obligations WHERE user_id=$1 AND lease_id=$2', [uid, lease])).rows[0]?.k ?? null;
+    const account = async (tag: string) => {
+        const uid = randomUUID();
+        await db.query('INSERT INTO auth.users(id,email) VALUES($1,$2)', [uid, `u2079-${tag}-${uid}@example.test`]);
+        await asUser(uid, () => db.query('SELECT public.set_practice_privacy_choices_v1(true,false,NULL)'));
+        expect(await one(uid, 'SELECT public.check_usage_limit() AS r')).toMatchObject({ can_start: true });
+        return uid;
+    };
+    const acquire = (uid: string, lease: string) =>
+        one(uid, "SELECT public.acquire_recording_lease($1::uuid,'u2079-take',false) AS r", [lease]);
+    const lateCreate = async (uid: string, lease: string) => {
+        const r = await one(uid, "SELECT public.create_session_and_update_usage($1::jsonb,'private') AS r",
+            [JSON.stringify({ title: 'synthetic #2079 upgrade take', duration: 42, total_words: 0, lease_id: lease })]);
+        expect(r.error ?? null).toBeNull();
+        return (r.new_session as { id: string }).id;
+    };
+    const release = (uid: string, lease: string) => one(uid, 'SELECT public.release_recording_lease($1) AS r', [lease]);
+    const complete = (uid: string, session: string) =>
+        one(uid, `SELECT public.complete_session_v2(
+                 p_session_id => $1::uuid, p_status => 'completed', p_final_duration => 42, p_next_action => $2::jsonb,
+                 p_total_words => 120, p_clarity_score => 80, p_wpm => 130, p_filler_counts => '{}'::jsonb,
+                 p_final_transcript => 'synthetic #2079 words') AS r`, [session, NEXT_ACTION]);
+    /** A lease acquired in trial, then the trial ends; with `late`, Stop's create lands after expiry (admitted by #1900). */
+    async function inFlight(tag: string, late: boolean) {
+        const uid = await account(tag), lease = randomUUID();
+        expect(await acquire(uid, lease)).toMatchObject({ acquired: true });
+        await expire(uid);
+        return { uid, lease, ...(late ? { session: await lateCreate(uid, lease) } : {}) };
+    }
+
+    beforeAll(async () => {
+        db = new PGlite();
+        await db.exec(BOOTSTRAP);
+        const files = readdirSync(DIR).filter((f) => /^\d{8,14}_.+\.sql$/.test(f)).sort();
+        const at = files.indexOf(CANDIDATE.split('/').at(-1)!);
+        if (at < 0 || !files[at - 1]?.startsWith('20261205030000_')) throw new Error('the candidate does not directly follow #1900');
+        for (const file of files.slice(0, at)) await db.exec(readFileSync(resolve(DIR, file), 'utf8'));
+        await db.exec('GRANT SELECT ON public.user_profiles TO authenticated');
+        await db.exec('ALTER TABLE auth.users ADD COLUMN IF NOT EXISTS email_confirmed_at timestamptz');
+
+        // On #1900 alone. A1: lease live, no row yet. A2: lease live, Stop's late row. A3: lease live, late row already saved.
+        fixtures.A1 = await inFlight('a1', false);
+        fixtures.A2 = await inFlight('a2', true);
+        fixtures.A3 = await inFlight('a3', true);
+        onBase.A3save = await complete(fixtures.A3.uid, fixtures.A3.session!);
+        // B1: late row, lease released before the upgrade, not saved: #1900 already refuses its save (the review finding).
+        fixtures.B1 = await inFlight('b1', true);
+        onBase.B1release = await release(fixtures.B1.uid, fixtures.B1.lease);
+        onBase.B1save = await complete(fixtures.B1.uid, fixtures.B1.session!);
+        // B2: late row saved, then lease released, before the upgrade: #1900 refuses its replay.
+        fixtures.B2 = await inFlight('b2', true);
+        onBase.B2save = await complete(fixtures.B2.uid, fixtures.B2.session!);
+        onBase.B2release = await release(fixtures.B2.uid, fixtures.B2.lease);
+        onBase.B2replay = await complete(fixtures.B2.uid, fixtures.B2.session!);
+
+        await db.exec(readFileSync(resolve(process.cwd(), CANDIDATE), 'utf8'));
+        for (const file of files.slice(at + 1)) await db.exec(readFileSync(resolve(DIR, file), 'utf8'));
+    }, 120_000);
+    afterAll(async () => { await db?.close(); });
+
+    it('before the upgrade, on #1900 alone: the saved take saved, and a released lease refused both the save and the replay', () => {
+        expect(onBase.A3save).toMatchObject({ success: true, idempotent: false });
+        expect(onBase.B1release).toMatchObject({ released: true });
+        expect(onBase.B1save).toMatchObject({ success: false, error: 'trial_expired' });
+        expect(onBase.B2save).toMatchObject({ success: true });
+        expect(onBase.B2release).toMatchObject({ released: true });
+        expect(onBase.B2replay).toMatchObject({ success: false, error: 'trial_expired' });
+    });
+
+    it('a lease live at the upgrade keeps its start: the take saves once after release and its replay is idempotent', async () => {
+        const { uid, lease } = fixtures.A1;
+        expect(await keptStart(uid, lease)).not.toBeNull();
+        const session = await lateCreate(uid, lease);
+        expect(await release(uid, lease)).toMatchObject({ released: true });
+        expect(await complete(uid, session)).toMatchObject({ success: true, idempotent: false, final_status: 'completed' });
+        expect(await complete(uid, session)).toMatchObject({ success: true, idempotent: true });
+        expect(await rows(uid)).toEqual([{ status: 'completed', duration: 42, total_words: 120 }]);
+        expect(await counted(uid)).toBe(42);
+    });
+
+    it("a late row whose lease is live at the upgrade saves once after release; one saved row, one usage charge", async () => {
+        const { uid, lease, session } = fixtures.A2;
+        expect(await keptStart(uid, lease)).not.toBeNull();
+        expect(await release(uid, lease)).toMatchObject({ released: true });
+        expect(await complete(uid, session!)).toMatchObject({ success: true, idempotent: false, final_status: 'completed' });
+        expect(await complete(uid, session!)).toMatchObject({ success: true, idempotent: true });
+        expect(await rows(uid)).toEqual([{ status: 'completed', duration: 42, total_words: 120 }]);
+        expect(await counted(uid)).toBe(42);
+    });
+
+    it('a take already saved before the upgrade, lease still live, answers its replay after release', async () => {
+        const { uid, lease, session } = fixtures.A3;
+        expect(await keptStart(uid, lease)).not.toBeNull();
+        expect(await release(uid, lease)).toMatchObject({ released: true });
+        expect(await complete(uid, session!)).toMatchObject({ success: true, idempotent: true });
+        expect(await rows(uid)).toEqual([{ status: 'completed', duration: 42, total_words: 120 }]);
+        expect(await counted(uid)).toBe(42);
+    });
+
+    it('refused: an obligation whose lease was released before the upgrade has no trustworthy start and gains no admission', async () => {
+        const { uid, lease, session } = fixtures.B1;
+        expect(await keptStart(uid, lease)).toBeNull();
+        expect(await complete(uid, session!)).toMatchObject({ success: false, error: 'trial_expired' });
+        // Acquiring it again after expiry gives it a start after the trial's end: still refused, live or released.
+        const again = await acquire(uid, lease);
+        expect(await complete(uid, session!)).toMatchObject({ success: false, error: 'trial_expired' });
+        if ((again as { acquired?: boolean }).acquired) await release(uid, lease);
+        expect(await complete(uid, session!)).toMatchObject({ success: false, error: 'trial_expired' });
+        expect(await rows(uid)).toEqual([{ status: 'active', duration: 42, total_words: 0 }]);
+        expect(await counted(uid)).toBe(42);
+    });
+
+    it('refused: a saved take whose lease was released before the upgrade stays as #1900 left it', async () => {
+        const { uid, lease, session } = fixtures.B2;
+        expect(await keptStart(uid, lease)).toBeNull();
+        expect(await complete(uid, session!)).toMatchObject({ success: false, error: 'trial_expired' });
+        expect(await rows(uid)).toEqual([{ status: 'completed', duration: 42, total_words: 120 }]);
+        expect(await counted(uid)).toBe(42);
     });
 });

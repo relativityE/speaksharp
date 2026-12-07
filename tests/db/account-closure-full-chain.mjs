@@ -1216,7 +1216,7 @@ export const TAKE_CROSSES_EXPIRY_MIGRATION=Object.freeze({name:'20261205030000_t
 // create_session_and_update_usage (save behavior), so it is NOT reviewed-unrelated. Withheld by every profile but
 // main-at-cap-lease-139, which stages it after #1900. A byte change must update this pin (and the exact-apply allowlist's).
 export const AT_CAP_LEASE_MIGRATION=Object.freeze({name:'20261205160000_at_cap_save_keeps_take_lease_2079.sql',
-  version:'20261205160000',sha256:'ebe1d60783ac4bcab9abef872e9cf6dfc0ed3b1210efebfe6c96aee906d1d17d'});
+  version:'20261205160000',sha256:'10496d376cbdd3fd6308235486eaebea45f058749a28aeaae226d1d28f5909c3'});
 // #2055: recognize these exact bytes in repository inventory; no historical account profile applies it.
 const STRICT_APP_INSTANCE=Object.freeze({name:'20261203180000_strict_app_instance.sql',
   version:'20261203180000',sha256:'df952050eb596337568fea8876516696a9286b11c1cd4148e31da6d7eabe1f55'});
