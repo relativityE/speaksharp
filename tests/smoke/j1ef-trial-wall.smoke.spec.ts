@@ -490,6 +490,8 @@ if (process.env.J1E_LOOPBACK_CROSSED_TAKE === '1') test.describe('J1.e crossed-t
                 run: RUN, enforcementOnVerified, freshSignInReadback, assertions: rows, cleanup, observedStartBeforeExpiry: recordingAt > 0 && recordingAt < deadline,
                 observedStopAfterExpiry: stopAt > deadline && deadline > 0,
             }, [a?.uid ?? '', a?.password ?? '', a?.email ?? '', SERVICE_ROLE, ANON]);
+            // Bounded enums only, after writeReceipt's leak check. Keep failure evidence without uploading stack files.
+            console.log('J1E_FRESH_SIGN_IN_DIAGNOSTIC ' + JSON.stringify(freshSignInReadback ?? { state: 'unread' }));
         }
         expect(enforcementOnVerified, 'the disposable database reported enforcement ON').toBe(true);
         expect(cleanup, 'the used account is gone').toBe('deleted_and_read_back');
