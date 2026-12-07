@@ -235,6 +235,58 @@ describe('deletion confirmation across the real sign-out (J1.f / J7.d)', () => {
     expect(deletionConfirmationHandoff.peek()).toBeNull();
   });
 
+  it('control: a step-6 finish that resolves after the user left the page sets no handoff and shows nothing later', async () => {
+    let finish!: (reply: unknown) => void;
+    const lateExecute = new Promise<unknown>((resolve) => { finish = resolve; });
+    const answer = transport.getMockImplementation()!;
+    transport.mockImplementation(async (url, options) => {
+      if (JSON.parse(String(options?.body)).action === 'completion_execute') return Response.json(await lateExecute);
+      return answer(url, options);
+    });
+    const set = vi.spyOn(deletionConfirmationHandoff, 'set');
+    renderApp();
+    await completeDeletion();
+    await waitFor(() => expect(transport.mock.calls.some(([, o]) => JSON.parse(String(o?.body)).action === 'completion_execute')).toBe(true));
+    await act(async () => { goTo?.('/'); });
+    await screen.findByText('home page');
+    await act(async () => { finish({ outcome: 'completed', requestId, accountDeleted: true, canRetry: false }); });
+    expect(set).not.toHaveBeenCalled();
+    expect(deletionConfirmationHandoff.peek()).toBeNull();
+    expect(signOutCalls).not.toHaveBeenCalled();
+    await act(async () => { goTo?.('/account/delete'); });
+    await screen.findByRole('heading', { level: 1 });
+    expect(screen.queryByText(DELETED)).not.toBeInTheDocument();
+    set.mockRestore();
+  });
+
+  it('control: a confirm-path result that resolves after the user left the page sets no handoff and shows nothing later', async () => {
+    h.token = 'c'.repeat(64);
+    statusReply = { outcome: 'not_pending', destructiveEnabled: false };
+    let finish!: (reply: unknown) => void;
+    const lateConfirm = new Promise<unknown>((resolve) => { finish = resolve; });
+    const client = h.client as { functions: { invoke: ReturnType<typeof vi.fn> } };
+    const answer = client.functions.invoke.getMockImplementation()!;
+    client.functions.invoke.mockImplementation(async (name: string, options: { body: { action: string } }) => {
+      if (options.body.action === 'confirm') return { data: await lateConfirm, error: null };
+      return answer(name, options);
+    });
+    const set = vi.spyOn(deletionConfirmationHandoff, 'set');
+    renderApp();
+    fireEvent.click(await screen.findByRole('checkbox', { name: /I understand this is permanent/ }, { timeout: 5_000 }));
+    fireEvent.click(screen.getByRole('button', { name: 'Permanently delete my account' }));
+    await waitFor(() => expect(client.functions.invoke.mock.calls.some(([, o]) => o.body.action === 'confirm')).toBe(true));
+    await act(async () => { goTo?.('/'); });
+    await screen.findByText('home page');
+    await act(async () => { finish({ outcome: 'deleted', accountDeleted: true, billingClosed: true, customerDeleted: true }); });
+    expect(set).not.toHaveBeenCalled();
+    expect(deletionConfirmationHandoff.peek()).toBeNull();
+    expect(signOutCalls).not.toHaveBeenCalled();
+    await act(async () => { goTo?.('/account/delete'); });
+    await screen.findByRole('heading', { level: 1 });
+    expect(screen.queryByText(DELETED_NOTICE)).not.toBeInTheDocument();
+    set.mockRestore();
+  });
+
   it('control: an account change still remounts the page and clears the previous account\'s private state', async () => {
     renderApp();
     const checkbox = await screen.findByRole('checkbox', { name: 'I confirm permanent account deletion now, with no refund.' }, { timeout: 5_000 });
