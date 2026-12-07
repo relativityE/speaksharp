@@ -73,6 +73,9 @@ describe("#2079: Stop's at-cap save keeps the take's lease", () => {
     };
     const sessions = async (uid: string) =>
         Number((await db.query<{ n: string }>('SELECT count(*) AS n FROM public.sessions WHERE user_id=$1', [uid])).rows[0].n);
+    /** Usage charged to the account: the seconds its usage checkpoints count. */
+    const counted = async (uid: string) => Number((await db.query<{ s: string }>(
+        'SELECT COALESCE(sum(incremental_seconds),0) AS s FROM public.usage_checkpoints WHERE user_id=$1', [uid])).rows[0].s);
     const row = async (id: string) => (await db.query<Json>(
         'SELECT status, status_reason, duration, lease_id, recording_fenced_reason FROM public.sessions WHERE id=$1', [id])).rows[0];
     /** The lease's save obligation (#1643), read as the owner; null when there is none. */
@@ -113,6 +116,9 @@ describe("#2079: Stop's at-cap save keeps the take's lease", () => {
         const id = (saved.new_session as { id: string }).id;
         expect(await row(id)).toEqual({ status: 'completed', status_reason: 'technical_duration_cap', duration: 600,
             lease_id: lease, recording_fenced_reason: null });
+        // One saved row and one usage charge: the take is saved once and its 600 s are counted once.
+        expect(await sessions(uid)).toBe(1);
+        expect(await counted(uid)).toBe(600);
         // The take's own save obligation is the one this row settles; no second identity is opened for it.
         expect(await obligation(uid, lease)).toEqual({ session_id: id, phase: 'completed' });
         expect(await obligation(uid, id)).toBeNull();
@@ -127,6 +133,8 @@ describe("#2079: Stop's at-cap save keeps the take's lease", () => {
         expect(saved.error ?? null).toBeNull();
         const id = (saved.new_session as { id: string }).id;
         expect(await row(id)).toMatchObject({ status: 'completed', duration: 600, lease_id: lease });
+        expect(await sessions(uid)).toBe(1);
+        expect(await counted(uid)).toBe(600);
         expect(await obligation(uid, lease)).toEqual({ session_id: id, phase: 'completed' });
     });
 
