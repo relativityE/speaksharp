@@ -39,6 +39,7 @@ import type { TranscriptUpdate, HistorySegment, SttStatus } from '@/types/transc
 import type { LifecycleToken } from '../SpeechRuntimeController';
 export { sanitizeTranscriptText } from './transcriptSanitizer';
 import { sanitizeTranscriptText } from './transcriptSanitizer';
+import { pageModelStatus, pageModelStatusGeneration, publishPageModelStatus } from './pageModelStatus';
 
 import {
   saveSession,
@@ -197,9 +198,6 @@ export function hasEngineNotConfirmedStopped(): boolean {
  */
 let modelStatusOwner: string | null = null; // the owning service's `serviceId`
 const TEARDOWN_STATES = new Set<TranscriptionState>(['IDLE', 'CLEANING_UP', 'TERMINATED']);
-/** The model status the page shows right now (J7.a restores it when a Start is refused at the microphone). */
-const currentModelStatus = (): string | null =>
-  typeof document === 'undefined' ? null : document.documentElement.getAttribute('data-model-status');
 
 export default class TranscriptionService {
   public readonly serviceId: string;
@@ -297,12 +295,12 @@ export default class TranscriptionService {
   private micAcquisitionRefused = false;
   private modelStatusBeforeMic: string | null = null;
   /**
-   * J7.a (Sam ownership) — the status this attempt expects the page to show: the pre-press status, then whatever this
-   * service itself publishes. A refusal that arrives after anything else changed it (a newer service, or another writer
-   * such as the foreground-return Retry) is LATE: it restores nothing and claims nothing, so it never overwrites a newer
-   * attempt's status.
+   * J7.a (Sam ownership) — the page-status publication generation this attempt last saw: at the press, then after each of
+   * its own publications. A refusal that arrives after anything else published (a newer service, or another writer such
+   * as the foreground-return Retry) is LATE: it restores nothing and claims nothing, so it never overwrites a newer
+   * attempt's status. Read from application state (`pageModelStatus`), never from the `data-model-status` signal.
    */
-  private expectedModelStatus: string | null = null;
+  private expectedModelStatusGeneration = 0;
   /** J7.a — the restored pre-press status is on the page; this service's own teardown must not project `idle` over it. */
   private micRefusalShown = false;
   /**
@@ -1044,7 +1042,8 @@ export default class TranscriptionService {
     // #891: re-arm the immediate-start gate for this recording so a stale value from a prior
     // session can't let the FSM emit "Speak now" before the mic has warmed up.
     this.privateMicReadyToSpeak = false;
-    this.modelStatusBeforeMic = this.expectedModelStatus = currentModelStatus();
+    this.modelStatusBeforeMic = pageModelStatus();
+    this.expectedModelStatusGeneration = pageModelStatusGeneration();
     this.fsm.transition({ type: 'START_REQUESTED' });
 
     // 1. Mic Acquisition
@@ -1279,7 +1278,8 @@ export default class TranscriptionService {
   private async ensureMicReadyForStart(): Promise<boolean> {
     if (this.mic) return true;
 
-    this.modelStatusBeforeMic = this.expectedModelStatus = currentModelStatus();
+    this.modelStatusBeforeMic = pageModelStatus();
+    this.expectedModelStatusGeneration = pageModelStatusGeneration();
     try {
       if (this.options.mockMic) {
         this.mic = this.options.mockMic;
@@ -2119,7 +2119,7 @@ export default class TranscriptionService {
     this.micAcquisitionRefused = false;
     // Sam ownership: a refusal is late when another service owns the page or the page no longer shows what this attempt left.
     const lateRefusal = micRefused && ((modelStatusOwner !== null && modelStatusOwner !== this.serviceId)
-      || currentModelStatus() !== this.expectedModelStatus);
+      || pageModelStatusGeneration() !== this.expectedModelStatusGeneration);
     if (micRefused) {
       // The model is untouched: keep whatever setup failure (if any) was already unresolved.
       this.micRefusalShown = true;
@@ -2135,7 +2135,7 @@ export default class TranscriptionService {
     const publish = (!teardown && !lateRefusal) || (teardown && (modelStatusOwner === null || modelStatusOwner === this.serviceId) && !keepsPage);
     // A clean teardown by the owner releases the page; a failed or mic-refused one keeps it until a successor.
     if (teardown && state === 'TERMINATED' && modelStatusOwner === this.serviceId && !keepsPage) modelStatusOwner = null;
-    if (publish && typeof document !== 'undefined') {
+    if (publish) {
       const modelStatus: Record<TranscriptionState, string> = {
         IDLE: 'idle',
         ACTIVATING_MIC: 'loading',
@@ -2153,9 +2153,8 @@ export default class TranscriptionService {
         TERMINATED: 'idle',
       };
       const restored = this.modelStatusBeforeMic && this.modelStatusBeforeMic !== 'loading' ? this.modelStatusBeforeMic : 'idle';
-      const next = micRefused ? restored : modelStatus[state];
-      document.documentElement.setAttribute('data-model-status', next);
-      this.expectedModelStatus = next;
+      publishPageModelStatus(micRefused ? restored : modelStatus[state]); // state first; the signal is its projection
+      this.expectedModelStatusGeneration = pageModelStatusGeneration();
     }
 
     let status: SttStatus;

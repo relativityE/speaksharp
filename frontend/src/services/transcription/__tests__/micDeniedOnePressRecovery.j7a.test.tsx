@@ -17,6 +17,7 @@ import { Result } from '../modes/types';
 import { createMicStream } from '../utils/audioUtils';
 import type { MicStream } from '../utils/types';
 import { MicCard } from '@/components/session/MicCard';
+import { publishPageModelStatus, resetPageModelStatusForTests } from '../pageModelStatus';
 
 vi.mock('../STTStrategyFactory');
 vi.mock('../utils/audioUtils', () => ({ createMicStream: vi.fn() }));
@@ -57,13 +58,14 @@ function offeredControl(): string | null {
 beforeEach(() => {
     vi.clearAllMocks();
     document.documentElement.removeAttribute('data-model-status');
+    resetPageModelStatusForTests();
 });
 
 describe('J7.a: a refused microphone, once allowed, records in one press on the same page', () => {
     it('G1: denied → the page keeps its Start control; allowed → one press records', async () => {
         strategy(async () => Result.ok(undefined));
         const page = service(); // the page's service exists before the person presses
-        document.documentElement.setAttribute('data-model-status', 'ready'); // the cached model, before the press
+        publishPageModelStatus('ready'); // the cached model, before the press
         vi.mocked(createMicStream).mockRejectedValue(denied());
         await page.startTranscription().catch(() => undefined);
         expect(page.getStartError()?.name).toBe('NotAllowedError');
@@ -84,7 +86,7 @@ describe('J7.a: a refused microphone, once allowed, records in one press on the 
     it('G4: a cold model denied before any download keeps "Download & start recording", not Retry', async () => {
         strategy(async () => Result.ok(undefined));
         const page = service();
-        document.documentElement.setAttribute('data-model-status', 'download-required');
+        publishPageModelStatus('download-required');
         vi.mocked(createMicStream).mockRejectedValue(denied());
         await page.startTranscription().catch(() => undefined);
         expect(published()).toBe('download-required');
@@ -98,7 +100,7 @@ describe('J7.a: a refused microphone, once allowed, records in one press on the 
     it('G3: still denied → the press re-asks, nothing records, no model setup runs, the Start control stays', async () => {
         strategy(async () => Result.ok(undefined));
         const page = service();
-        document.documentElement.setAttribute('data-model-status', 'ready');
+        publishPageModelStatus('ready');
         vi.mocked(createMicStream).mockRejectedValue(denied());
         await page.startTranscription().catch(() => undefined);
         await page.startTranscription().catch(() => undefined);
@@ -116,7 +118,7 @@ describe('J7.a: a refused microphone, once allowed, records in one press on the 
     it('G2 (negative control): a genuine model-setup failure after a granted microphone still offers Retry', async () => {
         strategy(async () => Result.err(new Error('model setup failed')));
         const page = service();
-        document.documentElement.setAttribute('data-model-status', 'ready');
+        publishPageModelStatus('ready');
         vi.mocked(createMicStream).mockResolvedValue(grantedMic());
         await page.startTranscription().catch(() => undefined);
         expect(page.getState()).toBe('INIT_FAILED');
@@ -127,7 +129,7 @@ describe('J7.a: a refused microphone, once allowed, records in one press on the 
     it('G6 (Sam): a stale mic refusal never masks a genuine model-setup failure on the next attempt', async () => {
         strategy(async () => Result.err(new Error('model setup failed')));
         const page = service();
-        document.documentElement.setAttribute('data-model-status', 'ready');
+        publishPageModelStatus('ready');
         vi.mocked(createMicStream).mockRejectedValue(denied());
         await page.startTranscription().catch(() => undefined);
         expect(published()).toBe('ready');
@@ -143,7 +145,7 @@ describe('J7.a: a refused microphone, once allowed, records in one press on the 
     it('G6b (Sam): after a mic refusal, a later FAILED that is not a mic refusal still publishes the failure', async () => {
         strategy(async () => Result.ok(undefined));
         const page = service();
-        document.documentElement.setAttribute('data-model-status', 'ready');
+        publishPageModelStatus('ready');
         vi.mocked(createMicStream).mockRejectedValue(denied());
         await page.startTranscription().catch(() => undefined);
         expect(published()).toBe('ready');
@@ -167,7 +169,7 @@ describe('J7.a: a refused microphone, once allowed, records in one press on the 
     it('G7 (Sam ownership): a late refusal never overwrites a newer attempt\'s status on the page', async () => {
         strategy(async () => Result.err(new Error('model setup failed')));
         const older = service();
-        document.documentElement.setAttribute('data-model-status', 'ready');
+        publishPageModelStatus('ready');
         let refuse!: (e: Error) => void;
         vi.mocked(createMicStream).mockImplementationOnce(() => new Promise<MicStream>((_, reject) => { refuse = reject; }));
         const olderPress = older.startTranscription().catch(() => undefined);
@@ -190,7 +192,7 @@ describe('J7.a: a refused microphone, once allowed, records in one press on the 
     it('G7b (Sam ownership): a late refusal never overwrites a newer attempt that shows the same in-progress status', async () => {
         strategy(async () => Result.ok(undefined));
         const older = service();
-        document.documentElement.setAttribute('data-model-status', 'ready');
+        publishPageModelStatus('ready');
         let refuse!: (e: Error) => void;
         let grant!: (m: MicStream) => void;
         vi.mocked(createMicStream)
@@ -217,7 +219,7 @@ describe('J7.a: a refused microphone, once allowed, records in one press on the 
     it('G7c (Sam ownership): a late refusal does not take the page, so the newer service still owns its own teardown', async () => {
         strategy(async () => Result.ok(undefined));
         const older = service();
-        document.documentElement.setAttribute('data-model-status', 'ready');
+        publishPageModelStatus('ready');
         let refuse!: (e: Error) => void;
         vi.mocked(createMicStream).mockImplementationOnce(() => new Promise<MicStream>((_, reject) => { refuse = reject; }));
         const olderPress = older.startTranscription().catch(() => undefined);
@@ -236,18 +238,57 @@ describe('J7.a: a refused microphone, once allowed, records in one press on the 
     it('G8 (Sam ownership): a status written after the press (not by this attempt) survives a late refusal', async () => {
         strategy(async () => Result.ok(undefined));
         const page = service();
-        document.documentElement.setAttribute('data-model-status', 'ready');
+        publishPageModelStatus('ready');
         let refuse!: (e: Error) => void;
         vi.mocked(createMicStream).mockImplementationOnce(() => new Promise<MicStream>((_, reject) => { refuse = reject; }));
         const press = page.startTranscription().catch(() => undefined);
         await vi.waitFor(() => expect(refuse).toBeTypeOf('function'));
         // e.g. useSessionLifecycle's foreground-return reload failure publishes Retry directly.
-        document.documentElement.setAttribute('data-model-status', 'init-failed');
+        publishPageModelStatus('init-failed');
         refuse(denied());
         await press;
         expect(published()).toBe('init-failed');
         expect(offeredControl()).toBe('mic-retry');
         await page.destroy();
         expect(published()).toBe('init-failed');
+    });
+
+    // Codex P1 (#2103): `data-model-status` is a signal. Writing it directly changes no application state, so it must
+    // never decide what a refusal restores or whether the refusal is late.
+    it('G9 (signal contract): a direct write to the attribute before the press never becomes the restored status', async () => {
+        strategy(async () => Result.ok(undefined));
+        const page = service();
+        publishPageModelStatus('ready'); // the application's status
+        document.documentElement.setAttribute('data-model-status', 'download-required'); // a signal-only write
+        vi.mocked(createMicStream).mockRejectedValue(denied());
+        await page.startTranscription().catch(() => undefined);
+        expect(published()).toBe('ready');
+        expect(offeredControl()).toBe('mic-start');
+    });
+
+    it('G9b (signal contract): a direct write to the attribute while the microphone is pending never makes the refusal late', async () => {
+        strategy(async () => Result.ok(undefined));
+        const page = service();
+        publishPageModelStatus('ready');
+        let refuse!: (e: Error) => void;
+        vi.mocked(createMicStream).mockImplementationOnce(() => new Promise<MicStream>((_, reject) => { refuse = reject; }));
+        const press = page.startTranscription().catch(() => undefined);
+        await vi.waitFor(() => expect(refuse).toBeTypeOf('function'));
+        document.documentElement.setAttribute('data-model-status', 'init-failed'); // a signal-only write, no app state
+        refuse(denied());
+        await press;
+        expect(published()).toBe('ready'); // this attempt's own refusal still restores its pre-press status
+        expect(offeredControl()).toBe('mic-start');
+    });
+
+    it('G10 (signal contract): every production writer of the page model status publishes through the application state', () => {
+        // A writer that set the attribute directly would bypass the publication generation, so a late refusal could overwrite it.
+        const sources = import.meta.glob('/frontend/src/**/*.{ts,tsx}', { query: '?raw', import: 'default', eager: true }) as Record<string, string>;
+        const direct = Object.entries(sources)
+            .filter(([file]) => !file.includes('/__tests__/') && !file.endsWith('/services/transcription/pageModelStatus.ts'))
+            .filter(([, text]) => /setAttribute\(\s*['"]data-model-status['"]/.test(text))
+            .map(([file]) => file);
+        expect(Object.keys(sources).length).toBeGreaterThan(100); // the glob really scanned the source tree
+        expect(direct).toEqual([]);
     });
 });
