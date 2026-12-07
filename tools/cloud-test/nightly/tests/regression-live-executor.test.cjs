@@ -254,10 +254,27 @@ describe('live executor: a transient 404 on the bound run id', () => {
         expect(dispatchCalls(calls)).toHaveLength(1);
     });
 
-    it('negative control: a run that answers after a 404 with another identity still STOPs', async () => {
+    it('negative control: a run that answers after a 404 with another identity STOPs before binding, after one dispatch', async () => {
         const d = byId('J4');
-        const { ex, calls } = make({}, { runs: { 101: [NF, { status: 'queued', head_sha: OTHER }] }, download: writeArtifact(d) });
-        await assert.rejects(ex.run(d, argvFor(d)), /at dispatch is not this dispatch's evidence/);
+        const logs = [];
+        const f = fakeGh({ runs: { 101: [NF, { status: 'queued', head_sha: OTHER }] }, download: writeArtifact(d) });
+        const ex = createLiveExecutor({ expectedSha: SHA, workDir: tmp(), gh: f.gh, readServed: async () => SHA,
+            finalize: async () => ({ code: 2 }), settle: async () => ({ code: 0 }), sleep: async () => {},
+            now: () => 0, deadlineMs: 60_000, pollMs: 1, log: (m) => logs.push(m) });
+        await assert.rejects(ex.run(d, argvFor(d)), /at dispatch is not this dispatch's evidence \(head 3184cd75aaaa\)/);
+        expect(logs.some((m) => /bound to/.test(m))).toBe(false);
+        expect(logs.some((m) => /HTTP 404, reading the same run again/.test(m))).toBe(true);
+        expect(dispatchCalls(f.calls)).toHaveLength(1);
+        expect(f.calls.some((c) => c[0] === 'run')).toBe(false);
+    });
+
+    it('negative control: the 404 recovery stays inside the run deadline (no read that would pass it)', async () => {
+        const d = byId('J4');
+        let t = 0;
+        // deadline = 10 s + 15 s = 25 s; after the first 404 the clock reads 20 s, and 20 s + 5 s reaches the deadline.
+        const { ex, calls } = make({ now: () => (t += 10_000), deadlineMs: 15_000 }, { runs: { 101: [NF, { status: 'completed' }] }, download: writeArtifact(d) });
+        await assert.rejects(ex.run(d, argvFor(d)), /another read would pass the run's 15 s deadline; not re-dispatched/);
+        expect(calls.filter((c) => c[0] === 'api' && /actions\/runs\/101$/.test(c[1]))).toHaveLength(1);
         expect(dispatchCalls(calls)).toHaveLength(1);
         expect(calls.some((c) => c[0] === 'run')).toBe(false);
     });

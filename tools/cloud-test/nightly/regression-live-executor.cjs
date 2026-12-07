@@ -109,8 +109,11 @@ function createLiveExecutor({
     if (!workDir || !path.isAbsolute(workDir)) throw new Error('the live executor needs an absolute work directory');
     const dispatched = new Set();
 
-    /** One status read of the bound run: a 404 is read again (bounded); any other failure or unreadable JSON STOPs. */
-    async function readRun(api, what) {
+    /**
+     * One status read of the bound run: a 404 is read again (bounded, and never past the run's deadline); any other failure
+     * or unreadable JSON STOPs.
+     */
+    async function readRun(api, what, deadline) {
         for (let read = 1; ; read += 1) {
             const r = await gh(api);
             if (r.code === 0 || !NOT_FOUND.test(r.stderr ?? '')) {
@@ -120,6 +123,10 @@ function createLiveExecutor({
             if (read >= NOT_FOUND_READS) {
                 throw new ExecutorStop(`${what}: gh exited ${r.code}: ${short(r.stderr)} (still not found after ${read} reads `
                     + `${NOT_FOUND_WAIT_MS / 1000} s apart; not re-dispatched)`);
+            }
+            if (now() + NOT_FOUND_WAIT_MS >= deadline) {
+                throw new ExecutorStop(`${what}: gh exited ${r.code}: ${short(r.stderr)} (another read would pass the run's `
+                    + `${deadlineMs / 1000} s deadline; not re-dispatched)`);
             }
             log(`${what}: HTTP 404, reading the same run again in ${NOT_FOUND_WAIT_MS / 1000} s (${read}/${NOT_FOUND_READS})`);
             await sleep(NOT_FOUND_WAIT_MS);
@@ -163,13 +170,14 @@ function createLiveExecutor({
         const runId = ids[0];
         const runUrl = `https://github.com/${REPO}/actions/runs/${runId}`;
         const api = ['api', `repos/${REPO}/actions/runs/${runId}`];
-        checkRun(await readRun(api, `${d.id} run ${runId}`), runId, 'at dispatch');
+        // One deadline from dispatch: the identity read and its bounded 404 recovery count against it (Sam 12-07).
+        const deadline = now() + deadlineMs;
+        checkRun(await readRun(api, `${d.id} run ${runId}`, deadline), runId, 'at dispatch');
         log(`${d.id} bound to ${runUrl}`);
 
-        const deadline = now() + deadlineMs;
         let latest;
         for (;;) {
-            latest = await readRun(api, `${d.id} run ${runId}`);
+            latest = await readRun(api, `${d.id} run ${runId}`, deadline);
             if (latest.status === 'completed') break;
             if (now() >= deadline) {
                 throw new ExecutorStop(`${d.id}: run ${runId} did not complete within ${Math.round(deadlineMs / 60_000)} min `
