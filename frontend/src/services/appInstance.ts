@@ -2,6 +2,16 @@ export type AppInstanceStatus = 'checking' | 'compatible' | 'active' | 'reconnec
 type Operation = 'open_app_instance' | 'renew_app_instance' | 'close_app_instance';
 export type InstanceRpc = (operation: Operation, instance: string, signal?: AbortSignal) => Promise<{ data: unknown; error: unknown }>;
 
+/**
+ * J5.c (Sam, Dec 7): the account's one admitted instance belongs to another document. The server cannot tell an instance
+ * still open in another browser or on another device from a tab that was just closed: a closed tab's slot stays held until
+ * its 90 s deadline (renewed every 15 s), and while its recording lease is live. So the copy names no place and gives
+ * both truthful ways forward: close it where it is open, or wait out the window, then press Try again.
+ */
+export const APP_INSTANCE_OCCUPIED_MESSAGE =
+    'SpeakSharp is open elsewhere on your account, or was just closed and hasn’t cleared yet. ' +
+    'If it’s still open, close it there. Otherwise wait about 90 seconds, then try again here.';
+
 const HEARTBEAT_MS = 15_000;
 const LOCAL_DEADLINE_MS = 90_000;
 const HEADER = 'x-speaksharp-app-instance';

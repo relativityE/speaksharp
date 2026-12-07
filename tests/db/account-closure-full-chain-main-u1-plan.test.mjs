@@ -5,7 +5,9 @@ import { createHash } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { MAIN_MIGRATION_SNAPSHOT, buildMainU1ReplayPlan, parseMainProofArguments,
-  observeC1ReleaseCatalog, QUALIFICATION_T2_CHANGES, assertQualificationDrift } from './account-closure-full-chain.mjs';
+  observeC1ReleaseCatalog, QUALIFICATION_T2_CHANGES, assertQualificationDrift, NATIVE_PROOF_PORTS, nativeProofConfig,
+  assertPortsOutsideEphemeralRange, assertProofPortsFree } from './account-closure-full-chain.mjs';
+import net from 'node:net';
 import { T2_VERSIONS, t2ReleaseContract } from '../../scripts/lib/t2MigrationPostflight.mjs';
 import { c1CatalogQuery } from '../../scripts/lib/c1MigrationPostflight.mjs';
 
@@ -852,4 +854,70 @@ test('strict app-instance migration is pinned repository inventory, not historic
   assert.deepEqual(after.replayFiles,prior.replayFiles);
   assert.deepEqual(after.withheld,[{...STRICT_APP_INSTANCE,status:'NOT REPLAYED'}]);
   assert.throws(()=>buildMainU1ReplayPlan([...main,{...STRICT_APP_INSTANCE,sha256:'0'.repeat(64)}],'main-120'),/withheld migration digest changed/);
+});
+
+// Host-port collision controls (#2083 follow-up). A real bind probe, no Docker: the stack must publish only ports the
+// kernel never hands to outgoing connections, and must stop before "supabase start" if one is already held.
+const listen = (port = 0) => new Promise((done, fail) => { const server = net.createServer();
+  server.once('error', fail).listen(port, '127.0.0.1', () => done(server)); });
+const close = server => new Promise(done => server.close(done));
+const freePort = async () => { const server = await listen(); const { port } = server.address(); await close(server); return port; };
+
+test('native proof config publishes api and db below the ephemeral range and keeps the mail catcher off', () => {
+  const config = nativeProofConfig('closure-proof-0123456789abcdef');
+  assert.equal(config, 'project_id = "closure-proof-0123456789abcdef"\n[api]\nport = 24321\n[db]\nport = 24322\nshadow_port = 24320\n'
+    + 'major_version = 17\n[db.seed]\nenabled = false\n[inbucket]\nenabled = false\n');
+  assert.deepEqual(Object.values(NATIVE_PROOF_PORTS).filter(port => port >= 32768), []);
+  assert.doesNotThrow(() => assertPortsOutsideEphemeralRange('32768\t60999\n'));
+});
+
+test('ephemeral-range guard refuses ports the kernel can hand to clients (negative controls)', () => {
+  assert.throws(() => assertPortsOutsideEphemeralRange('32768\t60999', { api: 54321, db: 54322 }),
+    /inside the ephemeral range 32768-60999: api 54321, db 54322/, 'the CLI defaults must be refused');
+  assert.throws(() => assertPortsOutsideEphemeralRange('1024 65535'), /api 24321, db 24322/, 'a runner whose range covers the new ports must stop');
+  assert.throws(() => assertPortsOutsideEphemeralRange(''), /unreadable ephemeral port range/);
+  assert.throws(() => assertPortsOutsideEphemeralRange('60999 32768'), /unreadable ephemeral port range/);
+});
+
+test('port probe passes when every proof port is free', async () => {
+  const ports = { api: await freePort(), db: await freePort() };
+  assert.doesNotThrow(() => assertProofPortsFree(ports));
+});
+
+test('port probe stops when a service is listening on a proof port', async () => {
+  const holder = await listen();
+  const ports = { api: await freePort(), db: holder.address().port };
+  try {
+    assert.throws(() => assertProofPortsFree(ports), new RegExp(`already in use before supabase start \\(stopping, not retried\\): ${ports.db} \\(`));
+  } finally { await close(holder); }
+  assert.doesNotThrow(() => assertProofPortsFree(ports), 'the same port passes once released');
+});
+
+test('port probe stops when an ordinary outgoing connection holds a proof port', async () => {
+  const server = await listen();
+  const client = net.connect(server.address().port, '127.0.0.1');
+  await new Promise(done => client.once('connect', done));
+  try {
+    assert.throws(() => assertProofPortsFree({ db: client.localPort }), new RegExp(`: ${client.localPort} \\(`));
+  } finally { client.destroy(); await close(server); }
+});
+
+test('port probe stops when a closed connection still holds a proof port in TIME_WAIT', async () => {
+  // The client closes first, so its port sits in TIME_WAIT: the same state that failed the mail catcher's bind.
+  const peers = [];
+  const server = net.createServer(socket => { peers.push(socket); socket.on('end', () => socket.end()); });
+  await new Promise(done => server.listen(0, '127.0.0.1', done));
+  const client = net.connect(server.address().port, '127.0.0.1');
+  await new Promise(done => client.once('connect', done));
+  const port = client.localPort;
+  await new Promise(done => { client.once('close', done); client.end(); });
+  try {
+    assert.throws(() => assertProofPortsFree({ db: port }), new RegExp(`: ${port} \\(`));
+  } finally { peers.forEach(socket => socket.destroy()); await close(server); }
+});
+
+test('a probe that cannot run stops the proof instead of passing', () => {
+  assert.throws(() => assertProofPortsFree(NATIVE_PROOF_PORTS, () => ({ status: null, error: new Error('spawn python3 ENOENT'), stdout: '' })),
+    /port probe did not run: spawn python3 ENOENT/);
+  assert.throws(() => assertProofPortsFree(NATIVE_PROOF_PORTS, () => ({ status: 1, stderr: 'Traceback', stdout: '' })), /port probe did not run: Traceback/);
 });

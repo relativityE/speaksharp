@@ -1,7 +1,7 @@
 **Status:** Authoritative (SSOT for the index of dated proof artifacts — an index, not the proofs themselves)
 **Owner:** Product-Ops / Quality (relativityE)
 **Last Reviewed:** 2026-09-15
-**Last Verified:** 2026-09-15 — the 66-file evidence tree and current issue-held decision evidence were reconciled; dated and retained artifacts remain immutable.
+**Last Verified:** 2026-12-07 (partial) — §2 now points to the J1–J9 ledger; `evidence/` holds 88 files (42 Markdown) on main `8deef902`. As of 2026-09-15: the 66-file evidence tree and current issue-held decision evidence were reconciled; dated and retained artifacts remain immutable.
 **Applies To:** All dated release-proof artifacts for the SpeakSharp beta — where each lives, when it was captured, and what it proved at that moment.
 **Class:** Evidence index.
 **Authority:** The source for **where** dated proof artifacts live and **what date/point-in-time** they represent. It is a map to evidence, not a verdict.
@@ -63,6 +63,7 @@ An artifact appears here as a **location + date + one-line "what it proved when 
 - **Older reports may contain superseded conclusions** — do not treat them as current policy without checking the owning canonical doc.
 - **Invalid-evidence rule.** Any STT proof from mock auth, `localhost:5173`, bad fixtures, or the wrong CDP tab is invalid for release evidence unless explicitly labeled a mocked diagnostic.
 - **Provenance/privacy.** Artifacts are retained as an audit trail; when adding any new artifact, redact secrets, tokens, auth/cookie headers, and private audio first (strip `Authorization`/`Cookie` from HARs). This index stores **paths, not payloads**.
+- **J1–J9 journey evidence is not indexed here.** The current journey ledger, with each row's credit class, build, originating run and retained receipt, is the canonical J1–J9 ledger in `RELEASE_STATUS.md`. Acceptance rules are in `QUALITY.md` §7a. A GitHub Actions run that now returns 404 is not proof the run never happened; use the retained receipt named in the ledger.
 
 ---
 

@@ -95,6 +95,7 @@ jobs:
           EXPECTED_HEAD_SHA: ${{ inputs.expected_head_sha }}
           OPERATION: ${{ inputs.operation }}
           DOCS_AGE_WAIVER: ${{ inputs.emergency_docs_waiver }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/check-docs-currency.mjs --mode=release
 
   release-edge:

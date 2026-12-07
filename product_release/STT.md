@@ -1,7 +1,7 @@
 **Status:** Authoritative (SSOT for STT runtime and data contracts, baselines, accuracy, and SLOs)
 **Owner:** Engineering / Product Owner (relativityE)
 **Last Reviewed:** 2026-09-15
-**Last Verified:** 2026-09-16 — candidate roles reconciled to the Product Owner decision: approved target is v4 customer primary on WebGPU-capable devices with v2 as the pre-Start fallback locked for the take, while Production remains v2-only until a separate evidenced promotion. Evidence validation rather than a three-model down-selection; Moonshine deferred until after RWT or MVP.
+**Last Verified:** 2026-12-07 (partial) — §1.1 shipping default, selector and registered-candidate readiness checked against `candidateRegistry.ts`, `private-stt.config.json` and `pnpm-lock.yaml` on main `8deef902`; §7 adds the PO's 7 December uh/ah decision. Other sections keep their 2026-09-16 verification: candidate roles reconciled to the Product Owner decision: approved target is v4 customer primary on WebGPU-capable devices with v2 as the pre-Start fallback locked for the take, while Production remains v2-only until a separate evidenced promotion. Evidence validation rather than a three-model down-selection; Moonshine deferred until after RWT or MVP.
 **Applies To:** Customer Private STT, the internal deterministic E2E hook, and the inactive Private v4 candidate.
 **Class:** Runtime and data contract.
 **Authority:** STT audio route, lifecycle, attribution, failure behavior, metric validity, and evidence requirements.
@@ -46,6 +46,21 @@ No numeric target in this document is a customer promise. Release claims require
 | **Moonshine** | registered candidate identity | Registered comparison candidate | Operator-selectable between settled Production test takes; never customer UI |
 
 Legacy Cloud/provider code and tokens confer no customer entitlement. Provider token endpoints must fail closed and must not call the provider for customer requests.
+
+### 1.1 Shipping default and the one-line selector
+
+- **Shipping default:** `v2:base.en`, which is `Xenova/whisper-base.en` run by `@xenova/transformers` 2.17.2 (the locked
+  version in `pnpm-lock.yaml`). The model files are self-hosted from `frontend/public/models/whisper-base.en/`, and its
+  attribution comes from a digest of those shipped bytes (`candidateRegistry.ts`).
+- **The sole selector** is `frontend/src/config/private-stt.config.json` (`"candidate": "v2:base.en"`), introduced by
+  #2041. Changing the customer model is a one-line reviewed commit, never a URL parameter or browser setting. An
+  unknown or activation-ineligible id fails boot with a stated reason and is never silently substituted. Rollback is
+  editing the same line.
+- **Registered candidates** (`candidateRegistry.ts`). Only `v2:base.en` is `activationReady`. Of the others, only
+  `v4:distil:q4` and `moonshine:streaming-medium` are `comparisonReady`. `v4:base:q4`, `v4:base:int8`,
+  `moonshine:streaming-small`, `xenova:whisper-tiny.en`, `parakeet:tdt-v3:int8` and `granite:turboctc-q4f16` are
+  registered for attribution or future evaluation only. Registration is not selection: promoting any of them still
+  needs the evidence and Product Owner decision in §8.
 
 ---
 
@@ -140,6 +155,12 @@ Required evidence includes:
 - sanitized error, memory, and recovery evidence on the supported device/browser matrix.
 
 An observed run is not a percentile. A planning target is not a measured SLO. Current qualifying identities and results belong in `RELEASE_STATUS.md` and `EVIDENCE_INDEX.md`.
+
+**Known model limitation: "uh" heard as "Ah" (Product Owner, 7 December 2026).** In the J1 journey, Whisper base.en
+sometimes writes a spoken "uh" as "Ah". This was reproduced in the model's raw output; the app saves and counts what the
+model wrote. Tuning or replacing the model for this is post-MVP work, through the selector in §1.1. The automated uh/ah
+check still runs and reports. This exact, documented model-only miss is recorded as an explicit exception, never as a
+PASS. It covers nothing else: a new failure in recording, saving, counting or coaching still blocks GO.
 
 ---
 
