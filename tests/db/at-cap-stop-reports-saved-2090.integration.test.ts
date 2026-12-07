@@ -22,8 +22,8 @@
 // Content-free: synthetic UUIDs and synthetic fixture words only.
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PGlite } from '@electric-sql/pglite';
-import { readFileSync, readdirSync } from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 
 type RpcAnswer = { data: unknown; error: { message: string; code?: string } | null };
@@ -63,6 +63,10 @@ import { useSessionStore } from '@/stores/useSessionStore';
 const DIR = resolve(process.cwd(), 'backend/supabase/migrations');
 const CONTRACT = readFileSync(resolve(process.cwd(), 'tests/db/trial-read-access-current-chain.integration.test.ts'), 'utf8');
 const BOOTSTRAP = CONTRACT.split('const BOOTSTRAP = `')[1].split('`;')[0];
+const CANDIDATE = 'backend/supabase/migrations/20261207140000_at_cap_first_completion_2090.sql';
+const sha256 = (bytes: string | Buffer) => createHash('sha256').update(bytes).digest('hex');
+/** The #2090 migration bytes as executed (scripts/lib/nativeTestExecutionEvidence.mjs SQL_CONTRACTS witness). */
+const consumed: { file: string; sha256: string; beforeSha256: string; afterSha256: string }[] = [];
 const WORDS = 'So um I want to make three points about the rollout plan and why we should start next week';
 const NEXT_ACTION = {
     reasonCode: 'HIGH_FILLER_RATE', actionCode: 'REDUCE_FILLERS', metric: 'filler_rate',
@@ -179,12 +183,27 @@ describe('#2090 in trial, an at-cap Stop save is reported saved, keeps the take\
         H.db = new PGlite();
         await H.db.exec(BOOTSTRAP);
         for (const file of readdirSync(DIR).filter((f) => /^\d{8,14}_.+\.sql$/.test(f)).sort()) {
-            await H.db.exec(readFileSync(resolve(DIR, file), 'utf8'));
+            const bytes = readFileSync(resolve(DIR, file));
+            await H.db.exec(bytes.toString('utf8'));
+            if (`backend/supabase/migrations/${file}` === CANDIDATE) {
+                const beforeSha256 = sha256(bytes);
+                const afterSha256 = sha256(readFileSync(resolve(process.cwd(), CANDIDATE)));
+                if (afterSha256 !== beforeSha256) throw new Error('candidate migration changed while it was being applied');
+                consumed.push({ file: CANDIDATE, sha256: beforeSha256, beforeSha256, afterSha256 });
+            }
         }
+        // Setup guard: the candidate migration was applied exactly once (a throw here fails every case below).
+        if (consumed.length !== 1) throw new Error(`candidate migration consumed ${consumed.length} times, expected once`);
         await H.db.exec('GRANT SELECT ON public.user_profiles TO authenticated');
         await H.db.exec('ALTER TABLE auth.users ADD COLUMN IF NOT EXISTS email_confirmed_at timestamptz');
     }, 180_000);
-    afterAll(async () => { await H.db?.close(); });
+    afterAll(async () => {
+        await H.db?.close();
+        const binding = JSON.parse(process.env.TEST_EFFICACY_BINDING ?? 'null');
+        if (binding?.sql) writeFileSync(binding.sql.witnessFile, JSON.stringify({ schemaVersion: 1,
+            phaseId: binding.phaseId, bindingSha256: sha256(JSON.stringify(binding)),
+            consumer: 'tests/db/at-cap-stop-reports-saved-2090.integration.test.ts', consumed }));
+    });
 
     beforeEach(() => {
         localStorage.clear();
