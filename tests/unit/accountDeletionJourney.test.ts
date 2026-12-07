@@ -2,7 +2,7 @@
 /** J1.f / J7.d deletion journeys on the disposable billing stack: the link, the terminal message and the leg receipt. */
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { ENTRY_ROUTE, RETENTION_POLICY, STATUS_RECHECK_MS, classifyRetainedData, combineLegScorerFiles, combinedDeletionReceipt, deletionLink, deletionLoopStep, legReceipt, legScorerFile, retainedGaps, scorerAccount, signInOutcome, terminalMessage, type DeletionLegFacts } from '../billing/user-journey/accountDeletionJourney';
+import { ENTRY_ROUTE, RETENTION_POLICY, finalPageEvidence, pathOnly, replayChecksApply, STATUS_RECHECK_MS, classifyRetainedData, combineLegScorerFiles, combinedDeletionReceipt, deletionLink, deletionLoopStep, legReceipt, legScorerFile, retainedGaps, scorerAccount, signInOutcome, terminalMessage, type DeletionLegFacts } from '../billing/user-journey/accountDeletionJourney';
 import { finaliseDeletionReceipt } from '../billing/user-journey/deletionReceipt.mjs';
 
 const API = 'http://127.0.0.1:54321';
@@ -236,5 +236,46 @@ describe('each route runs on its own (run 45407419238): per-leg scorer files, re
         expect(spec).toContain('-deletion-scorer.json`), scorerText');
         expect(spec).toContain('const accounts = combineLegScorerFiles(files, { release: RELEASE, stackRun: STACK_RUN });');
         expect(spec).not.toMatch(/\bscored\b/);
+    });
+});
+
+describe('replayChecksApply: the replay-expiry checks run only on a deletion the page reported (run 47766124925)', () => {
+    const done = { authUser: 'absent', closurePhase: 'completed', terminal: 'deleted' } as const;
+    it('applies only when Auth is gone, the attempt completed and the page said deleted', () => {
+        expect(replayChecksApply(done)).toBe(true);
+    });
+    it('does not apply when any one of the three is missing, so the floor names that fact instead', () => {
+        expect(replayChecksApply({ ...done, terminal: 'none' })).toBe(false); // the run: backend completed, page silent
+        expect(replayChecksApply({ ...done, terminal: 'deleted_cleanup_unverified' })).toBe(false);
+        expect(replayChecksApply({ ...done, closurePhase: 'pending' })).toBe(false);
+        expect(replayChecksApply({ ...done, closurePhase: null })).toBe(false);
+        expect(replayChecksApply({ ...done, authUser: 'present' })).toBe(false);
+        expect(replayChecksApply({ ...done, authUser: 'unread' })).toBe(false);
+    });
+});
+
+describe('finalPageEvidence: diagnosis of the last page, paths only and bounded', () => {
+    const link = `${APP}/account/delete?account_deletion_token=tok123#access_token=abc`;
+    it('keeps only the path of the page and of every navigation: the emailed token never survives', () => {
+        expect(pathOnly(link)).toBe('/account/delete');
+        expect(pathOnly('not a url')).toBe('unparseable');
+        const e = finalPageEvidence('J7.d', { url: `${APP}/auth/signin?next=%2Faccount%2Fdelete`, heading: 'Sign in', statusTexts: [], mounted: false,
+            buttons: ['Sign In'], signedIn: false, navigations: [{ atMs: 10.4, url: link }, { atMs: 2500, url: `${APP}/auth/signin?x=1` }] }, 'written');
+        expect(e).toEqual({ kind: 'account-deletion-final-page', leg: 'J7.d', path: '/auth/signin', heading: 'Sign in', statusTexts: [],
+            deletionPageMounted: false, buttons: ['Sign In'], signedIn: false,
+            navigations: [{ atMs: 10, path: '/account/delete' }, { atMs: 2500, path: '/auth/signin' }], screenshot: 'written' });
+        expect(JSON.stringify(e)).not.toMatch(/tok123|access_token|\?|#/);
+    });
+    it('collapses whitespace, clips long texts and caps lists', () => {
+        const long = 'x'.repeat(1_000);
+        const e = finalPageEvidence('J1.f', { url: `${APP}/account/delete`, heading: '  Delete\n  account ', statusTexts: [' a\n b ', '', long],
+            mounted: true, buttons: Array.from({ length: 50 }, (_, i) => `b${i}`), signedIn: null,
+            navigations: Array.from({ length: 50 }, (_, i) => ({ atMs: i, url: `${APP}/p${i}` })) }, 'withheld_identifier_on_page');
+        expect(e.heading).toBe('Delete account');
+        expect(e.statusTexts).toEqual(['a b', 'x'.repeat(400)]);
+        expect(e.buttons).toHaveLength(30);
+        expect(e.navigations).toHaveLength(30);
+        expect(e.navigations[0]).toEqual({ atMs: 20, path: '/p20' }); // the most recent 30
+        expect(e.screenshot).toBe('withheld_identifier_on_page');
     });
 });

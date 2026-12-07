@@ -195,3 +195,47 @@ export function combineLegScorerFiles(files: readonly unknown[], run: { release:
         .map((f) => f.account)
         .sort((a, b) => (order[a.leg] ?? 9) - (order[b.leg] ?? 9));
 }
+
+/**
+ * The replay-expiry checks (the closure receipt holds no email copy; consumed coverage is gone) are only meaningful once the
+ * deletion completed AND the page reported it. When this is false the spec's own floor already fails on the fact that is
+ * missing (terminal, phase or Auth user), so the replay checks are not asserted on an absent reading: that once surfaced as
+ * "the closure receipt no longer carries a copy of the email" when the real failure was the page's terminal message (run
+ * 47766124925).
+ */
+export function replayChecksApply(facts: Pick<DeletionLegFacts, 'authUser' | 'closurePhase' | 'terminal'>): boolean {
+    return facts.authUser === 'absent' && facts.closurePhase === 'completed' && facts.terminal === 'deleted';
+}
+
+/** Diagnosis only, never part of the verdict: what the leg's last page showed. Paths only (the emailed link carries a token in its query). */
+export interface FinalPageEvidence {
+    kind: 'account-deletion-final-page';
+    leg: DeletionLeg;
+    path: string;
+    heading: string | null;
+    statusTexts: string[];
+    deletionPageMounted: boolean;
+    buttons: string[];
+    signedIn: boolean | null;
+    /** Main-frame navigations after the leg started, as paths with their offset in ms. */
+    navigations: Array<{ atMs: number; path: string }>;
+    screenshot: 'written' | 'withheld_identifier_on_page' | 'not_taken';
+}
+const FINAL_TEXT_MAX = 400;
+const FINAL_LIST_MAX = 30;
+/** A URL's path only: query and fragment (where the deletion token travels) never survive. */
+export function pathOnly(url: string): string {
+    try { return new URL(url).pathname; } catch { return 'unparseable'; }
+}
+const clip = (s: string) => s.replace(/\s+/g, ' ').trim().slice(0, FINAL_TEXT_MAX);
+export function finalPageEvidence(leg: DeletionLeg, raw: { url: string; heading: string | null; statusTexts: readonly string[]; mounted: boolean;
+    buttons: readonly string[]; signedIn: boolean | null; navigations: ReadonlyArray<{ atMs: number; url: string }> },
+screenshot: FinalPageEvidence['screenshot']): FinalPageEvidence {
+    return {
+        kind: 'account-deletion-final-page', leg, path: pathOnly(raw.url), heading: raw.heading === null ? null : clip(raw.heading),
+        statusTexts: raw.statusTexts.map(clip).filter(Boolean).slice(0, FINAL_LIST_MAX), deletionPageMounted: raw.mounted,
+        buttons: raw.buttons.map(clip).filter(Boolean).slice(0, FINAL_LIST_MAX), signedIn: raw.signedIn,
+        navigations: raw.navigations.slice(-FINAL_LIST_MAX).map((n) => ({ atMs: Math.max(0, Math.round(n.atMs)), path: pathOnly(n.url) })),
+        screenshot,
+    };
+}

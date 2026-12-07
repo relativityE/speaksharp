@@ -21,7 +21,7 @@ import { cleanupRunOwnedAccount } from '../../live/helpers/runOwnedCleanup';
 import { loopbackTargets, receiptLeaks, smokeIdentity, type MailSummary } from '../../smoke/j1dSmokeChecks';
 import { openFromHomepage, sessionUid, signInThroughForm } from '../../smoke/smokePage';
 import { waitForAppVisibleReady } from '../../e2e/helpers';
-import { ENTRY_ROUTE, classifyRetainedData, combinedDeletionReceipt, deletionLink, deletionLoopStep, legReceipt, legScorerFile, combineLegScorerFiles, retainedGaps, scorerAccount, signInOutcome, terminalMessage, type DeletionLeg, type DeletionLegFacts, type RetainedData, type SignInOutcome } from './accountDeletionJourney';
+import { ENTRY_ROUTE, classifyRetainedData, finalPageEvidence, replayChecksApply, combinedDeletionReceipt, deletionLink, deletionLoopStep, legReceipt, legScorerFile, combineLegScorerFiles, retainedGaps, scorerAccount, signInOutcome, terminalMessage, type DeletionLeg, type DeletionLegFacts, type RetainedData, type SignInOutcome } from './accountDeletionJourney';
 import { closurePhaseSql, coverageSql, localDbUrl, retainedDataSql } from './accountDeletionLocalStack.mjs';
 
 const APP = process.env.BILLING_SANDBOX_APP_URL ?? '';
@@ -73,6 +73,36 @@ async function linkFromMailbox(address: string): Promise<string | null> {
 }
 
 const statusTexts = (page: Page) => page.getByRole('status').allInnerTexts().catch(() => [] as string[]);
+
+/**
+ * Diagnosis only, never part of the verdict (run 47766124925 ended with terminal 'none' and no way to tell why): the leg's last page as
+ * paths, heading, status texts and button names, plus its main-frame navigation trail, leak-checked like the receipts. The
+ * screenshot is written only when neither the page text nor any input value holds this account's address, id or password.
+ */
+async function captureFinalPage(page: Page, leg: DeletionLeg, account: { email: string; password: string; uid: string },
+    navigations: ReadonlyArray<{ atMs: number; url: string }>): Promise<void> {
+    const tag = leg === 'J1.f' ? 'j1f' : 'j7d';
+    const secrets = [account.email, account.password, account.uid, SERVICE, ANON];
+    mkdirSync(OUT, { recursive: true });
+    const bodyText = await page.locator('body').innerText({ timeout: 5_000 }).catch(() => '');
+    const inputValues = await page.locator('input').evaluateAll((els) => els.map((e) => (e as HTMLInputElement).value)).catch(() => [] as string[]);
+    let screenshot: 'written' | 'withheld_identifier_on_page' | 'not_taken' = 'withheld_identifier_on_page';
+    if (receiptLeaks([bodyText, ...inputValues].join('\n'), secrets).length === 0) {
+        screenshot = await page.screenshot({ path: join(OUT, `${tag}-final-page.png`), fullPage: true }).then(() => 'written' as const, () => 'not_taken' as const);
+    }
+    const evidence = finalPageEvidence(leg, {
+        url: page.url(),
+        heading: await page.locator('h1').first().innerText({ timeout: 2_000 }).catch(() => null),
+        statusTexts: await statusTexts(page),
+        mounted: (await page.getByTestId('account-deletion-page').count().catch(() => 0)) > 0,
+        buttons: await page.getByRole('button').allInnerTexts().catch(() => [] as string[]),
+        signedIn: await sessionUid(page).then((uid) => uid !== null, () => null),
+        navigations,
+    }, screenshot);
+    const text = JSON.stringify(evidence, null, 2);
+    if (receiptLeaks(text, secrets).length === 0) writeFileSync(join(OUT, `${tag}-final-page.json`), text, { mode: 0o600 });
+    await test.info().attach(`${tag}-final-page.json`, { body: receiptLeaks(text, secrets).length === 0 ? text : '{"refused":"receipt_leak"}', contentType: 'application/json' });
+}
 
 /**
  * SEEDED, this stack only: the request-scoped completion coverage for this run-owned user's pending request
@@ -207,6 +237,8 @@ async function runLeg(leg: DeletionLeg, browser: import('@playwright/test').Brow
         residueClear: null, retainedData: null, signInAfterDeletion: 'unread', fallbackCleanup: 'not_run' };
     const context = await browser.newContext();
     const page = await context.newPage();
+    const navigations: Array<{ atMs: number; url: string }> = [];
+    page.on('framenavigated', (frame) => { if (frame === page.mainFrame()) navigations.push({ atMs: Date.now() - started, url: frame.url() }); });
     let beforeReplayExpiry: RetainedData | null = null;
     let verifyExistingTab: Awaited<ReturnType<typeof openExistingTab>> | undefined;
     let oldAccess = { readDenied: false, recordingDenied: false };
@@ -243,6 +275,8 @@ async function runLeg(leg: DeletionLeg, browser: import('@playwright/test').Brow
         await page.waitForURL((u) => u.pathname === '/account/delete', { timeout: 30_000 });
         facts.terminal = await confirmAndComplete(page, account.uid);
     } finally {
+        // Before the context closes, whatever step the leg ended on: diagnosis only, never part of the score.
+        await captureFinalPage(page, leg, account, navigations).catch(() => undefined);
         await context.close().catch(() => undefined);
         // READ-ONLY, before any cleanup: the attempt's phase, the Auth user, and the shipped residue check.
         facts.closurePhase = readClosurePhase(account.uid);
@@ -256,7 +290,7 @@ async function runLeg(leg: DeletionLeg, browser: import('@playwright/test').Brow
         facts.signInAfterDeletion = await signInAfterDeletion(account.email, account.password);
         if (facts.authUser === 'absent' && verifyExistingTab)
             oldAccess = await verifyExistingTab().catch(() => ({ readDenied: false, recordingDenied: false }));
-        if (facts.authUser === 'absent' && facts.closurePhase === 'completed' && facts.terminal === 'deleted') {
+        if (replayChecksApply(facts)) {
             beforeReplayExpiry = facts.retainedData;
             facts.retainedData = expireDisposableReplay(account.uid, account.email);
         }
@@ -285,10 +319,13 @@ async function runLeg(leg: DeletionLeg, browser: import('@playwright/test').Brow
     expect(oldAccess, 'the old session cannot read the deleted take or start a recording').toEqual({
         readDenied: true, recordingDenied: true,
     });
-    expect(beforeReplayExpiry?.records.find((r) => r.type === 'public.account_closure_attempts.user_id')?.withEmail,
-        'the closure receipt no longer carries a copy of the email').toBe(0);
-    expect(beforeReplayExpiry?.records.find((r) => r.type === 'public.account_completion_coverage.user_id')?.count ?? 0,
-        'consumed coverage is already removed before expiry').toBe(0);
+    // Only on a deletion the page reported: otherwise the test's floor fails on the real missing fact (replayChecksApply).
+    if (beforeReplayExpiry) {
+        expect(beforeReplayExpiry.records.find((r) => r.type === 'public.account_closure_attempts.user_id')?.withEmail,
+            'the closure receipt no longer carries a copy of the email').toBe(0);
+        expect(beforeReplayExpiry.records.find((r) => r.type === 'public.account_completion_coverage.user_id')?.count ?? 0,
+            'consumed coverage is already removed before expiry').toBe(0);
+    }
     return facts;
 }
 

@@ -319,3 +319,13 @@ jobs:
             account-deletion-combined.sha256
           if-no-files-found: warn
           retention-days: 14
+
+      # Diagnosis only: each leg's final-page screenshot (written only when the page shows no address, id or password). Review
+      # screenshots are ephemeral evidence, so they get their own artifact kept for one day; the final-page JSON rides above.
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: account-deletion-final-page-${{ github.run_id }}
+          path: test-results/account-deletion/*-final-page.png
+          if-no-files-found: ignore
+          retention-days: 1
