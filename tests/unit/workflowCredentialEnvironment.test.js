@@ -240,12 +240,12 @@ describe('negative controls: each rule rejects its violation', () => {
         const allowed = "needs.production-policy.outputs.allowed == 'true'";
         expect(one(GATED(allowed, POLICY.replace('        run: node', '        continue-on-error: true\n        run: node')))[0]).toContain('not gated');
         expect(one(GATED(allowed, POLICY.replace('    runs-on: x\n    outputs', '    continue-on-error: true\n    runs-on: x\n    outputs')))[0]).toContain('not gated');
-        expect(one(GATED(allowed, POLICY.replace('        run: node', "        if: \${{ inputs.check }}\n        run: node")))[0]).toContain('not gated');
+        expect(one(GATED(allowed, POLICY.replace('        run: node', "        if: ${{ inputs.check }}\n        run: node")))[0]).toContain('not gated');
         expect(one(GATED(allowed, POLICY.replace('authorize', 'authorize || true')))[0]).toContain('not gated');
         const served = (pre, post = '') => one(JOB(`${CRED}      - id: served\n${pre}        run: node scripts/production-release-policy.mjs discover\n      - uses: actions/checkout@v6\n${post}        with: { ref: "\${{ steps.served.outputs.release_sha }}" }\n`));
         expect(served('')).toEqual([]);
         expect(served('        continue-on-error: true\n')[0]).toContain('without an enforced discover step');
-        expect(served('', '        if: \${{ always() }}\n')[0]).toContain('without an enforced discover step');
+        expect(served('', '        if: ${{ always() }}\n')[0]).toContain('without an enforced discover step');
         expect(one(JOB(`${CRED}      - uses: actions/checkout@v6\n        with: { ref: "\${{ steps.served.outputs.release_sha }}" }\n      - id: served\n        run: node scripts/production-release-policy.mjs discover\n`))[0]).toContain('without an enforced discover step');
     });
     it('R5 control: checking out another repository, whatever the ref', () => {
