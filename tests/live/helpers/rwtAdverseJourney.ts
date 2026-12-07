@@ -30,8 +30,12 @@ import {
     ADVERSE_SUITE, type AdverseVariant, MIC_BLOCKED_COPY, MODEL_ASSETS, MODEL_FAILED_STATES, downloadFailureVerdict, armModelStatusLog, readModelStatusLog, AttemptFaultCounter,
     armRuntimeStateLog, readPendingStartSnapshot, readRuntimeStateLog, ModelTransferTracker, BetweenFilesHold,
     deniedAfterPress, micDeniedVerdict,
-    NO_TAKE_SAVED_ROW, SAME_PAGE_RECOVERY, SAME_PAGE_RECOVERY_REASON, type AccountSessionRead, noTakeSavedAfterDenialVerdict,
+    NO_TAKE_SAVED_ROW, type AccountSessionRead, noTakeSavedAfterDenialVerdict,
 } from './rwtAdverse';
+import {
+    MIC_RECOVERY_CONTROLS, MIC_RECOVERY_SAVED_ROW, type BrowserGrantProbe, type DocumentRead, type MicRecoveryControl, type OfferedControl,
+    type RecoveryAcquisition, micRecoveryPlan, micRecoverySavedVerdict, recoveryAcquisition, samePageRecoveryState, sameDocument,
+} from './rwtMicRecovery';
 import type { SessionRowFacts } from './rwtSaveRetry';
 import {
     type ModelBytesRead, type RecoveryAttempt, type RecoveryControl, type ReopenObservation, RECOVERY_CONTROLS, isRecoveryControl,
@@ -59,29 +63,143 @@ const RECORDING_MS = 600_000;
 const NEXT_FILE_MS = 300_000;
 /** J7.c: the page states the failed setup (its toast included) within this bound, on the same failed attempt. */
 const SHOWN_FAILURE_MS = 5_000;
+/** J7.a: the bound for the site's microphone permission to read the value just set (probes: applied within about a second). */
+const PERMISSION_SETTLE_MS = 5_000;
+/** J7.a same-page recovery: the bound for the page's own Start control to be offered, enabled, after the allow. */
+const RECOVERY_CONTROL_MS = 60_000;
 
 /**
- * Blocks the site's microphone the way a person's site setting does. J7.a (PO and Sam, 2026-11-19): the journey only ever
- * blocks it, so this helper cannot allow it.
+ * The site's microphone setting, changed the way a person's site setting does: CDP `Browser.setPermission` with the W3C
+ * `microphone` PermissionDescriptor (`audioCapture` is the distinct `Browser.grantPermissions` type, which Chrome rejects here:
+ * run 38876633963), through ONE browser CDP session kept open for the journey. Local probes (Playwright 1.57, Chromium 143,
+ * 2026-12-05): a session detached right after each call left the setting one call behind; one open session applied each call,
+ * and block → allow → block → allow each took effect on the same page. Closed by the journey's finalizer.
  */
-async function blockSiteMicrophone(page: Page, browser: Browser): Promise<void> {
-    const pageSession = await page.context().newCDPSession(page);
-    const { targetInfo } = await pageSession.send('Target.getTargetInfo');
-    await pageSession.detach();
-    const browserSession = await browser.newBrowserCDPSession();
+interface SitePermissionSession { origin: string; set(setting: 'denied' | 'granted'): Promise<string | null>; close(): Promise<void> }
+/**
+ * Opens the session for the page's own origin. A browser/permission SETUP error never throws into the journey: open returns
+ * `{ session: null, error }` and `set` returns its error text (null on success). The permission read that follows then does not
+ * read the value just set, so the denial row and the recovery are HOLD (setup error), never a product FAIL (Sam, 2026-12-05).
+ */
+async function openSitePermissionSession(page: Page, browser: Browser): Promise<{ session: SitePermissionSession | null; error: string | null }> {
     try {
-        await browserSession.send('Browser.setPermission', {
-            // CDP `Browser.setPermission` takes a W3C PermissionDescriptor (`microphone`); `audioCapture` is the distinct
-            // `Browser.grantPermissions` PermissionType, which Chrome rejects here (run 38876633963).
-            permission: { name: 'microphone' }, setting: 'denied', origin: new URL(page.url()).origin,
-            browserContextId: targetInfo.browserContextId,
-        });
-    } finally {
-        await browserSession.detach();
+        const pageSession = await page.context().newCDPSession(page);
+        const { targetInfo } = await pageSession.send('Target.getTargetInfo');
+        await pageSession.detach();
+        const browserSession = await browser.newBrowserCDPSession();
+        const origin = new URL(page.url()).origin;
+        return {
+            error: null,
+            session: {
+                origin,
+                set: (setting) => browserSession.send('Browser.setPermission', {
+                    permission: { name: 'microphone' }, setting, origin, browserContextId: targetInfo.browserContextId,
+                }).then(() => null, (e: unknown) => setupErrorName(e)),
+                close: () => browserSession.detach().catch(() => undefined),
+            },
+        };
+    } catch (e) {
+        return { session: null, error: setupErrorName(e) };
     }
 }
-const micPermissionState = (page: Page) => page.evaluate(async () =>
-    (await navigator.permissions.query({ name: 'microphone' as PermissionName })).state).catch(() => null);
+/** Content-free: the error's class name only, never its message (which can carry URLs or ids). */
+const setupErrorName = (e: unknown): string => (e instanceof Error ? e.name : 'unknown');
+/** J7.a: blocks the site's microphone. Block-only: allowing is a separate helper, used only by the same-page recovery. */
+async function blockSiteMicrophone(site: SitePermissionSession | null): Promise<string | null> {
+    return site ? site.set('denied') : 'no-session';
+}
+/** J7.a same-page recovery only (PO 2026-12-05): allows the site's microphone, after both denial rows are written. */
+async function allowSiteMicrophone(site: SitePermissionSession | null): Promise<string | null> {
+    return site ? site.set('granted') : 'no-session';
+}
+
+/**
+ * J7.a document binding (Sam, 2026-12-05): a token armed in the page right before the block. Every J7.a read returns it and the
+ * page's origin FROM THE SAME evaluate as its value, so a read from a reloaded or replaced document (no token) binds nothing.
+ */
+const micDocumentToken = `j7a-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+const armMicDocument = (page: Page, token: string) => page.evaluate((t: string) => {
+    (window as unknown as { __rwtJ7aDocument__?: string }).__rwtJ7aDocument__ = t;
+    return true;
+}, token).catch(() => false);
+type Bound<T> = DocumentRead & { value: T };
+const UNBOUND = { token: null, origin: null };
+/** The site's microphone permission, bound to the document. */
+const boundMicPermission = (page: Page): Promise<Bound<string | null>> => page.evaluate(async () => {
+    const value = await navigator.permissions.query({ name: 'microphone' as PermissionName }).then((r) => r.state as string, () => null);
+    return { value, token: (window as unknown as { __rwtJ7aDocument__?: string }).__rwtJ7aDocument__ ?? null, origin: location.origin };
+}).catch(() => ({ value: null, ...UNBOUND }));
+/** The site's microphone permission once it reads `expected`, polled within a bound; the last read (or an unbound null) otherwise. */
+async function settledMicPermission(page: Page, expected: 'denied' | 'granted'): Promise<Bound<string | null>> {
+    const deadline = Date.now() + PERMISSION_SETTLE_MS;
+    for (;;) {
+        const read = await boundMicPermission(page);
+        if (read.value === expected || Date.now() >= deadline) return read;
+        await page.waitForTimeout(250);
+    }
+}
+/** The page's acquisition log bound to the document, `value` null when it cannot be read (never an empty log for an unreadable one). */
+const boundAcquisitionLog = (page: Page): Promise<Bound<{ id: number; outcome: string }[] | null>> => page.evaluate(() => {
+    const w = window as unknown as { __rwtMicAcquisitionLog__?: { id: number; outcome: string }[]; __rwtJ7aDocument__?: string };
+    const log = w.__rwtMicAcquisitionLog__;
+    return { value: log ? log.map((a) => ({ id: a.id, outcome: a.outcome })) : null, token: w.__rwtJ7aDocument__ ?? null, origin: location.origin };
+}).catch(() => ({ value: null, ...UNBOUND }));
+/**
+ * J7.a: the browser's own answer, after the allow, to ONE microphone request made by the TEST in the same document (its tracks
+ * stopped at once, so it never feeds the app). Made through the page's acquisition boundary, so it takes the next log id; the
+ * recovery press's own acquisition is read only after it. Anything but `granted` is a browser/permission setup error (HOLD).
+ */
+const browserGrantProbe = (page: Page): Promise<Bound<BrowserGrantProbe>> => page.evaluate(async () => {
+    const bind = { token: (window as unknown as { __rwtJ7aDocument__?: string }).__rwtJ7aDocument__ ?? null, origin: location.origin };
+    try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        stream.getTracks().forEach((t) => t.stop());
+        return { value: 'granted' as const, ...bind };
+    } catch (e) {
+        return { value: ((e as { name?: unknown } | null)?.name === 'NotAllowedError' ? 'refused' : 'failed') as 'refused' | 'failed', ...bind };
+    }
+}).catch(() => ({ value: 'unreadable' as const, ...UNBOUND }));
+/** Live audio tracks the page acquired (`__rwtMicStreams__`, references only), bound to the document; null when unreadable. */
+const boundLiveMicTracks = (page: Page): Promise<Bound<number | null>> => page.evaluate(() => {
+    const w = window as unknown as { __rwtMicStreams__?: MediaStream[]; __rwtJ7aDocument__?: string };
+    const value = w.__rwtMicStreams__ ? w.__rwtMicStreams__.flatMap((s) => s.getAudioTracks()).filter((t) => t.readyState === 'live').length : null;
+    return { value, token: w.__rwtJ7aDocument__ ?? null, origin: location.origin };
+}).catch(() => ({ value: null, ...UNBOUND }));
+
+/**
+ * J7.a same-page recovery: the Start control the page itself offers after the denial (visible; `mic-start`, or `mic-download`
+ * on a cold model), read within a bound until it is enabled. A page that cannot be read is `unreadable`, kept apart from a
+ * readable page that shows no control (`none`) or a disabled one.
+ */
+async function offeredMicRecoveryControl(page: Page): Promise<OfferedControl> {
+    const deadline = Date.now() + RECOVERY_CONTROL_MS;
+    for (;;) {
+        const read = await page.evaluate((ids: string[]) => {
+            for (const id of ids) {
+                const el = document.querySelector(`[data-testid="${id}"]`);
+                if (el instanceof HTMLButtonElement && el.getClientRects().length > 0) {
+                    return { id, enabled: !el.disabled && el.getAttribute('aria-disabled') !== 'true' };
+                }
+            }
+            return null;
+        }, [...MIC_RECOVERY_CONTROLS] as string[]).then((r) => ({ ok: true as const, r }), () => ({ ok: false as const, r: null }));
+        const offered: OfferedControl = !read.ok ? { kind: 'unreadable' } : read.r === null ? { kind: 'none' }
+            : { kind: read.r.enabled ? 'enabled' : 'disabled', id: read.r.id as MicRecoveryControl };
+        if (offered.kind === 'enabled' || Date.now() >= deadline) return offered;
+        await page.waitForTimeout(500);
+    }
+}
+
+/** The recovery press's own acquisition (`recoveryAcquisition`), polled until it settles or the bound ends; with its document read. */
+async function settledRecoveryAcquisition(page: Page, acquisitionsBeforePress: number | null): Promise<Bound<RecoveryAcquisition>> {
+    const deadline = Date.now() + RECORDING_MS;
+    for (;;) {
+        const read = await boundAcquisitionLog(page);
+        const value = recoveryAcquisition(read.value, acquisitionsBeforePress);
+        if ((value !== 'none' && value !== 'pending') || Date.now() >= deadline) return { value, token: read.token, origin: read.origin };
+        await page.waitForTimeout(500);
+    }
+}
 
 /**
  * Sam's ACCEPT of PM 731eb5c0: the COMPLETE published model-status history (rwtAdverse `armModelStatusLog`), bound to the
@@ -293,7 +411,7 @@ const detailTranscriptDigest = (page: Page): Promise<string | null> => page.getB
  * `open-session-detail-<id>` control, digest the detail's transcript, reload, digest again. Case-local: rwtJourney.ts's
  * `analyticsThroughActions` starts from the post-save action and digests untrimmed text, so it is not reused here.
  */
-async function reopenSavedTake(page: Page, sessionId: string): Promise<ReopenObservation> {
+export async function reopenSavedTake(page: Page, sessionId: string): Promise<ReopenObservation> {
     const seen: ReopenObservation = { listed: false, detailShown: false, before: null, reloadShown: false, after: null };
     const detail = page.getByTestId('session-detail-transcript');
     await page.goto('/analytics', { waitUntil: 'domcontentloaded', timeout: 45_000 });
@@ -327,22 +445,23 @@ async function reopenRow(receipt: RwtReceipt, page: Page, recovered: { savedId: 
  * test id (mic-start, mic-download, mic-retry, verdict-practice-again). Every variant presses once to meet its adverse state;
  * the recovery (`pressRecovery`) then presses only its variant's designed control (`RECOVERY_CONTROLS`), never in a loop, and
  * presses nothing when the page offers anything else. Each press, by its line:
- *  AHT-12 mic denied (J7.a, PO and Sam 2026-11-19) — exactly 1:
- *   1. the denied press, `mic-download` or `mic-start` (whichever is offered): `pressCaptureControl` (rwtAdverseJourney.ts:451).
- *   No recovery press: J7.a covers the denial only, and the microphone is never allowed. So either control may take the one
- *   press; `mic-retry` none. The catalog's minimumStarts 3 assumes the harness's same-context Allow → Start route, which J7.a
- *   records as UNTESTED.
+ *  AHT-12 mic denied (J7.a; same-page recovery PO 2026-12-05) — at most 2, on the same page:
+ *   1. the denied press, `mic-download` or `mic-start` (whichever is offered) (rwtAdverseJourney.ts:580);
+ *   2. after the allow, ONE press of the control the page offers, `mic-start` or `mic-download` (rwtAdverseJourney.ts:633). No
+ *   third press, reload or new tab; a recovery that is not attempted (`micRecoveryPlan`) presses nothing. `mic-retry`
+ *   none. So `mic-start` may take both presses and `mic-download` at most one (the model is downloaded once). The catalog's
+ *   minimumStarts 3 (denial → grant → Retry) is unchanged.
  *  AHT-13 download fails — exactly 3:
- *   1. `mic-download` with the model route aborted (rwtAdverseJourney.ts:500);
- *   2. `mic-retry` once the cause is removed (rwtAdverseJourney.ts:212);
- *   3. `mic-start` only after Retry's setup published `ready` (rwtAdverseJourney.ts:218).
- *  AHT-14 offline between model files — exactly 3: `mic-download` (rwtAdverseJourney.ts:522), then the same `mic-retry` and
- *   `mic-start` as AHT-13 (rwtAdverseJourney.ts:212, :218).
+ *   1. `mic-download` with the model route aborted (rwtAdverseJourney.ts:688);
+ *   2. `mic-retry` once the cause is removed (rwtAdverseJourney.ts:330);
+ *   3. `mic-start` only after Retry's setup published `ready` (rwtAdverseJourney.ts:336).
+ *  AHT-14 offline between model files — exactly 3: `mic-download` (rwtAdverseJourney.ts:710), then the same `mic-retry` and
+ *   `mic-start` as AHT-13 (rwtAdverseJourney.ts:330, :336).
  * #1835 (Sam, Nov 20; #1916): every press above runs `gate.confirm()` inside the press, immediately before its click
  * (`pressCaptureControl`), which reads this run's own saved privacy choice back from the server and stops the journey with
  * nothing pressed unless it is exactly the variant's fixed choice (`adverseConsentMode`: J7.a Save No; J7.b/c Save Yes, Coaching No).
  */
-const AHT12_START_PRESS_BUDGET: StartPressBudget = { total: 1, perControl: { 'mic-download': 1, 'mic-start': 1 } };
+const AHT12_START_PRESS_BUDGET: StartPressBudget = { total: 2, perControl: { 'mic-download': 1, 'mic-start': 2 } };
 const AHT13_START_PRESS_BUDGET: StartPressBudget = { total: 3, perControl: { 'mic-download': 1, 'mic-retry': 1, 'mic-start': 1 } };
 const AHT14_START_PRESS_BUDGET: StartPressBudget = { total: 3, perControl: { 'mic-download': 1, 'mic-retry': 1, 'mic-start': 1 } };
 const START_PRESS_BUDGET: Record<AdverseVariant, StartPressBudget> = {
@@ -369,6 +488,8 @@ export async function runVariant(page: Page, browser: Browser, testInfo: TestInf
     const context = page.context();
     // J7.c option B: the next model file of the cold download, held at its start until the browser is offline (offline variant only).
     const hold = new BetweenFilesHold<object>();
+    // J7.a: the one browser CDP session that blocks and then allows the site's microphone (closed by the finalizer).
+    let site: SitePermissionSession | null = null;
     // #1593 fail early: an unexpected failure, refusal or stall ends the journey in seconds, not at the 30-minute timeout.
     const watch = armWatchdog({ page, tap, profile: watchProfileFor(suite), label: suite });
     // #1593 (Sam, #1662 RETURN control 1): ONE owned finalization — the body's finally and the suite's afterEach
@@ -383,6 +504,7 @@ export async function runVariant(page: Page, browser: Browser, testInfo: TestInf
         await steps.step('offline restore', () => context.setOffline(false));
         await steps.step('held model file release', () => hold.releaseAll());
         await steps.step('model route restore', () => context.unroute(MODEL_ASSETS));
+        await steps.step('site permission session', async () => { await site?.close(); });
         await steps.step('no cloud row', () => {
             const cloudVerdict = noCloudVerdict(cloud.requests);
             receipt.row('no Cloud STT request', cloudVerdict.status, cloudVerdict.detail, { cloudRequests: cloud.requests });
@@ -437,9 +559,16 @@ export async function runVariant(page: Page, browser: Browser, testInfo: TestInf
         await page.evaluate(armRuntimeStateLog, runtimeStateToken);
 
         if (variant === 'mic-denied') {
-            await blockSiteMicrophone(page, browser);
-            // Informational only (Sam, #1662 RETURN): the verdict is decided at the acquisition boundary below.
-            const permissionQuery = await micPermissionState(page);
+            // Sam (2026-12-05): the denial and the recovery are judged only in ONE document of ONE origin, armed before the block.
+            const documentArmed = await armMicDocument(page, micDocumentToken);
+            const opened = await openSitePermissionSession(page, browser);
+            site = opened.session;
+            const expectedDocument = { token: micDocumentToken, origin: site?.origin ?? '' };
+            const blockError = opened.error ?? await blockSiteMicrophone(site);
+            // The block is attributed to the site setting only when it reads `denied` (`micDeniedVerdict` siteSetting); a setup
+            // error leaves it unread as denied, so the denial row is HOLD, never a product FAIL.
+            const permissionRead = await settledMicPermission(page, 'denied');
+            const permissionQuery = permissionRead.value;
             // Live case 12: with the microphone denied, a RECORDING transition is the failure itself — stop there. Armed
             // whether or not the denial reads as applied: a recording here is never this scenario's truthful outcome.
             watch.setForbidRecording(true);
@@ -454,12 +583,13 @@ export async function runVariant(page: Page, browser: Browser, testInfo: TestInf
             const blockedCopyShown = await page.getByText(MIC_BLOCKED_COPY).first().waitFor({ timeout: 900_000 }).then(() => true).catch(() => false);
             await page.waitForTimeout(2_000);
             const state = await tabState(page);
-            const acquisitions = await micAcquisitionLog(page);
+            const deniedLog = await boundAcquisitionLog(page);
+            const acquisitions = deniedLog.value ?? [];
             const deniedAtAcquisition = deniedAfterPress(acquisitions, acquisitionsBeforePress);
             const rejections = acquisitions.filter((a) => a.id >= acquisitionsBeforePress && a.outcome !== 'granted' && a.outcome !== 'pending');
-            const denied = micDeniedVerdict({ deniedAtAcquisition, blockedCopyShown, tab: state });
+            const denied = micDeniedVerdict({ deniedAtAcquisition, blockedCopyShown, tab: state, siteSetting: permissionQuery });
             receipt.row('blocked microphone is stated truthfully', denied.status, denied.detail,
-                { deniedAtAcquisition, acquisitionRejections: rejections.length, permissionQuery, blockedCopyShown, ...state, mode: await sttMode(page) });
+                { deniedAtAcquisition, acquisitionRejections: rejections.length, permissionQuery, blockedCopyShown, ...state, mode: await sttMode(page), setupError: blockError });
             // J7.a (PO and Sam, 2026-11-19): no take is saved for THIS account. The account is read right after the blocked
             // copy and again after NO_TAKE_SETTLE_MS, with the page left open, nothing pressed, and recording still forbidden.
             const reads = [await readAccountSessions(owner.uid)];
@@ -472,10 +602,68 @@ export async function runVariant(page: Page, browser: Browser, testInfo: TestInf
             });
             watch.setForbidRecording(false);
             watch.setFaultPhase(false);
-            // J7.a scope: the app never tries to unblock the microphone and this test never allows it, so recovery on the same
-            // page is not exercised. It is recorded as UNTESTED, never as a row and never as a pass.
-            receipt.meta.samePageRecovery = SAME_PAGE_RECOVERY;
-            receipt.meta.samePageRecoveryReason = SAME_PAGE_RECOVERY_REASON;
+            // Same-page recovery (PO 2026-12-05; Sam's review), only after both denial rows are written: allow the site's
+            // microphone, then ONE press of the page's own offered Start on this same page (no reload, new tab or third press).
+            // G1 (denial established) and G2 (allow reads granted) gate the press; the verdict keeps denial and recovery apart.
+            const allowError = await allowSiteMicrophone(site);
+            const allowRead = await settledMicPermission(page, 'granted');
+            const permissionAfterAllow = allowRead.value;
+            const gatesBeforeProbe = denied.status === 'PASS' && noTake.status === 'PASS' && permissionAfterAllow === 'granted';
+            const probe: Bound<BrowserGrantProbe> | null = gatesBeforeProbe ? await browserGrantProbe(page) : null;
+            const boundBeforePress = documentArmed && sameDocument(expectedDocument, [permissionRead, deniedLog, allowRead, probe]);
+            const offered: OfferedControl = gatesBeforeProbe && boundBeforePress && probe?.value === 'granted'
+                ? await offeredMicRecoveryControl(page) : { kind: 'unreadable' };
+            const plan = micRecoveryPlan({
+                deniedRow: denied.status, noTakeRow: noTake.status, permissionAfterAllow, boundBeforePress, browserProbe: probe?.value ?? null, offered,
+            });
+            let acquisition: RecoveryAcquisition | null = null;
+            let pressedControl: string | null = null;
+            let modeBefore: string | null = null;
+            let modeAfter: string | null = null;
+            let recorded = false;
+            let liveTrack: Bound<number | null> | null = null;
+            let recoveryRead: Bound<RecoveryAcquisition> | null = null;
+            let savedId: string | null = null;
+            let fresh: Awaited<ReturnType<typeof readNewTakeRows>> = { rows: [], digests: new Map() };
+            if (plan.press) {
+                modeBefore = await sttMode(page);
+                // G3: the press's OWN acquisition is the first one invoked after this index.
+                const acquisitionsBeforeRecovery = (await boundAcquisitionLog(page)).value?.length ?? null;
+                // The page's own offered control (`plan.control`, read enabled above); the same literal pair as the denied press.
+                pressedControl = await pressCaptureControl(page, ['mic-download', 'mic-start'], { beforeClick: () => gate.confirm() });
+                recoveryRead = await settledRecoveryAcquisition(page, acquisitionsBeforeRecovery);
+                acquisition = recoveryRead.value;
+                if (acquisition === 'granted') {
+                    recorded = await isRecording(page, RECORDING_MS);
+                    if (recorded) {
+                        // The recovered take's live microphone track, read in the same document while it records.
+                        liveTrack = await boundLiveMicTracks(page);
+                        await page.waitForTimeout(Math.round((fixture.entry.speechSeconds + 4) * 1000));
+                        await stopBenchmarkRecording(page, 'adverse-mic-denied-recovery', 180_000);
+                        await expect(page.locator('html')).toHaveAttribute('data-session-persisted', 'true', { timeout: 180_000 }).catch(() => undefined);
+                        savedId = await persistedId(page);
+                        if (savedId) takes.push(savedId);
+                    }
+                    // G4 reads the account whether or not a take recorded: a row with no recording is still a second row.
+                    fresh = await readNewTakeRows(owner.uid, accountRows.baseline);
+                }
+                modeAfter = await sttMode(page);
+            }
+            // The recovery's own acquisition, and its live track once it records, in the denial's document and origin.
+            const boundAfterPress = recoveryRead !== null && sameDocument(expectedDocument, liveTrack ? [recoveryRead, liveTrack] : [recoveryRead]);
+            const recovery = micRecoverySavedVerdict({
+                plan, acquisition, boundAfterPress, modeBefore, modeAfter, recorded, liveTrack: liveTrack === null ? null : (liveTrack.value ?? 0) > 0, savedId, rows: fresh.rows,
+            });
+            receipt.row(MIC_RECOVERY_SAVED_ROW, recovery.status, recovery.detail, {
+                permissionAfterAllow, setupError: allowError, browserProbe: probe?.value ?? null, documentArmed, boundBeforePress, boundAfterPress,
+                offered: offered.kind, recoveryControl: plan.press ? plan.control : null, pressedControl, acquisition,
+                modeBefore, modeAfter, recorded, liveTracks: liveTrack?.value ?? null, newSessionRows: fresh.rows.length,
+            });
+            // G6: the recovered take reopens from Analytics by its own saved id (HOLD without navigating when nothing saved).
+            await reopenRow(receipt, page, { savedId, savedDigest: savedId ? fresh.digests.get(savedId) ?? null : null });
+            // G7: EXERCISED (the press's own acquisition was granted after a verified allow) is recorded apart from PASS.
+            receipt.meta.samePageRecovery = samePageRecoveryState({ pressed: plan.press, acquisition, boundAfterPress });
+            if (receipt.meta.samePageRecovery === 'NOT_EXERCISED') receipt.meta.samePageRecoveryReason = recovery.detail;
         } else {
             // Sam's ACCEPT of PM 731eb5c0: only this download attempt's model-WEIGHT failures while the fault is armed count,
             // and the fault is armed BEFORE it is induced (a failure delivered during the awaited injection still counts).

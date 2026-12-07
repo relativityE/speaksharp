@@ -441,10 +441,11 @@ describe('guards — the spec, the acceptance map and the product copy stay in s
     const spec = src('tests/live/rwt-abandon-and-two-tabs.live.spec.ts');
     const written = `${spec}\n${src('tests/live/helpers/rwtDisposableAccount.ts')}`;
 
-    it('the refusal and take-over copy is the product\'s own', () => {
+    it('strict product copy differs from the existing released takeover probe', () => {
         const policy = src('frontend/src/services/recordingLeasePolicy.ts');
-        expect(policy).toContain(DISPLACED_COPY);
-        expect(policy).toContain('Stop it there, or press Start again to take over here');
+        expect(policy).not.toContain(DISPLACED_COPY); // legacy J6 evidence, not the new product contract
+        expect(policy).toContain('Stop it there before trying again here.');
+        expect(policy).not.toContain('press Start again to take over here');
         expect(src('frontend/src/App.tsx'), 'the leave prompt is the product\'s own').toContain(`'${LEAVE_PROMPT_COPY}'`);
         expect(src('frontend/src/App.tsx'), 'the stop-failure alert is the product\'s own').toContain(`'${STOP_FAILED_ALERT_COPY}'`);
         const page = src('frontend/src/pages/SessionPage.tsx');

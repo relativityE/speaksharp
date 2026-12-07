@@ -19,7 +19,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 NIGHTLY = ROOT / "nightly"
-EXPECTED_TESTS = 677  # on Linux; macOS skips 5 /proc-only process-runner tests
+EXPECTED_TESTS = 690  # on Linux; macOS skips 5 /proc-only process-runner tests
 REPO = ROOT.parents[1]
 OFFLINE_PATCH = ROOT / "tests" / "fixtures" / "j4a-offline-packet.patch.fixture"
 OFFLINE_PATCH_SHA256 = "46e131f1680a24de69a59c19f3b6fefeb7861bb797da1400fd4c098ce5b8eaf2"
