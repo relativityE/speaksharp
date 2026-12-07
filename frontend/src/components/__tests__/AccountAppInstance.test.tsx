@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AccountAppInstance } from '../AccountAppInstance';
 import { getSupabaseClient } from '@/lib/supabaseClient';
 import { useSessionStore } from '@/stores/useSessionStore';
-import { appInstanceFetch, ownAppInstance } from '@/services/appInstance';
+import { appInstanceFetch, closeActiveAppInstance, ownAppInstance, registerExactInstanceClose } from '@/services/appInstance';
 
 vi.mock('@/lib/supabaseClient', () => ({ getSupabaseClient: vi.fn() }));
 const stubClient = (rpc: ReturnType<typeof vi.fn>) => {
@@ -124,6 +124,35 @@ describe('account-wide app admission', () => {
         } finally {
             perf.mockRestore();
             sessionStorage.removeItem(key);
+        }
+    });
+
+    it.each(['/tenant/', '//lookalike.invalid/'])('queues the sign-out close on the configured origin for path %s', async (path) => {
+        const rpc = vi.fn(async () => ({ data: true, error: null }));
+        const send = vi.fn<typeof fetch>().mockResolvedValue(new Response('true', { status: 200 }));
+        const client = {};
+        const instance = '80b0c134-491b-4c65-af77-bce4668a4bae';
+        registerExactInstanceClose(client, 'https://project.test' + path, 'test-apikey', send);
+        const lease = ownAppInstance(rpc, instance, vi.fn());
+        try {
+            await waitFor(() => expect(rpc).toHaveBeenCalledWith('open_app_instance', instance, expect.any(AbortSignal)));
+            await lease.refresh();
+            const fallback = vi.fn(async () => ({ data: true, error: null }));
+            const release = closeActiveAppInstance(fallback, { client, bearer: 'captured-login-token' });
+            expect(send).toHaveBeenCalledTimes(1);
+            const [url, options] = send.mock.calls[0]!;
+            expect(new URL(String(url)).origin).toBe('https://project.test');
+            expect(new URL(String(url)).pathname).toBe(path + 'rest/v1/rpc/close_app_instance');
+            expect(options).toMatchObject({ method: 'POST', keepalive: true, redirect: 'error' });
+            expect(new Headers(options?.headers).get('Authorization')).toBe('Bearer captured-login-token');
+            expect(JSON.parse(String(options?.body))).toEqual({ p_instance_id: instance });
+            expect(fallback).not.toHaveBeenCalled();
+            await release;
+            await closeActiveAppInstance(fallback, { client: {}, bearer: 'test-injected-bearer' });
+            expect(fallback).toHaveBeenCalledWith('close_app_instance', instance);
+            expect(send).toHaveBeenCalledTimes(1);
+        } finally {
+            lease.stop();
         }
     });
 

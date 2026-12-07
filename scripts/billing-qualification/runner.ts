@@ -152,8 +152,10 @@ async function assertClockDeleted(stripe: StripeLike, clockId: string): Promise<
 
 export async function runBillingQualification(deps: RunnerDeps): Promise<{ result: "PASSED"; phases: readonly string[] }> {
   const log = deps.log ?? (() => {});
-  const okPm = deps.okPaymentMethod ?? "pm_card_visa";
-  const failPm = deps.failPaymentMethod ?? "pm_card_chargeCustomerFail";
+  // Test-mode TOKENS. Attaching one materialises a NEW payment method; only the id attach returns is attached
+  // to the customer, so the default and the recovery payment must use that id, never the token (09-21 canary).
+  const okToken = deps.okPaymentMethod ?? "pm_card_visa";
+  const failToken = deps.failPaymentMethod ?? "pm_card_chargeCustomerFail";
   const clockTimeout = deps.clockTimeoutMs ?? 120_000;
   const makeDb = deps.makeDb ?? migratedDb;
 
@@ -174,7 +176,7 @@ export async function runBillingQualification(deps: RunnerDeps): Promise<{ resul
     const cid = String(asObj(await deps.stripe.testHelpers.testClocks.create({ frozen_time: deps.frozenTime })).id);
     clockId = cid;
     const customerId = String(asObj(await deps.stripe.customers.create({ test_clock: cid, description: "canary weekly billing qualification (test-mode)" })).id);
-    await deps.stripe.paymentMethods.attach(okPm, { customer: customerId });
+    const okPm = String(asObj(await deps.stripe.paymentMethods.attach(okToken, { customer: customerId })).id);
     await deps.stripe.customers.update(customerId, { invoice_settings: { default_payment_method: okPm } });
     const subId = String(asObj(await deps.stripe.subscriptions.create({
       customer: customerId, items: [{ price: deps.priceId }], expand: ["latest_invoice.payment_intent"],
@@ -204,7 +206,7 @@ export async function runBillingQualification(deps: RunnerDeps): Promise<{ resul
     log("renewal: renewal settled; Pro continues");
 
     // payment_failure: failing card → advance → the renewal invoice fails → past_due → Free (recoverable).
-    await deps.stripe.paymentMethods.attach(failPm, { customer: customerId });
+    const failPm = String(asObj(await deps.stripe.paymentMethods.attach(failToken, { customer: customerId })).id);
     await deps.stripe.customers.update(customerId, { invoice_settings: { default_payment_method: failPm } });
     await deps.stripe.testHelpers.testClocks.advance(cid, { frozen_time: deps.frozenTime + 64 * DAY });
     await pollClockReady(deps.stripe, cid, clockTimeout);
@@ -219,7 +221,7 @@ export async function runBillingQualification(deps: RunnerDeps): Promise<{ resul
     const latestInvoice = pastDue.latest_invoice;
     const failedInvoice = typeof latestInvoice === "string" ? latestInvoice : String(asObj(latestInvoice).id ?? "");
     if (!failedInvoice) throw new Error("billing qualification failed: no failed invoice to recover in the payment_failure phase");
-    await deps.stripe.paymentMethods.attach(okPm, { customer: customerId });
+    // Reuse the good payment method attached at setup; re-attaching the token would mint yet another one.
     await deps.stripe.customers.update(customerId, { invoice_settings: { default_payment_method: okPm } });
     await deps.stripe.invoices.pay(failedInvoice, { payment_method: okPm });
     await pollSubscriptionStatus(deps.stripe, subId, "active", clockTimeout);
