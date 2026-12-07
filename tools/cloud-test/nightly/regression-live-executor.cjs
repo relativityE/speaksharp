@@ -38,6 +38,8 @@ const RUN_LINK = /https:\/\/github\.com\/relativityE\/speaksharp\/actions\/runs\
 const NOT_FOUND_READS = 4;
 const NOT_FOUND_WAIT_MS = 5_000;
 const NOT_FOUND = /\bHTTP 404\b/;
+/** A status read's subprocess bound (the default `gh` bound), never more than the run's remaining time. */
+const READ_TIMEOUT_MS = 120_000;
 const short = (t, n = 200) => { const s = String(t ?? '').replace(/\s+/g, ' ').trim(); return s.length > n ? `${s.slice(0, n - 3)}...` : s; };
 
 class ExecutorStop extends Error {}
@@ -110,12 +112,18 @@ function createLiveExecutor({
     const dispatched = new Set();
 
     /**
-     * One status read of the bound run: a 404 is read again (bounded, and never past the run's deadline); any other failure
-     * or unreadable JSON STOPs.
+     * One status read of the bound run, inside the run's deadline (Sam 12-07 on 8629c389): the remaining time is checked
+     * immediately before every read (including after a 404 backoff), the read's subprocess is capped to it, and an answer that
+     * returns at or after the cutoff is not used. A 404 is read again (bounded); any other failure or unreadable JSON STOPs.
      */
     async function readRun(api, what, deadline) {
+        const late = (how) => new ExecutorStop(`${what}: did not complete within ${Math.round(deadlineMs / 60_000)} min (${how}); `
+            + 'not cancelled and not re-dispatched');
         for (let read = 1; ; read += 1) {
-            const r = await gh(api);
+            const remaining = deadline - now();
+            if (remaining <= 0) throw late('the deadline passed before the read');
+            const r = await gh(api, { timeoutMs: Math.min(READ_TIMEOUT_MS, remaining) });
+            if (now() >= deadline) throw late(`the read returned at or after the deadline (gh exit ${r.code}); its answer is not used`);
             if (r.code === 0 || !NOT_FOUND.test(r.stderr ?? '')) {
                 if (r.code !== 0) throw new ExecutorStop(`${what}: gh exited ${r.code}: ${short(r.stderr)}`);
                 try { return JSON.parse(r.stdout); } catch { throw new ExecutorStop(`${what}: gh returned unreadable JSON`); }

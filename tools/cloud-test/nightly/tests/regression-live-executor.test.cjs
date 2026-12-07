@@ -215,6 +215,23 @@ describe('live executor: binding to the dispatch', () => {
 // ever re-dispatched.
 describe('live executor: a transient 404 on the bound run id', () => {
     const NF = { notFound: true };
+    // Sam 12-07 on 8629c389: a read started inside the deadline but answered after it was accepted. The clock below is moved
+    // only by the fake gh (the read's own duration) and the fake sleep (the backoff), so each control pins one path.
+    function clocked({ deadlineMs, readMs = 0, sleepMs = 5_000, runs, d }) {
+        let t = 0;
+        const timeouts = [];
+        const f = fakeGh({ runs, download: writeArtifact(d) });
+        const gh = async (args, opts) => {
+            if (args[0] === 'api' && /actions\/runs\/101$/.test(args[1])) { timeouts.push(opts?.timeoutMs ?? null); t += readMs; }
+            return f.gh(args, opts);
+        };
+        const ex = createLiveExecutor({ expectedSha: SHA, workDir: tmp(), gh, readServed: async () => SHA,
+            finalize: async () => ({ code: 2 }), settle: async () => ({ code: 0 }), sleep: async () => { t += sleepMs; },
+            now: () => t, deadlineMs, pollMs: 1 });
+        return { ex, calls: f.calls, timeouts, advance: (ms) => { t += ms; } };
+    }
+    const runReads = (calls) => calls.filter((c) => c[0] === 'api' && /actions\/runs\/101$/.test(c[1]));
+
     it('at dispatch: two 404s then the run binds, completes and is scored; one dispatch, bounded waits', async () => {
         const d = byId('J4');
         const sleeps = [];
@@ -270,13 +287,43 @@ describe('live executor: a transient 404 on the bound run id', () => {
 
     it('negative control: the 404 recovery stays inside the run deadline (no read that would pass it)', async () => {
         const d = byId('J4');
-        let t = 0;
-        // deadline = 10 s + 15 s = 25 s; after the first 404 the clock reads 20 s, and 20 s + 5 s reaches the deadline.
-        const { ex, calls } = make({ now: () => (t += 10_000), deadlineMs: 15_000 }, { runs: { 101: [NF, { status: 'completed' }] }, download: writeArtifact(d) });
-        await assert.rejects(ex.run(d, argvFor(d)), /another read would pass the run's 15 s deadline; not re-dispatched/);
-        expect(calls.filter((c) => c[0] === 'api' && /actions\/runs\/101$/.test(c[1]))).toHaveLength(1);
+        // deadline 10 s; the first read takes 6 s and 404s, and 6 s + the 5 s backoff reaches the deadline.
+        const { ex, calls } = clocked({ deadlineMs: 10_000, readMs: 6_000, d, runs: { 101: [NF, { status: 'completed' }] } });
+        await assert.rejects(ex.run(d, argvFor(d)), /another read would pass the run's 10 s deadline; not re-dispatched/);
+        expect(runReads(calls)).toHaveLength(1);
         expect(dispatchCalls(calls)).toHaveLength(1);
         expect(calls.some((c) => c[0] === 'run')).toBe(false);
+    });
+
+    it('negative control: a valid 200 that returns after the deadline is not used (slow read), one dispatch, no artifact read', async () => {
+        const d = byId('J4');
+        // deadline 10 s from dispatch; each read takes 11 s, so even the identity read answers after the cutoff.
+        const { ex, calls } = clocked({ deadlineMs: 10_000, readMs: 11_000, d, runs: { 101: [{ status: 'completed', conclusion: 'failure' }] } });
+        await assert.rejects(ex.run(d, argvFor(d)), /did not complete within 0 min \(the read returned at or after the deadline \(gh exit 0\); its answer is not used\); not cancelled and not re-dispatched/);
+        expect(runReads(calls)).toHaveLength(1);
+        expect(dispatchCalls(calls)).toHaveLength(1);
+        expect(calls.some((c) => c[0] === 'run')).toBe(false);
+    });
+
+    it('negative control: an overslept 404 backoff passes the deadline, so no read is made after the sleep', async () => {
+        const d = byId('J4');
+        // deadline 10 s; the first read 404s at 0 s, the backoff check (0 + 5 < 10) allows a sleep, which oversleeps to 12 s.
+        const { ex, calls } = clocked({ deadlineMs: 10_000, sleepMs: 12_000, d, runs: { 101: [NF, { status: 'completed' }] } });
+        await assert.rejects(ex.run(d, argvFor(d)), /the deadline passed before the read\); not cancelled and not re-dispatched/);
+        expect(runReads(calls)).toHaveLength(1);
+        expect(dispatchCalls(calls)).toHaveLength(1);
+        expect(calls.some((c) => c[0] === 'run')).toBe(false);
+    });
+
+    it('each read\'s subprocess is capped to the remaining time (and to the 120 s default bound)', async () => {
+        const d = byId('J4');
+        const { ex, timeouts } = clocked({ deadlineMs: 30_000, readMs: 4_000, d, runs: { 101: [NF, { status: 'in_progress' }, { status: 'completed', conclusion: 'failure' }] } });
+        await ex.run(d, argvFor(d));
+        // reads start at 0 s, 9 s (4 s read + 5 s backoff) and 13 s against a 30 s deadline.
+        expect(timeouts).toEqual([30_000, 21_000, 17_000]);
+        const long = clocked({ deadlineMs: 120 * 60_000, d, runs: { 101: [{ status: 'completed', conclusion: 'failure' }] } });
+        await long.ex.run(d, argvFor(d));
+        expect(long.timeouts).toEqual([120_000, 120_000]);
     });
 });
 
