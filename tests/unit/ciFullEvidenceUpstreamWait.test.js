@@ -1,4 +1,4 @@
-// full-evidence starts after scope and waits in-job for its upstream results (scripts/ci-await-upstream-jobs.mjs).
+// full-evidence waits for its upstream jobs through needs, then verifies their results in-job (scripts/ci-await-upstream-jobs.mjs).
 // These tests hold that wait to the policy the old `needs:` + "Require Upstream Success" enforced, on real job
 // listings from this repository and on every failure shape: failure, skipped, cancelled, missing, timeout,
 // ambiguous, wrong head/run/attempt, API errors, partial listings and reruns.
@@ -134,13 +134,16 @@ function policyDrift(policy) {
   return problems;
 }
 
-describe('full-evidence starts after scope and keeps its evidence in one job', () => {
+describe('full-evidence waits through needs and keeps its evidence in one job', () => {
   const steps = fullEvidence.steps;
   const at = (name) => steps.findIndex((s) => s.name === name);
   const wait = at('Wait for required upstream results (fail closed)');
 
-  it('needs only scope and keeps the selected-lane condition, runner and actions:read permission', () => {
-    expect(fullEvidence.needs).toEqual(['scope']);
+  it('needs scope and every upstream job it verifies, and keeps the selected-lane condition, runner and actions:read permission', () => {
+    // Waiting through needs holds no runner while the tests run and has no in-job deadline to miss under runner saturation.
+    expect(fullEvidence.needs).toEqual(['scope', ...PREVIOUS_UPSTREAM]);
+    // Every job the in-job verification requires is already finished when it runs, so it settles on its first read.
+    expect(UPSTREAM_POLICY.jobs.map((e) => e.job).every((job) => fullEvidence.needs.includes(job))).toBe(true);
     expect(fullEvidence.if).toBe("(always() && !cancelled() && needs.scope.outputs.full_required == 'true') && needs.scope.outputs.base_only_proof == ''");
     expect(fullEvidence['runs-on']).toBe('ubuntu-26.04');
     expect(fullEvidence.permissions).toEqual({ actions: 'read', checks: 'read', contents: 'read', 'pull-requests': 'read' });

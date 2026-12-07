@@ -344,7 +344,7 @@ const SHA256_HEX = /^[0-9a-f]{64}$/i;
 const CLIENT_RELEASE_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
 const DIAGNOSTIC_REASONS = new Set([
   'none', 'invalid_request', 'auth_failed', 'profile_unavailable', 'session_not_found', 'product_mismatch',
-  'focus_context_unavailable', 'focus_results_pending', 'coaching_model_pending', 'coaching_model_backoff', 'transcript_unavailable', 'product_unknown', 'service_configuration',
+  'focus_context_unavailable', 'focus_results_pending', 'coaching_model_pending', 'coaching_model_backoff', 'transcript_unavailable', 'product_unknown', 'service_configuration', 'app_instance_not_admitted',
   'entitlement_unavailable', 'access_denied', 'quota_unavailable', 'quota_exceeded', 'provider_http_4xx',
   'provider_http_5xx', 'provider_transport', 'provider_timeout', 'missing_text', 'invalid_shape',
   'over_character_ceiling', 'missing_model_version', 'authority_unverified', 'persist_failed', 'internal_error',
@@ -965,15 +965,36 @@ export async function handler(
       return finish({ error: 'Failed to fetch user profile' }, 500);
     }
 
+    // Refuse a second instance before reading a take, spending quota or calling a provider.
+    const appInstance = req.headers.get('x-speaksharp-app-instance');
+    const checkAppAdmission = async (): Promise<'allowed' | 'refused' | 'unavailable'> => {
+      // The database owns rollout state. A timeout or read error is not evidence of a different active instance.
+      const instance = appInstance && DIAGNOSTIC_UUID.test(appInstance) ? appInstance : null;
+      const deadline = preClockRead();
+      if (deadline.aborted) return 'unavailable';
+      try {
+        const query = supabaseClient.rpc('check_app_instance', { p_instance_id: instance });
+        const request = typeof query.abortSignal === 'function' ? query.abortSignal(deadline) : query;
+        const result = await withinBound(Promise.resolve(request), deadline);
+        if (!result || deadline.aborted || result.error) return 'unavailable';
+        return result.data === true ? 'allowed' : result.data === false ? 'refused' : 'unavailable';
+      } catch {
+        return 'unavailable';
+      }
+    };
+
     // A synthetic readiness probe has separate admission: it never enters the session/usage/write path.
     if (requestInput.operation === 'mic_start_readiness') {
-      const done = (outcome: string) => {
+      const done = (outcome: string, status: 204 | 503 = 204) => {
         // Closed readiness result only. No transcripts, identities, token, or
         // vendor body, and no distinction exposed to the caller.
         console.info('AI_COACHING_READINESS', JSON.stringify({ outcome }));
-        return new Response(null, { status: 204, headers: responseHeaders });
+        return new Response(null, { status, headers: responseHeaders });
       };
       if (!readinessActive()) return done('disabled');
+      const instanceAdmission = await checkAppAdmission();
+      if (instanceAdmission === 'unavailable') return done('app_instance_unavailable', 503);
+      if (instanceAdmission === 'refused') return done('app_instance_not_admitted');
       if (typeof requestInput.leaseId !== 'string'
         || !DIAGNOSTIC_UUID.test(requestInput.leaseId) || !Number.isSafeInteger(requestInput.consentRevision)) return done('invalid_input');
       const { data: auth, error: authError } = await supabaseClient.auth.getUser();
@@ -1024,6 +1045,14 @@ export async function handler(
     const userId = userData?.user?.id ?? null;
     if (userError || !userId) {
       return finish({ error: 'Authentication failed' }, 401);
+    }
+
+    const instanceAdmission = await checkAppAdmission();
+    if (instanceAdmission === 'unavailable') {
+      return finish({ error: 'Unable to verify account access. Please try again.' }, 503);
+    }
+    if (instanceAdmission === 'refused') {
+      return finish({ error: 'Open SpeakSharp in your active instance.', code: 'app_instance_not_admitted' }, 409);
     }
 
     // The saved, RLS-owned session is the only coaching evidence authority. Caller-supplied

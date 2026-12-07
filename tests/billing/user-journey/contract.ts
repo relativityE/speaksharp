@@ -442,6 +442,23 @@ export function hostedFormNotConfirmable(invalidFields: readonly string[] | null
   return `hosted_form_not_confirmable_fields_${tokens === null ? 'unread' : tokens.length ? tokens.join('_') : 'none'}`;
 }
 
+/**
+ * Run 47418828925 (portal_expiry): the click on the Stripe portal's Cancel button never became actionable, so it waited out the
+ * 10-minute test timeout; the journey's cleanup never ran and the run's test clock stayed in the test account. Portal clicks are
+ * now bounded, and what blocked one is named by a FIXED code read from Playwright's own actionability message, never the message.
+ */
+export const PORTAL_ACTION_MS = 30_000;
+export function portalClickBlocker(error: unknown): 'intercepted' | 'disabled' | 'unstable' | 'hidden' | 'detached' | 'timeout' | 'other' {
+  const message = error instanceof Error ? error.message : '';
+  if (/intercepts pointer events/.test(message)) return 'intercepted';
+  if (/element is not enabled|element is disabled/.test(message)) return 'disabled';
+  if (/element is not stable/.test(message)) return 'unstable';
+  if (/element is not visible|element is outside of the viewport/.test(message)) return 'hidden';
+  if (/element is not attached|detached/.test(message)) return 'detached';
+  if (/Timeout \d+ms exceeded/.test(message)) return 'timeout';
+  return 'other';
+}
+
 export function safeFailureReason(error: unknown): string {
   const message = error instanceof Error ? error.message : '';
   // Closed token alphabet (lower-case letters, digits, underscore): named codes carry counts (run 44098470690's receipt lost them as

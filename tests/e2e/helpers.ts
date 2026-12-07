@@ -421,6 +421,8 @@ export async function programmaticLoginWithRoutes(
     profileFault?: ProfileFault;
     /** A1-2: keep the app's recovery draft across reloads, as a real browser does (see setupE2EManifest). */
     preserveRecoveryDraftAcrossLoads?: boolean;
+    /** The test exercises admission refusal; a blocked shell is not app-ready. */
+    expectOccupiedApp?: boolean;
   } = {}
 ) {
   const {
@@ -435,6 +437,7 @@ export async function programmaticLoginWithRoutes(
     practicePrivacy,
     profileFault,
     preserveRecoveryDraftAcrossLoads,
+    expectOccupiedApp,
   } = options;
   let projectRef = optRef || 'yxlapjuovrsvjswkwnrk';
   const supabaseUrl = optUrl || process.env.VITE_SUPABASE_URL;
@@ -494,6 +497,7 @@ export async function programmaticLoginWithRoutes(
   }
 
   await page.goto('/');
+  if (expectOccupiedApp) return session;
   await waitForAppReady(page);
   if (!profileFault) await waitForProfileReady(page);
   return session;

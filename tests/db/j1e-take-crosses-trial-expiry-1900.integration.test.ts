@@ -14,6 +14,11 @@
 // Timing is deterministic: the trial is ended strictly after the admission (a real wait, then expiry 1 ms in the past),
 // never by a 1-second backdate that a slow runner could cross.
 // The fresh-sign-in behaviour is NOT proven here; it needs a test that actually signs out and back in (Sam, 12-04).
+//
+// One-instance enforcement (20261203180000, #2055) is a separate switch on the same chain, so every case runs with it OFF
+// and ON. Each account signs in from one browser (an auth session) and opens that browser's app instance before it writes,
+// as the release client does; under ON every product write must come from that admitted instance. The other browser is a
+// second sign-in of the same account: under ON it is refused admission and every write, and the take still saves once.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PGlite } from '@electric-sql/pglite';
 import { readFileSync, readdirSync } from 'node:fs';
@@ -29,30 +34,64 @@ const NEXT_ACTION = JSON.stringify({
     value: 0.08, comparator: 'above_baseline', templateVersion: 'rec_v1',
 });
 type Json = Record<string, unknown>;
+/** One sign-in: the auth session its token names, and the app instance its page opened. */
+type Browser = { session: string; instance: string };
+// Supabase's auth.sessions and the JWT session claim, which the one-instance functions read (only 20261203180000 reads
+// auth.jwt(); the bootstrap's stub returns no claims, so without this no instance could ever be admitted under ON).
+const SIGN_IN = `
+CREATE TABLE auth.sessions (id uuid PRIMARY KEY, user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE);
+CREATE OR REPLACE FUNCTION auth.jwt() RETURNS jsonb LANGUAGE sql STABLE AS $f$
+  SELECT jsonb_strip_nulls(jsonb_build_object(
+    'sub', nullif(current_setting('request.jwt.claim.sub', true), ''),
+    'role', nullif(current_setting('request.jwt.claim.role', true), ''),
+    'session_id', nullif(current_setting('request.jwt.claim.session_id', true), '')))
+$f$;`;
+const MODES = [
+    { mode: 'one-instance enforcement OFF', enforced: false },
+    { mode: 'one-instance enforcement ON', enforced: true },
+];
 
-describe('J1.e: a take that crosses the trial expiry (#1900)', () => {
+describe.each(MODES)('J1.e: a take that crosses the trial expiry (#1900), $mode', ({ enforced }) => {
     let db: PGlite;
+    /** The browser each account's take runs in. */
+    const browsers = new Map<string, Browser>();
     beforeAll(async () => {
         db = new PGlite();
         await db.exec(BOOTSTRAP);
+        await db.exec(SIGN_IN);
         for (const file of readdirSync(DIR).filter((f) => /^\d{8,14}_.+\.sql$/.test(f)).sort()) {
             await db.exec(readFileSync(resolve(DIR, file), 'utf8'));
         }
         await db.exec('GRANT SELECT ON public.user_profiles TO authenticated');
         await db.exec('ALTER TABLE auth.users ADD COLUMN IF NOT EXISTS email_confirmed_at timestamptz');
+        // The operator switch, as production sets it; read back so a silent no-op cannot pass as ON.
+        await db.query('SELECT public.set_app_instance_enforcement($1)', [enforced]);
+        const state = (await db.query<{ enforced: boolean }>('SELECT enforced FROM public.app_instance_rollout WHERE singleton')).rows;
+        if (state.length !== 1 || state[0].enforced !== enforced) throw new Error(`enforcement is not ${enforced}`);
     }, 120_000);
     afterAll(async () => { await db?.close(); });
 
-    async function asUser<T>(uid: string, work: () => Promise<T>): Promise<T> {
+    async function asUser<T>(uid: string, work: () => Promise<T>, browser = browsers.get(uid)): Promise<T> {
         await db.query("SELECT set_config('request.jwt.claim.sub',$1,false)", [uid]);
         await db.query("SELECT set_config('request.jwt.claim.role','authenticated',false)");
+        // The token's session claim and the page's app-instance header, as PostgREST passes them on every call.
+        await db.query("SELECT set_config('request.jwt.claim.session_id',$1,false), set_config('request.headers',$2,false)",
+            [browser?.session ?? '', JSON.stringify(browser ? { 'x-speaksharp-app-instance': browser.instance } : {})]);
         await db.exec('SET ROLE authenticated');
         try { return await work(); } finally { await db.exec('RESET ROLE'); }
     }
-    const one = async (uid: string, sql: string, params: unknown[] = []) =>
-        asUser(uid, async () => (await db.query<{ r: Json }>(sql, params)).rows[0].r);
-    const refusal = async (uid: string, sql: string, params: unknown[] = []) => {
-        try { await one(uid, sql, params); return 'ok'; } catch (e) { return (e as Error).message; }
+    const one = async (uid: string, sql: string, params: unknown[] = [], browser?: Browser) =>
+        asUser(uid, async () => (await db.query<{ r: Json }>(sql, params)).rows[0].r, browser);
+    const refusal = async (uid: string, sql: string, params: unknown[] = [], browser?: Browser) => {
+        try { await one(uid, sql, params, browser); return 'ok'; } catch (e) { return (e as Error).message; }
+    };
+    /** A sign-in from a new browser: its auth session, then its page opens its app instance (OFF answers NULL, never a grant). */
+    const signIn = async (uid: string) => {
+        const browser: Browser = { session: randomUUID(), instance: randomUUID() };
+        await db.query('INSERT INTO auth.sessions(id,user_id) VALUES($1,$2)', [browser.session, uid]);
+        const opened = await asUser(uid, async () => (await db.query<{ r: boolean | null }>(
+            'SELECT public.open_app_instance($1::uuid) AS r', [browser.instance])).rows[0].r, browser);
+        return { browser, opened };
     };
     /** Ends the trial strictly after everything already admitted: a real wait, then expiry 1 ms in the past. */
     const expire = async (uid: string) => {
@@ -67,6 +106,9 @@ describe('J1.e: a take that crosses the trial expiry (#1900)', () => {
     const account = async (tag: string) => {
         const uid = randomUUID();
         await db.query('INSERT INTO auth.users(id,email) VALUES($1,$2)', [uid, `j1e-${tag}-${uid}@example.test`]);
+        const { browser, opened } = await signIn(uid);
+        expect(opened).toBe(enforced ? true : null);
+        browsers.set(uid, browser);
         return uid;
     };
     const acquire = (uid: string, lease: string) =>
@@ -74,14 +116,14 @@ describe('J1.e: a take that crosses the trial expiry (#1900)', () => {
     const create = (uid: string, lease: string | null, duration: number) =>
         one(uid, "SELECT public.create_session_and_update_usage($1::jsonb,'private') AS r",
             [JSON.stringify({ title: 'synthetic J1.e take', duration, total_words: 0, ...(lease ? { lease_id: lease } : {}) })]);
-    const heartbeat = (uid: string, session: string, seconds: number) =>
-        one(uid, 'SELECT public.heartbeat_session($1::uuid,$2) AS r', [session, seconds]);
-    const complete = (uid: string, session: string, status = 'completed') =>
+    const heartbeat = (uid: string, session: string, seconds: number, browser?: Browser) =>
+        one(uid, 'SELECT public.heartbeat_session($1::uuid,$2) AS r', [session, seconds], browser);
+    const complete = (uid: string, session: string, status = 'completed', browser?: Browser) =>
         one(uid, `SELECT public.complete_session_v2(
                  p_session_id => $1::uuid, p_status => $2, p_final_duration => 42, p_next_action => $3::jsonb,
                  p_total_words => 120, p_clarity_score => 80, p_wpm => 130, p_filler_counts => '{}'::jsonb,
                  p_final_transcript => CASE WHEN $2 = 'completed' THEN 'synthetic J1.e words' END) AS r`,
-        [session, status, NEXT_ACTION]);
+        [session, status, NEXT_ACTION], browser);
 
     /** A fresh trial account (opted in to saving) with its take's lease acquired while the trial is live. */
     async function admittedLease(tag: string) {
@@ -129,6 +171,84 @@ describe('J1.e: a take that crosses the trial expiry (#1900)', () => {
         expect(await refusal(uid, 'SELECT public.get_analytics_summary($1) AS r', [uid])).toMatch(/payment_required/);
         expect(await refusal(uid, 'SELECT public.get_session_engine_class_v1($1) AS r', [session])).toMatch(/payment_required/);
         expect(await refusal(uid, 'SELECT public.consume_ai_suggestion_quota(3) AS r')).toMatch(/payment_required/);
+    });
+
+    const SAVE = "SELECT public.create_session_and_update_usage($1::jsonb,'private') AS r";
+    /** The answer to a call, or the error it raised (so OFF and ON outcomes compare without branching). */
+    const settle = async (call: () => Promise<Json>): Promise<Json | string> => {
+        try { return await call(); } catch (e) { return (e as Error).message; }
+    };
+    /** A save of the take under its lease: 'saved', the refusal the save answered, or the error it raised. */
+    const saveTake = async (uid: string, lease: string, title: string, browser?: Browser) => {
+        const r = await settle(() => one(uid, SAVE, [JSON.stringify({ title, duration: 42, total_words: 0, lease_id: lease })], browser));
+        return typeof r === 'string' ? r : (r.new_session ? 'saved' : `refused: ${String(r.error)}`);
+    };
+    const leasesOf = async (uid: string) =>
+        (await db.query<{ lease_id: string }>('SELECT lease_id FROM public.sessions WHERE user_id=$1', [uid])).rows.map((r) => r.lease_id);
+
+    it("the other browser saves first, Sam's flow: OFF it is the one save, ON it is refused and the take's browser saves; one session", async () => {
+        const { uid, lease } = await admittedLease('other-late-create');
+        // A second sign-in of the same account in another browser, while the take's browser holds the app instance.
+        const { browser: other, opened } = await signIn(uid);
+        expect(opened).toBe(enforced ? false : null);
+        const before = await sessions(uid);
+        await expire(uid);
+        // OFF: the account may save from either browser, so this is the take's one save. ON: not admitted, nothing written.
+        expect(await saveTake(uid, lease, 'synthetic J1.e other browser', other)).toMatch(enforced ? /app_instance_not_admitted/ : /^saved$/);
+        expect(await sessions(uid)).toBe(enforced ? before : before + 1);
+        // The take's own browser: ON, this is the one save; OFF, the take is already saved under its lease.
+        expect(await saveTake(uid, lease, 'synthetic J1.e take')).toMatch(enforced ? /^saved$/ : /recording save identity already bound/);
+        // Exactly once: any further save is refused from either browser, and one session holds the take's lease.
+        expect(await saveTake(uid, lease, 'synthetic J1.e again, other browser', other))
+            .toMatch(enforced ? /app_instance_not_admitted/ : /recording save identity already bound/);
+        expect(await saveTake(uid, lease, 'synthetic J1.e again')).toMatch(/recording save identity already bound/);
+        expect(await sessions(uid)).toBe(before + 1);
+        expect(await leasesOf(uid)).toEqual([lease]);
+        // Neither browser's sign-in is a way to start after expiry.
+        expect(await one(uid, 'SELECT public.check_usage_limit() AS r', [], other)).toMatchObject({ can_start: false, error: 'trial_expired' });
+        expect(await usage(uid)).toMatchObject({ can_start: false, error: 'trial_expired' });
+    });
+
+    it('the other browser, ordinary take: OFF it may bill and complete it, ON both are refused; one completion either way', async () => {
+        const { uid, lease, session } = await startedTake('other-ordinary');
+        const { browser: other, opened } = await signIn(uid);
+        expect(opened).toBe(enforced ? false : null);
+        await expire(uid);
+        const refused = expect.stringMatching(/app_instance_not_admitted/);
+        const billed = expect.objectContaining({ success: true, accepted_seconds: 30 });
+        const completed = expect.objectContaining({ success: true, idempotent: false });
+        expect(await settle(() => heartbeat(uid, session, 30, other)))
+            .toEqual(enforced ? refused : billed);
+        expect((await row(session)).duration).toBe(enforced ? 0 : 30);
+        // The take's own browser still bills it after expiry.
+        expect(await heartbeat(uid, session, 30)).toMatchObject({ success: true, accepted_seconds: 30 });
+        // The same completion from the other browser first: OFF it is the completion, ON it is refused and changes nothing.
+        expect(await settle(() => complete(uid, session, 'completed', other)))
+            .toEqual(enforced ? refused : completed);
+        expect((await row(session)).status).toBe(enforced ? 'active' : 'completed');
+        expect(await complete(uid, session)).toMatchObject({ success: true, idempotent: !enforced });
+        expect(await row(session)).toEqual({ status: 'completed', duration: 42, transcript: 'synthetic J1.e words', lease_id: lease });
+        // Once: an identical repeat is answered as the #1306 replay (idempotent: true) and writes nothing, from either browser;
+        // under ON too, because the replay path makes no sessions write for the admission trigger to refuse. No second row.
+        expect(await complete(uid, session)).toMatchObject({ success: true, idempotent: true });
+        expect(await settle(() => complete(uid, session, 'completed', other))).toMatchObject({ success: true, idempotent: true });
+        expect(await sessions(uid)).toBe(1);
+        expect(await row(session)).toEqual({ status: 'completed', duration: 42, transcript: 'synthetic J1.e words', lease_id: lease });
+    });
+
+    // Registered under ON only, never as a skipped OFF case: the full-evidence efficacy gate refuses any test that does not run.
+    if (enforced) it('ON only: the other browser can neither open while the take\'s browser holds the instance nor hold a recording lease', async () => {
+        const { uid, lease } = await admittedLease('other-lease');
+        const { browser: other, opened } = await signIn(uid);
+        expect(opened).toBe(false);
+        await expire(uid);
+        // Asked again after expiry: still refused while the take's browser holds it; its lease and the take stay untouched.
+        expect(await one(uid, 'SELECT public.open_app_instance($1::uuid) AS r', [other.instance], other)).toBe(false);
+        expect(await one(uid, "SELECT public.acquire_recording_lease($1::uuid,'j1e-other',false) AS r", [randomUUID()], other))
+            .toMatchObject({ acquired: false, reason: 'app_instance_not_admitted' });
+        expect((await db.query<{ lease_id: string }>('SELECT lease_id FROM public.active_recording_lease WHERE user_id=$1', [uid])).rows)
+            .toEqual([{ lease_id: lease }]);
+        expect(await saveTake(uid, lease, 'synthetic J1.e take')).toBe('saved');
     });
 
     it('the take may also end without saving after expiry (failed), and is billed nothing more', async () => {

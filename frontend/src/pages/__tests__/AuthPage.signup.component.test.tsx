@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { fireEvent, render, screen } from '../../../tests/support/test-utils';
+import { fireEvent, render, screen, waitFor } from '../../../tests/support/test-utils';
 import userEvent from '@testing-library/user-event';
 import AuthPage from '../AuthPage';
 import * as AuthProvider from '@/contexts/AuthProvider';
@@ -55,6 +55,21 @@ describe('AuthPage signup email validation', () => {
 
         expect(await screen.findByTestId('signup-inline-error')).toHaveTextContent('Email not valid');
         expect(mockSignUp).not.toHaveBeenCalled();
+        expect(mockSignInWithPassword).not.toHaveBeenCalled();
+    });
+
+    it('reuses an auto-confirmed signup session instead of opening a second login', async () => {
+        const user = userEvent.setup();
+        const session = { user: { id: 'test-user' }, access_token: 'test-access' };
+        mockSignUp.mockResolvedValueOnce({ data: { session }, error: null });
+        render(<AuthPage />, { route: '/auth/signup', path: '/auth/signup' });
+
+        await user.type(screen.getByTestId('email-input'), 'person@example.test');
+        await user.type(screen.getByTestId('password-input'), 'validpass123');
+        await user.click(screen.getByTestId('sign-up-submit'));
+
+        await waitFor(() => expect(mockUseAuthProvider.mock.results[0]?.value.setSession).toHaveBeenCalledWith(session));
+        expect(mockSignUp).toHaveBeenCalledTimes(1);
         expect(mockSignInWithPassword).not.toHaveBeenCalled();
     });
 });

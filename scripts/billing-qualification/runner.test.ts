@@ -29,6 +29,16 @@ function fakeStripe(opts: { livemode?: boolean; failCleanup?: boolean; badCustom
   let status = "active";
   let cancelAPE = false;
   let pendingFailure = false;
+  // Real Stripe: attaching a test token (pm_card_visa) materialises a NEW payment method with its own id; the
+  // token itself is never attached, so using it as the default or to pay is rejected — the 09-21 canary failure.
+  const attached = new Map<string, string>(); // attached id -> the token it came from
+  let pmSeq = 0;
+  const requireAttached = (pm: unknown) => {
+    if (typeof pm !== "string" || !attached.has(pm)) {
+      return Promise.reject(Object.assign(new Error(`The customer does not have a payment method with the ID ${String(pm)}. The payment method must be attached to the customer.`), { code: "resource_missing" }));
+    }
+    return null;
+  };
   const subObj = () => ({
     id: "sub_1", status, customer: opts.badCustomer ? null : "cus_1", cancel_at_period_end: cancelAPE,
     current_period_end: 4_100_000_000, latest_invoice: "in_1", items: { data: [{ price: TEST_PRICE }] },
@@ -42,12 +52,32 @@ function fakeStripe(opts: { livemode?: boolean; failCleanup?: boolean; badCustom
       update: (id: string, p: Record<string, unknown>) => {
         rec("customers.update", { id, p });
         const settings = (p.invoice_settings ?? {}) as { default_payment_method?: string };
-        if (settings.default_payment_method === FAIL_PM) pendingFailure = true;
+        if (settings.default_payment_method !== undefined) {
+          const refused = requireAttached(settings.default_payment_method);
+          if (refused) return refused;
+          pendingFailure = attached.get(settings.default_payment_method) === FAIL_PM;
+        }
         return Promise.resolve({ id });
       },
     },
-    paymentMethods: { attach: (pm: string, p: unknown) => { rec("paymentMethods.attach", { pm, p }); return Promise.resolve({ id: pm }); } },
-    invoices: { pay: (id: string, p: unknown) => { rec("invoices.pay", { id, p }); status = "active"; return Promise.resolve({ id, status: "paid" }); } },
+    attached,
+    paymentMethods: {
+      attach: (pm: string, p: unknown) => {
+        rec("paymentMethods.attach", { pm, p });
+        const id = `pm_attached_${++pmSeq}`;
+        attached.set(id, pm);
+        return Promise.resolve({ id, object: "payment_method" });
+      },
+    },
+    invoices: {
+      pay: (id: string, p: Record<string, unknown>) => {
+        rec("invoices.pay", { id, p });
+        const refused = requireAttached(p.payment_method);
+        if (refused) return refused;
+        status = "active";
+        return Promise.resolve({ id, status: "paid" });
+      },
+    },
     subscriptions: {
       create: (p: unknown) => { rec("subscriptions.create", p); status = "active"; return Promise.resolve(subObj()); },
       update: (id: string, p: Record<string, unknown>) => { rec("subscriptions.update", { id, p }); if (p.cancel_at_period_end === true) cancelAPE = true; return Promise.resolve(subObj()); },
@@ -87,7 +117,16 @@ Deno.test("full lifecycle proves every phase, with a REAL failed-invoice recover
   // SHAPE: the failed invoice is genuinely paid with the good card (not a scripted active state).
   const pay = stripe.calls.find((c) => c.m === "invoices.pay")!;
   assertEquals((pay.a as { id: string }).id, "in_1");
-  assertEquals((pay.a as { p: { payment_method: string } }).p.payment_method, OK_PM);
+  const paidWith = (pay.a as { p: { payment_method: string } }).p.payment_method;
+  assertEquals(stripe.attached.get(paidWith), OK_PM, "the failed invoice is paid with the ATTACHED good card, not the token");
+  // Every default set is an attached id; the good card is attached once and reused for recovery (no re-attach).
+  const defaults = stripe.calls.filter((c) => c.m === "customers.update")
+    .map((c) => ((c.a as { p: { invoice_settings?: { default_payment_method?: string } } }).p.invoice_settings?.default_payment_method))
+    .filter((v): v is string => v !== undefined);
+  assertEquals(defaults.map((d) => stripe.attached.get(d)), [OK_PM, FAIL_PM, OK_PM]);
+  assertEquals(defaults[0], defaults[2], "recovery reuses the already attached good card");
+  assertEquals(defaults[2], paidWith);
+  assertEquals(stripe.calls.filter((c) => c.m === "paymentMethods.attach").map((c) => (c.a as { pm: string }).pm), [OK_PM, FAIL_PM]);
 
   // ORDERING: preflight before creation; every clock advance is polled; recovery pay happens AFTER the failing
   // default is set and BEFORE the scheduled cancellation; cleanup verifies the clock is gone last.

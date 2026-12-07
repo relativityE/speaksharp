@@ -9,6 +9,11 @@
 // exactly as the Edge function does before the provider call; only the persist runs after the trial ends. The
 // native two-session proof (persistence waiting on the profile lock across the instant) is
 // tests/db/coaching-persist-product-access-1900-realpg.test.mjs.
+//
+// One-instance enforcement (20261203180000, #2055) runs OFF and ON for the persistence cases. The take is saved from the
+// account's admitted browser (its auth session and app instance, as the release client does); the persist itself is the Edge
+// function's service-role call, which the admission trigger leaves to the Edge's own instance check. Under both settings the
+// coaching must be refused after expiry.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PGlite } from '@electric-sql/pglite';
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
@@ -26,14 +31,29 @@ const NEXT_ACTION = JSON.stringify({
     value: 0.08, comparator: 'above_baseline', templateVersion: 'rec_v1',
 });
 type Admitted = { uid: string; session: string; operation: string };
+// Supabase's auth.sessions and the JWT session claim, which the one-instance functions read (only 20261203180000 reads
+// auth.jwt(); the bootstrap's stub returns no claims, so without this no instance could ever be admitted under ON).
+const SIGN_IN = `
+CREATE TABLE auth.sessions (id uuid PRIMARY KEY, user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE);
+CREATE OR REPLACE FUNCTION auth.jwt() RETURNS jsonb LANGUAGE sql STABLE AS $f$
+  SELECT jsonb_strip_nulls(jsonb_build_object(
+    'sub', nullif(current_setting('request.jwt.claim.sub', true), ''),
+    'role', nullif(current_setting('request.jwt.claim.role', true), ''),
+    'session_id', nullif(current_setting('request.jwt.claim.session_id', true), '')))
+$f$;`;
+const MODES = [
+    { mode: 'one-instance enforcement OFF', enforced: false },
+    { mode: 'one-instance enforcement ON', enforced: true },
+];
 const CANDIDATE = 'backend/supabase/migrations/20261205030000_take_crosses_trial_expiry_1900.sql';
 const sha256 = (bytes: string | Buffer) => createHash('sha256').update(bytes).digest('hex');
 /** The #1900 migration bytes as executed (scripts/lib/nativeTestExecutionEvidence.mjs SQL_CONTRACTS witness). */
 const consumed: { file: string; sha256: string; beforeSha256: string; afterSha256: string }[] = [];
 
-async function chain(record = false): Promise<PGlite> {
+async function chain(record = false, enforced = false): Promise<PGlite> {
     const db = new PGlite();
     await db.exec(BOOTSTRAP);
+    await db.exec(SIGN_IN);
     for (const file of readdirSync(DIR).filter((f) => /^\d{8,14}_.+\.sql$/.test(f)).sort()) {
         const bytes = readFileSync(resolve(DIR, file));
         await db.exec(bytes.toString('utf8'));
@@ -46,13 +66,23 @@ async function chain(record = false): Promise<PGlite> {
     }
     await db.exec('GRANT SELECT ON public.user_profiles TO authenticated');
     await db.exec('ALTER TABLE auth.users ADD COLUMN IF NOT EXISTS email_confirmed_at timestamptz');
+    // The operator switch, as production sets it; read back so a silent no-op cannot pass as ON.
+    await db.query('SELECT public.set_app_instance_enforcement($1)', [enforced]);
+    const state = (await db.query<{ enforced: boolean }>('SELECT enforced FROM public.app_instance_rollout WHERE singleton')).rows;
+    if (state.length !== 1 || state[0].enforced !== enforced) throw new Error(`enforcement is not ${enforced}`);
     return db;
 }
 
-function fixtures(db: () => PGlite) {
+function fixtures(db: () => PGlite, enforced = false) {
+    /** The browser each account signed in from: its auth session and the app instance its page opened. */
+    const browsers = new Map<string, { session: string; instance: string }>();
     async function as<T>(role: 'authenticated' | 'service_role', uid: string | null, work: () => Promise<T>): Promise<T> {
         await db().query("SELECT set_config('request.jwt.claim.sub',$1,false)", [uid ?? '']);
         await db().query("SELECT set_config('request.jwt.claim.role',$1,false)", [role]);
+        // A user call carries its token's session claim and its page's app-instance header; the service-role call neither.
+        const browser = role === 'authenticated' && uid ? browsers.get(uid) : undefined;
+        await db().query("SELECT set_config('request.jwt.claim.session_id',$1,false), set_config('request.headers',$2,false)",
+            [browser?.session ?? '', JSON.stringify(browser ? { 'x-speaksharp-app-instance': browser.instance } : {})]);
         await db().exec(`SET ROLE ${role}`);
         try { return await work(); } finally { await db().exec('RESET ROLE'); }
     }
@@ -63,6 +93,12 @@ function fixtures(db: () => PGlite) {
     async function admitted(): Promise<Admitted> {
         const uid = randomUUID();
         await db().query('INSERT INTO auth.users(id,email) VALUES($1,$2)', [uid, `coach-1900-${uid}@example.test`]);
+        const browser = { session: randomUUID(), instance: randomUUID() };
+        await db().query('INSERT INTO auth.sessions(id,user_id) VALUES($1,$2)', [browser.session, uid]);
+        browsers.set(uid, browser);
+        const opened = await as('authenticated', uid, async () => (await db().query<{ r: boolean | null }>(
+            'SELECT public.open_app_instance($1::uuid) AS r', [browser.instance])).rows[0].r);
+        expect(opened).toBe(enforced ? true : null);
         const lease = randomUUID();
         const session = await as('authenticated', uid, async () => {
             await db().query('SELECT public.set_practice_privacy_choices_v1(true,true,NULL)');
@@ -99,11 +135,12 @@ function fixtures(db: () => PGlite) {
     return { as, admitted, persist, persistSql, stored };
 }
 
-describe('#1900: coaching persistence checks product access inside its own transaction', () => {
+describe.each(MODES)('#1900: coaching persistence checks product access inside its own transaction, $mode', ({ enforced }) => {
     let db: PGlite;
-    const f = fixtures(() => db);
+    const f = fixtures(() => db, enforced);
     beforeAll(async () => {
-        db = await chain(true);
+        // The SQL witness records the OFF chain only, so its consumed list is unchanged; the ON chain executes the same bytes.
+        db = await chain(!enforced, enforced);
         // Setup guard: the candidate migration was applied exactly once (a throw here fails every case below).
         if (consumed.length !== 1) throw new Error(`candidate migration consumed ${consumed.length} times, expected once`);
     }, 120_000);

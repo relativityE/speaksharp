@@ -1,7 +1,8 @@
 import { test as base, expect, type Page, type Locator } from '@playwright/test';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { randomUUID } from 'node:crypto';
-import { readdirSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import sandboxTarget from './sandbox-target.json' with { type: 'json' };
 import localStackTarget from './sandbox-target.local.json' with { type: 'json' };
@@ -11,11 +12,13 @@ import { BILLING_JOURNEYS, FULL_MODE_JOURNEYS, selectRunnerJourneys, receipt, re
   assertFullRefund, isRefundCancellation, assertCheckoutGrantedNothing, assertDeclinedCheckoutGrantedNothing, assertNoAppAccess, assertSubscriptionsAllowed, declinedSubscriptionStatuses, assertOnePaidRetrySubscription,
   checkoutSessionFromUrl, assertCheckoutIdentity, newlyAddedCard, assertNoSecondCharge,
   type RunnerJourney, type BillingEvent, hostedFieldUnavailable, hostedEmailDecision, type HostedField,
-  HOSTED_ACTION_MS, HOSTED_READ_MS, HOSTED_LINK_OPT_IN_NOT_CLEARED, progressLine, HOSTED_SELECTORS, checkoutNotReturned, hostedFieldNotEditable, hostedSubmitUnavailable, invalidFieldToken, hostedFormNotConfirmable, fixtureCustomerFields, firstVisibleControl, cleanupFailureCode, proveStripeFixtureDeleted,
+  HOSTED_ACTION_MS, HOSTED_READ_MS, HOSTED_LINK_OPT_IN_NOT_CLEARED, progressLine, HOSTED_SELECTORS, checkoutNotReturned, hostedFieldNotEditable, hostedSubmitUnavailable, invalidFieldToken, hostedFormNotConfirmable, fixtureCustomerFields, firstVisibleControl, cleanupFailureCode, proveStripeFixtureDeleted, PORTAL_ACTION_MS, portalClickBlocker,
   observeCaptureLive, holdThenStop, APP_TOO_SHORT_STATUS, WATCH_INSTALL_SCRIPT, takeStatusScript, stopGateScript, pageScript, takeOutcome,
   type StopGateResult, privacyBuildState, PRIVACY_PROMPT, optInThroughPrompt, type PrivacyTableRead, trustedCheckoutFrame, historySeedFailure, seedProgressFailure,
   retentionActive, retentionActivationFailure, retentionRowsFailure, retentionViewFailure, RETENTION_ROW_COLUMNS, type RetentionDetailFacts } from './contract';
 import { fillHostedEmail } from './hostedEmail';
+import { ROLLBACK_REHEARSAL_JOURNEYS, assertEventId, listenAnswers, webhookSkips, assertFirstDeliveryOnly, redeliveryAnswered,
+  assertLedgerUnchanged, assertOneSubscription, assertPaymentsDisabled, switchFailure } from './rollbackRehearsal';
 import { cleanupRunOwnedAccount } from '../../live/helpers/runOwnedCleanup';
 import { withStripeTeardown, onceOnly, TEARDOWN_PROOF_TIMEOUT_MS } from './teardownBudget';
 import type { PROOF_JOURNEYS } from './journeySteps.mjs';
@@ -288,6 +291,36 @@ class SandboxJourney {
     }
   }
 
+  /**
+   * Cancel in the Stripe portal as the member does: the plan's Cancel button, then, if the portal asks, its confirmation's own
+   * Cancel button. Every click is bounded (run 47418828925 waited out the test timeout on the first one, so cleanup never ran);
+   * a blocked click is named by portalClickBlocker. Only Stripe's own subscription state counts as scheduled.
+   */
+  async portalCancel(): Promise<Obj> {
+    const scheduled = (s: Obj) => s.cancel_at_period_end === true && s.status === 'active';
+    const read = () => this.stripe(`subscriptions/${this.subscription}`);
+    const click = async (stage: 'plan' | 'confirm') => {
+      const button = this.page.getByRole('button', { name: /Cancel (plan|subscription)/i }).last();
+      try { await button.click({ timeout: PORTAL_ACTION_MS }); } catch (error) {
+        const blocker = portalClickBlocker(error);
+        this.checkpoint(`portal_cancel_${stage}_${blocker}`);
+        throw new Error(`BILLING_JOURNEY:portal_cancel_${stage}_click_${blocker}`);
+      }
+    };
+    await click('plan');
+    const deadline = Date.now() + 20_000;
+    while (Date.now() < deadline) {
+      if (scheduled(await read())) return this.poll(read, scheduled, 'portal_did_not_schedule_cancellation');
+      await sleep(1500);
+    }
+    // Not scheduled by the first click: the portal is showing its confirmation step.
+    this.checkpoint('portal_cancel_confirmation_shown');
+    await expect(this.page.getByRole('button', { name: /Cancel (plan|subscription)/i }).last()).toBeVisible()
+      .catch(() => { throw new Error('BILLING_JOURNEY:portal_cancel_confirm_unavailable'); });
+    await click('confirm');
+    return this.poll(read, scheduled, 'portal_did_not_schedule_cancellation');
+  }
+
   async account(label: RegExp): Promise<void> {
     await this.page.goto(`${this.targets.app}/account`);
     await expect(this.page.getByTestId('membership-status')).toContainText(label);
@@ -333,7 +366,7 @@ class SandboxJourney {
     const usage = await this.usage();
     requireFact(usage.trial_active === false && usage.can_start === false && usage.is_pro === false, 'expired_access_not_blocked');
     if (this.journey === 'conversion' || this.journey === 'failed_checkout' || this.journey === 'restore_access'
-      || this.journey === 'paid_account_kept') this.steps.add('trial_expired');
+      || this.journey === 'paid_account_kept' || this.journey === 'enrollment_stop') this.steps.add('trial_expired');
     if (this.journey === 'restore_access') await this.historyWalled();
 
     // Clock-backed customers keep each branch independent; unsupported sandbox capabilities fail closed.
@@ -717,6 +750,21 @@ class SandboxJourney {
       // Retry: the server reconciles the expired session and issues a new one.
       checkoutUrl = await invoke();
       requireFact(checkoutUrl && sessionOf(checkoutUrl) && sessionOf(checkoutUrl) !== declined, 'retry_checkout_refused');
+    } else if (this.journey === 'enrollment_stop') {
+      // #2051 rollback: with the Edge switch off, this expired member (no subscription yet) is refused before any Stripe call.
+      await this.paymentsSwitch('off');
+      this.steps.add('enrollment_stopped');
+      await this.refusedCheckout();
+      this.steps.add('new_checkout_refused');
+      requireFact((await customerSessions()).length === 0, 'checkout_created_while_enrollment_stopped');
+      // No paid access and no subscription of any status on the customer.
+      await this.noPaidAccess();
+      this.steps.add('no_checkout_created');
+      // On again: the same member's next request is the ordinary Checkout, so the refusal above was the switch and nothing else.
+      await this.paymentsSwitch('on');
+      checkoutUrl = await invoke();
+      requireFact(checkoutUrl && sessionOf(checkoutUrl), 'enrollment_not_reopened');
+      this.steps.add('enrollment_reopened');
     } else {
       checkoutUrl = await invoke();
     }
@@ -994,6 +1042,8 @@ class SandboxJourney {
     // Before ANY Stripe call, and independently of the app's payment gate: test keys only, the same key and
     // price the local Edge functions were served with, and a loopback stack that answers (runnerPreflight.mjs).
     if (useLocalStack) await runnerPreflight(env);
+    // #2051's rehearsal journeys need this run's listener log and Edge switch: the disposable local stack only.
+    requireFact(useLocalStack || !(ROLLBACK_REHEARSAL_JOURNEYS as readonly string[]).includes(this.journey), 'rehearsal_local_stack_only');
     await this.setup();
     if (this.journey === 'teardown_timeout') return this.stallPastTimeout();
     await this.checkout();
@@ -1095,16 +1145,18 @@ class SandboxJourney {
       requireFact(recoveryCharge.livemode === false && recoveryCharge.paid === true
         && recoveryCharge.payment_method === newCard, 'portal_recovery_not_new_card');
       await this.recovered(paid, failedInvoice);
+    } else if (this.journey === 'webhook_redelivery') {
+      await this.redelivered();
+    } else if (this.journey === 'enrollment_stop') {
+      await this.stoppedWithSubscriber();
     } else if (this.journey === 'portal_expiry') {
       await this.record();
       await this.account(/Pro · Active/);
       await this.page.getByRole('button', { name: 'Cancel membership', exact: true }).click();
-      await this.page.waitForURL(url => url.origin === 'https://billing.stripe.com');
+      await this.page.waitForURL(url => url.origin === 'https://billing.stripe.com', { timeout: 60_000 });
       await expect(this.page.getByRole('button', { name: /Cancel (plan|subscription)/i }).last()).toBeVisible();
       this.steps.add('portal_opened');
-      await this.page.getByRole('button', { name: /Cancel (plan|subscription)/i }).last().click();
-      const ending = await this.poll(() => this.stripe(`subscriptions/${this.subscription}`),
-        s => s.cancel_at_period_end === true && s.status === 'active', 'portal_did_not_schedule_cancellation');
+      const ending = await this.portalCancel();
       this.steps.add('portal_cancelled');
       await this.paidUntilPeriodEnd(ending);
     } else {
@@ -1199,6 +1251,106 @@ class SandboxJourney {
     const own = await this.member.from('sessions').select('id').eq('id', this.savedSession);
     requireFact(!own.error && Array.isArray(own.data) && own.data.length === 0, 'saved_history_readable_after_end');
     this.steps.add('history_retained');
+  }
+
+  /**
+   * #2051 rollback lever: turns the local Edge functions' PAYMENTS_ENABLED switch on or off and re-serves them
+   * (localPaymentsSwitch.sh). The workflow arms the script for enrollment_stop only; anything else is refused before it runs.
+   */
+  async paymentsSwitch(state: 'on' | 'off'): Promise<void> {
+    requireFact(useLocalStack && this.journey === 'enrollment_stop', 'payments_switch_not_allowed');
+    this.checkpoint(`payments_switch_${state}`);
+    const run = spawnSync('bash', [resolve(process.cwd(), 'tests/billing/user-journey/localPaymentsSwitch.sh'), state],
+      { stdio: 'ignore', timeout: 240_000 });
+    const failure = switchFailure(state, run.status, run.signal);
+    requireFact(failure === null, failure ?? 'payments_switch_unread');
+  }
+
+  /** The member's own Checkout request, as the app sends it, is refused `payments_disabled` (403) with no Checkout URL. */
+  async refusedCheckout(): Promise<void> {
+    const { data, error } = await this.member.functions.invoke('stripe-checkout', { body: {
+      plan: 'pro', conversionSource: 'billing_user_journey',
+    } });
+    const response = (error as { context?: unknown } | null)?.context;
+    const status = response instanceof Response ? response.status : null;
+    const body = response instanceof Response ? await response.json().catch(() => null) : data;
+    assertPaymentsDisabled(error ? status : 200, body);
+  }
+
+  /**
+   * #2051 webhook_redelivery: Stripe delivers the granting checkout.session.completed event a second time (the Stripe CLI's
+   * `events resend`, which goes through this run's own `stripe listen` and is signed by it; never a local replay). The listener
+   * shows a second 2xx answer for that id, the webhook logs its own duplicate skip, and nothing it granted changes.
+   */
+  async redelivered(): Promise<void> {
+    requireFact(useLocalStack && typeof env.RUNNER_TEMP === 'string' && env.RUNNER_TEMP, 'redelivery_local_stack_only');
+    requireFact(this.eventIds.size === 1, 'redelivery_event_unbound');
+    const [event] = [...this.eventIds];
+    assertEventId(event);
+    const read = (name: string): string | null => { try { return readFileSync(resolve(env.RUNNER_TEMP!, name), 'utf8'); } catch { return null; } };
+    const ledger = async () => {
+      const { data, error } = await this.admin.from('processed_webhook_events').select('event_id,event_type,processed_at').eq('event_id', event);
+      requireFact(!error, 'event_ledger_read_failed');
+      return data;
+    };
+    const before = await ledger();
+    assertFirstDeliveryOnly(listenAnswers(read('stripe-listen.log'), event), webhookSkips(read('functions.log'), event));
+    const owner = await this.profile();
+    // Stripe's own resend of the same event id. The CLI reads the test key from its environment only.
+    const resend = spawnSync('stripe', ['events', 'resend', event], { stdio: 'ignore', timeout: 60_000,
+      env: { PATH: env.PATH ?? '', HOME: env.HOME ?? '', STRIPE_API_KEY: env.BILLING_SANDBOX_STRIPE_KEY ?? '' } });
+    requireFact(resend.status === 0, `redelivery_resend_${resend.status === null ? 'signal' : `exit_${resend.status}`}`);
+    this.steps.add('redelivery_sent');
+    await this.poll(async () => redeliveryAnswered(listenAnswers(read('stripe-listen.log'), event)), Boolean, 'redelivery_not_answered');
+    this.steps.add('redelivery_answered');
+    await this.poll(async () => webhookSkips(read('functions.log'), event) === 1, Boolean, 'redelivery_not_skipped');
+    this.steps.add('redelivery_skipped');
+    assertLedgerUnchanged(before, await ledger(), event);
+    this.steps.add('ledger_unchanged');
+    assertOneSubscription(await this.stripe(`subscriptions?${new URLSearchParams({ customer: this.customer, status: 'all', limit: '10' })}`),
+      this.subscription);
+    this.steps.add('single_subscription');
+    const invoice = await this.stripe(`invoices/${encodeURIComponent(this.firstInvoice)}`);
+    assertSingleCharge(await this.stripe(`charges?${new URLSearchParams({ customer: this.customer, limit: '10' })}`),
+      { customer: this.customer, invoiceCharge: firstInvoiceCharge(invoice, { firstInvoice: this.firstInvoice, customer: this.customer,
+        subscription: this.subscription }) });
+    this.steps.add('single_charge');
+    await this.entitlement(true);
+    const after = await this.profile();
+    requireFact(after.stripe_subscription_id === owner.stripe_subscription_id && after.subscription_status === owner.subscription_status
+      && after.stripe_customer_id === owner.stripe_customer_id, 'entitlement_changed_by_redelivery');
+    this.steps.add('entitlement_unchanged');
+  }
+
+  /**
+   * #2051 enrollment_stop after paying: the switch goes off again. New enrollment is still refused, while the paying subscriber keeps
+   * Pro, opens Manage billing, and a renewal on the test clock is delivered and applied by the webhook.
+   */
+  async stoppedWithSubscriber(): Promise<void> {
+    await this.paymentsSwitch('off');
+    await this.refusedCheckout();
+    this.steps.add('stopped_with_subscriber');
+    await this.entitlement(true);
+    await this.account(/Pro · Active/);
+    this.steps.add('subscriber_access_kept');
+    const manage = this.page.getByRole('button', { name: 'Manage billing', exact: true });
+    await expect(manage).toBeVisible({ timeout: 30_000 }).catch(() => { throw new Error('BILLING_JOURNEY:manage_billing_unavailable'); });
+    await manage.click();
+    await this.page.waitForURL(url => url.origin === 'https://billing.stripe.com', { timeout: 60_000 })
+      .catch(() => { throw new Error('BILLING_JOURNEY:portal_not_opened_while_stopped'); });
+    this.steps.add('portal_still_opens');
+    let sub = await this.stripe(`subscriptions/${this.subscription}`);
+    const firstInvoice = id(sub.latest_invoice);
+    await this.advance(sub.current_period_end + 3600);
+    sub = await this.poll(() => this.stripe(`subscriptions/${this.subscription}`),
+      s => id(s.latest_invoice) !== firstInvoice && s.status === 'active', 'renewal_not_created');
+    // While enrollment is stopped: the renewal is paid at Stripe and its webhook still applies.
+    const renewedWhileStopped = await this.poll(() => this.stripe(`invoices/${id(sub.latest_invoice)}`), i => i.status === 'paid', 'renewal_not_paid');
+    assertInvoice(renewedWhileStopped, this.customer, this.subscription, 'subscription_cycle');
+    this.steps.add('renewal_paid');
+    await this.delivery('invoice.payment_succeeded', renewedWhileStopped.id);
+    await this.entitlement(true);
+    this.steps.add('renewal_delivery');
   }
 
   /** One teardown for this run, shared by the test body's `finally` and the stripeTeardown fixture: never deletes twice. */

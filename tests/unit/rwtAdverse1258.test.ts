@@ -10,6 +10,7 @@ import { describe, expect, it } from 'vitest';
 import {
     ADVERSE_SUITE, MIC_BLOCKED_COPY, MODEL_FAILED_STATES, NO_TAKE_SAVED_ROW, downloadFailureVerdict, micDeniedVerdict, recoveredTakeVerdict,
 } from '../live/helpers/rwtAdverse';
+import { MIC_RECOVERY_SAVED_ROW } from '../live/helpers/rwtMicRecovery';
 import type { TabState } from '../live/helpers/rwtAbandonTakeover';
 import {
     ADVERSE_DOWNLOAD_FAILS_SUITE, ADVERSE_MIC_DENIED_SUITE, ADVERSE_OFFLINE_SUITE, requiredAutomatedRows, requiredHumanObservations,
@@ -30,6 +31,18 @@ describe('micDeniedVerdict — a blocked microphone is stated, and nothing recor
         expect(micDeniedVerdict({ deniedAtAcquisition: true, blockedCopyShown: false, tab: idle }).status).toBe('FAIL');
         expect(micDeniedVerdict({ deniedAtAcquisition: true, blockedCopyShown: true, tab: { ...idle, recorderVisible: true } }).status).toBe('FAIL');
         expect(micDeniedVerdict({ deniedAtAcquisition: true, blockedCopyShown: true, tab: { ...idle, liveTracks: 1 } }).status).toBe('FAIL');
+    });
+    it('J7.a (2026-12-05): a refusal is the blocked SITE SETTING only when that setting reads denied', () => {
+        const ok = { deniedAtAcquisition: true, blockedCopyShown: true, tab: idle };
+        expect(micDeniedVerdict({ ...ok, siteSetting: 'denied' }).status).toBe('PASS');
+        // NEGATIVE: a launch flag can refuse every acquisition whatever the site says; the refusal is then not the block.
+        for (const siteSetting of ['prompt', 'granted', null]) {
+            const v = micDeniedVerdict({ ...ok, siteSetting });
+            expect(v.status).toBe('HOLD');
+            expect(v.detail).toMatch(/did not read blocked/);
+        }
+        // Checked first: an unattributed refusal is never FAIL on the copy either.
+        expect(micDeniedVerdict({ ...ok, blockedCopyShown: false, siteSetting: 'prompt' }).status).toBe('HOLD');
     });
 });
 
@@ -63,7 +76,7 @@ describe('recoveredTakeVerdict — removing the cause recovers by the person\'s 
 
 describe('guards — the spec, the acceptance map and the product stay in step', () => {
     // #1593 cases 9–11: the journey lives in helpers/rwtAdverseJourney.ts and the variants in two spec files (mic denied needs
-    // its own file-level `=deny` launch options). Every assertion below reads their union, so none is relaxed.
+    // its own file-level browser and launch options). Every assertion below reads their union, so none is relaxed.
     const spec = ['tests/live/rwt-adverse-mic-model.live.spec.ts', 'tests/live/rwt-adverse-mic-denied.live.spec.ts',
         'tests/live/helpers/rwtAdverseJourney.ts'].map(src).join('\n');
     const written = `${spec}\n${src('tests/live/helpers/rwtDisposableAccount.ts')}`;
@@ -85,7 +98,9 @@ describe('guards — the spec, the acceptance map and the product stay in step',
             expect(inv.required).toContain('run-owned cleanup');
             for (const step of inv.product) {
                 // J7.a: the no-take row is written through its shared constant (rwtAdverse.ts), so the acceptance and the journey share one name.
-                const viaConstant = step === NO_TAKE_SAVED_ROW && spec.includes('receipt.row(NO_TAKE_SAVED_ROW,');
+                // J7.a same-page recovery: the saved-take row is written through its constant too (rwtMicRecovery.ts).
+                const viaConstant = (step === NO_TAKE_SAVED_ROW && spec.includes('receipt.row(NO_TAKE_SAVED_ROW,'))
+                    || (step === MIC_RECOVERY_SAVED_ROW && spec.includes('receipt.row(MIC_RECOVERY_SAVED_ROW,'));
                 expect({ suite, step, written: written.includes(`'${step}'`) || viaConstant || step === 'coaching request budget' }).toEqual({ suite, step, written: true });
             }
         }
@@ -99,19 +114,36 @@ describe('guards — the spec, the acceptance map and the product stay in step',
         expect(spec).toContain('setOffline: (offline) => context.setOffline(offline).then(() => true, () => false),');
         expect(spec).toContain("if (variant === 'download-fails') await context.unroute(MODEL_ASSETS);");
         expect(spec).toContain('else await context.setOffline(false);');
-        // #1593 (live case 12 + local probe): the denial is a real NotAllowedError (`=deny`). J7.a (PO and Sam, 2026-11-19):
-        // nothing ever allows the microphone, in this browser or another one.
-        expect(spec).toContain("a === '--use-fake-ui-for-media-stream' ? '--use-fake-ui-for-media-stream=deny' : a");
+        // J7.a (2026-12-05 probes): the denial and the allow both come from the SITE SETTING, on full Chromium with every
+        // fake-UI flag removed (`=deny` refused even an allowed microphone; the plain flag granted a blocked one).
+        expect(spec).toContain(".filter((a) => !a.startsWith('--use-fake-ui-for-media-stream'))");
+        expect(spec).not.toContain("'--use-fake-ui-for-media-stream=deny'");
         const journey = src('tests/live/helpers/rwtAdverseJourney.ts');
         const deniedFrom = journey.indexOf("if (variant === 'mic-denied') {");
         const deniedBranch = journey.slice(deniedFrom, journey.indexOf('receipt.meta.samePageRecoveryReason', deniedFrom));
         expect(deniedFrom).toBeGreaterThan(0);
+        // No second browser, page or sign-in, and no Playwright grant: the same page, through the site setting only.
         for (const text of [src('tests/live/rwt-adverse-mic-denied.live.spec.ts'), deniedBranch]) {
-            expect(text).not.toMatch(/chromium\.launch|grantPermissions\(|permissions: \['microphone'\]|signInOn\(|allowedPage/);
+            expect(text).not.toMatch(/chromium\.launch|grantPermissions\(|permissions: \['microphone'\]|signInOn\(|allowedPage|newPage\(|\.reload\(/);
         }
-        // The only site-permission call blocks the microphone, and nothing in the journey can set it to allowed.
-        expect(journey).toContain("permission: { name: 'microphone' }, setting: 'denied',");
-        expect(journey).not.toMatch(/setting: 'granted'|'granted' \| 'denied'|'denied' \| 'granted'/);
+        // The site-permission session sets only the W3C `microphone` descriptor. Blocking cannot allow; the one allow is a
+        // separate helper called exactly once, in the mic-denied branch, after both denial rows and the recording forbid end.
+        expect(journey).toContain("permission: { name: 'microphone' }, setting, origin, browserContextId: targetInfo.browserContextId,");
+        const fn = (name: string) => journey.slice(journey.indexOf(`async function ${name}(`), journey.indexOf('\n}\n', journey.indexOf(`async function ${name}(`)));
+        expect(fn('blockSiteMicrophone')).toContain("return site ? site.set('denied') : 'no-session';");
+        expect(fn('blockSiteMicrophone')).not.toContain("'granted'");
+        expect(fn('allowSiteMicrophone')).toContain("return site ? site.set('granted') : 'no-session';");
+        // Sam (2026-12-05): a browser/permission setup error never throws into the journey; it is captured and the unapplied
+        // setting then reads as HOLD (denial row: siteSetting; recovery: G2), never a product FAIL.
+        const open = fn('openSitePermissionSession');
+        expect(open).toMatch(/try \{[\s\S]*\} catch \(e\) \{\n\s*return \{ session: null, error: setupErrorName\(e\) \};/);
+        expect(open).toContain('.then(() => null, (e: unknown) => setupErrorName(e))');
+        expect(journey.match(/site\.set\('granted'\)/g)).toHaveLength(1);
+        expect(journey.match(/await allowSiteMicrophone\(/g)).toHaveLength(1);
+        const allow = deniedBranch.indexOf('const allowError = await allowSiteMicrophone(site);');
+        expect(allow).toBeGreaterThan(deniedBranch.indexOf('receipt.row(NO_TAKE_SAVED_ROW,'));
+        expect(allow).toBeGreaterThan(deniedBranch.indexOf("receipt.row('blocked microphone is stated truthfully',"));
+        expect(allow).toBeGreaterThan(deniedBranch.indexOf('watch.setForbidRecording(false);'));
         expect(spec).not.toMatch(/route\.fulfill|addInitScript/);
     });
 });
