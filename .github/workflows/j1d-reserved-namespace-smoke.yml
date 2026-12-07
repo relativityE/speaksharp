@@ -53,6 +53,9 @@ jobs:
 
       - name: Run the J1.d smoke against the disposable stack
         id: smoke
+        env:
+          # Opt in only where the disposable loopback stack was started above.
+          J1E_LOOPBACK_CROSSED_TAKE: '1'
         run: |
           set -euo pipefail
           export J1D_SMOKE_STATE="$RUNNER_TEMP/j1d-state"

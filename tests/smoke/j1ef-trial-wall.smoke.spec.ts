@@ -14,9 +14,9 @@
  * No production expiry edit, no daily canary, no live deletion. Disposable smoke evidence, not a production J1.e/J1.f pass.
  */
 import { createHash, randomBytes } from 'node:crypto';
-import { writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { expect, test, type Browser, type BrowserContext, type Page } from '@playwright/test';
+import { readdirSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { chromium, expect, test, type Browser, type BrowserContext, type Page } from '@playwright/test';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { cleanupRunOwnedAccount } from '../live/helpers/runOwnedCleanup';
 import { loopbackTargets, receiptLeaks, smokeIdentity, type MailSummary, type SmokeVerdict } from './j1dSmokeChecks';
@@ -25,6 +25,9 @@ import {
 } from './j1efTrialChecks';
 import { openFromHomepage, sessionUid, signInThroughForm } from './smokePage';
 import { waitForAppVisibleReady } from '../e2e/helpers';
+import { expectBenchmarkRecordingStarted, preparePrivateModelIfPrompted, selectBenchmarkMode, startBenchmarkRecording, stopBenchmarkRecording } from '../live/helpers/benchmark-utils';
+import { openProductsItem } from '../live/helpers/productsMenu';
+import { captureConsentGate, settleFixedConsentOnPractice, type ChoiceClient } from '../live/helpers/rwtPracticeConsent';
 
 const APP = process.env.J1D_SMOKE_APP_URL ?? '';
 const API = process.env.J1D_SMOKE_API_URL ?? '';
@@ -285,4 +288,107 @@ test('J1.f: an already-expired account reaches deletion from the wall, and delet
     expect(completed.map((r) => [r.name, r.status, r.reason])).toEqual(completed.map((r) => [r.name, 'PASS', r.reason]));
     expect(completed).toHaveLength(4);
     expect(rows.slice(4).map((r) => [r.status, r.reason])).toEqual([['HOLD', 'readiness_wiring_and_hosted_binding_required']]);
+});
+
+// Opt-in browser draft, strictly loopback. It does not replace the idle-page smoke or qualify a production run.
+if (process.env.J1E_LOOPBACK_CROSSED_TAKE === '1') test.describe('J1.e crossed-take browser proof', () => {
+    test('the admitted take saves once past expiry; fresh sign-in shows the trial wall', async () => {
+        test.setTimeout(600_000);
+        const admin = guards();
+        const { rows, step } = journey('J1.e crossed take');
+        let browser: Browser | null = null;
+        let account: Account | null = null;
+        let open: Ctx | null = null;
+        let fresh: Ctx | null = null;
+        let deadline = 0;
+        let recordingAt = 0;
+        let stopAt = 0;
+        let cleanup = 'not_created';
+        try {
+            await step('fresh disposable account, UI signup trial, and no existing takes', async () => {
+                const owner = await disposableAccount(admin, 'crossed-take');
+                account = owner;
+                const trial = provisionedTrialVerdict(await readProfile(admin, owner.uid), Date.now());
+                if (trial.status !== 'PASS') return trial;
+                const before = await admin.from('sessions').select('id', { count: 'exact', head: true }).eq('user_id', owner.uid);
+                return !before.error && before.count === 0
+                    ? { status: 'PASS', reason: 'fresh_owner_with_empty_take_history' } : { status: 'HOLD', reason: 'baseline_not_empty_or_unread' };
+            });
+            await step('real form sign-in, consent, and Private recording before expiry', async () => {
+                const owner = account!;
+                browser = await chromium.launch({ args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream',
+                    '--use-file-for-fake-audio-capture=' + resolve('tests/fixtures/rwt/open_mic_tts.wav')] });
+                open = await freshPage(browser);
+                const page = open.page;
+                await signInFromHomepage(page, owner.email, owner.password);
+                await expect.poll(() => sessionUid(page), { timeout: 30_000 }).toBe(owner.uid);
+                await page.goto(APP + '/practice');
+                const choice = {
+                    page, client: admin as unknown as ChoiceClient, ownerId: owner.uid, mode: 'save_on' as const,
+                    migrationFiles: readdirSync(resolve('backend/supabase/migrations')),
+                    record: () => {},
+                };
+                const consent = await settleFixedConsentOnPractice(choice);
+                const gate = captureConsentGate({ ...choice, consent });
+                await openProductsItem(page, 'open-mic');
+                await selectBenchmarkMode(page, 'private');
+                const opts = { beforeClick: () => gate.confirm() };
+                const setup = await preparePrivateModelIfPrompted(page, 150_000, opts);
+                if (!setup.recordingAlreadyStarted) await startBenchmarkRecording(page, 'j1e-crossed-take', 90_000, opts);
+                await expectBenchmarkRecordingStarted(page, 'j1e-crossed-take');
+                gate.recordPass();
+                recordingAt = Date.now();
+                return { status: 'PASS', reason: 'private_capture_observed_before_seed' };
+            }, 250_000);
+            await step('loopback seed only: expiry falls inside the observed recording', async () => {
+                deadline = Date.now() + 20_000;
+                const owner = account!;
+                if (!(recordingAt > 0 && recordingAt < deadline && await seedTrialExpiry(admin, owner.uid, new Date(deadline))))
+                    return { status: 'HOLD', reason: 'deadline_seed_refused' };
+                const readback = await readProfile(admin, owner.uid);
+                if (Date.parse(String(readback?.trial_expires_at)) !== deadline)
+                    return { status: 'HOLD', reason: 'deadline_not_read_back' };
+                await open!.page.waitForTimeout(Math.max(0, deadline - Date.now()) + 2_000);
+                await expectBenchmarkRecordingStarted(open!.page, 'j1e-after-expiry');
+                return { status: 'PASS', reason: 'recording_observed_on_both_sides_of_expiry' };
+            }, 65_000);
+            await step('Stop persists this exact take once after expiry', async () => {
+                const page = open!.page;
+                await stopBenchmarkRecording(page, 'j1e-crossed-take', 60_000, () => { stopAt = Date.now(); });
+                await expect.poll(async () => await page.locator('html').getAttribute('data-session-persisted'), { timeout: 60_000 }).toBe('true');
+                const savedId = await page.locator('html').getAttribute('data-session-persisted-id');
+                const owner = account!;
+                const { data, error } = await admin.from('sessions').select('id,user_id,status,duration,transcript_state').eq('user_id', owner.uid);
+                if (error || !data || !savedId) return { status: 'HOLD', reason: 'saved_identity_unread' };
+                const [row] = data;
+                return recordingAt < deadline && stopAt > deadline && data.length === 1 && row?.id === savedId
+                    && row.user_id === owner.uid && row.status === 'completed' && Number(row.duration) > 5 && row.transcript_state === 'available'
+                    ? { status: 'PASS', reason: 'exact_completed_take_saved_once_after_expiry' } : { status: 'FAIL', reason: 'crossed_take_save_not_proven' };
+            }, 135_000);
+            await step('fresh sign-in meets the trial wall', async () => {
+                const owner = account!;
+                await open!.context.close();
+                open = null;
+                fresh = await freshPage(browser!);
+                await signInFromHomepage(fresh.page, owner.email, owner.password);
+                const signedIn = await expect.poll(() => sessionUid(fresh!.page), { timeout: 30_000 }).toBe(owner.uid).then(() => true, () => false);
+                await fresh.page.goto(APP + '/practice');
+                const wallShown = await fresh.page.getByTestId(WALL).waitFor({ state: 'visible', timeout: 30_000 }).then(() => true, () => false);
+                return freshSignInWallVerdict({ signedIn, wallShown, productShown: await visible(fresh.page, 'practice-root') || await visible(fresh.page, SESSION) });
+            }, 90_000);
+        } finally {
+            const [o, f, a] = [open as Ctx | null, fresh as Ctx | null, account as Account | null];
+            await o?.context.close().catch(() => undefined);
+            await f?.context.close().catch(() => undefined);
+            await (browser as Browser | null)?.close().catch(() => undefined);
+            cleanup = await cleanUp(admin, a?.uid ?? '', a?.email ?? '');
+            writeReceipt(join(dirname(RECEIPT), 'j1e-crossed-take-receipt.json'), {
+                kind: 'j1e-crossed-take-smoke', disposable: true, productionAcceptance: false, commit: process.env.J1D_SMOKE_COMMIT ?? 'unknown',
+                run: RUN, assertions: rows, cleanup, observedStartBeforeExpiry: recordingAt > 0 && recordingAt < deadline,
+                observedStopAfterExpiry: stopAt > deadline && deadline > 0,
+            }, [a?.uid ?? '', a?.password ?? '', a?.email ?? '', SERVICE_ROLE, ANON]);
+        }
+        expect(cleanup, 'the used account is gone').toBe('deleted_and_read_back');
+        expect(rows.map(({ status }) => status)).toEqual(['PASS', 'PASS', 'PASS', 'PASS', 'PASS']);
+    });
 });
