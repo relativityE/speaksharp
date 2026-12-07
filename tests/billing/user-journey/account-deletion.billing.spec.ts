@@ -74,25 +74,19 @@ async function linkFromMailbox(address: string): Promise<string | null> {
 
 const statusTexts = (page: Page) => page.getByRole('status').allInnerTexts().catch(() => [] as string[]);
 
-/** Diagnosis reads that FAIL CLOSED: a failed read is null, never an empty (passing) reading. */
-const strictStatusTexts = (page: Page) => page.getByRole('status').allInnerTexts().then((t) => t, () => null);
-const deletionPageMounted = (page: Page) => page.getByTestId('account-deletion-page').count().then((n) => n > 0, () => null);
-async function headingText(page: Page): Promise<string | null | undefined> {
-    const n = await page.locator('h1').count().catch(() => -1);
-    if (n < 0) return undefined;
-    if (n === 0) return null;
-    return page.locator('h1').first().innerText({ timeout: 2_000 }).then((t) => t, () => undefined);
-}
 /**
- * One document-bound reading in a single page evaluation: the url, whether the deletion page is mounted and the status texts
- * all come from the same document. A navigation during the read destroys the context, so the read fails (null) instead of
- * mixing two pages. Only labels derived from it ever leave this process.
+ * One document-bound reading in a single page evaluation: the url, whether the deletion page is mounted, the status texts,
+ * the first h1 and the button names all come from the same document. A navigation during the read destroys the context, so
+ * the read FAILS CLOSED (null) instead of mixing two pages or passing as an empty reading. Only labels derived from it ever
+ * leave this process.
  */
 const documentSnapshot = (page: Page): Promise<PageSnapshot> => Promise.race([
     page.evaluate(() => ({
         url: location.href,
         mounted: document.querySelector('[data-testid="account-deletion-page"]') !== null,
         statusTexts: [...document.querySelectorAll('[role="status"]')].map((e) => (e as HTMLElement).innerText),
+        heading: (document.querySelector('h1') as HTMLElement | null)?.innerText ?? null,
+        buttons: [...document.querySelectorAll('button, [role="button"]')].map((e) => (e as HTMLElement).innerText),
     })).then((s) => s, () => null),
     // A read that does not answer is not a reading: the serialized queue never waits on it for long.
     new Promise<null>((resolve) => { setTimeout(() => resolve(null), 5_000); }),
@@ -106,9 +100,9 @@ const documentSnapshot = (page: Page): Promise<PageSnapshot> => Promise.race([
 async function captureFinalPage(page: Page, leg: DeletionLeg, account: { email: string; password: string; uid: string },
     sampler: StateSampler): Promise<void> {
     const tag = leg === 'J1.f' ? 'j1f' : 'j7d';
-    await sampler.sample();
-    const evidence = finalPageEvidence(leg, { url: page.url(), heading: await headingText(page), statusTexts: await strictStatusTexts(page),
-        mounted: await deletionPageMounted(page), buttons: await page.getByRole('button').allInnerTexts().then((t) => t, () => null) }, sampler.trail);
+    // ONE reading of ONE document for the whole final record; it is also the trail's last row.
+    const reading = await sampler.sample();
+    const evidence = finalPageEvidence(leg, reading, sampler.trail);
     const text = JSON.stringify(evidence, null, 2);
     const clean = receiptLeaks(text, [account.email, account.password, account.uid, SERVICE, ANON]).length === 0;
     mkdirSync(OUT, { recursive: true });
@@ -287,7 +281,7 @@ async function runLeg(leg: DeletionLeg, browser: import('@playwright/test').Brow
         await page.goto(link);
         await page.waitForURL((u) => u.pathname === '/account/delete', { timeout: 30_000 });
         // Sample the page once a second while the deletion completes (fixed labels; recordState keeps changes only).
-        const ticker = setInterval(() => { void sampler.sample(); }, 1_000);
+        const ticker = setInterval(() => { sampler.tick(); }, 1_000);
         try { facts.terminal = await confirmAndComplete(page, account.uid); } finally { clearInterval(ticker); }
     } finally {
         // Before the context closes, whatever step the leg ended on: diagnosis only, never part of the score.

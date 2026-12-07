@@ -248,7 +248,8 @@ export interface PageState { atMs: number; route: RouteLabel; mounted: boolean |
 export interface FinalPageEvidence {
     kind: 'account-deletion-final-page';
     leg: DeletionLeg;
-    route: RouteLabel;
+    /** null: the one document read failed or spanned a navigation, so nothing about the final page was read. */
+    route: RouteLabel | null;
     heading: 'delete_account' | 'other' | 'absent' | null;
     statuses: StatusState[] | null;
     deletionPageMounted: boolean | null;
@@ -269,42 +270,66 @@ export function recordState(trail: PageState[], next: PageState): void {
     trail.push(next);
     if (trail.length > FINAL_LIST_MAX) trail.splice(0, trail.length - FINAL_LIST_MAX);
 }
-export function finalPageEvidence(leg: DeletionLeg, raw: { url: string; heading: string | null | undefined; statusTexts: readonly string[] | null;
-    mounted: boolean | null; buttons: readonly string[] | null }, trail: readonly PageState[]): FinalPageEvidence {
+/**
+ * One document-bound reading, taken in a single page evaluation: url, mount, status texts, the first h1 (null when there is
+ * none) and the button names all come from the same document. null when the read failed or the page changed under it.
+ */
+export type PageSnapshot = { url: string; mounted: boolean; statusTexts: string[]; heading: string | null; buttons: string[] } | null;
+
+/**
+ * The final record, built from ONE reading (Sam on #2095 785ae878): every field describes the same document. A failed or
+ * stale reading leaves every field null; it is never filled from a second, separate read.
+ */
+export function finalPageEvidence(leg: DeletionLeg, reading: PageSnapshot, trail: readonly PageState[]): FinalPageEvidence {
+    const base = { kind: 'account-deletion-final-page' as const, leg, trail: trail.slice(-FINAL_LIST_MAX) };
+    if (reading === null) return { ...base, route: null, heading: null, statuses: null, deletionPageMounted: null, buttons: null };
     return {
-        kind: 'account-deletion-final-page', leg, route: routeLabel(raw.url),
-        heading: raw.heading === undefined ? null : raw.heading === null ? 'absent' : raw.heading.replace(/\s+/g, ' ').trim() === 'Delete account' ? 'delete_account' : 'other',
-        statuses: states(raw.statusTexts), deletionPageMounted: raw.mounted, buttons: raw.buttons === null ? null : buttonState(raw.buttons),
-        trail: trail.slice(-FINAL_LIST_MAX),
+        ...base, route: routeLabel(reading.url),
+        heading: reading.heading === null ? 'absent' : reading.heading.replace(/\s+/g, ' ').trim() === 'Delete account' ? 'delete_account' : 'other',
+        statuses: states(reading.statusTexts), deletionPageMounted: reading.mounted, buttons: buttonState(reading.buttons),
     };
 }
 
-/** One document-bound reading: url, mount and status texts taken together, or null when the read failed or the page changed. */
-export type PageSnapshot = { url: string; mounted: boolean; statusTexts: string[] } | null;
 /**
- * The state trail, serialized (Sam on #2095 a76af8f0): every row comes from ONE snapshot of ONE document, rows are appended in
- * the order they were taken, and a sample in flight when the main frame navigates is discarded rather than pairing the new
- * page's statuses with the old route (or landing after a newer row).
+ * The state trail, serialized (Sam on #2095 a76af8f0, 785ae878): every row comes from ONE snapshot of ONE document and rows are
+ * appended in the order they were taken. A sample belongs to the page that was current when it was SCHEDULED: once the main
+ * frame navigates, a sample already in flight is discarded and a sample still queued is skipped before it reads, so neither
+ * can pair the new page with the old route nor land before the navigation row.
  */
 export class StateSampler {
     readonly trail: PageState[] = [];
     private generation = 0;
+    private outstanding = 0;
     private chain: Promise<void> = Promise.resolve();
     constructor(private readonly snapshot: () => Promise<PageSnapshot>, private readonly now: () => number) {}
-    /** A main-frame navigation: later in-flight samples are void; the route row joins the queue in order. */
+    /** A main-frame navigation: samples scheduled before it are void; the route row joins the queue in order. */
     navigated(url: string): void {
         this.generation += 1;
         const atMs = this.now();
         this.chain = this.chain.then(() => recordState(this.trail, pageState(atMs, { url, mounted: null, statusTexts: null })));
     }
-    sample(): Promise<void> {
-        this.chain = this.chain.then(async () => {
-            const generation = this.generation;
-            const snap = await this.snapshot().catch(() => null);
-            if (snap === null || generation !== this.generation) return;
-            recordState(this.trail, pageState(this.now(), snap));
+    /** Queues one read and resolves to the reading it recorded, or null when the read failed or a navigation voided it. */
+    sample(): Promise<PageSnapshot> {
+        const generation = this.generation;
+        this.outstanding += 1;
+        const result = this.chain.then(async (): Promise<PageSnapshot> => {
+            try {
+                if (generation !== this.generation) return null;
+                const snap = await this.snapshot().catch(() => null);
+                if (snap === null || generation !== this.generation) return null;
+                recordState(this.trail, pageState(this.now(), snap));
+                return snap;
+            } finally {
+                this.outstanding -= 1;
+            }
         });
-        return this.chain;
+        this.chain = result.then(() => undefined);
+        return result;
+    }
+    /** The interval tick: coalesced while any read is queued or in flight, so a slow or failing page never builds a backlog. */
+    tick(): void {
+        if (this.outstanding > 0) return;
+        void this.sample();
     }
     settled(): Promise<void> { return this.chain; }
 }

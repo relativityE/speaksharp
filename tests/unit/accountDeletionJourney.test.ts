@@ -274,11 +274,17 @@ describe('final-page evidence: fixed labels only, failed reads stay null (Sam on
     it('keeps known buttons by exact name and only counts the rest', () => {
         expect(buttonState(['Check deletion status', ' Sign  In ', `Email ${SECRET}`, 'Check deletion status', ''])).toEqual({ known: ['Check deletion status', 'Sign In'], other: 1 });
     });
-    it('records a failed read as null, never as an empty passing reading', () => {
-        const e = finalPageEvidence('J7.d', { url: `${APP}/account/delete`, heading: undefined, statusTexts: null, mounted: null, buttons: null }, []);
-        expect(e).toEqual({ kind: 'account-deletion-final-page', leg: 'J7.d', route: 'account_delete', heading: null, statuses: null,
+    it('records a failed or stale reading as null in EVERY field, never as an empty passing reading or a second read', () => {
+        const e = finalPageEvidence('J7.d', null, []);
+        expect(e).toEqual({ kind: 'account-deletion-final-page', leg: 'J7.d', route: null, heading: null, statuses: null,
             deletionPageMounted: null, buttons: null, trail: [] });
         expect(finalPageEvidence('J7.d', { url: `${APP}/`, heading: null, statusTexts: [], mounted: false, buttons: [] }, []).heading).toBe('absent');
+    });
+    it('builds every field from the one reading it is given', () => {
+        const e = finalPageEvidence('J7.d', { url: `${APP}/account/delete`, heading: 'Delete account', statusTexts: ['Your account has been deleted.'],
+            mounted: true, buttons: ['Check deletion status'] }, []);
+        expect(e).toMatchObject({ route: 'account_delete', heading: 'delete_account', statuses: ['deleted'], deletionPageMounted: true,
+            buttons: { known: ['Check deletion status'], other: 0 } });
     });
     it('carries no page text, address, id or token, whatever the page showed', () => {
         const trail: PageState[] = [];
@@ -307,6 +313,52 @@ describe('StateSampler: one document per row, rows in order, no mixed row across
     const deferred = () => { let resolve!: (v: PageSnapshot) => void; const promise = new Promise<PageSnapshot>((r) => { resolve = r; }); return { promise, resolve }; };
     const DELETE = `${APP}/account/delete`;
     const SIGNIN = `${APP}/auth/signin`;
+    const snap = (url: string, statusTexts: string[]): PageSnapshot => ({ url, mounted: url === DELETE, statusTexts, heading: null, buttons: [] });
+    it('control (Sam on #2095 785ae878): one sample in flight, one queued, then a navigation: neither lands, the navigation row is last', async () => {
+        let t = 0;
+        const reads = [deferred(), deferred()];
+        let calls = 0;
+        const sampler = new StateSampler(() => reads[calls++].promise, () => (t += 100));
+        const inFlight = sampler.sample();
+        const queued = sampler.sample();
+        await Promise.resolve();
+        sampler.navigated(SIGNIN);
+        // Both readers, if they ever read, would see the NEW page with the old page's timing.
+        reads[1].resolve(snap(SIGNIN, ['Your account has been deleted.']));
+        reads[0].resolve(snap(DELETE, ['Your account has been deleted.']));
+        expect(await inFlight).toBeNull();
+        expect(await queued).toBeNull();
+        await sampler.settled();
+        expect(calls).toBe(1); // the queued sample is skipped BEFORE it reads
+        expect(sampler.trail.map((r) => [r.route, r.statuses])).toEqual([['auth_signin', null]]);
+    });
+    it('a sample scheduled AFTER the navigation reads the new page and lands after the navigation row', async () => {
+        let t = 0;
+        const sampler = new StateSampler(async () => snap(SIGNIN, ['Signed out']), () => (t += 100));
+        sampler.navigated(SIGNIN);
+        expect(await sampler.sample()).not.toBeNull();
+        expect(sampler.trail.map((r) => [r.route, r.statuses === null ? null : r.statuses.length])).toEqual([['auth_signin', null], ['auth_signin', 1]]);
+        expect(sampler.trail[0].atMs).toBeLessThan(sampler.trail[1].atMs);
+    });
+    it('coalesces interval ticks while a read is outstanding, so a hung page builds no backlog to wait on', async () => {
+        const read = deferred();
+        let calls = 0;
+        const sampler = new StateSampler(() => { calls += 1; return read.promise; }, () => 1);
+        sampler.tick();
+        for (let i = 0; i < 10; i++) sampler.tick();
+        read.resolve(snap(DELETE, []));
+        await sampler.settled();
+        expect(calls).toBe(1);
+        sampler.tick(); // nothing outstanding any more: a new read is taken
+        await sampler.settled();
+        expect(calls).toBe(2);
+    });
+    it('the final sample returns the very reading it recorded as the trail\'s last row', async () => {
+        const reading = snap(DELETE, ['Your account has been deleted.']);
+        const sampler = new StateSampler(async () => reading, () => 7);
+        expect(await sampler.sample()).toBe(reading);
+        expect(sampler.trail[sampler.trail.length - 1]).toEqual({ atMs: 7, route: 'account_delete', mounted: true, statuses: ['deleted'] });
+    });
     it('discards a sample in flight when the main frame navigates, so the new page\'s status never lands on the old route', async () => {
         let t = 0;
         const read = deferred();
@@ -314,7 +366,7 @@ describe('StateSampler: one document per row, rows in order, no mixed row across
         const inFlight = sampler.sample();
         await Promise.resolve();
         sampler.navigated(SIGNIN); // sign-out redirect happens while the read is outstanding
-        read.resolve({ url: DELETE, mounted: true, statusTexts: ['Your account has been deleted.'] }); // a mixed reading
+        read.resolve(snap(DELETE, ['Your account has been deleted.'])); // a mixed reading
         await inFlight; await sampler.settled();
         expect(sampler.trail.map((r) => [r.route, r.statuses])).toEqual([['auth_signin', null]]);
     });
@@ -326,9 +378,9 @@ describe('StateSampler: one document per row, rows in order, no mixed row across
         const first = sampler.sample();
         const second = sampler.sample();
         // The LATER reading is ready first and the earlier one answers last: rows must still follow the order taken.
-        reads[1].resolve({ url: DELETE, mounted: true, statusTexts: ['Your account has been deleted.'] });
+        reads[1].resolve(snap(DELETE, ['Your account has been deleted.']));
         await new Promise((r) => setTimeout(r, 0));
-        reads[0].resolve({ url: DELETE, mounted: true, statusTexts: ['Your deletion request is pending.'] });
+        reads[0].resolve(snap(DELETE, ['Your deletion request is pending.']));
         await first; await second;
         expect(sampler.trail.map((r) => r.statuses)).toEqual([['pending'], ['deleted']]);
         expect(sampler.trail[0].atMs).toBeLessThan(sampler.trail[1].atMs);
