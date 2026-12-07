@@ -1,0 +1,166 @@
+/**
+ * J7.a: after a refused microphone is allowed, ONE press on the same page records.
+ *
+ * A denied microphone is a microphone problem, not a Private model failure: mic acquisition runs before any model work.
+ * Publishing it as `data-model-status="error"` made MicCard offer only "Retry Private setup" (`mic-retry`), which re-runs
+ * model setup and never records, so the person needed a second press (and was told Private transcription had failed).
+ * The page must instead keep offering the Start control it showed before the press (`mic-start`, or `mic-download` on a cold
+ * model), so the one press after allowing the microphone re-requests it and records. A genuine setup failure keeps Retry.
+ */
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen, cleanup } from '@testing-library/react';
+import React from 'react';
+import type { NavigateFunction } from 'react-router-dom';
+import TranscriptionService from '../TranscriptionService';
+import { STTStrategyFactory } from '../STTStrategyFactory';
+import { Result } from '../modes/types';
+import { createMicStream } from '../utils/audioUtils';
+import type { MicStream } from '../utils/types';
+import { MicCard } from '@/components/session/MicCard';
+
+vi.mock('../STTStrategyFactory');
+vi.mock('../utils/audioUtils', () => ({ createMicStream: vi.fn() }));
+vi.mock('@/lib/toast', () => ({ toast: { info: vi.fn(), success: vi.fn(), error: vi.fn(), warning: vi.fn(), dismiss: vi.fn() } }));
+
+const denied = () => Object.assign(new Error('Permission denied'), { name: 'NotAllowedError' });
+const grantedMic = () => ({ stop: vi.fn(), close: vi.fn(), onFrame: vi.fn().mockReturnValue(() => {}), offFrame: vi.fn(), sampleRate: 16000, state: 'ready' } as unknown as MicStream);
+
+let engineInit: ReturnType<typeof vi.fn>;
+function strategy(init: () => Promise<unknown>) {
+    engineInit = vi.fn(init);
+    vi.mocked(STTStrategyFactory.create).mockReturnValue({
+        checkAvailability: vi.fn().mockResolvedValue({ isAvailable: true }),
+        init: engineInit,
+        start: vi.fn().mockResolvedValue(undefined),
+        stop: vi.fn().mockResolvedValue(undefined),
+        terminate: vi.fn().mockResolvedValue(undefined),
+        getEngineType: vi.fn().mockReturnValue('whisper-turbo'),
+    } as unknown as ReturnType<typeof STTStrategyFactory.create>);
+}
+
+const service = () => new TranscriptionService({
+    onTranscriptUpdate: vi.fn(), onModelLoadProgress: vi.fn(), onReady: vi.fn(), onStatusChange: vi.fn(),
+    session: null, navigate: vi.fn() as unknown as NavigateFunction, getAssemblyAIToken: vi.fn(),
+});
+
+const published = () => document.documentElement.getAttribute('data-model-status');
+
+/** The MicCard capture control the person is offered for the page's published model status. */
+function offeredControl(): string | null {
+    render(<MicCard onStart={vi.fn()} onDownloadModel={vi.fn()} privateModelStatus={published() ?? 'idle'} />);
+    const el = screen.queryByTestId('mic-start') ?? screen.queryByTestId('mic-download') ?? screen.queryByTestId('mic-retry');
+    const id = el?.getAttribute('data-testid') ?? null;
+    cleanup();
+    return id;
+}
+
+beforeEach(() => {
+    vi.clearAllMocks();
+    document.documentElement.removeAttribute('data-model-status');
+});
+
+describe('J7.a: a refused microphone, once allowed, records in one press on the same page', () => {
+    it('G1: denied → the page keeps its Start control; allowed → one press records', async () => {
+        strategy(async () => Result.ok(undefined));
+        const page = service(); // the page's service exists before the person presses
+        document.documentElement.setAttribute('data-model-status', 'ready'); // the cached model, before the press
+        vi.mocked(createMicStream).mockRejectedValue(denied());
+        await page.startTranscription().catch(() => undefined);
+        expect(page.getStartError()?.name).toBe('NotAllowedError');
+        expect(published()).toBe('ready');
+        expect(offeredControl()).toBe('mic-start');
+
+        // The person allows the microphone, then presses the offered Start once.
+        vi.mocked(createMicStream).mockResolvedValue(grantedMic());
+        await page.startTranscription();
+        expect(page.getState()).toBe('RECORDING');
+        expect(published()).toBe('ready');
+        // G5: the recovered take runs on the Private engine it was asked for; nothing fell back to Cloud.
+        const modes = vi.mocked(STTStrategyFactory.create).mock.calls.map(([mode]) => mode);
+        expect(modes.length).toBeGreaterThan(0);
+        expect(modes.every((mode) => mode === 'private')).toBe(true);
+    });
+
+    it('G4: a cold model denied before any download keeps "Download & start recording", not Retry', async () => {
+        strategy(async () => Result.ok(undefined));
+        const page = service();
+        document.documentElement.setAttribute('data-model-status', 'download-required');
+        vi.mocked(createMicStream).mockRejectedValue(denied());
+        await page.startTranscription().catch(() => undefined);
+        expect(published()).toBe('download-required');
+        expect(offeredControl()).toBe('mic-download');
+        // The refused service is torn down; its teardown must not replace the disclosed download with a plain Start.
+        await page.destroy();
+        expect(published()).toBe('download-required');
+        expect(offeredControl()).toBe('mic-download');
+    });
+
+    it('G3: still denied → the press re-asks, nothing records, no model setup runs, the Start control stays', async () => {
+        strategy(async () => Result.ok(undefined));
+        const page = service();
+        document.documentElement.setAttribute('data-model-status', 'ready');
+        vi.mocked(createMicStream).mockRejectedValue(denied());
+        await page.startTranscription().catch(() => undefined);
+        await page.startTranscription().catch(() => undefined);
+        expect(vi.mocked(createMicStream)).toHaveBeenCalledTimes(2);
+        expect(engineInit).not.toHaveBeenCalled();
+        expect(page.getState()).not.toBe('RECORDING');
+        expect(published()).toBe('ready');
+        expect(offeredControl()).toBe('mic-start');
+        // Sam: the warm Start control is still correct after the refused service's teardown.
+        await page.destroy();
+        expect(published()).toBe('ready');
+        expect(offeredControl()).toBe('mic-start');
+    });
+
+    it('G2 (negative control): a genuine model-setup failure after a granted microphone still offers Retry', async () => {
+        strategy(async () => Result.err(new Error('model setup failed')));
+        const page = service();
+        document.documentElement.setAttribute('data-model-status', 'ready');
+        vi.mocked(createMicStream).mockResolvedValue(grantedMic());
+        await page.startTranscription().catch(() => undefined);
+        expect(page.getState()).toBe('INIT_FAILED');
+        expect(published()).toBe('init-failed');
+        expect(offeredControl()).toBe('mic-retry');
+    });
+
+    it('G6 (Sam): a stale mic refusal never masks a genuine model-setup failure on the next attempt', async () => {
+        strategy(async () => Result.err(new Error('model setup failed')));
+        const page = service();
+        document.documentElement.setAttribute('data-model-status', 'ready');
+        vi.mocked(createMicStream).mockRejectedValue(denied());
+        await page.startTranscription().catch(() => undefined);
+        expect(published()).toBe('ready');
+        vi.mocked(createMicStream).mockResolvedValue(grantedMic());
+        await page.startTranscription().catch(() => undefined);
+        expect(page.getState()).toBe('INIT_FAILED');
+        expect(published()).toBe('init-failed');
+        expect(offeredControl()).toBe('mic-retry');
+        await page.destroy(); // the failure, and its Retry, survive the teardown
+        expect(published()).toBe('init-failed');
+    });
+
+    it('G6b (Sam): after a mic refusal, a later FAILED that is not a mic refusal still publishes the failure', async () => {
+        strategy(async () => Result.ok(undefined));
+        const page = service();
+        document.documentElement.setAttribute('data-model-status', 'ready');
+        vi.mocked(createMicStream).mockRejectedValue(denied());
+        await page.startTranscription().catch(() => undefined);
+        expect(published()).toBe('ready');
+        // The microphone is allowed, but the engine fails to start recording: a real failure, not the old refusal.
+        vi.mocked(createMicStream).mockResolvedValue(grantedMic());
+        const created = vi.mocked(STTStrategyFactory.create);
+        created.mockReturnValue({
+            checkAvailability: vi.fn().mockResolvedValue({ isAvailable: true }),
+            init: vi.fn(async () => Result.ok(undefined)),
+            start: vi.fn().mockRejectedValue(new Error('engine start failed')),
+            stop: vi.fn().mockResolvedValue(undefined),
+            terminate: vi.fn().mockResolvedValue(undefined),
+            getEngineType: vi.fn().mockReturnValue('whisper-turbo'),
+        } as unknown as ReturnType<typeof STTStrategyFactory.create>);
+        await page.startTranscription().catch(() => undefined);
+        expect(page.getState()).toBe('FAILED');
+        expect(published()).toBe('error');
+        expect(offeredControl()).toBe('mic-retry');
+    });
+});
