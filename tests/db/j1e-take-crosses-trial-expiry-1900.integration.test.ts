@@ -157,6 +157,38 @@ describe.each(MODES)('J1.e: a take that crosses the trial expiry (#1900), $mode'
         expect(await refusal(uid, 'SELECT public.release_recording_lease($1) AS r', [lease])).toBe('ok');
     });
 
+    it("Sam's flow, lease released before the first save lands: the take still saves exactly once, and its replay is idempotent", async () => {
+        // Codex 4826867682: release deletes the lease row, which held the only record of when the lease was acquired.
+        const { uid, lease } = await admittedLease('late-create-released');
+        const before = await sessions(uid);
+        await expire(uid);
+        const created = await create(uid, lease, 42);
+        expect(created.error ?? null).toBeNull();
+        const id = (created.new_session as { id: string }).id;
+        expect(await refusal(uid, 'SELECT public.release_recording_lease($1) AS r', [lease])).toBe('ok');
+        expect(await complete(uid, id)).toMatchObject({ success: true, idempotent: false, final_status: 'completed' });
+        expect(await complete(uid, id)).toMatchObject({ success: true, idempotent: true });
+        expect(await sessions(uid)).toBe(before + 1);
+        expect(await row(id)).toMatchObject({ status: 'completed', lease_id: lease });
+        // Still the one take: a new start stays refused.
+        expect(await usage(uid)).toMatchObject({ can_start: false, error: 'trial_expired' });
+    });
+
+    it('release changes nothing: a take whose lease was acquired again after expiry is refused before and after release', async () => {
+        // Acquiring the same lease again restarts it (started_at = now()), so it no longer started in trial. The start kept
+        // past release follows the lease row, so release neither restores the old start nor admits the take.
+        const { uid, lease } = await admittedLease('reacquired');
+        await expire(uid);
+        const created = await create(uid, lease, 42);
+        expect(created.error ?? null).toBeNull();
+        const id = (created.new_session as { id: string }).id;
+        expect(await acquire(uid, lease)).toMatchObject({ acquired: true });
+        expect(await complete(uid, id)).toMatchObject({ success: false, error: 'trial_expired' });
+        expect(await refusal(uid, 'SELECT public.release_recording_lease($1) AS r', [lease])).toBe('ok');
+        expect(await complete(uid, id)).toMatchObject({ success: false, error: 'trial_expired' });
+        expect(await row(id)).toMatchObject({ status: 'active' });
+    });
+
     it('the ordinary take started in trial keeps billing, then completes with its words after expiry', async () => {
         const { uid, lease, session } = await startedTake('ordinary');
         await expire(uid);

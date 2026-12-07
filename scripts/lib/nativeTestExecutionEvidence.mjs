@@ -65,6 +65,10 @@ export const SQL_CONTRACTS=Object.freeze([
   // run in the account-closure full-chain proof workflow.
   Object.freeze({consumer:'tests/db/coaching-persist-product-access-1900.integration.test.ts',
     files:Object.freeze(['backend/supabase/migrations/20261205030000_take_crosses_trial_expiry_1900.sql'])}),
+  // #2079: the exact migration executes over the full PGlite chain after #1900; a take admitted in trial whose first save is
+  // Stop's at-cap create after expiry saves under its lease, and every other at-cap create after expiry is still refused.
+  Object.freeze({consumer:'tests/db/at-cap-save-keeps-take-lease-2079.integration.test.ts',
+    files:Object.freeze(['backend/supabase/migrations/20261205160000_at_cap_save_keeps_take_lease_2079.sql'])}),
   // Focus Points partial coverage: the integration suite executes the exact migration over the full PGlite chain, proves the
   // finalize behavior (and its negative cases) as the owning user, and writes its witness. No live database is involved.
   Object.freeze({consumer:'tests/db/objective-evidence-partial-coverage.integration.test.ts',
