@@ -11,8 +11,15 @@ import { completionCapabilities, type AccountCompletionStatus } from '@/services
 import { readCompletionStatus, requestExecutionReadiness, secureStatusCapability } from '@/services/accountCompletionClient';
 import { createCompletionTransport } from '@/services/accountCompletionTransport';
 import { accountCompletionSubmitted, createAccountCompletionExecution, type CompletionExecutionState } from '@/services/accountCompletionExecution';
+import { deletionConfirmationHandoff, type DeletionConfirmation } from '@/services/accountDeletionConfirmation';
 
 type CompletionReadiness = (ownerId: string, requestId: string) => boolean;
+
+const CONFIRMATION_MESSAGES: Readonly<Record<DeletionConfirmation, string>> = Object.freeze({
+  deleted: 'Your account has been deleted.',
+  deleted_notice: 'Your account has been deleted. Your trial email is retained to prevent repeat trials. Historical billing and support records may remain.',
+  deleted_cleanup_unverified: 'Your account was deleted, but complete cleanup could not be verified. Please contact support.',
+});
 
 interface DeletionResponse {
   outcome?: 'email_requested' | 'deleted' | 'refused' | 'incomplete' | 'verification_pending';
@@ -49,7 +56,16 @@ export default function AccountDeletionPage({ completionReadiness }:
   const token = accountDeletionToken();
   const [acknowledgement, setAcknowledgement] = useState<{ ownerId: string; checked: boolean } | null>(null);
   const [email, setEmail] = useState<{ ownerId: string; busy: boolean; message: string | null } | null>(null);
-  const [completion, setCompletion] = useState<{ ownerId: string; message: string } | null>(null);
+  // A verified deletion signs out, and the one-instance wrapper then remounts this page (see
+  // accountDeletionConfirmation.ts). The remounted page reads the handed-off confirmation while rendering. It carries no
+  // owner (`ownerId: ''` never equals a signed-in id), so `currentCompletion` shows it only while signed out.
+  const [completion, setCompletion] = useState<{ ownerId: string; message: string } | null>(() => {
+    const handedOff = deletionConfirmationHandoff.peek();
+    return handedOff ? { ownerId: '', message: CONFIRMATION_MESSAGES[handedOff] } : null;
+  });
+  // Unmounting ends the handoff: leaving the page, a new sign-in's remount, or the sign-out remount itself (which runs
+  // after the replacement page has already read it while rendering).
+  useEffect(() => () => deletionConfirmationHandoff.clear(), []);
   const [status, setStatus] = useState<{ ownerId: string; value: AccountDeletionStatus | null; busy: boolean } | null>(null);
   const statusGeneration = useRef(0);
   const statusDeadline = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -248,8 +264,9 @@ export default function AccountDeletionPage({ completionReadiness }:
         || ownerAndRequest.current.requestId !== requestId) return;
       if (result.outcome === 'completed') {
         setCompletionView({ ownerId, requestId, value: result });
-        setCompletion({ ownerId, message: 'Your account has been deleted.' });
+        setCompletion({ ownerId, message: CONFIRMATION_MESSAGES.deleted });
         setExecutionAttempt(null);
+        deletionConfirmationHandoff.set('deleted');
         try { await signOut(); } catch { /* retain the verified result and status recovery capability */ }
       } else {
         setExecutionAttempt({ ownerId, requestId, phase: result.outcome === 'pending' ? 'pending' : 'unknown' });
@@ -360,11 +377,11 @@ export default function AccountDeletionPage({ completionReadiness }:
         accountDeletionAttempts.finish(ownerId, confirmationId, { phase: 'reconciliation',
           message: 'Account deletion could not be verified. It may already have happened. Do not request another link or retry deletion; contact support for reconciliation.' });
       } else if (result.accountDeleted) {
-        const completionMessage = result.outcome === 'deleted'
-          ? 'Your account has been deleted. Your trial email is retained to prevent repeat trials. Historical billing and support records may remain.'
-          : 'Your account was deleted, but complete cleanup could not be verified. Please contact support.';
+        const confirmation: DeletionConfirmation = result.outcome === 'deleted' ? 'deleted_notice' : 'deleted_cleanup_unverified';
+        const completionMessage = CONFIRMATION_MESSAGES[confirmation];
         accountDeletionAttempts.finish(ownerId, confirmationId, { phase: 'completed', message: completionMessage });
         setCompletion({ ownerId, message: completionMessage });
+        deletionConfirmationHandoff.set(confirmation);
         try { await signOut(); } catch { /* deletion already happened; preserve the factual result */ }
       } else if (result.outcome === 'refused') {
         accountDeletionAttempts.finish(ownerId, confirmationId, { phase: 'ready',

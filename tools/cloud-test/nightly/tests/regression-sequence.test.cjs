@@ -191,8 +191,10 @@ describe('serial run', () => {
         expect(ex.calls).toEqual(['J1', 'J3.a', 'J3.b', 'J4', 'J5.a', 'J5.bc', 'J6', 'J7.a', 'J7.bc']);
         expect(ex.preflights).toBe(10); // one per dispatch, plus the recheck after the last one
         expect(res.stopped).toBe(null);
-        for (const leg of ['J1.a', 'J1.b', 'J1.c', 'J1.d', 'J3.a', 'J3.b', 'J4.a', 'J4.b', 'J5.a', 'J5.b', 'J5.c', 'J6', 'J7.b', 'J7.c']) expect(legOutcome(res, leg)).toBe('PASS');
+        for (const leg of ['J1.a', 'J1.b', 'J1.c', 'J1.d', 'J3.a', 'J3.b', 'J4.a', 'J4.b', 'J5.a', 'J5.b', 'J5.c', 'J7.b', 'J7.c']) expect(legOutcome(res, leg)).toBe('PASS');
+        // The default fixture receipt carries no meta: J7.a's recovery and J6's enforcement are unproven, so both HOLD.
         expect(legOutcome(res, 'J7.a')).toBe('HOLD');
+        expect(legOutcome(res, 'J6')).toBe('HOLD');
         for (const leg of ['J8.a', 'J8.b', 'J8.c']) {
             expect(legOutcome(res, leg)).toBe('NOT RUN');
             expect(res.verdicts.get(leg).reason).toContain('PO hold');
@@ -276,8 +278,17 @@ describe('stops', () => {
     });
     it('a redacted leak receipt (no rows) or an unreadable one stops the run', () => {
         const d = byId('J6');
-        expect(run.scoreDispatch(d, artifact(d, { 'abandon-and-two-tabs-take-over': { ...receipt('abandon-and-two-tabs-take-over'), rows: [] } }), SHA).stop).toContain('redacted');
-        expect(run.scoreDispatch(d, artifact(d, { 'abandon-and-two-tabs-take-over': '{not json' }), SHA).stop).toContain('unreadable');
+        expect(run.scoreDispatch(d, artifact(d, { 'one-instance-strict': { ...receipt('one-instance-strict'), rows: [] } }), SHA).stop).toContain('redacted');
+        expect(run.scoreDispatch(d, artifact(d, { 'one-instance-strict': '{not json' }), SHA).stop).toContain('unreadable');
+    });
+    it('J6: the legacy take-over receipt is an unexpected write, never a J6 result', () => {
+        const d = byId('J6');
+        const files = artifact(d);
+        files.set('abandon-and-two-tabs-take-over.receipt.json', JSON.stringify(receipt('abandon-and-two-tabs-take-over')));
+        expect(run.scoreDispatch(d, files, SHA).stop).toContain('unexpected receipt');
+        const legacyOnly = artifact(d, { 'one-instance-strict': null });
+        legacyOnly.set('abandon-and-two-tabs-take-over.receipt.json', JSON.stringify({ ...receipt('abandon-and-two-tabs-take-over'), meta: { oneInstance: 'STRICT_ENFORCED' } }));
+        expect(run.scoreDispatch(d, legacyOnly, SHA).legs.get('J6')?.outcome).not.toBe('PASS');
     });
 });
 
@@ -324,6 +335,30 @@ describe('honest scoring', () => {
         const failed = [{ step: 'after allowing the microphone a take saves', verdict: 'FAIL', detail: 'refused' }];
         expect(j7a({ samePageRecovery: 'NOT_EXERCISED' }, failed).outcome).toBe('FAIL');
         expect(j7a({ samePageRecovery: 'EXERCISED' }, failed).outcome).toBe('FAIL');
+    });
+    // J6 strict one-instance (PO 2026-12-06): only a receipt whose first browser proved enforcement ON can pass.
+    const j6 = (meta, rows = []) => run.scoreDispatch(byId('J6'),
+        artifact(byId('J6'), { 'one-instance-strict': { ...receipt('one-instance-strict', { rows }), meta } }), SHA).legs.get('J6');
+    it('J6 passes only when the receipt records oneInstance STRICT_ENFORCED', () => {
+        expect(j6({ oneInstance: 'STRICT_ENFORCED' })).toMatchObject({ outcome: 'PASS' });
+    });
+    it('NEGATIVE: J6 with enforcement OFF, unverified, missing or a near-miss value is HOLD, never PASS, even when every row passed', () => {
+        for (const meta of [{ oneInstance: 'OFF' }, { oneInstance: 'UNVERIFIED' }, {}, { oneInstance: 'strict_enforced' }, { oneInstance: true }]) {
+            const v = j6(meta);
+            expect(v.outcome).toBe('HOLD');
+            expect(v.reason).toContain('enforcement was not proven ON');
+        }
+    });
+    it('a J6 product FAIL stays FAIL whatever the enforcement meta says', () => {
+        const failed = [{ step: 'another device is refused at the app boundary', verdict: 'FAIL', detail: 'admitted' }];
+        expect(j6({ oneInstance: 'OFF' }, failed).outcome).toBe('FAIL');
+        expect(j6({ oneInstance: 'STRICT_ENFORCED' }, failed).outcome).toBe('FAIL');
+    });
+    it('J6 runs the strict test only, with no exception that excuses today\'s take-over', () => {
+        const d = byId('J6');
+        expect(d.tests).toEqual(['one account, one open app: a second tab and another device are refused until the first is closed']);
+        expect(Object.keys(d.suites)).toEqual(['one-instance-strict']);
+        expect(d.exceptions).toEqual([]);
     });
     it('J7.a dispatches with Save Yes / Coaching No (save_on): the recovery saves a take', () => {
         expect(seq.dispatchArgv(byId('J7.a'), { expectedSha: SHA })).toContain('rwt_practice_consent=save_on');
@@ -639,5 +674,79 @@ describe('every planned test title selects exactly one test in its spec', () => 
     it('NEGATIVE: a stale title (the pre-#2081 J7.a name) selects zero tests', () => {
         const stale = 'mic denied: stated truthfully, capture never starts, no take saved, no Cloud; same-page recovery untested';
         expect(titlesIn(byId('J7.a').spec).filter((x) => x === stale)).toHaveLength(0);
+    });
+});
+
+describe('nine-row report: verdict coverage from the canonical plan, scoring unchanged (Sam, 9-row report plan)', () => {
+    const { JOURNEYS } = require('../journey-plan.cjs');
+    const ledger = (entries) => new Map(Object.entries(entries).map(([leg, outcome]) => [leg, { outcome, reason: `fixture ${outcome}` }]));
+    const legsOf = (jid) => JOURNEYS.find((j) => j.id === jid).legs.map((l) => l.id);
+    const allPass = (jid) => Object.fromEntries(legsOf(jid).map((l) => [l, 'PASS']));
+
+    it('G1: coverage and counts are a recount of the leg verdicts over the canonical branches', async () => {
+        const res = await run.runSequence({ mode: 'rehearsal', expectedSha: SHA, claudeGrant: GRANT, executor: executor() });
+        const s = run.rowSummary(res);
+        for (const r of s.rows) {
+            const reported = legsOf(r.journey).filter((l) => (res.verdicts.get(l)?.outcome ?? 'NOT RUN') !== 'NOT RUN').length;
+            expect(r.reported).toBe(reported);
+            expect(r.branches).toBe(legsOf(r.journey).length);
+            expect(r.coverage).toBe(reported === 0 ? 'not reported' : reported === r.branches ? 'complete' : 'incomplete');
+            expect(r.outcome).toBe(run.journeyVerdict(r.journey, res.verdicts).outcome);
+        }
+        expect(s.complete + s.incomplete + s.notReported).toBe(9);
+        expect(Object.values(s.outcomes).reduce((a, b) => a + b, 0)).toBe(9);
+        // J1 reports J1.a–J1.e but not J1.f; J2 and J8 report nothing in a rehearsal.
+        expect(s.rows.find((r) => r.journey === 'J1').coverage).toBe('incomplete');
+        for (const jid of ['J2', 'J8']) expect(s.rows.find((r) => r.journey === jid).coverage).toBe('not reported');
+    });
+    it('G1 control: a single NOT RUN branch makes the row incomplete, never complete', () => {
+        const entries = allPass('J5');
+        entries[legsOf('J5')[0]] = 'NOT RUN';
+        expect(run.rowCoverage('J5', ledger(entries)).coverage).toBe('incomplete');
+    });
+    it('a HOLD with no execution is reported coverage, not a run: the report never says a row "ran"', async () => {
+        const verdicts = ledger({ J6: 'HOLD' });
+        const r = run.rowCoverage('J6', verdicts);
+        expect([r.coverage, r.outcome]).toEqual(['complete', 'HOLD']);
+        const res = await run.runSequence({ mode: 'rehearsal', expectedSha: SHA, claudeGrant: GRANT, executor: executor() });
+        expect(/\bran\b/.test(run.renderReport(res, { expectedSha: SHA }))).toBe(false);
+    });
+    it('G2: every non-PASS branch is listed in its row; a branch missing from the ledger is NOT RUN and the row is never "all passed"', () => {
+        const legs = legsOf('J4');
+        const entries = allPass('J4');
+        delete entries[legs[1]];
+        const r = run.rowCoverage('J4', ledger(entries));
+        expect(r.notPassed).toEqual([{ leg: legs[1], outcome: 'NOT RUN' }]);
+        expect(r.outcome).toBe('PARTIAL');
+        expect(run.rowCoverage('J4', ledger(allPass('J4'))).notPassed).toEqual([]);
+    });
+    it('G2: every raw non-PASS outcome is rendered, whatever its value', () => {
+        const legs = legsOf('J1');
+        const entries = allPass('J1');
+        entries[legs[0]] = 'FAIL'; entries[legs[1]] = 'HOLD'; entries[legs[2]] = 'BLOCKED';
+        expect(run.rowCoverage('J1', ledger(entries)).notPassed.map((l) => l.outcome)).toEqual(['FAIL', 'HOLD', 'BLOCKED']);
+    });
+    it('G3: scoring unchanged: a FAIL branch still fails its row, and verdicts.json keeps the raw leg verdicts as they were', async () => {
+        const entries = allPass('J7');
+        entries[legsOf('J7')[2]] = 'FAIL';
+        expect(run.rowCoverage('J7', ledger(entries)).outcome).toBe('FAIL');
+        const res = await run.runSequence({ mode: 'rehearsal', expectedSha: SHA, claudeGrant: GRANT, executor: executor() });
+        const json = run.verdictsJson(res, SHA);
+        expect(JSON.stringify(json.verdicts)).toBe(JSON.stringify(Object.fromEntries(res.verdicts)));
+        expect(Object.keys(json)).toEqual(['release', 'mode', 'order', 'stopped', 'run', 'verdicts', 'rowSummary']);
+        expect(json.run).toEqual(res.run);
+    });
+    it('G4: exactly nine rows in J1 → J9 order, even when nothing at all was reported', () => {
+        const s = run.rowSummary({ verdicts: new Map() });
+        expect(s.rows.map((r) => r.journey)).toEqual(['J1', 'J2', 'J3', 'J4', 'J5', 'J6', 'J7', 'J8', 'J9']);
+        expect([s.complete, s.incomplete, s.notReported]).toEqual([0, 0, 9]);
+        expect(s.outcomes['NOT RUN']).toBe(9);
+    });
+    it('G4 control: a journey missing from the run\'s own map still renders as its own row', async () => {
+        const res = await run.runSequence({ mode: 'rehearsal', expectedSha: SHA, claudeGrant: GRANT, executor: executor() });
+        res.journeys.delete('J9');
+        const rows = run.renderReport(res, { expectedSha: SHA }).split('\n').filter((l) => /^\| [1-9] \| J[1-9] /.test(l));
+        expect(rows.map((l) => l.split(' | ')[1].split(' ')[0])).toEqual(['J1', 'J2', 'J3', 'J4', 'J5', 'J6', 'J7', 'J8', 'J9']);
+        expect(rows[8]).toContain('not reported');
     });
 });
