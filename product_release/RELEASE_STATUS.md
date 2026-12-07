@@ -375,7 +375,7 @@ carried obligations and remaining approvals. Source delivery cannot claim stages
 
 ### Retarget to J1–J9, 16 November 2026
 
-This is the initial retarget inventory. For subsequent executions and credit, see the [current release checklist](#current-release-checklist--29-november-2026).
+This is the initial retarget inventory. For subsequent executions and credit, see the [current release checklist](#current-release-checklist--2-december-2026).
 
 The release route for outcome 5 is the nine-journey suite (J1–J9, 24 legs), not the retired
 R10 cloud-test campaign of 15 single-spec cases (Product Owner, 14 November: the legacy
