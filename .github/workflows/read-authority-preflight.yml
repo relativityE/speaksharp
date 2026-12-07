@@ -19,6 +19,8 @@ permissions:
 jobs:
   preflight:
     runs-on: ubuntu-latest
+    # Credential boundary: read-only, main-only environment.
+    environment: trusted-main-credentials
     # A "bounded" preflight that can hang is not bounded. The request itself is bounded inside the
     # helper; this is the outer backstop for anything else that stalls (checkout, setup, a wedged
     # runner). Small on purpose: this job does nothing but one read-only GET.

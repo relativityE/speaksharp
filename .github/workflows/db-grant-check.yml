@@ -29,6 +29,8 @@ jobs:
   grant-check:
     name: RPC EXECUTE grant check (read-only)
     runs-on: ubuntu-latest
+    # Credential boundary: read-only, main-only environment.
+    environment: trusted-main-credentials
     timeout-minutes: 5
     steps:
       - name: Query fixed #979 RPC grants (SELECT-only)
