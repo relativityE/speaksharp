@@ -1410,7 +1410,9 @@ export function runMainClosureProof() {
     mkdirSync(join(directory, 'migrations'), { recursive: true });
     // Fresh, unlinked configuration: never copy project-ref, seed, functions or
     // operator credentials from the application or an installed local stack.
-    writeFileSync(join(directory, 'config.toml'), `project_id = "${id}"\n[db]\nmajor_version = 17\n[db.seed]\nenabled = false\n`);
+    // The proof sends no mail, so the mail catcher stays off. Its fixed host port 54324 sits inside Linux's ephemeral
+    // range, and "supabase start" failed binding it with "address already in use" (run 47543618159).
+    writeFileSync(join(directory, 'config.toml'), `project_id = "${id}"\n[db]\nmajor_version = 17\n[db.seed]\nenabled = false\n[inbucket]\nenabled = false\n`);
     // Supported CLI selector; fresh staging only, never an installed/project DB.
     mkdirSync(join(directory, '.temp'), { recursive: true });
     writeFileSync(join(directory, '.temp', 'postgres-version'), postgresVersion);

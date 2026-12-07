@@ -2,7 +2,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { createClient } from '@supabase/supabase-js';
 import logger from './logger';
-import { appInstanceFetch } from '@/services/appInstance';
+import { appInstanceFetch, registerExactInstanceClose } from '@/services/appInstance';
 
 declare global {
   // allow tests to inject a mock client on window
@@ -63,6 +63,7 @@ export function getSupabaseClient(): SupabaseClient {
     },
   });
 
+  registerExactInstanceClose(cachedClient, url, anonKey);
   logger.info({ project: url?.replace(/https?:\/\//, '').split('.')[0] }, '[Supabase] Real client connected');
   return cachedClient;
 }

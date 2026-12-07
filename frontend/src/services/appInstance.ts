@@ -12,13 +12,46 @@ const CONTINUATION_RPC = new Set([
     'heartbeat_recording_lease', 'heartbeat_session', 'create_session_and_update_usage', 'complete_session_v2',
 ]);
 
+// Only the real, configured Supabase client registers this transport. Injected clients keep their RPC path.
+const exactCloseTransports = new WeakMap<object, (instance: string, bearer: string) => Promise<Response>>();
+
+export function registerExactInstanceClose(
+    client: object,
+    projectUrl: string,
+    apiKey: string,
+    send: typeof fetch = globalThis.fetch.bind(globalThis),
+): void {
+    const project = new URL(projectUrl);
+    const url = new URL(project.origin);
+    // Set the path without resolving it as a relative URL: even a configured path starting
+    // with // must not turn into a host and redirect the captured login to another origin.
+    url.pathname = project.pathname.replace(/\/$/, '') + '/rest/v1/rpc/close_app_instance';
+    exactCloseTransports.set(client, (instance, bearer) => send(url, {
+        method: 'POST',
+        keepalive: true,
+        redirect: 'error',
+        credentials: 'omit',
+        headers: { apikey: apiKey, Authorization: 'Bearer ' + bearer, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ p_instance_id: instance }),
+    }));
+}
+
 /** Release while Auth can still authenticate the request. Timeout leaves normal expiry as fallback. */
-export async function closeActiveAppInstance(rpc: InstanceRpc): Promise<void> {
+export async function closeActiveAppInstance(
+    rpc: InstanceRpc,
+    captured?: { client: object; bearer: string },
+): Promise<void> {
     if (!activeInstance) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
+        const directClose = captured ? exactCloseTransports.get(captured.client) : undefined;
+        // Queue the exact close before the caller clears Auth and the next navigation can interrupt
+        // the SDK's asynchronous session lookup. Only this single close uses the captured bearer.
+        const release = captured && directClose
+            ? directClose(activeInstance, captured.bearer)
+            : rpc('close_app_instance', activeInstance);
         await Promise.race([
-            rpc('close_app_instance', activeInstance),
+            release,
             new Promise<void>((resolve) => { timer = setTimeout(resolve, 1_000); }),
         ]);
     } catch { /* a lost connection falls back to expiry */ }
