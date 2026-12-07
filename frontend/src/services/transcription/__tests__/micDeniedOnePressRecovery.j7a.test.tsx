@@ -163,4 +163,91 @@ describe('J7.a: a refused microphone, once allowed, records in one press on the 
         expect(published()).toBe('error');
         expect(offeredControl()).toBe('mic-retry');
     });
+
+    it('G7 (Sam ownership): a late refusal never overwrites a newer attempt\'s status on the page', async () => {
+        strategy(async () => Result.err(new Error('model setup failed')));
+        const older = service();
+        document.documentElement.setAttribute('data-model-status', 'ready');
+        let refuse!: (e: Error) => void;
+        vi.mocked(createMicStream).mockImplementationOnce(() => new Promise<MicStream>((_, reject) => { refuse = reject; }));
+        const olderPress = older.startTranscription().catch(() => undefined);
+        await vi.waitFor(() => expect(refuse).toBeTypeOf('function'));
+        // A newer attempt (a new page service) takes the page while the older microphone request is still open.
+        vi.mocked(createMicStream).mockResolvedValue(grantedMic());
+        const newer = service();
+        await newer.startTranscription().catch(() => undefined);
+        expect(newer.getState()).toBe('INIT_FAILED');
+        expect(published()).toBe('init-failed');
+        // The older request is refused late: it must not restore its stale pre-press status over the newer one.
+        refuse(denied());
+        await olderPress;
+        expect(published()).toBe('init-failed');
+        expect(offeredControl()).toBe('mic-retry');
+        await older.destroy();
+        expect(published()).toBe('init-failed');
+    });
+
+    it('G7b (Sam ownership): a late refusal never overwrites a newer attempt that shows the same in-progress status', async () => {
+        strategy(async () => Result.ok(undefined));
+        const older = service();
+        document.documentElement.setAttribute('data-model-status', 'ready');
+        let refuse!: (e: Error) => void;
+        let grant!: (m: MicStream) => void;
+        vi.mocked(createMicStream)
+            .mockImplementationOnce(() => new Promise<MicStream>((_, reject) => { refuse = reject; }))
+            .mockImplementationOnce(() => new Promise<MicStream>((resolve) => { grant = resolve; }));
+        const olderPress = older.startTranscription().catch(() => undefined);
+        await vi.waitFor(() => expect(refuse).toBeTypeOf('function'));
+        const newer = service();
+        vi.mocked(createMicStream).mockResolvedValue(grantedMic());
+        const newerPress = newer.startTranscription().catch(() => undefined);
+        await vi.waitFor(() => expect(grant).toBeTypeOf('function'));
+        expect(published()).toBe('loading'); // the newer attempt is asking for the microphone
+        refuse(denied());
+        await olderPress;
+        expect(published()).toBe('loading'); // still the newer attempt's status, not the older pre-press 'ready'
+        grant(grantedMic());
+        await newerPress;
+        expect(newer.getState()).toBe('RECORDING');
+        expect(published()).toBe('ready');
+        await older.destroy();
+        expect(published()).toBe('ready');
+    });
+
+    it('G7c (Sam ownership): a late refusal does not take the page, so the newer service still owns its own teardown', async () => {
+        strategy(async () => Result.ok(undefined));
+        const older = service();
+        document.documentElement.setAttribute('data-model-status', 'ready');
+        let refuse!: (e: Error) => void;
+        vi.mocked(createMicStream).mockImplementationOnce(() => new Promise<MicStream>((_, reject) => { refuse = reject; }));
+        const olderPress = older.startTranscription().catch(() => undefined);
+        await vi.waitFor(() => expect(refuse).toBeTypeOf('function'));
+        vi.mocked(createMicStream).mockResolvedValue(grantedMic());
+        const newer = service();
+        await newer.startTranscription();
+        expect(newer.getState()).toBe('RECORDING');
+        refuse(denied());
+        await olderPress;
+        expect(published()).toBe('ready');
+        await newer.destroy(); // the owner's clean teardown releases the page
+        expect(published()).toBe('idle');
+    });
+
+    it('G8 (Sam ownership): a status written after the press (not by this attempt) survives a late refusal', async () => {
+        strategy(async () => Result.ok(undefined));
+        const page = service();
+        document.documentElement.setAttribute('data-model-status', 'ready');
+        let refuse!: (e: Error) => void;
+        vi.mocked(createMicStream).mockImplementationOnce(() => new Promise<MicStream>((_, reject) => { refuse = reject; }));
+        const press = page.startTranscription().catch(() => undefined);
+        await vi.waitFor(() => expect(refuse).toBeTypeOf('function'));
+        // e.g. useSessionLifecycle's foreground-return reload failure publishes Retry directly.
+        document.documentElement.setAttribute('data-model-status', 'init-failed');
+        refuse(denied());
+        await press;
+        expect(published()).toBe('init-failed');
+        expect(offeredControl()).toBe('mic-retry');
+        await page.destroy();
+        expect(published()).toBe('init-failed');
+    });
 });
