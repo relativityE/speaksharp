@@ -7,6 +7,11 @@
 // Control: the holder lets go before expiry and the same persist stores the coaching.
 // Mutant (same cluster, last): the access helper evaluated at transaction start (now()) instead of clock_timestamp(); the same
 // race then stores the coaching, so the refusal above depends on the wall-clock rule the issue names.
+// J1.e save race (same cluster): a take admitted in trial is saved after expiry by two concurrent requests, both held on the
+// take's lease row until they are released together. Exactly one session is stored: a double save from the take's own browser
+// leaves one row, and so does a save from the account's other browser, which one-instance enforcement ON refuses outright.
+// Every race above runs with one-instance enforcement (20261203180000, #2055) OFF, then again ON. Each account's take is
+// written from its admitted browser (its auth session and app instance, as the release client does).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
@@ -29,6 +34,16 @@ const NEXT_ACTION = JSON.stringify({ reasonCode: 'HIGH_FILLER_RATE', actionCode:
   value: 0.08, comparator: 'above_baseline', templateVersion: 'rec_v1' });
 // Each race ends within its own limit, so a stray lock fails it promptly instead of hanging the job.
 const RACE = { timeout: 60_000 };
+// Supabase's auth.sessions and the JWT session claim, which the one-instance functions read (only 20261203180000 reads
+// auth.jwt(); the bootstrap's stub returns no claims, so without this no instance could ever be admitted under ON).
+const SIGN_IN = `
+CREATE TABLE auth.sessions (id uuid PRIMARY KEY, user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE);
+CREATE OR REPLACE FUNCTION auth.jwt() RETURNS jsonb LANGUAGE sql STABLE AS $f$
+  SELECT jsonb_strip_nulls(jsonb_build_object(
+    'sub', nullif(current_setting('request.jwt.claim.sub', true), ''),
+    'role', nullif(current_setting('request.jwt.claim.role', true), ''),
+    'session_id', nullif(current_setting('request.jwt.claim.session_id', true), '')))
+$f$;`;
 
 test('#1900: coaching persistence that waits on the profile lock across the trial expiry instant is refused', async t => {
   const names = ['initdb', 'pg_ctl', 'psql'];
@@ -75,13 +90,32 @@ test('#1900: coaching persistence that waits on the profile lock across the tria
   const idle = name => sql(`SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE application_name='${name}' AND state='idle in transaction')`) === 't';
   const blocked = (w, h) => sql(`SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE application_name='${w}'
     AND (SELECT pid FROM pg_stat_activity WHERE application_name='${h}')=ANY(pg_blocking_pids(pid)))`) === 't';
-  const as = (uid, role = 'authenticated') =>
-    `SELECT set_config('request.jwt.claim.sub','${uid}',false), set_config('request.jwt.claim.role','${role}',false); SET ROLE ${role};`;
+  // One-instance state for the current mode, and the browser each account's take is written from.
+  let enforced = false;
+  const browsers = new Map();
+  // A user call carries its token's session claim and its page's app-instance header; a service-role call neither.
+  const as = (uid, role = 'authenticated', browser = browsers.get(uid)) => {
+    const b = role === 'authenticated' ? browser : undefined;
+    return `SELECT set_config('request.jwt.claim.sub','${uid}',false), set_config('request.jwt.claim.role','${role}',false),
+      set_config('request.jwt.claim.session_id','${b?.session ?? ''}',false),
+      set_config('request.headers','${JSON.stringify(b ? { 'x-speaksharp-app-instance': b.instance } : {})}',false); SET ROLE ${role};`;
+  };
+  /** A sign-in from a new browser: its auth session, then its page opens its app instance (OFF answers NULL, never a grant). */
+  function signIn(uid) {
+    const browser = { session: randomUUID(), instance: randomUUID() };
+    sql(`INSERT INTO auth.sessions(id,user_id) VALUES('${browser.session}','${uid}')`);
+    const opened = sql(`${as(uid, 'authenticated', browser)}
+      SELECT coalesce(public.open_app_instance('${browser.instance}'::uuid)::text,'null');`).split('\n').at(-1);
+    return { browser, opened };
+  }
 
   /** A trial account that saved a take and was admitted to coach it, all while the trial is live (as the Edge does). */
   function admitted() {
     const uid = randomUUID(), lease = randomUUID(), operation = randomUUID();
     sql(`INSERT INTO auth.users(id,email) VALUES('${uid}','coach-1900-${uid}@example.test')`);
+    const { browser, opened } = signIn(uid);
+    assert.equal(opened, enforced ? 'true' : 'null', "the take's browser opened its app instance");
+    browsers.set(uid, browser);
     const session = sql(`${as(uid)}
       SELECT public.set_practice_privacy_choices_v1(true,true,NULL);
       SELECT public.acquire_recording_lease('${lease}'::uuid,'coach-1900',false);
@@ -139,6 +173,47 @@ test('#1900: coaching persistence that waits on the profile lock across the tria
     return p;
   }
 
+  const waiting = name => sql(`SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE application_name='${name}' AND wait_event_type='Lock')`) === 't';
+  /**
+   * J1.e save race. A trial account acquires its take's lease in trial; the trial then ends. A holder takes the lease row, two
+   * saves of that take (the first from the take's browser, the second from `second`'s browser) start and both wait on locks,
+   * then the holder lets go. Returns both outcomes and the account's stored sessions.
+   */
+  async function saveRace(second) {
+    const uid = randomUUID(), lease = randomUUID(), tag = lease.slice(0, 8);
+    sql(`INSERT INTO auth.users(id,email) VALUES('${uid}','j1e-race-${uid}@example.test')`);
+    const take = signIn(uid);
+    assert.equal(take.opened, enforced ? 'true' : 'null', "the take's browser opened its app instance");
+    browsers.set(uid, take.browser);
+    const other = second === 'other browser' ? signIn(uid) : take;
+    if (second === 'other browser') assert.equal(other.opened, enforced ? 'false' : 'null', 'the other browser asked to open while the take holds');
+    assert.equal(sql(`${as(uid)} SELECT public.set_practice_privacy_choices_v1(true,false,NULL) IS NOT NULL;
+      SELECT public.acquire_recording_lease('${lease}'::uuid,'j1e-race',false)->>'acquired';`).split('\n').at(-1), 'true');
+    await delay(25);
+    sql(`UPDATE public.user_profiles SET trial_expires_at = clock_timestamp() - interval '1 millisecond' WHERE id='${uid}'`);
+    const holder = client(`leasehold_${tag}`, `BEGIN; SELECT 1 FROM public.active_recording_lease WHERE user_id='${uid}' FOR UPDATE;`);
+    await waitFor(() => idle(`leasehold_${tag}`));
+    const body = JSON.stringify({ title: 'synthetic J1.e race', duration: 42, total_words: 0, lease_id: lease });
+    const save = (name, browser) => {
+      const c = client(name, `${as(uid, 'authenticated', browser)}
+        SELECT 'saved=' || coalesce(public.create_session_and_update_usage('${body}'::jsonb,'private')->'new_session'->>'id', 'none');`);
+      c.child.stdin.end(); return c;
+    };
+    const a = save(`savetake_${tag}`, take.browser), b = save(`savesecond_${tag}`, other.browser);
+    // Neither save can finish before the other has started: both wait on a lock until the holder lets go.
+    await waitFor(() => waiting(`savetake_${tag}`) && waiting(`savesecond_${tag}`));
+    assert.equal(sql(`SELECT clock_timestamp() > trial_expires_at FROM public.user_profiles WHERE id='${uid}'`), 't', 'both saves run after expiry');
+    holder.child.stdin.end('COMMIT;\n');
+    const [h, first, then] = await within(Promise.all([holder.done, a.done, b.done]), RACE.timeout - 5000, 'the native save race did not finish');
+    assert.equal(h.code, 0, h.stderr);
+    assert.doesNotMatch(first.stderr + then.stderr, /deadlock/i);
+    const rows = sql(`SELECT id || ':' || lease_id FROM public.sessions WHERE user_id='${uid}'`).split('\n').filter(Boolean);
+    // The take's lease releases from its own browser, so the next mode's switch sees no live recording.
+    assert.equal(sql(`${as(uid)} SELECT public.release_recording_lease('${lease}') IS NOT NULL;`).split('\n').at(-1), 't');
+    const outcome = r => (r.stdout.match(/saved=([0-9a-f-]{36}|none)/) ?? [])[1] ?? `error: ${r.stderr.trim().split('\n')[0]}`;
+    return { take: outcome(first), second: outcome(then), rows, lease };
+  }
+
   try {
     execFileSync(bin.initdb, ['-D', data, '-U', env.PGUSER, '-A', 'trust', '--no-locale', '--encoding=UTF8'], { encoding: 'utf8' });
     execFileSync(bin.pg_ctl, ['-D', data, '-l', join(root, 'postgres.log'), '-w', 'start', '-o',
@@ -146,40 +221,77 @@ test('#1900: coaching persistence that waits on the profile lock across the tria
     started = true; assert.equal(sql("SELECT current_setting('data_directory')"), data);
     writeFileSync(join(root, 'bootstrap.sql'), BOOTSTRAP);
     file(join(root, 'bootstrap.sql'));
+    writeFileSync(join(root, 'sign-in.sql'), SIGN_IN);
+    file(join(root, 'sign-in.sql'));
     for (const migration of migrations) file(resolve(DIR, migration));
     // The PGlite chain suites' two fixture grants (the chain assumes Supabase's own auth schema and API grants).
     sql('GRANT SELECT ON public.user_profiles TO authenticated');
     sql('ALTER TABLE auth.users ADD COLUMN IF NOT EXISTS email_confirmed_at timestamptz');
 
-    await t.test('CONTROL: the holder lets go before expiry, the waiting persist acquires the lock in trial and stores the coaching', RACE, async () => {
-      const a = admitted();
-      const p = await race(a, false, 30);
-      assert.equal(p.code, 0, p.stderr);
-      assert.match(p.stdout, /\nt\s*$/);
-      assert.deepEqual(stored(a), { coaching: 1, phase: 'completed' });
-    });
+    for (const mode of [false, true]) {
+      // The operator switch, as production sets it; read back so a silent no-op cannot pass as ON.
+      sql(`SELECT public.set_app_instance_enforcement(${mode})`);
+      assert.equal(sql('SELECT enforced FROM public.app_instance_rollout WHERE singleton'), mode ? 't' : 'f');
+      enforced = mode;
+      const label = `[one-instance enforcement ${mode ? 'ON' : 'OFF'}]`;
 
-    await t.test('persist begins in trial, waits on the profile lock, acquires it after expiry: refused, zero coaching rows', RACE, async () => {
-      const a = admitted();
-      const p = await race(a, true, 2);
-      assert.notEqual(p.code, 0, 'the persist must fail');
-      assert.match(p.stderr, /payment_required/);
-      assert.deepEqual(stored(a), { coaching: 0, phase: 'admitted' });
-    });
+      await t.test(`${label} CONTROL: the holder lets go before expiry, the waiting persist acquires the lock in trial and stores the coaching`, RACE, async () => {
+        const a = admitted();
+        const p = await race(a, false, 30);
+        assert.equal(p.code, 0, p.stderr);
+        assert.match(p.stdout, /\nt\s*$/);
+        assert.deepEqual(stored(a), { coaching: 1, phase: 'completed' });
+      });
 
-    await t.test('MUTANT: the same check at transaction start (now()) misses the expiry and stores the coaching', RACE, async () => {
-      const def = sql(`SELECT pg_get_functiondef('${HELPER}'::regprocedure)`);
-      assert.equal(def.split('clock_timestamp()').length, 2);
-      sql(def.replace('clock_timestamp()', 'now()'));
-      try {
+      await t.test(`${label} persist begins in trial, waits on the profile lock, acquires it after expiry: refused, zero coaching rows`, RACE, async () => {
         const a = admitted();
         const p = await race(a, true, 2);
-        assert.equal(p.code, 0, p.stderr);
-        assert.deepEqual(stored(a), { coaching: 1, phase: 'completed' });
-      } finally {
-        sql(def);
-      }
-    });
+        assert.notEqual(p.code, 0, 'the persist must fail');
+        assert.match(p.stderr, /payment_required/);
+        assert.deepEqual(stored(a), { coaching: 0, phase: 'admitted' });
+      });
+
+      await t.test(`${label} MUTANT: the same check at transaction start (now()) misses the expiry and stores the coaching`, RACE, async () => {
+        const def = sql(`SELECT pg_get_functiondef('${HELPER}'::regprocedure)`);
+        assert.equal(def.split('clock_timestamp()').length, 2);
+        sql(def.replace('clock_timestamp()', 'now()'));
+        try {
+          const a = admitted();
+          const p = await race(a, true, 2);
+          assert.equal(p.code, 0, p.stderr);
+          assert.deepEqual(stored(a), { coaching: 1, phase: 'completed' });
+        } finally {
+          sql(def);
+        }
+      });
+
+      await t.test(`${label} J1.e race: two saves of the take at once after expiry, from its own browser: exactly one session`, RACE, async () => {
+        const r = await saveRace('same browser');
+        assert.equal(r.rows.length, 1, `exactly one session stored: ${JSON.stringify(r)}`);
+        const id = r.rows[0].split(':')[0];
+        assert.equal(r.rows[0], `${id}:${r.lease}`);
+        // One request stored it; the other, released after it, found the take's save identity already bound.
+        const outcomes = [r.take, r.second].sort();
+        assert.deepEqual(outcomes.map(o => (o === id ? 'saved' : o.match(/recording save identity already bound/) ? 'bound' : o)).sort(),
+          ['bound', 'saved'], JSON.stringify(r));
+      });
+
+      await t.test(`${label} J1.e race: the take's browser and the account's other browser save at once after expiry: exactly one session${mode ? ', the other browser refused' : ''}`, RACE, async () => {
+        const r = await saveRace('other browser');
+        assert.equal(r.rows.length, 1, `exactly one session stored: ${JSON.stringify(r)}`);
+        const id = r.rows[0].split(':')[0];
+        assert.equal(r.rows[0], `${id}:${r.lease}`);
+        if (mode) {
+          // ON: the other browser is not admitted, whatever the order; the take's own browser stores the take.
+          assert.equal(r.take, id, JSON.stringify(r));
+          assert.match(r.second, /app_instance_not_admitted/, JSON.stringify(r));
+        } else {
+          // OFF: the same account may save from either browser, and the save identity still lets exactly one through.
+          assert.deepEqual([r.take, r.second].map(o => (o === id ? 'saved' : o.match(/recording save identity already bound/) ? 'bound' : o)).sort(),
+            ['bound', 'saved'], JSON.stringify(r));
+        }
+      });
+    }
   } finally {
     for (const c of clients) if (c.child.exitCode === null) c.child.kill('SIGKILL');
     if (started) {
