@@ -19,7 +19,7 @@ try {
   }).trim().split('\n');
   if (mode === 'verify' && ['release', 'edge-release', 'account-closure-release', 'coaching-checks-release', 'focus-partial-release',
     'review-evidence-release', 'claude-provider-release', 'coaching-fallback-release', 'take-crosses-expiry-release',
-    'at-cap-lease-release'].includes(version)) {
+    'at-cap-lease-release', 'at-cap-first-completion-release'].includes(version)) {
     const candidate = read(`BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; ${t2ReleaseLedgerQuery()} COMMIT;`);
     if (candidate.length !== 1) throw new Error('incomplete T2 release ledger');
     const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -48,6 +48,10 @@ try {
     // #2079: the at-cap lease postflight proves the release ledger with 20261205160000 as its last row, directly after #1900's.
     if (version === 'at-cap-lease-release' && !contract.atCapLease) {
       throw new Error('T2 at-cap lease migration must be installed for this verification');
+    }
+    // #2090: the at-cap first-completion postflight proves the release ledger with 20261207140000 as its last row, directly after #2079's.
+    if (version === 'at-cap-first-completion-release' && !contract.atCapFirstCompletion) {
+      throw new Error('T2 at-cap first-completion migration must be installed for this verification');
     }
     // The account-closure-only route (deletion rollout step 5) is admitted ONLY on the post-129 ledger, whose snapshot
     // also proves the settlement function exact and completion OFF and unbound. Any other ledger fails closed here.
