@@ -1,0 +1,100 @@
+name: Release record
+# Writes the release record from verified evidence when main's CI or a production release finishes.
+# Read-only: it reads GitHub and production's public page. It deploys nothing, gates nothing and commits nothing
+# back to main. The record is this run's job summary plus a JSON artifact; RELEASE_STATUS.md and ROADMAP.md link
+# to this workflow's runs on main. Every run also proves that a stale SHA and a missing Edge receipt are held.
+on:
+  workflow_run:
+    workflows: ['CI - Test Audit', 'Deliberate production release']
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      expected_head_sha:
+        description: Exact commit at the tip of main to document (no deployment)
+        type: string
+        required: true
+      phase:
+        description: candidate (exact-main CI) or live (also reads the served frontend)
+        type: choice
+        options: [candidate, live]
+        default: candidate
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: release-record-${{ github.event.workflow_run.head_sha || inputs.expected_head_sha }}
+  cancel-in-progress: false
+
+jobs:
+  record:
+    # Only a successful push CI run on main, or a successful production release dispatched from main, writes a
+    # record. Pull-request and fork runs never reach this job.
+    if: >-
+      ${{ github.ref == 'refs/heads/main' && github.repository == 'relativityE/speaksharp' && (
+        github.event_name == 'workflow_dispatch' || (
+          github.event.workflow_run.conclusion == 'success'
+          && github.event.workflow_run.head_branch == 'main'
+          && github.event.workflow_run.head_repository.full_name == github.repository
+          && ((github.event.workflow_run.name == 'CI - Test Audit' && github.event.workflow_run.event == 'push')
+            || (github.event.workflow_run.name == 'Deliberate production release'
+              && github.event.workflow_run.event == 'workflow_dispatch')))) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      OPERATION: frontend
+      PHASE: >-
+        ${{ github.event_name == 'workflow_dispatch' && inputs.phase
+        || (github.event.workflow_run.name == 'Deliberate production release' && 'live' || 'candidate') }}
+      EXPECTED_HEAD_SHA: ${{ github.event.workflow_run.head_sha || inputs.expected_head_sha }}
+      SOURCE_RUN_URL: ${{ github.event.workflow_run.html_url }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - name: Write the release record
+        run: |
+          set -euo pipefail
+          record="$RUNNER_TEMP/release-record.json"
+          status=0
+          node scripts/production-release-record.mjs --phase="$PHASE" --format=json > "$record" || status=$?
+          # 0 = record written. 1 = HOLD: evidence missing, stale or mismatched, so nothing advances.
+          # Anything else is a defect in this workflow and fails the job.
+          if [ "$status" -gt 1 ]; then exit "$status"; fi
+          jq -e --arg sha "$EXPECTED_HEAD_SHA" '
+            (.state == "HOLD" and .record == null)
+            or (.state != "HOLD" and .record.state == .state and .record.releaseSha == $sha
+              and .record.operation == "frontend")
+          ' "$record" > /dev/null
+          {
+            node scripts/production-release-record.mjs --render="$record"
+            echo "- Requested by: ${SOURCE_RUN_URL:-manual dispatch} ($PHASE)"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Prove a stale SHA and a missing Edge receipt are held
+        run: |
+          set -euo pipefail
+          stale="$(git rev-parse HEAD^)"
+          for control in "candidate frontend $stale" "live edge-functions $EXPECTED_HEAD_SHA"; do
+            read -r phase operation sha <<< "$control"
+            status=0
+            out="$(OPERATION="$operation" EXPECTED_HEAD_SHA="$sha" \
+              node scripts/production-release-record.mjs --phase="$phase" --format=json)" || status=$?
+            if [ "$status" -ne 1 ] || ! jq -e '.state == "HOLD" and .record == null' <<< "$out" > /dev/null; then
+              echo "::error::control $phase/$operation was not held (exit $status)"
+              exit 1
+            fi
+          done
+          echo "- Controls: a stale SHA and an Edge live record without an Edge receipt were both held." >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: release-record-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release-record.json
+          if-no-files-found: error
+          retention-days: 90

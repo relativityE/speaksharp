@@ -8,6 +8,7 @@
 **Not Authoritative For:** deployed posture and GO/HOLD (→ `RELEASE_STATUS.md`); product guarantees (→ `PRODUCT_REQUIREMENTS.md`); technical contracts (→ owning canonical document); dated evidence (→ `EVIDENCE_INDEX.md`).
 **Supersedes:** the stale September active-queue narrative here; archived `BACKLOG.md` and `ROADMAP.operational.md` remain provenance.
 **Evidence Sources:** current linked owning issues, `RELEASE_STATUS.md`, and [Sam's #1318 assignment](https://github.com/relativityE/speaksharp/issues/1318#issuecomment-6234300137).
+**Generated Release Record:** [Release record runs on main](https://github.com/relativityE/speaksharp/actions/workflows/release-record.yml?query=branch%3Amain), written automatically after each successful main CI run (candidate) and each production release (live frontend). Every fact links to its receipt; anything unread stays UNVERIFIED, and a stale or mismatched receipt is HOLD. It records evidence only: GO/HOLD stays with `RELEASE_STATUS.md`.
 
 # SpeakSharp Roadmap
 
