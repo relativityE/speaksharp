@@ -45,6 +45,9 @@ function fakeGh({ dispatchOut = 'https://github.com/relativityE/speaksharp/actio
             const i = polls.get(m[1]) ?? 0;
             polls.set(m[1], i + 1);
             const s = seqs[Math.min(i, seqs.length - 1)];
+            // A transient GitHub read miss on the run this dispatch returned (seen live 12-07 on J8 run 47742984197).
+            if (s.notFound) return { code: 1, stdout: '', stderr: 'gh: Not Found (HTTP 404)' };
+            if (s.serverError) return { code: 1, stdout: '', stderr: 'gh: Server Error (HTTP 500)' };
             return { code: 0, stdout: JSON.stringify({ id: Number(m[1]), path: '.github/workflows/rc-gates.yml', event: 'workflow_dispatch', head_branch: 'main', head_sha: SHA, run_attempt: 1, ...s }), stderr: '' };
         }
         if (args[0] === 'run' && args[1] === 'download') {
@@ -203,6 +206,60 @@ describe('live executor: binding to the dispatch', () => {
         const out = await b.ex.run(d, argvFor(d));
         expect(b.finals).toHaveLength(0);
         assert.match(out.notes.join(' '), /no worksheet, not finalized/);
+    });
+});
+
+// 12-07 OFF run: J8's dispatch returned run 47742984197, the at-dispatch identity read answered HTTP 404, and the sequence
+// stopped with J8 HOLD while that run went on to complete. A 404 on the exact run id the dispatch returned is retried a
+// bounded number of times; anything else (a persistent 404, another error, a mismatched identity) still STOPs, and nothing is
+// ever re-dispatched.
+describe('live executor: a transient 404 on the bound run id', () => {
+    const NF = { notFound: true };
+    it('at dispatch: two 404s then the run binds, completes and is scored; one dispatch, bounded waits', async () => {
+        const d = byId('J4');
+        const sleeps = [];
+        const f = fakeGh({ runs: { 101: [NF, NF, { status: 'queued' }, { status: 'completed', conclusion: 'failure' }] }, download: writeArtifact(d) });
+        const ex = createLiveExecutor({ expectedSha: SHA, workDir: tmp(), gh: f.gh, readServed: async () => SHA,
+            finalize: async () => ({ code: 2 }), settle: async () => ({ code: 0 }), sleep: async (ms) => { sleeps.push(ms); },
+            now: () => 0, deadlineMs: 60_000, pollMs: 1 });
+        const out = await ex.run(d, argvFor(d));
+        expect(out.runUrl).toBe('https://github.com/relativityE/speaksharp/actions/runs/101');
+        expect(dispatchCalls(f.calls)).toHaveLength(1);
+        expect(f.calls.some((c) => c[0] === 'run' && c[1] === 'download')).toBe(true);
+        expect(sleeps.filter((ms) => ms === 5_000)).toHaveLength(2);
+    });
+
+    it('while polling: a 404 between in_progress and completed is recovered', async () => {
+        const d = byId('J4');
+        const { ex, calls } = make({}, { runs: { 101: [{ status: 'queued' }, { status: 'in_progress' }, NF, { status: 'completed', conclusion: 'failure' }] }, download: writeArtifact(d) });
+        const out = await ex.run(d, argvFor(d));
+        expect(out.conclusion).toBe('failure');
+        expect(dispatchCalls(calls)).toHaveLength(1);
+    });
+
+    it('negative control: a persistent 404 STOPs after a bounded number of reads, never re-dispatches and downloads nothing', async () => {
+        const d = byId('J4');
+        const { ex, calls } = make({}, { runs: { 101: [NF] }, download: writeArtifact(d) });
+        await assert.rejects(ex.run(d, argvFor(d)), (e) => e instanceof ExecutorStop && /HTTP 404/.test(e.message) && /4 reads/.test(e.message));
+        expect(calls.filter((c) => c[0] === 'api' && /actions\/runs\/101$/.test(c[1]))).toHaveLength(4);
+        expect(dispatchCalls(calls)).toHaveLength(1);
+        expect(calls.some((c) => c[0] === 'run')).toBe(false);
+    });
+
+    it('negative control: any other read error STOPs at once (no retry)', async () => {
+        const d = byId('J4');
+        const { ex, calls } = make({}, { runs: { 101: [{ serverError: true }, { status: 'completed' }] }, download: writeArtifact(d) });
+        await assert.rejects(ex.run(d, argvFor(d)), /HTTP 500/);
+        expect(calls.filter((c) => c[0] === 'api' && /actions\/runs\/101$/.test(c[1]))).toHaveLength(1);
+        expect(dispatchCalls(calls)).toHaveLength(1);
+    });
+
+    it('negative control: a run that answers after a 404 with another identity still STOPs', async () => {
+        const d = byId('J4');
+        const { ex, calls } = make({}, { runs: { 101: [NF, { status: 'queued', head_sha: OTHER }] }, download: writeArtifact(d) });
+        await assert.rejects(ex.run(d, argvFor(d)), /at dispatch is not this dispatch's evidence/);
+        expect(dispatchCalls(calls)).toHaveLength(1);
+        expect(calls.some((c) => c[0] === 'run')).toBe(false);
     });
 });
 

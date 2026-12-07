@@ -13,6 +13,9 @@
 // - A dispatch is never repeated. If the dispatch does not return exactly one run link, or the run cannot be bound,
 //   the executor throws; runSequence records a STOP and every later leg is NOT RUN. Nothing is retried or cancelled.
 // - A rerun attempt (run_attempt > 1) is not this run's evidence: STOP.
+// - A read of the exact run id the dispatch returned that answers HTTP 404 is read again, at most NOT_FOUND_READS times in all,
+//   NOT_FOUND_WAIT_MS apart (12-07: J8 run 47742984197 answered 404 right after its dispatch, then completed). A persistent 404,
+//   any other read error and any identity mismatch still STOP; the dispatch itself is never repeated.
 // - A missing or failed download leaves no receipt, which the scorer turns into a STOP ("cleanup cannot be proven").
 // - The run's conclusion is never read as a verdict: a diagnostic run always ends red. Only receipts count.
 //
@@ -31,6 +34,10 @@ const ARTIFACT = 'rwt-receipts-attempt-1';
 const J8_ARTIFACT = 'rwt-j8-runner-attempt-1';
 const SHA = /^[0-9a-f]{40}$/;
 const RUN_LINK = /https:\/\/github\.com\/relativityE\/speaksharp\/actions\/runs\/(\d+)\b/g;
+/** Bounded recovery of a GitHub read miss on the bound run id: total reads and the wait between them. */
+const NOT_FOUND_READS = 4;
+const NOT_FOUND_WAIT_MS = 5_000;
+const NOT_FOUND = /\bHTTP 404\b/;
 const short = (t, n = 200) => { const s = String(t ?? '').replace(/\s+/g, ' ').trim(); return s.length > n ? `${s.slice(0, n - 3)}...` : s; };
 
 class ExecutorStop extends Error {}
@@ -102,10 +109,21 @@ function createLiveExecutor({
     if (!workDir || !path.isAbsolute(workDir)) throw new Error('the live executor needs an absolute work directory');
     const dispatched = new Set();
 
-    async function ghJson(args, what) {
-        const r = await gh(args);
-        if (r.code !== 0) throw new ExecutorStop(`${what}: gh exited ${r.code}: ${short(r.stderr)}`);
-        try { return JSON.parse(r.stdout); } catch { throw new ExecutorStop(`${what}: gh returned unreadable JSON`); }
+    /** One status read of the bound run: a 404 is read again (bounded); any other failure or unreadable JSON STOPs. */
+    async function readRun(api, what) {
+        for (let read = 1; ; read += 1) {
+            const r = await gh(api);
+            if (r.code === 0 || !NOT_FOUND.test(r.stderr ?? '')) {
+                if (r.code !== 0) throw new ExecutorStop(`${what}: gh exited ${r.code}: ${short(r.stderr)}`);
+                try { return JSON.parse(r.stdout); } catch { throw new ExecutorStop(`${what}: gh returned unreadable JSON`); }
+            }
+            if (read >= NOT_FOUND_READS) {
+                throw new ExecutorStop(`${what}: gh exited ${r.code}: ${short(r.stderr)} (still not found after ${read} reads `
+                    + `${NOT_FOUND_WAIT_MS / 1000} s apart; not re-dispatched)`);
+            }
+            log(`${what}: HTTP 404, reading the same run again in ${NOT_FOUND_WAIT_MS / 1000} s (${read}/${NOT_FOUND_READS})`);
+            await sleep(NOT_FOUND_WAIT_MS);
+        }
     }
 
     async function readMain() {
@@ -145,13 +163,13 @@ function createLiveExecutor({
         const runId = ids[0];
         const runUrl = `https://github.com/${REPO}/actions/runs/${runId}`;
         const api = ['api', `repos/${REPO}/actions/runs/${runId}`];
-        checkRun(await ghJson(api, `${d.id} run ${runId}`), runId, 'at dispatch');
+        checkRun(await readRun(api, `${d.id} run ${runId}`), runId, 'at dispatch');
         log(`${d.id} bound to ${runUrl}`);
 
         const deadline = now() + deadlineMs;
         let latest;
         for (;;) {
-            latest = await ghJson(api, `${d.id} run ${runId}`);
+            latest = await readRun(api, `${d.id} run ${runId}`);
             if (latest.status === 'completed') break;
             if (now() >= deadline) {
                 throw new ExecutorStop(`${d.id}: run ${runId} did not complete within ${Math.round(deadlineMs / 60_000)} min `
@@ -199,4 +217,4 @@ function createLiveExecutor({
     return { preflight, run };
 }
 
-module.exports = { ARTIFACT, ExecutorStop, J8_ARTIFACT, REPO, WORKFLOW_PATH, createLiveExecutor };
+module.exports = { ARTIFACT, ExecutorStop, J8_ARTIFACT, NOT_FOUND_READS, NOT_FOUND_WAIT_MS, REPO, WORKFLOW_PATH, createLiveExecutor };
