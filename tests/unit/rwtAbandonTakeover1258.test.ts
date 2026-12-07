@@ -8,10 +8,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-    BLOCKED_COPY, CLOUD_STT_REQUEST, DISPLACED_COPY, LEAVE_PROMPT_COPY, SAME_BROWSER_TAB_COPY, STOP_FAILED_ALERT_COPY, type TabState,
+    BLOCKED_COPY, LEASE_BUSY_COPY, CLOSED_TAB_TAKE_ROW, LEASE_LIVENESS_MS, LEASE_RECOVERY_MARGIN_MS, type ReturnEntryFacts, closedTabTakeVerdict, CLOUD_STT_REQUEST, DISPLACED_COPY, LEAVE_PROMPT_COPY, SAME_BROWSER_TAB_COPY, STOP_FAILED_ALERT_COPY, type TabState,
     TWO_TAB_SUITE, RECOVERY_NOTICE_COPY, answerLeaveDialog, classifyRecoveryClaim, leavePromptVerdict, leftTakeSavedOnce, leftTakeSavedVerdict, newLeaveDialogs, newRowsSince, nextTakeOnlyItselfVerdict, priorTakeSaved, noCloudVerdict, recoveryNoticeVerdict, releasedVerdict, returnStartVerdict,
     secondTabBlockedVerdict, takeOverRowsVerdict, takeOverVerdict, leaseRefusalWindowVerdict, modelWorkBeforeRefusal, type LeaseRefusalWindow, type ObservationClose, pressPrivateStartForLease,
 } from '../live/helpers/rwtAbandonTakeover';
+import { interpretAcquireResult } from '../../frontend/src/services/recordingLeasePolicy';
 import {
     ABANDON_CLOSE_TAB_SUITE, ABANDON_NAVIGATE_SUITE, finalizeReceipt, humanWorksheet, parseHumanWorksheet, receiptAcceptance,
     requiredAutomatedRows, requiredHumanObservations, type ReceiptRow,
@@ -306,6 +307,15 @@ describe('acceptance map — the saved-row requirement is navigate-away only', (
         expect(requiredAutomatedRows(ABANDON_CLOSE_TAB_SUITE)!.product).not.toContain('leaving saved the left take');
         expect(requiredAutomatedRows(ABANDON_CLOSE_TAB_SUITE)!.product).not.toContain('leave prompt answered Leave');
     });
+    it('J5.c: close-tab requires its own left-take row; navigate away keeps its own', () => {
+        expect(requiredAutomatedRows(ABANDON_CLOSE_TAB_SUITE)!.product).toContain(CLOSED_TAB_TAKE_ROW);
+        expect(requiredAutomatedRows(ABANDON_NAVIGATE_SUITE)!.product).not.toContain(CLOSED_TAB_TAKE_ROW);
+    });
+    it('J5.c: close-tab — a MISSING left-take row never passes; a lost take (FAIL) fails the run; a HOLD is never PASS', () => {
+        const missing = finalize(canonical(ABANDON_CLOSE_TAB_SUITE, CLOSED_TAB_TAKE_ROW));
+        expect({ status: missing.status, pass: missing.finalAcceptance === 'PASS' }).toEqual({ status: 'binding_error', pass: false });
+        expect(finalize(canonical(ABANDON_CLOSE_TAB_SUITE, undefined, CLOSED_TAB_TAKE_ROW)).finalAcceptance).toBe('FAIL');
+    });
     it('complete receipts finalize PASS for both variants', () => {
         expect(finalize(canonical(ABANDON_NAVIGATE_SUITE))).toMatchObject({ status: 'final', finalAcceptance: 'PASS' });
         expect(finalize(canonical(ABANDON_CLOSE_TAB_SUITE))).toMatchObject({ status: 'final', finalAcceptance: 'PASS' });
@@ -317,14 +327,56 @@ describe('acceptance map — the saved-row requirement is navigate-away only', (
     });
 });
 
-describe('returnStartVerdict — Start on return records, or says why and records on the explicit second press', () => {
-    it('records at once → PASS; refused truthfully then records → PASS', () => {
-        expect(returnStartVerdict({ firstPressRecorded: true, refusalCopyShown: false, secondPressRecorded: null }).status).toBe('PASS');
-        expect(returnStartVerdict({ firstPressRecorded: false, refusalCopyShown: true, secondPressRecorded: true }).status).toBe('PASS');
+describe('returnStartVerdict — J5.c: a truthful refusal is diagnostic; PASS needs a recording within the bound', () => {
+    const admitted: ReturnEntryFacts = { first: 'admitted', occupiedCopyExact: null, recovery: 'none', final: 'admitted', firstAtMs: 4_000, finalAtMs: 4_000 };
+    const waited: ReturnEntryFacts = { first: 'occupied', occupiedCopyExact: true, recovery: 'try_again', final: 'admitted', firstAtMs: 5_000, finalAtMs: 104_000 };
+    it('records at once → PASS; refused truthfully, then the one press after the lease window records → PASS', () => {
+        expect(returnStartVerdict({ entry: null, firstPressRecorded: true, refusal: 'none', boundedPressRecorded: null }).status).toBe('PASS');
+        expect(returnStartVerdict({ entry: null, firstPressRecorded: false, refusal: 'lease', boundedPressRecorded: true }).status).toBe('PASS');
+        expect(returnStartVerdict({ entry: admitted, firstPressRecorded: true, refusal: 'none', boundedPressRecorded: null }).status).toBe('PASS');
+        expect(returnStartVerdict({ entry: waited, firstPressRecorded: false, refusal: 'lease', boundedPressRecorded: true }).detail)
+            .toMatch(/admitted once the closed tab's slot cleared/);
     });
-    it('a silent refusal, or a truthful refusal whose take-over never records → FAIL', () => {
-        expect(returnStartVerdict({ firstPressRecorded: false, refusalCopyShown: false, secondPressRecorded: null }).detail).toMatch(/no truthful reason/);
-        expect(returnStartVerdict({ firstPressRecorded: false, refusalCopyShown: true, secondPressRecorded: false }).status).toBe('FAIL');
+    it('FAILING CONTROL: a truthful refusal alone is never a pass — the bounded press must record', () => {
+        expect(returnStartVerdict({ entry: null, firstPressRecorded: false, refusal: 'lease', boundedPressRecorded: false }).status).toBe('FAIL');
+        expect(returnStartVerdict({ entry: null, firstPressRecorded: false, refusal: 'lease', boundedPressRecorded: null }).status).toBe('FAIL');
+        expect(returnStartVerdict({ entry: waited, firstPressRecorded: false, refusal: 'same_browser_tab', boundedPressRecorded: false }).status).toBe('FAIL');
+    });
+    it('FAILING CONTROL: a refusal with no truthful reason → FAIL', () => {
+        expect(returnStartVerdict({ entry: null, firstPressRecorded: false, refusal: 'none', boundedPressRecorded: null }).detail).toMatch(/no truthful reason/);
+    });
+    it('FAILING CONTROL: the closed tab\'s entry — untruthful occupied wording, a false tab lock, or no admission after the bound', () => {
+        const recorded = { firstPressRecorded: true, refusal: 'none' as const, boundedPressRecorded: null };
+        expect(returnStartVerdict({ entry: { ...waited, occupiedCopyExact: false }, ...recorded }).detail).toMatch(/truthful wait-and-retry wording/);
+        expect(returnStartVerdict({ entry: { ...waited, first: 'same_browser_lock', occupiedCopyExact: null }, ...recorded }).status).toBe('FAIL');
+        expect(returnStartVerdict({ entry: { ...waited, final: 'same_browser_lock' }, ...recorded }).status).toBe('FAIL');
+        for (const final of ['occupied', 'unavailable', 'unknown'] as const) {
+            expect(returnStartVerdict({ entry: { ...waited, final }, ...recorded }).detail).toMatch(/not admitted after waiting out the closed tab's slot/);
+        }
+    });
+    it('the lease bound is the server\'s own 15 s liveness plus a margin', () => {
+        expect(LEASE_LIVENESS_MS).toBe(15_000);
+        expect(LEASE_RECOVERY_MARGIN_MS).toBeGreaterThan(0);
+        expect(src('backend/supabase/migrations/20260923120000_one_active_engine_per_account_1476.sql')).toContain("heartbeat_at >= now() - interval '15 seconds'");
+    });
+});
+
+describe('closedTabTakeVerdict — J5.c: the take left by closing the tab, reported on its own row', () => {
+    const row = (status: string | null, i: number) => ({ id: `r${i}`, status });
+    it('exactly one completed row → PASS', () => {
+        expect(closedTabTakeVerdict([row('completed', 1)])).toMatchObject({ status: 'PASS', evidence: { newRows: 1, completed: 1 } });
+    });
+    it('FAILING CONTROL: no completed row is the loss — none at all, or only an active or failed row', () => {
+        for (const rows of [[], [row('active', 1)], [row('failed', 1)], [row(null, 1)]]) {
+            expect(closedTabTakeVerdict(rows).detail).toMatch(/was lost/);
+        }
+    });
+    it('FAILING CONTROL: saved twice, or saved beside another row → FAIL', () => {
+        expect(closedTabTakeVerdict([row('completed', 1), row('completed', 2)]).detail).toMatch(/more than once/);
+        expect(closedTabTakeVerdict([row('completed', 1), row('active', 2)]).status).toBe('FAIL');
+    });
+    it('an unreadable read is HOLD, never PASS', () => {
+        expect(closedTabTakeVerdict(null).status).toBe('HOLD');
     });
 });
 
@@ -444,8 +496,10 @@ describe('guards — the spec, the acceptance map and the product copy stay in s
     it('strict product copy differs from the existing released takeover probe', () => {
         const policy = src('frontend/src/services/recordingLeasePolicy.ts');
         expect(policy).not.toContain(DISPLACED_COPY); // legacy J6 evidence, not the new product contract
-        expect(policy).toContain('Stop it there before trying again here.');
-        expect(policy).not.toContain('press Start again to take over here');
+        // J5.c (Sam, Dec 7): the account-lease refusal is the neutral wait and retry line, whole, with no take-over offer.
+        const blocked = interpretAcquireResult({ acquired: false, reason: 'held_by_other', holder_label: 'this browser on MacIntel' });
+        expect(blocked.action === 'blocked' && blocked.message).toBe(LEASE_BUSY_COPY);
+        expect(policy).not.toContain('take over');
         expect(src('frontend/src/App.tsx'), 'the leave prompt is the product\'s own').toContain(`'${LEAVE_PROMPT_COPY}'`);
         expect(src('frontend/src/App.tsx'), 'the stop-failure alert is the product\'s own').toContain(`'${STOP_FAILED_ALERT_COPY}'`);
         const page = src('frontend/src/pages/SessionPage.tsx');
@@ -453,7 +507,10 @@ describe('guards — the spec, the acceptance map and the product copy stay in s
         const notice = page.slice(page.indexOf('data-testid="session-recovery-message"'), page.indexOf('</span>', page.indexOf('data-testid="session-recovery-message"')));
         // Every user-facing sentence in the notice (the state token it branches on is not copy).
         expect((notice.match(/'Your [^']+'/g) ?? []).length, 'the notice has exactly these wordings').toBe(Object.keys(RECOVERY_NOTICE_COPY).length);
-        expect(BLOCKED_COPY.test('A recording is active on another device. Stop it there, or press Start again to take over here')).toBe(true);
+        expect(BLOCKED_COPY.test(LEASE_BUSY_COPY)).toBe(true);
+        // Failing controls: the retired wordings (the take-over line, and the place-naming line) are not the product's copy.
+        expect(BLOCKED_COPY.test('A recording is active on another device. Stop it there, or press Start again to take over here')).toBe(false);
+        expect(BLOCKED_COPY.test('A recording is active on this browser on MacIntel. Stop it there before trying again here.')).toBe(false);
         for (const f of ['frontend/src/hooks/useSessionLifecycle.ts', 'frontend/src/services/SpeechRuntimeController.ts']) {
             const line = /'⛔ (Active session in another tab\.[^']*)'/.exec(src(f))?.[1] ?? '';
             expect({ f, matches: SAME_BROWSER_TAB_COPY.test(line) }).toEqual({ f, matches: true });
@@ -472,6 +529,42 @@ describe('guards — the spec, the acceptance map and the product copy stay in s
         }
         expect(spec).toContain('new RwtReceipt(`${ABANDON_SUITE}-${variant}`)');
         expect(spec).toContain('new RwtReceipt(TWO_TAB_SUITE)');
+    });
+
+    it('J5.c (Sam 13:47 ET): the close-tab return observes the entry before any Open Mic or app-ready wait; only an admitted tab goes on', () => {
+        const close = spec.slice(spec.indexOf('planPageClose(page);'), spec.indexOf('const back = await tabState(returned);'));
+        const enter = close.indexOf('entry = await enterAfterClose(returned, leftAt);');
+        const gate = close.indexOf("if (entry.final !== 'admitted')");
+        const openMic = close.indexOf("await openProductsItem(returned, 'open-mic');");
+        expect(close.indexOf('leftAt = Date.now();'), 'the bound starts at the close').toBeLessThan(close.indexOf('await page.close({ runBeforeUnload: true });'));
+        expect(enter).toBeGreaterThan(0);
+        expect(gate).toBeGreaterThan(enter);
+        expect(openMic).toBeGreaterThan(gate);
+        expect(close.indexOf('data-app-visible-ready'), 'the app-ready wait comes only after admission').toBeGreaterThan(openMic);
+        expect(close).not.toContain('openOpenMic(returned)');
+        const refusedEntry = close.slice(gate, openMic);
+        expect(refusedEntry, 'the left take is still reported when the tab is not admitted').toContain("receipt.row('left take saved once after the tab closed'");
+        expect(refusedEntry).toContain("receipt.row('return Start is truthful'");
+        const helper = spec.slice(spec.indexOf('async function enterAfterClose('), spec.indexOf('function entryEvidence('));
+        expect(helper.indexOf("await page.goto('/practice');")).toBeLessThan(helper.indexOf('readReturnEntry(page, 30_000)'));
+        expect(helper).not.toContain('openProductsItem');
+        expect(helper).not.toContain('data-app-visible-ready');
+        expect(helper, 'the one recovery waits out the server\'s own slot deadline').toContain('leftAt + SLOT_DEADLINE_MS + LAPSE_MARGIN_MS - Date.now()');
+        expect(helper.match(/await tryAgain\.click\(\)|await page\.reload\(\)/g), 'one recovery action, Try again or a reload').toHaveLength(2);
+        expect(helper.split('readReturnEntry(').length - 1, 'two looks: before and after the one recovery').toBe(2);
+    });
+
+    it('J5.c (Sam 14:02 ET): after a truthful refusal the person waits out the lease, then presses ONCE — no immediate re-press, no take-over', () => {
+        const ret = spec.slice(spec.indexOf('const firstPressRecorded = await isRecording(returned, 30_000);'), spec.indexOf("receipt.row('return Start is truthful', start.status"));
+        const wait = ret.indexOf('leftAt + LEASE_LIVENESS_MS + LEASE_RECOVERY_MARGIN_MS - Date.now()');
+        const press = ret.indexOf("await pressCaptureControl(returned, ['mic-start']");
+        expect(wait).toBeGreaterThan(0);
+        expect(press).toBeGreaterThan(wait);
+        expect(ret.split('pressCaptureControl(').length - 1, 'exactly one further press').toBe(1);
+        expect(ret).not.toContain('armTakeoverGesture');
+        expect(ret).not.toContain('force');
+        expect(spec).toContain("receipt.row('left take saved once after the tab closed', outcome.status, outcome.detail, outcome.evidence);");
+        expect(CLOSED_TAB_TAKE_ROW).toBe('left take saved once after the tab closed');
     });
 
     it('PM 6207105255: the local tab lock and the server lease are proved separately — another DEVICE is an isolated context on the same account', () => {
