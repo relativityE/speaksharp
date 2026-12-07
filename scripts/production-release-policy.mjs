@@ -157,7 +157,7 @@ export function inputFromEnvironment(env) {
         expectedSha: env.EXPECTED_HEAD_SHA, resolvedSha: env.GITHUB_SHA };
 }
 
-async function readGithub(path) {
+export async function readGithub(path) {
     if (!process.env.GH_TOKEN) throw new Error('missing read token');
     const response = await fetch(`https://api.github.com${path}`, {
         redirect: 'error', signal: AbortSignal.timeout(15_000),
