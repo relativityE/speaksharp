@@ -25,12 +25,59 @@
 //     merge-base (an old baseline's merge-base is itself, which scores 0 and passes silently).
 // For a pull request the distance is the PROSPECTIVE squash: commits already on the live base plus the one this
 // PR will add, so the 5th stale commit is blocked before it lands instead of leaving main red.
+//
+// Owner-approved history squash (#1920 receipt as the design start, Sam 2026-12-07): when the recorded baseline is
+// not an ancestor ONLY because an owner-approved, verified identical-tree squash replaced the history that held it,
+// the baseline is carried across that one squash instead of stranding release CI. The authority comes from
+// scripts/lib/docsCurrencySquashAuthority.mjs (the trusted #1920 verifier on the forced push itself; afterwards, the
+// owner's exact approval line plus that push's green verified-squash audit). Every structural fact is then re-proved on
+// local Git by verifySquashCarry below. Nothing is weakened: the staleness counts every original commit the baseline
+// missed, and an unrelated or forged baseline, a changed tree, a wrong squash parent or an unapproved rewrite still fails.
 import { execFileSync } from 'node:child_process';
 import { readFileSync, appendFileSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 export const STALE_WARN_AFTER = 0;
+
+/** The recorded baseline is not an ancestor; the CLI may look for an approved squash that carried it, nothing else. */
+export class BaselineNotAncestorError extends Error {
+  constructor(message, baseline) { super(message); this.baseline = baseline; }
+}
+
+const FULL_SHA = /^(?!0{40}$)[0-9a-f]{40}$/;
+
+/**
+ * Re-prove on local Git that `squash` (an authority's claim: { before, after, parent, tree, source }) is exactly the one
+ * owner-approved identical-tree squash that displaced `baseline`. Throws on any mismatch; never returns a weaker answer.
+ * @returns {{ before: string, after: string, squashedAfterBaseline: number, source: string }}
+ */
+export function verifySquashCarry({ git, baseline, squash, tips }) {
+  const { before, after, parent, tree, source } = squash ?? {};
+  if (![before, after, parent, tree].every((v) => typeof v === 'string' && FULL_SHA.test(v))
+      || new Set([before, after, parent]).size !== 3 || typeof source !== 'string' || !source) {
+    throw new Error('the history-squash authority returned an incomplete identity');
+  }
+  const has = (sha) => { try { git('cat-file', '-e', `${sha}^{commit}`); return true; } catch { return false; } };
+  const ancestor = (a, b) => { try { git('merge-base', '--is-ancestor', a, b); return true; } catch { return false; } };
+  if (!has(before) || !has(after) || !has(parent)) throw new Error(`the approved squash ${after} or its displaced main ${before} is not available locally`);
+  if (git('rev-parse', `${before}^{tree}`) !== tree || git('rev-parse', `${after}^{tree}`) !== tree) {
+    throw new Error(`the history rewrite ${before} -> ${after} changed the tree, so the baseline is not carried`);
+  }
+  if (git('rev-list', '--parents', '-n', '1', after) !== `${after} ${parent}`) {
+    throw new Error(`the approved squash ${after} does not have the single approved parent ${parent}`);
+  }
+  for (const [tip, name] of tips) {
+    if (!ancestor(after, tip)) throw new Error(`the approved squash ${after} is not an ancestor of ${name}`);
+  }
+  // The baseline must sit strictly inside the squashed range: after the squash parent, at or before the displaced main.
+  if (baseline === parent || !ancestor(parent, baseline) || !ancestor(baseline, before)) {
+    throw new Error(`recorded baseline ${baseline} is not inside the approved squash ${parent}..${before}`);
+  }
+  const squashedAfterBaseline = Number(git('rev-list', '--count', `${baseline}..${before}`));
+  if (!Number.isInteger(squashedAfterBaseline) || squashedAfterBaseline < 0) throw new Error('unreadable distance');
+  return { before, after, squashedAfterBaseline, source };
+}
 export const STALE_WARNINGS_BEFORE_BLOCK = 4;
 
 /** 0 behind is current; each commit behind is one warning; the 5th blocks. */
@@ -74,11 +121,13 @@ export function emergencyWaiver({ waiver, operation, expectedSha }) {
 }
 
 /**
- * @param {{ cwd: string, ref?: string, mode?: 'pr' | 'release', expectedSha?: string }} input In release mode the
+ * @param {{ cwd: string, ref?: string, mode?: 'pr' | 'release', expectedSha?: string,
+ *   squash?: { before: string, after: string, parent: string, tree: string, source: string } }} input In release mode the
  *   checkout must BE `expectedSha` (the authorized release SHA), and the distance is the commits that SHA ships past the
- *   baseline; a release is never a prospective squash.
+ *   baseline; a release is never a prospective squash. `squash` is an approved-squash authority's claim; it is used only
+ *   when the baseline is not an ancestor, and only after verifySquashCarry re-proves it on local Git.
  */
-export function measureCurrency({ cwd, ref, mode = 'pr', expectedSha }) {
+export function measureCurrency({ cwd, ref, mode = 'pr', expectedSha, squash }) {
   if (!MODES.includes(mode)) throw new Error(`mode must be pr or release, not ${mode}`);
   const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   if (mode === 'release') {
@@ -92,16 +141,23 @@ export function measureCurrency({ cwd, ref, mode = 'pr', expectedSha }) {
   let mainline;
   try { mainline = git('rev-parse', '--verify', 'origin/main^{commit}'); }
   catch { throw new Error('cannot resolve origin/main, so staleness is UNMEASURED; this check does not fall back to a weaker comparison'); }
-  for (const [tip, name] of [['HEAD', 'this checkout'], [mainline, 'origin/main']]) {
-    try { git('merge-base', '--is-ancestor', baseline, tip); }
-    catch { throw new Error(`recorded baseline ${baseline} is not an ancestor of ${name}`); }
+  const tips = [['HEAD', 'this checkout'], [mainline, 'origin/main']];
+  const missing = tips.filter(([tip]) => { try { git('merge-base', '--is-ancestor', baseline, tip); return false; } catch { return true; } });
+  let carried = null;
+  if (missing.length) {
+    if (!squash) throw new BaselineNotAncestorError(`recorded baseline ${baseline} is not an ancestor of ${missing[0][1]}`, baseline);
+    carried = verifySquashCarry({ git, baseline, squash, tips });
   }
   const shipped = mode === 'release' ? 'HEAD' : mainline;
-  const behind = Number(git('rev-list', '--count', `${baseline}..${shipped}`));
+  // Across a carried squash, every original commit the baseline missed still counts: the squashed ones after the
+  // baseline, plus everything that has landed on top of the squash.
+  const behind = carried
+    ? carried.squashedAfterBaseline + Number(git('rev-list', '--count', `${carried.after}..${shipped}`))
+    : Number(git('rev-list', '--count', `${baseline}..${shipped}`));
   if (!Number.isInteger(behind)) throw new Error('unreadable distance');
   const prospective = mode === 'pr' && ref !== 'refs/heads/main';
   const distance = behind + (prospective ? 1 : 0);
-  return { baseline, mainline, behind, prospective, distance, ...stalenessVerdict(distance) };
+  return { baseline, mainline, behind, prospective, distance, ...(carried ? { carried } : {}), ...stalenessVerdict(distance) };
 }
 
 /**
@@ -135,6 +191,18 @@ export function report(result, mode, waiver = null) {
   return { exitCode: 0, line: `Release docs current: baseline ${result.baseline.slice(0, 8)} is origin/main.` };
 }
 
+/** The report, plus one notice naming the approved squash that carried the baseline, when one did. */
+export function reportLines(result, mode, waiver = null) {
+  const { exitCode, line } = report(result, mode, waiver);
+  const lines = [line];
+  if (result.carried) {
+    lines.push(`::notice title=Release docs baseline carried across an approved squash::${result.baseline.slice(0, 8)} was displaced `
+      + `by the owner-approved identical-tree squash ${result.carried.before.slice(0, 8)} -> ${result.carried.after.slice(0, 8)} `
+      + `(${result.carried.source}); its ${result.carried.squashedAfterBaseline} squashed commit(s) after the baseline still count.`);
+  }
+  return { exitCode, lines };
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   try {
     const flag = process.argv.slice(2).find((a) => a.startsWith('--mode='));
@@ -143,10 +211,25 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
     const expectedSha = process.env.EXPECTED_HEAD_SHA;
     const waiver = mode === 'release'
       ? emergencyWaiver({ waiver: process.env.DOCS_AGE_WAIVER, operation: process.env.OPERATION, expectedSha }) : null;
-    const result = measureCurrency({ cwd: process.cwd(), ref: process.env.GITHUB_REF, mode, expectedSha });
-    const { exitCode, line } = report(result, mode, waiver);
-    console.log(line);
-    if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${line.replace(/^::\w+ title=[^:]+::/, '')}\n`);
+    const input = { cwd: process.cwd(), ref: process.env.GITHUB_REF, mode, expectedSha };
+    let result;
+    try { result = measureCurrency(input); }
+    catch (error) {
+      if (!(error instanceof BaselineNotAncestorError)) throw error;
+      // Only broken ancestry may look for an approved squash; any failure to prove one keeps the original error.
+      const { resolveSquashClaim } = await import('./lib/docsCurrencySquashAuthority.mjs');
+      let squash;
+      try { squash = await resolveSquashClaim({ root: process.cwd(), baseline: error.baseline, env: process.env }); }
+      catch (authority) { throw new Error(`${error.message}, and no approved squash carries it: ${authority.message}`); }
+      if (!squash) throw error;
+      try { result = measureCurrency({ ...input, squash }); }
+      catch (carry) { throw new Error(`${error.message}, and the approved squash does not carry it: ${carry.message}`); }
+    }
+    const { exitCode, lines } = reportLines(result, mode, waiver);
+    for (const line of lines) {
+      console.log(line);
+      if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${line.replace(/^::\w+ title=[^:]+::/, '')}\n`);
+    }
     process.exitCode = exitCode;
   } catch (error) {
     console.log(`::error title=Release docs currency unmeasured::${error.message}`);
