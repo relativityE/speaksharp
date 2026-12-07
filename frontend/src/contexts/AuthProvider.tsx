@@ -1,6 +1,9 @@
+import { closeActiveAppInstance } from '@/services/appInstance';
+import { speechRuntimeController } from '@/services/SpeechRuntimeController';
+import { getRecoverableDraftForUser, saveSessionRecoveryDraft } from '@/services/sessionRecoveryDraft';
 import React, { useState, useEffect, useRef, ReactNode, useMemo, useCallback, useContext, createContext } from 'react';
 import { getSupabaseClient } from '../lib/supabaseClient';
-import { Session, User } from '@supabase/supabase-js';
+import type { AuthChangeEvent, Session, User } from '@supabase/supabase-js';
 import { useQueryClient } from '@tanstack/react-query';
 import { ENV } from '../config/TestFlags';
 import logger from '../lib/logger';
@@ -52,10 +55,36 @@ const isStructurallyValidSession = (session: unknown): session is Session => {
   return true;
 };
 
+const authStorageKey = (): string | undefined => {
+  try {
+    const url = import.meta.env.VITE_SUPABASE_URL;
+    if (url) return `sb-${new URL(url).hostname.split('.')[0]}-auth-token`;
+  } catch { /* invalid configuration has no auth storage key */ }
+  return undefined;
+};
+
+// This claim only identifies an already-known local login; it never authorizes requests.
+const loginIdOf = (bearer: string): string | null => {
+  try {
+    const payload = bearer.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+    const id: unknown = JSON.parse(atob(payload)).session_id;
+    return typeof id === 'string' && id ? id : null;
+  } catch { return null; }
+};
+
+const matchesLogin = (known: string, candidate: unknown): boolean => {
+  if (typeof candidate !== 'string') return false;
+  const id = loginIdOf(known);
+  return known === candidate || (id !== null && id === loginIdOf(candidate));
+};
+
 export function AuthProvider({ children, initialSession = null }: AuthProviderProps) {
   const supabase = getSupabaseClient();
   const queryClient = useQueryClient();
   const initialCheckRef = useRef(false);
+  const signOutPendingRef = useRef(false);
+  const closingBearerRef = useRef<string | null>(null);
+  const retiredLoginIdRef = useRef<string | null>(null);
   const identifiedAnalyticsUserRef = useRef<string | null>(null);
   /** The claims last handed to the buffer, so a same-account refresh can tell changed from unchanged. */
   const appliedClaimSignatureRef = useRef<string | null>(null);
@@ -67,8 +96,8 @@ export function AuthProvider({ children, initialSession = null }: AuthProviderPr
     try {
       const url = import.meta.env.VITE_SUPABASE_URL;
       if (!url) return null;
-      const projectRef = new URL(url).hostname.split('.')[0];
-      const storageKey = `sb-${projectRef}-auth-token`;
+      const storageKey = authStorageKey();
+      if (!storageKey) return null;
 
       const keys = Object.keys(window.localStorage);
       logger.debug({ storageKey, url, keys }, '[AuthProvider] Sync session sync check');
@@ -238,7 +267,7 @@ export function AuthProvider({ children, initialSession = null }: AuthProviderPr
 
         if (error) {
           logger.error({ error: error.message, durationMs: duration }, '[AuthProvider] getSession fallback failed');
-        } else if (session) {
+        } else if (session && !signOutPendingRef.current) {
           logger.info({ userId: session.user.id, durationMs: duration }, '[AuthProvider] getSession fallback resolved');
           sessionStateRef.current = session;
           setSessionState(session);
@@ -271,99 +300,124 @@ export function AuthProvider({ children, initialSession = null }: AuthProviderPr
       });
     }, AUTH_TIMEOUT);
 
-    const { data: { subscription } } = supabase.auth.onAuthStateChange(
-      (event, newSession) => {
-        const timestamp = new Date().toISOString();
-        const assignSession = (nextSession: Session | null) => {
-          // #1416 — ERASE THE FEEDBACK DRAFT WHERE THE DIALOG CANNOT.
-          //
-          // `Navigation` renders Share Feedback only while a session exists, so SIGNED_OUT — an
-          // explicit sign-out, a revoked session, or a failed refresh — unmounts the dialog in the
-          // same render that clears the session. No effect inside it can ever observe that
-          // transition, which left one account's free-form text in this tab's sessionStorage for up
-          // to 24 hours. Refusing to restore a mismatched owner stops the next account from READING
-          // it; only this stops it from being KEPT.
-          //
-          // This runs on any change of signed-in identity, not just sign-out, because switching
-          // accounts in one tab is the same exposure with a shorter gap.
-          //
-          // A KNOWN prior identity is required. Hydrating a session on page load goes null -> A,
-          // which is not an identity change and must not discard the draft A left before reloading;
-          // that is the whole reason the draft outlives the page.
-          const priorUserId = sessionStateRef.current?.user?.id ?? null;
-          const nextUserId = nextSession?.user?.id ?? null;
-          if (priorUserId !== null && priorUserId !== nextUserId) {
-            clearFeedbackDraft();
-            // Share feedback's session list belongs to one login: retired with the draft (FEEDBACK_SESSION_SELECTOR_SPEC §5.1).
-            clearLoginSessions();
-            // #1258 PR 4 (Browser PM 6050746477): the single-session cache (`['session', id]`, five-minute staleTime) is
-            // not keyed by user, so the next account must not inherit the previous account's rows. Explicit sign-out
-            // clears the whole cache; an identity change through an auth event clears these rows here.
-            queryClient.removeQueries({ queryKey: ['session'] });
-          }
-          // Confidence check pilot: its answers are page memory for ONE signed-in owner; any sign-out or owner change
-          // (from any route — the session page may not be mounted) drops them.
-          if (priorUserId !== nextUserId && priorUserId !== null) clearConfidencePilot();
-          setCurrentLogin(nextUserId, loginStartedAtOf(nextSession));
-          resumeReconnectForSignedInOwner(); // J7.c: a reconnect seen before this owner was known settles its leases now
-          sessionStateRef.current = nextSession;
-          setSessionState(nextSession);
-          // An auth event is an answer from authentication itself.
-          setIdentityAnswered(true);
-        };
-
-        if (event === 'INITIAL_SESSION' && !newSession && (initialSession || sessionStateRef.current)) {
-          logger.debug('[AuthProvider] Ignoring INITIAL_SESSION(null) because a session is already present');
-          return;
-        }
-
-        logger.info({
-          event,
-          userId: newSession?.user?.id,
-          expiresAt: newSession?.expires_at,
-          timestamp
-        }, `[Supabase Auth] 🔐 Auth event: ${event}`);
-
-        switch (event) {
-          case 'SIGNED_OUT':
-            logger.info({ timestamp }, '[AuthProvider] User signed out or refresh failed, clearing state');
-            assignSession(null);
-            setLoading(false);
-            break;
-          case 'TOKEN_REFRESHED':
-            logger.info({ expiresAt: newSession?.expires_at, timestamp }, '[AuthProvider] Token successfully refreshed');
-            assignSession(newSession);
-            break;
-          case 'USER_UPDATED':
-            logger.info({ userId: newSession?.user?.id }, '[AuthProvider] User metadata updated');
-            assignSession(newSession);
-            break;
-          case 'PASSWORD_RECOVERY':
-            // The user arrived via a password-reset email link. With `detectSessionInUrl: true`
-            // the client consumes the recovery token from the URL and fires this event during app
-            // boot — BEFORE the lazy-loaded /auth/reset page mounts — and then clears the hash. So
-            // record a durable, single-use marker that ResetPasswordPage can read to authorize the
-            // set-new-password form even after the token is gone and the event has already fired.
-            // A normal signed-in user never triggers PASSWORD_RECOVERY, so this stays reset-only.
-            try { sessionStorage.setItem('ss_password_recovery', '1'); } catch { /* sessionStorage may be unavailable */ }
-            assignSession(newSession);
-            setLoading(false);
-            break;
-          case 'SIGNED_IN':
-            logger.info({ userId: newSession?.user?.id }, '[AuthProvider] User signed in');
-            assignSession(newSession);
-            setLoading(false);
-            break;
-          case 'INITIAL_SESSION':
-            assignSession(newSession);
-            setLoading(false);
-            break;
-        }
+    const onAuthChange = (event: AuthChangeEvent, newSession: Session | null) => {
+      // The release/auth calls can still be in flight while the old token refresh completes.
+      // That event must not remount an authenticated app after its local data was cleared.
+      if (newSession && signOutPendingRef.current && event !== 'PASSWORD_RECOVERY') {
+        const closing = closingBearerRef.current;
+        if (!closing || !newSession.access_token || matchesLogin(closing, newSession.access_token)) return;
       }
-    );
+      if (newSession && retiredLoginIdRef.current !== null
+          && loginIdOf(newSession.access_token) === retiredLoginIdRef.current) return;
+      const timestamp = new Date().toISOString();
+      const assignSession = (nextSession: Session | null) => {
+        // #1416 — ERASE THE FEEDBACK DRAFT WHERE THE DIALOG CANNOT.
+        //
+        // `Navigation` renders Share Feedback only while a session exists, so SIGNED_OUT — an
+        // explicit sign-out, a revoked session, or a failed refresh — unmounts the dialog in the
+        // same render that clears the session. No effect inside it can ever observe that
+        // transition, which left one account's free-form text in this tab's sessionStorage for up
+        // to 24 hours. Refusing to restore a mismatched owner stops the next account from READING
+        // it; only this stops it from being KEPT.
+        //
+        // This runs on any change of signed-in identity, not just sign-out, because switching
+        // accounts in one tab is the same exposure with a shorter gap.
+        //
+        // A KNOWN prior identity is required. Hydrating a session on page load goes null -> A,
+        // which is not an identity change and must not discard the draft A left before reloading;
+        // that is the whole reason the draft outlives the page.
+        const priorUserId = sessionStateRef.current?.user?.id ?? null;
+        const nextUserId = nextSession?.user?.id ?? null;
+        if (priorUserId !== null && priorUserId !== nextUserId) {
+          clearFeedbackDraft();
+          // Share feedback's session list belongs to one login: retired with the draft (FEEDBACK_SESSION_SELECTOR_SPEC §5.1).
+          clearLoginSessions();
+          // #1258 PR 4 (Browser PM 6050746477): the single-session cache (`['session', id]`, five-minute staleTime) is
+          // not keyed by user, so the next account must not inherit the previous account's rows. Explicit sign-out
+          // clears the whole cache; an identity change through an auth event clears these rows here.
+          queryClient.removeQueries({ queryKey: ['session'] });
+        }
+        // Confidence check pilot: its answers are page memory for ONE signed-in owner; any sign-out or owner change
+        // (from any route — the session page may not be mounted) drops them.
+        if (priorUserId !== nextUserId && priorUserId !== null) clearConfidencePilot();
+        setCurrentLogin(nextUserId, loginStartedAtOf(nextSession));
+        resumeReconnectForSignedInOwner(); // J7.c: a reconnect seen before this owner was known settles its leases now
+        sessionStateRef.current = nextSession;
+        setSessionState(nextSession);
+        // An auth event is an answer from authentication itself.
+        setIdentityAnswered(true);
+      };
+
+      if (event === 'INITIAL_SESSION' && !newSession && (initialSession || sessionStateRef.current)) {
+        logger.debug('[AuthProvider] Ignoring INITIAL_SESSION(null) because a session is already present');
+        return;
+      }
+
+      logger.info({
+        event,
+        userId: newSession?.user?.id,
+        expiresAt: newSession?.expires_at,
+        timestamp
+      }, `[Supabase Auth] 🔐 Auth event: ${event}`);
+
+      switch (event) {
+        case 'SIGNED_OUT':
+          logger.info({ timestamp }, '[AuthProvider] User signed out or refresh failed, clearing state');
+          assignSession(null);
+          setLoading(false);
+          break;
+        case 'TOKEN_REFRESHED':
+          logger.info({ expiresAt: newSession?.expires_at, timestamp }, '[AuthProvider] Token successfully refreshed');
+          assignSession(newSession);
+          break;
+        case 'USER_UPDATED':
+          logger.info({ userId: newSession?.user?.id }, '[AuthProvider] User metadata updated');
+          assignSession(newSession);
+          break;
+        case 'PASSWORD_RECOVERY':
+          // The user arrived via a password-reset email link. With `detectSessionInUrl: true`
+          // the client consumes the recovery token from the URL and fires this event during app
+          // boot — BEFORE the lazy-loaded /auth/reset page mounts — and then clears the hash. So
+          // record a durable, single-use marker that ResetPasswordPage can read to authorize the
+          // set-new-password form even after the token is gone and the event has already fired.
+          // A normal signed-in user never triggers PASSWORD_RECOVERY, so this stays reset-only.
+          try { sessionStorage.setItem('ss_password_recovery', '1'); } catch { /* sessionStorage may be unavailable */ }
+          assignSession(newSession);
+          setLoading(false);
+          break;
+        case 'SIGNED_IN':
+          logger.info({ userId: newSession?.user?.id }, '[AuthProvider] User signed in');
+          assignSession(newSession);
+          setLoading(false);
+          break;
+        case 'INITIAL_SESSION':
+          assignSession(newSession);
+          setLoading(false);
+          break;
+      }
+    };
+    const { data: { subscription } } = supabase.auth.onAuthStateChange(onAuthChange);
+    const storageKey = authStorageKey();
+    const onSharedLoginRemoved = (event: StorageEvent) => {
+      if (!storageKey || event.key !== storageKey || event.newValue !== null || !event.oldValue) return;
+      const previous = sessionStateRef.current?.access_token;
+      if (!previous) return;
+      try {
+        if (event.storageArea !== window.localStorage) return;
+        const removed: unknown = JSON.parse(event.oldValue)?.access_token;
+        if (!matchesLogin(previous, removed)) return;
+        retiredLoginIdRef.current = loginIdOf(previous);
+        queryClient.clear();
+        useSessionStore.getState().resetSession();
+        setSignedOutByUser(true);
+        onAuthChange('SIGNED_OUT', null);
+      } catch { /* unreadable storage is not evidence this login was removed */ }
+    };
+    window.addEventListener('storage', onSharedLoginRemoved);
 
     return () => {
       clearTimeout(timeoutId);
+      window.removeEventListener('storage', onSharedLoginRemoved);
       subscription?.unsubscribe();
     };
   }, [initialSession, supabase, queryClient, getInjectedSession]);
@@ -385,30 +439,81 @@ export function AuthProvider({ children, initialSession = null }: AuthProviderPr
   }, [loading, sessionState]);
 
   const signOut = useCallback(async () => {
+    if (signOutPendingRef.current) return;
+    signOutPendingRef.current = true;
     // Set BEFORE anything is cleared: every render in the sign-out window must already know where a
     // protected route should send the now-anonymous user.
     setSignedOutByUser(true);
-    // #1573 Codex P1 4223862191: sign-out INTENT ends the bound identity now — the auth epoch advances synchronously, so
-    // in-flight bound work (a session PDF) is discarded even if `supabase.auth.signOut()` is slow, fails or never emits
-    // SIGNED_OUT. Nothing below restores it.
-    setCurrentLogin(null, null);
+    const signingOutSession = sessionStateRef.current;
+    const owner = signingOutSession?.user?.id;
+    // Capture the same content-free, owner-bound interruption as a page close, while the
+    // recording store is still intact. Never retain another account's or ownerless draft.
+    let recovery: ReturnType<typeof getRecoverableDraftForUser> = null;
     try {
-      queryClient.clear();
-      logger.info('[AuthProvider] QueryClient cache cleared');
-      useSessionStore.getState().resetSession();
-      clearConfidencePilot();
-      logger.info('[AuthProvider] Zustand session memory purged');
-      // J7.c: everything is cleared except the unsettled recording-start records, which only their own account settles.
-      clearLocalStorageExceptUnsettledStarts();
-      window.sessionStorage.clear();
-      logger.info('[AuthProvider] Window storage cleared');
-      await supabase.auth.signOut();
-    } catch (err: unknown) {
-      logger.error({ err }, '[AuthProvider] Error during signOut');
+      if (owner) speechRuntimeController.persistActiveRecoveryDraft();
+      recovery = getRecoverableDraftForUser(owner);
+    } catch (error) {
+      logger.warn({ error }, '[AuthProvider] Could not preserve interrupted recording state on sign-out');
     }
+
+    const pendingAuthKey = authStorageKey();
+    // Pin the current bearer on this one RPC before wiping auth storage. The Supabase
+    // builder is lazy, so starting it without the explicit header can send the anon key.
+    const token = signingOutSession?.access_token;
+    closingBearerRef.current = token ?? null;
+    if (token) retiredLoginIdRef.current = loginIdOf(token);
+    const clearCapturedLogin = () => {
+      if (!pendingAuthKey || !token) return;
+      try {
+        const stored = window.localStorage.getItem(pendingAuthKey);
+        if (stored === null) return;
+        const storedToken: unknown = JSON.parse(stored)?.access_token;
+        if (matchesLogin(token, storedToken)) window.localStorage.removeItem(pendingAuthKey);
+      } catch { /* never remove a login we couldn't identify */ }
+    };
+    const release = token ? closeActiveAppInstance(async (operation, instance) => {
+      const { data, error } = await supabase.rpc(operation, { p_instance_id: instance })
+        .setHeader('Authorization', `Bearer ${token}`);
+      return { data, error };
+    }) : Promise.resolve();
+    setCurrentLogin(null, null);
     sessionStateRef.current = null;
     setSessionState(null);
     setIdentityAnswered(true);
+    queryClient.clear();
+    useSessionStore.getState().resetSession();
+    clearConfidencePilot();
+    // Never leave a restorable credential while either network operation is pending.
+    // Removing this exact storage entry is also the sign-out signal for sibling tabs.
+    clearCapturedLogin();
+    clearLocalStorageExceptUnsettledStarts(token ? pendingAuthKey : undefined);
+    if (recovery) saveSessionRecoveryDraft(recovery);
+    try { window.sessionStorage.clear(); } catch { /* storage may be unavailable */ }
+
+    // Crucially, SDK availability or failure must not prevent synchronous local cleanup.
+    // On the real client, start revoking the captured login in this same turn so navigation
+    // cannot strand a deferred request. Lightweight injected clients may lack the admin API.
+    const admin = supabase.auth.admin;
+    const canRevokeCaptured = Boolean(token && typeof admin?.signOut === 'function');
+    const revoke = async () => {
+      if (token && canRevokeCaptured) {
+        const { error } = await admin.signOut(token, 'local');
+        if (error) logger.error({ err: error }, '[AuthProvider] Error revoking the current login');
+      }
+    };
+    try {
+      await Promise.all([release, revoke()]);
+      if (!canRevokeCaptured || !pendingAuthKey) {
+        const { error } = await supabase.auth.signOut({ scope: 'local' });
+        if (error) logger.error({ err: error }, '[AuthProvider] Error during signOut');
+      }
+    } catch (err: unknown) {
+      logger.error({ err }, '[AuthProvider] Error during signOut');
+    } finally {
+      clearCapturedLogin();
+      closingBearerRef.current = null;
+      signOutPendingRef.current = false;
+    }
   }, [supabase, queryClient]);
 
   // A session existing again (sign-in, magic-link return) ends the signed-out state.

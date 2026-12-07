@@ -212,7 +212,7 @@ describe('every RWT journey is armed, and every run-owned cleanup survives a tim
         'save-retry-recovery-request-lost', 'save-retry-recovery-response-lost', 'feedback-association-boundaries-older-take',
         'feedback-association-boundaries-no-session', 'abandon-and-two-tabs-navigate-away', 'abandon-and-two-tabs-close-tab',
         'abandon-and-two-tabs-take-over', 'adverse-mic-model-mic-denied', 'adverse-mic-model-download-fails',
-        'adverse-mic-model-offline-mid-download', 'returning-user-navigation',
+        'adverse-mic-model-offline-mid-download', 'returning-user-navigation', 'one-instance-strict',
         // J8 (#1870): the nine-journey same-account feedback adapter (J8.a / J8.b / J8.c on one account).
         'feedback-association-boundaries-j8',
     ];
@@ -811,11 +811,18 @@ describe('#1662 RETURN on f527a033 — one owned deletion, bounded closes, boot 
 
     it('item 2: the two-device finalizer closes each device in its own bounded step', () => {
         const src = readFileSync('tests/live/rwt-abandon-and-two-tabs.live.spec.ts', 'utf8');
-        const at = src.lastIndexOf('const finish = finalizer.once(');
-        const closure = src.slice(at, src.indexOf('\n        });', at));
-        expect(closure).toContain("await steps.step('same-browser tab close', () => sameBrowserTab?.close());");
-        expect(closure).toContain("await steps.step('other device close', () => otherDevice?.close());");
-        expect(closure).not.toMatch(/await (sameBrowserTab|otherDevice)\?\.close\(\)/);
+        // Both two-device journeys (legacy take-over and strict J6) close each device in its own bounded step; strict J6 also
+        // plans the same-browser tab's close first (Codex P2 on 856e5796).
+        const closures = [...src.matchAll(/const finish = finalizer\.once\(/g)].map((m) => src.slice(m.index, src.indexOf('\n        });', m.index)))
+            .filter((closure) => closure.includes("'other device close'"));
+        expect(closures).toHaveLength(2);
+        const [legacy, strict] = closures;
+        expect(legacy).toContain("await steps.step('same-browser tab close', () => sameBrowserTab?.close());");
+        expect(strict).toContain("await steps.step('same-browser tab close', () => { if (!sameBrowserTab) return undefined; planPageClose(sameBrowserTab); return sameBrowserTab.close(); });");
+        for (const closure of closures) {
+            expect(closure).toContain("await steps.step('other device close', () => otherDevice?.close());");
+            expect(closure).not.toMatch(/await (sameBrowserTab|otherDevice)\??\.close\(\)/);
+        }
     });
 
     it('item 3: on a watched page at this release, a boot that is not that document\'s boot is foreign', async () => {
@@ -1510,8 +1517,8 @@ describe('Codex P2 on 06fe109b — telemetry settles before the watchdog verdict
                 expect({ file: f, previous: steps[steps.length - 1] }).toEqual({ file: f, previous: 'telemetry settle' });
             }
         }
-        // Ten campaign finalizers plus J8's (the nine-journey same-account feedback adapter, #1870).
-        expect(records, 'every finalizer that records a watchdog verdict was checked').toBe(11);
+        // Ten campaign finalizers plus J8's (the nine-journey same-account feedback adapter, #1870) and J6 strict one-instance.
+        expect(records, 'every finalizer that records a watchdog verdict was checked').toBe(12);
     });
 
     it('Sam 845401a5 #2 + Codex P2 r4316425029: EVERY finalizer settles every attached page, not the first flush', () => {
@@ -1617,15 +1624,19 @@ describe('#1593 cases 9–11 — every RWT live spec is collectable', () => {
         }
     });
 
-    it('the adverse variants keep their exact titles across the two files, mic denied with its own =deny launch', () => {
+    it('the adverse variants keep their exact titles across the two files, mic denied with its own full-Chromium launch and no fake-UI flag', () => {
         const model = readFileSync('tests/live/rwt-adverse-mic-model.live.spec.ts', 'utf8');
         const denied = readFileSync('tests/live/rwt-adverse-mic-denied.live.spec.ts', 'utf8');
         expect(model).toContain("test('model download fails: Retry, never ready, stays Private, no Cloud; fixed → Retry saves a take'");
         expect(model).toContain("test('offline mid-download: Retry, never ready, stays Private, no Cloud; back online → Retry saves a take'");
         expect(model).not.toContain("'mic-denied'");
-        expect(denied).toContain("test('mic denied: stated truthfully, capture never starts, no take saved, no Cloud; same-page recovery untested'");
+        expect(denied).toContain("test('mic denied: stated truthfully, capture never starts, no take saved, no Cloud; then allowed on the same page, a take saves and reopens'");
         expect(denied).toMatch(/^test\.use\(\{\n {4}permissions: \[\], /m);
-        expect(denied).toContain("'--use-fake-ui-for-media-stream=deny'");
+        // J7.a same-page recovery (2026-12-05 probes): the site setting decides the microphone only on full Chromium with NO
+        // fake-UI flag; `=deny` refused even an allowed microphone, and the plain flag granted a blocked one.
+        expect(denied).toContain("channel: 'chromium',");
+        expect(denied).toContain(".filter((a) => !a.startsWith('--use-fake-ui-for-media-stream'))");
+        expect(denied).not.toContain("'--use-fake-ui-for-media-stream=deny'");
         for (const spec of [model, denied]) {
             expect(spec).toContain("import { test } from './helpers/rwtProductionTest';");
             expect(spec).toContain("import { finalizer, fixture, runVariant } from './helpers/rwtAdverseJourney';");
