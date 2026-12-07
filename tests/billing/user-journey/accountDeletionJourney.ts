@@ -278,3 +278,33 @@ export function finalPageEvidence(leg: DeletionLeg, raw: { url: string; heading:
         trail: trail.slice(-FINAL_LIST_MAX),
     };
 }
+
+/** One document-bound reading: url, mount and status texts taken together, or null when the read failed or the page changed. */
+export type PageSnapshot = { url: string; mounted: boolean; statusTexts: string[] } | null;
+/**
+ * The state trail, serialized (Sam on #2095 a76af8f0): every row comes from ONE snapshot of ONE document, rows are appended in
+ * the order they were taken, and a sample in flight when the main frame navigates is discarded rather than pairing the new
+ * page's statuses with the old route (or landing after a newer row).
+ */
+export class StateSampler {
+    readonly trail: PageState[] = [];
+    private generation = 0;
+    private chain: Promise<void> = Promise.resolve();
+    constructor(private readonly snapshot: () => Promise<PageSnapshot>, private readonly now: () => number) {}
+    /** A main-frame navigation: later in-flight samples are void; the route row joins the queue in order. */
+    navigated(url: string): void {
+        this.generation += 1;
+        const atMs = this.now();
+        this.chain = this.chain.then(() => recordState(this.trail, pageState(atMs, { url, mounted: null, statusTexts: null })));
+    }
+    sample(): Promise<void> {
+        this.chain = this.chain.then(async () => {
+            const generation = this.generation;
+            const snap = await this.snapshot().catch(() => null);
+            if (snap === null || generation !== this.generation) return;
+            recordState(this.trail, pageState(this.now(), snap));
+        });
+        return this.chain;
+    }
+    settled(): Promise<void> { return this.chain; }
+}

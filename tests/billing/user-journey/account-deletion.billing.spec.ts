@@ -21,7 +21,7 @@ import { cleanupRunOwnedAccount } from '../../live/helpers/runOwnedCleanup';
 import { loopbackTargets, receiptLeaks, smokeIdentity, type MailSummary } from '../../smoke/j1dSmokeChecks';
 import { openFromHomepage, sessionUid, signInThroughForm } from '../../smoke/smokePage';
 import { waitForAppVisibleReady } from '../../e2e/helpers';
-import { ENTRY_ROUTE, classifyRetainedData, finalPageEvidence, pageState, recordState, replayChecksApply, type PageState, combinedDeletionReceipt, deletionLink, deletionLoopStep, legReceipt, legScorerFile, combineLegScorerFiles, retainedGaps, scorerAccount, signInOutcome, terminalMessage, type DeletionLeg, type DeletionLegFacts, type RetainedData, type SignInOutcome } from './accountDeletionJourney';
+import { ENTRY_ROUTE, classifyRetainedData, finalPageEvidence, replayChecksApply, StateSampler, type PageSnapshot, combinedDeletionReceipt, deletionLink, deletionLoopStep, legReceipt, legScorerFile, combineLegScorerFiles, retainedGaps, scorerAccount, signInOutcome, terminalMessage, type DeletionLeg, type DeletionLegFacts, type RetainedData, type SignInOutcome } from './accountDeletionJourney';
 import { closurePhaseSql, coverageSql, localDbUrl, retainedDataSql } from './accountDeletionLocalStack.mjs';
 
 const APP = process.env.BILLING_SANDBOX_APP_URL ?? '';
@@ -83,10 +83,20 @@ async function headingText(page: Page): Promise<string | null | undefined> {
     if (n === 0) return null;
     return page.locator('h1').first().innerText({ timeout: 2_000 }).then((t) => t, () => undefined);
 }
-/** Sample the page's state into the trail (fixed labels only; recordState keeps changes only). */
-async function sampleState(page: Page, trail: PageState[], started: number): Promise<void> {
-    recordState(trail, pageState(Date.now() - started, { url: page.url(), mounted: await deletionPageMounted(page), statusTexts: await strictStatusTexts(page) }));
-}
+/**
+ * One document-bound reading in a single page evaluation: the url, whether the deletion page is mounted and the status texts
+ * all come from the same document. A navigation during the read destroys the context, so the read fails (null) instead of
+ * mixing two pages. Only labels derived from it ever leave this process.
+ */
+const documentSnapshot = (page: Page): Promise<PageSnapshot> => Promise.race([
+    page.evaluate(() => ({
+        url: location.href,
+        mounted: document.querySelector('[data-testid="account-deletion-page"]') !== null,
+        statusTexts: [...document.querySelectorAll('[role="status"]')].map((e) => (e as HTMLElement).innerText),
+    })).then((s) => s, () => null),
+    // A read that does not answer is not a reading: the serialized queue never waits on it for long.
+    new Promise<null>((resolve) => { setTimeout(() => resolve(null), 5_000); }),
+]);
 
 /**
  * Diagnosis only, never part of the verdict (run 47766124925 ended with terminal 'none' and no way to tell why). Fixed labels
@@ -94,11 +104,11 @@ async function sampleState(page: Page, trail: PageState[], started: number): Pro
  * screenshot, no page text, no browser storage. Leak-checked like the receipts all the same.
  */
 async function captureFinalPage(page: Page, leg: DeletionLeg, account: { email: string; password: string; uid: string },
-    trail: PageState[], started: number): Promise<void> {
+    sampler: StateSampler): Promise<void> {
     const tag = leg === 'J1.f' ? 'j1f' : 'j7d';
-    await sampleState(page, trail, started);
+    await sampler.sample();
     const evidence = finalPageEvidence(leg, { url: page.url(), heading: await headingText(page), statusTexts: await strictStatusTexts(page),
-        mounted: await deletionPageMounted(page), buttons: await page.getByRole('button').allInnerTexts().then((t) => t, () => null) }, trail);
+        mounted: await deletionPageMounted(page), buttons: await page.getByRole('button').allInnerTexts().then((t) => t, () => null) }, sampler.trail);
     const text = JSON.stringify(evidence, null, 2);
     const clean = receiptLeaks(text, [account.email, account.password, account.uid, SERVICE, ANON]).length === 0;
     mkdirSync(OUT, { recursive: true });
@@ -239,11 +249,9 @@ async function runLeg(leg: DeletionLeg, browser: import('@playwright/test').Brow
         residueClear: null, retainedData: null, signInAfterDeletion: 'unread', fallbackCleanup: 'not_run' };
     const context = await browser.newContext();
     const page = await context.newPage();
-    // Route changes as they happen (labels only; mount and statuses are sampled in the completion loop and at the end).
-    const trail: PageState[] = [];
-    page.on('framenavigated', (frame) => {
-        if (frame === page.mainFrame()) recordState(trail, pageState(Date.now() - started, { url: frame.url(), mounted: null, statusTexts: null }));
-    });
+    // Route changes as they happen, and document-bound samples while the deletion completes: one serialized trail (labels only).
+    const sampler = new StateSampler(() => documentSnapshot(page), () => Date.now() - started);
+    page.on('framenavigated', (frame) => { if (frame === page.mainFrame()) sampler.navigated(frame.url()); });
     let beforeReplayExpiry: RetainedData | null = null;
     let verifyExistingTab: Awaited<ReturnType<typeof openExistingTab>> | undefined;
     let oldAccess = { readDenied: false, recordingDenied: false };
@@ -279,11 +287,11 @@ async function runLeg(leg: DeletionLeg, browser: import('@playwright/test').Brow
         await page.goto(link);
         await page.waitForURL((u) => u.pathname === '/account/delete', { timeout: 30_000 });
         // Sample the page once a second while the deletion completes (fixed labels; recordState keeps changes only).
-        const sampler = setInterval(() => { void sampleState(page, trail, started).catch(() => undefined); }, 1_000);
-        try { facts.terminal = await confirmAndComplete(page, account.uid); } finally { clearInterval(sampler); }
+        const ticker = setInterval(() => { void sampler.sample(); }, 1_000);
+        try { facts.terminal = await confirmAndComplete(page, account.uid); } finally { clearInterval(ticker); }
     } finally {
         // Before the context closes, whatever step the leg ended on: diagnosis only, never part of the score.
-        await captureFinalPage(page, leg, account, trail, started).catch(() => undefined);
+        await captureFinalPage(page, leg, account, sampler).catch(() => undefined);
         await context.close().catch(() => undefined);
         // READ-ONLY, before any cleanup: the attempt's phase, the Auth user, and the shipped residue check.
         facts.closurePhase = readClosurePhase(account.uid);

@@ -2,7 +2,7 @@
 /** J1.f / J7.d deletion journeys on the disposable billing stack: the link, the terminal message and the leg receipt. */
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { ENTRY_ROUTE, RETENTION_POLICY, buttonState, finalPageEvidence, pageState, recordState, replayChecksApply, routeLabel, statusState, type PageState, STATUS_RECHECK_MS, classifyRetainedData, combineLegScorerFiles, combinedDeletionReceipt, deletionLink, deletionLoopStep, legReceipt, legScorerFile, retainedGaps, scorerAccount, signInOutcome, terminalMessage, type DeletionLegFacts } from '../billing/user-journey/accountDeletionJourney';
+import { ENTRY_ROUTE, RETENTION_POLICY, buttonState, finalPageEvidence, pageState, recordState, replayChecksApply, routeLabel, StateSampler, type PageSnapshot, statusState, type PageState, STATUS_RECHECK_MS, classifyRetainedData, combineLegScorerFiles, combinedDeletionReceipt, deletionLink, deletionLoopStep, legReceipt, legScorerFile, retainedGaps, scorerAccount, signInOutcome, terminalMessage, type DeletionLegFacts } from '../billing/user-journey/accountDeletionJourney';
 import { finaliseDeletionReceipt } from '../billing/user-journey/deletionReceipt.mjs';
 
 const API = 'http://127.0.0.1:54321';
@@ -300,5 +300,44 @@ describe('final-page evidence: fixed labels only, failed reads stay null (Sam on
         for (let i = 0; i < 50; i++) at(5000 + i, `${APP}/p${i}`, i % 2 === 0, []); // alternating mount: every one a change
         expect(trail).toHaveLength(30);
         expect(trail[29].atMs).toBe(5049);
+    });
+});
+
+describe('StateSampler: one document per row, rows in order, no mixed row across a navigation (Sam on #2095 a76af8f0)', () => {
+    const deferred = () => { let resolve!: (v: PageSnapshot) => void; const promise = new Promise<PageSnapshot>((r) => { resolve = r; }); return { promise, resolve }; };
+    const DELETE = `${APP}/account/delete`;
+    const SIGNIN = `${APP}/auth/signin`;
+    it('discards a sample in flight when the main frame navigates, so the new page\'s status never lands on the old route', async () => {
+        let t = 0;
+        const read = deferred();
+        const sampler = new StateSampler(() => read.promise, () => (t += 100));
+        const inFlight = sampler.sample();
+        await Promise.resolve();
+        sampler.navigated(SIGNIN); // sign-out redirect happens while the read is outstanding
+        read.resolve({ url: DELETE, mounted: true, statusTexts: ['Your account has been deleted.'] }); // a mixed reading
+        await inFlight; await sampler.settled();
+        expect(sampler.trail.map((r) => [r.route, r.statuses])).toEqual([['auth_signin', null]]);
+    });
+    it('appends rows in the order they were taken, even when an earlier read resolves last', async () => {
+        let t = 0;
+        const reads = [deferred(), deferred()];
+        let i = 0;
+        const sampler = new StateSampler(() => reads[i++].promise, () => (t += 100));
+        const first = sampler.sample();
+        const second = sampler.sample();
+        // The LATER reading is ready first and the earlier one answers last: rows must still follow the order taken.
+        reads[1].resolve({ url: DELETE, mounted: true, statusTexts: ['Your account has been deleted.'] });
+        await new Promise((r) => setTimeout(r, 0));
+        reads[0].resolve({ url: DELETE, mounted: true, statusTexts: ['Your deletion request is pending.'] });
+        await first; await second;
+        expect(sampler.trail.map((r) => r.statuses)).toEqual([['pending'], ['deleted']]);
+        expect(sampler.trail[0].atMs).toBeLessThan(sampler.trail[1].atMs);
+    });
+    it('records nothing for a failed or rejected read', async () => {
+        const sampler = new StateSampler(() => Promise.reject(new Error('context destroyed')), () => 1);
+        await sampler.sample();
+        const nulls = new StateSampler(async () => null, () => 1);
+        await nulls.sample();
+        expect([sampler.trail, nulls.trail]).toEqual([[], []]);
     });
 });
