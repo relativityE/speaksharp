@@ -15,6 +15,7 @@ import { PGlite } from '@electric-sql/pglite';
 import { readFileSync, readdirSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
+import { setTimeout as wait } from 'node:timers/promises';
 
 const DIR = resolve(process.cwd(), 'backend', 'supabase', 'migrations');
 const SHIPPED = readdirSync(DIR).filter((f) => /^\d{8,14}_.+\.sql$/.test(f)).sort();
@@ -41,7 +42,10 @@ CREATE TABLE IF NOT EXISTS storage.objects (id uuid PRIMARY KEY DEFAULT gen_rand
 CREATE OR REPLACE FUNCTION storage.foldername(name text) RETURNS text[] LANGUAGE sql AS $f$ SELECT string_to_array(name,'/') $f$;
 `;
 
-const TIER_CHECK = "IF COALESCE(v_effective_tier, 'free') <> 'pro' THEN";
+// #1900 (J1.e): the completion's tier gate now exempts the one take admitted while the trial was live, so the gate spans the
+// exemption line. EXEMPTION alone is that line; removing it restores the pre-#1900 refusal at the expiry instant.
+const EXEMPTION = "\n       AND NOT public._ss_take_admitted_in_trial_1900(auth.uid(), p_session_id) THEN";
+const TIER_CHECK = `IF COALESCE(v_effective_tier, 'free') <> 'pro'${EXEMPTION}`;
 const CLAMP = 'LEAST(600, GREATEST(';
 
 async function currentV2(db: PGlite): Promise<string> {
@@ -111,11 +115,21 @@ interface TakeResult {
 /**
  * One real take: unique synthetic signup (profile + immutable grant via the shipped trigger), a live recording lease,
  * an active session from the shipped create, then the shipped v2 completion with named arguments and a final 900 s.
- * `expire` ends the trial after the take started, so the save — not the start — is the decision under test.
+ * `when` decides the account's state at save, so the save, not the start, is the decision under test:
+ * - 'live': the trial is still live.
+ * - 'crossed': the trial ends AFTER the take started (#1900 J1.e: this take may finish and save). The lease and row are at
+ *   least 25 ms old when trial_expires_at is set just before now(), so the order is explicit, not a clock race.
+ * - 'lapsed': a paid account whose trial ended 40 days earlier starts the take, then its payment lapses. The take was never
+ *   admitted in trial, so expiry is enforced at save exactly as before #1900.
  */
-async function take(db: PGlite, expire: boolean): Promise<TakeResult> {
+type When = 'live' | 'crossed' | 'lapsed';
+async function take(db: PGlite, when: When): Promise<TakeResult> {
     const uid = randomUUID();
     await db.query(`INSERT INTO auth.users (id, email) VALUES ($1, $2)`, [uid, `rf1-${uid}@example.test`]);
+    if (when === 'lapsed') {
+        await db.query(`UPDATE public.user_profiles SET trial_expires_at = now() - interval '40 days', subscription_status = 'pro',
+                               stripe_subscription_id = 'sub_synthetic_rf1_' || id::text WHERE id = $1`, [uid]);
+    }
     await db.query(`SELECT set_config('request.jwt.claim.sub', $1, false)`, [uid]);
     const lease = randomUUID();
     let sessionId = '';
@@ -133,7 +147,13 @@ async function take(db: PGlite, expire: boolean): Promise<TakeResult> {
     } finally {
         await db.exec('RESET ROLE');
     }
-    if (expire) await db.query(`UPDATE public.user_profiles SET trial_expires_at = now() - interval '1 second' WHERE id = $1`, [uid]);
+    if (when === 'crossed') {
+        await wait(25);
+        await db.query(`UPDATE public.user_profiles SET trial_expires_at = now() - interval '1 millisecond' WHERE id = $1`, [uid]);
+    }
+    if (when === 'lapsed') {
+        await db.query(`UPDATE public.user_profiles SET subscription_status = 'free', stripe_subscription_id = NULL WHERE id = $1`, [uid]);
+    }
     const tier = (await db.query<{ t: string }>(
         `SELECT public.effective_subscription_tier(subscription_status, trial_expires_at, stripe_subscription_id, subscription_id,
                                                     commercial_trial_granted_at) AS t FROM public.user_profiles WHERE id = $1`, [uid])).rows[0].t;
@@ -173,14 +193,23 @@ describe('#1593 RF-1 — trial save rules on the shipped complete_session_v2 (al
     });
 
     it('an active trial saves a 900-second take as completed, clamped to the 600-second cap', async () => {
-        const { tier, result, row } = await take(db, false);
+        const { tier, result, row } = await take(db, 'live');
         expect(tier).toBe('pro');
         expect(result.success).toBe(true);
         expect(row).toEqual({ status: 'completed', duration: 600, transcript: 'synthetic rf1 words' });
     });
 
-    it('a trial that expired after the take started is refused at save: trial_expired, the row unchanged', async () => {
-        const { tier, result, row } = await take(db, true);
+    // #1900 / J1.e (Sam's queue: "Let a take started before expiry finish and save; enforce expiry at the next sign-in").
+    // Before #1900 this case asserted a refusal; the rule changed, and the refusal moved to the next case, not away.
+    it('a trial that expired after the take started still saves that take, clamped to the 600-second cap', async () => {
+        const { tier, result, row } = await take(db, 'crossed');
+        expect(tier).toBe('free');
+        expect(result.success).toBe(true);
+        expect(row).toEqual({ status: 'completed', duration: 600, transcript: 'synthetic rf1 words' });
+    });
+
+    it('a take that did not start in trial is refused at save once access lapses: trial_expired, the row unchanged', async () => {
+        const { tier, result, row } = await take(db, 'lapsed');
         expect(tier).toBe('free');
         expect(result).toMatchObject({ success: false, error: 'trial_expired' });
         expect(row).toEqual({ status: 'active', duration: 0, transcript: null });
@@ -193,6 +222,7 @@ describe('#1593 RF-1 — each rule is load-bearing: a shipped-v2 mutant without 
         try {
             const definition = await currentV2(db);
             expect(definition.split(TIER_CHECK)).toHaveLength(2);
+            expect(definition.split(EXEMPTION)).toHaveLength(2);
             expect(definition.split(CLAMP)).toHaveLength(2);
             expect(await compatibility(db)).toBe(true);
         } finally { await db.close(); }
@@ -201,23 +231,23 @@ describe('#1593 RF-1 — each rule is load-bearing: a shipped-v2 mutant without 
     it('CONTROL: an unrepinned current-v2 mutant refuses with 55000 and cannot change session state', async () => {
         const db = await shippedChain();
         try {
-            await take(db, false);
+            await take(db, 'live');
             const before = (await db.query('SELECT id, status, duration, transcript FROM public.sessions ORDER BY id')).rows;
             await installMutant(db, { target: TIER_CHECK, replacement: 'IF false THEN', rebindFixturePin: false });
-            await expect(take(db, false)).rejects.toMatchObject({ code: '55000', message: 'retention_snapshot_incompatible' });
+            await expect(take(db, 'live')).rejects.toMatchObject({ code: '55000', message: 'retention_snapshot_incompatible' });
             expect((await db.query('SELECT id, status, duration, transcript FROM public.sessions ORDER BY id')).rows).toEqual(before);
             expect(await compatibility(db)).toBe(false);
         } finally { await db.close(); }
     }, 120_000);
 
-    it('MUTANT without the tier check: the expired take saves (the denial case would fail); the clamp still holds', async () => {
+    it('MUTANT without the tier check: the lapsed take saves (the denial case would fail); the clamp still holds', async () => {
         const db = await shippedChain({ target: TIER_CHECK, replacement: 'IF false THEN' });
         try {
-            const expired = await take(db, true);
+            const expired = await take(db, 'lapsed');
             expect(expired.tier).toBe('free');
             expect(expired.result.success).toBe(true);
             expect(expired.row.status).toBe('completed');
-            const active = await take(db, false);
+            const active = await take(db, 'live');
             expect(active.row).toEqual({ status: 'completed', duration: 600, transcript: 'synthetic rf1 words' });
         } finally { await db.close(); }
     }, 120_000);
@@ -225,12 +255,23 @@ describe('#1593 RF-1 — each rule is load-bearing: a shipped-v2 mutant without 
     it('MUTANT without the 600-second clamp: the active take saves 900 (the clamp case would fail); denial still holds', async () => {
         const db = await shippedChain({ target: CLAMP, replacement: 'LEAST(2147483647, GREATEST(' });
         try {
-            const active = await take(db, false);
+            const active = await take(db, 'live');
             expect(active.result.success).toBe(true);
             expect(active.row.duration).toBe(900);
-            const expired = await take(db, true);
+            const expired = await take(db, 'lapsed');
             expect(expired.result).toMatchObject({ success: false, error: 'trial_expired' });
             expect(expired.row).toEqual({ status: 'active', duration: 0, transcript: null });
+        } finally { await db.close(); }
+    }, 120_000);
+
+    it('MUTANT without the #1900 take exemption: the crossed take is refused (the J1.e case would fail); live and denial hold', async () => {
+        const db = await shippedChain({ target: EXEMPTION, replacement: ' THEN' });
+        try {
+            const crossed = await take(db, 'crossed');
+            expect(crossed.result).toMatchObject({ success: false, error: 'trial_expired' });
+            expect(crossed.row).toEqual({ status: 'active', duration: 0, transcript: null });
+            expect((await take(db, 'live')).row).toEqual({ status: 'completed', duration: 600, transcript: 'synthetic rf1 words' });
+            expect((await take(db, 'lapsed')).result).toMatchObject({ success: false, error: 'trial_expired' });
         } finally { await db.close(); }
     }, 120_000);
 });
