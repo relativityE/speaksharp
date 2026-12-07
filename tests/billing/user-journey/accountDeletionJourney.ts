@@ -195,3 +195,141 @@ export function combineLegScorerFiles(files: readonly unknown[], run: { release:
         .map((f) => f.account)
         .sort((a, b) => (order[a.leg] ?? 9) - (order[b.leg] ?? 9));
 }
+
+/**
+ * The replay-expiry checks (the closure receipt holds no email copy; consumed coverage is gone) are only meaningful once the
+ * deletion completed AND the page reported it. When this is false the spec's own floor already fails on the fact that is
+ * missing (terminal, phase or Auth user), so the replay checks are not asserted on an absent reading: that once surfaced as
+ * "the closure receipt no longer carries a copy of the email" when the real failure was the page's terminal message (run
+ * 47766124925).
+ */
+export function replayChecksApply(facts: Pick<DeletionLegFacts, 'authUser' | 'closurePhase' | 'terminal'>): boolean {
+    return facts.authUser === 'absent' && facts.closurePhase === 'completed' && facts.terminal === 'deleted';
+}
+
+/**
+ * Diagnosis only, never part of the verdict: what the leg's last page showed, as FIXED LABELS ONLY (Sam on #2095 deea6253:
+ * no browser screenshot, no free text, no browser storage). Nothing the page renders is copied: the route is an allowlisted
+ * label (a dynamic or unknown path is 'other'), each status message and button is mapped to a known state or counted as
+ * 'other', and a failed read is recorded as null, never as an empty (passing) reading.
+ */
+export const ROUTE_LABELS = Object.freeze({
+    '/account/delete': 'account_delete', '/account': 'account', '/auth/signin': 'auth_signin', '/auth/signup': 'auth_signup',
+    '/auth': 'auth', '/': 'home', '/practice': 'practice', '/pricing': 'pricing', '/analytics': 'analytics', '/progress': 'progress',
+} as const);
+export type RouteLabel = (typeof ROUTE_LABELS)[keyof typeof ROUTE_LABELS] | 'other' | 'unparseable';
+export function routeLabel(url: string): RouteLabel {
+    let path: string;
+    try { path = new URL(url).pathname; } catch { return 'unparseable'; }
+    const trimmed = path.length > 1 ? path.replace(/\/+$/, '') : path;
+    return Object.hasOwn(ROUTE_LABELS, trimmed) ? ROUTE_LABELS[trimmed as keyof typeof ROUTE_LABELS] : 'other';
+}
+export type StatusState = TerminalMessage | 'checking' | 'check_email' | 'other';
+/** One status message as a state: the terminal classes the journey already scores, the page's own interim notices, else 'other'. */
+export function statusState(text: string): StatusState {
+    const terminal = terminalMessage([text]);
+    if (terminal !== 'none') return terminal;
+    if (/^Checking your (sign-in|account deletion status|deletion result)/.test(text.trim())) return 'checking';
+    if (/Check your account email\./.test(text)) return 'check_email';
+    return 'other';
+}
+/** The deletion page's own controls, by exact name. Anything else is only counted. */
+export const KNOWN_BUTTONS = Object.freeze(['Email me a verification link', 'Sending…', 'Permanently delete my account', 'Deleting…',
+    'Complete permanent account deletion', 'Check deletion status', 'Discard unsaved recording', 'Sign In', 'Sign Up', 'Delete account'] as const);
+export function buttonState(names: readonly string[]): { known: string[]; other: number } {
+    const known = new Set<string>();
+    let other = 0;
+    for (const n of names.map((x) => x.replace(/\s+/g, ' ').trim()).filter(Boolean)) {
+        if ((KNOWN_BUTTONS as readonly string[]).includes(n)) known.add(n); else other += 1;
+    }
+    return { known: [...known].sort(), other };
+}
+export interface PageState { atMs: number; route: RouteLabel; mounted: boolean | null; statuses: StatusState[] | null }
+export interface FinalPageEvidence {
+    kind: 'account-deletion-final-page';
+    leg: DeletionLeg;
+    /** null: the one document read failed or spanned a navigation, so nothing about the final page was read. */
+    route: RouteLabel | null;
+    heading: 'delete_account' | 'other' | 'absent' | null;
+    statuses: StatusState[] | null;
+    deletionPageMounted: boolean | null;
+    buttons: { known: string[]; other: number } | null;
+    /** The page's state each time it changed while the leg ran (route, mounted, statuses), most recent last. */
+    trail: PageState[];
+}
+const FINAL_LIST_MAX = 30;
+const states = (texts: readonly string[] | null) => texts === null ? null : texts.filter((t) => t.trim()).map(statusState).slice(0, FINAL_LIST_MAX);
+/** A sampled page state; `null` texts or mount means the read failed. */
+export function pageState(atMs: number, raw: { url: string; mounted: boolean | null; statusTexts: readonly string[] | null }): PageState {
+    return { atMs: Math.max(0, Math.round(atMs)), route: routeLabel(raw.url), mounted: raw.mounted, statuses: states(raw.statusTexts) };
+}
+/** Appends only a CHANGED state (route, mount or statuses), keeping the most recent entries. */
+export function recordState(trail: PageState[], next: PageState): void {
+    const last = trail[trail.length - 1];
+    if (last && last.route === next.route && last.mounted === next.mounted && JSON.stringify(last.statuses) === JSON.stringify(next.statuses)) return;
+    trail.push(next);
+    if (trail.length > FINAL_LIST_MAX) trail.splice(0, trail.length - FINAL_LIST_MAX);
+}
+/**
+ * One document-bound reading, taken in a single page evaluation: url, mount, status texts, the first h1 (null when there is
+ * none) and the button names all come from the same document. null when the read failed or the page changed under it.
+ */
+export type PageSnapshot = { url: string; mounted: boolean; statusTexts: string[]; heading: string | null; buttons: string[] } | null;
+
+/**
+ * The final record, built from ONE reading (Sam on #2095 785ae878): every field describes the same document. A failed or
+ * stale reading leaves every field null; it is never filled from a second, separate read.
+ */
+export function finalPageEvidence(leg: DeletionLeg, reading: PageSnapshot, trail: readonly PageState[]): FinalPageEvidence {
+    const base = { kind: 'account-deletion-final-page' as const, leg, trail: trail.slice(-FINAL_LIST_MAX) };
+    if (reading === null) return { ...base, route: null, heading: null, statuses: null, deletionPageMounted: null, buttons: null };
+    return {
+        ...base, route: routeLabel(reading.url),
+        heading: reading.heading === null ? 'absent' : reading.heading.replace(/\s+/g, ' ').trim() === 'Delete account' ? 'delete_account' : 'other',
+        statuses: states(reading.statusTexts), deletionPageMounted: reading.mounted, buttons: buttonState(reading.buttons),
+    };
+}
+
+/**
+ * The state trail, serialized (Sam on #2095 a76af8f0, 785ae878): every row comes from ONE snapshot of ONE document and rows are
+ * appended in the order they were taken. A sample belongs to the page that was current when it was SCHEDULED: once the main
+ * frame navigates, a sample already in flight is discarded and a sample still queued is skipped before it reads, so neither
+ * can pair the new page with the old route nor land before the navigation row.
+ */
+export class StateSampler {
+    readonly trail: PageState[] = [];
+    private generation = 0;
+    private outstanding = 0;
+    private chain: Promise<void> = Promise.resolve();
+    constructor(private readonly snapshot: () => Promise<PageSnapshot>, private readonly now: () => number) {}
+    /** A main-frame navigation: samples scheduled before it are void; the route row joins the queue in order. */
+    navigated(url: string): void {
+        this.generation += 1;
+        const atMs = this.now();
+        this.chain = this.chain.then(() => recordState(this.trail, pageState(atMs, { url, mounted: null, statusTexts: null })));
+    }
+    /** Queues one read and resolves to the reading it recorded, or null when the read failed or a navigation voided it. */
+    sample(): Promise<PageSnapshot> {
+        const generation = this.generation;
+        this.outstanding += 1;
+        const result = this.chain.then(async (): Promise<PageSnapshot> => {
+            try {
+                if (generation !== this.generation) return null;
+                const snap = await this.snapshot().catch(() => null);
+                if (snap === null || generation !== this.generation) return null;
+                recordState(this.trail, pageState(this.now(), snap));
+                return snap;
+            } finally {
+                this.outstanding -= 1;
+            }
+        });
+        this.chain = result.then(() => undefined);
+        return result;
+    }
+    /** The interval tick: coalesced while any read is queued or in flight, so a slow or failing page never builds a backlog. */
+    tick(): void {
+        if (this.outstanding > 0) return;
+        void this.sample();
+    }
+    settled(): Promise<void> { return this.chain; }
+}
