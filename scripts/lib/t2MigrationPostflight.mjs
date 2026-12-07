@@ -4,7 +4,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync, lstatSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
-import { ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION, ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION, CLAUDE_PROVIDER_MIGRATION, COACHING_CHECKS_MIGRATION, COACHING_FALLBACK_MIGRATION, COACHING_READINESS_MIGRATION, EXACT_MIGRATION_ALLOWLIST, FOCUS_PARTIAL_MIGRATION, resolveExactMigrationConfig, REVIEW_EVIDENCE_MIGRATION, STRICT_APP_INSTANCE_MIGRATION, TAKE_CROSSES_EXPIRY_MIGRATION } from './exactMigrationGate.mjs';
+import { ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION, ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION, CLAUDE_PROVIDER_MIGRATION, COACHING_CHECKS_MIGRATION, COACHING_FALLBACK_MIGRATION, COACHING_READINESS_MIGRATION, EXACT_MIGRATION_ALLOWLIST, FOCUS_PARTIAL_MIGRATION, resolveExactMigrationConfig, REVIEW_EVIDENCE_MIGRATION, STRICT_APP_INSTANCE_MIGRATION, TAKE_CROSSES_EXPIRY_MIGRATION, AT_CAP_LEASE_MIGRATION } from './exactMigrationGate.mjs';
 import { completionSettlementContract, completionSettlementSnapshotQuery } from './completionSettlementMigrationPostflight.mjs';
 import { C1_VERSIONS, c1Contract, c1CatalogQuery, functionDefinitions } from './c1MigrationPostflight.mjs';
 import { RETIREMENT_CATALOG_DELTA } from './retirementCatalogPins.mjs';
@@ -510,6 +510,20 @@ const TAKE_CROSSES_EXPIRY_HELPERS = Object.freeze(['public._ss_take_admitted_in_
 const TAKE_CROSSES_EXPIRY_REPLACED = Object.freeze(['public.update_user_usage(integer,text,uuid)',
   'public.persist_account_coaching_with_consent_v1(uuid,boolean,uuid,uuid,jsonb,text,text,text,date,integer,integer,integer)']);
 const TAKE_CROSSES_EXPIRY_C1 = 'public.complete_session_v2(uuid,text,integer,text,jsonb,integer,double precision,double precision,jsonb,jsonb,text)';
+// #2079 (20261205160000): of the T2 inventory, create_session_and_update_usage changes (its at-cap lease), and the
+// save-obligation lease trigger function and account_save_obligations change (the lease's start, kept past release). Derived
+// the same way as #1900's delta (tests/unit/t2MigrationPostflightAtCapLease.test.js reproduces it). create_session_and_update_usage
+// is also a C1 function, so the C1 checker expects its #2079 body; #1900's admission helper, which #2079 also replaces, is
+// checked by #1900's catalog row against its #2079 body.
+export const AT_CAP_LEASE_CATALOG_DELTA = Object.freeze({
+  "function:public._account_save_lease_obligation_v1()": "23615ebc54231353ce85efc77e0428da",
+  "table:public.account_save_obligations": "9ebabe17b5e350856f582cbf669cf2a2",
+  "function:public.create_session_and_update_usage(jsonb, text, uuid, text, text, text)": "41e33b1f31359fb51164fd27823b4e7c",
+});
+const AT_CAP_LEASE_C1 = 'public.create_session_and_update_usage(jsonb,text,uuid,text,text,text)';
+// Every function 20261205160000 defines, in source order: the C1 function, the T2 lease trigger function, #1900's helper.
+const AT_CAP_LEASE_DEFINED = Object.freeze([AT_CAP_LEASE_C1, 'public._account_save_lease_obligation_v1()',
+  'public._ss_take_admitted_in_trial_1900(uuid,uuid)']);
 // #2062: exact postflight fingerprints reproduced by replaying the checked-in schema on a disposable PostgreSQL catalog.
 // This includes the wrapped lease RPC, its now-private predecessor, every added RPC, the private tables and both write guards.
 export const STRICT_APP_INSTANCE_CATALOG_DELTA = Object.freeze({
@@ -552,7 +566,7 @@ export function t2ReleaseContract(root, installed, options = {}) {
   if (strictAppInstance && JSON.stringify(originalLedger) !== JSON.stringify([...new Set(originalLedger)].sort())) {
     throw new Error(instanceMessage);
   }
-  const ledgerIn = strictAppInstance ? originalLedger.filter(version => version !== instanceVersion) : originalLedger;
+  const ledgerRaw = strictAppInstance ? originalLedger.filter(version => version !== instanceVersion) : originalLedger;
   // PO 2026-11-29 (Claude path): the review evidence table (20261129190000) follows Focus partial coverage, and the Claude
   // provider migration (20261129230000) follows it. Each is admitted only with its predecessor and its exact reviewed bytes.
   const exactSource = (migration, message) => {
@@ -560,6 +574,13 @@ export function t2ReleaseContract(root, installed, options = {}) {
     if (!lstatSync(file).isFile() || realpathSync(file) !== file
       || createHash('sha256').update(readFileSync(file)).digest('hex') !== migration.sha256) throw new Error(message);
   };
+  // #2079 (20261205160000) sorts after #1900, so it is admitted only as the ledger's last row, only directly after #1900's row
+  // (which then must be admitted as below) and only with its exact reviewed bytes.
+  const atCapMessage = 'T2 at-cap lease migration source or predecessor mismatch';
+  const atCapLease = Array.isArray(ledgerRaw) && ledgerRaw.includes(AT_CAP_LEASE_MIGRATION.version);
+  if (atCapLease && (ledgerRaw.at(-1) !== AT_CAP_LEASE_MIGRATION.version
+    || ledgerRaw.at(-2) !== TAKE_CROSSES_EXPIRY_MIGRATION.version)) throw new Error(atCapMessage);
+  const ledgerIn = atCapLease ? ledgerRaw.slice(0, -1) : ledgerRaw;
   // #1900 / J1.e (20261205030000) sorts after every other release row, so it is admitted only as the ledger's last row, only on
   // a ledger this contract admits without it that holds every release row the exact apply gate requires before it (through
   // the #1906 save-journal cleanup, stage 9, checked below), and only with its exact reviewed bytes. The coaching chain and the
@@ -680,6 +701,19 @@ export function t2ReleaseContract(root, installed, options = {}) {
     takeCrossesExpiryContract = { helpers: TAKE_CROSSES_EXPIRY_HELPERS.map(pick), replaced: TAKE_CROSSES_EXPIRY_REPLACED.map(pick),
       c1: pick(TAKE_CROSSES_EXPIRY_C1) };
   }
+  let atCapLeaseC1 = null;
+  if (atCapLease) {
+    exactSource(AT_CAP_LEASE_MIGRATION, atCapMessage);
+    const defined = functionDefinitions(readFileSync(join(root, 'backend/supabase/migrations', AT_CAP_LEASE_MIGRATION.file), 'utf8'));
+    if (JSON.stringify(defined.map(fn => fn.signature)) !== JSON.stringify(AT_CAP_LEASE_DEFINED)) throw new Error(atCapMessage);
+    atCapLeaseC1 = defined[0];
+    // #2079 replaces #1900's admission helper: #1900's catalog row now expects the #2079 body.
+    const helper = defined[2];
+    if (!takeCrossesExpiryContract || !takeCrossesExpiryContract.helpers.some(fn => fn.signature === helper.signature)) {
+      throw new Error(atCapMessage);
+    }
+    takeCrossesExpiryContract.helpers = takeCrossesExpiryContract.helpers.map(fn => fn.signature === helper.signature ? helper : fn);
+  }
   // Bind every local source of this ledger, including absent successors. Installed state
   // is proved independently by catalogs; the local source is not installation.
   const sources = {};
@@ -702,6 +736,7 @@ export function t2ReleaseContract(root, installed, options = {}) {
   }
   if (strictAppInstance) pins.push({ version: instanceVersion, sha256: STRICT_APP_INSTANCE_MIGRATION.sha256 });
   if (takeCrossesExpiry) pins.push({ version: TAKE_CROSSES_EXPIRY_MIGRATION.version, sha256: TAKE_CROSSES_EXPIRY_MIGRATION.sha256 });
+  if (atCapLease) pins.push({ version: AT_CAP_LEASE_MIGRATION.version, sha256: AT_CAP_LEASE_MIGRATION.sha256 });
   const c1Sources = [...C1_VERSIONS.slice(0, stage), ...(stage >= 3 ? [RETIREMENT_VERSION] : []),
     ...(stage >= 4 ? [ABANDONMENT_VERSION] : []), ...(stage >= 5 ? [FEEDBACK_FENCE_VERSION] : [])].map(version => sources[version]);
   const inventory = {
@@ -727,7 +762,7 @@ export function t2ReleaseContract(root, installed, options = {}) {
     completionQualification ? COMPLETION_QUALIFICATION_CATALOG_DELTA : {},
     closureReplayRetention ? CLOSURE_REPLAY_RETENTION_CATALOG_DELTA : {},
     strictAppInstance ? STRICT_APP_INSTANCE_CATALOG_DELTA : {},
-    takeCrossesExpiry ? TAKE_CROSSES_EXPIRY_CATALOG_DELTA : {});
+    takeCrossesExpiry ? TAKE_CROSSES_EXPIRY_CATALOG_DELTA : {}, atCapLease ? AT_CAP_LEASE_CATALOG_DELTA : {});
   // The independent source-derived C1 checker also refuses future/partial
   // objects and old body/ACL/trigger shapes, even before their ledger entry.
   const c1 = stage >= 2 ? c1Contract(root, 'after', C1_VERSIONS[1])
@@ -753,6 +788,11 @@ export function t2ReleaseContract(root, installed, options = {}) {
     if (!c1.functions.some(fn => fn.signature === replacement.signature)) throw new Error(takeMessage);
     c1.functions = c1.functions.map(fn => fn.signature === replacement.signature ? { signature: fn.signature, expected: replacement } : fn);
   }
+  // #2079 replaces create_session_and_update_usage (one of the C1 functions): its source checker now expects the #2079 definition.
+  if (atCapLeaseC1) {
+    if (!c1.functions.some(fn => fn.signature === atCapLeaseC1.signature)) throw new Error(atCapMessage);
+    c1.functions = c1.functions.map(fn => fn.signature === atCapLeaseC1.signature ? { signature: fn.signature, expected: atCapLeaseC1 } : fn);
+  }
   const futureFile = join(root, 'backend/supabase/migrations', NEXT_RELEASE_SOURCE.file);
   if (!lstatSync(futureFile).isFile() || realpathSync(futureFile) !== futureFile) throw new Error('T2 release source alias');
   const futureSource = readFileSync(futureFile, 'utf8');
@@ -773,7 +813,7 @@ export function t2ReleaseContract(root, installed, options = {}) {
   return { profile, catalogContext, stage, ledger: [...originalLedger], pins, inventory, expected, c1, settlement, ...strictAppInstance && { strictAppInstance }, ...readiness && { readiness }, ...coachingChecks && { coachingChecks }, ...focusPartial && { focusPartial },
     ...reviewEvidence && { reviewEvidence }, ...claudeProvider && { claudeProvider }, ...coachingFallback && { coachingFallback },
     ...completionQualification && { completionQualification }, ...closureReplayRetention && { closureReplayRetention },
-    ...takeCrossesExpiryContract && { takeCrossesExpiry: takeCrossesExpiryContract },
+    ...takeCrossesExpiryContract && { takeCrossesExpiry: takeCrossesExpiryContract }, ...atCapLease && { atCapLease: true },
     knownAbsent: { ...NEXT_RELEASE_SOURCE, families: [...absentFamilies, ...(stage < 3 ? RETIREMENT_FUNCTIONS : []),
       ...(stage < 4 ? ABANDONMENT_FUNCTIONS : []), ...(stage < 5 ? FEEDBACK_FENCE_FUNCTIONS : [])],
       tables: [...(stage < 3 ? RETIREMENT_TABLES : []), ...(stage < 4 ? ABANDONMENT_TABLES : []),

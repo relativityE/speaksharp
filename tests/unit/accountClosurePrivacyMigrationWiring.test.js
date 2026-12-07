@@ -19,6 +19,8 @@ const activation = '20260812042000';
 const fallback = '20261204120000';
 // #1900 (20261205030000) is allowlisted after the fallback and stays pending through this rollout too.
 const takeCrossesExpiry = '20261205030000';
+// #2079 (20261205160000) is allowlisted after #1900 and stays pending through this rollout too.
+const atCapLease = '20261205160000';
 
 describe('exact account/privacy rollout', () => {
     it('pins both migrations, requires post-Claude state and never applies them together', () => {
@@ -37,16 +39,16 @@ describe('exact account/privacy rollout', () => {
             expect(() => assertExactDryRun(` • ${qualification.file}\n • ${retention.file}`, c)).toThrow();
         }
         const start = [...q.requiredAppliedVersions, activation];
-        const before = history(start, [refund, qualification.version, retention.version, fallback, takeCrossesExpiry]);
-        const middle = history([...start, qualification.version], [refund, retention.version, fallback, takeCrossesExpiry]);
-        const after = history([...start, qualification.version, retention.version], [refund, fallback, takeCrossesExpiry]);
+        const before = history(start, [refund, qualification.version, retention.version, fallback, takeCrossesExpiry, atCapLease]);
+        const middle = history([...start, qualification.version], [refund, retention.version, fallback, takeCrossesExpiry, atCapLease]);
+        const after = history([...start, qualification.version, retention.version], [refund, fallback, takeCrossesExpiry, atCapLease]);
         expect(() => assertBeforeApply(before, q)).not.toThrow();
         expect(() => assertBeforeApply(before, r)).toThrow();
         expect(() => assertAfterApply(before, middle, q)).not.toThrow();
         expect(() => assertBeforeApply(middle, r)).not.toThrow();
         expect(() => assertAfterApply(middle, after, r)).not.toThrow();
         expect(() => assertAfterApply(before, after, q)).toThrow();
-        expect(() => assertBeforeApply(history([...start, retention.version], [refund, qualification.version, fallback, takeCrossesExpiry]), q))
+        expect(() => assertBeforeApply(history([...start, retention.version], [refund, qualification.version, fallback, takeCrossesExpiry, atCapLease]), q))
             .toThrow(/must remain pending/);
     });
 
