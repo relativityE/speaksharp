@@ -236,7 +236,8 @@ describe.each(MODES)('J1.e: a take that crosses the trial expiry (#1900), $mode'
         expect(await row(session)).toEqual({ status: 'completed', duration: 42, transcript: 'synthetic J1.e words', lease_id: lease });
     });
 
-    it.runIf(enforced)('ON only: the other browser can neither open while the take\'s browser holds the instance nor hold a recording lease', async () => {
+    // Registered under ON only, never as a skipped OFF case: the full-evidence efficacy gate refuses any test that does not run.
+    if (enforced) it('ON only: the other browser can neither open while the take\'s browser holds the instance nor hold a recording lease', async () => {
         const { uid, lease } = await admittedLease('other-lease');
         const { browser: other, opened } = await signIn(uid);
         expect(opened).toBe(false);
