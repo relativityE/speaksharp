@@ -108,6 +108,13 @@ export const AT_CAP_LEASE_MIGRATION = Object.freeze({
     version: '20261205160000', file: '20261205160000_at_cap_save_keeps_take_lease_2079.sql',
     sha256: '10496d376cbdd3fd6308235486eaebea45f058749a28aeaae226d1d28f5909c3', classification: 'staged',
 });
+// #2090 (follows #2079): an at-cap take's own completed 600 s save completes its row once, so Stop reports the save and Retry
+// Save stays idempotent. Replaces only complete_session_v2 (re-pinning its retention pin). Allowlisted directly after #2079,
+// which it requires, on the same terms as #2079 and #1900.
+export const AT_CAP_FIRST_COMPLETION_MIGRATION = Object.freeze({
+    version: '20261207140000', file: '20261207140000_at_cap_first_completion_2090.sql',
+    sha256: '1ba7da40920807c39e280992ce2f90083c5b598f9345861ce630b697c3596015', classification: 'staged',
+});
 // The independent coaching chain, in production-ledger order: each requires its predecessors, never billing.
 export const COACHING_CHAIN = Object.freeze([COACHING_READINESS_MIGRATION, COACHING_CHECKS_MIGRATION, FOCUS_PARTIAL_MIGRATION,
     REVIEW_EVIDENCE_MIGRATION, CLAUDE_PROVIDER_MIGRATION, COACHING_FALLBACK_MIGRATION]);
@@ -444,7 +451,9 @@ export const EXACT_MIGRATION_ALLOWLIST = Object.freeze([
     TAKE_CROSSES_EXPIRY_MIGRATION,
     // #2079: directly after #1900, requiring it and, like it, the coaching chain and none of the privacy entries.
     AT_CAP_LEASE_MIGRATION,
-    // #2055/#2062: after #1900 and #2079 and independent of both (neither side requires the other; each leaves the other as it is).
+    // #2090: directly after #2079, requiring it and #1900 and, like them, the coaching chain and none of the privacy entries.
+    AT_CAP_FIRST_COMPLETION_MIGRATION,
+    // #2055/#2062: after #1900, #2079 and #2090 and independent of all three (neither side requires the other; each leaves the other as it is).
     STRICT_APP_INSTANCE_MIGRATION,
     Object.freeze({
         version: '20260812042000',
@@ -536,11 +545,14 @@ export function resolveExactMigrationConfig(env = process.env) {
         // #1900 follows the whole coaching chain (required, as Production holds it) and is as independent of billing and of the
         // privacy entries as the fallback is.
         // #2079 sits directly after #1900 and requires it, on the same terms.
-        const afterChain = target === TAKE_CROSSES_EXPIRY_MIGRATION || target === AT_CAP_LEASE_MIGRATION;
+        // #2090 sits directly after #2079 and requires both, on the same terms.
+        const afterChain = target === TAKE_CROSSES_EXPIRY_MIGRATION || target === AT_CAP_LEASE_MIGRATION
+            || target === AT_CAP_FIRST_COMPLETION_MIGRATION;
         const independentOfPrivacy = isFallback || afterChain;
         // A target that is neither in the chain nor #1900 (commercial activation, allowlisted after both) requires neither and
         // leaves them as they are, exactly as its exclusions say.
-        const coachingVersions = new Set([...chainVersions, TAKE_CROSSES_EXPIRY_MIGRATION.version, AT_CAP_LEASE_MIGRATION.version]);
+        const coachingVersions = new Set([...chainVersions, TAKE_CROSSES_EXPIRY_MIGRATION.version, AT_CAP_LEASE_MIGRATION.version,
+            AT_CAP_FIRST_COMPLETION_MIGRATION.version]);
         // Coaching is additive and independent of completion billing. Leave that migration
         // in its existing ledger state, and do not hide it if it is already applied.
         const independentBilling = { version: RETIREMENT_WITHHELD_BILLING.version, file: RETIREMENT_WITHHELD_BILLING.file, sha256: RETIREMENT_WITHHELD_BILLING.sha256 };
@@ -570,12 +582,12 @@ export function resolveExactMigrationConfig(env = process.env) {
                 ...(inPrivacyRollout ? [ABANDONMENT_WITHHELD_REFUND, ...(target === ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION
                     ? [{ ...ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION, mustRemainPending: true }] : [])] : []),
                 ...((inChain || afterChain || inAppInstanceRollout) ? [independentBilling, ...((independentOfPrivacy || inAppInstanceRollout)
-                    // #2062 also leaves #1900 and #2079 as they are (allowlisted before it, not required): applied stays applied, pending stays pending.
-                    ? [ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION, ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION, ...(inAppInstanceRollout ? [TAKE_CROSSES_EXPIRY_MIGRATION, AT_CAP_LEASE_MIGRATION] : [])]
+                    // #2062 also leaves #1900, #2079 and #2090 as they are (allowlisted before it, not required): applied stays applied, pending stays pending.
+                    ? [ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION, ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION, ...(inAppInstanceRollout ? [TAKE_CROSSES_EXPIRY_MIGRATION, AT_CAP_LEASE_MIGRATION, AT_CAP_FIRST_COMPLETION_MIGRATION] : [])]
                         .map(({ version, file }) => ({ version, file }))
                     : []), ABANDONMENT_WITHHELD_REFUND, ...((independentOfPrivacy || inAppInstanceRollout) ? [] : [COMPLETION_QUALIFICATION_WITHHELD])] : []),
                 ...(target.classification === 'commercial-activation'
-                    ? [...COACHING_CHAIN, TAKE_CROSSES_EXPIRY_MIGRATION, AT_CAP_LEASE_MIGRATION, ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION, ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION, STRICT_APP_INSTANCE_MIGRATION]
+                    ? [...COACHING_CHAIN, TAKE_CROSSES_EXPIRY_MIGRATION, AT_CAP_LEASE_MIGRATION, AT_CAP_FIRST_COMPLETION_MIGRATION, ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION, ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION, STRICT_APP_INSTANCE_MIGRATION]
                         .map(({ version, file }) => ({ version, file })) : []),
             ]),
             allowlisted: true,
@@ -975,6 +987,8 @@ export const TARGET_POSTFLIGHT_GATES = Object.freeze([
     Object.freeze({ id: 'postflight_20261205030000', targetFile: '20261205030000_take_crosses_trial_expiry_1900' }),
     // #2079: create_session_and_update_usage exact against its source, its ACL unchanged and the retention pins (read-only).
     Object.freeze({ id: 'postflight_20261205160000', targetFile: '20261205160000_at_cap_save_keeps_take_lease_2079' }),
+    // #2090: complete_session_v2 exact against its source, its ACL unchanged and the retention pins (read-only).
+    Object.freeze({ id: 'postflight_20261207140000', targetFile: '20261207140000_at_cap_first_completion_2090' }),
     Object.freeze({ id: 'postflight_20261203180000', targetFile: '20261203180000_strict_app_instance' }),
 ]);
 
