@@ -1274,6 +1274,41 @@ export function buildMainU1ReplayPlan(rows, profile = 'main-120') {
     unversioned: actual.filter(row => row.version === null), stages, executed: false };
 }
 
+// Host ports the proof stack publishes. Linux gives every ordinary outgoing connection a source port from its
+// ephemeral range (default 32768-60999). The CLI's default api/db ports 54321/54322 sit inside it, so a runner
+// connection (an image pull, the runner agent) can already hold one when "supabase start" binds it, the same
+// "address already in use" that hit the mail catcher's 54324 in run 47543618159. Ports below the range are never
+// handed out to clients. The CLI applies migrations through the published db port, so it can't simply be dropped.
+export const NATIVE_PROOF_PORTS = Object.freeze({ shadow: 24320, api: 24321, db: 24322 });
+export function nativeProofConfig(id, ports = NATIVE_PROOF_PORTS) {
+  return `project_id = "${id}"\n[api]\nport = ${ports.api}\n[db]\nport = ${ports.db}\nshadow_port = ${ports.shadow}\n`
+    + 'major_version = 17\n[db.seed]\nenabled = false\n[inbucket]\nenabled = false\n';
+}
+// Refuses to start if this runner's ephemeral range covers a proof port, so the assumption above is checked on the
+// actual host rather than trusted.
+export function assertPortsOutsideEphemeralRange(rangeText, ports = NATIVE_PROOF_PORTS) {
+  const range = String(rangeText).trim().split(/\s+/).map(Number);
+  assert.ok(range.length === 2 && range.every(Number.isInteger) && range[0] <= range[1], `unreadable ephemeral port range: ${rangeText}`);
+  const inside = Object.entries(ports).filter(([, port]) => port >= range[0] && port <= range[1]);
+  assert.deepEqual(inside, [], `proof ports inside the ephemeral range ${range[0]}-${range[1]}: ${inside.map(([n, p]) => `${n} ${p}`).join(', ')}`);
+}
+// Binds each port on loopback without SO_REUSEADDR, as an ordinary socket would, and reports the ones it can't get.
+// A listening service, or a socket still holding the port (including TIME_WAIT), makes the bind fail.
+const PORT_PROBE = [
+  'import socket, sys', 'taken = []',
+  'for port in map(int, sys.argv[1:]):',
+  '    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)',
+  '    try: s.bind(("127.0.0.1", port))',
+  '    except OSError as e: taken.append(f"{port} ({e.strerror})")',
+  '    finally: s.close()',
+  'print("\\n".join(taken))'].join('\n');
+export function assertProofPortsFree(ports = NATIVE_PROOF_PORTS, spawn = spawnSync) {
+  const probe = spawn('python3', ['-I', '-c', PORT_PROBE, ...Object.values(ports).map(String)], { encoding: 'utf8', timeout: 10_000 });
+  assert.equal(probe.status, 0, `port probe did not run: ${probe.error?.message ?? probe.stderr}`);
+  const taken = probe.stdout.trim().split('\n').filter(Boolean);
+  assert.deepEqual(taken, [], `proof host ports already in use before supabase start (stopping, not retried): ${taken.join(', ')}`);
+}
+
 export function runMainClosureProof() {
   const args = parseMainProofArguments(process.argv.slice(2));
   const root = resolve('backend/supabase/migrations');
@@ -1395,7 +1430,7 @@ export function runMainClosureProof() {
     // operator credentials from the application or an installed local stack.
     // The proof sends no mail, so the mail catcher stays off. Its fixed host port 54324 sits inside Linux's ephemeral
     // range, and "supabase start" failed binding it with "address already in use" (run 47543618159).
-    writeFileSync(join(directory, 'config.toml'), `project_id = "${id}"\n[db]\nmajor_version = 17\n[db.seed]\nenabled = false\n[inbucket]\nenabled = false\n`);
+    writeFileSync(join(directory, 'config.toml'), nativeProofConfig(id));
     // Supported CLI selector; fresh staging only, never an installed/project DB.
     mkdirSync(join(directory, '.temp'), { recursive: true });
     writeFileSync(join(directory, '.temp', 'postgres-version'), postgresVersion);
@@ -1418,6 +1453,8 @@ export function runMainClosureProof() {
     const imagePin = proofPostgresImage(postgresVersion);
     run('docker', ['pull', '--platform', 'linux/amd64', imagePin.repositoryDigest]);
     run('docker', ['tag', imagePin.repositoryDigest, imagePin.tag]);
+    assertPortsOutsideEphemeralRange(readFileSync('/proc/sys/net/ipv4/ip_local_port_range', 'utf8'));
+    assertProofPortsFree();
     cli(['start', '--network-id', network.Id, '--exclude', 'studio,imgproxy,realtime,edge-runtime,logflare,vector,supavisor']);
     const container = JSON.parse(run('docker', ['inspect', containerName]))[0];
     assert.deepEqual(Object.keys(container.NetworkSettings.Networks), [networkName], 'database escaped the owned internal network');
