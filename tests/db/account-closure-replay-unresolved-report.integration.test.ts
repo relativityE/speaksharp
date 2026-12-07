@@ -3,7 +3,7 @@
 // shipped closure chain and sweep (20261129233000). Counts and reasons only; negative controls where nothing is skipped.
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { PGlite } from '@electric-sql/pglite';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { completionBootstrap } from './account-completion-fixture.mjs';
 
@@ -94,7 +94,18 @@ beforeAll(async () => {
         GRANT SELECT ON public.sessions TO authenticated; ${productAccess} RESET ROLE;`);
 }, 30_000);
 
-afterAll(async () => { await db?.close(); });
+afterAll(async () => {
+    await db?.close();
+    // Execution-evidence witness (scripts/lib/nativeTestExecutionEvidence.mjs SQL_CONTRACTS): written only when the quality
+    // run binds this consumer, and only after the report file, unchanged on disk, actually ran.
+    const binding = JSON.parse(process.env.TEST_EFFICACY_BINDING ?? 'null');
+    if (!binding?.sql || reportRuns === 0) return;
+    const beforeSha256 = sha(REPORT_BYTES); const afterSha256 = sha(readFileSync(REPORT_FILE));
+    if (afterSha256 !== beforeSha256) throw new Error('the report file changed while the suite ran');
+    writeFileSync(binding.sql.witnessFile, JSON.stringify({ schemaVersion: 1, phaseId: binding.phaseId,
+        bindingSha256: sha(JSON.stringify(binding)), consumer: 'tests/db/account-closure-replay-unresolved-report.integration.test.ts',
+        consumed: [{ file: REPORT_FILE, sha256: beforeSha256, beforeSha256, afterSha256 }] }));
+});
 
 async function begin(a: Account) {
     await statusCapability(a);
@@ -106,7 +117,10 @@ async function begin(a: Account) {
 
 
 
-const REPORT = readFileSync('scripts/retention/account-closure-replay-unresolved-report.sql', 'utf8');
+const REPORT_FILE = 'scripts/retention/account-closure-replay-unresolved-report.sql';
+const REPORT_BYTES = readFileSync(REPORT_FILE);
+const REPORT = REPORT_BYTES.toString('utf8');
+let reportRuns = 0;
 const T3 = ['account_closure_attempts', 'account_completion_executions', 'account_completion_status_capabilities'] as const;
 const count = (table: string, user: string) => one(`SELECT count(*)::int FROM public.${table} WHERE user_id=$1`, [user]) as Promise<number>;
 const counts = async (user: string) => Object.fromEntries(await Promise.all(T3.map(async (t) => [t, await count(t, user)])));
@@ -125,6 +139,7 @@ async function report(sql = REPORT) {
     await db.exec('RESET ROLE; SET ROLE closure_owner');
     try {
         const results = await db.exec(sql);
+        if (sql === REPORT) reportRuns++;
         const out = results.find((r) => r.fields.some((f) => f.name === 'reason'));
         expect(out?.fields.map((f) => f.name)).toEqual(['reason', 'n']);
         return out!.rows as { reason: string; n: number }[];
