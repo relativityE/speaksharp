@@ -63,16 +63,17 @@ function gatedByPolicy(wf, jobId, seen = new Set()) {
     const c = conjuncts(job?.if);
     const needs = needsOf(job);
     if (needs.includes('production-policy') && c.includes("needs.production-policy.outputs.allowed == 'true'")) return true;
-    return needs.some((d) => c.includes(`needs.${d}.result == 'success'`) && gatedByPolicy(wf, d, seen));
+    // A soft-failing intermediate job cannot carry the gate (Sam on #2100 53a6d512).
+    return needs.some((d) => c.includes(`needs.${d}.result == 'success'`) && !SOFT(wf.jobs[d]) && gatedByPolicy(wf, d, seen));
 }
 const VERIFIED_REFS = {
     '${{ github.sha }}': () => null, // the event's own commit; with a main-only environment it is a main commit
     '${{ inputs.expected_head_sha }}': (wf, jobId) => (policyEnforces(wf) && gatedByPolicy(wf, jobId)
         ? null : 'inputs.expected_head_sha not gated by an enforced production-policy authorization'),
-    '${{ steps.served.outputs.release_sha }}': (wf, jobId) => {
+    // Validates THIS checkout (its own index), not the first one using the same ref (Sam on #2100 53a6d512).
+    '${{ steps.served.outputs.release_sha }}': (wf, jobId, checkout) => {
         const steps = wf.jobs[jobId].steps ?? [];
         const served = steps.findIndex((st) => st.id === 'served');
-        const checkout = steps.findIndex((st) => st.with?.ref === '${{ steps.served.outputs.release_sha }}');
         const verifier = steps[served];
         const ok = served >= 0 && served < checkout && !SOFT(verifier) && verifier.if === undefined
             && /^node scripts\/production-release-policy\.mjs discover\s*$/.test(String(verifier.run ?? '').trim())
@@ -124,13 +125,13 @@ export function credentialViolations(workflows) {
             }
             if (job.secrets === 'inherit' && unproven(job, workflows)) out.push(`${where}: R4 inherits every secret into ${job.uses}, outside the trusted chain`);
             if (names.size) {
-                for (const step of job.steps ?? []) {
+                for (const [index, step] of (job.steps ?? []).entries()) {
                     if (!String(step.uses ?? '').startsWith('actions/checkout')) continue;
                     if (!TRUSTED_REPOSITORY(step.with?.repository)) out.push(`${where}: R5 checkout of another repository ${JSON.stringify(step.with.repository)}`);
                     const ref = step.with?.ref;
                     if (ref === undefined) continue;
                     const verify = VERIFIED_REFS[String(ref).trim()];
-                    const why = verify ? verify(wf, id) : `unverified checkout ref ${JSON.stringify(ref)}`;
+                    const why = verify ? verify(wf, id, index) : `unverified checkout ref ${JSON.stringify(ref)}`;
                     if (why) out.push(`${where}: R5 ${why}`);
                 }
             }
@@ -247,6 +248,19 @@ describe('negative controls: each rule rejects its violation', () => {
         expect(served('        continue-on-error: true\n')[0]).toContain('without an enforced discover step');
         expect(served('', '        if: ${{ always() }}\n')[0]).toContain('without an enforced discover step');
         expect(one(JOB(`${CRED}      - uses: actions/checkout@v6\n        with: { ref: "\${{ steps.served.outputs.release_sha }}" }\n      - id: served\n        run: node scripts/production-release-policy.mjs discover\n`))[0]).toContain('without an enforced discover step');
+    });
+    it('R5 control: each served-SHA checkout is validated on its own (the second one, before the verifier, fails)', () => {
+        const two = (body) => one(JOB(`${CRED}${body}`));
+        const CO = '      - uses: actions/checkout@v6\n        with: { ref: "${{ steps.served.outputs.release_sha }}" }\n';
+        const SERVED = '      - id: served\n        run: node scripts/production-release-policy.mjs discover\n';
+        expect(two(`${SERVED}${CO}${CO}`)).toEqual([]);
+        expect(two(`${CO}${SERVED}${CO}`)).toEqual(['fixture.yml › j: R5 served release SHA without an enforced discover step (a commit on main) before the checkout']);
+        expect(two(`${SERVED}${CO}${CO.replace('      - uses', '      - if: ${{ always() }}\n        uses')}`)).toHaveLength(1);
+    });
+    it('R5 control: a soft-failing intermediate dependency cannot carry the policy gate', () => {
+        const chain = (gateExtra) => one(`on: workflow_dispatch\njobs:\n${POLICY}  gate:\n    needs: production-policy\n${gateExtra}    if: \${{ needs.production-policy.outputs.allowed == 'true' }}\n    runs-on: x\n    steps: [{ run: "true" }]\n  j:\n    needs: [gate]\n    if: \${{ needs.gate.result == 'success' }}\n    runs-on: x\n${CRED}      - uses: actions/checkout@v6\n        with: { ref: "\${{ inputs.expected_head_sha }}" }\n`);
+        expect(chain('')).toEqual([]);
+        expect(chain('    continue-on-error: true\n')[0]).toContain('not gated');
     });
     it('R5 control: checking out another repository, whatever the ref', () => {
         expect(one(JOB(`${CRED}      - uses: actions/checkout@v6\n        with: { repository: someone/fork }\n`))).toEqual(['fixture.yml › j: R5 checkout of another repository "someone/fork"']);
