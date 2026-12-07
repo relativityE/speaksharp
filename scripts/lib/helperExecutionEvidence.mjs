@@ -195,7 +195,7 @@ export const HELPER_CONTRACTS = Object.freeze([{
 }, {
   // #2055 one app instance per user: the Focus journey's saved-review reads in its ONE page, bound to the take's exact card.
   helperFile:'tests/live/helpers/rwtOnePageReview.ts',testFile:'tests/unit/rwtFocusOnePageReads2055.test.ts',
-  callables:['readBoundReviewPairOnPage'],
+  callables:['journeyDocument','readBoundReviewPairOnPage','routeInJourneyDocument','unchangedDocument'],
 }, {
   helperFile:'tests/live/helpers/rwtWatchdog.ts',testFile:'tests/unit/rwtCleanupExecution1812.test.ts',
   callables:['OwnedCleanup#run','OwnedCleanup#settle','finalizeOwnedCleanup'],

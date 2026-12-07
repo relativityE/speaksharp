@@ -1826,7 +1826,10 @@ export async function practiceAgainEvidence(
         holdRepeatPastSaveMinimum?: boolean;
         /** J1.b (Sam, 22 Nov): a side check of the SAVE take, started once the repeat records and run inside its hold. It
          *  never delays the Stop; `closesAt` is the hold's deadline. Awaited after the Stop, on every path. */
-        duringRepeatHold?: (w: { savedSessionId: string | null; closesAt: number }) => Promise<void> } = {},
+        duringRepeatHold?: (w: { savedSessionId: string | null; closesAt: number }) => Promise<void>;
+        /** #2055 (J3.b): open the Analytics detail in the caller's admitted document (router move, no new document). false:
+         *  the detail did not open there, and the take is never started. Default (every other caller): unchanged `page.goto`. */
+        openDetail?: (route: string) => Promise<boolean> } = {},
 ): Promise<PracticeAgainEvidence> {
     const FINISHING_UP = /Finishing up your last session/;
     const ev: PracticeAgainEvidence = {
@@ -1835,7 +1838,14 @@ export async function practiceAgainEvidence(
         actionBefore: null, actionAfter: null, saveTakePersisted: null, saveTakeNewSession: null, enabledWhileHolding: null, stopToSaveMs: null, saveToGateClearMs: null, pressToWarmupDoneMs: null, pressToRecordingMs: null, startFailure: null,
         saveTakeFailedStep: null, saveTakeStartPressed: false, saveTakeStopPressed: false, saveTakeFailure: null,
     };
-    await page.goto(`/analytics/${sessionId}`);
+    if (opts.openDetail) {
+        if (!(await opts.openDetail(`/analytics/${sessionId}`))) {
+            ev.reason = 'the Analytics detail did not open in the journey\'s own document';
+            return ev;
+        }
+    } else {
+        await page.goto(`/analytics/${sessionId}`);
+    }
     const practice = page.getByTestId('saved-review-practice');
     try {
         await expect(practice).toBeEnabled({ timeout: 30_000 });
