@@ -12,7 +12,8 @@
 // and waives ONLY the age threshold; it is recorded in the run summary. A frontend (or any other) release with a
 // waiver is refused, not silently ignored. Frontend rollback is a Vercel action and never reaches this check.
 // Integrity errors fail in BOTH modes, waiver or not: a missing or malformed baseline, a baseline that is not a commit or not an
-// ancestor, or an unresolvable origin/main is never downgraded to a warning.
+// ancestor, or an unresolvable origin/main is never downgraded to a warning. (Only the approved squash below carries a
+// baseline that is missing or not an ancestor, and only by re-proving it on local Git.)
 //
 // Needs real history (a `fetch-depth: 0` checkout). The unit
 // suite (tests/config/documentationContract.test.ts) keeps the content contradictions; it is re-executed by the
@@ -44,6 +45,13 @@ export const STALE_WARN_AFTER = 0;
 export class BaselineNotAncestorError extends Error {
   constructor(message, baseline) { super(message); this.baseline = baseline; }
 }
+
+/**
+ * The recorded baseline is not in this checkout at all. A clean clone of a squashed main lacks the displaced history, so
+ * this too may look for an approved squash; the authority then fetches that squash's exact displaced main, and the
+ * baseline must arrive with it and sit inside the squashed range. Otherwise the original error stands.
+ */
+export class BaselineMissingError extends BaselineNotAncestorError {}
 
 const FULL_SHA = /^(?!0{40}$)[0-9a-f]{40}$/;
 
@@ -125,7 +133,7 @@ export function emergencyWaiver({ waiver, operation, expectedSha }) {
  *   squash?: { before: string, after: string, parent: string, tree: string, source: string } }} input In release mode the
  *   checkout must BE `expectedSha` (the authorized release SHA), and the distance is the commits that SHA ships past the
  *   baseline; a release is never a prospective squash. `squash` is an approved-squash authority's claim; it is used only
- *   when the baseline is not an ancestor, and only after verifySquashCarry re-proves it on local Git.
+ *   when the baseline is missing or not an ancestor, and only after verifySquashCarry re-proves it on local Git.
  */
 export function measureCurrency({ cwd, ref, mode = 'pr', expectedSha, squash }) {
   if (!MODES.includes(mode)) throw new Error(`mode must be pr or release, not ${mode}`);
@@ -137,7 +145,12 @@ export function measureCurrency({ cwd, ref, mode = 'pr', expectedSha, squash }) 
   }
   const baseline = recordedBaseline(readFileSync(path.join(cwd, 'product_release/RELEASE_STATUS.md'), 'utf8'));
   try { git('cat-file', '-e', `${baseline}^{commit}`); }
-  catch { throw new Error(`recorded baseline ${baseline} is not a commit in this repository`); }
+  catch {
+    const message = `recorded baseline ${baseline} is not a commit in this repository`;
+    // With a claim in hand the displaced main has already been fetched: still missing means not inside that squash.
+    if (squash) throw new Error(`${message}, even with the approved squash's displaced main fetched`);
+    throw new BaselineMissingError(message, baseline);
+  }
   let mainline;
   try { mainline = git('rev-parse', '--verify', 'origin/main^{commit}'); }
   catch { throw new Error('cannot resolve origin/main, so staleness is UNMEASURED; this check does not fall back to a weaker comparison'); }
@@ -158,6 +171,26 @@ export function measureCurrency({ cwd, ref, mode = 'pr', expectedSha, squash }) 
   const prospective = mode === 'pr' && ref !== 'refs/heads/main';
   const distance = behind + (prospective ? 1 : 0);
   return { baseline, mainline, behind, prospective, distance, ...(carried ? { carried } : {}), ...stalenessVerdict(distance) };
+}
+
+/**
+ * measureCurrency, and only when the baseline is missing from this checkout or not an ancestor, one more try with the
+ * claim `resolve({ baseline })` returns (the CLI's resolver is resolveSquashClaim). No claim, a refused claim or a claim
+ * that does not carry the baseline keeps the original error; nothing else is retried.
+ * @param {Parameters<typeof measureCurrency>[0]} input
+ * @param {(args: { baseline: string }) => Promise<object | null>} resolve
+ */
+export async function measureWithSquashAuthority(input, resolve) {
+  try { return measureCurrency(input); }
+  catch (error) {
+    if (!(error instanceof BaselineNotAncestorError)) throw error;
+    let squash;
+    try { squash = await resolve({ baseline: error.baseline }); }
+    catch (authority) { throw new Error(`${error.message}, and no approved squash carries it: ${authority.message}`); }
+    if (!squash) throw error;
+    try { return measureCurrency({ ...input, squash }); }
+    catch (carry) { throw new Error(`${error.message}, and the approved squash does not carry it: ${carry.message}`); }
+  }
 }
 
 /**
@@ -212,19 +245,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
     const waiver = mode === 'release'
       ? emergencyWaiver({ waiver: process.env.DOCS_AGE_WAIVER, operation: process.env.OPERATION, expectedSha }) : null;
     const input = { cwd: process.cwd(), ref: process.env.GITHUB_REF, mode, expectedSha };
-    let result;
-    try { result = measureCurrency(input); }
-    catch (error) {
-      if (!(error instanceof BaselineNotAncestorError)) throw error;
-      // Only broken ancestry may look for an approved squash; any failure to prove one keeps the original error.
+    const result = await measureWithSquashAuthority(input, async ({ baseline }) => {
       const { resolveSquashClaim } = await import('./lib/docsCurrencySquashAuthority.mjs');
-      let squash;
-      try { squash = await resolveSquashClaim({ root: process.cwd(), baseline: error.baseline, env: process.env }); }
-      catch (authority) { throw new Error(`${error.message}, and no approved squash carries it: ${authority.message}`); }
-      if (!squash) throw error;
-      try { result = measureCurrency({ ...input, squash }); }
-      catch (carry) { throw new Error(`${error.message}, and the approved squash does not carry it: ${carry.message}`); }
-    }
+      return resolveSquashClaim({ root: process.cwd(), baseline, env: process.env });
+    });
     const { exitCode, lines } = reportLines(result, mode, waiver);
     for (const line of lines) {
       console.log(line);

@@ -8,7 +8,7 @@ import {
     APPROVAL_LINE, APPROVAL_PR, AUDIT_JOB, AUDIT_STEPS, OWNER_ID, REPOSITORY, REPOSITORY_ID,
     approvedSquashes, recordedApprovedSquash, resolveSquashClaim, verifiedAuditRun,
 } from '../../scripts/lib/docsCurrencySquashAuthority.mjs';
-import { measureCurrency } from '../../scripts/check-docs-currency.mjs';
+import { BaselineMissingError, BaselineNotAncestorError, measureCurrency, measureWithSquashAuthority } from '../../scripts/check-docs-currency.mjs';
 
 /**
  * Authority for carrying the release-docs baseline across one owner-approved identical-tree squash (Sam, 2026-12-07,
@@ -161,6 +161,85 @@ describe('resolveSquashClaim end to end on real Git (GitHub reads faked)', () =>
     it('a non-owner "approval" never applies, so the original ancestry error stands', async () => {
         const f = fixture();
         expect(await resolveSquashClaim({ root: f.dir, baseline: f.baseline, env, fetchImpl: fakeFetch({ ...f, association: 'COLLABORATOR' }) })).toBeNull();
+    });
+    // Sam (2026-12-07, #2104 review): a clean clone of the squashed main does not have the old baseline object, so the
+    // check must still reach the authority instead of stopping at "not a commit". The origin keeps the displaced history
+    // only under a ref a clone never fetches (as GitHub keeps it after a force-push) and serves exact SHAs on request.
+    function cleanClone({ record = (f) => f.baseline } = {}) {
+        const origin = mkdtempSync(path.join(tmpdir(), 'docs-squash-origin-'));
+        dirs.push(origin);
+        const og = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid',
+            '-c', 'commit.gpgsign=false', ...args], { cwd: origin, encoding: 'utf8' }).trim();
+        og('init', '-q', '-b', 'main');
+        og('config', 'uploadpack.allowAnySHA1InWant', 'true');
+        mkdirSync(path.join(origin, 'product_release'));
+        const commit = (m) => { og('commit', '-q', '--allow-empty', '-m', m); return og('rev-parse', 'HEAD'); };
+        const parent = commit('tagged'); og('tag', 'v1.0.0', parent);
+        commit('one'); const baseline = commit('two');
+        og('checkout', '-q', '-b', 'side', parent); const side = commit('unrelated, origin only'); og('checkout', '-q', 'main');
+        const f = { parent, baseline, side };
+        // The displaced main's own tree records the baseline, so the squash (identical tree) checks out with it.
+        writeFileSync(path.join(origin, 'product_release/RELEASE_STATUS.md'), `<!-- CURRENCY-BLOCK\nbaseline: ${record(f)}\n-->\n`);
+        og('add', '-A'); og('commit', '-q', '-m', 'three'); const before = og('rev-parse', 'HEAD');
+        const tree = og('rev-parse', `${before}^{tree}`);
+        const after = og('commit-tree', tree, '-p', parent, '-m', 'owner-approved squash');
+        og('update-ref', 'refs/hidden/displaced-main', before);
+        og('update-ref', 'refs/hidden/side', side);
+        og('branch', '-q', '-D', 'side');
+        og('update-ref', 'refs/heads/main', after); og('checkout', '-q', '-f', 'main'); commit('on top');
+        const dir = mkdtempSync(path.join(tmpdir(), 'docs-squash-clone-'));
+        dirs.push(dir);
+        execFileSync('git', ['clone', '-q', `file://${origin}`, dir]);
+        const git = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+        const present = (sha) => { try { git('cat-file', '-e', `${sha}^{commit}`); return true; } catch { return false; } };
+        return { dir, git, present, parent, baseline, side, before, after };
+    }
+    const input = (f) => ({ cwd: f.dir, ref: 'refs/pull/7/merge' });
+    const authority = (f, over = {}) => ({ baseline }) => resolveSquashClaim({ root: f.dir, baseline, env, fetchImpl: fakeFetch({ ...f, ...over }) });
+
+    it('clean clone: starts without the old baseline object, and the approved squash still carries it', async () => {
+        const f = cleanClone();
+        // The precondition Sam named: neither the recorded baseline nor the displaced main is in this checkout.
+        expect(f.present(f.baseline)).toBe(false);
+        expect(f.present(f.before)).toBe(false);
+        expect(f.git('rev-parse', 'origin/main^')).toBe(f.after);
+        // Without the authority the ordinary check stops here, now as a missing baseline the CLI may take to the authority.
+        let first;
+        try { measureCurrency(input(f)); } catch (error) { first = error; }
+        expect(first).toBeInstanceOf(BaselineMissingError);
+        expect(first).toBeInstanceOf(BaselineNotAncestorError);
+        expect(first.message).toBe(`recorded baseline ${f.baseline} is not a commit in this repository`);
+        // With it: the exact displaced main is fetched, Git re-proves the squash, and every missed commit still counts
+        // (three, squashed after the baseline, + one on top = 2; + this PR's own squash = 3).
+        const result = await measureWithSquashAuthority(input(f), authority(f));
+        expect(result).toMatchObject({ baseline: f.baseline, behind: 2, distance: 3, verdict: 'warn',
+            carried: { before: f.before, after: f.after, squashedAfterBaseline: 1 } });
+        expect(f.present(f.before)).toBe(true);
+    });
+    it('clean clone control: an unapproved squash keeps the original missing-baseline error and fetches nothing', async () => {
+        const f = cleanClone();
+        await expect(measureWithSquashAuthority(input(f), authority(f, { association: 'COLLABORATOR' })))
+            .rejects.toThrow(new RegExp(`^recorded baseline ${f.baseline} is not a commit in this repository$`));
+        await expect(measureWithSquashAuthority(input(f), async () => null)).rejects.toBeInstanceOf(BaselineMissingError);
+        expect(f.present(f.before)).toBe(false);
+        expect(f.present(f.baseline)).toBe(false);
+    });
+    it('clean clone control: an unrelated missing SHA is refused even with the approved squash in hand', async () => {
+        // Nowhere at all.
+        const nowhere = 'e'.repeat(40);
+        const lost = cleanClone({ record: () => nowhere });
+        await expect(measureWithSquashAuthority(input(lost), authority(lost))).rejects.toThrow(new RegExp(
+            `^recorded baseline ${nowhere} is not a commit in this repository, and the approved squash does not carry it: .*even with the approved squash's displaced main fetched$`));
+        // A real commit on the origin, but outside the squashed range: fetching the displaced main does not bring it.
+        const elsewhere = cleanClone({ record: (f) => f.side });
+        expect(elsewhere.present(elsewhere.side)).toBe(false);
+        await expect(measureWithSquashAuthority(input(elsewhere), authority(elsewhere)))
+            .rejects.toThrow(/is not a commit in this repository, and the approved squash does not carry it/);
+        expect(elsewhere.present(elsewhere.side)).toBe(false);
+        // Present but outside the range is refused by the range check itself.
+        elsewhere.git('fetch', '-q', '--no-tags', 'origin', elsewhere.side);
+        await expect(measureWithSquashAuthority(input(elsewhere), authority(elsewhere)))
+            .rejects.toThrow(/is not an ancestor of this checkout, and the approved squash does not carry it: recorded baseline .* is not inside the approved squash/);
     });
     it('a forced push to main defers to the trusted #1920 verifier, whose refusal is an error, never a pass', async () => {
         const f = fixture();
