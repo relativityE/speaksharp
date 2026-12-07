@@ -394,8 +394,8 @@ describe('#1415 — one click, one recording', () => {
 
             expect(leaseGate.calls, 'the resume revalidated the lease').toBeGreaterThanOrEqual(1);
             expect(engine.startCalls, 'no second engine on this account').toBe(0);
-            expect(outcome).toEqual(['rejected:Recording could not start: another device is recording on this account. Press Start again to take over here.']);
-            expect(useSessionStore.getState().sttStatus).toEqual({ type: 'error', message: 'Recording could not start: another device is recording on this account. Press Start again to take over here.' });
+            expect(outcome).toEqual(['rejected:Recording could not start: another device is recording on this account. Stop it there before trying again here.']);
+            expect(useSessionStore.getState().sttStatus).toEqual({ type: 'error', message: 'Recording could not start: another device is recording on this account. Stop it there before trying again here.' });
             expect((controller as unknown as { engineSelectionIntentLocked: boolean }).engineSelectionIntentLocked).toBe(false);
             expect(useSessionStore.getState().engineSelectionLocked).toBe(false);
         });
@@ -446,7 +446,7 @@ describe('#1415 — one click, one recording', () => {
             await settle(30);
 
             expect(engine.startCalls, 'no engine work after the lease was lost').toBe(0);
-            expect(outcome).toEqual(['rejected:Recording could not start: another device is recording on this account. Press Start again to take over here.']);
+            expect(outcome).toEqual(['rejected:Recording could not start: another device is recording on this account. Stop it there before trying again here.']);
         });
 
         it('CONTROL: a lease still held resumes into exactly one recording (the real cold path, not a forced READY)', async () => {

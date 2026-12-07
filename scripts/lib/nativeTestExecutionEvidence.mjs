@@ -727,6 +727,12 @@ const coachingPretimerAnswerPartsProfiles=coachingPretimerProfiles.map(item=>({i
     [coachingTest]:'caac2109aa3706a99d8cfc884c1b3326ae17921072007d172e3c4bde50296ab6',
     'backend/supabase/functions/get-ai-suggestions/providers/gemini.ts':'4ce7e37767ed4580d38e1c436c5f7ecc5d600482aeb48cd4bdc35c636a28eb50',
 }}));
+// #2055 binds the reviewed instance admission handler, tests and CORS closure to the combined pre-timer profile.
+const coachingAppInstanceProfiles=coachingPretimerAnswerPartsProfiles.map(item=>({...item,files:{...item.files,
+    'backend/supabase/functions/get-ai-suggestions/index.ts':'fb115c56042d6236ac802684dc0ca7c171cee19967e358e66eaac648323d9b2a',
+    [coachingTest]:'b1e794549751de4ee7f64b45e55171d38aa2988b53c481dff36b4b7f2c4ed2ba',
+    'backend/supabase/functions/_shared/cors.ts':'11ad1ef3aefc8b5f9443e6915423b66f471d930ceb14401d59ca2bfd8d902e42',
+}}));
 export function nativeDenoPolicy(file) {
   const billing=isBillingDenoTest(file);
   return {schemaVersion:1,testFile:file,environment:{names:file===coachingTest?['GEMINI_API_KEY']:file===checkoutTest?['STRIPE_SECRET_KEY']:[],
@@ -735,7 +741,7 @@ export function nativeDenoPolicy(file) {
     write:'denied',run:'denied',prompt:'denied',warmupEnvironment:'denied',
     ...(billing?{profile:BILLING_DENO_PROFILE.id,config:BILLING_DENO_PROFILE.config,lock:BILLING_DENO_PROFILE.lock}:{})};
 }
-const ALL_COACHING_PROFILES=()=>[...coachingProfiles,...coachingEfficacyProfiles,...coachingBackoffProfiles,...coachingNeverBlocksProfiles,...coachingTimeoutFallbackProfiles,...coachingFocusOmissionGuardProfiles,...coachingOneRequestProofProfiles,...coachingRecheckProfiles,...coachingAdapterProfiles,...coachingEvidenceProfiles,...coachingClaudeProfiles,...coachingTurnkeyProfiles,...coachingFallbackProfiles,...coachingPretimerProfiles,...coachingAnswerPartsProfiles,...coachingPretimerAnswerPartsProfiles];
+const ALL_COACHING_PROFILES=()=>[...coachingProfiles,...coachingEfficacyProfiles,...coachingBackoffProfiles,...coachingNeverBlocksProfiles,...coachingTimeoutFallbackProfiles,...coachingFocusOmissionGuardProfiles,...coachingOneRequestProofProfiles,...coachingRecheckProfiles,...coachingAdapterProfiles,...coachingEvidenceProfiles,...coachingClaudeProfiles,...coachingTurnkeyProfiles,...coachingFallbackProfiles,...coachingPretimerProfiles,...coachingAnswerPartsProfiles,...coachingPretimerAnswerPartsProfiles,...coachingAppInstanceProfiles];
 /**
  * The trusted qualification registry for the coaching selection line: the pair these exact selection-file bytes were
  * approved for at qualification, or null. Release-evidence checkers bind their expected model to this (turn-key).

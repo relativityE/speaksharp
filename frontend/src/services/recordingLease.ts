@@ -401,12 +401,13 @@ function requestRerun(leaseIds: string[], rpc: LeaseRpc | undefined): void {
  * EXCEPT exact one-lease records, which only their own account settles (a pass replays only the signed-in account's own).
  * It never calls `clear()` and never rewrites a record, so a record another tab writes during the cleanup is never deleted.
  */
-export function clearLocalStorageExceptUnsettledStarts(): void {
+export function clearLocalStorageExceptUnsettledStarts(preserveKey?: string): void {
     let keys: string[] = [];
     try {
         keys = Array.from({ length: window.localStorage.length }, (_, i) => window.localStorage.key(i)).filter((k): k is string => k !== null);
     } catch { return; /* storage unreadable: nothing to clear */ }
     for (const key of keys) {
+        if (key === preserveKey) continue;
         if (parseUnsettledKey(key) === null) { safeLocalStorageRemove(key); continue; }
         // A record keeps only its recorded time (Sam 12:41): anything else stored at a record key is replaced, in place.
         const value = safeLocalStorageGet(key);

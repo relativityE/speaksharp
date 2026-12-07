@@ -84,6 +84,7 @@ Deno.test('real Edge handler: only authenticated matching opt-in and fresh owned
   const client = {
     auth: { getUser: async () => ({ data: { user: { id: user } }, error: null }) },
     rpc: async (name: string) => {
+      if (name === 'check_app_instance') return Promise.resolve({ data: true, error: null });
       assert.equal(name, 'check_usage_limit'); // No user coaching quota, account admission or persistence RPC.
       return { data: { is_pro: true }, error: null };
     },
@@ -110,7 +111,7 @@ Deno.test('real Edge handler: only authenticated matching opt-in and fresh owned
     },
   };
   const invoke = () => handler(new Request('http://localhost/functions/v1/get-ai-suggestions', {
-    method: 'POST', headers: { Authorization: 'Bearer synthetic' }, body: JSON.stringify(body),
+    method: 'POST', headers: { 'x-speaksharp-app-instance': '11111111-1111-4111-8111-111111111111', Authorization: 'Bearer synthetic' }, body: JSON.stringify(body),
   }), (() => client) as unknown as Parameters<typeof handler>[1],
   (() => service) as unknown as NonNullable<Parameters<typeof handler>[2]>, () => true, {
     readbackKey: () => { throw Error('readback path reached'); },

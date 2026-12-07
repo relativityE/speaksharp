@@ -177,6 +177,11 @@ function scoreSuite(d, suite, files, expectedSha) {
         const v = legs.get(leg);
         if (v && v.outcome === 'PASS') legs.set(leg, { outcome: cap.outcome, reason: `${cap.reason} (the receipt itself passed)` });
     }
+    // A leg that passes only with a named receipt meta value (J7.a: samePageRecovery EXERCISED). Exact match only; a FAIL stays FAIL.
+    for (const [leg, need] of Object.entries(d.requireMeta ?? {})) {
+        const v = legs.get(leg);
+        if (v && v.outcome === 'PASS' && receipt.meta?.[need.key] !== need.value) legs.set(leg, { outcome: need.outcome, reason: `${need.reason} (the receipt rows passed)` });
+    }
     let firstError = folded.firstError;
     if (cleanupStop) {
         // Only a product row decides FAIL here: an unproven cleanup is the stop itself, not a product failure.

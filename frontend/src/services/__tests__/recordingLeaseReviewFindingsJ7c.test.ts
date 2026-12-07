@@ -92,7 +92,7 @@ describe('J7.c review finding 1: sign-out keeps the unsettled-start records', ()
     it('AuthProvider.signOut clears storage through clearLocalStorageExceptUnsettledStarts, never localStorage.clear()', () => {
         const src = readFileSync(resolve(__dirname, '../../contexts/AuthProvider.tsx'), 'utf8');
         const signOut = src.slice(src.indexOf('const signOut = useCallback'), src.indexOf('}, [supabase, queryClient]);'));
-        expect(signOut).toContain('clearLocalStorageExceptUnsettledStarts();');
+        expect(signOut).toContain('clearLocalStorageExceptUnsettledStarts(token ? pendingAuthKey : undefined);');
         expect(src).not.toMatch(/localStorage\.clear\(\)/);
     });
 });
