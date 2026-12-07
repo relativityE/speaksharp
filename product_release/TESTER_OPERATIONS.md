@@ -1,7 +1,7 @@
 **Status:** Authoritative (SSOT for internal tester administration and evidence handling)
 **Owner:** Product Operations / Quality
 **Last Reviewed:** 2026-09-15
-**Last Verified:** 2026-09-16 — the two-candidate procedure (v4 provisional primary against v2 fallback, Moonshine deferred until after RWT or MVP), managed-account read-only verification path, and filler completeness were reconciled.
+**Last Verified:** 2026-12-07 (partial) — §2 expiry checks (#1863, #1900), §4 post-MVP timing and §6 selector checked against main `8deef902`. Otherwise as of 2026-09-16: the two-candidate procedure (v4 provisional primary against v2 fallback, Moonshine deferred until after RWT or MVP), managed-account read-only verification path, and filler completeness were reconciled.
 **Applies To:** Internal release operators, invited testers, synthetic qualification accounts, and evidence handling.
 **Class:** Procedure.
 **Authority:** Tester preparation, scope verification, real-device execution, cleanup, and evidence recording.
@@ -60,7 +60,7 @@ Every customer test account receives the same Private-only product while entitle
 - Prove Private setup, Open Mic, optional Focus Points, recording, stop, save, review, History, Progress, export, account management, and upgrade access.
 - Prove the boundary immediately before, at, and after expiry.
 - Prove client-clock manipulation cannot extend the trial.
-- After expiry, prove new recording/save/analysis is denied while prior-session review, History, Progress, export, account management/deletion, and upgrade remain available.
+- After expiry, prove new recording/save/analysis is denied and saved work (exact-session review, History, Progress, export) is closed until payment (#1863), while account management/deletion, billing management and upgrade remain available. Prove that one take begun before expiry finishes and saves, and that the payment wall then shows (#1900; `ENTITLEMENTS_AND_BILLING.md`).
 
 ### Secondary paid-continuation path
 
@@ -95,7 +95,7 @@ Reusable qualification accounts are not disposable. Their purpose, owner, commer
 
 ## 4. Real-device matrix
 
-CI does not qualify real microphone hardware. Execute #1258 on:
+CI does not qualify real microphone hardware. Human and real-device testing is post-MVP (PO, 30 November 2026; `QUALITY.md` §7a); this matrix applies once it opens. Execute #1258 on:
 
 - desktop Chrome at the supported baseline;
 - desktop Safari and Firefox for the documented support/failure posture;
@@ -133,7 +133,7 @@ The canary may be red while the sprint corrects its underlying contract. It must
 
 ## 6. Private v4 administration
 
-Private v4 is OFF. Operators must not target, expose, or activate it for customers.
+Private v4 is OFF. Operators must not target, expose, or activate it for customers. The customer model is whatever the one-line selector `frontend/src/config/private-stt.config.json` names, currently `v2:base.en` (`STT.md` §1.1).
 
 - Verify the build kill switch and control-plane flags are OFF/empty as part of #1263 evidence.
 - Deterministic v4 tests remain isolated internal diagnostics and do not count as customer entitlement proof.
