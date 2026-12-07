@@ -26,23 +26,61 @@ const PRIVILEGED_TRIGGERS = ['pull_request_target', 'workflow_run'];
 const SECRET_RE = new RegExp(`secrets\\s*(?:\\.\\s*(${SECRETS.join('|')})\\b|\\[\\s*['"](${SECRETS.join('|')})['"]\\s*\\])`, 'g');
 
 /**
- * Non-default checkout refs, each allowed ONLY where its verification is present in the same workflow (Sam: default
- * trusted checkout or an explicitly verified immutable main SHA). Anything else, including any other input- or
- * event-derived ref, is a violation.
+ * Non-default checkout refs, each allowed ONLY where its verifier is ENFORCED, not merely present (Sam on #2100 0cf1a0d1):
+ * the verifier cannot soft-fail or be skipped, and the checkout cannot run unless it succeeded. Anything else, including
+ * any other input- or event-derived ref, is a violation.
  */
+const SOFT = (x) => x?.['continue-on-error'] !== undefined && x['continue-on-error'] !== false;
+const RUNS_AFTER_FAILURE = /\b(always|failure|cancelled)\s*\(/;
+/** The top-level `&&` conjuncts of an `if:` expression (parenthesised `||` groups stay whole), whitespace-normalised. */
+function conjuncts(expr) {
+    const e = String(expr ?? '').replace(/^\s*\$\{\{/, '').replace(/\}\}\s*$/, '');
+    const parts = []; let depth = 0; let cur = '';
+    for (let i = 0; i < e.length; i++) {
+        const c = e[i];
+        if (c === '(') depth += 1; else if (c === ')') depth -= 1;
+        if (depth === 0 && e.startsWith('&&', i)) { parts.push(cur); cur = ''; i += 1; continue; }
+        if (depth === 0 && e.startsWith('||', i)) return []; // a top-level OR enforces nothing
+        cur += c;
+    }
+    parts.push(cur);
+    return parts.map((x) => x.replace(/\s+/g, ' ').trim()).filter(Boolean);
+}
+const needsOf = (job) => (typeof job?.needs === 'string' ? [job.needs] : job?.needs ?? []);
+/** The production-policy job is a real verifier: its `allowed` output is the authorize step's, which cannot soft-fail or be skipped. */
+function policyEnforces(wf) {
+    const job = wf.jobs['production-policy'];
+    const step = (job?.steps ?? []).find((st) => st.id === 'policy');
+    return Boolean(job && step && !SOFT(job) && !SOFT(step) && step.if === undefined
+        && /^node scripts\/production-release-policy\.mjs authorize\s*$/.test(String(step.run ?? '').trim())
+        && String(job.outputs?.allowed ?? '').replace(/\s+/g, '') === '${{steps.policy.outputs.allowed}}');
+}
+/** The job runs only if production-policy allowed it: directly, or through needs links that each require `result == 'success'`. */
+function gatedByPolicy(wf, jobId, seen = new Set()) {
+    if (seen.has(jobId)) return false;
+    seen.add(jobId);
+    const job = wf.jobs[jobId];
+    const c = conjuncts(job?.if);
+    const needs = needsOf(job);
+    if (needs.includes('production-policy') && c.includes("needs.production-policy.outputs.allowed == 'true'")) return true;
+    return needs.some((d) => c.includes(`needs.${d}.result == 'success'`) && gatedByPolicy(wf, d, seen));
+}
 const VERIFIED_REFS = {
     '${{ github.sha }}': () => null, // the event's own commit; with a main-only environment it is a main commit
-    '${{ inputs.expected_head_sha }}': (wf, jobId) => (needsChain(wf, jobId).has('production-policy')
-        && /production-release-policy\.mjs authorize/.test(JSON.stringify(wf.jobs['production-policy'] ?? {}))
-        ? null : 'inputs.expected_head_sha without the production-policy authorize job upstream'),
+    '${{ inputs.expected_head_sha }}': (wf, jobId) => (policyEnforces(wf) && gatedByPolicy(wf, jobId)
+        ? null : 'inputs.expected_head_sha not gated by an enforced production-policy authorization'),
     '${{ steps.served.outputs.release_sha }}': (wf, jobId) => {
         const steps = wf.jobs[jobId].steps ?? [];
-        const served = steps.findIndex((s) => s.id === 'served');
-        const checkout = steps.findIndex((s) => s.with?.ref === '${{ steps.served.outputs.release_sha }}');
-        return served >= 0 && served < checkout && /production-release-policy\.mjs discover/.test(String(steps[served].run ?? ''))
-            ? null : 'served release SHA without the discover step (which requires a commit on main) before the checkout';
+        const served = steps.findIndex((st) => st.id === 'served');
+        const checkout = steps.findIndex((st) => st.with?.ref === '${{ steps.served.outputs.release_sha }}');
+        const verifier = steps[served];
+        const ok = served >= 0 && served < checkout && !SOFT(verifier) && verifier.if === undefined
+            && /^node scripts\/production-release-policy\.mjs discover\s*$/.test(String(verifier.run ?? '').trim())
+            && !RUNS_AFTER_FAILURE.test(String(steps[checkout].if ?? ''));
+        return ok ? null : 'served release SHA without an enforced discover step (a commit on main) before the checkout';
     },
 };
+const TRUSTED_REPOSITORY = (repo) => repo === undefined || String(repo).replace(/\s+/g, '') === '${{github.repository}}';
 
 /** Every string in a parsed value, keys included, unescaped (JSON text would turn `"` into `\"` and hide the bracket form). */
 const strings = (value) => (typeof value === 'string' ? [value] : value && typeof value === 'object'
@@ -51,17 +89,15 @@ const referenced = (value) => new Set(strings(value).flatMap((t) => [...t.matchA
 const envName = (job) => (typeof job.environment === 'object' && job.environment !== null ? job.environment.name : job.environment);
 const triggers = (wf) => { const on = wf.on ?? wf[true]; return typeof on === 'string' ? [on] : Array.isArray(on) ? on : Object.keys(on ?? {}); };
 const localCallee = (job) => (typeof job.uses === 'string' && job.uses.startsWith('./.github/workflows/') ? job.uses.slice('./.github/workflows/'.length) : null);
-function needsChain(wf, jobId, seen = new Set()) {
-    const n = wf.jobs[jobId]?.needs;
-    for (const d of typeof n === 'string' ? [n] : n ?? []) if (!seen.has(d)) { seen.add(d); needsChain(wf, d, seen); }
-    return seen;
-}
+/** A reusable call this guard cannot follow inside this repository (repository-qualified or missing) is treated as credentialed. */
+const unproven = (job, workflows) => typeof job.uses === 'string' && (localCallee(job) === null || !workflows[localCallee(job)]);
 /** A workflow is credentialed if any job references either secret, declares an allow-listed environment, or calls one. */
 function credentialed(name, workflows, seen = new Set()) {
-    if (seen.has(name) || !workflows[name]) return false;
+    if (!workflows[name]) return true; // fail closed: an unresolved callee cannot be proven credential-free
+    if (seen.has(name)) return false;
     seen.add(name);
     return Object.values(workflows[name].jobs ?? {}).some((j) => referenced(j).size > 0 || ALLOWED_ENV_NAMES.has(envName(j))
-        || (localCallee(j) !== null && credentialed(localCallee(j), workflows, seen)));
+        || unproven(j, workflows) || (localCallee(j) !== null && credentialed(localCallee(j), workflows, seen)));
 }
 
 /** Every violation in a map of { fileName: parsed workflow }. */
@@ -79,16 +115,18 @@ export function credentialViolations(workflows) {
                 if (!ALLOWED_ENV[s].includes(env)) out.push(`${where}: R1 ${s} outside ${ALLOWED_ENV[s].join(' / ')} (environment: ${env ?? 'none'})`);
             }
             const callee = localCallee(job);
-            if (privileged.length && (names.size || ALLOWED_ENV_NAMES.has(env) || (callee && credentialed(callee, workflows)))) {
+            if (privileged.length && (names.size || ALLOWED_ENV_NAMES.has(env) || unproven(job, workflows) || (callee && credentialed(callee, workflows)))) {
                 out.push(`${where}: R3 ${privileged.join('+')} workflow reaches a credentialed job`);
             }
             if (job.uses && job.secrets && typeof job.secrets === 'object') {
                 const passed = new Set([...Object.keys(job.secrets).filter((k) => SECRETS.includes(k)), ...referenced(job.secrets)]);
                 for (const s of passed) out.push(`${where}: R4 passes ${s} by name into ${job.uses}`);
             }
+            if (job.secrets === 'inherit' && unproven(job, workflows)) out.push(`${where}: R4 inherits every secret into ${job.uses}, outside the trusted chain`);
             if (names.size) {
                 for (const step of job.steps ?? []) {
                     if (!String(step.uses ?? '').startsWith('actions/checkout')) continue;
+                    if (!TRUSTED_REPOSITORY(step.with?.repository)) out.push(`${where}: R5 checkout of another repository ${JSON.stringify(step.with.repository)}`);
                     const ref = step.with?.ref;
                     if (ref === undefined) continue;
                     const verify = VERIFIED_REFS[String(ref).trim()];
@@ -179,12 +217,48 @@ describe('negative controls: each rule rejects its violation', () => {
         }
         expect(one(JOB(`${CRED}      - uses: actions/checkout@v6\n      - uses: actions/checkout@v6\n        with: { ref: "\${{ github.sha }}" }\n`))).toEqual([]);
     });
-    it('R5: a reviewed SHA is allowed only with its verification present', () => {
-        const noPolicy = one(JOB(`${CRED}      - uses: actions/checkout@v6\n        with: { ref: "\${{ inputs.expected_head_sha }}" }\n`));
-        expect(noPolicy[0]).toContain('without the production-policy authorize job');
-        const withPolicy = one(`on: workflow_dispatch\njobs:\n  production-policy:\n    runs-on: x\n    steps: [{ run: node scripts/production-release-policy.mjs authorize }]\n  j:\n    needs: production-policy\n    runs-on: x\n${CRED}      - uses: actions/checkout@v6\n        with: { ref: "\${{ inputs.expected_head_sha }}" }\n`);
-        expect(withPolicy).toEqual([]);
-        const servedAfter = one(JOB(`${CRED}      - uses: actions/checkout@v6\n        with: { ref: "\${{ steps.served.outputs.release_sha }}" }\n      - id: served\n        run: node scripts/production-release-policy.mjs discover\n`));
-        expect(servedAfter[0]).toContain('without the discover step');
+    const POLICY = `  production-policy:\n    runs-on: x\n    outputs: { allowed: "\${{ steps.policy.outputs.allowed }}" }\n    steps:\n      - id: policy\n        run: node scripts/production-release-policy.mjs authorize\n`;
+    const GATED = (iff, policy = POLICY) => `on: workflow_dispatch\njobs:\n${policy}  j:\n    needs: production-policy\n    if: \${{ ${iff} }}\n    runs-on: x\n${CRED}      - uses: actions/checkout@v6\n        with: { ref: "\${{ inputs.expected_head_sha }}" }\n`;
+    it('R5: a reviewed SHA is allowed when its verifier gates the checkout', () => {
+        expect(one(GATED("inputs.deploy_production == true && needs.production-policy.outputs.allowed == 'true'"))).toEqual([]);
+        // ...and through a needs link that itself requires success, as the release jobs do.
+        expect(one(`on: workflow_dispatch\njobs:\n${POLICY}  gate:\n    needs: production-policy\n    if: \${{ needs.production-policy.outputs.allowed == 'true' && (inputs.op == 'a' || inputs.op == 'b') }}\n    runs-on: x\n    steps: [{ run: "true" }]\n  j:\n    needs: [gate]\n    if: \${{ needs.gate.result == 'success' }}\n    runs-on: x\n${CRED}      - uses: actions/checkout@v6\n        with: { ref: "\${{ inputs.expected_head_sha }}" }\n`)).toEqual([]);
+    });
+    it('R5 control: a verifier that is present but not enforced', () => {
+        const noGate = one(GATED("inputs.deploy_production == true"));
+        expect(noGate[0]).toContain('not gated by an enforced production-policy authorization');
+        // A top-level OR defeats the gate.
+        expect(one(GATED("needs.production-policy.outputs.allowed == 'true' || inputs.force == true"))[0]).toContain('not gated');
+        // `&&` binds tighter than `||`: this contains the clause as a conjunct but is `force || (x && allowed)`.
+        expect(one(GATED("inputs.force == true || inputs.x == true && needs.production-policy.outputs.allowed == 'true'"))[0]).toContain('not gated');
+        // No verifier job at all.
+        expect(one(JOB(`${CRED}      - uses: actions/checkout@v6\n        with: { ref: "\${{ inputs.expected_head_sha }}" }\n`))[0]).toContain('not gated');
+        // A downstream job that runs regardless of the gate's result.
+        expect(one(`on: workflow_dispatch\njobs:\n${POLICY}  gate:\n    needs: production-policy\n    if: \${{ needs.production-policy.outputs.allowed == 'true' }}\n    runs-on: x\n    steps: [{ run: "true" }]\n  j:\n    needs: [gate]\n    if: \${{ always() }}\n    runs-on: x\n${CRED}      - uses: actions/checkout@v6\n        with: { ref: "\${{ inputs.expected_head_sha }}" }\n`)[0]).toContain('not gated');
+    });
+    it('R5 control: a soft-failing or skippable verifier', () => {
+        const allowed = "needs.production-policy.outputs.allowed == 'true'";
+        expect(one(GATED(allowed, POLICY.replace('        run: node', '        continue-on-error: true\n        run: node')))[0]).toContain('not gated');
+        expect(one(GATED(allowed, POLICY.replace('    runs-on: x\n    outputs', '    continue-on-error: true\n    runs-on: x\n    outputs')))[0]).toContain('not gated');
+        expect(one(GATED(allowed, POLICY.replace('        run: node', "        if: \${{ inputs.check }}\n        run: node")))[0]).toContain('not gated');
+        expect(one(GATED(allowed, POLICY.replace('authorize', 'authorize || true')))[0]).toContain('not gated');
+        const served = (pre, post = '') => one(JOB(`${CRED}      - id: served\n${pre}        run: node scripts/production-release-policy.mjs discover\n      - uses: actions/checkout@v6\n${post}        with: { ref: "\${{ steps.served.outputs.release_sha }}" }\n`));
+        expect(served('')).toEqual([]);
+        expect(served('        continue-on-error: true\n')[0]).toContain('without an enforced discover step');
+        expect(served('', '        if: \${{ always() }}\n')[0]).toContain('without an enforced discover step');
+        expect(one(JOB(`${CRED}      - uses: actions/checkout@v6\n        with: { ref: "\${{ steps.served.outputs.release_sha }}" }\n      - id: served\n        run: node scripts/production-release-policy.mjs discover\n`))[0]).toContain('without an enforced discover step');
+    });
+    it('R5 control: checking out another repository, whatever the ref', () => {
+        expect(one(JOB(`${CRED}      - uses: actions/checkout@v6\n        with: { repository: someone/fork }\n`))).toEqual(['fixture.yml › j: R5 checkout of another repository "someone/fork"']);
+        expect(one(JOB(`${CRED}      - uses: actions/checkout@v6\n        with: { repository: "\${{ github.repository }}", ref: "\${{ github.sha }}" }\n`))).toEqual([]);
+    });
+    it('reusable calls fail closed when the chain cannot be proven to stay in this repository', () => {
+        expect(one('on: workflow_dispatch\njobs:\n  k: { uses: other/repo/.github/workflows/x.yml@main, secrets: inherit }\n'))
+            .toEqual(['fixture.yml › k: R4 inherits every secret into other/repo/.github/workflows/x.yml@main, outside the trusted chain']);
+        expect(one('on: workflow_dispatch\njobs:\n  k: { uses: ./.github/workflows/missing.yml, secrets: inherit }\n'))
+            .toEqual(['fixture.yml › k: R4 inherits every secret into ./.github/workflows/missing.yml, outside the trusted chain']);
+        // A privileged trigger reaching any unresolved call is refused even without secrets.
+        expect(one('on: pull_request_target\njobs:\n  k: { uses: other/repo/.github/workflows/x.yml@v1 }\n')[0]).toContain('R3 pull_request_target');
+        expect(one('on: workflow_run\njobs:\n  k: { uses: ./.github/workflows/missing.yml }\n')[0]).toContain('R3 workflow_run');
     });
 });
