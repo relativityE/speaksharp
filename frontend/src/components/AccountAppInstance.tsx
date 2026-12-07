@@ -17,6 +17,11 @@ function enteredThroughSignIn(): boolean {
     } catch { return false; }
 }
 
+function sameRequestSession(requested: Session | null, current: Session | null): requested is Session {
+    return Boolean(requested?.access_token && requested.user.id === current?.user.id
+        && requested.access_token === current.access_token);
+}
+
 /** A departure note names a previous document to close, never the successor's ID or login token. */
 function consumeAbandonedSignInOpen(owner: string, currentInstance: string): string | null {
     try {
@@ -94,14 +99,14 @@ export function AccountAppInstance({ children }: { children: ReactNode }) {
                 };
                 let { data, error } = await call(operation, instance);
                 if (firstAdmission) pendingSignInOwner = undefined;
-                if (firstAdmission && requestAuth && requestAuth === current && !retired && !signal?.aborted) {
+                if (firstAdmission && sameRequestSession(requestAuth, current) && !retired && !signal?.aborted) {
                     const abandoned = consumeAbandonedSignInOpen(requestAuth.user.id, instance);
                     if (!error && data === false && abandoned) {
                         // The server checks the old instance AND Auth session. Never replace a live holder,
                         // even if that holder happens to share this login. Retry this new instance once.
                         const closed = await call('close_app_instance', abandoned);
                         if (!closed.error && typeof closed.data === 'boolean'
-                            && requestAuth === current && !retired && !signal?.aborted) {
+                            && sameRequestSession(requestAuth, current) && !retired && !signal?.aborted) {
                             ({ data, error } = await call(operation, instance));
                         }
                     }

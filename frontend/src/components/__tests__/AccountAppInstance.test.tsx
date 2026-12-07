@@ -13,33 +13,46 @@ const stubClient = (rpc: ReturnType<typeof vi.fn>) => {
 afterEach(() => { cleanup(); useSessionStore.setState({ engineSelectionLocked: false }); vi.useRealTimers(); vi.clearAllMocks(); });
 
 describe('account-wide app admission', () => {
-    it("closes only the abandoned sign-in document, then opens Practice with a fresh id", async () => {
+    it.each(["none", "same-login", "changed-login"] as const)("recovers only the same sign-in document (auth event=%s)", async (sessionRefresh) => {
         const abandoned = "80b0c134-491b-4c65-af77-bce4668a4bae";
         const session = { access_token: "test-access-token", user: { id: "test-user" } };
         sessionStorage.setItem("speaksharp:abandoned-signin-open", JSON.stringify({
             owner: session.user.id, instance: abandoned, expires: Date.now() + 5_000,
         }));
         let opens = 0;
-        const rpc = vi.fn(async (operation: string) => ({
-            data: operation === "close_app_instance" || ++opens === 2, error: null,
-        }));
+        let refreshAuth: ((event: string, value: typeof session) => void) | undefined;
+        const rpc = vi.fn(async (operation: string) => {
+            if (sessionRefresh !== "none") refreshAuth?.("SIGNED_IN", {
+                ...session,
+                access_token: sessionRefresh === "changed-login" ? "different-test-token" : session.access_token,
+                user: { ...session.user },
+            });
+            return { data: operation === "close_app_instance" || ++opens === 2, error: null };
+        });
         vi.mocked(getSupabaseClient).mockReturnValue({
             rpc,
             auth: {
                 getSession: vi.fn().mockResolvedValue({ data: { session }, error: null }),
-                onAuthStateChange: vi.fn().mockReturnValue({ data: { subscription: { unsubscribe: vi.fn() } } }),
+                onAuthStateChange: vi.fn((cb: typeof refreshAuth) => {
+                    refreshAuth = cb;
+                    return { data: { subscription: { unsubscribe: vi.fn() } } };
+                }),
             },
         } as unknown as ReturnType<typeof getSupabaseClient>);
         try {
             render(<AccountAppInstance><button type="button">Start recording</button></AccountAppInstance>);
-            await screen.findByText("Start recording");
-            expect(rpc.mock.calls).toHaveLength(3);
-            expect(rpc.mock.calls.map(([operation]) => operation))
-                .toEqual(["open_app_instance", "close_app_instance", "open_app_instance"]);
-            const ids = (rpc.mock.calls as unknown as [string, { p_instance_id: string }][]).map(([, params]) => params.p_instance_id);
-            expect(ids[0]).not.toBe(abandoned);
-            expect(ids).toEqual([ids[0], abandoned, ids[0]]);
-            expect(sessionStorage.getItem("speaksharp:abandoned-signin-open")).toBeNull();
+            const shouldRecover = sessionRefresh !== "changed-login";
+            await screen.findByText(shouldRecover ? "Start recording" : /already open on another device/);
+            const calls = rpc.mock.calls as unknown as [string, { p_instance_id: string }][];
+            const expectedOps = shouldRecover
+                ? ["open_app_instance", "close_app_instance", "open_app_instance"]
+                : ["open_app_instance"];
+            expect(calls.map(([operation]) => operation)).toEqual(expectedOps);
+            const beginningId = calls[0][1].p_instance_id;
+            expect(beginningId).not.toBe(abandoned);
+            expect(calls.map(([, params]) => params.p_instance_id))
+                .toEqual(shouldRecover ? [beginningId, abandoned, beginningId] : [beginningId]);
+            expect(sessionStorage.getItem("speaksharp:abandoned-signin-open") === null).toBe(shouldRecover);
         } finally {
             sessionStorage.removeItem("speaksharp:abandoned-signin-open");
         }
