@@ -42,7 +42,7 @@ vi.mock('../live/helpers/rwtStepDiagnostics', async (importOriginal) => ({
     readPracticeActionState: async () => null,
 }));
 
-const { practiceAgainEvidence, practiceAgainRows, RwtReceipt } = await import('../live/helpers/rwtJourney');
+const { nextStartEvidence, practiceAgainEvidence, practiceAgainRows, RwtReceipt } = await import('../live/helpers/rwtJourney');
 
 /** A scripted page: the review shell appears unless the review step fails; evaluate answers by what it reads. */
 const fakePage = (): Page => ({
@@ -146,5 +146,25 @@ describe('#2055 (J3.b): the Practice-again detail opens in the caller\'s admitte
     it('control: every other caller is unchanged — no openDetail still opens the detail with goto', async () => {
         await practiceAgainEvidence(fakePage(), 'pa', 'take-1', 'open_mic');
         expect(script.calls[0]).toBe('goto:/analytics/take-1');
+    });
+});
+
+describe('#2106 (#2055): the next Start opens /session in the caller\'s admitted document when the caller asks', () => {
+    it('openSession false → no goto, no Start: nothing is pressed and the reason names the document', async () => {
+        const routes: string[] = [];
+        const next = await nextStartEvidence(fakePage(), 'ns', undefined, { openSession: async (route) => { routes.push(route); return false; } });
+        expect(routes).toEqual(['/session']);
+        expect(next).toMatchObject({ reason: 'the session page did not open in the journey\'s own document', stopped: false, nextStartMs: null });
+        expect(script.calls.filter((c) => c.startsWith('goto:') || c.startsWith('start:'))).toEqual([]);
+    });
+    it('openSession true → the router move replaces the goto; the Start proceeds as before', async () => {
+        const next = await nextStartEvidence(fakePage(), 'ns', undefined, { openSession: async () => true });
+        expect(script.calls.some((c) => c.startsWith('goto:'))).toBe(false);
+        expect(script.calls).toContain('start:ns');
+        expect(next).toMatchObject({ stopped: true, reason: null });
+    });
+    it('control: every other caller is unchanged — no openSession still opens /session with goto', async () => {
+        await nextStartEvidence(fakePage(), 'ns');
+        expect(script.calls[0]).toBe('goto:/session');
     });
 });

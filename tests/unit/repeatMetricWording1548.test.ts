@@ -237,7 +237,7 @@ describe('G03 the Open Mic spec step: server oracle first, no navigation without
         const oracle = step.indexOf("from('progress_recommendations')");
         const decide = step.indexOf('if (!prerequisite.observe) {');
         // #2106 (#2055): the panel is opened by a router move in the journey's own document, never a goto (new document).
-        const goto = step.indexOf('if (!(await routeInJourneyDocument(page, route))) {');
+        const goto = step.indexOf('if (!(await routeInJourneyDocument(page, route, journeyDoc))) {');
         expect(oracle).toBeGreaterThan(-1);
         expect(oracle).toBeLessThan(decide);
         expect(decide).toBeLessThan(goto);

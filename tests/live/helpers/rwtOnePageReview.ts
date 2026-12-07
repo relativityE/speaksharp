@@ -36,14 +36,15 @@ const pathOf = (page: Page): string => { try { return new URL(page.url()).pathna
 
 /**
  * Move the admitted page to `route` with the product's own router — a history entry plus the popstate a Back/Forward
- * press sends, which BrowserRouter handles in place — never a new document. True only when the route was pushed in the
- * SAME document; false (the caller HOLDs) for an unsafe route, an unreadable page or any document change. The caller still
- * proves what loaded (the exact card's id, the panel's own route) before reading anything.
+ * press sends, which BrowserRouter handles in place — never a new document. `token` is the journey's ONE document identity,
+ * minted once by the journey and passed to every helper: nothing here mints, so a page replaced at any earlier point can
+ * never be accepted. True only when the page still showed that document before the push and still shows it after; false
+ * (the caller HOLDs) for an unsafe route, an unreadable page or any document change. The caller still proves what loaded
+ * (the exact card's id, the panel's own route) before reading anything.
  */
-export async function routeInJourneyDocument(page: Page, route: string): Promise<boolean> {
+export async function routeInJourneyDocument(page: Page, route: string, token: string | null): Promise<boolean> {
     if (!/^\/[A-Za-z0-9/_-]*$/.test(route)) return false;
-    const before = await journeyDocument(page);
-    if (!before) return false;
+    if (!(await unchangedDocument(page, token))) return false;
     const moved = await page.evaluate((to) => {
         const prev = history.state as { idx?: unknown } | null;
         const idx = typeof prev?.idx === 'number' ? prev.idx + 1 : 0;
@@ -53,22 +54,48 @@ export async function routeInJourneyDocument(page: Page, route: string): Promise
     }, route).catch(() => false);
     // The in-page pathname is read synchronously after the push; the app's own in-router redirect (/analytics/:id →
     // /progress/:id) may already have moved the URL by the time Playwright reports it, so that is not re-read here.
-    return moved && await unchangedDocument(page, before);
+    return moved && await unchangedDocument(page, token);
+}
+
+/** The journey's document changed before a press: the press clicks nothing (thrown from the press's own readback hook). */
+export class JourneyDocumentChanged extends Error {
+    constructor(readonly press: string) {
+        super(`the journey's page became a new document before ${press}`);
+        this.name = 'JourneyDocumentChanged';
+    }
+}
+
+/**
+ * A press fence for the journey's ONE document: run as the last thing inside a press's readback hook (immediately before its
+ * click), it resolves only while the page still shows `token`'s document. Otherwise `onChanged` records the stop once and
+ * the fence throws, so the press clicks nothing and the journey stops with that row.
+ */
+export function journeyDocumentFence(page: Page, token: string | null, onChanged: (press: string) => void):
+    (press: string) => Promise<void> {
+    let stopped = false;
+    return async (press: string) => {
+        if (!stopped && await unchangedDocument(page, token)) return;
+        const first = !stopped;
+        stopped = true; // once changed, every later press refuses too, and the stop is recorded once
+        if (first) onChanged(press); // may throw the journey's own stop instead
+        throw new JourneyDocumentChanged(press);
+    };
 }
 
 /**
  * The saved review pair, bound to the take's EXACT card: in place when this page already shows that card on its canonical
  * route, otherwise after routing there in this document and proving the loaded card carries that id. Another take's card is
- * never read, and a document change at any point discards the read (null: the caller HOLDs).
+ * never read. `token` is the journey's one document identity (never minted here): a page that no longer shows it, before
+ * or at any point during the read, discards the read (null: the caller HOLDs).
  */
-export async function readBoundReviewPairOnPage(page: Page, sessionId: string,
+export async function readBoundReviewPairOnPage(page: Page, sessionId: string, token: string | null,
     o: { loadMs?: number; pairMs?: number; pollMs?: number; now?: () => number } = {}): Promise<CoachingSuggestionPair | null> {
     if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(sessionId)) return null;
     const route = `/progress/${sessionId}`;
     const now = o.now ?? Date.now;
     const pollMs = o.pollMs ?? 250;
-    const doc = await journeyDocument(page);
-    if (!doc) return null;
+    const doc = token;
+    if (!(await unchangedDocument(page, doc))) return null;
     const read = async (): Promise<CoachingSuggestionPair | null> => {
         const pair = await page.evaluate(readBoundFocusReviewPairInPage, sessionId).catch(() => null);
         return pair && await unchangedDocument(page, doc) ? pair : null;
@@ -76,7 +103,7 @@ export async function readBoundReviewPairOnPage(page: Page, sessionId: string,
     if (pathOf(page) === route) {
         const inPlace = await read();
         if (inPlace) return inPlace;
-    } else if (!(await routeInJourneyDocument(page, route))) {
+    } else if (!(await routeInJourneyDocument(page, route, doc))) {
         return null;
     }
     if (await loadedReviewSessionId(page, o.loadMs ?? 45_000, now) !== sessionId) return null; // the wrong card is never read

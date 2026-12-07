@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test';
 import { classifyTarget, sha256Hex, type SavedRead } from './rwtLateCoaching';
 import { loadedReviewSessionId } from './rwtJ1dJourney';
-import { journeyDocument, routeInJourneyDocument, unchangedDocument } from './rwtOnePageReview';
+import { routeInJourneyDocument, unchangedDocument } from './rwtOnePageReview';
 
 /**
  * #2055 ONE APP INSTANCE PER USER — J1's interrupted (save) take is proven by TWO distinct claims (Sam, #2106):
@@ -106,6 +106,13 @@ export function readInterruptedReviewInPage(sessionId: string): {
         pair, transcript, transcriptText: transcript === 'available' ? available[0].innerText : null };
 }
 
+/** The page still shows the journey's document AND this card's route (read in page, after the push). */
+async function stillOnCard(page: Page, token: string | null, route: string): Promise<boolean> {
+    if (!(await unchangedDocument(page, token))) return false;
+    const path = await page.evaluate(() => location.pathname).catch(() => null);
+    return path === route;
+}
+
 /**
  * Claim 2. After the repeat's Stop, in the journey's admitted document. The account's read is made AFTER the page rendered,
  * so a page showing expiry while that read still holds the take is a contradiction (expiry never reverses), while a page
@@ -113,8 +120,14 @@ export function readInterruptedReviewInPage(sessionId: string): {
  */
 export async function interruptedVisibleClaim(o: {
     page: Page; sessionId: string | null; expectedUid: string; readSaved: () => Promise<SavedRead>;
-    /** This take's coaching sends seen on the journey page so far, after a bounded settle: the reopen must add none. */
-    coachingSends: () => Promise<number>;
+    /** The journey's ONE document identity, minted once by the journey (never here): any other document HOLDs. */
+    token: string | null;
+    /**
+     * The journey page's request-time coaching sends (non-readiness, every one, bound or not), in send order. The reopen
+     * window is counted from its own start; the caller settles first and the window opens only with nothing in flight.
+     */
+    coachingSent: () => readonly { sessionId: string | null }[];
+    coachingInFlight: () => number;
     /** The row needs the saved pair visibly shown (late coaching), not only the exact card (app-only). */
     requirePairShown: boolean;
     /** The pair claim 1 saw in the window, compared in memory only. */
@@ -127,11 +140,13 @@ export async function interruptedVisibleClaim(o: {
         ({ claim: { verdict, reason }, shownPair });
     if (!o.sessionId || !UUID.test(o.sessionId) || !o.expectedUid) return out('HOLD', 'no-session');
     const id = o.sessionId;
-    const doc = await journeyDocument(o.page);
-    if (!doc) return out('HOLD', 'journey-document-unread');
-    const sendsBefore = await o.coachingSends().catch(() => null);
-    if (sendsBefore === null) return out('HOLD', 'coaching-sends-unread');
-    if (!(await routeInJourneyDocument(o.page, `/progress/${id}`))) return out('HOLD', 'route-not-opened');
+    const doc = o.token;
+    const route = `/progress/${id}`;
+    if (!(await unchangedDocument(o.page, doc))) return out('HOLD', 'journey-document-changed');
+    // The reopen window: isolated (nothing in flight when it opens), counted at the request event from its own start.
+    if (o.coachingInFlight() !== 0) return out('HOLD', 'reopen-window-not-isolated');
+    const sentFrom = o.coachingSent().length;
+    if (!(await routeInJourneyDocument(o.page, route, doc))) return out('HOLD', 'route-not-opened');
     const loaded = await loadedReviewSessionId(o.page, o.loadMs ?? 30_000, o.now);
     if (loaded === null) return out('HOLD', 'identity-unread');
     if (loaded !== id) return out('FAIL', 'wrong-session-rendered');
@@ -150,9 +165,16 @@ export async function interruptedVisibleClaim(o: {
     if (!saved.ok) return out('HOLD', 'owner-read-failed');
     const c = classifyTarget(saved.row, { sessionId: id, uid: o.expectedUid });
     if (c.kind === 'identity-contradiction') return out('FAIL', 'identity-contradiction');
-    const sendsAfter = await o.coachingSends().catch(() => null);
-    if (sendsAfter === null) return out('HOLD', 'coaching-sends-unread');
-    if (sendsAfter !== sendsBefore) return out('FAIL', 'reopen-requested-coaching');
+    // Re-proved AFTER every await (the owner read, the settle): the same document, still on this card's route, before any
+    // verdict below can PASS. A changed document never awards a witness.
+    if (!(await stillOnCard(o.page, doc, route))) return out('HOLD', 'journey-document-changed');
+    const windowSends = o.coachingSent().slice(sentFrom);
+    if (windowSends.length > 0) {
+        // A send naming exactly another valid take is that take's own request landing in the window: not attributable (HOLD).
+        // A send naming this take, or carrying no valid id, is the reopen requesting coaching (FAIL).
+        const foreign = windowSends.every((s) => typeof s.sessionId === 'string' && UUID.test(s.sessionId) && s.sessionId !== id);
+        return foreign ? out('HOLD', 'reopen-window-not-isolated') : out('FAIL', 'reopen-requested-coaching');
+    }
     if (c.kind === 'expired') {
         if (view.transcript !== 'expired') return view.transcript === 'available'
             ? out('HOLD', 'window-changed') : out('FAIL', 'expiry-not-presented');

@@ -11,7 +11,7 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Page } from '@playwright/test';
-import { journeyDocument, readBoundReviewPairOnPage, routeInJourneyDocument, unchangedDocument } from '../live/helpers/rwtOnePageReview';
+import { JourneyDocumentChanged, journeyDocument, journeyDocumentFence, readBoundReviewPairOnPage, routeInJourneyDocument, unchangedDocument } from '../live/helpers/rwtOnePageReview';
 
 const A = '00000000-0000-4000-8000-00000000000a';
 const B = '00000000-0000-4000-8000-00000000000b';
@@ -85,17 +85,30 @@ describe('#2055: the journey never opens a second page or a new document (struct
         expect(helper).not.toMatch(/\.goto\(|\.reload\(|\.newPage\(/);
     });
     it('reads A, B, the repeat card and the Progress panel by router moves on the journey page', () => {
-        expect(journey).toContain('await coachingCapture.sample(persistedId, await readBoundReviewPairOnPage(page, persistedId));');
-        expect(journey).toContain('readBoundReviewPairOnPage(page, repeatSessionId, { loadMs: 15_000, pairMs: 15_000 })');
-        expect(journey).toContain('const routed = await routeInJourneyDocument(tab, `/progress/${repeatSessionId}`);');
+        expect(journey).toContain('await coachingCapture.sample(persistedId, await readBoundReviewPairOnPage(page, persistedId, journeyDoc));');
+        expect(journey).toContain('readBoundReviewPairOnPage(page, repeatSessionId, journeyDoc, { loadMs: 15_000, pairMs: 15_000 })');
+        expect(journey).toContain('const routed = await routeInJourneyDocument(tab, `/progress/${repeatSessionId}`, journeyDoc);');
         expect(journey).toContain('repeatCardId = routed ? await loadedReviewSessionId(tab) : null;');
-        expect(journey).toContain('if (!(await routeInJourneyDocument(tab, route))) {');
+        expect(journey).toContain('if (!(await routeInJourneyDocument(tab, route, journeyDoc))) {');
         expect(journey.match(/const tab = page; \/\/ #2055: the journey's one page/g)?.length).toBe(2);
         expect(journey).toContain('const panelPage = page;');
         expect(journey).not.toMatch(/(tab|page|panelPage)\.close\(/);
     });
     it('A → Repeat: the Practice-again detail opens in the same document (no goto before the Repeat press)', () => {
-        expect(journey).toContain('openDetail: (route) => routeInJourneyDocument(page, route)');
+        expect(journey).toContain('openDetail: (route) => routeInJourneyDocument(page, route, journeyDoc)');
+    });
+    it('#2106 (Sam e4c715a8): ONE token — minted once, then passed to every read, route and press; no helper mints', () => {
+        expect(journey.match(/journeyDocument\(page\)/g)?.length).toBe(1);
+        expect(journey.match(/routeInJourneyDocument\([^)]*\)/g)?.every((c) => /, journeyDoc\)$/.test(c))).toBe(true);
+        expect(journey.match(/readBoundReviewPairOnPage\(page, \w+, journeyDoc/g)?.length).toBe(2);
+        // The helper module mints only inside journeyDocument itself.
+        expect(helper.match(/crypto\.randomUUID\(\)/g)?.length).toBe(1);
+        expect(helper.slice(helper.indexOf('export async function unchangedDocument'))).not.toMatch(/journeyDocument\(/);
+    });
+    it('#2106: the Repeat and the next Start are fenced last inside their press readbacks; /session is a router move', () => {
+        expect(journey).toMatch(/await captureGate\(\)\.confirm\(\);\s*\/\/[^\n]*\n\s*\/\/[^\n]*\n\s*await pressFence\('a Practice-again press'\);\s*\}/);
+        expect(journey).toMatch(/await captureGate\(\)\.confirm\(\);\s*await pressFence\('the next Start'\);\s*\}, \{ openSession: \(route\) => routeInJourneyDocument\(page, route, journeyDoc\) \}\);/);
+        expect(journey).toMatch(/const pressFence = \(press: string\): Promise<void> => journeyDocumentFence\(page, journeyDoc,[\s\S]{0,400}receipt\.row\(JOURNEY_STOPPED_ROW, 'HOLD'[\s\S]{0,300}throw new RwtJourneyStopped\(where\);/);
     });
     it('B/Progress → next product step: a changed document stops the journey (HOLD) before the next product step', () => {
         const guard = journey.indexOf('if (journeyDoc && !page.isClosed() && !(await unchangedDocument(page, journeyDoc))) {');
@@ -113,7 +126,7 @@ describe('#2055: router moves stay in the admitted document (document-change con
     it('a router move reaches the route in the same document, without goto', async () => {
         const h = harness((p) => (p === `/progress/${A}` ? card(A, 'A') : ''), { path: '/session', html: '' });
         const doc = await journeyDocument(h.page);
-        await expect(routeInJourneyDocument(h.page, `/progress/${A}`)).resolves.toBe(true);
+        await expect(routeInJourneyDocument(h.page, `/progress/${A}`, doc)).resolves.toBe(true);
         expect(window.location.pathname).toBe(`/progress/${A}`);
         await expect(unchangedDocument(h.page, doc)).resolves.toBe(true);
         expect(h.refused).toEqual([]);
@@ -122,7 +135,7 @@ describe('#2055: router moves stay in the admitted document (document-change con
     it('control: the move lands in a NEW document → false, and the old identity no longer matches', async () => {
         const h = harness(() => card(A, 'A'), { path: '/session', html: '' }, `/progress/${A}`);
         const doc = await journeyDocument(h.page);
-        await expect(routeInJourneyDocument(h.page, `/progress/${A}`)).resolves.toBe(false);
+        await expect(routeInJourneyDocument(h.page, `/progress/${A}`, doc)).resolves.toBe(false);
         await expect(unchangedDocument(h.page, doc)).resolves.toBe(false);
     });
 
@@ -134,8 +147,9 @@ describe('#2055: router moves stay in the admitted document (document-change con
 
     it('refuses an unsafe route without moving', async () => {
         const h = harness(() => '', { path: '/session', html: '' });
-        await expect(routeInJourneyDocument(h.page, 'https://elsewhere.test/x')).resolves.toBe(false);
-        await expect(routeInJourneyDocument(h.page, '/progress/?x=1')).resolves.toBe(false);
+        const doc = await journeyDocument(h.page);
+        await expect(routeInJourneyDocument(h.page, 'https://elsewhere.test/x', doc)).resolves.toBe(false);
+        await expect(routeInJourneyDocument(h.page, '/progress/?x=1', doc)).resolves.toBe(false);
         expect(window.location.pathname).toBe('/session');
     });
 });
@@ -145,32 +159,32 @@ describe('#2055: a saved review is read only from its own card, in this document
 
     it('reads A in place when this page already shows A\'s card on its route: no move', async () => {
         const h = harness(() => '', { path: `/progress/${A}`, html: card(A, 'A') });
-        await expect(readBoundReviewPairOnPage(h.page, A, fast(h))).resolves.toMatchObject({ what_worked: 'A' });
+        await expect(readBoundReviewPairOnPage(h.page, A, await journeyDocument(h.page), fast(h))).resolves.toMatchObject({ what_worked: 'A' });
         expect(h.refused).toEqual([]);
     });
 
     it('routes to A from elsewhere in this document, proves the loaded card is A, then reads it', async () => {
         const h = harness((p) => (p === `/progress/${A}` ? card(A, 'A') : ''), { path: '/session', html: '' });
-        await expect(readBoundReviewPairOnPage(h.page, A, fast(h))).resolves.toMatchObject({ what_worked: 'A', what_to_try_next: 'Next: A' });
+        await expect(readBoundReviewPairOnPage(h.page, A, await journeyDocument(h.page), fast(h))).resolves.toMatchObject({ what_worked: 'A', what_to_try_next: 'Next: A' });
         expect(window.location.pathname).toBe(`/progress/${A}`);
         expect(h.refused).toEqual([]);
     });
 
     it('control: the route loads another take\'s card → null, and B\'s phrases are never returned for A', async () => {
         const h = harness(() => card(B, 'B'), { path: '/session', html: '' });
-        await expect(readBoundReviewPairOnPage(h.page, A, fast(h))).resolves.toBeNull();
+        await expect(readBoundReviewPairOnPage(h.page, A, await journeyDocument(h.page), fast(h))).resolves.toBeNull();
         expect(h.refused).toEqual([]);
     });
 
     it('control: a stale B card on A\'s route is never read for A (null, no reload)', async () => {
         const h = harness(() => card(A, 'A'), { path: `/progress/${A}`, html: card(B, 'B') });
-        await expect(readBoundReviewPairOnPage(h.page, A, fast(h))).resolves.toBeNull();
+        await expect(readBoundReviewPairOnPage(h.page, A, await journeyDocument(h.page), fast(h))).resolves.toBeNull();
         expect(h.refused).toEqual([]);
     });
 
     it('control: A\'s card arrives only in a NEW document → null (document-owned evidence was reset)', async () => {
         const h = harness(() => card(A, 'A'), { path: '/session', html: '' }, `/progress/${A}`);
-        await expect(readBoundReviewPairOnPage(h.page, A, fast(h))).resolves.toBeNull();
+        await expect(readBoundReviewPairOnPage(h.page, A, await journeyDocument(h.page), fast(h))).resolves.toBeNull();
         expect(h.refused).toEqual([]);
     });
 
@@ -183,17 +197,77 @@ describe('#2055: a saved review is read only from its own card, in this document
             if (polls === 2) { delete (window as unknown as Record<string, unknown>)[DOC_KEY]; render(card(A, 'A')); }
             await waitForTimeout(ms);
         };
-        await expect(readBoundReviewPairOnPage(h.page, A, fast(h))).resolves.toBeNull();
+        await expect(readBoundReviewPairOnPage(h.page, A, await journeyDocument(h.page), fast(h))).resolves.toBeNull();
     });
 
     it('control: no card ever loads → null after the bounded wait (the caller HOLDs)', async () => {
         const h = harness(() => '<p>SpeakSharp is already open in another tab.</p>', { path: '/session', html: '' });
-        await expect(readBoundReviewPairOnPage(h.page, A, fast(h))).resolves.toBeNull();
+        await expect(readBoundReviewPairOnPage(h.page, A, await journeyDocument(h.page), fast(h))).resolves.toBeNull();
     });
 
     it('refuses a non-UUID id without moving', async () => {
         const h = harness(() => card(A, 'A'), { path: '/session', html: '' });
-        await expect(readBoundReviewPairOnPage(h.page, '"] , *', fast(h))).resolves.toBeNull();
+        await expect(readBoundReviewPairOnPage(h.page, '"] , *', await journeyDocument(h.page), fast(h))).resolves.toBeNull();
         expect(window.location.pathname).toBe('/session');
+    });
+});
+
+describe('#2106 (Sam e4c715a8): one original token and fenced presses (replacement controls)', () => {
+    const fast = (h: ReturnType<typeof onePage>) => ({ loadMs: 2_000, pairMs: 1_000, now: h.now });
+    /** A replacement: the page now shows a NEW document that has minted its own identity (what a re-minting helper accepted). */
+    const replaceDocument = async (page: Page) => {
+        delete (window as unknown as Record<string, unknown>)[DOC_KEY];
+        return journeyDocument(page);
+    };
+
+    it('the fence lets a press through while the page still shows the journey document', async () => {
+        const h = harness(() => '', { path: '/session', html: '' });
+        const token = await journeyDocument(h.page);
+        const stops: string[] = [];
+        const fence = journeyDocumentFence(h.page, token, (p) => stops.push(p));
+        await expect(fence('the next Start')).resolves.toBeUndefined();
+        expect(stops).toEqual([]);
+    });
+
+    it('control: replacement between A and Repeat → the detail route and the Repeat press are refused, the stop recorded once', async () => {
+        const h = harness((p) => (p === `/analytics/${A}` ? card(A, 'A') : ''), { path: `/progress/${A}`, html: card(A, 'A') });
+        const token = await journeyDocument(h.page);
+        await expect(readBoundReviewPairOnPage(h.page, A, token, fast(h))).resolves.toMatchObject({ what_worked: 'A' }); // A, read
+        const fresh = await replaceDocument(h.page);
+        expect(fresh).not.toBe(token);
+        await expect(routeInJourneyDocument(h.page, `/analytics/${A}`, token)).resolves.toBe(false);
+        expect(window.location.pathname).toBe(`/progress/${A}`); // nothing was pushed
+        const stops: string[] = [];
+        let clicked = 0;
+        const fence = journeyDocumentFence(h.page, token, (p) => stops.push(p));
+        const press = async () => { await fence('a Practice-again press'); clicked += 1; };
+        await expect(press()).rejects.toBeInstanceOf(JourneyDocumentChanged);
+        await expect(press()).rejects.toBeInstanceOf(JourneyDocumentChanged);
+        expect(clicked).toBe(0);
+        expect(stops).toEqual(['a Practice-again press']);
+    });
+
+    it('control: replacement before the next Start → /session is not opened and the Start is never pressed', async () => {
+        const h = harness(() => '', { path: `/progress/${A}`, html: card(A, 'A') });
+        const token = await journeyDocument(h.page);
+        await replaceDocument(h.page);
+        await expect(routeInJourneyDocument(h.page, '/session', token)).resolves.toBe(false);
+        let clicked = false;
+        const stop = new Error('journey stopped');
+        const fence = journeyDocumentFence(h.page, token, () => { throw stop; });
+        await expect((async () => { await fence('the next Start'); clicked = true; })()).rejects.toBe(stop);
+        expect(clicked).toBe(false);
+    });
+
+    it('control: a replaced document with its OWN fresh identity is never accepted by any helper', async () => {
+        const h = harness((p) => (p === `/progress/${A}` ? card(A, 'A') : ''), { path: '/session', html: '' });
+        const token = await journeyDocument(h.page);
+        await replaceDocument(h.page);
+        await expect(unchangedDocument(h.page, token)).resolves.toBe(false);
+        await expect(readBoundReviewPairOnPage(h.page, A, token, fast(h))).resolves.toBeNull();
+        expect(window.location.pathname).toBe('/session');
+        await expect(routeInJourneyDocument(h.page, `/progress/${A}`, null)).resolves.toBe(false);
+        await expect(readBoundReviewPairOnPage(h.page, A, null, fast(h))).resolves.toBeNull();
+        expect(h.refused).toEqual([]);
     });
 });
