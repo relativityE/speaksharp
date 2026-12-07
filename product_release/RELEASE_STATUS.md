@@ -10,6 +10,7 @@
 **Not Authoritative For:** stable product contracts (→ `PRODUCT_REQUIREMENTS.md`), architecture (→ `ARCHITECTURE.md`), STT contracts (→ `STT.md`), or documentation structure (→ `README.md`).
 **Supersedes:** the September current-status narrative and October baseline-only banner here. Historical evidence and archives remain unchanged.
 **Evidence Sources:** the exact GitHub PR, issue-comment and workflow receipts linked below.
+**Generated Release Record:** [Release record runs on main](https://github.com/relativityE/speaksharp/actions/workflows/release-record.yml?query=branch%3Amain), written automatically after each successful main CI run (candidate) and each production release (live frontend). Every fact links to its receipt; anything unread stays UNVERIFIED, and a stale or mismatched receipt is HOLD. It records evidence only: GO/HOLD stays with `RELEASE_STATUS.md`.
 
 ## Current release checklist — 2 December 2026
 

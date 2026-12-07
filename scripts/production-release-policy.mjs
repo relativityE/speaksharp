@@ -47,14 +47,21 @@ export function releaseIntent(input = {}) {
 export async function authorizeProductionRelease(input, readGithub) {
     const intent = releaseIntent(input);
     if (!intent.allowed) return intent;
+    return qualifyExactMain(input.expectedSha, readGithub);
+}
+
+// The read-only exact-main CI qualification behind authorizeProductionRelease, shared with the release record.
+// It authorizes nothing by itself: every caller owns its own intent check. A malformed SHA holds before any read.
+export async function qualifyExactMain(expectedSha, readGithub) {
+    if (!SHA.test(expectedSha ?? '')) return { allowed: false, state: 'HOLD' };
     try {
         const prefix = `/repos/${REPOSITORY}`;
         const main = await readGithub(`${prefix}/git/ref/heads/main`);
-        if (main.object?.sha !== input.expectedSha) return { allowed: false, state: 'HOLD' };
-        const runs = await readGithub(`${prefix}/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=${input.expectedSha}&per_page=100`);
+        if (main.object?.sha !== expectedSha) return { allowed: false, state: 'HOLD' };
+        const runs = await readGithub(`${prefix}/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=${expectedSha}&per_page=100`);
         if (!Array.isArray(runs.workflow_runs)) throw new Error('missing runs');
         // Never choose an older success over a newer failure, pending run or rerun.
-        const candidates = runs.workflow_runs.filter((run) => run.head_sha === input.expectedSha
+        const candidates = runs.workflow_runs.filter((run) => run.head_sha === expectedSha
             && run.head_branch === 'main' && run.event === 'push');
         candidates.sort((a, b) => b.id - a.id);
         const run = candidates[0];
@@ -78,8 +85,8 @@ export async function authorizeProductionRelease(input, readGithub) {
         }
         // Recheck after qualification reads; callers also recheck immediately before mutation.
         const latest = await readGithub(`${prefix}/git/ref/heads/main`);
-        if (latest.object?.sha !== input.expectedSha) return { allowed: false, state: 'HOLD' };
-        return { allowed: true, state: 'QUALIFIED', releaseSha: input.expectedSha, ciRunId: run.id, ciAttempt: run.run_attempt };
+        if (latest.object?.sha !== expectedSha) return { allowed: false, state: 'HOLD' };
+        return { allowed: true, state: 'QUALIFIED', releaseSha: expectedSha, ciRunId: run.id, ciAttempt: run.run_attempt };
     } catch {
         return { allowed: false, state: 'HOLD' };
     }
