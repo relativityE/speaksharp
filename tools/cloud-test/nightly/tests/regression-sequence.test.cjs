@@ -676,3 +676,77 @@ describe('every planned test title selects exactly one test in its spec', () => 
         expect(titlesIn(byId('J7.a').spec).filter((x) => x === stale)).toHaveLength(0);
     });
 });
+
+describe('nine-row report: verdict coverage from the canonical plan, scoring unchanged (Sam, 9-row report plan)', () => {
+    const { JOURNEYS } = require('../journey-plan.cjs');
+    const ledger = (entries) => new Map(Object.entries(entries).map(([leg, outcome]) => [leg, { outcome, reason: `fixture ${outcome}` }]));
+    const legsOf = (jid) => JOURNEYS.find((j) => j.id === jid).legs.map((l) => l.id);
+    const allPass = (jid) => Object.fromEntries(legsOf(jid).map((l) => [l, 'PASS']));
+
+    it('G1: coverage and counts are a recount of the leg verdicts over the canonical branches', async () => {
+        const res = await run.runSequence({ mode: 'rehearsal', expectedSha: SHA, claudeGrant: GRANT, executor: executor() });
+        const s = run.rowSummary(res);
+        for (const r of s.rows) {
+            const reported = legsOf(r.journey).filter((l) => (res.verdicts.get(l)?.outcome ?? 'NOT RUN') !== 'NOT RUN').length;
+            expect(r.reported).toBe(reported);
+            expect(r.branches).toBe(legsOf(r.journey).length);
+            expect(r.coverage).toBe(reported === 0 ? 'not reported' : reported === r.branches ? 'complete' : 'incomplete');
+            expect(r.outcome).toBe(run.journeyVerdict(r.journey, res.verdicts).outcome);
+        }
+        expect(s.complete + s.incomplete + s.notReported).toBe(9);
+        expect(Object.values(s.outcomes).reduce((a, b) => a + b, 0)).toBe(9);
+        // J1 reports J1.a–J1.e but not J1.f; J2 and J8 report nothing in a rehearsal.
+        expect(s.rows.find((r) => r.journey === 'J1').coverage).toBe('incomplete');
+        for (const jid of ['J2', 'J8']) expect(s.rows.find((r) => r.journey === jid).coverage).toBe('not reported');
+    });
+    it('G1 control: a single NOT RUN branch makes the row incomplete, never complete', () => {
+        const entries = allPass('J5');
+        entries[legsOf('J5')[0]] = 'NOT RUN';
+        expect(run.rowCoverage('J5', ledger(entries)).coverage).toBe('incomplete');
+    });
+    it('a HOLD with no execution is reported coverage, not a run: the report never says a row "ran"', async () => {
+        const verdicts = ledger({ J6: 'HOLD' });
+        const r = run.rowCoverage('J6', verdicts);
+        expect([r.coverage, r.outcome]).toEqual(['complete', 'HOLD']);
+        const res = await run.runSequence({ mode: 'rehearsal', expectedSha: SHA, claudeGrant: GRANT, executor: executor() });
+        expect(/\bran\b/.test(run.renderReport(res, { expectedSha: SHA }))).toBe(false);
+    });
+    it('G2: every non-PASS branch is listed in its row; a branch missing from the ledger is NOT RUN and the row is never "all passed"', () => {
+        const legs = legsOf('J4');
+        const entries = allPass('J4');
+        delete entries[legs[1]];
+        const r = run.rowCoverage('J4', ledger(entries));
+        expect(r.notPassed).toEqual([{ leg: legs[1], outcome: 'NOT RUN' }]);
+        expect(r.outcome).toBe('PARTIAL');
+        expect(run.rowCoverage('J4', ledger(allPass('J4'))).notPassed).toEqual([]);
+    });
+    it('G2: every raw non-PASS outcome is rendered, whatever its value', () => {
+        const legs = legsOf('J1');
+        const entries = allPass('J1');
+        entries[legs[0]] = 'FAIL'; entries[legs[1]] = 'HOLD'; entries[legs[2]] = 'BLOCKED';
+        expect(run.rowCoverage('J1', ledger(entries)).notPassed.map((l) => l.outcome)).toEqual(['FAIL', 'HOLD', 'BLOCKED']);
+    });
+    it('G3: scoring unchanged: a FAIL branch still fails its row, and verdicts.json keeps the raw leg verdicts as they were', async () => {
+        const entries = allPass('J7');
+        entries[legsOf('J7')[2]] = 'FAIL';
+        expect(run.rowCoverage('J7', ledger(entries)).outcome).toBe('FAIL');
+        const res = await run.runSequence({ mode: 'rehearsal', expectedSha: SHA, claudeGrant: GRANT, executor: executor() });
+        const json = run.verdictsJson(res, SHA);
+        expect(JSON.stringify(json.verdicts)).toBe(JSON.stringify(Object.fromEntries(res.verdicts)));
+        expect(Object.keys(json)).toEqual(['release', 'mode', 'order', 'stopped', 'run', 'verdicts', 'rowSummary']);
+        expect(json.run).toEqual(res.run);
+    });
+    it('G4: exactly nine rows in J1 → J9 order, even when nothing at all was reported', () => {
+        const s = run.rowSummary({ verdicts: new Map() });
+        expect(s.rows.map((r) => r.journey)).toEqual(['J1', 'J2', 'J3', 'J4', 'J5', 'J6', 'J7', 'J8', 'J9']);
+        expect([s.complete, s.incomplete, s.notReported]).toEqual([0, 0, 9]);
+        expect(s.outcomes['NOT RUN']).toBe(9);
+    });
+    it('G4 control: a journey missing from the run\'s own map still renders as its own row', async () => {
+        const res = await run.runSequence({ mode: 'rehearsal', expectedSha: SHA, claudeGrant: GRANT, executor: executor() });
+        res.journeys.delete('J9');
+        const rows = run.renderReport(res, { expectedSha: SHA }).split('\n').filter((l) => /^\| [1-9] \| J[1-9] /.test(l));
+        expect(rows.map((l) => l.split(' | ')[1].split(' ')[0])).toEqual(['J1', 'J2', 'J3', 'J4', 'J5', 'J6', 'J7', 'J8', 'J9']);
+        expect(rows[8]).toContain('not reported');
+    });
+});
