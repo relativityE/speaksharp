@@ -145,16 +145,17 @@ describe('Focus journey wiring', () => {
         expect(journey).toMatch(/switchFocusTakeId = switchFocusId;/);
         expect(journey).toMatch(/editedTakeId = takeBId && takeBId !== predecessor && takeBId !== persistedId \? takeBId : null;/);
     });
-    it('the numeric row uses the G03 active check (parity-pinned to the harness adapter) on the opened panel, with the bound attempt, and closes the panel', () => {
+    it('the numeric row uses the G03 active check (parity-pinned to the harness adapter) on the opened panel in the journey\'s one page, with the bound attempt', () => {
         const step = journey.slice(at("test.step('saved and displayed comparison numbers match'"), at("// ── #1258 Focus-only"));
         expect(step).toContain('observeActive({');
         expect(step).toMatch(/expectedAttemptId: boundAttemptId, product: 'focus_points'/);
         expect(step).toMatch(/page: panelPage, db: admin, sourceSessionId: persistedId, repeatSessionId/);
         expect(step).toMatch(/numericComparisonRow\(receipt, result, repeatEligibility, saveTakeMs\)/);
-        expect(step).toMatch(/finally \{\s*await progressPanelTab\?\.close\(\)/);
+        expect(step).toContain('const panelPage = page;');
+        expect(step).not.toMatch(/\.close\(/);
         expect(step).not.toMatch(/goto\(/);
         expect(at("test.step('saved and displayed comparison numbers match'")).toBeGreaterThan(at("test.step('the repeat result names the measured metric'"));
         expect(journey).toMatch(/boundAttemptId = bound\?\.length === 1 \? bound\[0\]\.id as string : null;/);
-        expect(journey).toMatch(/progressPanelTab = tab;/);
+        expect(journey).toContain("const tab = page; // #2055: the journey's one page");
     });
 });

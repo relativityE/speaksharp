@@ -69,6 +69,10 @@ export const SQL_CONTRACTS=Object.freeze([
   // Stop's at-cap create after expiry saves under its lease, and every other at-cap create after expiry is still refused.
   Object.freeze({consumer:'tests/db/at-cap-save-keeps-take-lease-2079.integration.test.ts',
     files:Object.freeze(['backend/supabase/migrations/20261205160000_at_cap_save_keeps_take_lease_2079.sql'])}),
+  // #2090: the exact migration executes over the full PGlite chain after #2079; the real SpeechRuntimeController Stop and Retry Save
+  // on an at-cap take report the save, the take's own completed 600 s save completes its row once, and anything else is still 40003.
+  Object.freeze({consumer:'tests/db/at-cap-stop-reports-saved-2090.integration.test.ts',
+    files:Object.freeze(['backend/supabase/migrations/20261207140000_at_cap_first_completion_2090.sql'])}),
   // Focus Points partial coverage: the integration suite executes the exact migration over the full PGlite chain, proves the
   // finalize behavior (and its negative cases) as the owning user, and writes its witness. No live database is involved.
   Object.freeze({consumer:'tests/db/objective-evidence-partial-coverage.integration.test.ts',

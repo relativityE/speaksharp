@@ -27,6 +27,7 @@ import { MIN_SESSION_DURATION_SECONDS } from '@/config/env';
 import { PRIV_STT } from '@/services/transcription/sttConstants';
 import { buildPolicyForUser, type TranscriptionMode } from '@/services/transcription/TranscriptionPolicy';
 import { isPrivateModelBlockingStart } from '@/services/transcription/privateModelStartBlock';
+import { publishPageModelStatus } from '@/services/transcription/pageModelStatus';
 import type { FillerCounts } from '@/utils/fillerWordUtils';
 import type { SttStatus } from '@/types/transcription';
 import { ENV } from '@/config/TestFlags';
@@ -1444,9 +1445,7 @@ export const useSessionLifecycle = ({
                 // the recording controls (MicCard / MobileActionBar) render an ENABLED "Retry Private setup"
                 // action routed to the setup entry point — the consumed token guarantees we do not silently loop.
                 logger.warn({ err }, '[useSessionLifecycle] foreground-return reload failed — surfacing Private setup retry');
-                if (typeof document !== 'undefined') {
-                    document.documentElement.setAttribute('data-model-status', 'init-failed');
-                }
+                publishPageModelStatus('init-failed'); // J7.a: application state; the attribute is its projection
                 setSTTStatus({ type: 'init-failed', message: 'Private transcription setup did not complete.', detail: 'Retry the local model setup. Your audio stays on your machine.' });
             });
         };

@@ -1485,14 +1485,23 @@ async function pressRepeatAction(page: Page, again: ReturnType<Page['getByTestId
  */
 export async function nextStartEvidence(page: Page, label: string, beforeCapture?: () => Promise<void>,
     /** J1 option B: hold the take past the 5 s save minimum before its Stop (default: Stop at once, as Focus designs it). */
-    opts: { holdPastSaveMinimum?: boolean } = {}): Promise<{
+    opts: { holdPastSaveMinimum?: boolean;
+        /** #2055 (#2106): open /session in the caller's admitted document (router move, no new document). false: it did not
+         *  open there, and nothing is pressed. Default (every other caller): unchanged `page.goto`. */
+        openSession?: (route: string) => Promise<boolean> } = {}): Promise<{
     /** The hold past the 5 s save minimum; null when no hold was asked for. */
     saveHold: SaveHold | null;
     holdSeen: boolean; nextStartMs: number | null; stopped: boolean; liveTracksAfterStop: number | null; reason: string | null;
     startFailure: StartFailureState | null;
 }> {
     const FINISHING_UP = /Finishing up your last session/;
-    await page.goto('/session');
+    if (opts.openSession) {
+        if (!(await opts.openSession('/session'))) {
+            return { saveHold: null, holdSeen: false, nextStartMs: null, stopped: false, liveTracksAfterStop: null, reason: 'the session page did not open in the journey\'s own document', startFailure: null };
+        }
+    } else {
+        await page.goto('/session');
+    }
     try {
         await expect(page.getByTestId('mic-status')).toContainText('Mic ready on this device', { timeout: 60_000 });
     } catch {
@@ -1826,7 +1835,10 @@ export async function practiceAgainEvidence(
         holdRepeatPastSaveMinimum?: boolean;
         /** J1.b (Sam, 22 Nov): a side check of the SAVE take, started once the repeat records and run inside its hold. It
          *  never delays the Stop; `closesAt` is the hold's deadline. Awaited after the Stop, on every path. */
-        duringRepeatHold?: (w: { savedSessionId: string | null; closesAt: number }) => Promise<void> } = {},
+        duringRepeatHold?: (w: { savedSessionId: string | null; closesAt: number }) => Promise<void>;
+        /** #2055 (J3.b): open the Analytics detail in the caller's admitted document (router move, no new document). false:
+         *  the detail did not open there, and the take is never started. Default (every other caller): unchanged `page.goto`. */
+        openDetail?: (route: string) => Promise<boolean> } = {},
 ): Promise<PracticeAgainEvidence> {
     const FINISHING_UP = /Finishing up your last session/;
     const ev: PracticeAgainEvidence = {
@@ -1835,7 +1847,14 @@ export async function practiceAgainEvidence(
         actionBefore: null, actionAfter: null, saveTakePersisted: null, saveTakeNewSession: null, enabledWhileHolding: null, stopToSaveMs: null, saveToGateClearMs: null, pressToWarmupDoneMs: null, pressToRecordingMs: null, startFailure: null,
         saveTakeFailedStep: null, saveTakeStartPressed: false, saveTakeStopPressed: false, saveTakeFailure: null,
     };
-    await page.goto(`/analytics/${sessionId}`);
+    if (opts.openDetail) {
+        if (!(await opts.openDetail(`/analytics/${sessionId}`))) {
+            ev.reason = 'the Analytics detail did not open in the journey\'s own document';
+            return ev;
+        }
+    } else {
+        await page.goto(`/analytics/${sessionId}`);
+    }
     const practice = page.getByTestId('saved-review-practice');
     try {
         await expect(practice).toBeEnabled({ timeout: 30_000 });
