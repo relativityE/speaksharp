@@ -128,7 +128,7 @@ import { feedbackDiagnosticChainRow } from './helpers/coachingFeedbackAdapter';
 import { capturedTakesDifferVerdict, coachingPromptBindingRow, coachingRequestBudgetRow, createCoachingTakeCapture } from './helpers/rwtCoachingCollector';
 import { LATE_COACHING_ROW, answerOrder, deferredLateCoachingSink, latestAnsweredAt, ownerSessionReader } from './helpers/rwtLateCoaching';
 import { combineInterruptedClaims, interruptedTimingClaim, interruptedVisibleClaim, type Claim, type TimingObservation } from './helpers/rwtInterruptedTakeClaims';
-import { journeyDocument, journeyDocumentFence, routeInJourneyDocument, unchangedDocument } from './helpers/rwtOnePageReview';
+import { journeyDocument, journeyDocumentFence, routeInJourneyDocument, stillInJourneyDocumentOn, unchangedDocument } from './helpers/rwtOnePageReview';
 import { observeActive } from './helpers/rwtNumericActive';
 import { openProductsItem } from './helpers/productsMenu';
 import { OPEN_MIC_FIRST_SESSION_CONSENT_MODE, captureConsentGate, settleFixedConsentOnPractice, type CaptureConsentGate, type ChoiceClient } from './helpers/rwtPracticeConsent';
@@ -1318,6 +1318,11 @@ test.describe('RWT — Open Mic first session @live', () => {
                     const panelText = state === 'eligible' ? await panel.innerText({ timeout: 5_000 }).then((t) => t, () => { readFailed = true; return ''; }) : '';
                     // Re-checked after the reads: a page that closed, moved or left its eligible state meanwhile is unreadable.
                     const readsStable = state === 'eligible' && !readFailed && await stillEligible();
+                    // #2106 (Sam 0e933a05): after every read, before the verdict — the journey's document, still on the panel's route.
+                    if (!(await stillInJourneyDocumentOn(page, journeyDoc, route))) {
+                        receipt.row(REPEAT_METRIC_ROW, 'HOLD', 'the journey\'s page became a new document or left the Progress panel while it was read', { reason: 'journey_document_changed' });
+                        return;
+                    }
                     const observation: PanelObservation = {
                         state, target, outcome, scope, legacyPhrase: panelText.includes(LEGACY_PHRASE), readsStable,
                     };
@@ -1351,6 +1356,10 @@ test.describe('RWT — Open Mic first session @live', () => {
                         });
                     }
                     if (persistedId && repeatSessionId && capturedUid && admin) {
+                        // #2106 (Sam 0e933a05): the panel the step above proved, in the journey's document, before and after the read.
+                        const panelRoute = `/progress/${persistedId}`;
+                        const notRun = () => Object.assign(new Error('journey document changed'), { code: 'NOT_RUN' });
+                        if (!(await stillInJourneyDocumentOn(page, journeyDoc, panelRoute))) throw notRun();
                         const served = await page.evaluate(() => (window as unknown as { __APP_RELEASE__?: string }).__APP_RELEASE__ ?? null).catch(() => null);
                         // The attempt bound to THIS repeat: exactly one, owner-scoped; none or two leaves it unbound (HOLD).
                         const bound = await admin.from('progress_recommendation_attempts').select('id')
@@ -1361,6 +1370,8 @@ test.describe('RWT — Open Mic first session @live', () => {
                             expectedAttemptId: boundAttemptId, product: 'open_mic',
                             caseConfig: { sourceSha: expectedReleaseSha(), servedSha: served, account: { id: capturedUid } },
                         });
+                        // A NOT RUN thrown here replaces the result in the catch below: a read from a changed document is never judged.
+                        if (!(await stillInJourneyDocumentOn(page, journeyDoc, panelRoute))) throw notRun();
                     }
                 } catch (e) {
                     result = (e as { code?: string })?.code === 'NOT_RUN' ? { result: 'NOT RUN', facts: { reason: 'numeric-source-not-run' } } : null;

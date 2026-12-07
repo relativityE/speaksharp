@@ -37,7 +37,7 @@ import { focusCapturedTakes, focusDesignedSaves } from './rwtFocusSaveIsolation'
 import { CoachingGenerationTap } from './coachingGenerationTap';
 import { feedbackDiagnosticChainRow } from './coachingFeedbackAdapter';
 import { coachingPromptBindingRow, coachingRequestBudgetRow, createCoachingTakeCapture } from './rwtCoachingCollector';
-import { journeyDocument, journeyDocumentFence, readBoundReviewPairOnPage, routeInJourneyDocument, unchangedDocument } from './rwtOnePageReview';
+import { journeyDocument, journeyDocumentFence, readBoundReviewPairOnPage, routeInJourneyDocument, stillInJourneyDocumentOn, unchangedDocument } from './rwtOnePageReview';
 import { UNAVAILABLE_HEADLINES, coachingTelemetryVerdict, failureTelemetryBinding, takeExchangeEvidence } from './coachingExternal';
 import {
     AnalyticsTap,
@@ -1261,6 +1261,8 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                 let repeatIdentity: ReturnType<typeof savedFocusIdentityVerdict> | null = null;
                 let repeatCardId: string | null = null;
                 let repeatPanelRead: string | null = null;
+                // #2106 (Sam 0e933a05): the card's reads are awaited; a reload during them must never be judged as this card.
+                let repeatReadHeld = true;
                 const repeatExchanges = repeatSessionId && repeatSessionId !== persistedId ? generations.forSession(repeatSessionId) : [];
                 const exchange = takeExchangeEvidence(repeatExchanges);
                 const providerStatus = exchange.unique && repeatExchanges.every((e) => e.sent.product === 'focus_points')
@@ -1323,6 +1325,8 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                                     }
                                 }
                             } finally { /* the journey's one page stays open */ }
+                            // After every read, before the verdict: still the journey's document on the repeat's own card route.
+                            repeatReadHeld = await stillInJourneyDocumentOn(tab, journeyDoc, `/progress/${repeatSessionId}`);
                             // The repeat recording's own statuses, never the repeat's rail or its saved result under test.
                             const savedObservation = focusIdentityObservation({
                                 expectedBriefId: firstBriefId, savedBriefId: repeatObjective.brief_id, labels: points,
@@ -1337,6 +1341,11 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                         }
                     } else repeatObjective = null;
                 } catch { /* every unread part stays null / 'error' and holds */ }
+                if (!repeatReadHeld) {
+                    receipt.row(J3B_REPEAT_ROW, 'HOLD', 'the journey\'s page became a new document or left the repeat\'s card while it was read, so the read was discarded',
+                        { reason: 'journey_document_changed' });
+                    return;
+                }
                 const v = j3bRepeatReopenVerdict({ reviewMode: reviewModeOf(consent), firstSessionId: persistedId, repeatSessionId, firstObjectiveId,
                     repeatObjective, repeatCoachingSaved, firstBriefId, repeatIdentity, firstMismatchesAfter, repeatCardId, repeatFailure });
                 const providerLimited = v.reason === 'repeat_saved_and_reopened_provider_limited';
@@ -1430,6 +1439,11 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                 const scope = state === 'eligible' ? await line('progress-attempt-scope') : null;
                 const panelText = state === 'eligible' ? await panel.innerText({ timeout: 5_000 }).then((t) => t, () => { readFailed = true; return ''; }) : '';
                 const readsStable = state === 'eligible' && !readFailed && await stillEligible();
+                // #2106 (Sam 0e933a05): after every read, before the verdict — the journey's document, still on the panel's route.
+                if (!(await stillInJourneyDocumentOn(tab, journeyDoc, route))) {
+                    receipt.row(REPEAT_METRIC_ROW, 'HOLD', 'the journey\'s page became a new document or left the Progress panel while it was read', { reason: 'journey_document_changed' });
+                    return;
+                }
                 const observation: PanelObservation = { state, target, outcome, scope, legacyPhrase: panelText.includes(LEGACY_PHRASE), readsStable };
                 const verdict = repeatMetricWordingVerdict(prerequisite.expected, observation);
                 receipt.row(REPEAT_METRIC_ROW, verdict.verdict, verdict.detail, { ...verdict.evidence, linkage: linkage.kind });
@@ -1459,13 +1473,18 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                     repeatEligibility = await readRepeatEligibility(admin as never, { sessionId: repeatSessionId, userId: owner.uid, formulaVersion: pure.PROGRESS_FORMULA_VERSION });
                     const panelPage = page; // #2055: the journey's one page; observeActive requires the panel's own route
                     // A new document is not the panel the step above proved: NOT RUN (HOLD), never a read of a fresh load.
-                    if (journeyDoc && !(await unchangedDocument(panelPage, journeyDoc))) throw Object.assign(new Error('journey document changed'), { code: 'NOT_RUN' });
+                    const panelRoute = `/progress/${persistedId}`;
+                    const notRun = () => Object.assign(new Error('journey document changed'), { code: 'NOT_RUN' });
+                    if (!(await stillInJourneyDocumentOn(panelPage, journeyDoc, panelRoute))) throw notRun();
                     const served = await panelPage.evaluate(() => (window as unknown as { __APP_RELEASE__?: string }).__APP_RELEASE__ ?? null).catch(() => null);
                     result = await observeActive({
                         page: panelPage, db: admin, sourceSessionId: persistedId, repeatSessionId,
                         expectedAttemptId: boundAttemptId, product: 'focus_points',
                         caseConfig: { sourceSha: expectedReleaseSha(), servedSha: served, account: { id: owner.uid } },
                     });
+                    // #2106 (Sam 0e933a05): after the read, before the row — the same document, still on the panel's route.
+                    // A NOT RUN thrown here replaces the result in the catch below: a read from a changed document is never judged.
+                    if (!(await stillInJourneyDocumentOn(panelPage, journeyDoc, panelRoute))) throw notRun();
                 }
             } catch (e) {
                 result = (e as { code?: string })?.code === 'NOT_RUN' ? { result: 'NOT RUN', facts: { reason: 'numeric-source-not-run' } } : null;

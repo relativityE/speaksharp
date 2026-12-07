@@ -11,7 +11,7 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Page } from '@playwright/test';
-import { JourneyDocumentChanged, journeyDocument, journeyDocumentFence, readBoundReviewPairOnPage, routeInJourneyDocument, unchangedDocument } from '../live/helpers/rwtOnePageReview';
+import { JourneyDocumentChanged, journeyDocument, journeyDocumentFence, readBoundReviewPairOnPage, routeInJourneyDocument, stillInJourneyDocumentOn, unchangedDocument } from '../live/helpers/rwtOnePageReview';
 
 const A = '00000000-0000-4000-8000-00000000000a';
 const B = '00000000-0000-4000-8000-00000000000b';
@@ -118,7 +118,8 @@ describe('#2055: the journey never opens a second page or a new document (struct
         expect(next).toBeGreaterThan(guard);
         expect(journey.slice(guard, next)).toMatch(/receipt\.row\(JOURNEY_STOPPED_ROW, 'HOLD'[\s\S]*throw new RwtJourneyStopped\(/);
         // The numeric read is NOT RUN on a new document, never a read of a fresh load.
-        expect(journey).toContain("if (journeyDoc && !(await unchangedDocument(panelPage, journeyDoc))) throw Object.assign(new Error('journey document changed'), { code: 'NOT_RUN' });");
+        expect(journey).toContain("if (!(await stillInJourneyDocumentOn(panelPage, journeyDoc, panelRoute))) throw notRun();");
+        expect(journey).toContain("const notRun = () => Object.assign(new Error('journey document changed'), { code: 'NOT_RUN' });");
     });
 });
 
@@ -269,5 +270,80 @@ describe('#2106 (Sam e4c715a8): one original token and fenced presses (replaceme
         await expect(routeInJourneyDocument(h.page, `/progress/${A}`, null)).resolves.toBe(false);
         await expect(readBoundReviewPairOnPage(h.page, A, null, fast(h))).resolves.toBeNull();
         expect(h.refused).toEqual([]);
+    });
+});
+
+describe('#2106 (Sam 0e933a05): every direct reader re-proves document AND route after its reads, before its verdict', () => {
+    const journey = readFileSync('tests/live/helpers/rwtFocusPointsJourney.ts', 'utf8');
+    const spec = readFileSync('tests/live/rwt-open-mic-first-session.live.spec.ts', 'utf8');
+
+    it('one in-page evaluation reads identity and path together (a same-URL reload between two checks cannot pass)', async () => {
+        const h = harness(() => '', { path: `/progress/${A}`, html: card(A, 'A') });
+        const token = await journeyDocument(h.page);
+        let evaluations = 0;
+        const evaluate = h.page.evaluate.bind(h.page);
+        (h.page as unknown as { evaluate: typeof evaluate }).evaluate = (async (fn: never, arg: never) => { evaluations += 1; return evaluate(fn, arg); }) as never;
+        await expect(stillInJourneyDocumentOn(h.page, token, `/progress/${A}`)).resolves.toBe(true);
+        expect(evaluations).toBe(1);
+    });
+
+    it('control: wrong document DURING the read — same URL, fresh document with its own identity → false', async () => {
+        const h = harness(() => '', { path: `/progress/${A}`, html: card(A, 'A') });
+        const token = await journeyDocument(h.page);
+        // The reader's awaited read, during which the page reloads on the SAME route and mints a fresh identity.
+        const read = async () => { const r = document.body.textContent; delete (window as unknown as Record<string, unknown>)[DOC_KEY]; await journeyDocument(h.page); render(card(A, 'A')); return r; };
+        await read();
+        expect(window.location.pathname).toBe(`/progress/${A}`);
+        await expect(stillInJourneyDocumentOn(h.page, token, `/progress/${A}`)).resolves.toBe(false);
+    });
+
+    it('control: the same document on another route, a null token, an unreadable page → false', async () => {
+        const h = harness(() => '', { path: '/session', html: '' });
+        const token = await journeyDocument(h.page);
+        await expect(stillInJourneyDocumentOn(h.page, token, `/progress/${A}`)).resolves.toBe(false);
+        await expect(stillInJourneyDocumentOn(h.page, null, '/session')).resolves.toBe(false);
+        (h.page as unknown as { evaluate: () => Promise<never> }).evaluate = async () => { throw new Error('page closed'); };
+        await expect(stillInJourneyDocumentOn(h.page, token, '/session')).resolves.toBe(false);
+    });
+
+    it.each(['//elsewhere.test/x', '/progress//x', '//', '/progress/../x', '/progress/a?b=1'])('rejects the unsafe route %s at the helper, without moving', async (route) => {
+        const h = harness(() => '', { path: '/session', html: '' });
+        const token = await journeyDocument(h.page);
+        await expect(routeInJourneyDocument(h.page, route, token)).resolves.toBe(false);
+        await expect(stillInJourneyDocumentOn(h.page, token, route)).resolves.toBe(false);
+        expect(window.location.pathname).toBe('/session');
+    });
+
+    const before = (src: string, check: string, verdict: string) => {
+        const v = src.indexOf(verdict);
+        const c = src.lastIndexOf(check, v);
+        expect({ verdict, found: v > -1 && c > -1 }).toEqual({ verdict, found: true });
+        return src.slice(c, v);
+    };
+    it('J3 repeat card: the check follows every card read and its failure HOLDs before j3bRepeatReopenVerdict', () => {
+        const gap = before(journey, 'repeatReadHeld = await stillInJourneyDocumentOn(tab, journeyDoc, `/progress/${repeatSessionId}`);', 'const v = j3bRepeatReopenVerdict(');
+        expect(gap).toMatch(/if \(!repeatReadHeld\) \{\s*receipt\.row\(J3B_REPEAT_ROW, 'HOLD'[\s\S]*?return;\s*\}/);
+        expect(gap).not.toMatch(/await (tab|page)\.|innerText|evaluate\(/); // no read between the check and the verdict
+        const readEnd = journey.indexOf("} finally { /* the journey's one page stays open */ }");
+        expect(journey.indexOf('repeatReadHeld = await stillInJourneyDocumentOn(')).toBeGreaterThan(readEnd);
+    });
+    it.each([['J3', journey, 'tab'], ['J1', spec, 'page']])('%s Progress metric: checked after the last read, HOLD before repeatMetricWordingVerdict', (_n, src, pg) => {
+        const gap = before(src, `if (!(await stillInJourneyDocumentOn(${pg}, journeyDoc, route))) {`, 'const verdict = repeatMetricWordingVerdict(');
+        expect(gap).toMatch(/receipt\.row\(REPEAT_METRIC_ROW, 'HOLD'[\s\S]*?return;/);
+        expect(gap).not.toMatch(/innerText|isVisible|count\(\)/);
+        expect(src.indexOf(`if (!(await stillInJourneyDocumentOn(${pg}, journeyDoc, route))) {`)).toBeGreaterThan(src.indexOf('const readsStable = state'));
+    });
+    it.each([['J3', journey, 'panelPage'], ['J1', spec, 'page']])('%s numeric: checked before AND after observeActive, NOT RUN otherwise, before the row', (_n, src, pg) => {
+        const step = src.slice(src.indexOf("await test.step('saved and displayed comparison numbers match'"));
+        const observe = step.indexOf('result = await observeActive({');
+        const check = `if (!(await stillInJourneyDocumentOn(${pg}, journeyDoc, panelRoute))) throw notRun();`;
+        expect(step.indexOf(check)).toBeGreaterThan(-1);
+        expect(step.indexOf(check)).toBeLessThan(observe);
+        const after = step.indexOf(check, observe);
+        expect(after).toBeGreaterThan(observe);
+        // The post-read NOT RUN is thrown before the row: the catch replaces the result with NOT RUN.
+        expect(step.slice(after, step.indexOf('numericComparisonRow(receipt, result, repeatEligibility, saveTakeMs);'))).toMatch(/\} catch \(e\) \{\s*result = \(e as \{ code\?: string \}\)\?\.code === 'NOT_RUN' \? \{ result: 'NOT RUN'/);
+        expect(step.slice(observe, after)).not.toMatch(/numericComparisonRow\(/);
+        expect(step).toContain("const panelRoute = `/progress/${persistedId}`;");
     });
 });

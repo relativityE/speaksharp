@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test';
 import { classifyTarget, sha256Hex, type SavedRead } from './rwtLateCoaching';
 import { loadedReviewSessionId } from './rwtJ1dJourney';
-import { routeInJourneyDocument, unchangedDocument } from './rwtOnePageReview';
+import { routeInJourneyDocument, stillInJourneyDocumentOn, unchangedDocument } from './rwtOnePageReview';
 
 /**
  * #2055 ONE APP INSTANCE PER USER — J1's interrupted (save) take is proven by TWO distinct claims (Sam, #2106):
@@ -106,13 +106,6 @@ export function readInterruptedReviewInPage(sessionId: string): {
         pair, transcript, transcriptText: transcript === 'available' ? available[0].innerText : null };
 }
 
-/** The page still shows the journey's document AND this card's route (read in page, after the push). */
-async function stillOnCard(page: Page, token: string | null, route: string): Promise<boolean> {
-    if (!(await unchangedDocument(page, token))) return false;
-    const path = await page.evaluate(() => location.pathname).catch(() => null);
-    return path === route;
-}
-
 /**
  * Claim 2. After the repeat's Stop, in the journey's admitted document. The account's read is made AFTER the page rendered,
  * so a page showing expiry while that read still holds the take is a contradiction (expiry never reverses), while a page
@@ -167,7 +160,7 @@ export async function interruptedVisibleClaim(o: {
     if (c.kind === 'identity-contradiction') return out('FAIL', 'identity-contradiction');
     // Re-proved AFTER every await (the owner read, the settle): the same document, still on this card's route, before any
     // verdict below can PASS. A changed document never awards a witness.
-    if (!(await stillOnCard(o.page, doc, route))) return out('HOLD', 'journey-document-changed');
+    if (!(await stillInJourneyDocumentOn(o.page, doc, route))) return out('HOLD', 'journey-document-changed');
     const windowSends = o.coachingSent().slice(sentFrom);
     if (windowSends.length > 0) {
         // A send naming exactly another valid take is that take's own request landing in the window: not attributable (HOLD).

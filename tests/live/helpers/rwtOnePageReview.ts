@@ -32,6 +32,22 @@ export async function unchangedDocument(page: Page, token: string | null): Promi
     return current === token;
 }
 
+/** An app path: `/`, then segments of [A-Za-z0-9_-] separated by single slashes (never `//`, a query, a host or `..`). */
+const SAFE_ROUTE = /^\/(?:[A-Za-z0-9_-]+\/?)*$/;
+
+/**
+ * #2106 (Sam 0e933a05): the post-read fence before a verdict. ONE in-page evaluation reads the document identity AND the
+ * path together, so a reload (same URL, new document) between two separate checks can never pass. True only when the page
+ * still shows `token`'s document on exactly `route`; any unreadable page, null token or other route is false (the caller HOLDs).
+ */
+export async function stillInJourneyDocumentOn(page: Page, token: string | null, route: string): Promise<boolean> {
+    if (!token || !SAFE_ROUTE.test(route)) return false;
+    const seen = await page.evaluate((key) => ({
+        token: (window as unknown as Record<string, string | undefined>)[key] ?? null, path: location.pathname,
+    }), JOURNEY_DOCUMENT_KEY).catch(() => null);
+    return seen !== null && seen.token === token && seen.path === route;
+}
+
 const pathOf = (page: Page): string => { try { return new URL(page.url()).pathname; } catch { return ''; } };
 
 /**
@@ -43,7 +59,7 @@ const pathOf = (page: Page): string => { try { return new URL(page.url()).pathna
  * (the exact card's id, the panel's own route) before reading anything.
  */
 export async function routeInJourneyDocument(page: Page, route: string, token: string | null): Promise<boolean> {
-    if (!/^\/[A-Za-z0-9/_-]*$/.test(route)) return false;
+    if (!SAFE_ROUTE.test(route)) return false;
     if (!(await unchangedDocument(page, token))) return false;
     const moved = await page.evaluate((to) => {
         const prev = history.state as { idx?: unknown } | null;

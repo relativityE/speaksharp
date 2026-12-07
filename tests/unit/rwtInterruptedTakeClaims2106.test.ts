@@ -230,6 +230,15 @@ describe('claim 2 — visible: the exact card in the admitted document after the
         } });
         expect(v).toEqual({ claim: { verdict: 'HOLD', reason: 'journey-document-changed' }, shownPair: null });
     });
+    it('#2106 (Sam 0e933a05): a same-URL reload during the owner read (fresh document, same card) → HOLD', async () => {
+        const h = admittedPage({ pair: PAIR });
+        await expect(visible(h, row(), { requirePairShown: true, timingPair: PAIR, duringOwnerRead: () => {
+            delete (window as unknown as Record<string, unknown>)[DOC_KEY];
+            (window as unknown as Record<string, unknown>)[DOC_KEY] = 'fresh-document-same-url';
+            render({ pair: PAIR });
+        } })).resolves.toEqual({ claim: { verdict: 'HOLD', reason: 'journey-document-changed' }, shownPair: null });
+        expect(window.location.pathname).toBe(`/progress/${ID}`);
+    });
     it('control: the page moved off the card during the owner read → HOLD, no witness', async () => {
         const h = admittedPage({ pair: PAIR });
         await expect(visible(h, row(), { requirePairShown: true, timingPair: PAIR, duringOwnerRead: () => { window.location.pathname = '/session'; } }))
