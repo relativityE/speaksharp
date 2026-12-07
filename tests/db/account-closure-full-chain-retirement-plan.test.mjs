@@ -379,7 +379,10 @@ test('#2079 native stage runs the exact pre/post verifier and the T2 release ver
     "from: 'post-1906-save-journal-cleanup', to: 'post-1906-save-journal-cleanup'", "cli(['migration','up','--local'])",
     "plan.stages.find(row=>row.name==='at-cap-lease').versions", 'AT_CAP_LEASE_CATALOG_DELTA',
     'create-session-search-path', 'create-session-acl-changed', 'create-session-extra-overload',
+    'lease-trigger-search-path', 'take-helper-search-path', 'kept-start-column-dropped', 'save-obligations-api-read',
     /content-free retention pins do not hold/.source, /replaced function ACL changed/.source, /another overload changed/.source,
+    /function catalog differs from the #2079 source/.source, /kept lease start column missing or mistyped/.source,
+    /save obligations open to an API role/.source,
     'at-cap-lease negative controls did not restore', 'AT-CAP SAVE KEEPS TAKE LEASE FULL-CHAIN CATALOG PASSED']) {
     assert.ok(block.includes(token), token);
   }

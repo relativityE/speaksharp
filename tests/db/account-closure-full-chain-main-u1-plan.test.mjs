@@ -164,7 +164,7 @@ const TERMINAL_EMAIL_MINIMIZATION=Object.freeze({name:'20261129233000_account_cl
 // #1900 / J1.e take crosses trial expiry: save/admission behavior, withheld by every profile but main-take-crosses-expiry-138.
 const TAKE_CROSSES_EXPIRY=Object.freeze({name:'20261205030000_take_crosses_trial_expiry_1900.sql',version:'20261205030000',sha256:'33d633d56cf1372dea7b0626ecfd5872e656c84994f22bcaffcc5b54e286b75a'});
 // #2079 at-cap save keeps the take lease: withheld by every profile but main-at-cap-lease-139.
-const AT_CAP_LEASE=Object.freeze({name:'20261205160000_at_cap_save_keeps_take_lease_2079.sql',version:'20261205160000',sha256:'0dfb17983d08c0589e3149145d271abd1dd2367032f42352553f8705973b9625'});
+const AT_CAP_LEASE=Object.freeze({name:'20261205160000_at_cap_save_keeps_take_lease_2079.sql',version:'20261205160000',sha256:'ebe1d60783ac4bcab9abef872e9cf6dfc0ed3b1210efebfe6c96aee906d1d17d'});
 const STRICT_APP_INSTANCE=Object.freeze({name:'20261203180000_strict_app_instance.sql',
   version:'20261203180000',sha256:'df952050eb596337568fea8876516696a9286b11c1cd4148e31da6d7eabe1f55'});
 const physical=repositoryPhysical.filter(row=>![WITHHELD.name,START_ABANDONMENT.name,REFUND.name,FEEDBACK_FENCE.name,PAYMENT_WALL.name,PRACTICE_PRIVACY.name,REPEAT_TIP.name,SAVE_JOURNAL_CLEANUP.name,COACHING_READINESS.name,COACHING_CHECKS.name,FOCUS_PARTIAL.name,COMPLETION_QUALIFICATION.name,REVIEW_EVIDENCE.name,CLAUDE_PROVIDER.name,TERMINAL_EMAIL_MINIMIZATION.name,STRICT_APP_INSTANCE.name,COACHING_FALLBACK.name,TAKE_CROSSES_EXPIRY.name,AT_CAP_LEASE.name].includes(row.name));

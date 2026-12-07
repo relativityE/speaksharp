@@ -10,10 +10,20 @@
 -- wall replaces the page, so it is not offered); #1900's admission rule itself is unchanged. A refused at-cap save that
 -- recorded the lease leaves no row, journal binding or usage write behind.
 --
+--
+-- The take's lease start is also kept past release (the #1900 review finding left open when #1900 landed).
+-- release_recording_lease deletes the lease row, and the lease row held the only record of when the lease was acquired.
+-- So a take whose row was created after the trial's end (Stop's late create) was refused on its first save after the
+-- lease was released, and an already-saved take's replay after release was refused instead of answered idempotently.
+-- The take's save obligation now keeps that start, and #1900's admission reads it once the lease row is gone. A lease
+-- acquired again after the trial's end restarts its start, so release admits nothing new.
+--
 -- Forward-only. create_session_and_update_usage is replaced from its installed definition (20261025021046) with only the
 -- lines marked #2079 changed, and its content-free retention pin is re-pinned to the new definition (the one row it owns
--- in transcript_retention_function_pins). No table, column, policy, trigger or grant changes; CREATE OR REPLACE keeps the
--- existing owner and ACL.
+-- in transcript_retention_function_pins). One column is added to the owner-only account_save_obligations
+-- (lease_started_at, below); its lease trigger function (20261112133000) and #1900's admission helper (20261205030000) are
+-- replaced with only the lines marked #2079 changed. No other table, column, policy, trigger or grant changes;
+-- CREATE OR REPLACE keeps every existing owner and ACL.
 
 CREATE OR REPLACE FUNCTION public.create_session_and_update_usage(
     p_session_data JSONB,
@@ -507,3 +517,79 @@ BEGIN
   END IF;
 END;
 $compatibility_2079$;
+
+-- The lease's start, kept past release. The take's save obligation (one owner-only row per account and lease, written by
+-- the lease's own trigger, kept until the take is saved) now carries it. It follows the lease row: written when the lease
+-- is acquired, moved when the same lease is acquired again (acquire restarts it), never written by a client. A completed
+-- obligation is left as it is. Existing open obligations take the start of their live lease; one with no live lease stays
+-- NULL and admits nothing new.
+ALTER TABLE public.account_save_obligations ADD COLUMN lease_started_at timestamptz;
+COMMENT ON COLUMN public.account_save_obligations.lease_started_at IS
+  '#2079: when this lease was last acquired (active_recording_lease.started_at), kept after the lease is released. '
+  'Written only by _account_save_lease_obligation_v1; NULL when unknown.';
+UPDATE public.account_save_obligations AS o
+   SET lease_started_at = l.started_at
+  FROM public.active_recording_lease AS l
+ WHERE l.user_id = o.user_id AND l.lease_id = o.lease_id AND o.phase <> 'completed';
+
+-- 20261112133000's lease obligation trigger, with only the lines marked #2079 changed.
+CREATE OR REPLACE FUNCTION public._account_save_lease_obligation_v1()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
+BEGIN
+  IF TG_OP='UPDATE' AND (NEW.user_id,NEW.lease_id) IS NOT DISTINCT FROM (OLD.user_id,OLD.lease_id) THEN
+    -- #2079: acquiring the same lease again restarts it; the kept start follows the lease row.
+    IF NEW.started_at IS DISTINCT FROM OLD.started_at THEN
+      UPDATE public.account_save_obligations SET lease_started_at=NEW.started_at
+        WHERE user_id=NEW.user_id AND lease_id=NEW.lease_id AND phase<>'completed';
+    END IF;
+    RETURN NEW;
+  END IF;
+  -- #2079: the obligation carries the lease's start; a lease acquired again under its old identity moves it.
+  INSERT INTO public.account_save_obligations(user_id,lease_id,lease_started_at) VALUES(NEW.user_id,NEW.lease_id,NEW.started_at)
+    ON CONFLICT(user_id,lease_id) DO UPDATE SET lease_started_at=EXCLUDED.lease_started_at
+      WHERE account_save_obligations.phase<>'completed';
+  IF EXISTS(SELECT 1 FROM public.account_save_obligations WHERE user_id=NEW.user_id AND lease_id=NEW.lease_id AND phase='completed') THEN
+    RAISE EXCEPTION 'completed recording identity cannot be reused';
+  END IF;
+  IF EXISTS(SELECT 1 FROM public.recording_start_abandonments WHERE user_id=NEW.user_id AND lease_id=NEW.lease_id) THEN
+    RAISE EXCEPTION 'abandoned recording identity cannot be reused';
+  END IF;
+  RETURN NEW;
+END $$;
+
+-- 20261205030000's admission of the one take that crossed the trial's end, with only the lines marked #2079 changed: the
+-- lease's start is the live lease row's, or, once the lease is released, the start its save obligation kept.
+CREATE OR REPLACE FUNCTION public._ss_take_admitted_in_trial_1900(p_user_id uuid, p_session_id uuid)
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+  SELECT EXISTS (
+    SELECT 1
+    FROM public.user_profiles AS p
+    JOIN public.sessions AS s ON s.user_id = p.id AND s.id = p_session_id
+    LEFT JOIN public.active_recording_lease AS l ON l.user_id = p.id AND l.lease_id = s.lease_id
+    -- #2079: the lease's start, kept by its save obligation once the lease row is released.
+    LEFT JOIN public.account_save_obligations AS ob ON ob.user_id = p.id AND ob.lease_id = s.lease_id
+    CROSS JOIN LATERAL (SELECT COALESCE(l.started_at, ob.lease_started_at) AS started_at) AS a
+    WHERE p.id = p_user_id
+      AND p.commercial_trial_granted_at IS NOT NULL
+      AND p.trial_expires_at IS NOT NULL
+      AND s.lease_id IS NOT NULL
+      AND (
+        -- The row was created while the trial was live (the ordinary take: created at Start).
+        (s.created_at < p.trial_expires_at AND s.created_at >= p.trial_expires_at - interval '1 hour')
+        -- Or its lease was acquired while the trial was live and the row followed within the hour (Start's create
+        -- landed just after the instant).
+        OR (a.started_at < p.trial_expires_at AND a.started_at >= p.trial_expires_at - interval '1 hour'
+            AND s.created_at <= a.started_at + interval '1 hour')
+      )
+      -- One take per lease: a second row under the same lease is a new start, not this take.
+      AND NOT EXISTS (
+        SELECT 1 FROM public.sessions AS o
+        WHERE o.user_id = p.id AND o.lease_id = s.lease_id AND o.id <> s.id
+      )
+  );
+$$;

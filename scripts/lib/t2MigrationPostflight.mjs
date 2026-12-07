@@ -510,13 +510,20 @@ const TAKE_CROSSES_EXPIRY_HELPERS = Object.freeze(['public._ss_take_admitted_in_
 const TAKE_CROSSES_EXPIRY_REPLACED = Object.freeze(['public.update_user_usage(integer,text,uuid)',
   'public.persist_account_coaching_with_consent_v1(uuid,boolean,uuid,uuid,jsonb,text,text,text,date,integer,integer,integer)']);
 const TAKE_CROSSES_EXPIRY_C1 = 'public.complete_session_v2(uuid,text,integer,text,jsonb,integer,double precision,double precision,jsonb,jsonb,text)';
-// #2079 (20261205160000): of the T2 inventory only create_session_and_update_usage changes (its at-cap lease). Derived the same
-// way as #1900's delta (tests/unit/t2MigrationPostflightAtCapLease.test.js reproduces it). It is also a C1 function, so the C1
-// checker expects its #2079 body.
+// #2079 (20261205160000): of the T2 inventory, create_session_and_update_usage changes (its at-cap lease), and the
+// save-obligation lease trigger function and account_save_obligations change (the lease's start, kept past release). Derived
+// the same way as #1900's delta (tests/unit/t2MigrationPostflightAtCapLease.test.js reproduces it). create_session_and_update_usage
+// is also a C1 function, so the C1 checker expects its #2079 body; #1900's admission helper, which #2079 also replaces, is
+// checked by #1900's catalog row against its #2079 body.
 export const AT_CAP_LEASE_CATALOG_DELTA = Object.freeze({
+  "function:public._account_save_lease_obligation_v1()": "23615ebc54231353ce85efc77e0428da",
+  "table:public.account_save_obligations": "9ebabe17b5e350856f582cbf669cf2a2",
   "function:public.create_session_and_update_usage(jsonb, text, uuid, text, text, text)": "41e33b1f31359fb51164fd27823b4e7c",
 });
 const AT_CAP_LEASE_C1 = 'public.create_session_and_update_usage(jsonb,text,uuid,text,text,text)';
+// Every function 20261205160000 defines, in source order: the C1 function, the T2 lease trigger function, #1900's helper.
+const AT_CAP_LEASE_DEFINED = Object.freeze([AT_CAP_LEASE_C1, 'public._account_save_lease_obligation_v1()',
+  'public._ss_take_admitted_in_trial_1900(uuid,uuid)']);
 // #2062: exact postflight fingerprints reproduced by replaying the checked-in schema on a disposable PostgreSQL catalog.
 // This includes the wrapped lease RPC, its now-private predecessor, every added RPC, the private tables and both write guards.
 export const STRICT_APP_INSTANCE_CATALOG_DELTA = Object.freeze({
@@ -698,8 +705,14 @@ export function t2ReleaseContract(root, installed, options = {}) {
   if (atCapLease) {
     exactSource(AT_CAP_LEASE_MIGRATION, atCapMessage);
     const defined = functionDefinitions(readFileSync(join(root, 'backend/supabase/migrations', AT_CAP_LEASE_MIGRATION.file), 'utf8'));
-    if (defined.length !== 1 || defined[0].signature !== AT_CAP_LEASE_C1) throw new Error(atCapMessage);
+    if (JSON.stringify(defined.map(fn => fn.signature)) !== JSON.stringify(AT_CAP_LEASE_DEFINED)) throw new Error(atCapMessage);
     atCapLeaseC1 = defined[0];
+    // #2079 replaces #1900's admission helper: #1900's catalog row now expects the #2079 body.
+    const helper = defined[2];
+    if (!takeCrossesExpiryContract || !takeCrossesExpiryContract.helpers.some(fn => fn.signature === helper.signature)) {
+      throw new Error(atCapMessage);
+    }
+    takeCrossesExpiryContract.helpers = takeCrossesExpiryContract.helpers.map(fn => fn.signature === helper.signature ? helper : fn);
   }
   // Bind every local source of this ledger, including absent successors. Installed state
   // is proved independently by catalogs; the local source is not installation.

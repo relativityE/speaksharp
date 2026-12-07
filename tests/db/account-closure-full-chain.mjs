@@ -1216,7 +1216,7 @@ export const TAKE_CROSSES_EXPIRY_MIGRATION=Object.freeze({name:'20261205030000_t
 // create_session_and_update_usage (save behavior), so it is NOT reviewed-unrelated. Withheld by every profile but
 // main-at-cap-lease-139, which stages it after #1900. A byte change must update this pin (and the exact-apply allowlist's).
 export const AT_CAP_LEASE_MIGRATION=Object.freeze({name:'20261205160000_at_cap_save_keeps_take_lease_2079.sql',
-  version:'20261205160000',sha256:'0dfb17983d08c0589e3149145d271abd1dd2367032f42352553f8705973b9625'});
+  version:'20261205160000',sha256:'ebe1d60783ac4bcab9abef872e9cf6dfc0ed3b1210efebfe6c96aee906d1d17d'});
 // #2055: recognize these exact bytes in repository inventory; no historical account profile applies it.
 const STRICT_APP_INSTANCE=Object.freeze({name:'20261203180000_strict_app_instance.sql',
   version:'20261203180000',sha256:'df952050eb596337568fea8876516696a9286b11c1cd4148e31da6d7eabe1f55'});
@@ -1857,7 +1857,8 @@ export function runMainClosureProof() {
           ['analytics-wrapper-anon-execute', 'GRANT EXECUTE ON FUNCTION public.get_analytics_summary(uuid) TO anon;'],
         ],
         retain: receipt => writeFileSync(join(evidence,'at-cap-lease-installed-t2.json'),JSON.stringify(receipt,null,2)) });
-      // The inventory changes in exactly create_session_and_update_usage; every other key is unchanged.
+      // The inventory changes in exactly create_session_and_update_usage, the save-obligation lease trigger function and
+      // account_save_obligations (the kept lease start); every other key is unchanged.
       assert.deepEqual(release.changedFromPredecessor, AT_CAP_LEASE_CATALOG_DELTA, 'at-cap-lease T2 inventory drift');
       const afterContract=atCapLeaseContract(sourceRoot,'after',version);
       const afterSnapshot=read();
@@ -1869,6 +1870,11 @@ export function runMainClosureProof() {
         ['create-session-search-path', `ALTER FUNCTION ${signature} SET search_path TO pg_catalog;`, /content-free retention pins do not hold/],
         ['create-session-acl-changed', `GRANT EXECUTE ON FUNCTION ${signature} TO service_role WITH GRANT OPTION;`, /replaced function ACL changed/],
         ['create-session-extra-overload', 'CREATE FUNCTION public.create_session_and_update_usage(text) RETURNS boolean LANGUAGE sql AS $$ SELECT true $$;', /another overload changed/],
+        // The kept lease start: its trigger function and #1900's helper are exact, the column is there, its table stays closed.
+        ['lease-trigger-search-path', 'ALTER FUNCTION public._account_save_lease_obligation_v1() SET search_path TO pg_catalog;', /function catalog differs from the #2079 source/],
+        ['take-helper-search-path', 'ALTER FUNCTION public._ss_take_admitted_in_trial_1900(uuid,uuid) SET search_path TO pg_catalog;', /function catalog differs from the #2079 source/],
+        ['kept-start-column-dropped', 'ALTER TABLE public.account_save_obligations DROP COLUMN lease_started_at;', /kept lease start column missing or mistyped/],
+        ['save-obligations-api-read', 'GRANT SELECT ON public.account_save_obligations TO authenticated;', /save obligations open to an API role/],
       ]) {
         const changed=JSON.parse(sql(`BEGIN; ${mutation}\n${query}\nROLLBACK;`));
         assert.throws(() => assertAtCapLeaseSnapshot(afterContract,changed,beforeSnapshot), reason);
