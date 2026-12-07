@@ -113,7 +113,7 @@ export const AT_CAP_LEASE_MIGRATION = Object.freeze({
 // which it requires, on the same terms as #2079 and #1900.
 export const AT_CAP_FIRST_COMPLETION_MIGRATION = Object.freeze({
     version: '20261207140000', file: '20261207140000_at_cap_first_completion_2090.sql',
-    sha256: '1ba7da40920807c39e280992ce2f90083c5b598f9345861ce630b697c3596015', classification: 'staged',
+    sha256: '422014738271e9663329d1b55374ebf30c0e2f373153b8bea1048a67a116089e', classification: 'staged',
 });
 // The independent coaching chain, in production-ledger order: each requires its predecessors, never billing.
 export const COACHING_CHAIN = Object.freeze([COACHING_READINESS_MIGRATION, COACHING_CHECKS_MIGRATION, FOCUS_PARTIAL_MIGRATION,

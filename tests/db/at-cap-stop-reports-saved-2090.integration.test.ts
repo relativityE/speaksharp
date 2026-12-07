@@ -267,10 +267,13 @@ describe('#2090 in trial, an at-cap Stop save is reported saved, keeps the take\
         expect((await rows(uid)).map((r) => r.total_words)).toEqual([18]);
     });
     // Only the take's own completed save at 600 s may finalize the at-cap row: a first completion as failed, or as completed
-    // with a shorter duration, would rewrite a take that is already saved and billed 600 s.
+    // with any other requested duration, would rewrite a take that is already saved and billed 600 s. The request is judged
+    // as sent: an explicit 601 s is refused, not clamped to 600.
     it.each([
         ['as failed', 'failed', 600],
         ['as completed at 300 s', 'completed', 300],
+        ['as completed at 599 s', 'completed', 599],
+        ['as completed with an explicit 601 s', 'completed', 601],
     ] as const)('control: a first completion of an at-cap row %s is refused (40003); the take and its 600 s are unchanged', async (_label, status, duration) => {
         const uid = await trialAccount();
         const created = await call('SELECT public.create_session_and_update_usage($1::jsonb,$2,$3::uuid) AS r', [
@@ -295,5 +298,58 @@ describe('#2090 in trial, an at-cap Stop save is reported saved, keeps the take\
         expect(after[0]).toMatchObject({ status: 'completed', duration: 600, total_words: 18 });
         expect(after[0].next_action_signal).not.toBeNull();
         expect(await counted(uid)).toBe(600);
+    });
+
+    /** Stop's at-cap create as the signed-in account (the take's lease, when it holds one, in the same JSONB). */
+    const atCapCreate = async (uid: string, lease: string | null = null) => {
+        const created = await call('SELECT public.create_session_and_update_usage($1::jsonb,$2,$3::uuid) AS r', [
+            JSON.stringify({ user_id: uid, title: 'at-cap take', duration: 600, total_words: 0, engine: 'private',
+                ...(lease ? { lease_id: lease } : {}) }), 'private', randomUUID()]);
+        expect(created.error).toBeNull();
+        return (created.data as { new_session: { id: string } }).new_session.id;
+    };
+    const completeAt = (id: string, duration: number, words = 18) => call(`SELECT public.complete_session_v2(p_session_id => $1::uuid,
+        p_status => 'completed', p_final_duration => $2::int, p_next_action => $3::jsonb, p_total_words => $4::int,
+        p_clarity_score => 80, p_wpm => 130, p_filler_counts => '{}'::jsonb) AS r`, [id, duration, JSON.stringify(NEXT_ACTION), words]);
+
+    it('control: a stored completed row shorter than 600 s with the cap reason is not the at-cap row; it is never rewritten to 600 s', async () => {
+        const uid = await trialAccount();
+        const id = await atCapCreate(uid);
+        // The shape the first-completion check must not match: completed, the cap reason, no next action, but 599 s stored.
+        await H.db.query('UPDATE public.sessions SET duration = 599 WHERE id = $1', [id]);
+        const before = await rows(uid);
+        expect(before).toMatchObject([{ status: 'completed', duration: 599, next_action_signal: null }]);
+
+        for (const duration of [600, 599]) {
+            const refused = await completeAt(id, duration);
+            expect(refused.error?.code, `a ${duration} s completion of the short row is refused`).toBe('40003');
+        }
+        expect(await rows(uid), 'the short row keeps its 599 s and gets no metrics').toEqual(before);
+        expect(await counted(uid), 'no usage is written for the difference').toBe(600);
+    });
+
+    it('the take\'s lease released after its save: an identical Retry Save stays idempotent, a different one is refused', async () => {
+        const uid = await trialAccount();
+        // Start acquires the take's lease in trial, as the real client does; Stop's at-cap create carries it.
+        const lease = randomUUID();
+        expect((await call("SELECT public.acquire_recording_lease($1::uuid,'c2090-take',false) AS r", [lease])).data)
+            .toMatchObject({ acquired: true });
+        const id = await atCapCreate(uid, lease);
+
+        const first = await completeAt(id, 600);
+        expect(first.error).toBeNull();
+        expect(first.data).toMatchObject({ success: true });
+        const saved = await rows(uid);
+        expect(saved).toMatchObject([{ status: 'completed', duration: 600, total_words: 18 }]);
+
+        // After the save the client releases the lease; the take's Retry Save replays the same completion afterwards.
+        expect((await call('SELECT public.release_recording_lease($1::uuid) AS r', [lease])).data).toEqual({ released: true });
+        const replay = await completeAt(id, 600);
+        expect(replay.error).toBeNull();
+        expect(replay.data).toMatchObject({ success: true, idempotent: true });
+        const different = await completeAt(id, 600, 19);
+        expect(different.error?.code, 'the completed row is now strict: a different completion conflicts').toBe('40003');
+        expect(await rows(uid), 'one row, unchanged by the replay or the refusal').toEqual(saved);
+        expect(await counted(uid), 'the 600 s are counted once').toBe(600);
     });
 });

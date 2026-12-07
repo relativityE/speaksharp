@@ -528,7 +528,7 @@ const AT_CAP_LEASE_DEFINED = Object.freeze([AT_CAP_LEASE_C1, 'public._account_sa
 // same way as #1900's delta (tests/unit/t2MigrationPostflightAtCapFirstCompletion.test.js reproduces it). complete_session_v2 is a
 // C1 function, so the C1 checker expects its #2090 body. The migration defines nothing else.
 export const AT_CAP_FIRST_COMPLETION_CATALOG_DELTA = Object.freeze({
-  "function:public.complete_session_v2(uuid, text, integer, text, jsonb, integer, double precision, double precision, jsonb, jsonb, text)": "387210abfb0c8e2dfd7a31db403d9ea6",
+  "function:public.complete_session_v2(uuid, text, integer, text, jsonb, integer, double precision, double precision, jsonb, jsonb, text)": "15eff6a2f4b83cf284afbbe7c426f344",
 });
 const AT_CAP_FIRST_COMPLETION_DEFINED = Object.freeze([TAKE_CROSSES_EXPIRY_C1]);
 // #2062: exact postflight fingerprints reproduced by replaying the checked-in schema on a disposable PostgreSQL catalog.

@@ -8,8 +8,12 @@
 -- take's metrics.
 --
 -- complete_session_v2 is replaced from #1900's definition (20261205030000) with only the lines marked #2090 changed: the
--- FIRST completion of an at-cap row is let through, and only as that take's own completed save at 600 s. A first completion
--- as anything else (failed, or completed with a shorter duration) is refused with 40003 and changes nothing. A completed
+-- FIRST completion of an at-cap row is let through, and only as that take's own completed save at 600 s. The at-cap row is
+-- bound to what Stop's at-cap create stored: completed, status_reason 'technical_duration_cap', duration exactly 600 and
+-- no next action. A first completion as anything else (failed, or any requested duration other than exactly 600) is
+-- refused with 40003 and changes nothing. The requested duration is judged before the usual 0..600 clamp, so 601 is
+-- refused, not normalized: the real Stop sends the same rounded measurement to the at-cap create (which accepts exactly
+-- 600) and to this completion, and Retry Save replays it unchanged, so an at-cap row is only ever completed with 600. A completed
 -- save always stores a next action (#1306), so every later completion meets the strict replay check as before. Usage is
 -- not written here, so the 600 s billed by the at-cap create is counted once.
 --
@@ -74,8 +78,11 @@ BEGIN
     -- 600 s: anything else would rewrite a saved, billed take. Every later completion meets the strict replay check below.
     v_at_cap_first := v_session.status IS NOT DISTINCT FROM 'completed'
         AND v_session.status_reason IS NOT DISTINCT FROM 'technical_duration_cap'
+        AND v_session.duration IS NOT DISTINCT FROM 600   -- the stored cap row, never a shorter completed row
         AND v_session.next_action_signal IS NULL;   -- never NULL: an unknown reason is not the at-cap row
-    IF v_at_cap_first AND (p_status IS DISTINCT FROM 'completed' OR v_final_duration IS DISTINCT FROM 600) THEN
+    -- The request as sent, before the clamp above: an explicit 601 is refused, not stored as 600.
+    IF v_at_cap_first AND (p_status IS DISTINCT FROM 'completed'
+                           OR COALESCE(p_final_duration, v_session.duration) IS DISTINCT FROM 600) THEN
         RAISE EXCEPTION '#2090: a take saved at the 600 s cap can only be completed as completed at 600 s'
             USING ERRCODE = '40003';
     END IF;

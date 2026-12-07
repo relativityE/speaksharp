@@ -1227,7 +1227,7 @@ export const AT_CAP_LEASE_MIGRATION=Object.freeze({name:'20261205160000_at_cap_s
 // behavior), so it is NOT reviewed-unrelated. Withheld by every profile but main-at-cap-first-completion-140, which stages it
 // after #2079. A byte change must update this pin (and the exact-apply allowlist's).
 export const AT_CAP_FIRST_COMPLETION_MIGRATION=Object.freeze({name:'20261207140000_at_cap_first_completion_2090.sql',
-  version:'20261207140000',sha256:'1ba7da40920807c39e280992ce2f90083c5b598f9345861ce630b697c3596015'});
+  version:'20261207140000',sha256:'422014738271e9663329d1b55374ebf30c0e2f373153b8bea1048a67a116089e'});
 // #2055: recognize these exact bytes in repository inventory; no historical account profile applies it.
 const STRICT_APP_INSTANCE=Object.freeze({name:'20261203180000_strict_app_instance.sql',
   version:'20261203180000',sha256:'df952050eb596337568fea8876516696a9286b11c1cd4148e31da6d7eabe1f55'});
