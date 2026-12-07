@@ -1,0 +1,250 @@
+// @vitest-environment jsdom
+/**
+ * #2106 (Sam, J1 interrupted take; #2055 one app instance per user): two distinct claims, either missing = HOLD.
+ *  1. timing — the account's own bounded reads inside the repeat's recording window (no page);
+ *  2. visible — the exact card in the journey's ONE admitted document after the Stop, agreeing with the account's read made
+ *     after it rendered, with zero new coaching sends. A retention-expired take can pass app-only, never "pair shown".
+ * The old path opened second tabs (refused by #2055 → reopen-outside-window HOLD).
+ */
+import { readFileSync } from 'node:fs';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { Page } from '@playwright/test';
+import type { SavedRead } from '../live/helpers/rwtLateCoaching';
+import { combineInterruptedClaims, interruptedTimingClaim, interruptedVisibleClaim } from '../live/helpers/rwtInterruptedTakeClaims';
+
+const ID = '00000000-0000-4000-8000-0000000000a2';
+const OTHER = '00000000-0000-4000-8000-0000000000b3';
+const UID = '00000000-0000-4000-8000-0000000000ee';
+const TEXT = 'so I think the plan is ready';
+const DOC_KEY = '__rwtJourneyDocument';
+const PAIR = { what_worked: 'Clear opening.', what_to_try_next: 'Pause before the close.' };
+
+const row = (o: { id?: string; uid?: string; state?: 'available' | 'expired'; coaching?: unknown } = {}): SavedRead => ({
+    ok: true,
+    row: {
+        id: o.id ?? ID, user_id: o.uid ?? UID, status: 'completed', created_at: '2026-12-07T15:00:00Z',
+        transcript_state: o.state ?? 'available', transcript: (o.state ?? 'available') === 'expired' ? null : TEXT,
+        ai_suggestions: (o.state ?? 'available') === 'expired' ? null : (o.coaching === undefined ? PAIR : o.coaching),
+    },
+});
+
+describe('claim 1 — timing: the account\'s own reads inside the repeat window, never a page', () => {
+    const clock = () => { let t = 0; return { now: () => t, sleep: async (ms: number) => { t += ms; } }; };
+
+    it('app-only: the saved, retained row in the window → PASS (no pair needed)', async () => {
+        const c = clock();
+        const r = await interruptedTimingClaim({ sessionId: ID, expectedUid: UID, readSaved: async () => row({ coaching: null }),
+            closesAt: 5_000, requirePair: false, ...c });
+        expect(r).toEqual({ claim: { verdict: 'PASS', reason: 'saved-in-window' }, pair: null });
+    });
+    it('late coaching: the pair saved in the window → PASS, its text registered as forbidden at once', async () => {
+        const c = clock(); const forbid = vi.fn();
+        const r = await interruptedTimingClaim({ sessionId: ID, expectedUid: UID, readSaved: async () => row(), closesAt: 5_000, requirePair: true, forbid, ...c });
+        expect(r.claim).toEqual({ verdict: 'PASS', reason: 'saved-in-window' });
+        expect(r.pair).toEqual(PAIR);
+        expect(forbid).toHaveBeenCalledWith(PAIR.what_worked, PAIR.what_to_try_next);
+    });
+    it('control: no pair before the window closes → HOLD, and the repeat was never waited for', async () => {
+        const c = clock();
+        const r = await interruptedTimingClaim({ sessionId: ID, expectedUid: UID, readSaved: async () => row({ coaching: null }), closesAt: 3_000, requirePair: true, ...c });
+        expect(r.claim).toEqual({ verdict: 'HOLD', reason: 'pair-not-saved-in-window' });
+        expect(c.now()).toBe(3_000);
+    });
+    it('control: another account\'s or another take\'s row → FAIL identity-contradiction', async () => {
+        for (const bad of [row({ uid: OTHER }), row({ id: OTHER })]) {
+            const r = await interruptedTimingClaim({ sessionId: ID, expectedUid: UID, readSaved: async () => bad, closesAt: 5_000, requirePair: false, ...clock() });
+            expect(r.claim).toEqual({ verdict: 'FAIL', reason: 'identity-contradiction' });
+        }
+    });
+    it('control: malformed coaching → FAIL; already expired in the window → HOLD; unreadable → HOLD', async () => {
+        expect((await interruptedTimingClaim({ sessionId: ID, expectedUid: UID, readSaved: async () => row({ coaching: { what_worked: 1 } }), closesAt: 5_000, requirePair: true, ...clock() })).claim)
+            .toEqual({ verdict: 'FAIL', reason: 'malformed' });
+        expect((await interruptedTimingClaim({ sessionId: ID, expectedUid: UID, readSaved: async () => row({ state: 'expired' }), closesAt: 5_000, requirePair: false, ...clock() })).claim)
+            .toEqual({ verdict: 'HOLD', reason: 'target-expired' });
+        expect((await interruptedTimingClaim({ sessionId: ID, expectedUid: UID, readSaved: async () => ({ ok: false }), closesAt: 2_000, requirePair: false, ...clock() })).claim)
+            .toEqual({ verdict: 'HOLD', reason: 'owner-read-failed' });
+    });
+    it('control: a read that settles after the close is never accepted', async () => {
+        let t = 0;
+        const r = await interruptedTimingClaim({ sessionId: ID, expectedUid: UID, closesAt: 1_000, requirePair: false,
+            now: () => t, sleep: async (ms) => { t += ms; },
+            readSaved: async () => { t = 1_500; return row(); } });
+        expect(r.claim).toEqual({ verdict: 'HOLD', reason: 'not-saved-in-window' });
+    });
+    it('control: no interrupted take, or a non-UUID id → HOLD without reading', async () => {
+        const readSaved = vi.fn(async () => row());
+        for (const id of [null, '"] , *']) {
+            expect((await interruptedTimingClaim({ sessionId: id, expectedUid: UID, readSaved, closesAt: 5_000, requirePair: false, ...clock() })).claim)
+                .toEqual({ verdict: 'HOLD', reason: 'no-session' });
+        }
+        expect(readSaved).not.toHaveBeenCalled();
+    });
+});
+
+// ── claim 2: a stand-in admitted page (jsdom) whose router renders the detail for a route; goto/reload/second page refused ──
+type Detail = { card?: string | null; pair?: typeof PAIR | null; transcript?: 'available' | 'expired' | 'none'; text?: string };
+function render(d: Detail): void {
+    const pair = d.pair ? `<div data-testid="saved-review-pair"><p data-testid="review-what-went-well">${d.pair.what_worked}</p>
+        <p data-testid="review-try-next">${d.pair.what_to_try_next}</p></div>` : '';
+    const card = d.card === null ? '' : `<section data-testid="saved-review" data-session-id="${d.card ?? ID}" data-review-state="review">${pair}</section>`;
+    const tr = d.transcript === 'expired'
+        ? '<div data-testid="session-detail-transcript-expired">This transcript is no longer available; session metrics are unaffected.</div>'
+        : d.transcript === 'none' ? '' : `<div data-testid="session-detail-transcript">${d.text ?? TEXT}</div>`;
+    document.body.innerHTML = card + tr;
+    for (const el of document.body.querySelectorAll<HTMLElement>('*')) {
+        el.style.visibility = 'visible';
+        Object.defineProperty(el, 'innerText', { configurable: true, get: () => el.textContent });
+        vi.spyOn(el, 'getClientRects').mockReturnValue([new DOMRect()] as unknown as DOMRectList);
+    }
+}
+function admittedPage(detail: Detail, o: { newDocument?: boolean } = {}) {
+    vi.spyOn(window.history, 'pushState').mockImplementation((_s, _t, url) => { window.location.pathname = String(url); });
+    window.location.pathname = '/session';
+    document.body.innerHTML = '<p>review of the repeat</p>';
+    const refused: string[] = [];
+    let t = 0;
+    const onPop = () => { if (o.newDocument) delete (window as unknown as Record<string, unknown>)[DOC_KEY]; render(detail); };
+    window.addEventListener('popstate', onPop);
+    const page = {
+        url: () => `https://app.test${window.location.pathname}`,
+        goto: async () => { refused.push('goto'); throw new Error('new document'); },
+        reload: async () => { refused.push('reload'); throw new Error('new document'); },
+        evaluate: async <A, R>(fn: (arg: A) => R, arg: A) => fn(arg),
+        getByTestId: (id: string) => ({ first: () => ({
+            getAttribute: async (name: string) => document.querySelector(`[data-testid="${id}"]`)?.getAttribute(name) ?? null,
+        }) }),
+        waitForTimeout: async (ms: number) => { t += ms; },
+        context: () => ({ newPage: async () => { refused.push('newPage'); throw new Error('second page'); } }),
+    };
+    live = () => window.removeEventListener('popstate', onPop);
+    return { page: page as unknown as Page, refused, now: () => t };
+}
+let live: (() => void) | null = null;
+afterEach(() => {
+    live?.(); live = null; vi.restoreAllMocks(); document.body.replaceChildren();
+    delete (window as unknown as Record<string, unknown>)[DOC_KEY];
+    window.location.pathname = '/';
+});
+
+const visible = (h: ReturnType<typeof admittedPage>, read: SavedRead, o: { requirePairShown: boolean; sends?: number[]; timingPair?: typeof PAIR | null }) => {
+    const sends = [...(o.sends ?? [0, 0])];
+    return interruptedVisibleClaim({ page: h.page, sessionId: ID, expectedUid: UID, readSaved: async () => read,
+        coachingSends: async () => sends.shift() ?? 0, requirePairShown: o.requirePairShown, timingPair: o.timingPair ?? null,
+        loadMs: 2_000, settleMs: 1_000, now: h.now });
+};
+
+describe('claim 2 — visible: the exact card in the admitted document after the Stop', () => {
+    it('app-only, expired take: the exact card with the truthful expired presentation and no new send → PASS', async () => {
+        const h = admittedPage({ transcript: 'expired' });
+        await expect(visible(h, row({ state: 'expired' }), { requirePairShown: false })).resolves
+            .toEqual({ claim: { verdict: 'PASS', reason: 'expired-presented' }, shownPair: null });
+        expect(window.location.pathname).toBe(`/progress/${ID}`);
+        expect(h.refused).toEqual([]);
+    });
+    it('Sam\'s control: the API saw the pair in the window, the page now shows only expiry → timing PASS, shown HOLD', async () => {
+        const h = admittedPage({ transcript: 'expired', pair: null });
+        const v = await visible(h, row({ state: 'expired' }), { requirePairShown: true, timingPair: PAIR });
+        expect(v).toEqual({ claim: { verdict: 'HOLD', reason: 'visible-after-expiry' }, shownPair: null });
+        const both = combineInterruptedClaims({ verdict: 'PASS', reason: 'saved-in-window' }, v.claim);
+        expect(both).toEqual({ verdict: 'HOLD', evidence: { timingClaim: 'PASS', timingReason: 'saved-in-window', visibleClaim: 'HOLD', visibleReason: 'visible-after-expiry' } });
+        // The in-window API pair never becomes a UI witness.
+        expect(v.shownPair).toBeNull();
+    });
+    it('retained take: transcript digest and the shown pair equal the account\'s read → PASS, the shown pair is the witness', async () => {
+        const h = admittedPage({ pair: PAIR });
+        await expect(visible(h, row(), { requirePairShown: true, timingPair: PAIR })).resolves
+            .toEqual({ claim: { verdict: 'PASS', reason: 'saved-and-shown' }, shownPair: PAIR });
+    });
+    it('app-only, retained take: digest equal, no pair needed → PASS', async () => {
+        const h = admittedPage({ pair: null });
+        await expect(visible(h, row({ coaching: null }), { requirePairShown: false })).resolves
+            .toMatchObject({ claim: { verdict: 'PASS', reason: 'available-presented' } });
+    });
+    it.each([
+        ['another take\'s card loads', { card: OTHER }, row(), false, 'FAIL', 'wrong-session-rendered'],
+        ['no card ever loads', { card: null }, row(), false, 'HOLD', 'identity-unread'],
+        ['the page shows expiry while the account still holds the take', { transcript: 'expired' as const }, row(), false, 'FAIL', 'expiry-presented-while-available'],
+        ['the page shows the take that has since expired (window moved)', {}, row({ state: 'expired' }), false, 'HOLD', 'window-changed'],
+        ['expired take, but a pair is still shown', { transcript: 'expired' as const, pair: PAIR }, row({ state: 'expired' }), false, 'FAIL', 'expired-pair-shown'],
+        ['expired take shown with no presentation at all', { transcript: 'none' as const }, row({ state: 'expired' }), false, 'FAIL', 'expiry-not-presented'],
+        ['the rendered transcript is not the saved one', { text: 'something else' }, row(), false, 'FAIL', 'transcript-differs'],
+        ['the shown pair differs from the saved pair', { pair: { what_worked: 'Other.', what_to_try_next: 'Other next.' } }, row(), true, 'FAIL', 'shown-differs'],
+        ['the saved pair is not shown', { pair: null }, row(), true, 'FAIL', 'not-shown'],
+        ['another account\'s row comes back', { pair: PAIR }, row({ uid: OTHER }), true, 'FAIL', 'identity-contradiction'],
+        ['the account\'s read fails', { pair: PAIR }, { ok: false } as SavedRead, true, 'HOLD', 'owner-read-failed'],
+    ] as const)('control: %s', async (_label, detail, read, requirePairShown, verdict, reason) => {
+        const h = admittedPage(detail);
+        await expect(visible(h, read, { requirePairShown })).resolves.toMatchObject({ claim: { verdict, reason } });
+        expect(h.refused).toEqual([]);
+    });
+    it('control: the pair changed between the window and the reopen → FAIL pair-changed', async () => {
+        const h = admittedPage({ pair: PAIR });
+        await expect(visible(h, row(), { requirePairShown: true, timingPair: { what_worked: 'Earlier.', what_to_try_next: 'Earlier next.' } }))
+            .resolves.toMatchObject({ claim: { verdict: 'FAIL', reason: 'pair-changed' } });
+    });
+    it('control: the reopen sent a coaching request for the take → FAIL', async () => {
+        const h = admittedPage({ transcript: 'expired' });
+        await expect(visible(h, row({ state: 'expired' }), { requirePairShown: false, sends: [1, 2] }))
+            .resolves.toMatchObject({ claim: { verdict: 'FAIL', reason: 'reopen-requested-coaching' } });
+    });
+    it('control: the move lands in a NEW document → HOLD, never a read of the fresh load', async () => {
+        const h = admittedPage({ transcript: 'expired' }, { newDocument: true });
+        await expect(visible(h, row({ state: 'expired' }), { requirePairShown: false }))
+            .resolves.toMatchObject({ claim: { verdict: 'HOLD', reason: 'route-not-opened' } });
+        expect(h.refused).toEqual([]);
+    });
+    it('control: no take → HOLD without moving', async () => {
+        const h = admittedPage({});
+        await expect(interruptedVisibleClaim({ page: h.page, sessionId: null, expectedUid: UID, readSaved: async () => row(),
+            coachingSends: async () => 0, requirePairShown: false, timingPair: null })).resolves.toMatchObject({ claim: { verdict: 'HOLD', reason: 'no-session' } });
+        expect(window.location.pathname).toBe('/session');
+    });
+});
+
+describe('one row from two claims', () => {
+    const P = { verdict: 'PASS' as const, reason: 'p' }, H = { verdict: 'HOLD' as const, reason: 'h' }, F = { verdict: 'FAIL' as const, reason: 'f' };
+    it.each([[P, P, 'PASS'], [P, H, 'HOLD'], [H, P, 'HOLD'], [H, H, 'HOLD'], [F, P, 'FAIL'], [P, F, 'FAIL'], [H, F, 'FAIL'], [F, H, 'FAIL']] as const)(
+        'timing %o + visible %o → %s', (timing, vis, verdict) => {
+            expect(combineInterruptedClaims(timing, vis).verdict).toBe(verdict);
+        });
+    it('the evidence carries both claims, fixed verdicts and reasons only', () => {
+        expect(combineInterruptedClaims(P, H).evidence).toEqual({ timingClaim: 'PASS', timingReason: 'p', visibleClaim: 'HOLD', visibleReason: 'h' });
+    });
+});
+
+describe('the J1 spec wires the two claims in one admitted document (structural control)', () => {
+    const spec = readFileSync('tests/live/rwt-open-mic-first-session.live.spec.ts', 'utf8');
+    const fromWitness = spec.slice(spec.indexOf('journeyDoc = await journeyDocument(page);'));
+    it('no second tab, context or browser anywhere; no goto/reload/back after the first witness move', () => {
+        expect(spec).not.toMatch(/\.newPage\(|newContext\(|reopenWithinCutoff\(|lateCoachingSavedRow\(|observeWithinRepeatCutoff\(/);
+        expect(fromWitness.length).toBeGreaterThan(5_000);
+        expect(fromWitness).not.toMatch(/\.goto\(|\.reload\(|\.goBack\(|\.goForward\(/);
+    });
+    it('claim 1 runs in the repeat window and never touches the page\'s route', () => {
+        const start = spec.indexOf('const timingWitness = async');
+        const body = spec.slice(start, spec.indexOf('journeyDoc = await journeyDocument(page);', start));
+        expect(body).toContain('interruptedTimingClaim({');
+        expect(body).not.toMatch(/routeInJourneyDocument|interruptedVisibleClaim|evaluate\(/);
+        expect(spec).toContain('duringRepeatHold: timingWitness });');
+        expect(spec).toContain('openDetail: (route) => routeInJourneyDocument(page, route)');
+    });
+    it('claim 2 runs after the next take\'s Stop, both rows combine the two claims, and only the shown pair witnesses B', () => {
+        const next = spec.indexOf("await test.step('next Start without a hold'");
+        const late = spec.indexOf("await test.step('interrupted take coaching saved and shown in its saved review'");
+        const vis = spec.indexOf('await interruptedVisibleClaim({');
+        expect(next).toBeLessThan(late);
+        expect(vis).toBeGreaterThan(late);
+        expect(spec.match(/combineInterruptedClaims\(/g)).toHaveLength(1);
+        expect(spec).toContain("receipt.row('interrupted take reopened without coaching', both.verdict,");
+        expect(spec).toContain('lateCoaching.sink.row(LATE_COACHING_ROW, both.verdict,');
+        expect(spec).toContain("await coachingCapture.sample(interruptedId, { version: 'gemini_coaching_v1', ...visible.shownPair })");
+        expect(spec).not.toMatch(/witnessShownTake|interruptedTiming[^;]*\.pair[^;]*coachingCapture\.sample/);
+    });
+    it('the Progress panel is a router move, and a changed document stops the journey before J1.c', () => {
+        expect(spec).toContain('if (!(await routeInJourneyDocument(page, route))) {');
+        const guard = spec.indexOf('if (journeyDoc && !page.isClosed() && !(await unchangedDocument(page, journeyDoc))) {');
+        expect(guard).toBeGreaterThan(spec.indexOf("await test.step('saved and displayed comparison numbers match'"));
+        expect(guard).toBeLessThan(spec.indexOf("await test.step('J1.c — a short Stop saves nothing'"));
+        expect(spec.slice(guard, guard + 600)).toMatch(/receipt\.row\(JOURNEY_STOPPED_ROW, 'HOLD'[\s\S]*throw new RwtJourneyStopped\(/);
+    });
+});
