@@ -21,7 +21,7 @@ import { cleanupRunOwnedAccount } from '../../live/helpers/runOwnedCleanup';
 import { loopbackTargets, receiptLeaks, smokeIdentity, type MailSummary } from '../../smoke/j1dSmokeChecks';
 import { openFromHomepage, sessionUid, signInThroughForm } from '../../smoke/smokePage';
 import { waitForAppVisibleReady } from '../../e2e/helpers';
-import { ENTRY_ROUTE, classifyRetainedData, finalPageEvidence, replayChecksApply, combinedDeletionReceipt, deletionLink, deletionLoopStep, legReceipt, legScorerFile, combineLegScorerFiles, retainedGaps, scorerAccount, signInOutcome, terminalMessage, type DeletionLeg, type DeletionLegFacts, type RetainedData, type SignInOutcome } from './accountDeletionJourney';
+import { ENTRY_ROUTE, classifyRetainedData, finalPageEvidence, pageState, recordState, replayChecksApply, type PageState, combinedDeletionReceipt, deletionLink, deletionLoopStep, legReceipt, legScorerFile, combineLegScorerFiles, retainedGaps, scorerAccount, signInOutcome, terminalMessage, type DeletionLeg, type DeletionLegFacts, type RetainedData, type SignInOutcome } from './accountDeletionJourney';
 import { closurePhaseSql, coverageSql, localDbUrl, retainedDataSql } from './accountDeletionLocalStack.mjs';
 
 const APP = process.env.BILLING_SANDBOX_APP_URL ?? '';
@@ -74,34 +74,36 @@ async function linkFromMailbox(address: string): Promise<string | null> {
 
 const statusTexts = (page: Page) => page.getByRole('status').allInnerTexts().catch(() => [] as string[]);
 
+/** Diagnosis reads that FAIL CLOSED: a failed read is null, never an empty (passing) reading. */
+const strictStatusTexts = (page: Page) => page.getByRole('status').allInnerTexts().then((t) => t, () => null);
+const deletionPageMounted = (page: Page) => page.getByTestId('account-deletion-page').count().then((n) => n > 0, () => null);
+async function headingText(page: Page): Promise<string | null | undefined> {
+    const n = await page.locator('h1').count().catch(() => -1);
+    if (n < 0) return undefined;
+    if (n === 0) return null;
+    return page.locator('h1').first().innerText({ timeout: 2_000 }).then((t) => t, () => undefined);
+}
+/** Sample the page's state into the trail (fixed labels only; recordState keeps changes only). */
+async function sampleState(page: Page, trail: PageState[], started: number): Promise<void> {
+    recordState(trail, pageState(Date.now() - started, { url: page.url(), mounted: await deletionPageMounted(page), statusTexts: await strictStatusTexts(page) }));
+}
+
 /**
- * Diagnosis only, never part of the verdict (run 47766124925 ended with terminal 'none' and no way to tell why): the leg's last page as
- * paths, heading, status texts and button names, plus its main-frame navigation trail, leak-checked like the receipts. The
- * screenshot is written only when neither the page text nor any input value holds this account's address, id or password.
+ * Diagnosis only, never part of the verdict (run 47766124925 ended with terminal 'none' and no way to tell why). Fixed labels
+ * only (Sam on #2095 deea6253): route label, heading class, status states, mount, known buttons, and the state trail. No
+ * screenshot, no page text, no browser storage. Leak-checked like the receipts all the same.
  */
 async function captureFinalPage(page: Page, leg: DeletionLeg, account: { email: string; password: string; uid: string },
-    navigations: ReadonlyArray<{ atMs: number; url: string }>): Promise<void> {
+    trail: PageState[], started: number): Promise<void> {
     const tag = leg === 'J1.f' ? 'j1f' : 'j7d';
-    const secrets = [account.email, account.password, account.uid, SERVICE, ANON];
-    mkdirSync(OUT, { recursive: true });
-    const bodyText = await page.locator('body').innerText({ timeout: 5_000 }).catch(() => '');
-    const inputValues = await page.locator('input').evaluateAll((els) => els.map((e) => (e as HTMLInputElement).value)).catch(() => [] as string[]);
-    let screenshot: 'written' | 'withheld_identifier_on_page' | 'not_taken' = 'withheld_identifier_on_page';
-    if (receiptLeaks([bodyText, ...inputValues].join('\n'), secrets).length === 0) {
-        screenshot = await page.screenshot({ path: join(OUT, `${tag}-final-page.png`), fullPage: true }).then(() => 'written' as const, () => 'not_taken' as const);
-    }
-    const evidence = finalPageEvidence(leg, {
-        url: page.url(),
-        heading: await page.locator('h1').first().innerText({ timeout: 2_000 }).catch(() => null),
-        statusTexts: await statusTexts(page),
-        mounted: (await page.getByTestId('account-deletion-page').count().catch(() => 0)) > 0,
-        buttons: await page.getByRole('button').allInnerTexts().catch(() => [] as string[]),
-        signedIn: await sessionUid(page).then((uid) => uid !== null, () => null),
-        navigations,
-    }, screenshot);
+    await sampleState(page, trail, started);
+    const evidence = finalPageEvidence(leg, { url: page.url(), heading: await headingText(page), statusTexts: await strictStatusTexts(page),
+        mounted: await deletionPageMounted(page), buttons: await page.getByRole('button').allInnerTexts().then((t) => t, () => null) }, trail);
     const text = JSON.stringify(evidence, null, 2);
-    if (receiptLeaks(text, secrets).length === 0) writeFileSync(join(OUT, `${tag}-final-page.json`), text, { mode: 0o600 });
-    await test.info().attach(`${tag}-final-page.json`, { body: receiptLeaks(text, secrets).length === 0 ? text : '{"refused":"receipt_leak"}', contentType: 'application/json' });
+    const clean = receiptLeaks(text, [account.email, account.password, account.uid, SERVICE, ANON]).length === 0;
+    mkdirSync(OUT, { recursive: true });
+    if (clean) writeFileSync(join(OUT, `${tag}-final-page.json`), text, { mode: 0o600 });
+    await test.info().attach(`${tag}-final-page.json`, { body: clean ? text : '{"refused":"receipt_leak"}', contentType: 'application/json' });
 }
 
 /**
@@ -237,8 +239,11 @@ async function runLeg(leg: DeletionLeg, browser: import('@playwright/test').Brow
         residueClear: null, retainedData: null, signInAfterDeletion: 'unread', fallbackCleanup: 'not_run' };
     const context = await browser.newContext();
     const page = await context.newPage();
-    const navigations: Array<{ atMs: number; url: string }> = [];
-    page.on('framenavigated', (frame) => { if (frame === page.mainFrame()) navigations.push({ atMs: Date.now() - started, url: frame.url() }); });
+    // Route changes as they happen (labels only; mount and statuses are sampled in the completion loop and at the end).
+    const trail: PageState[] = [];
+    page.on('framenavigated', (frame) => {
+        if (frame === page.mainFrame()) recordState(trail, pageState(Date.now() - started, { url: frame.url(), mounted: null, statusTexts: null }));
+    });
     let beforeReplayExpiry: RetainedData | null = null;
     let verifyExistingTab: Awaited<ReturnType<typeof openExistingTab>> | undefined;
     let oldAccess = { readDenied: false, recordingDenied: false };
@@ -273,10 +278,12 @@ async function runLeg(leg: DeletionLeg, browser: import('@playwright/test').Brow
         if (!link) return facts;
         await page.goto(link);
         await page.waitForURL((u) => u.pathname === '/account/delete', { timeout: 30_000 });
-        facts.terminal = await confirmAndComplete(page, account.uid);
+        // Sample the page once a second while the deletion completes (fixed labels; recordState keeps changes only).
+        const sampler = setInterval(() => { void sampleState(page, trail, started).catch(() => undefined); }, 1_000);
+        try { facts.terminal = await confirmAndComplete(page, account.uid); } finally { clearInterval(sampler); }
     } finally {
         // Before the context closes, whatever step the leg ended on: diagnosis only, never part of the score.
-        await captureFinalPage(page, leg, account, navigations).catch(() => undefined);
+        await captureFinalPage(page, leg, account, trail, started).catch(() => undefined);
         await context.close().catch(() => undefined);
         // READ-ONLY, before any cleanup: the attempt's phase, the Auth user, and the shipped residue check.
         facts.closurePhase = readClosurePhase(account.uid);

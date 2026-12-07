@@ -207,35 +207,74 @@ export function replayChecksApply(facts: Pick<DeletionLegFacts, 'authUser' | 'cl
     return facts.authUser === 'absent' && facts.closurePhase === 'completed' && facts.terminal === 'deleted';
 }
 
-/** Diagnosis only, never part of the verdict: what the leg's last page showed. Paths only (the emailed link carries a token in its query). */
+/**
+ * Diagnosis only, never part of the verdict: what the leg's last page showed, as FIXED LABELS ONLY (Sam on #2095 deea6253:
+ * no browser screenshot, no free text, no browser storage). Nothing the page renders is copied: the route is an allowlisted
+ * label (a dynamic or unknown path is 'other'), each status message and button is mapped to a known state or counted as
+ * 'other', and a failed read is recorded as null, never as an empty (passing) reading.
+ */
+export const ROUTE_LABELS = Object.freeze({
+    '/account/delete': 'account_delete', '/account': 'account', '/auth/signin': 'auth_signin', '/auth/signup': 'auth_signup',
+    '/auth': 'auth', '/': 'home', '/practice': 'practice', '/pricing': 'pricing', '/analytics': 'analytics', '/progress': 'progress',
+} as const);
+export type RouteLabel = (typeof ROUTE_LABELS)[keyof typeof ROUTE_LABELS] | 'other' | 'unparseable';
+export function routeLabel(url: string): RouteLabel {
+    let path: string;
+    try { path = new URL(url).pathname; } catch { return 'unparseable'; }
+    const trimmed = path.length > 1 ? path.replace(/\/+$/, '') : path;
+    return Object.hasOwn(ROUTE_LABELS, trimmed) ? ROUTE_LABELS[trimmed as keyof typeof ROUTE_LABELS] : 'other';
+}
+export type StatusState = TerminalMessage | 'checking' | 'check_email' | 'other';
+/** One status message as a state: the terminal classes the journey already scores, the page's own interim notices, else 'other'. */
+export function statusState(text: string): StatusState {
+    const terminal = terminalMessage([text]);
+    if (terminal !== 'none') return terminal;
+    if (/^Checking your (sign-in|account deletion status|deletion result)/.test(text.trim())) return 'checking';
+    if (/Check your account email\./.test(text)) return 'check_email';
+    return 'other';
+}
+/** The deletion page's own controls, by exact name. Anything else is only counted. */
+export const KNOWN_BUTTONS = Object.freeze(['Email me a verification link', 'Sending…', 'Permanently delete my account', 'Deleting…',
+    'Complete permanent account deletion', 'Check deletion status', 'Discard unsaved recording', 'Sign In', 'Sign Up', 'Delete account'] as const);
+export function buttonState(names: readonly string[]): { known: string[]; other: number } {
+    const known = new Set<string>();
+    let other = 0;
+    for (const n of names.map((x) => x.replace(/\s+/g, ' ').trim()).filter(Boolean)) {
+        if ((KNOWN_BUTTONS as readonly string[]).includes(n)) known.add(n); else other += 1;
+    }
+    return { known: [...known].sort(), other };
+}
+export interface PageState { atMs: number; route: RouteLabel; mounted: boolean | null; statuses: StatusState[] | null }
 export interface FinalPageEvidence {
     kind: 'account-deletion-final-page';
     leg: DeletionLeg;
-    path: string;
-    heading: string | null;
-    statusTexts: string[];
-    deletionPageMounted: boolean;
-    buttons: string[];
-    signedIn: boolean | null;
-    /** Main-frame navigations after the leg started, as paths with their offset in ms. */
-    navigations: Array<{ atMs: number; path: string }>;
-    screenshot: 'written' | 'withheld_identifier_on_page' | 'not_taken';
+    route: RouteLabel;
+    heading: 'delete_account' | 'other' | 'absent' | null;
+    statuses: StatusState[] | null;
+    deletionPageMounted: boolean | null;
+    buttons: { known: string[]; other: number } | null;
+    /** The page's state each time it changed while the leg ran (route, mounted, statuses), most recent last. */
+    trail: PageState[];
 }
-const FINAL_TEXT_MAX = 400;
 const FINAL_LIST_MAX = 30;
-/** A URL's path only: query and fragment (where the deletion token travels) never survive. */
-export function pathOnly(url: string): string {
-    try { return new URL(url).pathname; } catch { return 'unparseable'; }
+const states = (texts: readonly string[] | null) => texts === null ? null : texts.filter((t) => t.trim()).map(statusState).slice(0, FINAL_LIST_MAX);
+/** A sampled page state; `null` texts or mount means the read failed. */
+export function pageState(atMs: number, raw: { url: string; mounted: boolean | null; statusTexts: readonly string[] | null }): PageState {
+    return { atMs: Math.max(0, Math.round(atMs)), route: routeLabel(raw.url), mounted: raw.mounted, statuses: states(raw.statusTexts) };
 }
-const clip = (s: string) => s.replace(/\s+/g, ' ').trim().slice(0, FINAL_TEXT_MAX);
-export function finalPageEvidence(leg: DeletionLeg, raw: { url: string; heading: string | null; statusTexts: readonly string[]; mounted: boolean;
-    buttons: readonly string[]; signedIn: boolean | null; navigations: ReadonlyArray<{ atMs: number; url: string }> },
-screenshot: FinalPageEvidence['screenshot']): FinalPageEvidence {
+/** Appends only a CHANGED state (route, mount or statuses), keeping the most recent entries. */
+export function recordState(trail: PageState[], next: PageState): void {
+    const last = trail[trail.length - 1];
+    if (last && last.route === next.route && last.mounted === next.mounted && JSON.stringify(last.statuses) === JSON.stringify(next.statuses)) return;
+    trail.push(next);
+    if (trail.length > FINAL_LIST_MAX) trail.splice(0, trail.length - FINAL_LIST_MAX);
+}
+export function finalPageEvidence(leg: DeletionLeg, raw: { url: string; heading: string | null | undefined; statusTexts: readonly string[] | null;
+    mounted: boolean | null; buttons: readonly string[] | null }, trail: readonly PageState[]): FinalPageEvidence {
     return {
-        kind: 'account-deletion-final-page', leg, path: pathOnly(raw.url), heading: raw.heading === null ? null : clip(raw.heading),
-        statusTexts: raw.statusTexts.map(clip).filter(Boolean).slice(0, FINAL_LIST_MAX), deletionPageMounted: raw.mounted,
-        buttons: raw.buttons.map(clip).filter(Boolean).slice(0, FINAL_LIST_MAX), signedIn: raw.signedIn,
-        navigations: raw.navigations.slice(-FINAL_LIST_MAX).map((n) => ({ atMs: Math.max(0, Math.round(n.atMs)), path: pathOnly(n.url) })),
-        screenshot,
+        kind: 'account-deletion-final-page', leg, route: routeLabel(raw.url),
+        heading: raw.heading === undefined ? null : raw.heading === null ? 'absent' : raw.heading.replace(/\s+/g, ' ').trim() === 'Delete account' ? 'delete_account' : 'other',
+        statuses: states(raw.statusTexts), deletionPageMounted: raw.mounted, buttons: raw.buttons === null ? null : buttonState(raw.buttons),
+        trail: trail.slice(-FINAL_LIST_MAX),
     };
 }

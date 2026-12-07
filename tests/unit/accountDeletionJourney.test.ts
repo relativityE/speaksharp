@@ -2,7 +2,7 @@
 /** J1.f / J7.d deletion journeys on the disposable billing stack: the link, the terminal message and the leg receipt. */
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { ENTRY_ROUTE, RETENTION_POLICY, finalPageEvidence, pathOnly, replayChecksApply, STATUS_RECHECK_MS, classifyRetainedData, combineLegScorerFiles, combinedDeletionReceipt, deletionLink, deletionLoopStep, legReceipt, legScorerFile, retainedGaps, scorerAccount, signInOutcome, terminalMessage, type DeletionLegFacts } from '../billing/user-journey/accountDeletionJourney';
+import { ENTRY_ROUTE, RETENTION_POLICY, buttonState, finalPageEvidence, pageState, recordState, replayChecksApply, routeLabel, statusState, type PageState, STATUS_RECHECK_MS, classifyRetainedData, combineLegScorerFiles, combinedDeletionReceipt, deletionLink, deletionLoopStep, legReceipt, legScorerFile, retainedGaps, scorerAccount, signInOutcome, terminalMessage, type DeletionLegFacts } from '../billing/user-journey/accountDeletionJourney';
 import { finaliseDeletionReceipt } from '../billing/user-journey/deletionReceipt.mjs';
 
 const API = 'http://127.0.0.1:54321';
@@ -254,28 +254,51 @@ describe('replayChecksApply: the replay-expiry checks run only on a deletion the
     });
 });
 
-describe('finalPageEvidence: diagnosis of the last page, paths only and bounded', () => {
-    const link = `${APP}/account/delete?account_deletion_token=tok123#access_token=abc`;
-    it('keeps only the path of the page and of every navigation: the emailed token never survives', () => {
-        expect(pathOnly(link)).toBe('/account/delete');
-        expect(pathOnly('not a url')).toBe('unparseable');
-        const e = finalPageEvidence('J7.d', { url: `${APP}/auth/signin?next=%2Faccount%2Fdelete`, heading: 'Sign in', statusTexts: [], mounted: false,
-            buttons: ['Sign In'], signedIn: false, navigations: [{ atMs: 10.4, url: link }, { atMs: 2500, url: `${APP}/auth/signin?x=1` }] }, 'written');
-        expect(e).toEqual({ kind: 'account-deletion-final-page', leg: 'J7.d', path: '/auth/signin', heading: 'Sign in', statusTexts: [],
-            deletionPageMounted: false, buttons: ['Sign In'], signedIn: false,
-            navigations: [{ atMs: 10, path: '/account/delete' }, { atMs: 2500, path: '/auth/signin' }], screenshot: 'written' });
-        expect(JSON.stringify(e)).not.toMatch(/tok123|access_token|\?|#/);
+describe('final-page evidence: fixed labels only, failed reads stay null (Sam on #2095 deea6253)', () => {
+    const SECRET = 'person@example.test 0b5e2c1a-1111-4222-8333-944455556666 tok123';
+    it('labels routes from an allowlist; the query, fragment and any dynamic or unknown path never survive', () => {
+        expect(routeLabel(`${APP}/account/delete?account_deletion_token=tok123#access_token=abc`)).toBe('account_delete');
+        expect(routeLabel(`${APP}/auth/signin/`)).toBe('auth_signin');
+        expect(routeLabel(`${APP}/`)).toBe('home');
+        expect(routeLabel(`${APP}/session/0b5e2c1a-1111-4222-8333-944455556666`)).toBe('other');
+        expect(routeLabel(`${APP}/person@example.test`)).toBe('other');
+        expect(routeLabel('not a url')).toBe('unparseable');
     });
-    it('collapses whitespace, clips long texts and caps lists', () => {
-        const long = 'x'.repeat(1_000);
-        const e = finalPageEvidence('J1.f', { url: `${APP}/account/delete`, heading: '  Delete\n  account ', statusTexts: [' a\n b ', '', long],
-            mounted: true, buttons: Array.from({ length: 50 }, (_, i) => `b${i}`), signedIn: null,
-            navigations: Array.from({ length: 50 }, (_, i) => ({ atMs: i, url: `${APP}/p${i}` })) }, 'withheld_identifier_on_page');
-        expect(e.heading).toBe('Delete account');
-        expect(e.statusTexts).toEqual(['a b', 'x'.repeat(400)]);
-        expect(e.buttons).toHaveLength(30);
-        expect(e.navigations).toHaveLength(30);
-        expect(e.navigations[0]).toEqual({ atMs: 20, path: '/p20' }); // the most recent 30
-        expect(e.screenshot).toBe('withheld_identifier_on_page');
+    it('maps status messages to states and never copies their text', () => {
+        expect(statusState('Your account has been deleted.')).toBe('deleted');
+        expect(statusState('Your deletion request is pending. Your account has not been deleted. Outstanding checkout operations: 3.')).toBe('pending');
+        expect(statusState('Checking your sign-in…')).toBe('checking');
+        expect(statusState('Check your account email. We sent person@example.test a link.')).toBe('check_email');
+        expect(statusState(`Something else about ${SECRET}`)).toBe('other');
+    });
+    it('keeps known buttons by exact name and only counts the rest', () => {
+        expect(buttonState(['Check deletion status', ' Sign  In ', `Email ${SECRET}`, 'Check deletion status', ''])).toEqual({ known: ['Check deletion status', 'Sign In'], other: 1 });
+    });
+    it('records a failed read as null, never as an empty passing reading', () => {
+        const e = finalPageEvidence('J7.d', { url: `${APP}/account/delete`, heading: undefined, statusTexts: null, mounted: null, buttons: null }, []);
+        expect(e).toEqual({ kind: 'account-deletion-final-page', leg: 'J7.d', route: 'account_delete', heading: null, statuses: null,
+            deletionPageMounted: null, buttons: null, trail: [] });
+        expect(finalPageEvidence('J7.d', { url: `${APP}/`, heading: null, statusTexts: [], mounted: false, buttons: [] }, []).heading).toBe('absent');
+    });
+    it('carries no page text, address, id or token, whatever the page showed', () => {
+        const trail: PageState[] = [];
+        recordState(trail, pageState(5, { url: `${APP}/account/delete?account_deletion_token=tok123`, mounted: true, statusTexts: [`Hi ${SECRET}`] }));
+        const e = finalPageEvidence('J1.f', { url: `${APP}/auth/signin?email=person%40example.test`, heading: `Welcome ${SECRET}`,
+            statusTexts: [`Signed out ${SECRET}`], mounted: false, buttons: [`Continue as ${SECRET}`] }, trail);
+        expect(JSON.stringify(e)).not.toMatch(/person|example|0b5e2c1a|tok123|token|@|Welcome|Signed out|Continue/);
+        expect(e).toMatchObject({ route: 'auth_signin', heading: 'other', statuses: ['other'], deletionPageMounted: false, buttons: { known: [], other: 1 } });
+    });
+    it('the trail keeps only changes, in order, and at most the last 30', () => {
+        const trail: PageState[] = [];
+        const at = (ms: number, url: string, mounted: boolean | null, texts: string[] | null) => recordState(trail, pageState(ms, { url, mounted, statusTexts: texts }));
+        at(0, `${APP}/account/delete`, true, ['Your deletion request is pending.']);
+        at(2000, `${APP}/account/delete`, true, ['Your deletion request is pending.']); // unchanged: not recorded
+        at(4000, `${APP}/account/delete`, true, ['Your account has been deleted.']);
+        at(4100, `${APP}/auth/signin`, null, null); // a navigation, mount and statuses not read
+        expect(trail.map((t) => [t.atMs, t.route, t.mounted, t.statuses])).toEqual([
+            [0, 'account_delete', true, ['pending']], [4000, 'account_delete', true, ['deleted']], [4100, 'auth_signin', null, null]]);
+        for (let i = 0; i < 50; i++) at(5000 + i, `${APP}/p${i}`, i % 2 === 0, []); // alternating mount: every one a change
+        expect(trail).toHaveLength(30);
+        expect(trail[29].atMs).toBe(5049);
     });
 });
