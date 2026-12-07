@@ -13,8 +13,9 @@
  *
  * No production expiry edit, no daily canary, no live deletion. Disposable smoke evidence, not a production J1.e/J1.f pass.
  */
+import { execFileSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { readdirSync, writeFileSync } from 'node:fs';
+import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { chromium, expect, test, type Browser, type BrowserContext, type Page } from '@playwright/test';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
@@ -23,7 +24,7 @@ import { loopbackTargets, receiptLeaks, smokeIdentity, type MailSummary, type Sm
 import {
     closureRefusedVerdict, freshSignInWallVerdict, openPageWallVerdict, provisionedTrialVerdict, serverRefusalVerdict, type ClosureAnswer, type RpcOutcome, type UsageAnswer,
 } from './j1efTrialChecks';
-import { openFromHomepage, sessionUid, signInThroughForm } from './smokePage';
+import { openFromHomepage, sessionUid, signInThroughForm, signOutThroughApp } from './smokePage';
 import { waitForAppVisibleReady } from '../e2e/helpers';
 import { expectBenchmarkRecordingStarted, preparePrivateModelIfPrompted, selectBenchmarkMode, startBenchmarkRecording, stopBenchmarkRecording } from '../live/helpers/benchmark-utils';
 import { openProductsItem } from '../live/helpers/productsMenu';
@@ -290,6 +291,30 @@ test('J1.f: an already-expired account reaches deletion from the wall, and delet
     expect(rows.slice(4).map((r) => [r.status, r.reason])).toEqual([['HOLD', 'readiness_wiring_and_hosted_binding_required']]);
 });
 
+// The operator write is bound to Docker's captured disposable DB container, never a database URL or remote project.
+function setDisposableEnforcement(enabled: boolean): void {
+    const state = process.env.J1D_SMOKE_STATE;
+    if (!state || !process.env.J1D_SMOKE_IDENTITY_SHA256) throw new Error('Missing disposable stack binding');
+    const body = readFileSync(join(state, 'identity.json'), 'utf8');
+    if (createHash('sha256').update(body).digest('hex') !== process.env.J1D_SMOKE_IDENTITY_SHA256)
+        throw new Error('Disposable stack identity mismatch');
+    const identity = JSON.parse(body) as { project: string; containers: string[] };
+    if (!/^j1d-smoke-(?:[0-9]+-[0-9]+|local-[0-9]{14})$/.test(identity.project))
+        throw new Error('Not the reserved disposable project');
+    const [id, name, label] = execFileSync('docker', ['inspect', '--format',
+        '{{.Id}} {{.Name}} {{index .Config.Labels "com.supabase.cli.project"}}', 'supabase_db_' + identity.project],
+    { encoding: 'utf8', timeout: 10_000 }).trim().split(/\s+/);
+    if (!/^[a-f0-9]{64}$/.test(id ?? '') || name !== '/supabase_db_' + identity.project || label !== identity.project
+        || !identity.containers.some((x) => /^[a-f0-9]{12,64}$/.test(x) && id.startsWith(x)))
+        throw new Error('Disposable DB container not bound');
+    const expected = enabled ? 't' : 'f';
+    const result = execFileSync('docker', ['exec', id, 'psql', '-XqAt', '-h', '/var/run/postgresql', '-U', 'postgres', '-d', 'postgres',
+        '-v', 'ON_ERROR_STOP=1', '-c', 'SELECT public.set_app_instance_enforcement(' + enabled
+            + '); SELECT enforced FROM public.app_instance_rollout WHERE singleton;'],
+    { encoding: 'utf8', timeout: 15_000 }).trim();
+    if (result !== expected) throw new Error('Disposable enforcement state did not read back');
+}
+
 // Opt-in browser draft, strictly loopback. It does not replace the idle-page smoke or qualify a production run.
 if (process.env.J1E_LOOPBACK_CROSSED_TAKE === '1') test.describe('J1.e crossed-take browser proof', () => {
     test('the admitted take saves once past expiry; fresh sign-in shows the trial wall', async () => {
@@ -303,8 +328,13 @@ if (process.env.J1E_LOOPBACK_CROSSED_TAKE === '1') test.describe('J1.e crossed-t
         let deadline = 0;
         let recordingAt = 0;
         let stopAt = 0;
+        let enforcementAttempted = false;
+        let enforcementOnVerified = false;
         let cleanup = 'not_created';
         try {
+            enforcementAttempted = true;
+            setDisposableEnforcement(true);
+            enforcementOnVerified = true;
             await step('fresh disposable account, UI signup trial, and no existing takes', async () => {
                 const owner = await disposableAccount(admin, 'crossed-take');
                 account = owner;
@@ -367,6 +397,8 @@ if (process.env.J1E_LOOPBACK_CROSSED_TAKE === '1') test.describe('J1.e crossed-t
             }, 135_000);
             await step('fresh sign-in meets the trial wall', async () => {
                 const owner = account!;
+                await signOutThroughApp(open!.page);
+                await expect.poll(() => sessionUid(open!.page), { timeout: 30_000 }).toBe(null);
                 await open!.context.close();
                 open = null;
                 fresh = await freshPage(browser!);
@@ -381,13 +413,18 @@ if (process.env.J1E_LOOPBACK_CROSSED_TAKE === '1') test.describe('J1.e crossed-t
             await o?.context.close().catch(() => undefined);
             await f?.context.close().catch(() => undefined);
             await (browser as Browser | null)?.close().catch(() => undefined);
-            cleanup = await cleanUp(admin, a?.uid ?? '', a?.email ?? '');
+            try {
+                cleanup = await cleanUp(admin, a?.uid ?? '', a?.email ?? '');
+            } finally {
+                if (enforcementAttempted) setDisposableEnforcement(false);
+            }
             writeReceipt(join(dirname(RECEIPT), 'j1e-crossed-take-receipt.json'), {
                 kind: 'j1e-crossed-take-smoke', disposable: true, productionAcceptance: false, commit: process.env.J1D_SMOKE_COMMIT ?? 'unknown',
-                run: RUN, assertions: rows, cleanup, observedStartBeforeExpiry: recordingAt > 0 && recordingAt < deadline,
+                run: RUN, enforcementOnVerified, assertions: rows, cleanup, observedStartBeforeExpiry: recordingAt > 0 && recordingAt < deadline,
                 observedStopAfterExpiry: stopAt > deadline && deadline > 0,
             }, [a?.uid ?? '', a?.password ?? '', a?.email ?? '', SERVICE_ROLE, ANON]);
         }
+        expect(enforcementOnVerified, 'the disposable database reported enforcement ON').toBe(true);
         expect(cleanup, 'the used account is gone').toBe('deleted_and_read_back');
         expect(rows.map(({ status }) => status)).toEqual(['PASS', 'PASS', 'PASS', 'PASS', 'PASS']);
     });
