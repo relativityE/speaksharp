@@ -36,7 +36,8 @@ import { HarnessParityTap, numericComparisonRow, probeSaveIsolationRow, readRepe
 import { focusCapturedTakes, focusDesignedSaves } from './rwtFocusSaveIsolation';
 import { CoachingGenerationTap } from './coachingGenerationTap';
 import { feedbackDiagnosticChainRow } from './coachingFeedbackAdapter';
-import { coachingPromptBindingRow, coachingRequestBudgetRow, createCoachingTakeCapture, readSavedReviewPair, reopenBoundFocusReviewPair } from './rwtCoachingCollector';
+import { coachingPromptBindingRow, coachingRequestBudgetRow, createCoachingTakeCapture, reopenBoundFocusReviewPair } from './rwtCoachingCollector';
+import { readBoundReviewPairOnPage } from './rwtOnePageReview';
 import { UNAVAILABLE_HEADLINES, coachingTelemetryVerdict, failureTelemetryBinding, takeExchangeEvidence } from './coachingExternal';
 import {
     AnalyticsTap,
@@ -331,7 +332,6 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
     let editedTakeId: string | null = null;
     // same-target-numeric: the /progress panel the repeat-metric step opened (read, then closed, by the numeric step) and the
     // one attempt that step bound to this repeat.
-    let progressPanelTab: Page | null = null;
     let boundAttemptId: string | null = null;
     let coachingCapture: ReturnType<typeof createCoachingTakeCapture> | null = null;
     // AHT-02/03 same-target-repeat: owner-scoped, never-thrown reads (a failed read is 'error' and holds the row).
@@ -1099,12 +1099,9 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                     fixture: { key: repeatFixture.key, kind: repeatFixture.entry.kind, sha256: repeatFixture.entry.sha256 } } } : {}),
                 suiteId: suite, product: 'focus_points', userId: owner.uid,
             });
-            // Read the actual rendered A review BEFORE B can expire its saved inputs. The main journey stays put.
-            const reviewTab = await page.context().newPage();
-            try {
-                const rendered = await readSavedReviewPair(reviewTab, persistedId, 'gemini_coaching_focus_v1');
-                await coachingCapture.sample(persistedId, rendered);
-            } finally { await reviewTab.close(); }
+            // Read the actual rendered A review BEFORE B can expire its saved inputs, in THIS page (#2055: a second tab is
+            // refused), bound to A's exact card. practiceAgainEvidence then opens A's Analytics detail itself before the Repeat press.
+            await coachingCapture.sample(persistedId, await readBoundReviewPairOnPage(page, persistedId));
             // Passive B observation never delays the completed review's rapid Retry press or next Start.
             coachingCapture.start();
             // Harness phase `recording`: passive page reads while the Practice-again SAVE take records, stopped at its Stop. The
@@ -1198,20 +1195,15 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                 return;
             }
             if (repeatSessionId) await coachingCapture?.sample(repeatSessionId);
-            // Rapid Retry and next Start have already finished. B's late saved reply may never have appeared
-            // on this page. Reopen only B's positively identified saved-review card in a disposable tab,
-            // and let the unchanged collector check its exchanges, ownership, saved inputs and authority.
+            // Rapid Retry and next Start have already finished and every sent coaching request has settled. B's late saved
+            // reply may never have appeared on this page. Reopen only B's positively identified saved-review card in THIS page
+            // (#2055: a second tab is refused), and let the unchanged collector check its exchanges, ownership, saved inputs and authority.
             if (fixtureKey === 'focus_points_partial_tts' && coachingCapture && repeatSessionId
                 && repeatSessionId !== persistedId) {
                 const current = coachingCapture.get(repeatSessionId);
                 if ('hold' in current && current.hold === 'rendered_pair_unavailable') {
-                    const reviewTab = await page.context().newPage().catch(() => null);
-                    if (reviewTab) {
-                        try {
-                            const rendered = await reopenBoundFocusReviewPair(reviewTab, repeatSessionId);
-                            if (rendered) await coachingCapture.sample(repeatSessionId, rendered);
-                        } finally { await reviewTab.close().catch(() => undefined); }
-                    }
+                    const rendered = await reopenBoundFocusReviewPair(page, repeatSessionId);
+                    if (rendered) await coachingCapture.sample(repeatSessionId, rendered);
                 }
             }
             await coachingPromptBindingRow({
@@ -1230,8 +1222,9 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
         });
 
         // ── J3.b step 4 (#1904): the one repeat take on the same set, saved on its own, checked against the fixture and reopened. ──
-        // Reads only: saved state through the service client, and the repeat's Analytics detail in its OWN tab, so the main page
-        // and its telemetry stay where the later steps expect them. The first take is re-read too: the repeat must not change it.
+        // Reads only: saved state through the service client, and the repeat's Analytics detail in THIS page (#2055: a second tab
+        // is refused), opened only after both takes saved and every coaching request settled; no later step depends on this
+        // page's route. The first take is re-read too: the repeat must not change it.
         if (fixtureKey === 'focus_points_partial_tts') {
             await test.step('J3.b — the repeat take saved and reopened against the fixture', async () => {
                 const fail = (where: string) => (e: { code?: string } | null) => { if (e) throw new Error(`${where} read failed (fail closed): ${e.code ?? 'unknown'}`); };
@@ -1278,7 +1271,7 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                                 admin!.from('objective_evidence').select('brief_point_id,verdict').eq('session_id', repeatObjective.id).eq('user_id', owner.uid),
                             ]);
                             fail('repeat points')(e5); fail('repeat evidence')(e6);
-                            const tab = await page.context().newPage();
+                            const tab = page; // #2055: the journey's one page
                             let visible: string[] = [];
                             let visiblePanel: J3bPanelRow[] | null = null;
                             try {
@@ -1302,7 +1295,7 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                                         visible = (await block.innerText({ timeout: 10_000 }).catch(() => '')).split('\n');
                                     }
                                 }
-                            } finally { await tab.close(); }
+                            } finally { /* the journey's one page stays open */ }
                             // The repeat recording's own statuses, never the repeat's rail or its saved result under test.
                             const savedObservation = focusIdentityObservation({
                                 expectedBriefId: firstBriefId, savedBriefId: repeatObjective.brief_id, labels: points,
@@ -1333,10 +1326,10 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
         }
 
         // ── AHT-02/03 same-target-repeat, its Progress part (G03 #1548 A2, as AHT-01): the repeat result names the measured metric.
-        // Shared pure parts (repeatMetricWording.ts), unchanged. The panel is read in its OWN tab of this context, so the main
-        // page stays where the Focus-only steps below expect it; the tab is closed before the step ends.
+        // Shared pure parts (repeatMetricWording.ts), unchanged. The panel is read in THIS page (#2055: a second tab is refused),
+        // after every take saved and every coaching request settled. The numeric step reads the same page; the Focus-only steps
+        // below start from the Products menu and the persisted-id marker a real save sets, never from this route.
         await test.step('the repeat result names the measured metric', async () => {
-            let progressTab: Page | null = null;
             try {
                 const linkage = pressLinkage(repeatWindow ? tap.events.slice(repeatWindow[0], repeatWindow[1]) : []);
                 let server: ServerEvidence = { kind: 'read_failed' };
@@ -1370,9 +1363,7 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                     receipt.row(REPEAT_METRIC_ROW, 'HOLD', prerequisite.detail, { reason: prerequisite.reason, linkage: linkage.kind });
                     return;
                 }
-                const tab = await page.context().newPage();
-                progressTab = tab;
-                progressPanelTab = tab;
+                const tab = page; // #2055: the journey's one page
                 const route = `/progress/${persistedId}`;
                 await tab.goto(route);
                 const panel = tab.getByTestId('progress-panel');
@@ -1415,19 +1406,13 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                 // A Playwright message can carry the route's session id: only the error class is recorded.
                 const name = error instanceof Error && /^[A-Za-z]{1,40}Error$/.test(error.name) ? error.name : 'Error';
                 receipt.row(REPEAT_METRIC_ROW, 'HOLD', `the repeat-metric observation failed (${name})`);
-            } finally {
-                // A tab that left the panel's route is closed here; one still on it is read, then closed, by the numeric step.
-                if (progressTab && (progressTab.isClosed() || new URL(progressTab.url()).pathname !== `/progress/${persistedId}`)) {
-                    progressPanelTab = null;
-                    await progressTab.close().catch(() => undefined);
-                }
             }
         });
 
         // ── same-target-numeric (catalog AHT-02 / AHT-03): the harness's own numeric check on this journey's two saved takes ──
         // Reuses tools/cloud-test/harness/draft-adapters/progress-numeric.cjs (no copy), as #1812's AHT-01 does. It reads the
         // persisted recommendation, the attempt bound to THIS repeat (the id the step above captured) and both evaluations, then the
-        // panel the step above opened. It never navigates; with no panel open it reads the session page and returns NOT RUN (HOLD).
+        // panel the step above opened in this page. It never navigates; off the panel's route it returns NOT RUN (HOLD).
         // G03 ACTIVE check (PO Option A, 2026-11-22): tests/live/helpers/rwtNumericActive.ts, parity-pinned to the sealed harness
         // check. The served release's four consumer files must equal one complete sealed set (git bytes, no trusted SHA), both saved
         // sessions must be this owner's focus_points sessions, and the attempt must be the one bound above; otherwise NOT RUN (HOLD).
@@ -1441,7 +1426,7 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                         PROGRESS_FORMULA_VERSION: string;
                     };
                     repeatEligibility = await readRepeatEligibility(admin as never, { sessionId: repeatSessionId, userId: owner.uid, formulaVersion: pure.PROGRESS_FORMULA_VERSION });
-                    const panelPage = progressPanelTab ?? page;
+                    const panelPage = page; // #2055: the journey's one page; observeActive requires the panel's own route
                     const served = await panelPage.evaluate(() => (window as unknown as { __APP_RELEASE__?: string }).__APP_RELEASE__ ?? null).catch(() => null);
                     result = await observeActive({
                         page: panelPage, db: admin, sourceSessionId: persistedId, repeatSessionId,
@@ -1451,9 +1436,6 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                 }
             } catch (e) {
                 result = (e as { code?: string })?.code === 'NOT_RUN' ? { result: 'NOT RUN', facts: { reason: 'numeric-source-not-run' } } : null;
-            } finally {
-                await progressPanelTab?.close().catch(() => undefined);
-                progressPanelTab = null;
             }
             numericComparisonRow(receipt, result, repeatEligibility, saveTakeMs);
         });
