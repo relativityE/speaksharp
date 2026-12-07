@@ -53,6 +53,8 @@ export function AccountAppInstance({ children }: { children: ReactNode }) {
                 }
                 return { data, error };
             }, instanceId, update, () => {
+                // Test-injected clients own their transport; never send a raw request around it.
+                if (window.supabase) return false;
                 const token = admitted?.access_token;
                 const base = import.meta.env.VITE_SUPABASE_URL;
                 const apiKey = import.meta.env.VITE_SUPABASE_ANON_KEY;

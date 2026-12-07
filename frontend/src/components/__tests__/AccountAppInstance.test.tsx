@@ -59,6 +59,36 @@ describe('account-wide app admission', () => {
         }
     });
 
+    it('keeps an injected client’s pagehide on its own RPC transport', async () => {
+        const session = { access_token: 'test-access-token', user: { id: 'test-user' } };
+        const rpc = vi.fn().mockResolvedValue({ data: true, error: null });
+        const client = {
+            rpc,
+            auth: {
+                getSession: vi.fn().mockResolvedValue({ data: { session }, error: null }),
+                onAuthStateChange: vi.fn().mockReturnValue({ data: { subscription: { unsubscribe: vi.fn() } } }),
+            },
+        } as unknown as ReturnType<typeof getSupabaseClient>;
+        const send = vi.fn<typeof fetch>().mockResolvedValue(new Response('true'));
+        vi.stubGlobal('fetch', send);
+        vi.stubEnv('VITE_SUPABASE_URL', 'https://project.test');
+        vi.stubEnv('VITE_SUPABASE_ANON_KEY', 'test-anon-key');
+        window.supabase = client;
+        vi.mocked(getSupabaseClient).mockReturnValue(client);
+        try {
+            render(<AccountAppInstance><button type="button">Start recording</button></AccountAppInstance>);
+            await screen.findByText('Start recording');
+            window.dispatchEvent(new Event('pagehide'));
+            await waitFor(() => expect(rpc).toHaveBeenCalledWith('close_app_instance', expect.any(Object)));
+            expect(send).not.toHaveBeenCalled();
+        } finally {
+            cleanup();
+            delete window.supabase;
+            vi.unstubAllGlobals();
+            vi.unstubAllEnvs();
+        }
+    });
+
     it('blocks product controls until the server admits this browser, including a restored login', async () => {
         const rpc = vi.fn().mockResolvedValueOnce({ data: false, error: null }).mockResolvedValue({ data: true, error: null });
         stubClient(rpc);

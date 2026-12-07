@@ -476,13 +476,6 @@ export function AuthProvider({ children, initialSession = null }: AuthProviderPr
         .setHeader('Authorization', `Bearer ${token}`);
       return { data, error };
     }) : Promise.resolve();
-    // Start revocation before a caller can reload after seeing storage cleared. App release
-    // and local revocation both target the captured login and neither waits for the other's network.
-    const revoke = token ? supabase.auth.admin.signOut(token, 'local').then(({ error }) => {
-      if (error) logger.error({ err: error }, '[AuthProvider] Error revoking the current login');
-    }).catch((err: unknown) => {
-      logger.error({ err }, '[AuthProvider] Error revoking the current login');
-    }) : Promise.resolve();
     setCurrentLogin(null, null);
     sessionStateRef.current = null;
     setSessionState(null);
@@ -497,9 +490,20 @@ export function AuthProvider({ children, initialSession = null }: AuthProviderPr
     if (recovery) saveSessionRecoveryDraft(recovery);
     try { window.sessionStorage.clear(); } catch { /* storage may be unavailable */ }
 
+    // Crucially, SDK availability or failure must not prevent synchronous local cleanup.
+    // On the real client, start revoking the captured login in this same turn so navigation
+    // cannot strand a deferred request. Lightweight injected clients may lack the admin API.
+    const admin = supabase.auth.admin;
+    const canRevokeCaptured = Boolean(token && typeof admin?.signOut === 'function');
+    const revoke = async () => {
+      if (token && canRevokeCaptured) {
+        const { error } = await admin.signOut(token, 'local');
+        if (error) logger.error({ err: error }, '[AuthProvider] Error revoking the current login');
+      }
+    };
     try {
-      await Promise.all([release, revoke]);
-      if (!token || !pendingAuthKey) {
+      await Promise.all([release, revoke()]);
+      if (!canRevokeCaptured || !pendingAuthKey) {
         const { error } = await supabase.auth.signOut({ scope: 'local' });
         if (error) logger.error({ err: error }, '[AuthProvider] Error during signOut');
       }

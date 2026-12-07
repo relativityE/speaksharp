@@ -246,9 +246,9 @@ describe('AuthProvider', () => {
         const removed = (access_token: string) => new StorageEvent('storage', {
             key, storageArea: window.localStorage, oldValue: JSON.stringify({ user, access_token }), newValue: null,
         });
-        act(() => window.dispatchEvent(removed('different-login-access-token')));
+        await act(async () => { window.dispatchEvent(removed('different-login-access-token')); });
         expect(screen.getByText('Sign Out')).toBeInTheDocument();
-        act(() => window.dispatchEvent(removed(token)));
+        await act(async () => { window.dispatchEvent(removed(token)); });
         expect(screen.getByText('Unauthenticated')).toBeInTheDocument();
         expect(mockSupabase.auth.admin.signOut).not.toHaveBeenCalled();
     });
