@@ -1,4 +1,5 @@
 import { closeActiveAppInstance } from '@/services/appInstance';
+import { stopPathState, waitForStopPathToSettle } from '@/services/signOutTakeSettlement';
 import { speechRuntimeController } from '@/services/SpeechRuntimeController';
 import { getRecoverableDraftForUser, saveSessionRecoveryDraft } from '@/services/sessionRecoveryDraft';
 import React, { useState, useEffect, useRef, ReactNode, useMemo, useCallback, useContext, createContext } from 'react';
@@ -441,6 +442,12 @@ export function AuthProvider({ children, initialSession = null }: AuthProviderPr
   const signOut = useCallback(async () => {
     if (signOutPendingRef.current) return;
     signOutPendingRef.current = true;
+    // J1.e: a take that is ending finishes through its own Stop path first (bounded), so the app slot's close below is
+    // not refused by that take's still-live lease. Nothing is released or saved here; with no take ending, no wait.
+    if (stopPathState() === 'settling') {
+      const settled = await waitForStopPathToSettle();
+      if (settled !== 'settled') logger.warn({ settled }, '[AuthProvider] Signing out before the ending take was confirmed settled');
+    }
     // Set BEFORE anything is cleared: every render in the sign-out window must already know where a
     // protected route should send the now-anonymous user.
     setSignedOutByUser(true);
