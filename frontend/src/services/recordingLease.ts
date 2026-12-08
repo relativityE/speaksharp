@@ -231,12 +231,36 @@ function withinDeadline<T>(call: Promise<T>): Promise<T | typeof TIMED_OUT> {
     return Promise.race([call, deadline]).finally(() => clearTimeout(timer));
 }
 
+/** The server expires an unreleased lease 15 s after its last heartbeat. */
+const SERVER_LEASE_EXPIRY_MS = 15_000;
+let releasesInFlight = 0;
+let lastReleaseUnansweredAt: number | null = null;
+
 async function releaseLease(rpc: LeaseRpc, leaseId: string): Promise<void> {
+    releasesInFlight += 1;
+    let answered = false;
     try {
-        await withinDeadline(rpc('release_recording_lease', { p_lease_id: leaseId }));
+        const answer = await withinDeadline(rpc('release_recording_lease', { p_lease_id: leaseId }));
+        answered = answer !== TIMED_OUT && !answer.error
+            && (answer.data as { reason?: unknown } | null)?.reason !== 'unauthenticated';
     } catch {
         // The server expires an unreleased lease after 15 s without heartbeats; nothing else to do here.
+    } finally {
+        releasesInFlight -= 1;
+        lastReleaseUnansweredAt = answered ? null : Date.now();
     }
+}
+
+/**
+ * J1.e sign-out: where this device's take lease stands, read-only. `held` while a take holds it, `releasing` while the
+ * Stop path's release is in flight, `unconfirmed` when the last release got no server answer and the lease may still be
+ * live (until the server's 15 s expiry), `released` otherwise. Sign-out never releases on this answer; it only waits.
+ */
+export function takeLeaseReleaseState(): 'held' | 'releasing' | 'unconfirmed' | 'released' {
+    if (heldLeaseId !== null) return 'held';
+    if (releasesInFlight > 0) return 'releasing';
+    if (lastReleaseUnansweredAt !== null && Date.now() - lastReleaseUnansweredAt < SERVER_LEASE_EXPIRY_MS) return 'unconfirmed';
+    return 'released';
 }
 
 type AbandonOutcome = 'abandoned' | 'refused' | 'unreached';
@@ -477,6 +501,8 @@ export function __resetTakeLeaseForTests(): void {
     stopHeartbeat();
     heldLeaseId = null;
     revoked = false;
+    releasesInFlight = 0;
+    lastReleaseUnansweredAt = null;
     unreachedAbandons.clear();
     leaseOwners.clear();
     retrying = null;
