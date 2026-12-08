@@ -208,6 +208,8 @@ describe('J5.c closed-tab checkpoint exact-apply catalog gate', () => {
         try {
             const bin = join(dir, 'bin'); const answers = join(dir, 'answers');
             execFileSync('mkdir', ['-p', bin, answers]);
+            // The evidence runner puts TMPDIR inside an ESM checkout; this fixture is CommonJS.
+            writeFileSync(join(dir, 'package.json'), JSON.stringify({ type: 'commonjs' }));
             writeFileSync(join(bin, 'psql'), `#!/usr/bin/env node
 const { createHash } = require('node:crypto'); const { readFileSync } = require('node:fs');
 const options = process.env.PGOPTIONS || '';
