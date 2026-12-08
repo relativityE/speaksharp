@@ -52,12 +52,26 @@ export async function authorizeProductionRelease(input, readGithub) {
 
 // The read-only exact-main CI qualification behind authorizeProductionRelease, shared with the release record.
 // It authorizes nothing by itself: every caller owns its own intent check. A malformed SHA holds before any read.
-export async function qualifyExactMain(expectedSha, readGithub) {
-    if (!SHA.test(expectedSha ?? '')) return { allowed: false, state: 'HOLD' };
+// `observe` (optional) receives what was read, for the release record: {reason} on every HOLD, the exact CI run, and
+// each required job's conclusion. It never changes the verdict; the release gate calls this without it.
+const JOB_CONCLUSIONS = new Set(['success', 'failure', 'cancelled', 'skipped', 'timed_out', 'neutral',
+    'action_required', 'stale', 'startup_failure']);
+function requiredJobResults(jobs) {
+    return REQUIRED_RELEASE_JOBS.map((name) => {
+        const matches = jobs.filter((job) => job.name === name);
+        if (matches.length !== 1) return { name, conclusion: matches.length ? 'duplicate' : 'missing' };
+        if (matches[0].status !== 'completed') return { name, conclusion: 'not_completed' };
+        return { name, conclusion: JOB_CONCLUSIONS.has(matches[0].conclusion) ? matches[0].conclusion : 'other' };
+    });
+}
+
+export async function qualifyExactMain(expectedSha, readGithub, observe = () => {}) {
+    const hold = (reason) => { observe({ reason }); return { allowed: false, state: 'HOLD' }; };
+    if (!SHA.test(expectedSha ?? '')) return hold('sha_invalid');
     try {
         const prefix = `/repos/${REPOSITORY}`;
         const main = await readGithub(`${prefix}/git/ref/heads/main`);
-        if (main.object?.sha !== expectedSha) return { allowed: false, state: 'HOLD' };
+        if (main.object?.sha !== expectedSha) return hold('main_not_at_sha');
         const runs = await readGithub(`${prefix}/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=${expectedSha}&per_page=100`);
         if (!Array.isArray(runs.workflow_runs)) throw new Error('missing runs');
         // Never choose an older success over a newer failure, pending run or rerun.
@@ -67,8 +81,9 @@ export async function qualifyExactMain(expectedSha, readGithub) {
         const run = candidates[0];
         if (!Number.isSafeInteger(run?.id) || !Number.isSafeInteger(run?.run_attempt)
             || run.run_attempt < 1 || run.status !== 'completed' || run.conclusion !== 'success') {
-            return { allowed: false, state: 'HOLD' };
+            return hold('ci_run_not_green');
         }
+        observe({ ci: { runId: run.id, attempt: run.run_attempt } });
         const jobs = [];
         for (let page = 1; page <= 10; page++) {
             const result = await readGithub(`${prefix}/actions/runs/${run.id}/attempts/${run.run_attempt}/jobs?per_page=100&page=${page}`);
@@ -80,15 +95,16 @@ export async function qualifyExactMain(expectedSha, readGithub) {
         const passed = (name) => jobs.filter((job) => job.name === name).length === 1
             && jobs.find((job) => job.name === name).status === 'completed'
             && jobs.find((job) => job.name === name).conclusion === 'success';
+        observe({ requiredJobs: requiredJobResults(jobs) });
         if (!REQUIRED_RELEASE_JOBS.every(passed)) {
-            return { allowed: false, state: 'HOLD' };
+            return hold('required_job_not_passed');
         }
         // Recheck after qualification reads; callers also recheck immediately before mutation.
         const latest = await readGithub(`${prefix}/git/ref/heads/main`);
-        if (latest.object?.sha !== expectedSha) return { allowed: false, state: 'HOLD' };
+        if (latest.object?.sha !== expectedSha) return hold('main_moved_during_read');
         return { allowed: true, state: 'QUALIFIED', releaseSha: expectedSha, ciRunId: run.id, ciAttempt: run.run_attempt };
     } catch {
-        return { allowed: false, state: 'HOLD' };
+        return hold('ci_unreadable');
     }
 }
 
