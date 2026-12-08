@@ -13,7 +13,10 @@ export const useInterruptedTakes = (recover = true): InterruptedTake[] => {
     const { user } = useAuthProvider();
     const queryClient = useQueryClient();
     useClosedTabSettlement(recover ? user?.id ?? null : null, (owner) => {
-        void queryClient.invalidateQueries({ queryKey: ['interruptedTakes', owner], exact: true });
+        const scope = { queryKey: ['interruptedTakes', owner], exact: true };
+        // An invalidation alone can reuse an unfinished initial fetch. That read may have
+        // snapshotted the list before settlement, so discard it before fetching again.
+        void queryClient.cancelQueries(scope).then(() => queryClient.invalidateQueries(scope));
     });
     const { data = NONE } = useQuery({
         queryKey: ['interruptedTakes', user?.id],

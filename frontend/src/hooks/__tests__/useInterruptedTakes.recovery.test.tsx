@@ -48,6 +48,23 @@ describe('J5.c direct entry to History', () => {
         expect(get).toHaveBeenCalledTimes(2);
     });
 
+    it('restarts an in-flight first list read after settlement and ignores its stale empty response', async () => {
+        let finishRead!: (rows: InterruptedTake[]) => void;
+        let finishSettle!: (value: ClosedTabSettlement) => void;
+        get.mockReturnValueOnce(new Promise((resolve) => { finishRead = resolve; })).mockResolvedValueOnce([take]);
+        settle.mockReturnValueOnce(new Promise((resolve) => { finishSettle = resolve; }));
+        const { result } = openHistory();
+        await waitFor(() => expect(get).toHaveBeenCalledExactlyOnceWith('owner-A'));
+
+        await act(async () => finishSettle({ ...empty, saved: [{ session_id: 'take-left', duration_seconds: 17 }] }));
+        await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+        expect(get).toHaveBeenNthCalledWith(2, 'owner-A');
+
+        await act(async () => finishRead([]));
+        await waitFor(() => expect(result.current).toEqual([take]));
+        expect(get).toHaveBeenCalledTimes(2);
+    });
+
     it('leaves active and Retry Save takes alone, retries at a live lease deadline, and stops on unmount', async () => {
         vi.useFakeTimers({ shouldAdvanceTime: true });
         const takeDraft = {
