@@ -1,7 +1,10 @@
 #!/usr/bin/env node
 import { writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { evaluateReviewQualification, formatReviewQualification, documentationEvidenceAdmission } from './review-qualification.mjs';
+import { evaluateReviewQualification, formatReviewQualification, documentationEvidenceAdmission, candidateRecordPaths } from './review-qualification.mjs';
+import { createHash } from 'node:crypto';
+import { downloadRecord, provenanceProblems } from './save-release-record.mjs';
+import { validateReleaseRecordFile } from './lib/releaseRecordFile.mjs';
 import { collectCarryForward, carryForwardBound } from './review-carry-forward.mjs';
 
 const CODEX_LOGINS = new Set(['chatgpt-codex-connector', 'chatgpt-codex-connector[bot]']);
@@ -286,6 +289,7 @@ function buildExactReviewReceipt({ pullRequest, expectedHeadSha, historical = fa
     pullRequestNumber: pullRequest?.number,
     baseSha: pullRequest?.baseRefOid,
     documentationEvidence: pullRequest?.documentationEvidence,
+    candidateRecordEvidence: pullRequest?.candidateRecordEvidence,
     currentSha: head,
     // #1430 P1 — stamped so a merge decision can require a receipt produced immediately beforehand.
     // A thread reopened after this moment makes this receipt stale, which is how the reopen gap is
@@ -693,6 +697,45 @@ async function readDocumentationPostimages({ repository, number, pullRequest, to
     treeSha: tree.sha, complete: true, entries };
 }
 
+// Trust GitHub's immutable head tree, the writer and CI run attempts, and the writer's exact bytes.
+export async function verifyCandidateRecordPostimages({ repository, number, pullRequest, request, download }) {
+  const head = pullRequest.headRefOid, base = pullRequest.baseRefOid;
+  const files = pullRequest.files;
+  if (repository !== 'relativityE/speaksharp' || pullRequest.number !== number
+      || pullRequest.baseRepository?.nameWithOwner !== repository || pullRequest.headRepository?.nameWithOwner !== repository
+      || pullRequest.baseRefName !== 'main' || !/^[0-9a-f]{40}$/.test(head ?? '') || !/^[0-9a-f]{40}$/.test(base ?? '')
+      || files?.pageInfo?.hasNextPage !== false || !Array.isArray(files.nodes)) return null;
+  const paths = candidateRecordPaths(reviewScopePaths(files));
+  if (!paths.length || paths.some(path => files.nodes.find(row => row.path === path)?.changeType !== 'ADDED')) return null;
+  const endpoint = `/repos/${repository}`;
+  const commit = await request(`${endpoint}/git/commits/${head}`);
+  if (commit?.sha !== head || !/^[0-9a-f]{40}$/.test(commit?.tree?.sha ?? '')) return null;
+  const tree = await request(`${endpoint}/git/trees/${commit.tree.sha}?recursive=1`);
+  if (tree?.sha !== commit.tree.sha || tree.truncated !== false || !Array.isArray(tree.tree)) return null;
+  const attempt = ({runId, attempt}) => request(`${endpoint}/actions/runs/${runId}/attempts/${attempt}`);
+  for (const path of paths) {
+    const rows = tree.tree.filter(row => row.path === path);
+    const entry = rows[0];
+    if (rows.length !== 1 || entry.type !== 'blob' || entry.mode !== '100644'
+        || !/^[0-9a-f]{40}$/.test(entry.sha ?? '') || !Number.isSafeInteger(entry.size)
+        || entry.size < 1 || entry.size > 16_384) return null;
+    const blob = await request(`${endpoint}/git/blobs/${entry.sha}`);
+    if (blob?.sha !== entry.sha || blob.size !== entry.size || blob.encoding !== 'base64' || typeof blob.content !== 'string') return null;
+    const bytes = Buffer.from(blob.content, 'base64');
+    if (bytes.length !== entry.size || createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex') !== entry.sha) return null;
+    const text = bytes.toString('utf8');
+    const validated = validateReleaseRecordFile(text);
+    if (!validated.ok || validated.version !== 'v2' || path !== `product_release/release-records/${validated.fileName}`) return null;
+    const {record} = JSON.parse(text);
+    if (record.state !== 'CANDIDATE' || record.operation !== 'frontend') return null;
+    const [writer, ci] = await Promise.all([attempt(record.recordRun), attempt(record.ci)]);
+    if (writer?.conclusion !== 'success' || ci?.status !== 'completed' || provenanceProblems(record, writer, ci).length) return null;
+    const artifact = await download(record.recordRun.runId, record.recordRun.attempt);
+    if (typeof artifact !== 'string' || !bytes.equals(Buffer.from(artifact))) return null;
+  }
+  return { repository, number, headSha: head, baseSha: base, paths };
+}
+
 export async function readPullRequest({ repository, number, token, pageCap = ISSUE_COMMENT_PAGE_CAP, filesPageCap = CHANGED_FILE_PAGE_CAP }) {
   const [owner, name] = repository.split('/');
   const query = PULL_REQUEST_REVIEW_QUERY;
@@ -749,6 +792,16 @@ export async function readPullRequest({ repository, number, token, pageCap = ISS
   });
   pullRequest.files = await collectRenamedPaths(pullRequest.files, pullRequest.baseRefOid, pullRequest.headRefOid,
     (base, head) => githubRequest(`/repos/${repository}/compare/${base}...${head}`, token, { signal: AbortSignal.timeout(10_000) }));
+  pullRequest.candidateRecordEvidence = null;
+  if (candidateRecordPaths(reviewScopePaths(pullRequest.files)).length) {
+    try {
+      pullRequest.candidateRecordEvidence = await verifyCandidateRecordPostimages({
+        repository, number, pullRequest,
+        request: path => githubRequest(path, token, { signal: AbortSignal.timeout(10_000) }),
+        download: (id, attempt) => downloadRecord(id, attempt, token),
+      });
+    } catch { /* Missing, expired or unreadable evidence never qualifies. */ }
+  }
   // #1438 PM RETURN `5639978861` — the branch moves the Ready-trigger binding is checked against.
   pullRequest.headRefHistory = await readHeadRefHistory({ pullRequest, token });
   pullRequest.reviewCarryForward = null;

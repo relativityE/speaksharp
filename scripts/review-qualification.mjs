@@ -212,11 +212,23 @@ export function isTestIntegrityFile(file) {
  */
 export const RECEIPT_MAX_AGE_MS = 30 * 60 * 1000;
 
+const RECORD_REPOSITORY = 'relativityE/speaksharp';
+export const CANDIDATE_RECORD_PATH = /^product_release\/release-records\/[0-9a-f]{40}-candidate-run[1-9]\d*-[1-9]\d*\.json$/;
+const RECORD_CARRIER_DOCS = new Set(['product_release/RELEASE_STATUS.md', 'product_release/ROADMAP.md']);
+
+export function candidateRecordPaths(changedFiles) {
+  const records = changedFiles.filter(path => CANDIDATE_RECORD_PATH.test(path));
+  return records.length > 0 && records.length <= 8 && new Set(changedFiles).size === changedFiles.length
+    && changedFiles.some(path => RECORD_CARRIER_DOCS.has(path))
+    && changedFiles.every(path => RECORD_CARRIER_DOCS.has(path) || CANDIDATE_RECORD_PATH.test(path)) ? records : [];
+}
+
 export function evaluateReviewQualification({
   repository,
   pullRequestNumber,
   baseSha,
   documentationEvidence,
+  candidateRecordEvidence,
   currentSha,
   reviewedSha,
   reviewStatus,
@@ -244,6 +256,14 @@ export function evaluateReviewQualification({
   const substantiveFiles = files.filter(isSubstantiveImplementationFile);
   const documentationFiles = files.filter(isCanonicalProductReleaseDocument);
   const canonicalDocumentationOnly = files.length > 0 && documentationFiles.length === files.length;
+  const records = candidateRecordPaths(files);
+  const verifiedCandidateDocs = repository === RECORD_REPOSITORY && FULL_SHA.test(normalizedCurrent)
+    && FULL_SHA.test(baseSha ?? '') && records.length > 0
+    && candidateRecordEvidence?.repository === repository
+    && candidateRecordEvidence?.number === pullRequestNumber
+    && candidateRecordEvidence?.headSha === normalizedCurrent && candidateRecordEvidence?.baseSha === baseSha
+    && Array.isArray(candidateRecordEvidence?.paths) && candidateRecordEvidence.paths.length === records.length
+    && records.every(path => candidateRecordEvidence.paths.includes(path));
   const testIntegrityOnly = files.length > 0 && files.every(isTestIntegrityFile);
   // #1796: a canonical product-release document together with ITS bound guard test is still a documentation claim.
   // Every file is a canonical document or a guard test bound to a canonical document in the same PR, with at least one
@@ -260,7 +280,7 @@ export function evaluateReviewQualification({
     ? pinnedDocumentation ? 'pinned_product_release_documentation_evidence' : null
     : substantiveFiles.length > 0
     ? 'implementation'
-    : canonicalDocumentationOnly ? 'canonical_product_release_documentation'
+    : canonicalDocumentationOnly || verifiedCandidateDocs ? 'canonical_product_release_documentation'
       : canonicalDocumentationWithTests ? 'canonical_product_release_documentation_with_tests'
       : testIntegrityOnly ? 'test_integrity'
         : humanTestEvidenceOnly ? 'human_test_evidence_documentation' : null;
