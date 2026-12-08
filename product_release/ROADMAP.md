@@ -1,7 +1,7 @@
 **Status:** Authoritative for the bounded current work routing below; wider canonical reconciliation remains open under #1318.
 **Owner:** Product Owner (relativityE)
 **Last Reviewed:** 2026-10-28 — bounded source/component currency correction; independent review and qualification remain required.
-**Last Verified:** 2026-12-07. Audited source baseline `f6742fcb`; last verified served frontend `427e7235` ([47841453588](https://github.com/relativityE/speaksharp/actions/runs/47841453588)); last verified Edge `d6b4efe8` ([47386901157](https://github.com/relativityE/speaksharp/actions/runs/47386901157)). Production one-instance enforcement is ON. Schema includes `20261205030000` ([47877627625](https://github.com/relativityE/speaksharp/actions/runs/47877627625)) and `20261205160000` ([47884599963](https://github.com/relativityE/speaksharp/actions/runs/47884599963)); `20261207140000` is not applied. [#2069](https://github.com/relativityE/speaksharp/pull/2069) is merged but not deployed. Automatic coaching fallback remains unproven. No MVP GO.
+**Last Verified:** 2026-12-08 for the release references only. The audited source-routing baseline is `6fa5ae2f`. For the verified served frontend, Edge, migrations and GO/HOLD, see [RELEASE_STATUS.md](./RELEASE_STATUS.md).
 **Applies To:** RWT/Alpha, MVP/Beta sequencing and explicitly deferred SpeakSharp work.
 **Class:** Open gap / risk.
 **Authority:** The source for Now / Next / Later / Declined work and implementation order.
@@ -30,13 +30,13 @@ restate them.
    checks are deferred post-MVP in [#2040](https://github.com/relativityE/speaksharp/issues/2040); deletion completion
    stays disabled and unbound. No activation or launch.
 4. **Sam, directive #4: capacity.** Verify Gemini limits and usage or document the exact evidence gap. Claude is synthetic-test only.
-5. **Jack, directive #5: canonical ledger.** Delivered in RELEASE_STATUS; now 24/24 after J3.b's bounded hosted journey credit (3 December); keep existing exceptions until evidence changes a row.
+5. **Canonical journey ledger.** Use one verdict per J1–J9 on the selected deployed release. Earlier leg-based results are historical, not current pass credit.
 6. **Sam, directive #6: rollback and GO record.** Verify immutable targets and operator handoff. Owner GO stays unsigned.
 
 ## Receiving and acceptance ownership
 
 The [5 November source reconciliation](./RELEASE_STATUS.md#5-november-2026-source-reconciliation-and-r10-hold)
-is the dated source-currency receipt for the earlier baseline `8f9f9451` (current source baseline `f6742fcb`; scope and history are in RELEASE_STATUS). It preserves the open
+is the dated source-currency receipt for the earlier baseline `8f9f9451` (current source baseline `6fa5ae2f`; scope and history are in RELEASE_STATUS). It preserves the open
 acceptance obligations below. Historical queue assignments do not restart writers;
 current file handoffs remain in the owning issue/PR thread.
 
@@ -77,10 +77,11 @@ dated source/release receipt and does not independently verify GitHub or Product
 Routing here grants no deployment, activation or acceptance authority.
 
 <!-- CURRENCY-BLOCK
-# 2026-12-07: audited source f6742fcb; last verified frontend 427e7235 (47841453588), enforcement ON; last verified Edge d6b4efe8 (47386901157); schema includes 20261205030000 and 20261205160000.
+# 2026-12-08: audited source 6fa5ae2f; last verified frontend 53d9000f (47918750382), served identity only; one-instance enforcement is not verified by this receipt; last verified Edge d6b4efe8 (47386901157); schema includes 20261205030000, 20261205160000 and 20261207140000 (47901140554).
 # Fallback enabled in configuration 4 December (v231, same Edge source); automatic fallback not yet proven; no release-bound J1-J9 acceptance. Historical 24/24 credit is unchanged.
-baseline: f6742fcb9533e50b1a6395c0d0cd4479473c3fe8
-deployed-release: 427e7235cbf640e261c52c19ff85f2e43f6d0cb6
+baseline: 6fa5ae2f066189b7db91fa387dee2a6b80544524
+deployed-release: 53d9000ff0d189966346d7eaa105d6cd3ac2cada
+# verified-on dates the verified served identity, not the current source audit.
 verified-on: 2026-12-07
 release-blocker: production-journey-recovery
 retention-campaign: off-critical-path
