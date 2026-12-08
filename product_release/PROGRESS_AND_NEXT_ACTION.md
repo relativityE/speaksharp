@@ -2,7 +2,7 @@
 **Owner:** Product Owner (relativityE)
 
 **Last Reviewed:** 2026-09-15
-**Last Verified:** 2026-09-15 — historical review date; closed implementation/consolidation provenance and retained acceptance are distinguished below.
+**Last Verified:** 2026-12-07 (partial) — §4's exclusion behaviour for zero-filler takes checked against `record_progress_evaluation` in migration `20261025021046` on main `8deef902`. Otherwise this is the 2026-09-15 historical review: closed implementation/consolidation provenance and retained acceptance are distinguished below.
 **Applies To:** Every surface that tells a user how their practice is changing over time and what to practise next — Progress, Session review, and history.
 **Class:** Product requirement / decision.
 **Authority:** The source for what Progress means, which sessions may influence it, how direction is derived and worded, the two-suggestion Session review, selection of one next practice action, and what must never be claimed.
@@ -14,7 +14,7 @@
 
 <!-- pm-currentization:2026-09-15 -->
 > [!CAUTION]
-> **Implementation provenance is separate from release qualification.** Each eligible saved session still requires exactly one **What went well** and one **What to improve** suggestion. Closed #1473 retains automatic-generation/failure/retry consolidation provenance; closed #1471/#1476 retain durable single-tab/cross-tab progress implementation provenance. Remaining deployed acceptance is retained by #1258/#1593, presentation by #1474, and existing copy/comparison acceptance by #1254. #1472 owns the persisted filler evidence state `complete | unobservable | no_speech`; an empty object or zero without affirmative completeness contributes nothing and must never become a flattering zero, clean-delivery claim, or perfect clarity. New consequential residual defects route to #1491 rather than reopening completed assignments by an old pin.
+> **Implementation provenance is separate from release qualification.** Each eligible saved session still requires exactly one **What went well** and one **What to improve** suggestion. Closed #1473 retains automatic-generation/failure/retry consolidation provenance; closed #1471/#1476 retain durable single-tab/cross-tab progress implementation provenance. Remaining deployed acceptance is retained by #1258/#1593, presentation by #1474, and existing copy/comparison acceptance by #1254. The persisted filler evidence state `complete | unobservable | no_speech` is not yet shipped, and its remaining persistence work is not assigned (lineage in §4); an empty object or zero without affirmative completeness contributes nothing and must never become a flattering zero, clean-delivery claim, or perfect clarity. New consequential residual defects route to #1491 rather than reopening completed assignments by an old pin.
 <!-- /pm-currentization:2026-09-15 -->
 
 # SpeakSharp Progress and Next Action (v1)
@@ -100,6 +100,17 @@ Two Session-review suggestions total:
 The 3-word `MIN_RELIABLE_SCORING_WORDS` rule (`sessionAnalysis.ts`) decides whether a metric is *computable*; it is **not** eligibility. `MIN_SESSION_DURATION_SECONDS` is a **persistence** floor, not eligibility. Conflating them is what would let a four-second accidental take move a trend.
 
 Every excluded session records a deterministic exclusion reason (`too_short`, `too_few_words`, `no_clarity_evidence`, `no_transcript`, `engine_not_comparable`, `unverified_attribution`); an unknowable reason is recorded as `unknown`, never guessed.
+
+**Current server behaviour: a zero-filler take is not yet a measured zero (verified 7 December 2026).** The server's
+`record_progress_evaluation` (migration `20261025021046`) counts filler evidence only when the validated filler total is
+**positive**. A total of 0 is treated as unobservable, because no affirmative completeness state is persisted that could
+show the zero was genuine. So a take with no fillers is excluded with `no_clarity_evidence`. It does not move Progress, and
+it gets no linked **Practice this next** target: the review shows the honest evidence state instead. The "genuine measured
+zero is valid" rule above, and §5's zero-baseline rule, apply only once an affirmative filler-completeness state
+(`complete | unobservable | no_speech`) is persisted and read by the server. Lineage: #1472 was closed as a transfer, not
+a fix, into the register retained on #1548. #1548 later merged, but its approved release was frontend-only and did not
+ship database persistence. The remaining persistence work is not assigned. This note records current behaviour; it does
+not change the requirement.
 
 **Comparable cohort** = exact `engine` × exact `engine_version` × exact `model_name` × formula version. `model_name` is included because `engine_version` is **not proven** to uniquely and durably identify the producing model for every engine — `sessions` stores the two independently (`engine_version`, `model_name`), so version alone could silently mix two models. A user who changes engine, version or model **starts a new cohort**; no cross-cohort difference is ever computed or displayed, and the interface says the comparison restarted rather than showing a false jump.
 

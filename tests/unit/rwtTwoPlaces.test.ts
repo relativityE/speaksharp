@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import type { Page } from '@playwright/test';
-import { BLOCKED_COPY, type TabState } from '../live/helpers/rwtAbandonTakeover';
+import { BLOCKED_COPY, LEASE_BUSY_COPY, type TabState } from '../live/helpers/rwtAbandonTakeover';
 import {
     DISPLACED_FENCE_COLUMNS, type FenceRowRead, LOCAL_TAB_LOCK_COPY, LOCAL_TAB_LOCK_WORDINGS, displacedFenceVerdict, sameBrowserRefusedVerdict,
 } from '../live/helpers/rwtTwoPlaces';
@@ -50,7 +50,7 @@ describe('same-browser-refused — only this browser\'s own tab lock refuses', (
     });
     it('the local copy matches both product wordings whole, and never the lease copy or a longer line', () => {
         for (const w of LOCAL_TAB_LOCK_WORDINGS) expect(LOCAL_TAB_LOCK_COPY.test(w)).toBe(true);
-        const lease = 'A recording is active on another device. Stop it there, or press Start again to take over here — that stops the recording there, and what it recorded so far is saved.';
+        const lease = LEASE_BUSY_COPY;
         expect(BLOCKED_COPY.test(lease)).toBe(true);
         expect(LOCAL_TAB_LOCK_COPY.test(lease)).toBe(false);
         expect(LOCAL_TAB_LOCK_COPY.test(`${lease} Active session in another tab.`)).toBe(false);
@@ -150,8 +150,11 @@ describe('the AHT-11 spec wiring', () => {
         expect(reader.match(/state: 'observed'/g)).toHaveLength(1);
         expect(reader.match(/state: 'unreadable'/g)?.length).toBeGreaterThanOrEqual(5);
     });
-    it('the AHT-09/10 return Start still uses the lease-or-local locator (unchanged)', () => {
-        expect(spec).toContain('refusalCopyShown = await refusalShown(returned);');
+    it('the AHT-09/10 return Start still reads the lease-or-local refusal (J5.c: now classified, and never a pass by itself)', () => {
+        expect(spec).toContain('refusal = await startRefusalCopy(returned);');
+        const classify = spec.slice(spec.indexOf('async function startRefusalCopy('), spec.indexOf('async function readReturnEntry('));
+        expect(classify).toContain('page.getByText(BLOCKED_COPY)');
+        expect(classify).toContain('page.getByText(SAME_BROWSER_TAB_COPY)');
     });
 });
 
@@ -212,7 +215,9 @@ describe('J5.b/c and J6: the run\'s own account opts in before any Start (#1835;
         expect(claimed).toBeGreaterThan(0);
         expect(claimed).toBeLessThan(open);
         expect(open).toBeLessThan(take);
-        expect(abandon).toContain('await openOpenMic(returned);');
+        // J5.c: the reopened tab's entry is observed before Open Mic; it is the same owner, so its visit settles nothing.
+        expect(abandon).toContain('entry = await enterAfterClose(returned, leftAt);');
+        expect(abandon).toContain("await openProductsItem(returned, 'open-mic');");
         expect(abandon.match(/settleRunConsent\(/g)).toHaveLength(1);
         // The return Start and the person's second press: each reads consent back inside the press, at its click.
         expect(abandon.split(pressAtClick('returned', "'mic-start'")).length - 1).toBe(2);

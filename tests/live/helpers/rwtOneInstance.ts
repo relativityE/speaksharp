@@ -33,7 +33,9 @@ export const ONE_INSTANCE_META_KEY = 'oneInstance';
 export const STRICT_ENFORCED = 'STRICT_ENFORCED';
 /** AccountAppInstance.tsx: the admission screen and its occupied wording, whole text. */
 export const ADMISSION_TEST_ID = 'app-instance-admission';
-export const OCCUPIED_COPY = 'SpeakSharp is already open on another device. Close it there, then try again here.';
+/** J5.c (Sam, Dec 7): `APP_INSTANCE_OCCUPIED_MESSAGE` in appInstance.ts, neutral for an instance open elsewhere and a tab just closed. */
+export const OCCUPIED_COPY =
+    'SpeakSharp is open elsewhere on your account, or was just closed and hasn’t cleared yet. If it’s still open, close it there. Otherwise wait about 90 seconds, then try again here.';
 /** SingleBrowserInstance.tsx: this browser's own tab-lock refusal, whole text. It has no test id. */
 export const SAME_BROWSER_COPY = 'SpeakSharp is already open in another tab. Close that tab before continuing here.';
 /** The RPC paths the app sends (appInstance.ts); matched on the request URL's path only. */

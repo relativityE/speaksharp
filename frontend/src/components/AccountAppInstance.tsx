@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { Session } from '@supabase/supabase-js';
 import { getSupabaseClient } from '@/lib/supabaseClient';
 import { useSessionStore } from '@/stores/useSessionStore';
-import { ownAppInstance, type AppInstanceStatus } from '@/services/appInstance';
+import { APP_INSTANCE_OCCUPIED_MESSAGE, ownAppInstance, type AppInstanceStatus } from '@/services/appInstance';
 
 const ABANDONED_SIGN_IN_OPEN = 'speaksharp:abandoned-signin-open';
 const ABANDONED_SIGN_IN_TTL_MS = 10_000;
@@ -180,7 +180,7 @@ export function AccountAppInstance({ children }: { children: ReactNode }) {
     return (
         <main className="mx-auto max-w-lg px-4 py-24" aria-live="polite" data-testid="app-instance-admission">
             {status === 'checking' && <p>Checking if SpeakSharp is already open…</p>}
-            {status === 'occupied' && <p>SpeakSharp is already open on another device. Close it there, then try again here.</p>}
+            {status === 'occupied' && <p>{APP_INSTANCE_OCCUPIED_MESSAGE}</p>}
             {(status === 'unavailable' || status === 'reconnecting') && <p>SpeakSharp couldn’t confirm this is your only open instance. Check your connection and try again.</p>}
             {status !== 'checking' && <button type="button" onClick={() => {
                 if (status !== 'occupied' && refresh.current) refresh.current();
