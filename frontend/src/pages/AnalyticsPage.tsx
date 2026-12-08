@@ -5,6 +5,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { AnalyticsDashboard } from '../components/AnalyticsDashboard';
 import { LocalErrorBoundary } from '@/components/LocalErrorBoundary';
 import { useAnalytics } from '../hooks/useAnalytics';
+import { useInterruptedTakes } from '../hooks/useInterruptedTakes';
 import { getSupabaseClient } from '@/lib/supabaseClient';
 import { arePaymentsEnabled } from '@/config/appRuntimeConfig';
 import logger from '../lib/logger';
@@ -110,6 +111,7 @@ const AuthenticatedAnalyticsView: React.FC = () => {
     const { sessionId } = useParams<{ sessionId: string }>();
     const queryClient = useQueryClient();
     const { sessionHistory, allTime, firstSessionAt, loading, error } = useAnalytics();
+    const interruptedTakes = useInterruptedTakes();
     const { data: profile, isLoading: isProfileLoading, error: profileError } = useUserProfile();
     const { data: usageLimit } = useUsageLimit();
     const [upgradeLoading, setUpgradeLoading] = useState(false);
@@ -254,6 +256,7 @@ const AuthenticatedAnalyticsView: React.FC = () => {
                     error={error || null}
                     onUpgrade={() => { void handleUpgrade('analytics_empty_state'); }}
                     sessionId={sessionId}
+                    interruptedTakes={sessionId ? undefined : interruptedTakes}
                 />
             </LocalErrorBoundary>
         </div>

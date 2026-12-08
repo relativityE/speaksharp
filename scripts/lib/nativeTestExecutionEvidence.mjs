@@ -94,6 +94,11 @@ export const SQL_CONTRACTS=Object.freeze([
   // #2055: execute the exact staged SQL in a disposable PGlite schema, including compatibility and strict refusal.
   Object.freeze({consumer:'tests/unit/strictAppInstanceMigration.test.js',
     files:Object.freeze(['backend/supabase/migrations/20261203180000_strict_app_instance.sql'])}),
+  // J5.c closed-tab checkpoint: the exact-apply catalog gate executes the exact migration over the full PGlite chain, with Supabase
+  // Cron and Supabase's default function grants, and writes its witness; tests/db/closed-tab-take-checkpoint-j5c.integration.test.ts
+  // runs the same bytes on the same chain for recovery, expiry and the no-duplicate checks under enforcement OFF and ON.
+  Object.freeze({consumer:'tests/db/closedTabCheckpointPostflight.integration.test.ts',
+    files:Object.freeze(['backend/supabase/migrations/20261208010000_closed_tab_take_checkpoint_j5c.sql'])}),
 ]);
 export const sqlContract=file=>SQL_CONTRACTS.find(item=>item.files.includes(file));
 export const NATIVE_HELPERS=Object.freeze([

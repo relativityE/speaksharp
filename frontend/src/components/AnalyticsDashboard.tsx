@@ -16,6 +16,7 @@ import { ErrorDisplay } from './ErrorDisplay';
 import { generateSessionPdf } from '../lib/pdfGenerator';
 import { authEpoch, currentOwnerId } from '@/services/loginSessionLog';
 import { GoalsSection } from './analytics/GoalsSection';
+import { InterruptedTakesSection } from './analytics/InterruptedTakes';
 import { SessionComparisonDialog } from './analytics/SessionComparisonDialog';
 import { TrendsCard } from './analytics/TrendsCard';
 import type { TrendDataPoint } from './analytics/trendMetrics';
@@ -42,6 +43,7 @@ import {
 } from '@/utils/coachingNarrative';
 
 import type { PracticeSession, SessionProduct } from '@/types/session';
+import type { InterruptedTake } from '@/lib/storage';
 import type { UserProfile } from '@/types/user';
 import type { AllTimeAggregate, OverallStats } from '@/types/analytics';
 import { EmptyState } from '@/components/ui/EmptyState';
@@ -108,6 +110,8 @@ interface AnalyticsDashboardProps {
     error: Error | null;
     onUpgrade: () => void;
     sessionId?: string;
+    /** J5.c: takes recovered, as interrupted, after their tab closed mid-recording. History only, never Progress. */
+    interruptedTakes?: InterruptedTake[];
 }
 
 interface StatCardProps {
@@ -546,6 +550,8 @@ export const AnalyticsDashboardSkeleton: React.FC = () => (
 
 // --- Main Component ---
 
+const NO_INTERRUPTED_TAKES: InterruptedTake[] = [];
+
 export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
     profile,
     isProUser: effectiveIsProUser,
@@ -555,7 +561,8 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
     loading,
     error,
     onUpgrade,
-    sessionId
+    sessionId,
+    interruptedTakes = NO_INTERRUPTED_TAKES,
 }) => {
     const [selectedSessions, setSelectedSessions] = useState<string[]>([]);
     // Readability/future-proofing only (selectedSessions is capped at 2): O(1) membership lookup in
@@ -1012,6 +1019,7 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
                     </div>
                 </div>
             ) : !sessionHistory || sessionHistory.length === 0 ? (
+                <>
                 <EmptyState
                     title="Your trends start after one saved session"
                     description="Save a practice session to see pace, filler words, clarity, PDF reports, and progress history here."
@@ -1031,6 +1039,9 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
                         testId: TEST_IDS.ANALYTICS_UPGRADE_BUTTON
                     } : undefined}
                 />
+                {/* J5.c: an interrupted take is in History but is not a saved session, so trends still wait. */}
+                <InterruptedTakesSection takes={interruptedTakes} />
+                </>
             ) : (
                 <>
 
@@ -1182,6 +1193,7 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
                                     </div>
                                 )}
                             </div>
+                            <InterruptedTakesSection takes={interruptedTakes} />
                         </div>
 
                         {/* #1258 D5 (Rev 2 §5.3): goals follow Recent sessions, unchanged. */}

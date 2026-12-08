@@ -5,6 +5,25 @@ import {
     getRecoverableDraftForUser,
     type SessionRecoveryDraft,
 } from '@/services/sessionRecoveryDraft';
+import { settleClosedTabTakes } from '@/lib/storage';
+import { getMeasuringTake } from '@/utils/takeCheckpoint';
+
+/** J5.c: what the reopened page recovered for takes whose tab closed mid-recording (newest take's recovered length). */
+export interface ClosedTabTakeSaved {
+    durationSeconds: number;
+    count: number;
+}
+/**
+ * A left take whose lease is still live (`recording`) is asked about again when the server says the lease lapses
+ * (`retry_after_ms`), never on a fixed guess. This caps only a nonsensical answer; the server's own wait is at most its
+ * lease window. A take its own page may still save (`may_resume`) is never asked about again from here: that page saves
+ * it, or the server recovers it as interrupted once that page can no longer write it.
+ */
+const CLOSED_TAB_RETRY_MAX_MS = 30_000;
+/** How many times one page entry asks: the first answer plus retries while a left take's lease is still live. */
+const CLOSED_TAB_MAX_ATTEMPTS = 4;
+/** An interrupted banner never waits longer than this for any one answer (a hung request must not hide it). */
+const CLOSED_TAB_HOLD_CAP_MS = 20_000;
 
 /**
  * #1033 Part-2b (A5/A6) — the SessionPage recovery wiring, extracted so its account-isolation and
@@ -38,6 +57,10 @@ export function useUnresolvedRecovery({
 }: UseUnresolvedRecoveryArgs) {
     const [recoveryDraft, setRecoveryDraft] = React.useState<SessionRecoveryDraft | null>(null);
     const setRecoveredStatus = useSessionStore((s) => s.setSTTStatus);
+    const [closedTabSaved, setClosedTabSaved] = React.useState<ClosedTabTakeSaved | null>(null);
+    /** The owner whose closed-tab settle has answered; an interrupted banner waits for it, so it never says a take
+     *  was lost while the server is about to save it. */
+    const [settledFor, setSettledFor] = React.useState<string | null>(null);
 
     // #1306: recovery is CONTENT-FREE — there is no transcript to rehydrate into the UI. A finalized draft's
     // metrics are re-armed for a save retry by the controller (rehydrateUnresolvedRecording); an interrupted
@@ -120,11 +143,107 @@ export function useUnresolvedRecovery({
         });
     }, [authUserId]);
 
+    /**
+     * J5.c (Sam, Dec 7: "The lost original take gates J5.c"). Once per owner, at page entry (this page is admitted:
+     * AccountAppInstance renders it only then), save each of the owner's takes whose tab closed mid-recording from the
+     * take's last content-free checkpoint. The server never touches a take whose lease is still live (pending
+     * `recording`, with when it lapses: asked again then, a few times at most), a take its own page may still save
+     * (pending `may_resume`: never asked again here) or one its own device released. Offline or refused, nothing is
+     * claimed, and it is asked again once the browser is back online. The take this page is measuring and a finalized
+     * draft this device will save exactly are excluded by id. A saved take's interrupted draft is cleared, and a
+     * separate notice says it was recovered only through its last checkpoint, with no transcript (Sam, Dec 8).
+     */
+    const ownerRef = React.useRef(authUserId);
+    ownerRef.current = authUserId;
+    const settleStartedForRef = React.useRef<string | null>(null);
+    const settleRetryRef = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+    const settleHoldRef = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+    const settleOnlineRef = React.useRef<(() => void) | null>(null);
+    const dropOnlineRetry = React.useCallback(() => {
+        if (settleOnlineRef.current && typeof window !== 'undefined') window.removeEventListener('online', settleOnlineRef.current);
+        settleOnlineRef.current = null;
+    }, []);
+    React.useEffect(() => () => {
+        clearTimeout(settleRetryRef.current);
+        clearTimeout(settleHoldRef.current);
+        dropOnlineRetry();
+    }, [dropOnlineRetry]);
+    React.useEffect(() => {
+        if (!authUserId || settleStartedForRef.current === authUserId) return;
+        settleStartedForRef.current = authUserId;
+        setClosedTabSaved(null);
+        clearTimeout(settleRetryRef.current);
+        dropOnlineRetry();
+        const owner = authUserId;
+        const release = () => {
+            clearTimeout(settleHoldRef.current);
+            if (ownerRef.current === owner) setSettledFor(owner);
+        };
+        const holdFor = (ms: number) => {
+            clearTimeout(settleHoldRef.current);
+            settleHoldRef.current = setTimeout(release, ms);
+        };
+        const run = async (attempt: number) => {
+            holdFor(CLOSED_TAB_HOLD_CAP_MS);
+            const local = getRecoverableDraftForUser(owner);
+            const measuring = getMeasuringTake();
+            const except = [...new Set([
+                ...(local?.recoveryState === 'finalized_pending_save' ? [local.sessionId] : []),
+                ...(measuring ? [measuring] : []),
+            ])];
+            const result = await settleClosedTabTakes(except);
+            if (ownerRef.current !== owner) return; // the account changed while the answer was in flight
+            if (result === null) {
+                // Offline or unavailable: nothing was saved and nothing is claimed. Ask once more when the browser is
+                // back online; until then the page behaves exactly as it does today.
+                release();
+                if (attempt + 1 < CLOSED_TAB_MAX_ATTEMPTS && typeof window !== 'undefined') {
+                    dropOnlineRetry();
+                    const onOnline = () => { settleOnlineRef.current = null; if (ownerRef.current === owner) void run(attempt + 1); };
+                    settleOnlineRef.current = onOnline;
+                    window.addEventListener('online', onOnline, { once: true });
+                }
+                return;
+            }
+            if (result.saved.length) {
+                const draft = getRecoverableDraftForUser(owner);
+                if (draft?.recoveryState === 'active_interrupted'
+                    && result.saved.some((saved) => saved.session_id === draft.sessionId)) {
+                    clearSessionRecoveryDraft(draft.sessionId);
+                    setRecoveryDraft((shown) => (shown?.sessionId === draft.sessionId ? null : shown));
+                }
+                const newest = result.saved[result.saved.length - 1];
+                setClosedTabSaved((prev) => ({
+                    durationSeconds: newest.duration_seconds,
+                    count: (prev?.count ?? 0) + result.saved.length,
+                }));
+            }
+            const recording = result.pending.filter((p) => p.reason === 'recording');
+            if (recording.length && attempt + 1 < CLOSED_TAB_MAX_ATTEMPTS) {
+                const asked = Math.max(...recording.map((p) => (Number.isFinite(p.retry_after_ms) ? p.retry_after_ms : 0)));
+                const wait = Math.min(CLOSED_TAB_RETRY_MAX_MS, Math.max(250, asked));
+                clearTimeout(settleRetryRef.current);
+                settleRetryRef.current = setTimeout(() => { if (ownerRef.current === owner) void run(attempt + 1); }, wait);
+                holdFor(wait + CLOSED_TAB_HOLD_CAP_MS);
+                return;
+            }
+            release();
+        };
+        void run(0);
+    }, [authUserId, dropOnlineRetry]);
+
+    const dismissClosedTabSaved = React.useCallback(() => setClosedTabSaved(null), []);
+
     // Owner-scoped dismissal: clear the draft by its own session id and drop the in-memory projection.
     const dismissRecoveryDraft = React.useCallback((draft: SessionRecoveryDraft) => {
         clearSessionRecoveryDraft(draft.sessionId);
         setRecoveryDraft(null);
     }, []);
 
-    return { recoveryDraft, acknowledgeRecoveryDraft, dismissRecoveryDraft };
+    // An interrupted draft's "not saved" waits until this owner's closed-tab settle has answered: its take may be the
+    // one the server is saving. A finalized draft is this device's own exact save and shows at once.
+    const shownDraft = recoveryDraft?.recoveryState === 'active_interrupted' && settledFor !== authUserId
+        ? null
+        : recoveryDraft;
+    return { recoveryDraft: shownDraft, acknowledgeRecoveryDraft, dismissRecoveryDraft, closedTabSaved, dismissClosedTabSaved };
 }

@@ -19,7 +19,7 @@ try {
   }).trim().split('\n');
   if (mode === 'verify' && ['release', 'edge-release', 'account-closure-release', 'coaching-checks-release', 'focus-partial-release',
     'review-evidence-release', 'claude-provider-release', 'coaching-fallback-release', 'take-crosses-expiry-release',
-    'at-cap-lease-release', 'at-cap-first-completion-release'].includes(version)) {
+    'at-cap-lease-release', 'at-cap-first-completion-release', 'closed-tab-checkpoint-release'].includes(version)) {
     const candidate = read(`BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; ${t2ReleaseLedgerQuery()} COMMIT;`);
     if (candidate.length !== 1) throw new Error('incomplete T2 release ledger');
     const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -52,6 +52,10 @@ try {
     // #2090: the at-cap first-completion postflight proves the release ledger with 20261207140000 as its last row, directly after #2079's.
     if (version === 'at-cap-first-completion-release' && !contract.atCapFirstCompletion) {
       throw new Error('T2 at-cap first-completion migration must be installed for this verification');
+    }
+    // J5.c: the closed-tab checkpoint postflight proves the release ledger with 20261208010000 as its last row, directly after #2090's.
+    if (version === 'closed-tab-checkpoint-release' && !contract.closedTabCheckpoint) {
+      throw new Error('T2 closed-tab checkpoint migration must be installed for this verification');
     }
     // The account-closure-only route (deletion rollout step 5) is admitted ONLY on the post-129 ledger, whose snapshot
     // also proves the settlement function exact and completion OFF and unbound. Any other ledger fails closed here.
