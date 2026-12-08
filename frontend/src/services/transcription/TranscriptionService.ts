@@ -618,6 +618,12 @@ export default class TranscriptionService {
         this.fsm.transition({ type: 'ERROR_OCCURRED', error });
         this.emitError(error);
       },
+      // Private's engine owns the mic frames (the service pump skips analysis for Private), so its frames reach
+      // pause/mic-level analysis only through here. Read options at call time: the controller attaches via subscribe().
+      onAudioData: (data) => {
+        if (this.isTerminated) return;
+        this.options.onAudioData?.(data);
+      },
       onConnectionStateChange: (s) => {
         // Connection state is usually global to the strategy/service
         this.emitStatus({ type: s === 'connected' ? 'ready' : 'info', message: `Connection ${s}` });
