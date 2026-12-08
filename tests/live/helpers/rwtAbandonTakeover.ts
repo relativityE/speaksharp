@@ -8,8 +8,14 @@ export const ABANDON_VARIANTS = ['navigate-away', 'close-tab'] as const;
 export type AbandonVariant = (typeof ABANDON_VARIANTS)[number];
 export const TWO_TAB_SUITE = `${ABANDON_SUITE}-take-over`;
 
-/** The product's own refusal copy (#1476 account lease; the pre-#1476 same-browser tab lock may answer first). */
-export const BLOCKED_COPY = /A recording is active on .+\. Stop it there, or press Start again to take over here/;
+/**
+ * The product's own account-lease refusal, whole text (recordingLeasePolicy.ts `LEASE_BUSY_MESSAGE`; the same-browser tab
+ * lock may answer first). J5.c (Sam, Dec 7): neutral and truthful for a take still running elsewhere and for a closed tab
+ * whose lease is still live, so it names no place and offers no take-over.
+ */
+export const LEASE_BUSY_COPY =
+    'A recording on your account is still running elsewhere, or was just closed and is still ending. If it’s still running, stop it there. Otherwise wait about 15 seconds, then try again here.';
+export const BLOCKED_COPY = new RegExp(LEASE_BUSY_COPY.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
 /** Both wordings the product shows: the hook's longer line, and the controller's own status line. */
 export const SAME_BROWSER_TAB_COPY = /Active session in another tab\./;
 export const DISPLACED_COPY = 'This recording stopped because another device took over. What was recorded here is being saved.';
@@ -111,16 +117,87 @@ export function leavePromptVerdict(o: LeaveDialogs & { arrived: boolean }): Verd
 }
 
 /**
- * Returning: the first Start either records, or refuses with the product's truthful copy and records on the person's
- * explicit second press. A refusal without that copy, or a take-over that never records, is a FAIL.
+ * J5.c (Sam, Dec 7 13:47 and 14:02 ET) — the bounds a returning person is told to wait out, from the server's own rules.
+ * The left take's lease is live while its heartbeat is under 15 s old (acquire_recording_lease, `interval '15 seconds'`);
+ * its last heartbeat is no later than the leave, so 15 s after the leave it has lapsed. The margin covers clock skew and the
+ * RPC. The one admitted instance clears at its own deadline (rwtOneInstance.ts `SLOT_DEADLINE_MS`, `LAPSE_MARGIN_MS`).
+ */
+export const LEASE_LIVENESS_MS = 15_000;
+export const LEASE_RECOVERY_MARGIN_MS = 10_000;
+
+/**
+ * What the reopened tab's entry showed, observed BEFORE any Open Mic or app-readiness wait (Sam 13:47): the account's
+ * admission screen (occupied, or could not confirm), this browser's own tab lock, the admitted app (its Products menu), or
+ * nothing recognisable within the look's bound.
+ */
+export type ReturnEntry = 'admitted' | 'occupied' | 'unavailable' | 'same_browser_lock' | 'unknown';
+export type ReturnEntryFacts = {
+    /** The first look after the reopened tab loaded. */
+    first: ReturnEntry;
+    /** When `first` is `occupied`: whether the screen showed the product's whole wait-and-retry wording; else null. */
+    occupiedCopyExact: boolean | null;
+    /** The one recovery action taken after the bound: Try again on the admission screen, a reload, or none. */
+    recovery: 'none' | 'try_again' | 'reload';
+    /** The look after that action (the first look again when no action was needed). */
+    final: ReturnEntry;
+    /** Milliseconds from the leave to each look; evidence only. */
+    firstAtMs: number; finalAtMs: number;
+};
+/** Which refusal the first return Start showed when it did not record. */
+export type StartRefusalCopy = 'lease' | 'same_browser_tab' | 'none';
+
+/**
+ * Returning (J5.c, Sam 14:02 ET): a truthful refusal is diagnostic, never a pass by itself. PASS needs an actual recording
+ * within the bound: the first press records, or it is refused with the product's truthful copy and the ONE press made after
+ * the left take's lease window records. No take-over, no immediate re-press, no extra press. For a closed tab the entry is
+ * judged first: the occupied wording must be the product's own, this browser's tab lock must not claim the closed tab is
+ * open, and the tab must be admitted once the closed tab's slot has cleared. The recording itself is saved and fenced on
+ * `next take saves only itself`; the left take's own fate is reported apart (`closedTabTakeVerdict`, navigate away's
+ * `leftTakeSavedVerdict`).
  */
 export function returnStartVerdict(o: {
-    firstPressRecorded: boolean; refusalCopyShown: boolean; secondPressRecorded: boolean | null;
+    entry: ReturnEntryFacts | null;
+    firstPressRecorded: boolean; refusal: StartRefusalCopy; boundedPressRecorded: boolean | null;
 }): Verdict {
-    if (o.firstPressRecorded) return { status: 'PASS', detail: 'Start recorded on the first press after returning' };
-    if (!o.refusalCopyShown) return { status: 'FAIL', detail: 'Start did not record and gave no truthful reason' };
-    if (o.secondPressRecorded !== true) return { status: 'FAIL', detail: 'Start was refused truthfully, but the explicit second press did not record' };
-    return { status: 'PASS', detail: 'Start was refused with the truthful reason, and the explicit second press recorded' };
+    const e = o.entry;
+    if (e) {
+        if (e.first === 'occupied' && e.occupiedCopyExact !== true) {
+            return { status: 'FAIL', detail: 'the reopened tab was refused without the product\'s truthful wait-and-retry wording' };
+        }
+        if (e.first === 'same_browser_lock' || e.final === 'same_browser_lock') {
+            return { status: 'FAIL', detail: 'this browser\'s tab lock said SpeakSharp was open in another tab after that tab was closed' };
+        }
+        if (e.final !== 'admitted') {
+            return { status: 'FAIL', detail: `the reopened tab was not admitted after waiting out the closed tab's slot (first ${e.first}, then ${e.final})` };
+        }
+    }
+    const entered = e && e.first !== 'admitted' ? ' after the reopened tab was admitted once the closed tab\'s slot cleared' : '';
+    if (o.firstPressRecorded) return { status: 'PASS', detail: `Start recorded on the first press after returning${entered}` };
+    if (o.refusal === 'none') return { status: 'FAIL', detail: 'Start did not record and gave no truthful reason' };
+    if (o.boundedPressRecorded !== true) {
+        return { status: 'FAIL', detail: 'Start was refused truthfully, but the one press after the left take\'s lease window did not record' };
+    }
+    return { status: 'PASS', detail: `Start was refused with the truthful reason while the left take's lease was live, and the one press after its window recorded${entered}` };
+}
+
+/**
+ * J5.c (Sam, Dec 7 13:38 and 14:02 ET): closing a tab mid-recording is not proof its take was saved, and an unsaved take must
+ * not be lost. The take's own server disposition is reported apart from whether the person could record again: PASS only
+ * for exactly one completed row since the pre-first-Start baseline; none completed is the loss; more than one completed is a
+ * duplicate; an unreadable read is HOLD. Content-free: counts by status only.
+ */
+export const CLOSED_TAB_TAKE_ROW = 'left take saved once after the tab closed';
+export function closedTabTakeVerdict(created: readonly RowFacts[] | null): Verdict & { evidence: Record<string, number> } {
+    if (created === null) return { status: 'HOLD', detail: 'the account\'s rows could not be read after the tab closed', evidence: {} };
+    const completed = created.filter((r) => r.status === 'completed').length;
+    const active = created.filter((r) => r.status === 'active').length;
+    const evidence = { newRows: created.length, completed, active, other: created.length - completed - active };
+    if (completed === 0) {
+        return { status: 'FAIL', detail: 'the take left by closing the tab was lost: it holds no completed row on the server', evidence };
+    }
+    if (completed > 1) return { status: 'FAIL', detail: 'the take left by closing the tab was saved more than once', evidence };
+    if (created.length !== 1) return { status: 'FAIL', detail: 'the take left by closing the tab saved once, but left another row beside it', evidence };
+    return { status: 'PASS', detail: 'the take left by closing the tab holds exactly one completed row on the server', evidence };
 }
 
 /**

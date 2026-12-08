@@ -2,6 +2,21 @@ export type AppInstanceStatus = 'checking' | 'compatible' | 'active' | 'reconnec
 type Operation = 'open_app_instance' | 'renew_app_instance' | 'close_app_instance';
 export type InstanceRpc = (operation: Operation, instance: string, signal?: AbortSignal) => Promise<{ data: unknown; error: unknown }>;
 
+/**
+ * J5.c (Sam, Dec 7): the account's one admitted instance belongs to another document. The server cannot tell an instance
+ * still open in another browser or on another device from a tab that was just closed: a closed tab's slot stays held until
+ * its 90 s deadline (renewed every 15 s), and while its recording lease is live. So the copy names no place and gives
+ * both truthful ways forward.
+ * J1.e (#2119): a page refused on its first admission keeps asking on the heartbeat, so once a just-closed tab's slot
+ * clears it opens by itself, with no wait or press. One that is still open elsewhere keeps it refused until it is closed
+ * there, and Try again asks at once. A page displaced after it was admitted stops asking: the other one is open, so the
+ * second sentence is the one that applies, and Try again starts a fresh request that keeps asking.
+ */
+export const APP_INSTANCE_OCCUPIED_MESSAGE =
+    'SpeakSharp is open elsewhere on your account, or was just closed and hasn’t cleared yet. ' +
+    'If it was just closed, this page opens by itself once it clears, usually within about 90 seconds. ' +
+    'If it’s still open, close it there, then press Try again.';
+
 const HEARTBEAT_MS = 15_000;
 const LOCAL_DEADLINE_MS = 90_000;
 const HEADER = 'x-speaksharp-app-instance';
@@ -120,12 +135,18 @@ export function ownAppInstance(
         if (activeInstance === instance) activeInstance = null;
         if (activeClaim?.instance === instance) activeClaim = null;
     };
+    // J1.e: a document refused on its FIRST admission (never held, never running the app) keeps asking on the heartbeat
+    // while it shows "already open". The old document's close can land after this check, or the old slot can lapse; the
+    // server still decides, so a live holder is never replaced. A document that was admitted and then refused was
+    // displaced, and that stays final.
+    let waiting = false;
     const refuse = () => {
-        terminal = true;
         forget();
-        clearInterval(timer);
         clearTimeout(deadline);
         update('occupied');
+        if (!held && !compatible) { waiting = true; return; }
+        terminal = true;
+        clearInterval(timer);
     };
     const runAttempt = async () => {
         if (disposed || terminal) return;
@@ -149,7 +170,7 @@ export function ownAppInstance(
                 }),
             ]);
             if (!result) {
-                if (!held && !compatible && !disposed && !terminal) update('unavailable');
+                if (!held && !compatible && !waiting && !disposed && !terminal) update('unavailable');
                 return;
             }
             const { data, error } = result;
@@ -162,6 +183,7 @@ export function ownAppInstance(
                 if (held) release();
                 forget();
                 held = false;
+                waiting = false;
                 compatible = true;
                 clearTimeout(deadline);
                 // The server confirmed rollout is OFF. This is not a lease, so it has no local expiry.
@@ -170,11 +192,12 @@ export function ownAppInstance(
                 return;
             }
             if (error || typeof data !== 'boolean') {
-                if (!held && !compatible) update('unavailable');
+                if (!held && !compatible && !waiting) update('unavailable');
                 return;
             }
             if (!data) { refuse(); return; }
             compatible = false;
+            waiting = false;
             held = true;
             activeInstance = instance;
             clearTimeout(deadline);
@@ -187,7 +210,7 @@ export function ownAppInstance(
             deadline = setTimeout(() => update('reconnecting'), remaining);
             update('active');
         } catch {
-            if (!held && !compatible && !disposed && !terminal) update('unavailable');
+            if (!held && !compatible && !waiting && !disposed && !terminal) update('unavailable');
         } finally {
             clearTimeout(limit);
         }

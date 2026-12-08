@@ -20,6 +20,16 @@ export type LeaseDecision =
     | { action: 'blocked'; holderLabel: string; startedAt: string | null; message: string }
     | { action: 'error'; reason: string; message: string };
 
+/**
+ * J5.c (Sam, Dec 7): the account's lease is held by another take. The server cannot tell a take still recording in
+ * another tab or on another device from one whose tab was just closed: a closed tab's lease stays live until 15 s after
+ * its last 5 s heartbeat. So the copy names neither place and claims nothing it cannot know (the holder's own label reads
+ * "this browser" wherever it is shown), and gives both truthful ways forward: stop it where it runs, or wait out the window.
+ */
+export const LEASE_BUSY_MESSAGE =
+    'A recording on your account is still running elsewhere, or was just closed and is still ending. ' +
+    'If it’s still running, stop it there. Otherwise wait about 15 seconds, then try again here.';
+
 /** Interpret an `acquire_recording_lease` RPC result into a client action + user-facing copy. */
 export function interpretAcquireResult(result: AcquireLeaseResult | null | undefined): LeaseDecision {
     if (!result) {
@@ -30,12 +40,7 @@ export function interpretAcquireResult(result: AcquireLeaseResult | null | undef
     }
     if (result.reason === 'held_by_other') {
         const holderLabel = (result.holder_label && result.holder_label.trim()) || 'another device';
-        return {
-            action: 'blocked',
-            holderLabel,
-            startedAt: result.started_at ?? null,
-            message: `A recording is active on ${holderLabel}. Stop it there before trying again here.`,
-        };
+        return { action: 'blocked', holderLabel, startedAt: result.started_at ?? null, message: LEASE_BUSY_MESSAGE };
     }
     if (result.reason === 'unauthenticated') {
         return { action: 'error', reason: 'unauthenticated', message: 'Please sign in again to start recording.' };

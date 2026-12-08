@@ -293,7 +293,7 @@ describe('PO 2026-11-29: frontend-only releases run in their own main-only envir
         expect(release['verify-coaching-readiness-release-gate'].if).toContain("inputs.operation == 'claude-test-grant'");
         expect(job.concurrency.group).toBe('production-database-migrations');
         // Reviewed constants only: one stable experiment id and the approved Sonnet model; amount/runs/expiry live in the SQL.
-        expect(job.env).toEqual({ CLAUDE_TEST_EXPERIMENT_ID: 'claude-j3b-1205', CLAUDE_TEST_PREVIOUS_EXPERIMENT_ID: 'claude-j3b-2061',
+        expect(job.env).toEqual({ CLAUDE_TEST_EXPERIMENT_ID: 'claude-mvp-proof-1207', CLAUDE_TEST_PREVIOUS_EXPERIMENT_ID: 'claude-j3b-1205',
             CLAUDE_TEST_MODEL: 'claude-sonnet-5-5' });
         const names = job.steps.map((step) => step.name).filter(Boolean);
         // Review of #2018 5ab49cf4: the read-only migration check runs FIRST, then the main recheck, then the single write.
@@ -398,7 +398,9 @@ describe('release-docs currency gates frontend and Edge publishing only', () => 
         const check = job.steps.find((step) => String(step.run ?? '').includes('check-docs-currency'));
         expect(check.run.trim()).toBe('node scripts/check-docs-currency.mjs --mode=release');
         expect(check.env).toEqual({ EXPECTED_HEAD_SHA: '${{ inputs.expected_head_sha }}', OPERATION: '${{ inputs.operation }}',
-            DOCS_AGE_WAIVER: '${{ inputs.emergency_docs_waiver }}' });
+            DOCS_AGE_WAIVER: '${{ inputs.emergency_docs_waiver }}',
+            // Read-only GitHub reads, used only to prove an owner-approved squash carried a displaced baseline.
+            GITHUB_TOKEN: '${{ github.token }}' });
         expect(job.steps.indexOf(checkout)).toBeLessThan(job.steps.indexOf(check));
     });
 
@@ -462,7 +464,9 @@ describe('release-docs currency at the shared Edge deployment boundary', () => {
         expect(step.if).toBe("${{ steps.resolve.outputs.deploy_edge_functions == 'true' }}");
         expect(step.run.trim()).toBe('node scripts/check-docs-currency.mjs --mode=release');
         expect(step.env).toEqual({ EXPECTED_HEAD_SHA: '${{ inputs.expected_head_sha }}', OPERATION: '${{ inputs.operation }}',
-            DOCS_AGE_WAIVER: '${{ inputs.docs_age_waiver }}' });
+            DOCS_AGE_WAIVER: '${{ inputs.docs_age_waiver }}',
+            // Read-only GitHub reads, used only to prove an owner-approved squash carried a displaced baseline.
+            GITHUB_TOKEN: '${{ github.token }}' });
         // The checkout it measures is the authorized SHA (authorize requires github.sha == expected_head_sha) on full history.
         const checkout = steps.find((s) => String(s.uses).startsWith('actions/checkout@'));
         expect(checkout.with).toEqual({ ref: '${{ github.sha }}', 'fetch-depth': 0, 'persist-credentials': false });

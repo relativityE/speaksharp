@@ -95,6 +95,7 @@ jobs:
           EXPECTED_HEAD_SHA: ${{ inputs.expected_head_sha }}
           OPERATION: ${{ inputs.operation }}
           DOCS_AGE_WAIVER: ${{ inputs.emergency_docs_waiver }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/check-docs-currency.mjs --mode=release
 
   release-edge:
@@ -229,8 +230,8 @@ jobs:
     # rotate only that experiment's pin. Its grant, runs and spend receipts remain intact;
     # the existing grant setup still refuses to overwrite an unrelated pin.
     env:
-      CLAUDE_TEST_EXPERIMENT_ID: claude-j3b-1205
-      CLAUDE_TEST_PREVIOUS_EXPERIMENT_ID: claude-j3b-2061
+      CLAUDE_TEST_EXPERIMENT_ID: claude-mvp-proof-1207
+      CLAUDE_TEST_PREVIOUS_EXPERIMENT_ID: claude-j3b-1205
       CLAUDE_TEST_MODEL: claude-sonnet-5-5
     steps:
       - uses: actions/checkout@v6

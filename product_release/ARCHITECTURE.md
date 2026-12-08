@@ -7,7 +7,7 @@ Cancellation is distinct: preserve account/login/history and verified remaining 
 **Status:** Authoritative (SSOT for system structure, boundaries, persistence & retention, and authority ADRs)
 **Owner:** Engineering (relativityE)
 **Last Reviewed:** 2026-09-15
-**Last Verified:** 2026-09-15 — reconciled to the shipped #1416/#1463/#1466 foundation and the still-open retention, progress, review, filler, and model-readiness boundaries.
+**Last Verified:** 2026-12-07 (partial) — §4 meaning matcher, §5 transcript opt-in (#1835) and `newest_one_v1`, and §6 instance and lease rules (#2055, `active_recording_lease`) checked against main `8deef902`. Other sections keep their 2026-09-15 verification: reconciled to the shipped #1416/#1463/#1466 foundation and the still-open retention, progress, review, filler, and model-readiness boundaries.
 **Applies To:** The SpeakSharp beta platform — the React/Vite SPA, the Supabase persistence + Edge Function layer, and the CI/release machinery that ships them.
 **Class:** Architecture invariant / ADR.
 **Authority:** The source for system context, component boundaries and ownership, trust/data-flow, persistence & retention boundaries, identity & session lifecycle, the engine identity/provenance contract, requested-mode vs normalized-capability separation, failure/fail-closed boundaries, the release-identity mechanism, and the authoritative-source ADRs (entitlement, retention).
@@ -17,7 +17,7 @@ Cancellation is distinct: preserve account/login/history and verified remaining 
 
 <!-- pm-currentization:2026-09-15 -->
 > [!IMPORTANT]
-> The architecture remains one canonical Production surface and one engine per take. #1416, #1463, and #1466 shipped bounded navigation/feedback, progress-debt, and Practice Loop placement foundations. Closed #1471/#1476 retain durable-progress implementation provenance; closed #1473 retains automatic-review consolidation provenance. Remaining deployed journey acceptance belongs to #1258/#1593, filler-evidence completeness to #1472, full G10 presentation to #1474, and existing copy/comparison acceptance to #1254. Newest-one retention is the approved policy. Closed #1452 records its dated correction/activation disposition; it is not an outstanding activation prerequisite or proof that all retention journeys passed. Read current runtime/application evidence in `RELEASE_STATUS.md`. Historical newest-two migrations remain immutable provenance.
+> The architecture remains one canonical Production surface and one engine per take. #1416, #1463, and #1466 shipped bounded navigation/feedback, progress-debt, and Practice Loop placement foundations. Closed #1471/#1476 retain durable-progress implementation provenance; closed #1473 retains automatic-review consolidation provenance. Remaining deployed journey acceptance belongs to #1258/#1593, filler-evidence completeness persistence is not yet shipped or assigned (`PROGRESS_AND_NEXT_ACTION.md` §4), full G10 presentation to #1474, and existing copy/comparison acceptance to #1254. Newest-one retention is the approved policy. Closed #1452 records its dated correction/activation disposition; it is not an outstanding activation prerequisite or proof that all retention journeys passed. Read current runtime/application evidence in `RELEASE_STATUS.md`. Historical newest-two migrations remain immutable provenance.
 <!-- /pm-currentization:2026-09-15 -->
 
 **Model evaluation and current release boundaries.** Private v2 may complete MVP. Model evaluation and fallback work require a separate current selection and acknowledged file ownership. Preserved #1567/#1568 source and unresolved model obligations remain provenance, not an active writer assignment or a prerequisite for v2 MVP acceptance. Evaluation is not promotion: v4 and any fallback configuration require comparable real evidence and explicit Product Owner selection. One producer remains locked for a take; full useful Open Mic/Focus and applicable device acceptance remain required for the selected customer configuration. This document grants no model acquisition, live execution or activation authority. A fallback is not "second-lowest WER"; it must be dependable across more devices and fail differently from the primary.
@@ -83,6 +83,9 @@ Flag: `VITE_FOCUS_MEANING_MATCHER_ENABLED` (on in production; off = keyword only
 ## 5. Transcript & audio storage & retention boundaries
 
 - **Private STT audio never leaves the browser.** Private transcription runs on-device (Transformers.js, same-origin worker/model assets); raw audio is not uploaded.
+- **Final transcript text is persisted only when the owner opted into transcript saving (#1835),** enforced by the
+  `require_session_transcript_opt_in` trigger (migration `20261117105700`); AI coaching is a separate opt-in that requires
+  saving, and `get-ai-suggestions` reads the owner's choice before provider work.
 - **Final transcript text is persisted only for the newest transcript-bearing saved session per user.** Saving a newer eligible transcript expires every older transcript while preserving session history, derived metrics, and the structured next action. The approved policy identity is `newest_one_v1`; any `newest_two_v1` result is a release-blocking mismatch. The server-owned `transcript_state` (`available | expired | not_captured`) is the only authority for the distinction — clients never infer expiry from an empty string. Customer disclosure must say SpeakSharp keeps only the most recent saved transcript and that saving a newer eligible session replaces it.
 - **Retention boundary (ADR-2):** persisted session snapshots and issue reports are stored in Supabase under RLS; on-device Private audio is transient and never persisted server-side; CI UX screenshots are ephemeral (`retention-days: 1`). Transcript-derived `ai_suggestions` age out with transcript expiry and are absent from the current `PracticeSession` read model. The current retention policy does not replace account deletion: user/account deletion and the zero-residue contract still apply independently. Any change to what is persisted is an architectural decision recorded here.
 
@@ -90,6 +93,13 @@ Flag: `VITE_FOCUS_MEANING_MATCHER_ENABLED` (on in production; off = keyword only
 
 - Authentication is Supabase Auth; the authenticated home is `/practice`, the anonymous root `/` renders the marketing/product page.
 - **One active transcription session per browser tab**, enforced by a `localStorage` distributed mutex; a start is refused while another context holds the lock.
+- **One app instance per signed-in owner (#2055).** In one browser, `SingleBrowserInstance` holds a Web Locks
+  (`navigator.locks`) lock for the owner (`services/browserInstance.ts`); a second tab is refused and asked to close the
+  other one. Across devices, `AccountAppInstance` (`services/appInstance.ts`) asks the server to admit one instance per
+  account. That server-side enforcement is activated separately (rollout plan: `work_items/STRICT_APP_INSTANCE_ROLLOUT.md`),
+  and its live state belongs in `RELEASE_STATUS.md`.
+- **One active recording per account** is held server-side by `active_recording_lease` (migration `20260607040000`). A
+  Start refused by another holder shows the lease refusal rather than starting a second recording.
 - Component unmount **detaches UI listeners only** — it never destroys an active transcription service; the service lives until an explicit termination event.
 
 ## 7. Structural invariants

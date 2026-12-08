@@ -42,6 +42,19 @@ export function loadShardCoverage({ coverageDir, shards }) {
       malformed.push({ shard, reason: e instanceof Error ? e.message : String(e) });
       continue;
     }
+    // V8 can emit an all-empty placeholder for a file measured by another shard.
+    // Istanbul reindexes branches by location when merging a second entry. For a
+    // worker with shared source locations, even a placeholder can collapse hits.
+    // Skip only fully empty entries, not instrumented entries with zero hits.
+    // A thresholded file with only placeholders stays absent and fails closed.
+    for (const [file, coverage] of Object.entries(data ?? {})) {
+      if (coverage?.path !== file) continue;
+      const empty = ['statementMap', 'branchMap', 'fnMap', 's', 'b', 'f'].every(
+        (field) => coverage[field] && typeof coverage[field] === 'object'
+          && !Array.isArray(coverage[field]) && Object.keys(coverage[field]).length === 0,
+      );
+      if (empty) delete data[file];
+    }
     map.merge(data);
     mergedShards.push(shard);
     timings.push({ shard, ms: Number(process.hrtime.bigint() - started) / 1e6 });

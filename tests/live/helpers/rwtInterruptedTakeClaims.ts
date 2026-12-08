@@ -1,0 +1,200 @@
+import type { Page } from '@playwright/test';
+import { classifyTarget, sha256Hex, type SavedRead } from './rwtLateCoaching';
+import { loadedReviewSessionId } from './rwtJ1dJourney';
+import { routeInJourneyDocument, stillInJourneyDocumentOn, unchangedDocument } from './rwtOnePageReview';
+
+/**
+ * #2055 ONE APP INSTANCE PER USER — J1's interrupted (save) take is proven by TWO distinct claims (Sam, #2106):
+ *
+ *  1. TIMING (in the repeat's recording window, no page): the account's own bounded reads see the take saved — and, where the
+ *     row needs it, its coaching pair — before the repeat's Stop. It establishes persistence only: it never satisfies or
+ *     populates a UI "shown" witness.
+ *  2. VISIBLE (after the Stop, in the journey's ONE admitted document): a router move to the take's own route, the exact card
+ *     loaded, a presentation that agrees with the account's read made after it rendered, and zero new coaching sends. Newest-one
+ *     retention may already have expired the take (transcript AND coaching) when the repeat saved: then the truthful expired
+ *     presentation can pass an app-only claim, while a row that needs the pair visibly shown HOLDs `visible-after-expiry`.
+ *
+ * A second tab or a goto would be a second instance (refused, or racing the account's one slot). IDs, digests and pair text
+ * stay in memory; claims carry fixed verdicts and reasons only.
+ */
+
+export type ClaimVerdict = 'PASS' | 'FAIL' | 'HOLD';
+export interface Claim { verdict: ClaimVerdict; reason: string }
+export interface SavedPair { what_worked: string; what_to_try_next: string }
+export interface TimingObservation { claim: Claim; pair: SavedPair | null }
+export interface VisibleObservation { claim: Claim; shownPair: SavedPair | null }
+
+const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+export const TIMING_POLL_MS = 1_000;
+
+/** Claim 1. Polls the account's own read until the window closes; a read that settles after `closesAt` is never accepted. */
+export async function interruptedTimingClaim(o: {
+    sessionId: string | null; expectedUid: string; readSaved: () => Promise<SavedRead>; closesAt: number; requirePair: boolean;
+    /** Redaction: the pair text is registered as forbidden in the receipt the moment it is seen. */
+    forbid?: (...values: string[]) => void;
+    now?: () => number; sleep?: (ms: number) => Promise<void>; pollMs?: number;
+}): Promise<TimingObservation> {
+    const now = o.now ?? Date.now;
+    const sleep = o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+    const hold = (reason: string): TimingObservation => ({ claim: { verdict: 'HOLD', reason }, pair: null });
+    if (!o.sessionId || !UUID.test(o.sessionId) || !o.expectedUid) return hold('no-session');
+    const read = async (): Promise<SavedRead | null> => {
+        const left = o.closesAt - now();
+        if (!(left > 0)) return null;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+            const r = await Promise.race([
+                o.readSaved().catch((): SavedRead => ({ ok: false })),
+                new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), left); }),
+            ]);
+            return r && now() <= o.closesAt ? r : null;
+        } finally { clearTimeout(timer); }
+    };
+    let last = 'not-saved-in-window';
+    while (o.closesAt - now() > 0) {
+        const r = await read();
+        if (r && !r.ok) last = 'owner-read-failed';
+        if (r && r.ok) {
+            const c = classifyTarget(r.row, { sessionId: o.sessionId, uid: o.expectedUid });
+            if (c.kind === 'identity-contradiction') return { claim: { verdict: 'FAIL', reason: 'identity-contradiction' }, pair: null };
+            if (c.kind === 'expired') return hold('target-expired');
+            if (c.kind === 'available') {
+                if (c.coaching.state === 'malformed') return { claim: { verdict: 'FAIL', reason: 'malformed' }, pair: null };
+                if (c.coaching.state === 'pair') {
+                    o.forbid?.(c.coaching.well, c.coaching.next);
+                    return { claim: { verdict: 'PASS', reason: 'saved-in-window' }, pair: { what_worked: c.coaching.well, what_to_try_next: c.coaching.next } };
+                }
+                if (!o.requirePair) return { claim: { verdict: 'PASS', reason: 'saved-in-window' }, pair: null };
+                last = 'pair-not-saved-in-window';
+            } else {
+                last = c.kind === 'inconsistent' ? 'target-inconsistent' : 'nonblank-ambiguous';
+            }
+        }
+        const left = o.closesAt - now();
+        if (left > 0) await sleep(Math.min(o.pollMs ?? TIMING_POLL_MS, left));
+    }
+    return hold(last);
+}
+
+/** In-page, one DOM snapshot: the exact Open Mic card's shown pair and the detail's transcript presentation. Never throws. */
+export function readInterruptedReviewInPage(sessionId: string): {
+    onRoute: boolean; cards: number; reviewState: string | null; pair: SavedPair | null;
+    transcript: 'available' | 'expired' | 'other' | 'none'; transcriptText: string | null;
+} {
+    const shown = (el: HTMLElement): boolean => el.getClientRects().length > 0 && getComputedStyle(el).visibility === 'visible';
+    const onRoute = location.pathname === '/progress/' + sessionId || location.pathname === '/analytics/' + sessionId;
+    const cards = [...document.querySelectorAll<HTMLElement>('[data-testid="saved-review"]')]
+        .filter((el) => el.getAttribute('data-session-id') === sessionId && shown(el));
+    let pair: SavedPair | null = null;
+    if (cards.length === 1) {
+        const phrase = (id: string): string => {
+            const m = [...cards[0].querySelectorAll<HTMLElement>(`[data-testid="${id}"]`)].filter(shown);
+            return m.length === 1 ? m[0].innerText.trim() : '';
+        };
+        const well = phrase('review-what-went-well');
+        const next = phrase('review-try-next');
+        pair = well && next ? { what_worked: well, what_to_try_next: next } : null;
+    }
+    const visible = (id: string) => [...document.querySelectorAll<HTMLElement>(`[data-testid="${id}"]`)].filter(shown);
+    const available = visible('session-detail-transcript');
+    const expired = visible('session-detail-transcript-expired');
+    const other = visible('session-detail-transcript-not_captured').length + visible('session-detail-transcript-unavailable').length;
+    const transcript = available.length === 1 && expired.length === 0 && other === 0 ? 'available'
+        : expired.length === 1 && available.length === 0 && other === 0 ? 'expired'
+            : available.length + expired.length + other === 0 ? 'none' : 'other';
+    return { onRoute, cards: cards.length, reviewState: cards.length === 1 ? cards[0].getAttribute('data-review-state') : null,
+        pair, transcript, transcriptText: transcript === 'available' ? available[0].innerText : null };
+}
+
+/**
+ * Claim 2. After the repeat's Stop, in the journey's admitted document. The account's read is made AFTER the page rendered,
+ * so a page showing expiry while that read still holds the take is a contradiction (expiry never reverses), while a page
+ * showing the take that has since expired is the window moving (HOLD).
+ */
+export async function interruptedVisibleClaim(o: {
+    page: Page; sessionId: string | null; expectedUid: string; readSaved: () => Promise<SavedRead>;
+    /** The journey's ONE document identity, minted once by the journey (never here): any other document HOLDs. */
+    token: string | null;
+    /**
+     * The journey page's request-time coaching sends (non-readiness, every one, bound or not), in send order. The reopen
+     * window is counted from its own start; the caller settles first and the window opens only with nothing in flight.
+     */
+    coachingSent: () => readonly { sessionId: string | null }[];
+    coachingInFlight: () => number;
+    /** The row needs the saved pair visibly shown (late coaching), not only the exact card (app-only). */
+    requirePairShown: boolean;
+    /** The pair claim 1 saw in the window, compared in memory only. */
+    timingPair: SavedPair | null;
+    same?: (a: string, b: string) => boolean;
+    loadMs?: number; settleMs?: number; now?: () => number;
+}): Promise<VisibleObservation> {
+    const same = o.same ?? ((a: string, b: string) => a.trim() === b.trim());
+    const out = (verdict: ClaimVerdict, reason: string, shownPair: SavedPair | null = null): VisibleObservation =>
+        ({ claim: { verdict, reason }, shownPair });
+    if (!o.sessionId || !UUID.test(o.sessionId) || !o.expectedUid) return out('HOLD', 'no-session');
+    const id = o.sessionId;
+    const doc = o.token;
+    const route = `/progress/${id}`;
+    if (!(await unchangedDocument(o.page, doc))) return out('HOLD', 'journey-document-changed');
+    // The reopen window: isolated (nothing in flight when it opens), counted at the request event from its own start.
+    if (o.coachingInFlight() !== 0) return out('HOLD', 'reopen-window-not-isolated');
+    const sentFrom = o.coachingSent().length;
+    if (!(await routeInJourneyDocument(o.page, route, doc))) return out('HOLD', 'route-not-opened');
+    const loaded = await loadedReviewSessionId(o.page, o.loadMs ?? 30_000, o.now);
+    if (loaded === null) return out('HOLD', 'identity-unread');
+    if (loaded !== id) return out('FAIL', 'wrong-session-rendered');
+    // Let the detail settle (the card's review state and the transcript block load separately), bounded.
+    const now = o.now ?? Date.now;
+    const settleBy = now() + (o.settleMs ?? 10_000);
+    let view = await o.page.evaluate(readInterruptedReviewInPage, id).catch(() => null);
+    while (view && (view.transcript === 'none' || view.reviewState === 'loading') && now() < settleBy) {
+        await o.page.waitForTimeout(250);
+        view = await o.page.evaluate(readInterruptedReviewInPage, id).catch(() => null);
+    }
+    if (!(await unchangedDocument(o.page, doc))) return out('HOLD', 'journey-document-changed');
+    if (!view || !view.onRoute) return out('HOLD', 'view-unread');
+    if (view.cards !== 1) return out('FAIL', 'card-not-exact');
+    const saved = await o.readSaved().catch((): SavedRead => ({ ok: false }));
+    if (!saved.ok) return out('HOLD', 'owner-read-failed');
+    const c = classifyTarget(saved.row, { sessionId: id, uid: o.expectedUid });
+    if (c.kind === 'identity-contradiction') return out('FAIL', 'identity-contradiction');
+    // Re-proved AFTER every await (the owner read, the settle): the same document, still on this card's route, before any
+    // verdict below can PASS. A changed document never awards a witness.
+    if (!(await stillInJourneyDocumentOn(o.page, doc, route))) return out('HOLD', 'journey-document-changed');
+    const windowSends = o.coachingSent().slice(sentFrom);
+    if (windowSends.length > 0) {
+        // A send naming exactly another valid take is that take's own request landing in the window: not attributable (HOLD).
+        // A send naming this take, or carrying no valid id, is the reopen requesting coaching (FAIL).
+        const foreign = windowSends.every((s) => typeof s.sessionId === 'string' && UUID.test(s.sessionId) && s.sessionId !== id);
+        return foreign ? out('HOLD', 'reopen-window-not-isolated') : out('FAIL', 'reopen-requested-coaching');
+    }
+    if (c.kind === 'expired') {
+        if (view.transcript !== 'expired') return view.transcript === 'available'
+            ? out('HOLD', 'window-changed') : out('FAIL', 'expiry-not-presented');
+        if (view.pair) return out('FAIL', 'expired-pair-shown');
+        return o.requirePairShown ? out('HOLD', 'visible-after-expiry') : out('PASS', 'expired-presented');
+    }
+    if (c.kind !== 'available') return out('HOLD', c.kind === 'inconsistent' ? 'target-inconsistent' : 'nonblank-ambiguous');
+    if (view.transcript === 'expired') return out('FAIL', 'expiry-presented-while-available');
+    if (view.transcript !== 'available' || view.transcriptText === null) return out('HOLD', 'transcript-unread');
+    if (sha256Hex(view.transcriptText) !== c.transcriptDigest) return out('FAIL', 'transcript-differs');
+    if (!o.requirePairShown) return out('PASS', 'available-presented');
+    if (c.coaching.state === 'malformed') return out('FAIL', 'malformed');
+    if (c.coaching.state !== 'pair') return out('HOLD', 'pair-not-saved');
+    if (!view.pair) return out('FAIL', 'not-shown');
+    const shownMatches = same(view.pair.what_worked, c.coaching.well) && same(view.pair.what_to_try_next, c.coaching.next);
+    if (!shownMatches) return out('FAIL', 'shown-differs');
+    if (o.timingPair && !(same(o.timingPair.what_worked, c.coaching.well) && same(o.timingPair.what_to_try_next, c.coaching.next))) {
+        return out('FAIL', 'pair-changed');
+    }
+    return out('PASS', 'saved-and-shown', view.pair);
+}
+
+/** One row from two claims: a contradiction in either FAILs, a missing proof in either HOLDs, both proven PASS. */
+export function combineInterruptedClaims(timing: Claim, visible: Claim): {
+    verdict: ClaimVerdict; evidence: { timingClaim: ClaimVerdict; timingReason: string; visibleClaim: ClaimVerdict; visibleReason: string };
+} {
+    const verdict: ClaimVerdict = timing.verdict === 'FAIL' || visible.verdict === 'FAIL' ? 'FAIL'
+        : timing.verdict === 'HOLD' || visible.verdict === 'HOLD' ? 'HOLD' : 'PASS';
+    return { verdict, evidence: { timingClaim: timing.verdict, timingReason: timing.reason, visibleClaim: visible.verdict, visibleReason: visible.reason } };
+}

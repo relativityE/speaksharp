@@ -357,23 +357,56 @@ function journeyVerdict(jid, verdicts) {
     return { outcome, legs };
 }
 
+/**
+ * The verdict coverage of one journey row (Sam, 9-row report plan): how many of its branches in the CANONICAL J1–J9 plan
+ * carry a reported verdict. A branch with no ledger entry is NOT RUN. A reported verdict is not proof of execution (a
+ * preflight HOLD is reported), so coverage is `complete` / `incomplete` / `not reported`, never "ran". Scoring is unchanged:
+ * the row's outcome is journeyVerdict's, and every non-PASS branch is listed with its raw outcome.
+ */
+function rowCoverage(jid, verdicts) {
+    const v = journeyVerdict(jid, verdicts);
+    const reported = v.legs.filter((l) => l.outcome !== 'NOT RUN').length;
+    const coverage = reported === 0 ? 'not reported' : reported === v.legs.length ? 'complete' : 'incomplete';
+    return { journey: jid, outcome: v.outcome, coverage, branches: v.legs.length, reported,
+        notPassed: v.legs.filter((l) => l.outcome !== 'PASS').map((l) => ({ leg: l.leg, outcome: l.outcome })) };
+}
+
+const ROW_OUTCOME_ORDER = ['PASS', 'FAIL', 'HOLD', 'PARTIAL', 'NOT RUN'];
+/** All nine rows, in canonical J1 → J9 order, whatever the run reported, plus their coverage and outcome counts. */
+function rowSummary(result) {
+    const rows = JOURNEYS.map((j) => rowCoverage(j.id, result.verdicts));
+    const count = (coverage) => rows.filter((r) => r.coverage === coverage).length;
+    const outcomes = {};
+    for (const o of [...ROW_OUTCOME_ORDER, ...rows.map((r) => r.outcome)]) if (!(o in outcomes)) outcomes[o] = rows.filter((r) => r.outcome === o).length;
+    return { total: rows.length, complete: count('complete'), incomplete: count('incomplete'), notReported: count('not reported'), outcomes, rows };
+}
+
+/** verdicts.json: the existing fields unchanged, plus the row summary (added, never replacing the raw leg verdicts). */
+function verdictsJson(result, expectedSha) {
+    return { release: expectedSha, mode: result.plan.mode, order: result.order, stopped: result.stopped, run: result.run,
+        verdicts: Object.fromEntries(result.verdicts), rowSummary: rowSummary(result) };
+}
+
 const cell = (s) => String(s ?? '').replace(/\|/g, '/').replace(/\n/g, ' ');
 
 /** The nine-row markdown report. */
 function renderReport(result, { expectedSha }) {
+    const summary = rowSummary(result);
     const lines = [
         `# J1–J9 nightly regression — ${result.plan.mode}`, '',
         `Release: \`${expectedSha}\` · Order run: ${result.order.join(' → ') || 'none'} · Run verdict: **${result.run.outcome}**`,
         result.stopped ? `**STOPPED:** ${result.stopped}` : 'Not stopped.', '',
-        '| # | Journey | Verdict | Legs (24-leg map) | Served SHA | Runs / receipts | What the user saw | First useful error | Exceptions | Cleanup |',
-        '|---|---|---|---|---|---|---|---|---|---|',
+        `**Rows:** ${summary.total} · verdict coverage: ${summary.complete} complete, ${summary.incomplete} incomplete, ${summary.notReported} not reported · row verdicts: ${Object.entries(summary.outcomes).map(([o, k]) => `${k} ${o}`).join(' / ')}`, '',
+        '| # | Journey | Verdict | Coverage | Branches not passed | Served SHA | Runs / receipts | What the user saw | First useful error | Exceptions | Cleanup |',
+        '|---|---|---|---|---|---|---|---|---|---|---|',
     ];
     let n = 0;
-    for (const [jid, j] of result.journeys) {
+    for (const r of summary.rows) {
         n += 1;
-        const v = journeyVerdict(jid, result.verdicts);
-        const legs = v.legs.map((l) => `${l.leg} ${l.outcome}`).join('<br>');
-        lines.push(`| ${n} | ${jid} ${cell(j.title)} | **${v.outcome}** | ${legs} | ${j.served ? `\`${j.served.slice(0, 12)}\`` : '—'} | ${cell(j.runs.join('<br>')) || '—'} | ${cell(j.saw.join('<br>')) || '—'} | ${cell(j.firstError) || '—'} | ${cell([...j.exceptions, ...j.notes].join('<br>')) || '—'} | ${cell(j.cleanup.join('<br>')) || '—'} |`);
+        const jid = r.journey;
+        const j = result.journeys.get(jid) ?? { title: JOURNEYS.find((x) => x.id === jid).title, served: null, runs: [], saw: [], firstError: null, exceptions: [], notes: [], cleanup: [] };
+        const notPassed = r.notPassed.length ? r.notPassed.map((l) => `${l.leg} ${l.outcome}`).join('<br>') : 'all passed';
+        lines.push(`| ${n} | ${jid} ${cell(j.title)} | **${r.outcome}** | ${r.coverage} (${r.reported}/${r.branches}) | ${notPassed} | ${j.served ? `\`${j.served.slice(0, 12)}\`` : '—'} | ${cell(j.runs.join('<br>')) || '—'} | ${cell(j.saw.join('<br>')) || '—'} | ${cell(j.firstError) || '—'} | ${cell([...j.exceptions, ...j.notes].join('<br>')) || '—'} | ${cell(j.cleanup.join('<br>')) || '—'} |`);
     }
     const q = result.quota;
     lines.push('', `Full suite: ${result.run.reason}`, result.run.scope ? `Runnable scope: ${result.run.scope.summary}` : '', '',
@@ -415,7 +448,7 @@ if (require.main === module) {
         runSequence({ mode: arg('mode', 'rehearsal'), expectedSha, claudeGrant: arg('claude-grant'), executor }).then((result) => {
             const report = renderReport(result, { expectedSha });
             fs.writeFileSync(path.join(workDir, 'report.md'), `${report}\n`);
-            fs.writeFileSync(path.join(workDir, 'verdicts.json'), `${JSON.stringify({ release: expectedSha, mode: result.plan.mode, order: result.order, stopped: result.stopped, run: result.run, verdicts: Object.fromEntries(result.verdicts) }, null, 2)}\n`);
+            fs.writeFileSync(path.join(workDir, 'verdicts.json'), `${JSON.stringify(verdictsJson(result, expectedSha), null, 2)}\n`);
             console.log(report);
             process.exit(result.stopped ? 3 : 0);
         }, (e) => { console.error(`live run aborted: ${e?.message ?? e}`); process.exit(1); });
@@ -425,4 +458,4 @@ if (require.main === module) {
     }
 }
 
-module.exports = { LIVE_ACK, foldRows, journeyVerdict, readArtifactDir, renderReport, runSequence, scoreDispatch, scoreSuite };
+module.exports = { LIVE_ACK, foldRows, journeyVerdict, readArtifactDir, renderReport, rowCoverage, rowSummary, runSequence, scoreDispatch, scoreSuite, verdictsJson };

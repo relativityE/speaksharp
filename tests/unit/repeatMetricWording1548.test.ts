@@ -236,12 +236,14 @@ describe('G03 the Open Mic spec step: server oracle first, no navigation without
     it('reads the server and decides before navigating; a HOLD prerequisite returns without a goto', () => {
         const oracle = step.indexOf("from('progress_recommendations')");
         const decide = step.indexOf('if (!prerequisite.observe) {');
-        const goto = step.indexOf('await page.goto(route)');
+        // #2106 (#2055): the panel is opened by a router move in the journey's own document, never a goto (new document).
+        const goto = step.indexOf('if (!(await routeInJourneyDocument(page, route, journeyDoc))) {');
         expect(oracle).toBeGreaterThan(-1);
         expect(oracle).toBeLessThan(decide);
         expect(decide).toBeLessThan(goto);
         expect(step.slice(decide, goto)).toMatch(/receipt\.row\(REPEAT_METRIC_ROW, 'HOLD'[\s\S]*return;/);
-        expect(step.match(/page\.goto\(/g)).toHaveLength(1);
+        expect(step.match(/routeInJourneyDocument\(/g)).toHaveLength(1);
+        expect(step).not.toMatch(/page\.goto\(/);
         expect(step).toMatch(/const route = `\/progress\/\$\{persistedId\}`;/);
     });
 
