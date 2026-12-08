@@ -43,11 +43,12 @@ import {
 import {
     ABANDON_SUITE, type AbandonVariant, BLOCKED_COPY, DISPLACED_COPY, type RowFacts, SAME_BROWSER_TAB_COPY,
     TWO_TAB_SUITE, answerLeaveDialog, classifyRecoveryClaim, leavePromptVerdict, leftTakeSavedOnce, leftTakeSavedVerdict, newLeaveDialogs, newRowsSince, priorTakeSaved, noCloudVerdict, recoveryNoticeVerdict, releasedVerdict,
+    LEASE_LIVENESS_MS, LEASE_RECOVERY_MARGIN_MS, type ReturnEntry, type ReturnEntryFacts, type StartRefusalCopy, closedTabTakeVerdict,
     addCompletedTakeIds, installModelStatusHistory, leaseRefusalWindowVerdict, openObservationWindow, closeObservationWindow, armTakeoverGesture, measureRealmClock, crossRealmBoundary, type ObservationClose, refreshCompletedTakeIds, returnStartVerdict, takeOverRowsVerdict, takeOverVerdict, pressPrivateStartForLease,
 } from './helpers/rwtAbandonTakeover';
 import { DISPLACED_FENCE_COLUMNS, type FenceRowRead, LOCAL_TAB_LOCK_COPY, displacedFenceVerdict, sameBrowserRefusedVerdict } from './helpers/rwtTwoPlaces';
 import {
-    ADMISSION_TEST_ID, AUTH_LOGOUT_PATH, AUTH_TOKEN_PATH, CLOSE_RPC, OCCUPIED_COPY, ONE_INSTANCE_META_KEY, ONE_INSTANCE_SUITE, OPEN_RPC,
+    ADMISSION_TEST_ID, AUTH_LOGOUT_PATH, AUTH_TOKEN_PATH, CLOSE_RPC, LAPSE_MARGIN_MS, OCCUPIED_COPY, SLOT_DEADLINE_MS, ONE_INSTANCE_META_KEY, ONE_INSTANCE_SUITE, OPEN_RPC,
     RENEW_RPC, SAME_BROWSER_COPY, type RefusalObservation, type RpcRead, type StartedObservation, type Verdict as OneInstanceVerdict,
     REVOKED_SESSION_CODES, type PriorLoginProbe, admittedAfterCloseVerdict, enforcementVerdict, readRpc, refusedAtBoundaryVerdict,
     requestInstance, sameBrowserTabVerdict, serverSignOutVerdict, staysSignedInVerdict,
@@ -73,8 +74,68 @@ test.use({
 });
 test.describe.configure({ mode: 'serial' });
 
-const refusalShown = (page: Page) => page.getByText(BLOCKED_COPY).or(page.getByText(SAME_BROWSER_TAB_COPY)).first()
-    .waitFor({ timeout: 15_000 }).then(() => true).catch(() => false);
+/** Which refusal the return Start showed: looked for together within 15 s, then each read on its own; none seen is `none`. */
+async function startRefusalCopy(page: Page): Promise<StartRefusalCopy> {
+    const lease = page.getByText(BLOCKED_COPY);
+    const local = page.getByText(SAME_BROWSER_TAB_COPY);
+    await lease.or(local).first().waitFor({ timeout: 15_000 }).catch(() => undefined);
+    if (await lease.first().isVisible().catch(() => false)) return 'lease';
+    if (await local.first().isVisible().catch(() => false)) return 'same_browser_tab';
+    return 'none';
+}
+
+/**
+ * J5.c (Sam, Dec 7 13:47 ET): what the reopened tab's entry shows, read in the page BEFORE any Open Mic or app-readiness
+ * wait, since an occupied shell renders neither. The admitted app has its Products menu (inside both admission gates);
+ * the account's admission screen renders Try again only once the server answered; this browser's tab lock has its own
+ * wording. Classified in the page, never copied out. Nothing recognisable within the bound is `unknown`.
+ */
+async function readReturnEntry(page: Page, timeoutMs: number): Promise<ReturnEntry> {
+    return page.waitForFunction(({ admissionId, sameBrowser }) => {
+        if (document.querySelector('[data-testid="nav-products-button"], [data-testid="nav-mobile-products-button"]')) return 'admitted';
+        const admission = document.querySelector(`[data-testid="${admissionId}"]`);
+        if (admission?.querySelector('button')) {
+            return /couldn.t confirm this is your only open instance/.test(admission.textContent ?? '') ? 'unavailable' : 'occupied';
+        }
+        if ((document.body?.innerText ?? '').includes(sameBrowser)) return 'same_browser_lock';
+        return false;
+    }, { admissionId: ADMISSION_TEST_ID, sameBrowser: SAME_BROWSER_COPY }, { timeout: timeoutMs, polling: 250 })
+        .then((handle) => handle.jsonValue() as Promise<ReturnEntry>, () => 'unknown' as const);
+}
+
+/**
+ * J5.c (Sam, Dec 7 13:47 and 14:02 ET): reopen after closing the tab mid-recording, and observe the entry before any app
+ * wait. Admitted at once: go on. Otherwise the person follows the product's wording: wait until the closed tab's slot has
+ * cleared at its own deadline (its last renewal is no later than the close), then ONE Try again (a reload when the screen
+ * offers none), and look once more. No early release, no forced expiry, no take-over: the bound is the server's own.
+ */
+async function enterAfterClose(page: Page, leftAt: number): Promise<ReturnEntryFacts> {
+    await page.goto('/practice');
+    const first = await readReturnEntry(page, 30_000);
+    const firstAtMs = Date.now() - leftAt;
+    const occupiedCopyExact = first === 'occupied'
+        ? await page.getByTestId(ADMISSION_TEST_ID).getByText(OCCUPIED_COPY, { exact: true }).isVisible().catch(() => false)
+        : null;
+    if (first === 'admitted') return { first, occupiedCopyExact, recovery: 'none', final: first, firstAtMs, finalAtMs: firstAtMs };
+    const waitMs = leftAt + SLOT_DEADLINE_MS + LAPSE_MARGIN_MS - Date.now();
+    if (waitMs > 0) await page.waitForTimeout(waitMs);
+    const tryAgain = page.getByTestId(ADMISSION_TEST_ID).getByRole('button', { name: 'Try again' });
+    let recovery: ReturnEntryFacts['recovery'] = 'reload';
+    if (await tryAgain.isVisible().catch(() => false)) {
+        recovery = 'try_again';
+        await tryAgain.click();
+    } else {
+        await page.reload();
+    }
+    const final = await readReturnEntry(page, 30_000);
+    return { first, occupiedCopyExact, recovery, final, firstAtMs, finalAtMs: Date.now() - leftAt };
+}
+/** The entry's facts as content-free receipt evidence (none for navigate away, which never left the app). */
+function entryEvidence(entry: ReturnEntryFacts | null): Record<string, string | number | boolean | null> {
+    if (!entry) return {};
+    return { entryFirst: entry.first, entryOccupiedCopyExact: entry.occupiedCopyExact, entryRecovery: entry.recovery,
+        entryFinal: entry.final, entryFirstAtMs: entry.firstAtMs, entryFinalAtMs: entry.finalAtMs };
+}
 /**
  * AHT-11 same-browser-refused (front-run F3): which copy the refused same-browser tab shows — this browser's own tab-lock
  * wording (whole text), or the account lease's. Looked for together, then each read on its own; a failed look is `null`.
@@ -181,7 +242,8 @@ const finalizer = new JourneyFinalizer();
  * AHT-09 (navigate away) and AHT-10 (close the tab), the same path through `abandonAndReturn`:
  *   1. the first take — startFirstPrivateTake (this file:280): `mic-download` cold, else `mic-start`;
  *   2. the return Start — `mic-start` (pressCaptureControl, this file:401);
- *   3. only after the product's refusal copy, the person's second press — `mic-start` (pressCaptureControl, this file:412).
+ *   3. only after the product's refusal copy, and only once the left take's lease window has passed (J5.c, Sam Dec 7), the
+ *      person's one further press — `mic-start` (pressCaptureControl). The close-tab entry's Try again is no Start press.
  * So: 3 in all; `mic-start` at most 3, `mic-download` at most 1, no Retry press.
  */
 const AHT09_START_PRESS_BUDGET: StartPressBudget = { total: 3, perControl: { 'mic-start': 3, 'mic-download': 1 } };
@@ -457,6 +519,10 @@ async function abandonAndReturn(page: Page, testInfo: TestInfo, variant: Abandon
         if (!midTake) return;
 
         let returned = page;
+        // J5.c: the moment the person left (its last lease heartbeat and slot renewal are no later), the base of every bound.
+        let leftAt = Date.now();
+        // J5.c: the reopened tab's entry, observed before any app wait (close-tab only).
+        let entry: ReturnEntryFacts | null = null;
         // #1593 (Sam, #1662 RETURN control 3): the left take's lease and the truthful return refusal are expected from the
         // leave until the return Start has been judged; the next take is strict.
         watch.setFaultPhase(true);
@@ -474,6 +540,7 @@ async function abandonAndReturn(page: Page, testInfo: TestInfo, variant: Abandon
                 // Sam #1811 RETURN item 2: record this navigation's readiness writes from here, so a stale `true` from /session
                 // can never stand in for the destination's.
                 await markBeforeLeave(page);
+                leftAt = Date.now();
                 await openProductsItem(page, 'focus-points');
                 arrived = await page.waitForURL(/\/practice\?product=focus-points/, { timeout: 45_000 }).then(() => true, () => false);
             } finally { page.off('dialog', answerLeave); }
@@ -508,6 +575,7 @@ async function abandonAndReturn(page: Page, testInfo: TestInfo, variant: Abandon
             const closed = page.waitForEvent('close', { timeout: 30_000 }).then(() => true).catch(() => false);
             // #2072: this close is planned, so a CDP detach that reports before Playwright's `close` is not a lost source.
             planPageClose(page);
+            leftAt = Date.now();
             await page.close({ runBeforeUnload: true });
             const tabClosed = await closed;
             receipt.row('leaving mid-recording releases the microphone', tabClosed ? 'PASS' : 'FAIL', tabClosed
@@ -520,7 +588,22 @@ async function abandonAndReturn(page: Page, testInfo: TestInfo, variant: Abandon
             observe(returned, tap, generations, cloud);
             creations.attach(returned);
             await installMicAcquisitionCounter(returned);
-            await openOpenMic(returned);
+            // J5.c (Sam, Dec 7 13:47 ET): observe the occupied shell vs the admitted app BEFORE any Open Mic or app-ready wait;
+            // only an admitted tab goes on to the recording lease, the microphone and the engine.
+            entry = await enterAfterClose(returned, leftAt);
+            if (entry.final !== 'admitted') {
+                // Not admitted within the server's own bound: the left take's fate is still read and reported on its own row.
+                const baseline = rowsBeforeFirst;
+                const created = await readRows(owner.uid).then((rows) => newRowsSince(baseline, rows), () => null);
+                if (created) addCompletedTakeIds(takes, created);
+                const outcome = closedTabTakeVerdict(created);
+                receipt.row('left take saved once after the tab closed', outcome.status, outcome.detail, outcome.evidence);
+                const refused = returnStartVerdict({ entry, firstPressRecorded: false, refusal: 'none', boundedPressRecorded: null });
+                receipt.row('return Start is truthful', refused.status, refused.detail, entryEvidence(entry));
+                return;
+            }
+            await openProductsItem(returned, 'open-mic');
+            await returned.waitForURL(/\/session/, { timeout: 45_000 });
         }
 
         await returned.locator('html[data-app-visible-ready="true"]').waitFor({ timeout: 60_000 });
@@ -546,6 +629,10 @@ async function abandonAndReturn(page: Page, testInfo: TestInfo, variant: Abandon
             // Codex P1 r4296551953 / r4297070691: Leave is "Stop and save" — exactly one completed row for the left take.
             const kept = leftTakeSavedVerdict(leftTakeOnce);
             receipt.row('leaving saved the left take', kept.status, kept.detail, { leftTakeOnce, leftTakeSaved, ...leftTakeRowCounts });
+        } else {
+            // J5.c (Sam, Dec 7 14:02 ET): the take left by closing the tab, reported apart from whether the person can record again.
+            const outcome = closedTabTakeVerdict(leftTakeRows);
+            receipt.row('left take saved once after the tab closed', outcome.status, outcome.detail, outcome.evidence);
         }
         const recovery = recoveryNoticeVerdict({
             shown,
@@ -557,7 +644,7 @@ async function abandonAndReturn(page: Page, testInfo: TestInfo, variant: Abandon
             { shown, leftTakeSaved, unresolvedBanner: await returned.getByTestId('session-unresolved-recovery').count() > 0 });
         if (shown) await returned.getByTestId('session-recovery-dismiss').click();
 
-        // The next take: the person presses Start, and presses again only if the product says why it refused.
+        // The next take: the person presses Start; if the product says why it refused, they wait as it says and press once more.
         const rowsBeforeNext = await readRows(owner.uid);
         // Case 10: the baseline before the successor's first possible Start, and phase B armed before that press.
         fence.beforeSuccessor = await readBaselineRows(recoveryDb, owner.uid);
@@ -566,21 +653,29 @@ async function abandonAndReturn(page: Page, testInfo: TestInfo, variant: Abandon
         // #1835 (Sam, #1916): the owner's row is read back inside each later capture-capable press too, immediately before its click.
         await pressCaptureControl(returned, ['mic-start'], { beforeClick: () => requireGate(consentGate).confirm() });
         const firstPressRecorded = await isRecording(returned, 30_000);
-        let refusalCopyShown = false;
-        let secondPressRecorded: boolean | null = null;
+        let refusal: StartRefusalCopy = 'none';
+        let boundedPressRecorded: boolean | null = null;
+        const timing: Record<string, number> = {};
         if (!firstPressRecorded) {
-            refusalCopyShown = await refusalShown(returned);
-            if (refusalCopyShown) {
-                // Codex P2 r4314462589: the expected first refusal is spent — the explicit retry is strict, as on the two-device
+            refusal = await startRefusalCopy(returned);
+            timing.refusalAtMs = Date.now() - leftAt;
+            if (refusal !== 'none') {
+                // J5.c (Sam, Dec 7 14:02 ET): a truthful refusal is diagnostic, never a pass. The person waits out the left take's
+                // lease as the copy says, then presses ONCE; only a recording passes. No immediate re-press, no take-over.
+                const waitMs = leftAt + LEASE_LIVENESS_MS + LEASE_RECOVERY_MARGIN_MS - Date.now();
+                if (waitMs > 0) await returned.waitForTimeout(waitMs);
+                // Codex P2 r4314462589: the expected first refusal is spent — the bounded retry is strict, as on the two-device
                 // take-over: a refusal or an allowed lease failure of THIS press trips the watchdog at once.
                 watch.setStartRefusedAllowed(false);
                 watch.setFaultPhase(false);
+                timing.boundedPressAtMs = Date.now() - leftAt;
                 await pressCaptureControl(returned, ['mic-start'], { beforeClick: () => requireGate(consentGate).confirm() });
-                secondPressRecorded = await isRecording(returned, 60_000);
+                boundedPressRecorded = await isRecording(returned, 60_000);
             }
         }
-        const start = returnStartVerdict({ firstPressRecorded, refusalCopyShown, secondPressRecorded });
-        receipt.row('return Start is truthful', start.status, start.detail, { firstPressRecorded, refusalCopyShown, secondPressRecorded });
+        const start = returnStartVerdict({ entry, firstPressRecorded, refusal, boundedPressRecorded });
+        receipt.row('return Start is truthful', start.status, start.detail,
+            { firstPressRecorded, refusal, boundedPressRecorded, ...timing, ...entryEvidence(entry) });
         watch.setFaultPhase(false);
         if (start.status !== 'PASS') return;
         // Case 10 B: the successor as it records, BEFORE Stop — the displaced take's fence must already hold.

@@ -1,4 +1,5 @@
 import { closeActiveAppInstance } from '@/services/appInstance';
+import { stopPathState, waitForStopPathToSettle } from '@/services/signOutTakeSettlement';
 import { speechRuntimeController } from '@/services/SpeechRuntimeController';
 import { getRecoverableDraftForUser, saveSessionRecoveryDraft } from '@/services/sessionRecoveryDraft';
 import React, { useState, useEffect, useRef, ReactNode, useMemo, useCallback, useContext, createContext } from 'react';
@@ -441,6 +442,12 @@ export function AuthProvider({ children, initialSession = null }: AuthProviderPr
   const signOut = useCallback(async () => {
     if (signOutPendingRef.current) return;
     signOutPendingRef.current = true;
+    // J1.e: a take that is ending finishes through its own Stop path first (bounded), so the app slot's close below is
+    // not refused by that take's still-live lease. Nothing is released or saved here; with no take ending, no wait.
+    if (stopPathState() === 'settling') {
+      const settled = await waitForStopPathToSettle();
+      if (settled !== 'settled') logger.warn({ settled }, '[AuthProvider] Signing out before the ending take was confirmed settled');
+    }
     // Set BEFORE anything is cleared: every render in the sign-out window must already know where a
     // protected route should send the now-anonymous user.
     setSignedOutByUser(true);
@@ -457,8 +464,8 @@ export function AuthProvider({ children, initialSession = null }: AuthProviderPr
     }
 
     const pendingAuthKey = authStorageKey();
-    // Pin the current bearer on this one RPC before wiping auth storage. The Supabase
-    // builder is lazy, so starting it without the explicit header can send the anon key.
+    // Capture the bearer before wiping Auth. The real client's exact close can be queued without
+    // waiting for the SDK's session lookup; injected clients use the bearer-bound RPC fallback.
     const token = signingOutSession?.access_token;
     closingBearerRef.current = token ?? null;
     if (token) retiredLoginIdRef.current = loginIdOf(token);
@@ -475,7 +482,7 @@ export function AuthProvider({ children, initialSession = null }: AuthProviderPr
       const { data, error } = await supabase.rpc(operation, { p_instance_id: instance })
         .setHeader('Authorization', `Bearer ${token}`);
       return { data, error };
-    }) : Promise.resolve();
+    }, { client: supabase, bearer: token }) : Promise.resolve();
     setCurrentLogin(null, null);
     sessionStateRef.current = null;
     setSessionState(null);

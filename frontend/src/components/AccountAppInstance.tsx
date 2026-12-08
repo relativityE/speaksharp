@@ -2,7 +2,39 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { Session } from '@supabase/supabase-js';
 import { getSupabaseClient } from '@/lib/supabaseClient';
 import { useSessionStore } from '@/stores/useSessionStore';
-import { ownAppInstance, type AppInstanceStatus } from '@/services/appInstance';
+import { APP_INSTANCE_OCCUPIED_MESSAGE, ownAppInstance, type AppInstanceStatus } from '@/services/appInstance';
+
+const ABANDONED_SIGN_IN_OPEN = 'speaksharp:abandoned-signin-open';
+const ABANDONED_SIGN_IN_TTL_MS = 10_000;
+const INSTANCE_ID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+
+function enteredThroughSignIn(): boolean {
+    const navigation = window.performance.getEntriesByType('navigation')[0];
+    if (!navigation?.name) return false;
+    try {
+        const url = new URL(navigation.name);
+        return url.origin === window.location.origin && url.pathname === '/auth/signin';
+    } catch { return false; }
+}
+
+function sameRequestSession(requested: Session | null, current: Session | null): requested is Session {
+    return Boolean(requested?.access_token && requested.user.id === current?.user.id
+        && requested.access_token === current.access_token);
+}
+
+/** A departure note names a previous document to close, never the successor's ID or login token. */
+function consumeAbandonedSignInOpen(owner: string, currentInstance: string): string | null {
+    try {
+        const raw = sessionStorage.getItem(ABANDONED_SIGN_IN_OPEN);
+        if (!raw) return null;
+        sessionStorage.removeItem(ABANDONED_SIGN_IN_OPEN);
+        const note = JSON.parse(raw);
+        const now = Date.now();
+        return note?.owner === owner && typeof note.instance === 'string' && INSTANCE_ID.test(note.instance)
+            && note.instance !== currentInstance && typeof note.expires === 'number'
+            && note.expires > now && note.expires <= now + ABANDONED_SIGN_IN_TTL_MS ? note.instance : null;
+    } catch { return null; }
+}
 
 export function AccountAppInstance({ children }: { children: ReactNode }) {
     const [attempt, retry] = useState(0);
@@ -14,11 +46,24 @@ export function AccountAppInstance({ children }: { children: ReactNode }) {
         const update = (status: AppInstanceStatus) => setResult({ attempt, status });
         let lease: ReturnType<typeof ownAppInstance>;
         let unsubscribe: (() => void) | undefined;
+        let leavePendingSignInOpen: (() => void) | undefined;
+        let retired = false;
         try {
             const client = getSupabaseClient();
             const instanceId = crypto.randomUUID();
             let current: Session | null = null;
             let admitted: Session | null = null;
+            let firstOpen = true;
+            let pendingSignInOwner: string | undefined;
+            const signInDocument = enteredThroughSignIn();
+            leavePendingSignInOpen = () => {
+                if (!pendingSignInOwner || pendingSignInOwner !== current?.user.id) return;
+                try {
+                    sessionStorage.setItem(ABANDONED_SIGN_IN_OPEN, JSON.stringify({
+                        owner: pendingSignInOwner, instance: instanceId, expires: Date.now() + ABANDONED_SIGN_IN_TTL_MS,
+                    }));
+                } catch { /* storage unavailable: preserve normal strict refusal */ }
+            };
             let authRevision = 0;
             const initial = authRevision;
             const auth = client.auth;
@@ -38,15 +83,34 @@ export function AccountAppInstance({ children }: { children: ReactNode }) {
             }
             lease = ownAppInstance(async (operation, instance, signal) => {
                 await initialAuth;
-                if (signal?.aborted) return { data: null, error: signal.reason };
+                if ((retired && operation !== 'close_app_instance') || signal?.aborted) return { data: null, error: signal?.reason ?? new Error('document retired') };
                 const requestAuth = current;
-                const request = client.rpc(operation, { p_instance_id: instance });
-                const bound = requestAuth && typeof request.setHeader === 'function'
-                    ? request.setHeader('Authorization', 'Bearer ' + requestAuth.access_token)
-                    : request;
-                const { data, error } = await (signal && typeof bound.abortSignal === 'function'
-                    ? bound.abortSignal(signal)
-                    : bound);
+                const firstAdmission = operation === 'open_app_instance' && firstOpen;
+                if (firstAdmission) {
+                    firstOpen = false;
+                    if (signInDocument) pendingSignInOwner = requestAuth?.user.id;
+                }
+                const call = async (op: typeof operation, id: string) => {
+                    const request = client.rpc(op, { p_instance_id: id });
+                    const bound = requestAuth && typeof request.setHeader === 'function'
+                        ? request.setHeader('Authorization', 'Bearer ' + requestAuth.access_token)
+                        : request;
+                    return await (signal && typeof bound.abortSignal === 'function' ? bound.abortSignal(signal) : bound);
+                };
+                let { data, error } = await call(operation, instance);
+                if (firstAdmission) pendingSignInOwner = undefined;
+                if (firstAdmission && sameRequestSession(requestAuth, current) && !retired && !signal?.aborted) {
+                    const abandoned = consumeAbandonedSignInOpen(requestAuth.user.id, instance);
+                    if (!error && data === false && abandoned) {
+                        // The server checks the old instance AND Auth session. Never replace a live holder,
+                        // even if that holder happens to share this login. Retry this new instance once.
+                        const closed = await call('close_app_instance', abandoned);
+                        if (!closed.error && typeof closed.data === 'boolean'
+                            && sameRequestSession(requestAuth, current) && !retired && !signal?.aborted) {
+                            ({ data, error } = await call(operation, instance));
+                        }
+                    }
+                }
                 if (operation !== 'close_app_instance' && !error && data === true && requestAuth
                     && requestAuth.user.id === current?.user.id && requestAuth.access_token === current?.access_token) {
                     admitted = requestAuth;
@@ -82,7 +146,11 @@ export function AccountAppInstance({ children }: { children: ReactNode }) {
 
         refresh.current = lease.refresh;
         const hide = (event: PageTransitionEvent) => {
-            if (!event.persisted) lease.stop(true);
+            if (!event.persisted) {
+                leavePendingSignInOpen?.();
+                retired = true;
+                lease.stop(true);
+            }
         };
         const show = () => lease.refresh();
         const visible = () => { if (document.visibilityState === 'visible') lease.refresh(); };
@@ -96,6 +164,7 @@ export function AccountAppInstance({ children }: { children: ReactNode }) {
             window.removeEventListener('online', show);
             document.removeEventListener('visibilitychange', visible);
             refresh.current = null;
+            retired = true;
             unsubscribe?.();
             lease.stop();
         };
@@ -111,7 +180,7 @@ export function AccountAppInstance({ children }: { children: ReactNode }) {
     return (
         <main className="mx-auto max-w-lg px-4 py-24" aria-live="polite" data-testid="app-instance-admission">
             {status === 'checking' && <p>Checking if SpeakSharp is already open…</p>}
-            {status === 'occupied' && <p>SpeakSharp is already open on another device. Close it there, then try again here.</p>}
+            {status === 'occupied' && <p>{APP_INSTANCE_OCCUPIED_MESSAGE}</p>}
             {(status === 'unavailable' || status === 'reconnecting') && <p>SpeakSharp couldn’t confirm this is your only open instance. Check your connection and try again.</p>}
             {status !== 'checking' && <button type="button" onClick={() => {
                 if (status !== 'occupied' && refresh.current) refresh.current();

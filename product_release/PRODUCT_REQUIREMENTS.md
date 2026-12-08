@@ -1,7 +1,7 @@
 **Status:** Authoritative (SSOT for user-visible product requirements)
 **Owner:** Product Owner (relativityE)
 **Last Reviewed:** 2026-09-15
-**Last Verified:** 2026-09-15 — recent shipped foundations and the approved-but-unshipped G10/G12, Practice Loop, progress, filler, and model requirements were reconciled.
+**Last Verified:** 2026-12-07 (partial) — checked against main `8deef902` and the served `8deef902` build: §2 meaning check (flag on in the served bundle, 96 MB from `meaningAssetPins.json`), §5 10-minute cap (`sttConstants.ts`), §6 30-day trial, $10/month and the expiry boundary (`20261114170000`, `20261205030000`), §8 trial-expiry row, §7.1–§7.2 privacy boundary (#1835), §10 instance rule (#2055) and §13.2 Progress route. Other sections keep their 2026-09-15 verification: recent shipped foundations and the approved-but-unshipped G10/G12, Practice Loop, progress, filler, and model requirements were reconciled.
 **Applies To:** The SpeakSharp individual speaking-practice product. Enterprise expansion is future direction, not current scope.
 **Class:** Product requirement.
 **Authority:** User-visible product guarantees, failure behavior, non-goals, and the feature contract.
@@ -11,7 +11,7 @@
 
 <!-- pm-currentization:2026-09-15 -->
 > [!CAUTION]
-> **Shipped foundation and open product acceptance are distinct.** #1416 shipped direct product navigation, the accepted Share feedback form, corrected labels, and the red Stop control; #1466 shipped the bounded Practice Loop placement/reveal foundation. Closed #1471/#1476 retain progress implementation provenance, and closed #1473 retains automatic-review consolidation provenance; their remaining deployed journey acceptance belongs to #1258/#1593. #1472 retains filler-completeness acceptance, #1474 the approved G10 during/after hierarchy and theme, and #1254 the existing copy/comparison contract. The Practice Loop dominates the first usable post-save viewport while metrics/transcript are secondary. #1475 owns the approved G12 landing page and its full above-fold offer: **30 days free, no card. Then $10/month. Cancel any time.** Newest-one retention is the approved policy; activation and current runtime proof belong in `RELEASE_STATUS.md`, not this requirement.
+> **Shipped foundation and open product acceptance are distinct.** #1416 shipped direct product navigation, the accepted Share feedback form, corrected labels, and the red Stop control; #1466 shipped the bounded Practice Loop placement/reveal foundation. Closed #1471/#1476 retain progress implementation provenance, and closed #1473 retains automatic-review consolidation provenance; their remaining deployed journey acceptance belongs to #1258/#1593. filler-completeness persistence is not yet shipped or assigned (#1472 was transferred to #1548's register; `PROGRESS_AND_NEXT_ACTION.md` §4), #1474 the approved G10 during/after hierarchy and theme, and #1254 the existing copy/comparison contract. The Practice Loop dominates the first usable post-save viewport while metrics/transcript are secondary. #1475 owns the approved G12 landing page and its full above-fold offer: **30 days free, no card. Then $10/month. Cancel any time.** Newest-one retention is the approved policy; activation and current runtime proof belong in `RELEASE_STATUS.md`, not this requirement.
 <!-- /pm-currentization:2026-09-15 -->
 
 **Model evaluation and current release boundaries.** Private v2 may complete MVP. Model evaluation and fallback work require a separate current selection and acknowledged file ownership. Preserved #1567/#1568 source and unresolved model obligations remain provenance, not an active writer assignment or a prerequisite for v2 MVP acceptance. Evaluation is not promotion: v4 and any fallback configuration require comparable real evidence and explicit Product Owner selection. One producer remains locked for a take; full useful Open Mic/Focus and applicable device acceptance remain required for the selected customer configuration. This document grants no model acquisition, live execution or activation authority. A fallback is not "second-lowest WER"; it must be dependable across more devices and fail differently from the primary.
@@ -173,7 +173,7 @@ SpeakSharp is one product, not a feature-tier ladder:
 - Expiry is determined from server-authoritative time. Client-clock changes cannot extend access.
 - At exact expiry, an unpaid user cannot create, record, save, or analyze new practice.
 - PO 2026-11-14: "No payment, no service or access to their past data. They have the option to delete account." An expired, unpaid user loses exact-session review, History, Progress and PDF/export along with all practice; nothing is deleted, and paying restores the same saved work. They keep account management, billing management where applicable, the payment/upgrade path, and account deletion. There is no export before deletion.
-- A recording in progress at expiry may finish, but its save is refused; the payment wall then says that recording was not saved. An interrupted save must never block account deletion: the owner can discard it as not saved, and it is never marked saved.
+- A take begun while the trial was live (at most an hour before expiry) may finish and save after the expiry instant; one such take per account, trial only (PO rule 2026-12-05, #1900; this replaces the earlier "its save is refused" rule). A new start, coaching and every other product read or write stay refused at expiry, and the payment wall shows when that take ends and again at the next sign-in. An interrupted save must never block account deletion: the owner can discard it as not saved, and it is never marked saved.
 - Existing paid users retain the complete product and billing-management access.
 - Commercial-trial grants are immutable and one-time. Activation must not reset, shorten, or extend a prior grant, and paid accounts must not be changed by legacy activation.
 - Payments, checkout, webhook entitlement, and commercial activation remain fail-closed until separately authorized and configured.
@@ -201,9 +201,9 @@ server" and "the transcript is never stored" are different statements, and neith
 |---|---|---|
 | Audio transcription runs on the user's device | **True** | Same-origin worker `services/transcription/engines/transformers-js.worker.ts`; no upload path exists on the Private route |
 | Raw audio leaves the device | **Never** | No audio upload path; `ARCHITECTURE.md` §"Retention boundary" |
-| Transcript text leaves the device | **Yes, on save** | `lib/storage.ts` sends `p_final_transcript` to `complete_session_v2`; a `failed`/discarded session sends `null` |
-| Transcript text is stored server-side | **Yes, bounded** | `sessions.transcript`, retained only for the newest transcript-bearing saved session; every older transcript expires |
-| Transcript text reaches a third party | **Yes, coaching can start automatically after save** | `AISuggestions.tsx` can invoke `get-ai-suggestions` on review readiness; the handler reads the saved transcript and sends it to Google Gemini. A Focus Points take also sends its saved topic and point labels (#1538). Availability checks and disclosure are not an opt-in gate. |
+| Transcript text leaves the device | **Yes, on save, only if the owner opted into transcript saving** | `lib/storage.ts` sends `p_final_transcript` to `complete_session_v2`; a `failed`/discarded session sends `null`. #1835: saving is off until the owner opts in, and the client sends no transcript text until it has read that owner's recorded choice (`services/practicePrivacy.ts`, fail closed) |
+| Transcript text is stored server-side | **Yes, bounded, only with the saving opt-in** | `sessions.transcript`, retained only for the newest transcript-bearing saved session; every older transcript expires. The server's transcript trigger enforces the recorded choice (#1835) |
+| Transcript text reaches a third party | **Yes, only if the owner opted into AI coaching** | #1835: AI coaching is a separate opt-in that requires saving. `get-ai-suggestions` reads the owner's `practice_privacy_choices` row before any provider work and refuses unless both choices are on (`get-ai-suggestions/practicePrivacy.ts`). With consent, the handler sends the saved transcript to Google Gemini; a Focus Points take also sends its saved topic and point labels (#1538). An owner with no recorded choice is asked on their next Practice visit, and automatic coaching stays paused until they choose |
 | Derived metrics are stored | **Yes** | Word counts, filler counts, clarity score, WPM, pause metrics |
 
 Customer copy may say that **audio** never leaves the device. It may **not** say or imply that nothing leaves the
@@ -212,18 +212,29 @@ device, that the transcript stays local, or that all processing is local.
 Retention duration and schema details belong to `ARCHITECTURE.md`; customer-facing disclosures must match the actual deployed contract.
 
 
-### 7.2 Transcript storage and coaching consent — proposed contract (F03)
+### 7.2 Transcript storage and coaching consent (F03)
 
-**Design review, not implemented behavior.** The framework review of 12 November
-identifies five distinct missing controls: storage opt-in, AI-send opt-in, separate
-choices, a settings surface, and self-serve revocation/deletion. Honest disclosure
-(#1820) is not consent and does not implement these controls. The present completed
-session path saves automatically and coaching can start automatically after save.
+**Implemented in code by #1835 (merged 18 November 2026) under the PO-approved policy of 17 November.**
+The framework review of 12 November identified five missing controls: storage opt-in, AI-send opt-in,
+separate choices, a settings surface, and self-serve revocation/deletion. Honest disclosure (#1820) is not
+consent. #1835 implements the two distinct choices:
 
-The proposed first-version dependency is two distinct choices: transcript saving
-and AI coaching, with coaching unavailable unless saving is enabled. This proposal
-does not authorize silently treating an existing account, saved transcript,
-previous coaching request, or absence of a preference as affirmative consent.
+- transcript saving is off until the owner opts in;
+- AI coaching is a separate opt-in and requires saving;
+- an existing owner with no recorded choice is asked on their next Practice visit, and automatic coaching
+  stays paused until they choose; past data is left as it is.
+
+The server is the authority: the `practice_privacy_choices` table and `set_practice_privacy_choices_v1`
+(migration `20261117105700`), the `require_session_transcript_opt_in` trigger on saved transcripts, and the
+coaching function's own consent read before provider work. The client fails closed until it has read that
+owner's row (`services/practicePrivacy.ts`). The choices are offered at Practice (`PracticePrivacyPrompt`)
+and on the Account page (`PrivacySettingsCard`). A production catalog readback on 7 December 2026 confirmed the
+migration applied, the choice table present and the transcript opt-in trigger enabled. Acceptance evidence and current
+release posture belong in `RELEASE_STATUS.md`, not here. The requirements below remain the acceptance bar for this boundary. Nothing
+here claims they have all been proven.
+
+Existing accounts, saved transcripts, previous coaching requests, or the absence of a preference are never
+treated as affirmative consent.
 
 The implementation must cover the entire boundary, not only checkbox presentation:
 
@@ -248,15 +259,26 @@ The implementation must cover the entire boundary, not only checkbox presentatio
   provider output to telemetry. Privacy wording must match the actual enabled
   behavior and the verified terms for the production Gemini service tier.
 
-#### Decisions still open before feature completion
+#### Decisions settled by #1835, and those still open
 
-The design review must resolve control placement and wording; initial/default and
-existing-account states; account-wide versus per-session scope; persistence and
-consent-version records; behavior when storage is declined; derived-metric/history
-retention; revocation semantics for pending requests and existing data; deletion
-scope, retention and recovery; and verified provider handling. These are not
-silently decided by this requirements increment. Changing production behavior
-requires the corresponding reviewed implementation and release approval.
+Settled by the 17 November policy as implemented in #1835:
+
+- the initial and default state is off;
+- existing owners are asked;
+- coaching depends on saving;
+- the choices are account-wide, with a recorded consent version and revision;
+- the switches govern future use only and never delete already-saved data (`PrivacySettingsCard`).
+
+Still to be resolved before this boundary is complete:
+
+- derived-metric and history retention when saving is declined;
+- revocation semantics for pending requests;
+- self-serve deletion of already-stored transcripts and derived coaching, short of closing the account, with its
+  scope, retention and recovery;
+- verified provider handling.
+
+This requirements text does not silently decide these. Changing production behavior requires the corresponding
+reviewed implementation and release approval.
 
 #### Required acceptance evidence
 
@@ -290,7 +312,7 @@ consent controls, settings, revocation, deletion, or audio-locality proof have s
 | Billing confirmation delayed or uncertain | Do not grant paid access until authoritative confirmation succeeds. |
 | Save delayed | Show a saving state until persistence is confirmed; do not claim completion early. |
 | Objective registration fails or throws ambiguously | Do not create a Focus Points evaluation. |
-| Trial expires during a journey | Enforce the server-authoritative access boundary: the payment wall replaces product and saved-work routes, a recording already in progress may finish but is not saved (and the wall says so), and account, billing, payment and deletion stay reachable. |
+| Trial expires during a journey | Enforce the server-authoritative access boundary: the payment wall replaces product and saved-work routes; one take begun before expiry may finish and save (#1900), after which the wall shows; account, billing, payment and deletion stay reachable. |
 
 ---
 
@@ -318,6 +340,9 @@ Formulas, metric eligibility, target selection, and presentation belong to `PROG
 - Private v4 is OFF unless separately promoted through evidence and Product Owner approval.
 
 - Microphone switching mid-session is not guaranteed; concurrent recording across tabs is blocked.
+- One app instance per account (#2055): a second tab in the same browser is refused and asked to close the other one
+  (`SingleBrowserInstance.tsx`). Account-wide refusal of a second device is activated server-side; its live state
+  belongs in `RELEASE_STATUS.md`.
 
 Future enterprise capabilities, scenario products, or alternative transcription offerings require a new explicit product decision. They are not implied by historical code or documentation.
 
@@ -379,8 +404,8 @@ per request (§7.1).
 
 ### 13.2 What is built, and what that does not prove
 
-- **Personal Progress ships** and is reachable by any authenticated user at `/session`, rendered in every session
-  state. Its baseline excludes sessions under 30 seconds and sessions without a composite quality value, so a new
+- **Personal Progress ships** and is reachable by any authenticated user on the Progress page (`/progress`, and
+  `/progress/:sessionId` for one saved take; `AnalyticsDashboard.tsx`). Its baseline excludes sessions under 30 seconds and sessions without a composite quality value, so a new
   user sees an insufficient-evidence state rather than an invented trend. **That it exists does not make it a
   moat** — switching costs and retention effects are unproven.
 - **Focus Points coverage ships.** The broader executive-rehearsal use case — the assembled end-to-end

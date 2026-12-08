@@ -60,6 +60,19 @@ export const SQL_CONTRACTS=Object.freeze([
   // chain's default privileges mirrored; native contention for the cap runs in coaching-fallback-realpg. No live database is involved.
   Object.freeze({consumer:'tests/db/coaching-fallback.test.ts',
     files:Object.freeze(['backend/supabase/migrations/20261204120000_coaching_fallback.sql'])}),
+  // #1900 / J1.e: the exact migration executes over the full PGlite chain; a coaching result admitted in trial is refused at the
+  // wall clock once the trial ends. The native two-session race and the full-chain replay (profile main-take-crosses-expiry-138)
+  // run in the account-closure full-chain proof workflow.
+  Object.freeze({consumer:'tests/db/coaching-persist-product-access-1900.integration.test.ts',
+    files:Object.freeze(['backend/supabase/migrations/20261205030000_take_crosses_trial_expiry_1900.sql'])}),
+  // #2079: the exact migration executes over the full PGlite chain after #1900; a take admitted in trial whose first save is
+  // Stop's at-cap create after expiry saves under its lease, and every other at-cap create after expiry is still refused.
+  Object.freeze({consumer:'tests/db/at-cap-save-keeps-take-lease-2079.integration.test.ts',
+    files:Object.freeze(['backend/supabase/migrations/20261205160000_at_cap_save_keeps_take_lease_2079.sql'])}),
+  // #2090: the exact migration executes over the full PGlite chain after #2079; the real SpeechRuntimeController Stop and Retry Save
+  // on an at-cap take report the save, the take's own completed 600 s save completes its row once, and anything else is still 40003.
+  Object.freeze({consumer:'tests/db/at-cap-stop-reports-saved-2090.integration.test.ts',
+    files:Object.freeze(['backend/supabase/migrations/20261207140000_at_cap_first_completion_2090.sql'])}),
   // Focus Points partial coverage: the integration suite executes the exact migration over the full PGlite chain, proves the
   // finalize behavior (and its negative cases) as the owning user, and writes its witness. No live database is involved.
   Object.freeze({consumer:'tests/db/objective-evidence-partial-coverage.integration.test.ts',
@@ -71,6 +84,9 @@ export const SQL_CONTRACTS=Object.freeze([
       'tests/db/account-completion-qualification-full-chain-invariants.sql'])}),
   Object.freeze({consumer:'tests/db/account-closure-terminal-email.integration.test.ts',
     files:Object.freeze(['backend/supabase/migrations/20261129233000_account_closure_terminal_email_minimization.sql'])}),
+  // The read-only retention report: executed exactly as written over the shipped closure chain and sweep in PGlite.
+  Object.freeze({consumer:'tests/db/account-closure-replay-unresolved-report.integration.test.ts',
+    files:Object.freeze(['scripts/retention/account-closure-replay-unresolved-report.sql'])}),
   // #1827 D2 repeat tip: the catalog gate test executes the exact migration over the shipped PGlite chain and writes its witness;
   // the native database runs in the account-closure full-chain proof workflow (profile main-repeat-tip-134).
   Object.freeze({consumer:'tests/db/repeatTipPostflight.integration.test.ts',

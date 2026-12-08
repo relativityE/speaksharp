@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AccountAppInstance } from '../AccountAppInstance';
 import { getSupabaseClient } from '@/lib/supabaseClient';
 import { useSessionStore } from '@/stores/useSessionStore';
-import { appInstanceFetch, ownAppInstance } from '@/services/appInstance';
+import { APP_INSTANCE_OCCUPIED_MESSAGE, appInstanceFetch, closeActiveAppInstance, ownAppInstance, registerExactInstanceClose } from '@/services/appInstance';
 
 vi.mock('@/lib/supabaseClient', () => ({ getSupabaseClient: vi.fn() }));
 const stubClient = (rpc: ReturnType<typeof vi.fn>) => {
@@ -13,6 +13,149 @@ const stubClient = (rpc: ReturnType<typeof vi.fn>) => {
 afterEach(() => { cleanup(); useSessionStore.setState({ engineSelectionLocked: false }); vi.useRealTimers(); vi.clearAllMocks(); });
 
 describe('account-wide app admission', () => {
+    it.each(["none", "same-login", "changed-login"] as const)("recovers only the same sign-in document (auth event=%s)", async (sessionRefresh) => {
+        const abandoned = "80b0c134-491b-4c65-af77-bce4668a4bae";
+        const session = { access_token: "test-access-token", user: { id: "test-user" } };
+        sessionStorage.setItem("speaksharp:abandoned-signin-open", JSON.stringify({
+            owner: session.user.id, instance: abandoned, expires: Date.now() + 5_000,
+        }));
+        let opens = 0;
+        let refreshAuth: ((event: string, value: typeof session) => void) | undefined;
+        const rpc = vi.fn(async (operation: string) => {
+            if (sessionRefresh !== "none") refreshAuth?.("SIGNED_IN", {
+                ...session,
+                access_token: sessionRefresh === "changed-login" ? "different-test-token" : session.access_token,
+                user: { ...session.user },
+            });
+            return { data: operation === "close_app_instance" || ++opens === 2, error: null };
+        });
+        vi.mocked(getSupabaseClient).mockReturnValue({
+            rpc,
+            auth: {
+                getSession: vi.fn().mockResolvedValue({ data: { session }, error: null }),
+                onAuthStateChange: vi.fn((cb: typeof refreshAuth) => {
+                    refreshAuth = cb;
+                    return { data: { subscription: { unsubscribe: vi.fn() } } };
+                }),
+            },
+        } as unknown as ReturnType<typeof getSupabaseClient>);
+        try {
+            render(<AccountAppInstance><button type="button">Start recording</button></AccountAppInstance>);
+            const shouldRecover = sessionRefresh !== "changed-login";
+            await screen.findByText(shouldRecover ? "Start recording" : APP_INSTANCE_OCCUPIED_MESSAGE);
+            const calls = rpc.mock.calls as unknown as [string, { p_instance_id: string }][];
+            const expectedOps = shouldRecover
+                ? ["open_app_instance", "close_app_instance", "open_app_instance"]
+                : ["open_app_instance"];
+            expect(calls.map(([operation]) => operation)).toEqual(expectedOps);
+            const beginningId = calls[0][1].p_instance_id;
+            expect(beginningId).not.toBe(abandoned);
+            expect(calls.map(([, params]) => params.p_instance_id))
+                .toEqual(shouldRecover ? [beginningId, abandoned, beginningId] : [beginningId]);
+            expect(sessionStorage.getItem("speaksharp:abandoned-signin-open") === null).toBe(shouldRecover);
+        } finally {
+            sessionStorage.removeItem("speaksharp:abandoned-signin-open");
+        }
+    });
+
+    it.each(['missing', 'expired', 'different user', 'unrelated live holder'] as const)(
+        'keeps strict refusal when the departure note is %s',
+        async (kind) => {
+            const key = 'speaksharp:abandoned-signin-open';
+            const owner = 'test-user';
+            const abandoned = '80b0c134-491b-4c65-af77-bce4668a4bae';
+            if (kind !== 'missing') sessionStorage.setItem(key, JSON.stringify({
+                owner: kind === 'different user' ? 'other-user' : owner,
+                instance: abandoned,
+                expires: Date.now() + (kind === 'expired' ? -1 : 5_000),
+            }));
+            const rpc = vi.fn(async () => ({ data: false, error: null }));
+            vi.mocked(getSupabaseClient).mockReturnValue({
+                rpc,
+                auth: {
+                    getSession: vi.fn().mockResolvedValue({ data: { session: { access_token: 'test-token', user: { id: owner } } } }),
+                    onAuthStateChange: vi.fn().mockReturnValue({ data: { subscription: { unsubscribe: vi.fn() } } }),
+                },
+            } as unknown as ReturnType<typeof getSupabaseClient>);
+            try {
+                render(<AccountAppInstance><button type="button">Start recording</button></AccountAppInstance>);
+                await screen.findByText(APP_INSTANCE_OCCUPIED_MESSAGE);
+                expect(screen.queryByText('Start recording')).toBeNull();
+                const calls = rpc.mock.calls as unknown as [string, { p_instance_id: string }][];
+                const closeIds = calls.filter(([operation]) => operation === 'close_app_instance')
+                    .map(([, args]) => args.p_instance_id);
+                const expectedCloseIds = kind === 'unrelated live holder' ? [abandoned] : [];
+                expect(closeIds).toEqual(expectedCloseIds);
+                expect(calls).toHaveLength(kind === 'unrelated live holder' ? 3 : 1);
+                expect(sessionStorage.getItem(key)).toBeNull();
+            } finally {
+                sessionStorage.removeItem(key);
+            }
+        },
+    );
+
+    it.each([true, false])('only a real pending sign-in departure writes a note (persisted=%s)', async (persisted) => {
+        const key = 'speaksharp:abandoned-signin-open';
+        const owner = 'test-user';
+        const session = { access_token: 'must-not-be-stored', user: { id: owner } };
+        const perf = vi.spyOn(performance, 'getEntriesByType').mockReturnValue(
+            [{ name: window.location.origin + '/auth/signin' }] as PerformanceEntry[],
+        );
+        const rpc = vi.fn(() => new Promise(() => undefined));
+        vi.mocked(getSupabaseClient).mockReturnValue({
+            rpc,
+            auth: {
+                getSession: vi.fn().mockResolvedValue({ data: { session } }),
+                onAuthStateChange: vi.fn().mockReturnValue({ data: { subscription: { unsubscribe: vi.fn() } } }),
+            },
+        } as unknown as ReturnType<typeof getSupabaseClient>);
+        try {
+            render(<AccountAppInstance><button type="button">Start recording</button></AccountAppInstance>);
+            await waitFor(() => expect(rpc).toHaveBeenCalledTimes(1));
+            const e = new Event('pagehide');
+            Object.defineProperty(e, 'persisted', { value: persisted });
+            window.dispatchEvent(e);
+            const note = sessionStorage.getItem(key);
+            const [, args] = (rpc.mock.calls as unknown as [string, { p_instance_id: string }][])[0];
+            const expires = expect.any(Number);
+            const expected = persisted ? null : { owner, instance: args.p_instance_id, expires };
+            expect(note === null ? null : JSON.parse(note)).toEqual(expected);
+            expect(note ?? '').not.toContain(session.access_token);
+        } finally {
+            perf.mockRestore();
+            sessionStorage.removeItem(key);
+        }
+    });
+
+    it.each(['/tenant/', '//lookalike.invalid/'])('queues the sign-out close on the configured origin for path %s', async (path) => {
+        const rpc = vi.fn(async () => ({ data: true, error: null }));
+        const send = vi.fn<typeof fetch>().mockResolvedValue(new Response('true', { status: 200 }));
+        const client = {};
+        const instance = '80b0c134-491b-4c65-af77-bce4668a4bae';
+        registerExactInstanceClose(client, 'https://project.test' + path, 'test-apikey', send);
+        const lease = ownAppInstance(rpc, instance, vi.fn());
+        try {
+            await waitFor(() => expect(rpc).toHaveBeenCalledWith('open_app_instance', instance, expect.any(AbortSignal)));
+            await lease.refresh();
+            const fallback = vi.fn(async () => ({ data: true, error: null }));
+            const release = closeActiveAppInstance(fallback, { client, bearer: 'captured-login-token' });
+            expect(send).toHaveBeenCalledTimes(1);
+            const [url, options] = send.mock.calls[0]!;
+            expect(new URL(String(url)).origin).toBe('https://project.test');
+            expect(new URL(String(url)).pathname).toBe(path + 'rest/v1/rpc/close_app_instance');
+            expect(options).toMatchObject({ method: 'POST', keepalive: true, redirect: 'error' });
+            expect(new Headers(options?.headers).get('Authorization')).toBe('Bearer captured-login-token');
+            expect(JSON.parse(String(options?.body))).toEqual({ p_instance_id: instance });
+            expect(fallback).not.toHaveBeenCalled();
+            await release;
+            await closeActiveAppInstance(fallback, { client: {}, bearer: 'test-injected-bearer' });
+            expect(fallback).toHaveBeenCalledWith('close_app_instance', instance);
+            expect(send).toHaveBeenCalledTimes(1);
+        } finally {
+            lease.stop();
+        }
+    });
+
     it('keeps only the configured project’s local logout alive through navigation', async () => {
         const send = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 204 }));
         const request = appInstanceFetch('https://project.test', send);
@@ -94,7 +237,7 @@ describe('account-wide app admission', () => {
         stubClient(rpc);
         const { unmount } = render(<AccountAppInstance><button type="button">Start recording</button></AccountAppInstance>);
         expect(screen.queryByText('Start recording')).toBeNull();
-        expect(await screen.findByText(/already open on another device/)).toBeTruthy();
+        expect(await screen.findByText(APP_INSTANCE_OCCUPIED_MESSAGE)).toBeTruthy();
         expect(screen.queryByText('Start recording')).toBeNull();
         const original = rpc.mock.calls[0]?.[1].p_instance_id;
         fireEvent.click(screen.getByText('Try again'));
@@ -202,7 +345,7 @@ describe('account-wide app admission', () => {
         rpc.mockResolvedValue({ data: false, error: null });
         await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
         expect(screen.queryByRole('button', { name: 'Stop recording' })).toBeNull();
-        expect(screen.getByText(/already open on another device/)).toBeTruthy();
+        expect(screen.getByText(APP_INSTANCE_OCCUPIED_MESSAGE)).toBeTruthy();
     });
 
     it('renews one stale generation before concurrent heartbeat and save, without ever reopening it', async () => {
