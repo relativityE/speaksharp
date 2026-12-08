@@ -87,6 +87,7 @@ import { evaluateStartGate, startGateMessage } from '@/services/progress/progres
 import { installSttEvidenceCollector } from '@/services/transcription/sttEvidenceCollector';
 import { installSttIdentityAccessor } from '@/services/transcription/sttIdentity';
 import { evaluateRuntimeCandidateTakeGate } from '@/services/transcription/runtimeCandidateTakeGate';
+import { accessRefusalCopy, accessRefusalFor, noteAccessRefused, refusedTakeStatus, usageRefusalReason } from '@/services/accessRefusal';
 
 declare global {
     interface Window {
@@ -3341,7 +3342,11 @@ export class SpeechRuntimeController {
                     : isMicAccessMessage(rawMessage) ? rawMessage
                     : isMicPermissionError ? MIC_BLOCKED_MESSAGE
                     : rawMessage;
-                store.setSTTStatus({ type: 'error', message: displayMessage });
+                // A server usage refusal is shown in words, never as the internal "Usage limit exceeded: <code>".
+                const refusedReason = usageRefusalReason(error);
+                store.setSTTStatus(refusedReason !== null
+                    ? { type: 'error', ...refusedTakeStatus(refusedReason) }
+                    : { type: 'error', message: displayMessage });
             }
             // #1258: never close a take whose full save is still recoverable (see holdsRecoverableSave).
             if (this.sessionId && !this.holdsRecoverableSave(this.sessionId)) {
@@ -4505,6 +4510,15 @@ export class SpeechRuntimeController {
             refuseStart(startGateMessage(startGate) ?? 'Recording is unavailable right now.');
             return;
         }
+        // J1.e/J9: the server refused this account's recording access during this page's life. The cached usage answer
+        // can still say "allowed" until its refresh lands, so the refusal itself is the gate: no engine, no microphone.
+        // Cleared only by a usage answer fetched after the refusal that allows recording (see accessRefusal.ts).
+        const refusedAccess = accessRefusalFor(gateOwner);
+        if (refusedAccess) {
+            logger.warn({ reason: refusedAccess.reason }, '[controller] startRecording blocked: server refused recording access');
+            refuseStart(accessRefusalCopy(refusedAccess.reason).message);
+            return;
+        }
         if (this.pendingAttributionRetry || this.pendingFullSaveRetry || this.pendingDiscardSettlement || this.recordingStartedUnresolved) {
             logger.warn({ pendingSession: (this.pendingFullSaveRetry ?? this.pendingAttributionRetry ?? this.pendingDiscardSettlement)?.sessionId ?? null, kind: this.pendingResolutionKind(), unresolved: this.recordingStartedUnresolved }, '[controller] startRecording blocked: prior recording unresolved (#1033)');
             refuseStart('Finish saving your previous recording before starting a new one.');
@@ -5144,6 +5158,7 @@ export class SpeechRuntimeController {
                         { id: userId } as UserProfile, negMode, idempotencyKey, metadata);
                     pushNativeRuntimeTrace('controller_placeholder_save_done', { status: saveResult.status });
                     if (saveResult.status === 'usage_exceeded') {
+                        noteAccessRefused(userId ?? null, saveResult.error ?? 'usage_exceeded');
                         throw new Error(`Usage limit exceeded${saveResult.error ? `: ${saveResult.error}` : ''}`);
                     }
                     if (saveResult.status === 'failed') {
@@ -5978,6 +5993,7 @@ export class SpeechRuntimeController {
                             );
 
                             if (saveResult.status === 'usage_exceeded') {
+                                noteAccessRefused(userId, saveResult.error ?? 'usage_exceeded');
                                 throw new Error(`Usage limit exceeded${saveResult.error ? `: ${saveResult.error}` : ''}`);
                             }
                             if (saveResult.status === 'failed') {
@@ -7401,8 +7417,33 @@ export class SpeechRuntimeController {
                     try {
                         const currentState = service.getState();
                         if (!sessionId || (currentState !== 'RECORDING' && currentState !== 'ENGINE_INITIALIZING')) return;
-                        await heartbeatSession(sessionId, Math.round(this.HEARTBEAT_PERIOD_MS / 1000));
+                        const beat = await heartbeatSession(sessionId, Math.round(this.HEARTBEAT_PERIOD_MS / 1000));
                         if (version !== this.heartbeatVersion) return;
+                        if (!beat.success) {
+                            // A definitive lease refusal ends the take at once.
+                            if (beat.error === 'session_not_active' || beat.error === 'session_not_found') {
+                                this.stopHeartbeat();
+                                await this.transition('FAILED', withFailureCode(new Error(beat.error), 'heartbeat_failure'));
+                                return;
+                            }
+                            // The server refused this take's usage (a paid lapse; an admitted trial take gets success),
+                            // so it cannot save: stop now and say so truthfully.
+                            if (beat.error === 'trial_expired') {
+                                // Recorded before the transition, so an immediate second Start is refused before
+                                // any engine opens, whatever the cached usage answer still says.
+                                noteAccessRefused(this.capturedUserId, beat.error);
+                                this.stopHeartbeat();
+                                await this.transition('FAILED', new Error('Usage limit exceeded: trial_expired'));
+                                useSessionStore.getState().setSTTStatus({
+                                    type: 'error',
+                                    message: 'Your access has ended.',
+                                    detail: 'This recording was not saved.',
+                                });
+                                return;
+                            }
+                            // Anything else is transient and counts toward the existing limit.
+                            throw new Error(beat.error ?? 'HEARTBEAT_FAILURE');
+                        }
                         consecutiveFailures = 0; // Reset on success
                         scheduleNext();
                     } catch (error: unknown) {

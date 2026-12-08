@@ -56,6 +56,7 @@ import { getSessionCoachingExperimentProperties } from '@/services/sessionCoachi
 import { captureCoachingConsent, coachingConsentStillHolds } from '@/services/practicePrivacy';
 import { startMicCoachingCheck } from '@/services/micStartCoachingCheck';
 import { getSupabaseClient } from '@/lib/supabaseClient';
+import { accessRefusalCopy, accessRefusalFor } from '@/services/accessRefusal';
 import {
     beginSessionReviewLatency,
     beginSessionSaveLatency,
@@ -717,6 +718,18 @@ export const useSessionLifecycle = ({
             // (or a fresh Focus Points) session's after-state can never inherit the prior brief's coverage.
             useSessionStore.getState().setCompletedObjectiveBrief(null);
             lastActivityTimeRef.current = Date.now();
+
+            // J1.e/J9: the server refused this account's recording access during this page's life. The cached answer
+            // above may still say "allowed" until its refresh lands; the refusal decides first. (The controller
+            // enforces the same refusal at its own Start entry, before any engine opens.)
+            const refusedAccess = accessRefusalFor(user?.id ?? null);
+            if (refusedAccess) {
+                setSTTStatus({ type: 'error', message: accessRefusalCopy(refusedAccess.reason).message });
+                void queryClient.invalidateQueries({ queryKey: ['usageLimit'] });
+                reportIntent('blocked_usage_limit');
+                isProcessingRef.current = false;
+                return;
+            }
 
             if (usageLimit && !usageLimit.can_start) {
                 // #1282 — a fail-closed expired trial returns the raw code 'trial_expired'; show a
