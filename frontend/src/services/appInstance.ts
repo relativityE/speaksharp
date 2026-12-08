@@ -25,6 +25,8 @@ let activeClaim: { instance: string; validUntil: number; renew: () => Promise<vo
 const RECONNECT_BUDGET_MS = 2_000;
 const CONTINUATION_RPC = new Set([
     'heartbeat_recording_lease', 'heartbeat_session', 'create_session_and_update_usage', 'complete_session_v2',
+    // J5.c: the live take's content-free checkpoint, and the reopened page's recovery of a closed tab's take.
+    'checkpoint_session', 'settle_closed_tab_takes',
 ]);
 
 // Only the real, configured Supabase client registers this transport. Injected clients keep their RPC path.
