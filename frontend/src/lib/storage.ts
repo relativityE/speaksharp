@@ -295,8 +295,8 @@ export const heartbeatSession = async (
     return { success: false, error: error.message };
   }
 
-  const result = data as { success: boolean } | null;
-  return { success: !!result?.success };
+  const result = data as { success: boolean; error?: string } | null;
+  return result?.success ? { success: true } : { success: false, error: result?.error };
 };
 
 /** Content-free FINAL metrics written atomically at completion. Numbers only — never transcript/prose. */
