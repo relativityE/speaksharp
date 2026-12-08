@@ -1627,7 +1627,8 @@ describe.each(MODES)('J5.c: a take whose tab closed mid-recording is recovered, 
             expect(broken).toEqual({ answers: { take_checkpoint: 'ok', interrupted_metrics: 'ok' }, history: [expect.any(String)] });
         });
 
-        it.runIf(enforced)('under ON, a page without its admitted instance cannot save the left take', async () => {
+        // This scenario has no OFF equivalent; don't register a skipped test in that suite.
+        if (enforced) it('under ON, a page without its admitted instance cannot save the left take', async () => {
             requireFix();
             const a = await recording('not-admitted');
             await speaks(a);
