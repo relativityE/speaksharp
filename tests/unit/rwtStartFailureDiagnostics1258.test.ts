@@ -51,11 +51,13 @@ const FINISHING_UP = (() => {
 describe('classifyStartRefusal — closed enum from the product copy', () => {
     it('names each known refusal from the product strings', () => {
         expect(classifyStartRefusal([ENGINE_UNCONFIRMED])).toBe('engine_unconfirmed');
-        expect(LEASE_BLOCKED).toMatch(/A recording is active on/);
+        expect(LEASE_BLOCKED).toMatch(/A recording on your account is still running elsewhere/);
         expect(classifyStartRefusal([LEASE_BLOCKED])).toBe('lease_blocked');
         expect(classifyStartRefusal([FINISHING_UP])).toBe('finishing_up');
         expect(classifyStartRefusal(['Could not start recording. Please try again.'])).toBe('start_error');
         expect(classifyStartRefusal([PRIOR_UNSAVED])).toBe('prior_unsaved');
+        // An older release's wordings still classify, so a run against it is diagnosed the same way.
+        expect(classifyStartRefusal(['A recording is active on this browser on MacIntel. Stop it there before trying again here.'])).toBe('lease_blocked');
     });
     it('reports none_visible when no refusal copy is on the page', () => {
         expect(classifyStartRefusal([])).toBe('none_visible');

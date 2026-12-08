@@ -1,7 +1,7 @@
 **Status:** Authoritative (SSOT for quality evidence taxonomy, engineering test protocol, general SLOs, and the RC test inventory)
 **Owner:** Engineering / Quality (relativityE)
 **Last Reviewed:** 2026-09-15
-**Last Verified:** 2026-09-16 — the incomplete RWT, exact-head review discipline, received-event boundary, and comparable **v2/v4** evidence requirements were reconciled, with Moonshine deferred until after RWT or MVP.
+**Last Verified:** 2026-12-07 (partial) — §7a records the PO's J1–J9 acceptance decisions (23 Nov, 4 Dec, 14 Oct/27 Nov, 7 Dec, 30 Nov 2026), and §8's manual protocol is aligned to the 30 November post-MVP decision. Other sections keep their 2026-09-16 verification: the incomplete RWT, exact-head review discipline, received-event boundary, and comparable **v2/v4** evidence requirements were reconciled, with Moonshine deferred until after RWT or MVP.
 **Applies To:** The SpeakSharp beta platform — how software quality is measured, what evidence closes it, and which tests count for a controlled tester release.
 **Class:** Procedure / SLO.
 **Authority:** The source for the evidence chain, quality evidence sources & targets, general (non-STT) service-level objectives, the RC test inventory and gate map, engineering acceptance criteria, the manual hardware-validation protocol, and interpretation/closure rules.
@@ -291,6 +291,28 @@ Each RC gate should report: **Gate ID** (1–5); **Definition of green** (binary
 | Service-Level Evidence | `countsAsReleaseEvidence=true`, no critical failures, backend stress present, browser endurance present, artifacts parseable. |
 | STT proof | Active-trial and paid-continuation Private evidence labeled by account class, device/runtime/model, deployed SHA, transcript/save/reopen result, and content-safe artifact. |
 
+### 7a. J1–J9 journey acceptance (Product Owner decisions)
+
+The current journey ledger lives in `RELEASE_STATUS.md`. These rules decide what a journey row may be credited with:
+
+- **Functional scoring (PO, 23 November 2026).** A row passes when the requested action completed and was verified. A
+  quality shortfall in an action that did happen is recorded separately as **Needs improvement**, with its evidence. It is
+  not a pass when the action didn't happen, the wrong take was shown, the test never reached the action, or a runner or
+  setup failure ended the run (that proves nothing).
+- **Where a row may pass (PO, 23 November and 4 December 2026).** A row built for CI or the disposable/sandbox stack passes
+  on that run; every other row needs a run on the released build. Until post-MVP, Stripe test mode and the disposable stack
+  are acceptable, and that evidence is always labelled sandbox, never live. A lost take still counts as a failure. The PO directed that the legacy 24 legs map onto nine tracked journey rows.
+- **External provider limits (PO, 14 October and 27 November 2026).** A coaching-provider 5xx, free-tier 429 or provider
+  timeout is a recorded non-fail, with counts, when the app handled it honestly: the take saved, and a clear "not
+  available" message offered Retry. A provider outage can explain missing evidence, but it never turns a required check
+  into a PASS: that check stays unproven until a run actually exercises it. A missing required proof is HOLD, never PASS.
+  Provider trouble is distinguished from a product FAIL only where it was independently diagnosed. App-side faults still fail: no provider attempt, wrong-take binding, an unsaved take,
+  no Retry, accepted contract-invalid output, or a persist failure.
+- **Documented model-only exception (PO, 7 December 2026).** The J1 "uh" written as "Ah" by the shipping model is an
+  explicit exception, never a PASS (`STT.md` §7). It covers nothing else.
+- **Human and real-device testing is post-MVP (PO, 30 November 2026).** MVP and free-pilot release rely on automated
+  evidence; see `PRODUCT_REQUIREMENTS.md` §11. The manual protocol in §8 applies after MVP.
+
 ---
 
 ## 8. Engineering acceptance criteria & manual hardware validation
@@ -318,7 +340,7 @@ Describe only the browsers/devices qualified for the current Private runtime. Ne
 
 ### Manual hardware-validation protocol
 
-CI does not validate real microphone hardware; this protocol is run on real devices, real browser permissions, and a real authenticated user before launch (execution and dated logs → `TESTER_OPERATIONS.md` / `EVIDENCE_INDEX.md`):
+CI does not validate real microphone hardware; this protocol is run on real devices, real browser permissions, and a real authenticated user before general launch. For MVP and the free pilot, the PO moved all human and real-device testing to post-MVP (30 November 2026; §7a) (execution and dated logs → `TESTER_OPERATIONS.md` / `EVIDENCE_INDEX.md`):
 
 - **Desktop Chrome:** grant/deny mic; Private cold/warm setup; immediate and delayed speech; stop/finalize/save/reopen; refresh/recovery; and 1024/1280/1440px layout.
 - **Desktop Safari and Firefox:** exercise the documented Private support path; if unsupported, prove accurate failure messaging and no alternate producer.

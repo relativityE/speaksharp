@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AccountAppInstance } from '../AccountAppInstance';
 import { getSupabaseClient } from '@/lib/supabaseClient';
 import { useSessionStore } from '@/stores/useSessionStore';
-import { appInstanceFetch, closeActiveAppInstance, ownAppInstance, registerExactInstanceClose } from '@/services/appInstance';
+import { APP_INSTANCE_OCCUPIED_MESSAGE, appInstanceFetch, closeActiveAppInstance, ownAppInstance, registerExactInstanceClose } from '@/services/appInstance';
 
 vi.mock('@/lib/supabaseClient', () => ({ getSupabaseClient: vi.fn() }));
 const stubClient = (rpc: ReturnType<typeof vi.fn>) => {
@@ -42,7 +42,7 @@ describe('account-wide app admission', () => {
         try {
             render(<AccountAppInstance><button type="button">Start recording</button></AccountAppInstance>);
             const shouldRecover = sessionRefresh !== "changed-login";
-            await screen.findByText(shouldRecover ? "Start recording" : /already open on another device/);
+            await screen.findByText(shouldRecover ? "Start recording" : APP_INSTANCE_OCCUPIED_MESSAGE);
             const calls = rpc.mock.calls as unknown as [string, { p_instance_id: string }][];
             const expectedOps = shouldRecover
                 ? ["open_app_instance", "close_app_instance", "open_app_instance"]
@@ -79,7 +79,7 @@ describe('account-wide app admission', () => {
             } as unknown as ReturnType<typeof getSupabaseClient>);
             try {
                 render(<AccountAppInstance><button type="button">Start recording</button></AccountAppInstance>);
-                await screen.findByText(/already open on another device/);
+                await screen.findByText(APP_INSTANCE_OCCUPIED_MESSAGE);
                 expect(screen.queryByText('Start recording')).toBeNull();
                 const calls = rpc.mock.calls as unknown as [string, { p_instance_id: string }][];
                 const closeIds = calls.filter(([operation]) => operation === 'close_app_instance')
@@ -237,7 +237,7 @@ describe('account-wide app admission', () => {
         stubClient(rpc);
         const { unmount } = render(<AccountAppInstance><button type="button">Start recording</button></AccountAppInstance>);
         expect(screen.queryByText('Start recording')).toBeNull();
-        expect(await screen.findByText(/already open on another device/)).toBeTruthy();
+        expect(await screen.findByText(APP_INSTANCE_OCCUPIED_MESSAGE)).toBeTruthy();
         expect(screen.queryByText('Start recording')).toBeNull();
         const original = rpc.mock.calls[0]?.[1].p_instance_id;
         fireEvent.click(screen.getByText('Try again'));
@@ -345,7 +345,7 @@ describe('account-wide app admission', () => {
         rpc.mockResolvedValue({ data: false, error: null });
         await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
         expect(screen.queryByRole('button', { name: 'Stop recording' })).toBeNull();
-        expect(screen.getByText(/already open on another device/)).toBeTruthy();
+        expect(screen.getByText(APP_INSTANCE_OCCUPIED_MESSAGE)).toBeTruthy();
     });
 
     it('renews one stale generation before concurrent heartbeat and save, without ever reopening it', async () => {

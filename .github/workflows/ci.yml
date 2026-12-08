@@ -74,7 +74,14 @@ jobs:
       # A pull request counts its own prospective squash on the live base. Runs before any unchanged-tree evidence
       # reuse below, because the docs can age without a tree change. Integrity still fails closed: a missing baseline,
       # broken ancestry or unresolvable origin/main is an error, never a pass.
+      # Only when the baseline is not an ancestor: it may be carried across ONE owner-approved, verified identical-tree
+      # squash (#1920 receipt). On the forced push itself the trusted predecessor verifier decides; later, the owner's
+      # exact approval plus that push's green verified-squash audit. Anything else still fails.
       - name: Check release-docs currency
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TEST_EFFICACY_EVENT_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          SQUASH_TRUST_TOKEN: ${{ github.event_name == 'push' && github.event.forced == true && github.token || '' }}
         run: node scripts/check-docs-currency.mjs --mode=pr
 
       - name: Bind disposable smoke scope and quality comparison to this checkout
