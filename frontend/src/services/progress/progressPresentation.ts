@@ -11,6 +11,7 @@
  * Prohibited by §2 and enforced here by construction: no absolute score, no grade, no ranking, no
  * cross-user comparison, no "overall speaking quality" claim, and no fabricated positive.
  */
+import { pacePracticeFor, PACE_MIN_WPM, PACE_MAX_WPM } from '@/contracts/pacePractice';
 import type { ProgressEvaluation } from './buildProgressEvaluation';
 
 /**
@@ -31,10 +32,6 @@ export const MEANINGFUL_MOVEMENT_POINTS = 3;
 export const PROVISIONAL_ACTION_POLICY = {
     fillerTriggerPercent: 5,
     fillerTargetPercent: 3,
-    paceFastTriggerWpm: 170,
-    paceSlowTriggerWpm: 90,
-    paceTargetWpm: 150,
-    paceSlowTargetWpm: 130,
 } as const;
 
 export type ProgressDirection = 'improved' | 'declined' | 'below_policy' | 'baseline' | 'unavailable';
@@ -175,15 +172,13 @@ export function buildTakeaways(
     const P = PROVISIONAL_ACTION_POLICY;
     let target: StructuredTarget;
     let practiceThisNext: string;
-    if (fillerRate !== null && fillerRate >= P.fillerTriggerPercent) {
+    const pace = pacePracticeFor(current.wpm);
+    if (pace) {
+        target = { ...pace.target };
+        practiceThisNext = pace.copy;
+    } else if (fillerRate !== null && fillerRate >= P.fillerTriggerPercent) {
         target = { metric: 'filler_rate', direction: 'decrease', targetValue: P.fillerTargetPercent, units: 'percent of words' };
         practiceThisNext = `Cut filler words toward ${P.fillerTargetPercent}%`;
-    } else if (current.wpm !== null && current.wpm > P.paceFastTriggerWpm) {
-        target = { metric: 'pace', direction: 'decrease', targetValue: P.paceTargetWpm, units: 'words per minute' };
-        practiceThisNext = `Slow toward ${P.paceTargetWpm} words per minute`;
-    } else if (current.wpm !== null && current.wpm > 0 && current.wpm < P.paceSlowTriggerWpm) {
-        target = { metric: 'pace', direction: 'increase', targetValue: P.paceSlowTargetWpm, units: 'words per minute' };
-        practiceThisNext = `Lift pace toward ${P.paceSlowTargetWpm} words per minute`;
     } else {
         target = { metric: 'clear_delivery', direction: 'maintain', targetValue: current.clarityRaw ?? 0, units: 'points' };
         practiceThisNext = 'Hold this clear delivery next time';
@@ -208,7 +203,7 @@ export function buildTakeaways(
         whatWorked = 'Clearer than your previous comparable session';
     } else if (fillerRate !== null && fillerRate < P.fillerTargetPercent) {
         whatWorked = 'Very few filler words';
-    } else if (current.wpm !== null && current.wpm >= 130 && current.wpm <= 150) {
+    } else if (current.wpm !== null && current.wpm >= PACE_MIN_WPM && current.wpm <= PACE_MAX_WPM) {
         whatWorked = 'Pace stayed in range';
     } else {
         // No valid positive: a neutral MEASURED observation — a fact about this session's delivery, not

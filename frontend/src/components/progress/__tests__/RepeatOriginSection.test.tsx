@@ -61,7 +61,8 @@ describe('outcome 4 RepeatOriginSection', () => {
             comparisons: { clarity: { before:84, after:89 }, extendedPausesPerMinute: { before:2, after:1 } },
         }));
         renderSection();
-        expect(await screen.findByTestId('repeat-clarity-comparison')).toHaveTextContent('Clarity: 84% → 89%');
+        expect(await screen.findByTestId('repeat-clarity-comparison')).toHaveTextContent('Progress clarity: 84% → 89%');
+        expect(screen.getByTestId('repeat-clarity-comparison')).toHaveTextContent('Your session score may count fillers differently.');
         expect(screen.getByTestId('repeat-pause-comparison')).toHaveTextContent('Long pauses: 2.0 → 1.0 per minute');
         expect(screen.getByTestId('repeat-delivery-comparisons')).not.toHaveTextContent(FORBIDDEN);
     });

@@ -123,8 +123,11 @@ export const RepeatOriginSection: React.FC<{ sessionId: string }> = ({ sessionId
                 <dl className="space-y-1 text-sm text-foreground/80" data-testid="repeat-delivery-comparisons">
                     {view.target.metric !== 'clear_delivery' && (
                         <div data-testid="repeat-clarity-comparison">
-                            <dt className="inline font-medium">Clarity: </dt>
+                            <dt className="inline font-medium">Progress clarity: </dt>
                             <dd className="inline">{Math.round(view.comparisons.clarity.before)}% → {Math.round(view.comparisons.clarity.after)}%</dd>
+                            <dd className="text-xs text-foreground/70">
+                                This repeat estimate includes detected words like “like.” Your session score may count fillers differently.
+                            </dd>
                         </div>
                     )}
                     <div data-testid="repeat-pause-comparison">
