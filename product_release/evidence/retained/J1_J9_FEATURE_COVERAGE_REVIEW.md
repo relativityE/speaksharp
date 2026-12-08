@@ -1,6 +1,6 @@
 # J1–J9 user-journey test coverage review
 
-**Review baseline:** `ab7ab1ca5212536083c34afad76806ad54e99ec7`; [main CI 47966762743, attempt 1](https://github.com/relativityE/speaksharp/actions/runs/47966762743).  
+**Review baseline:** `ab7ab1ca5212536083c34afad76806ad54e99ec7`; [main CI 47966762743, attempt 1](https://github.com/relativityE/speaksharp/actions/runs/47966762743).
 **Status:** Draft review inventory, not a test result or release decision. See [RELEASE_STATUS](../../RELEASE_STATUS.md) and [QUALITY §7a](../../QUALITY.md) for release and acceptance authority.
 
 ## What we are reviewing
