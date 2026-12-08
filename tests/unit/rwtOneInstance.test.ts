@@ -224,7 +224,11 @@ describe('pins against the product', () => {
     });
     it('J5.c: the occupied wording is truthful for a place still open and a tab just closed, names no place, and offers no take-over', () => {
         expect(OCCUPIED_COPY).toMatch(/open elsewhere on your account, or was just closed/);
-        expect(OCCUPIED_COPY).toMatch(/wait about 90 seconds, then try again here\.$/);
+        // J1.e (#2119): the first refusal keeps asking, so a just-closed tab clears with no press; a place still open needs
+        // closing there, and Try again asks at once.
+        expect(OCCUPIED_COPY).toMatch(/If it was just closed, this page opens by itself once it clears, usually within about 90 seconds\./);
+        expect(OCCUPIED_COPY).toMatch(/If it’s still open, close it there, then press Try again\.$/);
+        expect(OCCUPIED_COPY).not.toMatch(/wait about 90 seconds, then try again/);
         expect(OCCUPIED_COPY).not.toMatch(/another device|this browser|take over|takeover/i);
         // The wait it names covers the server's own bound: a closed tab's slot clears at its deadline.
         expect(SLOT_DEADLINE_MS).toBe(90_000);

@@ -297,7 +297,7 @@ function buildExactReviewReceipt({ pullRequest, expectedHeadSha, historical = fa
         : completion ? 'completed'
           : 'missing',
     findingCount,
-    changedFiles: (pullRequest?.files?.nodes ?? []).map(({ path }) => path),
+    changedFiles: reviewScopePaths(pullRequest?.files),
   });
   return {
     ...evaluated,
@@ -565,7 +565,7 @@ function normaliseRef(ref) {
  * refused every legitimately clean PR at merge. Two copies of an evidence query can disagree about what
  * the evidence is; one exported copy cannot.
  */
-export const PULL_REQUEST_REVIEW_QUERY = `query($owner:String!,$name:String!,$number:Int!,$commentsBefore:String){repository(owner:$owner,name:$name){pullRequest(number:$number){number state mergeCommit{oid} headRefOid headRefName headRepository{nameWithOwner} baseRefName baseRefOid baseRepository{nameWithOwner} timelineItems(last:20,itemTypes:[READY_FOR_REVIEW_EVENT]){nodes{... on ReadyForReviewEvent{createdAt}}} files(first:100){nodes{path} pageInfo{hasNextPage endCursor}} reviews(last:100){nodes{author{login} state commit{oid} body submittedAt} pageInfo{hasPreviousPage}} reviewThreads(first:100){nodes{isResolved comments(last:100){nodes{databaseId author{login} authorAssociation body commit{oid} originalCommit{oid} pullRequestReview{state commit{oid}}} pageInfo{hasPreviousPage}}} pageInfo{hasNextPage}} comments(last:100,before:$commentsBefore){nodes{id author{login} authorAssociation body createdAt} pageInfo{hasPreviousPage startCursor}}}}}`;
+export const PULL_REQUEST_REVIEW_QUERY = `query($owner:String!,$name:String!,$number:Int!,$commentsBefore:String){repository(owner:$owner,name:$name){pullRequest(number:$number){number state mergeCommit{oid} headRefOid headRefName headRepository{nameWithOwner} baseRefName baseRefOid baseRepository{nameWithOwner} timelineItems(last:20,itemTypes:[READY_FOR_REVIEW_EVENT]){nodes{... on ReadyForReviewEvent{createdAt}}} files(first:100){nodes{path changeType} pageInfo{hasNextPage endCursor}} reviews(last:100){nodes{author{login} state commit{oid} body submittedAt} pageInfo{hasPreviousPage}} reviewThreads(first:100){nodes{isResolved comments(last:100){nodes{databaseId author{login} authorAssociation body commit{oid} originalCommit{oid} pullRequestReview{state commit{oid}}} pageInfo{hasPreviousPage}}} pageInfo{hasNextPage}} comments(last:100,before:$commentsBefore){nodes{id author{login} authorAssociation body createdAt} pageInfo{hasPreviousPage startCursor}}}}}`;
 
 /**
  * The conversation surface is load-bearing and long-lived PRs routinely exceed one GraphQL page.
@@ -583,7 +583,7 @@ export const ISSUE_COMMENT_PAGE_CAP = 10;
  */
 export const CHANGED_FILE_PAGE_CAP = 10;
 
-export const PULL_REQUEST_FILES_PAGE_QUERY = `query($owner:String!,$name:String!,$number:Int!,$filesAfter:String!){repository(owner:$owner,name:$name){pullRequest(number:$number){headRefOid baseRefOid headRepository{nameWithOwner} baseRepository{nameWithOwner} files(first:100,after:$filesAfter){nodes{path} pageInfo{hasNextPage endCursor}}}}}`;
+export const PULL_REQUEST_FILES_PAGE_QUERY = `query($owner:String!,$name:String!,$number:Int!,$filesAfter:String!){repository(owner:$owner,name:$name){pullRequest(number:$number){headRefOid baseRefOid headRepository{nameWithOwner} baseRepository{nameWithOwner} files(first:100,after:$filesAfter){nodes{path changeType} pageInfo{hasNextPage endCursor}}}}}`;
 
 const pageIdentity = (pr) => JSON.stringify([pr?.headRefOid ?? null, pr?.baseRefOid ?? null,
   pr?.headRepository?.nameWithOwner ?? null, pr?.baseRepository?.nameWithOwner ?? null]);
@@ -599,7 +599,7 @@ async function readAllChangedFiles({ pullRequest, request, pageCap }) {
       const path = node?.path;
       if (typeof path !== 'string' || path === '' || seenPaths.has(path)) return false;
       seenPaths.add(path);
-      nodes.push({ path });
+      nodes.push(typeof node.changeType === 'string' ? { path, changeType: node.changeType } : { path });
     }
     return true;
   };
@@ -621,6 +621,38 @@ async function readAllChangedFiles({ pullRequest, request, pageCap }) {
     pagesRead += 1;
   }
   return pageInfo.hasNextPage === false ? { nodes, pageInfo: { hasNextPage: false } } : incomplete(nodes);
+}
+
+// GitHub GraphQL exposes the destination and rename kind, but not the source path. Cross-check the complete
+// changed-file set against an immutable base...head comparison before admitting any previous name. The compare
+// endpoint caps files: any truncation or mismatch holds rather than silently narrowing the review scope.
+export async function collectRenamedPaths(files, base, head, compare) {
+  if (files?.pageInfo?.hasNextPage !== false || !files.nodes.some(row => row.changeType === 'RENAMED')) return files;
+  const incomplete = () => ({ ...files, pageInfo: { hasNextPage: true } });
+  if (!/^[0-9a-f]{40}$/.test(base ?? '') || !/^[0-9a-f]{40}$/.test(head ?? '')) return incomplete();
+  let reply;
+  try { reply = await compare(base, head); } catch { return incomplete(); }
+  if (reply?.base_commit?.sha !== base || !Array.isArray(reply?.commits) || reply.commits.at(-1)?.sha !== head
+      || !Array.isArray(reply?.files) || reply.files.length !== files.nodes.length) return incomplete();
+  const byPath = new Map(reply.files.map(row => [row?.filename, row]));
+  if (byPath.size !== files.nodes.length) return incomplete();
+  const nodes = [];
+  for (const node of files.nodes) {
+    const row = byPath.get(node.path);
+    const renamed = node.changeType === 'RENAMED';
+    if (!row || (row.status === 'renamed') !== renamed) return incomplete();
+    if (renamed && (typeof row.previous_filename !== 'string' || !row.previous_filename || row.previous_filename === node.path))
+      return incomplete();
+    nodes.push(renamed ? { ...node, previousPath: row.previous_filename } : node);
+  }
+  return { ...files, nodes };
+}
+
+// Preserve the actual PR file list for consumers requiring exact destination membership.
+export function reviewScopePaths(files) {
+  return [...new Set((files?.nodes ?? []).flatMap(({ path, changeType, previousPath }) =>
+    files.pageInfo?.hasNextPage === false && changeType === 'RENAMED' && typeof previousPath === 'string' && previousPath
+      ? [path, previousPath] : [path]))];
 }
 
 function commentIdentity(comment) {
@@ -715,6 +747,8 @@ export async function readPullRequest({ repository, number, token, pageCap = ISS
       body: JSON.stringify({ query: PULL_REQUEST_FILES_PAGE_QUERY, variables: { owner, name, number, filesAfter } }),
     }),
   });
+  pullRequest.files = await collectRenamedPaths(pullRequest.files, pullRequest.baseRefOid, pullRequest.headRefOid,
+    (base, head) => githubRequest(`/repos/${repository}/compare/${base}...${head}`, token, { signal: AbortSignal.timeout(10_000) }));
   // #1438 PM RETURN `5639978861` — the branch moves the Ready-trigger binding is checked against.
   pullRequest.headRefHistory = await readHeadRefHistory({ pullRequest, token });
   pullRequest.reviewCarryForward = null;
