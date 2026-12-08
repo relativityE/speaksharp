@@ -1,0 +1,151 @@
+name: DB Contract Matrix (read-only)
+
+# Consolidation pilot (two suites): the Progress Evaluations matrix and the Practice Streak matrix, previously
+# progress-matrix.yml and practice-streak-matrix.yml (archived under product_release/archive/workflows/).
+# Each job below is the original `matrix` job carried over byte-for-byte: same check name, runner, timeout,
+# Postgres 15/16/17 service, version pins, verbatim migration apply and fail-first SQL falsification.
+# tests/unit/dbContractMatrixPilotParity.test.js holds this file to the archived originals.
+# Disposable containers only; no secrets, no hosted database, nothing applied anywhere.
+
+on:
+  pull_request:
+    paths:
+      # Progress Evaluations suite
+      - 'backend/supabase/migrations/20260731120000_session_progress_evaluations.sql'
+      - 'backend/supabase/migrations/20260731130000_progress_recommendations.sql'
+      - 'tests/db/progress-evaluations-bootstrap.sql'
+      - 'tests/db/progress-evaluations-matrix.sql'
+      # Practice Streak suite
+      - 'backend/supabase/migrations/20260730000000_practice_streak.sql'
+      - 'tests/db/practice-streak-bootstrap.sql'
+      - 'tests/db/practice-streak-matrix.sql'
+      # This workflow (so a PR that only introduces or edits it runs both suites)
+      - '.github/workflows/db-contract-matrix.yml'
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: 'Which suite to run manually (both, or one of the two former standalone workflows)'
+        type: choice
+        options: [both, progress, practice_streak]
+        default: both
+
+permissions:
+  contents: read
+
+jobs:
+  progress:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.suite == 'both' || inputs.suite == 'progress' }}
+    name: "progress integrity matrix (postgres:${{ matrix.pg }})"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: ['15', '16', '17']
+    services:
+      postgres:
+        image: postgres:${{ matrix.pg }}
+        env:
+          POSTGRES_PASSWORD: disposable_ci_only
+          POSTGRES_DB: matrix_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: localhost
+      PGPORT: '5432'
+      PGUSER: postgres
+      PGPASSWORD: disposable_ci_only
+      PGDATABASE: matrix_test
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Apply bootstrap + both migrations, then run the matrix
+        run: |
+          set -euo pipefail
+          run() { psql -v ON_ERROR_STOP=1 -f "$1"; }
+          run tests/db/progress-evaluations-bootstrap.sql
+          run backend/supabase/migrations/20260731120000_session_progress_evaluations.sql
+          run backend/supabase/migrations/20260731130000_progress_recommendations.sql
+          psql -v ON_ERROR_STOP=1 -f tests/db/progress-evaluations-matrix.sql
+
+      - name: Falsify — the matrix MUST fail without the migrations (assertions are not vacuous)
+        run: |
+          set -euo pipefail
+          createdb -h "$PGHOST" -p "$PGPORT" -U "$PGUSER" empty_test
+          export PGDATABASE=empty_test
+          psql -v ON_ERROR_STOP=1 -f tests/db/progress-evaluations-bootstrap.sql
+          if psql -v ON_ERROR_STOP=1 -f tests/db/progress-evaluations-matrix.sql; then
+            echo "::error::matrix passed WITHOUT the migrations — the assertions are vacuous"
+            exit 1
+          fi
+          echo "OK: matrix correctly fails without the migrations."
+
+  practice_streak:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.suite == 'both' || inputs.suite == 'practice_streak' }}
+    name: "fifteen-item streak matrix (postgres:${{ matrix.pg }})"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: ['15', '16', '17']
+
+    services:
+      postgres:
+        image: postgres:${{ matrix.pg }}
+        env:
+          POSTGRES_PASSWORD: disposable_ci_only
+          POSTGRES_DB: matrix_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      PGHOST: localhost
+      PGPORT: '5432'
+      PGUSER: postgres
+      PGPASSWORD: disposable_ci_only
+      PGDATABASE: matrix_test
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install psql client
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client && psql --version
+
+      - name: Apply bootstrap (throwaway)
+        run: psql -v ON_ERROR_STOP=1 -f tests/db/practice-streak-bootstrap.sql
+
+      - name: Apply the migration VERBATIM
+        run: psql -v ON_ERROR_STOP=1 -f backend/supabase/migrations/20260730000000_practice_streak.sql
+
+      - name: Run the fifteen-item streak matrix
+        run: |
+          set -euo pipefail
+          psql -v ON_ERROR_STOP=1 -f tests/db/practice-streak-matrix.sql 2>&1 | tee out.txt
+          grep -q 'ALL FIFTEEN STREAK MATRIX ITEMS PASSED' out.txt
+          grep -q 'SECURITY MATRIX COMPLETE' out.txt
+
+      - name: FALSIFICATION — without the migration the matrix must FAIL
+        run: |
+          set -euo pipefail
+          psql -v ON_ERROR_STOP=1 -c 'DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public; DROP SCHEMA IF EXISTS auth CASCADE;'
+          psql -v ON_ERROR_STOP=1 -f tests/db/practice-streak-bootstrap.sql
+          if psql -v ON_ERROR_STOP=1 -f tests/db/practice-streak-matrix.sql > fals.txt 2>&1; then
+            echo "::error::VACUOUS — the matrix passed WITHOUT the migration"; cat fals.txt; exit 1
+          fi
+          echo "Matrix correctly rejected the absent contract:"; grep -E 'ERROR|PRECONDITION' fals.txt | head -2
+
+      - name: Publish evidence
+        if: always()
+        run: |
+          { echo "### Streak matrix (postgres:${{ matrix.pg }})"; echo '```'; cat out.txt 2>/dev/null || echo '(none)'; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
