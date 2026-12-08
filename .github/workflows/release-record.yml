@@ -1,8 +1,11 @@
 name: Release record
 # Writes the release record from verified evidence when main's CI or a production release finishes.
 # Read-only: it reads GitHub and production's public page. It deploys nothing, gates nothing and commits nothing
-# back to main. The record is this run's job summary plus a JSON artifact; RELEASE_STATUS.md and ROADMAP.md link
-# to this workflow's runs on main. Every run also proves that a stale SHA and a missing Edge receipt are held.
+# back to main. Every run, HOLD included, uploads one complete, sanitized JSON record (schema v2: SHA, state and
+# reason, CI run and attempt, every required job's conclusion, both safety checks, time). The repository keeps
+# Actions runs for 1 day, so the release-docs step saves that JSON verbatim in Git with
+# `node scripts/save-release-record.mjs --run=<this run id>`; RELEASE_STATUS.md links to the saved records.
+# Every run also proves that a stale SHA and a missing Edge receipt are held, or the job fails.
 on:
   workflow_run:
     workflows: ['CI - Test Audit', 'Deliberate production release']
@@ -64,37 +67,40 @@ jobs:
           set -euo pipefail
           record="$RUNNER_TEMP/release-record.json"
           status=0
-          node scripts/production-release-record.mjs --phase="$PHASE" --format=json > "$record" || status=$?
-          # 0 = record written. 1 = HOLD: evidence missing, stale or mismatched, so nothing advances.
-          # Anything else is a defect in this workflow and fails the job.
-          if [ "$status" -gt 1 ]; then exit "$status"; fi
+          CONTROL_STALE_SHA="$(git rev-parse HEAD^)" \
+            node scripts/production-release-record.mjs --phase="$PHASE" --format=json --with-controls > "$record" || status=$?
+          # 0 = record written. 1 = HOLD record written: evidence missing, stale or mismatched, so nothing advances.
+          # 3 = record written, but a safety check was not held: the record is still uploaded (if valid) and the
+          # control step below fails the job. Anything else is a defect in this workflow and fails the job now.
+          if [ "$status" -ne 0 ] && [ "$status" -ne 1 ] && [ "$status" -ne 3 ]; then exit "$status"; fi
           jq -e --arg sha "$EXPECTED_HEAD_SHA" '
-            (.state == "HOLD" and .record == null)
-            or (.state != "HOLD" and .record.state == .state and .record.releaseSha == $sha
-              and .record.operation == "frontend")
+            .record.schemaVersion == 2 and .record.state == .state
+            and ((.state == "HOLD" and (.record.reason | type) == "string")
+              or (.state != "HOLD" and .record.releaseSha == $sha and .record.operation == "frontend"))
           ' "$record" > /dev/null
+          # The same validator the saved copy must pass, so every uploaded record can be saved verbatim.
+          if [ "$(jq -r .record.releaseSha "$record")" != null ]; then
+            node scripts/save-release-record.mjs --check="$record"
+          fi
           {
             node scripts/production-release-record.mjs --render="$record"
             echo "- Requested by: ${SOURCE_RUN_URL:-manual dispatch} ($PHASE)"
           } >> "$GITHUB_STEP_SUMMARY"
-      - name: Prove a stale SHA and a missing Edge receipt are held
-        run: |
-          set -euo pipefail
-          stale="$(git rev-parse HEAD^)"
-          for control in "candidate frontend $stale" "live edge-functions $EXPECTED_HEAD_SHA"; do
-            read -r phase operation sha <<< "$control"
-            status=0
-            out="$(OPERATION="$operation" EXPECTED_HEAD_SHA="$sha" \
-              node scripts/production-release-record.mjs --phase="$phase" --format=json)" || status=$?
-            if [ "$status" -ne 1 ] || ! jq -e '.state == "HOLD" and .record == null' <<< "$out" > /dev/null; then
-              echo "::error::control $phase/$operation was not held (exit $status)"
-              exit 1
-            fi
-          done
-          echo "- Controls: a stale SHA and an Edge live record without an Edge receipt were both held." >> "$GITHUB_STEP_SUMMARY"
+      # Uploaded before the control check, so a HOLD record is kept even when a safety check could not be verified.
+      # Kept 1 day (the repository maximum in use). The release-docs step saves the record in Git within that day.
       - uses: actions/upload-artifact@v6
         with:
           name: release-record-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/release-record.json
           if-no-files-found: error
-          retention-days: 90
+          retention-days: 1
+      - name: Prove a stale SHA and a missing Edge receipt are held
+        run: |
+          set -euo pipefail
+          # Both checks ran inside the record command above; their observed results are part of the saved record.
+          if ! jq -e '.record.controls == {"staleSha": "HELD", "edgeWithoutReceipt": "HELD"}' \
+            "$RUNNER_TEMP/release-record.json" > /dev/null; then
+            echo "::error::a safety check was not held or could not be verified"
+            exit 1
+          fi
+          echo "- Controls: a stale SHA and an Edge live record without an Edge receipt were both held." >> "$GITHUB_STEP_SUMMARY"

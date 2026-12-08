@@ -51,29 +51,37 @@ describe('release record workflow', () => {
         expect(env.GH_TOKEN).toBe('${{ github.token }}');
     });
 
-    it('publishes the record to the job summary and an artifact, and fails on anything but a record or HOLD', () => {
+    it('publishes the complete record (HOLD too) to the job summary and a 1-day artifact the release-docs step saves to Git', () => {
         const steps = load(read()).jobs.record.steps;
         const write = steps.find((step) => step.name === 'Write the release record');
         expect(write.run).toContain('set -euo pipefail');
-        expect(write.run).toContain('node scripts/production-release-record.mjs --phase="$PHASE" --format=json');
-        expect(write.run).toContain('if [ "$status" -gt 1 ]; then exit "$status"; fi');
+        expect(write.run).toContain('CONTROL_STALE_SHA="$(git rev-parse HEAD^)"');
+        expect(write.run).toContain('node scripts/production-release-record.mjs --phase="$PHASE" --format=json --with-controls');
+        expect(write.run).toContain('if [ "$status" -ne 0 ] && [ "$status" -ne 1 ] && [ "$status" -ne 3 ]; then exit "$status"; fi');
+        expect(write.run).toContain('.record.schemaVersion == 2');
         expect(write.run).toContain('.record.releaseSha == $sha');
+        expect(write.run).toContain('(.state == "HOLD" and (.record.reason | type) == "string")');
+        // Every uploaded record passes the same validator its saved copy in Git must pass.
+        expect(write.run).toContain('node scripts/save-release-record.mjs --check="$record"');
         expect(write.run).toContain('--render="$record"');
         expect(write.run).toContain('GITHUB_STEP_SUMMARY');
-        const upload = steps.at(-1);
+        const upload = steps.find((step) => step.uses === 'actions/upload-artifact@v6');
         expect(upload.uses).toBe('actions/upload-artifact@v6');
         expect(upload.with['if-no-files-found']).toBe('error');
+        expect(upload.with['retention-days']).toBe(1);
+        expect(read()).toContain('node scripts/save-release-record.mjs --run=<this run id>');
     });
 
-    it('every run proves a stale SHA and a missing Edge receipt are held, or the job fails', () => {
+    it('every run proves a stale SHA and a missing Edge receipt are held, inside the saved record, or the job fails', () => {
         const steps = load(read()).jobs.record.steps;
         const control = steps.find((step) => step.name === 'Prove a stale SHA and a missing Edge receipt are held');
         expect(control.run).toContain('set -euo pipefail');
-        expect(control.run).toContain('stale="$(git rev-parse HEAD^)"');
-        expect(control.run).toContain('"candidate frontend $stale"');
-        expect(control.run).toContain('"live edge-functions $EXPECTED_HEAD_SHA"');
-        expect(control.run).toContain('[ "$status" -ne 1 ]');
-        expect(control.run).toContain(".state == \"HOLD\" and .record == null");
+        expect(control.run).toContain('.record.controls == {"staleSha": "HELD", "edgeWithoutReceipt": "HELD"}');
         expect(control.run).toContain('exit 1');
+        // The control runs last, after the upload: a HOLD record whose check was not held or not verified is still
+        // kept (it says so in its controls), and the job still fails. A non-HOLD record with such a check fails the
+        // validator in the write step and is never uploaded.
+        expect(steps.at(-1)).toBe(control);
+        expect(steps.indexOf(steps.find((step) => step.uses === 'actions/upload-artifact@v6'))).toBe(steps.length - 2);
     });
 });
