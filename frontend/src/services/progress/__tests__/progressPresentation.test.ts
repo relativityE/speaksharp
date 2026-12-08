@@ -1,4 +1,6 @@
 import { describe, it, expect } from 'vitest';
+import { deriveNextActionSignal } from '@/utils/nextAction';
+import { renderNextActionCopy } from '@/contracts/nextActionSignal';
 import {
     describeDirection,
     buildTakeaways,
@@ -230,5 +232,26 @@ describe('#1045 buildTakeaways — "clearer than last" clears the same gates as 
         const previous = { ...cur(80, { sessionId: 's0' }), eligible: false } as ProgressEvaluation;
         const t = buildTakeaways(cur(95, { fillerCount: 30 }), previous);
         expect(t.whatWorked).not.toMatch(/^Clearer than/);
+    });
+});
+
+describe('pace practice carries the displayed cue into the next take', () => {
+    it.each([
+        [160, 6, 'SLOW_DOWN', 'decrease', 150],
+        [120, 6, 'SPEED_UP', 'increase', 130],
+        [160, 60, 'SLOW_DOWN', 'decrease', 150],
+    ] as const)('the %i wpm cue matches the stored Progress target (fillers %i)', (wpm, fillerCount, action, direction, targetValue) => {
+        const evaluation = mk({ wpm, fillerCount });
+        const cue = deriveNextActionSignal({ durationSeconds: 120, wordCount: 300, wpm, countedFillerTotal: fillerCount });
+        expect(cue.actionCode).toBe(action);
+        const takeaway = buildTakeaways(evaluation, null);
+        expect(takeaway.target).toEqual({ metric:'pace', direction, targetValue, units:'words per minute' });
+        expect(renderNextActionCopy(cue).body).toBe(takeaway.practiceThisNext);
+        expect(takeawaysWithinLimits(takeaway)).toBe(true);
+    });
+    it.each([130, 150])('does not prescribe a pace change at %i wpm', (wpm) => {
+        const cue = deriveNextActionSignal({ durationSeconds: 120, wordCount: 300, wpm, countedFillerTotal: 0 });
+        expect(cue.actionCode).toBe('MAINTAIN');
+        expect(buildTakeaways(mk({ wpm }), null).target.metric).not.toBe('pace');
     });
 });

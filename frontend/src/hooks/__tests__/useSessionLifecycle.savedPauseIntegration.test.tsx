@@ -81,15 +81,18 @@ describe('Private pause metrics → saved take (real page Stop, real vocal analy
     const T0 = new Date('2026-12-08T12:00:00Z').getTime();
 
     /** One frame through the controller's engine-callback boundary, then the clock moves one frame. */
-    const frame = async (data: Float32Array) => {
+    const frame = async (data: Float32Array, advanceMs: number) => {
         await act(async () => {
             (controller as unknown as Priv).serviceCallbacks.onAudioData?.(data);
-            await vi.advanceTimersByTimeAsync(FRAME_MS);
+            await vi.advanceTimersByTimeAsync(advanceMs);
         });
     };
     /** Frames until the clock reaches `untilMs` after the take started. */
     const framesUntil = async (untilMs: number, make: (atMs: number) => Float32Array) => {
-        while (Date.now() - T0 < untilMs) await frame(make(Date.now() - T0));
+        for (let now = Date.now() - T0; now < untilMs; now = Date.now() - T0) {
+            // Do not step across a sampling boundary when React advances the fake clock off the frame grid.
+            await frame(make(now), Math.min(FRAME_MS, untilMs - now));
+        }
     };
     const completedPayloads = () => vi.mocked(completeSession).mock.calls
         .filter((call) => (call[1] as { status?: string } | undefined)?.status === 'completed')
@@ -146,7 +149,10 @@ describe('Private pause metrics → saved take (real page Stop, real vocal analy
 
         // Pause 2 (700 ms) starts and ends after the 6 s sample; Stop is pressed before the 7 s sample.
         await framesUntil(6_800, silence);
-        await framesUntil(6_900, speech);
+        // Speech closes the interval at 6.8 s; Stop does not require advancing the sampler clock again.
+        await act(async () => {
+            (controller as unknown as Priv).serviceCallbacks.onAudioData?.(speech(Date.now() - T0));
+        });
         expect(Date.now() - T0).toBeLessThan(7_000);
         expect(useSessionStore.getState().pauseMetrics?.totalPauses, 'control: the live metrics have not shown pause 2').toBe(1);
 
