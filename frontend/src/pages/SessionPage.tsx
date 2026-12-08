@@ -270,6 +270,7 @@ export const SessionPage: React.FC = () => {
         // store left the page in its `after` projection and showed a brand-new brief through
         // completed-review semantics. Leaving that state is part of starting a new set.
         setShowAnalyticsPrompt,
+        takeEndedWithoutReview,
         settleReviewLatency,
         sessionFeedbackMessage,
         micLevel,
@@ -585,7 +586,10 @@ export const SessionPage: React.FC = () => {
     // clear, no Retry Save/attribution recovery pending, runtime READY, page visible. The controller enforces
     // destroy-before-create and stands down on any change; a Start joins it.
     const progressGateClear = progressGate === null;
-    const nextTakeEligible = showAnalyticsPrompt && !!finalizedAnalysis; // == postSaveReady, computed before the early return
+    // PO 2026-12-08 item 2: a take DISCARDED as too short or silent (discard settled) shows no review, but the page is just
+    // as ready for the next take — it must not leave the next Start to build its engine inside the press.
+    const nextTakeEligible = (showAnalyticsPrompt && !!finalizedAnalysis) // == postSaveReady, computed before the early return
+        || takeEndedWithoutReview === true;
     // Codex r4291244687: visibility is STATE, so a review that became eligible while the tab was hidden prewarms on return.
     const [pageVisible, setPageVisible] = React.useState(() => typeof document === 'undefined' || document.visibilityState === 'visible');
     useEffect(() => {

@@ -265,6 +265,14 @@ export const useSessionLifecycle = ({
     const isPrivateStartBlockedByModelState = isPrivateModelBlockingStart(effectiveMode, privateModelStatus);
 
     const [showAnalyticsPrompt, setShowAnalyticsPrompt] = useState(false);
+    /**
+     * PO 2026-12-08 item 2 ("Cut the repeat-take wait") — the take just ended with NO review on screen: it was discarded
+     * (too short, or no speech) and that discard is SETTLED. The review is what licensed next-take preparation, so a
+     * discarded take left the next Start to build its engine from scratch. This tells the page the next take may be
+     * prepared under the SAME guards as a review (page visible, READY, no unresolved take, Progress gate clear, Private).
+     * Never set while Try again is pending; cleared by the next press.
+     */
+    const [takeEndedWithoutReview, setTakeEndedWithoutReview] = useState(false);
     const isProcessingRef = useRef(false);
     /** #1476: set once the current take reaches RECORDING, so the lease is released when that take ends by any path. */
     const takeReachedRecordingRef = useRef(false);
@@ -411,6 +419,8 @@ export const useSessionLifecycle = ({
             return;
         }
         isProcessingRef.current = true;
+        // A new press supersedes what the previous take ended with (see `takeEndedWithoutReview`).
+        setTakeEndedWithoutReview(false);
 
         if (shouldStop) {
             // #1259 F16 — the chain starts at the USER'S Stop, not the runtime's. Everything
@@ -480,6 +490,7 @@ export const useSessionLifecycle = ({
                 };
                 if (discardSettled) {
                     setSTTStatus(tooShortStatus);
+                    setTakeEndedWithoutReview(true);
                 } else {
                     setSTTStatus({
                         type: 'warning',
@@ -505,10 +516,12 @@ export const useSessionLifecycle = ({
 
                 if (!stopResult) {
                     // G5: a no-speech discard whose `failed` mark was not confirmed is not a discard yet.
-                    saveLatency.settle(speechRuntimeController.hasUnsettledDiscard?.() === true ? 'failed' : 'discarded');
+                    const noSpeechDiscardSettled = speechRuntimeController.hasUnsettledDiscard?.() !== true;
+                    saveLatency.settle(noSpeechDiscardSettled ? 'discarded' : 'failed');
                     reviewLatency.settle('unavailable');
                     reviewLatencyRef.current = null;
                     setShowAnalyticsPrompt(false);
+                    if (noSpeechDiscardSettled) setTakeEndedWithoutReview(true);
                     return;
                 }
 
@@ -1536,6 +1549,7 @@ export const useSessionLifecycle = ({
         handleStartStop,
         showAnalyticsPrompt,
         setShowAnalyticsPrompt,
+        takeEndedWithoutReview,
         settleReviewLatency,
         sessionFeedbackMessage: sttStatus.message,
         pauseMetrics,

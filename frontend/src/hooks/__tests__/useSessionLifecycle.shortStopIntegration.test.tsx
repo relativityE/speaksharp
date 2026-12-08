@@ -258,6 +258,55 @@ describe('G5 INTEGRATED — page Stop under the minimum → real controller → 
     // take under the minimum is still completed on those paths. Tracked in the G5 evidence README and the PR body,
     // not as a pending test: the changed-test execution evidence accepts only tests that run.
 
+    // PO 2026-12-08 item 2 ("Cut the repeat-take wait"): a take that ends with no review on screen must still tell the
+    // page the next take can be prepared — but only once its discard is SETTLED, never while Try again is pending.
+    describe('the page is told when a take ended without a review (so it can prepare the next take)', () => {
+        type WithFlag = { takeEndedWithoutReview?: boolean };
+
+        it('a settled too-short discard reports it', async () => {
+            const { result } = recordingFor(3_000);
+            expect((result.current as WithFlag).takeEndedWithoutReview, 'not before the take ends').toBe(false);
+            await act(async () => { await result.current.handleStartStop(); });
+            expect(controller.pendingResolutionKind()).toBeNull();
+            expect((result.current as WithFlag).takeEndedWithoutReview).toBe(true);
+        });
+
+        it('an UNSETTLED too-short discard (Try again pending) does not', async () => {
+            const { result } = recordingFor(3_000);
+            vi.mocked(completeSession).mockResolvedValueOnce({ success: false } as never);
+            await act(async () => { await result.current.handleStartStop(); });
+            expect(controller.pendingResolutionKind()).toBe('discard');
+            expect((result.current as WithFlag).takeEndedWithoutReview).toBe(false);
+        });
+
+        it('a settled no-speech discard reports it', async () => {
+            const { result } = recordingFor(6_000);
+            const stop = vi.spyOn(controller, 'stopRecording').mockResolvedValueOnce(null as never);
+            await act(async () => { await result.current.handleStartStop(); });
+            expect(stop).toHaveBeenCalled();
+            expect((result.current as WithFlag).takeEndedWithoutReview).toBe(true);
+            stop.mockRestore();
+        });
+
+        it('CONTROL: a saved take goes to its review instead (the review prepares the next take); it is not reported', async () => {
+            const { result } = recordingFor(5_000);
+            await act(async () => { await result.current.handleStartStop(); });
+            expect(completions('completed')).toHaveLength(1);
+            expect((result.current as WithFlag).takeEndedWithoutReview).toBe(false);
+        });
+
+        it('the next press clears it', async () => {
+            const { result } = recordingFor(3_000);
+            await act(async () => { await result.current.handleStartStop(); });
+            expect((result.current as WithFlag).takeEndedWithoutReview).toBe(true);
+            const start = vi.spyOn(controller, 'startRecording').mockResolvedValue(undefined as never);
+            act(() => { store.setState({ runtimeState: 'READY', isListening: false }); });
+            await act(async () => { await result.current.handleStartStop().catch(() => undefined); });
+            expect((result.current as WithFlag).takeEndedWithoutReview).toBe(false);
+            start.mockRestore();
+        });
+    });
+
     it('an external stop (a stop reason) still saves a take under the minimum, as before', async () => {
         const { result } = recordingFor(3_000);
         await act(async () => { await result.current.handleStartStop({ stopReason: 'Usage limit reached.' }); });

@@ -248,6 +248,38 @@ describe('#1258 PR A — next-take preparation', () => {
         expect(warm).not.toHaveBeenCalled();
     });
 
+    // PO 2026-12-08 item 2: the page now also asks for preparation after a SETTLED too-short discard. The controller must
+    // then do exactly what it does after a review — prove the discarded take's engine off, build ONE fresh service — and
+    // the next Start must use it. (In Production nothing prepared after a discard: the next Start took 5.8 s.)
+    it('after a settled too-short DISCARD: proves the old engine off, builds ONE fresh service, and the next Start uses it', async () => {
+        const c = newController() as unknown as Prewarm;
+        c.state = 'READY';
+        const serviceA = recordingService('A');
+        const serviceB = recordingService('B');
+        const serviceC = recordingService('C');
+        factory.queue.push(serviceA, serviceB, serviceC);
+        await c.startRecording(POLICY, []);
+        await (c as unknown as { stopRecording: (o: unknown) => Promise<unknown> }).stopRecording({ belowMinimumDuration: true });
+        await settle();
+        expect(c.state).toBe('READY');
+        expect((c as unknown as { pendingResolutionKind: () => unknown }).pendingResolutionKind(), 'the discard is settled').toBeNull();
+        expect(vi.mocked(completeSession).mock.calls.map((call) => call[1]?.status), 'discarded, never completed').toEqual(['failed']);
+        useSessionStore.getState().setProgressGate(null);
+        const order: string[] = [];
+        vi.spyOn(c, 'confirmEngineShutdown').mockImplementation(async () => { order.push('engine-proven-off'); return 'terminal'; });
+        const warm = vi.spyOn(c, 'warmUp').mockImplementation(async () => { order.push('warm'); });
+
+        await c.prepareNextTake('private');
+        expect(c.service, 'a fresh service is attached').toBe(serviceB);
+        expect(serviceA.isServiceDestroyed(), 'the discarded take\'s service is destroyed, not reused').toBe(true);
+        expect(order, 'destroy-before-create').toEqual(['engine-proven-off', 'warm']);
+        expect(warm).toHaveBeenCalledTimes(1);
+
+        await c.startRecording(POLICY, []);
+        expect(c.acceptedAttempt?.service, 'the next take runs on the prepared service').toBe(serviceB);
+        expect(serviceC.updateCallbacks, 'no second service was built for the Start').not.toHaveBeenCalled();
+    });
+
     it('a spent service whose destroy fails is never replaced (fail-closed)', async () => {
         const c = newController() as unknown as Prewarm;
         c.state = 'READY';

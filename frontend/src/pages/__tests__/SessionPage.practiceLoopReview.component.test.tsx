@@ -971,6 +971,64 @@ describe('#1258 PR A — next-take prewarm and page visibility (Codex r429124468
         await settleMicrotasks();
         expect(prepare).not.toHaveBeenCalled();
     });
+
+    // PO 2026-12-08 item 2 ("Cut the repeat-take wait"): in Production a take discarded as too short (or with no speech)
+    // shows no review, so nothing prepared the next take and the next Start built the engine from scratch (5.8 s, even
+    // when pressed 8.7 s later). A settled discard leaves the page READY for the next take exactly as a saved review does.
+    const afterSettledDiscard = (overrides: Record<string, unknown> = {}) => {
+        mockLifecycle.mockReturnValue({
+            ...lifecycle(), showAnalyticsPrompt: false, takeEndedWithoutReview: true, ...overrides,
+        } as unknown as ReturnType<typeof SessionLifecycleHook.useSessionLifecycle>);
+    };
+
+    it('a take discarded as too short (no review on screen) still prepares the next take', async () => {
+        const { speechRuntimeController } = await import('@/services/SpeechRuntimeController');
+        const prepare = spy(vi.spyOn(speechRuntimeController, 'prepareNextTake').mockResolvedValue(undefined));
+        act(() => { useSessionStore.getState().setRuntimeState('READY'); });
+        afterSettledDiscard();
+        render(<SessionPage />);
+        await waitFor(() => expect(prepare).toHaveBeenCalledWith('private'));
+        expect(prepare).toHaveBeenCalledTimes(1);
+    });
+
+    it('a discard that is NOT settled (Try again pending) prepares nothing — the unresolved take still owns the page', async () => {
+        const { speechRuntimeController } = await import('@/services/SpeechRuntimeController');
+        const prepare = spy(vi.spyOn(speechRuntimeController, 'prepareNextTake').mockResolvedValue(undefined));
+        act(() => {
+            useSessionStore.getState().setRuntimeState('READY');
+            useSessionStore.getState().setEngineSelectionLock(true, 'discard');
+        });
+        afterSettledDiscard();
+        render(<SessionPage />);
+        await settleMicrotasks();
+        expect(prepare).not.toHaveBeenCalled();
+    });
+
+    it('after a discard, a HIDDEN page or a non-Private mode prepares nothing (same guards as the review)', async () => {
+        const { speechRuntimeController } = await import('@/services/SpeechRuntimeController');
+        const prepare = spy(vi.spyOn(speechRuntimeController, 'prepareNextTake').mockResolvedValue(undefined));
+        act(() => { useSessionStore.getState().setRuntimeState('READY'); });
+        setVisibility('hidden');
+        afterSettledDiscard();
+        const hidden = render(<SessionPage />);
+        await settleMicrotasks();
+        hidden.unmount();
+        setVisibility('visible');
+        afterSettledDiscard({ mode: 'native' });
+        render(<SessionPage />);
+        await settleMicrotasks();
+        expect(prepare).not.toHaveBeenCalled();
+    });
+
+    it('CONTROL: with no review and no discarded take (a fresh page), nothing is prepared', async () => {
+        const { speechRuntimeController } = await import('@/services/SpeechRuntimeController');
+        const prepare = spy(vi.spyOn(speechRuntimeController, 'prepareNextTake').mockResolvedValue(undefined));
+        act(() => { useSessionStore.getState().setRuntimeState('READY'); });
+        afterSettledDiscard({ takeEndedWithoutReview: false });
+        render(<SessionPage />);
+        await settleMicrotasks();
+        expect(prepare).not.toHaveBeenCalled();
+    });
 });
 
 describe('PO 2026-11-30 — the review keeps the product its take was RECORDED as', () => {
