@@ -3,7 +3,8 @@ import { hasCompleteEligibleProgressEvidence, PROGRESS_FORMULA_VERSION } from '.
 import type { StructuredTarget } from './progressPresentation';
 import type { ProgressAttemptView, RepeatResultView } from './loadSessionProgress';
 import { isRepeatPaceComparisonEnabled } from '@/config/repeatPaceComparison';
-import { comparePace, type PaceTake, type RepeatPaceComparison } from './repeatPaceComparison';
+import { hasValidPauseEvidence } from '@/utils/metricValidity';
+import { comparePace, PACE_LENGTH_RATIO, type PaceTake, type RepeatPaceComparison } from './repeatPaceComparison';
 
 /**
  * Outcome 4, first increment — "the repeat shows what it repeated".
@@ -38,6 +39,7 @@ export type RepeatOriginView =
         outcome: ProgressAttemptView['outcome'];
         /** Present only for a `completed` attempt. */
         repeatResult: RepeatResultView | null;
+        comparisons?: RepeatDeliveryComparisons;
         /** The original's coaching tip as it stood when Practice again was pressed (outcome 4 D2). Never measured. */
         tip: PractisedTipView;
         /**
@@ -80,11 +82,18 @@ interface OriginRecommendationRow {
     source_metric_value: number | null;
 }
 
+type ComparisonValues = { before: number; after: number };
+export interface RepeatDeliveryComparisons {
+    clarity: ComparisonValues;
+    extendedPausesPerMinute: ComparisonValues | null;
+}
+
 /** The persisted evaluation columns the pair guards read (same names as `loadSessionProgress`'s EVAL_FIELDS). */
 interface OriginEvalRow {
     session_id: string;
     eligible: boolean;
     clarity_raw: number | null;
+    duration_seconds?: number | string | null;
     filler_count: number | null;
     error_marker_count: number | null;
     wpm: number | null;
@@ -92,7 +101,7 @@ interface OriginEvalRow {
     cohort_key: string | null;
 }
 
-const EVAL_FIELDS = 'session_id, eligible, clarity_raw, filler_count, error_marker_count, wpm, word_count, cohort_key';
+const EVAL_FIELDS = 'session_id, user_id, eligible, clarity_raw, duration_seconds, filler_count, error_marker_count, wpm, word_count, cohort_key';
 const RECOMMENDATION_FIELDS = 'id, user_id, source_session_id, target_metric, target_direction, target_value, target_units, shown_text, source_metric_value';
 
 /** Pace comparison reads: each take's persisted evaluation and its product marker (owner-scoped, both takes at once). */
@@ -157,15 +166,16 @@ export async function loadRepeatOrigin(sessionId: string, userId: string): Promi
         || recommendation.shown_text.trim().length === 0) return none;
     const originalSessionId = recommendation.source_session_id;
 
-    const { data: originalData, error: originalError } = await supabase
+    // Read the two exact, owner-scoped session rows together. No extra pause request on a repeat.
+    const { data: sessionData, error: originalError } = await supabase
         .from('sessions')
-        .select('id, created_at')
-        .eq('id', originalSessionId)
-        .maybeSingle();
-    if (originalError) return failed;
-    const original = (originalData as { id: string; created_at: string | null } | null) ?? null;
+        .select('id, created_at, user_id, status, product, pause_metrics')
+        .eq('user_id', userId).in('id', [originalSessionId, sessionId]);
+    if (originalError || !Array.isArray(sessionData)) return failed;
+    const sessionRows = sessionData as unknown as RepeatSessionRow[];
+    const original = exactSession(sessionRows, userId, originalSessionId);
     // The original is the attempt's own parent (cascade-deleted with it), so a missing row is not a repeat we can link.
-    if (!original || original.id !== originalSessionId) return none;
+    if (!original) return none;
     const originalCreatedAt = typeof original.created_at === 'string' && Number.isFinite(Date.parse(original.created_at))
         ? original.created_at : null;
 
@@ -186,7 +196,8 @@ export async function loadRepeatOrigin(sessionId: string, userId: string): Promi
             : view;
     if (attempt.lifecycle === 'not_comparable') return withPace({ ...base, lifecycle: 'not_comparable' as const, repeatResult: null });
 
-    return withPace({ ...base, lifecycle: 'completed' as const, repeatResult: await completedRepeatResult(supabase, sessionId, originalSessionId, recommendation, attempt) });
+    const completed = await completedRepeatResult(supabase, userId, sessionId, originalSessionId, recommendation, attempt, sessionRows);
+    return withPace({ ...base, lifecycle: 'completed' as const, ...completed });
 }
 
 interface PaceEvalRow {
@@ -279,6 +290,46 @@ const completeEvidence = (row: OriginEvalRow): boolean => hasCompleteEligiblePro
 });
 
 /**
+ * Compare only observed pause measurements for the exact, completed linked pair.
+ * Older Private takes may carry the all-zero default without any audio frames. A measured short
+ * pause still supports a true zero for long pauses; an all-zero/default snapshot supports no claim.
+ */
+type RepeatSessionRow = {
+    id: string; user_id: string; created_at: string | null;
+    status?: string | null; product?: string | null; pause_metrics?: unknown;
+};
+
+function exactSession(rows: RepeatSessionRow[], userId: string, id: string): RepeatSessionRow | null {
+    const matches = rows.filter(row => row.id === id);
+    return matches.length === 1 && matches[0].user_id === userId ? matches[0] : null;
+}
+
+function compareExtendedPauseRates(
+    rows: RepeatSessionRow[], userId: string, source: OriginEvalRow, next: OriginEvalRow,
+): ComparisonValues | null {
+    const beforeSeconds = finiteNumber(source.duration_seconds);
+    const afterSeconds = finiteNumber(next.duration_seconds);
+    if (beforeSeconds === null || afterSeconds === null || beforeSeconds <= 0 || afterSeconds <= 0) return null;
+    const ratio = afterSeconds / beforeSeconds;
+    if (ratio < PACE_LENGTH_RATIO.MIN || ratio > PACE_LENGTH_RATIO.MAX) return null;
+    const original = exactSession(rows, userId, source.session_id);
+    const repeat = exactSession(rows, userId, next.session_id);
+    if (original?.status !== 'completed' || repeat?.status !== 'completed'
+        || !original.product || original.product !== repeat.product) return null;
+    const measured = (snapshot: unknown, seconds: number): number | null => {
+        if (!hasValidPauseEvidence(snapshot)) return null;
+        const { silencePercentage, transitionPauses, extendedPauses, longestPause } = snapshot as Record<string, number>;
+        if (silencePercentage < 0 || silencePercentage > 100 || !Number.isSafeInteger(transitionPauses) || transitionPauses < 0
+            || !Number.isSafeInteger(extendedPauses) || extendedPauses < 0 || longestPause <= 0 || longestPause > seconds
+            || transitionPauses + extendedPauses <= 0) return null;
+        return 60 * extendedPauses / seconds;
+    };
+    const before = measured(original.pause_metrics, beforeSeconds);
+    const after = measured(repeat.pause_metrics, afterSeconds);
+    return before === null || after === null ? null : { before, after };
+}
+
+/**
  * The stored before → after for a completed attempt, only when its persisted next-comparable session is THIS session.
  * `before` is the recommendation's persisted `source_metric_value`; `after` is derived from this session's evaluation
  * for the same formula version, eligible, complete, and in the original session's cohort. Any read error or failed
@@ -286,12 +337,14 @@ const completeEvidence = (row: OriginEvalRow): boolean => hasCompleteEligiblePro
  */
 async function completedRepeatResult(
     supabase: ReturnType<typeof getSupabaseClient>,
+    userId: string,
     sessionId: string,
     originalSessionId: string,
     recommendation: OriginRecommendationRow,
     attempt: OriginAttemptRow,
-): Promise<RepeatResultView> {
-    const unavailable: RepeatResultView = { status: 'unavailable' };
+    sessionRows: RepeatSessionRow[],
+): Promise<{ repeatResult: RepeatResultView; comparisons?: RepeatDeliveryComparisons }> {
+    const unavailable = { repeatResult: { status: 'unavailable' as const } };
     const before = recommendation.source_metric_value;
     if (attempt.outcome !== 'moved' && attempt.outcome !== 'did_not_move') return unavailable;
     if (attempt.next_comparable_session_id !== sessionId || sessionId === originalSessionId) return unavailable;
@@ -300,9 +353,9 @@ async function completedRepeatResult(
         .from('session_progress_evaluations')
         .select(EVAL_FIELDS)
         .eq('formula_version', PROGRESS_FORMULA_VERSION)
-        .in('session_id', [originalSessionId, sessionId]);
+        .eq('user_id', userId).in('session_id', [originalSessionId, sessionId]);
     if (error || !Array.isArray(data)) return unavailable;
-    const rows = data as OriginEvalRow[];
+    const rows = (data as (OriginEvalRow & { user_id: string })[]).filter(row => row.user_id === userId);
     const only = (id: string): OriginEvalRow | null => {
         const matches = rows.filter((row) => row.session_id === id);
         return matches.length === 1 ? matches[0] : null;
@@ -316,12 +369,18 @@ async function completedRepeatResult(
     if (!completeEvidence(next)) return unavailable;
     const after = metricValue(next, recommendation.target_metric);
     if (after === null) return unavailable;
+    const clarityBefore = source.clarity_raw;
+    const clarityAfter = next.clarity_raw;
+    const comparisons = typeof clarityBefore === 'number' && typeof clarityAfter === 'number'
+        && clarityBefore >= 0 && clarityBefore <= 100 && clarityAfter >= 0 && clarityAfter <= 100
+        ? {
+            clarity: { before: clarityBefore, after: clarityAfter },
+            extendedPausesPerMinute: compareExtendedPauseRates(sessionRows, userId, source, next),
+        }
+        : null;
     return {
-        status: 'available',
-        metric: recommendation.target_metric,
-        direction: recommendation.target_direction,
-        units: recommendation.target_units,
-        before,
-        after,
+        repeatResult: { status: 'available', metric: recommendation.target_metric,
+            direction: recommendation.target_direction, units: recommendation.target_units, before, after },
+        ...(comparisons ? { comparisons } : {}),
     };
 }

@@ -119,6 +119,22 @@ export const RepeatOriginSection: React.FC<{ sessionId: string }> = ({ sessionId
                     </p>
                 </>;
             })()}
+            {view.comparisons && (
+                <dl className="space-y-1 text-sm text-foreground/80" data-testid="repeat-delivery-comparisons">
+                    {view.target.metric !== 'clear_delivery' && (
+                        <div data-testid="repeat-clarity-comparison">
+                            <dt className="inline font-medium">Clarity: </dt>
+                            <dd className="inline">{Math.round(view.comparisons.clarity.before)}% → {Math.round(view.comparisons.clarity.after)}%</dd>
+                        </div>
+                    )}
+                    <div data-testid="repeat-pause-comparison">
+                        <dt className="inline font-medium">Long pauses: </dt>
+                        <dd className="inline">{view.comparisons.extendedPausesPerMinute
+                            ? `${view.comparisons.extendedPausesPerMinute.before.toFixed(1)} → ${view.comparisons.extendedPausesPerMinute.after.toFixed(1)} per minute`
+                            : 'Not enough measured pause data to compare.'}</dd>
+                    </div>
+                </dl>
+            )}
             {paceSentence && (
                 <p data-testid="repeat-origin-pace" className="text-sm text-foreground/80">{paceSentence}</p>
             )}

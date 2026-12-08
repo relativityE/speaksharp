@@ -56,6 +56,24 @@ describe('outcome 4 RepeatOriginSection', () => {
         expect(screen.getByTestId('repeat-origin')).not.toHaveTextContent(FORBIDDEN);
     });
 
+    it('shows both supplemental comparisons without implying improvement', async () => {
+        loadRepeatOrigin.mockResolvedValue(repeat({
+            comparisons: { clarity: { before:84, after:89 }, extendedPausesPerMinute: { before:2, after:1 } },
+        }));
+        renderSection();
+        expect(await screen.findByTestId('repeat-clarity-comparison')).toHaveTextContent('Clarity: 84% → 89%');
+        expect(screen.getByTestId('repeat-pause-comparison')).toHaveTextContent('Long pauses: 2.0 → 1.0 per minute');
+        expect(screen.getByTestId('repeat-delivery-comparisons')).not.toHaveTextContent(FORBIDDEN);
+    });
+
+    it('distinguishes missing pause data from zero', async () => {
+        loadRepeatOrigin.mockResolvedValue(repeat({
+            comparisons: { clarity: { before:84, after:89 }, extendedPausesPerMinute: null },
+        }));
+        renderSection();
+        expect(await screen.findByTestId('repeat-pause-comparison')).toHaveTextContent('Not enough measured pause data to compare.');
+    });
+
     it('completed, did not move: states the stored observation without a verdict', async () => {
         loadRepeatOrigin.mockResolvedValue(repeat({ outcome: 'did_not_move', repeatResult: { status: 'available', metric: 'pace', direction: 'increase', units: 'wpm', before: 140, after: 132 }, target: { ...TARGET, metric: 'pace', direction: 'increase', units: 'wpm' } }));
         renderSection();
