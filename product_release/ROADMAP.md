@@ -77,10 +77,11 @@ dated source/release receipt and does not independently verify GitHub or Product
 Routing here grants no deployment, activation or acceptance authority.
 
 <!-- CURRENCY-BLOCK
-# 2026-12-08: audited source ab7ab1ca; last verified frontend 53d9000f (47918750382), enforcement ON; last verified Edge d6b4efe8 (47386901157); schema includes 20261205030000, 20261205160000 and 20261207140000 (47901140554).
+# 2026-12-08: audited source ab7ab1ca; last verified frontend 53d9000f (47918750382), served identity only; one-instance enforcement is not verified by this receipt; last verified Edge d6b4efe8 (47386901157); schema includes 20261205030000, 20261205160000 and 20261207140000 (47901140554).
 # Fallback enabled in configuration 4 December (v231, same Edge source); automatic fallback not yet proven; no release-bound J1-J9 acceptance. Historical 24/24 credit is unchanged.
 baseline: ab7ab1ca5212536083c34afad76806ad54e99ec7
 deployed-release: 53d9000ff0d189966346d7eaa105d6cd3ac2cada
+# verified-on dates the verified served identity, not the current source audit.
 verified-on: 2026-12-07
 release-blocker: production-journey-recovery
 retention-campaign: off-critical-path
