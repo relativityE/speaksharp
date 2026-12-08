@@ -111,7 +111,7 @@ const AuthenticatedAnalyticsView: React.FC = () => {
     const { sessionId } = useParams<{ sessionId: string }>();
     const queryClient = useQueryClient();
     const { sessionHistory, allTime, firstSessionAt, loading, error } = useAnalytics();
-    const interruptedTakes = useInterruptedTakes();
+    const interruptedTakes = useInterruptedTakes(!sessionId);
     const { data: profile, isLoading: isProfileLoading, error: profileError } = useUserProfile();
     const { data: usageLimit } = useUsageLimit();
     const [upgradeLoading, setUpgradeLoading] = useState(false);
