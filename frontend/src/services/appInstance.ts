@@ -130,12 +130,18 @@ export function ownAppInstance(
         if (activeInstance === instance) activeInstance = null;
         if (activeClaim?.instance === instance) activeClaim = null;
     };
+    // J1.e: a document refused on its FIRST admission (never held, never running the app) keeps asking on the heartbeat
+    // while it shows "already open". The old document's close can land after this check, or the old slot can lapse; the
+    // server still decides, so a live holder is never replaced. A document that was admitted and then refused was
+    // displaced, and that stays final.
+    let waiting = false;
     const refuse = () => {
-        terminal = true;
         forget();
-        clearInterval(timer);
         clearTimeout(deadline);
         update('occupied');
+        if (!held && !compatible) { waiting = true; return; }
+        terminal = true;
+        clearInterval(timer);
     };
     const runAttempt = async () => {
         if (disposed || terminal) return;
@@ -159,7 +165,7 @@ export function ownAppInstance(
                 }),
             ]);
             if (!result) {
-                if (!held && !compatible && !disposed && !terminal) update('unavailable');
+                if (!held && !compatible && !waiting && !disposed && !terminal) update('unavailable');
                 return;
             }
             const { data, error } = result;
@@ -172,6 +178,7 @@ export function ownAppInstance(
                 if (held) release();
                 forget();
                 held = false;
+                waiting = false;
                 compatible = true;
                 clearTimeout(deadline);
                 // The server confirmed rollout is OFF. This is not a lease, so it has no local expiry.
@@ -180,11 +187,12 @@ export function ownAppInstance(
                 return;
             }
             if (error || typeof data !== 'boolean') {
-                if (!held && !compatible) update('unavailable');
+                if (!held && !compatible && !waiting) update('unavailable');
                 return;
             }
             if (!data) { refuse(); return; }
             compatible = false;
+            waiting = false;
             held = true;
             activeInstance = instance;
             clearTimeout(deadline);
@@ -197,7 +205,7 @@ export function ownAppInstance(
             deadline = setTimeout(() => update('reconnecting'), remaining);
             update('active');
         } catch {
-            if (!held && !compatible && !disposed && !terminal) update('unavailable');
+            if (!held && !compatible && !waiting && !disposed && !terminal) update('unavailable');
         } finally {
             clearTimeout(limit);
         }
