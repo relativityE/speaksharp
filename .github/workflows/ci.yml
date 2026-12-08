@@ -115,7 +115,7 @@ jobs:
           READ_TOKEN: ${{ github.token }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          if ! git diff --quiet HEAD "$PR_BASE_SHA" -- .github/workflows/ci.yml scripts/lib/ciBaseOnlyEvidence.mjs scripts/lib/ciCarryInputIdentity.mjs scripts/lib/releaseEvidenceEligibility.mjs scripts/production-release-policy.mjs scripts/collect-review-qualification.mjs scripts/review-qualification.mjs scripts/review-carry-forward.mjs scripts/ci-change-scope.mjs; then
+          if ! git diff --quiet HEAD "$PR_BASE_SHA" -- .github/workflows/ci.yml scripts/lib/ciBaseOnlyEvidence.mjs scripts/lib/ciCarryInputIdentity.mjs scripts/lib/releaseEvidenceEligibility.mjs scripts/production-release-policy.mjs scripts/collect-review-qualification.mjs scripts/review-qualification.mjs scripts/save-release-record.mjs scripts/lib/releaseRecordFile.mjs scripts/lib/releaseDocumentationRecord.mjs scripts/review-carry-forward.mjs scripts/ci-change-scope.mjs; then
             echo 'Keep full CI: reuse verifier differs from the protected base.'
             exit 0
           fi
