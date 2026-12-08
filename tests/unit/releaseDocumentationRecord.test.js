@@ -23,6 +23,8 @@ const run = (id, result = 'success', head = sha) => ({
 });
 const cleanJobs = REQUIRED_RELEASE_JOBS.map(name => ({ name, status: 'completed', conclusion: 'success' }));
 const allSuccess = REQUIRED_RELEASE_JOBS.map(name => ({ name, conclusion: 'success' }));
+// A HOLD that stops before the jobs are read still lists every required job, as `unread` (not missing, not failed).
+const allUnread = REQUIRED_RELEASE_JOBS.map(name => ({ name, conclusion: 'unread' }));
 // `main` lists the SHAs main's tip returns, one per read; the last value repeats for any later read.
 function fixture({ runs = [run(100)], jobs = cleanJobs, main = [sha], served = sha } = {}) {
     const calls = [];
@@ -140,7 +142,7 @@ test('unsupported operation, wrong event, ref, repository or SHA hold with a rea
         assert.equal(r.record.state, 'HOLD');
         assert.equal(r.record.reason, reason);
         assert.equal(r.record.ci, null);
-        assert.deepEqual(r.record.requiredJobs, []);
+        assert.deepEqual(r.record.requiredJobs, allUnread);
         assert.equal(dep.calls.length, 0);
     }
 });
@@ -164,7 +166,7 @@ test('wrong head, missing job, newer failed run, moving main or a stale SHA hold
         assert.equal(r.state, 'HOLD');
         assert.equal(r.record.reason, reason);
         assert.deepEqual(r.record.ci, withCi ? ci : null);
-        assert.deepEqual(r.record.requiredJobs, jobs ?? []);
+        assert.deepEqual(r.record.requiredJobs, jobs ?? allUnread);
         assert.equal(dep.calls.includes('frontend'), false);
     }
 });
@@ -210,11 +212,15 @@ test('the safety checks hold a stale SHA and an Edge live record without an Edge
     // Negative control: if main's tip were the "stale" SHA, the check would not hold, and the record says so.
     const broken = await releaseRecordControls({ trigger, staleSha: sha }, fixture());
     assert.equal(broken.staleSha, 'NOT_HELD');
+    // Observed, never synthesized: if GitHub can't be read the stale check is UNVERIFIED, not HELD.
+    const unreadable = { ...fixture(), readGithub: async () => { throw new Error('offline'); } };
+    assert.deepEqual(await releaseRecordControls({ trigger, staleSha: other }, unreadable), { staleSha: 'UNVERIFIED', edgeWithoutReceipt: 'HELD' });
 });
 
 const workflowEnv = {
     GITHUB_EVENT_NAME: 'workflow_run', GITHUB_REF: 'refs/heads/main', GITHUB_REPOSITORY: 'relativityE/speaksharp',
     EXPECTED_HEAD_SHA: sha, GITHUB_SHA: other, OPERATION: 'frontend', CONTROL_STALE_SHA: other,
+    GITHUB_RUN_ID: '900', GITHUB_RUN_ATTEMPT: '2',
 };
 
 test('the trigger is read from the workflow environment and ignores deploy intent', () => {
@@ -226,12 +232,14 @@ test('CLI with --with-controls writes a record the saved-record validator accept
     assert.equal(candidate.exitCode, 0);
     const produced = JSON.parse(candidate.output);
     assert.deepEqual(produced.record.controls, { staleSha: 'HELD', edgeWithoutReceipt: 'HELD' });
+    assert.deepEqual(produced.record.recordRun, { workflow: 'release-record.yml', runId: 900, attempt: 2 });
+    assert.equal(validateReleaseRecordFile(candidate.output).fileName, `${sha}-candidate-run900-2.json`);
     assert.deepEqual(validateReleaseRecordFile(candidate.output).errors, []);
     const held = await runReleaseRecord(['--phase=candidate', '--with-controls'], workflowEnv, fixture({ runs: [] }));
     assert.equal(held.exitCode, 1);
     const holdRecord = validateReleaseRecordFile(held.output);
     assert.deepEqual(holdRecord.errors, []);
-    assert.equal(holdRecord.fileName, `${sha}-candidate-hold-20261207T183801Z.json`);
+    assert.equal(holdRecord.fileName, `${sha}-candidate-hold-run900-2.json`);
     const live = await runReleaseRecord(['--phase=live', '--format=markdown', '--with-controls'], workflowEnv, fixture());
     assert.equal(live.exitCode, 0);
     assert.match(live.output, /VERIFIED_LIVE/);
@@ -243,12 +251,20 @@ test('CLI exits 3 when a safety check is not held, and refuses controls without 
     assert.equal(notHeld.exitCode, 3);
     assert.equal(JSON.parse(notHeld.output).record.controls.staleSha, 'NOT_HELD');
     assert.notDeepEqual(validateReleaseRecordFile(notHeld.output).errors, []);
-    for (const stale of [undefined, 'HEAD^', sha.slice(1)]) {
+    for (const bad of [{ CONTROL_STALE_SHA: undefined }, { CONTROL_STALE_SHA: 'HEAD^' }, { CONTROL_STALE_SHA: sha.slice(1) },
+        { GITHUB_RUN_ID: undefined }, { GITHUB_RUN_ID: '0' }, { GITHUB_RUN_ID: '1e3' }, { GITHUB_RUN_ATTEMPT: '' }, { GITHUB_RUN_ATTEMPT: '-1' }]) {
         const dep = fixture();
-        const r = await runReleaseRecord(['--phase=candidate', '--with-controls'], { ...workflowEnv, CONTROL_STALE_SHA: stale }, dep);
+        const r = await runReleaseRecord(['--phase=candidate', '--with-controls'], { ...workflowEnv, ...bad }, dep);
         assert.equal(r.exitCode, 2);
         assert.equal(dep.calls.length, 0);
     }
+    // A HOLD whose stale check could not be read is still a valid, saveable record; the workflow then fails the job.
+    const offline = { ...fixture(), readGithub: async () => { throw new Error('offline'); } };
+    const unverified = await runReleaseRecord(['--phase=candidate', '--with-controls'], workflowEnv, offline);
+    assert.equal(unverified.exitCode, 3);
+    assert.equal(JSON.parse(unverified.output).record.controls.staleSha, 'UNVERIFIED');
+    assert.deepEqual(validateReleaseRecordFile(unverified.output).errors, []);
+    assert.match(renderResult(JSON.parse(unverified.output)), /Required jobs: not read/);
 });
 
 test('CLI has no receipt input or authorization outputs; HOLD exits 1 and renders as HOLD with its reason', async () => {

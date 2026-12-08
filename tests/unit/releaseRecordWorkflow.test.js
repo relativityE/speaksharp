@@ -57,7 +57,7 @@ describe('release record workflow', () => {
         expect(write.run).toContain('set -euo pipefail');
         expect(write.run).toContain('CONTROL_STALE_SHA="$(git rev-parse HEAD^)"');
         expect(write.run).toContain('node scripts/production-release-record.mjs --phase="$PHASE" --format=json --with-controls');
-        expect(write.run).toContain('if [ "$status" -gt 1 ]; then exit "$status"; fi');
+        expect(write.run).toContain('if [ "$status" -ne 0 ] && [ "$status" -ne 1 ] && [ "$status" -ne 3 ]; then exit "$status"; fi');
         expect(write.run).toContain('.record.schemaVersion == 2');
         expect(write.run).toContain('.record.releaseSha == $sha');
         expect(write.run).toContain('(.state == "HOLD" and (.record.reason | type) == "string")');
@@ -65,7 +65,7 @@ describe('release record workflow', () => {
         expect(write.run).toContain('node scripts/save-release-record.mjs --check="$record"');
         expect(write.run).toContain('--render="$record"');
         expect(write.run).toContain('GITHUB_STEP_SUMMARY');
-        const upload = steps.at(-1);
+        const upload = steps.find((step) => step.uses === 'actions/upload-artifact@v6');
         expect(upload.uses).toBe('actions/upload-artifact@v6');
         expect(upload.with['if-no-files-found']).toBe('error');
         expect(upload.with['retention-days']).toBe(1);
@@ -78,7 +78,10 @@ describe('release record workflow', () => {
         expect(control.run).toContain('set -euo pipefail');
         expect(control.run).toContain('.record.controls == {"staleSha": "HELD", "edgeWithoutReceipt": "HELD"}');
         expect(control.run).toContain('exit 1');
-        // The control runs before the upload, so a record whose checks failed is never published.
-        expect(steps.indexOf(control)).toBeLessThan(steps.length - 1);
+        // The control runs last, after the upload: a HOLD record whose check was not held or not verified is still
+        // kept (it says so in its controls), and the job still fails. A non-HOLD record with such a check fails the
+        // validator in the write step and is never uploaded.
+        expect(steps.at(-1)).toBe(control);
+        expect(steps.indexOf(steps.find((step) => step.uses === 'actions/upload-artifact@v6'))).toBe(steps.length - 2);
     });
 });

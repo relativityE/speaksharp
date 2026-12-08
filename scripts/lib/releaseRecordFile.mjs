@@ -10,9 +10,9 @@ const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3})?Z$/;
 const ORIGIN = 'https://speaksharp-public.vercel.app';
 const STATES = new Set(['CANDIDATE', 'VERIFIED_LIVE', 'HOLD']);
 const PHASE_OF = { CANDIDATE: 'candidate', VERIFIED_LIVE: 'live' };
-const CHECKS = new Set(['HELD', 'NOT_HELD']);
+const CHECKS = new Set(['HELD', 'NOT_HELD', 'UNVERIFIED']);
 const JOB_CONCLUSIONS = new Set(['success', 'failure', 'cancelled', 'skipped', 'timed_out', 'neutral',
-    'action_required', 'stale', 'startup_failure', 'not_completed', 'missing', 'duplicate', 'other']);
+    'action_required', 'stale', 'startup_failure', 'not_completed', 'missing', 'duplicate', 'other', 'unread']);
 const PRODUCTION = ['frontend', 'edge', 'schema', 'settings'];
 
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -45,7 +45,7 @@ function checkProduction(production, record, errors) {
 function checkV2(record, errors) {
     const hold = record.state === 'HOLD';
     const keys = ['schemaVersion', 'state', 'phase', 'operation', 'releaseSha', 'observedAt',
-        ...(hold ? ['reason'] : []), 'ci', 'requiredJobs', 'controls', 'production', 'acceptance'];
+        ...(hold ? ['reason'] : []), 'ci', 'requiredJobs', 'production', 'acceptance', 'recordRun', 'controls'];
     exactKeys(record, keys, 'record', errors);
     if (hold) {
         if (!HOLD_REASONS.includes(record.reason)) errors.push('HOLD needs a known reason');
@@ -64,33 +64,38 @@ function checkV2(record, errors) {
         if (record.ci.workflow !== 'ci.yml' || record.ci.event !== 'push' || record.ci.branch !== 'main'
             || !positive(record.ci.runId) || !positive(record.ci.attempt)) errors.push('ci: not an exact main push run and attempt');
     }
+    // Every required job is always listed, in the policy's order. On HOLD a job the record never read is `unread`,
+    // distinct from `missing` (the CI run lacked it) and from a failure.
     if (!Array.isArray(record.requiredJobs)) {
         errors.push('requiredJobs must be a list');
     } else {
-        const names = record.requiredJobs.map(job => job?.name);
         for (const [i, job] of record.requiredJobs.entries()) {
-            if (exactKeys(job, ['name', 'conclusion'], `requiredJobs[${i}]`, errors)
-                && (!REQUIRED_RELEASE_JOBS.includes(job.name) || !JOB_CONCLUSIONS.has(job.conclusion))) {
-                errors.push(`requiredJobs[${i}]: unknown job or conclusion`);
+            if (exactKeys(job, ['name', 'conclusion'], `requiredJobs[${i}]`, errors) && !JOB_CONCLUSIONS.has(job.conclusion)) {
+                errors.push(`requiredJobs[${i}]: unknown conclusion`);
             }
         }
-        if (new Set(names).size !== names.length) errors.push('requiredJobs: duplicate job');
-        if (names.length && names.length !== REQUIRED_RELEASE_JOBS.length) errors.push('requiredJobs: incomplete list');
-        if (!hold && (names.length !== REQUIRED_RELEASE_JOBS.length
-            || record.requiredJobs.some(job => job.conclusion !== 'success'))) {
+        if (JSON.stringify(record.requiredJobs.map(job => job?.name)) !== JSON.stringify(REQUIRED_RELEASE_JOBS)) {
+            errors.push('requiredJobs must list every required job, in order');
+        }
+        if (!hold && record.requiredJobs.some(job => job?.conclusion !== 'success')) {
             errors.push(`${record.state} needs every required job to be success`);
         }
     }
+    if (exactKeys(record.recordRun, ['workflow', 'runId', 'attempt'], 'recordRun', errors)
+        && (record.recordRun.workflow !== 'release-record.yml' || !positive(record.recordRun.runId) || !positive(record.recordRun.attempt))) {
+        errors.push('recordRun: not a release-record.yml run and attempt');
+    }
     if (exactKeys(record.controls, ['staleSha', 'edgeWithoutReceipt'], 'controls', errors)) {
-        if (!CHECKS.has(record.controls.staleSha) || !CHECKS.has(record.controls.edgeWithoutReceipt)) errors.push('controls: HELD or NOT_HELD only');
+        if (!CHECKS.has(record.controls.staleSha) || !CHECKS.has(record.controls.edgeWithoutReceipt)) errors.push('controls: HELD, NOT_HELD or UNVERIFIED only');
         if (!hold && (record.controls.staleSha !== 'HELD' || record.controls.edgeWithoutReceipt !== 'HELD')) {
             errors.push(`${record.state} needs both safety checks HELD`);
         }
     }
 }
 
-// v1 is only the first automatic record (main 192977d2, run 47950790700), saved before the v2 schema. It is
-// accepted as pre-v2: it lacks the per-job results and the safety-check fields, so it proves less.
+// v1 is only the first automatic record (main 192977d2, record run 47950790700 attempt 1), preserved as-is before the
+// v2 schema. It is accepted as pre-v2 and never counts as v2 proof: it has no per-job results, no safety-check
+// results and no record-run binding (its run id is known only from its file name).
 function checkV1(record, errors) {
     exactKeys(record, ['schemaVersion', 'state', 'operation', 'releaseSha', 'observedAt', 'ci', 'production', 'acceptance'], 'record', errors);
     if (record.state === 'HOLD') errors.push('v1 never saved a HOLD record');
@@ -105,12 +110,13 @@ function checkV1(record, errors) {
     }
 }
 
-// One file per attempt: <sha>-<phase>[-hold]-<UTC time to the second>.json, so a rerun or a second HOLD for the same
-// commit is saved beside the first instead of replacing it.
+// One file per record-workflow attempt: <sha>-<phase>[-hold]-run<id>-<attempt>.json. The same SHA can move from HOLD to
+// verified later, and both receipts are kept side by side.
+export const V1_SEED_FILE = '192977d2f7358c67181d93ac790a8c25ad43db41-candidate-run47950790700-1.json';
 export function recordFileName(record) {
+    if (record.schemaVersion === 1) return V1_SEED_FILE;
     const phase = record.phase ?? PHASE_OF[record.state];
-    const time = record.observedAt.slice(0, 19).replace(/[-:]/g, '') + 'Z';
-    return `${record.releaseSha}-${phase}${record.state === 'HOLD' ? '-hold' : ''}-${time}.json`;
+    return `${record.releaseSha}-${phase}${record.state === 'HOLD' ? '-hold' : ''}-run${record.recordRun.runId}-${record.recordRun.attempt}.json`;
 }
 
 // Returns { ok, errors, version, fileName }. `text` is the file's exact contents.
@@ -129,7 +135,8 @@ export function validateReleaseRecordFile(text) {
     if (typeof record.observedAt !== 'string' || !ISO.test(record.observedAt)) errors.push('observedAt must be an ISO UTC time');
     if (record.acceptance !== 'NOT_EVALUATED') errors.push('acceptance is never evaluated by a record');
     checkProduction(record.production, record, errors);
-    const fileName = SHA.test(record.releaseSha ?? '') && ISO.test(record.observedAt ?? '') ? recordFileName(record) : null;
-    if (!fileName) errors.push('a record without a full SHA and time cannot be saved');
+    if (record.schemaVersion === 1 && record.releaseSha !== V1_SEED_FILE.slice(0, 40)) errors.push('only the 192977d2 seed is v1');
+    const fileName = errors.length === 0 && SHA.test(record.releaseSha ?? '') ? recordFileName(record) : null;
+    if (!fileName && !errors.length) errors.push('a record without a full SHA cannot be saved');
     return { ok: errors.length === 0, errors, version: record.schemaVersion === 1 ? 'pre-v2' : 'v2', fileName };
 }

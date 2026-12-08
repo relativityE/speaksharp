@@ -16,6 +16,8 @@ const PHASES = new Set(['candidate', 'live']);
 const TRIGGERS = new Set(['workflow_dispatch', 'workflow_run']);
 
 export const RECORD_SCHEMA_VERSION = 2;
+// A required job the record never read is `unread`, distinct from a job the CI run lacked (`missing`) or failed.
+const unreadJobs = () => REQUIRED_RELEASE_JOBS.map(name => ({ name, conclusion: 'unread' }));
 export const HOLD_REASONS = Object.freeze([
     'operation_or_phase_invalid', 'trigger_invalid', 'edge_needs_own_receipt',
     'sha_invalid', 'main_not_at_sha', 'ci_run_not_green', 'ci_unreadable', 'required_job_not_passed',
@@ -34,7 +36,7 @@ const unverified = () => Object.fromEntries(
 
 export async function generateReleaseRecord({ trigger, operation, phase }, dependencies) {
     const observedAt = (dependencies.now ?? (() => new Date()))().toISOString();
-    const evidence = { ci: null, requiredJobs: [] };
+    const evidence = { ci: null, requiredJobs: unreadJobs() };
     const record = (state, fields) => ({
         schemaVersion: RECORD_SCHEMA_VERSION, state,
         phase: PHASES.has(phase) ? phase : null,
@@ -80,17 +82,25 @@ export async function generateReleaseRecord({ trigger, operation, phase }, depen
 }
 
 // The two safety checks every automatic record proves, run with the same trigger: an earlier commit that is not
-// main's tip, and an Edge live record without an Edge receipt. Each must come back HOLD.
+// main's tip, and an Edge live record without an Edge receipt. Each is an observed result, never synthesized:
+//   HELD        it came back HOLD for the reason the check exists to prove
+//   NOT_HELD    it did not hold (a defect: the workflow fails)
+//   UNVERIFIED  it held for some other reason (for example GitHub was unreadable), so it proves nothing
 export async function releaseRecordControls({ trigger, staleSha }, dependencies) {
-    const held = async (input) => (await generateReleaseRecord(input, dependencies)).state === 'HOLD' ? 'HELD' : 'NOT_HELD';
+    const observe = async (input, expected) => {
+        const result = await generateReleaseRecord(input, dependencies);
+        if (result.state !== 'HOLD') return 'NOT_HELD';
+        return result.record.reason === expected ? 'HELD' : 'UNVERIFIED';
+    };
     return {
-        staleSha: await held({ trigger: { ...trigger, expectedSha: staleSha }, operation: 'frontend', phase: 'candidate' }),
-        edgeWithoutReceipt: await held({ trigger, operation: 'edge-functions', phase: 'live' }),
+        staleSha: await observe({ trigger: { ...trigger, expectedSha: staleSha }, operation: 'frontend', phase: 'candidate' },
+            'main_not_at_sha'),
+        edgeWithoutReceipt: await observe({ trigger, operation: 'edge-functions', phase: 'live' }, 'edge_needs_own_receipt'),
     };
 }
 
 const requiredJobsLine = (jobs) => {
-    if (!jobs?.length) return 'not read';
+    if (!jobs?.length || jobs.every(job => job.conclusion === 'unread')) return 'not read';
     const passed = jobs.filter(job => job.conclusion === 'success').length;
     const other = jobs.filter(job => job.conclusion !== 'success').map(job => `${job.name}=${job.conclusion}`);
     return `${passed}/${REQUIRED_RELEASE_JOBS.length} success` + (other.length ? ` (${other.join(', ')})` : '');
