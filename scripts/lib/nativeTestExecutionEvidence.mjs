@@ -757,7 +757,12 @@ export function nativeDenoPolicy(file) {
     write:'denied',run:'denied',prompt:'denied',warmupEnvironment:'denied',
     ...(billing?{profile:BILLING_DENO_PROFILE.id,config:BILLING_DENO_PROFILE.config,lock:BILLING_DENO_PROFILE.lock}:{})};
 }
-const ALL_COACHING_PROFILES=()=>[...coachingProfiles,...coachingEfficacyProfiles,...coachingBackoffProfiles,...coachingNeverBlocksProfiles,...coachingTimeoutFallbackProfiles,...coachingFocusOmissionGuardProfiles,...coachingOneRequestProofProfiles,...coachingRecheckProfiles,...coachingAdapterProfiles,...coachingEvidenceProfiles,...coachingClaudeProfiles,...coachingTurnkeyProfiles,...coachingFallbackProfiles,...coachingPretimerProfiles,...coachingAnswerPartsProfiles,...coachingPretimerAnswerPartsProfiles,...coachingAppInstanceProfiles];
+// #2137 removes only two retired STT package scripts. Admit the new exact manifest with the same
+// reviewed coaching source, approved selections, lockfile and synthetic-only permissions.
+const coachingRetiredSttScriptsProfiles = coachingAppInstanceProfiles.map(item => ({
+  ...item, files: {...item.files, 'package.json': '5d4ab27c9cfb684cd117aa39d879c58df2e9ec11a70136d1c12bcca72430fc76'},
+}));
+const ALL_COACHING_PROFILES=()=>[...coachingProfiles,...coachingEfficacyProfiles,...coachingBackoffProfiles,...coachingNeverBlocksProfiles,...coachingTimeoutFallbackProfiles,...coachingFocusOmissionGuardProfiles,...coachingOneRequestProofProfiles,...coachingRecheckProfiles,...coachingAdapterProfiles,...coachingEvidenceProfiles,...coachingClaudeProfiles,...coachingTurnkeyProfiles,...coachingFallbackProfiles,...coachingPretimerProfiles,...coachingAnswerPartsProfiles,...coachingPretimerAnswerPartsProfiles,...coachingAppInstanceProfiles,...coachingRetiredSttScriptsProfiles];
 /**
  * The trusted qualification registry for the coaching selection line: the pair these exact selection-file bytes were
  * approved for at qualification, or null. Release-evidence checkers bind their expected model to this (turn-key).

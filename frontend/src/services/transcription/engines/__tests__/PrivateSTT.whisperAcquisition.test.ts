@@ -78,10 +78,9 @@ afterEach(async () => {
     vi.unstubAllEnvs();
 });
 
-describe.each([
-    ['transformers-js', 'v2:base.en'],
-    ['transformers-js-v4', 'v4:base:q4'],
-] as const)('%s pending acquisition ownership', (kind, candidateId) => {
+describe('Private v2 pending acquisition ownership', () => {
+    const kind = 'transformers-js';
+    const candidateId = 'v2:base.en';
     it('initializes, starts, decodes and retires the selected child normally', async () => {
         const { facade, first, factory } = mount(kind, candidateId);
         const pending = initialize(facade);
@@ -234,4 +233,14 @@ describe.each([
         expect(first.beginLoad).not.toHaveBeenCalled();
         expect(first.onDestroy).toHaveBeenCalledOnce();
     });
+});
+
+it('refuses retired v4 acquisition before constructing or starting a child', async () => {
+    const { facade, first, second, factory } = mount('transformers-js-v4', 'v4:base:q4');
+    const result = await initialize(facade);
+    expect(result.isOk).toBe(false);
+    if (!result.isOk) expect(result.error.message).toMatch(/retired/);
+    expect(factory).not.toHaveBeenCalled();
+    expect(first.beginLoad).not.toHaveBeenCalled();
+    expect(second.beginLoad).not.toHaveBeenCalled();
 });
