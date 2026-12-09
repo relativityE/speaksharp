@@ -20,7 +20,7 @@
  */
 import { spawnSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
-import { ARM_MATRIX, ADMITTED_ARMS, PENDING_ARMS, REJECTED_ARMS } from '../tests/evidence/certification/arms/registry';
+import { ARM_MATRIX, ADMITTED_ARMS, PENDING_ARMS, REJECTED_ARMS, isRetiredArm } from '../tests/evidence/certification/arms/registry';
 
 const args = process.argv.slice(2);
 const arg = (name: string, fallback: string) =>
@@ -30,6 +30,10 @@ const setName = arg('set', 'harvard');
 const outPath = arg('out', '');
 const only = arg('only', '');
 const onlyIds = only ? new Set(only.split(',')) : null;
+if (onlyIds && ARM_MATRIX.some((arm) => onlyIds.has(arm.id) && isRetiredArm(arm))) {
+    console.error('Explicit v4 arm is retired and cannot execute');
+    process.exit(2);
+}
 
 console.log(`\n#1304 model matrix — set=${setName}\n`);
 
@@ -76,6 +80,10 @@ const results: ArmResult[] = [];
 console.log('\n\n=== ADMITTED ARMS ===');
 for (const spec of ADMITTED_ARMS) {
     if (onlyIds && !onlyIds.has(spec.id)) continue;
+    if (isRetiredArm(spec)) {
+        results.push({ id: spec.id, label: spec.label, certified: false, armInvalidReason: 'retired' });
+        continue;
+    }
     process.stdout.write(`\n  ${spec.id}  (${spec.label})\n`);
 
     const child = spawnSync(
@@ -121,7 +129,7 @@ const unranked = results.filter((r) => typeof r.wer !== 'number');
 if (unranked.length > 0) {
     console.log('\n  NOT RANKED:');
     for (const r of unranked) {
-        console.log(`     ${r.id.padEnd(34)} ${r.crash ?? (r.failedGates ?? []).join(',') ?? r.armInvalidReason}`);
+        console.log(`     ${r.id.padEnd(34)} ${r.crash ?? r.armInvalidReason ?? (r.failedGates ?? []).join(',')}`);
     }
 }
 console.log(
