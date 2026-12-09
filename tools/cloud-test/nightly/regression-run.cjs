@@ -361,13 +361,14 @@ function journeyVerdict(jid, verdicts) {
  * The verdict coverage of one journey row (Sam, 9-row report plan): how many of its branches in the CANONICAL J1–J9 plan
  * carry a reported verdict. A branch with no ledger entry is NOT RUN. A reported verdict is not proof of execution (a
  * preflight HOLD is reported), so coverage is `complete` / `incomplete` / `not reported`, never "ran". Scoring is unchanged:
- * the row's outcome is journeyVerdict's, and every non-PASS branch is listed with its raw outcome.
+ * the row's outcome is journeyVerdict's. Every planned subtest retains its own result, including PASS and NOT RUN.
  */
 function rowCoverage(jid, verdicts) {
     const v = journeyVerdict(jid, verdicts);
     const reported = v.legs.filter((l) => l.outcome !== 'NOT RUN').length;
     const coverage = reported === 0 ? 'not reported' : reported === v.legs.length ? 'complete' : 'incomplete';
     return { journey: jid, outcome: v.outcome, coverage, branches: v.legs.length, reported,
+        subtests: v.legs,
         notPassed: v.legs.filter((l) => l.outcome !== 'PASS').map((l) => ({ leg: l.leg, outcome: l.outcome })) };
 }
 
@@ -397,7 +398,7 @@ function renderReport(result, { expectedSha }) {
         `Release: \`${expectedSha}\` · Order run: ${result.order.join(' → ') || 'none'} · Run verdict: **${result.run.outcome}**`,
         result.stopped ? `**STOPPED:** ${result.stopped}` : 'Not stopped.', '',
         `**Rows:** ${summary.total} · verdict coverage: ${summary.complete} complete, ${summary.incomplete} incomplete, ${summary.notReported} not reported · row verdicts: ${Object.entries(summary.outcomes).map(([o, k]) => `${k} ${o}`).join(' / ')}`, '',
-        '| # | Journey | Verdict | Coverage | Branches not passed | Served SHA | Runs / receipts | What the user saw | First useful error | Exceptions | Cleanup |',
+        '| # | Journey | Verdict | Coverage | Subtest results | Served SHA | Runs / receipts | What the user saw | First useful error | Exceptions | Cleanup |',
         '|---|---|---|---|---|---|---|---|---|---|---|',
     ];
     let n = 0;
@@ -405,8 +406,8 @@ function renderReport(result, { expectedSha }) {
         n += 1;
         const jid = r.journey;
         const j = result.journeys.get(jid) ?? { title: JOURNEYS.find((x) => x.id === jid).title, served: null, runs: [], saw: [], firstError: null, exceptions: [], notes: [], cleanup: [] };
-        const notPassed = r.notPassed.length ? r.notPassed.map((l) => `${l.leg} ${l.outcome}`).join('<br>') : 'all passed';
-        lines.push(`| ${n} | ${jid} ${cell(j.title)} | **${r.outcome}** | ${r.coverage} (${r.reported}/${r.branches}) | ${notPassed} | ${j.served ? `\`${j.served.slice(0, 12)}\`` : '—'} | ${cell(j.runs.join('<br>')) || '—'} | ${cell(j.saw.join('<br>')) || '—'} | ${cell(j.firstError) || '—'} | ${cell([...j.exceptions, ...j.notes].join('<br>')) || '—'} | ${cell(j.cleanup.join('<br>')) || '—'} |`);
+        const subtests = r.subtests.map((l) => cell(`${l.leg} ${l.outcome}`)).join('<br>');
+        lines.push(`| ${n} | ${jid} ${cell(j.title)} | **${r.outcome}** | ${r.coverage} (${r.reported}/${r.branches}) | ${subtests} | ${j.served ? `\`${j.served.slice(0, 12)}\`` : '—'} | ${cell(j.runs.join('<br>')) || '—'} | ${cell(j.saw.join('<br>')) || '—'} | ${cell(j.firstError) || '—'} | ${cell([...j.exceptions, ...j.notes].join('<br>')) || '—'} | ${cell(j.cleanup.join('<br>')) || '—'} |`);
     }
     const q = result.quota;
     lines.push('', `Full suite: ${result.run.reason}`, result.run.scope ? `Runnable scope: ${result.run.scope.summary}` : '', '',

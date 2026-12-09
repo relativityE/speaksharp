@@ -749,6 +749,22 @@ describe('nine-row report: verdict coverage from the canonical plan, scoring unc
         expect(Object.keys(json)).toEqual(['release', 'mode', 'order', 'stopped', 'run', 'verdicts', 'rowSummary']);
         expect(json.run).toEqual(res.run);
     });
+    it('prints and exports mixed subtest results without changing the failed journey verdict', async () => {
+        const res = await run.runSequence({ mode: 'rehearsal', expectedSha: SHA, claudeGrant: GRANT, executor: executor() });
+        res.verdicts = ledger({ 'J5.a': 'PASS', 'J5.b': 'FAIL' });
+        const report = run.renderReport(res, { expectedSha: SHA });
+        const row = report.split('\n').find((line) => line.startsWith('| 5 | J5 '));
+        expect(row).toContain('**FAIL**');
+        expect(row).toContain('J5.a PASS<br>J5.b FAIL<br>J5.c NOT RUN');
+        const json = run.verdictsJson(res, SHA);
+        expect(json.rowSummary.rows[4].outcome).toBe('FAIL');
+        expect(json.rowSummary.rows[4].subtests).toEqual([
+            { leg: 'J5.a', outcome: 'PASS', reason: 'fixture PASS' },
+            { leg: 'J5.b', outcome: 'FAIL', reason: 'fixture FAIL' },
+            { leg: 'J5.c', outcome: 'NOT RUN' },
+        ]);
+        expect(json.rowSummary.rows.every((r) => r.subtests.length === r.branches)).toBe(true);
+    });
     it('G4: exactly nine rows in J1 → J9 order, even when nothing at all was reported', () => {
         const s = run.rowSummary({ verdicts: new Map() });
         expect(s.rows.map((r) => r.journey)).toEqual(['J1', 'J2', 'J3', 'J4', 'J5', 'J6', 'J7', 'J8', 'J9']);
