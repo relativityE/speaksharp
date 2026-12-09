@@ -672,7 +672,9 @@ async function readDocumentationPostimages({ repository, number, pullRequest, to
   if (!admission || repository !== admission.repository || number !== admission.number || pullRequest.number !== number
       || pullRequest.baseRepository?.nameWithOwner !== repository || pullRequest.headRepository?.nameWithOwner !== repository
       || pullRequest.baseRefName !== 'main' || !/^[0-9a-f]{40}$/.test(head ?? '') || !/^[0-9a-f]{40}$/.test(base ?? '')
-      || pullRequest.files?.pageInfo?.hasNextPage !== false) return null;
+      || pullRequest.files?.pageInfo?.hasNextPage !== false || !Array.isArray(pullRequest.files.nodes)) return null;
+  const changedFiles = new Map(pullRequest.files.nodes.map(row => [row.path, row.changeType]));
+  if (admission.modifiedOnly && [...changedFiles.values()].some(type => type !== 'MODIFIED')) return null;
   const paths = pullRequest.files.nodes.map(row => row.path);
   const expected = new Set(admission.files.map(row => row.path));
   if (paths.length !== expected.size || new Set(paths).size !== paths.length || !paths.every(path => expected.has(path))) return null;
@@ -685,7 +687,8 @@ async function readDocumentationPostimages({ repository, number, pullRequest, to
   for (const row of tree.tree) {
     if (typeof row?.path !== 'string' || row.path === '' || seen.has(row.path)) return null;
     seen.add(row.path);
-    if (expected.has(row.path)) entries.push({ path: row.path, oid: row.sha, mode: row.mode, size: row.size, type: row.type });
+    if (expected.has(row.path)) entries.push({ path: row.path, oid: row.sha, mode: row.mode, size: row.size, type: row.type,
+      ...(admission.modifiedOnly ? { changeType: changedFiles.get(row.path) } : {}) });
   }
   const [owner, name] = repository.split('/');
   const final = await githubRequest('/graphql', token, { method: 'POST', headers: { 'Content-Type': 'application/json' },
