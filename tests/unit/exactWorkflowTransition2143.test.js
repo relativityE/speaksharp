@@ -89,7 +89,7 @@ const transition = () => ({
         baseReview: '9c948004790029105bf437058d8913ecf7439c40',
         headReview: '699708f084c07897913bc7dc0d999dabae4b072b',
     },
-    changedPaths: { count: 164, sha256: 'ee7722e312b0e6b95d64ff9a1f9453e8c358e40f0103144ad654e73f19a8aa42' },
+    changedPaths: { count: 164, sha256: 'b41af93f82e6b23c2963875882a10aee38ddb684a2fc5a2958c3a876ea95588d' },
     runs: [foundRun(27)], jobsByRun: { 27: Object.fromEntries(required.map(name => [name, 'success'])) },
     supplemental: { [db]: proof(28, dbJobs), [stt]: proof(29, sttJobs) },
 });
