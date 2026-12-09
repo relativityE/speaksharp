@@ -39,7 +39,7 @@ export async function publishReleaseDocsDraft(plan, api) {
     }
     if ((await api.readMain())?.sha !== baseSha) return hold('main_moved_before_open');
     const pr = await api.openDraft({ branch, title: opening.title, body: opening.body });
-    if (pr?.draft !== true || pr?.base?.repo?.full_name !== REPO || pr?.base?.ref !== 'main'
+    if (pr?.draft !== true || pr?.base?.repo?.full_name !== REPO || pr?.base?.ref !== 'main' || pr?.base?.sha !== baseSha
         || pr?.head?.repo?.full_name !== REPO || pr?.head?.ref !== branch || pr?.head?.sha !== commit
         || !Number.isSafeInteger(pr?.number) || pr.number <= 0) return hold('draft_readback_unverified');
     return { state: 'OPENED', number: pr.number, baseSha, headSha: commit };

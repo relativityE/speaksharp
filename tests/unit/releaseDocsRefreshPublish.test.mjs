@@ -6,7 +6,7 @@ const prefix = 'automation/release-docs-refresh', branch = prefix + '/' + baseSh
 const repo = {full_name:'relativityE/speaksharp'};
 const plan = {state:'PLAN',baseSha,edits:{'product_release/RELEASE_STATUS.md':'s','product_release/ROADMAP.md':'r'},
     opening:{repository:repo.full_name,base:'main',expectedBaseSha:baseSha,head:prefix,expectedHead:null,draft:true,title:'docs',body:'candidate'}};
-function fake({ open = false, moveAt = 0, invalidReadback = false, branchError = false, failFirstDraft = false, prior = null } = {}) {
+function fake({ open = false, moveAt = 0, invalidReadback = false, branchError = false, failFirstDraft = false, prior = null, returnedBaseSha = baseSha } = {}) {
     let n=0; const writes=[]; let existing=prior; let attempts=0;
     const api={hasOpenRefresh: async p=>{assert.deepEqual(p,[prefix,prefix+'/']);return open;},
         readMain: async()=>({sha:++n===moveAt?'d'.repeat(40):baseSha,tree}),
@@ -14,7 +14,7 @@ function fake({ open = false, moveAt = 0, invalidReadback = false, branchError =
         createCommit:async (base,t)=>{assert.equal(base,baseSha);assert.equal(t,tree);writes.push('commit');return head;},
         readBranch:async b=>{assert.equal(b,branch);return existing;},
         createBranch:async (b,sha)=>{assert.equal(b,branch);assert.equal(sha,head);writes.push('branch');if (branchError || existing) throw new Error('branch exists'); existing={sha:head,parents:[baseSha],tree};},
-        openDraft:async input=>{assert.equal(input.branch,branch);writes.push('draft');if (failFirstDraft && ++attempts===1) throw new Error('PR request failed');return {draft:!invalidReadback,number:7,base:{repo,ref:'main'},head:{repo,ref:branch,sha:head}};}};
+        openDraft:async input=>{assert.equal(input.branch,branch);writes.push('draft');if (failFirstDraft && ++attempts===1) throw new Error('PR request failed');return {draft:!invalidReadback,number:7,base:{repo,ref:'main',sha:returnedBaseSha},head:{repo,ref:branch,sha:head}};}};
     return {api,writes};
 }
 test('only the tested files reach one create-only branch and draft',async()=>{const f=fake();assert.equal((await publishReleaseDocsDraft(plan,f.api)).state,'OPENED');assert.deepEqual(f.writes,['tree','commit','branch','draft']);});
@@ -36,5 +36,13 @@ test('existing branch with mismatched content or ancestry is never used or repla
         const f=fake({prior});
         assert.equal((await publishReleaseDocsDraft(plan,f.api)).reason,'reserved_branch_does_not_match');
         assert.deepEqual(f.writes,['tree']);
+    }
+});
+
+test('wrong or absent base SHA in the opened draft holds instead of claiming exact-main success',async()=>{
+    for(const returnedBaseSha of ['d'.repeat(40), null]) {
+        const f=fake({ returnedBaseSha });
+        assert.deepEqual(await publishReleaseDocsDraft(plan,f.api),{state:'HOLD',reason:'draft_readback_unverified'});
+        assert.deepEqual(f.writes,['tree','commit','branch','draft']);
     }
 });
