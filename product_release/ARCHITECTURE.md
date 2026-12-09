@@ -101,7 +101,7 @@ Flag: `VITE_FOCUS_MEANING_MATCHER_ENABLED` (on in production; off = keyword only
   of OFF. The DB-owner-only setter serializes activation against lease acquisition and refuses OFF-to-ON
   activation while a fresh recording lease exists. Separately approve and verify OFF before rolling back either
   client; retain the schema while a frontend or Edge caller still uses it.
-  The completed #2062/#2055 sequence is [historical rollout evidence](archive/superseded-work-2026-12-09/STRICT_APP_INSTANCE_ROLLOUT.md),
+  The completed #2062/#2055 sequence is [historical rollout evidence](work_items/STRICT_APP_INSTANCE_ROLLOUT.md),
   not a current rollout instruction or a live J6 verdict.
 - **One active recording per account** is held server-side by `active_recording_lease` (migration `20260607040000`). A
   Start refused by another holder shows the lease refusal rather than starting a second recording.
