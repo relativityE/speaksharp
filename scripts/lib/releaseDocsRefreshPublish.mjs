@@ -25,10 +25,18 @@ export async function publishReleaseDocsDraft(plan, api) {
     if (base?.sha !== baseSha || !SHA.test(base?.tree ?? '')) return hold('main_moved_before_publish');
     const tree = await api.createTree(base.tree, edits);
     if (!SHA.test(tree ?? '')) return hold('invalid_created_tree');
-    const commit = await api.createCommit(baseSha, tree);
-    if (!SHA.test(commit ?? '')) return hold('invalid_created_commit');
-    if ((await api.readMain())?.sha !== baseSha) return hold('main_moved_before_branch');
-    await api.createBranch(branch, commit); // create-only, never update, force or delete.
+    const existing = await api.readBranch(branch);
+    let commit;
+    if (existing !== null) {
+        if (!SHA.test(existing?.sha ?? '') || existing.tree !== tree
+            || existing.parents?.length !== 1 || existing.parents[0] !== baseSha) return hold('reserved_branch_does_not_match');
+        commit = existing.sha;
+    } else {
+        commit = await api.createCommit(baseSha, tree);
+        if (!SHA.test(commit ?? '')) return hold('invalid_created_commit');
+        if ((await api.readMain())?.sha !== baseSha) return hold('main_moved_before_branch');
+        await api.createBranch(branch, commit); // create-only, never update, force or delete.
+    }
     if ((await api.readMain())?.sha !== baseSha) return hold('main_moved_before_open');
     const pr = await api.openDraft({ branch, title: opening.title, body: opening.body });
     if (pr?.draft !== true || pr?.base?.repo?.full_name !== REPO || pr?.base?.ref !== 'main'

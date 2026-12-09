@@ -37,6 +37,17 @@ const api = {
         const sha = readRemoteMainSha();
         return { sha, tree: read('git/commits/' + sha).tree.sha };
     },
+    readBranch: async branch => {
+        // matching-refs returns an empty list for absence; errors are never treated as missing.
+        const rows = read('git/matching-refs/heads/' + branch);
+        if (!Array.isArray(rows)) throw new Error('invalid branch lookup');
+        const exact = rows.find(x => x.ref === 'refs/heads/' + branch);
+        if (!exact) return null;
+        const sha = exact.object?.sha;
+        if (!/^[0-9a-f]{40}$/.test(sha ?? '')) throw new Error('invalid reserved branch identity');
+        const obj = read('git/commits/' + sha);
+        return { sha, tree: obj.tree.sha, parents: obj.parents.map(parent => parent.sha) };
+    },
     createTree: async (base_tree, edits) => write('git/trees', { base_tree, tree: Object.entries(edits)
         .map(([path, content]) => ({ path, content, type: 'blob', mode: '100644' })) }).sha,
     createCommit: async (parent, tree) => write('git/commits', { message: 'docs(release): refresh candidate currency', parents: [parent], tree }).sha,
