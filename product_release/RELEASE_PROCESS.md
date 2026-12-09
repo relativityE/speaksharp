@@ -139,7 +139,7 @@ Current run IDs and pass/fail live only in `RELEASE_STATUS.md`.
 | `rc-gates.yml` | Manual | Runs the five explicit RC gates. | Yes. |
 | `live-release-matrix.yml` | Manual | Live product-truth matrix: Private cache/journey, custom words, and Stripe readiness. | Release-time. |
 | `observability-api-smoke.yml` | Manual | Sentry/PostHog API readback. | Release-time / advisory by launch scope. |
-| `private-model-smoke.yml` | Manual + weekly | Dormant Private-v4 dependency + deterministic-inference regression guard. NOT a release proof; does not activate v4. | Advisory, non-blocking. |
+| `private-model-smoke.yml` | Manual only | Dormant Private-v4 dependency + deterministic-inference regression guard. NOT a release proof; does not activate v4. | Advisory, non-blocking. |
 | `benchmarks.yml` | Manual | Comparable Private v2/v4 benchmarks; never activates v4. | Advisory; required only for an engine/model/performance decision. |
 | `stress-endurance.yml` | Schedule/manual | Backend stress / browser endurance. | Advisory unless investigating stability. |
 | `setup-test-users.yml` | Manual | Test-user provisioning. | Utility, not a gate. |
