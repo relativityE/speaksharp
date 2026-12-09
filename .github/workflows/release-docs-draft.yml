@@ -1,0 +1,91 @@
+name: Release docs draft
+on:
+  workflow_run:
+    workflows: ['Release record']
+    branches: [main]
+    types: [completed]
+
+# Separate from release-record.yml: its run must be completed before a downstream job can trust the artifact.
+permissions: {}
+concurrency:
+  group: release-docs-draft
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    if: >-
+      ${{ github.repository == 'relativityE/speaksharp' && github.ref == 'refs/heads/main'
+        && github.event.workflow_run.conclusion == 'success'
+        && github.event.workflow_run.head_repository.full_name == github.repository
+        && github.event.workflow_run.event == 'workflow_run' }}
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      publish: ${{ steps.plan.outputs.publish }}
+      run_id: ${{ steps.plan.outputs.run_id }}
+      attempt: ${{ steps.plan.outputs.attempt }}
+      base_sha: ${{ steps.plan.outputs.base_sha }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - name: Check trusted candidate and plan draft
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release-docs-refresh-trigger.mjs
+
+  publish:
+    needs: plan
+    if: >-
+      ${{ needs.plan.outputs.publish == 'true' && github.ref == 'refs/heads/main'
+        && github.repository == 'relativityE/speaksharp' && vars.RELEASE_DOCS_PUBLISHER_ENABLED == 'true' }}
+    environment: docs-refresh-publisher
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - name: Recheck trusted checkout and validate inputs
+        env:
+          RECORD_RUN_ID: ${{ needs.plan.outputs.run_id }}
+          RECORD_ATTEMPT: ${{ needs.plan.outputs.attempt }}
+          BASE_SHA: ${{ needs.plan.outputs.base_sha }}
+        run: |
+          set -euo pipefail
+          [[ "$RECORD_RUN_ID" =~ ^[1-9][0-9]*$ && "$RECORD_ATTEMPT" =~ ^[1-9][0-9]*$ ]]
+          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$(git rev-parse HEAD)" == "$BASE_SHA" ]]
+      # Dedicated repository-only App; installation and enabling require separate PO approval.
+      - uses: actions/create-github-app-token@v2
+        id: publisher
+        with:
+          app-id: ${{ vars.RELEASE_DOCS_APP_ID }}
+          private-key: ${{ secrets.RELEASE_DOCS_APP_PRIVATE_KEY }}
+          owner: relativityE
+          repositories: speaksharp
+          permission-actions: read
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Open one draft; never merge
+        env:
+          GH_TOKEN: ${{ steps.publisher.outputs.token }}
+          RECORD_RUN_ID: ${{ needs.plan.outputs.run_id }}
+          RECORD_ATTEMPT: ${{ needs.plan.outputs.attempt }}
+        run: node scripts/release-docs-refresh.mjs --publish "$RECORD_RUN_ID" "$RECORD_ATTEMPT"
