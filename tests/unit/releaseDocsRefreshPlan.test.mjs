@@ -7,8 +7,31 @@ const read = (file) => readFileSync(new URL(`../../product_release/${file}`, imp
 const baseline = '8414fb7acebd2b9415792899cd07c2318651539e';
 const mainSha = '1fa0c22542d2e8073dfec2ca9dedd5dc9d2792c5';
 const candidate = read(`release-records/${baseline}-candidate-run48189231802-1.json`);
-const releaseStatus = read('RELEASE_STATUS.md');
-const roadmap = read('ROADMAP.md');
+// Fixed inputs: publishing a refresh must not change the baseline under these tests.
+const releaseStatus = `**Last Verified:** 2026-12-08. Exact CI candidate \`8414fb7a\` ([saved candidate record](./release-records/${baseline}-candidate-run48189231802-1.json)); last verified served frontend \`53d9000f\` (frontend receipt).
+**Current candidate:** Five scoped fixes are merged; release acceptance is HOLD.
+<!-- CURRENCY-BLOCK
+# 2026-12-08: audited source 8414fb7a; historical runtime facts.
+baseline: ${baseline}
+deployed-release: 53d9000ff0d189966346d7eaa105d6cd3ac2cada
+verified-on: 2026-12-07
+-->
+| Repository \`main\` (audited source, 8 December 2026) | \`${baseline}\` | Prior candidate CI. | No journey acceptance. |
+## 19 October 2026 bounded source/coordination addendum (historical)
+[Older candidate](./release-records/6fa5ae2f066189b7db91fa387dee2a6b80544524-candidate-run48043990083-1.json)
+<!-- CURRENCY-BLOCK
+baseline: 6fa5ae2f066189b7db91fa387dee2a6b80544524
+-->
+`;
+const roadmap = `**Last Verified:** 2026-12-08 for the release references only. The audited source-routing baseline is \`8414fb7a\`.
+**Current release order:** Qualify, then verify via the deployed checks.
+<!-- CURRENCY-BLOCK
+# 2026-12-08: audited source 8414fb7a; historical runtime facts.
+baseline: ${baseline}
+deployed-release: 53d9000ff0d189966346d7eaa105d6cd3ac2cada
+verified-on: 2026-12-07
+-->
+`;
 const recordText = candidate.replaceAll(baseline, mainSha);
 const repo = { full_name: 'relativityE/speaksharp' };
 const trusted = { repository: repo, head_repository: repo, head_branch: 'main', head_sha: mainSha, conclusion: 'success', status: 'completed', run_attempt: 1 };
@@ -22,7 +45,7 @@ const no = (fields, expected) => assert.throws(() => plan({ ...args, ...fields }
 const statusKey = 'product_release/RELEASE_STATUS.md';
 const roadmapKey = 'product_release/ROADMAP.md';
 
-test('real 1fa0c225 docs, one commit behind, need no refresh or record', () => {
+test('docs one commit behind need no refresh or record', () => {
     assert.deepEqual(plan({ ...args, recordText: undefined, history: { ...args.history, distance: 1 } }),
         { state: 'NOOP', reason: 'below_refresh_threshold', edits: {} });
 });
