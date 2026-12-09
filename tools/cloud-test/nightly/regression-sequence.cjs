@@ -58,12 +58,16 @@ const DISPATCHES = Object.freeze([
         notes: ['includes the repeat take'],
     },
     {
-        id: 'J4', journey: 'J4', spec: 'tests/live/rwt-save-retry-recovery.live.spec.ts',
+        id: 'J4.a', journey: 'J4', spec: 'tests/live/rwt-save-retry-recovery.live.spec.ts',
         describe: ['RWT — Retry Save and recovery @live'],
-        tests: ['request lost: the completion never reaches the server; Retry Save saves the take once',
-            'response lost: the server saved but the page was not told; Retry Save does not save it twice'],
-        consent: 'save_on', canaryClaim: true, suites: { 'save-retry-recovery-request-lost': ['J4.a'], 'save-retry-recovery-response-lost': ['J4.b'] }, coaching: 0,
-        notes: ['both paths (request lost and response lost) in one dispatch and one J4 result'],
+        tests: ["request lost: the completion never reaches the server; Retry Save saves the take once"],
+        consent: 'save_on', canaryClaim: true, suites: { "save-retry-recovery-request-lost": ["J4.a"] }, coaching: 0,
+    },
+    {
+        id: 'J4.b', journey: 'J4', spec: 'tests/live/rwt-save-retry-recovery.live.spec.ts',
+        describe: ['RWT — Retry Save and recovery @live'],
+        tests: ["response lost: the server saved but the page was not told; Retry Save does not save it twice"],
+        consent: 'save_on', canaryClaim: true, suites: { "save-retry-recovery-response-lost": ["J4.b"] }, coaching: 0,
     },
     {
         id: 'J5.a', journey: 'J5', spec: 'tests/live/rwt-pending-start-navigation.live.spec.ts',
@@ -71,11 +75,16 @@ const DISPATCHES = Object.freeze([
         consent: 'save_on', canaryClaim: true, suites: { 'pending-start-navigation': ['J5.a'] }, coaching: 0,
     },
     {
-        id: 'J5.bc', journey: 'J5', spec: 'tests/live/rwt-abandon-and-two-tabs.live.spec.ts',
+        id: 'J5.b', journey: 'J5', spec: 'tests/live/rwt-abandon-and-two-tabs.live.spec.ts',
         describe: ['RWT — leaving a recording, and two tabs @live'],
-        tests: ['navigate away mid-recording, return, and the next take saves only itself',
-            'close the tab mid-recording, reopen, and the next take saves only itself'],
-        consent: 'save_on', canaryClaim: true, suites: { 'abandon-and-two-tabs-navigate-away': ['J5.b'], 'abandon-and-two-tabs-close-tab': ['J5.c'] }, coaching: 0,
+        tests: ["navigate away mid-recording, return, and the next take saves only itself"],
+        consent: 'save_on', canaryClaim: true, suites: { "abandon-and-two-tabs-navigate-away": ["J5.b"] }, coaching: 0,
+    },
+    {
+        id: 'J5.c', journey: 'J5', spec: 'tests/live/rwt-abandon-and-two-tabs.live.spec.ts',
+        describe: ['RWT — leaving a recording, and two tabs @live'],
+        tests: ["close the tab mid-recording, reopen, and the next take saves only itself"],
+        consent: 'save_on', canaryClaim: true, suites: { "abandon-and-two-tabs-close-tab": ["J5.c"] }, coaching: 0,
     },
     {
         id: 'J6', journey: 'J6', spec: 'tests/live/rwt-abandon-and-two-tabs.live.spec.ts',
@@ -100,11 +109,16 @@ const DISPATCHES = Object.freeze([
             reason: 'the same-page recovery was not exercised (receipt meta samePageRecovery is not EXERCISED), so the denial half alone cannot pass J7.a' } },
     },
     {
-        id: 'J7.bc', journey: 'J7', spec: 'tests/live/rwt-adverse-mic-model.live.spec.ts',
+        id: 'J7.b', journey: 'J7', spec: 'tests/live/rwt-adverse-mic-model.live.spec.ts',
         describe: ['RWT — adverse microphone and model states @live'],
-        tests: ['model download fails: Retry, never ready, stays Private, no Cloud; fixed → Retry saves a take',
-            'offline mid-download: Retry, never ready, stays Private, no Cloud; back online → Retry saves a take'],
-        consent: 'save_on', canaryClaim: true, suites: { 'adverse-mic-model-download-fails': ['J7.b'], 'adverse-mic-model-offline-mid-download': ['J7.c'] }, coaching: 0,
+        tests: ["model download fails: Retry, never ready, stays Private, no Cloud; fixed → Retry saves a take"],
+        consent: 'save_on', canaryClaim: true, suites: { "adverse-mic-model-download-fails": ["J7.b"] }, coaching: 0,
+    },
+    {
+        id: 'J7.c', journey: 'J7', spec: 'tests/live/rwt-adverse-mic-model.live.spec.ts',
+        describe: ['RWT — adverse microphone and model states @live'],
+        tests: ["offline mid-download: Retry, never ready, stays Private, no Cloud; back online → Retry saves a take"],
+        consent: 'save_on', canaryClaim: true, suites: { "adverse-mic-model-offline-mid-download": ["J7.c"] }, coaching: 0,
     },
     {
         id: 'J8', journey: 'J8', spec: J8.SPEC, grep: J8.SPEC_GREP, describe: [J8.J8_DESCRIBE], tests: [J8.J8_TEST],
