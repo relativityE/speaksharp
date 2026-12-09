@@ -8,10 +8,18 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-    BLOCKED_COPY, LEASE_BUSY_COPY, CLOSED_TAB_TAKE_ROW, LEASE_LIVENESS_MS, LEASE_RECOVERY_MARGIN_MS, type ReturnEntryFacts, closedTabTakeVerdict, CLOUD_STT_REQUEST, DISPLACED_COPY, LEAVE_PROMPT_COPY, SAME_BROWSER_TAB_COPY, STOP_FAILED_ALERT_COPY, type TabState,
+    BLOCKED_COPY, LEASE_BUSY_COPY, CLOSED_TAB_TAKE_ROW, LEASE_LIVENESS_MS, LEASE_RECOVERY_MARGIN_MS, type ReturnEntryFacts, CLOUD_STT_REQUEST, DISPLACED_COPY, LEAVE_PROMPT_COPY, SAME_BROWSER_TAB_COPY, STOP_FAILED_ALERT_COPY, type TabState,
     TWO_TAB_SUITE, RECOVERY_NOTICE_COPY, answerLeaveDialog, classifyRecoveryClaim, leavePromptVerdict, leftTakeSavedOnce, leftTakeSavedVerdict, newLeaveDialogs, newRowsSince, nextTakeOnlyItselfVerdict, priorTakeSaved, noCloudVerdict, recoveryNoticeVerdict, releasedVerdict, returnStartVerdict,
     secondTabBlockedVerdict, takeOverRowsVerdict, takeOverVerdict, leaseRefusalWindowVerdict, modelWorkBeforeRefusal, type LeaseRefusalWindow, type ObservationClose, pressPrivateStartForLease,
 } from '../live/helpers/rwtAbandonTakeover';
+import {
+    type ClosedTabRecoveryFacts, type LateRetrySaveFacts, type NeverReturnFacts, type RecoveryCharge, type RecoveryRowFacts,
+    COMPLETED_ONLY_FILTER, INTERRUPTED_METRIC_KEYS, INTERRUPTED_TAKE_STATUSES, LATE_RETRY_SAVE_ROW, NEVER_RETURN_ROW, RECOVERY_ROW_COLUMNS,
+    closedTabNoticeCopy, closedTabNoticeExact, closedTabRecoveryVerdict, emptyClosedTabRecoveryFacts, isStorageWrite, lateRetrySaveVerdict,
+    leftTakeIdOf, neverReturnVerdict, recoveryEnforcementOf, recoveryRowOf, recoveryRowsSince,
+} from '../live/helpers/rwtAbandonTakeover';
+import { SessionCreateBinding } from '../live/helpers/rwtRecoveryCapture';
+import { closedTabSavedNotice } from '../../frontend/src/lib/closedTabSavedNotice';
 import { interpretAcquireResult } from '../../frontend/src/services/recordingLeasePolicy';
 import {
     ABANDON_CLOSE_TAB_SUITE, ABANDON_NAVIGATE_SUITE, finalizeReceipt, humanWorksheet, parseHumanWorksheet, receiptAcceptance,
@@ -307,9 +315,20 @@ describe('acceptance map — the saved-row requirement is navigate-away only', (
         expect(requiredAutomatedRows(ABANDON_CLOSE_TAB_SUITE)!.product).not.toContain('leaving saved the left take');
         expect(requiredAutomatedRows(ABANDON_CLOSE_TAB_SUITE)!.product).not.toContain('leave prompt answered Leave');
     });
-    it('J5.c: close-tab requires its own left-take row; navigate away keeps its own', () => {
-        expect(requiredAutomatedRows(ABANDON_CLOSE_TAB_SUITE)!.product).toContain(CLOSED_TAB_TAKE_ROW);
-        expect(requiredAutomatedRows(ABANDON_NAVIGATE_SUITE)!.product).not.toContain(CLOSED_TAB_TAKE_ROW);
+    it('J5.c: close-tab requires its own left-take row and the two separate checks; navigate away keeps its own', () => {
+        for (const row of [CLOSED_TAB_TAKE_ROW, LATE_RETRY_SAVE_ROW, NEVER_RETURN_ROW]) {
+            expect(requiredAutomatedRows(ABANDON_CLOSE_TAB_SUITE)!.product).toContain(row);
+            expect(requiredAutomatedRows(ABANDON_NAVIGATE_SUITE)!.product).not.toContain(row);
+        }
+    });
+    it('J5.c (PO, Dec 8 05:57Z): a missing receipt for either separate check is HOLD, so the run is INCOMPLETE, never PASS', () => {
+        for (const row of [LATE_RETRY_SAVE_ROW, NEVER_RETURN_ROW, CLOSED_TAB_TAKE_ROW]) {
+            const r = canonical(ABANDON_CLOSE_TAB_SUITE);
+            const held = { ...r, rows: r.rows.map((x) => (x.step === row ? { ...x, verdict: 'HOLD' as const, detail: 'no receipt' } : x)) };
+            expect({ row, acceptance: finalize(held).finalAcceptance }).toEqual({ row, acceptance: 'INCOMPLETE' });
+            expect(finalize(canonical(ABANDON_CLOSE_TAB_SUITE, row)).status).toBe('binding_error');
+            expect(finalize(canonical(ABANDON_CLOSE_TAB_SUITE, undefined, row)).finalAcceptance).toBe('FAIL');
+        }
     });
     it('J5.c: close-tab — a MISSING left-take row never passes; a lost take (FAIL) fails the run; a HOLD is never PASS', () => {
         const missing = finalize(canonical(ABANDON_CLOSE_TAB_SUITE, CLOSED_TAB_TAKE_ROW));
@@ -361,23 +380,286 @@ describe('returnStartVerdict — J5.c: a truthful refusal is diagnostic; PASS ne
     });
 });
 
-describe('closedTabTakeVerdict — J5.c: the take left by closing the tab, reported on its own row', () => {
-    const row = (status: string | null, i: number) => ({ id: `r${i}`, status });
-    it('exactly one completed row → PASS', () => {
-        expect(closedTabTakeVerdict([row('completed', 1)])).toMatchObject({ status: 'PASS', evidence: { newRows: 1, completed: 1 } });
+describe('closedTabRecoveryVerdict — J5.c (PO, Dec 8 05:57Z): recovered once, as interrupted, never Completed', () => {
+    const KEYS = [...INTERRUPTED_METRIC_KEYS].sort();
+    const take = (over: Partial<RecoveryRowFacts> = {}): RecoveryRowFacts => ({
+        id: 'left-take-id', status: 'active', statusReason: null, billedSeconds: 30, recoveredSeconds: 10, interruptedKeys: KEYS,
+        hasTranscript: false, hasCheckpoint: false, ...over,
     });
-    it('FAILING CONTROL: no completed row is the loss — none at all, or only an active or failed row', () => {
-        for (const rows of [[], [row('active', 1)], [row('failed', 1)], [row(null, 1)]]) {
-            expect(closedTabTakeVerdict(rows).detail).toMatch(/was lost/);
+    const next: RecoveryRowFacts = {
+        id: 'next-take-id', status: 'completed', statusReason: null, billedSeconds: 60, recoveredSeconds: null, interruptedKeys: null,
+        hasTranscript: true, hasCheckpoint: false,
+    };
+    const charge = (over: Partial<RecoveryCharge> = {}): RecoveryCharge => ({ takeBeats: 1, takeSeconds: 30, usageSeconds: 90, dailyUsageSeconds: 90, ...over });
+    const replay = (over: Partial<NonNullable<ClosedTabRecoveryFacts['replay']>> = {}): ClosedTabRecoveryFacts['replay'] => ({
+        rowsBefore: [take(), next], rowsAfter: [take(), next], chargeBefore: charge(), chargeAfter: charge(), noticeShown: false, ...over,
+    });
+    const facts = (over: Partial<ClosedTabRecoveryFacts> = {}): ClosedTabRecoveryFacts => ({
+        leftTake: { state: 'observed', sessionId: 'left-take-id' }, enforcement: 'ON', checkpointBeforeLeave: true, atReturn: [take()], chargeAtReturn: charge(),
+        notice: { shown: true, exactCopy: true }, replay: replay(), final: take(), completedOnlyIds: ['next-take-id'],
+        history: { interruptedItems: 1, otherInterruptedItems: 0, savedItems: 0, itemControls: 0 }, coachingRequests: 0, storageWrites: 0, ...over,
+    });
+
+    it('ON, every receipt read and right → PASS, and only then launch evidence', () => {
+        const v = closedTabRecoveryVerdict(facts());
+        expect(v).toMatchObject({ status: 'PASS', evidence: { enforcement: 'ON', launchEvidence: true, historyInterrupted: 1, statusAtEnd: 'active' } });
+        expect(v.evidence).toMatchObject({
+            leftTakeBound: 'observed', sameTakeAtReturn: true, otherTakesAtReturn: 0, sameTakeOnReplay: true, sameTakeAtEnd: true,
+            sameTakeInHistory: true, historyOtherInterrupted: 0,
+        });
+    });
+    it('the take may end failed (OFF, displaced and recovered): History lists active and failed alike', () => {
+        expect(INTERRUPTED_TAKE_STATUSES).toEqual(['active', 'failed']);
+        const failed = take({ status: 'failed', statusReason: 'tab_closed_saved_from_checkpoint' });
+        expect(closedTabRecoveryVerdict(facts({ final: failed, replay: replay({ rowsBefore: [failed, next], rowsAfter: [failed, next] }) })).status).toBe('PASS');
+    });
+    it('evidence is content-free: no id and no text', () => {
+        const text = JSON.stringify(closedTabRecoveryVerdict(facts()));
+        expect(text).not.toContain('left-take-id');
+        expect(text).not.toContain('next-take-id');
+    });
+    it('OFF: a missing notice is accepted as diagnostic coverage only → HOLD, never PASS and never launch evidence', () => {
+        const v = closedTabRecoveryVerdict(facts({ enforcement: 'OFF', notice: { shown: false, exactCopy: null } }));
+        expect(v).toMatchObject({ status: 'HOLD', evidence: { enforcement: 'OFF', launchEvidence: false } });
+        expect(v.detail).toMatch(/diagnostic only/);
+        expect(closedTabRecoveryVerdict(facts({ enforcement: 'OFF' })).status).toBe('HOLD');
+    });
+    it('OFF: History must still identify the take as Interrupted → FAIL when it does not', () => {
+        const v = closedTabRecoveryVerdict(facts({ enforcement: 'OFF', notice: { shown: false, exactCopy: null }, history: { interruptedItems: 0, otherInterruptedItems: 0, savedItems: 0, itemControls: 0 } }));
+        expect(v.status).toBe('FAIL');
+        expect(v.detail).toMatch(/not in History as Interrupted/);
+    });
+    it('FAILING CONTROL: ON without the notice → FAIL', () => {
+        const v = closedTabRecoveryVerdict(facts({ notice: { shown: false, exactCopy: null } }));
+        expect(v.status).toBe('FAIL');
+        expect(v.detail).toMatch(/with enforcement ON the reopened page did not say/);
+    });
+    it('FAILING CONTROL: ON, the reopened page did not recover the take on return → FAIL', () => {
+        const unrecovered = take({ recoveredSeconds: null, interruptedKeys: null, hasCheckpoint: true });
+        expect(closedTabRecoveryVerdict(facts({ atReturn: [unrecovered] })).detail).toMatch(/did not recover the take/);
+        expect(closedTabRecoveryVerdict(facts({ final: unrecovered })).detail).toMatch(/was not recovered/);
+    });
+    const failing: Array<[string, Partial<ClosedTabRecoveryFacts>, RegExp]> = [
+        ['no checkpoint when it was left', { checkpointBeforeLeave: false }, /held no checkpoint/],
+        ['no row: the take was lost', { atReturn: [] }, /was lost/],
+        ['a second take beside the left one on return', { atReturn: [take(), take({ id: 'other-id' })] }, /a take other than the one left has a row on return/],
+        ['the left take\'s creation contradicted itself', { leftTake: { state: 'contradiction', reason: 'one_session_two_leases' } }, /creation contradicted itself/],
+        ['the replay sees another take in place of the left one', { replay: replay({ rowsBefore: [take({ id: 'take-b-id' }), next], rowsAfter: [take({ id: 'take-b-id' }), next] }) }, /no row of its own around the replay/],
+        ['the end read is another take', { final: take({ id: 'take-b-id' }) }, /not the take that was left/],
+        ['History shows another take as Interrupted', { history: { interruptedItems: 1, otherInterruptedItems: 1, savedItems: 0, itemControls: 0 } }, /other than the one left as Interrupted/],
+        ['saved as Completed on return', { atReturn: [take({ status: 'completed' })] }, /saved as Completed/],
+        ['a null status counts as Completed', { final: take({ status: null }) }, /saved as Completed/],
+        ['saved as Completed at the end', { final: take({ status: 'completed' }) }, /saved as Completed/],
+        ['a transcript kept', { final: take({ hasTranscript: true }) }, /kept a transcript/],
+        ['more than a checkpoint\'s numbers', { final: take({ interruptedKeys: [...KEYS, 'transcript'] }) }, /more than a checkpoint/],
+        ['recovered longer than billed', { atReturn: [take({ recoveredSeconds: 31 })] }, /more than the take was billed/],
+        ['billed unknown', { final: take({ billedSeconds: null }) }, /more than the take was billed/],
+        ['the row is gone at the end', { final: 'gone' }, /gone at the end/],
+        ['a state History does not list', { final: take({ status: 'expired' }) }, /state History does not list/],
+        ['billed again after it was left', { final: take({ billedSeconds: 60 }) }, /charged again/],
+        ['in the completed-only reads', { completedOnlyIds: ['next-take-id', 'left-take-id'] }, /Progress, comparisons and export/],
+        ['the replay added a row', { replay: replay({ rowsAfter: [take(), next, { ...next, id: 'dup-id' }] }) }, /added or removed a row/],
+        ['the replay changed the take', { replay: replay({ rowsAfter: [take({ recoveredSeconds: 5 }), next] }) }, /changed a take/],
+        ['the replay charged the account', { replay: replay({ chargeAfter: charge({ usageSeconds: 120 }) }) }, /charged the account/],
+        ['the replay reported a second recovery', { replay: replay({ noticeShown: true }) }, /a second time/],
+        ['billed again before the replay', { replay: replay({ chargeBefore: charge({ takeBeats: 2 }), chargeAfter: charge({ takeBeats: 2 }) }) }, /charged again/],
+        ['not in History as Interrupted', { history: { interruptedItems: 0, otherInterruptedItems: 0, savedItems: 0, itemControls: 0 } }, /not in History as Interrupted/],
+        ['in History as Interrupted twice', { history: { interruptedItems: 2, otherInterruptedItems: 0, savedItems: 0, itemControls: 0 } }, /more than once/],
+        ['in History as a saved session', { history: { interruptedItems: 1, otherInterruptedItems: 0, savedItems: 1, itemControls: 0 } }, /as a saved session/],
+        ['its History item offers a control', { history: { interruptedItems: 1, otherInterruptedItems: 0, savedItems: 0, itemControls: 1 } }, /Open, Compare or PDF/],
+        ['coaching requested for it', { coachingRequests: 1 }, /coaching was requested/],
+        ['audio uploaded', { storageWrites: 1 }, /audio left the page/],
+        ['the notice says something else', { notice: { shown: true, exactCopy: false } }, /does not say what was recovered/],
+    ];
+    for (const [name, over, detail] of failing) {
+        it(`FAILING CONTROL: ${name} → FAIL, with enforcement ON and OFF alike`, () => {
+            for (const enforcement of ['ON', 'OFF'] as const) {
+                const v = closedTabRecoveryVerdict(facts({ enforcement, ...over }));
+                expect({ enforcement, status: v.status }).toEqual({ enforcement, status: 'FAIL' });
+                expect(v.detail).toMatch(detail);
+            }
+        });
+    }
+    it('NEGATIVE CONTROL (Sam, Dec 8 07:04Z): take A held the checkpoint, take B is the only row on return → FAIL, never PASS', () => {
+        // Every read sees only take B, and B on its own looks like a perfect recovery: one new row, recovered, in History once.
+        const b = take({ id: 'take-b-id' });
+        const onlyB: Partial<ClosedTabRecoveryFacts> = {
+            atReturn: [b], final: b, replay: replay({ rowsBefore: [b, next], rowsAfter: [b, next] }),
+            history: { interruptedItems: 0, otherInterruptedItems: 1, savedItems: 0, itemControls: 0 },
+        };
+        for (const enforcement of ['ON', 'OFF'] as const) {
+            const v = closedTabRecoveryVerdict(facts({ enforcement, ...onlyB }));
+            expect({ enforcement, status: v.status }).toEqual({ enforcement, status: 'FAIL' });
+            for (const reason of [/has no row on return: it was lost/, /a take other than the one left has a row on return/,
+                /no row of its own around the replay/, /not in History as Interrupted/, /other than the one left as Interrupted/]) {
+                expect(v.detail).toMatch(reason);
+            }
+            expect(v.evidence).toMatchObject({ sameTakeAtReturn: false, otherTakesAtReturn: 1, sameTakeOnReplay: false, sameTakeAtEnd: false, sameTakeInHistory: false, launchEvidence: false });
+            const text = JSON.stringify(v);
+            for (const id of ['left-take-id', 'take-b-id', 'next-take-id']) expect(text, 'only match flags, never an id').not.toContain(id);
+        }
+        // The same reads with A's own id are the PASS above: the id, not the row count, decides.
+        expect(closedTabRecoveryVerdict(facts()).status).toBe('PASS');
+    });
+    const unread: Array<[string, Partial<ClosedTabRecoveryFacts>]> = [
+        ['which take was left (its creation not read)', { leftTake: null }],
+        ['which take was left (its creation not bound)', { leftTake: { state: 'unavailable', reason: 'ambiguous_creations' } }],
+        ['the enforcement', { enforcement: null }],
+        ['the checkpoint before leaving', { checkpointBeforeLeave: null }],
+        ['the rows on return', { atReturn: null }],
+        ['the charge on return', { chargeAtReturn: null }],
+        ['the notice', { notice: null }],
+        ['the notice\'s wording', { notice: { shown: true, exactCopy: null } }],
+        ['the replay', { replay: null }],
+        ['the take at the end', { final: null }],
+        ['the completed-only reads', { completedOnlyIds: null }],
+        ['History', { history: null }],
+        ['the coaching requests', { coachingRequests: null }],
+        ['the storage writes', { storageWrites: null }],
+        ['a replay before the take was recovered', { enforcement: 'OFF', notice: { shown: false, exactCopy: null }, replay: replay({ rowsBefore: [take({ recoveredSeconds: null, interruptedKeys: null }), next] }) }],
+        ['OFF, not yet recovered at the end', { enforcement: 'OFF', notice: { shown: false, exactCopy: null }, atReturn: [take({ recoveredSeconds: null, interruptedKeys: null })], final: take({ recoveredSeconds: null, interruptedKeys: null }), replay: replay({ rowsBefore: [take({ recoveredSeconds: null, interruptedKeys: null }), next], rowsAfter: [take({ recoveredSeconds: null, interruptedKeys: null }), next] }) }],
+    ];
+    for (const [name, over] of unread) {
+        it(`A MISSING RECEIPT is HOLD, never PASS: ${name}`, () => {
+            const v = closedTabRecoveryVerdict(facts(over));
+            expect(v.status).toBe('HOLD');
+            expect(v.evidence.launchEvidence).toBe(false);
+        });
+    }
+    it('nothing read at all → HOLD, never PASS', () => {
+        expect(closedTabRecoveryVerdict(emptyClosedTabRecoveryFacts())).toMatchObject({ status: 'HOLD', evidence: { launchEvidence: false } });
+    });
+    it('a failure outranks a missing receipt', () => {
+        expect(closedTabRecoveryVerdict(facts({ history: null, storageWrites: 1 })).status).toBe('FAIL');
+    });
+});
+
+describe('J5.c recovery reads — content-free facts, the product\'s own filters and copy', () => {
+    it('leftTakeIdOf: the left take is only ever the id its own Start\'s creation bound (Sam, Dec 8 07:04Z)', () => {
+        expect(leftTakeIdOf({ leftTake: { state: 'observed', sessionId: 'a' } })).toBe('a');
+        expect(leftTakeIdOf({ leftTake: { state: 'observed', sessionId: '' } })).toBeNull();
+        expect(leftTakeIdOf({ leftTake: { state: 'unavailable', reason: 'ambiguous_creations' } })).toBeNull();
+        expect(leftTakeIdOf({ leftTake: { state: 'contradiction', reason: 'one_session_two_leases' } })).toBeNull();
+        expect(leftTakeIdOf({ leftTake: null })).toBeNull();
+        // The live spec's binding is the same shape: an unarmed binding reads unavailable, never an id.
+        const unbound = new SessionCreateBinding('https://example.invalid', () => 'owner');
+        expect(leftTakeIdOf({ leftTake: unbound.binding('A') })).toBeNull();
+    });
+    it('recoveryRowOf keeps no text, only booleans, keys and seconds', () => {
+        const row = recoveryRowOf({
+            id: 'x', status: 'active', status_reason: null, duration: 30, transcript: 'private words',
+            interrupted_metrics: { wpm: 120, duration_seconds: 10, total_words: 20, clarity_score: 90, filler_counts: {}, pause_metrics: {} },
+            take_checkpoint: null,
+        });
+        expect(row).toEqual({
+            id: 'x', status: 'active', statusReason: null, billedSeconds: 30, recoveredSeconds: 10, interruptedKeys: [...INTERRUPTED_METRIC_KEYS].sort(),
+            hasTranscript: true, hasCheckpoint: false,
+        });
+        expect(JSON.stringify(row)).not.toContain('private words');
+        expect(recoveryRowOf({ id: 'y', status: null, duration: null, transcript: null, interrupted_metrics: null, take_checkpoint: { duration_seconds: 5 } }))
+            .toMatchObject({ status: null, billedSeconds: null, recoveredSeconds: null, interruptedKeys: null, hasTranscript: false, hasCheckpoint: true });
+        expect(recoveryRowOf({ id: 'z', transcript: '' }).hasTranscript).toBe(false);
+    });
+    it('the row read names exactly the columns the facts come from', () => {
+        expect(RECOVERY_ROW_COLUMNS.split(',')).toEqual(['id', 'status', 'status_reason', 'duration', 'transcript', 'interrupted_metrics', 'take_checkpoint']);
+    });
+    it('recoveryRowsSince keeps only the rows created since the baseline', () => {
+        const rows = [recoveryRowOf({ id: 'a' }), recoveryRowOf({ id: 'b' })];
+        expect(recoveryRowsSince([{ id: 'a', status: 'completed' }], rows).map((r) => r.id)).toEqual(['b']);
+    });
+    it('the interrupted numbers are exactly a checkpoint\'s (the migration\'s own key list)', () => {
+        const migration = src('backend/supabase/migrations/20261208010000_closed_tab_take_checkpoint_j5c.sql');
+        expect(migration).toContain(`v_keys constant text[] := ARRAY[${INTERRUPTED_METRIC_KEYS.map((k) => `'${k}'`).join(',')}];`);
+    });
+    it('the completed-only filter is the product\'s own, in every completed-only read (Progress, comparisons, export)', () => {
+        const storage = src('frontend/src/lib/storage.ts');
+        expect(storage.split(`.or('${COMPLETED_ONLY_FILTER}')`).length - 1).toBeGreaterThanOrEqual(3);
+        expect(storage).toContain(".in('status', ['active', 'failed'])");
+    });
+    it('recoveryEnforcementOf: the reopened page\'s own open answers; mixed or none is never guessed', () => {
+        expect(recoveryEnforcementOf(['STRICT_ENFORCED'])).toBe('ON');
+        expect(recoveryEnforcementOf(['REFUSED', 'STRICT_ENFORCED'])).toBe('ON');
+        expect(recoveryEnforcementOf(['OFF'])).toBe('OFF');
+        expect(recoveryEnforcementOf(['UNVERIFIED', 'OFF'])).toBe('OFF');
+        expect(recoveryEnforcementOf(['OFF', 'STRICT_ENFORCED'])).toBeNull();
+        expect(recoveryEnforcementOf(['UNVERIFIED'])).toBeNull();
+        expect(recoveryEnforcementOf([])).toBeNull();
+    });
+    it('the notice copy is the product\'s own, for one take, at each length', () => {
+        for (const seconds of [5, 9.6, 30, 61, 600]) {
+            expect(closedTabNoticeCopy(seconds)).toBe(closedTabSavedNotice({ count: 1, durationSeconds: seconds }));
+            expect(closedTabNoticeExact(`  ${closedTabSavedNotice({ count: 1, durationSeconds: seconds })}\n`, seconds)).toBe(true);
+        }
+        expect(closedTabNoticeExact(closedTabSavedNotice({ count: 1, durationSeconds: 12 }), 30)).toBe(false);
+        expect(closedTabNoticeExact(closedTabSavedNotice({ count: 2, durationSeconds: 30 }), 30)).toBe(false);
+    });
+    it('isStorageWrite counts uploads to Storage only', () => {
+        expect(isStorageWrite('POST', 'https://p.supabase.co/storage/v1/object/audio/take.webm')).toBe(true);
+        expect(isStorageWrite('put', 'https://p.supabase.co/storage/v1/object/audio/take.webm')).toBe(true);
+        expect(isStorageWrite('GET', 'https://p.supabase.co/storage/v1/object/public/ops-health/ops-health.summary.json')).toBe(false);
+        expect(isStorageWrite('POST', 'https://p.supabase.co/rest/v1/sessions')).toBe(false);
+        expect(isStorageWrite('POST', 'not a url')).toBe(false);
+    });
+});
+
+describe('J5.c separate checks — the late Retry Save and the never-return take, each on its own receipt', () => {
+    const late = (over: Partial<LateRetrySaveFacts> = {}): LateRetrySaveFacts => ({
+        enforcement: 'ON', checkpointKeptBeforeKeep: true, checkpointGoneAfterKeep: true, rowOtherwiseUnchanged: true, completedRows: 1,
+        transcriptKept: true, recovered: false, historyInterruptedItems: 0, closedTabNoticeShown: false, chargeUnchanged: true, rowsAfterReplay: 1, ...over,
+    });
+    const never = (over: Partial<NeverReturnFacts> = {}): NeverReturnFacts => ({
+        enforcement: 'ON', checkpointKeptBeforeKeep: true, checkpointGoneAfterKeep: true, onlyCheckpointChanged: true, recovered: false,
+        transcript: false, completedRows: 0, chargeUnchanged: true, laterNoticeShown: false, laterHistoryInterruptedItems: 0, savingOffCheckpoints: 0, ...over,
+    });
+    it('no receipt → HOLD, never PASS', () => {
+        expect(lateRetrySaveVerdict(null)).toMatchObject({ status: 'HOLD', evidence: { receipt: false } });
+        expect(neverReturnVerdict(null)).toMatchObject({ status: 'HOLD', evidence: { receipt: false } });
+    });
+    it('a right receipt → PASS, with enforcement ON or OFF recorded', () => {
+        for (const enforcement of ['ON', 'OFF'] as const) {
+            expect(lateRetrySaveVerdict(late({ enforcement }))).toMatchObject({ status: 'PASS', evidence: { enforcement, receipt: true } });
+            expect(neverReturnVerdict(never({ enforcement }))).toMatchObject({ status: 'PASS', evidence: { enforcement, receipt: true } });
         }
     });
-    it('FAILING CONTROL: saved twice, or saved beside another row → FAIL', () => {
-        expect(closedTabTakeVerdict([row('completed', 1), row('completed', 2)]).detail).toMatch(/more than once/);
-        expect(closedTabTakeVerdict([row('completed', 1), row('active', 2)]).status).toBe('FAIL');
-    });
-    it('an unreadable read is HOLD, never PASS', () => {
-        expect(closedTabTakeVerdict(null).status).toBe('HOLD');
-    });
+    const lateFails: Array<[string, Partial<LateRetrySaveFacts>, RegExp]> = [
+        ['purged before its keep', { checkpointKeptBeforeKeep: false }, /before its keep/],
+        ['outlived its keep', { checkpointGoneAfterKeep: false }, /outlived its keep/],
+        ['the job changed more', { rowOtherwiseUnchanged: false }, /more than the checkpoint/],
+        ['not saved', { completedRows: 0 }, /0 completed rows/],
+        ['saved twice', { completedRows: 2 }, /2 completed rows/],
+        ['transcript lost', { transcriptKept: false }, /exact transcript/],
+        ['still interrupted', { historyInterruptedItems: 1 }, /still shown as interrupted/],
+        ['recovered after its own save', { recovered: true }, /still shown as interrupted/],
+        ['closed-tab notice', { closedTabNoticeShown: true }, /closed-tab notice/],
+        ['charged again', { chargeUnchanged: false }, /charged again/],
+        ['a replayed save added a row', { rowsAfterReplay: 2 }, /added a row/],
+    ];
+    for (const [name, over, detail] of lateFails) {
+        it(`late Retry Save FAILING CONTROL: ${name}`, () => {
+            const v = lateRetrySaveVerdict(late(over));
+            expect(v.status).toBe('FAIL');
+            expect(v.detail).toMatch(detail);
+        });
+    }
+    const neverFails: Array<[string, Partial<NeverReturnFacts>, RegExp]> = [
+        ['purged before its keep', { checkpointKeptBeforeKeep: false }, /before its keep/],
+        ['outlived its keep', { checkpointGoneAfterKeep: false }, /outlived its keep/],
+        ['the job changed more', { onlyCheckpointChanged: false }, /more than the checkpoint/],
+        ['recovered', { recovered: true }, /recovered after its keep/],
+        ['a later notice', { laterNoticeShown: true }, /recovered after its keep/],
+        ['a later History item', { laterHistoryInterruptedItems: 1 }, /recovered after its keep/],
+        ['a transcript', { transcript: true }, /transcript/],
+        ['saved', { completedRows: 1 }, /Completed/],
+        ['charged again', { chargeUnchanged: false }, /charged again/],
+        ['saving off wrote a checkpoint', { savingOffCheckpoints: 1 }, /saving off/],
+    ];
+    for (const [name, over, detail] of neverFails) {
+        it(`never-return FAILING CONTROL: ${name}`, () => {
+            const v = neverReturnVerdict(never(over));
+            expect(v.status).toBe('FAIL');
+            expect(v.detail).toMatch(detail);
+        });
+    }
 });
 
 describe('recoveryNoticeVerdict — the notice tells the truth about the left take, as the server holds it (Sam 6218709582)', () => {
@@ -543,7 +825,8 @@ describe('guards — the spec, the acceptance map and the product copy stay in s
         expect(close.indexOf('data-app-visible-ready'), 'the app-ready wait comes only after admission').toBeGreaterThan(openMic);
         expect(close).not.toContain('openOpenMic(returned)');
         const refusedEntry = close.slice(gate, openMic);
-        expect(refusedEntry, 'the left take is still reported when the tab is not admitted').toContain("receipt.row('left take saved once after the tab closed'");
+        expect(refusedEntry, 'the left take is still read when the tab is not admitted').toContain('recoveryFacts.atReturn = await readRecoveryRows(owner.uid)');
+        expect(refusedEntry, 'and judged at the end like an admitted one').toContain('recoveryProbe = { page: returned');
         expect(refusedEntry).toContain("receipt.row('return Start is truthful'");
         const helper = spec.slice(spec.indexOf('async function enterAfterClose('), spec.indexOf('function entryEvidence('));
         expect(helper.indexOf("await page.goto('/practice');")).toBeLessThan(helper.indexOf('readReturnEntry(page, 30_000)'));
@@ -563,8 +846,63 @@ describe('guards — the spec, the acceptance map and the product copy stay in s
         expect(ret.split('pressCaptureControl(').length - 1, 'exactly one further press').toBe(1);
         expect(ret).not.toContain('armTakeoverGesture');
         expect(ret).not.toContain('force');
-        expect(spec).toContain("receipt.row('left take saved once after the tab closed', outcome.status, outcome.detail, outcome.evidence);");
-        expect(CLOSED_TAB_TAKE_ROW).toBe('left take saved once after the tab closed');
+        expect(CLOSED_TAB_TAKE_ROW).toBe('left take recovered once, as interrupted, after the tab closed');
+    });
+
+    it('J5.c (PO, Dec 8 05:57Z): the recovery is read where it happens and judged once, before the account is deleted', () => {
+        // Before leaving: the server must hold a checkpoint of the take (bounded), before the close's own bound starts.
+        const close = spec.slice(spec.indexOf("// A person closing the tab sees the browser's"), spec.indexOf('await page.close({ runBeforeUnload: true });'));
+        expect(close.indexOf('const preClose = await waitForCheckpoint(owner.uid, creations, 30_000);')).toBeGreaterThan(0);
+        expect(close.indexOf('const preClose = await waitForCheckpoint(owner.uid, creations, 30_000);')).toBeLessThan(close.indexOf('leftAt = Date.now();'));
+        expect(close).toContain('recoveryFacts.leftTake = preClose.take;');
+        expect(close).toContain('recoveryFacts.checkpointBeforeLeave = preClose.checkpoint;');
+        // Sam (Dec 8 07:04Z): the left take is the one its own Start created (phase A, armed before that Start), and the
+        // checkpoint is read on THAT take's row, never on whichever new row holds one.
+        expect(spec.indexOf("creations.arm('A');")).toBeLessThan(spec.indexOf('await startFirstPrivateTake(page, `abandon-${variant}-1`'));
+        const wait = spec.slice(spec.indexOf('async function waitForCheckpoint('), spec.indexOf('/** J5.c: the left take\'s own billing beats'));
+        expect(wait).toContain("creations.binding('A')");
+        expect(wait).toContain('all.find((r) => r.id === id)');
+        expect(wait).not.toContain('.some((r) => r.hasCheckpoint)');
+        expect(spec, 'the left take is never "the only new row"').not.toMatch(/atReturn\?\.length === 1|atReturn\[0\]/);
+        expect(spec).toContain('recoveryProbe = { page: returned, leftId: leftTakeIdOf(recoveryFacts), admitted: false };');
+        // On return: the enforcement from the reopened page's OWN open answers, recorded from before its first navigation.
+        const reopen = spec.slice(spec.indexOf('returned = await context.newPage();'), spec.indexOf('entry = await enterAfterClose(returned, leftAt);'));
+        expect(reopen).toContain('const returnedRpc = recordInstanceRpc(returned);');
+        expect(reopen).toContain('countStorageWrites(returned, storage);');
+        const admitted = spec.slice(spec.indexOf("// J5.c (Sam, Dec 7 14:02 ET; PO, Dec 8 05:57Z): the take left by closing the tab"), spec.indexOf('const recovery = recoveryNoticeVerdict({'));
+        for (const read of [
+            'recoveryEnforcementOf(reopenedRpc.opens.map(enforcementOf))', "getByTestId('session-closed-tab-saved')", 'closedTabNoticeExact(noticeText, leftRow.recoveredSeconds)',
+            'recoveryFacts.atReturn = await readRecoveryRows(owner.uid)', 'const leftId = leftTakeIdOf(recoveryFacts);',
+            'const leftRow = leftId ? recoveryFacts.atReturn?.find((r) => r.id === leftId) ?? null : null;',
+            'recoveryFacts.chargeAtReturn = leftRow ? await readRecoveryCharge(owner.uid, leftRow.id) : null;',
+            'recoveryProbe = { page: returned, leftId, admitted: true };',
+        ]) expect(admitted).toContain(read);
+        // The judge runs in the one finalization: after the watchdog's window, before finishJourney closes pages and deletes.
+        const fin = spec.slice(spec.indexOf("await steps.step('watchdog', () => watch.record(receipt));"), spec.indexOf('    try {\n        await parity.attach(page.context());'));
+        expect(fin.indexOf('await judgeClosedTabRecovery(steps, receipt,')).toBeGreaterThan(0);
+        expect(fin.indexOf('await judgeClosedTabRecovery(steps, receipt,')).toBeLessThan(fin.indexOf('await finishJourney('));
+        // The judge: the replay is the person opening SpeakSharp again, then the end reads, History, and all three rows always.
+        const judge = spec.slice(spec.indexOf('async function judgeClosedTabRecovery('), spec.indexOf('/** Every page of the scenario'));
+        const order = ["'closed-tab recovery replay'", 'enterAfterClose(probe.page, Date.now())', "openProductsItem(probe.page, 'open-mic')",
+            "getByTestId('session-closed-tab-saved')", "'closed-tab recovery end'", 'readCompletedOnlyIds(o.uid)', 'settledForSession(leftId)',
+            "'closed-tab recovery history'", 'readHistory(probe.page, leftId)', "'closed-tab recovery rows'"].map((t) => judge.indexOf(t));
+        expect(order.every((at) => at > 0), 'every judge step is present').toBe(true);
+        expect([...order].sort((a, b) => a - b)).toEqual(order);
+        const rowsStep = judge.slice(judge.indexOf("'closed-tab recovery rows'"));
+        expect(rowsStep).toContain("rows.row('left take recovered once, as interrupted, after the tab closed', outcome.status, outcome.detail, outcome.evidence);");
+        expect(rowsStep).toContain("rows.row('late Retry Save after the keep saves its take once', late.status, late.detail, late.evidence);");
+        expect(rowsStep).toContain("rows.row('never-return take keeps nothing past its keep', never.status, never.detail, never.evidence);");
+        expect(rowsStep, 'the separate checks are never judged from this journey').toContain('lateRetrySaveVerdict(null)');
+        expect(rowsStep).toContain('neverReturnVerdict(null)');
+        expect(LATE_RETRY_SAVE_ROW).toBe('late Retry Save after the keep saves its take once');
+        expect(NEVER_RETURN_ROW).toBe('never-return take keeps nothing past its keep');
+        // History is read where the person reads it, through the app's own link, and counts the take's own items only.
+        const history = spec.slice(spec.indexOf('async function readHistory('), spec.indexOf('type RecoveryProbe'));
+        expect(history).toContain("getByTestId('nav-analytics-link')");
+        expect(history).toContain('`interrupted-take-item-${leftId}`');
+        expect(history).toContain('session-history-item-${leftId}');
+        expect(history, 'every other take shown as Interrupted is counted').toContain(`page.locator('[data-testid^="interrupted-take-item-"]').count() - interruptedItems`);
+        expect(history).not.toContain('goto(');
     });
 
     it('PM 6207105255: the local tab lock and the server lease are proved separately — another DEVICE is an isolated context on the same account', () => {

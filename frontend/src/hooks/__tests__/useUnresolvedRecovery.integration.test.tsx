@@ -26,6 +26,13 @@ vi.mock('@/services/SpeechRuntimeController', () => ({
     },
 }));
 
+// J5.c: the page's closed-tab settle answers "nothing of this owner's was saved from a closed tab". An interrupted
+// banner waits for that answer (its take may be the one being saved), so the banner assertions wait for it too.
+vi.mock('@/lib/storage', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/lib/storage')>()),
+    settleClosedTabTakes: vi.fn(async () => ({ saved: [], pending: [], unsaved: [] })),
+}));
+
 const USER_A = 'user-A';
 const USER_B = 'user-B';
 // #1306: content-free finalized draft (metrics + next action, NO transcript).
@@ -55,16 +62,16 @@ describe('#1033 A5/A6 — same-user recovery + cross-account isolation (integrat
         const { result } = renderHook(() => useUnresolvedRecovery(args({ authUserId: USER_A })));
         // A1-2 (PO option A, 10-25): an interrupted take is reported by the persistent banner until dismissed — no
         // auto-acknowledgement into the STT status slot, which warm-up overwrote before anyone could read it.
-        expect(result.current.recoveryDraft?.sessionId).toBe('sess-A');
+        await waitFor(() => expect(result.current.recoveryDraft?.sessionId).toBe('sess-A'));
         expect(result.current.recoveryDraft?.recoveryState).toBe('active_interrupted');
         expect(statusSpy).not.toHaveBeenCalled();
         await waitFor(() => expect(rehydrate).toHaveBeenCalledWith(USER_A));
     });
 
-    it('1a. A1-2: after a reload an owned INTERRUPTED draft is kept for the banner — not acknowledged into a status or deleted', () => {
+    it('1a. A1-2: after a reload an owned INTERRUPTED draft is kept for the banner — not acknowledged into a status or deleted', async () => {
         saveSessionRecoveryDraft({ sessionId: 'sess-I', userId: USER_A, recoveryState: 'active_interrupted', durationSeconds: 12, mode: 'private', metrics: { totalWords: 9 } });
         const { result } = renderHook(() => useUnresolvedRecovery(args({ authUserId: USER_A })));
-        expect(result.current.recoveryDraft?.recoveryState).toBe('active_interrupted');
+        await waitFor(() => expect(result.current.recoveryDraft?.recoveryState).toBe('active_interrupted'));
         expect(getSessionRecoveryDraft()?.sessionId).toBe('sess-I');
         expect(statusSpy).not.toHaveBeenCalled();
 
@@ -73,10 +80,10 @@ describe('#1033 A5/A6 — same-user recovery + cross-account isolation (integrat
         expect(getSessionRecoveryDraft()).toBeNull();
     });
 
-    it('1b. with a transcript already on screen the owned draft is KEPT for the manual dismiss banner', () => {
+    it('1b. with a transcript already on screen the owned draft is KEPT for the manual dismiss banner', async () => {
         seed(USER_A, 'sess-A');
         const { result } = renderHook(() => useUnresolvedRecovery(args({ authUserId: USER_A, transcriptContent: 'on screen' })));
-        expect(result.current.recoveryDraft?.sessionId).toBe('sess-A');
+        await waitFor(() => expect(result.current.recoveryDraft?.sessionId).toBe('sess-A'));
         expect(statusSpy).not.toHaveBeenCalled(); // not auto-acknowledged while visible text exists
     });
 
@@ -142,7 +149,7 @@ describe('#1033 A5/A6 — same-user recovery + cross-account isolation (integrat
             (p: Parameters<typeof useUnresolvedRecovery>[0]) => useUnresolvedRecovery(p),
             { initialProps: args({ authUserId: USER_A, transcriptContent: 'on screen' }) },
         );
-        expect(result.current.recoveryDraft?.sessionId).toBe('sess-A');
+        await waitFor(() => expect(result.current.recoveryDraft?.sessionId).toBe('sess-A'));
         await waitFor(() => expect(rehydrate).toHaveBeenCalledTimes(1));
 
         await act(async () => { rerender(args({ authUserId: USER_B, transcriptContent: 'on screen' })); });

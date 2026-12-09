@@ -49,7 +49,9 @@ import {
 } from '@/services/transcription/privateTelemetry';
 import { ATTRIBUTION_STATUS, type AttributionStatus } from '@/constants/attributionStatus';
 import { useReadinessStore } from '@/stores/useReadinessStore';
-import { saveSession, completeSession, heartbeatSession, type CompleteSessionOptions } from '@/lib/storage';
+import { saveSession, completeSession, heartbeatSession, checkpointSession, type CompleteSessionOptions } from '@/lib/storage';
+import { buildTakeCheckpoint, getMeasuringTake, setMeasuringTake, TAKE_CHECKPOINT_INTERVAL_MS } from '@/utils/takeCheckpoint';
+import { transcriptSaveAllowed } from '@/services/practicePrivacy';
 import { flattenToFillerCounts, deriveNextActionSignal } from '@/utils/nextAction';
 import { PRIV_STT } from './transcription/sttConstants';
 import { useSessionStore } from '@/stores/useSessionStore';
@@ -771,6 +773,10 @@ export class SpeechRuntimeController {
     /** #891 Phase 5.8 Step 1: sanitized numbers-only artifact for the owner known-script take (custom words anonymized, no transcript text). */
     private lastFillerArtifact: SanitizedFillerArtifact | null = null;
     private heartbeatInterval: NodeJS.Timeout | null = null;
+    /** J5.c: the live take's content-free checkpoint timer; started and stopped with the billing heartbeat. */
+    private checkpointTimer: ReturnType<typeof setInterval> | null = null;
+    /** J5.c: the take this controller registered as measuring, so it clears only its own registration. */
+    private measuringTakeId: string | null = null;
     private readonly HEARTBEAT_PERIOD_MS = STT_CONFIG.HEARTBEAT_TIMEOUT_MS;
     private readonly MAX_HEARTBEAT_FAILURES = 3;
 
@@ -7469,6 +7475,46 @@ export class SpeechRuntimeController {
             }, delay);
         };
         scheduleNext(true);
+        this.startTakeCheckpoints(sessionId, service, version);
+    }
+
+    /**
+     * J5.c (Sam, Dec 7: "The lost original take gates J5.c"). A tab closed mid-recording leaves nothing: Stop never runs,
+     * so the take's numbers are never computed. Every 5 s while RECORDING, and only while the person has saving on
+     * (#1835), this writes the numbers the take has reached (never text, never a next action: PO, Dec 7 22:59Z) onto the
+     * take's row. The reopened page saves the take from them, as INTERRUPTED, once the take's lease has lapsed.
+     * Saving off: nothing is sent, and once the server says saving is off nothing more is sent for this take.
+     * Best effort: a failed, refused or offline checkpoint never fails, slows or ends the take, one request is in flight
+     * at most, and nothing about it is logged beyond the server's error code.
+     */
+    private startTakeCheckpoints(sessionId: string, service: TranscriptionService, version: number): void {
+        let inFlight = false;
+        let stopped = false;
+        this.measuringTakeId = sessionId || null;
+        setMeasuringTake(this.measuringTakeId);
+        this.checkpointTimer = setInterval(() => {
+            if (stopped || version !== this.heartbeatVersion || inFlight || !sessionId) return;
+            if (!transcriptSaveAllowed()) return;
+            if (service.getState() !== 'RECORDING') return;
+            const startTime = service.getStartTime();
+            if (!startTime) return;
+            const store = useSessionStore.getState();
+            const checkpoint = buildTakeCheckpoint({
+                transcript: store.transcript.transcript,
+                durationSeconds: (Date.now() - startTime) / 1000,
+                userWords: this.userWords,
+                pauseMetrics: store.pauseMetrics,
+            });
+            if (!checkpoint) return;
+            inFlight = true;
+            void checkpointSession(sessionId, checkpoint)
+                .then((r) => {
+                    if (r.error === 'saving_not_opted_in') stopped = true;
+                    else if (!r.success) logger.debug({ code: r.error ?? 'unknown' }, '[J5.c] take checkpoint not kept');
+                })
+                .catch(() => undefined)
+                .finally(() => { inFlight = false; });
+        }, TAKE_CHECKPOINT_INTERVAL_MS);
     }
 
     /**
@@ -7491,6 +7537,13 @@ export class SpeechRuntimeController {
             clearTimeout(this.heartbeatInterval);
             this.heartbeatInterval = null;
         }
+        if (this.checkpointTimer) {
+            clearInterval(this.checkpointTimer);
+            this.checkpointTimer = null;
+        }
+        // J5.c: this page no longer records the take (a finalized draft names it from here on, by its own id).
+        if (this.measuringTakeId && getMeasuringTake() === this.measuringTakeId) setMeasuringTake(null);
+        this.measuringTakeId = null;
     }
 
     private startWatchdog(service: TranscriptionService): void {

@@ -45,6 +45,12 @@ const AFTER_D2 = [
     // (every other line identical; v2's retention pin re-pinned). No sessions trigger, attempt column or receipt change; the
     // D2 save and retention oracles below run on the new v2.
     '20261207140000_at_cap_first_completion_2090.sql',
+    // J5.c closed-tab take: adds two nullable sessions columns (take_checkpoint, interrupted_metrics; numbers-only CHECKs),
+    // two RPCs (checkpoint_session, settle_closed_tab_takes) and two sessions triggers that only touch those columns (the
+    // checkpoint is dropped when its take ends; a client INSERT may not carry either). settle ends the take through the
+    // unchanged complete_session_v2 as 'failed'. No attempt column or receipt change; v2 and retention are not replaced,
+    // so the D2 oracles below run unchanged.
+    '20261208010000_closed_tab_take_checkpoint_j5c.sql',
 ];
 
 /** Only what Supabase provides outside the migrations (verbatim from the trial current-chain suite). */
