@@ -1,7 +1,7 @@
 **Status:** Authoritative (SSOT for the index of dated proof artifacts — an index, not the proofs themselves)
 **Owner:** Product-Ops / Quality (relativityE)
 **Last Reviewed:** 2026-09-15
-**Last Verified:** 2026-12-07 (partial) — §2 now points to the J1–J9 ledger; `evidence/` holds 88 files (42 Markdown) on main `8deef902`. As of 2026-09-15: the 66-file evidence tree and current issue-held decision evidence were reconciled; dated and retained artifacts remain immutable.
+**Last Verified:** 2026-12-08 (partial) — the tracked `evidence/` snapshot is 94 files (48 Markdown) on main `1fa0c225`. The 2026-12-07 verification of the §2 J1–J9 ledger pointer is unchanged. As of 2026-09-15: the 66-file evidence tree and current issue-held decision evidence were reconciled; dated and retained artifacts remain immutable.
 **Applies To:** All dated release-proof artifacts for the SpeakSharp beta — where each lives, when it was captured, and what it proved at that moment.
 **Class:** Evidence index.
 **Authority:** The source for **where** dated proof artifacts live and **what date/point-in-time** they represent. It is a map to evidence, not a verdict.

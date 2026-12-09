@@ -1,7 +1,7 @@
 **Status:** Authoritative (canonical portal)
 **Owner:** Product Owner (relativityE)
 **Last Reviewed:** 2026-09-15
-**Last Verified:** 2026-12-07 (partial) — current file count added (169 files, 118 Markdown; counted on the 7 December 2026 main); the 14-authority map still holds. As of 2026-09-15: the complete 142-file tree was inventoried; all 14 canonical authorities were reviewed; archived and dated evidence remained immutable.
+**Last Verified:** 2026-12-08 (partial) — the tracked-file census and the 14-authority map were checked on main. As of 2026-09-15: the complete 142-file tree was inventoried; all 14 canonical authorities were reviewed; archived and dated evidence remained immutable.
 **Applies To:** All SpeakSharp product/release documentation under `product_release/`
 **Class:** Procedure (documentation portal)
 **Authority:** Entry point, precedence model, and canonical-document map — the SSOT for *documentation structure and authority*.
@@ -18,9 +18,11 @@
 
 # SpeakSharp Documentation Portal
 
-**Current count (7 December 2026):** 169 files, of which 118 are Markdown. By area: 14 canonical root
-files, 48 `archive/`, 88 `evidence/` (42 Markdown), 5 historical `v4_work/` and 14 `work_items/` (9 Markdown). Any archive
-move from `v4_work/` or `work_items/` waits for an explicit Product Owner decision.
+**Tracked-file snapshot (8 December 2026, main):** 186 files, of which 128 are Markdown.
+By area: 14 canonical root Markdown files, 56 `archive/` files (52 Markdown), 94 `evidence/` files
+(48 Markdown), five historical `v4_work/` Markdown files, 13 `work_items/` files (nine Markdown),
+and four JSON files in `release-records/`. These are inventory counts, not a freshness or cleanup verdict.
+Any archive move from `v4_work/` or `work_items/` waits for an explicit Product Owner decision.
 
 **Reconciliation boundary.** September census figures below describe that dated
 review. The current nonarchive inventory must be regenerated from the selected
