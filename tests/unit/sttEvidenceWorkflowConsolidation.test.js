@@ -6,7 +6,7 @@ import {
 } from '../../scripts/stt-evidence-workflow-scope.mjs';
 
 const live = '.github/workflows/';
-const archived = 'product_release/archive/workflows/';
+const archived = 'product_release/evidence/stt/retained-contracts/workflows/';
 const names = { corpus: 'stt-corpus-lane.yml', worker: 'stt-runtime-evidence.yml' };
 const read = (file) => parse(readFileSync(file, 'utf8'));
 const workflow = read(live + 'stt-evidence.yml');
