@@ -35,11 +35,11 @@ describe('specialized release proofs consolidated without running on ordinary CI
     });
 
     it.each([
-        ['refs/heads/main', sha, sha, 'https://speaksharp-public.vercel.app/', 0],
-        ['refs/heads/main', sha, 'b'.repeat(40), 'https://speaksharp-public.vercel.app/', 1],
-        ['refs/heads/topic', sha, sha, 'https://speaksharp-public.vercel.app/', 1],
-        ['refs/heads/main', sha, sha, 'https://example.test/', 1],
-    ])('guards ref, exact SHA and canonical production URL before the live jobs (%s)', (ref, actual, expected, url, exit) => {
+        ['admits exact trusted main', 'refs/heads/main', sha, sha, 'https://speaksharp-public.vercel.app/', 0],
+        ['rejects a different release SHA', 'refs/heads/main', sha, 'b'.repeat(40), 'https://speaksharp-public.vercel.app/', 1],
+        ['rejects a non-main ref', 'refs/heads/topic', sha, sha, 'https://speaksharp-public.vercel.app/', 1],
+        ['rejects a different origin', 'refs/heads/main', sha, sha, 'https://example.test/', 1],
+    ])('%s before the live jobs', (_scenario, ref, actual, expected, url, exit) => {
         expect(JSON.stringify(admission)).not.toContain('secrets.');
         const run = spawnSync('bash', ['-c', admission.steps[0].run], {
             env: { PATH: '/usr/bin:/bin', SELECTED_PROOF: 'private-recording-proof', GITHUB_REF: ref, GITHUB_SHA: actual, EXPECTED_RELEASE_SHA: expected, REQUESTED_BASE_URL: url },

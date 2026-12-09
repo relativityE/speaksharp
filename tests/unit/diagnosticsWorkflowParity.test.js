@@ -49,14 +49,14 @@ describe('read-only diagnostics consolidation', () => {
     });
 
     it.each([
-        ['db-grant-check', 'refs/heads/main', '', '', '', 0],
-        ['db-grant-check', 'refs/heads/topic', '', '', '', 1],
-        ['gemini-model-currency-proof', 'refs/heads/main', sha, '', '', 0],
-        ['gemini-model-currency-proof', 'refs/heads/main', 'not a sha', '', '', 1],
-        ['unaffiliated-identity-audit', 'refs/heads/main', '', 'example.test', 'READ ONLY IDENTITY INVENTORY', 0],
-        ['unaffiliated-identity-audit', 'refs/heads/main', '', 'example.test', 'not approved', 1],
-        ['unknown', 'refs/heads/main', '', '', '', 1],
-    ])('validates %s / %s before any secret-bearing job', (name, ref, expectedSha, domain, confirm, exit) => {
+        ['allows trusted DB catalog audit', 'db-grant-check', 'refs/heads/main', '', '', '', 0],
+        ['refuses a topic-branch audit', 'db-grant-check', 'refs/heads/topic', '', '', '', 1],
+        ['allows an exact Gemini proof SHA', 'gemini-model-currency-proof', 'refs/heads/main', sha, '', '', 0],
+        ['rejects a malformed Gemini proof SHA', 'gemini-model-currency-proof', 'refs/heads/main', 'not a sha', '', '', 1],
+        ['allows a confirmed read-only identity audit', 'unaffiliated-identity-audit', 'refs/heads/main', '', 'example.test', 'READ ONLY IDENTITY INVENTORY', 0],
+        ['blocks identity audit without confirmation', 'unaffiliated-identity-audit', 'refs/heads/main', '', 'example.test', 'not approved', 1],
+        ['rejects an unknown selector', 'unknown', 'refs/heads/main', '', '', '', 1],
+    ])('%s: %s on %s is checked before any secret-bearing job', (_scenario, name, ref, expectedSha, domain, confirm, exit) => {
         const preflight = active.jobs['verify-selection'];
         expect(JSON.stringify(preflight)).not.toContain('secrets.');
         const run = spawnSync('bash', ['-c', preflight.steps[0].run], {

@@ -85,7 +85,7 @@ describe.each([
     ['db-contract-matrix.yml', 'Record server version', 'security_acl'],
     ['db-contract-matrix.yml', 'Install psql client and record version', 'commercial_trial'],
     ['db-contract-matrix.yml', 'Install psql client and record server version', 'webhook_snapshot'],
-])('#1315 %s — %s', (file, name, jobId) => {
+])('#1315 %s — %s [%s]', (file, name, jobId) => {
     it('fails the step when psql cannot reach the server', () => {
         const r = runStep(findStep(file, name, jobId), { stubs: PSQL_FAILS });
         expect(r.status).not.toBe(0);
