@@ -96,8 +96,13 @@ Flag: `VITE_FOCUS_MEANING_MATCHER_ENABLED` (on in production; off = keyword only
 - **One app instance per signed-in owner (#2055).** In one browser, `SingleBrowserInstance` holds a Web Locks
   (`navigator.locks`) lock for the owner (`services/browserInstance.ts`); a second tab is refused and asked to close the
   other one. Across devices, `AccountAppInstance` (`services/appInstance.ts`) asks the server to admit one instance per
-  account. That server-side enforcement is activated separately (rollout plan: `work_items/STRICT_APP_INSTANCE_ROLLOUT.md`),
-  and its live state belongs in `RELEASE_STATUS.md`.
+  account. Runtime enforcement is a separate production decision; see [release status](RELEASE_STATUS.md) for
+  its live state. The admission migration fails closed if the rollout row is missing; a missing RPC is not proof
+  of OFF. The DB-owner-only setter serializes activation against lease acquisition and refuses OFF-to-ON
+  activation while a fresh recording lease exists. Separately approve and verify OFF before rolling back either
+  client; retain the schema while a frontend or Edge caller still uses it.
+  The completed #2062/#2055 sequence is [historical rollout evidence](archive/superseded-work-2026-12-09/STRICT_APP_INSTANCE_ROLLOUT.md),
+  not a current rollout instruction or a live J6 verdict.
 - **One active recording per account** is held server-side by `active_recording_lease` (migration `20260607040000`). A
   Start refused by another holder shows the lease refusal rather than starting a second recording.
 - Component unmount **detaches UI listeners only** — it never destroys an active transcription service; the service lives until an explicit termination event.
