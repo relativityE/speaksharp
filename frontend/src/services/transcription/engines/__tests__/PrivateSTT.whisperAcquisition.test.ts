@@ -238,8 +238,10 @@ describe('Private v2 pending acquisition ownership', () => {
 it('refuses retired v4 acquisition before constructing or starting a child', async () => {
     const { facade, first, second, factory } = mount('transformers-js-v4', 'v4:base:q4');
     const result = await initialize(facade);
-    expect(result.isOk).toBe(false);
-    if (!result.isOk) expect(result.error.message).toMatch(/retired/);
+    expect(result).toMatchObject({
+        isOk: false,
+        error: expect.objectContaining({ message: expect.stringMatching(/retired/) }),
+    });
     expect(factory).not.toHaveBeenCalled();
     expect(first.beginLoad).not.toHaveBeenCalled();
     expect(second.beginLoad).not.toHaveBeenCalled();
