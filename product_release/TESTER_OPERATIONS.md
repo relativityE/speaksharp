@@ -120,14 +120,9 @@ On failure, capture only content-safe diagnostics and file one narrowly reproduc
 
 ## 5. Canary contract
 
-Before GO, the deployed merge-SHA canary must contain both journeys:
+The scheduled canary runs **active-trial Private Practice** daily. Its Monday schedule adds **Stripe test-mode billing qualification**, not a live paid-continuation browser journey. Manual dispatch is active-trial diagnostic only. The jobs wait for the migration-readiness gate; an approval wait is not an executed test.
 
-1. **Primary:** active-trial Private Practice.
-2. **Secondary:** paid-continuation Private Practice.
-
-Both must prove entitlement readback, Private setup/start, transcript, save, exact-session reopen, Progress/analysis, and retained permissions appropriate to their state. The canary must reject alternate customer engines and must not bypass retired limits by merely changing the account class.
-
-The canary may be red while the sprint corrects its underlying contract. It must be green on the integrated deployed merge SHA before GO or epic closure.
+Use the deployed release identity, account class, and content-safe receipt when recording results. A green active-trial run does not prove paid continuation, and Stripe test-mode billing is not proof of a real paid customer's retained access. Where paid-continuation proof is in scope, follow the separately authorized procedure in §2 and the gate definitions in [RELEASE_PROCESS.md](./RELEASE_PROCESS.md). This does not change release acceptance requirements.
 
 ---
 

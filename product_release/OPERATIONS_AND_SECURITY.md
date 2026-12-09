@@ -300,7 +300,7 @@ Migration application, Edge release, secret synchronization and resulting closur
 
 ## Current canary scope
 
-Read exact canary.yml:push/daily active-trial product proof and weekly Stripe test-mode/test-clock billing qualification are distinct; manual dispatch cannot select weekly billing. Genuine live paid-customer continuity remains separate. Historical1288 synthetic cutover/1290 manual-both-lanes recipes are not current instructions. For selected commercial proof preserve exact customer/subscription/approved Price ownership, account ceiling, no maintained-user mutation, uncertain-response HOLD and separately authorized account/merge/deployment actions. Profile fields alone are not real provider outcome.
+The [canary workflow](../.github/workflows/canary.yml) has no push trigger. At 05:00 UTC daily it runs the active-trial product lane. At 06:00 UTC Mondays it runs active-trial plus a separate Stripe test-mode/test-clock billing lane. Manual dispatch is an active-trial diagnostic only and cannot select weekly billing. The migration-readiness job still waits for `production-db` approval; until it clears, no product lane has run. Genuine live paid-customer continuity remains a separate, explicitly authorized proof. Historical #1288 synthetic cutover and #1290 manual-both-lanes recipes are not current instructions. For selected commercial proof preserve exact customer/subscription/approved Price ownership, account ceiling, no maintained-user mutation, uncertain-response HOLD and separately authorized account/merge/deployment actions. Profile fields alone are not real provider outcome.
 
 <!-- clause-closeout:2026-10-28 -->
 ## Consolidated predecessor controls and interpretation
