@@ -1,7 +1,7 @@
 **Status:** Authoritative for the bounded current work routing below; wider canonical reconciliation remains open under #1318.
 **Owner:** Product Owner (relativityE)
 **Last Reviewed:** 2026-10-28 — bounded source/component currency correction; independent review and qualification remain required.
-**Last Verified:** 2026-12-08 for the release references only. The audited source-routing baseline is `6fa5ae2f`. For the verified served frontend, Edge, migrations and GO/HOLD, see [RELEASE_STATUS.md](./RELEASE_STATUS.md).
+**Last Verified:** 2026-12-08 for the release references only. The audited source-routing baseline is `8414fb7a`. For the verified served frontend, Edge, migrations and GO/HOLD, see [RELEASE_STATUS.md](./RELEASE_STATUS.md).
 **Applies To:** RWT/Alpha, MVP/Beta sequencing and explicitly deferred SpeakSharp work.
 **Class:** Open gap / risk.
 **Authority:** The source for Now / Next / Later / Declined work and implementation order.
@@ -11,6 +11,8 @@
 **Release Records:** saved in Git and indexed from [`RELEASE_STATUS.md`](./RELEASE_STATUS.md), which owns release evidence and GO/HOLD.
 
 # SpeakSharp Roadmap
+
+**Current release order:** Qualify current main with the refreshed release notes; apply and verify only the separately approved closed-tab recovery migration; publish and verify the frontend; then run the approved checks on the deployed build. Unattended canary remains part of workflow consolidation.
 
 ## Free-pilot priorities (2 December)
 
@@ -77,9 +79,9 @@ dated source/release receipt and does not independently verify GitHub or Product
 Routing here grants no deployment, activation or acceptance authority.
 
 <!-- CURRENCY-BLOCK
-# 2026-12-08: audited source 6fa5ae2f; last verified frontend 53d9000f (47918750382), served identity only; one-instance enforcement is not verified by this receipt; last verified Edge d6b4efe8 (47386901157); schema includes 20261205030000, 20261205160000 and 20261207140000 (47901140554).
+# 2026-12-08: audited source 8414fb7a; last verified frontend 53d9000f (47918750382), served identity only; one-instance enforcement is not verified by this receipt; last verified Edge d6b4efe8 (47386901157); schema includes 20261205030000, 20261205160000 and 20261207140000 (47901140554).
 # Fallback enabled in configuration 4 December (v231, same Edge source); automatic fallback not yet proven; no release-bound J1-J9 acceptance. Historical 24/24 credit is unchanged.
-baseline: 6fa5ae2f066189b7db91fa387dee2a6b80544524
+baseline: 8414fb7acebd2b9415792899cd07c2318651539e
 deployed-release: 53d9000ff0d189966346d7eaa105d6cd3ac2cada
 # verified-on dates the verified served identity, not the current source audit.
 verified-on: 2026-12-07
