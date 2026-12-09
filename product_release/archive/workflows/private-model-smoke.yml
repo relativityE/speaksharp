@@ -9,7 +9,7 @@ name: Private v4 model-pipeline smoke (automated)
 # THIS DOES NOT PROVE: browser UX, microphone capture, WebGPU, setup/consent UI, or no-audio-egress.
 # Those require the manual real-device WebGPU proof (Option A); the browser WASM path is B1.
 #
-# Non-blocking: manual workflow_dispatch only — never a PR-required check (model download
+# Non-blocking: workflow_dispatch + weekly schedule only — never a PR-required check (model download
 # is slow/network-bound by design).
 
 on:
@@ -23,6 +23,8 @@ on:
         description: 'Minimum expected-token overlap to PASS (0..1)'
         required: false
         default: '0.6'
+  schedule:
+    - cron: '0 8 * * 1' # Mondays 08:00 UTC — catch model/CDN/package regressions weekly
 
 permissions:
   contents: read
