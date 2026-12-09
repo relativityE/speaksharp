@@ -13,12 +13,12 @@ const sha = 'a'.repeat(40);
 describe('read-only diagnostics consolidation', () => {
     it('retains exact proof steps and per-job environment, permissions and outputs', () => {
         expect(Object.keys(active.on)).toEqual(['workflow_dispatch']);
-        expect(existsSync('.github/workflows/cloud-test.yml')).toBe(false);
-        expect(existsSync('product_release/archive/workflows/cloud-test.yml')).toBe(true);
+        expect(existsSync('.github/workflows/cloud-test.yml')).toBe(true);
+        expect(existsSync('product_release/archive/workflows/cloud-test.yml')).toBe(false);
         expect(active.permissions).toEqual({ contents: 'read' });
-        expect(active.on.workflow_dispatch.inputs.check.options).toEqual([...checks, 'cloud-test-offline']);
+        expect(active.on.workflow_dispatch.inputs.check.options).toEqual(checks);
         expect(Object.keys(active.on.workflow_dispatch.inputs).length).toBeLessThanOrEqual(25);
-        expect(Object.keys(active.jobs)).toEqual(['verify-selection', ...checks, 'control-plane', 'egress-diagnostic']);
+        expect(Object.keys(active.jobs)).toEqual(['verify-selection', ...checks]);
         for (const check of checks) {
             expect(existsSync('.github/workflows/' + check + '.yml')).toBe(false);
             const old = read('product_release/archive/workflows/' + check + '.yml');
@@ -33,6 +33,19 @@ describe('read-only diagnostics consolidation', () => {
             expect(needs).toBe('verify-selection');
             expect(guard).toBe("${{ inputs.check == '" + check + "' && github.ref == 'refs/heads/main' }}");
         }
+    });
+
+    it('keeps the Cloud controller in a separate credentialless workflow', () => {
+        const cloud = read('.github/workflows/cloud-test.yml');
+        expect(Object.keys(cloud.on)).toEqual(['workflow_dispatch']);
+        expect(cloud.permissions).toEqual({ contents: 'read' });
+        expect(Object.keys(cloud.jobs)).toEqual(['control-plane', 'egress-diagnostic']);
+        expect(JSON.stringify(cloud)).not.toContain('gemini-model-currency-proof');
+        const executionSettings = read('.github/workflows/ci.yml').jobs['full-evidence'].steps
+            .find(step => step.name === 'Bind package inputs for Python execution evidence');
+        expect(executionSettings.run).toContain('CLOUD_TEST_YML=$GITHUB_WORKSPACE/.github/workflows/cloud-test.yml');
+        expect(executionSettings.run).not.toContain('diagnostics.yml');
+        expect(JSON.stringify(active.jobs['gemini-model-currency-proof'])).not.toContain('secrets.');
     });
 
     it.each([

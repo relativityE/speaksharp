@@ -181,7 +181,7 @@
    },
    {
     "name": "github-workflow-cloud-test",
-    "path": ".github/workflows/diagnostics.yml",
+    "path": ".github/workflows/cloud-test.yml",
     "readBy": "test_credentials_and_boundary"
    },
    {

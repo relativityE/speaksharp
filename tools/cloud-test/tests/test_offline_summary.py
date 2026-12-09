@@ -28,11 +28,11 @@ def identity():
     return {"fileSet": {"status": "COMPLETE", "codes": [], "files": [["config/test-config.v1.json", "a" * 64], ["scripts/pipeline.py", "b" * 64]],
                         "missing": [], "symlinks": 0, "unexpected": {}, "scanErrors": 0},
             "pins": {"code": "c" * 64, "packet": "d" * 64},
-            "externalInputs": [{"name": "cloud-test-yml", "source": "env", "path": ".github/workflows/diagnostics.yml", "sha256": "e" * 64, "state": "BOUND"},
+            "externalInputs": [{"name": "cloud-test-yml", "source": "env", "path": ".github/workflows/cloud-test.yml", "sha256": "e" * 64, "state": "BOUND"},
                                {"name": "chrome", "source": "env", "path": "outside-repo", "sha256": "f" * 64, "state": "BOUND"},
                                {"name": "test-repo", "source": "default", "path": None, "sha256": None, "state": "DECLARED"}]
             + [{"name": n, "source": "default", "path": p, "sha256": h * 64, "state": "BOUND"} for n, p, h in (
-                ("github-workflow-cloud-test", ".github/workflows/diagnostics.yml", "e"), ("rc-gates-yml", ".github/workflows/rc-gates.yml", "1"),
+                ("github-workflow-cloud-test", ".github/workflows/cloud-test.yml", "e"), ("rc-gates-yml", ".github/workflows/rc-gates.yml", "1"),
                 ("checkout-lock", "pnpm-lock.yaml", "2"), ("speech-open_mic_tts.wav", "tests/fixtures/rwt/open_mic_tts.wav", "3"),
                 ("speech-focus_points_tts.wav", "tests/fixtures/rwt/focus_points_tts.wav", "4"),
                 ("speech-focus_points_partial_tts.wav", "tests/fixtures/rwt/focus_points_partial_tts.wav", "5"),

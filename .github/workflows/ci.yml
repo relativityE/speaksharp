@@ -1030,7 +1030,7 @@ jobs:
       - name: Bind package inputs for Python execution evidence
         run: |
           echo "CT_REQUIRE_INTEGRATION=1" >> "$GITHUB_ENV"
-          echo "CLOUD_TEST_YML=$GITHUB_WORKSPACE/.github/workflows/diagnostics.yml" >> "$GITHUB_ENV"
+          echo "CLOUD_TEST_YML=$GITHUB_WORKSPACE/.github/workflows/cloud-test.yml" >> "$GITHUB_ENV"
           echo "CT_PROOF_FILE=$RUNNER_TEMP/software-quality-proof.json" >> "$GITHUB_ENV"
           echo "CT_EXISTING_PDFJS_DIR=$GITHUB_WORKSPACE/tools/cloud-test/runner/node_modules/pdfjs-dist" >> "$GITHUB_ENV"
 

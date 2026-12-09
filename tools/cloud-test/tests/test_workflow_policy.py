@@ -1,4 +1,4 @@
-"""Policy tests for the selected diagnostics Cloud mode: manual only, secret-free, read-only, no Environment, bounded, evidence always captured."""
+"""Policy tests for .github/workflows/cloud-test.yml: manual only, secret-free, read-only, no Environment, bounded, evidence always captured."""
 import json
 import os
 import re
@@ -11,73 +11,13 @@ FIXTURE_YML = os.path.join(ROOT, "tests", "fixtures", "cloud-test.yml")
 ALLOWED_ACTIONS = ("actions/checkout@", "actions/setup-python@", "actions/setup-node@", "actions/upload-artifact@")
 
 
-READ_ONLY_MODES = {"control-plane": "inputs.mode != 'egress-diagnostic'",
-                   "egress-diagnostic": "inputs.mode == 'egress-diagnostic'"}
-NON_CLOUD_GUARD = re.compile(r"^\$\{\{ inputs\.check == '([a-z0-9-]+)' && github\.ref == 'refs/heads/main' \}\}$")
-
-
-def project_cloud_control_plane(doc):
-    """Return standalone-shaped policy input only after checking the whole carrier's dispatch boundary."""
-    if not isinstance(doc, dict) or doc.get('name') != 'Read-only diagnostics':
-        raise ValueError('cloud control plane needs the known diagnostic carrier')
-    if set(doc) != {'name', 'on' if 'on' in doc else True, 'permissions', 'concurrency', 'jobs'}:
-        raise ValueError('unexpected workflow-level scope')
-    trigger = doc.get('on', doc.get(True))
-    if list(trigger) != ['workflow_dispatch'] or doc.get('permissions') != {'contents': 'read'}:
-        raise ValueError('offline control plane requires read-only manual dispatch')
-    conc = doc['concurrency']
-    expected_group = "${{ inputs.check == 'cloud-test-offline' && 'cloud-test-control-plane' || format('diagnostics-{0}', inputs.check) }}"
-    if conc != {'group': expected_group, 'cancel-in-progress': False}:
-        raise ValueError('offline control plane lost exclusive serialization')
-    inputs = trigger['workflow_dispatch']['inputs']
-    check = inputs['check']
-    if (check['required'] is not True or check['type'] != 'choice'
-            or check.get('default') == 'cloud-test-offline'
-            or check['options'].count('cloud-test-offline') != 1):
-        raise ValueError('offline control plane must be deliberate')
-    jobs = doc['jobs']
-    if jobs['verify-selection']['if'] != "${{ inputs.check != 'cloud-test-offline' }}":
-        raise ValueError('non-cloud selector admitted an offline Cloud request')
-    unrelated = set(check['options']) - {'cloud-test-offline'}
-    actual_unrelated = set()
-    projection = {}
-    for id_, job in jobs.items():
-        if id_ == 'verify-selection':
-            continue
-        if id_ not in READ_ONLY_MODES:
-            match = NON_CLOUD_GUARD.fullmatch(job.get('if', ''))
-            if not match or match[1] != id_ or id_ not in unrelated:
-                raise ValueError('credentialed or unknown job could enter offline Cloud')
-            actual_unrelated.add(id_)
-            continue
-        expected_guard = "${{ inputs.check == 'cloud-test-offline' && " + READ_ONLY_MODES[id_] + " }}"
-        if job.get('if') != expected_guard or any(k in job for k in ('permissions','needs','environment','secrets','uses')):
-            raise ValueError('offline Cloud job has unexpected routing or inherited authority')
-        projection[id_] = {**job, 'if': READ_ONLY_MODES[id_]}
-    if set(projection) != set(READ_ONLY_MODES) or actual_unrelated != unrelated:
-        raise ValueError('carrier jobs do not match the declared exclusive modes')
-    return {'name': 'Cloud Test control plane (manual, secret-free)', 'on': {'workflow_dispatch': {'inputs': {
-        k: inputs[k] for k in ('run_request','mode','latest_label')
-    }}}, 'permissions': doc['permissions'], 'concurrency': {
-        'group': 'cloud-test-control-plane', 'cancel-in-progress': False
-    }, 'jobs': projection}
-
-def read_policy_text(text, *, require_carrier=False):
-    import yaml
-    doc = yaml.safe_load(text)
-    if doc.get("name") == "Read-only diagnostics" or require_carrier:
-        # Only the verified selected branch is checked for egress credentials by the historic Cloud policy.
-        # The identity collector still hashes the entire raw file, not this projection.
-        doc = project_cloud_control_plane(doc)
-        text = yaml.safe_dump(doc, sort_keys=False)
-    return doc, text
-
-
 class WorkflowPolicy(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        import yaml
         with open(YML, encoding="utf-8") as f:
-            cls.doc, cls.text = read_policy_text(f.read())
+            cls.text = f.read()
+        cls.doc = yaml.safe_load(cls.text)
         cls.cfg = J("config", "test-config.v1.json")
         cls.job = cls.doc["jobs"]["control-plane"]
 
@@ -203,8 +143,9 @@ class EgressDiagnosticMode(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         import yaml
-        with open(os.path.join(REPO, ".github", "workflows", "diagnostics.yml"), encoding="utf-8") as f:
-            cls.doc, cls.text = read_policy_text(f.read(), require_carrier=True)
+        with open(os.path.join(REPO, ".github", "workflows", "cloud-test.yml"), encoding="utf-8") as f:
+            cls.text = f.read()
+        cls.doc = yaml.safe_load(cls.text)
         cls.job = cls.doc["jobs"]["egress-diagnostic"]
         with open(os.path.join(REPO, ".github", "workflows", "cloud-test-live.yml"), encoding="utf-8") as f:
             cls.live = yaml.safe_load(f.read())

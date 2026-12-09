@@ -527,7 +527,7 @@
     }
   ],
   "architecture": {
-    "controlPlane": "GitHub Actions (.github/workflows/diagnostics.yml, cloud-test-offline selector only): manual, secret-free, read-only, no Environment. Offline checks, sealed-receipt verification, release verification from git, cumulative reconciliation, gates, automatic comparison, spend and report. Never contacts the product.",
+    "controlPlane": "GitHub Actions (.github/workflows/cloud-test.yml): manual, secret-free, read-only, no Environment. Offline checks, sealed-receipt verification, release verification from git, cumulative reconciliation, gates, automatic comparison, spend and report. Never contacts the product.",
     "runEnvironment": "The Claude task environment, the only runtime the harness admission accepts (it requires an authoritative Claude task-environment receipt and stops on a service-role key). Driven by scripts/execute_run.sh stages; each stage receives only the credentials it needs.",
     "handoff": "The control plane reports GO/NO-GO and the exact limits; the run environment re-checks the gates at stage final with the stimulus receipt before it spends anything; after the run the receipts are sealed into config/history/receipts/<label>/, pinned in the config, and the control plane reports with Latest compared automatically."
   }

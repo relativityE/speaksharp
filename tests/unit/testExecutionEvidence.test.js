@@ -1204,7 +1204,9 @@ if(process.env.GITHUB_ACTIONS==='true' || process.env.TEST_EFFICACY_REAL_RUNTIME
     const reportScript=ciStepProgram('report','Enforce Selected Lane');
     const report=state=>spawnSync('/bin/bash',['-c',reportScript],{encoding:'utf8',env:{...process.env,
       BASE_ONLY_PROOF:'',FULL_REQUIRED:'true',SCOPE_RESULT:'success',UNIT_RESULT:'success',EDGE_RESULT:'success',BUILD_RESULT:'success',
-      HEALTH_RESULT:'success',E2E_RESULT:'success',QUALITY_RESULT:'success',EVIDENCE_RESULT:state}});
+      HEALTH_RESULT:'success',E2E_RESULT:'success',QUALITY_RESULT:'success',EVIDENCE_RESULT:state,
+      CORE_CI_REQUIRED:'true',DOMAIN_SCAN_REQUIRED:'true',SCA_RESULT:'success',DOMAIN_SCAN_RESULT:'success',
+      DOMAIN_HOSTED_REQUIRED:'false',DOMAIN_HOSTED_RESULT:'skipped',U3_REQUIRED:'true',U3_PREP_RESULT:'success',U3_RESULT:'success'}});
     const run=()=>{const head=git(['rev-parse','HEAD']);return runAsync(process.execPath,['scripts/write-software-quality-evidence.mjs'],{
       cwd:dir,timeout:80_000,env:{...process.env,GITHUB_ACTIONS:'true',GITHUB_SHA:head,
         GITHUB_RUN_ID:'902',GITHUB_RUN_ATTEMPT:'1',TEST_EFFICACY_BASE:head,SOFTWARE_QUALITY_INVOCATION:randomUUID()}});};
