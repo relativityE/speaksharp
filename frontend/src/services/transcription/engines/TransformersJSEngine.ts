@@ -866,7 +866,7 @@ export class TransformersJSEngine extends STTEngine {
             this.retirePublishedRuntimeEvidence();
         };
 
-        // Model-eval flag (OFF by default => production whisper-tiny.en, byte-identical).
+        // The checked-in candidate selects the local model.
         // A flag-selected candidate is resolved on the main thread and passed to the worker.
         const modelCfg = this.resolvedModel();
         const selectedModel = modelCfg.key;

@@ -56,11 +56,10 @@ Legacy Cloud/provider code and tokens confer no customer entitlement. Provider t
   #2041. Changing the customer model is a one-line reviewed commit, never a URL parameter or browser setting. An
   unknown or activation-ineligible id fails boot with a stated reason and is never silently substituted. Rollback is
   editing the same line.
-- **Registered candidates** (`candidateRegistry.ts`). Only `v2:base.en` is `activationReady`. Of the others, only
-  `v4:distil:q4` and `moonshine:streaming-medium` are `comparisonReady`. `v4:base:q4`, `v4:base:int8`,
-  `moonshine:streaming-small`, `xenova:whisper-tiny.en`, `parakeet:tdt-v3:int8` and `granite:turboctc-q4f16` are
-  registered for attribution or future evaluation only. Registration is not selection: promoting any of them still
-  needs the evidence and Product Owner decision in §8.
+- **Registered candidates** (`candidateRegistry.ts`). Only `v2:base.en` is approved as the default. Whisper Tiny
+  is no longer bundled. Existing v4 IDs remain readable in historical evidence, but cannot be selected for
+  recording or started in the comparison runners. Other candidate permissions are unchanged. Registration is
+  not selection: promoting another candidate still needs evidence and a Product Owner decision (§8).
 
 ---
 
