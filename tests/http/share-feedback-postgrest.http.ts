@@ -1,7 +1,7 @@
 /**
  * #1258 — Share Feedback over HTTP: the REAL `issueReportService.submit`, through the installed `@supabase/postgrest-js`
  * (the client `supabase-js` uses for `.from()`), against a REAL PostgREST on a disposable Postgres that holds ONLY the
- * migration-defined grants (scripts/feedback-postgrest-bootstrap.sh). Run by .github/workflows/feedback-postgrest-proof.yml.
+ * migration-defined grants (scripts/feedback-postgrest-bootstrap.sh). Run by .github/workflows/db-contract-matrix.yml.
  *
  * RED: the shipped write, `upsert(row, { onConflict: 'idempotency_key', ignoreDuplicates: true })`, is refused (42501):
  * `INSERT … ON CONFLICT` needs SELECT on the conflict column and `authenticated` has INSERT only.

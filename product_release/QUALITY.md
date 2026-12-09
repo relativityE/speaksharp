@@ -62,8 +62,8 @@ docs interpret the evidence
 | Browser flow correctness | Playwright E2E tests inside CI | Required baseline UX/runtime correctness. |
 | Live deployed behavior | Live Playwright workflows | Release-time evidence for deployed boundaries. |
 | Production smoke | Production smoke workflow (`canary.yml`) | Required quick proof after `main` deploys. |
-| Backend stress | `stress-endurance.yml` / `test:stress:backend` | Advisory unless backend durability is a release risk. |
-| Browser endurance | `stress-endurance.yml` / `test:endurance:browser` | Advisory unless browser stability is a release risk. |
+| Backend stress | `test:stress:backend` | Advisory unless backend durability is a release risk. |
+| Browser endurance | `test:endurance:browser` | Advisory unless browser stability is a release risk. |
 | API stack health | Ops-health workflow and hosted ops status view | Operational go/no-go snapshot (see `OPERATIONS_AND_SECURITY.md`). |
 | Security/dependency posture | Edge tests, SAST, SCA, audit gates | Release-gate evidence where explicitly named (see `RELEASE_PROCESS.md`). |
 | Software quality | Coverage, Lighthouse, bundle metrics, flaky count | Advisory quality and risk-trend evidence. |
@@ -137,7 +137,7 @@ levels. Required population, exclusion, failure and recovery controls remain ope
 | Claim | Target | Classification | Current evidence | Gap / next evidence |
 |---|---:|---|---|---|
 | Primary recording-path availability | 99.5% internal target | SLO, aspirational | Canary, RC gates, live STT paths | Not uptime monitoring; controlled-test evidence only. |
-| Auth p95 latency | < 2 s floor; < 1 s industry target | SLO | Backend stress measures p50/p95 auth latency | Needs fresh GitHub artifact from `service-level-evidence.yml` / `stress-endurance.yml`. |
+| Auth p95 latency | < 2 s floor; < 1 s industry target | SLO | Backend stress measures p50/p95 auth latency | Needs fresh GitHub artifact from the `service-level-evidence` selection in `specialized-release-proofs.yml`. |
 | Usage-limit Edge Function p95 | < 2 s floor; < 1 s target | SLO | `check-usage-limit` tests + backend stress path | Needs fresh GitHub stress artifact. |
 | Session-save RPC p95 | < 2 s floor; < 1 s target | SLO | RPC used by backend stress path | Needs fresh GitHub stress artifact with p50/p95 and counts. |
 | Stress failure rate | 0% floor and target | SLO | Stress script checks auth, usage-Edge, session RPC success counts | State exact concurrency tested; do not generalize. |
@@ -155,10 +155,10 @@ Availability 99.9% is common for mature paid SaaS; 99.5% is realistic for early 
 
 | Question | Evidence source |
 |---|---|
-| Can real Supabase auth/users survive concurrent traffic? | `stress-endurance.yml` backend stress, auth phase. |
-| Can `check-usage-limit` respond under load? | `stress-endurance.yml` backend stress, usage-edge phase. |
-| Can `create_session_and_update_usage` handle concurrent writes/locking? | `stress-endurance.yml` backend stress, session-rpc phase. |
-| Can the browser run an extended Private flow without UI/state/memory problems? | `stress-endurance.yml` browser endurance. |
+| Can real Supabase auth/users survive concurrent traffic? | `test:stress:backend`, auth phase. |
+| Can `check-usage-limit` respond under load? | `test:stress:backend`, usage-edge phase. |
+| Can `create_session_and_update_usage` handle concurrent writes/locking? | `test:stress:backend`, session-rpc phase. |
+| Can the browser run an extended Private flow without UI/state/memory problems? | `test:endurance:browser`. |
 | Are core workflows correct in normal CI? | `CI - Test Audit`. |
 | Are deployed boundaries healthy? | Production smoke/canary, live release matrix, ops-health status. |
 
@@ -254,7 +254,7 @@ The named browser/live/canary files and unit/component files that currently clos
 
 ### Where workflows fit
 
-`ci.yml` = Gate 1 baseline plus partial Gate 2/5 and Lighthouse advisory. `canary.yml` = deployed Gate 1/5 smoke and must prove primary active-trial plus secondary paid-continuation before GO. Database/migration workflows count only for the exact separately authorized migration and deployed verification. `rc-gates.yml` is the umbrella release gate. `observability-api-smoke.yml` is counted for launch-readiness only with a sanitized baseline. `private-model-smoke.yml` is an advisory dormant-v4 regression guard and never activates v4. Benchmarks and stress/endurance remain advisory unless explicitly promoted for the current risk. Test-account setup is utility, never proof by itself.
+`ci.yml` = Gate 1 baseline plus partial Gate 2/5 and Lighthouse advisory. `canary.yml` = deployed Gate 1/5 smoke and must prove primary active-trial plus secondary paid-continuation before GO. Database/migration workflows count only for the exact separately authorized migration and deployed verification. `rc-gates.yml` is the umbrella release gate. The explicitly selected `ingest-proof` in `ops-health.yml` is counted for launch-readiness only with a sanitized baseline. `private-model-smoke.yml` is an advisory dormant-v4 regression guard and never activates v4. Benchmarks and stress/endurance remain advisory unless explicitly promoted for the current risk. Test-account setup is utility, never proof by itself.
 
 ### Script inventory (buckets)
 
@@ -376,3 +376,5 @@ Real microphone permission/copy, visible mobile Stop confirmation, acoustically 
 
 Prefer real implementations, then governed E2E configuration, then the test registry, with local mocks last; use real stores with explicit reset where practical. Reproduce the responsible boundary and confirm the original counterexample with meaningful positive and negative controls. Use actual service payloads, observable readiness and document/attempt identity; a selector or sent event proves only its own boundary. Report trace source, observation window, loss and settlement. Registered development commands include pnpm quality, pnpm test:unit, pnpm test:full, pnpm test:infra, pnpm test:e2e and pnpm ci:local; inspect current package scripts and host interlocks before execution. A focused pass is not full quality/CI, and rc:gates includes live work. Mocked paths do not prove hosted RLS, providers, hardware or customer acceptance. Preserve exact source/config, commands, named assertions, failures, unavailable observations and limits; do not dump private speech, coaching or credentials.
 <!-- /clause-closeout:2026-10-28 -->
+
+Historical [Stress and Endurance workflow](./archive/workflows/stress-endurance.yml): disabled and retained for evidence; it no longer dispatches. Its [tracked endurance incident](https://github.com/relativityE/speaksharp/issues/1259#issuecomment-5832458625) remains open for evidence classification.

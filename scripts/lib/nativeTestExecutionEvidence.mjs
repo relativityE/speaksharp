@@ -757,7 +757,12 @@ export function nativeDenoPolicy(file) {
     write:'denied',run:'denied',prompt:'denied',warmupEnvironment:'denied',
     ...(billing?{profile:BILLING_DENO_PROFILE.id,config:BILLING_DENO_PROFILE.config,lock:BILLING_DENO_PROFILE.lock}:{})};
 }
-const ALL_COACHING_PROFILES=()=>[...coachingProfiles,...coachingEfficacyProfiles,...coachingBackoffProfiles,...coachingNeverBlocksProfiles,...coachingTimeoutFallbackProfiles,...coachingFocusOmissionGuardProfiles,...coachingOneRequestProofProfiles,...coachingRecheckProfiles,...coachingAdapterProfiles,...coachingEvidenceProfiles,...coachingClaudeProfiles,...coachingTurnkeyProfiles,...coachingFallbackProfiles,...coachingPretimerProfiles,...coachingAnswerPartsProfiles,...coachingPretimerAnswerPartsProfiles,...coachingAppInstanceProfiles];
+// The retired Stress and Endurance package alias is the only change to package.json. Add the exact current
+// manifest bytes to this one application profile; keep prior profile history and every dependency/permission pin.
+const coachingWorkflowArchiveProfiles=coachingAppInstanceProfiles.map(item=>({...item,files:{...item.files,
+    'package.json':'d1e64cac697f38cb207f8710e24051595a62e96a96afe9ecf3445d4e40844427',
+}}));
+const ALL_COACHING_PROFILES=()=>[...coachingProfiles,...coachingEfficacyProfiles,...coachingBackoffProfiles,...coachingNeverBlocksProfiles,...coachingTimeoutFallbackProfiles,...coachingFocusOmissionGuardProfiles,...coachingOneRequestProofProfiles,...coachingRecheckProfiles,...coachingAdapterProfiles,...coachingEvidenceProfiles,...coachingClaudeProfiles,...coachingTurnkeyProfiles,...coachingFallbackProfiles,...coachingPretimerProfiles,...coachingAnswerPartsProfiles,...coachingPretimerAnswerPartsProfiles,...coachingAppInstanceProfiles,...coachingWorkflowArchiveProfiles];
 /**
  * The trusted qualification registry for the coaching selection line: the pair these exact selection-file bytes were
  * approved for at qualification, or null. Release-evidence checkers bind their expected model to this (turn-key).

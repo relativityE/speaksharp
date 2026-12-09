@@ -8,7 +8,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
+    # Domain and U3 used to run on PRs to any branch; core CI and SCA still select main below.
     # GitHub's defaults (opened, synchronize, reopened) plus ready_for_review: marking a draft Ready starts the full
     # merge-candidate lane by itself (the scope job reads the live draft flag), with no empty commit or draft→Ready cycle.
     types: [opened, synchronize, reopened, ready_for_review]
@@ -27,11 +27,19 @@ on:
         type: boolean
         required: false
         default: true
+      pr:
+        description: 'Optional U3 evidence PR number; use only with reviewed_sha'
+        required: false
+        type: string
+      reviewed_sha:
+        description: 'Optional exact U3 reviewed head SHA; use only with pr'
+        required: false
+        type: string
 
 # A pull request's newer push cancels its older run. Each push to main gets its own group keyed on its commit, so a
 # later merge never cancels main's run (a release needs main's own run at that commit to pass).
 concurrency:
-  group: ci-${{ github.event.pull_request.number || (github.event_name == 'push' && github.sha) || github.ref }}
+  group: ci-${{ github.event.pull_request.number || (github.event_name == 'push' && github.sha) || (github.event_name == 'workflow_dispatch' && (inputs.pr != '' || inputs.reviewed_sha != '') && format('u3-{0}-{1}', inputs.pr, inputs.reviewed_sha)) || github.ref }}
   cancel-in-progress: true
 
 env:
@@ -44,6 +52,7 @@ jobs:
   # control path (CI, deps, build/test config, migrations) or unrecognised path selects the full lane,
   # as does any push, any force_full dispatch, any non-draft PR, and any unresolvable diff.
   scope:
+    if: ${{ (github.event_name != 'pull_request' || github.base_ref == 'main') && (github.event_name != 'workflow_dispatch' || (inputs.pr == '' && inputs.reviewed_sha == '')) }}
     name: scope
     permissions:
       actions: read
@@ -1021,7 +1030,7 @@ jobs:
       - name: Bind package inputs for Python execution evidence
         run: |
           echo "CT_REQUIRE_INTEGRATION=1" >> "$GITHUB_ENV"
-          echo "CLOUD_TEST_YML=$GITHUB_WORKSPACE/.github/workflows/cloud-test.yml" >> "$GITHUB_ENV"
+          echo "CLOUD_TEST_YML=$GITHUB_WORKSPACE/.github/workflows/diagnostics.yml" >> "$GITHUB_ENV"
           echo "CT_PROOF_FILE=$RUNNER_TEMP/software-quality-proof.json" >> "$GITHUB_ENV"
           echo "CT_EXISTING_PDFJS_DIR=$GITHUB_WORKSPACE/tools/cloud-test/runner/node_modules/pdfjs-dist" >> "$GITHUB_ENV"
 
@@ -1296,15 +1305,274 @@ jobs:
           retention-days: ${{ github.event_name == 'push' && 30 || 7 }}
           if-no-files-found: error
 
+  # Former standalone PR/push checks, with their own original evidence and boundaries.
+  sca-osv:
+    if: ${{ (github.event_name != 'pull_request' || github.base_ref == 'main') && (github.event_name != 'workflow_dispatch' || (inputs.pr == '' && inputs.reviewed_sha == '')) }}
+    name: sca-osv
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      VITE_SUPABASE_URL: ''
+      VITE_SUPABASE_ANON_KEY: ''
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install pinned osv-scanner (verified)
+        run: |
+          curl -fsSL -o /usr/local/bin/osv-scanner \
+            https://github.com/google/osv-scanner/releases/download/v1.9.2/osv-scanner_linux_amd64
+          echo "d6af4b67fa5de658598bd2d445efb99e90d1734b3146962418719c4350ecb74b  /usr/local/bin/osv-scanner" | sha256sum -c -
+          chmod +x /usr/local/bin/osv-scanner
+      - name: SCA Gate 4 (fails on distinct unignored critical)
+        run: node scripts/sca-osv-gate.mjs
+
+  domain-zero-reference:
+    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.pr == '' && inputs.reviewed_sha == '') }}
+    permissions:
+      contents: read
+    env:
+      VITE_SUPABASE_URL: ''
+      VITE_SUPABASE_ANON_KEY: ''
+    name: zero-reference scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v6
+      - name: Set up Node
+        uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - name: Scan tracked text and paths
+        run: node scripts/no-unaffiliated-domain-scan.mjs
+
+  domain-hosted-config:
+    permissions:
+      contents: read
+    # SECURITY (#1279): this job holds SUPABASE_ACCESS_TOKEN — the Supabase MANAGEMENT credential — so it
+    # must NEVER run in a pull_request context. On a same-repo PR, `actions/checkout` fetches the PR head and
+    # the step below executes PR-controlled JavaScript (scripts/check-hosted-allowed-origin.mjs); a
+    # contributor could rewrite that script to exfiltrate the token. Run the credentialed read-only proof
+    # ONLY from trusted contexts where the executed code is trusted-base code: a maintainer
+    # `workflow_dispatch`, or a `push` to the default branch (post-merge). The zero-reference `scan` job
+    # above stays on pull_request precisely because it carries NO secrets. The first run necessarily happens
+    # post-merge via the default-branch push; `workflow_dispatch` covers on-demand reruns thereafter.
+    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.pr == '' && inputs.reviewed_sha == '')) }}
+    name: hosted ALLOWED_ORIGIN read-only check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      VITE_SUPABASE_URL: ''
+      VITE_SUPABASE_ANON_KEY: ''
+      SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+      SUPABASE_PROJECT_ID: ${{ vars.SUPABASE_PROJECT_ID }}
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v6
+      - name: Set up Node
+        uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - name: Inspect hosted value without printing it
+        run: |
+          set -euo pipefail
+          if [ -z "$SUPABASE_ACCESS_TOKEN" ] || [ -z "$SUPABASE_PROJECT_ID" ]; then
+            echo "::error::Missing Supabase read credential or project identifier"
+            exit 2
+          fi
+          response="$(curl --fail-with-body --silent --show-error --connect-timeout 10 --max-time 30 --retry 2 --retry-all-errors \
+            -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" \
+            "https://api.supabase.com/v1/projects/${SUPABASE_PROJECT_ID}/secrets")"
+          printf '%s' "$response" | node scripts/check-hosted-allowed-origin.mjs
+
+  # Reuse CI's image/lock/prefetch-bound bundle producer in this same run.
+  # Both jobs check out the reviewed SHA; the consumer never borrows another run's artifact.
+  u3-deps-prep:
+    name: deps-prep (U3 reviewed head)
+    if: ${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && (inputs.pr != '' || inputs.reviewed_sha != '')) }}
+    permissions:
+      contents: read
+    env:
+      VITE_SUPABASE_URL: ''
+      VITE_SUPABASE_ANON_KEY: ''
+    # Pinned with ci.yml and rc-gates (#1839): pinned Playwright 1.57 has no Chromium build for ubuntu-26.04, and this
+    # deps-prep/consumer pair must share one image for its apt bundle. Remove with the Playwright upgrade (#1840).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Validate U3 PR number and reviewed SHA pair
+        shell: bash
+        env:
+          REVIEW_PR: ${{ inputs.pr || github.event.pull_request.number }}
+          REVIEWED_SHA: ${{ inputs.reviewed_sha || github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$REVIEW_PR" =~ ^[1-9][0-9]*$ && "$REVIEWED_SHA" =~ ^[0-9a-f]{40}$ ]] || {
+            echo "::error::U3 requires a PR number and a 40-character reviewed SHA"
+            exit 1
+          }
+      - name: Checkout reviewed commit
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.reviewed_sha || github.event.pull_request.head.sha }}
+
+      - name: Validate exact reviewed SHA
+        shell: bash
+        env:
+          REVIEWED_SHA: ${{ inputs.reviewed_sha || github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$REVIEWED_SHA" =~ ^[0-9a-f]{40}$ ]] || {
+            echo "reviewed_sha must be a lowercase 40-character commit SHA" >&2
+            exit 1
+          }
+          ACTUAL_SHA="$(git rev-parse HEAD)"
+          test "$ACTUAL_SHA" = "$REVIEWED_SHA" || {
+            echo "checked-out HEAD $ACTUAL_SHA does not match reviewed SHA $REVIEWED_SHA" >&2
+            exit 1
+          }
+
+      - name: Setup Environment
+        uses: ./.github/actions/setup-environment
+        with:
+          install-dependencies: 'false'
+          install-native-deps: 'false'
+          install-playwright: 'false'
+          apt-bundle: 'false'
+      - name: Capture runner image version
+        id: img
+        shell: bash
+        run: |
+          [ -n "${ImageVersion:-}" ] || { echo "::error::ImageVersion empty — cannot version the bundle cache"; exit 1; }
+          echo "version=${ImageOS:-unknown}-${ImageVersion}" >> "$GITHUB_OUTPUT"
+      - name: Cache prefetched apt bundle
+        id: apt-bundle-cache
+        uses: actions/cache@v4
+        with:
+          path: apt-bundle
+          key: apt-deps-${{ runner.os }}-${{ runner.arch }}-${{ steps.img.outputs.version }}-noble-${{ hashFiles('pnpm-lock.yaml') }}-${{ hashFiles('scripts/ci/apt-prefetch.sh') }}
+      - name: Prefetch apt dependency bundle (download-only, one retry)
+        if: steps.apt-bundle-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: bash scripts/ci/apt-prefetch.sh apt-bundle
+      - name: Upload apt dependency bundle
+        uses: actions/upload-artifact@v6
+        with:
+          name: u3-apt-deps-bundle
+          path: apt-bundle
+          if-no-files-found: error
+          retention-days: 1
+
+  cross-page-evidence:
+    needs: [u3-deps-prep]
+    permissions:
+      contents: read
+    # As in the standalone workflow, only the two explicit build/test steps get client-public values.
+    env:
+      VITE_SUPABASE_URL: ''
+      VITE_SUPABASE_ANON_KEY: ''
+    # Pinned with ci.yml and rc-gates (#1839): pinned Playwright 1.57 has no Chromium build for ubuntu-26.04, and this
+    # deps-prep/consumer pair must share one image for its apt bundle. Remove with the Playwright upgrade (#1840).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout reviewed commit
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.reviewed_sha || github.event.pull_request.head.sha }}
+
+      - name: Validate exact reviewed SHA
+        shell: bash
+        env:
+          REVIEWED_SHA: ${{ inputs.reviewed_sha || github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$REVIEWED_SHA" =~ ^[0-9a-f]{40}$ ]] || {
+            echo "reviewed_sha must be a lowercase 40-character commit SHA" >&2
+            exit 1
+          }
+          ACTUAL_SHA="$(git rev-parse HEAD)"
+          test "$ACTUAL_SHA" = "$REVIEWED_SHA" || {
+            echo "checked-out HEAD $ACTUAL_SHA does not match reviewed SHA $REVIEWED_SHA" >&2
+            exit 1
+          }
+
+      - name: Setup Environment
+        uses: ./.github/actions/setup-environment
+        with:
+          install-playwright: 'true'
+          apt-bundle: 'true'
+          apt-bundle-manifest: 'playwright'
+          apt-bundle-artifact: u3-apt-deps-bundle
+
+      - name: Build production app
+        env:
+          VITE_SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: pnpm ci:build
+
+      - name: Run U3 evidence matrix
+        env:
+          VITE_SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+          STT_ENGINE: mock
+        run: pnpm exec playwright test tests/e2e/progress-cross-page.e2e.spec.ts --project=full-suite --reporter=line
+
+      - name: Collect approved screenshots and sanitized manifest
+        if: always()
+        shell: bash
+        env:
+          REVIEWED_SHA: ${{ inputs.reviewed_sha || github.event.pull_request.head.sha }}
+          REVIEW_PR: ${{ inputs.pr || github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          mapfile -t SCREENSHOTS < <(find test-results/1047-u3-cross-page -maxdepth 1 -type f -name '*.png' | sort)
+          ((${#SCREENSHOTS[@]} > 0)) || {
+            echo "No approved U3 screenshots were produced" >&2
+            exit 1
+          }
+          cp "${SCREENSHOTS[@]}" evidence/
+          node -e '
+            const fs = require("node:fs");
+            const crypto = require("node:crypto");
+            const files = fs.readdirSync("evidence").filter((name) => name.endsWith(".png")).sort();
+            const manifest = {
+              schema: "speaksharp.review-evidence.v1",
+              pr: process.env.REVIEW_PR,
+              reviewedSha: process.env.REVIEWED_SHA,
+              files: files.map((name) => ({
+                name,
+                sha256: crypto.createHash("sha256").update(fs.readFileSync(`evidence/${name}`)).digest("hex"),
+              })),
+            };
+            fs.writeFileSync("evidence/manifest.json", JSON.stringify(manifest, null, 2) + "\n");
+          '
+
+      - name: Upload U3 review evidence
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: pr${{ inputs.pr || github.event.pull_request.number }}-${{ inputs.reviewed_sha || github.event.pull_request.head.sha }}-1047-u3-cross-page
+          path: evidence/
+          retention-days: 1
+          if-no-files-found: error
+
   # ---- Thin aggregate status --------------------------------------------------------------------
-  # NOT a required branch-protection check today (protection currently requires build, edge-tests,
-  # unit-shard-1..4, e2e-shard-1..4 and sca-osv). This is a thin aggregate status only: no checkout,
+  # Required aggregate status. No checkout unless the unchanged-tree evidence path needs its verifier.
   # no setup action, no dependency install, no cache restore. It evaluates the conclusions of
   # whichever lane was selected — including full-evidence, so evidence generation cannot fail after
   # the aggregate has already reported success.
   report:
     name: report
-    needs: [scope, draft-checks, quality, unit-coverage-merge, docs-evidence, edge-tests, build, health-check, e2e, full-evidence]
+    env:
+      VITE_SUPABASE_URL: ''
+      VITE_SUPABASE_ANON_KEY: ''
+    needs: [scope, draft-checks, quality, unit-coverage-merge, docs-evidence, edge-tests, build, health-check, e2e, full-evidence, sca-osv, domain-zero-reference, domain-hosted-config, u3-deps-prep, cross-page-evidence]
     if: always() && !cancelled()
     runs-on: ubuntu-latest
     steps:
@@ -1331,8 +1599,33 @@ jobs:
           HEALTH_RESULT: ${{ needs.health-check.result }}
           E2E_RESULT: ${{ needs.e2e.result }}
           EVIDENCE_RESULT: ${{ needs.full-evidence.result }}
+          CORE_CI_REQUIRED: ${{ (github.event_name != 'pull_request' || github.base_ref == 'main') && (github.event_name != 'workflow_dispatch' || (inputs.pr == '' && inputs.reviewed_sha == '')) }}
+          DOMAIN_SCAN_REQUIRED: ${{ github.event_name != 'workflow_dispatch' || (inputs.pr == '' && inputs.reviewed_sha == '') }}
+          SCA_RESULT: ${{ needs.sca-osv.result }}
+          DOMAIN_SCAN_RESULT: ${{ needs.domain-zero-reference.result }}
+          DOMAIN_HOSTED_REQUIRED: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.pr == '' && inputs.reviewed_sha == '')) }}
+          DOMAIN_HOSTED_RESULT: ${{ needs.domain-hosted-config.result }}
+          U3_REQUIRED: ${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && (inputs.pr != '' || inputs.reviewed_sha != '')) }}
+          U3_PREP_RESULT: ${{ needs.u3-deps-prep.result }}
+          U3_RESULT: ${{ needs.cross-page-evidence.result }}
         run: |
           set -euo pipefail
+          if [[ ($CORE_CI_REQUIRED == true && "$SCA_RESULT" != success) || ($DOMAIN_SCAN_REQUIRED == true && "$DOMAIN_SCAN_RESULT" != success) ]]; then
+            echo "::error::Consolidated standalone gates failed (SCA=$SCA_RESULT domain=$DOMAIN_SCAN_RESULT)"
+            exit 1
+          fi
+          if [[ "$DOMAIN_HOSTED_REQUIRED" == true && "$DOMAIN_HOSTED_RESULT" != success ]]; then
+            echo "::error::Required hosted origin readback did not pass"
+            exit 1
+          fi
+          if [[ "$U3_REQUIRED" == true && ("$U3_PREP_RESULT" != success || "$U3_RESULT" != success) ]]; then
+            echo "::error::Required exact-head U3 evidence did not pass"
+            exit 1
+          fi
+          if [[ "$CORE_CI_REQUIRED" != true ]]; then
+            echo "Supplemental evidence completed without claiming the main PR build lane."
+            exit 0
+          fi
           if [[ "$SCOPE_RESULT" != "success" ]]; then
             echo "::error::change classification failed (scope=$SCOPE_RESULT); refusing to accept."
             exit 1
@@ -1453,8 +1746,9 @@ jobs:
     name: merge-qualification
     needs: [scope, build, quality, edge-tests, unit-shard, unit-coverage-merge, e2e, health-check, full-evidence, review-qualification]
     # always(), NOT always() && !cancelled(): a cancelled upstream job must be REPORTED as unqualified
-    # rather than skipping the gate that would have caught it.
-    if: always()
+    # rather than skipping the gate that would have caught it. U3-only dispatches and non-main PRs
+    # never select the core scope; selected-core failures still report unqualified; it has no merge authorization context.
+    if: ${{ always() && (github.event_name != 'pull_request' || github.base_ref == 'main') && (github.event_name != 'workflow_dispatch' || (inputs.pr == '' && inputs.reviewed_sha == '')) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6

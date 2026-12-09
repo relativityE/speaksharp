@@ -304,7 +304,7 @@ def external_inputs():
     rwt = os.path.join(repo, "tests", "fixtures", "rwt")
     pdfjs = os.environ.get("CT_EXISTING_PDFJS_DIR")
     inputs = [external_input("cloud-test-yml", "CLOUD_TEST_YML", os.path.join(ROOT, "tests", "fixtures", "cloud-test.yml")),
-              external_input("github-workflow-cloud-test", None, os.path.join(repo, ".github", "workflows", "cloud-test.yml")),
+              external_input("github-workflow-cloud-test", None, os.path.join(repo, ".github", "workflows", "diagnostics.yml")),
               external_input("rc-gates-yml", "RC_GATES_YML", os.path.join(repo, ".github", "workflows", "rc-gates.yml")),
               external_input("checkout-lock", None, os.path.join(repo, "pnpm-lock.yaml"))]
     inputs += [external_input("speech-" + n, None, os.path.join(rwt, n)) for n in

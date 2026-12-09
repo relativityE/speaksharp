@@ -6,7 +6,7 @@ import { runAudit, parseExclusionManifest } from '../../scripts/tester-evidence-
 
 const read = (rel: string) => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8');
 const script = read('../../scripts/tester-evidence-audit.mjs');
-const workflow = read('../../.github/workflows/tester-evidence-audit.yml');
+const workflow = read('../../product_release/archive/workflows/tester-evidence-audit.yml');
 
 const FULL_MANIFEST = {
   owner_admin: ['owner@x.io'], synthetic: ['synthetic@x.io'], checkout: ['co@x.io'], canary: ['canary@x.io'], qa: ['qa@x.io'],

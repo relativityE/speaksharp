@@ -15,12 +15,15 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import yaml from 'js-yaml';
 
-const workflowPath = (file) => join(process.cwd(), '.github', 'workflows', file);
+const workflowPath = (file) => file === 'stress-endurance.yml'
+    ? join(process.cwd(), 'product_release', 'archive', 'workflows', file)
+    : join(process.cwd(), '.github', 'workflows', file);
 
-function findStep(file, namePrefix) {
+function findStep(file, namePrefix, jobId) {
     const wf = yaml.load(readFileSync(workflowPath(file), 'utf8'));
     const hits = [];
-    for (const job of Object.values(wf.jobs ?? {})) {
+    for (const [id, job] of Object.entries(wf.jobs ?? {})) {
+        if (jobId && id !== jobId) continue;
         for (const st of job.steps ?? []) {
             if ((st.name ?? '').startsWith(namePrefix)) hits.push({ job, st });
         }
@@ -78,18 +81,18 @@ const PSQL_FAILS = {
 };
 
 describe.each([
-    ['progress-mode-separation-matrix.yml', 'Install psql client and record version'],
-    ['security-definer-acl-matrix.yml', 'Record server version'],
-    ['trial-commercial-db-matrix.yml', 'Install psql client and record version'],
-    ['webhook-snapshot-db-matrix.yml', 'Install psql client and record server version'],
-])('#1315 %s — %s', (file, name) => {
+    ['db-contract-matrix.yml', 'Install psql client and record version', 'progress_mode'],
+    ['db-contract-matrix.yml', 'Record server version', 'security_acl'],
+    ['db-contract-matrix.yml', 'Install psql client and record version', 'commercial_trial'],
+    ['db-contract-matrix.yml', 'Install psql client and record server version', 'webhook_snapshot'],
+])('#1315 %s — %s', (file, name, jobId) => {
     it('fails the step when psql cannot reach the server', () => {
-        const r = runStep(findStep(file, name), { stubs: PSQL_FAILS });
+        const r = runStep(findStep(file, name, jobId), { stubs: PSQL_FAILS });
         expect(r.status).not.toBe(0);
     });
 
     it('still records the version when psql succeeds', () => {
-        const r = runStep(findStep(file, name), {
+        const r = runStep(findStep(file, name, jobId), {
             stubs: { ...PSQL_FAILS, psql: 'echo "PostgreSQL 17.4"' },
         });
         expect(r.status).toBe(0);
@@ -97,17 +100,18 @@ describe.each([
     });
 });
 
+// Historical stress/endurance body is retained so its negative control remains reproducible.
 // ── 6–7: the endurance duration must come from tests/constants.ts, never be re-parsed from its text ───
 // The masked exit itself was harmless (an empty value falls back to the constant's own default), but the
 // same extraction silently produced a WRONG duration whenever the default was not a bare literal.
 const RECORD_DURATION = 'printf "%s" "${SOAK_MEMORY_DURATION_MS-<unset>}" > "$HOME/duration"; exit 0';
 
 describe.each([
-    ['service-level-evidence.yml'],
+    ['specialized-release-proofs.yml', 'service-level-evidence'],
     ['stress-endurance.yml'],
-])('#1315 %s — Run browser endurance check', (file) => {
+])('#1315 %s — Run browser endurance check', (file, jobId) => {
     it('does not derive the duration from the source line', () => {
-        const r = runStep(findStep(file, 'Run browser endurance check'), {
+        const r = runStep(findStep(file, 'Run browser endurance check', jobId), {
             stubs: { pnpm: RECORD_DURATION },
             files: {
                 'tests/constants.ts':

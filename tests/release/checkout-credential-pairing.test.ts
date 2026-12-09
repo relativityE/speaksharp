@@ -24,7 +24,7 @@ import { resolveCheckoutCredentials } from '../helpers/checkoutCredentials';
 describe('#1492 — checkout credentials are one atomic pair', () => {
     const SPEC = 'tests/live/stripe-checkout-readiness.live.spec.ts';
     const spec = readFileSync(SPEC, 'utf8');
-    const WORKFLOWS = ['.github/workflows/rc-gates.yml', '.github/workflows/billing-freeze-check.yml'];
+    const WORKFLOWS = ['.github/workflows/rc-gates.yml', '.github/workflows/diagnostics.yml', '.github/workflows/specialized-release-proofs.yml'];
 
     it('CASUALTY: a missing email fails closed and names what is absent', () => {
         const result = resolveCheckoutCredentials({ CHECKOUT_TEST_PASSWORD: 'pw' });
@@ -170,7 +170,7 @@ describe('#1492 — checkout credentials are one atomic pair', () => {
     it('the discovery is not vacuous — every known checkout entry point is found', () => {
         const ids = launchers.map((l) => `${l.file} :: ${l.name}`);
         for (const expected of [
-            'live-release-matrix.yml :: Run Stripe Checkout Readiness Proof',
+            'specialized-release-proofs.yml :: Run Stripe Checkout Readiness Proof',
             'rc-gates.yml :: Run DAST Live Gate — PAID Stripe readiness (paid-launch scope only)',
             'rc-gates.yml :: Run DAST Live Gate (DIAGNOSTIC single spec — NOT a Gate 3 pass)',
         ]) {
@@ -195,7 +195,7 @@ describe('#1492 — checkout credentials are one atomic pair', () => {
     it('CASUALTY: the dedicated checkout job offers no Free, Pro or legacy identity to substitute', () => {
         // The diagnostic step legitimately carries FREE/PRO for the OTHER specs it can select; the
         // spec refuses them itself. The matrix job exists only for checkout, so it carries nothing else.
-        const job = launchers.find((l) => l.file === 'live-release-matrix.yml');
+        const job = launchers.find((l) => l.name === 'Run Stripe Checkout Readiness Proof');
         expect(job?.text ?? '').not.toMatch(/(FREE|PRO)_TEST_(EMAIL|PASSWORD)|E2E_(FREE|PRO)_(EMAIL|PASSWORD)/);
     });
 

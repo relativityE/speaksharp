@@ -323,7 +323,7 @@ test('runtime stages only replay members and checks withheld ledger/catalog abse
   assert.ok(driver.includes("'historical final ledger differs from replay profile'"));
   assert.ok(driver.includes("'withheld retirement catalog must remain absent'"));
   assert.ok(driver.includes('repositoryMigrations:plan.repositoryMigrations,withheld:plan.withheld'));
-  const workflow=read('.github/workflows/account-closure-full-chain-proof.yml');
+  const workflow=read('.github/workflows/db-contract-matrix.yml');
   assert.ok(workflow.includes('node tests/db/account-coaching-local-fence.realpg.mjs'));
   assert.ok(workflow.includes('artifacts/account-coaching-local-fence/receipts.json'));
   assert.ok(workflow.includes('[ "$actual_head" = "$PROOF_HEAD_SHA" ]'));
@@ -620,7 +620,7 @@ test('U1 is excluded from initial staging and all four final proof layers remain
 });
 
 test('existing workflow collects Node tests and explicitly selects the exact129 and ledger-10 to ledger-13 profiles on replay AND cleanup', () => {
-  const workflow = read('.github/workflows/account-closure-full-chain-proof.yml');
+  const workflow = read('.github/workflows/db-contract-matrix.yml');
   const collection = workflow.indexOf('run: node --test tests/db/account-closure-full-chain-main-u1-plan.test.mjs');
   assert.ok(collection > workflow.indexOf('actions/setup-node@v6'));
   assert.ok(collection < workflow.indexOf('- name: Install pinned Supabase CLI (bounded, verified)'));
@@ -667,7 +667,7 @@ const accountProofs=[
 ];
 for(const [file,sha] of accountProofs) test('pins exact reviewed account oracle or bounded fixture successor: '+file,()=>{
   assert.equal(hash(readFileSync(join(root,'tests/db',file))),sha);
-  assert.ok(read('.github/workflows/account-closure-full-chain-proof.yml').includes("'tests/db/"+file+"'"));
+  assert.ok(read('.github/workflows/db-contract-matrix.yml').includes("'tests/db/"+file+"'"));
 });
 test('complete126 reuses existing substantive account proofs and verifies disabled rollout/residue',()=>{
   const driver=read('tests/db/account-closure-full-chain.mjs');
@@ -757,7 +757,7 @@ test('missing-Start is pinned and excluded from every historical replay, includi
   }
 });
 test('missing-Start native proof runs on the exact head and retains its separate receipts',()=>{
-  const workflow=read('.github/workflows/account-closure-full-chain-proof.yml');
+  const workflow=read('.github/workflows/db-contract-matrix.yml');
   for(const file of ['recording-start-abandonment-realpg.test.mjs','recording-start-abandonment.integration.test.ts'])
     assert.ok(workflow.includes("- 'tests/db/"+file+"'"));
   assert.ok(workflow.indexOf('node tests/db/recording-start-abandonment-realpg.test.mjs')>workflow.indexOf('[ "$actual_head" = "$PROOF_HEAD_SHA" ]'));
@@ -799,7 +799,7 @@ test('main-completion-qualification-137 replays the settlement rehearsal, keeps 
   assert.ok(step.indexOf("cli(['migration','up','--local','--include-all'])") > 0);
   assert.ok(step.indexOf("readFileSync('tests/db/account-completion-qualification-full-chain-invariants.sql','utf8')") > step.indexOf("'qualification installed ledger differs'"));
   assert.ok(source.indexOf('if(qualificationT2) {') > source.indexOf('if(settlementT2) {'), 'qualification applies after 129');
-  const workflow = read('.github/workflows/account-closure-full-chain-proof.yml');
+  const workflow = read('.github/workflows/db-contract-matrix.yml');
   assert.ok(workflow.includes('node --test tests/db/account-completion-qualification-realpg.test.mjs'));
   assert.ok(workflow.indexOf('node --test tests/db/account-completion-qualification-realpg.test.mjs') > workflow.indexOf('[ "$actual_head" = "$PROOF_HEAD_SHA" ]'));
   for (const file of ['tests/db/account-completion-qualification-full-chain-invariants.sql', 'tests/db/account-completion-qualification-realpg.test.mjs'])

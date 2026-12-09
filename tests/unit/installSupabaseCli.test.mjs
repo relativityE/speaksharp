@@ -1,5 +1,5 @@
 // Deterministic controls for scripts/ci/install-supabase-cli.mjs, the bounded installer that replaces the unbounded
-// `supabase/setup-cli@v2` step in .github/workflows/account-closure-full-chain-proof.yml. No real network: a local HTTP
+// `supabase/setup-cli@v2` step in .github/workflows/db-contract-matrix.yml. No real network: a local HTTP
 // server serves a fake CLI archive and can stall (headers and part of the body, then silence), fail with 5xx/404, or
 // serve the wrong bytes. The workflow policy test proves the current unbounded setup path fails the bound, and that the
 // proof steps cannot run unless the bounded installer succeeded.
@@ -137,14 +137,14 @@ test('the production pin and limits: exact version, digest and URL; the worst ca
     assert.equal(SUPABASE_CLI.sha256, '285877ef9de845d76487772e0d36019a095ee28b527b9abbd6739eeba4d3dbf9');
     assert.equal(SUPABASE_CLI.url, 'https://github.com/supabase/cli/releases/download/v2.101.0/supabase_linux_amd64.tar.gz');
     const worstMs = DEFAULT_LIMITS.attempts * DEFAULT_LIMITS.attemptTimeoutMs + DEFAULT_LIMITS.backoffMs * (DEFAULT_LIMITS.attempts * (DEFAULT_LIMITS.attempts - 1)) / 2;
-    const workflow = readFileSync('.github/workflows/account-closure-full-chain-proof.yml', 'utf8');
+    const workflow = readFileSync('.github/workflows/db-contract-matrix.yml', 'utf8');
     const step = /- name: Install pinned Supabase CLI \(bounded, verified\)\n\s+timeout-minutes: (\d+)\n\s+run: node scripts\/ci\/install-supabase-cli\.mjs/.exec(workflow);
     assert.ok(step, 'the workflow installs the CLI through the bounded installer, with a step timeout');
     assert.ok(worstMs + 60_000 <= Number(step[1]) * 60_000, 'retries finish (or fail explicitly) before the step timeout');
 });
 
 test('policy: no unbounded CLI setup remains, and no proof step can run unless the bounded install succeeded', () => {
-    const workflow = readFileSync('.github/workflows/account-closure-full-chain-proof.yml', 'utf8');
+    const workflow = readFileSync('.github/workflows/db-contract-matrix.yml', 'utf8');
     // The previous path (`uses: supabase/setup-cli@v2`, no deadline) is what stalled for 29m51s; it must not return.
     assert.doesNotMatch(workflow, /supabase\/setup-cli/);
     const steps = workflow.split('\n      - ').slice(1);

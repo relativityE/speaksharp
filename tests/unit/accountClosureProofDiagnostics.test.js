@@ -35,7 +35,7 @@ describe('explicit original/provider-fixed disposable image comparison', () => {
     expect(() => proofImageEvidence('17.6.1.155', container, metadata)).toThrow();
   });
   it('uses the explicit immutable target while retaining the failed comparison provenance and every denial', () => {
-    const workflow = readFileSync('.github/workflows/account-closure-full-chain-proof.yml', 'utf8');
+    const workflow = readFileSync('.github/workflows/db-contract-matrix.yml', 'utf8');
     expect(workflow).toContain("PROOF_POSTGRES_VERSION: '17.6.1.155'");
     expect(workflow).toContain('run38972853890');
     expect(workflow).not.toContain('continue-on-error');

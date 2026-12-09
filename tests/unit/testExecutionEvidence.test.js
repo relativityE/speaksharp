@@ -733,7 +733,7 @@ function serviceWorkflowFixture({childFailure=false}={}) {
   const {dir,write,git,commit}=fixture;
   const scratch=fs.mkdtempSync(path.join(os.tmpdir(),'ci-quality-download-'));
   const ci=fs.readFileSync(path.join(root,'.github/workflows/ci.yml'),'utf8');
-  const caller=fs.readFileSync(path.join(root,'.github/workflows/service-level-evidence.yml'),'utf8');
+  const caller=fs.readFileSync(path.join(root,'.github/workflows/specialized-release-proofs.yml'),'utf8');
   write('package.json',fs.readFileSync(path.join(root,'package.json')));
   write('scripts/pnpm-only.mjs',fs.readFileSync(path.join(root,'scripts/pnpm-only.mjs')));
   write('scripts/write-service-level-evidence.mjs',childFailure?"throw new Error('controlled-service-child-failure');\n"
@@ -876,7 +876,7 @@ function fixtureWriterProject(weakened=false,preparationFailure=false) {
   const scratch=fs.mkdtempSync(path.join(os.tmpdir(),'fixture-writer-environment-'));
   const diagnosticFile=path.join(scratch,'failed-phase.json');
   for(const file of ['package.json','scripts/pnpm-only.mjs','scripts/run-metrics.sh','scripts/write-service-level-evidence.mjs',
-    '.github/workflows/ci.yml','.github/workflows/service-level-evidence.yml',fixtureConsumer.testFile]) {
+    '.github/workflows/ci.yml','.github/workflows/specialized-release-proofs.yml',fixtureConsumer.testFile]) {
     f.write(file,fs.readFileSync(path.join(root,file)));
   }
   if(weakened) f.write(fixtureConsumer.testFile,`import {test,expect} from 'vitest';\ntest(${JSON.stringify(fixtureConsumer.assertion)},()=>expect(2+3).toBe(5));\n`);

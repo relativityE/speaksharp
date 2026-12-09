@@ -405,6 +405,12 @@ test('frozen source refuses global, aliased and imported setters even while all 
   try {
     const admitted=validateSyntheticSource(f.dir,entry);
     assert.equal(admitted.files[entry],hash(fs.readFileSync(path.join(root,entry))));
+    const manifest=fs.readFileSync(path.join(f.dir,'package.json'));
+    assert.equal(admitted.files['package.json'],hash(manifest));
+    f.write('package.json',Buffer.concat([manifest,Buffer.from(' ')]));
+    assert.throws(()=>validateSyntheticSource(f.dir,entry),/Synthetic-key test\/import profile is not admitted/);
+    f.write('package.json',manifest);
+
     for(const [file,suffix] of [
       [entry,"\nglobalThis.Deno.env.set('GEMINI_API_KEY','unapproved-value');\n"],
       [entry,"\nconst setter=Deno.env.set;setter('GEMINI_API_KEY','unapproved-value');\n"],
@@ -639,7 +645,7 @@ test('ordinary full CI runs both Node evidence suites before writing the quality
 
 test('service caller provisions Deno before any live setup and the paired quality writer',()=>{
   const require=createRequire(path.join(root,'package.json')),yaml=require('yaml');
-  const workflow=yaml.parse(fs.readFileSync(path.join(root,'.github/workflows/service-level-evidence.yml'),'utf8'));
+  const workflow=yaml.parse(fs.readFileSync(path.join(root,'.github/workflows/specialized-release-proofs.yml'),'utf8'));
   const steps=workflow.jobs['service-level-evidence'].steps;
   const deno=steps.findIndex(step=>step.uses==='denoland/setup-deno@v2');
   assert.equal(steps.filter(step=>step.uses==='denoland/setup-deno@v2').length,1);

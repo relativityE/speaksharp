@@ -1,0 +1,1722 @@
+name: PostgreSQL disposable contract matrices
+
+# One credential-free runner lane per retained disposable suite. Legacy contracts stay byte-identical.
+on:
+  pull_request:
+    paths:
+      - 'backend/supabase/migrations/20260729130000_analytics_summary_evidence_validity.sql'
+      - 'tests/db/analytics-summary-bootstrap.sql'
+      - 'tests/db/analytics-summary-security-matrix.sql'
+      - 'backend/supabase/migrations/20260819120000_complete_session_v2_atomic_retention_1314.sql'
+      - 'backend/supabase/migrations/20260816223606_metrics_only_additive_1306.sql'
+      - 'tests/db/atomic-completion-concurrency-realpg.sql'
+      - 'scripts/run-atomic-completion-concurrency.sh'
+      - 'scripts/run-migration-partial-apply-proof.sh'
+      - 'scripts/test-retention-failure-realpg.sh'
+      - 'backend/supabase/migrations/20260812030000_progress_cohort_mode_separation_1265.sql'
+      - 'tests/db/progress-mode-*.sql'
+      - 'tests/db/progress-mode-separation.integration.test.ts'
+      - 'frontend/src/services/SpeechRuntimeController.ts'
+      - 'frontend/src/services/__tests__/SpeechRuntimeController.progressRetryGate.test.ts'
+      - 'frontend/src/services/progress/loadSessionProgress.ts'
+      - 'frontend/src/services/progress/__tests__/loadSessionProgress.test.ts'
+      - 'backend/supabase/migrations/20260811143000_harden_exposed_security_definer_acl.sql'
+      - 'backend/supabase/rollbacks/20260811143000_harden_exposed_security_definer_acl.rollback.sql'
+      - 'tests/db/security-definer-acl-bootstrap.sql'
+      - 'tests/db/security-definer-acl-fresh-chain-matrix.sql'
+      - 'tests/db/security-definer-acl-fresh-chain-rollback-matrix.sql'
+      - 'tests/db/security-definer-acl-matrix.sql'
+      - 'tests/db/security-definer-acl-rollback-matrix.sql'
+      - 'tests/config/security-definer-acl-contract.test.ts'
+      - 'backend/supabase/migrations/2026081204*_1282.sql'
+      - 'tests/db/trial-*'
+      - 'backend/supabase/migrations/20260812002000_webhook_lifecycle_completeness_1282.sql'
+      - 'backend/supabase/migrations/20260812039500_webhook_duplicate_snapshot_convergence_1282.sql'
+      - 'backend/supabase/migrations/20260812041500_flawless_launch_runtime_convergence_1290.sql'
+      - 'tests/db/webhook-lifecycle-bootstrap.sql'
+      - 'tests/db/webhook-lifecycle.integration.test.ts'
+      - 'tests/db/webhook-snapshot-preflight.sql'
+      - 'tests/db/webhook-snapshot-matrix.sql'
+      - 'tests/db/runtime-cap-matrix.sql'
+      - 'tests/db/runtime-cap.integration.test.ts'
+      - 'backend/supabase/migrations/**'
+      - 'tests/db/account-closure-full-chain*'
+      - 'tests/db/retention-edited-take-full-chain.mjs'
+      - 'tests/db/retention-edited-take-full-chain.test.mjs'
+      - 'tests/db/t2-native-catalog-proof.mjs'
+      - 'tests/db/t2-native-catalog-proof.test.mjs'
+      - 'tests/db/t2-native-catalog-expanded.test.mjs'
+      - 'scripts/lib/t2MigrationPostflight.mjs'
+      - 'scripts/lib/saveJournalCleanupMigrationPostflight.mjs'
+      - 'scripts/lib/completionSettlementMigrationPostflight.mjs'
+      - 'scripts/lib/retirementCatalogPins.mjs'
+      - 'scripts/lib/abandonmentCatalogPins.mjs'
+      - 'scripts/lib/feedbackFenceCatalogPins.mjs'
+      - 'scripts/lib/paymentWallPrivacyT2CatalogPins.mjs'
+      - 'scripts/lib/retirementMigrationPostflight.mjs'
+      - 'scripts/retirement-migration-postflight.mjs'
+      - 'scripts/t2-migration-postflight.mjs'
+      - 'scripts/lib/exactMigrationGate.mjs'
+      - 'tests/db/recording-start-abandonment-realpg.test.mjs'
+      - 'tests/db/recording-start-abandonment.integration.test.ts'
+      - 'tests/db/rwt-feedback-fence-realpg.test.mjs'
+      - 'tests/db/feedback-fence-postflight-realpg.test.mjs'
+      - 'scripts/lib/feedbackFenceMigrationPostflight.mjs'
+      - 'scripts/feedback-fence-migration-postflight.mjs'
+      - 'tests/db/account-closure-concurrency-realpg.mjs'
+      - 'tests/db/account-closure-attestation-realpg.mjs'
+      - 'tests/db/account-closure-pending-realpg.mjs'
+      - 'tests/db/account-closure-schema-realpg.mjs'
+      - 'tests/db/account-coaching-admission-realpg.mjs'
+      - 'tests/db/account-completion-realpg.test.mjs'
+      - 'tests/db/account-recording-admission-realpg.mjs'
+      - 'tests/db/deleted-account-save-journal-cleanup-realpg.test.mjs'
+      - 'tests/db/save-journal-restart-runner.mjs'
+      - 'tests/live/helpers/runOwnedCleanup.ts'
+      - 'tests/live/helpers/rwtInterruptedRunRecovery.ts'
+      - 'tests/db/account-closure-tokens.integration.test.ts'
+      - 'tests/db/account-closure-enforcement-full-chain.sql'
+      - 'tests/db/account-closure-denial-control.sql'
+      - 'tests/db/checkout-rejection-recovery.sql'
+      - 'tests/db/checkoutRejectionRecovery.integration.test.ts'
+      - 'tests/db/analytics-observed-rate-full-chain.sql'
+      - 'tests/db/analytics-observed-rate-full-chain.integration.test.ts'
+      - 'tests/db/account-closure-pending-invariants.sql'
+      - 'tests/db/account-recording-admission-invariants.sql'
+      - 'tests/db/account-coaching-admission-invariants.sql'
+      - 'tests/db/account-completion-full-chain-invariants.sql'
+      - 'tests/db/account-completion-billing-full-chain-invariants.sql'
+      - 'tests/db/account-completion-qualification-full-chain-invariants.sql'
+      - 'tests/db/account-completion-qualification-realpg.test.mjs'
+      - 'tests/db/claude-spend-realpg.test.mjs'
+      - 'tests/db/coaching-fallback-realpg.test.mjs'
+      - 'scripts/lib/takeCrossesExpiryMigrationPostflight.mjs'
+      - 'scripts/take-crosses-expiry-migration-postflight.mjs'
+      - 'tests/db/coaching-persist-product-access-1900-realpg.test.mjs'
+      - 'scripts/lib/atCapLeaseMigrationPostflight.mjs'
+      - 'scripts/at-cap-lease-migration-postflight.mjs'
+      - 'scripts/lib/atCapFirstCompletionMigrationPostflight.mjs'
+      - 'scripts/at-cap-first-completion-migration-postflight.mjs'
+      - 'tests/db/account-coaching-fence.realpg.mjs'
+      - 'tests/db/account-coaching-local-fence.realpg.mjs'
+      - 'tests/db/account-coaching-expiry-proposal.integration.test.ts'
+      - 'tests/db/account-coaching-fence.integration.test.ts'
+      - 'tests/db/account-completion-fixture.mjs'
+      - 'tests/db/account-closure-pending-fixture.mjs'
+      - 'backend/supabase/functions/get-ai-suggestions/contract.json'
+      - 'backend/supabase/functions/_shared/accountClosureCompletionStatus.ts'
+      - 'backend/supabase/functions/_shared/accountClosureCompletionAdapter.ts'
+      - 'scripts/lib/accountClosure*'
+      - 'scripts/lib/checkoutRejectionGate.mjs'
+      - 'scripts/checkout-rejection-gate.mjs'
+      - 'scripts/account-closure-*-gate.mjs'
+      - 'scripts/run-db-push-partial-apply-proof.sh'
+      - 'scripts/postflight-gate-1314.sh'
+      - 'scripts/mutation-test-postflight-gate.sh'
+      - 'frontend/src/services/issueReportService.ts'
+      - 'backend/supabase/migrations/*user_issue_reports*.sql'
+      - 'backend/supabase/migrations/20260721130000_report_session_ownership_guard.sql'
+      - 'backend/supabase/migrations/20260903140000_feedback_kind_severity_contract.sql'
+      - 'backend/supabase/migrations/20260904150000_share_feedback_redesign.sql'
+      - 'scripts/feedback-postgrest-bootstrap.sh'
+      - 'tests/http/**'
+      - 'backend/supabase/migrations/20260730000000_practice_streak.sql'
+      - 'tests/db/practice-streak-bootstrap.sql'
+      - 'tests/db/practice-streak-matrix.sql'
+      - 'backend/supabase/migrations/20260731120000_session_progress_evaluations.sql'
+      - 'backend/supabase/migrations/20260731130000_progress_recommendations.sql'
+      - 'tests/db/progress-evaluations-bootstrap.sql'
+      - 'tests/db/progress-evaluations-matrix.sql'
+      - 'scripts/run-postgrest-contract-proof.sh'
+      - 'tests/db/**'
+      - 'scripts/lib/**'
+      - 'tests/unit/retentionCurrentContractMatrix.test.js'
+      - 'tests/fixtures/**'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - 'backend/supabase/migrations/20261013120000_retention_expiry_without_superuser_1258.sql'
+      - 'backend/supabase/migrations/20261013140000_retention_expiry_typed_empty_array_1258.sql'
+      - 'tests/db/run-retention-expiry-lint-proof.sh'
+      - 'tests/db/retention-expiry-no-superuser-1258.integration.test.ts'
+      - 'backend/supabase/migrations/20250811062708_initial_schema.sql'
+      - 'backend/supabase/migrations/20250812032300_update_usage_tracking.sql'
+      - 'backend/supabase/migrations/20250819072116_add_accuracy_to_sessions.sql'
+      - 'backend/supabase/migrations/20250825065500_fix_rls_performance_issue.sql'
+      - 'tests/db/session-policy-replay-realpg.mjs'
+      - 'backend/supabase/migrations/20260829120000_retire_complete_session_v1_1306.sql'
+      - 'tests/db/transcript-retention-converge-bootstrap.sql'
+      - 'backend/supabase/migrations/20260801000000_sessions_transcript_state.sql'
+      - 'backend/supabase/migrations/20260803000000_transcript_retention_newest_two.sql'
+      - 'backend/supabase/migrations/20260804000000_transcript_retention_converge_on_save.sql'
+      - 'tests/db/stage-b-retire-complete-session-v1.integration.test.ts'
+      - 'tests/db/session-v2-acl-replay-realpg.mjs'
+      - 'backend/supabase/migrations/20260805000000_transcript_retention_preflight.sql'
+      - 'backend/supabase/migrations/20260908120000_transcript_retention_newest_one.sql'
+      - '.github/workflows/db-contract-matrix.yml'
+      - 'scripts/db-contract-matrix-scope.mjs'
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: Exact disposable contract suite to run
+        type: choice
+        required: true
+        options:
+          - analytics
+          - contention
+          - progress_mode
+          - security_acl
+          - commercial_trial
+          - webhook_snapshot
+          - partial_apply
+          - feedback_postgrest
+          - practice_streak
+          - progress
+          - postgrest
+          - retention_current
+          - retention_lint
+          - retention_identity
+
+permissions:
+  contents: read
+
+# PR revisions supersede the prior PR run; manual suite runs cannot cancel another suite.
+concurrency:
+  group: db-contract-matrix-${{ github.event.pull_request.number || format('{0}-{1}', github.ref, inputs.suite) }}
+  cancel-in-progress: true
+
+jobs:
+  scope:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      analytics: ${{ steps.lanes.outputs.analytics }}
+      contention: ${{ steps.lanes.outputs.contention }}
+      progress_mode: ${{ steps.lanes.outputs.progress_mode }}
+      security_acl: ${{ steps.lanes.outputs.security_acl }}
+      commercial_trial: ${{ steps.lanes.outputs.commercial_trial }}
+      webhook_snapshot: ${{ steps.lanes.outputs.webhook_snapshot }}
+      account_closure: ${{ steps.lanes.outputs.account_closure }}
+      partial_apply: ${{ steps.lanes.outputs.partial_apply }}
+      feedback_postgrest: ${{ steps.lanes.outputs.feedback_postgrest }}
+      practice_streak: ${{ steps.lanes.outputs.practice_streak }}
+      progress: ${{ steps.lanes.outputs.progress }}
+      postgrest: ${{ steps.lanes.outputs.postgrest }}
+      retention_current: ${{ steps.lanes.outputs.retention_current }}
+      retention_lint: ${{ steps.lanes.outputs.retention_lint }}
+      session_policy: ${{ steps.lanes.outputs.session_policy }}
+      session_acl: ${{ steps.lanes.outputs.session_acl }}
+      retention_identity: ${{ steps.lanes.outputs.retention_identity }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - name: Select disposable suites
+        id: lanes
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node scripts/db-contract-matrix-scope.mjs
+
+  analytics:
+    needs: scope
+    if: ${{ !cancelled() && ((github.event_name == 'pull_request' && (needs.scope.result != 'success' || needs.scope.outputs.analytics != 'false')) || (github.event_name == 'workflow_dispatch' && inputs.suite == 'analytics')) }}
+    name: "eight-item matrix (postgres:${{ matrix.pg }})"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: ['15', '16', '17']
+
+    services:
+      postgres:
+        image: postgres:${{ matrix.pg }}
+        env:
+          POSTGRES_PASSWORD: disposable_ci_only
+          POSTGRES_DB: matrix_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      # Disposable container on localhost. Not a credential of any real system.
+      PGHOST: localhost
+      PGPORT: '5432'
+      PGUSER: postgres
+      PGPASSWORD: disposable_ci_only
+      PGDATABASE: matrix_test
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v6
+
+      - name: Install psql client
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-client
+          psql --version
+
+      - name: Record server version
+        run: |
+          set -euo pipefail
+          {
+            echo "## postgres:${{ matrix.pg }}"
+            echo '```'
+            echo "\$ psql -c 'select version()'"
+            psql -Atc "select version()"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Apply bootstrap schema (throwaway)
+        run: psql -v ON_ERROR_STOP=1 -f tests/db/analytics-summary-bootstrap.sql
+
+      - name: Apply the migration VERBATIM
+        run: |
+          set -euo pipefail
+          echo "\$ psql -v ON_ERROR_STOP=1 -f backend/supabase/migrations/20260729130000_analytics_summary_evidence_validity.sql"
+          psql -v ON_ERROR_STOP=1 -f backend/supabase/migrations/20260729130000_analytics_summary_evidence_validity.sql
+
+      - name: Run the eight-item security matrix
+        run: |
+          set -euo pipefail
+          psql -v ON_ERROR_STOP=1 -f tests/db/analytics-summary-security-matrix.sql 2>&1 | tee matrix-output.txt
+          # Every item RAISEs on failure and ON_ERROR_STOP makes that a non-zero exit, but assert the
+          # completion banner too so a silently truncated run cannot read as a pass.
+          grep -q 'ALL EIGHT MATRIX ITEMS PASSED' matrix-output.txt
+          grep -q 'SECURITY MATRIX COMPLETE' matrix-output.txt
+
+      - name: FALSIFICATION — the matrix must REJECT the superseded definition
+        run: |
+          set -euo pipefail
+          # A matrix that passes against the defective function proves nothing. Rebuild on a clean
+          # database, apply the definition currently deployed, and require the matrix to FAIL.
+          psql -v ON_ERROR_STOP=1 -c 'DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public; DROP SCHEMA IF EXISTS auth CASCADE;'
+          psql -v ON_ERROR_STOP=1 -f tests/db/analytics-summary-bootstrap.sql
+          psql -v ON_ERROR_STOP=1 -f backend/supabase/migrations/20260522110000_cleanup_stale_schema_lint.sql
+          if psql -v ON_ERROR_STOP=1 -f tests/db/analytics-summary-security-matrix.sql > falsify-output.txt 2>&1; then
+            echo "::error::VACUOUS — the matrix passed against the SUPERSEDED (defective) definition"
+            cat falsify-output.txt
+            exit 1
+          fi
+          echo "Matrix correctly rejected the superseded definition:"
+          grep -E 'FAIL [0-9]' falsify-output.txt | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish evidence
+        if: always()
+        run: |
+          {
+            echo "### Matrix output (postgres:${{ matrix.pg }})"
+            echo '```'
+            cat matrix-output.txt 2>/dev/null || echo '(no output captured)'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload evidence artifact
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: analytics-rpc-security-matrix-pg${{ matrix.pg }}
+          path: |
+            matrix-output.txt
+            falsify-output.txt
+          retention-days: 30
+          if-no-files-found: warn
+
+  contention:
+    needs: scope
+    if: ${{ !cancelled() && ((github.event_name == 'pull_request' && (needs.scope.result != 'success' || needs.scope.outputs.contention != 'false')) || (github.event_name == 'workflow_dispatch' && inputs.suite == 'contention')) }}
+    name: "two-backend contention (postgres:${{ matrix.pg }})"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: ['15', '16', '17']
+    services:
+      postgres:
+        image: postgres:${{ matrix.pg }}
+        env:
+          POSTGRES_PASSWORD: disposable_ci_only
+          POSTGRES_DB: matrix_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: localhost
+      PGPORT: '5432'
+      PGUSER: postgres
+      PGPASSWORD: disposable_ci_only
+      PGDATABASE: matrix_test
+    steps:
+      - uses: actions/checkout@v6
+
+      # BOUNDED, like ci.yml after #1311. I originally copied a pre-hardening step here; an unbounded apt is
+      # the same un-timed network hang that has already cost this branch two U3 reruns (#1313 tracks the
+      # workflows still exposed).
+      - name: Install psql client and record version (bounded)
+        run: |
+          timeout 180 sudo apt-get update -qq || { echo "::error::apt-get update exceeded its 180s bound"; exit 1; }
+          timeout 180 sudo apt-get install -y -qq postgresql-client \
+            || { echo "::error::apt-get install exceeded its 180s bound"; exit 1; }
+          set -o pipefail
+          psql -Atc 'select version()' | tee server-version.txt
+
+      - name: Two-backend contention proof
+        run: |
+          # `set -o pipefail` is REQUIRED. GitHub runs steps with `bash -e`, not `-o pipefail`, so a
+          # pipeline takes TEE's exit status and a failing proof reports SUCCESS. This exact masking
+          # made the first PostgREST run a false green while the script printed FAIL.
+          set -o pipefail
+          bash scripts/run-atomic-completion-concurrency.sh | tee contention-${{ matrix.pg }}.txt
+
+      - name: Forced partial-apply proof
+        run: |
+          # `set -o pipefail` is REQUIRED (see the contention step above).
+          set -o pipefail
+          bash scripts/run-migration-partial-apply-proof.sh | tee partial-apply-${{ matrix.pg }}.txt
+
+      - name: Retention-failure invariants (blockers 1 & 2)
+        env:
+          DB_URL: postgresql://postgres:disposable_ci_only@127.0.0.1:5432/matrix_test?sslmode=disable
+        run: |
+          set -o pipefail
+          bash scripts/test-retention-failure-realpg.sh | tee retention-failure-${{ matrix.pg }}.txt
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### Atomic completion contention — postgres:${{ matrix.pg }}"
+            echo '```'
+            cat contention-${{ matrix.pg }}.txt 2>/dev/null | grep -E '^--|^PASS|^FAIL' || echo 'no result captured'
+            echo '```'
+            echo "### Forced partial-apply — postgres:${{ matrix.pg }}"
+            echo '```'
+            cat partial-apply-${{ matrix.pg }}.txt 2>/dev/null | grep -E '^==|^   |^PASS|^FAIL' || echo 'no result captured'
+            echo '```'
+            echo "### Retention-failure invariants — postgres:${{ matrix.pg }}"
+            echo '```'
+            cat retention-failure-${{ matrix.pg }}.txt 2>/dev/null | grep -E '^==|^  (OK|FAIL)|^PASS|^FAIL' || echo 'no result captured'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  progress_mode:
+    needs: scope
+    if: ${{ !cancelled() && ((github.event_name == 'pull_request' && (needs.scope.result != 'success' || needs.scope.outputs.progress_mode != 'false')) || (github.event_name == 'workflow_dispatch' && inputs.suite == 'progress_mode')) }}
+    name: "mode/tuple matrix (postgres:${{ matrix.pg }})"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: ['15', '16', '17']
+    services:
+      postgres:
+        image: postgres:${{ matrix.pg }}
+        env:
+          POSTGRES_PASSWORD: disposable_ci_only
+          POSTGRES_DB: matrix_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: localhost
+      PGPORT: '5432'
+      PGUSER: postgres
+      PGPASSWORD: disposable_ci_only
+      PGDATABASE: matrix_test
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install psql client and record version
+        run: |
+          set -o pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-client
+          psql -Atc 'select version()' | tee server-version.txt
+
+      - name: Bootstrap clean legacy state
+        run: |
+          set -euo pipefail
+          psql -v ON_ERROR_STOP=1 -f tests/db/attribution-authority-bootstrap.sql
+          psql -v ON_ERROR_STOP=1 -f backend/supabase/migrations/20260731120000_session_progress_evaluations.sql
+          psql -v ON_ERROR_STOP=1 -f backend/supabase/migrations/20260803010000_session_attribution_authority.sql
+          psql -v ON_ERROR_STOP=1 -f tests/db/progress-mode-realpg-bootstrap.sql
+          psql -v ON_ERROR_STOP=1 -f tests/db/progress-mode-realpg-seed.sql
+
+      - name: Apply exact migration, verify, replay, and verify again
+        run: |
+          set -euo pipefail
+          psql -v ON_ERROR_STOP=1 -f backend/supabase/migrations/20260812030000_progress_cohort_mode_separation_1265.sql
+          psql -v ON_ERROR_STOP=1 -f tests/db/progress-mode-realpg-matrix.sql 2>&1 | tee clean-output.txt
+          psql -v ON_ERROR_STOP=1 -f backend/supabase/migrations/20260812030000_progress_cohort_mode_separation_1265.sql
+          psql -v ON_ERROR_STOP=1 -f tests/db/progress-mode-realpg-matrix.sql 2>&1 | tee replay-output.txt
+
+      - name: Prove malformed state HOLDs before row mutation
+        run: |
+          set -euo pipefail
+          createdb dirty_test
+          export PGDATABASE=dirty_test
+          psql -v ON_ERROR_STOP=1 -f tests/db/attribution-authority-bootstrap.sql
+          psql -v ON_ERROR_STOP=1 -f backend/supabase/migrations/20260731120000_session_progress_evaluations.sql
+          psql -v ON_ERROR_STOP=1 -f backend/supabase/migrations/20260803010000_session_attribution_authority.sql
+          psql -v ON_ERROR_STOP=1 -f tests/db/progress-mode-realpg-bootstrap.sql
+          psql -v ON_ERROR_STOP=1 -f tests/db/progress-mode-malformed-fixture.sql
+          if psql -v ON_ERROR_STOP=1 -f backend/supabase/migrations/20260812030000_progress_cohort_mode_separation_1265.sql > malformed-output.txt 2>&1; then
+            echo "::error::malformed eligible cohorts did not HOLD the migration"
+            exit 1
+          fi
+          grep -q 'malformed_or_unknown_eligible_cohort_keys=4' malformed-output.txt
+          psql -v ON_ERROR_STOP=1 -f tests/db/progress-mode-malformed-verify.sql 2>&1 | tee malformed-verify-output.txt
+
+      - name: Publish sanitized evidence
+        if: always()
+        run: |
+          {
+            echo "### Progress mode matrix — postgres:${{ matrix.pg }}"
+            echo '```'
+            cat server-version.txt 2>/dev/null || true
+            grep -E 'PROGRESS MODE MATRIX COMPLETE|MALFORMED HOLD' clean-output.txt replay-output.txt malformed-output.txt malformed-verify-output.txt 2>/dev/null || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: progress-mode-matrix-pg${{ matrix.pg }}
+          path: |
+            server-version.txt
+            clean-output.txt
+            replay-output.txt
+            malformed-output.txt
+            malformed-verify-output.txt
+          retention-days: 30
+          if-no-files-found: warn
+
+  security_acl:
+    needs: scope
+    if: ${{ !cancelled() && ((github.event_name == 'pull_request' && (needs.scope.result != 'success' || needs.scope.outputs.security_acl != 'false')) || (github.event_name == 'workflow_dispatch' && inputs.suite == 'security_acl')) }}
+    name: "ACL/path matrix (postgres:${{ matrix.pg }})"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: ['15', '16', '17']
+
+    services:
+      postgres:
+        image: postgres:${{ matrix.pg }}
+        env:
+          POSTGRES_PASSWORD: disposable_ci_only
+          POSTGRES_DB: matrix_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      PGHOST: localhost
+      PGPORT: '5432'
+      PGUSER: postgres
+      PGPASSWORD: disposable_ci_only
+      PGDATABASE: matrix_test
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v6
+
+      - name: Install psql client
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-client
+          psql --version
+
+      - name: Record server version
+        run: |
+          set -o pipefail
+          psql -Atc 'select version()' | tee server-version.txt
+
+      - name: Apply hosted-state bootstrap
+        run: psql -v ON_ERROR_STOP=1 -v include_hosted_drift=true -f tests/db/security-definer-acl-bootstrap.sql
+
+      - name: FALSIFICATION — matrix must reject the exposed state
+        run: |
+          set -euo pipefail
+          if psql -v ON_ERROR_STOP=1 -f tests/db/security-definer-acl-matrix.sql > falsify-output.txt 2>&1; then
+            echo "::error::VACUOUS — the matrix accepted the exposed pre-remediation state"
+            cat falsify-output.txt
+            exit 1
+          fi
+          grep -Eq 'PUBLIC still executes|anon still executes|grant mismatch|search_path mismatch' falsify-output.txt
+
+      - name: Apply remediation migration VERBATIM
+        run: psql -v ON_ERROR_STOP=1 -f backend/supabase/migrations/20260811143000_harden_exposed_security_definer_acl.sql
+
+      - name: Run positive and negative ACL/path proofs
+        run: |
+          set -euo pipefail
+          psql -v ON_ERROR_STOP=1 -f tests/db/security-definer-acl-matrix.sql 2>&1 | tee matrix-output.txt
+          grep -q 'SECURITY DEFINER ACL MATRIX COMPLETE' matrix-output.txt
+
+      - name: Apply rollback and prove restoration
+        run: |
+          set -euo pipefail
+          psql -v ON_ERROR_STOP=1 -f backend/supabase/rollbacks/20260811143000_harden_exposed_security_definer_acl.rollback.sql
+          psql -v ON_ERROR_STOP=1 -f tests/db/security-definer-acl-rollback-matrix.sql 2>&1 | tee rollback-output.txt
+          grep -q 'ROLLBACK MATRIX PASSED' rollback-output.txt
+
+      - name: Reapply remediation and prove convergence
+        run: |
+          set -euo pipefail
+          psql -v ON_ERROR_STOP=1 -f backend/supabase/migrations/20260811143000_harden_exposed_security_definer_acl.sql
+          psql -v ON_ERROR_STOP=1 -f tests/db/security-definer-acl-matrix.sql 2>&1 | tee reapply-output.txt
+          grep -q 'SECURITY DEFINER ACL MATRIX COMPLETE' reapply-output.txt
+
+      - name: Prove fresh-chain replay without hosted-only functions
+        run: |
+          set -euo pipefail
+          createdb fresh_chain_test
+          PGDATABASE=fresh_chain_test psql -v ON_ERROR_STOP=1 -v include_hosted_drift=false -f tests/db/security-definer-acl-bootstrap.sql
+
+          if PGDATABASE=fresh_chain_test psql -v ON_ERROR_STOP=1 -f tests/db/security-definer-acl-fresh-chain-matrix.sql > fresh-chain-falsify-output.txt 2>&1; then
+            echo "::error::VACUOUS — the fresh-chain matrix accepted the exposed pre-remediation state"
+            cat fresh-chain-falsify-output.txt
+            exit 1
+          fi
+          grep -Eq 'PUBLIC still executes|anon still executes|grant mismatch|search_path mismatch' fresh-chain-falsify-output.txt
+
+          PGDATABASE=fresh_chain_test psql -v ON_ERROR_STOP=1 -f backend/supabase/migrations/20260811143000_harden_exposed_security_definer_acl.sql
+          PGDATABASE=fresh_chain_test psql -v ON_ERROR_STOP=1 -f tests/db/security-definer-acl-fresh-chain-matrix.sql 2>&1 | tee fresh-chain-output.txt
+          grep -q 'FRESH-CHAIN SECURITY DEFINER ACL MATRIX COMPLETE' fresh-chain-output.txt
+
+          PGDATABASE=fresh_chain_test psql -v ON_ERROR_STOP=1 -f backend/supabase/rollbacks/20260811143000_harden_exposed_security_definer_acl.rollback.sql
+          PGDATABASE=fresh_chain_test psql -v ON_ERROR_STOP=1 -f tests/db/security-definer-acl-fresh-chain-rollback-matrix.sql 2>&1 | tee fresh-chain-rollback-output.txt
+          grep -q 'FRESH-CHAIN ROLLBACK MATRIX PASSED' fresh-chain-rollback-output.txt
+
+          PGDATABASE=fresh_chain_test psql -v ON_ERROR_STOP=1 -f backend/supabase/migrations/20260811143000_harden_exposed_security_definer_acl.sql
+          PGDATABASE=fresh_chain_test psql -v ON_ERROR_STOP=1 -f tests/db/security-definer-acl-fresh-chain-matrix.sql 2>&1 | tee fresh-chain-reapply-output.txt
+          grep -q 'FRESH-CHAIN SECURITY DEFINER ACL MATRIX COMPLETE' fresh-chain-reapply-output.txt
+
+      - name: Publish evidence summary
+        if: always()
+        run: |
+          {
+            echo "### SECURITY DEFINER ACL matrix — postgres:${{ matrix.pg }}"
+            echo '```'
+            cat server-version.txt 2>/dev/null || true
+            cat matrix-output.txt 2>/dev/null || true
+            cat rollback-output.txt 2>/dev/null || true
+            cat reapply-output.txt 2>/dev/null || true
+            cat fresh-chain-output.txt 2>/dev/null || true
+            cat fresh-chain-rollback-output.txt 2>/dev/null || true
+            cat fresh-chain-reapply-output.txt 2>/dev/null || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload evidence artifact
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: security-definer-acl-matrix-pg${{ matrix.pg }}
+          path: |
+            server-version.txt
+            falsify-output.txt
+            matrix-output.txt
+            rollback-output.txt
+            reapply-output.txt
+            fresh-chain-falsify-output.txt
+            fresh-chain-output.txt
+            fresh-chain-rollback-output.txt
+            fresh-chain-reapply-output.txt
+          retention-days: 30
+          if-no-files-found: warn
+
+  commercial_trial:
+    needs: scope
+    if: ${{ !cancelled() && ((github.event_name == 'pull_request' && (needs.scope.result != 'success' || needs.scope.outputs.commercial_trial != 'false')) || (github.event_name == 'workflow_dispatch' && inputs.suite == 'commercial_trial')) }}
+    name: "trial/expiry/ACL (postgres:${{ matrix.pg }})"
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: ['15', '16', '17']
+    services:
+      postgres:
+        image: postgres:${{ matrix.pg }}
+        env:
+          POSTGRES_PASSWORD: disposable_ci_only
+          POSTGRES_DB: matrix_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: localhost
+      PGPORT: '5432'
+      PGUSER: postgres
+      PGPASSWORD: disposable_ci_only
+      PGDATABASE: matrix_test
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install psql client and record version
+        run: |
+          set -o pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-client
+          psql -XAtc 'select version()' | tee server-version.txt
+
+      - name: Bootstrap and seed pre-activation identities
+        run: |
+          set -euo pipefail
+          psql -X -v ON_ERROR_STOP=1 -f tests/db/trial-journey-bootstrap.sql
+          psql -X -v ON_ERROR_STOP=1 -f backend/supabase/migrations/20260812040000_thirty_day_trial_lifecycle_1282.sql
+          psql -X -v ON_ERROR_STOP=1 -c "
+            CREATE TRIGGER on_auth_user_created_trial
+              AFTER INSERT ON auth.users FOR EACH ROW
+              EXECUTE FUNCTION public.ensure_trial_profile_for_new_user();
+            INSERT INTO public.user_profiles
+              (id, subscription_status, stripe_subscription_id, trial_started_at, trial_expires_at)
+            VALUES
+              ('00000000-0000-4000-8000-000000001283', 'free', NULL, now()-interval '90 days', now()-interval '60 days'),
+              ('00000000-0000-4000-8000-000000001284', 'pro', 'sub_matrix_paid', NULL, NULL);"
+
+      - name: Apply activation and enforcement; prove replay
+        run: |
+          set -euo pipefail
+          psql -X -v ON_ERROR_STOP=1 -f backend/supabase/migrations/20260812041000_trial_expiry_fail_closed_1282.sql
+          psql -X -v ON_ERROR_STOP=1 -f backend/supabase/migrations/20260812042000_trial_activation_stamp_1282.sql 2>&1 | tee activation-first.txt
+          psql -X -v ON_ERROR_STOP=1 -f backend/supabase/migrations/20260812040000_thirty_day_trial_lifecycle_1282.sql
+          psql -X -v ON_ERROR_STOP=1 -f backend/supabase/migrations/20260812041000_trial_expiry_fail_closed_1282.sql
+          psql -X -v ON_ERROR_STOP=1 -f backend/supabase/migrations/20260812042000_trial_activation_stamp_1282.sql 2>&1 | tee activation-replay.txt
+          grep -q '"remaining_eligible_unpaid": 0' activation-replay.txt
+          echo 'TRIAL MIGRATION REPLAY PASSED' | tee replay-summary.txt
+
+      - name: Run commercial entitlement, expiry, and ACL matrix
+        run: |
+          set -euo pipefail
+          psql -X -v ON_ERROR_STOP=1 -f tests/db/trial-commercial-matrix.sql 2>&1 | tee matrix-output.txt
+          grep -q 'TRIAL COMMERCIAL MATRIX PASSED' matrix-output.txt
+
+      - name: Publish sanitized evidence
+        if: always()
+        run: |
+          {
+            echo "### #1282 commercial trial DB matrix — postgres:${{ matrix.pg }}"
+            echo '```'
+            cat server-version.txt 2>/dev/null || true
+            cat replay-summary.txt 2>/dev/null || true
+            grep -E 'TRIAL COMMERCIAL MATRIX PASSED' matrix-output.txt 2>/dev/null || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: trial-commercial-db-matrix-pg${{ matrix.pg }}
+          path: |
+            server-version.txt
+            activation-first.txt
+            activation-replay.txt
+            replay-summary.txt
+            matrix-output.txt
+          retention-days: 7
+          if-no-files-found: warn
+
+  webhook_snapshot:
+    needs: scope
+    if: ${{ !cancelled() && ((github.event_name == 'pull_request' && (needs.scope.result != 'success' || needs.scope.outputs.webhook_snapshot != 'false')) || (github.event_name == 'workflow_dispatch' && inputs.suite == 'webhook_snapshot')) }}
+    name: "snapshot identity/concurrency (postgres:${{ matrix.pg }})"
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: ['15', '16', '17']
+
+    services:
+      postgres:
+        image: postgres:${{ matrix.pg }}
+        env:
+          POSTGRES_PASSWORD: disposable_ci_only
+          POSTGRES_DB: matrix_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      PGHOST: localhost
+      PGPORT: '5432'
+      PGUSER: postgres
+      PGPASSWORD: disposable_ci_only
+      PGDATABASE: matrix_test
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+
+      - name: Install psql client and record server version
+        run: |
+          set -o pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-client
+          psql -XAtc 'select version()' | tee server-version.txt
+
+      - name: Bootstrap disposable schema
+        run: psql -X -v ON_ERROR_STOP=1 -f tests/db/webhook-lifecycle-bootstrap.sql
+
+      - name: Clean-state read-only preflight
+        run: |
+          set -euo pipefail
+          psql -X -v ON_ERROR_STOP=1 -f tests/db/webhook-snapshot-preflight.sql 2>&1 | tee preflight-clean.txt
+          grep -q 'WEBHOOK SNAPSHOT IDENTITY PREFLIGHT PASSED' preflight-clean.txt
+
+      - name: Falsification — matrix rejects absent migration
+        run: |
+          set -euo pipefail
+          if psql -X -v ON_ERROR_STOP=1 -f tests/db/webhook-snapshot-matrix.sql > matrix-falsification.txt 2>&1; then
+            echo '::error::VACUOUS — snapshot matrix passed before migration'
+            exit 1
+          fi
+          grep -q 'snapshot RPC is absent' matrix-falsification.txt
+
+      - name: Apply exact migration and prove replay
+        run: |
+          set -euo pipefail
+          psql -X -v ON_ERROR_STOP=1 -f backend/supabase/migrations/20260812002000_webhook_lifecycle_completeness_1282.sql
+          psql -X -v ON_ERROR_STOP=1 -f backend/supabase/migrations/20260812039500_webhook_duplicate_snapshot_convergence_1282.sql
+          psql -X -v ON_ERROR_STOP=1 -f backend/supabase/migrations/20260812041500_flawless_launch_runtime_convergence_1290.sql
+          psql -X -v ON_ERROR_STOP=1 -f backend/supabase/migrations/20260812002000_webhook_lifecycle_completeness_1282.sql
+          psql -X -v ON_ERROR_STOP=1 -f backend/supabase/migrations/20260812039500_webhook_duplicate_snapshot_convergence_1282.sql
+          psql -X -v ON_ERROR_STOP=1 -f backend/supabase/migrations/20260812041500_flawless_launch_runtime_convergence_1290.sql
+          echo 'MIGRATION REPLAY PASSED' | tee migration-replay.txt
+
+      - name: Run ACL, identity, customer, price, terminal, and compatibility matrix
+        run: |
+          set -euo pipefail
+          psql -X -v ON_ERROR_STOP=1 -f tests/db/webhook-snapshot-matrix.sql 2>&1 | tee matrix-output.txt
+          grep -q 'WEBHOOK SNAPSHOT MATRIX PASSED' matrix-output.txt
+
+      - name: Run 600-second session boundary matrix
+        run: |
+          set -euo pipefail
+          psql -X -v ON_ERROR_STOP=1 -f tests/db/runtime-cap-matrix.sql 2>&1 | tee runtime-cap-output.txt
+          grep -q 'RUNTIME 600-SECOND CAP MATRIX PASSED' runtime-cap-output.txt
+
+      - name: Dirty-state preflight and migration both abort without repair
+        run: |
+          set -euo pipefail
+          createdb dirty_preflight
+          PGDATABASE=dirty_preflight psql -X -v ON_ERROR_STOP=1 -f tests/db/webhook-lifecycle-bootstrap.sql
+          PGDATABASE=dirty_preflight psql -X -v ON_ERROR_STOP=1 -c "
+            INSERT INTO public.user_profiles (id, stripe_subscription_id, stripe_customer_id) VALUES
+              ('00000000-0000-0000-0000-0000000012d1', 'sub_duplicate', 'cus_duplicate'),
+              ('00000000-0000-0000-0000-0000000012d2', 'sub_duplicate', 'cus_duplicate'),
+              ('00000000-0000-0000-0000-0000000012d3', '   ', '   ');"
+
+          if PGDATABASE=dirty_preflight psql -X -v ON_ERROR_STOP=1 -f tests/db/webhook-snapshot-preflight.sql > preflight-dirty.txt 2>&1; then
+            echo '::error::dirty read-only preflight unexpectedly passed'
+            exit 1
+          fi
+          grep -q 'billing identity preflight failed' preflight-dirty.txt
+
+          if PGDATABASE=dirty_preflight psql -X -v ON_ERROR_STOP=1 -f backend/supabase/migrations/20260812002000_webhook_lifecycle_completeness_1282.sql > migration-dirty.txt 2>&1; then
+            echo '::error::dirty migration unexpectedly passed'
+            exit 1
+          fi
+          grep -q 'billing identity preflight failed' migration-dirty.txt
+          dirty_rows=$(PGDATABASE=dirty_preflight psql -XAtc 'select count(*) from public.user_profiles')
+          test "$dirty_rows" = '3'
+          dirty_rpc_absent=$(PGDATABASE=dirty_preflight psql -XAtc "select to_regprocedure('public.apply_stripe_subscription_snapshot(text,text,text,text,boolean,boolean,bigint,uuid,bigint)') is null")
+          test "$dirty_rpc_absent" = 't'
+          echo 'DIRTY PREFLIGHT/MIGRATION ABORT PASSED' | tee preflight-dirty-summary.txt
+
+      - name: Concurrent first binding — unique indexes arbitrate one winner
+        run: |
+          set -euo pipefail
+          psql -X -v ON_ERROR_STOP=1 -c "
+            INSERT INTO public.user_profiles (id, subscription_status) VALUES
+              ('00000000-0000-0000-0000-0000000012a1', 'free'),
+              ('00000000-0000-0000-0000-0000000012b1', 'free');"
+
+          psql -XAtq -v ON_ERROR_STOP=1 -c "BEGIN;
+            SELECT public.apply_stripe_subscription_snapshot(
+              'evt_concurrent_a', 'sub_concurrent', 'cus_concurrent', 'active', true,
+              false, NULL, '00000000-0000-0000-0000-0000000012a1', 2000
+            )->>'success';
+            SELECT pg_sleep(2);
+            COMMIT;" > concurrent-a.txt &
+          first_pid=$!
+          sleep 0.25
+          psql -XAtq -v ON_ERROR_STOP=1 -c "
+            SELECT public.apply_stripe_subscription_snapshot(
+              'evt_concurrent_b', 'sub_concurrent', 'cus_concurrent', 'active', true,
+              false, NULL, '00000000-0000-0000-0000-0000000012b1', 2000
+            )->>'success';" > concurrent-b.txt &
+          second_pid=$!
+          wait "$first_pid"
+          wait "$second_pid"
+
+          concurrent_results=$(grep -hE '^(true|false)$' concurrent-a.txt concurrent-b.txt | wc -l | tr -d ' ')
+          concurrent_successes=$(grep -hE '^true$' concurrent-a.txt concurrent-b.txt | wc -l | tr -d ' ')
+          concurrent_failures=$(grep -hE '^false$' concurrent-a.txt concurrent-b.txt | wc -l | tr -d ' ')
+          bound_profiles=$(psql -XAtc "select count(*) from public.user_profiles where stripe_subscription_id='sub_concurrent' and stripe_customer_id='cus_concurrent'")
+          retained_markers=$(psql -XAtc "select count(*) from public.processed_webhook_events where event_id in ('evt_concurrent_a','evt_concurrent_b')")
+          test "$concurrent_results" = '2'
+          test "$concurrent_successes" = '1'
+          test "$concurrent_failures" = '1'
+          test "$bound_profiles" = '1'
+          test "$retained_markers" = '1'
+          echo 'CONCURRENT FIRST-BINDING NEGATIVE PASSED' | tee concurrency-summary.txt
+
+      - name: Publish sanitized evidence
+        if: always()
+        run: |
+          {
+            echo "### #1287 webhook snapshot DB matrix — postgres:${{ matrix.pg }}"
+            echo '```'
+            cat server-version.txt 2>/dev/null || true
+            cat preflight-clean.txt 2>/dev/null || true
+            cat migration-replay.txt 2>/dev/null || true
+            cat matrix-output.txt 2>/dev/null || true
+            cat runtime-cap-output.txt 2>/dev/null || true
+            cat preflight-dirty-summary.txt 2>/dev/null || true
+            cat concurrency-summary.txt 2>/dev/null || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload sanitized evidence artifact
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: webhook-snapshot-db-matrix-pg${{ matrix.pg }}
+          path: |
+            server-version.txt
+            preflight-clean.txt
+            matrix-falsification.txt
+            migration-replay.txt
+            matrix-output.txt
+            runtime-cap-output.txt
+            preflight-dirty.txt
+            migration-dirty.txt
+            preflight-dirty-summary.txt
+            concurrency-summary.txt
+          retention-days: 1
+          if-no-files-found: warn
+
+  account_closure_proof:
+    needs: scope
+    if: ${{ !cancelled() && (github.event_name == 'pull_request' && (needs.scope.result != 'success' || needs.scope.outputs.account_closure != 'false')) }}
+    name: Supabase 17.6.1.155 ${{ matrix.profile }}
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [main-completion-billing-129, main-coaching-retirement-129, main-start-abandonment-130, main-feedback-fence-131, main-payment-wall-132, main-practice-privacy-133, main-repeat-tip-134, main-save-journal-cleanup-135, main-completion-settlement-136, main-completion-qualification-137, main-take-crosses-expiry-138, main-at-cap-lease-139, main-at-cap-first-completion-140]
+    # Pinned with #1839/#1841/#1845: on ubuntu-26.04 the historical Supabase replay refuses ('running image configuration
+    # differs from immutable pin', run 43467911148); the last green proof ran on ubuntu-24.04. Remove with #1840.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      DOCKER_HOST: unix:///var/run/docker.sock
+      SUPABASE_ACCESS_TOKEN: ''
+      SUPABASE_DB_PASSWORD: ''
+      PROOF_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      # Original106 FAIL and fixed155 PASS retained in run38972853890.
+      # Driver pins/verifies immutable image content, not merely this tag.
+      PROOF_POSTGRES_VERSION: '17.6.1.155'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - name: Prove explicit main, Analytics, U1 and account replay plans offline
+        run: node --test tests/db/account-closure-full-chain-main-u1-plan.test.mjs tests/db/account-closure-full-chain-retirement-plan.test.mjs tests/db/t2-native-catalog-proof.test.mjs tests/db/t2-native-catalog-expanded.test.mjs tests/db/retention-edited-take-full-chain.test.mjs
+      # Bounded and verified (replaces the setup-cli v2 action, whose download has no deadline: run 44645972965 job
+      # 135988517462 stalled 29m51s in "Setup Supabase CLI" until the job limit; 2.8 s on the rerun). Pinned CLI 2.101.0 and
+      # its SHA-256; transient stalls are retried within this step's timeout, otherwise the step fails and no proof runs.
+      - name: Install pinned Supabase CLI (bounded, verified)
+        timeout-minutes: 8
+        run: node scripts/ci/install-supabase-cli.mjs
+      - name: Install native PostgreSQL 17 host binaries (bounded)
+        run: |
+          set -euo pipefail
+          timeout 180 sudo apt-get update -qq
+          timeout 180 sudo apt-get install -y -qq postgresql-common
+          timeout 240 sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          timeout 300 sudo apt-get install -y -qq postgresql-17
+          echo '/usr/lib/postgresql/17/bin' >> "$GITHUB_PATH"
+          /usr/lib/postgresql/17/bin/initdb --version
+          /usr/lib/postgresql/17/bin/pg_ctl --version
+          /usr/lib/postgresql/17/bin/psql --version
+      - name: Prove native closure concurrency on the exact requested head
+        run: |
+          set -euo pipefail
+          actual_head="$(git rev-parse HEAD)"
+          [ "$actual_head" = "$PROOF_HEAD_SHA" ] || { echo '::error::native proof source differs from requested head'; exit 1; }
+          echo "Native concurrency tested head: $actual_head"
+          node tests/db/account-closure-concurrency-realpg.mjs
+          node tests/db/account-closure-attestation-realpg.mjs
+          node tests/db/account-coaching-fence.realpg.mjs
+          # Separate native retirement fixture proof; historical replay below stops at 129.
+          node tests/db/account-coaching-local-fence.realpg.mjs
+          # Separate missing-Start fixture proof, not an extension of either historical catalog.
+          node tests/db/recording-start-abandonment-realpg.test.mjs
+          # #1811 AHT-02/07/08 feedback fence: the write fence on the real report chain, and its exact pre/postflight.
+          node --test tests/db/rwt-feedback-fence-realpg.test.mjs tests/db/feedback-fence-postflight-realpg.test.mjs
+          # #1843 item 4: native #1643 suites that no workflow ran (closure pending/schema, coaching and recording
+          # admission, completion). Each owns a disposable cluster; none touches a hosted database.
+          node tests/db/account-closure-pending-realpg.mjs
+          node tests/db/account-closure-schema-realpg.mjs
+          node tests/db/account-coaching-admission-realpg.mjs
+          node tests/db/account-completion-realpg.test.mjs
+          node tests/db/account-recording-admission-realpg.mjs
+          # #1643 completion qualification (single use): native single use, exact-run revoke and the two-session grant race.
+          node --test tests/db/account-completion-qualification-realpg.test.mjs
+          # Claude adapter: two independent sessions race the final reservation of one grant (exactly one wins) and a replayed attempt.
+          node --test tests/db/claude-spend-realpg.test.mjs
+          # Coaching fallback: two sessions race the last room under the monthly Claude cap (exactly one wins), a replayed
+          # attempt, two racing override starts, and the control without the month-row lock (over-commits).
+          node --test tests/db/coaching-fallback-realpg.test.mjs
+          # #1900 / J1.e: a coaching persist that waits on the profile lock across the trial expiry instant is refused; the
+          # control (lock released before expiry) stores it; the transaction-start mutant stores it too.
+          node --test tests/db/coaching-persist-product-access-1900-realpg.test.mjs
+      - name: Replay actual baseline and closure migration; prove invariants
+        run: node tests/db/account-closure-full-chain.mjs --profile=${{ matrix.profile }}
+      - name: Recover owned disposable resources after interruption
+        if: always()
+        run: node tests/db/account-closure-full-chain.mjs --cleanup --profile=${{ matrix.profile }}
+      - name: Retain bounded proof manifest
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: account-closure-full-chain-17.6.1.155-${{ matrix.profile }}-${{ github.event.pull_request.head.sha }}
+          path: |
+            artifacts/account-closure-full-chain/*.json
+            artifacts/account-coaching-fence/*.json
+            artifacts/account-coaching-local-fence/receipts.json
+            artifacts/recording-start-abandonment/receipts.json
+          if-no-files-found: error
+          retention-days: 1
+
+  # #1643 follow-up: a deleted run-owned proof account's finished save-journal rows. Native disposable PostgreSQL (one owned
+  # cluster, no hosted database); the test also drives the SHARED live cleanup step (TypeScript, so it needs the workspace).
+
+  account_closure_save-journal-cleanup:
+    needs: scope
+    if: ${{ !cancelled() && (github.event_name == 'pull_request' && (needs.scope.result != 'success' || needs.scope.outputs.account_closure != 'false')) }}
+    name: Deleted-account save-journal cleanup (native PostgreSQL)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      PROOF_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: 'pnpm'
+      - run: pnpm install --frozen-lockfile
+      - name: Use the runner's native PostgreSQL 16 host binaries
+        run: |
+          set -euo pipefail
+          echo '/usr/lib/postgresql/16/bin' >> "$GITHUB_PATH"
+          /usr/lib/postgresql/16/bin/initdb --version
+          /usr/lib/postgresql/16/bin/pg_ctl --version
+          /usr/lib/postgresql/16/bin/psql --version
+      - name: Prove the save-journal cleanup on the exact requested head
+        run: |
+          set -euo pipefail
+          actual_head="$(git rev-parse HEAD)"
+          [ "$actual_head" = "$PROOF_HEAD_SHA" ] || { echo '::error::native proof source differs from requested head'; exit 1; }
+          node --import tsx --test tests/db/deleted-account-save-journal-cleanup-realpg.test.mjs
+
+  partial_apply:
+    needs: scope
+    if: ${{ !cancelled() && ((github.event_name == 'pull_request' && (needs.scope.result != 'success' || needs.scope.outputs.partial_apply != 'false')) || (github.event_name == 'workflow_dispatch' && inputs.suite == 'partial_apply')) }}
+    name: "db push partial-apply (postgres:${{ matrix.pg }})"
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: ['15', '17']
+    steps:
+      - uses: actions/checkout@v6
+
+      # PINNED to the exact version the real apply workflow uses. The whole point is to test THAT CLI.
+      - uses: supabase/setup-cli@v2
+        with:
+          version: 2.101.0
+
+      - name: Install psql client (bounded)
+        run: |
+          timeout 180 sudo apt-get update -qq || { echo "::error::apt-get update exceeded its 180s bound"; exit 1; }
+          timeout 180 sudo apt-get install -y -qq postgresql-client \
+            || { echo "::error::apt-get install exceeded its 180s bound"; exit 1; }
+
+      # `supabase db push --db-url` IGNORES sslmode and UNCONDITIONALLY requires TLS (reproduced locally with the
+      # pinned CLI: it refuses a plain server and connects to one with even a self-signed cert). A bare
+      # `services:` postgres container has no cert, so it must be self-run with SSL enabled — this is the only
+      # way to exercise the real apply path rather than a substitute.
+      - name: Start SSL-enabled disposable Postgres (CLI requires TLS)
+        run: |
+          mkdir -p "$RUNNER_TEMP/pg"
+          openssl req -new -x509 -days 1 -nodes -subj "/CN=localhost" \
+            -out "$RUNNER_TEMP/pg/server.crt" -keyout "$RUNNER_TEMP/pg/server.key" >/dev/null 2>&1
+          chmod 600 "$RUNNER_TEMP/pg/server.key"
+          # postgres runs as uid 999 inside the image; make the cert readable and owned accordingly.
+          sudo chown 999:999 "$RUNNER_TEMP/pg/server.crt" "$RUNNER_TEMP/pg/server.key"
+          docker run -d --name pg1314 -p 5432:5432 \
+            -e POSTGRES_PASSWORD=disposable_ci_only -e POSTGRES_DB=matrix_test \
+            -v "$RUNNER_TEMP/pg/server.crt:/etc/pg/server.crt:ro" \
+            -v "$RUNNER_TEMP/pg/server.key:/etc/pg/server.key:ro" \
+            postgres:${{ matrix.pg }} \
+            -c ssl=on -c ssl_cert_file=/etc/pg/server.crt -c ssl_key_file=/etc/pg/server.key
+          for i in $(seq 1 30); do
+            PGPASSWORD=disposable_ci_only pg_isready -h 127.0.0.1 -p 5432 -U postgres && break; sleep 2
+          done
+          PGPASSWORD=disposable_ci_only pg_isready -h 127.0.0.1 -p 5432 -U postgres \
+            || { echo '::error::disposable postgres did not become ready'; docker logs pg1314; exit 1; }
+          # confirm SSL is actually on, or the whole proof is moot
+          PGPASSWORD=disposable_ci_only psql "postgresql://postgres:disposable_ci_only@127.0.0.1:5432/matrix_test?sslmode=require" \
+            -Atc "SELECT 'ssl=on confirmed'" || { echo '::error::postgres did not accept an SSL connection'; docker logs pg1314; exit 1; }
+
+      - name: Poisoned + clean db push proof
+        env:
+          DB_URL: postgresql://postgres:disposable_ci_only@127.0.0.1:5432/matrix_test?sslmode=require
+        run: |
+          set -o pipefail
+          bash scripts/run-db-push-partial-apply-proof.sh | tee dbpush-${{ matrix.pg }}.txt
+
+      - name: Postflight gate mutation harness
+        env:
+          DB_URL: postgresql://postgres:disposable_ci_only@127.0.0.1:5432/matrix_test?sslmode=require
+        run: |
+          set -o pipefail
+          bash scripts/mutation-test-postflight-gate.sh | tee mutations-${{ matrix.pg }}.txt
+
+      - name: Postgres logs on failure
+        if: failure()
+        run: docker logs pg1314 || true
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### db push partial-apply — postgres:${{ matrix.pg }} (CLI 2.101.0)"
+            echo '```'
+            grep -E '^==|^   |^  (OK|FAIL)|^PASS|^FAIL|^GATE' dbpush-${{ matrix.pg }}.txt 2>/dev/null || echo 'no result captured'
+            echo '```'
+            echo "### Gate mutation harness — postgres:${{ matrix.pg }}"
+            echo '```'
+            grep -E '^  (CAUGHT|MISSED|NOTE)|^MUTATION' mutations-${{ matrix.pg }}.txt 2>/dev/null || echo 'no result captured'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  feedback_postgrest:
+    needs: scope
+    if: ${{ !cancelled() && ((github.event_name == 'pull_request' && (needs.scope.result != 'success' || needs.scope.outputs.feedback_postgrest != 'false')) || (github.event_name == 'workflow_dispatch' && inputs.suite == 'feedback_postgrest')) }}
+    name: "Share Feedback PostgREST (postgres:${{ matrix.pg }})"
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: ['16', '17']
+    services:
+      postgres:
+        image: postgres:${{ matrix.pg }}
+        env:
+          POSTGRES_PASSWORD: disposable_ci_only
+          POSTGRES_DB: matrix_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: localhost
+      PGPORT: '5432'
+      PGUSER: postgres
+      PGPASSWORD: disposable_ci_only
+      PGDATABASE: matrix_test
+      PGRST_JWT_SECRET: disposable-ci-only-secret-at-least-32-chars-long
+      PGRST_PORT: '3999'
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Setup Environment
+        uses: ./.github/actions/setup-environment
+
+      - name: Install psql client (bounded)
+        run: |
+          timeout 180 sudo apt-get update -qq || { echo "::error::apt-get update exceeded its 180s bound"; exit 1; }
+          timeout 180 sudo apt-get install -y -qq postgresql-client \
+            || { echo "::error::apt-get install exceeded its 180s bound"; exit 1; }
+          set -o pipefail
+          psql -Atc 'select version()'
+
+      - name: Bootstrap the disposable schema (migration-defined grants only)
+        run: |
+          # BEFORE PostgREST starts: its anonymous role (`anon`, as on Supabase) must exist for the readiness probe.
+          set -o pipefail
+          bash scripts/feedback-postgrest-bootstrap.sh | tee feedback-pgrst-${{ matrix.pg }}.txt
+
+      - name: Start disposable PostgREST
+        run: |
+          docker run -d --name pgrst --network host \
+            -e PGRST_DB_URI="postgres://postgres:disposable_ci_only@127.0.0.1:5432/matrix_test" \
+            -e PGRST_DB_SCHEMAS=public \
+            -e PGRST_DB_ANON_ROLE=anon \
+            -e PGRST_JWT_SECRET="$PGRST_JWT_SECRET" \
+            -e PGRST_SERVER_PORT="$PGRST_PORT" \
+            postgrest/postgrest:v12.2.3
+          for i in $(seq 1 30); do
+            curl -sf "http://127.0.0.1:${PGRST_PORT}/" >/dev/null && break
+            sleep 2
+          done
+          curl -sf "http://127.0.0.1:${PGRST_PORT}/" >/dev/null || { echo '::error::PostgREST did not become ready'; docker logs pgrst; exit 1; }
+
+      - name: Share Feedback PostgREST proof (real service + installed postgrest-js)
+        env:
+          FEEDBACK_PGRST_URL: http://127.0.0.1:3999
+        run: |
+          # pipefail is REQUIRED: GitHub runs steps with `bash -e` only, and a tee would otherwise mask a FAIL.
+          set -o pipefail
+          pnpm exec vitest run --config tests/http/vitest.http.config.mjs --reporter=verbose 2>&1 | tee -a feedback-pgrst-${{ matrix.pg }}.txt
+
+      - name: PostgREST logs on failure
+        if: failure()
+        run: docker logs pgrst || true
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### Share Feedback PostgREST proof — postgres:${{ matrix.pg }}"
+            echo '```'
+            grep -E '^bootstrap:|✓|×|Tests |Test Files' feedback-pgrst-${{ matrix.pg }}.txt 2>/dev/null || echo 'no result captured'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  practice_streak:
+    needs: scope
+    if: ${{ !cancelled() && ((github.event_name == 'pull_request' && (needs.scope.result != 'success' || needs.scope.outputs.practice_streak != 'false')) || (github.event_name == 'workflow_dispatch' && inputs.suite == 'practice_streak')) }}
+    name: "fifteen-item streak matrix (postgres:${{ matrix.pg }})"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: ['15', '16', '17']
+
+    services:
+      postgres:
+        image: postgres:${{ matrix.pg }}
+        env:
+          POSTGRES_PASSWORD: disposable_ci_only
+          POSTGRES_DB: matrix_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      PGHOST: localhost
+      PGPORT: '5432'
+      PGUSER: postgres
+      PGPASSWORD: disposable_ci_only
+      PGDATABASE: matrix_test
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install psql client
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client && psql --version
+
+      - name: Apply bootstrap (throwaway)
+        run: psql -v ON_ERROR_STOP=1 -f tests/db/practice-streak-bootstrap.sql
+
+      - name: Apply the migration VERBATIM
+        run: psql -v ON_ERROR_STOP=1 -f backend/supabase/migrations/20260730000000_practice_streak.sql
+
+      - name: Run the fifteen-item streak matrix
+        run: |
+          set -euo pipefail
+          psql -v ON_ERROR_STOP=1 -f tests/db/practice-streak-matrix.sql 2>&1 | tee out.txt
+          grep -q 'ALL FIFTEEN STREAK MATRIX ITEMS PASSED' out.txt
+          grep -q 'SECURITY MATRIX COMPLETE' out.txt
+
+      - name: FALSIFICATION — without the migration the matrix must FAIL
+        run: |
+          set -euo pipefail
+          psql -v ON_ERROR_STOP=1 -c 'DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public; DROP SCHEMA IF EXISTS auth CASCADE;'
+          psql -v ON_ERROR_STOP=1 -f tests/db/practice-streak-bootstrap.sql
+          if psql -v ON_ERROR_STOP=1 -f tests/db/practice-streak-matrix.sql > fals.txt 2>&1; then
+            echo "::error::VACUOUS — the matrix passed WITHOUT the migration"; cat fals.txt; exit 1
+          fi
+          echo "Matrix correctly rejected the absent contract:"; grep -E 'ERROR|PRECONDITION' fals.txt | head -2
+
+      - name: Publish evidence
+        if: always()
+        run: |
+          { echo "### Streak matrix (postgres:${{ matrix.pg }})"; echo '```'; cat out.txt 2>/dev/null || echo '(none)'; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+  progress:
+    needs: scope
+    if: ${{ !cancelled() && ((github.event_name == 'pull_request' && (needs.scope.result != 'success' || needs.scope.outputs.progress != 'false')) || (github.event_name == 'workflow_dispatch' && inputs.suite == 'progress')) }}
+    name: "progress integrity matrix (postgres:${{ matrix.pg }})"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: ['15', '16', '17']
+    services:
+      postgres:
+        image: postgres:${{ matrix.pg }}
+        env:
+          POSTGRES_PASSWORD: disposable_ci_only
+          POSTGRES_DB: matrix_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: localhost
+      PGPORT: '5432'
+      PGUSER: postgres
+      PGPASSWORD: disposable_ci_only
+      PGDATABASE: matrix_test
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Apply bootstrap + both migrations, then run the matrix
+        run: |
+          set -euo pipefail
+          run() { psql -v ON_ERROR_STOP=1 -f "$1"; }
+          run tests/db/progress-evaluations-bootstrap.sql
+          run backend/supabase/migrations/20260731120000_session_progress_evaluations.sql
+          run backend/supabase/migrations/20260731130000_progress_recommendations.sql
+          psql -v ON_ERROR_STOP=1 -f tests/db/progress-evaluations-matrix.sql
+
+      - name: Falsify — the matrix MUST fail without the migrations (assertions are not vacuous)
+        run: |
+          set -euo pipefail
+          createdb -h "$PGHOST" -p "$PGPORT" -U "$PGUSER" empty_test
+          export PGDATABASE=empty_test
+          psql -v ON_ERROR_STOP=1 -f tests/db/progress-evaluations-bootstrap.sql
+          if psql -v ON_ERROR_STOP=1 -f tests/db/progress-evaluations-matrix.sql; then
+            echo "::error::matrix passed WITHOUT the migrations — the assertions are vacuous"
+            exit 1
+          fi
+          echo "OK: matrix correctly fails without the migrations."
+
+  postgrest:
+    needs: scope
+    if: ${{ !cancelled() && ((github.event_name == 'pull_request' && (needs.scope.result != 'success' || needs.scope.outputs.postgrest != 'false')) || (github.event_name == 'workflow_dispatch' && inputs.suite == 'postgrest')) }}
+    name: "PostgREST contract (postgres:${{ matrix.pg }})"
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: ['16', '17']
+    services:
+      postgres:
+        image: postgres:${{ matrix.pg }}
+        env:
+          POSTGRES_PASSWORD: disposable_ci_only
+          POSTGRES_DB: matrix_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: localhost
+      PGPORT: '5432'
+      PGUSER: postgres
+      PGPASSWORD: disposable_ci_only
+      PGDATABASE: matrix_test
+      PGRST_JWT_SECRET: disposable-ci-only-secret-at-least-32-chars-long
+      PGRST_PORT: '3999'
+    steps:
+      - uses: actions/checkout@v6
+
+      # BOUNDED, like ci.yml after #1311. An unbounded apt is the un-timed network hang that has already cost
+      # this branch two U3 reruns; #1313 tracks the workflows still exposed. Do not copy a pre-hardening step.
+      - name: Install psql client (bounded)
+        run: |
+          timeout 180 sudo apt-get update -qq || { echo "::error::apt-get update exceeded its 180s bound"; exit 1; }
+          timeout 180 sudo apt-get install -y -qq postgresql-client \
+            || { echo "::error::apt-get install exceeded its 180s bound"; exit 1; }
+          set -o pipefail
+          psql -Atc 'select version()'
+
+      - name: Start disposable PostgREST
+        run: |
+          # Started AFTER the DB exists, and torn down with the runner. Roles are created by the proof script
+          # before any request is made, so PostgREST is only ever asked about a schema that is already set up.
+          docker run -d --name pgrst --network host \
+            -e PGRST_DB_URI="postgres://postgres:disposable_ci_only@127.0.0.1:5432/matrix_test" \
+            -e PGRST_DB_SCHEMAS=public \
+            -e PGRST_DB_ANON_ROLE=postgres \
+            -e PGRST_JWT_SECRET="$PGRST_JWT_SECRET" \
+            -e PGRST_SERVER_PORT="$PGRST_PORT" \
+            postgrest/postgrest:v12.2.3
+          for i in $(seq 1 30); do
+            curl -sf "http://127.0.0.1:${PGRST_PORT}/" >/dev/null && break
+            sleep 2
+          done
+          curl -sf "http://127.0.0.1:${PGRST_PORT}/" >/dev/null || { echo '::error::PostgREST did not become ready'; docker logs pgrst; exit 1; }
+
+      - name: PostgREST contract proof
+        run: |
+          # `set -o pipefail` is REQUIRED. GitHub runs steps with `bash -e`, not `-o pipefail`, so a
+          # pipeline takes TEE's exit status and a failing proof reports SUCCESS. This exact masking
+          # made the first PostgREST run a false green while the script printed FAIL.
+          set -o pipefail
+          bash scripts/run-postgrest-contract-proof.sh | tee pgrst-${{ matrix.pg }}.txt
+
+      - name: PostgREST logs on failure
+        if: failure()
+        run: docker logs pgrst || true
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### PostgREST contract — postgres:${{ matrix.pg }}"
+            echo '```'
+            grep -E '^==|^   |^PASS|^FAIL' pgrst-${{ matrix.pg }}.txt 2>/dev/null || echo 'no result captured'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  retention_current:
+    needs: scope
+    if: ${{ !cancelled() && ((github.event_name == 'pull_request' && (needs.scope.result != 'success' || needs.scope.outputs.retention_current != 'false')) || (github.event_name == 'workflow_dispatch' && inputs.suite == 'retention_current')) }}
+    name: Current retention contract / PG${{ matrix.major }} NOSUPERUSER
+    runs-on: ubuntu-latest
+    # This is the hard external cap, including source build. node:test's 300s
+    # deadline is advisory around synchronous child commands, not a 5m wall cap.
+    # A killed/uncertain run has no valid owned-cleanup PASS receipt.
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        major: [15, 16, 17]
+    env:
+      RETENTION_MATRIX_MAJOR: ${{ matrix.major }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22.23.4'
+      - name: Resolve reviewed source pin
+        id: pin
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          import { readFileSync, appendFileSync } from 'node:fs';
+          const pins = JSON.parse(readFileSync('tests/db/retention-owner-matrix-pins.json'));
+          const p = pins.versions.find(p => p.major === Number(process.env.RETENTION_MATRIX_MAJOR));
+          if (!p || !/^1[567]\.\d+$/.test(p.version) || !/^[a-f0-9]{64}$/.test(p.sha256)) throw Error('pin absent');
+          appendFileSync(process.env.GITHUB_OUTPUT, `version=${p.version}\nsha256=${p.sha256}\n`);
+          NODE
+      - name: Build exact PostgreSQL source in owned runner directory
+        shell: bash
+        env:
+          PG_SOURCE_VERSION: ${{ steps.pin.outputs.version }}
+          PG_SOURCE_SHA256: ${{ steps.pin.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          BUILD_ROOT=$(mktemp -d "$RUNNER_TEMP/retention-pg-build-XXXXXXXX")
+          printf 'RETENTION_BUILD_ROOT=%s\n' "$BUILD_ROOT" >> "$GITHUB_ENV"
+          cd "$BUILD_ROOT"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 180 \
+            "https://ftp.postgresql.org/pub/source/v${PG_SOURCE_VERSION}/postgresql-${PG_SOURCE_VERSION}.tar.bz2" -o source.tar.bz2
+          printf '%s  source.tar.bz2\n' "$PG_SOURCE_SHA256" | sha256sum --check --strict
+          tar --extract --bzip2 --file source.tar.bz2
+          cd "postgresql-${PG_SOURCE_VERSION}"
+          timeout --kill-after=10s 120 ./configure --prefix="$BUILD_ROOT/install" --without-icu --without-readline --without-zlib
+          timeout --kill-after=10s 900 make -j2
+          timeout --kill-after=10s 120 make install
+          printf 'RETENTION_MATRIX_BIN=%s\n' "$BUILD_ROOT/install/bin" >> "$GITHUB_ENV"
+          printf 'RETENTION_MATRIX_VERSION=%s\n' "$PG_SOURCE_VERSION" >> "$GITHUB_ENV"
+          "$BUILD_ROOT/install/bin/postgres" --version
+      - name: Run current nineteen cases plus owner catalog and committed-edit race
+        shell: bash
+        env:
+          RETENTION_MATRIX_NATIVE: '1'
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/retention-owner-matrix
+          node --test tests/db/retention-owner-matrix.test.mjs
+      - name: Retain content-free receipts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: retention-owner-pg${{ matrix.major }}-${{ github.sha }}
+          path: artifacts/retention-owner-matrix/*.json
+          if-no-files-found: error
+          retention-days: 7
+
+  retention_lint:
+    needs: scope
+    if: ${{ !cancelled() && ((github.event_name == 'pull_request' && (needs.scope.result != 'success' || needs.scope.outputs.retention_lint != 'false')) || (github.event_name == 'workflow_dispatch' && inputs.suite == 'retention_lint')) }}
+    name: "plpgsql_check RED/GREEN (postgres:17)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+
+      # BOUNDED apt, as in atomic-completion-concurrency-matrix.yml: an un-timed network hang is a known failure mode.
+      - name: Install PostgreSQL 17 and plpgsql_check from apt.postgresql.org (bounded)
+        run: |
+          timeout 180 sudo apt-get update -qq || { echo "::error::apt-get update exceeded its 180s bound"; exit 1; }
+          timeout 180 sudo apt-get install -y -qq postgresql-common \
+            || { echo "::error::postgresql-common install exceeded its 180s bound"; exit 1; }
+          timeout 240 sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y \
+            || { echo "::error::adding apt.postgresql.org exceeded its 240s bound"; exit 1; }
+          timeout 300 sudo apt-get install -y -qq postgresql-17 postgresql-17-plpgsql-check \
+            || { echo "::error::postgresql-17 / plpgsql_check install exceeded its 300s bound"; exit 1; }
+          /usr/lib/postgresql/17/bin/postgres --version
+
+      - name: Reproduce the Production lint finding, then prove the fix removes it
+        env:
+          LC_ALL: C.UTF-8
+          LANG: C.UTF-8
+        run: |
+          # `set -o pipefail` is REQUIRED: GitHub runs steps with `bash -e` only, so a pipeline would otherwise take
+          # TEE's exit status and a FAIL would report success.
+          set -o pipefail
+          export PATH="/usr/lib/postgresql/17/bin:$PATH"
+          bash tests/db/run-retention-expiry-lint-proof.sh | tee lint-proof.txt
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### Retention-expiry lint proof — postgres:17 + plpgsql_check"
+            echo '```'
+            cat lint-proof.txt 2>/dev/null || echo 'no result captured'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  session_policy:
+    needs: scope
+    if: ${{ !cancelled() && (github.event_name == 'pull_request' && (needs.scope.result != 'success' || needs.scope.outputs.session_policy != 'false')) }}
+    name: policy (PostgreSQL ${{ matrix.pg }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: ['15', '16', '17']
+    env:
+      PROOF_PG_MAJOR: ${{ matrix.pg }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - name: Install and select the declared PostgreSQL version
+        env:
+          PG_MAJOR: ${{ matrix.pg }}
+        run: |
+          # Ubuntu's stock repository has only its default major. Use the
+          # official PostgreSQL signed repository for all declared matrix rows.
+          curl -fsS https://www.postgresql.org/media/keys/ACCC4CF8.asc -o "$RUNNER_TEMP/postgresql.asc"
+          sudo install -m 0644 "$RUNNER_TEMP/postgresql.asc" /usr/share/keyrings/postgresql.asc
+          echo 'deb [signed-by=/usr/share/keyrings/postgresql.asc] https://apt.postgresql.org/pub/repos/apt noble-pgdg main' | sudo tee /etc/apt/sources.list.d/postgresql.list
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq "postgresql-$PG_MAJOR"
+          echo "/usr/lib/postgresql/$PG_MAJOR/bin" >> "$GITHUB_PATH"
+      - name: Prove real SQL and role isolation on an owned temporary cluster
+        run: node tests/db/session-policy-replay-realpg.mjs
+
+  session_acl:
+    needs: scope
+    if: ${{ !cancelled() && (github.event_name == 'pull_request' && (needs.scope.result != 'success' || needs.scope.outputs.session_acl != 'false')) }}
+    name: ACL (PostgreSQL ${{ matrix.pg }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: ['15', '16', '17']
+    env:
+      PROOF_PG_MAJOR: ${{ matrix.pg }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - name: Install and select the declared PostgreSQL version
+        env:
+          PG_MAJOR: ${{ matrix.pg }}
+        run: |
+          curl -fsS https://www.postgresql.org/media/keys/ACCC4CF8.asc -o "$RUNNER_TEMP/postgresql.asc"
+          sudo install -m 0644 "$RUNNER_TEMP/postgresql.asc" /usr/share/keyrings/postgresql.asc
+          echo 'deb [signed-by=/usr/share/keyrings/postgresql.asc] https://apt.postgresql.org/pub/repos/apt noble-pgdg main' | sudo tee /etc/apt/sources.list.d/postgresql.list
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq "postgresql-$PG_MAJOR"
+          echo "/usr/lib/postgresql/$PG_MAJOR/bin" >> "$GITHUB_PATH"
+      - name: Prove controlled grant replay and unchanged retirement refusals
+        run: node tests/db/session-v2-acl-replay-realpg.mjs
+
+  retention_identity:
+    name: postgres-17-function-identity
+    needs: scope
+    if: ${{ !cancelled() && ((github.event_name == 'pull_request' && (needs.scope.result != 'success' || needs.scope.outputs.retention_identity != 'false')) || (github.event_name == 'workflow_dispatch' && inputs.suite == 'retention_identity')) }}
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: retention_identity
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d retention_identity"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: '5432'
+      PGUSER: postgres
+      PGPASSWORD: postgres
+      PGDATABASE: retention_identity
+      # The identity proven here is the CURRENT executable definition, which the forward-only
+      # newest-one correction redefines. Leaving the historical newest-two digest would have proven
+      # a definition the product no longer runs. Derived by applying the exact sequence below and
+      # hashing the result; `tests/db/transcript-retention-newest-one.integration.test.ts` recomputes
+      # it and fails if it drifts. The superseded newest-two digest was
+      # 029a72bf14bfd2ab18260c6477c56493 and is pinned in the historical preflight suite.
+      EXPECTED_PREFLIGHT_FUNCTION_MD5: 2e9c6b8a8a24a4d2937614c77064f47c
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Bootstrap reviewed migration on PostgreSQL 17
+        run: |
+          set -euo pipefail
+          psql -X -v ON_ERROR_STOP=1 -f tests/db/transcript-retention-converge-bootstrap.sql >/dev/null
+          for migration in \
+            20260801000000_sessions_transcript_state \
+            20260803000000_transcript_retention_newest_two \
+            20260804000000_transcript_retention_converge_on_save \
+            20260805000000_transcript_retention_preflight \
+            20260908120000_transcript_retention_newest_one
+          do
+            psql -X -v ON_ERROR_STOP=1 \
+              -f "backend/supabase/migrations/${migration}.sql" >/dev/null
+          done
+          postgres_version="$(psql -X -q -t -A -v ON_ERROR_STOP=1 -c 'SHOW server_version;')"
+          echo "postgres_version=${postgres_version}"
+          case "$postgres_version" in 17.*) ;; *) echo "::error::expected PostgreSQL 17"; exit 1;; esac
+
+      - name: Prove exact reviewed definition and reject drift
+        run: |
+          set -euo pipefail
+          definition_digest() {
+            psql -X -q -t -A -v ON_ERROR_STOP=1 <<'SQL'
+          SELECT md5(pg_get_functiondef('public.transcript_retention_preflight(text,uuid,text)'::regprocedure));
+          SQL
+          }
+          require_reviewed_definition() {
+            local actual
+            actual="$(definition_digest)"
+            if [ "$actual" != "$EXPECTED_PREFLIGHT_FUNCTION_MD5" ]; then
+              echo "identity_gate=rejected expected=${EXPECTED_PREFLIGHT_FUNCTION_MD5} actual=${actual}"
+              return 1
+            fi
+            echo "identity_gate=accepted digest=${actual}"
+          }
+
+          require_reviewed_definition
+
+          # The digest proves WHICH definition is installed; this proves WHAT POLICY it implements.
+          # A future migration could change the marker without changing this function, so the two are
+          # independent claims and both belong in the identity gate.
+          policy="$(psql -X -q -t -A -v ON_ERROR_STOP=1 -c 'SELECT public.transcript_retention_policy_version();')"
+          [ "$policy" = "newest_one_v1" ] || {
+            echo "::error::policy_gate=rejected expected=newest_one_v1 actual=${policy}"; exit 1; }
+          echo "policy_gate=accepted policy=${policy}"
+
+          psql -X -q -v ON_ERROR_STOP=1 <<'SQL'
+          CREATE OR REPLACE FUNCTION public.transcript_retention_preflight(
+            p_scope text DEFAULT 'all_users',
+            p_user_id uuid DEFAULT NULL,
+            p_run_id text DEFAULT NULL
+          ) RETURNS jsonb
+          LANGUAGE sql
+          STABLE
+          SECURITY DEFINER
+          SET search_path = public, pg_temp
+          AS $$ SELECT jsonb_build_object('status', 'drifted') $$;
+          SQL
+
+          if require_reviewed_definition; then
+            echo "::error::drifted deployed definition passed the identity gate"
+            exit 1
+          fi
+          echo "PASS: PostgreSQL 17 digest matched before drift and drift failed closed before verdict use"

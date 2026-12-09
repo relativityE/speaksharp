@@ -9,7 +9,7 @@ import sys
 import tempfile
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-YML = os.path.join(ROOT, "..", "..", ".github", "workflows", "cloud-test.yml")
+YML = os.path.join(ROOT, "..", "..", ".github", "workflows", "diagnostics.yml")
 M = {
     "schedule-trigger": lambda s: s.replace("on:\n  workflow_dispatch:", "on:\n  schedule:\n    - cron: '0 3 * * *'\n  workflow_dispatch:", 1),
     "pull-request-trigger": lambda s: s.replace("on:\n  workflow_dispatch:", "on:\n  pull_request:\n  workflow_dispatch:", 1),
@@ -45,8 +45,16 @@ def main():
     x = a.parse_args()
     src = open(YML, encoding="utf-8").read()
     res = {}
+    # Global mutations must touch the actual carrier policy. Step-level mutations target the
+    # Cloud suffix, not an unrelated diagnostic job that happens to use the same action.
+    prefix, separator, selected = src.partition("\n  control-plane:\n")
+    if not separator:
+        raise ValueError("offline Cloud control plane not present")
+    global_controls = {"schedule-trigger", "pull-request-trigger", "execute-mode-added",
+                       "default-mode-report", "write-permission"}
     for n, f in M.items():
-        m = f(src)
+        m = (f(prefix) + separator + selected if n in global_controls
+             else prefix + separator + f(selected))
         if m == src:
             res[n] = "MUTATION-NOT-APPLIED"
             continue
