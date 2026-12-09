@@ -54,13 +54,13 @@ describe('Playwright-dependent jobs run on a runner image the pinned Playwright 
     });
 
     it('STT runtime evidence: the worker proof job, the only one that runs pnpm pw:install, is on ubuntu-24.04', () => {
-        const { jobs } = load('.github/workflows/stt-runtime-evidence.yml');
+        const { jobs } = load('.github/workflows/stt-evidence.yml');
         expect(Object.keys(jobs).filter((name) => runsPlaywrightInstall(jobs[name])).sort()).toEqual(['private-v2-production-worker']);
         expect(offPin(jobs, runsPlaywrightInstall)).toEqual([]);
     });
 
     it('negative controls: a job moved back to a floating or unsupported label is reported', () => {
-        for (const [file, job, select] of [['.github/workflows/rc-gates.yml', 'gate-3-dast', installsPlaywright], ['.github/workflows/ci.yml', 'deps-prep', setsUpEnvironment], ['.github/workflows/1047-u3-cross-page.yml', 'cross-page-evidence', setsUpEnvironment], ['.github/workflows/canary.yml', 'canary-check', installsPlaywright], ['.github/workflows/stt-runtime-evidence.yml', 'private-v2-production-worker', runsPlaywrightInstall]] as const) {
+        for (const [file, job, select] of [['.github/workflows/rc-gates.yml', 'gate-3-dast', installsPlaywright], ['.github/workflows/ci.yml', 'deps-prep', setsUpEnvironment], ['.github/workflows/1047-u3-cross-page.yml', 'cross-page-evidence', setsUpEnvironment], ['.github/workflows/canary.yml', 'canary-check', installsPlaywright], ['.github/workflows/stt-evidence.yml', 'private-v2-production-worker', runsPlaywrightInstall]] as const) {
             for (const label of ['ubuntu-latest', 'ubuntu-26.04']) {
                 const { jobs } = load(file);
                 jobs[job]['runs-on'] = label;

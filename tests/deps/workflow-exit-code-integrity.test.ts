@@ -149,7 +149,7 @@ describe('green means green — a failing command may never report a passing ste
   });
 
   it("this PR's own workflows are NOT exempt", () => {
-    for (const f of ['postgrest-contract-matrix.yml', 'atomic-completion-concurrency-matrix.yml']) {
+    for (const f of ['postgrest-contract-matrix.yml', 'postgres-disposable-contracts.yml']) {
       expect(FROZEN_BASELINE.map((e) => e.workflow)).not.toContain(f);
       expect(workflows).toContain(f);
     }

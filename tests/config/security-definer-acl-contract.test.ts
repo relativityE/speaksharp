@@ -9,7 +9,7 @@ const rollback = readFileSync(
   'backend/supabase/rollbacks/20260811143000_harden_exposed_security_definer_acl.rollback.sql',
   'utf8',
 );
-const workflow = readFileSync('.github/workflows/security-definer-acl-matrix.yml', 'utf8');
+const workflow = readFileSync('.github/workflows/postgres-disposable-contracts.yml', 'utf8');
 
 const signatures = [
   'has_objective_capability()',
