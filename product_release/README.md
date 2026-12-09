@@ -1,7 +1,7 @@
 **Status:** Authoritative (canonical portal)
 **Owner:** Product Owner (relativityE)
 **Last Reviewed:** 2026-09-15
-**Last Verified:** 2026-12-08 (partial) — the tracked-file census and the 14-authority map were checked on main `1fa0c225`. As of 2026-09-15: the complete 142-file tree was inventoried; all 14 canonical authorities were reviewed; archived and dated evidence remained immutable.
+**Last Verified:** 2026-12-08 (partial) — the tracked-file census and the 14-authority map were checked on main. As of 2026-09-15: the complete 142-file tree was inventoried; all 14 canonical authorities were reviewed; archived and dated evidence remained immutable.
 **Applies To:** All SpeakSharp product/release documentation under `product_release/`
 **Class:** Procedure (documentation portal)
 **Authority:** Entry point, precedence model, and canonical-document map — the SSOT for *documentation structure and authority*.
@@ -18,7 +18,7 @@
 
 # SpeakSharp Documentation Portal
 
-**Tracked-file snapshot (8 December 2026, main `1fa0c225`):** 186 files, of which 128 are Markdown.
+**Tracked-file snapshot (8 December 2026, main):** 186 files, of which 128 are Markdown.
 By area: 14 canonical root Markdown files, 56 `archive/` files (52 Markdown), 94 `evidence/` files
 (48 Markdown), five historical `v4_work/` Markdown files, 13 `work_items/` files (nine Markdown),
 and four JSON files in `release-records/`. These are inventory counts, not a freshness or cleanup verdict.
