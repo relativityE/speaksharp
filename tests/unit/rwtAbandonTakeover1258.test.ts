@@ -8,7 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-    BLOCKED_COPY, LEASE_BUSY_COPY, CLOSED_TAB_TAKE_ROW, LEASE_LIVENESS_MS, LEASE_RECOVERY_MARGIN_MS, type ReturnEntryFacts, CLOUD_STT_REQUEST, DISPLACED_COPY, LEAVE_PROMPT_COPY, SAME_BROWSER_TAB_COPY, STOP_FAILED_ALERT_COPY, type TabState,
+    BLOCKED_COPY, LEASE_BUSY_COPY, CLOSED_TAB_REPLACEMENT_HISTORY_ROW, closedTabReplacementHistoryVerdict, CLOSED_TAB_TAKE_ROW, LEASE_LIVENESS_MS, LEASE_RECOVERY_MARGIN_MS, type ReturnEntryFacts, CLOUD_STT_REQUEST, DISPLACED_COPY, LEAVE_PROMPT_COPY, SAME_BROWSER_TAB_COPY, STOP_FAILED_ALERT_COPY, type TabState,
     TWO_TAB_SUITE, RECOVERY_NOTICE_COPY, answerLeaveDialog, classifyRecoveryClaim, leavePromptVerdict, leftTakeSavedOnce, leftTakeSavedVerdict, newLeaveDialogs, newRowsSince, nextTakeOnlyItselfVerdict, priorTakeSaved, noCloudVerdict, recoveryNoticeVerdict, releasedVerdict, returnStartVerdict,
     secondTabBlockedVerdict, takeOverRowsVerdict, takeOverVerdict, leaseRefusalWindowVerdict, modelWorkBeforeRefusal, type LeaseRefusalWindow, type ObservationClose, pressPrivateStartForLease,
 } from '../live/helpers/rwtAbandonTakeover';
@@ -316,13 +316,13 @@ describe('acceptance map — the saved-row requirement is navigate-away only', (
         expect(requiredAutomatedRows(ABANDON_CLOSE_TAB_SUITE)!.product).not.toContain('leave prompt answered Leave');
     });
     it('J5.c: close-tab requires its own left-take row and the two separate checks; navigate away keeps its own', () => {
-        for (const row of [CLOSED_TAB_TAKE_ROW, LATE_RETRY_SAVE_ROW, NEVER_RETURN_ROW]) {
+        for (const row of [CLOSED_TAB_TAKE_ROW, CLOSED_TAB_REPLACEMENT_HISTORY_ROW, LATE_RETRY_SAVE_ROW, NEVER_RETURN_ROW]) {
             expect(requiredAutomatedRows(ABANDON_CLOSE_TAB_SUITE)!.product).toContain(row);
             expect(requiredAutomatedRows(ABANDON_NAVIGATE_SUITE)!.product).not.toContain(row);
         }
     });
     it('J5.c (PO, Dec 8 05:57Z): a missing receipt for either separate check is HOLD, so the run is INCOMPLETE, never PASS', () => {
-        for (const row of [LATE_RETRY_SAVE_ROW, NEVER_RETURN_ROW, CLOSED_TAB_TAKE_ROW]) {
+        for (const row of [LATE_RETRY_SAVE_ROW, NEVER_RETURN_ROW, CLOSED_TAB_TAKE_ROW, CLOSED_TAB_REPLACEMENT_HISTORY_ROW]) {
             const r = canonical(ABANDON_CLOSE_TAB_SUITE);
             const held = { ...r, rows: r.rows.map((x) => (x.step === row ? { ...x, verdict: 'HOLD' as const, detail: 'no receipt' } : x)) };
             expect({ row, acceptance: finalize(held).finalAcceptance }).toEqual({ row, acceptance: 'INCOMPLETE' });
@@ -864,7 +864,7 @@ describe('guards — the spec, the acceptance map and the product copy stay in s
         expect(wait).toContain('all.find((r) => r.id === id)');
         expect(wait).not.toContain('.some((r) => r.hasCheckpoint)');
         expect(spec, 'the left take is never "the only new row"').not.toMatch(/atReturn\?\.length === 1|atReturn\[0\]/);
-        expect(spec).toContain('recoveryProbe = { page: returned, leftId: leftTakeIdOf(recoveryFacts), admitted: false };');
+        expect(spec).toContain('recoveryProbe = { page: returned, leftId: leftTakeIdOf(recoveryFacts), admitted: false, replacementId: null };');
         // On return: the enforcement from the reopened page's OWN open answers, recorded from before its first navigation.
         const reopen = spec.slice(spec.indexOf('returned = await context.newPage();'), spec.indexOf('entry = await enterAfterClose(returned, leftAt);'));
         expect(reopen).toContain('const returnedRpc = recordInstanceRpc(returned);');
@@ -875,7 +875,7 @@ describe('guards — the spec, the acceptance map and the product copy stay in s
             'recoveryFacts.atReturn = await readRecoveryRows(owner.uid)', 'const leftId = leftTakeIdOf(recoveryFacts);',
             'const leftRow = leftId ? recoveryFacts.atReturn?.find((r) => r.id === leftId) ?? null : null;',
             'recoveryFacts.chargeAtReturn = leftRow ? await readRecoveryCharge(owner.uid, leftRow.id) : null;',
-            'recoveryProbe = { page: returned, leftId, admitted: true };',
+            'recoveryProbe = { page: returned, leftId, admitted: true, replacementId: null };',
         ]) expect(admitted).toContain(read);
         // The judge runs in the one finalization: after the watchdog's window, before finishJourney closes pages and deletes.
         const fin = spec.slice(spec.indexOf("await steps.step('watchdog', () => watch.record(receipt));"), spec.indexOf('    try {\n        await parity.attach(page.context());'));
@@ -885,7 +885,7 @@ describe('guards — the spec, the acceptance map and the product copy stay in s
         const judge = spec.slice(spec.indexOf('async function judgeClosedTabRecovery('), spec.indexOf('/** Every page of the scenario'));
         const order = ["'closed-tab recovery replay'", 'enterAfterClose(probe.page, Date.now())', "openProductsItem(probe.page, 'open-mic')",
             "getByTestId('session-closed-tab-saved')", "'closed-tab recovery end'", 'readCompletedOnlyIds(o.uid)', 'settledForSession(leftId)',
-            "'closed-tab recovery history'", 'readHistory(probe.page, leftId)', "'closed-tab recovery rows'"].map((t) => judge.indexOf(t));
+            "'closed-tab recovery history'", 'readHistory(probe.page, leftId, probe.replacementId)', "'closed-tab recovery rows'"].map((t) => judge.indexOf(t));
         expect(order.every((at) => at > 0), 'every judge step is present').toBe(true);
         expect([...order].sort((a, b) => a - b)).toEqual(order);
         const rowsStep = judge.slice(judge.indexOf("'closed-tab recovery rows'"));
@@ -902,6 +902,9 @@ describe('guards — the spec, the acceptance map and the product copy stay in s
         expect(history).toContain('`interrupted-take-item-${leftId}`');
         expect(history).toContain('session-history-item-${leftId}');
         expect(history, 'every other take shown as Interrupted is counted').toContain(`page.locator('[data-testid^="interrupted-take-item-"]').count() - interruptedItems`);
+        expect(history).toContain('session-history-item-${replacementId}');
+        expect(history).toContain('interrupted-take-item-${replacementId}');
+        expect(spec).toContain("if (recoveryProbe && only.status === 'PASS' && nextId) recoveryProbe.replacementId = nextId;");
         expect(history).not.toContain('goto(');
     });
 
@@ -1069,5 +1072,16 @@ describe('#1593 case 11 — the lease refusal is judged over its WHOLE window (S
         expect(verdict).toBeGreaterThan(closeA);
         expect(spec.slice(arm, takeover)).toContain('const modelRequestsBeforeGesture = modelRequestsB;');
         expect(spec).not.toContain('tabStateOrNull');
+    });
+});
+
+describe('closed-tab replacement History evidence', () => {
+    it('requires one distinct visible completion, no Interrupted duplicate, and a bound read', () => {
+        const valid = { distinct: true, completed: 1, visible: true, interrupted: 0 };
+        expect(closedTabReplacementHistoryVerdict(valid).status).toBe('PASS');
+        expect(closedTabReplacementHistoryVerdict(null).status).toBe('HOLD');
+        for (const corrupt of [{ distinct: false }, { completed: 0 }, { completed: 2 }, { visible: false }, { interrupted: 1 }]) {
+            expect(closedTabReplacementHistoryVerdict({ ...valid, ...corrupt }).status).toBe('FAIL');
+        }
     });
 });
