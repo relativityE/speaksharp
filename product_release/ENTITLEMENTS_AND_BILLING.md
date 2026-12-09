@@ -71,8 +71,10 @@ a new lease, coaching and every other guarded product read or write are refused 
 when that take ends and again at the next sign-in. Paid accounts have no such exception. The migration is installed (receipt
 in `RELEASE_STATUS.md`); its disposable-browser check is sandbox evidence, not live enforcement-ON acceptance.
 
-A paid account remains active while its verified subscription snapshot is entitled. Webhook or checkout
-identity uncertainty fails closed and remains retryable. Existing paid users retain billing-management access.
+A paid account remains active while its verified subscription snapshot is entitled. If the server refuses access
+during a take, recording stops and the app says it was not saved. Stale cached permission cannot start another
+recording. Webhook or checkout identity uncertainty fails closed and remains retryable. Existing paid users
+retain billing-management access. This is the source behavior; deployed acceptance belongs in `RELEASE_STATUS.md`.
 
 ## Trial grant and activation
 

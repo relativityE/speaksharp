@@ -6,9 +6,14 @@ into leg and run verdicts, holds the run budget (the legs the run request names,
 journey's protected cleanup reserve, reserved before the run and shared safely between workers), records cleanup
 evidence for the next run's admission, and derives the nightly limits.
 
-Nothing here runs a live AHT, writes to production, touches Stripe or activates the nightly. The vendored harness
-packet (`../harness/bundle`, `../harness/draft-adapters`) is not edited; the changes it needs are listed, file by
-file, in the harness handoff in the description of #1865, for the owners of those files.
+The offline core does not dispatch live tests. The separately authorized
+[`regression-run.cjs`](regression-run.cjs) live entrypoint dispatches exact-build diagnostics through the
+existing GitHub test workflow. It has no default live run or nightly schedule; it requires an explicit
+exact-run approval and stops on release drift or unverified cleanup. The report shows one row per journey,
+with available subtest results inside each row. A diagnostic observation is not release acceptance.
+
+The vendored harness packet (`../harness/bundle`, `../harness/draft-adapters`) remains separate. See the
+#1865 handoff before modifying the harness owners' files.
 
 ## Files
 

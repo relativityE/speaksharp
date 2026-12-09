@@ -143,7 +143,7 @@ The internal quality target remains Private WER below 10% on controlled, compara
 
 Private v2 is the safe launch default until a separately authorized decision changes it.
 
-Required evidence includes:
+General-release evidence includes the items below. For the free pilot, apply the scoped device and paid-proof deferrals in `PRODUCT_REQUIREMENTS.md` §11; those deferrals do not change the on-device product contract:
 
 - cold and warm model setup;
 - real-device start, first text, stop, finalization, save, History/detail, Progress, and export;
@@ -237,7 +237,7 @@ Historical results are append-only. When a harness, model asset or inference run
 
 ## 10. Release gate
 
-STT is release-qualified only when the integrated deployed merge SHA proves:
+STT is release-qualified only when the integrated deployed merge SHA proves the applicable items below. For the free pilot, the approved active-trial Private canary remains required; human/device testing and paid qualification are post-MVP (`PRODUCT_REQUIREMENTS.md` §11):
 
 - the active-trial Private journey;
 - the paid-continuation Private journey;
