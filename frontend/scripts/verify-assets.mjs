@@ -1,47 +1,34 @@
-import http from 'http';
+import http from 'node:http';
+import { readFileSync } from 'node:fs';
 
+const pins = JSON.parse(readFileSync(new URL('../src/services/transcription/selfHostedAssetPins.json', import.meta.url), 'utf8'));
+const manifest = JSON.parse(readFileSync(new URL('../public/models/manifest.json', import.meta.url), 'utf8'));
 const CRITICAL_ASSETS = [
-    '/whisper-turbo/session.worker.js',
-    '/whisper-turbo/whisper-wasm_bg.wasm',
-    '/models/tokenizer.json',
-    '/models/tiny-q8g16.bin',
-    '/models/whisper-tiny.en/config.json',
-    '/models/whisper-tiny.en/tokenizer.json',
-    '/models/whisper-tiny.en/preprocessor_config.json',
-    '/models/whisper-tiny.en/generation_config.json',
-    '/models/whisper-tiny.en/onnx/encoder_model_quantized.onnx',
-    '/models/whisper-tiny.en/onnx/decoder_model_merged_quantized.onnx'
+    { path: '/models/tokenizer.json', bytes: manifest.models['tokenizer.json'].size },
+    ...pins.files.map(({ path, bytes }) => ({ path: pins.servedFrom + '/' + path, bytes })),
 ];
 
-async function verifyAsset(url) {
+async function verifyAsset({ path, bytes }) {
+    const assetUrl = new URL(path, 'http://localhost:5173');
     return new Promise((resolve) => {
-        const assetUrl = new URL(url, 'http://localhost:5173');
         const req = http.request(assetUrl, { method: 'HEAD' }, (res) => {
-            console.log(`${res.statusCode === 200 ? '✅' : '❌'} ${url} - ${res.statusCode} (${res.headers['content-length'] ?? 'unknown'} bytes)`);
-            resolve(res.statusCode === 200);
+            const valid = res.statusCode === 200 && Number(res.headers['content-length']) === bytes;
+            console.log((valid ? 'OK' : 'FAIL') + ' ' + path + ' - ' + res.statusCode + ' (' + (res.headers['content-length'] ?? 'unknown') + ' bytes)');
+            resolve(valid);
             res.resume();
         });
-
-        req.on('error', (e) => {
-            console.log(`❌ ${url} - UNREACHABLE (${e.message || e.code || 'unknown error'})`);
+        req.on('error', (error) => {
+            console.error('FAIL ' + path + ' - UNREACHABLE (' + error.message + ')');
             resolve(false);
         });
-
         req.end();
     });
 }
 
-async function main() {
-    console.log('🔍 Verifying Private STT assets on localhost:5173...\n');
-
-    const results = await Promise.all(CRITICAL_ASSETS.map(verifyAsset));
-
-    if (results.every(Boolean)) {
-        console.log('\n✅ All critical assets verified');
-    } else {
-        console.log('\n❌ Some assets are missing - ensure pnpm dev is running');
-        process.exit(1);
-    }
+const results = await Promise.all(CRITICAL_ASSETS.map(verifyAsset));
+if (results.every(Boolean)) {
+    console.log('All critical assets verified');
+} else {
+    console.error('Some critical assets are missing or have the wrong size; verify pnpm dev is running.');
+    process.exitCode = 1;
 }
-
-main().catch(console.error);

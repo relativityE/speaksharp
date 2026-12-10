@@ -16,9 +16,9 @@ describe('read-only diagnostics consolidation', () => {
         expect(existsSync('.github/workflows/cloud-test.yml')).toBe(true);
         expect(existsSync('product_release/archive/workflows/cloud-test.yml')).toBe(false);
         expect(active.permissions).toEqual({ contents: 'read' });
-        expect(active.on.workflow_dispatch.inputs.check.options).toEqual(checks);
+        expect(active.on.workflow_dispatch.inputs.check.options).toEqual([...checks, 'merge-train-plan']);
         expect(Object.keys(active.on.workflow_dispatch.inputs).length).toBeLessThanOrEqual(25);
-        expect(Object.keys(active.jobs)).toEqual(['verify-selection', ...checks]);
+        expect(Object.keys(active.jobs)).toEqual(['verify-selection', ...checks, 'merge-train-plan']);
         for (const check of checks) {
             expect(existsSync('.github/workflows/' + check + '.yml')).toBe(false);
             const old = read('product_release/archive/workflows/' + check + '.yml');
@@ -55,6 +55,8 @@ describe('read-only diagnostics consolidation', () => {
         ['rejects a malformed Gemini proof SHA', 'gemini-model-currency-proof', 'refs/heads/main', 'not a sha', '', '', 1],
         ['allows a confirmed read-only identity audit', 'unaffiliated-identity-audit', 'refs/heads/main', '', 'example.test', 'READ ONLY IDENTITY INVENTORY', 0],
         ['blocks identity audit without confirmation', 'unaffiliated-identity-audit', 'refs/heads/main', '', 'example.test', 'not approved', 1],
+        ['allows the read-only merge train selector', 'merge-train-plan', 'refs/heads/main', '', '', '', 0],
+        ['refuses the merge train from a topic branch', 'merge-train-plan', 'refs/heads/topic', '', '', '', 1],
         ['rejects an unknown selector', 'unknown', 'refs/heads/main', '', '', '', 1],
     ])('%s: %s on %s is checked before any secret-bearing job', (_scenario, name, ref, expectedSha, domain, confirm, exit) => {
         const preflight = active.jobs['verify-selection'];

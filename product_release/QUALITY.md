@@ -137,7 +137,7 @@ levels. Required population, exclusion, failure and recovery controls remain ope
 | Claim | Target | Classification | Current evidence | Gap / next evidence |
 |---|---:|---|---|---|
 | Primary recording-path availability | 99.5% internal target | SLO, aspirational | Canary, RC gates, live STT paths | Not uptime monitoring; controlled-test evidence only. |
-| Auth p95 latency | < 2 s floor; < 1 s industry target | SLO | Backend stress measures p50/p95 auth latency | Needs fresh GitHub artifact from the `service-level-evidence` selection in `specialized-release-proofs.yml`. |
+| Auth p95 latency | < 2 s floor; < 1 s industry target | SLO | Backend stress measures p50/p95 auth latency | Needs fresh GitHub artifact from the `service-level-evidence` selection in `rc-gates.yml`. |
 | Usage-limit Edge Function p95 | < 2 s floor; < 1 s target | SLO | `check-usage-limit` tests + backend stress path | Needs fresh GitHub stress artifact. |
 | Session-save RPC p95 | < 2 s floor; < 1 s target | SLO | RPC used by backend stress path | Needs fresh GitHub stress artifact with p50/p95 and counts. |
 | Stress failure rate | 0% floor and target | SLO | Stress script checks auth, usage-Edge, session RPC success counts | State exact concurrency tested; do not generalize. |
@@ -254,7 +254,7 @@ The named browser/live/canary files and unit/component files that currently clos
 
 ### Where workflows fit
 
-`ci.yml` = Gate 1 baseline plus partial Gate 2/5 and Lighthouse advisory. `canary.yml` = deployed Gate 1/5 smoke and must prove primary active-trial plus secondary paid-continuation before GO. Database/migration workflows count only for the exact separately authorized migration and deployed verification. `rc-gates.yml` is the umbrella release gate. The explicitly selected `ingest-proof` in `ops-health.yml` is counted for launch-readiness only with a sanitized baseline. `private-model-smoke.yml` is an advisory dormant-v4 regression guard and never activates v4. Benchmarks and stress/endurance remain advisory unless explicitly promoted for the current risk. Test-account setup is utility, never proof by itself.
+`ci.yml` = Gate 1 baseline plus partial Gate 2/5 and Lighthouse advisory. `canary.yml` = deployed Gate 1/5 active-trial smoke; its Monday Stripe test-mode billing lane does not prove paid-continuation Private Practice. Required paid-continuation evidence remains separate under [the release gates](RELEASE_PROCESS.md#3-the-five-rc-gates). Database/migration workflows count only for the exact separately authorized migration and deployed verification. `rc-gates.yml` is the umbrella release gate. The explicitly selected `ingest-proof` in `ops-health.yml` is counted for launch-readiness only with a sanitized baseline. The dormant [v4 Node smoke](./archive/workflows/private-model-smoke.yml) and [v4 browser proof](./archive/workflows/v4-browser-proof.yml) are archived; the shipping v2 safety checks remain active. Benchmarks and stress/endurance remain advisory unless explicitly promoted for the current risk. Test-account setup is utility, never proof by itself.
 
 ### Script inventory (buckets)
 

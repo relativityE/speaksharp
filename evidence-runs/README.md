@@ -1,5 +1,9 @@
 # Retained benchmark evidence
 
+> Historical benchmark notes, not current run instructions or model-selection authority. The tracked
+> repository retains the offline-load artifact but not the named raw frozen-600 JSON. For current
+> evaluator guidance use [the model evaluator](../scripts/model-evaluator/README.md).
+
 Each artifact records the exact command that produced it and the `main` SHA it was produced on. An
 artifact whose generator cannot be identified is not evidence — the retained offline-load JSON was
 once described as self-standing while the code that produced it existed only in a working tree, so the

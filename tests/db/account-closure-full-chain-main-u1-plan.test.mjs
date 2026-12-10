@@ -171,9 +171,10 @@ const AT_CAP_LEASE=Object.freeze({name:'20261205160000_at_cap_save_keeps_take_le
 const AT_CAP_FIRST_COMPLETION=Object.freeze({name:'20261207140000_at_cap_first_completion_2090.sql',version:'20261207140000',sha256:'422014738271e9663329d1b55374ebf30c0e2f373153b8bea1048a67a116089e'});
 // J5.c closed-tab take checkpoint (local candidate): repository inventory that no profile replays.
 const CLOSED_TAB_CHECKPOINT=Object.freeze({name:'20261208010000_closed_tab_take_checkpoint_j5c.sql',version:'20261208010000',sha256:'05f4964835afa6b76d36fd5a5a8b00d59396cf718fc42f3b0f7dc0ce59d2937b'});
+const CANARY_READINESS_OBSERVER=Object.freeze({name:'20261209023000_canary_runtime_readiness_v1.sql',version:'20261209023000',sha256:'95454759b7533d81f58eb0eee38e280b0d193996d8b75a4b0536450910f84965'});
 const STRICT_APP_INSTANCE=Object.freeze({name:'20261203180000_strict_app_instance.sql',
   version:'20261203180000',sha256:'df952050eb596337568fea8876516696a9286b11c1cd4148e31da6d7eabe1f55'});
-const physical=repositoryPhysical.filter(row=>![WITHHELD.name,START_ABANDONMENT.name,REFUND.name,FEEDBACK_FENCE.name,PAYMENT_WALL.name,PRACTICE_PRIVACY.name,REPEAT_TIP.name,SAVE_JOURNAL_CLEANUP.name,COACHING_READINESS.name,COACHING_CHECKS.name,FOCUS_PARTIAL.name,COMPLETION_QUALIFICATION.name,REVIEW_EVIDENCE.name,CLAUDE_PROVIDER.name,TERMINAL_EMAIL_MINIMIZATION.name,STRICT_APP_INSTANCE.name,COACHING_FALLBACK.name,TAKE_CROSSES_EXPIRY.name,AT_CAP_LEASE.name,AT_CAP_FIRST_COMPLETION.name,CLOSED_TAB_CHECKPOINT.name].includes(row.name));
+const physical=repositoryPhysical.filter(row=>![WITHHELD.name,START_ABANDONMENT.name,REFUND.name,FEEDBACK_FENCE.name,PAYMENT_WALL.name,PRACTICE_PRIVACY.name,REPEAT_TIP.name,SAVE_JOURNAL_CLEANUP.name,COACHING_READINESS.name,COACHING_CHECKS.name,FOCUS_PARTIAL.name,COMPLETION_QUALIFICATION.name,REVIEW_EVIDENCE.name,CLAUDE_PROVIDER.name,TERMINAL_EMAIL_MINIMIZATION.name,STRICT_APP_INSTANCE.name,COACHING_FALLBACK.name,TAKE_CROSSES_EXPIRY.name,AT_CAP_LEASE.name,AT_CAP_FIRST_COMPLETION.name,CLOSED_TAB_CHECKPOINT.name,CANARY_READINESS_OBSERVER.name].includes(row.name));
 const main = physical.filter(row => ![U1.name, ANALYTICS.name, ...ACCOUNT.map(row=>row.name), FENCE.name, RETENTION.name, BILLING.name].includes(row.name));
 const receiving = [...main, U1].sort((a, b) => a.name.localeCompare(b.name, 'en'));
 const analyticsReceiving=[...receiving,ANALYTICS].sort((a,b)=>a.name.localeCompare(b.name,'en'));
@@ -202,8 +203,8 @@ test('reviewed withheld retirement is repository inventory, never historical rep
   // Adding the exact withheld pin does not let an old profile accept later applied members.
   assert.throws(()=>buildMainU1ReplayPlan(repositoryPhysical,'main-t2-retention-128'),/unreviewed migration/);
   const plan=buildMainU1ReplayPlan(repositoryPhysical,'main-completion-billing-129');
-  assert.equal(plan.migrations,129);assert.equal(plan.repositoryMigrations,150);
-  assert.deepEqual(plan.withheld.map(row=>row.name),[WITHHELD.name,REFUND.name,START_ABANDONMENT.name,FEEDBACK_FENCE.name,PAYMENT_WALL.name,PRACTICE_PRIVACY.name,REPEAT_TIP.name,SAVE_JOURNAL_CLEANUP.name,COACHING_READINESS.name,COACHING_CHECKS.name,FOCUS_PARTIAL.name,COMPLETION_QUALIFICATION.name,REVIEW_EVIDENCE.name,CLAUDE_PROVIDER.name,TERMINAL_EMAIL_MINIMIZATION.name,STRICT_APP_INSTANCE.name,COACHING_FALLBACK.name,TAKE_CROSSES_EXPIRY.name,AT_CAP_LEASE.name,AT_CAP_FIRST_COMPLETION.name,CLOSED_TAB_CHECKPOINT.name]);
+  assert.equal(plan.migrations,129);assert.equal(plan.repositoryMigrations,151);
+  assert.deepEqual(plan.withheld.map(row=>row.name),[WITHHELD.name,REFUND.name,START_ABANDONMENT.name,FEEDBACK_FENCE.name,PAYMENT_WALL.name,PRACTICE_PRIVACY.name,REPEAT_TIP.name,SAVE_JOURNAL_CLEANUP.name,COACHING_READINESS.name,COACHING_CHECKS.name,FOCUS_PARTIAL.name,COMPLETION_QUALIFICATION.name,REVIEW_EVIDENCE.name,CLAUDE_PROVIDER.name,TERMINAL_EMAIL_MINIMIZATION.name,STRICT_APP_INSTANCE.name,COACHING_FALLBACK.name,TAKE_CROSSES_EXPIRY.name,AT_CAP_LEASE.name,AT_CAP_FIRST_COMPLETION.name,CLOSED_TAB_CHECKPOINT.name,CANARY_READINESS_OBSERVER.name]);
 });
 // Repository registration is NOT an installed-schema or release attestation.
 test('the feedback fence is pinned and excluded from every profile before main-feedback-fence-131',()=>{
@@ -290,8 +291,8 @@ test('the refund follow-up migration is pinned inventory that no profile replays
     assert.throws(()=>buildMainU1ReplayPlan([...rows,{...REFUND,sha256:'0'.repeat(64)}],profile),/withheld migration digest changed/);
   }
   const plan=buildMainU1ReplayPlan(repositoryPhysical,'main-coaching-retirement-129');
-  assert.equal(plan.migrations,129);assert.equal(plan.repositoryMigrations,150);
-  assert.deepEqual(plan.withheld.map(row=>row.name),[BILLING.name,REFUND.name,START_ABANDONMENT.name,FEEDBACK_FENCE.name,PAYMENT_WALL.name,PRACTICE_PRIVACY.name,REPEAT_TIP.name,SAVE_JOURNAL_CLEANUP.name,COACHING_READINESS.name,COACHING_CHECKS.name,FOCUS_PARTIAL.name,COMPLETION_QUALIFICATION.name,REVIEW_EVIDENCE.name,CLAUDE_PROVIDER.name,TERMINAL_EMAIL_MINIMIZATION.name,STRICT_APP_INSTANCE.name,COACHING_FALLBACK.name,TAKE_CROSSES_EXPIRY.name,AT_CAP_LEASE.name,AT_CAP_FIRST_COMPLETION.name,CLOSED_TAB_CHECKPOINT.name]);
+  assert.equal(plan.migrations,129);assert.equal(plan.repositoryMigrations,151);
+  assert.deepEqual(plan.withheld.map(row=>row.name),[BILLING.name,REFUND.name,START_ABANDONMENT.name,FEEDBACK_FENCE.name,PAYMENT_WALL.name,PRACTICE_PRIVACY.name,REPEAT_TIP.name,SAVE_JOURNAL_CLEANUP.name,COACHING_READINESS.name,COACHING_CHECKS.name,FOCUS_PARTIAL.name,COMPLETION_QUALIFICATION.name,REVIEW_EVIDENCE.name,CLAUDE_PROVIDER.name,TERMINAL_EMAIL_MINIMIZATION.name,STRICT_APP_INSTANCE.name,COACHING_FALLBACK.name,TAKE_CROSSES_EXPIRY.name,AT_CAP_LEASE.name,AT_CAP_FIRST_COMPLETION.name,CLOSED_TAB_CHECKPOINT.name,CANARY_READINESS_OBSERVER.name]);
 });
 test('the deleted-account save-journal cleanup is digest-pinned inventory that no profile replays',()=>{
   const observed=repositoryPhysical.find(row=>row.name===SAVE_JOURNAL_CLEANUP.name);

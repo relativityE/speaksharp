@@ -33,7 +33,7 @@ export type SttReleaseStatus =
  */
 export const PRIVATE_FALLBACK_MODEL = CANDIDATES[SAFETY_KILL_TARGET].execution.localModelId!;
 /** Models self-hosted under `public/models/` (load LOCAL, no Hugging Face at runtime). */
-const SELF_HOSTED_MODELS = new Set(['whisper-base.en', 'whisper-tiny.en']);
+const SELF_HOSTED_MODELS = new Set(Object.keys(PRIV_STT_MODELS.CANDIDATES));
 
 /** A v4 runtime snapshot (subset of `__PRIVATE_V4_RUNTIME__`). Present only on a v4 run. */
 export interface SttIdentityV4Input {

@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {BILLING_SPEC,BILLING_TARGET,BILLING_README,CASE07_APPLY,CASE07_ROLLBACK,SOURCE_CONTRACTS,SOURCE_CONSUMER,SOURCE_ASSERTION,inspectSourceContract,sourceContractBinding,
+import {BILLING_SPEC,BILLING_TARGET,BILLING_README,E2E_GUIDE,TESTING_GUIDE,NIGHTLY_JOURNEY_PLAN,CASE07_APPLY,CASE07_ROLLBACK,SOURCE_CONTRACTS,SOURCE_CONSUMER,SOURCE_ASSERTION,inspectSourceContract,sourceContractBinding,
   consumeSourceContracts,validateSourceContractWitness} from '../../scripts/lib/sourceContractEvidence.mjs';
 import {executionRoute,selectExecutionContracts} from '../../scripts/lib/testExecutionEvidence.mjs';
 import {registeredHelper} from '../../scripts/lib/helperExecutionEvidence.mjs';
@@ -90,7 +90,8 @@ test('billing documentation consumption preserves separate practice and broader 
   const source=fs.readFileSync(path.join(root,BILLING_README),'utf8');
   const proof=inspectSourceContract(root,BILLING_README,source);
   assert.equal(proof.liveExecution,'NOT RUN');assert.equal(proof.checks,7);
-  for(const [from,to] of [['the 15 practice journeys','the 18 practice journeys'],
+  for(const [from,to] of [['(9 nightly journeys)','(8 nightly journeys)'],
+    ['separate from J1–J9','included in J1–J9'],
     ['not full `PAID-01` or `PAID-04` acceptance','full `PAID-01` and `PAID-04` acceptance'],
     ['NOT PROVEN by this draft','PROVEN by this draft'],
     ['No webhook signing secret is accepted.','A webhook signing secret is accepted.']]) {
@@ -100,11 +101,90 @@ test('billing documentation consumption preserves separate practice and broader 
   assert.throws(()=>inspectSourceContract(root,BILLING_README,`<!-- ${source} -->`),/documentation scope contract failed/);
 });
 
+
+test('selected testing guides prove exact documented authority but receive no live credit',()=>{
+  const files=[E2E_GUIDE,TESTING_GUIDE];
+  const read=file=>fs.readFileSync(path.join(root,file),'utf8');
+  const actual=Object.fromEntries(files.map(file=>[file,read(file)]));
+  for(const [file,count] of [[E2E_GUIDE,3],[TESTING_GUIDE,4]]) {
+    const route=executionRoute(file,root);
+    assert.equal(route.runner,'vitest-source-contract');
+    assert.equal(route.applicable,true);
+    const evidence=inspectSourceContract(root,file);
+    assert.equal(evidence.liveExecution,'NOT RUN');
+    assert.equal(evidence.checks,count);
+    assert.equal(evidence.detectedFaults,count);
+    assert.throws(()=>inspectSourceContract(root,file,`<!-- ${actual[file]} -->`),/Testing guide claim contract failed/);
+    assert.throws(()=>inspectSourceContract(root,file,'```md\n'+actual[file]+'\n```'),/Testing guide claim contract failed/);
+  }
+  for(const [file,from,to] of [[E2E_GUIDE,'per leg and continues','per leg and always stops'],
+    [E2E_GUIDE,'`__e2eBridgeReady__`','`__e2eBridgeReady`'],[E2E_GUIDE,'Do not copy','Always copy'],
+    [TESTING_GUIDE,'../product_release/QUALITY.md','./README.md'],[TESTING_GUIDE,'./TEST_PLAYBOOK.md','./README.md']]) {
+    const mutant=actual[file].replace(from,to);
+    assert.notEqual(mutant,actual[file]);
+    assert.throws(()=>inspectSourceContract(root,file,mutant),/Testing guide claim contract failed/);
+  }
+  const sourceBinding=sourceContractBinding(root,files);
+  const bound=new Set(sourceBinding.map(item=>item.file));
+  const dir=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'ss-testing-guide-')));
+  try {
+    fs.symlinkSync(path.join(root,'node_modules'),path.join(dir,'node_modules'),'dir');
+    const save=(file,source)=>{
+      const target=path.join(dir,file);
+      fs.mkdirSync(path.dirname(target),{recursive:true});
+      fs.writeFileSync(target,source);
+    };
+    for(const file of bound) save(file,read(file));
+    assert.deepEqual(sourceContractBinding(dir,files),sourceBinding);
+    for(const [guide,file,from,to] of [
+      [E2E_GUIDE,'tools/cloud-test/nightly/regression-run.cjs','if (scored.stop) {','if (true) { /* if (scored.stop) { */'],
+      [E2E_GUIDE,'frontend/src/hooks/useUserProfile.ts','window.__e2eProfileLoaded__ = true;','// window.__e2eProfileLoaded__ = true;'],
+      [E2E_GUIDE,'frontend/src/lib/e2e-bridge.ts','e2eWindow.__e2eBridgeReady__ = true;','e2eWindow.__e2eBridgeReady__ = false;'],
+      [E2E_GUIDE,'product_release/QUALITY.md','do not dump private speech, coaching or credentials.','dump private speech, coaching or credentials.'],
+      [TESTING_GUIDE,'product_release/QUALITY.md','Prefer real implementations','Prefer local mocks'],
+      [TESTING_GUIDE,'tests/TEST_PLAYBOOK.md','# Test command and evidence guide','# Archived playbook'],
+    ]) {
+      assert.ok(bound.has(file),file);
+      const upstream=read(file),mutated=upstream.replace(from,to);
+      assert.notEqual(upstream,mutated);
+      save(file,mutated);
+      assert.throws(()=>inspectSourceContract(dir,guide),/Testing guide authority contract failed/);
+      assert.equal(executionRoute(guide,dir).applicable,false);
+      assert.throws(()=>sourceContractBinding(dir,files),/Unsupported source contract input/);
+      save(file,upstream);
+    }
+  } finally {
+    fs.rmSync(dir,{recursive:true,force:true});
+  }
+});
+
+test('billing documentation follows the selected nightly inventory without executing it',()=>{
+  const fixture=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'ss-billing-journeys-')));
+  try {
+    fs.symlinkSync(path.join(root,'node_modules'),path.join(fixture,'node_modules'),'dir');
+    const target=path.join(fixture,NIGHTLY_JOURNEY_PLAN);
+    fs.mkdirSync(path.dirname(target),{recursive:true});
+    const original=fs.readFileSync(path.join(root,NIGHTLY_JOURNEY_PLAN),'utf8');
+    const changed=original.replace(/'J9'\]\);/,"'J9', 'J10']);");
+    assert.notEqual(changed,original);
+    fs.writeFileSync(target,"throw new Error('do not execute the plan');\n"+changed);
+    const prose=fs.readFileSync(path.join(root,BILLING_README),'utf8');
+    assert.throws(()=>inspectSourceContract(fixture,BILLING_README,prose),/documentation scope contract failed/);
+    const corrected=prose.replace('J1–J9 (9 nightly journeys)','J1–J10 (10 nightly journeys)');
+    assert.equal(inspectSourceContract(fixture,BILLING_README,corrected).checks,7);
+    fs.writeFileSync(target,changed.replace("'J10'","'J9'"));
+    assert.throws(()=>inspectSourceContract(fixture,BILLING_README,prose),/Invalid nightly journey inventory/);
+  } finally {
+    fs.rmSync(fixture,{recursive:true,force:true});
+  }
+});
+
 test('billing source witness binds all three exact inputs and rejects invented live credit',()=>{
   const files=[BILLING_SPEC,BILLING_TARGET,BILLING_README];
   const binding={phaseId:'billing-offline-control',cwd:root,testFile:path.join(root,SOURCE_CONSUMER),
     sourceContract:{files,sourceBinding:sourceContractBinding(root,files),
       witnessFile:path.join(root,'.source-contract-billing-offline-control.json')}};
+  assert.ok(binding.sourceContract.sourceBinding.some(row=>row.file===NIGHTLY_JOURNEY_PLAN));
   const witness=consumeSourceContracts(root,binding);
   const report={testResults:[{assertionResults:[{fullName:SOURCE_ASSERTION,status:'passed'}]}]};
   const envelope={finished:{files:[{tasks:[{type:'test',name:SOURCE_ASSERTION,result:{state:'pass'}}]}]}};
@@ -266,7 +346,7 @@ function fixture(check) {
   const write=(file,source)=>{fs.mkdirSync(path.dirname(path.join(dir,file)),{recursive:true});fs.writeFileSync(path.join(dir,file),source);};
   try {
     write('package.json','{}');fs.symlinkSync(path.join(root,'node_modules'),path.join(dir,'node_modules'),'dir');
-    for(const file of [SOURCE_CONSUMER,'scripts/lib/sourceContractEvidence.mjs']) write(file,fs.readFileSync(path.join(root,file)));
+    for(const file of [SOURCE_CONSUMER,'scripts/lib/sourceContractEvidence.mjs','scripts/lib/workflowConsolidationSourceEvidence.mjs']) write(file,fs.readFileSync(path.join(root,file)));
     write(SOURCE_CONTRACTS[0],canary);write(SOURCE_CONTRACTS[1],filler);
     check({dir,write});
   } finally {fs.rmSync(dir,{recursive:true,force:true});}

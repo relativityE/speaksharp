@@ -107,7 +107,7 @@ describe.each([
 const RECORD_DURATION = 'printf "%s" "${SOAK_MEMORY_DURATION_MS-<unset>}" > "$HOME/duration"; exit 0';
 
 describe.each([
-    ['specialized-release-proofs.yml', 'service-level-evidence'],
+    ['rc-gates.yml', 'service-level-evidence'],
     ['stress-endurance.yml'],
 ])('#1315 %s — Run browser endurance check', (file, jobId) => {
     it('does not derive the duration from the source line', () => {

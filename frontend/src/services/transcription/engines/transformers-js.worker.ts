@@ -190,14 +190,13 @@ async function init(
     };
 
     const loadStart = performance.now();
-    // Model-eval flag: default keeps whisper-tiny.en (production); a flag-selected model is
-    // passed from the main thread in the init request. RMS/decode path is otherwise unchanged.
+    // The main thread passes the selected local model descriptor.
     if (!model?.localId || !model.key || !model.remoteId) {
         throw new Error('MODEL_DESCRIPTOR_REQUIRED: local Whisper loading requires explicit model identity');
     }
     const localModelId = model.localId;
     const loadedModelKey = model.key;
-    // SELF-HOSTED, NO HUGGINGFACE AT RUNTIME: every Private model (whisper-tiny.en, whisper-base.en)
+    // SELF-HOSTED, NO HUGGINGFACE AT RUNTIME: the selected local Whisper model
     // is bundled under /models/ and served from our own origin (Vercel, via Git LFS). We load
     // LOCAL-ONLY and fail closed — `allowRemoteModels` stays false so a missing/misnamed asset
     // surfaces a clear MODEL_LOAD_FAILED instead of silently reaching out to huggingface.co.

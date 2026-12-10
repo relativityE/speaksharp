@@ -28,8 +28,7 @@ const offPin = (jobs: Record<string, Job>, select: (job: Job) => boolean) =>
 
 describe('Playwright-dependent jobs run on a runner image the pinned Playwright supports', () => {
     it.each([
-        ['rc-gates.yml', ['gate-1-product', 'gate-3-dast', 'gate-5-ux', 'j8-runner']],
-        ['specialized-release-proofs.yml', ['live-custom-words', 'live-stripe-paid-soft-launch-runtime', 'private-recording-proof', 'service-level-evidence']],
+        ['rc-gates.yml', ['gate-1-product', 'gate-3-dast', 'gate-5-ux', 'j8-runner', 'live-custom-words', 'live-stripe-paid-soft-launch-runtime', 'private-recording-proof', 'service-level-evidence']],
     ])('%s: the full Playwright-installing job inventory remains pinned', (workflow, expected) => {
         const { jobs } = load('.github/workflows/' + workflow);
         expect(Object.keys(jobs).filter((name) => installsPlaywright(jobs[name])).sort()).toEqual(expected);
@@ -63,7 +62,7 @@ describe('Playwright-dependent jobs run on a runner image the pinned Playwright 
     });
 
     it('negative controls: a job moved back to a floating or unsupported label is reported', () => {
-        for (const [file, job, select] of [['.github/workflows/rc-gates.yml', 'gate-3-dast', installsPlaywright], ['.github/workflows/specialized-release-proofs.yml', 'private-recording-proof', installsPlaywright], ['.github/workflows/ci.yml', 'deps-prep', setsUpEnvironment], ['.github/workflows/ci.yml', 'cross-page-evidence', setsUpEnvironment], ['.github/workflows/canary.yml', 'canary-check', installsPlaywright], ['.github/workflows/stt-evidence.yml', 'private-v2-production-worker', runsPlaywrightInstall]] as const) {
+        for (const [file, job, select] of [['.github/workflows/rc-gates.yml', 'gate-3-dast', installsPlaywright], ['.github/workflows/rc-gates.yml', 'private-recording-proof', installsPlaywright], ['.github/workflows/ci.yml', 'deps-prep', setsUpEnvironment], ['.github/workflows/ci.yml', 'cross-page-evidence', setsUpEnvironment], ['.github/workflows/canary.yml', 'canary-check', installsPlaywright], ['.github/workflows/stt-evidence.yml', 'private-v2-production-worker', runsPlaywrightInstall]] as const) {
             for (const label of ['ubuntu-latest', 'ubuntu-26.04']) {
                 const { jobs } = load(file);
                 jobs[job]['runs-on'] = label;

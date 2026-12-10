@@ -63,8 +63,32 @@ export const FINANCIAL_EVIDENCE_ADMISSION = Object.freeze({
   ]),
 });
 
+// #2141 is restricted to its 15 reviewed-scope postimages; exact-head review is independent.
+// Source head records where the pins were taken, not a review approval.
+const WHOLE_REPO_DOCUMENTATION_ADMISSION = Object.freeze({
+  repository: 'relativityE/speaksharp', number: 2141, modifiedOnly: true,
+  sourceHead: '2a2cbede1a421b354d7d353f9354f03be9009925',
+  files: Object.freeze([
+    Object.freeze({"path":".agent/workflows/canary-tests.md","oid":"e51cb928cc838810514fb86156bb1ed32ab95c3e","mode":"100644","size":1626}),
+    Object.freeze({"path":".github/runbooks/PAID_CANARY_CUTOVER.md","oid":"d165323000b7cc36a707da0d0fc2fc5a518b0142","mode":"100644","size":2846}),
+    Object.freeze({"path":"USER_GUIDE.md","oid":"7a426c99063e4693a77f316c9b9e2aed81381ed5","mode":"100644","size":3514}),
+    Object.freeze({"path":"backend/supabase/howto-remote-supabase-deploy.md","oid":"c90625709beab750efc948ce8b5eb9fa40a5ebad","mode":"100644","size":948}),
+    Object.freeze({"path":"product_release/ARCHITECTURE.md","oid":"c60c42f64ce895ca7890d9887c217969daf30ac1","mode":"100644","size":29879}),
+    Object.freeze({"path":"product_release/ENTITLEMENTS_AND_BILLING.md","oid":"1cf2b54fc4ed4ccd0227946dbe30f6738566bfde","mode":"100644","size":13336}),
+    Object.freeze({"path":"product_release/EVIDENCE_INDEX.md","oid":"4860a265f6c4c8b9592a0dbedb8a06d4a5b38da3","mode":"100644","size":62056}),
+    Object.freeze({"path":"product_release/PRODUCT_REQUIREMENTS.md","oid":"9d40e8eeb45a621c04e7b7736c1708bbd7f56aa5","mode":"100644","size":34617}),
+    Object.freeze({"path":"product_release/PROGRESS_AND_NEXT_ACTION.md","oid":"59f50f072aeda7cc7f89be23abc1b1d172049ba6","mode":"100644","size":29046}),
+    Object.freeze({"path":"product_release/QUALITY.md","oid":"eea4e5ae632db6ddde9a1865ab8a190305fa6f80","mode":"100644","size":47043}),
+    Object.freeze({"path":"product_release/RELEASE_PROCESS.md","oid":"d474d7f4d3fe1677cc6998ec8f6d3baeb02c0140","mode":"100644","size":48957}),
+    Object.freeze({"path":"product_release/STT.md","oid":"ad62c1aade6e53c80a48e08d8d19f7890dd0c508","mode":"100644","size":31335}),
+    Object.freeze({"path":"product_release/TESTER_GUIDE.md","oid":"645d7a0f618c556717257a0eb743cc7a981a8e76","mode":"100644","size":12321}),
+    Object.freeze({"path":"tests/release/tester-instructions.test.ts","oid":"1e8823b9aa12faa6b7346b6efaf6055d37453b86","mode":"100644","size":4921}),
+    Object.freeze({"path":"tools/cloud-test/nightly/README.md","oid":"27ca373274e2e55bdd2fd9bc06491ca66f64fa09","mode":"100644","size":13700})
+  ]),
+});
+
 export function documentationEvidenceAdmission(repository, number) {
-  return [DOCUMENTATION_EVIDENCE_ADMISSION, FINANCIAL_EVIDENCE_ADMISSION]
+  return [DOCUMENTATION_EVIDENCE_ADMISSION, FINANCIAL_EVIDENCE_ADMISSION, WHOLE_REPO_DOCUMENTATION_ADMISSION]
     .find(profile => profile.repository === repository && profile.number === number) ?? null;
 }
 
@@ -91,6 +115,7 @@ export function isPinnedDocumentationEvidence({
   return admission.files.every(pin => {
     const actual = observed.get(pin.path);
     return actual?.oid === pin.oid && actual.mode === pin.mode && actual.type === 'blob'
+      && (!admission.modifiedOnly || actual.changeType === 'MODIFIED')
       && Number.isSafeInteger(actual.size) && actual.size === pin.size;
   });
 }

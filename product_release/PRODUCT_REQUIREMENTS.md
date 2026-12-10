@@ -118,7 +118,7 @@ The implementation and attribution contracts belong to `STT.md`.
 
 > **Standalone.** Everything needed to build C10 is in this section. It's scoped to the gaps found in the App Dev gap check (mock browser, engine setup delayed 6 s, 15 Oct 2026). Behaviour that already works is listed under **Keep** so it isn't rebuilt.
 
-**Problem.** Starting a repeat take waits about 6 s: the diagnostic measured about 5.8 s in repeat-start preparation and about 0.5 s in the engine and mic start that follows. How much of the 5.8 s is releasing the previous engine versus preparing the new one isn't separately measured yet. Speech during that time isn't recorded. Today the screen doesn't say so. After `Practice again?`, the button only dims and the review stays unchanged. On a first take, the card keeps saying `Mic ready on this device`. When recording begins, the status bar still shows the previous take's `Finalizing your transcript…`.
+**Historical diagnostic (15 October 2026).** In that mock-browser setup, repeat Start took about 5.8 s in preparation and about 0.5 s in engine and microphone start. The waiting and stale-status observations motivated C10; they are not current deployed timings. Current source gives a distinct waiting status and uses the real-frame boundary for `Speak now` (`SessionPage.tsx`).
 
 **Keep (already correct, don't change):**
 - One start at a time: the pressed button is disabled within 0.3 s, and repeat presses do nothing.
@@ -311,6 +311,7 @@ consent controls, settings, revocation, deletion, or audio-locality proof have s
 | Private runtime unsupported or slow | Use the approved Private fallback within the on-device implementation; do not expose another customer engine. |
 | Billing confirmation delayed or uncertain | Do not grant paid access until authoritative confirmation succeeds. |
 | Save delayed | Show a saving state until persistence is confirmed; do not claim completion early. |
+| Tab closes during a recording | If transcript saving is enabled and an eligible checkpoint exists, recover only the measured portion as **Interrupted** in History after the server settles its recording ownership. No transcript, coaching, completed Progress credit, or additional billing. Without an eligible checkpoint, report the take as unsaved. |
 | Objective registration fails or throws ambiguously | Do not create a Focus Points evaluation. |
 | Trial expires during a journey | Enforce the server-authoritative access boundary: the payment wall replaces product and saved-work routes; one take begun before expiry may finish and save (#1900), after which the wall shows; account, billing, payment and deletion stay reachable. |
 
@@ -353,8 +354,8 @@ Future enterprise capabilities, scenario products, or alternative transcription 
 The product contract is not launch evidence by itself. Launch requires:
 
 - integrated exact-head CI, security, database, and documentation checks;
-- a deployed merge-SHA canary with the active-trial Private journey primary and paid-continuation Private journey secondary;
-- real-device Practice Loop qualification;
+- a deployed merge-SHA canary with the active-trial Private journey primary;
+- paid-continuation and real-device Practice Loop qualification for general release, subject to the free-pilot exception below;
 - sanitized telemetry, SLO, canary, and rollback verification;
 - zero unresolved critical residue; and
 - an explicit GO decision and separately authorized release tag.
@@ -399,24 +400,25 @@ comparison, no CAC measurement, no cohort analysis. Actual revenue is zero and b
 of these could have been measured. Every economic advantage above is a **hypothesis**, and must be labelled as
 one wherever it is repeated.
 
-Serving cost is **lower, not zero**: transcription is on-device, but AI coaching calls a paid third-party model
-per request (§7.1).
+On-device transcription avoids per-minute transcription-provider charges. Opted-in AI coaching can call a third-party
+provider (§7.1); its configured tier and actual cost are separate facts, and cost per customer is unproven.
 
 ### 13.2 What is built, and what that does not prove
 
-- **Personal Progress ships** and is reachable by any authenticated user on the Progress page (`/progress`, and
-  `/progress/:sessionId` for one saved take; `AnalyticsDashboard.tsx`). Its baseline excludes sessions under 30 seconds and sessions without a composite quality value, so a new
-  user sees an insufficient-evidence state rather than an invented trend. **That it exists does not make it a
-  moat** — switching costs and retention effects are unproven.
+- **Personal Progress ships** for authenticated users with active access (`/progress` and `/progress/:sessionId`
+  for one saved take). Closed access retains saved work but does not open Progress. Comparisons exclude takes
+  under 30 seconds or without the required clear-delivery evidence, so a new user sees insufficient evidence
+  rather than an invented trend. **That it exists does not make it a moat** — switching costs and retention
+  effects are unproven.
 - **Focus Points coverage ships.** The broader executive-rehearsal use case — the assembled end-to-end
   experience — does **not**. "Executive Rehearsal" names a canonical USE CASE of Focus Points, not a
   separate product. These are two
   statuses, not one.
 - **Pro-interest capture does not ship.** No reachable frontend action and no complete submission journey exist.
-- **The advice → attempt → outcome loop is an instrumentation and attribution gap, not a database join.** The
-  prior recommendation is persisted (`next_action_signal`), but attempt evidence, comparable-session eligibility,
-  target-specific outcomes and stated attribution limits are all absent. Existing advice plus later improvement
-  shows **association only** — never that the user attempted the advice, and never causation.
+- **The advice → attempt → outcome loop has bounded evidence, not causation.** An explicit Practice this next
+  action records an attempt; an eligible linked repeat can show before/after values and the recorded movement
+  on its target. That shows the action was accepted and the observed delivery changed or did not change. It
+  does not prove the person followed a coaching tip or that the tip caused a change. See `PROGRESS_AND_NEXT_ACTION.md`.
 - **Filler counting is competitive parity and product quality**, currently **unqualified on annotated disfluent
   human speech**. It is not part of any moat claim.
 - **The evidence and compliance discipline is genuine trust and sales collateral** and demonstrates execution

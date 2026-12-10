@@ -30,13 +30,22 @@ on:
       - 'tsconfig.evidence.json'
       - '.github/workflows/stt-evidence.yml'
       - 'scripts/stt-evidence-workflow-scope.mjs'
+  push:
+    paths:
+      - '.github/actions/generate-normalizer-goldens/action.yml'
+      - 'scripts/generate-normalizer-goldens.py'
+      - 'tests/evidence/normalization/vectors.input.json'
   workflow_dispatch:
     inputs:
       suite:
         description: Evidence lane to run
         type: choice
-        options: [both, corpus, worker]
+        options: [both, corpus, worker, normalize]
         default: both
+      whisper_ref:
+        description: Optional full upstream SHA for normalize only
+        required: false
+        default: "5f86d1d86363843179951550570367b37c5d6f78"
 
 permissions:
   contents: read
@@ -46,6 +55,7 @@ env:
 
 jobs:
   scope:
+    if: ${{ (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.suite != 'normalize')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -71,7 +81,7 @@ jobs:
 
   corpus-lane:
     needs: scope
-    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.corpus != 'false') }}
+    if: ${{ (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.suite != 'normalize')) && (!cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.corpus != 'false')) }}
     name: corpus-lane
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -106,7 +116,7 @@ jobs:
 
   private-v2-production-worker:
     needs: scope
-    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.worker != 'false') }}
+    if: ${{ (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.suite != 'normalize')) && (!cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.worker != 'false')) }}
     name: private-v2-production-worker-one-thread-request-config
     # `pnpm pw:install` below installs Playwright 1.57's Chromium, which has no ubuntu-26.04 build, and
     # ubuntu-latest now resolves to 26.04 (#1848's run 43470896171). Pinned until the Playwright upgrade (#1840).
@@ -165,3 +175,14 @@ jobs:
           path: stt-evidence-artifacts/private-v2-worker.json
           if-no-files-found: warn
           retention-days: 1
+
+  generate:
+    if: ${{ (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.suite == 'normalize')) }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout this repository
+        uses: actions/checkout@v4
+      - name: Generate pinned normalizer goldens
+        uses: ./.github/actions/generate-normalizer-goldens
+        with:
+          whisper_ref: ${{ inputs.whisper_ref }}

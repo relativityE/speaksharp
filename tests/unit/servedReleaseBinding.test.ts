@@ -51,7 +51,7 @@ describe('wiring', () => {
         expect(spec).not.toMatch(/\.screenshot\(|tracing\.start\(|recordVideo/);
     });
     it('the exact-SHA proof workflow runs the sign-in smoke with the same expect_sha input', () => {
-        const wf = readFileSync('.github/workflows/specialized-release-proofs.yml', 'utf8');
+        const wf = readFileSync('.github/workflows/rc-gates.yml', 'utf8');
         const step = wf.slice(wf.indexOf('Run existing-account sign-in smoke'));
         expect(step).toContain('EXPECT_RELEASE_SHA: ${{ github.event.inputs.expect_sha }}');
         expect(step).toContain('tests/live/auth.live.spec.ts');

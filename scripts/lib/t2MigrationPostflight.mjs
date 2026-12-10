@@ -4,7 +4,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync, lstatSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
-import { ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION, ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION, CLAUDE_PROVIDER_MIGRATION, COACHING_CHECKS_MIGRATION, COACHING_FALLBACK_MIGRATION, COACHING_READINESS_MIGRATION, EXACT_MIGRATION_ALLOWLIST, FOCUS_PARTIAL_MIGRATION, resolveExactMigrationConfig, REVIEW_EVIDENCE_MIGRATION, STRICT_APP_INSTANCE_MIGRATION, TAKE_CROSSES_EXPIRY_MIGRATION, AT_CAP_LEASE_MIGRATION, AT_CAP_FIRST_COMPLETION_MIGRATION, CLOSED_TAB_CHECKPOINT_MIGRATION } from './exactMigrationGate.mjs';
+import { ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION, ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION, CLAUDE_PROVIDER_MIGRATION, COACHING_CHECKS_MIGRATION, COACHING_FALLBACK_MIGRATION, COACHING_READINESS_MIGRATION, EXACT_MIGRATION_ALLOWLIST, FOCUS_PARTIAL_MIGRATION, resolveExactMigrationConfig, REVIEW_EVIDENCE_MIGRATION, STRICT_APP_INSTANCE_MIGRATION, TAKE_CROSSES_EXPIRY_MIGRATION, AT_CAP_LEASE_MIGRATION, AT_CAP_FIRST_COMPLETION_MIGRATION, CLOSED_TAB_CHECKPOINT_MIGRATION, CANARY_READINESS_OBSERVER_MIGRATION } from './exactMigrationGate.mjs';
 import { CLOSED_TAB_FUNCTIONS, closedTabSourceFunctions } from './closedTabTakeCheckpointMigrationPostflight.mjs';
 import { completionSettlementContract, completionSettlementSnapshotQuery } from './completionSettlementMigrationPostflight.mjs';
 import { C1_VERSIONS, c1Contract, c1CatalogQuery, functionDefinitions } from './c1MigrationPostflight.mjs';
@@ -578,7 +578,7 @@ export function t2ReleaseContract(root, installed, options = {}) {
   if (strictAppInstance && JSON.stringify(originalLedger) !== JSON.stringify([...new Set(originalLedger)].sort())) {
     throw new Error(instanceMessage);
   }
-  const ledgerFull = strictAppInstance ? originalLedger.filter(version => version !== instanceVersion) : originalLedger;
+  const ledgerWithObserver = strictAppInstance ? originalLedger.filter(version => version !== instanceVersion) : originalLedger;
   // PO 2026-11-29 (Claude path): the review evidence table (20261129190000) follows Focus partial coverage, and the Claude
   // provider migration (20261129230000) follows it. Each is admitted only with its predecessor and its exact reviewed bytes.
   const exactSource = (migration, message) => {
@@ -586,6 +586,15 @@ export function t2ReleaseContract(root, installed, options = {}) {
     if (!lstatSync(file).isFile() || realpathSync(file) !== file
       || createHash('sha256').update(readFileSync(file)).digest('hex') !== migration.sha256) throw new Error(message);
   };
+  // The observer is optional for releases. If applied, admit only its pinned source directly after J5.c,
+  // and retain its row in the full snapshot. Its own migration postflight verifies the view and ACLs.
+  const observer = CANARY_READINESS_OBSERVER_MIGRATION;
+  const canaryReadinessObserver = Array.isArray(ledgerWithObserver) && ledgerWithObserver.includes(observer.version);
+  const observerMessage = 'T2 canary readiness observer migration source or predecessor mismatch';
+  if (canaryReadinessObserver && (ledgerWithObserver.at(-1) !== observer.version
+    || ledgerWithObserver.at(-2) !== CLOSED_TAB_CHECKPOINT_MIGRATION.version)) throw new Error(observerMessage);
+  if (canaryReadinessObserver) exactSource(observer, observerMessage);
+  const ledgerFull = canaryReadinessObserver ? ledgerWithObserver.slice(0, -1) : ledgerWithObserver;
   // J5.c (20261208010000) sorts after #2090, so it is admitted only as the ledger's last row, only directly after #2090's row
   // (which then must be admitted as below), only with #2062 installed (its settle path reads the one-instance admission, and the
   // exact apply gate requires #2062 first) and only with its exact reviewed bytes.
@@ -784,6 +793,7 @@ export function t2ReleaseContract(root, installed, options = {}) {
   if (atCapLease) pins.push({ version: AT_CAP_LEASE_MIGRATION.version, sha256: AT_CAP_LEASE_MIGRATION.sha256 });
   if (atCapFirstCompletion) pins.push({ version: AT_CAP_FIRST_COMPLETION_MIGRATION.version, sha256: AT_CAP_FIRST_COMPLETION_MIGRATION.sha256 });
   if (closedTabCheckpoint) pins.push({ version: CLOSED_TAB_CHECKPOINT_MIGRATION.version, sha256: CLOSED_TAB_CHECKPOINT_MIGRATION.sha256 });
+  if (canaryReadinessObserver) pins.push({ version: observer.version, sha256: observer.sha256 });
   const c1Sources = [...C1_VERSIONS.slice(0, stage), ...(stage >= 3 ? [RETIREMENT_VERSION] : []),
     ...(stage >= 4 ? [ABANDONMENT_VERSION] : []), ...(stage >= 5 ? [FEEDBACK_FENCE_VERSION] : [])].map(version => sources[version]);
   const inventory = {

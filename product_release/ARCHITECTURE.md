@@ -1,8 +1,6 @@
 ## Account-exit policy boundary
 
-Routine deletion is account-scoped, as confirmed in [#1643 policy6251767298](https://github.com/relativityE/speaksharp/issues/1643#issuecomment-6251767298). Page navigation or email issuance is not destructive confirmation. Verified explicit confirmation records durable pending intent for that account, prevents new admission, and allows already accepted saves, coaching and billing work to finish and reconcile. Unknown outcomes remain pending: neither elapsed timeout nor an accepted request establishes settlement or deletion. Only verified DB/storage/Auth final state supports a deleted result. Other users continue normally; routine deletion requires no global shutdown.
-
-Cancellation is distinct: preserve account/login/history and verified remaining access while stopping renewal under the actual provider outcome. Cancellation alone schedules no deletion. Existing runtime generation/configuration and operational guards remain implementation prerequisites until a reviewed replacement is integrated; this policy does not remove them or invent global worker termination. The bounded legacy direct-checkout cutover still needs its own reconciliation. Backend staging or202 pending is not a completed customer journey, and source preparation authorizes no account/provider operation.
+See the [account-exit policy boundary](./ENTITLEMENTS_AND_BILLING.md#account-exit-policy-boundary) for the account deletion, cancellation, and settlement rules.
 
 **Status:** Authoritative (SSOT for system structure, boundaries, persistence & retention, and authority ADRs)
 **Owner:** Engineering (relativityE)
@@ -69,14 +67,13 @@ Each capability has exactly one owning component, so behavior cannot silently di
 
 ## 4. Trust & data-flow boundaries
 
-- The browser holds only the anon key and the signed-in user's JWT; every privileged write flows through an Edge Function using the service-role key, never the client.
+- The browser uses the public client key and the signed-in user's JWT, never a service-role key. Server-authorized writes run through guarded, owner-scoped database RPCs (for example `complete_session_v2`) or through Edge Functions.
 - RLS is the per-user isolation boundary on all user tables; new tables ship RLS-enabled (deny-all where only the service role should write).
 - Vendor secrets (Stripe, service-role) live only in Edge Functions / Supabase / CI and MUST NOT be exposed to frontend code.
 
 **Focus Points meaning matcher (#1995).** An on-device natural-language-inference model (`nli-deberta-v3-xsmall`, self-hosted
 under `frontend/public/models/`, every file pinned in `meaningAssetPins.json`) runs in a Web Worker after Stop. It is on by default
-(PO 2026-11-29, no separate opt-in): opening Focus Points loads it from the verified cache, or downloads it once and caches it; it never calls a server and the transcript never leaves the
-device. The post-Stop verdict uses it only when it is already loaded and finishes within a bounded time; otherwise the keyword
+(PO 2026-11-29, no separate opt-in): opening Focus Points loads it from the verified cache, or downloads it once and caches it. Meaning evaluation runs on the device; it never sends transcript text to an inference server. Optional transcript saving and coaching follow §5. The post-Stop verdict uses it only when it is already loaded and finishes within a bounded time; otherwise the keyword
 verdict is saved. A worker still busy at that deadline is retired and reloaded from the cache only, never re-downloaded.
 Flag: `VITE_FOCUS_MEANING_MATCHER_ENABLED` (on in production; off = keyword only).
 
@@ -96,8 +93,13 @@ Flag: `VITE_FOCUS_MEANING_MATCHER_ENABLED` (on in production; off = keyword only
 - **One app instance per signed-in owner (#2055).** In one browser, `SingleBrowserInstance` holds a Web Locks
   (`navigator.locks`) lock for the owner (`services/browserInstance.ts`); a second tab is refused and asked to close the
   other one. Across devices, `AccountAppInstance` (`services/appInstance.ts`) asks the server to admit one instance per
-  account. That server-side enforcement is activated separately (rollout plan: `work_items/STRICT_APP_INSTANCE_ROLLOUT.md`),
-  and its live state belongs in `RELEASE_STATUS.md`.
+  account. Runtime enforcement is a separate production decision; see [release status](RELEASE_STATUS.md) for
+  its live state. The admission migration fails closed if the rollout row is missing; a missing RPC is not proof
+  of OFF. The DB-owner-only setter serializes activation against lease acquisition and refuses OFF-to-ON
+  activation while a fresh recording lease exists. Separately approve and verify OFF before rolling back either
+  client; retain the schema while a frontend or Edge caller still uses it.
+  The completed #2062/#2055 sequence is [historical rollout evidence](archive/superseded-work-2026-12-09/STRICT_APP_INSTANCE_ROLLOUT.md),
+  not a current rollout instruction or a live J6 verdict.
 - **One active recording per account** is held server-side by `active_recording_lease` (migration `20260607040000`). A
   Start refused by another holder shows the lease refusal rather than starting a second recording.
 - Component unmount **detaches UI listeners only** — it never destroys an active transcription service; the service lives until an explicit termination event.
@@ -142,6 +144,8 @@ The shared helper (`_shared/cors.ts`) enforces an **exact** origin allowlist —
 ## 12. Release-identity mechanism
 
 There is **no `version.json` endpoint** and no `__BUILD_ID__` JS define (removed in #1027 because inlining the volatile SHA rotated chunk content hashes every deploy and 404-ed long-lived tabs). The deployed commit SHA is injected at build time into `index.html` as an inline `window.__APP_RELEASE__` (release-inject plugin in [vite.config.mjs](../frontend/vite.config.mjs)); Sentry release-injection is disabled and Sentry reads the release at runtime from `window.__APP_RELEASE__`. Verify deploy/SHA equality by reading `window.__APP_RELEASE__` from the deployed `index.html` (or `window.__APP_RUNTIME_CONFIG__.release`) — an HTTP `200` from an arbitrary app URL is NOT proof (the SPA rewrite returns HTML for unmatched app paths). Any future version endpoint must be build-generated and asserted by `Content-Type` + schema + exact-SHA equality, never `200` alone.
+
+This proves the served frontend’s source SHA, not the SHA-256 of the built output or the state of deployed Edge functions, database schema, or live settings. Those require separately bound evidence.
 
 ## 13. Implementation stack & rationale
 
@@ -198,8 +202,8 @@ boundary:
 | Data | Leaves the device? | Stored server-side? | Third party? |
 |---|---|---|---|
 | Raw audio | No | No | No |
-| Transcript text | **Yes**, on save (`p_final_transcript` → `complete_session_v2`) | **Yes**, bounded to the newest transcript-bearing saved session only | **Yes**, when the saved-session review runs — `get-ai-suggestions` → Google Gemini; a Focus Points take also sends its saved topic and point labels (disclosed on the card, #1538) |
-| Derived metrics | Yes | Yes | Only within a coaching request |
+| Transcript text | Only when transcript saving is opted in (`p_final_transcript` → `complete_session_v2`) | Only the newest transcript-bearing saved session keeps its transcript text | Only with separate AI coaching opt-in, which requires transcript saving. For Focus Points, this request can also send the saved topic and point labels. |
+| Derived metrics | Yes | Yes | Coaching can send relevant metrics with its separate opt-in. When analytics is configured, selected content-free counts, pace and clarity may also be sent to PostHog; this path excludes audio and transcript text. |
 
 "Private STT audio never leaves the browser" is correct. It does **not** imply the transcript stays local.
 See `PRODUCT_REQUIREMENTS.md` §7.1 and the dated [`DOCUMENTATION_RECONCILIATION_LEDGER_2026-08-29.md`](./evidence/retained/DOCUMENTATION_RECONCILIATION_LEDGER_2026-08-29.md) §10.1.
