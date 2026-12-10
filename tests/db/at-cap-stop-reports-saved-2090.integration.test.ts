@@ -20,6 +20,7 @@
 //   identical re-completion is still idempotent (the replay guard #2090 must not loosen).
 //
 // Content-free: synthetic UUIDs and synthetic fixture words only.
+import { isProductReplayMigration } from '../helpers/productReplayMigrations.mjs';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PGlite } from '@electric-sql/pglite';
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
@@ -182,7 +183,7 @@ describe('#2090 in trial, an at-cap Stop save is reported saved, keeps the take\
     beforeAll(async () => {
         H.db = new PGlite();
         await H.db.exec(BOOTSTRAP);
-        for (const file of readdirSync(DIR).filter((f) => /^\d{8,14}_.+\.sql$/.test(f)).sort()) {
+        for (const file of readdirSync(DIR).filter(isProductReplayMigration).sort()) {
             const bytes = readFileSync(resolve(DIR, file));
             await H.db.exec(bytes.toString('utf8'));
             if (`backend/supabase/migrations/${file}` === CANDIDATE) {

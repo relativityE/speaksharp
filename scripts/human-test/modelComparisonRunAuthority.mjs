@@ -34,14 +34,15 @@ export const DIAGNOSTIC_JOB_NAME = 'Gate 3 - DAST / Running App';
  * #1477 P1 — TWO SETS, AND THEY ARE NOT THE SAME SET.
  *
  * The Product Owner decision is v4 provisional primary against v2 fallback, with Moonshine DEFERRED until
- * after RWT or MVP. So the matrix a new dispatch may name is the four v2/v4 cells. Moonshine is not one of
- * them and must never become newly dispatchable or newly required.
+ * after RWT or MVP. Historical v2/v4 receipts retain that original contract, but new dispatches are
+ * Base v2 only after v4 retirement. Moonshine must not become newly dispatchable or newly required.
  *
  * But existing Moonshine evidence has to keep parsing: its raw long-form failure observation is the reason
  * for the deferral, and a parser that rejected those cells would quietly destroy the evidence behind the
  * decision. Historical parseability is therefore a strictly WIDER set than dispatch authority, and being in
  * it authorises nothing.
  */
+// Historical authorization schema and down-selection evidence contract; not current dispatch permission.
 export const AUTHORIZED_CANDIDATES = Object.freeze(['v2:base.en', 'v4:distil:q4']);
 /**
  * WHICH ROLE each authorised candidate holds, not merely which are present.
@@ -56,10 +57,10 @@ export const DECIDED_FALLBACK = 'v2:base.en';
 const HISTORICAL_ONLY_CANDIDATES = Object.freeze(['moonshine:streaming-medium']);
 const JOURNEYS = Object.freeze(['open_mic', 'focus_points']);
 const cellsFor = (candidates) => candidates.flatMap((candidate) => JOURNEYS.map((journey) => `${candidate}/${journey}`));
-/** The four closed `candidate/journey` values a dispatch may name. */
-export const COMPARISON_CELLS = Object.freeze(cellsFor(AUTHORIZED_CANDIDATES));
+/** The two Base v2 cells a new dispatch may name. */
+export const COMPARISON_CELLS = Object.freeze(cellsFor([DECIDED_FALLBACK]));
 /** Every cell that PARSES, including deferred-candidate cells carried by existing evidence. */
-export const HISTORICAL_COMPARISON_CELLS = Object.freeze([...COMPARISON_CELLS, ...cellsFor(HISTORICAL_ONLY_CANDIDATES)]);
+export const HISTORICAL_COMPARISON_CELLS = Object.freeze([...cellsFor(AUTHORIZED_CANDIDATES), ...cellsFor(HISTORICAL_ONLY_CANDIDATES)]);
 /** True only for a cell a NEW dispatch may name. Parseability is never sufficient. */
 export const isDispatchableComparisonCell = (cell) => COMPARISON_CELLS.includes(cell);
 const SHA40 = /^[0-9a-f]{40}$/;
@@ -120,7 +121,9 @@ export function mintRunAuthorization({
   if (!parsed) throw new Error('comparison cell must be a known candidate/journey cell');
   // Parseable is not dispatchable: a deferred candidate reads as history and is refused here.
   if (!isDispatchableComparisonCell(cell)) {
-    throw new Error(`comparison cell ${cell} is not authorized for dispatch: its candidate is deferred until after RWT or MVP`);
+    const reason = parsed.candidateId === DECIDED_PRIMARY
+      ? 'its v4 candidate is retired' : 'its candidate is deferred until after RWT or MVP';
+    throw new Error(`comparison cell ${cell} is not authorized for dispatch: ${reason}`);
   }
   if (!UUID_V4.test(evidenceDocumentId ?? '')) throw new Error('evidence document must be a lowercase UUIDv4');
   if (!/^[0-9a-f]{24}$/.test(randomHex ?? '')) throw new Error('nonce entropy must be 24 lowercase hex characters');

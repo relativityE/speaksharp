@@ -17,8 +17,6 @@ const CONFIGURED_CANDIDATE = REGISTERED_CANDIDATES[CONFIGURED_CANDIDATE_ID];
  * config edits. They are pure-logic guards over the model registry + selection resolver —
  * no behavior change. The release spine is (PRIVATE-BASE-DEFAULT):
  *   - v2 whisper-base.en = the live Private default (accuracy/trust over fastest first text).
- *   - v2 whisper-tiny.en = internal/emergency fallback only — a selectable candidate, NOT the
- *     default and NOT a user-facing release option.
  *   - v4 = hidden/dev-only; never default, never selectable through the normal Private path.
  *   - unknown selections REJECT (no silent fallback that mislabels the engine).
  */

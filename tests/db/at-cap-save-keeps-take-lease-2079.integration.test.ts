@@ -14,6 +14,7 @@
 //   late row saves once, an already-saved take answers its replay), and an obligation whose lease was already released has
 //   no trustworthy start and gains no admission.
 // Timing is deterministic: the trial is ended strictly after the admission (a real wait, then expiry 1 ms in the past).
+import { isProductReplayMigration } from '../helpers/productReplayMigrations.mjs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PGlite } from '@electric-sql/pglite';
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
@@ -39,7 +40,7 @@ describe("#2079: Stop's at-cap save keeps the take's lease", () => {
     beforeAll(async () => {
         db = new PGlite();
         await db.exec(BOOTSTRAP);
-        for (const file of readdirSync(DIR).filter((f) => /^\d{8,14}_.+\.sql$/.test(f)).sort()) {
+        for (const file of readdirSync(DIR).filter(isProductReplayMigration).sort()) {
             const bytes = readFileSync(resolve(DIR, file));
             await db.exec(bytes.toString('utf8'));
             if (`backend/supabase/migrations/${file}` === CANDIDATE) {
@@ -280,7 +281,7 @@ describe('#2079 installed over #1900 with takes in flight (upgrade controls)', (
     beforeAll(async () => {
         db = new PGlite();
         await db.exec(BOOTSTRAP);
-        const files = readdirSync(DIR).filter((f) => /^\d{8,14}_.+\.sql$/.test(f)).sort();
+        const files = readdirSync(DIR).filter(isProductReplayMigration).sort();
         const at = files.indexOf(CANDIDATE.split('/').at(-1)!);
         if (at < 0 || !files[at - 1]?.startsWith('20261205030000_')) throw new Error('the candidate does not directly follow #1900');
         for (const file of files.slice(0, at)) await db.exec(readFileSync(resolve(DIR, file), 'utf8'));

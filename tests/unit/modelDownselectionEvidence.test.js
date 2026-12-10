@@ -33,9 +33,11 @@ const observerAuthorization = ({ candidateId, journey, ordinal, releaseSha = REL
   const artifact = mintRunAuthorization({
     repository: 'relativityE/speaksharp', ref, workflowRef: `relativityE/speaksharp/.github/workflows/rc-gates.yml@${ref}`,
     workflowSha: releaseSha, sha: releaseSha, owner: OWNER, actor: OWNER, triggeringActor: OWNER, runId, runAttempt,
-    releaseSha, cell: `${candidateId}/${journey}`, evidenceDocumentId: EVIDENCE_DOCUMENT_ID,
+    releaseSha, cell: `v2:base.en/${journey}`, evidenceDocumentId: EVIDENCE_DOCUMENT_ID,
     randomHex: String(ordinal).padStart(24, '0'), now: ISSUED_AT,
   });
+  // v4 is now historical only: reconstruct that prior receipt without minting new v4 authority.
+  artifact.candidateId = candidateId;
   LIVE_RUNS.set(`${artifact.runId}/${runAttempt}`, {
     artifact: structuredClone(artifact),
     repo: { full_name: 'relativityE/speaksharp', default_branch: 'main', owner: { login: OWNER } },

@@ -21,7 +21,6 @@
 
 /** The candidates the product knows about. An id outside this union does not exist. */
 import selfHostedBasePins from './selfHostedAssetPins.json' with { type: 'json' };
-import selfHostedTinyPins from './selfHostedTinyAssetPins.json' with { type: 'json' };
 import granitePins from './engines/granite/assetPins.json' with { type: 'json' };
 import parakeetPins from './engines/parakeet/assetPins.json' with { type: 'json' };
 import type { ParakeetTdtProfile } from './engines/parakeet/contracts';
@@ -278,28 +277,6 @@ const CANDIDATE_DEFINITIONS = deepFreeze({
             totalBytes: 80_553_222,
             provenance: 'self_hosted',
             pinNote: null,
-        },
-        browser: { ok: true },
-    },
-    'xenova:whisper-tiny.en': {
-        id: 'xenova:whisper-tiny.en',
-        activationReady: false,
-        notReadyReason: 'Descriptor-driven app recording, stop/save and next-take parity has not been qualified.',
-        comparisonReady: false,
-        comparisonNotReadyReason: 'The shared loading path has not been qualified through the product.',
-        engine: 'transformers-js',
-        execution: { family: 'whisper', variant: 'whisper-tiny.en', implemented: true,
-            liveResultKind: 'incremental', preprocessing: PCM_16K, decode: WHISPER_DECODE,
-            localModelId: 'whisper-tiny.en', expectedDownloadMb: 45, cacheFiles: LOCAL_WHISPER_CACHE_FILES },
-        runtime: { package: '@xenova/transformers', version: '2.17.2' },
-        model: { id: 'Xenova/whisper-tiny.en', revision: null, dtype: null,
-            device: 'wasm', sampleRateHz: 16_000 },
-        assets: {
-            pinDigest: '3568515f713914a11fcd769eb609ee41175abae4f081c18ab6937db5d80bf908',
-            pinSource: 'frontend/public/models/whisper-tiny.en', componentCount: 12,
-            servedFrom: selfHostedTinyPins.servedFrom,
-            files: selfHostedTinyPins.files,
-            totalBytes: 44_497_724, provenance: 'self_hosted', pinNote: null,
         },
         browser: { ok: true },
     },

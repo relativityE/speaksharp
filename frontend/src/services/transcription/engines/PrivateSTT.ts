@@ -153,8 +153,7 @@ export async function constructPrivateEngine(
             engine = new (await import('./TransformersJSEngine')).TransformersJSEngine(options);
             break;
         case 'transformers-js-v4':
-            engine = new (await import('./TransformersJSV4Engine')).TransformersJSV4Engine(options);
-            break;
+            throw new Error('Private v4 is retired; refusing to construct the download engine');
         case 'moonshine-streaming': {
             const modelArch = candidate.execution.modelArch;
             if (!modelArch) throw new Error(`Descriptor ${candidate.id} has no Moonshine architecture`);
