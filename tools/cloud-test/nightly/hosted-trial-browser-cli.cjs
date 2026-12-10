@@ -13,7 +13,7 @@ const SPEC='tests/live/rwt-trial-expiry-crossing.live.spec.ts';
 const SELECTOR='J1[.]e: an owned take spans expiry and a fresh login sees the wall$';
 const runQuiet=spawnRunner({stderr:'ignore'});
 
-/** Starts the reviewed UI/expiry part of J1.e. The uninstalled server-probe part never earns execution credit. */
+/** Starts the reviewed UI, expiry and non-provider refusal checks. Absent coaching proof never earns full-leg credit. */
 async function trialBrowserCli({env=process.env,cwd=process.cwd(),preflight=false,inject={}}={}){
     try{
         const verify=inject.preflight??hostedJ8Cli;
@@ -62,11 +62,14 @@ async function trialBrowserCli({env=process.env,cwd=process.cwd(),preflight=fals
             crossing:get('J1.e: same take saved after expiry'),
             openSession:get('J1.e: payment wall in the open session'),
             freshSignIn:get('J1.e: payment wall after fresh sign-in'),
+            startRefusal:get('J1.e: server refuses new start'),
+            saveRefusal:get('J1.e: server refuses new save'),
+            coachingRefusal:get('J1.e: server refuses coaching'),
         };
         const rows=Object.fromEntries(Object.entries(browser).map(([k,v])=>[k,['PASS','FAIL'].includes(v)?v:'HOLD']));
         return {admitted:true,executed:false,browserObserved:Object.values(rows).some(v=>v!=='HOLD'),binding:auth.binding,
             stop:!cleanupVerified,cleanupVerified,rows,serverDenied:'HOLD',
-            reason:cleanupVerified?'server-refusal-probes-not-installed':'trial-run-owned-cleanup-unproven'};
+            reason:cleanupVerified?'coaching-refusal-probe-not-authorized':'trial-run-owned-cleanup-unproven'};
     }catch{return out('trial-browser-runtime-unreadable');}
 }
 if(require.main===module){

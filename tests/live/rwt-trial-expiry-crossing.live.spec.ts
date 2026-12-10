@@ -1,6 +1,7 @@
 /** J1.e: one synthetic account crosses expiry while recording, with no coaching or payment. */
 import { readFileSync, readdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import type { Page } from '@playwright/test';
 import { expect, test } from './helpers/rwtProductionTest';
@@ -22,6 +23,7 @@ import { sessionUid } from '../smoke/smokePage';
 import { FINALIZE_CLEANUP_MS, FinalizationSteps, JourneyFinalizer, OwnedCleanup, armWatchdog, finalizeOwnedCleanup } from './helpers/rwtWatchdog';
 import { applyRwtIdentity, rwtIdentityFor } from './helpers/rwtBrowserIdentity';
 import { applyHumanReflex, resolveHumanReflexMs } from './helpers/rwtHumanReflex';
+import { observeOwnedExpiryRefusals } from './helpers/rwtTrialRefusalBrowser';
 
 const require = createRequire(import.meta.url);
 // The CJS driver owns ordering and the shared single-account expiry and result oracles.
@@ -29,6 +31,8 @@ const { exerciseTrialCrossing } = require('../../tools/cloud-test/nightly/trial-
 const { supabaseTrialEndPorts } = require('../../tools/cloud-test/nightly/oracles/canary-trial-end.cjs');
 const { approvedAdminOrigin } = require('../../tools/cloud-test/nightly/j4a-nightly-entry.cjs');
 const { paymentWallVerdict } = require('../../tools/cloud-test/nightly/oracles/payment-wall.cjs');
+const { makeTrialRefusalPlan } = require('../../tools/cloud-test/nightly/trial-refusal-call-plan.cjs');
+const { judgeTrialRefusalReceipts } = require('../../tools/cloud-test/nightly/trial-refusal-receipts.cjs');
 const suite = 'nightly-trial-expiry-crossing';
 const fixture = loadRwtFixture('open_mic_tts');
 const base = 'https://speaksharp-public.vercel.app';
@@ -93,10 +97,13 @@ test('J1.e: an owned take spans expiry and a fresh login sees the wall', async (
         receipt.write(testInfo, { journeys: [], reportedJourneyIds: [], missingBindings: [] }, []);
         return;
     }
-    const admin = createClient(approvedAdminOrigin(process.env.SUPABASE_URL ?? ''), key, { auth: { persistSession: false, autoRefreshToken: false } });
+    const dbOrigin = approvedAdminOrigin(process.env.SUPABASE_URL ?? '');
+    const admin = createClient(dbOrigin, key, { auth: { persistSession: false, autoRefreshToken: false } });
     const owner: RunOwner = { email: '', uid: '' };
     let fresh: Awaited<ReturnType<typeof browser.newContext>> | undefined;
     const tap = new AnalyticsTap();
+    let observedTake: string | undefined;
+    let refusalRowsWritten = false;
     tap.attach(page);
     const watch = armWatchdog({ page, tap, profile: {}, label: suite, contexts: () => fresh ? [fresh] : [] });
     const steps = new FinalizationSteps();
@@ -160,6 +167,7 @@ test('J1.e: an owned take spans expiry and a fresh login sees the wall', async (
                 await stopBenchmarkRecording(page, suite, 45_000, () => { stopTick = Date.now(); }).catch(() => undefined);
                 const confirmed = stopTick === null ? null : await waitForNewPersistedSession(page, null, 30_000);
                 const read = await firstTakeSavedExactlyOnce(admin as never, owner.uid, take);
+                observedTake = take;
                 return { stopTick, settledTick: Date.now(), sameTake: take === confirmed, confirmed: read.proven,
                     completedForTake: read.thisTakeCompleted ? 1 : 0,
                     completedOthers: read.accountCompletedSessions === null ? null :
@@ -181,7 +189,37 @@ test('J1.e: an owned take spans expiry and a fresh login sees the wall', async (
                 await owner.signInOn(freshPage);
                 const authenticatedFresh = await sessionUid(freshPage) === owner.uid;
                 await freshPage.goto('/practice');
-                return { tick: Date.now(), oldSessionSignedOut: true, authenticatedFresh, wall: await readWall(freshPage) };
+                const wall = await readWall(freshPage);
+                const tick = Date.now();
+                const anonKey = process.env.SUPABASE_ANON_KEY ?? '';
+                const beforeRelease = await servedSha().catch(() => null);
+                const plan = authenticatedFresh && beforeRelease === admission.servedSha && anonKey && observedTake
+                    ? makeTrialRefusalPlan({ origin: dbOrigin, expectedRelease: admission.servedSha, ownedAccount: owner.uid,
+                        saveRequestId: randomUUID(), coachingRequestId: randomUUID(), ownedSavedTake: observedTake })
+                    : null;
+                if (plan) {
+                    const countOwnedTakes = async () => {
+                        const r = await admin.from('sessions').select('id', { count: 'exact', head: true }).eq('user_id', owner.uid);
+                        return r.error ? null : r.count;
+                    };
+                    const ownedTakeCountBefore = await countOwnedTakes();
+                    if (ownedTakeCountBefore !== null) {
+                        // This saved take's coaching consent is off. A refusal for consent is not the expiry assertion.
+                        const checks = await observeOwnedExpiryRefusals({ page: freshPage, plan, anonKey, coachingAuthorized: false });
+                        const ownedTakeCountAfter = await countOwnedTakes();
+                        const afterRelease = await servedSha().catch(() => null);
+                        const observed = judgeTrialRefusalReceipts({
+                            binding: { expectedRelease: admission.servedSha, beforeRelease, afterRelease,
+                                ownedIdentityVerified: true, freshSignInVerified: authenticatedFresh },
+                            start: checks.start,
+                            save: checks.save && { ...checks.save, ownedTakeCountBefore, ownedTakeCountAfter },
+                        });
+                        receipt.row('J1.e: server refuses new start', observed.start.outcome, observed.start.reason);
+                        receipt.row('J1.e: server refuses new save', observed.save.outcome, observed.save.reason);
+                        refusalRowsWritten = true;
+                    }
+                }
+                return { tick, oldSessionSignedOut: true, authenticatedFresh, wall };
             },
             cleanupOnlyOwnedAccount: async () => {
                 await closeBrowser();
@@ -190,7 +228,11 @@ test('J1.e: an owned take spans expiry and a fresh login sees the wall', async (
         });
         receipt.row('J1.e: same take saved after expiry', result.crossing.outcome, result.crossing.reason);
         receipt.row('J1.e: payment wall after fresh sign-in', result.nextSignIn.outcome, result.nextSignIn.reason);
-        receipt.row('J1.e: server refuses new start, save and coaching', 'HOLD', 'reserved endpoint refusal probes not attached');
+        if (!refusalRowsWritten) {
+            receipt.row('J1.e: server refuses new start', 'HOLD', 'exact owned session or server observation unavailable');
+            receipt.row('J1.e: server refuses new save', 'HOLD', 'exact owned session or server observation unavailable');
+        }
+        receipt.row('J1.e: server refuses coaching', 'HOLD', 'no authorized direct expiry probe with coaching consent');
     } catch {
         receipt.row('J1.e: observed browser steps', 'HOLD', 'the required browser and owned-account observations did not complete');
     } finally {

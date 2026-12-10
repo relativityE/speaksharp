@@ -21,7 +21,7 @@ test('the report survives an ordinary failure, but partial trial and a prereq-on
         stop:false,executedLegs:['J8.a','J8.b'],legs:{'J8.a':'FAIL','J8.b':'PASS','J8.c':'HOLD'}});
     await f.write('nightly-trial-J1e-126-1','nightly-trial-browser-disposition.json',{
         binding,admitted:true,executed:false,cleanupVerified:true,
-        rows:{crossing:'PASS',openSession:'FAIL',freshSignIn:'PASS'},serverDenied:'HOLD'});
+        rows:{crossing:'PASS',openSession:'FAIL',freshSignIn:'PASS',startRefusal:'PASS',saveRefusal:'FAIL',coachingRefusal:'HOLD'},serverDenied:'HOLD'});
     const v=await reportFromHostedArtifacts({root:f.root,binding});
     assert.equal(v.journeys.length,9);
     assert.equal(v.executed,2);
@@ -29,6 +29,9 @@ test('the report survives an ordinary failure, but partial trial and a prereq-on
     assert.equal(v.journeys.find(j=>j.journey==='J1').outcome,'NOT RUN');
     assert.equal(v.supplemental.trialBrowser.notCounted,'server-refusal-probes-not-proven');
     assert.equal(v.supplemental.trialBrowser.openSession,'FAIL');
+    assert.equal(v.supplemental.trialBrowser.startRefusal,'PASS');
+    assert.equal(v.supplemental.trialBrowser.saveRefusal,'FAIL');
+    assert.equal(v.supplemental.trialBrowser.coachingRefusal,'HOLD');
 });
 test('an artifact from a foreign deployment cannot supply a row',async t=>{
     const f=await fixture(t);

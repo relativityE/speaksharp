@@ -64,7 +64,9 @@ async function reportFromHostedArtifacts({root,binding}={}){
                 ['PASS','FAIL','HOLD'].includes(report.rows?.crossing)&&
                 ['PASS','FAIL','HOLD'].includes(report.rows?.openSession)&&
                 ['PASS','FAIL','HOLD'].includes(report.rows?.freshSignIn)){
+                const verdict=key=>['PASS','FAIL','HOLD'].includes(report.rows?.[key])?report.rows[key]:'HOLD';
                 trialBrowser={crossing:report.rows.crossing,openSession:report.rows.openSession,freshSignIn:report.rows.freshSignIn,
+                    startRefusal:verdict('startRefusal'),saveRefusal:verdict('saveRefusal'),coachingRefusal:verdict('coachingRefusal'),
                     cleanupVerified:report.cleanupVerified===true,notCounted:'server-refusal-probes-not-proven'};
             }
         }catch{/* Invalid or absent trial evidence stays not run. */}
