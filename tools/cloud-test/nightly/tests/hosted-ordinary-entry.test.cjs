@@ -46,7 +46,7 @@ async function fixture(t,id,cleanup='PASS') {
                     {step:'product assertion',verdict:failed?'FAIL':'PASS'},
                     {step:'run-owned cleanup',verdict:cleanup},
                 ]}));
-            return {code:failed?1:0};
+            return {code:failed?1:0,drained:true};
         },
         settle:async args=>{calls.push('settle '+args.identity.dispatchId);return args;},
     }}};

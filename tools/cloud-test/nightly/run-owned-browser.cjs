@@ -2,7 +2,7 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const {constants} = require('node:fs');
-const {execFile} = require('node:child_process');
+const {spawnRunner} = require('./j8-live-adapters.cjs');
 const {isDeepStrictEqual} = require('node:util');
 const {approvedAdminOrigin} = require('./j4a-nightly-entry.cjs');
 const {BASE_URL, CANARY_ACK, DISPATCHES, WRITES_ACK} = require('./regression-sequence.cjs');
@@ -15,11 +15,11 @@ const DOMAIN = /^(?:[a-z0-9-]{1,63}\.)+[a-z]{2,16}$/;
 const MAX_BYTES = 1024 * 1024;
 const failure = (reason) => ({admitted:false, reason, files:null});
 
-function runBrowser({args, cwd, env}) {
-    // Do not echo an authenticated browser's stdout or stderr. Only the bounded, sanitized suite receipt leaves this process.
-    return new Promise(resolve => execFile(args[0], args.slice(1), {
-        cwd, env, timeout:450_000, maxBuffer:2*1024*1024,
-    }, err => resolve({code:err ? (typeof err.code === 'number' ? err.code : null) : 0})));
+const runQuietly = spawnRunner({stderr:'ignore'});
+async function runBrowser({args, cwd, env}) {
+    // Use the existing process-tree drain and never emit browser output.
+    const result = await runQuietly(args[0],args.slice(1),{cwd,env,timeout:450_000});
+    return {code:result.status,drained:result.drained};
 }
 
 async function readExactReceipt(dir, expected, servedSha) {
@@ -90,6 +90,7 @@ async function executeRunOwnedBrowser({ occurrence, servedSha, dispatchId, cwd, 
     try {
         const result = await launch({args, cwd, env});
         if (await readServedSha() !== servedSha) return { ...failure('run-owned-browser-serving-drift'), admitted:true };
+        if (result?.drained !== true) return { ...failure('run-owned-browser-process-tree-unverified'), admitted:true };
         if (![0,1].includes(result?.code)) return { ...failure('run-owned-browser-ended-without-proof'), admitted:true };
         if (!(await fs.lstat(path.dirname(dir))).isDirectory() || !(await fs.lstat(dir)).isDirectory())
             return { ...failure('run-owned-browser-receipt-unverified'), admitted:true };

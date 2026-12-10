@@ -160,7 +160,7 @@ async function drainTagged(tag, { list = taggedPids, kill = (pid) => process.kil
  * then belongs to a process without the tag, so `drained` is false. It resolves within `timeout` + SETTLE_MS. Proofs inject a runner.
  */
 function spawnRunner({ drain = drainTagged, newTag = () => require('node:crypto').randomUUID(), closeGraceMs = CLOSE_GRACE_MS,
-    spawn = require('node:child_process').spawn } = {}) {
+    spawn = require('node:child_process').spawn, stderr = 'inherit' } = {}) {
     return (command, args, { env, cwd, timeout }) => new Promise((resolve) => {
         const tag = newTag();
         let stdout = '';
@@ -187,7 +187,7 @@ function spawnRunner({ drain = drainTagged, newTag = () => require('node:crypto'
                     resolve({ status: timedOut ? null : status, stdout, timedOut, drained: drained && eof });
                 });
         };
-        try { child = spawn(command, args, { env: { ...env, [PROC_TAG_ENV]: tag }, cwd, stdio: ['ignore', 'pipe', 'inherit'], detached: true }); }
+        try { child = spawn(command, args, { env: { ...env, [PROC_TAG_ENV]: tag }, cwd, stdio: ['ignore', 'pipe', stderr], detached: true }); }
         catch { closed = true; settle(null); return; }
         // Only while the child is alive is its pid its group's id, so the group is killed only here; then the tag decides.
         timer = setTimeout(() => {

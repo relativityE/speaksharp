@@ -41,7 +41,7 @@ test('exact reviewed spec receives its run identity and reports a failure receip
             assert.equal(env.SUPABASE_SERVICE_ROLE_KEY,testCred);
             assert.ok(args.includes('--retries=0'));
             await receipt(cwd);
-            return {code:1};
+            return {code:1,drained:true};
         }});
     assert.deepEqual(calls,[['reserve','J5.b'],['launch','501']]);
     assert.equal(r.exitCode,1);
@@ -66,7 +66,7 @@ test('no admission, provider scope, URL drift, replay or unsafe checkout launche
 });
 test('wrong deployed SHA in the only receipt does not produce evidence', async t=>{
     const input=await setup(t);
-    const r=await executeRunOwnedBrowser({...input,launch:async ({cwd})=>{await receipt(cwd,'d'.repeat(40));return{code:0};}});
+    const r=await executeRunOwnedBrowser({...input,launch:async ({cwd})=>{await receipt(cwd,'d'.repeat(40));return{code:0,drained:true};}});
     assert.equal(r.admitted,true);
     assert.match(r.reason,/unverified/);
     assert.equal(r.files,null);
@@ -75,8 +75,18 @@ test('serving drift after launch returns no release-bound evidence', async t=>{
     const input=await setup(t);
     let reads=0;
     const r=await executeRunOwnedBrowser({...input,readServedSha:async()=>++reads===1?servedSha:null,
-        launch:async ({cwd})=>{await receipt(cwd);return{code:0};}});
+        launch:async ({cwd})=>{await receipt(cwd);return{code:0,drained:true};}});
     assert.equal(r.admitted,true);
     assert.equal(r.reason,'run-owned-browser-serving-drift');
+    assert.equal(r.files,null);
+});
+test('a valid-looking receipt cannot outrun an unconfirmed browser process tree', async t=>{
+    const input=await setup(t);
+    const r=await executeRunOwnedBrowser({...input,launch:async ({cwd})=>{
+        await receipt(cwd);
+        return {code:0,drained:false};
+    }});
+    assert.equal(r.admitted,true);
+    assert.equal(r.reason,'run-owned-browser-process-tree-unverified');
     assert.equal(r.files,null);
 });
