@@ -11,10 +11,14 @@ const TERMINAL=new Set(['success','failure','cancelled','timed_out','action_requ
  * still validate the original server-written ownership tag and the distinct
  * recovery authorization. This function cannot list or delete any account.
  */
-async function nightlyAttemptIsTerminal(binding,fetchImpl=globalThis.fetch){
+function isNightlyRecoveryBinding(binding){
     const runId=binding?.runId;
-    if(typeof runId!=='string'||!/^[1-9]\d{0,15}$/.test(runId)||
-        !isDeepStrictEqual(binding,{repository:REPO,workflow:WORKFLOW,runId,runAttempt:'1',role:'rwt-journey'}))return false;
+    return typeof runId==='string'&&/^[1-9]\d{0,15}$/.test(runId)&&
+        isDeepStrictEqual(binding,{repository:REPO,workflow:WORKFLOW,runId,runAttempt:'1',role:'rwt-journey'});
+}
+async function nightlyAttemptIsTerminal(binding,fetchImpl=globalThis.fetch){
+    if(!isNightlyRecoveryBinding(binding))return false;
+    const runId=binding.runId;
     try {
         let seen=null;
         for(const suffix of ['/attempts/1','']){
@@ -32,4 +36,4 @@ async function nightlyAttemptIsTerminal(binding,fetchImpl=globalThis.fetch){
         return true;
     }catch{return false;}
 }
-module.exports={nightlyAttemptIsTerminal};
+module.exports={isNightlyRecoveryBinding,nightlyAttemptIsTerminal};

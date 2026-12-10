@@ -596,6 +596,38 @@ describe('#1811 runAttemptsTerminal (shared with the account deletion): both the
     });
 });
 
+describe('interrupted scheduled nightly recovery stays bound to one owned completed main attempt', () => {
+    const repo = 'relativityE/speaksharp';
+    const path = '.github/workflows/nightly-node.yml';
+    const binding = { repository: repo, workflow: repo + '/' + path + '@refs/heads/main',
+        runId: '38000000001', runAttempt: '1', role: 'rwt-journey' as const };
+    it('detects only the old owned account with this exact schedule binding, never a topic branch or rerun', () => {
+        for (const [key, value] of Object.entries({ GITHUB_ACTIONS: 'true', GITHUB_REPOSITORY: repo,
+            GITHUB_WORKFLOW_REF: repo + '/.github/workflows/rc-gates.yml@refs/heads/main',
+            GITHUB_RUN_ID: '38000000099', GITHUB_RUN_ATTEMPT: '1' })) vi.stubEnv(key, value);
+        try {
+            const rows = [
+                { ...user(1, journey(1), old), app_metadata: { ct_run: binding } },
+                { ...user(2, journey(2), old), app_metadata: { ct_run: { ...binding, runId: '38000000002', runAttempt: '2' } } },
+                { ...user(3, journey(3), old), app_metadata: { ct_run: { ...binding, runId: '38000000003',
+                    workflow: repo + '/' + path + '@refs/heads/topic' } } },
+            ];
+            expect(selectInterruptedRunAccounts(rows, NOW, D).eligible.map(x => x.id)).toEqual([uuid(1)]);
+        } finally { vi.unstubAllEnvs(); }
+    });
+    it('requires exact and latest GitHub records for the scheduled run before the cleanup guard accepts it', async () => {
+        const record = { id: 38000000001, run_attempt: 1, repository: { full_name: repo }, head_repository: { full_name: repo },
+            path, head_sha: SHA, head_branch: 'main', event: 'schedule', status: 'completed', conclusion: 'cancelled' };
+        const reply = (r: unknown) => ({ ok: true, json: async () => r }) as unknown as Response;
+        const fetchImpl = vi.fn(async () => reply(record));
+        expect(await runAttemptsTerminal(binding, fetchImpl as never)).toBe(true);
+        expect(fetchImpl).toHaveBeenCalledTimes(2);
+        const conflict = vi.fn().mockResolvedValueOnce(reply(record)).mockResolvedValueOnce(reply({ ...record, head_sha: OTHER_SHA }));
+        expect(await runAttemptsTerminal(binding, conflict as never)).toBe(false);
+        expect(await runAttemptsTerminal(binding, (async () => reply({ ...record, event: 'workflow_dispatch' })) as never)).toBe(false);
+    });
+});
+
 describe('bound interrupted account recovery', () => {
     it('carries the validated original binding to cleanup, refusing malformed/foreign/current-run identities', async () => {
         const repository = 'relativityE/speaksharp';

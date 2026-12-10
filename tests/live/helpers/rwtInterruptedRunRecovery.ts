@@ -12,7 +12,7 @@
  */
 import { FENCE_CASES, cleanAndVerifyFeedbackFence, closeFeedbackFence, fenceRunKey, type FenceRpcClient } from './feedbackFence';
 import { currentRunBinding, sameRunBinding, type RunBinding } from './runBinding';
-import { RUN_OWNED_PREFIX_RE, cleanupRunOwnedAccount, finishRunSaveJournalCleanups, readSaveJournalInventory, runAttemptsTerminal,
+import { RUN_OWNED_PREFIX_RE, cleanupRunOwnedAccount, finishRunSaveJournalCleanups, isRecoverableInterruptedRunBinding, readSaveJournalInventory, runAttemptsTerminal,
     saveJournalSweepIncomplete, type SaveJournalInventory, type SaveJournalInventoryRead } from './runOwnedCleanup';
 
 /** The delete acknowledgement, bound to one exact commit: `RWT-INTERRUPTED-RUN-RECOVERY-DELETE@<40-hex sha>`. */
@@ -124,7 +124,7 @@ export function selectInterruptedRunAccounts(users: readonly AuthUserLike[], now
             const mine = currentRunBinding();
             if (!parsed || !mine || !sameRunBinding({ ct_run: raw }, parsed)
                 || parsed.repository !== mine.repository
-                || !parsed.workflow.startsWith(`${mine.repository}/.github/workflows/rc-gates.yml@refs/`)
+                || !isRecoverableInterruptedRunBinding(parsed, mine.repository)
                 || !email.split('@')[0].endsWith(`-${parsed.runId}`) || parsed.runId === mine.runId) {
                 counts.ownershipUnproven += 1;
                 continue;
@@ -199,7 +199,7 @@ export interface FeedbackFenceRecovery { listed: number; fences: number; deleted
  * of open claims in one value (never ids); each run's claims are finished only once that run attempt is verified TERMINAL and none
  * of its claims is recent, by presenting its binding; then the inventory is read again.
  * `claims`: every open claim listed. `runs`: run bindings listed. `finished`: accounts finished. `held`: claims of a run that is
- * active, unverifiable or has a recent claim (nothing touched). `unproven`: claims that are not this repository's earlier rc-gates
+ * active, unverifiable or has a recent claim (nothing touched). `unproven`: claims that are not this repository's supported earlier
  * run (the current run, a canary run, another workflow, a malformed binding) or are unbound (nothing touched). `live`: claims
  * whose account still exists (its account cleanup owns them). `remaining`: claims in the final inventory.
  */
@@ -219,7 +219,7 @@ export type RunAttemptStateReader = (binding: RunBinding) => Promise<RunAttemptS
 
 interface ListedFence { run_key?: unknown; state?: unknown; binding?: unknown; opened_at?: unknown }
 
-/** A listed fence's binding, accepted only as another, earlier run of THIS repository's rc-gates workflow. */
+/** A listed fence's binding, accepted only as another, earlier run of THIS repository's supported workflow. */
 function fenceBinding(raw: unknown, key: unknown): RunBinding | null {
     const b = raw as Partial<RunBinding> | null;
     if (!b || typeof b !== 'object') return null;
@@ -227,13 +227,13 @@ function fenceBinding(raw: unknown, key: unknown): RunBinding | null {
         GITHUB_RUN_ID: b.runId, GITHUB_RUN_ATTEMPT: b.runAttempt });
     const mine = currentRunBinding();
     if (!parsed || !mine || !sameRunBinding({ ct_run: raw }, parsed) || parsed.repository !== mine.repository
-        || !parsed.workflow.startsWith(`${mine.repository}/.github/workflows/rc-gates.yml@refs/`) || parsed.runId === mine.runId) return null;
+        || !isRecoverableInterruptedRunBinding(parsed, mine.repository) || parsed.runId === mine.runId) return null;
     // The run key must be the one the database derives from this very binding for one of the fence's case labels.
     if (typeof key !== 'string' || !FENCE_CASES.some((c) => fenceRunKey(parsed, c) === key)) return null;
     return parsed;
 }
 
-/** A listed save-journal binding, accepted only as another, earlier run of THIS repository's rc-gates workflow. */
+/** A listed save-journal binding, accepted only as another, earlier run of THIS repository's supported workflow. */
 function saveJournalBinding(raw: unknown): RunBinding | null {
     const b = raw as Partial<RunBinding> | null;
     if (!b || typeof b !== 'object' || Array.isArray(b)) return null;
@@ -241,7 +241,7 @@ function saveJournalBinding(raw: unknown): RunBinding | null {
         GITHUB_RUN_ID: b.runId, GITHUB_RUN_ATTEMPT: b.runAttempt });
     const mine = currentRunBinding();
     if (!parsed || !mine || !sameRunBinding({ ct_run: raw }, parsed) || parsed.repository !== mine.repository
-        || !parsed.workflow.startsWith(`${mine.repository}/.github/workflows/rc-gates.yml@refs/`) || parsed.runId === mine.runId) return null;
+        || !isRecoverableInterruptedRunBinding(parsed, mine.repository) || parsed.runId === mine.runId) return null;
     return parsed;
 }
 
