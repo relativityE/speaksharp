@@ -79,6 +79,39 @@ describe('authenticated #2141 CI provenance', () => {
   it('accepts the exact complete CI run, not its cached PR base', async () => {
     await expect(verify()).resolves.toEqual({ merge, tree, runId: exactRun.id, attempt: 1 });
   });
+  it.each([undefined, { id: exactRun.id, attempt: 1, merge }])(
+    'binds jobs with no repeated attempt field to the exact attempt endpoint and artifact: %s', async currentRun => {
+      const providerJobs = jobs.map(job => {
+        const row = { ...job };
+        delete row.run_attempt;
+        return row;
+      });
+      const reads = [];
+      const result = await verify({ currentRun, read: path => {
+        reads.push(path);
+        return path.includes('/jobs?') ? { total_count: providerJobs.length, jobs: providerJobs } : runRead(path);
+      } });
+      expect(reads).toContain(`${repo}/actions/runs/${exactRun.id}/attempts/1/jobs?per_page=100`);
+      expect(result).toEqual({ merge, tree, runId: exactRun.id, attempt: 1 });
+    });
+  it.each([2, null, '1'])('denies a contradictory per-job attempt field (%s)', async suppliedAttempt => {
+    const contradictory = jobs.map(job => ({ ...job, run_attempt: suppliedAttempt }));
+    await expect(verify({ read: path => path.includes('/jobs?')
+      ? { total_count: contradictory.length, jobs: contradictory } : runRead(path) })).resolves.toBeNull();
+  });
+  it('denies a different attempt in the authoritative attempt response', async () => {
+    await expect(verify({ read: path => path.endsWith('/attempts/1')
+      ? { ...exactRun, run_attempt: 2 } : runRead(path) })).resolves.toBeNull();
+  });
+  it('denies a contradictory per-job run when the attempt field is omitted', async () => {
+    const unrelated = jobs.map(job => {
+      const row = { ...job, run_id: exactRun.id - 1 };
+      delete row.run_attempt;
+      return row;
+    });
+    await expect(verify({ read: path => path.includes('/jobs?')
+      ? { total_count: unrelated.length, jobs: unrelated } : runRead(path) })).resolves.toBeNull();
+  });
   it.each([
     ['missing', { total_count: 0, artifacts: [] }],
     ['expired', { total_count: 1, artifacts: [{ ...artifact, expired: true }] }],

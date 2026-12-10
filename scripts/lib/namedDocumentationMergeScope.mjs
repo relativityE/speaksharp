@@ -89,8 +89,12 @@ export async function readNamedDocumentationCiCheckout({ repository, number, hea
   const required = currentRun ? ['full-evidence'] : ['full-evidence', 'report', 'exact-head-review-qualification', 'merge-qualification'];
   for (const name of required) {
     const jobs = jobList.jobs.filter(job => job.name === name);
-    if (jobs.length !== 1 || jobs[0].status !== 'completed' || jobs[0].conclusion !== 'success'
-        || jobs[0].head_sha !== head || jobs[0].run_id !== runId || jobs[0].run_attempt !== run.run_attempt) return null;
+    const [job] = jobs;
+    // The jobs endpoint is already scoped to the verified attempt. GitHub's documented
+    // job rows may omit run_attempt; a contradictory field must still hold.
+    if (jobs.length !== 1 || job.status !== 'completed' || job.conclusion !== 'success'
+        || job.head_sha !== head || job.run_id !== runId
+        || (Object.hasOwn(job, 'run_attempt') && job.run_attempt !== run.run_attempt)) return null;
   }
   const [artifact] = artifacts.artifacts;
   if (artifact?.name !== 'ci-metrics' || !positive(artifact.id) || artifact.expired !== false
