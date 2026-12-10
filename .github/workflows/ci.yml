@@ -1073,6 +1073,7 @@ jobs:
             --receipt "$RUNNER_TEMP/software-quality-privacy-browser.json")"
           [[ -n "$browser" && "$browser" == "$CT_CHROME" ]]
           CT_CHROME="$browser" node --test tests/model-dropin/errorContextPrivacy.node.test.mjs
+          CT_CHROME="$browser" CT_REQUIRE_BROWSER_TIMEOUT_PROOF=1 node --test tests/model-dropin/nightlyBrowserTimeout.node.test.mjs
 
       # Nothing above this step reads upstream results. Unit merge, edge tests, build, health check and every e2e shard
       # must be success, the disposable smoke too when scope requires it, and Lighthouse (advisory) must have finished.
