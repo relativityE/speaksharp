@@ -7,6 +7,7 @@ const {isDeepStrictEqual} = require('node:util');
 const {approvedAdminOrigin} = require('./j4a-nightly-entry.cjs');
 const {BASE_URL, CANARY_ACK, DISPATCHES, WRITES_ACK} = require('./regression-sequence.cjs');
 const {ordinaryBrowserCommand} = require('./ordinary-browser-command.cjs');
+const {coachingPlan}=require('./hosted-coaching-plan.cjs');
 
 const REPOSITORY = 'relativityE/speaksharp';
 const WORKFLOW = `${REPOSITORY}/.github/workflows/nightly-node.yml@refs/heads/main`;
@@ -16,9 +17,9 @@ const MAX_BYTES = 1024 * 1024;
 const failure = (reason) => ({admitted:false, reason, files:null});
 
 const runQuietly = spawnRunner({stderr:'ignore'});
-async function runBrowser({args, cwd, env}) {
+async function runBrowser({args, cwd, env, timeout=450_000}) {
     // Use the existing process-tree drain and never emit browser output.
-    const result = await runQuietly(args[0],args.slice(1),{cwd,env,timeout:450_000});
+    const result = await runQuietly(args[0],args.slice(1),{cwd,env,timeout});
     return {code:result.status,drained:result.drained};
 }
 
@@ -43,8 +44,19 @@ async function readExactReceipt(dir, expected, servedSha) {
  * independently reviewed authorization and an atomic, once-only budget reservation.
  */
 async function executeRunOwnedBrowser({ occurrence, servedSha, dispatchId, cwd, jobEnv = {}, readAdmission, readServedSha,
-    reserve, launch = runBrowser } = {}) {
-    const args = ordinaryBrowserCommand(dispatchId);
+    reserve, coaching, launch = runBrowser } = {}) {
+    const plan=coaching?.plan;
+    const reservation=coaching?.reservation;
+    const exactCoaching=!!plan&&plan.launcher==='protected-browser'&&isDeepStrictEqual(plan,coachingPlan(dispatchId))&&
+        reservation?.schema==='nightly-coaching-reservation/v1'&&reservation.dispatch===dispatchId&&
+        reservation.runId===occurrence?.runId&&reservation.orchestrationSha===occurrence.sha&&reservation.servedSha===servedSha&&
+        reservation.attempt===1&&reservation.provider===plan.provider&&reservation.requests===plan.requests&&
+        reservation.maxOwnedAccounts===1;
+    if(coaching&&!exactCoaching)return failure('run-owned-coaching-boundary-unverified');
+    const args=exactCoaching
+        ? ['pnpm','exec','playwright','test',plan.spec,'--grep',plan.grep,'--config=playwright.nightly-deployed.config.ts',
+            '--project=deployed-live-chromium','--reporter=line','--workers=1','--retries=0','--forbid-only']
+        : ordinaryBrowserCommand(dispatchId);
     const dispatch = DISPATCHES.find(d => d.id === dispatchId);
     if (!args || !dispatch || !SHA.test(servedSha ?? '') || !SHA.test(occurrence?.sha ?? '') ||
         occurrence?.repo !== REPOSITORY || occurrence?.workflow !== '.github/workflows/nightly-node.yml' ||
@@ -62,7 +74,7 @@ async function executeRunOwnedBrowser({ occurrence, servedSha, dispatchId, cwd, 
         const reviewed = await readAdmission(identity);
         const domain = jobEnv.LIVE_TEST_EMAIL_DOMAIN;
         if (!DOMAIN.test(domain ?? '') || !isDeepStrictEqual(reviewed, {
-            ...identity, domain, allowedWrites:'run-owned-account-only', coachProvider:'none', maxCreates:1,
+            ...identity, domain, allowedWrites:'run-owned-account-only', coachProvider:exactCoaching?plan.provider:'none', maxCreates:1,
         })) return failure('run-owned-browser-admission-unverified');
         const origin = approvedAdminOrigin(jobEnv.SUPABASE_URL);
         if (!jobEnv.SUPABASE_SERVICE_ROLE_KEY || typeof jobEnv.PATH !== 'string' || !jobEnv.PATH) {
@@ -81,14 +93,17 @@ async function executeRunOwnedBrowser({ occurrence, servedSha, dispatchId, cwd, 
             BASE_URL:BASE_URL, EXPECTED_RELEASE_SHA:servedSha, SUPABASE_URL:origin, VITE_SUPABASE_URL:origin,
             SUPABASE_SERVICE_ROLE_KEY:jobEnv.SUPABASE_SERVICE_ROLE_KEY, LIVE_TEST_EMAIL_DOMAIN:domain,
             ...(jobEnv.SUPABASE_ANON_KEY ? {SUPABASE_ANON_KEY:jobEnv.SUPABASE_ANON_KEY, VITE_SUPABASE_ANON_KEY:jobEnv.SUPABASE_ANON_KEY} : {}),
-            RWT_WRITES_ACK:WRITES_ACK, RWT_CANARY_CLAIM_ACK:CANARY_ACK, RWT_PRACTICE_CONSENT:'save_on',
+            RWT_WRITES_ACK:WRITES_ACK, RWT_CANARY_CLAIM_ACK:CANARY_ACK, RWT_PRACTICE_CONSENT:exactCoaching?plan.consent:'save_on',
+            ...(exactCoaching&&reservation.providerGrant?{RWT_CLAUDE_GRANT:reservation.providerGrant}:{}),
+            ...(exactCoaching?Object.fromEntries(Object.entries(coaching.extra??{}).filter(([k,v])=>
+                ['RWT_PRIVATE_EVIDENCE_DIR','RWT_J1D_RUNNER_ADMISSION','RWT_J1D_LEG'].includes(k)&&typeof v==='string')):{}),
             RWT_RUN_SCOPE:'diagnostic', VITE_USE_LIVE_DB:'true', VITE_SKIP_MSW:'true',
         };
         if (await readServedSha() !== servedSha) return failure('run-owned-browser-serving-drift');
         if (await reserve(identity) !== true) return failure('run-owned-browser-reservation-refused');
     } catch { return failure('run-owned-browser-admission-unreadable'); }
     try {
-        const result = await launch({args, cwd, env});
+        const result = await launch({args,cwd,env,...(exactCoaching?{timeout:28*60_000}:{})});
         if (await readServedSha() !== servedSha) return { ...failure('run-owned-browser-serving-drift'), admitted:true };
         if (result?.drained !== true) return { ...failure('run-owned-browser-process-tree-unverified'), admitted:true };
         if (![0,1].includes(result?.code)) return { ...failure('run-owned-browser-ended-without-proof'), admitted:true };

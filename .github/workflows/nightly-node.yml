@@ -106,8 +106,47 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  ordinary-j4-a:
+  coaching-j1:
+    if: ${{ false }}
     needs: [reviewed-browser-issuer]
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/nightly-ordinary-journey.yml
+    with:
+      orchestration_sha: ${{ github.sha }}
+      served_sha: ${{ needs.reviewed-browser-issuer.outputs.served_sha }}
+      additional_scope_sha256: ${{ needs.reviewed-browser-issuer.outputs.additional_scope_sha256 }}
+      coaching_dispatch: J1
+
+  coaching-j3-a:
+    if: ${{ false }}
+    needs: [reviewed-browser-issuer, coaching-j1]
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/nightly-ordinary-journey.yml
+    with:
+      orchestration_sha: ${{ github.sha }}
+      served_sha: ${{ needs.reviewed-browser-issuer.outputs.served_sha }}
+      additional_scope_sha256: ${{ needs.reviewed-browser-issuer.outputs.additional_scope_sha256 }}
+      coaching_dispatch: J3.a
+
+  coaching-j3-b:
+    if: ${{ false }}
+    needs: [reviewed-browser-issuer, coaching-j3-a]
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/nightly-ordinary-journey.yml
+    with:
+      orchestration_sha: ${{ github.sha }}
+      served_sha: ${{ needs.reviewed-browser-issuer.outputs.served_sha }}
+      additional_scope_sha256: ${{ needs.reviewed-browser-issuer.outputs.additional_scope_sha256 }}
+      coaching_dispatch: J3.b
+
+  ordinary-j4-a:
+    needs: [reviewed-browser-issuer, coaching-j3-b]
     if: ${{ false }}
     permissions:
       contents: read

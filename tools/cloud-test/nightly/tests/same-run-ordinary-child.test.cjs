@@ -108,11 +108,15 @@ test('default CLI refuses and the protected child stays dark with no manual trig
     const calls=[...p.matchAll(/^  (ordinary-[\w-]+):\n    needs: \[([\w, -]+)\]\n    if: \$\{\{ false \}\}/gm)];
     assert.deepEqual(calls.map(m=>m[1]),sequence);
     assert.deepEqual(calls.map(m=>m[2]),sequence.map((_,i)=>
-        i ? 'reviewed-browser-issuer, '+sequence[i-1] : 'reviewed-browser-issuer'));
+        i ? 'reviewed-browser-issuer, '+sequence[i-1] : 'reviewed-browser-issuer, coaching-j3-b'));
     assert.doesNotMatch(p,/^  schedule:|^    - cron:/m);
     assert.match(y,/vars\.NIGHTLY_RUN_OWNED_BROWSER == 'enabled'/);
     assert.match(y,/environment: trusted-main-credentials/);
     assert.match(y,/hosted-ordinary-cli\.cjs/);
     assert.match(y,/path: \$\{\{ runner\.temp \}\}\/nightly-disposition\.json/);
-    assert.doesNotMatch(y,/\b(actions|contents): write|workflow_dispatch:|schedule:|cron:|CLAUDE|GEMINI|STRIPE/);
+    assert.doesNotMatch(y,/\b(actions|contents): write|workflow_dispatch:|schedule:|cron:/);
+    const [ordinary,coaching]=y.split('\n  coaching:');
+    assert.doesNotMatch(ordinary,/CLAUDE|GEMINI|STRIPE/);
+    assert.match(coaching,/hosted-j8-cli[.]cjs --preflight/);
+    assert.ok(coaching.indexOf('--preflight')<coaching.indexOf('SUPABASE_SERVICE_ROLE_KEY:'));
 });
