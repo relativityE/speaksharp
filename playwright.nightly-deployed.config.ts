@@ -1,6 +1,5 @@
-import { defineConfig } from '@playwright/test';
+import { defineConfig, devices } from '@playwright/test';
 import { fileURLToPath } from 'node:url';
-import { devices } from '@playwright/test';
 
 // The scheduled runner supplies its attested release and scoped environment. Do not read dotenv files
 // or allow a local preview, provider debug toggle, screenshot, browser trace, or video into this job.

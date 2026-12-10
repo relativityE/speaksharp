@@ -1,0 +1,110 @@
+"use strict";
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const {constants} = require('node:fs');
+const {execFile} = require('node:child_process');
+const {isDeepStrictEqual} = require('node:util');
+const {approvedAdminOrigin} = require('./j4a-nightly-entry.cjs');
+const {BASE_URL, CANARY_ACK, DISPATCHES, WRITES_ACK} = require('./regression-sequence.cjs');
+const {ordinaryBrowserCommand} = require('./ordinary-browser-command.cjs');
+
+const REPOSITORY = 'relativityE/speaksharp';
+const WORKFLOW = `${REPOSITORY}/.github/workflows/nightly-node.yml@refs/heads/main`;
+const SHA = /^[a-f0-9]{40}$/;
+const DOMAIN = /^(?:[a-z0-9-]{1,63}\.)+[a-z]{2,16}$/;
+const MAX_BYTES = 1024 * 1024;
+const failure = (reason) => ({admitted:false, reason, files:null});
+
+function runBrowser({args, cwd, env}) {
+    // Do not echo an authenticated browser's stdout or stderr. Only the bounded, sanitized suite receipt leaves this process.
+    return new Promise(resolve => execFile(args[0], args.slice(1), {
+        cwd, env, timeout:450_000, maxBuffer:2*1024*1024,
+    }, err => resolve({code:err ? (typeof err.code === 'number' ? err.code : null) : 0})));
+}
+
+async function readExactReceipt(dir, expected, servedSha) {
+    const file = await fs.open(path.join(dir, expected), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+        const stats = await file.stat();
+        if (!stats.isFile() || stats.nlink !== 1 || stats.size < 1 || stats.size > MAX_BYTES) return null;
+        const raw = await file.readFile('utf8');
+        if (Buffer.byteLength(raw) > MAX_BYTES) return null;
+        const receipt = JSON.parse(raw);
+        if (receipt?.suite + '.receipt.json' !== expected || receipt.release !== servedSha ||
+            !Array.isArray(receipt.rows) || !receipt.rows.some(r => r.step === 'receipt content-free' && r.verdict === 'PASS')) return null;
+        return raw;
+    } finally { await file.close(); }
+}
+
+/**
+ * The RWT spec creates, binds, and removes its own synthetic account. This is the
+ * launcher for those existing specs, not a second signup implementation. It has no
+ * default admission, reservation, or credential source; the protected job supplies
+ * independently reviewed authorization and an atomic, once-only budget reservation.
+ */
+async function executeRunOwnedBrowser({ occurrence, servedSha, dispatchId, cwd, jobEnv = {}, readAdmission, readServedSha,
+    reserve, launch = runBrowser } = {}) {
+    const args = ordinaryBrowserCommand(dispatchId);
+    const dispatch = DISPATCHES.find(d => d.id === dispatchId);
+    if (!args || !dispatch || !SHA.test(servedSha ?? '') || !SHA.test(occurrence?.sha ?? '') ||
+        occurrence?.repo !== REPOSITORY || occurrence?.workflow !== '.github/workflows/nightly-node.yml' ||
+        occurrence?.name !== 'schedule' || occurrence?.ref !== 'refs/heads/main' || occurrence.refProtected !== true ||
+        occurrence.attempt !== 1 || !/^[1-9]\d{0,15}$/.test(occurrence.runId ?? '') ||
+        !path.isAbsolute(cwd ?? '') || typeof reserve !== 'function' || typeof readAdmission !== 'function' ||
+        typeof readServedSha !== 'function') {
+        return failure('run-owned-browser-input-unverified');
+    }
+    const identity = Object.freeze({
+        runId:occurrence.runId, attempt:1, orchestrationSha:occurrence.sha, servedSha, dispatchId,
+    });
+    let env, dir;
+    try {
+        const reviewed = await readAdmission(identity);
+        const domain = jobEnv.LIVE_TEST_EMAIL_DOMAIN;
+        if (!DOMAIN.test(domain ?? '') || !isDeepStrictEqual(reviewed, {
+            ...identity, domain, allowedWrites:'run-owned-account-only', coachProvider:'none', maxCreates:1,
+        })) return failure('run-owned-browser-admission-unverified');
+        const origin = approvedAdminOrigin(jobEnv.SUPABASE_URL);
+        if (!jobEnv.SUPABASE_SERVICE_ROLE_KEY || typeof jobEnv.PATH !== 'string' || !jobEnv.PATH) {
+            return failure('run-owned-browser-capability-missing');
+        }
+        // Each same-run child has a fresh checkout. Never accept a prior leg's receipt or remove an existing folder.
+        const results = path.join(cwd,'test-results');
+        try { await fs.lstat(results); return failure('run-owned-browser-checkout-not-fresh'); }
+        catch (err) { if (err?.code !== 'ENOENT') return failure('run-owned-browser-checkout-unreadable'); }
+        dir = path.join(results,'rwt');
+        env = {
+            PATH:jobEnv.PATH, ...(jobEnv.HOME ? {HOME:jobEnv.HOME} : {}),
+            ...(jobEnv.PLAYWRIGHT_BROWSERS_PATH ? {PLAYWRIGHT_BROWSERS_PATH:jobEnv.PLAYWRIGHT_BROWSERS_PATH} : {}),
+            CI:'true', GITHUB_ACTIONS:'true', GITHUB_REPOSITORY:REPOSITORY, GITHUB_WORKFLOW_REF:WORKFLOW,
+            GITHUB_RUN_ID:occurrence.runId, GITHUB_RUN_ATTEMPT:'1', GITHUB_REF:'refs/heads/main', GITHUB_SHA:occurrence.sha,
+            BASE_URL:BASE_URL, EXPECTED_RELEASE_SHA:servedSha, SUPABASE_URL:origin, VITE_SUPABASE_URL:origin,
+            SUPABASE_SERVICE_ROLE_KEY:jobEnv.SUPABASE_SERVICE_ROLE_KEY, LIVE_TEST_EMAIL_DOMAIN:domain,
+            ...(jobEnv.SUPABASE_ANON_KEY ? {SUPABASE_ANON_KEY:jobEnv.SUPABASE_ANON_KEY, VITE_SUPABASE_ANON_KEY:jobEnv.SUPABASE_ANON_KEY} : {}),
+            RWT_WRITES_ACK:WRITES_ACK, RWT_CANARY_CLAIM_ACK:CANARY_ACK, RWT_PRACTICE_CONSENT:'save_on',
+            RWT_RUN_SCOPE:'diagnostic', VITE_USE_LIVE_DB:'true', VITE_SKIP_MSW:'true',
+        };
+        if (await readServedSha() !== servedSha) return failure('run-owned-browser-serving-drift');
+        if (await reserve(identity) !== true) return failure('run-owned-browser-reservation-refused');
+    } catch { return failure('run-owned-browser-admission-unreadable'); }
+    try {
+        const result = await launch({args, cwd, env});
+        if (await readServedSha() !== servedSha) return { ...failure('run-owned-browser-serving-drift'), admitted:true };
+        if (![0,1].includes(result?.code)) return { ...failure('run-owned-browser-ended-without-proof'), admitted:true };
+        if (!(await fs.lstat(path.dirname(dir))).isDirectory() || !(await fs.lstat(dir)).isDirectory())
+            return { ...failure('run-owned-browser-receipt-unverified'), admitted:true };
+        const names = Object.keys(dispatch.suites).map(suite=>suite+'.receipt.json');
+        const receipts = (await fs.readdir(dir)).filter(name=>name.endsWith('.receipt.json'));
+        if (!isDeepStrictEqual(receipts.sort(),names.sort())) return { ...failure('run-owned-browser-receipt-set-mismatch'), admitted:true };
+        const files = new Map();
+        for (const name of names) {
+            const raw = await readExactReceipt(dir,name,servedSha);
+            if (!raw) return { ...failure('run-owned-browser-receipt-unverified'), admitted:true };
+            files.set(name,raw);
+        }
+        // Exit 1 is not itself the product verdict. Let the caller require a passing cleanup row and a verified readback.
+        return {admitted:true, exitCode:result.code, qualification:'nightly-only', identity, files};
+    } catch { return { ...failure('run-owned-browser-receipt-unreadable'), admitted:true }; }
+}
+
+module.exports = { executeRunOwnedBrowser };
