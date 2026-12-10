@@ -99,6 +99,9 @@ export const SQL_CONTRACTS=Object.freeze([
   // runs the same bytes on the same chain for recovery, expiry and the no-duplicate checks under enforcement OFF and ON.
   Object.freeze({consumer:'tests/db/closedTabCheckpointPostflight.integration.test.ts',
     files:Object.freeze(['backend/supabase/migrations/20261208010000_closed_tab_take_checkpoint_j5c.sql'])}),
+  Object.freeze({consumer:'tests/db/canaryReadinessPostflight.integration.test.js',
+    files:Object.freeze(['backend/supabase/migrations/20261209023000_canary_runtime_readiness_v1.sql',
+      'scripts/canary-readiness-db-postflight.sql'])}),
 ]);
 export const sqlContract=file=>SQL_CONTRACTS.find(item=>item.files.includes(file));
 export const NATIVE_HELPERS=Object.freeze([
@@ -142,6 +145,8 @@ export const NATIVE_HELPERS=Object.freeze([
   {file:'tests/db/save-journal-restart-runner.mjs',consumer:'tests/db/deleted-account-save-journal-cleanup-realpg.test.mjs',
     callables:['createPsqlAdmin','runTeardown','runRecovery','tampered'],
     claim:'actual runner processes (shared teardown and governed recovery entry points) against an owned disposable PostgreSQL; hosted database, GitHub and live runs NOT RUN'},
+  {file:'tests/helpers/productReplayMigrations.mjs',consumer:'tests/helpers/productReplayMigrations.test.mjs',
+    callables:['isProductReplayMigration'],claim:'exact product replay filter exercised; native database NOT RUN'},
 ]);
 const fail=message=>{throw new Error(message);};
 function regular(root,file) {

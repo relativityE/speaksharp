@@ -1,5 +1,5 @@
 // Native, owned disposable PostgreSQL. No hosted database, provider or model calls.
-// #1900: the issue's native two-session control, on the actual migration chain (the same BOOTSTRAP and every migration the
+// #1900: the issue's native two-session control, on the actual product migration chain (the same BOOTSTRAP and migrations the
 // PGlite chain suites replay): "persistence starts before the trial expires, then waits on a required row lock. Once it acquires
 // the lock after expiry, it must refuse, with zero coaching rows written." The persisting transaction begins with the trial live
 // (so now() is before expiry for the whole transaction), blocks on the profile row another session holds, and only acquires it
@@ -22,6 +22,7 @@ import { delimiter, isAbsolute, join, resolve } from 'node:path';
 import process from 'node:process';
 import { clearTimeout, setTimeout } from 'node:timers';
 import { setTimeout as delay } from 'node:timers/promises';
+import { isProductReplayMigration } from '../helpers/productReplayMigrations.mjs';
 
 const DIR = 'backend/supabase/migrations';
 const CANDIDATE = `${DIR}/20261205030000_take_crosses_trial_expiry_1900.sql`;
@@ -58,7 +59,7 @@ test('#1900: coaching persistence that waits on the profile lock across the tria
     } catch { /* Only a complete installed toolchain is eligible. */ }
   }
   assert.ok(bin, 'NOT RUN: installed local PostgreSQL initdb/pg_ctl/psql toolchain unavailable');
-  const migrations = readdirSync(DIR).filter(f => /^\d{8,14}_.+\.sql$/.test(f)).sort();
+  const migrations = readdirSync(DIR).filter(isProductReplayMigration).sort();
   assert.ok(migrations.includes(CANDIDATE.split('/').at(-1)), 'the candidate migration is part of the replayed chain');
   assert.equal(readFileSync(CANDIDATE, 'utf8').split('trial_expires_at > clock_timestamp()').length, 2,
     'the reviewed migration compares the trial window with the wall clock exactly once, in the access helper');

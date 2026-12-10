@@ -4,6 +4,7 @@
 // caller and admits the same caller once paid; the renamed bodies are unreachable from every API role; service_role is
 // checked against the subject it serves; the pinned record_progress_evaluation is closed by its table guard; and the
 // surfaces that must stay open after expiry (account, usage answer, deletion status, lease release) stay open.
+import { isProductReplayMigration } from '../helpers/productReplayMigrations.mjs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PGlite } from '@electric-sql/pglite';
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
@@ -34,7 +35,7 @@ describe('#1863 payment wall: guarded RPCs, table guard and open surfaces', () =
     beforeAll(async () => {
         db = new PGlite();
         await db.exec(BOOTSTRAP);
-        for (const file of readdirSync(DIR).filter(f => /^\d{8,14}_.+\.sql$/.test(f)).sort()) {
+        for (const file of readdirSync(DIR).filter(isProductReplayMigration).sort()) {
             const bytes = readFileSync(resolve(DIR, file));
             await db.exec(bytes.toString('utf8'));
             if (`backend/supabase/migrations/${file}` === CANDIDATE) {
