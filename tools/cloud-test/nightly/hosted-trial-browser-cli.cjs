@@ -19,9 +19,11 @@ async function trialBrowserCli({env=process.env,cwd=process.cwd(),preflight=fals
         const verify=inject.preflight??hostedJ8Cli;
         const auth=await verify({env:{...env,NIGHTLY_COACHING_DISPATCH:'J8'},cwd,preflight:true});
         const manifest=await (inject.readManifest??readManifest)(env);
-        if(!auth.admitted||!manifest||!isDeepStrictEqual(JSON.parse(manifest).trialExpiry,
-            {maxOwnedAccounts:1,maxExpiryWrites:1,maxCoachingProbes:1}))
-            return out('trial-browser-exact-authority-missing');
+        if(!auth.admitted||!manifest)return out('trial-browser-exact-authority-missing');
+        const expiry=JSON.parse(manifest).trialExpiry;
+        const legacy={maxOwnedAccounts:1,maxExpiryWrites:1,maxCoachingProbes:1};
+        const approvedSave=isDeepStrictEqual(expiry,{...legacy,maxSaveRefusalProbes:1});
+        if(!approvedSave&&!isDeepStrictEqual(expiry,legacy))return out('trial-browser-exact-authority-missing');
         if(preflight)return {admitted:true,executed:false,binding:auth.binding,stop:false,reason:'trial-read-only-preflight'};
         if(!env.SUPABASE_SERVICE_ROLE_KEY||!env.LIVE_TEST_EMAIL_DOMAIN||!path.isAbsolute(env.RUNNER_TEMP??'')||!env.PATH)
             return out('trial-browser-owned-account-capability-missing');
@@ -32,7 +34,7 @@ async function trialBrowserCli({env=process.env,cwd=process.cwd(),preflight=fals
         const privateRoot=path.join(env.RUNNER_TEMP,'nightly-additional-admission');
         const file=path.join(privateRoot,'trial-browser-scope.once.json');
         await fs.writeFile(file,JSON.stringify({schema:'nightly-trial-browser/v1',...auth.binding,
-            maxOwnedAccounts:1,maxExpiryWrites:1}),{flag:'wx',mode:0o600});
+            maxOwnedAccounts:1,maxExpiryWrites:1,maxSaveRefusalProbes:approvedSave?1:0}),{flag:'wx',mode:0o600});
         // Omit the GitHub token, provider grants, telemetry keys, and unrelated environment values.
         const allow=['PATH','HOME','COREPACK_HOME','PLAYWRIGHT_BROWSERS_PATH','CI','GITHUB_ACTIONS','GITHUB_REPOSITORY',
             'GITHUB_WORKFLOW_REF','GITHUB_EVENT_NAME','GITHUB_REF','GITHUB_SHA','GITHUB_RUN_ID','GITHUB_RUN_ATTEMPT',

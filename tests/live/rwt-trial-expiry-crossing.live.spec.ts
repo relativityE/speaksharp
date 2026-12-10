@@ -53,7 +53,9 @@ function readAdmission() {
         const raw = JSON.parse(readFileSync(file, 'utf8'));
         return raw.schema === 'nightly-trial-browser/v1' && raw.runId === b.runId && raw.attempt === 1 &&
             raw.orchestrationSha === process.env.GITHUB_SHA && raw.servedSha === expectedReleaseSha() &&
-            raw.maxOwnedAccounts === 1 && raw.maxExpiryWrites === 1 ? { binding: b, servedSha: raw.servedSha as string } : null;
+            raw.maxOwnedAccounts === 1 && raw.maxExpiryWrites === 1 &&
+            [0, 1].includes(raw.maxSaveRefusalProbes)
+            ? { binding: b, servedSha: raw.servedSha as string, saveAuthorized: raw.maxSaveRefusalProbes === 1 } : null;
     } catch { return null; }
 }
 
@@ -205,7 +207,8 @@ test('J1.e: an owned take spans expiry and a fresh login sees the wall', async (
                     const ownedTakeCountBefore = await countOwnedTakes();
                     if (ownedTakeCountBefore !== null) {
                         // This saved take's coaching consent is off. A refusal for consent is not the expiry assertion.
-                        const checks = await observeOwnedExpiryRefusals({ page: freshPage, plan, anonKey, coachingAuthorized: false });
+                        const checks = await observeOwnedExpiryRefusals({ page: freshPage, plan, anonKey,
+                            saveAuthorized: admission.saveAuthorized, coachingAuthorized: false });
                         const ownedTakeCountAfter = await countOwnedTakes();
                         const afterRelease = await servedSha().catch(() => null);
                         const observed = judgeTrialRefusalReceipts({

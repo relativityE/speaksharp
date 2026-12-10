@@ -18,9 +18,9 @@ type ExpiryObservations = { start: Observation | null; save: Observation | null;
  * The caller must separately verify before/after product release, account residue and the one-probe spending scope.
  */
 export async function observeOwnedExpiryRefusals({
-    page, plan, anonKey, coachingAuthorized,
-}: { page: Page; plan: ProbePlan; anonKey: string; coachingAuthorized: boolean }): Promise<ExpiryObservations> {
-    return page.evaluate(async ({ plan, anonKey, coachingAuthorized }) => {
+    page, plan, anonKey, saveAuthorized, coachingAuthorized,
+}: { page: Page; plan: ProbePlan; anonKey: string; saveAuthorized: boolean; coachingAuthorized: boolean }): Promise<ExpiryObservations> {
+    return page.evaluate(async ({ plan, anonKey, saveAuthorized, coachingAuthorized }) => {
         const empty = { start: null, save: null, coaching: null };
         const has = (value: object, key: string) => Object.prototype.hasOwnProperty.call(value, key);
         if (location.origin !== 'https://speaksharp-public.vercel.app' || plan.origin !== 'https://yxlapjuovrsvjswkwnrk.supabase.co' || !anonKey)
@@ -59,9 +59,9 @@ export async function observeOwnedExpiryRefusals({
         // A missing or newly allowed account cannot authorize a write-path probe or an analysis request.
         if (start?.status !== 200 || start.body.can_start !== false || start.body.error !== 'trial_expired')
             return { ...empty, start };
-        const save = await call(plan.save.path, plan.save.body, ['new_session', 'usage_exceeded', 'error']);
+        const save = saveAuthorized === true ? await call(plan.save.path, plan.save.body, ['new_session', 'usage_exceeded', 'error']) : null;
         const coaching = coachingAuthorized === true && plan.coaching.requiresBoundProviderProbeGrant
             ? await call(plan.coaching.path, plan.coaching.body, ['code', 'diagnostics']) : null;
         return { start, save, coaching };
-    }, { plan, anonKey, coachingAuthorized });
+    }, { plan, anonKey, saveAuthorized, coachingAuthorized });
 }

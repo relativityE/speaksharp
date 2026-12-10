@@ -35,6 +35,22 @@ test('a foreign occurrence, mixed release or extra scope cannot authorize any ch
     assert.equal(additionalNightlyAdmission({...input(),state:{...state,claim:{...state.claim,runId:'130'}}}).admitted,false);
     assert.equal(additionalNightlyAdmission({...input(),reviewDigest:'f'.repeat(64)}).admitted,false);
 });
+test('standing approval produces a child artifact only after the exact unpredictable run is claimed',()=>{
+    const prior=JSON.parse(input().reviewBytes);
+    const {runId:_id,attempt:_attempt,slot:_slot,...review}=prior;
+    const approved={...review,schema:'nightly-additional-standing/v2',firstSlot:'2026-12-11T03:00:00Z',
+        lastSlot:'2026-12-12T03:00:00Z',maximumSlots:2,trialExpiry:{...review.trialExpiry,maxSaveRefusalProbes:1}};
+    const reviewBytes=Buffer.from(JSON.stringify(approved));
+    const reviewDigest=createHash('sha256').update(reviewBytes).digest('hex');
+    const later={...occurrence,slot:approved.lastSlot,runId:'9806'};
+    const laterClaim={...state,claim:{...state.claim,slot:later.slot,runId:later.runId}};
+    const sameReview={occurrence:later,servedSha,reviewBytes,reviewDigest};
+    assert.equal(additionalNightlyAdmission({...sameReview,state}).admitted,false);
+    const out=additionalNightlyAdmission({...sameReview,state:laterClaim});
+    assert.equal(out.admitted,true);
+    assert.equal(JSON.parse(out.bytes).runId,'9806');
+    assert.equal(JSON.parse(out.bytes).trialExpiry.maxSaveRefusalProbes,1);
+});
 
 test('credential is resolved only in the child and only when its protected value matches the reviewed hash',()=>{
     const providerGrant='c88c231e-9362-46c3-bb30-5715005eb71a';

@@ -2,6 +2,7 @@
 const {createHash}=require('node:crypto');
 const {isDeepStrictEqual}=require('node:util');
 const {coachingPlan,bindCoachingAdmission}=require('./hosted-coaching-plan.cjs');
+const {verifyStandingAdditionalWindow}=require('./standing-additional-window.cjs');
 const SHA=/^[a-f0-9]{40}$/;
 const HEX=/^[a-f0-9]{64}$/;
 const CLAIM='speaksharp-nightly-claim/v1';
@@ -18,6 +19,10 @@ function reviewedAdditionalScope({occurrence,servedSha,reviewBytes,reviewDigest}
         return deny('additional-nightly-authority-unverified');
     try{
         const review=JSON.parse(reviewBytes.toString('utf8'));
+        if(review?.schema==='nightly-additional-standing/v2'){
+            const plan=verifyStandingAdditionalWindow({occurrence,servedSha,bytes:reviewBytes,digest:reviewDigest});
+            return plan.admitted?{admitted:true,pins:plan.pins,review:plan.policy}:plan;
+        }
         const grants=review?.claudeGrantDigests;
         if(!HEX.test(grants?.['J1.b']??'')||!HEX.test(grants?.['J3.b']??''))
             return deny('additional-nightly-provider-review-unavailable');
