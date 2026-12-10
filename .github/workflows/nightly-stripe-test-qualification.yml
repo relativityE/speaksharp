@@ -1,0 +1,79 @@
+name: Shared Stripe TEST lifecycle (protected reusable child)
+
+on:
+  workflow_call:
+    inputs:
+      expected_release_sha:
+        type: string
+        required: true
+      reviewed_occurrence_sha256:
+        type: string
+        required: true
+    secrets:
+      STRIPE_TEST_SECRET_KEY:
+        required: true
+      STRIPE_TEST_WEBHOOK_SECRET:
+        required: true
+      STRIPE_TEST_PRO_PRICE_ID:
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  weekly-billing-single-account:
+    # In a reusable workflow, the github context describes the caller. Only its first protected scheduled run is eligible.
+    # The runtime admission step still refuses before setup or secrets until an exact durable occurrence verifier is installed.
+    if: ${{ github.repository == 'relativityE/speaksharp' && github.workflow_ref == 'relativityE/speaksharp/.github/workflows/nightly-node.yml@refs/heads/main' && github.ref == 'refs/heads/main' && github.ref_protected && github.event_name == 'schedule' && github.run_attempt == '1' && inputs.expected_release_sha == github.sha }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22.23.4'
+      - name: Require installed scheduled admission before any TEST credential is available
+        env:
+          NIGHTLY_CHILD_APPROVED_OCCURRENCE_SHA256: ${{ inputs.reviewed_occurrence_sha256 }}
+          NIGHTLY_CHILD_RELEASE_SHA: ${{ inputs.expected_release_sha }}
+        run: |
+          set -euo pipefail
+          [[ "${NIGHTLY_CHILD_APPROVED_OCCURRENCE_SHA256:-}" =~ ^[a-f0-9]{64}$ ]]
+          test "$NIGHTLY_CHILD_RELEASE_SHA" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          # Env values alone never authorize this step: this CLI returns HOLD/78 until the trusted scheduled boundary is installed.
+          node tools/cloud-test/nightly/scheduled-node-parent.cjs
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - name: Run the existing one-account Stripe TEST qualification once
+        id: qualification
+        env:
+          NIGHTLY_CHILD_APPROVED_OCCURRENCE_SHA256: ${{ inputs.reviewed_occurrence_sha256 }}
+          STRIPE_SECRET_KEY: ${{ secrets.STRIPE_TEST_SECRET_KEY }}
+          STRIPE_WEBHOOK_SECRET: ${{ secrets.STRIPE_TEST_WEBHOOK_SECRET }}
+          STRIPE_PRO_PRICE_ID: ${{ secrets.STRIPE_TEST_PRO_PRICE_ID }}
+        run: |
+          set -euo pipefail
+          raw="$(mktemp)"
+          trap 'rm -f "$raw"' EXIT
+          status=78
+          if [ "$GITHUB_EVENT_NAME" = 'schedule' ] && [ "$GITHUB_RUN_ATTEMPT" = '1' ] &&
+             [ "$GITHUB_REF" = 'refs/heads/main' ] && [ "$GITHUB_REF_PROTECTED" = 'true' ] &&
+             [ "$GITHUB_REPOSITORY" = 'relativityE/speaksharp' ] &&
+             [ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ] &&
+             [[ "${STRIPE_SECRET_KEY:-}" == sk_test_* && -n "${STRIPE_WEBHOOK_SECRET:-}" && -n "${STRIPE_PRO_PRICE_ID:-}" ]]; then
+            deno run --config scripts/billing-qualification/deno.json --node-modules-dir=auto --allow-read --allow-write --allow-env --allow-net --allow-ffi --allow-sys \
+              scripts/billing-qualification/qualify.ts > "$raw" 2>&1 && status=0 || status=$?
+          fi
+          node tools/cloud-test/nightly/weekly-billing-hosted-receipt.cjs "$raw" "$status" > nightly-weekly-billing.json
+      - uses: actions/upload-artifact@v6
+        if: ${{ always() && steps.qualification.outcome != 'skipped' }}
+        with:
+          name: nightly-weekly-billing-${{ github.run_id }}-attempt-${{ github.run_attempt }}
+          path: nightly-weekly-billing.json
+          if-no-files-found: error
+          retention-days: 14

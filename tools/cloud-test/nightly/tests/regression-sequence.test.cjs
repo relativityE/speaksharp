@@ -88,12 +88,13 @@ describe('plan', () => {
         expect(gaps.J2).toContain('Checkout');
         expect(gaps['J9.a']).toContain('not a production-paid result');
     });
-    it('J1.e is BLOCKED by the #1900 product gap: HOLD with the blocker named, in every mode, never NOT RUN or PASS', () => {
+    it('J1.e is HOLD until a hosted adapter witnesses both landed fixes, never NOT RUN or PASS', () => {
         for (const mode of ['rehearsal', 'full']) {
             const step = seq.buildPlan({ mode, claudeGrant: GRANT }).steps.find((s) => s.id === 'J1.e');
             expect(step.kind).toBe('blocked');
             expect(step.legs).toEqual(['J1.e']);
-            expect(step.reason).toContain('#1900');
+            expect(step.reason).toContain('#1900 and #2119 landed in source');
+            expect(step.reason).toContain('no hosted adapter');
             expect(step.reason).toContain('next sign-in');
         }
     });
@@ -746,7 +747,7 @@ describe('nine-row report: verdict coverage from the canonical plan, scoring unc
         const res = await run.runSequence({ mode: 'rehearsal', expectedSha: SHA, claudeGrant: GRANT, executor: executor() });
         const json = run.verdictsJson(res, SHA);
         expect(JSON.stringify(json.verdicts)).toBe(JSON.stringify(Object.fromEntries(res.verdicts)));
-        expect(Object.keys(json)).toEqual(['release', 'mode', 'order', 'stopped', 'run', 'verdicts', 'rowSummary']);
+        expect(Object.keys(json)).toEqual(['release', 'releaseBinding', 'mode', 'order', 'stopped', 'run', 'verdicts', 'rowSummary', 'executionEvidence']);
         expect(json.run).toEqual(res.run);
     });
     it('prints and exports mixed subtest results without changing the failed journey verdict', async () => {
@@ -777,5 +778,104 @@ describe('nine-row report: verdict coverage from the canonical plan, scoring unc
         const rows = run.renderReport(res, { expectedSha: SHA }).split('\n').filter((l) => /^\| [1-9] \| J[1-9] /.test(l));
         expect(rows.map((l) => l.split(' | ')[1].split(' ')[0])).toEqual(['J1', 'J2', 'J3', 'J4', 'J5', 'J6', 'J7', 'J8', 'J9']);
         expect(rows[8]).toContain('not reported');
+    });
+});
+
+describe('receipt-backed execution metrics', () => {
+    it('counts no preflight holds or fabricated manifest-only passes', () => {
+        const e = run.executionEvidence({ verdicts: new Map([['J6', { outcome: 'PASS', reason: 'not evidence' }]]) });
+        expect(e.rows).toHaveLength(9);
+        expect(e.executedSubtests).toBe(0);
+        expect(e.executedAssertions).toBe(0);
+    });
+    it('counts an honestly failed assertion and continues to later dispatches', async () => {
+        const ex = executor({ files: {
+            'J5.b': (d) => { const [suite] = Object.keys(d.suites);
+                return artifact(d, { [suite]: receipt(suite, { testStatus: 'failed', rows: [{ step: 'resume check', verdict: 'FAIL', detail: 'interrupted take missing' }] }) }); },
+        } });
+        const res = await run.runSequence({ mode: 'rehearsal', expectedSha: SHA, claudeGrant: GRANT, executor: ex });
+        const e = run.executionEvidence(res);
+        const j5 = e.rows.find((r) => r.journey === 'J5');
+        expect(j5.subtests.find((l) => l.leg === 'J5.b')).toMatchObject({ executed: true, outcome: 'FAIL' });
+        expect(j5.suites.find((x) => x.dispatch === 'J5.b').assertions.find((x) => x.assertion === 'resume check')).toEqual({ assertion: 'resume check', verdict: 'FAIL', reason: 'interrupted take missing' });
+        expect(ex.calls.indexOf('J5.c')).toBeGreaterThan(ex.calls.indexOf('J5.b'));
+        expect(ex.calls).toContain('J7.c');
+        expect(run.renderReport(res, { expectedSha: SHA })).toContain('interrupted take missing');
+    });
+    it('counts shared J1 receipt assertion outcomes once and does not invent leg-specific execution', async () => {
+        const res = await run.runSequence({ mode: 'rehearsal', expectedSha: SHA, claudeGrant: GRANT, executor: executor() });
+        const j1 = run.executionEvidence(res).rows[0];
+        expect(j1.suites).toHaveLength(2);
+        expect(j1.assertions).toEqual({ executed: 2, reported: 2 });
+        expect(j1.subtests.filter((s) => s.executed).map((s) => s.leg)).toEqual(['J1.d']);
+        expect(j1.subtests.find((s) => s.leg === 'J1.e').executed).toBe(false);
+    });
+    it('ties J1.c execution to its own witnessed Short Stop, not the shared verdict', async () => {
+        for (const stopPressedWhileRecording of [false, true]) {
+            const files = { J1: (d) => artifact(d, { 'open-mic-first-session': receipt('open-mic-first-session', {
+                rows: [{ step: 'short-stop-no-save', verdict: 'PASS', evidence: { leg: 'J1.c', stopPressedWhileRecording } }],
+            }) }) };
+            const res = await run.runSequence({ mode: 'rehearsal', expectedSha: SHA, claudeGrant: GRANT, executor: executor({ files }) });
+            const j1 = run.executionEvidence(res).rows[0];
+            expect(j1.subtests.find((x) => x.leg === 'J1.c').executed).toBe(stopPressedWhileRecording);
+            expect(j1.subtests.find((x) => x.leg === 'J1.b').executed).toBe(false);
+        }
+    });
+    it('does not attribute a shared J1 failure to a passing separately witnessed short Stop', async () => {
+        const files = { J1: (d) => artifact(d, { 'open-mic-first-session': receipt('open-mic-first-session', {
+            testStatus: 'failed', rows: [
+                { step: 'unrelated repeat', verdict: 'FAIL', detail: 'repeat failed' },
+                { step: 'short-stop-no-save', verdict: 'PASS', evidence: { leg: 'J1.c', stopPressedWhileRecording: true } },
+            ],
+        }) }) };
+        const res = await run.runSequence({ mode: 'rehearsal', expectedSha: SHA, claudeGrant: GRANT, executor: executor({ files }) });
+        expect(run.executionEvidence(res).rows[0].subtests.find((s) => s.leg === 'J1.c'))
+            .toMatchObject({ executed: true, witnessedVerdict: 'PASS', witnessedAssertions: 1, outcome: 'FAIL' });
+    });
+});
+
+describe('trusted ordinary nightly versus strict release', () => {
+    function movingMain(files = {}) {
+        const ex = executor({ files, preflight: n => ({ served:SHA, main:n ? OTHER : SHA }) });
+        const fixtureRun = ex.run;
+        ex.run = async (...args) => ({ ...await fixtureRun(...args), orchestrationSha: OTHER });
+        ex.orchestrationSha = OTHER;
+        ex.discoverTrustedServed = async () => ({ allowed:true,state:'SERVED',releaseSha:SHA });
+        return ex;
+    }
+    it('ordinary nightly continues after a main-only change and a real failed child; strict snapshot stops', async () => {
+        const fail = { 'J5.b': d => artifact(d, { 'abandon-and-two-tabs-navigate-away':receipt('abandon-and-two-tabs-navigate-away',
+            { rows:[{step:'actual simulated regression',verdict:'FAIL',detail:'synthetic failure'}] }) }) };
+        const ordinary = movingMain(fail);
+        const r = await run.runSequence({ expectedSha:SHA, releasePolicy:'trusted-nightly', orchestrationSha:OTHER, claudeGrant:GRANT, executor:ordinary });
+        expect(r.stopped).toBe(null);
+        expect(r.order.includes('J7.c')).toBe(true);
+        expect(legOutcome(r,'J5.b')).toBe('FAIL');
+        expect(run.executionEvidence(r).rows.length).toBe(9);
+        const strict = await run.runSequence({ expectedSha:SHA, claudeGrant:GRANT, executor:movingMain(fail) });
+        expect(strict.order).toEqual(['J1']);
+        expect(strict.stopped).toContain('main');
+    });
+    it('rejects untrusted served lineage, unbound orchestration code, mixed raw receipts and missing cleanup', async () => {
+        const opt = { expectedSha:SHA, releasePolicy:'trusted-nightly', orchestrationSha:OTHER, claudeGrant:GRANT };
+        for (const untrusted of [
+            {...movingMain(), discoverTrustedServed:async()=>({ allowed:false,state:'HOLD',releaseSha:SHA })},
+            {...movingMain(), orchestrationSha:SHA},
+        ]) {
+            const r = await run.runSequence({...opt,executor:untrusted});
+            expect(r.order.length).toBe(0);
+            expect(r.stopped).toContain('trusted nightly');
+        }
+        for (const rec of [receipt('focus-points-session',{ release:OTHER }),receipt('focus-points-session',{ omitCleanup:true })]) {
+            const r = await run.runSequence({...opt,executor:movingMain({'J3.a':d=>artifact(d,{'focus-points-session':rec})})});
+            expect(r.order).toEqual(['J1','J3.a']);
+            expect(typeof r.stopped).toBe('string');
+        }
+    });
+    it('serving identity drifting during the last child still invalidates nightly evidence', async () => {
+        const ex = movingMain();
+        ex.preflight = async () => ({ served: ex.calls.length >= 12 ? OTHER : SHA, main:OTHER });
+        const r = await run.runSequence({ expectedSha:SHA,releasePolicy:'trusted-nightly',orchestrationSha:OTHER,claudeGrant:GRANT,executor:ex });
+        expect(r.stopped).toContain('after the last dispatch');
     });
 });

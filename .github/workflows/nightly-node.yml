@@ -1,0 +1,64 @@
+name: Nightly J1-J9 Node parent (read-only preflight)
+
+on:
+  workflow_dispatch:
+    inputs:
+      expected_release_sha:
+        description: Full expected deployed SHA; must match the protected main checkout
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  preflight:
+    if: ${{ github.repository == 'relativityE/speaksharp' && github.ref == 'refs/heads/main' && github.ref_protected && github.run_attempt == '1' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22.23.4'
+      - name: Verify and list blocked runtime ports (no tests or deploys)
+        env:
+          NIGHTLY_EXPECTED_RELEASE_SHA: ${{ inputs.expected_release_sha }}
+          NIGHTLY_CHECKOUT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$NIGHTLY_CHECKOUT_SHA"
+          node tools/cloud-test/nightly/scheduled-node-parent.cjs preflight > nightly-node-preflight.json
+          node -e 'const r=require("./nightly-node-preflight.json"); console.log(`Preflight only: deployment binding ${r.binding.state}, ${r.executed}/${r.required} legs executed. ${r.reason}`)' >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: nightly-node-preflight-${{ github.run_id }}-attempt-${{ github.run_attempt }}
+          path: nightly-node-preflight.json
+          if-no-files-found: error
+          retention-days: 14
+
+
+  weekly-billing-single-account:
+    # Until scheduled scope is reviewed and installed, even a manual preflight cannot call the child.
+    if: ${{ false }}
+    uses: ./.github/workflows/nightly-stripe-test-qualification.yml
+    with:
+      expected_release_sha: ${{ github.sha }}
+      reviewed_occurrence_sha256: 'unconfigured'
+    secrets:
+      STRIPE_TEST_SECRET_KEY: ${{ secrets.STRIPE_TEST_SECRET_KEY }}
+      STRIPE_TEST_WEBHOOK_SECRET: ${{ secrets.STRIPE_TEST_WEBHOOK_SECRET }}
+      STRIPE_TEST_PRO_PRICE_ID: ${{ secrets.STRIPE_TEST_PRO_PRICE_ID }}
+
+  ordinary-journey-draft:
+    if: ${{ false }}
+    uses: ./.github/workflows/nightly-ordinary-journey.yml
+    with:
+      orchestration_sha: ${{ github.sha }}
+      served_sha: 'unconfigured'
+      reviewed_occurrence_sha256: 'unconfigured'
+      reviewed_test_compatibility_sha256: 'unconfigured'
+      journey_dispatch: 'unconfigured'

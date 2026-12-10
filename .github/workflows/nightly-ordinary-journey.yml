@@ -1,0 +1,53 @@
+name: Nightly ordinary journey (protected same-run child)
+
+on:
+  workflow_call:
+    inputs:
+      orchestration_sha:
+        required: true
+        type: string
+      served_sha:
+        required: true
+        type: string
+      reviewed_occurrence_sha256:
+        required: true
+        type: string
+      reviewed_test_compatibility_sha256:
+        required: true
+        type: string
+      journey_dispatch:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  ordinary:
+    if: ${{ github.repository == 'relativityE/speaksharp' && github.workflow_ref == 'relativityE/speaksharp/.github/workflows/nightly-node.yml@refs/heads/main' && github.ref_protected && github.event_name == 'schedule' && github.run_attempt == '1' && inputs.orchestration_sha == github.sha }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22.23.4'
+      - name: Refuse unfinished standing or hosted adapter admission
+        env:
+          NIGHTLY_ORCHESTRATION_SHA: ${{ inputs.orchestration_sha }}
+          NIGHTLY_SERVED_SHA: ${{ inputs.served_sha }}
+          NIGHTLY_OCCURRENCE_SHA256: ${{ inputs.reviewed_occurrence_sha256 }}
+          NIGHTLY_TEST_COMPATIBILITY_SHA256: ${{ inputs.reviewed_test_compatibility_sha256 }}
+          NIGHTLY_JOURNEY_DISPATCH: ${{ inputs.journey_dispatch }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$NIGHTLY_ORCHESTRATION_SHA"
+          [[ "$NIGHTLY_SERVED_SHA" =~ ^[a-f0-9]{40}$ ]]
+          [[ "$NIGHTLY_OCCURRENCE_SHA256" =~ ^[a-f0-9]{64}$ ]]
+          [[ "$NIGHTLY_TEST_COMPATIBILITY_SHA256" =~ ^[a-f0-9]{64}$ ]]
+          # No authority is inferred from these inputs. This exits HOLD until the protected runtime ports are installed.
+          node tools/cloud-test/nightly/same-run-ordinary-child.cjs

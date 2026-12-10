@@ -1,0 +1,75 @@
+"use strict";
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const {test} = require('node:test');
+const {buildManualPreflight, PLANNED_PARENT} = require('../scheduled-node-parent.cjs');
+const {ALL_LEGS} = require('../journey-plan.cjs');
+const sha = 'a'.repeat(40);
+const before = 'b'.repeat(40);
+test('verified serving identity opens no runtime, with all required and excluded legs enumerated', async () => {
+    const calls = [];
+    const r = await buildManualPreflight({ expectedSha:sha, checkoutSha:sha, readServed:async expected => {
+        calls.push(expected); return { allowed:true, releaseSha:sha };
+    }});
+    assert.deepEqual(calls,[sha]);
+    assert.deepEqual(r.binding,{state:'MATCH',reason:null,servedSha:sha});
+    assert.equal(r.admission,'HOLD');
+    assert.equal(r.scheduled,false);
+    assert.equal(r.dispatched,false);
+    assert.equal(r.executed,0);
+    assert.equal(r.required,23);
+    assert.equal(r.journeys.length,9);
+    const rows = r.journeys.flatMap(j=>j.subtests);
+    assert.deepEqual(rows.map(l=>l.id), ALL_LEGS.map(l=>l.id));
+    assert.deepEqual(rows.filter(l=>!l.required).map(l=>l.id),['J9.b']);
+    assert.ok(rows.every(l=>l.outcome==='NOT RUN' && l.missing));
+});
+test('invalid binding makes no service read; exact stale binding reports old served SHA without claiming it ran', async () => {
+    const calls = [];
+    const readServed = async (...args) => {
+        calls.push(args);
+        return { allowed:false, observedSha:before, reason:'served-mismatch' };
+    };
+    for (const expectedSha of ['invalid',before]) {
+        assert.equal((await buildManualPreflight({expectedSha,checkoutSha:sha,readServed})).binding.state,'HOLD');
+    }
+    assert.deepEqual(calls,[]);
+    const r = await buildManualPreflight({expectedSha:sha,checkoutSha:sha, readServed});
+    assert.deepEqual(r.binding,{state:'HOLD',reason:'served-sha-mismatch',servedSha:before});
+    assert.equal(r.executed,0);
+});
+test('workflow has only manual read-only preflight and no secret, protected job, runtime action or schedule', () => {
+    const y = fs.readFileSync(require('node:path').resolve(__dirname,'../../../..',PLANNED_PARENT),'utf8');
+    assert.match(y,/^on:\n  workflow_dispatch:\n/m);
+    assert.match(y,/^permissions:\n  contents: read\n/m);
+    assert.match(y,/persist-credentials: false/);
+    assert.match(y,/github\.ref_protected/);
+    assert.match(y,/scheduled-node-parent\.cjs preflight/);
+    assert.match(y,/path: nightly-node-preflight\.json/);
+    const [preflight, weekly] = y.split('\n  weekly-billing-single-account:');
+    assert.ok(weekly);
+    assert.match(weekly,/^    if: \u0024\{\{ false \}\}$/m);
+    assert.doesNotMatch(preflight,/^  (schedule|push|pull_request|workflow_call):|secrets\.|permissions: write|\benvironment:|gh workflow run|\b(cron|id-token):/m);
+});
+
+test('existing live release verifier reads a disposable no-auth HTTP service, matches exact SHA, then rejects drift', async t => {
+    const http = require('node:http');
+    const {verifyServedRelease} = await import('../../../../scripts/production-release-policy.mjs');
+    let served = sha;
+    const seen = [];
+    const server = http.createServer((req,res) => {
+        seen.push({method:req.method,auth:req.headers.authorization,path:req.url});
+        res.setHeader('Content-Type','text/html');
+        res.end(`<!doctype html><script>window.__APP_RELEASE__ = "${served}";</script>`);
+    });
+    await new Promise((resolve,reject) => {server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
+    t.after(() => new Promise(resolve=>server.close(resolve)));
+    const endpoint = `http://127.0.0.1:${server.address().port}/`;
+    const readServed = expected => verifyServedRelease(expected, (_originalUrl,options) => fetch(endpoint,options));
+    assert.equal((await buildManualPreflight({expectedSha:sha,checkoutSha:sha,readServed})).binding.state,'MATCH');
+    served = before;
+    const report = await buildManualPreflight({expectedSha:sha,checkoutSha:sha,readServed});
+    assert.equal(report.binding.reason,'served-sha-mismatch');
+    assert.equal(report.admission,'HOLD');
+    assert.deepEqual(seen,Array.from({length:2},()=>({ method:'GET', auth:undefined, path:'/' })));
+});
