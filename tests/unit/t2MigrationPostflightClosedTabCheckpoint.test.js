@@ -6,12 +6,13 @@
 // Kept in its own file, as #1900's, #2079's and #2090's are, so the per-file ceiling of the changed-test lane is not pushed over.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PGlite } from '@electric-sql/pglite';
-import { readFileSync, readdirSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { CLOSED_TAB_CHECKPOINT_CATALOG_DELTA, T2_VERSIONS, t2EdgeReleaseContract, t2ReleaseContract, t2ReleaseSnapshotQuery,
   assertT2ReleaseSnapshot } from '../../scripts/lib/t2MigrationPostflight.mjs';
 import { AT_CAP_FIRST_COMPLETION_MIGRATION, AT_CAP_LEASE_MIGRATION, CLAUDE_PROVIDER_MIGRATION, CLOSED_TAB_CHECKPOINT_MIGRATION,
-  COACHING_FALLBACK_MIGRATION, COACHING_CHECKS_MIGRATION, COACHING_READINESS_MIGRATION, FOCUS_PARTIAL_MIGRATION,
+  CANARY_READINESS_OBSERVER_MIGRATION, COACHING_FALLBACK_MIGRATION, COACHING_CHECKS_MIGRATION, COACHING_READINESS_MIGRATION, FOCUS_PARTIAL_MIGRATION,
   REVIEW_EVIDENCE_MIGRATION, STRICT_APP_INSTANCE_MIGRATION, TAKE_CROSSES_EXPIRY_MIGRATION } from '../../scripts/lib/exactMigrationGate.mjs';
 
 const MINE = CLOSED_TAB_CHECKPOINT_MIGRATION.version;
@@ -27,6 +28,7 @@ const CHAIN = [COACHING_READINESS_MIGRATION.version, COACHING_CHECKS_MIGRATION.v
 // Production's release ledger today (#2062 applied in its version place), then J5.c last.
 const WITHOUT = [...STAGE9, ...CHAIN, INSTANCE, TAKE, LEASE, FIRST].sort();
 const WITH = [...WITHOUT, MINE];
+const OBSERVER = CANARY_READINESS_OBSERVER_MIGRATION;
 const refused = /T2 closed-tab checkpoint migration source or predecessor mismatch/;
 
 it('J5.c T2: admitted only as the last ledger row, directly after #2090, with #2062 installed; no T2 expectation moves', () => {
@@ -52,6 +54,30 @@ it('J5.c T2: admitted only as the last ledger row, directly after #2090, with #2
   // #2090 is still judged by its own row: without #2079 the ledger is refused there.
   expect(() => t2ReleaseContract(process.cwd(), WITH.filter(version => version !== LEASE)))
     .toThrow(/T2 at-cap first-completion migration source or predecessor mismatch/);
+});
+
+it('admits only the pinned canary observer directly after the installed J5.c migration', () => {
+  const ledger = [...WITH, OBSERVER.version];
+  const contract = t2EdgeReleaseContract(process.cwd(), ledger);
+  const without = t2EdgeReleaseContract(process.cwd(), WITH);
+  expect(contract.ledger).toEqual(ledger);
+  expect(contract.pins).toEqual([...without.pins, { version: OBSERVER.version, sha256: OBSERVER.sha256 }]);
+  expect(contract.expected).toEqual(without.expected);
+  expect(contract.c1).toEqual(without.c1);
+  const refusedObserver = /T2 canary readiness observer migration source or predecessor mismatch/;
+  expect(() => t2EdgeReleaseContract(process.cwd(), [...WITHOUT, OBSERVER.version])).toThrow(refusedObserver);
+  expect(() => t2EdgeReleaseContract(process.cwd(), [...WITHOUT, OBSERVER.version, MINE])).toThrow(/T2 strict app-instance migration source, predecessor or ledger mismatch/);
+  expect(() => t2EdgeReleaseContract(process.cwd(), [...ledger, OBSERVER.version])).toThrow(/T2 strict app-instance migration source, predecessor or ledger mismatch/);
+  expect(() => t2EdgeReleaseContract(process.cwd(), [...ledger, '20261209023001'])).toThrow(refusedObserver);
+  const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'canary-observer-pin-')));
+  try {
+    const dir = join(scratch, 'backend/supabase/migrations');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, OBSERVER.file), '-- not the pinned observer SQL');
+    expect(() => t2EdgeReleaseContract(scratch, ledger)).toThrow(refusedObserver);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
 });
 
 describe('J5.c on the shipped chain (PGlite): the T2 release snapshot passes with and without it, and its catalog does not move', () => {
@@ -96,5 +122,17 @@ describe('J5.c on the shipped chain (PGlite): the T2 release snapshot passes wit
     expect(differing).toEqual([0]);
     expect(JSON.parse(rows[0])).toEqual(WITH);
     expect(JSON.parse(beforeRows[0])).toEqual(WITHOUT);
+  });
+
+  it('after the observer apply: both release checks use the complete ledger but the product catalog stays unchanged', async () => {
+    const contract = t2EdgeReleaseContract(process.cwd(), [...WITH, OBSERVER.version]);
+    const before = await t2(release);
+    await pg.exec(readFileSync(join(dir, OBSERVER.file), 'utf8'));
+    await pg.exec(`INSERT INTO supabase_migrations.schema_migrations VALUES ('${OBSERVER.version}')`);
+    const after = await t2(contract);
+    expect(assertT2ReleaseSnapshot(contract, after).passed).toBe(true);
+    expect(after.slice(1)).toEqual(before.slice(1));
+    expect(JSON.parse(after[0])).toEqual([...WITH, OBSERVER.version]);
+    expect(() => assertT2ReleaseSnapshot(release, after)).toThrow('T2 release ledger changed');
   });
 });

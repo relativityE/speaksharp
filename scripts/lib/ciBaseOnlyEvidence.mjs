@@ -146,7 +146,15 @@ export function acceptBaseOnlyAudit(proof, env) {
 
 
 // Download the selected immutable artifact ID, never a mutable run/name lookup.
-export async function downloadPriorCiOrigin({ artifactId, digest, token, fetchImpl = globalThis.fetch } = {}) {
+export function downloadPriorCiOrigin(options) {
+    return downloadBoundCiJson(options, ORIGIN_FILE);
+}
+
+export function downloadPriorCiReviewQualification(options) {
+    return downloadBoundCiJson(options, 'review-qualification.json', true);
+}
+
+async function downloadBoundCiJson({ artifactId, digest, token, fetchImpl = globalThis.fetch } = {}, member, singleEntry = false) {
     if (!positive(artifactId) || typeof token !== 'string' || !token || /[\r\n]/.test(token)
         || (typeof digest !== 'string' || !ORIGIN_DIGEST.test(digest))) throw new Error('Missing artifact read authority');
     const endpoint = `https://api.github.com/repos/${REPO}/actions/artifacts/${artifactId}/zip`;
@@ -187,7 +195,8 @@ export async function downloadPriorCiOrigin({ artifactId, digest, token, fetchIm
         writeFileSync(zip,archive,{flag:'wx',mode:0o600});
         const options = {timeout:5_000,encoding:'utf8',maxBuffer:32_768,stdio:['ignore','pipe','ignore'],env:{PATH:process.env.PATH,LANG:'C'}};
         const names = execFileSync('unzip',['-Z1',zip],options).split('\n');
-        if (names.filter(name=>name===ORIGIN_FILE).length !== 1) throw new Error('Invalid old origin archive entry');
-        return JSON.parse(execFileSync('unzip',['-p',zip,ORIGIN_FILE],options));
+        if (names.filter(name=>name===member).length !== 1
+            || (singleEntry && names.filter(Boolean).length !== 1)) throw new Error('Invalid old origin archive entry');
+        return JSON.parse(execFileSync('unzip',['-p',zip,member],options));
     } finally { rmSync(temp,{recursive:true,force:true}); }
 }

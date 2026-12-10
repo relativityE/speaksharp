@@ -33,7 +33,7 @@ branch → commit → push → open PR → watch CI green → squash-merge → (
    gh pr create --base main --head <type>/<short-name> --title "…" --body-file <file>
    ```
    A PR = a pushed branch + a pull request opened against `main`. Nothing else is required.
-6. **CI runs automatically** on the PR (the push triggers `ci.yml`). Inspect current required checks and the exact-head qualification receipt; a fixed list of build, Edge, unit and E2E jobs is insufficient. Require the applicable full-evidence qualification and independent Code/Security review qualification. Follow `product_release/RELEASE_PROCESS.md` §5.1: ordinary CI qualification and default-OFF production no-mutation proof are separate. A default-OFF run does not replace CI or authorize deployment.
+6. **CI runs automatically** on PR updates. Marking a draft Ready starts the full candidate lane without another push. Review-state updates refresh qualification for the same head rather than rerunning engineering. Inspect current required checks and the exact-head qualification receipt; a fixed list of build, Edge, unit and E2E jobs is insufficient. Require the applicable full-evidence qualification and independent Code/Security review qualification. Follow `product_release/RELEASE_PROCESS.md` §5.1: ordinary CI qualification and default-OFF production no-mutation proof are separate. A default-OFF run does not replace CI or authorize deployment.
 7. **Watch CI to green:**
    ```bash
    gh pr checks <PR#> --watch --interval 30
@@ -125,12 +125,12 @@ branch → commit → push → open PR → watch CI green → squash-merge → (
     ```
 
 ## Roles
-- **Dev** — authors the change, opens the PR, watches CI, and **merges** after green.
-- **Test** — **watches** the PR's CI and the `rc-gates` run and reports green/red on `/private/tmp/ACTIVE_COORDINATION.md` (`RC-*` tags). **Test does not merge.**
-- **Release-owner** — owns branch-protection settings and approves outward steps (e.g. live launch).
+- **Dev** — authors the change, opens the PR, and hands exact CI and review evidence to the authorized merge operator.
+- **Test** — verifies and reports PR CI and applicable release-gate results on the active coordination board. Test does not merge.
+- **Release owner** — owns branch-protection settings and authorizes protected merges and outward steps (for example, a live launch).
 
 ## Source of truth (read this before reporting a "failure")
-- **GitHub CI is authoritative.** Always validate against a run whose `headSha` equals the current `main` HEAD: `gh run view <id> --json headSha` and compare to `git ls-remote origin main`. Reporting an **old** run's failures (a pre-fix SHA) is the #1 source of confusion.
+- **GitHub CI is authoritative.** For PR qualification, use full CI and independent reviews for the current PR head on the current base. For final release signoff, require the run's `headSha` to match current `main`: compare `gh run view <id> --json headSha` with `git ls-remote origin main`. Never report an old run as current.
 - **A local `pnpm rc:gates` failure is NOT a gate failure.** Local can't fully run: Gate 3 (`rc:dast:live`) needs live credentials + the deployed app, and the impact-detection step can hit local tooling limits (e.g. `execSync` ENOBUFS on large output). The real result is `rc-gates.yml` on `main`.
 - **"2 skipped" in a run** = environment-gated `test.skip(...)` (Pro creds / feature flags) — expected, not a failure.
 
@@ -142,7 +142,7 @@ branch → commit → push → open PR → watch CI green → squash-merge → (
 ## Test-agent environment self-check
 The Test agent's sandbox can regress (no GitHub/npm network, invalid `gh` token, Playwright can't launch). When it does, Test **cannot** own GitHub/CI/RC-gate/STT-proof work — Dev covers it until the env returns.
 - **Run at every session start:** `bash scripts/test-env-selfcheck.sh` (checks github/npm reachability, `gh` auth, gh-Actions read, `.git` writable, Playwright launch).
-- **VERDICT ENV GREEN** → post `TEST resuming (env green <date>)` on `/private/tmp/ACTIVE_COORDINATION.md` and resume ownership.
+- **VERDICT ENV GREEN** → report the green environment and timestamp on the active coordination board, then resume ownership.
 - **VERDICT ENV BLOCKED** → post the FAIL line(s) + date there; Dev keeps GitHub/CI/RC ownership meanwhile.
 - Reminder: live-DAST (Gate 3) and the cloud `rc-gates.yml` dispatch both need a green env; a blocked sandbox is an env problem, not a gate failure.
 

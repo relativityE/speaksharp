@@ -2,6 +2,7 @@
 // Regression for expired-trial preflight, NOT proof of the complete post-expiry product policy.
 // Payment-page routing and denying Progress/history/reviews/export still need separate implementation/proof.
 // This local PostgreSQL fixture loads every versioned migration, not an obsolete RPC or a mocked resolver.
+import { isProductReplayMigration } from '../helpers/productReplayMigrations.mjs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PGlite } from '@electric-sql/pglite';
 import { readFileSync, readdirSync } from 'node:fs';
@@ -34,7 +35,7 @@ describe('current-chain trial preflight regression', () => {
   beforeAll(async () => {
     db = new PGlite();
     await db.exec(BOOTSTRAP);
-    for (const file of readdirSync(DIR).filter(f => /^\d{8,14}_.+\.sql$/.test(f)).sort()) {
+    for (const file of readdirSync(DIR).filter(isProductReplayMigration).sort()) {
       await db.exec(readFileSync(resolve(DIR, file), 'utf8'));
     }
   }, 120_000);

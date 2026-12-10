@@ -18,7 +18,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { guardedMerge, readExplicitReceipt, PRE_MERGE_HOLD } from '../../scripts/pre-merge-gate.mjs';
 import { collectLiveReviewReceipt } from '../../scripts/collect-review-qualification.mjs';
-import { DOCUMENTATION_EVIDENCE_ADMISSION } from '../../scripts/review-qualification.mjs';
+import { DOCUMENTATION_EVIDENCE_ADMISSION, documentationEvidenceAdmission } from '../../scripts/review-qualification.mjs';
 
 const HEAD = 'e'.repeat(40);
 /** The authorized base: `main` at the SHA the exact-head/base authorization named. */
@@ -598,4 +598,39 @@ describe('default API merge receipt', () => {
       expect(result.mergeExecutor).not.toHaveBeenCalled();
     } finally { vi.useRealTimers(); }
   });
+});
+
+describe('#2141 independently verified integration identity at protected merge', () => {
+  const pins = documentationEvidenceAdmission(REPOSITORY, 2141).files;
+  const makeLive = () => livePull([], { state: 'OPEN', number: 2141, headRepository: { nameWithOwner: REPOSITORY },
+    timelineItems: { nodes: [{ createdAt: '2026-09-10T19:00:00Z' }] },
+    headRefHistory: { complete: true, moves: [{ after: HEAD, timestamp: '2026-09-10T18:59:00Z' }] },
+    comments: { nodes: [{ author: bot, body: [
+      '<!-- codex-pull-request-review-summary -->',
+      '<!-- codex-security-review:v1 ' + JSON.stringify({ headSha: HEAD, status: 'completed' }) + ' -->',
+      '| 📝 **Code Review** | ✅ **Completed** <relative-time datetime="2026-09-10T20:00:00Z">completed</relative-time> | `eeeeeee` | Draft marked ready |',
+      '| 🔒 **Security Review** | ✅ **Completed** <relative-time datetime="2026-09-10T20:00:00Z">completed</relative-time> | `eeeeeee` | Draft marked ready |',
+    ].join('\n') }], pageInfo: { hasPreviousPage: false } },
+    files: { nodes: pins.map(({ path }) => ({ path, changeType: 'MODIFIED' })), pageInfo: { hasNextPage: false } },
+    documentationEvidence: { repository: REPOSITORY, number: 2141, headRepository: REPOSITORY, baseRef: 'main',
+      headSha: HEAD, baseSha: BASE, treeSha: 'c'.repeat(40), mergeSha: 'd'.repeat(40), runId: 1, attempt: 1,
+      complete: true, entries: pins.map(row => ({ ...row, type: 'blob', changeType: 'MODIFIED' })) } });
+  it.each(['unchanged qualifying scope', 'reopened review', 'missing review', 'base drift', 'changed run', 'missing proof'])(
+    'rechecks the exact proof after protection read: %s', async scenario => {
+      const latest = makeLive();
+      if (scenario === 'reopened review') latest.reviewThreads.nodes.push(thread(false, RELEASE_FINDING_BODY));
+      if (scenario === 'missing review') latest.comments.nodes[0].body = latest.comments.nodes[0].body.split('\n')
+        .filter(line => !line.includes('Security Review')).join('\n');
+      if (scenario === 'base drift') latest.documentationEvidence.baseSha = 'a'.repeat(40);
+      if (scenario === 'changed run') latest.documentationEvidence.runId = 2;
+      if (scenario === 'missing proof') latest.documentationEvidence = null;
+      const mergeExecutor = vi.fn();
+      const readPullRequest = vi.fn().mockResolvedValueOnce(makeLive()).mockResolvedValueOnce(latest);
+      const result = await guardedMerge({ repository: REPOSITORY, prNumber: 2141, expectedHeadSha: HEAD,
+        expectedBaseSha: BASE, token: 'synthetic', priorReceipt: receiptAgedMinutes(1, { pullRequestNumber: 2141 }),
+        readPullRequest, readBaseProtection: async () => 'enforced', mergeExecutor });
+      expect(readPullRequest).toHaveBeenCalledTimes(2);
+      expect(result.mergeInvoked).toBe(scenario === 'unchanged qualifying scope');
+      expect(mergeExecutor).toHaveBeenCalledTimes(scenario === 'unchanged qualifying scope' ? 1 : 0);
+    });
 });

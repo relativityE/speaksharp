@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {BILLING_SPEC,BILLING_TARGET,BILLING_README,CASE07_APPLY,CASE07_ROLLBACK,SOURCE_CONTRACTS,SOURCE_CONSUMER,SOURCE_ASSERTION,inspectSourceContract,sourceContractBinding,
+import {BILLING_SPEC,BILLING_TARGET,BILLING_README,NIGHTLY_JOURNEY_PLAN,CASE07_APPLY,CASE07_ROLLBACK,SOURCE_CONTRACTS,SOURCE_CONSUMER,SOURCE_ASSERTION,inspectSourceContract,sourceContractBinding,
   consumeSourceContracts,validateSourceContractWitness} from '../../scripts/lib/sourceContractEvidence.mjs';
 import {executionRoute,selectExecutionContracts} from '../../scripts/lib/testExecutionEvidence.mjs';
 import {registeredHelper} from '../../scripts/lib/helperExecutionEvidence.mjs';
@@ -90,7 +90,8 @@ test('billing documentation consumption preserves separate practice and broader 
   const source=fs.readFileSync(path.join(root,BILLING_README),'utf8');
   const proof=inspectSourceContract(root,BILLING_README,source);
   assert.equal(proof.liveExecution,'NOT RUN');assert.equal(proof.checks,7);
-  for(const [from,to] of [['the 15 practice journeys','the 18 practice journeys'],
+  for(const [from,to] of [['(9 nightly journeys)','(8 nightly journeys)'],
+    ['separate from J1–J9','included in J1–J9'],
     ['not full `PAID-01` or `PAID-04` acceptance','full `PAID-01` and `PAID-04` acceptance'],
     ['NOT PROVEN by this draft','PROVEN by this draft'],
     ['No webhook signing secret is accepted.','A webhook signing secret is accepted.']]) {
@@ -100,11 +101,33 @@ test('billing documentation consumption preserves separate practice and broader 
   assert.throws(()=>inspectSourceContract(root,BILLING_README,`<!-- ${source} -->`),/documentation scope contract failed/);
 });
 
+test('billing documentation follows the selected nightly inventory without executing it',()=>{
+  const fixture=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'ss-billing-journeys-')));
+  try {
+    fs.symlinkSync(path.join(root,'node_modules'),path.join(fixture,'node_modules'),'dir');
+    const target=path.join(fixture,NIGHTLY_JOURNEY_PLAN);
+    fs.mkdirSync(path.dirname(target),{recursive:true});
+    const original=fs.readFileSync(path.join(root,NIGHTLY_JOURNEY_PLAN),'utf8');
+    const changed=original.replace(/'J9'\]\);/,"'J9', 'J10']);");
+    assert.notEqual(changed,original);
+    fs.writeFileSync(target,"throw new Error('do not execute the plan');\n"+changed);
+    const prose=fs.readFileSync(path.join(root,BILLING_README),'utf8');
+    assert.throws(()=>inspectSourceContract(fixture,BILLING_README,prose),/documentation scope contract failed/);
+    const corrected=prose.replace('J1–J9 (9 nightly journeys)','J1–J10 (10 nightly journeys)');
+    assert.equal(inspectSourceContract(fixture,BILLING_README,corrected).checks,7);
+    fs.writeFileSync(target,changed.replace("'J10'","'J9'"));
+    assert.throws(()=>inspectSourceContract(fixture,BILLING_README,prose),/Invalid nightly journey inventory/);
+  } finally {
+    fs.rmSync(fixture,{recursive:true,force:true});
+  }
+});
+
 test('billing source witness binds all three exact inputs and rejects invented live credit',()=>{
   const files=[BILLING_SPEC,BILLING_TARGET,BILLING_README];
   const binding={phaseId:'billing-offline-control',cwd:root,testFile:path.join(root,SOURCE_CONSUMER),
     sourceContract:{files,sourceBinding:sourceContractBinding(root,files),
       witnessFile:path.join(root,'.source-contract-billing-offline-control.json')}};
+  assert.ok(binding.sourceContract.sourceBinding.some(row=>row.file===NIGHTLY_JOURNEY_PLAN));
   const witness=consumeSourceContracts(root,binding);
   const report={testResults:[{assertionResults:[{fullName:SOURCE_ASSERTION,status:'passed'}]}]};
   const envelope={finished:{files:[{tasks:[{type:'test',name:SOURCE_ASSERTION,result:{state:'pass'}}]}]}};

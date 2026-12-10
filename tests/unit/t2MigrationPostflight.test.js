@@ -1,5 +1,6 @@
 // @vitest-environment node
 // Bounded PostgreSQL-WASM catalog controls, not native126 or production proof.
+import { isProductReplayMigration } from '../helpers/productReplayMigrations.mjs';
 import { afterAll, describe, it, expect } from 'vitest';
 import { createHash } from 'node:crypto';
 import { PGlite } from '@electric-sql/pglite';
@@ -985,7 +986,7 @@ it('binds the Focus partial coverage ledger to the coaching-checks predecessor a
   const pg = new PGlite();
   try {
     await pg.exec(boot);
-    const files = readdirSync('backend/supabase/migrations').filter(f => /^\d{8,14}_.+\.sql$/.test(f)).sort();
+    const files = readdirSync('backend/supabase/migrations').filter(isProductReplayMigration).sort();
     const check = async () => (await pg.query(focusPartialCatalogQuery())).rows[0].ok;
     let beforeTarget = null;
     for (const file of files) {
@@ -1025,7 +1026,7 @@ it('PO 2026-11-29 Claude path: the review-evidence and Claude-provider ledger fo
   const pg = new PGlite();
   try {
     await pg.exec(boot);
-    const files = readdirSync('backend/supabase/migrations').filter(f => /^\d{8,14}_.+\.sql$/.test(f)).sort();
+    const files = readdirSync('backend/supabase/migrations').filter(isProductReplayMigration).sort();
     const ok = async (query) => (await pg.query(query)).rows[0].ok;
     let reviewBefore = null, claudeBefore = null;
     for (const file of files) {
@@ -1062,7 +1063,7 @@ it('PO 2026-11-29 Claude path: the full release snapshot of the exact Claude led
   for (const key of [persist, receipts]) expect(claude.expected[key]).toBe(CLAUDE_PROVIDER_CATALOG_DELTA[key]);
   // The real checked-in sources of exactly this release ledger (no migration outside it), on the platform bootstrap.
   const boot = readFileSync('tests/db/trial-read-access-current-chain.integration.test.ts', 'utf8').split('const BOOTSTRAP = `')[1].split('`;')[0];
-  const files = readdirSync('backend/supabase/migrations').filter(f => /^\d{8,14}_.+\.sql$/.test(f)).sort()
+  const files = readdirSync('backend/supabase/migrations').filter(isProductReplayMigration).sort()
     .filter(f => f.slice(0, 14) < T2_VERSIONS[0] || withClaude.includes(f.slice(0, 14)));
   expect(files.at(-1)).toBe(CLAUDE_PROVIDER_MIGRATION.file);
   const pg = new PGlite();

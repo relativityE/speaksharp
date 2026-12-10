@@ -1,8 +1,8 @@
 **Status:** Authoritative (SSOT for STT runtime and data contracts, baselines, accuracy, and SLOs)
 **Owner:** Engineering / Product Owner (relativityE)
 **Last Reviewed:** 2026-09-15
-**Last Verified:** 2026-12-07 (partial) — §1.1 shipping default, selector and registered-candidate readiness checked against `candidateRegistry.ts`, `private-stt.config.json` and `pnpm-lock.yaml` on main `8deef902`; §7 adds the PO's 7 December uh/ah decision. Other sections keep their 2026-09-16 verification: candidate roles reconciled to the Product Owner decision: approved target is v4 customer primary on WebGPU-capable devices with v2 as the pre-Start fallback locked for the take, while Production remains v2-only until a separate evidenced promotion. Evidence validation rather than a three-model down-selection; Moonshine deferred until after RWT or MVP.
-**Applies To:** Customer Private STT, the internal deterministic E2E hook, and the inactive Private v4 candidate.
+**Last Verified:** 2026-12-10 (partial). §1 and §8 model selection and retired-v4 refusal checked against main `b5779243`; §7 retains the 7 December uh/ah decision. Earlier fallback proposals and device qualification remain historical or unverified, not live release proof.
+**Applies To:** Customer Private STT, the internal deterministic E2E hook, and retired model attribution readback.
 **Class:** Runtime and data contract.
 **Authority:** STT audio route, lifecycle, attribution, failure behavior, metric validity, and evidence requirements.
 **Not Authoritative For:** customer product copy (→ `PRODUCT_REQUIREMENTS.md`); commercial access mechanics (→ `ENTITLEMENTS_AND_BILLING.md`); persistence and retention (→ `ARCHITECTURE.md`); deployed status (→ `RELEASE_STATUS.md`).
@@ -11,26 +11,22 @@
 
 <!-- pm-currentization:2026-09-15 -->
 > [!CAUTION]
-> **Currentized 16 Sep 2026 — APPROVED TARGET and CURRENT STATE are different, and this file states both.**
+> **Historical model direction and current source behavior are distinct.**
 >
-> **Model evaluation and current release boundaries.** Private v2 may complete MVP. Model evaluation and fallback work require a separate current selection and acknowledged file ownership. Preserved #1567/#1568 source and unresolved model obligations remain provenance, not an active writer assignment or a prerequisite for v2 MVP acceptance. Evaluation is not promotion: v4 and any fallback configuration require comparable real evidence and explicit Product Owner selection. One producer remains locked for a take; full useful Open Mic/Focus and applicable device acceptance remain required for the selected customer configuration. This document grants no model acquisition, live execution or activation authority. A fallback is not "second-lowest WER"; it must be dependable across more devices and fail differently from the primary.
+> **Model evaluation and current release boundaries.** Private v2 may complete MVP. Model evaluation and fallback work require a separate current selection and acknowledged file ownership. Preserved #1567/#1568 source and unresolved model obligations remain provenance, not an active writer assignment or a prerequisite for v2 MVP acceptance. Evaluation is not promotion: any future candidate or fallback configuration requires comparable real evidence and explicit Product Owner selection. One producer remains locked for a take; full useful Open Mic/Focus and applicable device acceptance remain required for the selected customer configuration. This document grants no model acquisition, live execution or activation authority. A fallback is not "second-lowest WER"; it must be dependable across more devices and fail differently from the primary.
 >
-> **Deferred target, requiring future qualification and explicit promotion.** The proposed direction remains v4 primary on qualified WebGPU-capable devices and v2 as a labelled **pre-Start fallback**. Any selected producer is attributed *before* Start and stays **locked for that whole take** — no mid-recording handoff and no v2 retranscription of a failed v4 take. The historical target is not a claim that v4 is qualified, selected for the current RWT, or activated.
+> **Historical model direction (retired).** The earlier plan compared v4 on WebGPU with a labeled, pre-Start v2 fallback. Its four-cell control and device-specific findings remain historical evidence, not an executable procedure or an activation choice on current source.
 >
-> **Current state: Production remains v2-only for ordinary customers.** v4 is **not** the customer default today, and that is enforced in code rather than merely configured: `candidateSelection.ts` refuses a candidate that is not `activationReady`, and separately refuses `acknowledgeNotProductionReady` unless `VITE_INTERNAL_BUILD` is true. So the **configured-default path cannot select v4 in a public build**.
->
-> **That is a statement about the default path only, and the distinction matters.** Canonical Production has a separate authorized comparison path: `installRuntimeCandidateSwitch()` installs when the build is internal **or** when a signed one-use model-comparison authorization is consumed, and `effectiveCandidate()` then returns the runtime override **without** the activation check — deliberately, because the comparison has to run candidates before one of them can be approved as a default. Precedence is remote-kill > runtime override > config, so the safety kill still outranks the switch. An authorized four-cell comparison therefore runs on canonical Production; it does not need an internal build, and it does not make v4 the customer default.
->
-> `v4:distil:q4` is registered `activationReady: false`, and it is WebGPU-only by design (WASM real-time factor ~2.2 is unusable), which is why the target is device-conditional rather than universal. The separate normative requirement that Private v4 is OFF unless separately promoted through evidence and Product Owner approval therefore still holds and is **unchanged** by this decision.
+> **Current source:** The checked-in selector names `v2:base.en`. The selector, runtime switch, and engine construction refuse retired v4. Its identifiers remain readable in historical attribution. New comparison authorization offers only `v2:base.en/open_mic` and `v2:base.en/focus_points`. The actual served model still requires release-bound verification.
 >
 > **What is already observable, and what is not.** Candidate identity is not unobservable. During an authorized comparison `__SS_ACTIVE_CANDIDATE__` reports `requested`, `observed`, `expected`, `matches` and `source` (`config` | `runtime_switch` | `remote_safety_kill`), and the server-owned `session_attribution_authority` row carries durable identity — `engine_class`, `engine`, `engine_version`, `model_id`, `provider`, `resolved_device`, `authority_version` — readable by the owning authenticated user. The real gaps are narrower: ordinary Canary does not yet consume that authoritative row, and no durable receipt yet distinguishes **requested primary** from **effective candidate**, nor records a **fallback cause**, proof that v2 was selected **before Start**, or proof the engine stayed **locked for the take**. #1488 owns authoritative Canary attribution; #1263 owns customer selection, fallback, locking and attribution as ordered subtasks in one PR home.
 >
-> **How the deferred model gap closes.** Reuse preserved #1567 evaluator and #1568 primary/fallback source through the selected current integration lane; the preserved branches are not shipped behavior. Comparable candidate/device evidence and a separate Product Owner promotion decision precede any transition. Any promoted configuration still needs full useful Open Mic and Focus Points journeys, applicable real-device proof, and requested / effective / observed / fallback-cause attribution. Current v2 MVP acceptance does not qualify a future v4 configuration or fallback. **This document does not implement the selector, and nothing here makes v4 live.** Current-model product/device qualification remains required without introducing a model-comparison prerequisite.
+> **Future model work requires fresh selection.** Preserved #1567/#1568 source and earlier evidence remain provenance; they are not a work assignment, a release, or permission to restore v4. Any newly selected configuration needs comparable device/model evidence, useful Open Mic and Focus Points journeys, applicable requested and observed attribution, and separate Product Owner approval. The current v2 release is not dependent on a new benchmark.
 <!-- /pm-currentization:2026-09-15 -->
 
 # SpeakSharp STT Contract
 
-SpeakSharp customer recordings use one transcription product: **Private STT**, running on the customer's device. Browser and Cloud are not customer engines or entitlements. Native is retained only as an isolated deterministic E2E hook. Private v4 is OFF unless separately promoted.
+SpeakSharp customer recordings use one transcription product: **Private STT**, running on the customer's device. Browser and Cloud are not customer engines or entitlements. Native is retained only as an isolated deterministic E2E hook. Private v4 is retired in current source; saved attribution and dated comparison receipts remain readable.
 
 No numeric target in this document is a customer promise. Release claims require current, comparable, exact-head evidence.
 
@@ -42,8 +38,8 @@ No numeric target in this document is a customer promise. Release claims require
 |---|---|---|---|
 | **Private** | `private`, persisted `private_v2[:model]` | On-device customer transcription | The only customer engine for active-trial and paid users |
 | **Native test hook** | `native` | Deterministic isolated E2E fixture | Never a customer choice, entitlement, Production comparison candidate, or fallback |
-| **Private v4** | `private_v4` | Registered comparison candidate | Operator-selectable between settled Production test takes; never customer UI |
-| **Moonshine** | registered candidate identity | Registered comparison candidate | Operator-selectable between settled Production test takes; never customer UI |
+| **Private v4** | `private_v4` | Retired; historical attribution only | Not selectable for a new recording or comparison |
+| **Moonshine** | registered candidate identity | Retained internal evaluation candidate | Not customer-available or offered in current Production comparison dispatch |
 
 Legacy Cloud/provider code and tokens confer no customer entitlement. Provider token endpoints must fail closed and must not call the provider for customer requests.
 
@@ -56,11 +52,10 @@ Legacy Cloud/provider code and tokens confer no customer entitlement. Provider t
   #2041. Changing the customer model is a one-line reviewed commit, never a URL parameter or browser setting. An
   unknown or activation-ineligible id fails boot with a stated reason and is never silently substituted. Rollback is
   editing the same line.
-- **Registered candidates** (`candidateRegistry.ts`). Only `v2:base.en` is `activationReady`. Of the others, only
-  `v4:distil:q4` and `moonshine:streaming-medium` are `comparisonReady`. `v4:base:q4`, `v4:base:int8`,
-  `moonshine:streaming-small`, `xenova:whisper-tiny.en`, `parakeet:tdt-v3:int8` and `granite:turboctc-q4f16` are
-  registered for attribution or future evaluation only. Registration is not selection: promoting any of them still
-  needs the evidence and Product Owner decision in §8.
+- **Registered candidates** (`candidateRegistry.ts`). Only `v2:base.en` is approved as the default. Whisper Tiny
+  is no longer bundled. Existing v4 IDs remain readable in historical evidence, but cannot be selected for
+  recording or started in the comparison runners. Other candidate permissions are unchanged. Registration is
+  not selection: promoting another candidate still needs evidence and a Product Owner decision (§8).
 
 ---
 
@@ -166,12 +161,12 @@ PASS. It covers nothing else: a new failure in recording, saving, counting or co
 
 ## 8. Operator-only comparison candidates
 
-Private v2, Private v4, and Moonshine remain registered candidates. Any evaluation needs a separate current selection; preserved source does not create a current v2 MVP comparison gate. Moonshine activation remains unqualified; its preserved source and failure evidence remain retained obligations. Candidate control is operator-only, applies between settled takes, and never creates a customer selector, entitlement or silent fallback.
+Private v2 is the only model offered by current comparison authorization. Private v4, and earlier Moonshine receipts, remain readable as historical attribution. Any evaluation needs a separate current selection; preserved source does not create a current v2 MVP comparison gate. Moonshine activation remains unqualified; its preserved source and failure evidence remain retained obligations. Candidate control is operator-only, applies between settled takes, and never creates a customer selector, entitlement or silent fallback.
 
 - The selected candidate is latched before Start and requested/observed identities must match through finalize, save, review, and reopen.
 - A setup, switch, decode, finalization, repetition, or tail-integrity failure is recorded against that candidate; it is never hidden by relabeling, fallback, or transcript cleanup.
 - Moonshine cold acquisition uses progress-sensitive stall handling, and a failed switch may be retried, but those mechanics do not override the unresolved long-form repetition/tail/stability failure.
-- Future promotion requires an explicit Product Owner decision after comparable **v2 and v4** setup, accuracy, filler preservation/completeness, opening/tail, finalization, memory, device, recovery, and failure evidence. Moonshine evidence is not required for that two-candidate decision and remains deferred.
+- Any future candidate needs a separate Product Owner decision and comparable setup, accuracy, filler preservation, opening/tail, finalization, memory, device, recovery, and failure evidence. The historical v2/v4 packet is not a present authorization, and Moonshine remains deferred.
 - A future device-capability choice occurs before a new recording; it is never a mid-recording switch.
 
 ### Comparable benchmark protocol

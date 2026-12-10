@@ -12,6 +12,7 @@ const FIXTURE_GENERATOR='tests/fixtures/rwt/generate-rwt-tts-fixtures.sh';
 export const BILLING_SPEC='tests/billing/user-journey/journey.billing.spec.ts';
 export const BILLING_TARGET='tests/billing/user-journey/sandbox-target.json';
 export const BILLING_README='tests/billing/user-journey/README.md';
+export const NIGHTLY_JOURNEY_PLAN='tools/cloud-test/nightly/journey-plan.cjs';
 export const SOURCE_CONTRACTS=Object.freeze([
   'tests/canary/smoke.canary.spec.ts',
   'tests/live/rwt-open-mic-first-session.live.spec.ts',
@@ -261,7 +262,7 @@ export function sourceContractApplicability(root,file) {
   try {
     const source=read(root,file);
     if(file===BILLING_TARGET || file===BILLING_README) {
-      inspectBillingInput(file,source);
+      inspectBillingInput(root,file,source);
     } else if(CASE07_SQL[file]) {
       inspectCase07Sql(file,source);
     } else if(DATA_CONTRACTS[file]) {
@@ -524,7 +525,6 @@ const wiring={
 // Explicit data/document contracts for the dormant sandbox draft, not exclusions from execution.
 // They consume the exact selected bytes; their witness can never grant browser/payment credit.
 const BILLING_SCOPE_STATEMENTS=Object.freeze([
-  'This family is separate from, and does not renumber, the 15 practice journeys.',
   'The committed `sandbox-target.json` is deliberately UNCONFIGURED.',
   'This draft does not implement that privileged cleanup path.',
   'This sandbox family is not full `PAID-01` or `PAID-04` acceptance.',
@@ -532,7 +532,23 @@ const BILLING_SCOPE_STATEMENTS=Object.freeze([
   'Both broader requirements remain NOT PROVEN by this draft, regardless of any future sandbox-family PASSED receipts.',
   'No webhook signing secret is accepted.',
 ]);
-function inspectBillingInput(file,source) {
+// Parse and bind the canonical plan as data; never execute it to qualify a documentation claim.
+function nightlyJourneyScopeStatement(root) {
+  const ts=createRequire(path.join(root,'package.json'))('typescript');
+  const parsed=ts.createSourceFile(NIGHTLY_JOURNEY_PLAN,read(root,NIGHTLY_JOURNEY_PLAN),ts.ScriptTarget.Latest,true);
+  const declarations=parsed.statements.filter(ts.isVariableStatement).flatMap(node=>[...node.declarationList.declarations])
+    .filter(node=>ts.isIdentifier(node.name)&&node.name.text==='JOURNEY_IDS');
+  const value=declarations[0]?.initializer;
+  if(parsed.parseDiagnostics.length||declarations.length!==1||!value||!ts.isCallExpression(value)
+    ||value.expression.getText(parsed)!=='Object.freeze'||value.arguments.length!==1
+    ||!ts.isArrayLiteralExpression(value.arguments[0])) throw new Error('Invalid nightly journey inventory');
+  const ids=value.arguments[0].elements;
+  if(!ids.length||!ids.every((node,index)=>ts.isStringLiteral(node)&&node.text===`J${index+1}`))
+    throw new Error('Invalid nightly journey inventory');
+  return `These billing tests are separate from ${ids[0].text}–${ids.at(-1).text} (${ids.length} nightly journeys).`;
+}
+
+function inspectBillingInput(root,file,source) {
   if(file===BILLING_TARGET) {
     const target=JSON.parse(source);
     const expected={status:'UNCONFIGURED',appOrigin:null,apiOrigin:null,productionApiOrigin:null};
@@ -545,11 +561,12 @@ function inspectBillingInput(file,source) {
       liveExecution:'NOT RUN',scope:'closed unconfigured target only; no admission or credential use'};
   }
   if(file===BILLING_README) {
+    const statements=[nightlyJourneyScopeStatement(root),...BILLING_SCOPE_STATEMENTS];
     const prose=source.replace(/<!--[\s\S]*?-->/g,'').replace(/\s+/g,' ').trim();
-    if(BILLING_SCOPE_STATEMENTS.some(statement=>prose.split(statement).length!==2)) throw new Error('Billing documentation scope contract failed');
-    const faults=BILLING_SCOPE_STATEMENTS.map(statement=>prose.replace(statement,'SCOPE_REMOVED'));
-    if(faults.some(text=>BILLING_SCOPE_STATEMENTS.every(statement=>text.split(statement).length===2))) throw new Error('Billing documentation fault escaped');
-    return {file,sha256:hash(source),kind:'document-scope-contract',checks:BILLING_SCOPE_STATEMENTS.length,
+    if(statements.some(statement=>prose.split(statement).length!==2)) throw new Error('Billing documentation scope contract failed');
+    const faults=statements.map(statement=>prose.replace(statement,'SCOPE_REMOVED'));
+    if(faults.some(text=>statements.every(statement=>text.split(statement).length===2))) throw new Error('Billing documentation fault escaped');
+    return {file,sha256:hash(source),kind:'document-scope-contract',checks:statements.length,
       detectedFaults:faults.length,liveExecution:'NOT RUN',scope:'documented limits only; not billing acceptance'};
   }
   throw new Error('Unregistered billing input');
@@ -589,7 +606,7 @@ function savedMatchers(ts,parsed) {
 export function inspectSourceContract(root,file,source=read(root,file)) {
   if(!registeredSourceContract(file)) throw new Error('Unregistered source contract');
   if(file===FIXTURE_GENERATOR) return inspectFixtureGenerator(root,source);
-  if(file===BILLING_TARGET || file===BILLING_README) return inspectBillingInput(file,source);
+  if(file===BILLING_TARGET || file===BILLING_README) return inspectBillingInput(root,file,source);
   if(CASE07_SQL[file]) return inspectCase07Sql(file,source);
   if(DATA_CONTRACTS[file]) {
     const problems=dataProblems(root,file,source);
@@ -723,6 +740,7 @@ export function sourceContractBinding(root,files) {
   if(files.some(file=>!sourceContractApplicability(root,file).supported)) throw new Error('Unsupported source contract input or consumer');
   const dependencies=[...files,SOURCE_CONSUMER,'scripts/lib/sourceContractEvidence.mjs'];
   if(files.includes(SOURCE_CONTRACTS[2])||files.includes(FIXTURE_GENERATOR)) dependencies.push(SOURCE_CONTRACTS[2],FIXTURE_GENERATOR,FILLER_REFERENCE);
+  if(files.includes(BILLING_README)) dependencies.push(NIGHTLY_JOURNEY_PLAN);
   for(const file of files) if(DATA_CONTRACTS[file]?.corpus) dependencies.push(...corpusAudio(root,file));
   return [...new Set(dependencies)].map(file=>({file,sha256:hash(read(root,file))}));
 }

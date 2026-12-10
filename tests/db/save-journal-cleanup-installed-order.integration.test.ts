@@ -39,6 +39,7 @@ const LATER_AT_CAP_FIRST_COMPLETION = '20261207140000';
 // J5.c: two nullable sessions columns, two take RPCs that end the take through the unchanged complete_session_v2, and two
 // triggers on those columns only; a later, unrelated successor.
 const LATER_CLOSED_TAB_CHECKPOINT = '20261208010000';
+const LATER_CANARY_READINESS_OBSERVER = '20261209023000';
 const UNRELEASED_BEFORE_TARGET = ['20261119120000']; // #1827 repeat tip: merged, not yet in production
 const BOOT = readFileSync('tests/db/trial-read-access-current-chain.integration.test.ts', 'utf8').split('const BOOTSTRAP = `')[1].split('`;')[0];
 const TARGET_FILE = readdirSync(DIR).find(f => f.startsWith(`${TARGET}_`))!;
@@ -128,7 +129,7 @@ describe('#1906 save-journal cleanup: exact bytes in installed order on the prod
   it('applies directly after the last migration production holds, with nothing between and the withheld migrations still absent', () => {
     assert.equal(ledgerBefore.at(-1), LAST_IN_PRODUCTION, 'the predecessor ledger ends where production does');
     const later = readdirSync(DIR).map(f => f.split('_')[0]).filter(v => /^\d{14}$/.test(v) && v > LAST_IN_PRODUCTION);
-    assert.deepEqual(later, [...UNRELEASED_BEFORE_TARGET, TARGET, ...LATER_COACHING_READINESS, LATER_COMPLETION_QUALIFICATION, LATER_REVIEW_EVIDENCE, LATER_CLAUDE_PROVIDER, LATER_TERMINAL_EMAIL, LATER_APP_INSTANCE, LATER_COACHING_FALLBACK, LATER_TAKE_CROSSES_EXPIRY, LATER_AT_CAP_LEASE, LATER_AT_CAP_FIRST_COMPLETION, LATER_CLOSED_TAB_CHECKPOINT], 'only the reviewed successors may follow the predecessor');
+    assert.deepEqual(later, [...UNRELEASED_BEFORE_TARGET, TARGET, ...LATER_COACHING_READINESS, LATER_COMPLETION_QUALIFICATION, LATER_REVIEW_EVIDENCE, LATER_CLAUDE_PROVIDER, LATER_TERMINAL_EMAIL, LATER_APP_INSTANCE, LATER_COACHING_FALLBACK, LATER_TAKE_CROSSES_EXPIRY, LATER_AT_CAP_LEASE, LATER_AT_CAP_FIRST_COMPLETION, LATER_CLOSED_TAB_CHECKPOINT, LATER_CANARY_READINESS_OBSERVER], 'only the reviewed successors may follow the predecessor');
     assert.ok(!ledgerAfter.includes(LATER_REVIEW_EVIDENCE), 'the later review-evidence migration is not part of this apply');
     assert.ok(!ledgerAfter.includes(LATER_CLAUDE_PROVIDER), 'the later Claude provider migration is not part of this apply');
     assert.ok(!ledgerAfter.includes(LATER_TERMINAL_EMAIL), 'the later closure retention migration is not part of this apply');
