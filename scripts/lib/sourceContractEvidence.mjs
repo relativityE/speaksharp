@@ -38,17 +38,24 @@ const GUIDE_AUTHORITIES={
     'tests/CODEBASE_FIX_APPROACH.md':['# Boundary-focused debugging'],
   },
 };
+// Keep prose links bound to the real repository paths this reader consumes. The docs-lane
+// scanner must see those exact paths, not infer a wildcard from Markdown's link delimiters.
+const guideLink=(from,label,to)=>{
+  const relative=path.posix.relative(path.posix.dirname(from),to);
+  return `[${label}](${relative.startsWith('.')?relative:`./${relative}`})`;
+};
+const QUALITY_GUIDE='product_release/QUALITY.md';
 const GUIDE_CLAIMS={
   [E2E_GUIDE]:[
-    'The [nightly sequence](../tools/cloud-test/nightly/README.md) records ordinary failures per leg and continues; it stops only when the release or execution can no longer be verified or a safety stop applies.',
+    `The ${guideLink(E2E_GUIDE,'nightly sequence','tools/cloud-test/nightly/README.md')} records ordinary failures per leg and continues; it stops only when the release or execution can no longer be verified or a safety stop applies.`,
     '`__e2eProfileLoaded__`, `__e2eBridgeReady__`',
     'Record sanitized error codes, transitions and timings only. Do not copy transcript-bearing console text, audio or raw payloads into logs or shared artifacts.',
   ],
   [TESTING_GUIDE]:[
-    '[QUALITY.md](../product_release/QUALITY.md) owns the testing strategy, mock hierarchy and acceptance gates.',
-    '[E2E guide](./README.md): Playwright infrastructure and assertions.',
-    '[Test playbook](./TEST_PLAYBOOK.md): commands, evidence and execution boundaries.',
-    '[Boundary-focused debugging](./CODEBASE_FIX_APPROACH.md): how to isolate a failure.',
+    `${guideLink(TESTING_GUIDE,path.posix.basename(QUALITY_GUIDE),QUALITY_GUIDE)} owns the testing strategy, mock hierarchy and acceptance gates.`,
+    `${guideLink(TESTING_GUIDE,'E2E guide',E2E_GUIDE)}: Playwright infrastructure and assertions.`,
+    `${guideLink(TESTING_GUIDE,'Test playbook','tests/TEST_PLAYBOOK.md')}: commands, evidence and execution boundaries.`,
+    `${guideLink(TESTING_GUIDE,'Boundary-focused debugging','tests/CODEBASE_FIX_APPROACH.md')}: how to isolate a failure.`,
   ],
 };
 
@@ -61,9 +68,9 @@ function inspectTestingGuide(root,file,source) {
   for(const [target,required] of authorities) {
     const upstream=read(root,target);
     // Tokenize executable sources so an old line preserved in a comment cannot satisfy a claim.
-    const markdown=target.endsWith('.md');
-    const claimsSource=markdown?visible(upstream):tokens(root,upstream);
-    const contains=fragment=>claimsSource.includes(markdown?fragment:tokens(root,fragment));
+    const executable=/\.(?:cjs|ts)$/.test(target);
+    const claimsSource=executable?tokens(root,upstream):visible(upstream);
+    const contains=fragment=>claimsSource.includes(executable?tokens(root,fragment):fragment);
     if(!required.every(contains)) throw new Error(`Testing guide authority contract failed: ${target}`);
   }
   const faults=claims.map(claim=>source.replace(claim,'CLAIM_REMOVED'));
