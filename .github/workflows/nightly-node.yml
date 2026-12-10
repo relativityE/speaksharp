@@ -57,6 +57,9 @@ jobs:
 
   ordinary-journey-draft:
     if: ${{ false }}
+    permissions:
+      contents: read
+      actions: read
     uses: ./.github/workflows/nightly-ordinary-journey.yml
     with:
       orchestration_sha: ${{ github.sha }}

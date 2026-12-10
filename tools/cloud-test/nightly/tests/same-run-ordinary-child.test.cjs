@@ -95,7 +95,7 @@ test('a mismatched pair/grant/attempt blocks before any test; stale and mixed re
     f.stale();
     assert.equal((await runSameRunOrdinaryChild(f.options())).reason,'same-run-serving-lineage-unverified');
 });
-test('default CLI and workflow have no live permissions, secret or manual override', () => {
+test('default CLI refuses and the protected child stays dark with no manual trigger or write token', () => {
     assert.throws(()=>execFileSync(process.execPath,[file,'--run'],{encoding:'utf8'}), e=>
         e.status===78&&JSON.parse(e.stdout).reason==='same-run-runtime-not-installed');
     const home=path.resolve(__dirname,'../../../../.github/workflows');
@@ -104,5 +104,9 @@ test('default CLI and workflow have no live permissions, secret or manual overri
     assert.match(y,/^on:\n  workflow_call:/m);
     assert.match(y,/^permissions:\n  contents: read$/m);
     assert.match(p,/ordinary-journey-draft:\n    if: \$\{\{ false \}\}/);
-    assert.doesNotMatch(y,/secrets\.|\b(actions|contents): write|environment:|workflow_dispatch:|schedule:|cron:/);
+    assert.match(y,/vars\.NIGHTLY_RUN_OWNED_BROWSER == 'enabled'/);
+    assert.match(y,/environment: trusted-main-credentials/);
+    assert.match(y,/hosted-ordinary-cli\.cjs/);
+    assert.match(y,/path: \$\{\{ runner\.temp \}\}\/nightly-disposition\.json/);
+    assert.doesNotMatch(y,/\b(actions|contents): write|workflow_dispatch:|schedule:|cron:|CLAUDE|GEMINI|STRIPE/);
 });
