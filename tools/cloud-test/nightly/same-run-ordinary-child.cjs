@@ -6,6 +6,7 @@ const { REPO } = require('./regression-live-executor.cjs');
 const { DISPATCHES, grepFor } = require('./regression-sequence.cjs');
 const { scoreDispatch } = require('./regression-run.cjs');
 const { trustedNightlyKickoff } = require('./release-binding-policy.cjs');
+const { ordinaryBrowserCommand } = require('./ordinary-browser-command.cjs');
 
 const SHA = /^[a-f0-9]{40}$/;
 const DIGEST = /^[a-f0-9]{64}$/;
@@ -25,9 +26,9 @@ function inspectTestSource({ cwd, servedSha, sourceSha }) {
     return { servedSha, sourceSha, gitDiffSha256:hash(bytes) };
 }
 const specFor = d => ({ spec:d.spec, grep:grepFor(d), consent:d.consent, parentRunner:d.parentRunner ?? null });
-const launchFor = d => d.parentRunner
+const launchFor = d => ordinaryBrowserCommand(d.id) ?? (d.parentRunner
     ? ['node','scripts/rwt-j8-parent-runner.cjs'] // Require its existing private evidence/journal provisioner; no guessed flags.
-    : ['pnpm','exec','playwright','test',d.spec,'--grep',grepFor(d),'--config=playwright.deployed-live.config.ts','--project=deployed-live-chromium','--reporter=line'];
+    : ['pnpm','exec','playwright','test',d.spec,'--grep',grepFor(d),'--config=playwright.deployed-live.config.ts','--project=deployed-live-chromium','--reporter=line']);
 
 /** Dedicated same-run wrapper. Only disposable execution ports are installed; no RC writes or authority defaults. */
 async function runSameRunOrdinaryChild(options = {}) {
