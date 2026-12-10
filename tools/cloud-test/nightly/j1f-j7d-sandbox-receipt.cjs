@@ -6,7 +6,9 @@ const path = require('node:path');
 
 const LEGS = ['J1.f', 'J7.d'];
 const SCOPE = 'stripe-test-mode-sandbox';
-const PATH = '.github/workflows/account-deletion-local-stack.yml';
+const HISTORICAL_PATH = '.github/workflows/account-deletion-local-stack.yml';
+const CONSOLIDATED_PATH = '.github/workflows/billing-local-stack-journey.yml';
+const CONSOLIDATED_JOB = 'account deletion J1.f + J7.d (local stack, test mode)';
 const REPO = 'relativityE/speaksharp';
 const FILES = {
     raw: 'test-results/account-deletion/account-deletion-receipt.json',
@@ -26,8 +28,10 @@ const hold = reason => ({ proofScope: SCOPE, countsAsDeployedExecution: false,
 async function scoreSandboxDeletion({ expected, run, steps, files } = {}) {
     const id = String(expected?.runId ?? '');
     const attempt = String(expected?.attempt ?? '');
+    const verifiedLane = run?.path === HISTORICAL_PATH ||
+        (run?.path === CONSOLIDATED_PATH && run.jobName === CONSOLIDATED_JOB);
     if (!/^[1-9][0-9]{0,19}$/.test(id) || !/^[1-9][0-9]{0,5}$/.test(attempt) ||
-        !/^[a-f0-9]{40}$/.test(expected?.sha ?? '') || run?.repo !== REPO || run.path !== PATH ||
+        !/^[a-f0-9]{40}$/.test(expected?.sha ?? '') || run?.repo !== REPO || !verifiedLane ||
         run.event !== 'workflow_dispatch' || run.status !== 'completed' || run.branch !== 'main' ||
         String(run.id) !== id || String(run.attempt) !== attempt || run.headSha !== expected.sha ||
         run.artifactName !== `account-deletion-local-stack-${id}`) return hold('sandbox-run-identity-mismatch');

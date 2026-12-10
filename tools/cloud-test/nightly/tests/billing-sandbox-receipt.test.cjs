@@ -27,7 +27,7 @@ test('no J9.b, live mode, stale SHA, wrong attempt or cross-leg receipt', () => 
     const f = fixture('J2');
     assert.equal(scoreBillingSandbox({...f,expected:{...f.expected,leg:'J9.b'}}).reason,'billing-leg-not-authorized');
     assert.equal(scoreBillingSandbox({...f,expected:{...f.expected,leg:'J9.a'}}).reason,'billing-run-identity-mismatch');
-    for (const edit of [{headSha:'b'.repeat(40)},{attempt:2},{event:'schedule'}]) {
+    for (const edit of [{headSha:'b'.repeat(40)},{attempt:2},{event:'schedule'},{jobName:'account deletion J1.f + J7.d (local stack, test mode)'},{jobName:undefined}]) {
         assert.equal(scoreBillingSandbox({...f,run:{...f.run,...edit}}).reason,'billing-run-identity-mismatch');
     }
     assert.equal(scoreBillingSandbox(fixture('J2',{stripeMode:'live'})).reason,'billing-test-mode-receipt-not-bound');

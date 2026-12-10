@@ -34,6 +34,6 @@ function fixture(leg, { failureStage = null, stripeMode = 'test', companion, id 
         receiptSha256:hash(files.get(`${stem}-receipt.json`)),identity,destruction}));
     return {files,steps,write,expected:{leg,sha,id,attempt:1,...(companion ? {companion} : {})},
         run:{repo:'relativityE/speaksharp',path:'.github/workflows/billing-local-stack-journey.yml',branch:'main',
-            artifactName:`${stem}-${journey}-${id}`,event:'workflow_dispatch',status:'completed',headSha:sha,id,attempt:1}};
+            jobName:'billing '+journey+' (local stack, test mode)',artifactName:`${stem}-${journey}-${id}`,event:'workflow_dispatch',status:'completed',headSha:sha,id,attempt:1}};
 }
 module.exports = { billingFixture: fixture, REQUIRED_STEPS };

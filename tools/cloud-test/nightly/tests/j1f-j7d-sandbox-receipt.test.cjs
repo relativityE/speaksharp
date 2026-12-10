@@ -38,3 +38,16 @@ test('rewriting the scored receipt and its checksum cannot override raw evidence
     f.files.set(checksumName,Buffer.from(`${hash(changed)}  ${combinedName}\n`));
     assert.equal((await scoreSandboxDeletion(f)).legs['J1.f'].reason,'sandbox-combined-rescore-mismatch');
 });
+test('consolidated billing workflow accepts only its exact account-deletion job, never deployed credit', async () => {
+    const f=await fixture();
+    const run={...f.run,path:'.github/workflows/billing-local-stack-journey.yml',
+        jobName:'account deletion J1.f + J7.d (local stack, test mode)'};
+    const result=await scoreSandboxDeletion({...f,run});
+    assert.deepEqual(Object.values(result.legs).map(x=>x.outcome),['PASS','PASS']);
+    assert.equal(result.countsAsDeployedExecution,false);
+    for(const edit of [{jobName:'billing conversion (local stack, test mode)'},{jobName:undefined},
+        {artifactName:'billing-local-stack-conversion-123456'},{branch:'topic'}]){
+        const rejected=await scoreSandboxDeletion({...f,run:{...run,...edit}});
+        assert.ok(Object.values(rejected.legs).every(x=>x.reason==='sandbox-run-identity-mismatch'));
+    }
+});

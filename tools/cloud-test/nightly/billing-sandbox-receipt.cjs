@@ -24,7 +24,8 @@ function scoreBillingSandbox({ expected, run, steps, files } = {}) {
     if (!known) return hold('billing-leg-not-authorized');
     if (!/^[1-9][0-9]{0,19}$/.test(String(id)) || !/^[1-9][0-9]{0,5}$/.test(String(attempt)) ||
         !/^[a-f0-9]{40}$/.test(sha ?? '') || run?.repo !== 'relativityE/speaksharp' ||
-        run.path !== '.github/workflows/billing-local-stack-journey.yml' || run.event !== 'workflow_dispatch' ||
+        run.path !== '.github/workflows/billing-local-stack-journey.yml' ||
+        run.jobName !== ('billing '+journey+' (local stack, test mode)') || run.event !== 'workflow_dispatch' ||
         run.status !== 'completed' || run.branch !== 'main' || run.headSha !== sha || String(run.id) !== String(id) ||
         String(run.attempt) !== String(attempt) || run.artifactName !== `${STEM}-${journey}-${id}`) {
         return hold('billing-run-identity-mismatch');
