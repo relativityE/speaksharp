@@ -2,10 +2,39 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const {test} = require('node:test');
-const {buildManualPreflight, PLANNED_PARENT} = require('../scheduled-node-parent.cjs');
+const {buildManualPreflight, buildDeployedPreflight, PLANNED_PARENT} = require('../scheduled-node-parent.cjs');
 const {ALL_LEGS} = require('../journey-plan.cjs');
 const sha = 'a'.repeat(40);
 const before = 'b'.repeat(40);
+test('default nightly preflight pins the trusted deployed revision separately from the newer orchestration checkout', async () => {
+    const calls = [];
+    const report = await buildDeployedPreflight({
+        checkoutSha:sha,
+        discover:async () => { calls.push('discover'); return {allowed:true,state:'SERVED',releaseSha:before}; },
+        isAncestor:async (served, checkout) => { calls.push([served, checkout]); return true; },
+    });
+    assert.deepEqual(calls, ['discover', [before, sha]]);
+    assert.deepEqual(report.binding, {state:'MATCH',reason:null,servedSha:before});
+    assert.equal(report.checkoutSha, sha);
+    assert.equal(report.expectedSha, null);
+    assert.equal(report.admission, 'HOLD');
+    assert.equal(report.dispatched, false);
+    assert.equal(report.executed, 0);
+    assert.equal(report.required, 23);
+    assert.equal(report.journeys.length, 9);
+});
+test('nightly discovery holds on untrusted and incompatible deployments, and an explicit expected release remains strict', async () => {
+    const discover = async () => ({allowed:true,state:'SERVED',releaseSha:before});
+    const incompatible = await buildDeployedPreflight({checkoutSha:sha,discover,isAncestor:async()=>false});
+    assert.equal(incompatible.binding.reason,'served-release-not-ancestor-of-checkout');
+    const untrusted = await buildDeployedPreflight({
+        checkoutSha:sha,discover:async()=>({allowed:false,state:'HOLD',reason:'served-not-on-main'}),
+        isAncestor:async()=>assert.fail('untrusted release must not reach checkout verification'),
+    });
+    assert.equal(untrusted.binding.reason,'served-not-on-main');
+    const exact = await buildManualPreflight({expectedSha:before,checkoutSha:sha,readServed:async()=>assert.fail('exact mismatch must not read live')});
+    assert.equal(exact.binding.reason,'checkout-sha-mismatch');
+});
 test('verified serving identity opens no runtime, with all required and excluded legs enumerated', async () => {
     const calls = [];
     const r = await buildManualPreflight({ expectedSha:sha, checkoutSha:sha, readServed:async expected => {

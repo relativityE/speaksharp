@@ -4,8 +4,8 @@ on:
   workflow_dispatch:
     inputs:
       expected_release_sha:
-        description: Full expected deployed SHA; must match the protected main checkout
-        required: true
+        description: Optional exact-release check; omit to discover the currently deployed build
+        required: false
         type: string
 
 permissions:
@@ -20,12 +20,14 @@ jobs:
       - uses: actions/checkout@v6
         with:
           ref: ${{ github.sha }}
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@v6
         with:
           node-version: '22.23.4'
       - name: Verify and list blocked runtime ports (no tests or deploys)
         env:
+          GH_TOKEN: ${{ github.token }}
           NIGHTLY_EXPECTED_RELEASE_SHA: ${{ inputs.expected_release_sha }}
           NIGHTLY_CHECKOUT_SHA: ${{ github.sha }}
         run: |

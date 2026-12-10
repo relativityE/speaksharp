@@ -1,5 +1,6 @@
 "use strict";
 const path = require('node:path');
+const { execFileSync } = require('node:child_process');
 const { pathToFileURL } = require('node:url');
 const { wiringManifest } = require('./schedule-ordinary-bridge.cjs');
 const { createHash } = require('node:crypto');
@@ -119,6 +120,32 @@ async function buildManualPreflight({ expectedSha, checkoutSha, readServed } = {
             binding = { state: 'HOLD', reason: 'served-sha-unverified', servedSha: null };
         }
     }
+    return preflightReport({ expectedSha, checkoutSha, binding });
+}
+
+/** Discovery for normal nightly use. A compatible prior deploy is not an error or runtime permission. */
+async function buildDeployedPreflight({ checkoutSha, discover, isAncestor } = {}) {
+    let binding;
+    if (!REQUIRED_SHA.test(checkoutSha ?? '') || typeof discover !== 'function' || typeof isAncestor !== 'function') {
+        binding = { state:'HOLD', reason:'release-binding-missing', servedSha:null };
+    } else {
+        try {
+            const found = await discover();
+            if (found?.allowed !== true || found.state !== 'SERVED' || !REQUIRED_SHA.test(found.releaseSha ?? '')) {
+                binding = { state:'HOLD', reason:found?.reason ?? 'served-sha-unverified', servedSha:null };
+            } else if (!await isAncestor(found.releaseSha, checkoutSha)) {
+                binding = { state:'HOLD', reason:'served-release-not-ancestor-of-checkout', servedSha:found.releaseSha };
+            } else {
+                binding = { state:'MATCH', reason:null, servedSha:found.releaseSha };
+            }
+        } catch {
+            binding = { state:'HOLD', reason:'serving-lineage-unreadable', servedSha:null };
+        }
+    }
+    return preflightReport({ checkoutSha, binding });
+}
+
+function preflightReport({ expectedSha, checkoutSha, binding }) {
     return {
         schema: 'speaksharp/nightly-node-preflight/v1', mode: 'read-only-preflight',
         admission: 'HOLD', reason: 'production-admission-not-installed', scheduled: false, dispatched: false,
@@ -141,17 +168,27 @@ async function buildManualPreflight({ expectedSha, checkoutSha, readServed } = {
 
 if (require.main === module) {
     const preflight = process.argv.length === 3 && process.argv[2] === 'preflight';
-    const result = preflight ? buildManualPreflight({
+    const loadReleasePolicy = () => import(pathToFileURL(path.resolve(__dirname, '../../../scripts/production-release-policy.mjs')).href);
+    const result = !preflight ? runScheduledNodeParent() : process.env.NIGHTLY_EXPECTED_RELEASE_SHA ? buildManualPreflight({
         expectedSha: process.env.NIGHTLY_EXPECTED_RELEASE_SHA, checkoutSha: process.env.NIGHTLY_CHECKOUT_SHA,
         async readServed(sha) {
-            const policy = await import(pathToFileURL(path.resolve(__dirname, '../../../scripts/production-release-policy.mjs')).href);
+            const policy = await loadReleasePolicy();
             return policy.verifyServedRelease(sha);
         },
-    }) : runScheduledNodeParent();
+    }) : buildDeployedPreflight({
+        checkoutSha: process.env.NIGHTLY_CHECKOUT_SHA,
+        async discover() { return (await loadReleasePolicy()).discoverServedRelease(); },
+        isAncestor(servedSha, checkoutSha) {
+            const run = args => execFileSync('git', args, { timeout:10000, stdio:['ignore','pipe','ignore'] });
+            if (run(['rev-parse','HEAD']).toString().trim() !== checkoutSha) return false;
+            try { run(['merge-base','--is-ancestor',servedSha,checkoutSha]); return true; }
+            catch { return false; }
+        },
+    });
     result.then(value => {
         process.stdout.write(`${JSON.stringify(value, null, preflight ? 2 : 0)}\n`);
         if (!preflight) process.exitCode = 78;
     });
 }
 
-module.exports = { PLANNED_PARENT, buildManualPreflight, runScheduledNodeParent };
+module.exports = { PLANNED_PARENT, buildManualPreflight, buildDeployedPreflight, runScheduledNodeParent };
