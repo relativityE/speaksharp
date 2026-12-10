@@ -67,7 +67,7 @@ describe('#1259 completeness gate wiring', () => {
         // the credentials exist, and — this is the part that makes it a gate rather than a report — its
         // failure has to fail the job. A step marked `continue-on-error`, or guarded by `if: always()`
         // so it is recorded beside a green result, cannot hold anything.
-        const wf = readFileSync(join(REPO, '.github/workflows/rc-gates.yml'), 'utf8');
+        const wf = readFileSync(join(REPO, '.github/workflows/specialized-release-proofs.yml'), 'utf8');
         const jobs = parse(wf).jobs;
         const step = jobs['service-level-evidence'].steps.find((entry: { name?: string }) =>
             entry.name === 'Qualify telemetry readback (fail closed)');
@@ -114,7 +114,7 @@ describe('#1259 completeness gate wiring', () => {
             rejectsUnknownClasses: src.includes('is not a controlled evidence class'),
         }).toEqual({ noSilentDefault: true, holdsWhenUnnamed: true, rejectsUnknownClasses: true });
 
-        const wf = readFileSync(join(REPO, '.github/workflows/rc-gates.yml'), 'utf8');
+        const wf = readFileSync(join(REPO, '.github/workflows/specialized-release-proofs.yml'), 'utf8');
         const wfCode = wf.split('\n').filter((l) => !l.trim().startsWith('#')).join('\n');
         expect({ hardCodedInternal: /TELEMETRY_QUALIFICATION_TRAFFIC_TYPE:\s*internal\s*$/m.test(wfCode) })
             .toEqual({ hardCodedInternal: false });

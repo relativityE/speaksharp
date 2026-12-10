@@ -645,7 +645,7 @@ test('ordinary full CI runs both Node evidence suites before writing the quality
 
 test('service caller provisions Deno before any live setup and the paired quality writer',()=>{
   const require=createRequire(path.join(root,'package.json')),yaml=require('yaml');
-  const workflow=yaml.parse(fs.readFileSync(path.join(root,'.github/workflows/rc-gates.yml'),'utf8'));
+  const workflow=yaml.parse(fs.readFileSync(path.join(root,'.github/workflows/specialized-release-proofs.yml'),'utf8'));
   const steps=workflow.jobs['service-level-evidence'].steps;
   const deno=steps.findIndex(step=>step.uses==='denoland/setup-deno@v2');
   assert.equal(steps.filter(step=>step.uses==='denoland/setup-deno@v2').length,1);

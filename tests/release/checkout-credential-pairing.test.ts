@@ -24,7 +24,7 @@ import { resolveCheckoutCredentials } from '../helpers/checkoutCredentials';
 describe('#1492 — checkout credentials are one atomic pair', () => {
     const SPEC = 'tests/live/stripe-checkout-readiness.live.spec.ts';
     const spec = readFileSync(SPEC, 'utf8');
-    const WORKFLOWS = ['.github/workflows/rc-gates.yml', '.github/workflows/diagnostics.yml'];
+    const WORKFLOWS = ['.github/workflows/rc-gates.yml', '.github/workflows/diagnostics.yml', '.github/workflows/specialized-release-proofs.yml'];
 
     it('CASUALTY: a missing email fails closed and names what is absent', () => {
         const result = resolveCheckoutCredentials({ CHECKOUT_TEST_PASSWORD: 'pw' });
@@ -170,7 +170,7 @@ describe('#1492 — checkout credentials are one atomic pair', () => {
     it('the discovery is not vacuous — every known checkout entry point is found', () => {
         const ids = launchers.map((l) => `${l.file} :: ${l.name}`);
         for (const expected of [
-            'rc-gates.yml :: Run Stripe Checkout Readiness Proof',
+            'specialized-release-proofs.yml :: Run Stripe Checkout Readiness Proof',
             'rc-gates.yml :: Run DAST Live Gate — PAID Stripe readiness (paid-launch scope only)',
             'rc-gates.yml :: Run DAST Live Gate (DIAGNOSTIC single spec — NOT a Gate 3 pass)',
         ]) {

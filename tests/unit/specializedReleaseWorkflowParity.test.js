@@ -4,7 +4,7 @@ import { parse } from 'yaml';
 import { describe, expect, it } from 'vitest';
 
 const read = (path) => parse(readFileSync(path, 'utf8'));
-const rc = read('.github/workflows/rc-gates.yml');
+const rc = read('.github/workflows/specialized-release-proofs.yml');
 const admission = rc.jobs['specialized-proof-admission'];
 const sha = 'a'.repeat(40);
 
@@ -12,26 +12,24 @@ describe('specialized release proofs consolidated without running on ordinary CI
     it('retains exact legacy proof steps and replies, with explicit isolated dispatch gates', () => {
         expect(Object.keys(rc.on)).toEqual(['workflow_dispatch']);
         expect(Object.keys(rc.on.workflow_dispatch.inputs).length).toBeLessThanOrEqual(25);
-        expect(rc.on.workflow_dispatch.inputs.gate.default).toBe('all');
+        expect(rc.on.workflow_dispatch.inputs.gate.default).toBe('select-proof');
         expect(rc.on.workflow_dispatch.inputs.gate.options).toContain('private-recording-proof');
         expect(rc.on.workflow_dispatch.inputs.gate.options).toContain('live-release-matrix');
-        expect(admission.if).toContain("inputs.gate == 'private-recording-proof'");
-        expect(admission.if).not.toContain("inputs.gate == 'all'");
-        expect(existsSync('.github/workflows/specialized-release-proofs.yml')).toBe(false);
-        expect(rc.jobs['reject-cross-route-j8-dispatch'].permissions).toEqual({});
-        expect(rc.jobs['reject-cross-route-j8-dispatch'].environment).toBeUndefined();
+        expect(admission.if).toBeUndefined();
+        expect(rc.permissions).toEqual({ contents: 'read' });
+        expect(admission.permissions ?? rc.permissions).toEqual({ contents: 'read' });
+        expect(read('.github/workflows/rc-gates.yml').jobs['specialized-proof-admission']).toBeUndefined();
         for (const mode of ['private-recording-proof', 'live-release-matrix', 'service-level-evidence']) {
             expect(existsSync('.github/workflows/' + mode + '.yml')).toBe(false);
             const original = read('product_release/archive/workflows/' + mode + '.yml');
             for (const [id, source] of Object.entries(original.jobs)) {
-                const { if: oldGuard, 'runs-on': oldRunner, ...oldJob } = source;
+                const { if: oldGuard, 'runs-on': oldRunner, permissions: oldPermissions, ...oldJob } = source;
                 const { if: guard, needs, permissions, concurrency, ...activeJob } = rc.jobs[id];
                 expect(activeJob).toEqual({ ...oldJob, 'runs-on': id === 'live-stripe-price-audit' ? oldRunner : 'ubuntu-24.04' });
                 expect(needs).toBe('specialized-proof-admission');
-                expect(permissions).toEqual({ contents: 'read' });
+                expect(permissions ?? rc.permissions).toEqual(oldPermissions ?? original.permissions);
                 const condition = oldGuard ? " && (" + oldGuard.slice(4, -3) + ")" : '';
-                expect(guard).toContain("&& (inputs.gate == '" + mode + "'" + condition + ")");
-                expect(guard).toContain("github.event.inputs.rwt_j8_runner != ''");
+                expect(guard).toBe("${{ inputs.gate == '" + mode + "'" + condition + " }}");
                 const serialization = ['private-recording-proof', 'service-level-evidence'].includes(id) ? original.concurrency : undefined;
                 expect(concurrency).toEqual(serialization);
             }
