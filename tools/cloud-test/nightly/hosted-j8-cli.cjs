@@ -101,4 +101,4 @@ if(require.main===module){
         process.exitCode=r.admitted&&!r.stop&&(preflight||r.executed)?0:78;
     });
 }
-module.exports={hostedJ8Cli};
+module.exports={hostedJ8Cli,readManifest};

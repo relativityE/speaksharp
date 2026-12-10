@@ -11,7 +11,7 @@ const email='rwt-journey-fixture-129@example.test';
 const env={GITHUB_ACTIONS:'true',GITHUB_REPOSITORY:repo,GITHUB_WORKFLOW_REF:binding.workflow,
     GITHUB_EVENT_NAME:'schedule',GITHUB_REF:'refs/heads/main',GITHUB_REF_PROTECTED:'true',GITHUB_RUN_ATTEMPT:'1',
     GITHUB_RUN_ID:runId,GITHUB_SHA:checkoutSha,LIVE_TEST_EMAIL_DOMAIN:'example.test'};
-function context({foreign=false,probeDenied=false,unauthorized=false,scaryGrant=false,noCleanup=false}={}){
+function context({foreign=false,probeDenied=false,unauthorized=false,scaryGrant=false,noCleanup=false,missingAdmission=false}={}){
     const f=fixture({noCleanup});
     const grant={schema:'nightly-run-owned-trial-expiry/v1',runId,attempt:1,slot:'2026-12-11T03:00:00Z',
         orchestrationSha:checkoutSha,servedSha,leg:'J1.e',maxOwnedAccounts:1,maxExpiryWrites:1,maxCoachingProbes:1};
@@ -25,6 +25,8 @@ function context({foreign=false,probeDenied=false,unauthorized=false,scaryGrant=
             return {bytes,pinnedDigest:createHash('sha256').update(bytes).digest('hex')};
         },
         readOwnedTarget:async()=>({uid,email,binding}),
+        admitRecording:async()=>({...await f.ports.admitRecording(),
+            ...(missingAdmission?{}:{serverAdmittedAtMs:997000})}),
         trialEnd:{...f.ports.trialEnd,getUser:async()=>({email,appMetadata:{canary:true,ct_run:foreign?{...binding,runId:'130'}:binding}})},
         reserve:async()=>{f.calls.push(['reserve']);return true;},
         reserveServerProbe:async()=>{f.calls.push(['reserve-probe']);return !probeDenied;},
@@ -44,6 +46,8 @@ test('one protected expiry write uses the existing oracle, fresh login checks al
         rows:{expiryCrossing:'PASS',freshSignIn:'PASS',serverDenied:'PASS'}});
     assert.deepEqual(x.f.calls.filter(([n])=>['expire','probe','reserve-probe','cleanup'].includes(n)).map(([n,id])=>
         n==='probe'?n+':'+id:n),['expire','probe:start','probe:save','reserve-probe','probe:coaching','cleanup']);
+    const [, , endedAt]=x.f.calls.find(row=>row[0]==='expire');
+    assert.ok(Date.parse(endedAt)>997000&&Date.parse(endedAt)<1000000);
     assert.ok(!JSON.stringify(r).includes(uid));
 });
 test('foreign accounts and changed authorization cannot expire any account; refusal probe needs separate allocation',async()=>{
@@ -68,4 +72,13 @@ test('a real refusal mismatch is product FAIL but not a global stop; failed clea
     const unclean=await runHostedTrialCrossing(y.args);
     assert.equal(unclean.outcome,'HOLD');
     assert.equal(unclean.stop,true);
+});
+
+test('a crossing cannot expire an account until the take’s server admission time is known',async()=>{
+    const x=context({missingAdmission:true});
+    const r=await runHostedTrialCrossing(x.args);
+    assert.equal(r.outcome,'HOLD');
+    assert.equal(r.stop,true);
+    assert.ok(!x.f.calls.some(([name])=>name==='expire'));
+    assert.equal(r.cleanupVerified,true);
 });

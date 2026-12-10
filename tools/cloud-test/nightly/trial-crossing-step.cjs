@@ -30,7 +30,10 @@ async function exerciseTrialCrossing(req, ports) {
         if (admitted?.recording !== true) throw new Error('not recording');
         stage = 'expiry';
         if (await ports.readServedSha() !== req.expectedSha) throw new Error('release drift');
-        const changed = await endRunOwnedTrial(ports.trialEnd, { ...req.trialEnd, nowMs: ports.now() });
+        if(req.requireServerAdmissionTime===true&&!Number.isSafeInteger(admitted.serverAdmittedAtMs))
+            throw new Error('server take admission not proven');
+        const changed = await endRunOwnedTrial(ports.trialEnd, { ...req.trialEnd, nowMs: ports.now(),
+            ...(req.requireServerAdmissionTime===true?{takeAdmittedAtMs:admitted.serverAdmittedAtMs}:{}) });
         const expiry = await ports.observeExpiryReadback(changed.expiresAt);
         if (expiry?.exactValue !== true) throw new Error('expiry readback missing');
         stage = 'save';

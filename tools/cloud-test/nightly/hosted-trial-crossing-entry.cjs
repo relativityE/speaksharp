@@ -44,7 +44,7 @@ async function runHostedTrialCrossing({env,checkoutSha,servedSha,ports}={}){
         if(await ports.reserve(grant,account.uid)!==true)return hold('trial-reservation-refused');
         let denial='HOLD';
         let probed=false;
-        const result=await exerciseTrialCrossing({authorized:true,expectedSha:servedSha,trialEnd:{
+        const result=await exerciseTrialCrossing({authorized:true,expectedSha:servedSha,requireServerAdmissionTime:true,trialEnd:{
             uid:account.uid,email:account.email,runPrefix:'rwt-journey-',runBinding:binding,ackGranted:true,
         }},{
             ...ports,

@@ -1,0 +1,37 @@
+"use strict";
+const assert=require('node:assert/strict');
+const fs=require('node:fs/promises');
+const path=require('node:path');
+const os=require('node:os');
+const {test}=require('node:test');
+const {reportFromHostedArtifacts}=require('../hosted-nightly-report-cli.cjs');
+const binding={runId:'126',attempt:1,orchestrationSha:'a'.repeat(40),servedSha:'b'.repeat(40)};
+async function fixture(t){
+    const root=await fs.mkdtemp(path.join(os.tmpdir(),'nightly-report-cli-'));
+    t.after(()=>fs.rm(root,{recursive:true,force:true}));
+    const write=async (artifact,file,body)=>{
+        const home=path.join(root,artifact);await fs.mkdir(home,{recursive:true});
+        await fs.writeFile(path.join(home,file),JSON.stringify(body));
+    };
+    return {root,write};
+}
+test('the report survives an ordinary failure, but partial trial and a prereq-only J8 row cannot claim execution',async t=>{
+    const f=await fixture(t);
+    await f.write('nightly-coaching-J8-126-1','nightly-j8-disposition.json',{binding,executed:true,admitted:true,qualification:'nightly-only',
+        stop:false,executedLegs:['J8.a','J8.b'],legs:{'J8.a':'FAIL','J8.b':'PASS','J8.c':'HOLD'}});
+    await f.write('nightly-trial-J1e-126-1','nightly-trial-browser-disposition.json',{
+        binding,admitted:true,executed:false,cleanupVerified:true,rows:{crossing:'PASS',freshSignIn:'PASS'},serverDenied:'HOLD'});
+    const v=await reportFromHostedArtifacts({root:f.root,binding});
+    assert.equal(v.journeys.length,9);
+    assert.equal(v.executed,2);
+    assert.equal(v.journeys.find(j=>j.journey==='J8').outcome,'FAIL');
+    assert.equal(v.journeys.find(j=>j.journey==='J1').outcome,'NOT RUN');
+    assert.equal(v.supplemental.trialBrowser.notCounted,'server-refusal-probes-not-proven');
+});
+test('an artifact from a foreign deployment cannot supply a row',async t=>{
+    const f=await fixture(t);
+    await f.write('nightly-coaching-J8-126-1','nightly-j8-disposition.json',{
+        binding:{...binding,servedSha:'c'.repeat(40)},executed:true,admitted:true,qualification:'nightly-only',
+        stop:false,executedLegs:['J8.a'],legs:{'J8.a':'PASS'}});
+    assert.equal((await reportFromHostedArtifacts({root:f.root,binding})).executed,0);
+});

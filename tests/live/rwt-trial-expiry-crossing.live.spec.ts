@@ -1,0 +1,177 @@
+/** J1.e: one synthetic account crosses expiry while recording, with no coaching or payment. */
+import { readFileSync, readdirSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { resolve } from 'node:path';
+import { expect, test, type Page } from '@playwright/test';
+import { createClient } from '@supabase/supabase-js';
+import { prepareRunOwnedAccount, type RunOwner } from './helpers/rwtDisposableAccount';
+import { currentRunBinding } from './helpers/runBinding';
+import { cleanupRunOwnedAccount } from './helpers/runOwnedCleanup';
+import {
+    RwtReceipt, expectedReleaseSha, firstTakeSavedExactlyOnce, loadRwtFixture, rwtLaunchArgs,
+    signOutThroughProduct, waitForNewPersistedSession,
+} from './helpers/rwtJourney';
+import { captureConsentGate, settleFixedConsentOnPractice, type ChoiceClient } from './helpers/rwtPracticeConsent';
+import { openProductsItem } from './helpers/productsMenu';
+import {
+    preparePrivateModelIfPrompted, selectBenchmarkMode, startBenchmarkRecording, stopBenchmarkRecording,
+    waitForPrivateEngineReady,
+} from './helpers/benchmark-utils';
+import { sessionUid } from '../smoke/smokePage';
+
+const require = createRequire(import.meta.url);
+// The CJS driver owns ordering and the shared single-account expiry and result oracles.
+const { exerciseTrialCrossing } = require('../../tools/cloud-test/nightly/trial-crossing-step.cjs');
+const { supabaseTrialEndPorts } = require('../../tools/cloud-test/nightly/oracles/canary-trial-end.cjs');
+const { approvedAdminOrigin } = require('../../tools/cloud-test/nightly/j4a-nightly-entry.cjs');
+const suite = 'nightly-trial-expiry-crossing';
+const fixture = loadRwtFixture('open_mic_tts');
+const base = 'https://speaksharp-public.vercel.app';
+const consentMode = 'save_on' as const;
+
+test.use({ launchOptions: { args: rwtLaunchArgs(fixture, { webgpu: false }) } });
+
+function readAdmission() {
+    const b = currentRunBinding();
+    const file = process.env.NIGHTLY_TRIAL_BROWSER_SCOPE;
+    if (!file || !b || b.workflow !== 'relativityE/speaksharp/.github/workflows/nightly-node.yml@refs/heads/main' ||
+        b.repository !== 'relativityE/speaksharp' || b.runAttempt !== '1' || process.env.GITHUB_EVENT_NAME !== 'schedule') return null;
+    try {
+        const raw = JSON.parse(readFileSync(file, 'utf8'));
+        return raw.schema === 'nightly-trial-browser/v1' && raw.runId === b.runId && raw.attempt === 1 &&
+            raw.orchestrationSha === process.env.GITHUB_SHA && raw.servedSha === expectedReleaseSha() &&
+            raw.maxOwnedAccounts === 1 && raw.maxExpiryWrites === 1 ? { binding: b, servedSha: raw.servedSha as string } : null;
+    } catch { return null; }
+}
+
+async function servedSha(): Promise<string | null> {
+    const r = await fetch(base, { cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(10_000) });
+    if (!r.ok) return null;
+    const markers = [...(await r.text()).matchAll(/window\.__APP_RELEASE__\s*=\s*["']([a-f0-9]{40})["']/g)];
+    return markers.length === 1 ? markers[0][1] : null;
+}
+
+const visible = async (page: Page, id: string) => page.getByTestId(id).first().isVisible();
+async function readWall(page: Page) {
+    const wall = page.getByTestId('trial-payment-wall');
+    const wallShown = await wall.waitFor({ state: 'visible', timeout: 30_000 }).then(() => true, () => false);
+    const deletePromoted = await wall.evaluate(node => {
+        const pay = node.querySelector('a[href="/pricing"]');
+        const deletion = node.querySelector('a[href="/account/delete"]');
+        return !pay || !deletion || deletion.classList.contains('bg-primary') ||
+            !(pay.compareDocumentPosition(deletion) & Node.DOCUMENT_POSITION_FOLLOWING);
+    }).catch(() => true);
+    return {
+        wallShown,
+        payActionVisible: await wall.getByRole('link', { name: 'View payment options' }).isVisible(),
+        deleteOffered: await wall.getByRole('link', { name: /delete account/i }).isVisible(),
+        deletePromoted,
+        historyVisible: await visible(page, 'history-root'),
+        progressVisible: await visible(page, 'progress-root'),
+        pdfVisible: await visible(page, 'download-pdf-button'),
+        exportVisible: await visible(page, 'export-button'),
+        recordStartEnabled: await page.getByTestId('recorder-start').isVisible().then(on => on && page.getByTestId('recorder-start').isEnabled()),
+    };
+}
+
+test('J1.e: an owned take spans expiry and a fresh login sees the wall', async ({ page, browser }, testInfo) => {
+    test.setTimeout(9 * 60_000);
+    const receipt = new RwtReceipt(suite);
+    const admission = readAdmission();
+    const key = process.env.SUPABASE_SERVICE_ROLE_KEY ?? '';
+    if (!admission || !key || await servedSha() !== admission.servedSha) {
+        receipt.halt('nightly admission', 'HOLD before any production write: exact runtime authority or deployed release is missing');
+        receipt.write(testInfo, { journeys: [], reportedJourneyIds: [], missingBindings: [] }, []);
+        return;
+    }
+    const admin = createClient(approvedAdminOrigin(process.env.SUPABASE_URL ?? ''), key, { auth: { persistSession: false, autoRefreshToken: false } });
+    const owner: RunOwner = { email: '', uid: '' };
+    let fresh: Awaited<ReturnType<typeof browser.newContext>> | undefined;
+    let cleaned = false;
+    const cleanup = async () => {
+        if (cleaned) return true;
+        if (!owner.email) return false;
+        await Promise.allSettled([page.close(), fresh?.close()]);
+        try {
+            await cleanupRunOwnedAccount({ admin: admin as never, capturedUid: owner.uid, createdEmail: owner.email,
+                runOwnedPrefix: 'rwt-journey-' });
+            cleaned = true;
+        } catch { cleaned = false; }
+        return cleaned;
+    };
+    try {
+        if (!await prepareRunOwnedAccount(page, receipt, owner, 'trial-crossing', admin, key)) return;
+        const result = await exerciseTrialCrossing({ authorized: true, expectedSha: admission.servedSha,
+            requireServerAdmissionTime: true, trialEnd: { ackGranted: true, uid: owner.uid, email: owner.email,
+                runPrefix: 'rwt-journey-', runBinding: admission.binding } }, {
+            readServedSha: servedSha,
+            verifyOwnedAccount: async () => !!owner.uid && owner.email.endsWith('@' + process.env.LIVE_TEST_EMAIL_DOMAIN),
+            now: Date.now,
+            trialEnd: supabaseTrialEndPorts(admin),
+            admitRecording: async () => {
+                await page.goto('/practice');
+                const record = (verdict: 'PASS' | 'FAIL' | 'HOLD', detail: string, evidence: Record<string, string>) =>
+                    receipt.row('practice privacy choice', verdict, detail, evidence);
+                const client = admin as unknown as ChoiceClient;
+                const migrationFiles = readdirSync(resolve(process.cwd(), 'backend/supabase/migrations'));
+                const consent = await settleFixedConsentOnPractice({ page, client, ownerId: owner.uid, migrationFiles, mode: consentMode, record });
+                const capture = captureConsentGate({ consent, client, ownerId: owner.uid, mode: consentMode, record });
+                await openProductsItem(page, 'open-mic');
+                await page.waitForURL(/\/session/, { timeout: 45_000 });
+                await selectBenchmarkMode(page, 'private');
+                const ready = await preparePrivateModelIfPrompted(page, 180_000, { beforeClick: () => capture.confirm() });
+                if (!ready.recordingAlreadyStarted) {
+                    await waitForPrivateEngineReady(page);
+                    await startBenchmarkRecording(page, suite, undefined, { beforeClick: () => capture.confirm() });
+                }
+                let row: { id: string; created_at: string } | null = null;
+                await expect.poll(async () => {
+                    const a = await admin.from('sessions').select('id,created_at').eq('user_id', owner.uid).eq('status', 'active');
+                    if (!a.error && a.data.length === 1) row = a.data[0];
+                    return row !== null;
+                }, { timeout: 20_000 }).toBe(true);
+                const take = row as unknown as { id: string; created_at: string };
+                const serverAdmittedAtMs = Date.parse(take.created_at);
+                await page.waitForTimeout(7000); // past the minimum take length and past the admission-time expiry floor
+                return { recording: await visible(page, 'recorder-stop'), takeKey: take.id, tick: Date.now(), serverAdmittedAtMs };
+            },
+            observeExpiryReadback: async (expected: string) => {
+                const response = await admin.from('user_profiles').select('trial_expires_at').eq('id', owner.uid).maybeSingle();
+                return { exactValue: !response.error && Date.parse(response.data?.trial_expires_at ?? '') === Date.parse(expected), tick: Date.now() };
+            },
+            stopAndObserveSameTake: async (take: string) => {
+                const stopTick = Date.now();
+                await stopBenchmarkRecording(page, suite);
+                const confirmed = await waitForNewPersistedSession(page, null, 30_000);
+                const read = await firstTakeSavedExactlyOnce(admin as never, owner.uid, take);
+                return { stopTick, settledTick: Date.now(), sameTake: take === confirmed, confirmed: read.proven,
+                    completedForTake: read.thisTakeCompleted ? 1 : 0,
+                    completedOthers: read.accountCompletedSessions === null ? null :
+                        read.accountCompletedSessions - (read.thisTakeCompleted ? 1 : 0) };
+            },
+            signOutThenSignInFresh: async () => {
+                await signOutThroughProduct(page);
+                await expect.poll(() => sessionUid(page), { timeout: 30_000 }).toBeNull();
+                fresh = await browser.newContext();
+                const freshPage = await fresh.newPage();
+                if (!owner.signInOn) throw Error('owner sign-in unavailable');
+                await owner.signInOn(freshPage);
+                const authenticatedFresh = await sessionUid(freshPage) === owner.uid;
+                await freshPage.goto('/practice');
+                return { tick: Date.now(), oldSessionSignedOut: true, authenticatedFresh, wall: await readWall(freshPage) };
+            },
+            cleanupOnlyOwnedAccount: cleanup,
+        });
+        receipt.row('J1.e: same take saved after expiry', result.crossing.outcome, result.crossing.reason);
+        receipt.row('J1.e: payment wall after fresh sign-in', result.nextSignIn.outcome, result.nextSignIn.reason);
+        receipt.row('J1.e: server refuses new start, save and coaching', 'HOLD', 'reserved endpoint refusal probes not attached');
+    } catch {
+        receipt.row('J1.e: observed browser steps', 'HOLD', 'the required browser and owned-account observations did not complete');
+    } finally {
+        if (owner.email) {
+            const verified = await cleanup();
+            receipt.row('run-owned cleanup', verified ? 'PASS' : 'FAIL', verified ? 'owned account removed and residue checked' : 'owned account cleanup unproven');
+        }
+        receipt.write(testInfo, { journeys: [], reportedJourneyIds: [], missingBindings: [] }, []);
+    }
+});
