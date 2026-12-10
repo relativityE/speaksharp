@@ -112,7 +112,7 @@ describe('all seventeen disposable database suites in one workflow', () => {
             const expected = original.on.pull_request.paths.filter((value) => value !== '.github/workflows/' + path);
             if (id === 'account_closure') {
                 const recovered = expected.indexOf('tests/live/helpers/rwtInterruptedRunRecovery.ts');
-                expect(recovered).toBeGreaterThan(-1);
+                if (recovered < 0) throw new Error('archived account-closure recovery path is missing');
                 expected.splice(recovered + 1, 0, 'tools/cloud-test/nightly/nightly-recovery-readback.cjs');
             }
             expect(SUITE_PATHS[id]).toEqual(expected);
