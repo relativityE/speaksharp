@@ -26,8 +26,12 @@ monthly recording-minute gate.
 The complete product is free for 30 days. After the trial, the same product costs **$10/month**—there is no
 feature-limited permanent free plan and no paid feature tier.
 
-At exact expiry, you cannot create or analyze a new recording until you subscribe. You can still read prior
-sessions, History and Progress; export reports; manage or delete your account; and upgrade.
+When your trial ends without a subscription, you cannot start a new take or review saved work in
+History, Progress, or exports. Your saved work is not deleted; subscribing restores access. You can still
+manage billing or your account, subscribe, or delete your account.
+
+One take started during the last hour of an active trial may finish and save after expiry. This does not
+allow another Start, coaching, or access to saved work while you remain unpaid.
 
 Payments remain unavailable until SpeakSharp separately activates the commercial configuration. An
 unavailable checkout never grants access.
@@ -35,7 +39,10 @@ unavailable checkout never grants access.
 ## Privacy
 
 Customer recordings use on-device Private transcription. Audio is never uploaded or saved.
-When a session is saved, its transcript is stored in your account and sent to an AI service for coaching; today coaching starts automatically after a session is saved. The Privacy Policy names the current provider. Only the newest transcript-bearing saved session keeps its transcript text in your account; older transcript text is removed from those sessions while derived practice metrics and the structured next action remain. SpeakSharp keeps a server-side copy of removed text that the app does not show. On-device transcription does not mean every downstream text operation is local.
+
+- **Transcript saving is opt-in.** If you choose to save transcripts, only the newest transcript-bearing saved session keeps its transcript text in your account. Older session measurements and the structured next action can remain without the older transcript.
+- **AI coaching is a separate opt-in and requires transcript saving.** If you opt in, SpeakSharp can send saved transcript text and relevant session measurements to the AI service named in the Privacy Policy. For Focus Points, this can also include your saved topic, points, and results. On-device transcription does not make this downstream processing local.
+- **Session measurements** such as pace, fillers, clarity and pauses can be saved without saving transcript text.
 
 ## Recording tips
 
@@ -47,17 +54,7 @@ When a session is saved, its transcript is stored in your account and sent to an
 
 ## Analytics
 
-After each saved session, SpeakSharp shows speaking pace, filler-word counts, transcript, and one next action.
+After a take, SpeakSharp shows delivery measurements and a next action when available. A transcript is available for saved review only when you chose to save it.
 Progress compares like with like: Open Mic history remains separate from Focus Points history.
 
 For support, use **Share Feedback** inside SpeakSharp.
-
----
-
-## What is processed on your device and on the server
-
-- **Audio used for Private transcription is not uploaded to a transcription provider.** Transcription runs locally in your browser; downstream text processing has a separate boundary.
-- **Your transcript is saved to your account** when you save a session, so you can review it and export a report.
-  Only the newest transcript-bearing saved session keeps its transcript text.
-- **AI coaching sends transcript text to an AI service** (the Privacy Policy names the current provider). Completing a practice take automatically requests the saved Practice Loop suggestions, which sends up to 8,000 characters of the transcript plus its speaking measurements (and, for Focus Points, its topic, points and results); opening a separate coaching control is not required. On-device transcription does not make downstream text processing local.
-- **Your session measurements** (word count, filler counts, clarity, pace, pauses) are saved to your account.
