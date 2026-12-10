@@ -115,37 +115,45 @@ function mayBeRunOwned(pid, { procFs, selfPid, uid }) {
 }
 
 /**
- * The pids of every live process whose environment carries `PROC_TAG_ENV=tag`; null when /proc cannot be listed, or when a process
- * that may be this run's cannot be inspected (above), so the drain fails closed rather than skip it.
+ * Return every known tagged live PID and whether the scan was conclusive. Incomplete scans cannot confirm cleanup,
+ * but can still identify processes that the runner can safely terminate.
  */
-function taggedPids(tag, { procFs = require('node:fs'), selfPid = process.pid, uid = process.getuid() } = {}) {
+function scanTaggedPids(tag, { procFs = require('node:fs'), selfPid = process.pid, uid = process.getuid() } = {}) {
     let entries;
-    try { entries = procFs.readdirSync('/proc'); } catch { return null; }
+    try { entries = procFs.readdirSync('/proc'); } catch { return { pids: [], complete: false }; }
     const needle = `${PROC_TAG_ENV}=${tag}`;
     const pids = [];
+    let complete = true;
     for (const e of entries) {
         if (!/^\d+$/.test(e) || Number(e) === selfPid) continue;
         let environ;
         try { environ = procFs.readFileSync(`/proc/${e}/environ`, 'latin1'); } catch (err) {
             if (NO_ENVIRONMENT.has(err?.code) || !mayBeRunOwned(e, { procFs, selfPid, uid })) continue;
-            return null;
+            // Keep scanning: an unreadable process cannot confirm cleanup, but it must not hide a known tagged sibling.
+            complete = false;
+            continue;
         }
         if (environ.split('\0').includes(needle)) pids.push(Number(e));
     }
-    return pids;
+    return { pids, complete };
+}
+
+function taggedPids(tag, options) {
+    const scan = scanTaggedPids(tag, options);
+    return scan.complete ? scan.pids : null;
 }
 
 /**
  * Kill every process carrying `tag` until none is left. true only once a scan finds none; false when /proc cannot be read or a
  * process is still there when the window closes. A killed process that is not yet reaped has no environment, so it is gone.
  */
-async function drainTagged(tag, { list = taggedPids, kill = (pid) => process.kill(pid, 'SIGKILL'), sleep = realSleep, timeoutMs = DRAIN_TIMEOUT_MS, now = Date.now } = {}) {
+async function drainTagged(tag, { list = scanTaggedPids, kill = (pid) => process.kill(pid, 'SIGKILL'), sleep = realSleep, timeoutMs = DRAIN_TIMEOUT_MS, now = Date.now } = {}) {
     if (typeof tag !== 'string' || !tag) return false;
     const until = now() + timeoutMs;
     for (;;) {
-        const pids = list(tag);
-        if (!Array.isArray(pids)) return false;
-        if (pids.length === 0) return true;
+        const scan = list(tag);
+        const pids = Array.isArray(scan) ? scan : scan?.pids ?? [];
+        if ((Array.isArray(scan) || scan?.complete === true) && pids.length === 0) return true;
         for (const pid of pids) { try { kill(pid); } catch { /* already gone */ } }
         if (now() >= until) return false;
         await sleep(100);
@@ -429,7 +437,7 @@ function j8LiveAdapters({ repoRoot = path.join(__dirname, '..', '..', '..'), bas
 }
 
 module.exports = {
-    CLOSE_GRACE_MS, DELETE_SCRIPT, DELETE_TIMEOUT_MS, DRAIN_TIMEOUT_MS, PROC_TAG_ENV, SETTLE_MS, drainTagged, taggedPids, J8_DESCRIBE, J8_TEST, SPEC_GREP, LIST_TIMEOUT_MS, listsOnlyJ8, SPEC, LIVE_CONFIG, LIVE_PROJECT, INGESTION_WAIT_MS, RETRY_WAIT_MS, ATTEMPTS, READBACK_TIMEOUT_MS, SPEC_TIMEOUT_MS, LOOKUP_TIMEOUT_MS, EVIDENCE_PREFIX,
+    CLOSE_GRACE_MS, DELETE_SCRIPT, DELETE_TIMEOUT_MS, DRAIN_TIMEOUT_MS, PROC_TAG_ENV, SETTLE_MS, drainTagged, scanTaggedPids, taggedPids, J8_DESCRIBE, J8_TEST, SPEC_GREP, LIST_TIMEOUT_MS, listsOnlyJ8, SPEC, LIVE_CONFIG, LIVE_PROJECT, INGESTION_WAIT_MS, RETRY_WAIT_MS, ATTEMPTS, READBACK_TIMEOUT_MS, SPEC_TIMEOUT_MS, LOOKUP_TIMEOUT_MS, EVIDENCE_PREFIX,
     boundCoachingReceipt, j8LiveAdapters, readbackEvidence, spawnRunner,
     SPEC_WITHHELD_ENV, OPS_SCRIPT, admittedEmail, startParentOps,
 };
