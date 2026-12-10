@@ -182,11 +182,12 @@ describe('production workflow admission before production environments and secre
         const readiness = wf.jobs['migration-readiness'];
         const served = readiness.steps.find((step) => step.id === 'served');
         const source = readiness.steps[0];
-        const migrationCheckout = readiness.steps.find((step) => step.name === 'Checkout code');
+        const observer = readiness.steps.find((step) => step.id === 'readiness');
         const smoke = wf.jobs['canary-check'];
         const terminal = wf.jobs['canary-result'];
         expect(wf.jobs['release-binding']).toBeUndefined();
-        expect(readiness.environment).toBe('production-db');
+        expect(readiness.environment).toBe('canary-readiness');
+        expect(JSON.stringify(readiness)).not.toMatch(/secrets|setup-cli|SUPABASE_DB_PASSWORD|SUPABASE_ACCESS_TOKEN/);
         expect(readiness.if).toContain("github.ref == 'refs/heads/main'");
         expect(readiness.permissions).toEqual({ contents: 'read' });
         expect(readiness.env).toBeUndefined();
@@ -194,8 +195,9 @@ describe('production workflow admission before production environments and secre
         expect(served['working-directory']).toBe(source.with.path);
         expect(served.run).toBe('node scripts/production-release-policy.mjs discover');
         expect(served.env).toEqual({ GH_TOKEN: '${{ github.token }}' });
-        expect(readiness.steps.indexOf(served)).toBeLessThan(readiness.steps.indexOf(migrationCheckout));
-        expect(migrationCheckout.with.ref).toBe('${{ steps.served.outputs.release_sha }}');
+        expect(readiness.steps.indexOf(served)).toBeLessThan(readiness.steps.indexOf(observer));
+        expect(observer.env.BOUND_RELEASE_SHA).toBe('${{ steps.served.outputs.release_sha }}');
+        expect(observer['working-directory']).toBe(source.with.path);
         expect(readiness.outputs).toMatchObject({
             release_sha: '${{ steps.served.outputs.release_sha }}',
             binding_result: '${{ steps.served.outcome }}',
@@ -219,11 +221,11 @@ describe('production workflow admission before production environments and secre
         });
         expect(JSON.stringify(wf)).not.toContain('PRODUCTION_RELEASE_SHA');
     });
-    it('uses B after a change during approval and still refuses C after binding', async () => {
+    it('discovers served B at the start and still refuses C after binding', async () => {
         let live = SHA;
         const fetcher = vi.fn(async () => new Response(`window.__APP_RELEASE__="${live}";`));
         const compare = vi.fn(async () => ({ status: 'identical', behind_by: 0, base_commit: { sha: OTHER } }));
-        // No release read is issued before the gate by the workflow wiring above.
+        // Release discovery starts at execution; a later release drift is still refused.
         live = OTHER;
         const fresh = await discoverServedRelease(fetcher, compare);
         expect(fetcher).toHaveBeenCalledTimes(1);
