@@ -13,6 +13,65 @@ export const BILLING_SPEC='tests/billing/user-journey/journey.billing.spec.ts';
 export const BILLING_TARGET='tests/billing/user-journey/sandbox-target.json';
 export const BILLING_README='tests/billing/user-journey/README.md';
 export const NIGHTLY_JOURNEY_PLAN='tools/cloud-test/nightly/journey-plan.cjs';
+export const E2E_GUIDE='tests/README.md';
+export const TESTING_GUIDE='tests/TESTING.md';
+const GUIDE_AUTHORITIES={
+  [E2E_GUIDE]:{
+    'tools/cloud-test/nightly/regression-run.cjs':[
+      'for (const [leg, v] of scored.legs) record(leg, v.outcome, v.reason);',
+      'if (scored.stop) {',
+      "fault('executor', e); continue;",
+      'if (pre.served !== expectedSha || pre.main !== expectedSha) {',
+    ],
+    'frontend/src/hooks/useUserProfile.ts':['window.__e2eProfileLoaded__ = true;'],
+    'frontend/src/lib/e2e-bridge.ts':['e2eWindow.__e2eBridgeReady__ = true;'],
+    'tools/cloud-test/nightly/README.md':['regression-run.cjs'],
+    'product_release/QUALITY.md':['do not dump private speech, coaching or credentials.'],
+  },
+  [TESTING_GUIDE]:{
+    'product_release/QUALITY.md':[
+      'Prefer real implementations, then governed E2E configuration, then the test registry, with local mocks last',
+      '**Gate 1 (Product truth):**','**Gate 5 (UX smoke):**',
+    ],
+    [E2E_GUIDE]:['## 🛠️ Infrastructure Layers'],
+    'tests/TEST_PLAYBOOK.md':['# Test command and evidence guide'],
+    'tests/CODEBASE_FIX_APPROACH.md':['# Boundary-focused debugging'],
+  },
+};
+const GUIDE_CLAIMS={
+  [E2E_GUIDE]:[
+    'The [nightly sequence](../tools/cloud-test/nightly/README.md) records ordinary failures per leg and continues; it stops only when the release or execution can no longer be verified or a safety stop applies.',
+    '`__e2eProfileLoaded__`, `__e2eBridgeReady__`',
+    'Record sanitized error codes, transitions and timings only. Do not copy transcript-bearing console text, audio or raw payloads into logs or shared artifacts.',
+  ],
+  [TESTING_GUIDE]:[
+    '[QUALITY.md](../product_release/QUALITY.md) owns the testing strategy, mock hierarchy and acceptance gates.',
+    '[E2E guide](./README.md): Playwright infrastructure and assertions.',
+    '[Test playbook](./TEST_PLAYBOOK.md): commands, evidence and execution boundaries.',
+    '[Boundary-focused debugging](./CODEBASE_FIX_APPROACH.md): how to isolate a failure.',
+  ],
+};
+
+function inspectTestingGuide(root,file,source) {
+  const claims=GUIDE_CLAIMS[file];
+  const visible=text=>text.replace(/<!--[\s\S]*?-->/g,'').replace(/^ {0,3}(```|~~~)[^\n]*\n[\s\S]*?^ {0,3}\1[^\n]*/gm,'');
+  const hasClaims=text=>claims.every(claim=>visible(text).split(claim).length===2);
+  if(!hasClaims(source)) throw new Error('Testing guide claim contract failed');
+  const authorities=Object.entries(GUIDE_AUTHORITIES[file]);
+  for(const [target,required] of authorities) {
+    const upstream=read(root,target);
+    // Tokenize executable sources so an old line preserved in a comment cannot satisfy a claim.
+    const markdown=target.endsWith('.md');
+    const claimsSource=markdown?visible(upstream):tokens(root,upstream);
+    const contains=fragment=>claimsSource.includes(markdown?fragment:tokens(root,fragment));
+    if(!required.every(contains)) throw new Error(`Testing guide authority contract failed: ${target}`);
+  }
+  const faults=claims.map(claim=>source.replace(claim,'CLAIM_REMOVED'));
+  if(faults.some(hasClaims)) throw new Error('Testing guide fault escaped');
+  return {file,sha256:hash(source),kind:'document-scope-contract',checks:claims.length,
+    detectedFaults:faults.length,liveExecution:'NOT RUN',scope:'documented testing guidance and authorities only; no browser or live journey credit'};
+}
+
 export const SOURCE_CONTRACTS=Object.freeze([
   'tests/canary/smoke.canary.spec.ts',
   'tests/live/rwt-open-mic-first-session.live.spec.ts',
@@ -28,6 +87,8 @@ export const SOURCE_CONTRACTS=Object.freeze([
   BILLING_SPEC,
   BILLING_TARGET,
   BILLING_README,
+  E2E_GUIDE,
+  TESTING_GUIDE,
   "tests/billing/user-journey/paid-value-loop.billing.spec.ts",
   // J1.f / J7.d (#1953): the disposable-stack deletion journeys, as wiring only; the browser legs run in their protected workflow.
   'tests/billing/user-journey/account-deletion.billing.spec.ts',
@@ -263,6 +324,8 @@ export function sourceContractApplicability(root,file) {
     const source=read(root,file);
     if(file===BILLING_TARGET || file===BILLING_README) {
       inspectBillingInput(root,file,source);
+    } else if(GUIDE_CLAIMS[file]) {
+      inspectTestingGuide(root,file,source);
     } else if(CASE07_SQL[file]) {
       inspectCase07Sql(file,source);
     } else if(DATA_CONTRACTS[file]) {
@@ -607,6 +670,7 @@ export function inspectSourceContract(root,file,source=read(root,file)) {
   if(!registeredSourceContract(file)) throw new Error('Unregistered source contract');
   if(file===FIXTURE_GENERATOR) return inspectFixtureGenerator(root,source);
   if(file===BILLING_TARGET || file===BILLING_README) return inspectBillingInput(root,file,source);
+  if(GUIDE_CLAIMS[file]) return inspectTestingGuide(root,file,source);
   if(CASE07_SQL[file]) return inspectCase07Sql(file,source);
   if(DATA_CONTRACTS[file]) {
     const problems=dataProblems(root,file,source);
@@ -741,7 +805,10 @@ export function sourceContractBinding(root,files) {
   const dependencies=[...files,SOURCE_CONSUMER,'scripts/lib/sourceContractEvidence.mjs'];
   if(files.includes(SOURCE_CONTRACTS[2])||files.includes(FIXTURE_GENERATOR)) dependencies.push(SOURCE_CONTRACTS[2],FIXTURE_GENERATOR,FILLER_REFERENCE);
   if(files.includes(BILLING_README)) dependencies.push(NIGHTLY_JOURNEY_PLAN);
-  for(const file of files) if(DATA_CONTRACTS[file]?.corpus) dependencies.push(...corpusAudio(root,file));
+  for(const file of files) {
+    if(GUIDE_AUTHORITIES[file]) dependencies.push(...Object.keys(GUIDE_AUTHORITIES[file]));
+    if(DATA_CONTRACTS[file]?.corpus) dependencies.push(...corpusAudio(root,file));
+  }
   return [...new Set(dependencies)].map(file=>({file,sha256:hash(read(root,file))}));
 }
 

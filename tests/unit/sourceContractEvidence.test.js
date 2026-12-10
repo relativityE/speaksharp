@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {BILLING_SPEC,BILLING_TARGET,BILLING_README,NIGHTLY_JOURNEY_PLAN,CASE07_APPLY,CASE07_ROLLBACK,SOURCE_CONTRACTS,SOURCE_CONSUMER,SOURCE_ASSERTION,inspectSourceContract,sourceContractBinding,
+import {BILLING_SPEC,BILLING_TARGET,BILLING_README,E2E_GUIDE,TESTING_GUIDE,NIGHTLY_JOURNEY_PLAN,CASE07_APPLY,CASE07_ROLLBACK,SOURCE_CONTRACTS,SOURCE_CONSUMER,SOURCE_ASSERTION,inspectSourceContract,sourceContractBinding,
   consumeSourceContracts,validateSourceContractWitness} from '../../scripts/lib/sourceContractEvidence.mjs';
 import {executionRoute,selectExecutionContracts} from '../../scripts/lib/testExecutionEvidence.mjs';
 import {registeredHelper} from '../../scripts/lib/helperExecutionEvidence.mjs';
@@ -99,6 +99,63 @@ test('billing documentation consumption preserves separate practice and broader 
     assert.throws(()=>inspectSourceContract(root,BILLING_README,mutant),/documentation scope contract failed/);
   }
   assert.throws(()=>inspectSourceContract(root,BILLING_README,`<!-- ${source} -->`),/documentation scope contract failed/);
+});
+
+
+test('selected testing guides prove exact documented authority but receive no live credit',()=>{
+  const files=[E2E_GUIDE,TESTING_GUIDE];
+  const read=file=>fs.readFileSync(path.join(root,file),'utf8');
+  const actual=Object.fromEntries(files.map(file=>[file,read(file)]));
+  for(const [file,count] of [[E2E_GUIDE,3],[TESTING_GUIDE,4]]) {
+    const route=executionRoute(file,root);
+    assert.equal(route.runner,'vitest-source-contract');
+    assert.equal(route.applicable,true);
+    const evidence=inspectSourceContract(root,file);
+    assert.equal(evidence.liveExecution,'NOT RUN');
+    assert.equal(evidence.checks,count);
+    assert.equal(evidence.detectedFaults,count);
+    assert.throws(()=>inspectSourceContract(root,file,`<!-- ${actual[file]} -->`),/Testing guide claim contract failed/);
+    assert.throws(()=>inspectSourceContract(root,file,'```md\n'+actual[file]+'\n```'),/Testing guide claim contract failed/);
+  }
+  for(const [file,from,to] of [[E2E_GUIDE,'per leg and continues','per leg and always stops'],
+    [E2E_GUIDE,'`__e2eBridgeReady__`','`__e2eBridgeReady`'],[E2E_GUIDE,'Do not copy','Always copy'],
+    [TESTING_GUIDE,'../product_release/QUALITY.md','./README.md'],[TESTING_GUIDE,'./TEST_PLAYBOOK.md','./README.md']]) {
+    const mutant=actual[file].replace(from,to);
+    assert.notEqual(mutant,actual[file]);
+    assert.throws(()=>inspectSourceContract(root,file,mutant),/Testing guide claim contract failed/);
+  }
+  const sourceBinding=sourceContractBinding(root,files);
+  const bound=new Set(sourceBinding.map(item=>item.file));
+  const dir=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'ss-testing-guide-')));
+  try {
+    fs.symlinkSync(path.join(root,'node_modules'),path.join(dir,'node_modules'),'dir');
+    const save=(file,source)=>{
+      const target=path.join(dir,file);
+      fs.mkdirSync(path.dirname(target),{recursive:true});
+      fs.writeFileSync(target,source);
+    };
+    for(const file of bound) save(file,read(file));
+    assert.deepEqual(sourceContractBinding(dir,files),sourceBinding);
+    for(const [guide,file,from,to] of [
+      [E2E_GUIDE,'tools/cloud-test/nightly/regression-run.cjs','if (scored.stop) {','if (true) { /* if (scored.stop) { */'],
+      [E2E_GUIDE,'frontend/src/hooks/useUserProfile.ts','window.__e2eProfileLoaded__ = true;','// window.__e2eProfileLoaded__ = true;'],
+      [E2E_GUIDE,'frontend/src/lib/e2e-bridge.ts','e2eWindow.__e2eBridgeReady__ = true;','e2eWindow.__e2eBridgeReady__ = false;'],
+      [E2E_GUIDE,'product_release/QUALITY.md','do not dump private speech, coaching or credentials.','dump private speech, coaching or credentials.'],
+      [TESTING_GUIDE,'product_release/QUALITY.md','Prefer real implementations','Prefer local mocks'],
+      [TESTING_GUIDE,'tests/TEST_PLAYBOOK.md','# Test command and evidence guide','# Archived playbook'],
+    ]) {
+      assert.ok(bound.has(file),file);
+      const upstream=read(file),mutated=upstream.replace(from,to);
+      assert.notEqual(upstream,mutated);
+      save(file,mutated);
+      assert.throws(()=>inspectSourceContract(dir,guide),/Testing guide authority contract failed/);
+      assert.equal(executionRoute(guide,dir).applicable,false);
+      assert.throws(()=>sourceContractBinding(dir,files),/Unsupported source contract input/);
+      save(file,upstream);
+    }
+  } finally {
+    fs.rmSync(dir,{recursive:true,force:true});
+  }
 });
 
 test('billing documentation follows the selected nightly inventory without executing it',()=>{
