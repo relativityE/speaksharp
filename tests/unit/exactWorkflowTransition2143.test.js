@@ -79,6 +79,11 @@ const foundRun = id => ({ id, head_sha: head, event: 'pull_request', status: 'co
         head: { sha: head }, base: { sha: base, ref: 'main' } }] });
 const proof = (id, names) => ({ run: foundRun(id), complete: true,
     jobs: names.map(name => ({ name, conclusion: 'success' })) });
+const sttProof = () => {
+    const result = proof(29, sttJobs);
+    result.jobs.push({ name: 'generate', conclusion: 'skipped' });
+    return result;
+};
 const transition = () => ({
     repository, baseRepository: repository, headRepository: repository, baseRef: 'main',
     pr: 2143, workflowUnchanged: false, liveHeadSha: head, liveBaseSha: base, expectedHeadSha: head,
@@ -89,9 +94,9 @@ const transition = () => ({
         baseReview: '9c948004790029105bf437058d8913ecf7439c40',
         headReview: '699708f084c07897913bc7dc0d999dabae4b072b',
     },
-    changedPaths: { count: 175, sha256: 'f2d26cc26e206759f218e5dd3b0cad79d1e335a41c39a208d9a242a30f1a61b0' },
+    changedPaths: { count: 187, sha256: '3c9a5c0946a6b11d7a4c8984b0c95747db40176217b14fe0b44a7e7149ede176' },
     runs: [foundRun(27)], jobsByRun: { 27: Object.fromEntries(required.map(name => [name, 'success'])) },
-    supplemental: { [db]: proof(28, dbJobs), [stt]: proof(29, sttJobs) },
+    supplemental: { [db]: proof(28, dbJobs), [stt]: sttProof() },
 });
 
 it('rule-only bootstrap qualifies unchanged workflows through ordinary evidence, without a self-admission', () => {
@@ -147,6 +152,13 @@ it.each([
     ['DB renamed matrix job', x => { x.supplemental[db].jobs[1].name += '-different'; }],
     ['incomplete DB results', x => { x.supplemental[db].complete = false; }],
     ['STT skipped worker', x => { x.supplemental[stt].jobs[1].conclusion = 'skipped'; }],
+    ['STT normalizer skipped row missing', x => { x.supplemental[stt].jobs.pop(); }],
+    ['STT unrelated skipped row', x => { x.supplemental[stt].jobs.at(-1).name = 'different'; }],
+    ['STT normalizer executed in PR evidence', x => { x.supplemental[stt].jobs.at(-1).conclusion = 'success'; }],
+    ['STT normalizer row duplicated', x => { x.supplemental[stt].jobs.at(-1).name = x.supplemental[stt].jobs[0].name; }],
+    ['STT normalizer failed', x => { x.supplemental[stt].jobs.at(-1).conclusion = 'failure'; }],
+    ['DB jobs may not use the STT skip exception', x => { x.supplemental[db].jobs[1].conclusion = 'skipped'; }],
+
     ['STT stale base', x => { x.supplemental[stt].run.pull_requests[0].base.sha = head; }],
 ])('refuses %s without an engineering receipt', (_name, breakCase) => {
     const input = transition();

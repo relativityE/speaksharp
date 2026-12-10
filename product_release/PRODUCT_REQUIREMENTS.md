@@ -311,6 +311,7 @@ consent controls, settings, revocation, deletion, or audio-locality proof have s
 | Private runtime unsupported or slow | Use the approved Private fallback within the on-device implementation; do not expose another customer engine. |
 | Billing confirmation delayed or uncertain | Do not grant paid access until authoritative confirmation succeeds. |
 | Save delayed | Show a saving state until persistence is confirmed; do not claim completion early. |
+| Tab closes during a recording | If transcript saving is enabled and an eligible checkpoint exists, recover only the measured portion as **Interrupted** in History after the server settles its recording ownership. No transcript, coaching, completed Progress credit, or additional billing. Without an eligible checkpoint, report the take as unsaved. |
 | Objective registration fails or throws ambiguously | Do not create a Focus Points evaluation. |
 | Trial expires during a journey | Enforce the server-authoritative access boundary: the payment wall replaces product and saved-work routes; one take begun before expiry may finish and save (#1900), after which the wall shows; account, billing, payment and deletion stay reachable. |
 
@@ -404,10 +405,11 @@ provider (§7.1); its configured tier and actual cost are separate facts, and co
 
 ### 13.2 What is built, and what that does not prove
 
-- **Personal Progress ships** and is reachable by any authenticated user on the Progress page (`/progress`, and
-  `/progress/:sessionId` for one saved take; `AnalyticsDashboard.tsx`). Its baseline excludes sessions under 30 seconds and sessions without a composite quality value, so a new
-  user sees an insufficient-evidence state rather than an invented trend. **That it exists does not make it a
-  moat** — switching costs and retention effects are unproven.
+- **Personal Progress ships** for authenticated users with active access (`/progress` and `/progress/:sessionId`
+  for one saved take). Closed access retains saved work but does not open Progress. Comparisons exclude takes
+  under 30 seconds or without the required clear-delivery evidence, so a new user sees insufficient evidence
+  rather than an invented trend. **That it exists does not make it a moat** — switching costs and retention
+  effects are unproven.
 - **Focus Points coverage ships.** The broader executive-rehearsal use case — the assembled end-to-end
   experience — does **not**. "Executive Rehearsal" names a canonical USE CASE of Focus Points, not a
   separate product. These are two

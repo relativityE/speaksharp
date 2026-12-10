@@ -1,9 +1,11 @@
 # nli-deberta-v3-xsmall — provenance
 
-Self-hosted model for the default-off Focus Points meaning-based matcher
-(`VITE_FOCUS_MEANING_MATCHER_ENABLED`). Served from our own origin under
-`/models/nli-deberta-v3-xsmall/`; the app loads it with remote model loading OFF,
-only after the user opts in, and runs it on-device in a Web Worker after Stop.
+Self-hosted model for Focus Points meaning-based matching. With
+`VITE_FOCUS_MEANING_MATCHER_ENABLED=true`, opening Focus Points prepares it
+automatically, cache-first, without a separate opt-in. The worker loads pinned
+files from `/models/nli-deberta-v3-xsmall/` on our own origin, with remote model
+loading disabled, and runs on-device after Stop. With the flag off, no model
+is loaded; if the model is not ready, Focus Points uses keyword matching.
 
 ## Source
 

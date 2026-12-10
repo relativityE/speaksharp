@@ -2,7 +2,7 @@
 
 This is the operator view for **Share feedback**. Use the approved production Supabase project's private SQL Editor with your own authorized reviewer access. The public Issue Report Triage workflow only checks availability: it sends a HEAD request and does not retrieve or publish messages. Do not place results, screenshots, report IDs, or message text in public Actions, tickets, or chat.
 
-Run this read-only query. A feedback type (what the user selected) is separate from the app area (where they were). The message column shows exactly what the user typed. Older reports without a recognized choice are clearly labeled Unclassified.
+Run this read-only query. A feedback type (what the user selected) is separate from the app area (where they were). The message column shows the submitted text, with leading and trailing whitespace removed. Older reports without a recognized choice are clearly labeled Unclassified.
 
 ```sql
 WITH page_cursor (before_created_at, before_id, only_report_ids) AS (

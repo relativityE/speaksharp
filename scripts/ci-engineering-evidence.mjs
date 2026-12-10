@@ -92,8 +92,8 @@ function reviewed1763Transition(input) {
 const TRANSITION_2143 = Object.freeze({
     pr: 2143,
     repository: 'relativityE/speaksharp',
-    changedPathCount: 175,
-    changedPathsSha256: 'f2d26cc26e206759f218e5dd3b0cad79d1e335a41c39a208d9a242a30f1a61b0',
+    changedPathCount: 187,
+    changedPathsSha256: '3c9a5c0946a6b11d7a4c8984b0c95747db40176217b14fe0b44a7e7149ede176',
     workflowBlobs: Object.freeze({
         baseCi: 'e4cc6d7c378467e0a0fbc939b79396857736b4de',
         headCi: 'f054b2c5714b96ffbe1198f35e5f0969a3806ffe',
@@ -102,7 +102,7 @@ const TRANSITION_2143 = Object.freeze({
     }),
     supplemental: Object.freeze({
         'db-contract-matrix.yml': Object.freeze({ count: 56, sha256: '970173b040299c6dfbcac669d0908ab6404ec92eac7aad1240fa2fe20c118ba9' }),
-        'stt-evidence.yml': Object.freeze({ count: 3, sha256: 'e6fde4d12d893a882e0e954111c698a9b2769b76fc6a90ef7aaa5236611cb37a' }),
+        'stt-evidence.yml': Object.freeze({ count: 3, exactSkipped: 'generate', sha256: 'e6fde4d12d893a882e0e954111c698a9b2769b76fc6a90ef7aaa5236611cb37a' }),
     }),
 });
 const TRANSITION_CORE_JOBS = Object.freeze(['sca-osv', 'zero-reference scan',
@@ -150,11 +150,17 @@ function linksExactTransitionPR(run, { pr, liveHeadSha, liveBaseSha }) {
 
 function supplementalJobProof(observation, expected, input) {
     const { run, jobs, complete } = observation ?? {};
+    const exactSkipped = expected.exactSkipped;
+    const exactJobTotal = expected.count + (exactSkipped === undefined ? 0 : 1);
     if (complete !== true || !linksExactTransitionPR(run, input) || run.status !== 'completed'
-        || run.conclusion !== 'success' || !Array.isArray(jobs) || jobs.length !== expected.count
-        || jobs.some((job) => !job || typeof job.name !== 'string' || job.conclusion !== 'success')) return null;
-    const names = jobs.map((job) => job.name).sort(byUtf8);
-    if (new Set(names).size !== names.length || hashRows(names) !== expected.sha256) return null;
+        || run.conclusion !== 'success' || !Array.isArray(jobs) || jobs.length !== exactJobTotal
+        || jobs.some((job) => !job || typeof job.name !== 'string'
+            || job.conclusion !== (job.name === exactSkipped ? 'skipped' : 'success'))) return null;
+    const allNames = jobs.map((job) => job.name);
+    if (new Set(allNames).size !== allNames.length
+        || (exactSkipped !== undefined && !allNames.includes(exactSkipped))) return null;
+    const names = allNames.filter(name => name !== exactSkipped).sort(byUtf8);
+    if (names.length !== expected.count || hashRows(names) !== expected.sha256) return null;
     return run.id;
 }
 

@@ -8,8 +8,8 @@ optional brief when you want specific guidance.
 1. Create an account. The complete product is free for 30 days.
 2. Open **Practice** and choose **Open Mic** or **Focus Points**.
 3. Press the mic once, allow microphone access, and complete the one-time Private model setup if prompted.
-4. When the session says “Ready — speak now,” speak. That first press continues into recording after setup; do not press again to start. Your audio is transcribed on this device.
-5. Stop to save the session and review transcript, pace, filler words, coaching, History, and Progress.
+4. Wait for **Speak now** before you start talking. When setup succeeds, your first press starts recording; do not press again. Your audio is transcribed on this device.
+5. Press **Stop** to finish. After the app confirms the save, review the available feedback. Open saved takes from History; only eligible takes count toward Progress. Saved transcripts and AI coaching depend on your privacy choices.
 
 Each recording has a ten-minute technical cap. Active-trial and paid accounts have no accumulated daily or
 monthly recording-minute gate.
@@ -48,7 +48,7 @@ Customer recordings use on-device Private transcription. Audio is never uploaded
 
 - Use a quiet room and a close microphone.
 - Speak naturally; pauses are useful.
-- Chrome or Edge provide the most consistently tested experience.
+- Automated browser checks use Chromium. They do not verify every browser or microphone.
 - If the on-device model cannot initialize, retry setup or send us a message with Share Feedback; SpeakSharp does not silently
   switch customer audio to another transcription engine.
 

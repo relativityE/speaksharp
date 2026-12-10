@@ -1,7 +1,7 @@
 **Status:** Authoritative (SSOT for release-gate definitions, release workflow, freshness rules, and recovery)
 **Owner:** Engineering / Quality (relativityE)
 **Last Reviewed:** 2026-09-15
-**Last Verified:** 2026-12-07 (partial) — §5 workflow table and merge path checked against `.github/workflows/` and `scripts/pre-merge-gate.mjs` on main `8deef902` (three merge/migration-path workflows added). Other sections keep their 2026-09-16 verification: the closure-first lane, one active implementation lane against one merge token with a narrow temporary RWT-closure exception, exact-action authorities, incomplete RWT, and the current **two-candidate** entry gates (v4 provisional primary against v2 fallback) were reconciled.
+**Last Verified:** 2026-12-07 (partial) — §5 workflow table and merge path checked against `.github/workflows/` and `scripts/pre-merge-gate.mjs` on main `8deef902` (three merge/migration-path workflows added). Other sections keep their 2026-09-16 verification: the closure-first lane, one active implementation lane against one merge token with a narrow temporary RWT-closure exception, exact-action authorities, incomplete RWT, and the then-current two-candidate entry gates (v4 provisional primary against v2 fallback) were reconciled. Those historical gates do not authorize a new v4 comparison.
 **Applies To:** The SpeakSharp controlled-tester release process — the five RC gates, evidence freshness, the release workflow & commands, and emergency recovery/rollback.
 **Class:** Acceptance criterion / procedure.
 **Authority:** The source for the definition of each RC gate (what "green" means), the gate evidence rules, evidence freshness & same-SHA rules, the release workflow/commands and observability readback, and the forward-fix/rollback/recovery playbook.
@@ -51,6 +51,8 @@ RC gates are **contract gates, not coverage gates**. A counted test must prove a
 ## 3. The five RC gates
 
 The everyday CI workflow (`.github/workflows/ci.yml`) is intentionally **not** the full release-certification suite. RC gates are release-time controls. Run the automated suite with `pnpm run audit` or the manually dispatched `Release Candidate Gates` workflow; run one gate with `pnpm rc:gate:1:product` / `:2:sast` / `:3:dast` / `:4:sca` / `:5:ux`. Gate 1 includes external workflow and manual evidence recorded in the release matrix (not all launched by `pnpm run audit`). Do not add these full gates to the push/PR CI path unless a gate graduates into everyday correctness.
+
+**Scope of the five RC gates:** The general release evidence below includes paid-continuation and real-device qualification. For the [approved free pilot](./PRODUCT_REQUIREMENTS.md#11-release-qualification), those move to post-MVP; the approved active-trial-only canary on the exact selected setup and explicit owner GO still apply. This scope note authorizes no production action, real-user charging, or Claude spend.
 
 Glossary: **SAST** = static application security testing (lint/typecheck, secret scanning, production hardening, entitlement/quota unit tests, Edge Function tests). **DAST** = dynamic application security testing (running-app checks against the deployed app, local mocked Playwright flows and live deployed flows). **SCA** = software composition analysis (dependency & runtime supply-chain review; distinct critical advisories via `node scripts/sca-osv-gate.mjs` — `osv-scanner` over `pnpm-lock.yaml` — plus runtime warning review).
 
@@ -140,7 +142,7 @@ Current run IDs and pass/fail live only in `RELEASE_STATUS.md`.
 | `live-release-matrix.yml` | Manual | Live product-truth matrix: Private cache/journey, custom words, and Stripe readiness. | Release-time. |
 | `observability-api-smoke.yml` | Manual | Sentry/PostHog API readback. | Release-time / advisory by launch scope. |
 | [Archived v4 smoke](./archive/workflows/private-model-smoke.yml) and [browser proof](./archive/workflows/v4-browser-proof.yml) | None | Historical dormant-v4 proof; no scheduled or manual GitHub Action remains. | Not release evidence. |
-| `benchmarks.yml` | Manual | Comparable Private v2/v4 benchmarks; never activates v4. | Advisory; required only for an engine/model/performance decision. |
+| `model-downselection-authority.yml` | Manual, separately authorized evidence readback | Attests the readback for a completed, commit-bound evidence packet. It does not run benchmarks, select a model or activate production. | Not a substitute for model comparison, release qualification or activation. |
 | `stress-endurance.yml` | Schedule/manual | Backend stress / browser endurance. | Advisory unless investigating stability. |
 | `setup-test-users.yml` | Manual | Test-user provisioning. | Utility, not a gate. |
 | `review-qualification.yml` (fed by `review-event.yml`) | `workflow_run` after CI - Test Audit or Review Event; PR comments | Re-qualifies the exact PR head after review activity without restarting CI (#1573). `review-event.yml` only marks that review activity happened: no permissions, no checkout, and nothing trusts its result. | Required merge qualification. |
