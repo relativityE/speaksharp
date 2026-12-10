@@ -138,6 +138,9 @@ test('selected testing guides prove exact documented authority but receive no li
     assert.deepEqual(sourceContractBinding(dir,files),sourceBinding);
     for(const [guide,file,from,to] of [
       [E2E_GUIDE,'tools/cloud-test/nightly/regression-run.cjs','if (scored.stop) {','if (true) { /* if (scored.stop) { */'],
+      [E2E_GUIDE,'tools/cloud-test/nightly/release-binding-policy.cjs','preflight?.served === releaseSha','preflight?.served !== releaseSha'],
+      [E2E_GUIDE,'tools/cloud-test/nightly/release-binding-policy.cjs','policy === NIGHTLY || preflight.main === releaseSha','true'],
+      [E2E_GUIDE,'tools/cloud-test/nightly/release-binding-policy.cjs',"result.state === 'SERVED'","result.state === 'UNVERIFIED'"],
       [E2E_GUIDE,'frontend/src/hooks/useUserProfile.ts','window.__e2eProfileLoaded__ = true;','// window.__e2eProfileLoaded__ = true;'],
       [E2E_GUIDE,'frontend/src/lib/e2e-bridge.ts','e2eWindow.__e2eBridgeReady__ = true;','e2eWindow.__e2eBridgeReady__ = false;'],
       [E2E_GUIDE,'product_release/QUALITY.md','do not dump private speech, coaching or credentials.','dump private speech, coaching or credentials.'],

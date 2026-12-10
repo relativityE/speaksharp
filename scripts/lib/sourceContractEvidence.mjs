@@ -22,7 +22,11 @@ const GUIDE_AUTHORITIES={
       'for (const [leg, v] of scored.legs) record(leg, v.outcome, v.reason);',
       'if (scored.stop) {',
       "fault('executor', e); continue;",
-      'if (pre.served !== expectedSha || pre.main !== expectedSha) {',
+      'if (!preflightMatches(releasePolicy, pre, expectedSha)) {',
+    ],
+    'tools/cloud-test/nightly/release-binding-policy.cjs':[
+      'return preflight?.served === releaseSha && (policy === NIGHTLY || preflight.main === releaseSha);',
+      "return result?.allowed === true && result.state === 'SERVED' && result.releaseSha === releaseSha;",
     ],
     'frontend/src/hooks/useUserProfile.ts':['window.__e2eProfileLoaded__ = true;'],
     'frontend/src/lib/e2e-bridge.ts':['e2eWindow.__e2eBridgeReady__ = true;'],
