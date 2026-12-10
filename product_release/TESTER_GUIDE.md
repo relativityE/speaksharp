@@ -96,7 +96,7 @@ What to evaluate
 - Was anything confusing or difficult to navigate?
 - What one change would make you want to return tomorrow?
 
-Share feedback asks what kind of feedback you have—Something broke, Something confused me, I have an idea, or This worked well—and gives you one message box. If something broke, you may optionally say whether it stopped you. The page and technical context are attached automatically; transcript and audio are not. Your text is preserved if an accidental close interrupts the form.
+Share feedback asks what kind of feedback you have—Something broke, Unclear or confusing, I have an idea, or This worked well—and gives you one message box. If something broke, you may optionally say whether it stopped you. The page and technical context are attached automatically; transcript and audio are not. Your text is preserved if an accidental close interrupts the form.
 
 The complete product is free for 30 days. You will not need a card for this test. If any page asks you to pay during this beta test, stop and report it.
 

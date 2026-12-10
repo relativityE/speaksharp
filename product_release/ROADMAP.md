@@ -1,7 +1,7 @@
 **Status:** Authoritative for the bounded current work routing below; wider canonical reconciliation remains open under #1318.
 **Owner:** Product Owner (relativityE)
 **Last Reviewed:** 2026-10-28 — bounded source/component currency correction; independent review and qualification remain required.
-**Last Verified:** 2026-12-08 for the release references only. The audited source-routing baseline is `8414fb7a`. For the verified served frontend, Edge, migrations and GO/HOLD, see [RELEASE_STATUS.md](./RELEASE_STATUS.md).
+**Last Verified:** 2026-12-10 for release routing only. [RELEASE_STATUS.md](./RELEASE_STATUS.md) owns the exact verified frontend, Edge, migrations and GO/HOLD.
 **Applies To:** RWT/Alpha, MVP/Beta sequencing and explicitly deferred SpeakSharp work.
 **Class:** Open gap / risk.
 **Authority:** The source for Now / Next / Later / Declined work and implementation order.
@@ -12,7 +12,7 @@
 
 # SpeakSharp Roadmap
 
-**Current release order:** Qualify current main with the refreshed release notes; apply and verify only the separately approved closed-tab recovery migration; publish and verify the frontend; then run the approved checks on the deployed build. Unattended canary remains part of workflow consolidation.
+**Current release order:** Finish and qualify the remaining source changes, then separately publish and verify the latest frontend before the unattended J1–J9 regression. The closed-tab migration is already present. Verify the nightly canary independently; its result does not replace J1–J9.
 
 ## Free-pilot priorities (2 December)
 
@@ -79,12 +79,12 @@ dated source/release receipt and does not independently verify GitHub or Product
 Routing here grants no deployment, activation or acceptance authority.
 
 <!-- CURRENCY-BLOCK
-# 2026-12-08: audited source 8414fb7a; last verified frontend 53d9000f (47918750382), served identity only; one-instance enforcement is not verified by this receipt; last verified Edge d6b4efe8 (47386901157); schema includes 20261205030000, 20261205160000 and 20261207140000 (47901140554).
+# 2026-12-10: live frontend identity verified on 12732422 (48279415337). The retained saved-candidate baseline is 8414fb7a; live identity is not acceptance.
 # Fallback enabled in configuration 4 December (v231, same Edge source); automatic fallback not yet proven; no release-bound J1-J9 acceptance. Historical 24/24 credit is unchanged.
 baseline: 8414fb7acebd2b9415792899cd07c2318651539e
-deployed-release: 53d9000ff0d189966346d7eaa105d6cd3ac2cada
+deployed-release: 12732422e4d66ff0710d29c5e5323a78ae25ccaa
 # verified-on dates the verified served identity, not the current source audit.
-verified-on: 2026-12-07
+verified-on: 2026-12-10
 release-blocker: production-journey-recovery
 retention-campaign: off-critical-path
 task-1304-1: merged

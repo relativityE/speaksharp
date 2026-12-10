@@ -1,8 +1,6 @@
 ## Account-exit policy boundary
 
-Routine deletion is account-scoped, as confirmed in [#1643 policy6251767298](https://github.com/relativityE/speaksharp/issues/1643#issuecomment-6251767298). Page navigation or email issuance is not destructive confirmation. Verified explicit confirmation records durable pending intent for that account, prevents new admission, and allows already accepted saves, coaching and billing work to finish and reconcile. Unknown outcomes remain pending: neither elapsed timeout nor an accepted request establishes settlement or deletion. Only verified DB/storage/Auth final state supports a deleted result. Other users continue normally; routine deletion requires no global shutdown.
-
-Cancellation is distinct: preserve account/login/history and verified remaining access while stopping renewal under the actual provider outcome. Cancellation alone schedules no deletion. Existing runtime generation/configuration and operational guards remain implementation prerequisites until a reviewed replacement is integrated; this policy does not remove them or invent global worker termination. The bounded legacy direct-checkout cutover still needs its own reconciliation. Backend staging or202 pending is not a completed customer journey, and source preparation authorizes no account/provider operation.
+See the [account-exit policy boundary](./ENTITLEMENTS_AND_BILLING.md#account-exit-policy-boundary) for the account deletion, cancellation, and settlement rules.
 
 **Status:** Authoritative (SSOT for system structure, boundaries, persistence & retention, and authority ADRs)
 **Owner:** Engineering (relativityE)
@@ -100,7 +98,7 @@ Flag: `VITE_FOCUS_MEANING_MATCHER_ENABLED` (on in production; off = keyword only
   of OFF. The DB-owner-only setter serializes activation against lease acquisition and refuses OFF-to-ON
   activation while a fresh recording lease exists. Separately approve and verify OFF before rolling back either
   client; retain the schema while a frontend or Edge caller still uses it.
-  The completed #2062/#2055 sequence is [historical rollout evidence](work_items/STRICT_APP_INSTANCE_ROLLOUT.md),
+  The completed #2062/#2055 sequence is [historical rollout evidence](archive/superseded-work-2026-12-09/STRICT_APP_INSTANCE_ROLLOUT.md),
   not a current rollout instruction or a live J6 verdict.
 - **One active recording per account** is held server-side by `active_recording_lease` (migration `20260607040000`). A
   Start refused by another holder shows the lease refusal rather than starting a second recording.
@@ -146,6 +144,8 @@ The shared helper (`_shared/cors.ts`) enforces an **exact** origin allowlist —
 ## 12. Release-identity mechanism
 
 There is **no `version.json` endpoint** and no `__BUILD_ID__` JS define (removed in #1027 because inlining the volatile SHA rotated chunk content hashes every deploy and 404-ed long-lived tabs). The deployed commit SHA is injected at build time into `index.html` as an inline `window.__APP_RELEASE__` (release-inject plugin in [vite.config.mjs](../frontend/vite.config.mjs)); Sentry release-injection is disabled and Sentry reads the release at runtime from `window.__APP_RELEASE__`. Verify deploy/SHA equality by reading `window.__APP_RELEASE__` from the deployed `index.html` (or `window.__APP_RUNTIME_CONFIG__.release`) — an HTTP `200` from an arbitrary app URL is NOT proof (the SPA rewrite returns HTML for unmatched app paths). Any future version endpoint must be build-generated and asserted by `Content-Type` + schema + exact-SHA equality, never `200` alone.
+
+This proves the served frontend’s source SHA, not the SHA-256 of the built output or the state of deployed Edge functions, database schema, or live settings. Those require separately bound evidence.
 
 ## 13. Implementation stack & rationale
 
@@ -203,7 +203,7 @@ boundary:
 |---|---|---|---|
 | Raw audio | No | No | No |
 | Transcript text | Only when transcript saving is opted in (`p_final_transcript` → `complete_session_v2`) | Only the newest transcript-bearing saved session keeps its transcript text | Only with separate AI coaching opt-in, which requires transcript saving. For Focus Points, this request can also send the saved topic and point labels. |
-| Derived metrics | Yes | Yes | Only within a coaching request |
+| Derived metrics | Yes | Yes | Coaching can send relevant metrics with its separate opt-in. When analytics is configured, selected content-free counts, pace and clarity may also be sent to PostHog; this path excludes audio and transcript text. |
 
 "Private STT audio never leaves the browser" is correct. It does **not** imply the transcript stays local.
 See `PRODUCT_REQUIREMENTS.md` §7.1 and the dated [`DOCUMENTATION_RECONCILIATION_LEDGER_2026-08-29.md`](./evidence/retained/DOCUMENTATION_RECONCILIATION_LEDGER_2026-08-29.md) §10.1.

@@ -3,7 +3,7 @@
 
 # SpeakSharp
 
-SpeakSharp is a speaking-practice application. Customer speech-to-text runs on-device and audio is never uploaded; the saved Practice Loop provides concise feedback, one next action and comparable personal progress. A saved transcript is stored in the user's account (Supabase) and sent to Google Gemini for AI coaching.
+SpeakSharp is a speaking-practice application. Customer speech-to-text runs on-device and audio is never uploaded; the saved Practice Loop provides concise feedback, one next action and comparable personal progress. Transcript text is saved to the user's account (Supabase) only with opt-in. The configured coaching provider can receive saved text only with a separate AI coaching opt-in that requires transcript saving.
 
 ### 🎙️ Core Features
 
@@ -40,7 +40,7 @@ speaksharp/
 ├── frontend/          # React application
 │   ├── src/          # Application source code
 │   ├── tests/        # Frontend-specific tests
-│   │   └── integration/ # Real DB integration tests
+│   │   └── integration/ # Frontend integration tests; runner depends on the file
 │   ├── public/       # Static assets
 │   └── *.config.*    # Frontend build configs (Vite, Vitest, etc.)
 ├── backend/           # Supabase backend services
@@ -65,11 +65,11 @@ speaksharp/
 |-----------|----------|---------|
 | **Unit Tests** | `frontend/src/**/__tests__/` | `*.test.ts` (Logic) |
 | **Component Tests** | `frontend/src/**/__tests__/` | `*.component.test.tsx` (DOM) |
-| **Integration Tests** | `frontend/tests/integration/` | `*.spec.ts` |
+| **Frontend integration (Vitest)** | `frontend/tests/integration/` | `*.test.ts`, `*.test.tsx`; some use stubs |
 | **E2E Tests** | `tests/e2e/` | `*.e2e.spec.ts` |
 | **Soak/Canary Tests** | `tests/soak/`, `tests/e2e/` | `*.spec.ts` |
 
-> **Note:** Frontend tests are commonly co-located with source. Repository tooling and contract tests also live in `tests/unit/`, `tests/config/`, `tests/release/` and other configured suites. Read the current runner configuration and package scripts for the relevant gate.
+> **Note:** The default Vitest config excludes `*.spec.*`; the default Playwright config starts under `tests/e2e`. An integration file name does not establish CI execution or a real-database test. Frontend tests are commonly co-located with source. Repository tooling and contract tests also live in `tests/unit/`, `tests/config/`, `tests/release/` and other configured suites. Read the current runner configuration and package scripts for the relevant gate.
 
 Test discovery and production inclusion follow the configured runner patterns and build
 entrypoints; a directory name alone does not establish either behavior.
@@ -96,7 +96,7 @@ To get started with SpeakSharp, you'll need to have Node.js (version 22.12.0 or 
     pnpm preflight
     ```
     This script ensures your system meets the strict Node.js, pnpm, and dependency requirements before you start.
-    If it fails, follow the "Dead Environment Trap" troubleshooting in `README.md` to stabilize your environment via `pnpm reset:clean`.
+    If it fails, follow the [Dead Environment troubleshooting](#troubleshooting-the-dead-environment-trap). Diagnose the failure before changing dependencies or caches.
 
 5.  **Configure Environment Variables:**
     
@@ -106,11 +106,10 @@ To get started with SpeakSharp, you'll need to have Node.js (version 22.12.0 or 
     # Frontend (Vite) - Required for build
     VITE_SUPABASE_URL=https://your-project.supabase.co
     VITE_SUPABASE_ANON_KEY=your-anon-key-here
-    VITE_STRIPE_PUBLISHABLE_KEY=pk_test_your-key-here
     ```
     
     **The build will fail immediately if any required variables are missing.**  
-    See `env.required` for the complete list or copy `.env.example` to `.env` and fill in your values.
+    See [`env.required`](./env.required) for what to put in your root `.env` file. Stripe and Sentry are optional; see [`env.optional`](./env.optional).
 
     **Backend (Supabase Edge Functions):**
     
@@ -272,7 +271,7 @@ Current quality evidence lives in CI artifacts and dated reports indexed by `pro
 
 | Need | Command | Purpose |
 |---|---|---|
-| Real Supabase integration slice | `pnpm test:int:local` | Auth, upgrade, and analytics live specs. Requires live credentials. |
+| Real Supabase integration slice | `pnpm test:int:local` | Auth and upgrade live specs only. Requires a separately authorized target and credentials. |
 | Full local live/system suite | `pnpm test:system:local:headed` | Live Playwright specs with local Chrome/audio constraints. |
 | Production canary | `pnpm test:deploy` | Runs production canary specs. |
 | Local canary | `pnpm test:deploy:local` | Runs canary specs against local app. |
@@ -291,9 +290,9 @@ Current quality evidence lives in CI artifacts and dated reports indexed by `pro
 | Playwright UI/debug mode | `pnpm exec playwright test --ui` | Interactive Playwright debugging. |
 | Headed E2E | `pnpm exec playwright test --headed` | Headed browser run. |
 | Clear test/build caches | `pnpm reset:cache` | Non-destructive test-audit clean. |
-| Nuclear local cache clean | `pnpm reset:clean` | Kills stale processes and clears caches. |
+| Nuclear local cache clean | `pnpm reset:clean` | Authorized local recovery only. Inspect what it will stop or remove before running it. |
 | Rebase/pull recovery | `pnpm reset:git` | Runs the repository pull-fix helper. |
 
 ### Continuous Integration (CI)
 
-The definitive quality gate is our CI pipeline, which runs in GitHub Actions. The workflow is defined in `.github/workflows/ci.yml` and is orchestrated by the `scripts/test-audit.sh` script. This ensures perfect consistency between the developer environment and the CI environment.
+The [GitHub CI workflow](./.github/workflows/ci.yml) runs hosted quality checks, unit shards and coverage aggregation, browser shards and the final report. Its exact-head result is required for merge; local checks do not replace it. See [Quality](./product_release/QUALITY.md) for how to read the evidence.
