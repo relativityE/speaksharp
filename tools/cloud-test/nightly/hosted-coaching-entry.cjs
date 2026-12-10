@@ -49,7 +49,13 @@ async function runHostedCoaching({env,checkoutSha,servedSha,dispatch,ports}={}) 
             return {...deny('coaching-release-drift'),admitted:true,executed:true,stop:true};
         const score=scoreDispatch(expected,settled,servedSha);
         const telemetryVerified=settling.telemetryVerified===true;
-        return {admitted:true,executed:true,qualification:'nightly-only',stop:score.stop!==null,
+        const executedLegs=plan.legs.filter(id=>score.suites.some(suite=>{
+            const covered=expected.suites[suite.suite]??[];
+            return covered.includes(id)&&(suite.assertions??[]).some(row=>
+                (row.leg===id||(covered.length===1&&row.assertion!=='receipt content-free'))&&
+                ['PASS','FAIL'].includes(row.verdict));
+        }));
+        return {admitted:true,executed:true,qualification:'nightly-only',stop:score.stop!==null,executedLegs,
             legs:Object.fromEntries([...score.legs].map(([id,row])=>[id,row.outcome==='PASS'&&!telemetryVerified?'HOLD':row.outcome])),
             reason:score.stop!==null?'cleanup-or-settled-receipts-unverified':
                 telemetryVerified?'scored-settled-receipts':'independent-telemetry-readback-not-proven'};

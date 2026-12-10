@@ -7,6 +7,7 @@ const {ordinaryBrowserCommand}=require('./ordinary-browser-command.cjs');
 const {readHostedOccurrence}=require('./hosted-occurrence.cjs');
 const {claimHostedNight}=require('./nightly-state-claim.cjs');
 const {prepareBrowserAuthority}=require('./make-browser-authority.cjs');
+const {additionalNightlyAdmission,reviewedAdditionalScope}=require('./additional-nightly-admission.cjs');
 const {readReviewedSourcePair}=require('./reviewed-source-compatibility.cjs');
 const HASH=/^[a-f0-9]{64}$/;
 const SHA=/^[a-f0-9]{40}$/;
@@ -73,14 +74,30 @@ async function run(env=process.env,cwd=process.cwd()) {
         const approvedSha=pairs[FILE_IDS[0]]?.sourceSha;
         if(!FILE_IDS.every(id=>pairs[id]?.sourceSha===approvedSha))return out('nightly-parent-review-pairs-mixed');
         const reviewedSource=readReviewedSourcePair({cwd,servedSha:deployed.releaseSha,currentSha:seen.occurrence.sha,approvedSha});
+        const reviewDigest=env.NIGHTLY_ADDITIONAL_SCOPE_SHA256;
+        let additional=null;
+        if(reviewDigest){
+            const reviewBytes=await readPinnedAuthority(api,env.NIGHTLY_AUTHORITY_COMMIT,'reviewed-nightly-additional-scope.json',8192);
+            additional={occurrence:seen.occurrence,servedSha:deployed.releaseSha,reviewBytes,reviewDigest};
+            const verified=reviewedAdditionalScope(additional);
+            if(!verified.admitted)return out(verified.reason);
+        }
         const directory=path.join(env.RUNNER_TEMP,'nightly-authorized-browser-legs');
         // Create and verify the directory before any reservation, never reuse a prior output.
         await fs.mkdir(directory,{mode:0o700});
+        let confirmedState;
         const prepared=await prepareBrowserAuthority({occurrence:seen.occurrence,servedSha:deployed.releaseSha,
             approvedPolicy:policy,approvedDigest:env.NIGHTLY_REVIEWED_POLICY_SHA256,source,reviewedSource,commandFor:ordinaryBrowserCommand,
             reviewedPairs:Object.fromEntries(Object.entries(pairs).map(([id,v])=>[id,Buffer.from(JSON.stringify(v))])),
-            claim:(x)=>claimHostedNight({...x,api})});
+            async claim(x){confirmedState=await claimHostedNight({...x,api});return confirmedState;}});
         if(!prepared.admitted)return out(prepared.reason);
+        let additionalDigest=null;
+        if(additional){
+            const manifest=additionalNightlyAdmission({...additional,state:confirmedState});
+            if(!manifest.admitted)return out(manifest.reason);
+            additionalDigest=createHash('sha256').update(manifest.bytes).digest('hex');
+            await fs.writeFile(path.join(directory,'additional-scope.json'),manifest.bytes,{flag:'wx',mode:0o600});
+        }
         const dispositions=[];
         for(const [id,value] of prepared.files){
             const legDir=path.join(directory,id);
@@ -90,7 +107,7 @@ async function run(env=process.env,cwd=process.cwd()) {
             dispositions.push({id,occurrenceDigest:value.occurrenceDigest,pairDigest:value.pairDigest});
         }
         return {admitted:true,scope:prepared.scope,servedSha:deployed.releaseSha,sourceSha:seen.occurrence.sha,
-            stateCommit:prepared.stateCommit,dispositions};
+            stateCommit:prepared.stateCommit,dispositions,additionalDigest};
     } catch {return out('nightly-parent-authority-or-state-unavailable');}
 }
 if(require.main===module)run().then(r=>{process.stdout.write(JSON.stringify(r)+'\n');process.exitCode=r.admitted?0:78;});

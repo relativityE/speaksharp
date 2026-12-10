@@ -1,0 +1,76 @@
+"use strict";
+const {createHash}=require('node:crypto');
+const {isDeepStrictEqual}=require('node:util');
+const {coachingPlan,bindCoachingAdmission}=require('./hosted-coaching-plan.cjs');
+const SHA=/^[a-f0-9]{40}$/;
+const HEX=/^[a-f0-9]{64}$/;
+const CLAIM='speaksharp-nightly-claim/v1';
+const run=/^[1-9]\d{0,15}$/;
+const hash=b=>createHash('sha256').update(b).digest('hex');
+const deny=reason=>({admitted:false,reason});
+
+function reviewedAdditionalScope({occurrence,servedSha,reviewBytes,reviewDigest}={}){
+    if(!SHA.test(occurrence?.sha??'')||!SHA.test(servedSha??'')||occurrence?.repo!=='relativityE/speaksharp'||
+        occurrence.workflow!=='.github/workflows/nightly-node.yml'||occurrence.name!=='schedule'||
+        occurrence.ref!=='refs/heads/main'||occurrence.refProtected!==true||occurrence.attempt!==1||
+        !run.test(occurrence.runId??'')||!/^\d{4}-\d{2}-\d{2}T03:00:00Z$/.test(occurrence.slot??'')||
+        !Buffer.isBuffer(reviewBytes)||reviewBytes.length>8192||!HEX.test(reviewDigest??'')||hash(reviewBytes)!==reviewDigest)
+        return deny('additional-nightly-authority-unverified');
+    try{
+        const review=JSON.parse(reviewBytes.toString('utf8'));
+        const grants=review?.claudeGrantDigests;
+        if(!HEX.test(grants?.['J1.b']??'')||!HEX.test(grants?.['J3.b']??''))
+            return deny('additional-nightly-provider-review-unavailable');
+        const pins={runId:occurrence.runId,attempt:1,slot:occurrence.slot,orchestrationSha:occurrence.sha,servedSha};
+        const expected={schema:'nightly-additional-scope-review/v1',...pins,claudeGrantDigests:{'J1.b':grants['J1.b'],'J3.b':grants['J3.b']},
+            recoveryScope:'first-attempt-exact-nightly-main',
+            trialExpiry:{maxOwnedAccounts:1,maxExpiryWrites:1,maxCoachingProbes:1},
+            sandbox:{mode:'stripe-test-mode',lanes:['conversion','account_deletion','paid_account_kept','weekly-billing'],
+                maxWeeklyCustomers:1,liveCharges:false}};
+        if(!isDeepStrictEqual(review,expected))return deny('additional-nightly-reviewed-scope-mismatch');
+        return {admitted:true,pins,review};
+    }catch{return deny('additional-nightly-reviewed-scope-unreadable');}
+}
+
+/** Reuses the verified single occurrence claim. Only reviewed digests, never a usable provider grant, travel in artifacts. */
+function additionalNightlyAdmission({state,occurrence,servedSha,reviewBytes,reviewDigest}={}){
+    const check=reviewedAdditionalScope({occurrence,servedSha,reviewBytes,reviewDigest});
+    if(!check.admitted)return check;
+    if(state?.admitted!==true||!SHA.test(state.stateCommit??'')||
+        !HEX.test(state?.claim?.policyDigest??'')||!isDeepStrictEqual(state.claim,{
+        schema:CLAIM,slot:occurrence.slot,runId:occurrence.runId,attempt:1,
+        sourceSha:occurrence.sha,servedSha,policyDigest:state.claim.policyDigest}))
+        return deny('additional-nightly-claim-mismatch');
+    const {pins,review}=check;
+    const result={schema:'nightly-additional-child-scope/v1',...pins,stateCommit:state.stateCommit,reviewDigest,
+        recoveryScope:review.recoveryScope,
+        coaching:['J1','J3.a','J3.b','J8'].map(coachingPlan).map(plan=>({
+            dispatch:plan.dispatch,claudeLeg:plan.claudeLeg,
+            grantDigest:plan.claudeLeg?review.claudeGrantDigests[plan.claudeLeg]:null,requests:plan.requests,maxOwnedAccounts:1})),
+        trialExpiry:{...review.trialExpiry},sandbox:{...review.sandbox}};
+    return {admitted:true,bytes:Buffer.from(JSON.stringify(result))};
+}
+
+/** Resolve a grant in-process, from the protected child environment, never from the artifact. */
+function bindAdditionalCoachingChild({occurrence,servedSha,dispatch,manifest,manifestDigest,providerGrant=null}={}){
+    const plan=coachingPlan(dispatch);
+    if(!plan||!Buffer.isBuffer(manifest)||manifest.length>8192||
+        !HEX.test(manifestDigest??'')||hash(manifest)!==manifestDigest)return null;
+    try{
+        const m=JSON.parse(manifest.toString('utf8'));
+        if(m?.schema!=='nightly-additional-child-scope/v1'||!SHA.test(m.stateCommit??'')||
+            !HEX.test(m.reviewDigest??'')||m.recoveryScope!=='first-attempt-exact-nightly-main'||m.runId!==occurrence?.runId||m.attempt!==1||
+            m.orchestrationSha!==occurrence.sha||m.servedSha!==servedSha||m.slot!==occurrence.slot||
+            !Array.isArray(m.coaching)||m.coaching.length!==4)return null;
+        const matches=m.coaching.filter(r=>r.dispatch===dispatch);
+        const digest=plan.claudeLeg?(typeof providerGrant==='string'&&providerGrant.length<=128?hash(providerGrant):false):null;
+        if(digest===false||(!plan.claudeLeg&&providerGrant!==null)||matches.length!==1||!isDeepStrictEqual(matches[0],{
+            dispatch,claudeLeg:plan.claudeLeg,grantDigest:digest,requests:plan.requests,maxOwnedAccounts:1}))return null;
+        const scope={schema:'nightly-coaching-reservation/v1',runId:m.runId,attempt:1,orchestrationSha:m.orchestrationSha,
+            servedSha,slot:m.slot,dispatch,provider:plan.provider,providerGrant,claudeLeg:plan.claudeLeg,
+            requests:plan.requests,maxOwnedAccounts:1};
+        const bytes=Buffer.from(JSON.stringify(scope));
+        return bindCoachingAdmission({occurrence,servedSha,dispatch,bytes,pinnedDigest:hash(bytes)});
+    }catch{return null;}
+}
+module.exports={reviewedAdditionalScope,additionalNightlyAdmission,bindAdditionalCoachingChild};

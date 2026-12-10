@@ -72,6 +72,7 @@ jobs:
     outputs:
       served_sha: ${{ steps.issue.outputs.served_sha }}
       pair_digests: ${{ steps.issue.outputs.pair_digests }}
+      additional_scope_sha256: ${{ steps.issue.outputs.additional_scope_sha256 }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -89,11 +90,13 @@ jobs:
           NIGHTLY_AUTHORITY_COMMIT: ${{ vars.NIGHTLY_AUTHORITY_COMMIT }}
           NIGHTLY_REVIEWED_POLICY_SHA256: ${{ vars.NIGHTLY_REVIEWED_POLICY_SHA256 }}
           NIGHTLY_REVIEWED_TEST_PAIRS_SHA256: ${{ vars.NIGHTLY_REVIEWED_TEST_PAIRS_SHA256 }}
+          NIGHTLY_ADDITIONAL_SCOPE_SHA256: ${{ vars.NIGHTLY_ADDITIONAL_SCOPE_SHA256 }}
         run: |
           set -euo pipefail
           out="$RUNNER_TEMP/nightly-parent-disposition.json"
           node tools/cloud-test/nightly/prepare-hosted-browser-admission.cjs > "$out"
           jq -e '.admitted == true and (.dispositions | length == 9)' "$out" >/dev/null
+          echo "additional_scope_sha256=$(jq -r '.additionalDigest // ""' "$out")" >> "$GITHUB_OUTPUT"
           echo "served_sha=$(jq -r '.servedSha' "$out")" >> "$GITHUB_OUTPUT"
           echo "pair_digests=$(jq -c '[.dispositions[] | {key: .id, value: {claim: .occurrenceDigest, pair: .pairDigest}}] | from_entries' "$out")" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v6
@@ -228,3 +231,57 @@ jobs:
       reviewed_occurrence_sha256: ${{ fromJSON(needs.reviewed-browser-issuer.outputs.pair_digests)['J7.c'].claim }}
       reviewed_test_compatibility_sha256: ${{ fromJSON(needs.reviewed-browser-issuer.outputs.pair_digests)['J7.c'].pair }}
       journey_dispatch: J7.c
+
+
+  coaching-j8:
+    # This job is wired but cannot run before the approved schedule, recovery scope, and credentials are installed.
+    if: ${{ false }}
+    needs: [reviewed-browser-issuer, ordinary-j7-c]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 105
+    environment: trusted-main-credentials
+    permissions:
+      contents: read
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      NIGHTLY_ORCHESTRATION_SHA: ${{ github.sha }}
+      NIGHTLY_SERVED_SHA: ${{ needs.reviewed-browser-issuer.outputs.served_sha }}
+      NIGHTLY_ADDITIONAL_SCOPE_SHA256: ${{ needs.reviewed-browser-issuer.outputs.additional_scope_sha256 }}
+      NIGHTLY_INTERRUPTED_RECOVERY_VERIFIED: ${{ vars.NIGHTLY_INTERRUPTED_RECOVERY_VERIFIED }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: nightly-authorized-browser-${{ github.run_id }}-1
+          path: ${{ runner.temp }}/nightly-additional-admission
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22.23.4'
+      - name: Prove J8 is bound to the reviewed first attempt and serving build
+        run: node tools/cloud-test/nightly/hosted-j8-cli.cjs --preflight
+      - uses: ./.github/actions/setup-environment
+        with:
+          install-playwright: 'true'
+      - name: Run J8 on one owned account using its existing parent and cleanup
+        timeout-minutes: 90
+        env:
+          SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          LIVE_TEST_EMAIL_DOMAIN: ${{ vars.LIVE_TEST_EMAIL_DOMAIN }}
+          POSTHOG_API_HOST: ${{ vars.POSTHOG_API_HOST }}
+          POSTHOG_PERSONAL_API_KEY: ${{ secrets.POSTHOG_PERSONAL_API_KEY }}
+          POSTHOG_PROJECT_ID: ${{ secrets.POSTHOG_PROJECT_ID }}
+          VERCEL_AUTOMATION_BYPASS_SECRET: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
+        run: node tools/cloud-test/nightly/hosted-j8-cli.cjs > "$RUNNER_TEMP/nightly-j8-disposition.json"
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: nightly-coaching-J8-${{ github.run_id }}-1
+          path: ${{ runner.temp }}/nightly-j8-disposition.json
+          if-no-files-found: warn
+          retention-days: 14
