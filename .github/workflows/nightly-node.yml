@@ -46,8 +46,12 @@ jobs:
   weekly-billing-single-account:
     # Until scheduled scope is reviewed and installed, even a manual preflight cannot call the child.
     if: ${{ false }}
+    permissions:
+      contents: read
+      actions: read
     uses: ./.github/workflows/nightly-stripe-test-qualification.yml
     with:
+      orchestration_sha: ${{ github.sha }}
       expected_release_sha: ${{ github.sha }}
       reviewed_occurrence_sha256: 'unconfigured'
     secrets:
@@ -55,7 +59,52 @@ jobs:
       STRIPE_TEST_WEBHOOK_SECRET: ${{ secrets.STRIPE_TEST_WEBHOOK_SECRET }}
       STRIPE_TEST_PRO_PRICE_ID: ${{ secrets.STRIPE_TEST_PRO_PRICE_ID }}
 
-  ordinary-journey-draft:
+
+  reviewed-browser-issuer:
+    # Keep false until every journey is wired and the protected parent rollout is approved.
+    if: ${{ false }}
+    runs-on: ubuntu-24.04
+    environment: nightly-parent-admission
+    permissions:
+      contents: write
+      actions: read
+    timeout-minutes: 5
+    outputs:
+      served_sha: ${{ steps.issue.outputs.served_sha }}
+      pair_digests: ${{ steps.issue.outputs.pair_digests }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22.23.4'
+      - name: Bind reviewed test pairs and reserve this nightly occurrence
+        id: issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NIGHTLY_PARENT_ADMISSION: ${{ vars.NIGHTLY_PARENT_ADMISSION }}
+          NIGHTLY_AUTHORITY_COMMIT: ${{ vars.NIGHTLY_AUTHORITY_COMMIT }}
+          NIGHTLY_REVIEWED_POLICY_SHA256: ${{ vars.NIGHTLY_REVIEWED_POLICY_SHA256 }}
+          NIGHTLY_REVIEWED_TEST_PAIRS_SHA256: ${{ vars.NIGHTLY_REVIEWED_TEST_PAIRS_SHA256 }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/nightly-parent-disposition.json"
+          node tools/cloud-test/nightly/prepare-hosted-browser-admission.cjs > "$out"
+          jq -e '.admitted == true and (.dispositions | length == 9)' "$out" >/dev/null
+          echo "served_sha=$(jq -r '.servedSha' "$out")" >> "$GITHUB_OUTPUT"
+          echo "pair_digests=$(jq -c '[.dispositions[] | {key: .id, value: {claim: .occurrenceDigest, pair: .pairDigest}}] | from_entries' "$out")" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: nightly-authorized-browser-${{ github.run_id }}-1
+          path: ${{ runner.temp }}/nightly-authorized-browser-legs/
+          if-no-files-found: error
+          retention-days: 1
+
+  ordinary-j4-a:
+    needs: [reviewed-browser-issuer]
     if: ${{ false }}
     permissions:
       contents: read
@@ -63,7 +112,119 @@ jobs:
     uses: ./.github/workflows/nightly-ordinary-journey.yml
     with:
       orchestration_sha: ${{ github.sha }}
-      served_sha: 'unconfigured'
-      reviewed_occurrence_sha256: 'unconfigured'
-      reviewed_test_compatibility_sha256: 'unconfigured'
-      journey_dispatch: 'unconfigured'
+      served_sha: ${{ needs.reviewed-browser-issuer.outputs.served_sha }}
+      reviewed_occurrence_sha256: ${{ fromJSON(needs.reviewed-browser-issuer.outputs.pair_digests)['J4.a'].claim }}
+      reviewed_test_compatibility_sha256: ${{ fromJSON(needs.reviewed-browser-issuer.outputs.pair_digests)['J4.a'].pair }}
+      journey_dispatch: J4.a
+
+  ordinary-j4-b:
+    needs: [reviewed-browser-issuer, ordinary-j4-a]
+    if: ${{ false }}
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/nightly-ordinary-journey.yml
+    with:
+      orchestration_sha: ${{ github.sha }}
+      served_sha: ${{ needs.reviewed-browser-issuer.outputs.served_sha }}
+      reviewed_occurrence_sha256: ${{ fromJSON(needs.reviewed-browser-issuer.outputs.pair_digests)['J4.b'].claim }}
+      reviewed_test_compatibility_sha256: ${{ fromJSON(needs.reviewed-browser-issuer.outputs.pair_digests)['J4.b'].pair }}
+      journey_dispatch: J4.b
+
+  ordinary-j5-a:
+    needs: [reviewed-browser-issuer, ordinary-j4-b]
+    if: ${{ false }}
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/nightly-ordinary-journey.yml
+    with:
+      orchestration_sha: ${{ github.sha }}
+      served_sha: ${{ needs.reviewed-browser-issuer.outputs.served_sha }}
+      reviewed_occurrence_sha256: ${{ fromJSON(needs.reviewed-browser-issuer.outputs.pair_digests)['J5.a'].claim }}
+      reviewed_test_compatibility_sha256: ${{ fromJSON(needs.reviewed-browser-issuer.outputs.pair_digests)['J5.a'].pair }}
+      journey_dispatch: J5.a
+
+  ordinary-j5-b:
+    needs: [reviewed-browser-issuer, ordinary-j5-a]
+    if: ${{ false }}
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/nightly-ordinary-journey.yml
+    with:
+      orchestration_sha: ${{ github.sha }}
+      served_sha: ${{ needs.reviewed-browser-issuer.outputs.served_sha }}
+      reviewed_occurrence_sha256: ${{ fromJSON(needs.reviewed-browser-issuer.outputs.pair_digests)['J5.b'].claim }}
+      reviewed_test_compatibility_sha256: ${{ fromJSON(needs.reviewed-browser-issuer.outputs.pair_digests)['J5.b'].pair }}
+      journey_dispatch: J5.b
+
+  ordinary-j5-c:
+    needs: [reviewed-browser-issuer, ordinary-j5-b]
+    if: ${{ false }}
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/nightly-ordinary-journey.yml
+    with:
+      orchestration_sha: ${{ github.sha }}
+      served_sha: ${{ needs.reviewed-browser-issuer.outputs.served_sha }}
+      reviewed_occurrence_sha256: ${{ fromJSON(needs.reviewed-browser-issuer.outputs.pair_digests)['J5.c'].claim }}
+      reviewed_test_compatibility_sha256: ${{ fromJSON(needs.reviewed-browser-issuer.outputs.pair_digests)['J5.c'].pair }}
+      journey_dispatch: J5.c
+
+  ordinary-j6:
+    needs: [reviewed-browser-issuer, ordinary-j5-c]
+    if: ${{ false }}
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/nightly-ordinary-journey.yml
+    with:
+      orchestration_sha: ${{ github.sha }}
+      served_sha: ${{ needs.reviewed-browser-issuer.outputs.served_sha }}
+      reviewed_occurrence_sha256: ${{ fromJSON(needs.reviewed-browser-issuer.outputs.pair_digests)['J6'].claim }}
+      reviewed_test_compatibility_sha256: ${{ fromJSON(needs.reviewed-browser-issuer.outputs.pair_digests)['J6'].pair }}
+      journey_dispatch: J6
+
+  ordinary-j7-a:
+    needs: [reviewed-browser-issuer, ordinary-j6]
+    if: ${{ false }}
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/nightly-ordinary-journey.yml
+    with:
+      orchestration_sha: ${{ github.sha }}
+      served_sha: ${{ needs.reviewed-browser-issuer.outputs.served_sha }}
+      reviewed_occurrence_sha256: ${{ fromJSON(needs.reviewed-browser-issuer.outputs.pair_digests)['J7.a'].claim }}
+      reviewed_test_compatibility_sha256: ${{ fromJSON(needs.reviewed-browser-issuer.outputs.pair_digests)['J7.a'].pair }}
+      journey_dispatch: J7.a
+
+  ordinary-j7-b:
+    needs: [reviewed-browser-issuer, ordinary-j7-a]
+    if: ${{ false }}
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/nightly-ordinary-journey.yml
+    with:
+      orchestration_sha: ${{ github.sha }}
+      served_sha: ${{ needs.reviewed-browser-issuer.outputs.served_sha }}
+      reviewed_occurrence_sha256: ${{ fromJSON(needs.reviewed-browser-issuer.outputs.pair_digests)['J7.b'].claim }}
+      reviewed_test_compatibility_sha256: ${{ fromJSON(needs.reviewed-browser-issuer.outputs.pair_digests)['J7.b'].pair }}
+      journey_dispatch: J7.b
+
+  ordinary-j7-c:
+    needs: [reviewed-browser-issuer, ordinary-j7-b]
+    if: ${{ false }}
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/nightly-ordinary-journey.yml
+    with:
+      orchestration_sha: ${{ github.sha }}
+      served_sha: ${{ needs.reviewed-browser-issuer.outputs.served_sha }}
+      reviewed_occurrence_sha256: ${{ fromJSON(needs.reviewed-browser-issuer.outputs.pair_digests)['J7.c'].claim }}
+      reviewed_test_compatibility_sha256: ${{ fromJSON(needs.reviewed-browser-issuer.outputs.pair_digests)['J7.c'].pair }}
+      journey_dispatch: J7.c

@@ -39,7 +39,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          name: nightly-authorization-${{ inputs.journey_dispatch }}-${{ github.run_id }}-1
+          name: nightly-authorized-browser-${{ github.run_id }}-1
           path: ${{ runner.temp }}/nightly-admission
       - uses: ./.github/actions/setup-environment
         with:

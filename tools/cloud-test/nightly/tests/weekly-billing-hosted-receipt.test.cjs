@@ -7,8 +7,9 @@ const { test } = require('node:test');
 const { COMMAND, PHASES } = require('../weekly-billing-single-account.cjs');
 const { packWeeklyChild } = require('../weekly-billing-hosted-receipt.cjs');
 const sha = 'a'.repeat(40);
+const servedSha = 'c'.repeat(40);
 const summary = Object.freeze({ result:'PASSED',mode:'test',livemode:false,phases:PHASES });
-const args = { runId:'123',attempt:'1',sha,occurrenceDigest:'b'.repeat(64),exitCode:0,stdout:`internal account information ignored\n${JSON.stringify(summary)}\n` };
+const args = { runId:'123',attempt:'1',sha,servedSha,occurrenceDigest:'b'.repeat(64),exitCode:0,stdout:`internal account information ignored\n${JSON.stringify(summary)}\n` };
 
 test('only the exact successful TEST summary is retained and hashes bind the two shared report rows', () => {
     const report = packWeeklyChild(args);
@@ -16,6 +17,7 @@ test('only the exact successful TEST summary is retained and hashes bind the two
     assert.equal(report.runId,'123');
     assert.equal(report.attempt,1);
     assert.equal(report.checkoutSha,sha);
+    assert.equal(report.servedSha,servedSha);
     assert.equal(report.occurrenceDigest,args.occurrenceDigest);
     assert.deepEqual(JSON.parse(report.summary),summary);
     assert.equal(report.summarySha256,createHash('sha256').update(report.summary).digest('hex'));
@@ -44,11 +46,11 @@ test('paired workflow_call is same-run TEST-only, hard-disabled at caller and cl
     assert.match(child,/^on:\n  workflow_call:/m);
     assert.match(child,/github\.workflow_ref == 'relativityE\/speaksharp\/\.github\/workflows\/nightly-node\.yml@refs\/heads\/main'/);
     assert.match(child,/github\.event_name == 'schedule'/);
-    assert.match(child,/inputs.expected_release_sha == github.sha/);
+    assert.match(child,/inputs.orchestration_sha == github.sha/);
     assert.doesNotMatch(child,/matrix|monday|sk_live_|secrets\.STRIPE_SECRET_KEY|continue-on-error/i);
     assert.equal((child.match(/scripts\/billing-qualification\/qualify\.ts/g) ?? []).length,1);
     assert.ok(child.replace(/\\\s*\n\s*/g,' ').replace(/\s+/g,' ').includes(COMMAND.join(' ')));
-    assert.ok(child.indexOf('node tools/cloud-test/nightly/scheduled-node-parent.cjs') < child.indexOf('STRIPE_SECRET_KEY:'));
+    assert.ok(child.indexOf('node tools/cloud-test/nightly/hosted-stripe-admission.cjs') < child.indexOf('STRIPE_SECRET_KEY:'));
     assert.match(child,/always\(\).*steps\.qualification\.outcome/);
     assert.deepEqual([...child.matchAll(/secrets\.([A-Z_]+)/g)].map(m=>m[1]),
         ['STRIPE_TEST_SECRET_KEY','STRIPE_TEST_WEBHOOK_SECRET','STRIPE_TEST_PRO_PRICE_ID']);
@@ -58,12 +60,15 @@ test('raw artifact consumes only independently bound same-run first-attempt work
     const { normalizeWeeklyHostedChild } = require('../weekly-billing-hosted-receipt.cjs');
     const artifactBytes = Buffer.from(JSON.stringify(packWeeklyChild(args)));
     const context = { repo:'relativityE/speaksharp',workflow:'.github/workflows/nightly-node.yml',
-        parentRunId:123,attempt:1,releaseSha:sha,slot:'2026-12-11T03:00:00Z' };
+        parentRunId:123,attempt:1,releaseSha:servedSha,orchestrationSha:sha,slot:'2026-12-11T03:00:00Z' };
     const trustedJob = { workflow:context.workflow,job:'weekly-billing-single-account',event:'schedule',runId:123,
         attempt:1,sha, artifactName:'nightly-weekly-billing-123-attempt-1',status:'completed',conclusion:'success' };
     const read = {context,occurrenceDigest:args.occurrenceDigest,artifactBytes,artifactFileDigest:createHash('sha256').update(artifactBytes).digest('hex'),trustedJob};
     assert.equal(normalizeWeeklyHostedChild(read).childRunId,'123');
-    for (const bad of [{event:'workflow_dispatch'},{runId:124},{attempt:2},{conclusion:'failure'},{artifactName:'other'}]) {
+    for (const change of [{releaseSha:sha},{orchestrationSha:servedSha}]) {
+        assert.equal(normalizeWeeklyHostedChild({...read,context:{...context,...change}}),null);
+    }
+    for (const bad of [{sha:servedSha},{event:'workflow_dispatch'},{runId:124},{attempt:2},{conclusion:'failure'},{artifactName:'other'}]) {
         assert.equal(normalizeWeeklyHostedChild({...read,trustedJob:{...trustedJob,...bad}}),null);
     }
     assert.equal(normalizeWeeklyHostedChild({...read,occurrenceDigest:'c'.repeat(64)}),null);

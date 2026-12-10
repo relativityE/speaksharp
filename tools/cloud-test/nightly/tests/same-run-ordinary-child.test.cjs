@@ -103,7 +103,13 @@ test('default CLI refuses and the protected child stays dark with no manual trig
     const p=fs.readFileSync(path.join(home,'nightly-node.yml'),'utf8');
     assert.match(y,/^on:\n  workflow_call:/m);
     assert.match(y,/^permissions:\n  contents: read$/m);
-    assert.match(p,/ordinary-journey-draft:\n    if: \$\{\{ false \}\}/);
+    const sequence=['ordinary-j4-a','ordinary-j4-b','ordinary-j5-a','ordinary-j5-b','ordinary-j5-c',
+        'ordinary-j6','ordinary-j7-a','ordinary-j7-b','ordinary-j7-c'];
+    const calls=[...p.matchAll(/^  (ordinary-[\w-]+):\n    needs: \[([\w, -]+)\]\n    if: \$\{\{ false \}\}/gm)];
+    assert.deepEqual(calls.map(m=>m[1]),sequence);
+    assert.deepEqual(calls.map(m=>m[2]),sequence.map((_,i)=>
+        i ? 'reviewed-browser-issuer, '+sequence[i-1] : 'reviewed-browser-issuer'));
+    assert.doesNotMatch(p,/^  schedule:|^    - cron:/m);
     assert.match(y,/vars\.NIGHTLY_RUN_OWNED_BROWSER == 'enabled'/);
     assert.match(y,/environment: trusted-main-credentials/);
     assert.match(y,/hosted-ordinary-cli\.cjs/);

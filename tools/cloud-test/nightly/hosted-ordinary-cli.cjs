@@ -16,7 +16,7 @@ const refused=reason=>({admitted:false,executed:false,reason,qualification:'nigh
 async function readAuthority(env) {
     if (!path.isAbsolute(env.RUNNER_TEMP ?? '') || !HEX.test(env.NIGHTLY_OCCURRENCE_SHA256 ?? '') ||
         !HEX.test(env.NIGHTLY_TEST_COMPATIBILITY_SHA256 ?? '')) return null;
-    const home=path.join(env.RUNNER_TEMP,'nightly-admission');
+    const home=path.join(env.RUNNER_TEMP,'nightly-admission',env.NIGHTLY_JOURNEY_DISPATCH);
     const read=async (name,expected)=>{
         const file=path.join(home,name);
         const st=await fs.lstat(file);
