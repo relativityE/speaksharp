@@ -60,6 +60,7 @@ async function trialBrowserCli({env=process.env,cwd=process.cwd(),preflight=fals
         const cleanupVerified=get('run-owned cleanup')==='PASS';
         const browser={
             crossing:get('J1.e: same take saved after expiry'),
+            openSession:get('J1.e: payment wall in the open session'),
             freshSignIn:get('J1.e: payment wall after fresh sign-in'),
         };
         const rows=Object.fromEntries(Object.entries(browser).map(([k,v])=>[k,['PASS','FAIL'].includes(v)?v:'HOLD']));

@@ -395,6 +395,8 @@ jobs:
         run: pnpm exec playwright install --with-deps chromium
 
       - name: Run the billing journey against the local stack
+        # Keep an assertion failure in the nightly report. The finalizer below still blocks on unsafe teardown.
+        continue-on-error: ${{ inputs.nightly_sandbox_scope != '' }}
         env:
           BILLING_SANDBOX_TARGET: local-disposable-stack
           BILLING_JOURNEY_APPROVAL: ISOLATED-TEST-MODE-ONLY
@@ -505,6 +507,7 @@ jobs:
           STACK_STOPPED: ${{ steps.stack_stop.outcome }}
           STACK_DESTROYED: ${{ steps.stack_destroyed.outcome }}
           STRIPE_CLEAN: ${{ steps.stripe_residue.outcome }}
+          NIGHTLY_SANDBOX_SCOPE: ${{ inputs.nightly_sandbox_scope }}
         run: |
           set -euo pipefail
           [ -f billing-local-stack-receipt.json ] || echo 'null' > billing-local-stack-receipt.json
@@ -519,6 +522,11 @@ jobs:
             > billing-local-stack-combined.json && status=0 || status=$?
           cat billing-local-stack-combined.json
           sha256sum billing-local-stack-combined.json | tee billing-local-stack-combined.sha256
+          if [ "$status" != '0' ] && [ "$NIGHTLY_SANDBOX_SCOPE" != '' ] &&
+              jq -e '.stackStopped == "PASSED" and .stackDestroyed == "PASSED" and .stripeFixturesRemoved == "PASSED"' billing-local-stack-combined.json >/dev/null; then
+            echo '::warning::Nightly TEST-mode journey did not pass; teardown verified. Continuing to the other journeys.'
+            exit 0
+          fi
           [ "$status" = '0' ] || { echo '::error::Combined receipt is NOT_PROVEN: the journey, teardown, destruction proof or Stripe residue check did not all pass.'; exit 1; }
 
       # Runs even after the dispatch check refused the inputs, so every value reaches the shell only as a quoted
@@ -785,6 +793,7 @@ jobs:
 
       - name: Run both deletion journeys (J1.f, J7.d) against the local stack
         id: journeys
+        continue-on-error: ${{ inputs.nightly_sandbox_scope != '' }}
         env:
           BILLING_SANDBOX_TARGET: local-disposable-stack
           BILLING_JOURNEY_APPROVAL: ISOLATED-TEST-MODE-ONLY
@@ -843,6 +852,7 @@ jobs:
           STACK_STOPPED: ${{ steps.stack_stop.outcome }}
           STACK_DESTROYED: ${{ steps.stack_destroyed.outcome }}
           STRIPE_CLEAN: ${{ steps.stripe_residue.outcome }}
+          NIGHTLY_SANDBOX_SCOPE: ${{ inputs.nightly_sandbox_scope }}
         run: |
           set -euo pipefail
           receipt=test-results/account-deletion/account-deletion-receipt.json
@@ -854,6 +864,11 @@ jobs:
             > account-deletion-combined.json && status=0 || status=$?
           cat account-deletion-combined.json
           sha256sum account-deletion-combined.json | tee account-deletion-combined.sha256
+          if [ "$status" != '0' ] && [ "$NIGHTLY_SANDBOX_SCOPE" != '' ] &&
+              jq -e '.stackStopped == "PASSED" and .stackDestroyed == "PASSED" and .stripeFixturesRemoved == "PASSED"' account-deletion-combined.json >/dev/null; then
+            echo '::warning::Nightly deletion journey did not pass; teardown verified. Continuing to the other journeys.'
+            exit 0
+          fi
           [ "$status" = '0' ] || { echo '::error::NOT_PROVEN: a leg did not reach terminal deletion with zero residue, or teardown, destruction or the Stripe check did not pass.'; exit 1; }
 
       - name: Summarize

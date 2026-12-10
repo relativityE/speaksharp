@@ -8,7 +8,7 @@ import { prepareRunOwnedAccount, type RunOwner } from './helpers/rwtDisposableAc
 import { currentRunBinding } from './helpers/runBinding';
 import { cleanupRunOwnedAccount } from './helpers/runOwnedCleanup';
 import {
-    RwtReceipt, expectedReleaseSha, firstTakeSavedExactlyOnce, loadRwtFixture, rwtLaunchArgs,
+    RwtReceipt, expectedReleaseSha, firstTakeSavedExactlyOnce, loadRwtFixture, requireApprovedSurface, rwtLaunchArgs,
     signOutThroughProduct, waitForNewPersistedSession,
 } from './helpers/rwtJourney';
 import { captureConsentGate, settleFixedConsentOnPractice, type ChoiceClient } from './helpers/rwtPracticeConsent';
@@ -24,6 +24,7 @@ const require = createRequire(import.meta.url);
 const { exerciseTrialCrossing } = require('../../tools/cloud-test/nightly/trial-crossing-step.cjs');
 const { supabaseTrialEndPorts } = require('../../tools/cloud-test/nightly/oracles/canary-trial-end.cjs');
 const { approvedAdminOrigin } = require('../../tools/cloud-test/nightly/j4a-nightly-entry.cjs');
+const { paymentWallVerdict } = require('../../tools/cloud-test/nightly/oracles/payment-wall.cjs');
 const suite = 'nightly-trial-expiry-crossing';
 const fixture = loadRwtFixture('open_mic_tts');
 const base = 'https://speaksharp-public.vercel.app';
@@ -140,9 +141,10 @@ test('J1.e: an owned take spans expiry and a fresh login sees the wall', async (
                 return { exactValue: !response.error && Date.parse(response.data?.trial_expires_at ?? '') === Date.parse(expected), tick: Date.now() };
             },
             stopAndObserveSameTake: async (take: string) => {
-                const stopTick = Date.now();
-                await stopBenchmarkRecording(page, suite);
-                const confirmed = await waitForNewPersistedSession(page, null, 30_000);
+                let stopTick: number | null = null;
+                // The click is separately witnessed. A recorder timeout must not prevent the fresh sign-in check.
+                await stopBenchmarkRecording(page, suite, 45_000, () => { stopTick = Date.now(); }).catch(() => undefined);
+                const confirmed = stopTick === null ? null : await waitForNewPersistedSession(page, null, 30_000);
                 const read = await firstTakeSavedExactlyOnce(admin as never, owner.uid, take);
                 return { stopTick, settledTick: Date.now(), sameTake: take === confirmed, confirmed: read.proven,
                     completedForTake: read.thisTakeCompleted ? 1 : 0,
@@ -150,11 +152,15 @@ test('J1.e: an owned take spans expiry and a fresh login sees the wall', async (
                         read.accountCompletedSessions - (read.thisTakeCompleted ? 1 : 0) };
             },
             signOutThenSignInFresh: async () => {
+                const openWall = paymentWallVerdict(await readWall(page).catch(() => null));
+                receipt.row('J1.e: payment wall in the open session', openWall.outcome, openWall.detail);
                 await signOutThroughProduct(page);
                 await expect.poll(() => sessionUid(page), { timeout: 30_000 }).toBeNull();
-                fresh = await browser.newContext();
+                fresh = await browser.newContext({ baseURL: base });
                 const freshPage = await fresh.newPage();
                 if (!owner.signInOn) throw Error('owner sign-in unavailable');
+                await freshPage.goto('/auth/signin');
+                await requireApprovedSurface(freshPage, receipt);
                 await owner.signInOn(freshPage);
                 const authenticatedFresh = await sessionUid(freshPage) === owner.uid;
                 await freshPage.goto('/practice');

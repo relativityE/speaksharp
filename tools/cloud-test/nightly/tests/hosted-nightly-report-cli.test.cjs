@@ -20,13 +20,15 @@ test('the report survives an ordinary failure, but partial trial and a prereq-on
     await f.write('nightly-coaching-J8-126-1','nightly-j8-disposition.json',{binding,executed:true,admitted:true,qualification:'nightly-only',
         stop:false,executedLegs:['J8.a','J8.b'],legs:{'J8.a':'FAIL','J8.b':'PASS','J8.c':'HOLD'}});
     await f.write('nightly-trial-J1e-126-1','nightly-trial-browser-disposition.json',{
-        binding,admitted:true,executed:false,cleanupVerified:true,rows:{crossing:'PASS',freshSignIn:'PASS'},serverDenied:'HOLD'});
+        binding,admitted:true,executed:false,cleanupVerified:true,
+        rows:{crossing:'PASS',openSession:'FAIL',freshSignIn:'PASS'},serverDenied:'HOLD'});
     const v=await reportFromHostedArtifacts({root:f.root,binding});
     assert.equal(v.journeys.length,9);
     assert.equal(v.executed,2);
     assert.equal(v.journeys.find(j=>j.journey==='J8').outcome,'FAIL');
     assert.equal(v.journeys.find(j=>j.journey==='J1').outcome,'NOT RUN');
     assert.equal(v.supplemental.trialBrowser.notCounted,'server-refusal-probes-not-proven');
+    assert.equal(v.supplemental.trialBrowser.openSession,'FAIL');
 });
 test('an artifact from a foreign deployment cannot supply a row',async t=>{
     const f=await fixture(t);
@@ -34,4 +36,25 @@ test('an artifact from a foreign deployment cannot supply a row',async t=>{
         binding:{...binding,servedSha:'c'.repeat(40)},executed:true,admitted:true,qualification:'nightly-only',
         stop:false,executedLegs:['J8.a'],legs:{'J8.a':'PASS'}});
     assert.equal((await reportFromHostedArtifacts({root:f.root,binding})).executed,0);
+});
+test('isolated billing and deletion stay separate from the deployed run and retain cleanup blockers',async t=>{
+    const f=await fixture(t);
+    const clean={stackStopped:'PASSED',stackDestroyed:'PASSED',stripeFixturesRemoved:'PASSED'};
+    const proof={release:binding.orchestrationSha,stackRun:'billing-local-stack-126-1',...clean};
+    await f.write('billing-local-stack-conversion-126','billing-local-stack-combined.json',{
+        ...proof,schema:'billing-local-stack-combined/v4',journey:'conversion',result:'PASSED',rawReceiptSha256:'d'.repeat(64),
+    });
+    await f.write('billing-local-stack-paid_account_kept-126','billing-local-stack-combined.json',{
+        ...proof,release:binding.servedSha,schema:'billing-local-stack-combined/v4',journey:'paid_account_kept',
+        result:'PASSED',rawReceiptSha256:'d'.repeat(64),
+    });
+    await f.write('account-deletion-local-stack-126','account-deletion-combined.json',{
+        ...proof,stackDestroyed:'NOT_PROVEN',schema:'account-deletion-combined/v1',result:'NOT_PROVEN',
+        accountRemoval:'SCORED_FROM_PRE_TEARDOWN_DELETION_ONLY',legs:{'J1.f':'NOT_PROVEN','J7.d':'NOT_PROVEN'},
+    });
+    const v=await reportFromHostedArtifacts({root:f.root,binding});
+    assert.equal(v.executed,0);
+    assert.deepEqual(v.supplemental.sandboxRows,[{id:'J2',outcome:'PASS',cleanupVerified:true},
+        {id:'J1.f',outcome:'HOLD',cleanupVerified:false},{id:'J7.d',outcome:'HOLD',cleanupVerified:false}]);
+    assert.equal(v.journeys.find(j=>j.journey==='J2').subtests[0].sandboxOutcome,'PASS');
 });

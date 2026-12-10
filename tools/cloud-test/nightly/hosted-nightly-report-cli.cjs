@@ -8,6 +8,7 @@ const {collectHostedBrowserDispositions}=require('./collect-hosted-browser-dispo
 const {ordinaryBrowserCommand}=require('./ordinary-browser-command.cjs');
 const {DISPATCHES}=require('./regression-sequence.cjs');
 const SHA=/^[a-f0-9]{40}$/;
+const DIGEST=/^[a-f0-9]{64}$/;
 
 async function exactFile(root,artifact,file){
     const target=path.join(root,artifact);
@@ -61,13 +62,45 @@ async function reportFromHostedArtifacts({root,binding}={}){
             const report=JSON.parse(trial.toString('utf8'));
             if(isDeepStrictEqual(report?.binding,binding)&&report.admitted===true&&
                 ['PASS','FAIL','HOLD'].includes(report.rows?.crossing)&&
+                ['PASS','FAIL','HOLD'].includes(report.rows?.openSession)&&
                 ['PASS','FAIL','HOLD'].includes(report.rows?.freshSignIn)){
-                trialBrowser={crossing:report.rows.crossing,freshSignIn:report.rows.freshSignIn,
+                trialBrowser={crossing:report.rows.crossing,openSession:report.rows.openSession,freshSignIn:report.rows.freshSignIn,
                     cleanupVerified:report.cleanupVerified===true,notCounted:'server-refusal-probes-not-proven'};
             }
         }catch{/* Invalid or absent trial evidence stays not run. */}
     }
-    return {...buildHostedNightlyReport({binding,receipts:rows}),supplemental:{trialBrowser}};
+    const sandboxRows=[];
+    const readSandbox=async (artifact,file,schema)=>{
+        const bytes=await exactFile(root,artifact,file);
+        if(!bytes)return null;
+        try{
+            const r=JSON.parse(bytes.toString('utf8'));
+            return r?.schema===schema&&r.release===binding.orchestrationSha&&
+                r.stackRun==='billing-local-stack-'+suffix&&
+                ['PASSED','NOT_PROVEN'].includes(r.result)?r:null;
+        }catch{return null;}
+    };
+    const safeCleanup=r=>[r.stackStopped,r.stackDestroyed,r.stripeFixturesRemoved].every(x=>x==='PASSED');
+    const addSandbox=(id,r,verdict)=>{
+        const cleanupVerified=safeCleanup(r);
+        const outcome=cleanupVerified&&verdict==='PASSED'?'PASS':'HOLD';
+        sandboxRows.push({id,outcome,cleanupVerified});
+        rows.push({binding,id,scope:'stripe-test-mode-sandbox',executed:true,outcome,cleanupVerified,
+            reason:cleanupVerified?'isolated-test-mode-receipt':'isolated-test-mode-cleanup-unproven'});
+    };
+    for(const [journey,id] of [['conversion','J2'],['paid_account_kept','J9.a']]){
+        const r=await readSandbox('billing-local-stack-'+journey+'-'+binding.runId,'billing-local-stack-combined.json',
+            'billing-local-stack-combined/v4');
+        if(r?.journey===journey&&DIGEST.test(r.rawReceiptSha256??''))addSandbox(id,r,r.result);
+    }
+    const deleted=await readSandbox('account-deletion-local-stack-'+binding.runId,'account-deletion-combined.json',
+        'account-deletion-combined/v1');
+    if(deleted?.accountRemoval==='SCORED_FROM_PRE_TEARDOWN_DELETION_ONLY'){
+        for(const id of ['J1.f','J7.d']){
+            if(['PASSED','NOT_PROVEN'].includes(deleted.legs?.[id]))addSandbox(id,deleted,deleted.legs[id]);
+        }
+    }
+    return {...buildHostedNightlyReport({binding,receipts:rows}),supplemental:{trialBrowser,sandboxRows}};
 }
 if(require.main===module){
     const root=process.env.NIGHTLY_DISPOSITIONS_DIRECTORY;
