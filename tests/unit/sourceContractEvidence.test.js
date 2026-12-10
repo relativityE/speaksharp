@@ -4,11 +4,38 @@ import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {BILLING_SPEC,BILLING_TARGET,BILLING_README,E2E_GUIDE,TESTING_GUIDE,NIGHTLY_JOURNEY_PLAN,CASE07_APPLY,CASE07_ROLLBACK,SOURCE_CONTRACTS,SOURCE_CONSUMER,SOURCE_ASSERTION,inspectSourceContract,sourceContractBinding,
-  consumeSourceContracts,validateSourceContractWitness} from '../../scripts/lib/sourceContractEvidence.mjs';
+  consumeSourceContracts,validateSourceContractWitness,TRIAL_EXPIRY_SPEC,TRIAL_REFUSAL_BROWSER} from '../../scripts/lib/sourceContractEvidence.mjs';
 import {executionRoute,selectExecutionContracts} from '../../scripts/lib/testExecutionEvidence.mjs';
 import {registeredHelper} from '../../scripts/lib/helperExecutionEvidence.mjs';
 const {test}=process.env.NODE_TEST_CONTEXT?await import('node:test'):await import('vitest');
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../..');
+test('J1.e source evidence refuses changes to admission, probe limits, and observed outcome wiring',()=>{
+  const contracts=[
+    [TRIAL_EXPIRY_SPEC,[
+      ['[0, 1].includes(raw.maxSaveRefusalProbes)','[0, 1, 2].includes(raw.maxSaveRefusalProbes)'],
+      ['saveAuthorized: admission.saveAuthorized','saveAuthorized: true'],
+      ['coachingAuthorized: false','coachingAuthorized: true'],
+      ['save: checks.save && { ...checks.save, ownedTakeCountBefore, ownedTakeCountAfter }','save: checks.save'],
+    ]],
+    [TRIAL_REFUSAL_BROWSER,[
+      ['auth?.user?.id !== plan.owner','auth?.user?.id === plan.owner'],
+      ["start.body.error !== 'trial_expired'","start.body.error !== 'access_denied'"],
+      ['const save = saveAuthorized === true ?','const save = true ?'],
+      ['coachingAuthorized === true && plan.coaching.requiresBoundProviderProbeGrant','coachingAuthorized === true'],
+    ]],
+  ];
+  for(const [file,mutants] of contracts) {
+    const source=fs.readFileSync(path.join(root,file),'utf8');
+    assert.equal(executionRoute(file,root).runner,'vitest-source-contract');
+    const result=inspectSourceContract(root,file,source);
+    assert.equal(result.liveExecution,'NOT RUN');
+    assert.ok(result.checks>=6 && result.detectedFaults>=6);
+    for(const [before,after] of mutants) {
+      assert.ok(source.includes(before));
+      assert.throws(()=>inspectSourceContract(root,file,source.replace(before,after)),/Source wiring contract failed/);
+    }
+  }
+});
 const canary=`import {collectCanaryStopSave,isOwnedStopSettledInPage,startOwnerId} from './canaryStopSaveOracle';
 const savedId = startOutcome.sessionId;
 const outcome = await collectCanaryStopSave(page, {
