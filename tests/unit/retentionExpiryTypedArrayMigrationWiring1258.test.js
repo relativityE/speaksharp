@@ -229,7 +229,7 @@ describe('the postflight script is read-only and pins the digests the integratio
 });
 
 describe('the Production lint finding is reproduced and eliminated by the same checker in CI (PM 6150068041)', () => {
-    const LINT_WF = readFileSync(resolve(ROOT, '.github/workflows/retention-expiry-lint-proof.yml'), 'utf8');
+    const LINT_WF = readFileSync(resolve(ROOT, '.github/workflows/db-contract-matrix.yml'), 'utf8');
     const PROOF = readFileSync(resolve(ROOT, 'tests/db/run-retention-expiry-lint-proof.sh'), 'utf8');
 
     it('a PR touching either migration, the proof or the schema it reads runs the job', () => {

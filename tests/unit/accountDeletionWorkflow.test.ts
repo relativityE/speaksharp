@@ -6,8 +6,8 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 
-const wf = readFileSync('.github/workflows/account-deletion-local-stack.yml', 'utf8');
-const billing = readFileSync('.github/workflows/billing-local-stack-journey.yml', 'utf8');
+const wf = readFileSync('product_release/archive/workflows/account-deletion-local-stack.yml', 'utf8');
+const billing = readFileSync('product_release/archive/workflows/billing-local-stack-journey.yml', 'utf8');
 const at = (needle: string) => { const i = wf.indexOf(needle); if (i < 0) throw new Error(`missing in the workflow: ${needle}`); return i; };
 
 describe('account deletion local-stack workflow', () => {

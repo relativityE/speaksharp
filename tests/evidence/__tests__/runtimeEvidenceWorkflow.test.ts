@@ -2,8 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
-const workflow = readFileSync(resolve('.github/workflows/stt-runtime-evidence.yml'), 'utf8');
-const corpusWorkflow = readFileSync(resolve('.github/workflows/stt-corpus-lane.yml'), 'utf8');
+const workflow = readFileSync(resolve('.github/workflows/stt-evidence.yml'), 'utf8');
 
 describe('#1037 Private-v2 runtime evidence workflow contract', () => {
     it('checks out, builds, labels, and names evidence from one canonical exact SHA', () => {
@@ -32,10 +31,10 @@ describe('#1037 Private-v2 runtime evidence workflow contract', () => {
         const canonicalEvidenceSha =
             "EVIDENCE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}";
 
-        expect(corpusWorkflow.split(canonicalEvidenceSha)).toHaveLength(2);
-        expect(corpusWorkflow).toContain('ref: ${{ env.EVIDENCE_SHA }}');
-        expect(corpusWorkflow).toContain('--release-sha "${{ env.EVIDENCE_SHA }}"');
-        expect(corpusWorkflow).not.toContain('--release-sha "${{ github.event.pull_request.head.sha || github.sha }}"');
+        expect(workflow.split(canonicalEvidenceSha)).toHaveLength(2);
+        expect(workflow).toContain('ref: ${{ env.EVIDENCE_SHA }}');
+        expect(workflow).toContain('--release-sha "${{ env.EVIDENCE_SHA }}"');
+        expect(workflow).not.toContain('--release-sha "${{ github.event.pull_request.head.sha || github.sha }}"');
     });
 
     it('claims only requested/configured one-thread evidence and leaves effective worker threads unreported', () => {

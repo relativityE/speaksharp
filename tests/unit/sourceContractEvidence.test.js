@@ -346,7 +346,7 @@ function fixture(check) {
   const write=(file,source)=>{fs.mkdirSync(path.dirname(path.join(dir,file)),{recursive:true});fs.writeFileSync(path.join(dir,file),source);};
   try {
     write('package.json','{}');fs.symlinkSync(path.join(root,'node_modules'),path.join(dir,'node_modules'),'dir');
-    for(const file of [SOURCE_CONSUMER,'scripts/lib/sourceContractEvidence.mjs']) write(file,fs.readFileSync(path.join(root,file)));
+    for(const file of [SOURCE_CONSUMER,'scripts/lib/sourceContractEvidence.mjs','scripts/lib/workflowConsolidationSourceEvidence.mjs']) write(file,fs.readFileSync(path.join(root,file)));
     write(SOURCE_CONTRACTS[0],canary);write(SOURCE_CONTRACTS[1],filler);
     check({dir,write});
   } finally {fs.rmSync(dir,{recursive:true,force:true});}

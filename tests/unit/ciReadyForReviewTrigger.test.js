@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
 import yaml from 'js-yaml';
 import { describe, expect, it } from 'vitest';
 
@@ -13,8 +14,23 @@ describe('ci.yml runs the full lane when a draft is marked Ready', () => {
         expect(ci.on.pull_request.types).toEqual(['opened', 'synchronize', 'reopened', 'ready_for_review']);
     });
 
-    it('still targets main only', () => {
-        expect(ci.on.pull_request.branches).toEqual(['main']);
+    it('keeps build and merge qualification main-only while preserving supplemental PR evidence', () => {
+        expect(ci.on.pull_request.branches).toBeUndefined();
+        const evaluate = (condition, github, inputs = {}) => runInNewContext(
+            condition.replace(/^\$\{\{\s*|\s*\}\}$/g, ''), { github, inputs, always: () => true }, { timeout: 100 });
+        const pr = base_ref => ({event_name: 'pull_request', base_ref, ref: 'refs/pull/42/merge'});
+        for (const id of ['scope', 'sca-osv', 'merge-qualification']) {
+            expect(evaluate(ci.jobs[id].if, pr('main'))).toBe(true);
+            expect(evaluate(ci.jobs[id].if, pr('another-branch'))).toBe(false);
+            expect(evaluate(ci.jobs[id].if, {event_name:'workflow_dispatch'}, {pr:'42', reviewed_sha:'a'.repeat(40)})).toBe(false);
+        }
+        for (const id of ['domain-zero-reference', 'u3-deps-prep']) {
+            expect(evaluate(ci.jobs[id].if, pr('another-branch'))).toBe(true);
+            expect(ci.jobs[id].permissions).toEqual({contents:'read'});
+            expect(ci.jobs[id].env.VITE_SUPABASE_ANON_KEY).toBe('');
+        }
+        expect(evaluate(ci.jobs['domain-hosted-config'].if, pr('another-branch'))).toBe(false);
+        expect(ci.jobs.report.env.VITE_SUPABASE_ANON_KEY).toBe('');
     });
 
     it('classifies the run from the live draft flag, so a Ready PR takes the full lane', () => {

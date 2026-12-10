@@ -6,6 +6,13 @@ on:
   # PR 2 (PO 2026-11-29): Ops Health makes zero AI-provider calls; optional live probes return only with a durable spend
   # reservation (later step), so the old Gemini diagnostics input and provider key are gone.
   workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Collect health dashboard or explicitly test telemetry ingest'
+        required: true
+        type: choice
+        options: [dashboard, ingest-proof]
+        default: dashboard
 
 permissions:
   contents: read
@@ -13,6 +20,7 @@ permissions:
 
 jobs:
   ops-health:
+    if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'dashboard') }}
     environment: trusted-main-credentials
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -86,3 +94,74 @@ jobs:
           name: ops-health-dashboard
           path: ops-health/
           retention-days: 14
+
+  # These prove telemetry delivery only when explicitly requested; they do not run on the dashboard schedule.
+  ingest-proof-admission:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'ingest-proof' }}
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Require reviewed main before any provider credential
+        run: test "$GITHUB_REF" = 'refs/heads/main'
+
+  sentry-frontend-dashboard:
+    needs: ingest-proof-admission
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Prove Sentry frontend ingest via Sentry API
+        env:
+          SENTRY_DSN: ${{ vars.SENTRY_DSN }}
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          SENTRY_ORG: ${{ secrets.SENTRY_ORG }}
+          SENTRY_PROJECT: ${{ secrets.SENTRY_PROJECT }}
+          SENTRY_API_BASE: ${{ secrets.SENTRY_API_BASE }}
+          SENTRY_SEARCH_POLL_TIMEOUT_MS: 900000
+        run: node scripts/live-observability-proof.mjs --target=frontend-sentry
+
+  sentry-edge-dashboard:
+    needs: ingest-proof-admission
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Prove Edge Function Sentry ingest via Sentry API
+        env:
+          SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+          OBSERVABILITY_SMOKE_SECRET: ${{ secrets.OBSERVABILITY_SMOKE_SECRET }}
+          SENTRY_DSN: ${{ vars.SENTRY_DSN }}
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          SENTRY_ORG: ${{ secrets.SENTRY_ORG }}
+          SENTRY_PROJECT: ${{ secrets.SENTRY_PROJECT }}
+          SENTRY_API_BASE: ${{ secrets.SENTRY_API_BASE }}
+          SENTRY_SEARCH_POLL_TIMEOUT_MS: 900000
+        run: node scripts/live-observability-proof.mjs --target=edge-sentry
+
+  posthog-launch-event:
+    needs: ingest-proof-admission
+    permissions:
+      contents: read
+    environment: trusted-main-credentials
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Prove PostHog launch event via PostHog Query API
+        env:
+          POSTHOG_PROJECT_API_KEY: ${{ vars.POSTHOG_PROJECT_API_KEY }}
+          POSTHOG_PERSONAL_API_KEY: ${{ secrets.POSTHOG_PERSONAL_API_KEY }}
+          POSTHOG_PROJECT_ID: ${{ secrets.POSTHOG_PROJECT_ID }}
+          POSTHOG_INGEST_HOST: ${{ vars.POSTHOG_INGEST_HOST }}
+          POSTHOG_API_HOST: ${{ vars.POSTHOG_API_HOST }}
+          POSTHOG_POLL_TIMEOUT_MS: 900000
+        run: node scripts/live-observability-proof.mjs --target=posthog

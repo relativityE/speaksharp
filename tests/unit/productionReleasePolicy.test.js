@@ -109,8 +109,7 @@ describe('production workflow admission before production environments and secre
     });
     for (const [name, jobs, gate] of [
         ['deploy-supabase-migrations', ['invalidate-account-closure-authority', 'deploy-edge-functions', 'verify-edge-functions', 'deploy-production-db'], 'validate-edge-configuration'],
-        ['apply-exact-allowlisted-migration', ['apply-one-allowlisted-migration'], 'production-policy'],
-        ['apply-webhook-db-prerequisite', ['apply-exact-webhook-prerequisite'], 'production-policy'],
+        ['apply-exact-allowlisted-migration', ['apply-one-allowlisted-migration', 'apply-exact-webhook-prerequisite'], 'production-policy'],
         ['production-release', ['release-edge', 'release-frontend'], 'production-policy'],
     ]) {
         it(`${name}: default off plus actual gate helper controls production admission`, () => {
@@ -164,9 +163,9 @@ describe('production workflow admission before production environments and secre
         expect(render(step.env.VERCEL_ORG_ID, { ...vars, VERCEL_TEAM_ID: '' })).toBe('configured-org');
         expect(render(step.env.VERCEL_ACCESS_TOKEN, vars)).toBe('synthetic-token');
     });
-    it.each(['apply-exact-allowlisted-migration', 'apply-webhook-db-prerequisite'])('%s: policy reads precede the final main read, immediately followed by apply', (name) => {
-        const wf = workflow(name);
-        const job = Object.values(wf.jobs).find((value) => value.environment === 'production-db');
+    it.each(['apply-one-allowlisted-migration', 'apply-exact-webhook-prerequisite'])('%s: policy reads precede the final main read, immediately followed by apply', (name) => {
+        const job = workflow('apply-exact-allowlisted-migration').jobs[name];
+        expect(job.environment).toBe('production-db');
         const index = job.steps.findIndex((step) => /^Revalidate main/i.test(step.name ?? ''));
         expect(index).toBeGreaterThan(-1);
         const guard = job.steps[index];

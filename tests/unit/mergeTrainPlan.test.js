@@ -274,12 +274,17 @@ describe('merge-train pilot: read-only by construction', () => {
   });
 
   it('the workflow is dispatch-only with read scopes only and no secrets', () => {
-    const workflow = read('.github/workflows/merge-train-dry-run.yml');
+    const workflow = read('.github/workflows/diagnostics.yml');
+    const archive = read('product_release/archive/workflows/merge-train-dry-run.yml');
+    const [, job] = workflow.split(/^ {2}merge-train-plan:\s*$/m);
+    const original = archive.split(/^ {2}plan:\s*$/m)[1].trim();
     expect(workflow).toMatch(/^on:\n {2}workflow_dispatch:/m);
     expect(workflow).not.toMatch(/^\s+(push|pull_request|pull_request_target|schedule|workflow_run|issue_comment):/m);
-    expect(workflow).not.toMatch(/:\s*write\b/);
-    expect(workflow).not.toMatch(/secrets\./);
-    expect(workflow).toMatch(/permissions:\n {2}contents: read\n {2}pull-requests: read\n {2}checks: read\n\n/);
-    expect(workflow).toMatch(/persist-credentials: false/);
+    expect(job).toMatch(/needs: verify-selection/);
+    expect(job).toMatch(/inputs.check == 'merge-train-plan' && github.ref == 'refs\/heads\/main'/);
+    expect(job).not.toMatch(/:\s*write\b|secrets\./);
+    expect(job).toMatch(/permissions:\n {6}contents: read\n {6}pull-requests: read\n {6}checks: read/);
+    expect(job.trim().endsWith(original)).toBe(true);
+    expect(job).toMatch(/persist-credentials: false/);
   });
 });

@@ -90,7 +90,7 @@
     "reset:cache": "./scripts/test-audit.sh clean",
     "reset:clean": "./scripts/test-audit.sh clean --nuclear",
     "ci:dispatch:deploy": "echo '\ud83d\ude80 Dispatching deploy smoke...' && gh workflow run canary.yml && echo '\u2705 Dispatched. Monitor: gh run list --limit 1'",
-    "ci:dispatch:stress-endurance": "echo '\ud83d\ude80 Dispatching stress/endurance checks...' && gh workflow run stress-endurance.yml && echo '\u2705 Dispatched. Monitor: gh run list --workflow stress-endurance.yml --limit 1'",
+    "ci:dispatch:stress-endurance": "node scripts/trigger-soak.mjs",
     "ci:dispatch:soak": "pnpm ci:dispatch:stress-endurance",
     "ci:dispatch:soak:wait": "node scripts/trigger-soak.mjs --wait",
     "pw:install": "playwright install chromium --with-deps",

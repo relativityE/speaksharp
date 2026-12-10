@@ -1,0 +1,188 @@
+name: STT Evidence (Private v2, no Cloud)
+
+# Keep independent Private corpus and production worker checks/artifacts; neither has provider credentials.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'tests/evidence/**'
+      - 'scripts/stt-corpus-lane.ts'
+      - 'scripts/validate-stt-evidence.mjs'
+      - 'frontend/public/models/whisper-base.en/**'
+      - 'frontend/public/models/manifest.json'
+      - 'frontend/src/benchmark/private-browser-dropin.ts'
+      - 'frontend/private-dropin.html'
+      - 'frontend/src/services/transcription/engines/**'
+      - 'frontend/src/services/transcription/utils/**'
+      - 'frontend/src/services/transcription/sttConstants.ts'
+      - 'frontend/src/services/transcription/modes/types.ts'
+      - 'frontend/src/contracts/STTEngine.ts'
+      - 'frontend/src/contracts/IPrivateSTTEngine.ts'
+      - 'frontend/src/services/transcription/TranscriptionService.ts'
+      - 'frontend/src/services/SpeechRuntimeController.ts'
+      - 'frontend/src/hooks/useSessionLifecycle.ts'
+      - 'frontend/src/hooks/useSpeechRecognition/**'
+      - 'frontend/src/config/TestFlags.ts'
+      - 'frontend/vite.config.mjs'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - 'scripts/private-v2-worker-evidence.mts'
+      - 'tsconfig.evidence.json'
+      - '.github/workflows/stt-evidence.yml'
+      - 'scripts/stt-evidence-workflow-scope.mjs'
+  push:
+    paths:
+      - '.github/actions/generate-normalizer-goldens/action.yml'
+      - 'scripts/generate-normalizer-goldens.py'
+      - 'tests/evidence/normalization/vectors.input.json'
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: Evidence lane to run
+        type: choice
+        options: [both, corpus, worker, normalize]
+        default: both
+      whisper_ref:
+        description: Optional full upstream SHA for normalize only
+        required: false
+        default: "5f86d1d86363843179951550570367b37c5d6f78"
+
+permissions:
+  contents: read
+
+env:
+  EVIDENCE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+
+jobs:
+  scope:
+    if: ${{ (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.suite != 'normalize')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      corpus: ${{ steps.lanes.outputs.corpus }}
+      worker: ${{ steps.lanes.outputs.worker }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ env.EVIDENCE_SHA }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - name: Select evidence lanes
+        id: lanes
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ env.EVIDENCE_SHA }}
+          SUITE: ${{ inputs.suite }}
+        run: node scripts/stt-evidence-workflow-scope.mjs
+
+  corpus-lane:
+    needs: scope
+    if: ${{ (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.suite != 'normalize')) && (!cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.corpus != 'false')) }}
+    name: corpus-lane
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.EVIDENCE_SHA }}
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: 'pnpm'
+      - run: pnpm install --frozen-lockfile
+      - name: Run Private-v2 corpus lane + validate emitted artifact (fails closed)
+        env:
+          # Guaranteed-writable cache so the model files land on disk for the provenance hash check.
+          HF_CACHE_DIR: ${{ runner.temp }}/hf-cache
+        run: |
+          node_modules/.bin/tsx scripts/stt-corpus-lane.ts \
+            --manifest tests/evidence/fixtures/corpus/manifest.json \
+            --out stt-evidence-artifacts/corpus.json \
+            --runs 3 \
+            --release-sha "${{ env.EVIDENCE_SHA }}"
+      - name: Upload corpus evidence artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stt-corpus-evidence
+          path: stt-evidence-artifacts/corpus.json
+          if-no-files-found: warn
+          retention-days: 1
+
+  private-v2-production-worker:
+    needs: scope
+    if: ${{ (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.suite != 'normalize')) && (!cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.worker != 'false')) }}
+    name: private-v2-production-worker-one-thread-request-config
+    # `pnpm pw:install` below installs Playwright 1.57's Chromium, which has no ubuntu-26.04 build, and
+    # ubuntu-latest now resolves to 26.04 (#1848's run 43470896171). Pinned until the Playwright upgrade (#1840).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      # This isolated drop-in never initializes auth and blocks all non-local
+      # requests. Explicit mock build values satisfy the frontend build contract
+      # without injecting or contacting a Supabase project.
+      VITE_SUPABASE_URL: https://mock.supabase.co
+      VITE_SUPABASE_ANON_KEY: mock_anon_key
+      VITE_AUTH_MODE: mock
+      VITE_USE_MOCK_AUTH: 'true'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.EVIDENCE_SHA }}
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Install Playwright Chromium
+        run: pnpm pw:install
+      - name: Build exact-head production bundle without cross-origin isolation
+        run: |
+          BUILD_ID="${{ env.EVIDENCE_SHA }}" STT_CROSS_ORIGIN_ISOLATED=0 pnpm build:test
+      - name: Start non-isolated production preview
+        run: |
+          STT_CROSS_ORIGIN_ISOLATED=0 pnpm exec vite preview --config frontend/vite.config.mjs --host 127.0.0.1 --port 4173 > "$RUNNER_TEMP/stt-runtime-vite.log" 2>&1 &
+          pnpm exec wait-on --timeout 120000 http-get://127.0.0.1:4173/private-dropin.html
+      - name: Prove every pinned natural-language fixture across the production worker boundary
+        run: |
+          pnpm evidence:stt:private-worker -- \
+            --base-url http://127.0.0.1:4173 \
+            --release-sha "${{ env.EVIDENCE_SHA }}" \
+            --out stt-evidence-artifacts/private-v2-worker.json
+      - name: Upload validated unverified diagnostic evidence
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stt-private-v2-worker-evidence-${{ env.EVIDENCE_SHA }}
+          path: stt-evidence-artifacts/private-v2-worker.json
+          if-no-files-found: error
+          retention-days: 1
+      # A red run must be diagnosable from the run itself. This uploads the sanitized per-fixture
+      # record the proof preserves on failure -- fixture id, WER counts, hashes, PCM tuples and the
+      # mismatch category, never transcript or reference text. It runs ONLY on failure, so it can
+      # never stand in for the success artifact above, and it does not mask the job's red status.
+      - name: Upload preserved per-fixture diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stt-private-v2-worker-failure-diagnostics-${{ env.EVIDENCE_SHA }}
+          path: stt-evidence-artifacts/private-v2-worker.json
+          if-no-files-found: warn
+          retention-days: 1
+
+  generate:
+    if: ${{ (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.suite == 'normalize')) }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout this repository
+        uses: actions/checkout@v4
+      - name: Generate pinned normalizer goldens
+        uses: ./.github/actions/generate-normalizer-goldens
+        with:
+          whisper_ref: ${{ inputs.whisper_ref }}

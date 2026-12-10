@@ -481,7 +481,7 @@ describe('exact migration gate', () => {
         const migration = readFileSync(resolve(root, 'backend/supabase/migrations', TARGET_FILE));
         expect(createHash('sha256').update(migration).digest('hex')).toBe(TARGET_SHA256);
 
-        const workflow = readFileSync(resolve(root, '.github/workflows/apply-webhook-db-prerequisite.yml'), 'utf8');
+        const workflow = readFileSync(resolve(root, 'product_release/archive/workflows/apply-webhook-db-prerequisite.yml'), 'utf8');
         expect(workflow).toContain(TARGET_SHA256);
         expect(workflow).toMatch(/permissions:\s*\n\s+actions: read\s*\n\s+contents: read/);
         expect(workflow).toContain('environment: production-db');
@@ -526,7 +526,8 @@ describe('exact migration gate', () => {
         expect(workflow).toContain('node ../../scripts/exact-migration-gate.mjs lint-delta');
         expect(workflow).toContain('node scripts/exact-migration-gate.mjs final');
         expect(workflow).toContain("if [ '${{ steps.contract.outputs.requires_include_all }}' = 'true' ]; then");
-        expect(workflow.match(/push_args\+=\(--include-all\)/g)).toHaveLength(2);
+        const exactJob = workflow.split('  apply-one-allowlisted-migration:\n')[1].split('\n  apply-exact-webhook-prerequisite:\n')[0];
+        expect(exactJob.match(/push_args\+=\(--include-all\)/g)).toHaveLength(2);
         expect(workflow).not.toMatch(/^\s+supabase migration repair/m);
     });
 

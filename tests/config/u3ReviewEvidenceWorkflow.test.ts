@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
-const workflow = readFileSync('.github/workflows/1047-u3-cross-page.yml', 'utf8');
+const ci = readFileSync('.github/workflows/ci.yml', 'utf8');
+const workflow = ci.slice(ci.indexOf('  u3-deps-prep:'), ci.indexOf('  # ---- Thin aggregate status'));
 
 describe('#1047 U3 review-evidence authority', () => {
   it('fails before evidence unless checked-out HEAD is the exact supplied 40-character SHA', () => {

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {createRequire} from 'node:module';
+import {WORKFLOW_CONSOLIDATION_INPUTS,inspectWorkflowConsolidationInput,workflowConsolidationInputs} from './workflowConsolidationSourceEvidence.mjs';
 
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
 export const SOURCE_CONSUMER='tests/unit/sourceContractEvidence.test.js';
@@ -141,6 +142,7 @@ export const SOURCE_CONTRACTS=Object.freeze([
   'tests/live/helpers/rwtAdverseJourney.ts',
   'tests/live/auth.live.spec.ts',
   'tests/e2e/helpers/feedbackDiagnosticsJourney.ts',
+  ...WORKFLOW_CONSOLIDATION_INPUTS,
 ]);
 const MODEL_ADAPTER='./scripts/model-evaluator/adapters/candidate-browser.ts';
 const arm=(candidateId,engine,modelId,assetDigest,runtime,backend)=>Object.freeze({kind:'json',pins:[
@@ -329,7 +331,9 @@ export function sourceContractApplicability(root,file) {
   try {read(root,SOURCE_CONSUMER);} catch {return {supported:false,reason:'source contract consumer unavailable or aliased'};}
   try {
     const source=read(root,file);
-    if(file===BILLING_TARGET || file===BILLING_README) {
+    if(WORKFLOW_CONSOLIDATION_INPUTS.includes(file)) {
+      inspectWorkflowConsolidationInput(root,file,source,target=>read(root,target));
+    } else if(file===BILLING_TARGET || file===BILLING_README) {
       inspectBillingInput(root,file,source);
     } else if(GUIDE_CLAIMS[file]) {
       inspectTestingGuide(root,file,source);
@@ -675,6 +679,7 @@ function savedMatchers(ts,parsed) {
 
 export function inspectSourceContract(root,file,source=read(root,file)) {
   if(!registeredSourceContract(file)) throw new Error('Unregistered source contract');
+  if(WORKFLOW_CONSOLIDATION_INPUTS.includes(file)) return inspectWorkflowConsolidationInput(root,file,source,target=>read(root,target));
   if(file===FIXTURE_GENERATOR) return inspectFixtureGenerator(root,source);
   if(file===BILLING_TARGET || file===BILLING_README) return inspectBillingInput(root,file,source);
   if(GUIDE_CLAIMS[file]) return inspectTestingGuide(root,file,source);
@@ -814,6 +819,7 @@ export function sourceContractBinding(root,files) {
   if(files.includes(BILLING_README)) dependencies.push(NIGHTLY_JOURNEY_PLAN);
   for(const file of files) {
     if(GUIDE_AUTHORITIES[file]) dependencies.push(...Object.keys(GUIDE_AUTHORITIES[file]));
+    dependencies.push(...workflowConsolidationInputs(file));
     if(DATA_CONTRACTS[file]?.corpus) dependencies.push(...corpusAudio(root,file));
   }
   return [...new Set(dependencies)].map(file=>({file,sha256:hash(read(root,file))}));
