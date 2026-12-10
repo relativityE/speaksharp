@@ -5,6 +5,7 @@ Follow applicable nested instructions and the Product Owner’s current directio
 
 ## Run Rules -- Release and Iterate
 
+- **We test first, ask questions later.** Run the smallest safe test now. Escalate only real permission, spend, or production blockers.
 - **Default to action.** When in doubt, take the highest-value reversible step. Investigate only enough to choose a path, then build and test it.
 - **Ship the full agreed outcome.** Batch related changes when they can be reviewed, tested, and rolled back together. Split only for a real dependency or risk. A split does not reduce the scope.
 - **Finish first. Never idle.** Stay on the highest-priority outcome. If it can’t move, advance the next approved task that can, then return as soon as the blocker clears. Don’t invent side work.
