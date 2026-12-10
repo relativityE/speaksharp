@@ -6,8 +6,8 @@ import { createHash } from 'node:crypto';
 import { downloadRecord, provenanceProblems } from './save-release-record.mjs';
 import { validateReleaseRecordFile } from './lib/releaseRecordFile.mjs';
 import { collectCarryForward, carryForwardBound } from './review-carry-forward.mjs';
-import { downloadPriorCiOrigin } from './lib/ciBaseOnlyEvidence.mjs';
-import { proveNamedDocumentationMergeScope, readNamedDocumentationCiCheckout } from './lib/namedDocumentationMergeScope.mjs';
+import { downloadPriorCiOrigin, downloadPriorCiReviewQualification } from './lib/ciBaseOnlyEvidence.mjs';
+import { proveNamedDocumentationMergeScope, proveNamedDocumentationMergedPush, readNamedDocumentationCiCheckout } from './lib/namedDocumentationMergeScope.mjs';
 
 
 const CODEX_LOGINS = new Set(['chatgpt-codex-connector', 'chatgpt-codex-connector[bot]']);
@@ -129,6 +129,9 @@ function automaticReviewsBindHead({ body, pullRequest, head, historical = false 
   // #1438 Codex P1 `3993066903` (PM RETURN `5640173238`) — AT OR AFTER. GitHub's activity and Ready times share a
   // one-second granularity, so a move in the Ready second cannot be shown to precede Ready: it holds like a later one.
   const reviewCompletedAt = Math.max(code.completedAt, security.completedAt);
+  if (pullRequest?.number === 2141 && pullRequest?.state === 'MERGED'
+      && pullRequest?.baseRepository?.nameWithOwner === 'relativityE/speaksharp'
+      && !(reviewCompletedAt <= Date.parse(pullRequest.documentationEvidence?.mergedAt))) return false;
   if (moves.some((move) => !Number.isFinite(move.at)
     || (move.at >= readyAt && (!historical || move.at <= reviewCompletedAt)))) return false;
   const beforeReady = moves.filter((move) => move.at < readyAt);
@@ -251,7 +254,8 @@ function buildExactReviewReceipt({ pullRequest, expectedHeadSha, historical = fa
   // Only consulted when no review object exists at this head: a review that reported findings must never be
   // masked by summary metadata, which establishes completion and nothing else.
   const needsBothAutomaticReviews = pullRequest?.number === 2141
-    && pullRequest?.baseRepository?.nameWithOwner === 'relativityE/speaksharp' && pullRequest?.state === 'OPEN';
+    && pullRequest?.baseRepository?.nameWithOwner === 'relativityE/speaksharp'
+    && (pullRequest?.state === 'OPEN' || pullRequest?.state === 'MERGED');
   const completion = !latest || needsBothAutomaticReviews ? findTrustedCompletionMetadata({ pullRequest, head, historical }) : null;
   if (needsBothAutomaticReviews && !completion) reasons.push('named_documentation_automatic_reviews_unverified');
   const threadFindings = [];
@@ -745,7 +749,7 @@ export async function verifyCandidateRecordPostimages({ repository, number, pull
   return { repository, number, headSha: head, baseSha: base, paths };
 }
 
-export async function readPullRequest({ repository, number, token, pageCap = ISSUE_COMMENT_PAGE_CAP, filesPageCap = CHANGED_FILE_PAGE_CAP, currentRun }) {
+export async function readPullRequest({ repository, number, token, pageCap = ISSUE_COMMENT_PAGE_CAP, filesPageCap = CHANGED_FILE_PAGE_CAP, currentRun, currentPush }) {
   const [owner, name] = repository.split('/');
   const query = PULL_REQUEST_REVIEW_QUERY;
   const requestPage = (commentsBefore = null) => githubRequest('/graphql', token, {
@@ -802,6 +806,7 @@ export async function readPullRequest({ repository, number, token, pageCap = ISS
   pullRequest.files = await collectRenamedPaths(pullRequest.files, pullRequest.baseRefOid, pullRequest.headRefOid,
     (base, head) => githubRequest(`/repos/${repository}/compare/${base}...${head}`, token, { signal: AbortSignal.timeout(10_000) }));
   const namedOpen = repository === 'relativityE/speaksharp' && number === 2141 && pullRequest.state === 'OPEN';
+  const namedMerged = repository === 'relativityE/speaksharp' && number === 2141 && pullRequest.state === 'MERGED';
   pullRequest.candidateRecordEvidence = null;
   if (candidateRecordPaths(reviewScopePaths(pullRequest.files)).length) {
     try {
@@ -815,7 +820,7 @@ export async function readPullRequest({ repository, number, token, pageCap = ISS
   // #1438 PM RETURN `5639978861` — the branch moves the Ready-trigger binding is checked against.
   pullRequest.headRefHistory = await readHeadRefHistory({ pullRequest, token });
   pullRequest.reviewCarryForward = null;
-  const original = !namedOpen && missingReviewOnly(buildExactReviewReceipt({
+  const original = !namedOpen && !namedMerged && missingReviewOnly(buildExactReviewReceipt({
     pullRequest, expectedHeadSha: pullRequest.headRefOid,
   })) ? historicalReview(pullRequest) : null;
   if (original) {
@@ -844,6 +849,25 @@ export async function readPullRequest({ repository, number, token, pageCap = ISS
           pullRequest.baseRefOid = scope.baseSha;
           pullRequest.files = { nodes: scope.entries.map(({ path, changeType }) => ({ path, changeType })),
             pageInfo: { hasNextPage: false, endCursor: null } };
+        }
+      } else if (namedMerged) {
+        const admission = documentationEvidenceAdmission(repository, number);
+        if (currentPush && hasLiveReviewSurfaces(pullRequest)
+            && pullRequest.number === number && pullRequest.mergeCommit?.oid === currentPush.sha
+            && pullRequest.baseRefName === 'main' && pullRequest.baseRepository?.nameWithOwner === repository
+            && pullRequest.headRepository?.nameWithOwner === repository) {
+          const scope = await proveNamedDocumentationMergedPush({
+            repository, number, head: pullRequest.headRefOid, files: admission.files, currentPush,
+            read: path => githubRequest(path, token, { signal: AbortSignal.timeout(10_000) }),
+            download: artifact => downloadPriorCiOrigin({ ...artifact, token }),
+            downloadReview: artifact => downloadPriorCiReviewQualification({ ...artifact, token }),
+          });
+          if (scope) {
+            pullRequest.documentationEvidence = scope;
+            pullRequest.baseRefOid = scope.baseSha;
+            pullRequest.files = { nodes: scope.entries.map(({ path, changeType }) => ({ path, changeType })),
+              pageInfo: { hasNextPage: false, endCursor: null } };
+          }
         }
       } else {
         pullRequest.documentationEvidence = await readDocumentationPostimages({ repository, number, pullRequest, token });
@@ -930,8 +954,9 @@ export function hasLiveReviewSurfaces(pullRequest) {
 
 /** The same read-only collector used by CI, also available to the local merge guard. */
 export async function collectLiveReviewReceipt({ repository, number, token, expectedHeadSha, expectedBaseSha,
-  readPull = readPullRequest, currentRun, readEnforcement = readReviewThreadResolutionEnforcement } = {}) {
-  const pullRequest = await readPull({ repository, number, token, ...(currentRun ? { currentRun } : {}) });
+  readPull = readPullRequest, currentRun, currentPush, readEnforcement = readReviewThreadResolutionEnforcement } = {}) {
+  const pullRequest = await readPull({ repository, number, token, ...(currentRun ? { currentRun } : {}),
+    ...(currentPush && expectedBaseSha === undefined ? { currentPush } : {}) });
   // CI's post-merge target is intentionally different. The guard names the
   // exact base and this path must be a still-open PR from that API snapshot.
   if (expectedBaseSha !== undefined && (!hasLiveReviewSurfaces(pullRequest) || pullRequest?.state !== 'OPEN' || pullRequest.number !== number
@@ -969,7 +994,12 @@ async function main() {
       ? { id: Number(process.env.GITHUB_RUN_ID), attempt: Number(process.env.GITHUB_RUN_ATTEMPT),
         merge: process.env.GITHUB_REF === 'refs/pull/2141/merge' ? process.env.GITHUB_SHA : null }
       : undefined;
-    const receipt = await collectLiveReviewReceipt({ repository, number, token, expectedHeadSha: reviewedSha, currentRun });
+    const currentPush = number === 2141 && repository === 'relativityE/speaksharp'
+      && process.env.GITHUB_ACTIONS === 'true' && process.env.GITHUB_EVENT_NAME === 'push'
+      && process.env.GITHUB_REF === 'refs/heads/main' && process.env.GITHUB_SHA === expectedHeadSha
+      ? { id: Number(process.env.GITHUB_RUN_ID), attempt: Number(process.env.GITHUB_RUN_ATTEMPT), sha: process.env.GITHUB_SHA }
+      : undefined;
+    const receipt = await collectLiveReviewReceipt({ repository, number, token, expectedHeadSha: reviewedSha, currentRun, currentPush });
     if (process.env.REVIEW_QUALIFICATION_FILE) {
       writeFileSync(process.env.REVIEW_QUALIFICATION_FILE, `${JSON.stringify(receipt, null, 2)}\n`, { mode: 0o600 });
     }

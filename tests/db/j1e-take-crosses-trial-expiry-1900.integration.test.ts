@@ -19,6 +19,7 @@
 // and ON. Each account signs in from one browser (an auth session) and opens that browser's app instance before it writes,
 // as the release client does; under ON every product write must come from that admitted instance. The other browser is a
 // second sign-in of the same account: under ON it is refused admission and every write, and the take still saves once.
+import { isProductReplayMigration } from '../helpers/productReplayMigrations.mjs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PGlite } from '@electric-sql/pglite';
 import { readFileSync, readdirSync } from 'node:fs';
@@ -59,7 +60,7 @@ describe.each(MODES)('J1.e: a take that crosses the trial expiry (#1900), $mode'
         db = new PGlite();
         await db.exec(BOOTSTRAP);
         await db.exec(SIGN_IN);
-        for (const file of readdirSync(DIR).filter((f) => /^\d{8,14}_.+\.sql$/.test(f)).sort()) {
+        for (const file of readdirSync(DIR).filter(isProductReplayMigration).sort()) {
             await db.exec(readFileSync(resolve(DIR, file), 'utf8'));
         }
         await db.exec('GRANT SELECT ON public.user_profiles TO authenticated');

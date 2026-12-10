@@ -9,6 +9,7 @@
 // Each claim has a negative control: a mutant of the D2 triggers with the one rule removed, which must lose it.
 //
 // Content-free: synthetic identifiers and text only.
+import { isProductReplayMigration } from '../helpers/productReplayMigrations.mjs';
 import { describe, it, expect, afterEach, afterAll } from 'vitest';
 import { PGlite } from '@electric-sql/pglite';
 import { readFileSync, readdirSync } from 'node:fs';
@@ -16,7 +17,7 @@ import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 
 const DIR = resolve(process.cwd(), 'backend', 'supabase', 'migrations');
-const SHIPPED = readdirSync(DIR).filter((f) => /^\d{8,14}_.+\.sql$/.test(f)).sort();
+const SHIPPED = readdirSync(DIR).filter(isProductReplayMigration).sort();
 const D2 = '20261119120000_repeat_practised_tip.sql';
 // Later migrations are part of the shipped chain, without replacing the D2 target or its save/retention oracles.
 const AFTER_D2 = [

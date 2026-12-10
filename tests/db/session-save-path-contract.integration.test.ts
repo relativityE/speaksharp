@@ -18,6 +18,7 @@
 // swallowed into a "successful" partial completion.
 //
 // Synthetic PGlite only. No hosted URL, credential, provider or production database is reachable from here.
+import { isProductReplayMigration } from '../helpers/productReplayMigrations.mjs';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { PGlite, type Transaction } from '@electric-sql/pglite';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
@@ -328,7 +329,7 @@ function postgrestPglite(
 }
 
 const MIGRATIONS = 'backend/supabase/migrations';
-const SHIPPED = readdirSync(MIGRATIONS).filter(f => /^\d{8,14}_.+\.sql$/.test(f)).sort();
+const SHIPPED = readdirSync(MIGRATIONS).filter(isProductReplayMigration).sort();
 const migration = (name: string) => readFileSync(join(MIGRATIONS, name), 'utf8');
 const V2_SIGNATURE = 'public.complete_session_v2(uuid,text,integer,text,jsonb,integer,double precision,double precision,jsonb,jsonb,text)';
 

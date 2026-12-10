@@ -99,6 +99,9 @@ export const SQL_CONTRACTS=Object.freeze([
   // runs the same bytes on the same chain for recovery, expiry and the no-duplicate checks under enforcement OFF and ON.
   Object.freeze({consumer:'tests/db/closedTabCheckpointPostflight.integration.test.ts',
     files:Object.freeze(['backend/supabase/migrations/20261208010000_closed_tab_take_checkpoint_j5c.sql'])}),
+  Object.freeze({consumer:'tests/db/canaryReadinessPostflight.integration.test.js',
+    files:Object.freeze(['backend/supabase/migrations/20261209023000_canary_runtime_readiness_v1.sql',
+      'scripts/canary-readiness-db-postflight.sql'])}),
 ]);
 export const sqlContract=file=>SQL_CONTRACTS.find(item=>item.files.includes(file));
 export const NATIVE_HELPERS=Object.freeze([
@@ -142,6 +145,8 @@ export const NATIVE_HELPERS=Object.freeze([
   {file:'tests/db/save-journal-restart-runner.mjs',consumer:'tests/db/deleted-account-save-journal-cleanup-realpg.test.mjs',
     callables:['createPsqlAdmin','runTeardown','runRecovery','tampered'],
     claim:'actual runner processes (shared teardown and governed recovery entry points) against an owned disposable PostgreSQL; hosted database, GitHub and live runs NOT RUN'},
+  {file:'tests/helpers/productReplayMigrations.mjs',consumer:'tests/helpers/productReplayMigrations.test.mjs',
+    callables:['isProductReplayMigration'],claim:'exact product replay filter exercised; native database NOT RUN'},
 ]);
 const fail=message=>{throw new Error(message);};
 function regular(root,file) {
@@ -757,7 +762,12 @@ export function nativeDenoPolicy(file) {
     write:'denied',run:'denied',prompt:'denied',warmupEnvironment:'denied',
     ...(billing?{profile:BILLING_DENO_PROFILE.id,config:BILLING_DENO_PROFILE.config,lock:BILLING_DENO_PROFILE.lock}:{})};
 }
-const ALL_COACHING_PROFILES=()=>[...coachingProfiles,...coachingEfficacyProfiles,...coachingBackoffProfiles,...coachingNeverBlocksProfiles,...coachingTimeoutFallbackProfiles,...coachingFocusOmissionGuardProfiles,...coachingOneRequestProofProfiles,...coachingRecheckProfiles,...coachingAdapterProfiles,...coachingEvidenceProfiles,...coachingClaudeProfiles,...coachingTurnkeyProfiles,...coachingFallbackProfiles,...coachingPretimerProfiles,...coachingAnswerPartsProfiles,...coachingPretimerAnswerPartsProfiles,...coachingAppInstanceProfiles];
+// #2137 removes only two retired STT package scripts. Admit the new exact manifest with the same
+// reviewed coaching source, approved selections, lockfile and synthetic-only permissions.
+const coachingRetiredSttScriptsProfiles = coachingAppInstanceProfiles.map(item => ({
+  ...item, files: {...item.files, 'package.json': '5d4ab27c9cfb684cd117aa39d879c58df2e9ec11a70136d1c12bcca72430fc76'},
+}));
+const ALL_COACHING_PROFILES=()=>[...coachingProfiles,...coachingEfficacyProfiles,...coachingBackoffProfiles,...coachingNeverBlocksProfiles,...coachingTimeoutFallbackProfiles,...coachingFocusOmissionGuardProfiles,...coachingOneRequestProofProfiles,...coachingRecheckProfiles,...coachingAdapterProfiles,...coachingEvidenceProfiles,...coachingClaudeProfiles,...coachingTurnkeyProfiles,...coachingFallbackProfiles,...coachingPretimerProfiles,...coachingAnswerPartsProfiles,...coachingPretimerAnswerPartsProfiles,...coachingAppInstanceProfiles,...coachingRetiredSttScriptsProfiles];
 /**
  * The trusted qualification registry for the coaching selection line: the pair these exact selection-file bytes were
  * approved for at qualification, or null. Release-evidence checkers bind their expected model to this (turn-key).

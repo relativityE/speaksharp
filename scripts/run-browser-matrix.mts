@@ -27,7 +27,7 @@ import manifest from '../tests/fixtures/corpus-manifest.json' with { type: 'json
 import goldens from '../tests/evidence/normalization/goldens.json' with { type: 'json' };
 import { startHarnessServer } from '../tests/evidence/certification/browser/server';
 import { createBrowserArm, isSoftwareAdapter } from '../tests/evidence/certification/browser/browserArm';
-import { ARM_MATRIX } from '../tests/evidence/certification/arms/registry';
+import { ARM_MATRIX, isRetiredArm } from '../tests/evidence/certification/arms/registry';
 import { resolveRetention } from '../tests/evidence/certification/retention';
 import { expectationFor } from '../tests/evidence/certification/arms/build';
 import { certifyArmWithHonorProbe } from '../tests/evidence/certification/certify';
@@ -76,6 +76,10 @@ const args = process.argv.slice(2);
 const arg = (name: string, fallback: string) =>
     args.find((a) => a.startsWith(`--${name}=`))?.split('=').slice(1).join('=') ?? fallback;
 const onlyIds = arg('only', '') ? new Set(arg('only', '').split(',')) : null;
+if (onlyIds && ARM_MATRIX.some((arm) => onlyIds.has(arm.id) && isRetiredArm(arm))) {
+    console.error('Explicit v4 arm is retired and cannot execute');
+    process.exit(2);
+}
 /**
  * RETENTION IS MANDATORY. A measuring run that retains nothing is not evidence — it is a console
  * session that disappears when the terminal closes. The 459-word preflight was run and its result
@@ -182,6 +186,10 @@ const results: Record<string, unknown>[] = [];
 
 for (const spec of ARM_MATRIX) {
     if (onlyIds && !onlyIds.has(spec.id)) continue;
+    if (isRetiredArm(spec)) {
+        results.push({ id: spec.id, lane: 'browser', set: setName, evidenceClass, skipped: 'retired', reason: 'Private v4 retired' });
+        continue;
+    }
     if (spec.admission.status !== 'admitted') {
         results.push({ id: spec.id, lane: 'browser', set: setName, evidenceClass, skipped: spec.admission.status, reason: spec.admission.reason });
         console.log(`\n  ${spec.id}  — ${spec.admission.status} (${spec.admission.reason})`);

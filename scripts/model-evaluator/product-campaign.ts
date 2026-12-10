@@ -54,6 +54,7 @@ export function readProductCampaign(root: string, file = DEFAULT_CAMPAIGN) {
     const catalog = readCandidateCatalog(root);
     const candidates = campaign.candidates.map(id => {
         const c = Object.hasOwn(catalog,id) ? catalog[id] : null;
+        if (c?.engine === 'transformers-js-v4') throw Error('campaign_candidate_retired');
         if (!c || !c.execution.implemented || !c.browser.ok || !['wasm','webgpu'].includes(effectiveBackend(c)??'')) throw Error('campaign_candidate_unsupported');
         return c;
     });
