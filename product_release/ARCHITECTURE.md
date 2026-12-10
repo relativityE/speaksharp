@@ -69,14 +69,13 @@ Each capability has exactly one owning component, so behavior cannot silently di
 
 ## 4. Trust & data-flow boundaries
 
-- The browser holds only the anon key and the signed-in user's JWT; every privileged write flows through an Edge Function using the service-role key, never the client.
+- The browser uses the public client key and the signed-in user's JWT, never a service-role key. Server-authorized writes run through guarded, owner-scoped database RPCs (for example `complete_session_v2`) or through Edge Functions.
 - RLS is the per-user isolation boundary on all user tables; new tables ship RLS-enabled (deny-all where only the service role should write).
 - Vendor secrets (Stripe, service-role) live only in Edge Functions / Supabase / CI and MUST NOT be exposed to frontend code.
 
 **Focus Points meaning matcher (#1995).** An on-device natural-language-inference model (`nli-deberta-v3-xsmall`, self-hosted
 under `frontend/public/models/`, every file pinned in `meaningAssetPins.json`) runs in a Web Worker after Stop. It is on by default
-(PO 2026-11-29, no separate opt-in): opening Focus Points loads it from the verified cache, or downloads it once and caches it; it never calls a server and the transcript never leaves the
-device. The post-Stop verdict uses it only when it is already loaded and finishes within a bounded time; otherwise the keyword
+(PO 2026-11-29, no separate opt-in): opening Focus Points loads it from the verified cache, or downloads it once and caches it. Meaning evaluation runs on the device; it never sends transcript text to an inference server. Optional transcript saving and coaching follow §5. The post-Stop verdict uses it only when it is already loaded and finishes within a bounded time; otherwise the keyword
 verdict is saved. A worker still busy at that deadline is retired and reloaded from the cache only, never re-downloaded.
 Flag: `VITE_FOCUS_MEANING_MATCHER_ENABLED` (on in production; off = keyword only).
 
@@ -96,8 +95,13 @@ Flag: `VITE_FOCUS_MEANING_MATCHER_ENABLED` (on in production; off = keyword only
 - **One app instance per signed-in owner (#2055).** In one browser, `SingleBrowserInstance` holds a Web Locks
   (`navigator.locks`) lock for the owner (`services/browserInstance.ts`); a second tab is refused and asked to close the
   other one. Across devices, `AccountAppInstance` (`services/appInstance.ts`) asks the server to admit one instance per
-  account. That server-side enforcement is activated separately (rollout plan: `work_items/STRICT_APP_INSTANCE_ROLLOUT.md`),
-  and its live state belongs in `RELEASE_STATUS.md`.
+  account. Runtime enforcement is a separate production decision; see [release status](RELEASE_STATUS.md) for
+  its live state. The admission migration fails closed if the rollout row is missing; a missing RPC is not proof
+  of OFF. The DB-owner-only setter serializes activation against lease acquisition and refuses OFF-to-ON
+  activation while a fresh recording lease exists. Separately approve and verify OFF before rolling back either
+  client; retain the schema while a frontend or Edge caller still uses it.
+  The completed #2062/#2055 sequence is [historical rollout evidence](work_items/STRICT_APP_INSTANCE_ROLLOUT.md),
+  not a current rollout instruction or a live J6 verdict.
 - **One active recording per account** is held server-side by `active_recording_lease` (migration `20260607040000`). A
   Start refused by another holder shows the lease refusal rather than starting a second recording.
 - Component unmount **detaches UI listeners only** — it never destroys an active transcription service; the service lives until an explicit termination event.
@@ -198,7 +202,7 @@ boundary:
 | Data | Leaves the device? | Stored server-side? | Third party? |
 |---|---|---|---|
 | Raw audio | No | No | No |
-| Transcript text | **Yes**, on save (`p_final_transcript` → `complete_session_v2`) | **Yes**, bounded to the newest transcript-bearing saved session only | **Yes**, when the saved-session review runs — `get-ai-suggestions` → Google Gemini; a Focus Points take also sends its saved topic and point labels (disclosed on the card, #1538) |
+| Transcript text | Only when transcript saving is opted in (`p_final_transcript` → `complete_session_v2`) | Only the newest transcript-bearing saved session keeps its transcript text | Only with separate AI coaching opt-in, which requires transcript saving. For Focus Points, this request can also send the saved topic and point labels. |
 | Derived metrics | Yes | Yes | Only within a coaching request |
 
 "Private STT audio never leaves the browser" is correct. It does **not** imply the transcript stays local.

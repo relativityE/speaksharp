@@ -136,7 +136,7 @@ Every displayed and persisted delivery metric has **one** definition, shared acr
 | Metric | Unit | Quality mapping (0..1) | Direction | Code constant |
 |---|---|---|---|---|
 | Filler rate | fillers/min | linear to 0 at **10** fillers/min; lower is better | lower = better | `FILLER_RATE_ZERO_QUALITY = 10` |
-| Clarity | 0..100 | the value itself (÷100); higher is better | higher = better | `sessions.clarity_score` (evidence input, never a user score) |
+| Clarity | 0..100 | the value itself (÷100); higher is better | higher = better | `sessions.clarity_score` (evidence input, not a user grade); eligible linked repeats may show a separate `Progress clarity` comparison from stored evaluations |
 | Pace | words/min (WPM) | inside the band **[130, 150]** = 1; linear falloff over **60** WPM outside | banded (faster is not blindly better) | `PACE_IDEAL = [130,150]` (the shared 130–150 authority — `ANALYTICS_THRESHOLDS.TARGET_WPM_MIN/MAX`), `PACE_TOLERANCE = 60` |
 | Pause rhythm | % of session that is silence | inside the band **[5, 20]%** = 1; linear falloff over **20** pp outside | banded | `SILENCE_IDEAL = [5,20]`, `SILENCE_TOLERANCE = 20` |
 
@@ -218,6 +218,8 @@ The persistence model below is implemented through `session_progress_evaluations
 
 This is directional outcome evidence, not causal proof. “Moved after accepting the action” must never be rewritten as “the advice caused improvement.” Customer repeat use, retention lift and willingness to pay remain unproven business evidence.
 
+For a completed, eligible linked repeat, Review can also compare stored `Progress clarity` and long pauses per minute for those two exact takes. Missing measured pause data is unavailable, not zero. These observations do not establish whether a coaching tip was followed.
+
 **Every future persisted `completed` session must receive one versioned Progress evaluation record.** This single model carries both outcomes, so eligibility and exclusion are never tracked in two places:
 
 - **Always recorded — for every evaluation, eligible or not.** These are the facts needed to *prove* an eligibility decision or an exclusion afterwards, so each must be persisted or immutably referenced:
@@ -264,7 +266,7 @@ These are **release guardrails**: a surface that violates one is wrong and must 
 
 ## 10. Explicitly out of scope for v1
 
-Pause rhythm (insufficient measured coverage), message structure and punctuation-derived coaching (engine-dependent), finalization duration (a performance metric, never a speaking-progress input), any absolute score or leaderboard, and any claim the repository cannot support.
+A general pause-rhythm trend (distinct from the linked-repeat long-pause comparison), message structure and punctuation-derived coaching (engine-dependent), finalization duration (a performance metric, never a speaking-progress input), any absolute score or leaderboard, and any claim the repository cannot support.
 
 ---
 
