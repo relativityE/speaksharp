@@ -1,14 +1,15 @@
 "use strict";
 const { ALL_LEGS, JOURNEY_IDS } = require('./journey-plan.cjs');
 const { DISPATCHES } = require('./regression-sequence.cjs');
+const { ordinaryBrowserCommand } = require('./ordinary-browser-command.cjs');
 const { scoreDispatch } = require('./regression-run.cjs');
 
 const ORDINARY = new Map(DISPATCHES.flatMap(d => Object.values(d.suites).flat().map(id => [id, d])));
 const SPECIAL = Object.freeze({
     'J1.e': ['trial-crossing-step.cjs / j1e-disposable.cjs', 'exact approved hosted browser, fresh auth, expiry, cleanup and reserved server probe'],
-    'J1.f': ['account-deletion-local-stack.yml / j1f-j7d-sandbox-receipt.cjs', 'approved TEST dispatch and trusted run/attempt/step and artifact reader; deployed account deletion remains distinct'],
+    'J1.f': ['billing-local-stack-journey.yml: account_deletion / j1f-j7d-sandbox-receipt.cjs', 'approved TEST dispatch and trusted run/attempt/step and artifact reader; deployed account deletion remains distinct'],
     J2: ['billing-local-stack-journey.yml: conversion / billing-sandbox-receipt.cjs', 'approved Stripe TEST dispatch and trusted run/attempt/step and artifact reader'],
-    'J7.d': ['account-deletion-local-stack.yml / j1f-j7d-sandbox-receipt.cjs', 'approved TEST dispatch and trusted run/attempt/step and artifact reader; deployed account deletion remains distinct'],
+    'J7.d': ['billing-local-stack-journey.yml: account_deletion / j1f-j7d-sandbox-receipt.cjs', 'approved TEST dispatch and trusted run/attempt/step and artifact reader; deployed account deletion remains distinct'],
     'J9.a': ['billing-local-stack-journey.yml: paid_account_kept / billing-sandbox-receipt.cjs', 'approved Stripe TEST dispatch and trusted run/attempt/step and artifact reader'],
     'J9.b': ['none', 'post-MVP paid-live exclusion; never pass from TEST evidence'],
 });
@@ -20,12 +21,15 @@ function wiringManifest() {
         const d = ORDINARY.get(id);
         if (!d) {
             const [entrypoint, missing] = SPECIAL[id] ?? ['none', 'unmapped'];
-            return { id, entrypoint, missing, scope: id === 'J9.b' ? 'excluded' : 'special' };
+            return { id, entrypoint, missing, scope: id === 'J9.b' ? 'excluded' : 'special', route: id === 'J9.b' ? 'excluded' : 'missing-hosted-route' };
         }
-        const missing = ['scheduled exact-child dispatch and trusted run/attempt/artifact reader'];
+        const staged = ordinaryBrowserCommand(d.id) !== null;
+        const missing = [staged
+            ? 'staged same-run browser route is disabled; protected admission and hosted telemetry are not installed'
+            : 'scheduled exact-child dispatch and trusted run/attempt/artifact reader'];
         if (d.claudeGrantFor) missing.push(`existing shared ${d.id} invocation needs approved ${d.claudeGrantFor} Claude grant or reviewed no-spend split`);
         if (d.id === 'J1') missing.push('receipts do not yet attribute all shared J1.a/b/c observations per leg');
-        return { id, dispatch: d.id, entrypoint: d.parentRunner ? `${d.parentRunner} / ${d.spec}` : d.spec, missing: missing.join('; '), scope: 'ordinary' };
+        return { id, dispatch: d.id, entrypoint: d.parentRunner ? `${d.parentRunner} / ${d.spec}` : d.spec, missing: missing.join('; '), scope: 'ordinary', route: staged ? 'staged-disabled-browser' : 'missing-hosted-route' };
     }) }));
 }
 

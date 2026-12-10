@@ -146,6 +146,8 @@ async function buildDeployedPreflight({ checkoutSha, discover, isAncestor } = {}
 }
 
 function preflightReport({ expectedSha, checkoutSha, binding }) {
+    const manifest=wiringManifest();
+    const legs=manifest.flatMap(row=>row.subtests);
     return {
         schema: 'speaksharp/nightly-node-preflight/v1', mode: 'read-only-preflight',
         admission: 'HOLD', reason: 'production-admission-not-installed', scheduled: false, dispatched: false,
@@ -160,7 +162,12 @@ function preflightReport({ expectedSha, checkoutSha, binding }) {
             'approved J1.e browser/fresh auth/expiry/cleanup and reserved server-probe runtime',
             'approved Stripe TEST-only child runners and trusted receipts, including the one-account weekly command; no J9.b live payment',
         ],
-        journeys: wiringManifest().map(({journey, subtests}) => ({ journey, subtests: subtests.map(row => ({
+        sourceWiring: {
+            stagedDisabledBrowser: legs.filter(row=>row.route==='staged-disabled-browser').map(row=>row.id),
+            missingHosted: legs.filter(row=>row.route==='missing-hosted-route').map(row=>row.id),
+            excluded: legs.filter(row=>row.route==='excluded').map(row=>row.id),
+        },
+        journeys: manifest.map(({journey, subtests}) => ({ journey, subtests: subtests.map(row => ({
             ...row, required: row.scope !== 'excluded', outcome: 'NOT RUN',
         })) })),
     };

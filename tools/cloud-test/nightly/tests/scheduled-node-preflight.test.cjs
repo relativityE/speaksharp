@@ -52,6 +52,13 @@ test('verified serving identity opens no runtime, with all required and excluded
     assert.deepEqual(rows.map(l=>l.id), ALL_LEGS.map(l=>l.id));
     assert.deepEqual(rows.filter(l=>!l.required).map(l=>l.id),['J9.b']);
     assert.ok(rows.every(l=>l.outcome==='NOT RUN' && l.missing));
+    assert.deepEqual(r.sourceWiring.stagedDisabledBrowser,
+        ['J4.a','J4.b','J5.a','J5.b','J5.c','J6','J7.a','J7.b','J7.c']);
+    assert.deepEqual(r.sourceWiring.missingHosted,
+        ['J1.a','J1.b','J1.c','J1.d','J1.e','J1.f','J2','J3.a','J3.b','J7.d','J8.a','J8.b','J8.c','J9.a']);
+    assert.deepEqual(r.sourceWiring.excluded,['J9.b']);
+    assert.equal(r.sourceWiring.stagedDisabledBrowser.length+r.sourceWiring.missingHosted.length,r.required);
+    assert.match(rows.find(l=>l.id==='J1.f').entrypoint,/billing-local-stack-journey[.]yml: account_deletion/);
 });
 test('invalid binding makes no service read; exact stale binding reports old served SHA without claiming it ran', async () => {
     const calls = [];
