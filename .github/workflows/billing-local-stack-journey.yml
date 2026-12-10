@@ -69,7 +69,7 @@ concurrency:
 
 jobs:
   journey:
-    if: ${{ inputs.lane == 'billing' && (inputs.nightly_sandbox_scope == '' || (github.repository == 'relativityE/speaksharp' && github.workflow_ref == 'relativityE/speaksharp/.github/workflows/nightly-node.yml@refs/heads/main' && github.ref == 'refs/heads/main' && github.ref_protected && github.event_name == 'schedule' && github.run_attempt == '1')) }}
+    if: ${{ inputs.lane == 'billing' && ((github.event_name == 'workflow_dispatch' && github.workflow_ref == 'relativityE/speaksharp/.github/workflows/billing-local-stack-journey.yml@refs/heads/main' && inputs.nightly_sandbox_scope == '') || (inputs.nightly_sandbox_scope != '' && github.repository == 'relativityE/speaksharp' && github.workflow_ref == 'relativityE/speaksharp/.github/workflows/nightly-node.yml@refs/heads/main' && github.ref == 'refs/heads/main' && github.ref_protected && github.event_name == 'schedule' && github.run_attempt == '1')) }}
     name: billing ${{ inputs.journey }} (local stack, test mode)
     # Pinned: ubuntu-latest became Ubuntu 26.04, where Playwright 1.57 cannot install Chromium (run 43989874044,
     # "Playwright does not support chromium on ubuntu26.04-x64"). The other browser workflows already pin 24.04.
@@ -581,7 +581,7 @@ jobs:
           if-no-files-found: warn
 
   deletion:
-    if: ${{ inputs.lane == 'account_deletion' && (inputs.nightly_sandbox_scope == '' || (github.repository == 'relativityE/speaksharp' && github.workflow_ref == 'relativityE/speaksharp/.github/workflows/nightly-node.yml@refs/heads/main' && github.ref == 'refs/heads/main' && github.ref_protected && github.event_name == 'schedule' && github.run_attempt == '1')) }}
+    if: ${{ inputs.lane == 'account_deletion' && ((github.event_name == 'workflow_dispatch' && github.workflow_ref == 'relativityE/speaksharp/.github/workflows/billing-local-stack-journey.yml@refs/heads/main' && inputs.nightly_sandbox_scope == '') || (inputs.nightly_sandbox_scope != '' && github.repository == 'relativityE/speaksharp' && github.workflow_ref == 'relativityE/speaksharp/.github/workflows/nightly-node.yml@refs/heads/main' && github.ref == 'refs/heads/main' && github.ref_protected && github.event_name == 'schedule' && github.run_attempt == '1')) }}
     name: account deletion J1.f + J7.d (local stack, test mode)
     runs-on: ubuntu-24.04
     # Protected environment: main only, and a required reviewer approves each run before any secret is exposed.
@@ -902,7 +902,7 @@ jobs:
           retention-days: 14
 
   qualify:
-    if: ${{ inputs.lane == 'commercial_lifecycle' && inputs.nightly_sandbox_scope == '' }}
+    if: ${{ inputs.lane == 'commercial_lifecycle' && (github.event_name == 'workflow_dispatch' && github.workflow_ref == 'relativityE/speaksharp/.github/workflows/billing-local-stack-journey.yml@refs/heads/main' && inputs.nightly_sandbox_scope == '') }}
     name: commercial lifecycle (test mode)
     runs-on: ubuntu-latest
     timeout-minutes: 30

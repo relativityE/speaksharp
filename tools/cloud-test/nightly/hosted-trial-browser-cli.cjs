@@ -43,7 +43,7 @@ async function trialBrowserCli({env=process.env,cwd=process.cwd(),preflight=fals
             RWT_RUN_SCOPE:'diagnostic',RWT_PRACTICE_CONSENT:'save_on',VITE_USE_LIVE_DB:'true',VITE_SKIP_MSW:'true'};
         const ran=await (inject.run??runQuiet)('pnpm',['exec','playwright','test',SPEC,'--grep',SELECTOR,
             '--config=playwright.nightly-deployed.config.ts','--project=deployed-live-chromium','--retries=0','--forbid-only'],
-            {cwd,env:scoped,timeout:12*60_000});
+            {cwd,env:scoped,timeout:13*60_000});
         if(ran?.drained!==true||![0,1].includes(ran.status))return out('trial-browser-process-not-proven-drained');
         const folder=path.join(results,'rwt');
         if(!(await fs.lstat(results)).isDirectory()||!(await fs.lstat(folder)).isDirectory())return out('trial-receipt-directory-missing');

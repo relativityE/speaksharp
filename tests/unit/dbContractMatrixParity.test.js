@@ -109,7 +109,13 @@ describe('all seventeen disposable database suites in one workflow', () => {
         for (const [id, name] of Object.entries(names)) {
             const path = name + '.yml';
             const original = read('product_release/archive/workflows/' + path);
-            expect(SUITE_PATHS[id]).toEqual(original.on.pull_request.paths.filter((value) => value !== '.github/workflows/' + path));
+            const expected = original.on.pull_request.paths.filter((value) => value !== '.github/workflows/' + path);
+            if (id === 'account_closure') {
+                const recovered = expected.indexOf('tests/live/helpers/rwtInterruptedRunRecovery.ts');
+                expect(recovered).toBeGreaterThan(-1);
+                expected.splice(recovered + 1, 0, 'tools/cloud-test/nightly/nightly-recovery-readback.cjs');
+            }
+            expect(SUITE_PATHS[id]).toEqual(expected);
             if (Object.hasOwn(original.on, 'workflow_dispatch')) dispatch.push(id);
         }
         expect(consolidated.on.workflow_dispatch.inputs.suite.options).toEqual(dispatch);
@@ -119,6 +125,7 @@ describe('all seventeen disposable database suites in one workflow', () => {
     it('matches original path patterns and runs all on a shared edit or unverified diff', () => {
         expect(active(selectSuites(['frontend/src/services/issueReportService.ts']))).toEqual(['feedback_postgrest']);
         expect(active(selectSuites(['tests/http/share-feedback-postgrest.http.ts']))).toEqual(['feedback_postgrest']);
+        expect(active(selectSuites(['tools/cloud-test/nightly/nightly-recovery-readback.cjs']))).toEqual(['account_closure']);
         expect(active(selectSuites(['backend/supabase/migrations/20260819120000_complete_session_v2_atomic_retention_1314.sql'])))
             .toEqual(['contention', 'account_closure', 'partial_apply', 'postgrest', 'retention_current', 'session_acl']);
         expect(active(selectSuites(SHARED_PATHS))).toEqual(ids);

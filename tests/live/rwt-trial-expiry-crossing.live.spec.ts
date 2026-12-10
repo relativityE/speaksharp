@@ -2,13 +2,14 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
-import { expect, test, type Page } from '@playwright/test';
+import type { Page } from '@playwright/test';
+import { expect, test } from './helpers/rwtProductionTest';
 import { createClient } from '@supabase/supabase-js';
 import { prepareRunOwnedAccount, type RunOwner } from './helpers/rwtDisposableAccount';
 import { currentRunBinding } from './helpers/runBinding';
 import { cleanupRunOwnedAccount } from './helpers/runOwnedCleanup';
 import {
-    RwtReceipt, expectedReleaseSha, firstTakeSavedExactlyOnce, loadRwtFixture, requireApprovedSurface, rwtLaunchArgs,
+    AnalyticsTap, RwtReceipt, expectedReleaseSha, firstTakeSavedExactlyOnce, loadRwtFixture, requireApprovedSurface, rwtLaunchArgs,
     signOutThroughProduct, waitForNewPersistedSession,
 } from './helpers/rwtJourney';
 import { captureConsentGate, settleFixedConsentOnPractice, type ChoiceClient } from './helpers/rwtPracticeConsent';
@@ -18,6 +19,9 @@ import {
     waitForPrivateEngineReady,
 } from './helpers/benchmark-utils';
 import { sessionUid } from '../smoke/smokePage';
+import { FINALIZE_CLEANUP_MS, FinalizationSteps, JourneyFinalizer, OwnedCleanup, armWatchdog, finalizeOwnedCleanup } from './helpers/rwtWatchdog';
+import { applyRwtIdentity, rwtIdentityFor } from './helpers/rwtBrowserIdentity';
+import { applyHumanReflex, resolveHumanReflexMs } from './helpers/rwtHumanReflex';
 
 const require = createRequire(import.meta.url);
 // The CJS driver owns ordering and the shared single-account expiry and result oracles.
@@ -31,6 +35,10 @@ const base = 'https://speaksharp-public.vercel.app';
 const consentMode = 'save_on' as const;
 
 test.use({ launchOptions: { args: rwtLaunchArgs(fixture, { webgpu: false }) } });
+const finalizer = new JourneyFinalizer();
+test.afterEach(async () => {
+    await finalizer.drain();
+});
 
 function readAdmission() {
     const b = currentRunBinding();
@@ -71,7 +79,7 @@ async function readWall(page: Page) {
         progressVisible: await visible(page, 'progress-root'),
         pdfVisible: await visible(page, 'download-pdf-button'),
         exportVisible: await visible(page, 'export-button'),
-        recordStartEnabled: await page.getByTestId('recorder-start').isVisible().then(on => on && page.getByTestId('recorder-start').isEnabled()),
+        recordStartEnabled: await page.getByTestId('mic-start').isVisible().then(on => on && page.getByTestId('mic-start').isEnabled()),
     };
 }
 
@@ -88,18 +96,24 @@ test('J1.e: an owned take spans expiry and a fresh login sees the wall', async (
     const admin = createClient(approvedAdminOrigin(process.env.SUPABASE_URL ?? ''), key, { auth: { persistSession: false, autoRefreshToken: false } });
     const owner: RunOwner = { email: '', uid: '' };
     let fresh: Awaited<ReturnType<typeof browser.newContext>> | undefined;
-    let cleaned = false;
-    const cleanup = async () => {
-        if (cleaned) return true;
-        if (!owner.email) return false;
-        await Promise.allSettled([page.close(), fresh?.close()]);
-        try {
-            await cleanupRunOwnedAccount({ admin: admin as never, capturedUid: owner.uid, createdEmail: owner.email,
-                runOwnedPrefix: 'rwt-journey-' });
-            cleaned = true;
-        } catch { cleaned = false; }
-        return cleaned;
-    };
+    const tap = new AnalyticsTap();
+    tap.attach(page);
+    const watch = armWatchdog({ page, tap, profile: {}, label: suite, contexts: () => fresh ? [fresh] : [] });
+    const steps = new FinalizationSteps();
+    let endingBrowser: Promise<unknown> | undefined;
+    const closeBrowser = () => endingBrowser ??= steps.step('close owned browser contexts', () => Promise.all([page.close(), fresh?.close()]), 15_000);
+    const cleanup = new OwnedCleanup(async () => {
+        await cleanupRunOwnedAccount({ admin: admin as never, capturedUid: owner.uid, createdEmail: owner.email,
+            runOwnedPrefix: 'rwt-journey-' });
+    });
+    const finish = finalizer.once(async () => {
+        await steps.step('telemetry settle', () => tap.settleEveryPage((ms) => new Promise((resolve) => setTimeout(resolve, ms))));
+        await steps.step('watchdog', () => watch.record(receipt));
+        await closeBrowser();
+        if (owner.email) await finalizeOwnedCleanup(steps, receipt, cleanup);
+        steps.report(receipt);
+        receipt.write(testInfo, { journeys: [], reportedJourneyIds: [], missingBindings: [] }, []);
+    });
     try {
         if (!await prepareRunOwnedAccount(page, receipt, owner, 'trial-crossing', admin, key)) return;
         const result = await exerciseTrialCrossing({ authorized: true, expectedSha: admission.servedSha,
@@ -158,6 +172,9 @@ test('J1.e: an owned take spans expiry and a fresh login sees the wall', async (
                 await expect.poll(() => sessionUid(page), { timeout: 30_000 }).toBeNull();
                 fresh = await browser.newContext({ baseURL: base });
                 const freshPage = await fresh.newPage();
+                await applyRwtIdentity(fresh, freshPage, await rwtIdentityFor(browser));
+                applyHumanReflex(freshPage, resolveHumanReflexMs());
+                tap.attach(freshPage);
                 if (!owner.signInOn) throw Error('owner sign-in unavailable');
                 await freshPage.goto('/auth/signin');
                 await requireApprovedSurface(freshPage, receipt);
@@ -166,7 +183,10 @@ test('J1.e: an owned take spans expiry and a fresh login sees the wall', async (
                 await freshPage.goto('/practice');
                 return { tick: Date.now(), oldSessionSignedOut: true, authenticatedFresh, wall: await readWall(freshPage) };
             },
-            cleanupOnlyOwnedAccount: cleanup,
+            cleanupOnlyOwnedAccount: async () => {
+                await closeBrowser();
+                return !!owner.email && (await cleanup.settle(FINALIZE_CLEANUP_MS)) === 'deleted';
+            },
         });
         receipt.row('J1.e: same take saved after expiry', result.crossing.outcome, result.crossing.reason);
         receipt.row('J1.e: payment wall after fresh sign-in', result.nextSignIn.outcome, result.nextSignIn.reason);
@@ -174,10 +194,6 @@ test('J1.e: an owned take spans expiry and a fresh login sees the wall', async (
     } catch {
         receipt.row('J1.e: observed browser steps', 'HOLD', 'the required browser and owned-account observations did not complete');
     } finally {
-        if (owner.email) {
-            const verified = await cleanup();
-            receipt.row('run-owned cleanup', verified ? 'PASS' : 'FAIL', verified ? 'owned account removed and residue checked' : 'owned account cleanup unproven');
-        }
-        receipt.write(testInfo, { journeys: [], reportedJourneyIds: [], missingBindings: [] }, []);
+        await finish();
     }
 });

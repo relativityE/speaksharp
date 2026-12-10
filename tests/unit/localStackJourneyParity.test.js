@@ -4,6 +4,40 @@ import { describe, expect, it } from 'vitest';
 
 const read = (path) => parse(readFileSync(path, 'utf8'));
 const active = read('.github/workflows/billing-local-stack-journey.yml');
+const directManual = "(github.event_name == 'workflow_dispatch' && github.workflow_ref == 'relativityE/speaksharp/.github/workflows/billing-local-stack-journey.yml@refs/heads/main' && inputs.nightly_sandbox_scope == '')";
+const approvedNightly = "(inputs.nightly_sandbox_scope != '' && github.repository == 'relativityE/speaksharp' && github.workflow_ref == 'relativityE/speaksharp/.github/workflows/nightly-node.yml@refs/heads/main' && github.ref == 'refs/heads/main' && github.ref_protected && github.event_name == 'schedule' && github.run_attempt == '1')";
+const exactNightly = "${{ inputs.nightly_sandbox_scope != '' }}";
+
+function manualView(job, archived) {
+    expect(job.environment).toBe("${{ inputs.nightly_sandbox_scope == '' && 'billing-local-stack' || 'trusted-main-credentials' }}");
+    expect(job.permissions).toEqual({ contents: 'read', actions: 'read' });
+    expect(job.steps.slice(0, 4).map(s => s.if)).toEqual(Array(4).fill(exactNightly));
+    expect(job.steps[3].run).toBe('node tools/cloud-test/nightly/hosted-sandbox-admission-cli.cjs');
+    expect(job.steps[3].env).not.toHaveProperty('STRIPE_TEST_SECRET_KEY');
+    const view = structuredClone(job);
+    view.environment = 'billing-local-stack';
+    delete view.permissions;
+    view.steps = view.steps.slice(4);
+    for (const [index, step] of view.steps.entries()) {
+        const previous = archived.steps[index];
+        if ('continue-on-error' in step) {
+            expect(step['continue-on-error']).toBe(exactNightly);
+            delete step['continue-on-error'];
+        }
+        if (step.env?.GEMINI_API_KEY) {
+            expect(step.env.GEMINI_API_KEY).toBe("${{ inputs.nightly_sandbox_scope == '' && inputs.journey == 'paid_value_loop' && secrets.GEMINI_API_KEY || '' }}");
+            step.env.GEMINI_API_KEY = previous.env.GEMINI_API_KEY;
+        }
+        if (step.env?.NIGHTLY_SANDBOX_SCOPE) {
+            expect(step.env.NIGHTLY_SANDBOX_SCOPE).toBe('${{ inputs.nightly_sandbox_scope }}');
+            expect(step.run).toMatch(/if \[ "\$status" != '0' \] && \[ "\$NIGHTLY_SANDBOX_SCOPE" != '' \]/);
+            expect(step.run).toContain('.stackStopped == "PASSED" and .stackDestroyed == "PASSED" and .stripeFixturesRemoved == "PASSED"');
+            delete step.env.NIGHTLY_SANDBOX_SCOPE;
+            step.run = step.run.replace(/(?:^|\n)if \[ "\$status" != '0' \] && \[ "\$NIGHTLY_SANDBOX_SCOPE" != '' \] &&\n[\s\S]*?\nfi\n/, '\n');
+        }
+    }
+    return view;
+}
 
 describe('disposable test-mode journey consolidation', () => {
     it('dispatches exactly one former workload under its original protected environment and serialization', () => {
@@ -11,7 +45,11 @@ describe('disposable test-mode journey consolidation', () => {
             billing: ['billing-local-stack-journey.yml', 'journey'],
             account_deletion: ['account-deletion-local-stack.yml', 'deletion'],
         };
-        expect(Object.keys(active.on)).toEqual(['workflow_dispatch']);
+        expect(Object.keys(active.on)).toEqual(['workflow_dispatch', 'workflow_call']);
+        const calls = active.on.workflow_call.inputs;
+        expect(Object.keys(calls)).toEqual(['lane', 'acknowledge_test_mode', 'commit_sha', 'journey',
+            'nightly_sandbox_scope', 'nightly_served_sha', 'nightly_scope_digest']);
+        expect(Object.values(calls)).toEqual(Array(7).fill({ required: true, type: 'string' }));
         expect(active.on.workflow_dispatch.inputs.lane).toEqual({
             description: 'Run a billing journey, both deletion journeys, or the commercial lifecycle',
             type: 'choice', required: true, default: 'billing', options: [...Object.keys(cases), 'commercial_lifecycle'],
@@ -20,11 +58,10 @@ describe('disposable test-mode journey consolidation', () => {
         for (const [lane, [file, id]] of Object.entries(cases)) {
             const old = read('product_release/archive/workflows/' + file);
             const { if: guard, ...job } = active.jobs[id];
-            expect(guard).toBe("${{ inputs.lane == '" + lane + "' }}");
+            expect(guard).toBe("${{ inputs.lane == '" + lane + "' && (" + directManual + " || " + approvedNightly + ") }}");
             expect(active.permissions).toEqual(old.permissions);
             expect(active.concurrency).toEqual(old.concurrency);
-            expect(job).toEqual(old.jobs[id]);
-            expect(job.environment).toBe('billing-local-stack');
+            expect(manualView(job, old.jobs[id])).toEqual(old.jobs[id]);
             for (const [input, definition] of Object.entries(old.on.workflow_dispatch.inputs).filter(([key]) => key !== 'acknowledge_test_mode')) {
                 expect(active.on.workflow_dispatch.inputs[input]).toEqual(definition);
             }
@@ -33,7 +70,7 @@ describe('disposable test-mode journey consolidation', () => {
         expect(existsSync('.github/workflows/stripe-commercial-lifecycle.yml')).toBe(false);
         const oldCommercial = read('product_release/archive/workflows/stripe-commercial-lifecycle.yml').jobs.qualify;
         const { if: guard, steps, ...settings } = active.jobs.qualify;
-        expect(guard).toBe("${{ inputs.lane == 'commercial_lifecycle' }}");
+        expect(guard).toBe("${{ inputs.lane == 'commercial_lifecycle' && " + directManual + " }}");
         const { steps: oldSteps, ...oldSettings } = oldCommercial;
         expect(settings).toEqual(oldSettings);
         expect(steps.slice(1)).toEqual(oldSteps.slice(1));
