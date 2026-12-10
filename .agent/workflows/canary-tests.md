@@ -2,7 +2,7 @@
 
 Owner:Engineering/Quality. Current authority:[RELEASE_PROCESS](../../product_release/RELEASE_PROCESS.md) and [OPERATIONS_AND_SECURITY](../../product_release/OPERATIONS_AND_SECURITY.md). This agent-discovery guide grants no dispatch or account authority.
 
-The source workflow is [.github/workflows/canary.yml](../../.github/workflows/canary.yml). It targets canonical Production, not staging. Push/daily runs use the read-only active-trial product lane; a separate weekly schedule adds Stripe test-mode/test-clock billing qualification. Manual dispatch does not select billing. Genuine live paid-customer proof stays separately authorized.
+The source workflow is [.github/workflows/canary.yml](../../.github/workflows/canary.yml). It targets canonical Production, not staging. Daily scheduling uses the active-trial product lane; there is no push trigger. Monday adds Stripe test-mode/test-clock billing qualification. Manual dispatch is active-trial diagnostic only. The readiness job waits at `production-db` before either lane can run; an approval wait is not test execution. Genuine live paid-customer proof stays separately authorized.
 
 CANARY_TRIAL_EMAIL is a repository Variable; CANARY_TRIAL_PASSWORD is a Secret. CANARY_LANE_PASSWORD is a workflow-scoped environment input, not a new GitHub Secret to provision. The read-only trial provisioner is not injected with a service-role credential. Never copy credentials into a shell or message.
 

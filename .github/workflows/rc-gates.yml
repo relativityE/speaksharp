@@ -49,8 +49,6 @@ on:
           - none
           - 'v2:base.en/open_mic'
           - 'v2:base.en/focus_points'
-          - 'v4:distil:q4/open_mic'
-          - 'v4:distil:q4/focus_points'
       rwt_writes_ack:
         description: "RWT ONLY (tests/live/rwt-*.live.spec.ts) — the exact acknowledgement RWT-DISPOSABLE-ACCOUNT-WRITES. The first-visit suites create, use and delete one disposable Production account per test; the full journeys file one marked feedback report that product policy RETAINS after account deletion. Empty = the suites HOLD before any write. The SAME input also carries the distinct value RWT-INTERRUPTED-RUN-RECOVERY-DELETE@<the exact 40-hex commit this run executes>, accepted ONLY by tests/live/interrupted-run-recovery.live.spec.ts dispatched from the protected default branch (main): a SEPARATE Production-delete authorization that deletes run-owned accounts older than the gate-3 timeout + margin through the fail-closed cleanup (residue 0); a recovery value bound to any other commit fails before credentials; any other value = detect and HOLD only. The journeys refuse that value, so one dispatch never authorizes both."
         required: false

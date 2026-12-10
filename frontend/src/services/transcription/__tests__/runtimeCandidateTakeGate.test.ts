@@ -64,14 +64,14 @@ describe('#1426 take-boundary three-way identity gate', () => {
     });
 
     it('POSITIVE CONTROL: all three terms agreeing admits the take', async () => {
-        await armComparison('v4:distil:q4');
-        recordResolvedEngine({ candidateId: 'v4:distil:q4' } as never);
+        await armComparison('moonshine:streaming-medium');
+        recordResolvedEngine({ candidateId: 'moonshine:streaming-medium' } as never);
         expect(evaluateRuntimeCandidateTakeGate()).toEqual({
             enabled: true,
             allowed: true,
-            expected: 'v4:distil:q4',
-            requested: 'v4:distil:q4',
-            observed: 'v4:distil:q4',
+            expected: 'moonshine:streaming-medium',
+            requested: 'moonshine:streaming-medium',
+            observed: 'moonshine:streaming-medium',
             refusal: null,
         });
     });

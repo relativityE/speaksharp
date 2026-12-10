@@ -15,7 +15,7 @@ const APPLIED_WEBHOOK_PREREQUISITE = '20260812002000';
  */
 export const REQUIRED_APPLIED_MIGRATIONS = Object.freeze([
     APPLIED_WEBHOOK_PREREQUISITE,
-    ...EXACT_MIGRATION_ALLOWLIST.filter((m) => m.classification === 'staged').map((m) => m.version),
+    ...EXACT_MIGRATION_ALLOWLIST.filter((m) => m.classification === 'staged' && !m.runtimeReadinessObserver).map((m) => m.version),
 ]);
 
 /**

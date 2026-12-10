@@ -284,6 +284,23 @@ export async function guardedMerge({
   else if (upToDate !== 'enforced') holds.push(PRE_MERGE_HOLD.UP_TO_DATE_NOT_ENFORCED);
 
   if (holds.length === 0) holds.push(...receiptAgeHolds());
+  // The named carrier's actual main can differ from the cached PR base. A fresh independently
+  // verified CI checkout and scope must still match after reading GitHub protection.
+  if (holds.length === 0 && repository === 'relativityE/speaksharp' && prNumber === 2141) {
+    try {
+      const latest = await readPullRequest({ repository, number: prNumber, token });
+      const initial = live?.documentationEvidence, proof = latest?.documentationEvidence;
+      const receipt = buildReviewReceipt({ pullRequest: latest, expectedHeadSha });
+      if (!initial || !proof || proof.complete !== true || proof.baseSha !== expectedBaseSha
+          || proof.headSha !== expectedHeadSha || latest.state !== 'OPEN'
+          || latest.baseRefName !== 'main' || latest.baseRepository?.nameWithOwner !== repository
+          || latest.headRepository?.nameWithOwner !== repository
+          || proof.mergeSha !== initial.mergeSha || proof.treeSha !== initial.treeSha
+          || proof.runId !== initial.runId || proof.attempt !== initial.attempt || receipt.qualified !== true) {
+        holds.push(PRE_MERGE_HOLD.LIVE_READ_FAILED);
+      }
+    } catch { holds.push(PRE_MERGE_HOLD.LIVE_READ_FAILED); }
+  }
   if (holds.length > 0) {
     // The executor is NEVER reached on a hold. That is the whole contract.
     return { merged: false, holds, mergeInvoked: false };

@@ -92,8 +92,8 @@ function reviewed1763Transition(input) {
 const TRANSITION_2143 = Object.freeze({
     pr: 2143,
     repository: 'relativityE/speaksharp',
-    changedPathCount: 164,
-    changedPathsSha256: 'b41af93f82e6b23c2963875882a10aee38ddb684a2fc5a2958c3a876ea95588d',
+    changedPathCount: 175,
+    changedPathsSha256: 'f2d26cc26e206759f218e5dd3b0cad79d1e335a41c39a208d9a242a30f1a61b0',
     workflowBlobs: Object.freeze({
         baseCi: 'e4cc6d7c378467e0a0fbc939b79396857736b4de',
         headCi: 'f054b2c5714b96ffbe1198f35e5f0969a3806ffe',

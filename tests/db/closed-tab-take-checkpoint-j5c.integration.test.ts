@@ -37,6 +37,7 @@
 // records on and saves its own take. No second charge: billing is untouched and the recovered length never exceeds what
 // was billed. A live lease is never ended; a take its own page saved is never touched; stale and foreign writes are
 // refused; no text is ever stored.
+import { isProductReplayMigration } from '../helpers/productReplayMigrations.mjs';
 import { afterAll, describe, expect, it } from 'vitest';
 import { PGlite } from '@electric-sql/pglite';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
@@ -151,7 +152,7 @@ describe.each(MODES)('J5.c: a take whose tab closed mid-recording is recovered, 
         await db.exec(BOOTSTRAP);
         await db.exec(SIGN_IN);
         let mine = 0;
-        for (const file of readdirSync(DIR).filter((f) => /^\d{8,14}_.+\.sql$/.test(f)).sort()) {
+        for (const file of readdirSync(DIR).filter(isProductReplayMigration).sort()) {
             if (file === CANDIDATE_FILE) beforeFix = await snapshot();
             await db.exec(readFileSync(resolve(DIR, file), 'utf8'));
             if (file === CANDIDATE_FILE) mine += 1;

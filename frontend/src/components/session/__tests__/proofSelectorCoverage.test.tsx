@@ -162,7 +162,6 @@ describe('#1306 proof selector coverage — the class-level guard', () => {
     const KNOWN_BROKEN_LIVE_SPECS: readonly string[] = [
         'tests/live/tester-b-private-native-stt.live.spec.ts',
         'tests/live/stt-accuracy-integration.live.spec.ts',
-        'tests/live/benchmark-v4.live.spec.ts',
         'tests/live/benchmark-cpu.live.spec.ts',
         'tests/live/analytics-journey.live.spec.ts',
         'tests/live/filler-source-comparison.live.spec.ts',
