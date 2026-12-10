@@ -91,6 +91,13 @@ A green journey does not prove cleanup. If deletion or the post-delete lookup is
 
 Reusable qualification accounts are not disposable. Their purpose, owner, commercial state, and retention must be recorded explicitly.
 
+### Automated live account selection
+
+- The source of truth for an account's binding is the maintained spec and its approved workflow. Inspect both before reporting that a credential is missing. GitHub injects credentials; never read or print values. Maintained account emails are repository variables; passwords are secrets. The create-only throwaway Free workflow uses a fixed email variable and password secret, never a maintained-account fallback. A collision or uncertain identity stops the run.
+- Use maintained Free accounts for ordinary Free authentication and Pro accounts for authenticated Pro-path checks. Checkout and soak use their dedicated fixtures. The daily canary uses the active-trial lane; a maintained paid-canary identity does not authorize real paid proof.
+- Use the read-only verification action in [Setup test users](../.github/workflows/setup-test-users.yml) to confirm configured accounts and tiers. Prefer a registered spec that creates and deletes its own fixture. Only use [Setup throwaway Free test user](../.github/workflows/setup-throwaway-test-user.yml) or the registered disposable-user command when the exact test expects a supplied fixture and production writes are separately approved.
+- The maintained [Free-path STT switch spec](../tests/live/stt-switching-contract.live.spec.ts) owns a fresh, scoped fixture. Use the targeted diagnostic inputs in [RC gates](../.github/workflows/rc-gates.yml), not a reused reviewer account. Verify the tested SHA, fixture and entitlement assertions, and a zero-result post-cleanup lookup. This diagnostic is not a full release-gate pass.
+
 ---
 
 ## 4. Real-device matrix
@@ -120,7 +127,9 @@ On failure, capture only content-safe diagnostics and file one narrowly reproduc
 
 ## 5. Canary contract
 
-The scheduled canary runs **active-trial Private Practice** daily. Its Monday schedule adds **Stripe test-mode billing qualification**, not a live paid-continuation browser journey. Manual dispatch is active-trial diagnostic only. The jobs wait for the migration-readiness gate; an approval wait is not an executed test.
+The scheduled canary runs **active-trial Private Practice** daily. Its Monday schedule adds **Stripe test-mode billing qualification**, not a live paid-continuation browser journey. Manual dispatch is active-trial diagnostic only. The [canary workflow](../.github/workflows/canary.yml) checks the served release and a fresh read-only readiness response in the reviewer-free `canary-readiness` environment. The smoke runs only if both checks pass. The protected `production-db` environment is still required for database changes, not for the nightly check.
+
+Accept the cutover only after an actual scheduled run reaches smoke without an approval wait, records the exact served release, and proves that its run-owned account was cleaned up. A manual run, a skipped smoke, or an approval wait is not unattended proof.
 
 Use the deployed release identity, account class, and content-safe receipt when recording results. A green active-trial run does not prove paid continuation, and Stripe test-mode billing is not proof of a real paid customer's retained access. Where paid-continuation proof is in scope, follow the separately authorized procedure in §2 and the gate definitions in [RELEASE_PROCESS.md](./RELEASE_PROCESS.md). This does not change release acceptance requirements.
 
