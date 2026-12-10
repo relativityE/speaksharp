@@ -6,6 +6,9 @@ import { createHash } from 'node:crypto';
 import { downloadRecord, provenanceProblems } from './save-release-record.mjs';
 import { validateReleaseRecordFile } from './lib/releaseRecordFile.mjs';
 import { collectCarryForward, carryForwardBound } from './review-carry-forward.mjs';
+import { downloadPriorCiOrigin } from './lib/ciBaseOnlyEvidence.mjs';
+import { proveNamedDocumentationMergeScope, readNamedDocumentationCiCheckout } from './lib/namedDocumentationMergeScope.mjs';
+
 
 const CODEX_LOGINS = new Set(['chatgpt-codex-connector', 'chatgpt-codex-connector[bot]']);
 /**
@@ -247,7 +250,10 @@ function buildExactReviewReceipt({ pullRequest, expectedHeadSha, historical = fa
   const latest = reviews.at(-1);
   // Only consulted when no review object exists at this head: a review that reported findings must never be
   // masked by summary metadata, which establishes completion and nothing else.
-  const completion = latest ? null : findTrustedCompletionMetadata({ pullRequest, head, historical });
+  const needsBothAutomaticReviews = pullRequest?.number === 2141
+    && pullRequest?.baseRepository?.nameWithOwner === 'relativityE/speaksharp' && pullRequest?.state === 'OPEN';
+  const completion = !latest || needsBothAutomaticReviews ? findTrustedCompletionMetadata({ pullRequest, head, historical }) : null;
+  if (needsBothAutomaticReviews && !completion) reasons.push('named_documentation_automatic_reviews_unverified');
   const threadFindings = [];
   const p2DispositionFindingIds = [];
   for (const thread of pullRequest?.reviewThreads?.nodes ?? []) {
@@ -739,7 +745,7 @@ export async function verifyCandidateRecordPostimages({ repository, number, pull
   return { repository, number, headSha: head, baseSha: base, paths };
 }
 
-export async function readPullRequest({ repository, number, token, pageCap = ISSUE_COMMENT_PAGE_CAP, filesPageCap = CHANGED_FILE_PAGE_CAP }) {
+export async function readPullRequest({ repository, number, token, pageCap = ISSUE_COMMENT_PAGE_CAP, filesPageCap = CHANGED_FILE_PAGE_CAP, currentRun }) {
   const [owner, name] = repository.split('/');
   const query = PULL_REQUEST_REVIEW_QUERY;
   const requestPage = (commentsBefore = null) => githubRequest('/graphql', token, {
@@ -795,6 +801,7 @@ export async function readPullRequest({ repository, number, token, pageCap = ISS
   });
   pullRequest.files = await collectRenamedPaths(pullRequest.files, pullRequest.baseRefOid, pullRequest.headRefOid,
     (base, head) => githubRequest(`/repos/${repository}/compare/${base}...${head}`, token, { signal: AbortSignal.timeout(10_000) }));
+  const namedOpen = repository === 'relativityE/speaksharp' && number === 2141 && pullRequest.state === 'OPEN';
   pullRequest.candidateRecordEvidence = null;
   if (candidateRecordPaths(reviewScopePaths(pullRequest.files)).length) {
     try {
@@ -808,7 +815,7 @@ export async function readPullRequest({ repository, number, token, pageCap = ISS
   // #1438 PM RETURN `5639978861` — the branch moves the Ready-trigger binding is checked against.
   pullRequest.headRefHistory = await readHeadRefHistory({ pullRequest, token });
   pullRequest.reviewCarryForward = null;
-  const original = missingReviewOnly(buildExactReviewReceipt({
+  const original = !namedOpen && missingReviewOnly(buildExactReviewReceipt({
     pullRequest, expectedHeadSha: pullRequest.headRefOid,
   })) ? historicalReview(pullRequest) : null;
   if (original) {
@@ -821,7 +828,27 @@ export async function readPullRequest({ repository, number, token, pageCap = ISS
     // All consumers (including the live merge guard) use this exported reader.
     // Never retain an API-supplied/candidate field as evidence if acquisition fails.
     pullRequest.documentationEvidence = null;
-    try { pullRequest.documentationEvidence = await readDocumentationPostimages({ repository, number, pullRequest, token }); }
+    try {
+      if (namedOpen) {
+        const admission = documentationEvidenceAdmission(repository, number);
+        const read = path => githubRequest(path, token, { signal: AbortSignal.timeout(10_000) });
+        if (pullRequest.number !== number || pullRequest.baseRefName !== 'main'
+            || pullRequest.baseRepository?.nameWithOwner !== repository
+            || pullRequest.headRepository?.nameWithOwner !== repository) return pullRequest;
+        const args = { repository, number, head: pullRequest.headRefOid, read };
+        const checkout = await readNamedDocumentationCiCheckout({ ...args, currentRun,
+          download: artifact => downloadPriorCiOrigin({ ...artifact, token }) });
+        const scope = checkout && await proveNamedDocumentationMergeScope({ ...args, merge: checkout.merge, files: admission.files });
+        if (scope && scope.treeSha === checkout.tree) {
+          pullRequest.documentationEvidence = { ...scope, runId: checkout.runId, attempt: checkout.attempt };
+          pullRequest.baseRefOid = scope.baseSha;
+          pullRequest.files = { nodes: scope.entries.map(({ path, changeType }) => ({ path, changeType })),
+            pageInfo: { hasNextPage: false, endCursor: null } };
+        }
+      } else {
+        pullRequest.documentationEvidence = await readDocumentationPostimages({ repository, number, pullRequest, token });
+      }
+    }
     catch { /* Unreadable metadata keeps the named carrier unqualified. */ }
   }
   return pullRequest;
@@ -903,8 +930,8 @@ export function hasLiveReviewSurfaces(pullRequest) {
 
 /** The same read-only collector used by CI, also available to the local merge guard. */
 export async function collectLiveReviewReceipt({ repository, number, token, expectedHeadSha, expectedBaseSha,
-  readPull = readPullRequest, readEnforcement = readReviewThreadResolutionEnforcement } = {}) {
-  const pullRequest = await readPull({ repository, number, token });
+  readPull = readPullRequest, currentRun, readEnforcement = readReviewThreadResolutionEnforcement } = {}) {
+  const pullRequest = await readPull({ repository, number, token, ...(currentRun ? { currentRun } : {}) });
   // CI's post-merge target is intentionally different. The guard names the
   // exact base and this path must be a still-open PR from that API snapshot.
   if (expectedBaseSha !== undefined && (!hasLiveReviewSurfaces(pullRequest) || pullRequest?.state !== 'OPEN' || pullRequest.number !== number
@@ -937,7 +964,12 @@ async function main() {
       baseRef: process.env.GITHUB_BASE_REF_FOR_PUSH ?? '',
     });
     // On a push this is the reviewed head, not the pushed merge commit — see resolveQualificationTarget.
-    const receipt = await collectLiveReviewReceipt({ repository, number, token, expectedHeadSha: reviewedSha });
+    const currentRun = number === 2141 && repository === 'relativityE/speaksharp'
+      && process.env.GITHUB_ACTIONS === 'true' && process.env.GITHUB_EVENT_NAME === 'pull_request'
+      ? { id: Number(process.env.GITHUB_RUN_ID), attempt: Number(process.env.GITHUB_RUN_ATTEMPT),
+        merge: process.env.GITHUB_REF === 'refs/pull/2141/merge' ? process.env.GITHUB_SHA : null }
+      : undefined;
+    const receipt = await collectLiveReviewReceipt({ repository, number, token, expectedHeadSha: reviewedSha, currentRun });
     if (process.env.REVIEW_QUALIFICATION_FILE) {
       writeFileSync(process.env.REVIEW_QUALIFICATION_FILE, `${JSON.stringify(receipt, null, 2)}\n`, { mode: 0o600 });
     }
