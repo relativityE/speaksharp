@@ -36,7 +36,7 @@ const { judgeTrialRefusalReceipts } = require('../../tools/cloud-test/nightly/tr
 const suite = 'nightly-trial-expiry-crossing';
 const fixture = loadRwtFixture('open_mic_tts');
 const base = 'https://speaksharp-public.vercel.app';
-const consentMode = 'save_on' as const;
+const consentMode = 'save_on_coaching_on' as const;
 
 test.use({ launchOptions: { args: rwtLaunchArgs(fixture, { webgpu: false }) } });
 const finalizer = new JourneyFinalizer();
@@ -48,14 +48,15 @@ function readAdmission() {
     const b = currentRunBinding();
     const file = process.env.NIGHTLY_TRIAL_BROWSER_SCOPE;
     if (!file || !b || b.workflow !== 'relativityE/speaksharp/.github/workflows/nightly-node.yml@refs/heads/main' ||
-        b.repository !== 'relativityE/speaksharp' || b.runAttempt !== '1' || process.env.GITHUB_EVENT_NAME !== 'schedule') return null;
+        b.repository !== 'relativityE/speaksharp' || b.runAttempt !== '1' || !['schedule', 'workflow_dispatch'].includes(process.env.GITHUB_EVENT_NAME ?? '')) return null;
     try {
         const raw = JSON.parse(readFileSync(file, 'utf8'));
-        return raw.schema === 'nightly-trial-browser/v1' && raw.runId === b.runId && raw.attempt === 1 &&
+        return raw.schema === 'nightly-trial-browser/v1' &&
+            (process.env.GITHUB_EVENT_NAME === 'schedule' || raw.occurrence === 'workflow_dispatch') && raw.runId === b.runId && raw.attempt === 1 &&
             raw.orchestrationSha === process.env.GITHUB_SHA && raw.servedSha === expectedReleaseSha() &&
             raw.maxOwnedAccounts === 1 && raw.maxExpiryWrites === 1 &&
             [0, 1].includes(raw.maxSaveRefusalProbes)
-            ? { binding: b, servedSha: raw.servedSha as string, saveAuthorized: raw.maxSaveRefusalProbes === 1 } : null;
+            ? { binding: b, servedSha: raw.servedSha as string, saveAuthorized: raw.maxSaveRefusalProbes === 1, coachingAuthorized: raw.maxCoachingProbes === 1 } : null;
     } catch { return null; }
 }
 
@@ -106,6 +107,41 @@ test('J1.e: an owned take spans expiry and a fresh login sees the wall', async (
     const tap = new AnalyticsTap();
     let observedTake: string | undefined;
     let refusalRowsWritten = false;
+    const readSavedTake = (take: string) => admin.from('sessions').select('transcript,total_words,wpm,duration,ai_suggestions')
+        .eq('id', take).eq('user_id', owner.uid).eq('status','completed').maybeSingle();
+    const feedbackCopy = [
+        'Your account cannot request a new review right now. Your saved session is unchanged.',
+        "The review didn't load. Your session is saved.",
+        'Your free trial has ended',
+        'We could not confirm your access',
+    ];
+    const captureCoachingScreen = async () => {
+        const result = await page.waitForFunction(() => {
+            const visible = (selector: string) => {
+                const n = document.querySelector(selector);
+                return n instanceof HTMLElement && n.getClientRects().length > 0 ? n : null;
+            };
+            const wall = visible('[data-testid="trial-payment-wall"] h1')?.innerText.trim();
+            if (wall) return { screen: wall, wall: true };
+            const settledText = (selector: string) => {
+                const n = visible(selector);
+                return n && !n.closest('[data-testid="ai-suggestions-card"][data-lifecycle="pending"]')
+                    ? n.innerText.trim() : '';
+            };
+            const screen = settledText('[data-testid="ai-suggestions-headline"]') ||
+                settledText('[data-testid="practice-loop-review-blocked"]');
+            if (screen) return { screen, wall: false };
+            // Do not read or upload the generated coaching text.
+            return visible('[data-testid="ai-suggestions-card"][data-lifecycle="complete"] [data-testid="ai-suggestions-pair"]')
+                ? { screen: 'Coaching appeared after expiry', wall: false } : null;
+        }, undefined, { timeout: 60_000 }).then(h => h.jsonValue()).catch(() => null);
+        const seen = result?.screen ?? '';
+        const subscribe = !result?.wall && /(?:subscribe.{0,60}coach|coach.{0,60}subscribe)/i.test(seen);
+        const known = feedbackCopy.find(copy => seen === copy);
+        if (subscribe) receipt.row('J1.e: subscribe message before wall', 'PASS', 'subscription message explicitly names coaching');
+        else if (result) receipt.row('J1.e: subscribe message before wall', 'FAIL',
+            known ? `Observed: ${known}` : 'Observed visible review or wall content without a subscribe-for-coaching message');
+    };
     tap.attach(page);
     const watch = armWatchdog({ page, tap, profile: {}, label: suite, contexts: () => fresh ? [fresh] : [] });
     const steps = new FinalizationSteps();
@@ -165,11 +201,21 @@ test('J1.e: an owned take spans expiry and a fresh login sees the wall', async (
             },
             stopAndObserveSameTake: async (take: string) => {
                 let stopTick: number | null = null;
+                const coachingScreen = captureCoachingScreen().catch(() => undefined);
                 // The click is separately witnessed. A recorder timeout must not prevent the fresh sign-in check.
                 await stopBenchmarkRecording(page, suite, 45_000, () => { stopTick = Date.now(); }).catch(() => undefined);
                 const confirmed = stopTick === null ? null : await waitForNewPersistedSession(page, null, 30_000);
                 const read = await firstTakeSavedExactlyOnce(admin as never, owner.uid, take);
-                observedTake = take;
+                const saved = await readSavedTake(take);
+                const content = saved.data;
+                if (!saved.error) {
+                    const complete = typeof content?.transcript === 'string' && content.transcript.trim().length > 0 &&
+                        Number(content.total_words) > 0 && Number(content.wpm) > 0 && Number(content.duration) > 0;
+                    receipt.row('J1.e: saved transcript and metrics', complete ? 'PASS' : 'FAIL',
+                        complete ? 'exact owned take contains transcript, word count, pace and duration' : 'exact owned take or its transcript or metrics missing');
+                }
+                if (read.thisTakeCompleted === true) observedTake = take;
+                await coachingScreen;
                 return { stopTick, settledTick: Date.now(), sameTake: take === confirmed, confirmed: read.proven,
                     completedForTake: read.thisTakeCompleted ? 1 : 0,
                     completedOthers: read.accountCompletedSessions === null ? null :
@@ -192,6 +238,8 @@ test('J1.e: an owned take spans expiry and a fresh login sees the wall', async (
                 const authenticatedFresh = await sessionUid(freshPage) === owner.uid;
                 await freshPage.goto('/practice');
                 const wall = await readWall(freshPage);
+                const accountAccess = await freshPage.getByTestId('trial-payment-wall')
+                    .getByRole('link', { name: 'Manage billing' }).isVisible() && wall.deleteOffered;
                 const tick = Date.now();
                 const anonKey = process.env.SUPABASE_ANON_KEY ?? '';
                 const beforeRelease = await servedSha().catch(() => null);
@@ -206,9 +254,9 @@ test('J1.e: an owned take spans expiry and a fresh login sees the wall', async (
                     };
                     const ownedTakeCountBefore = await countOwnedTakes();
                     if (ownedTakeCountBefore !== null) {
-                        // This saved take's coaching consent is off. A refusal for consent is not the expiry assertion.
+                        // Only the exact expired, run-owned account and its completed take are eligible.
                         const checks = await observeOwnedExpiryRefusals({ page: freshPage, plan, anonKey,
-                            saveAuthorized: admission.saveAuthorized, coachingAuthorized: false });
+                            saveAuthorized: admission.saveAuthorized, coachingAuthorized: admission.coachingAuthorized });
                         const ownedTakeCountAfter = await countOwnedTakes();
                         const afterRelease = await servedSha().catch(() => null);
                         const observed = judgeTrialRefusalReceipts({
@@ -216,11 +264,28 @@ test('J1.e: an owned take spans expiry and a fresh login sees the wall', async (
                                 ownedIdentityVerified: true, freshSignInVerified: authenticatedFresh },
                             start: checks.start,
                             save: checks.save && { ...checks.save, ownedTakeCountBefore, ownedTakeCountAfter },
+                            coaching: checks.coaching && { ...checks.coaching,
+                                requestId: plan.coaching.body.diagnostic_request_id },
                         });
                         receipt.row('J1.e: server refuses new start', observed.start.outcome, observed.start.reason);
                         receipt.row('J1.e: server refuses new save', observed.save.outcome, observed.save.reason);
                         refusalRowsWritten = true;
+                        if (checks.coaching && observedTake) {
+                            const afterCoaching = await readSavedTake(observedTake);
+                            if (!afterCoaching.error && afterCoaching.data) {
+                                const savedCoaching = afterCoaching.data.ai_suggestions !== null;
+                                const coaching = observed.coaching;
+                                receipt.row('J1.e: server refuses coaching', savedCoaching ? 'FAIL' : coaching.outcome,
+                                    savedCoaching ? 'coaching was saved for the expired take' : coaching.reason);
+                            }
+                        }
                     }
+                }
+                if (wall.wallShown) {
+                    await signOutThroughProduct(freshPage);
+                    await expect.poll(() => sessionUid(freshPage), { timeout: 30_000 }).toBeNull();
+                    receipt.row('J1.e: billing deletion and sign-out available', accountAccess ? 'PASS' : 'FAIL',
+                        accountAccess ? 'billing and deletion actions visible; sign-out verified' : 'billing or account deletion action missing');
                 }
                 return { tick, oldSessionSignedOut: true, authenticatedFresh, wall };
             },
@@ -235,7 +300,6 @@ test('J1.e: an owned take spans expiry and a fresh login sees the wall', async (
             receipt.row('J1.e: server refuses new start', 'HOLD', 'exact owned session or server observation unavailable');
             receipt.row('J1.e: server refuses new save', 'HOLD', 'exact owned session or server observation unavailable');
         }
-        receipt.row('J1.e: server refuses coaching', 'HOLD', 'no authorized direct expiry probe with coaching consent');
     } catch {
         receipt.row('J1.e: observed browser steps', 'HOLD', 'the required browser and owned-account observations did not complete');
     } finally {

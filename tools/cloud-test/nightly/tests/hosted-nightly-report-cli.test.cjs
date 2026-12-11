@@ -27,11 +27,11 @@ test('the report survives an ordinary failure, but partial trial and a prereq-on
     assert.equal(v.executed,2);
     assert.equal(v.journeys.find(j=>j.journey==='J8').outcome,'FAIL');
     assert.equal(v.journeys.find(j=>j.journey==='J1').outcome,'NOT RUN');
-    assert.equal(v.supplemental.trialBrowser.notCounted,'server-refusal-probes-not-proven');
+    assert.equal(v.supplemental.trialBrowser.notCounted,'trial-execution-unwitnessed');
     assert.equal(v.supplemental.trialBrowser.openSession,'FAIL');
     assert.equal(v.supplemental.trialBrowser.startRefusal,'PASS');
     assert.equal(v.supplemental.trialBrowser.saveRefusal,'FAIL');
-    assert.equal(v.supplemental.trialBrowser.coachingRefusal,'HOLD');
+    assert.equal(v.supplemental.trialBrowser.coachingRefusal,'NOT RUN');
 });
 test('an artifact from a foreign deployment cannot supply a row',async t=>{
     const f=await fixture(t);
@@ -51,13 +51,92 @@ test('isolated billing and deletion stay separate from the deployed run and reta
         ...proof,release:binding.servedSha,schema:'billing-local-stack-combined/v4',journey:'paid_account_kept',
         result:'PASSED',rawReceiptSha256:'d'.repeat(64),
     });
-    await f.write('account-deletion-local-stack-126','account-deletion-combined.json',{
-        ...proof,stackDestroyed:'NOT_PROVEN',schema:'account-deletion-combined/v1',result:'NOT_PROVEN',
-        accountRemoval:'SCORED_FROM_PRE_TEARDOWN_DELETION_ONLY',legs:{'J1.f':'NOT_PROVEN','J7.d':'NOT_PROVEN'},
-    });
+    const {finaliseDeletionReceipt}=await import('../../../../tests/billing/user-journey/deletionReceipt.mjs');
+    const accounts=[['J1.f','trial_wall','a'],['J7.d','account_page','b']].map(([leg,route,ref])=>({
+        accountRef:ref.repeat(64),authUserAbsent:true,closurePhase:'completed',entryReached:true,
+        fallbackCleanup:'NOT_RUN',leg,residueVerified:true,retainedData:'PASS',retainedGaps:[],route,
+        signInRefused:true,terminalUi:'deleted',verificationObserved:true,
+    }));
+    const deleted=finaliseDeletionReceipt({schema:'account-deletion-local/v2',testedRelease:proof.release,
+        stackRun:proof.stackRun,stripeMode:'test',accounts},{journeys:'success',stackStopped:'success',stripeClean:'success'},
+    {release:proof.release,stackRun:proof.stackRun});
+    await f.write('account-deletion-local-stack-126','account-deletion-combined.json',deleted);
     const v=await reportFromHostedArtifacts({root:f.root,binding});
     assert.equal(v.executed,0);
+    assert.deepEqual(v.plannedExecution.testMode,{required:4,executed:3});
+    assert.equal(v.plannedExecution.deployed.executed,0);
+    assert.equal(v.plannedExecution.cleanupComplete,false);
     assert.deepEqual(v.supplemental.sandboxRows,[{id:'J2',outcome:'PASS',cleanupVerified:true},
         {id:'J1.f',outcome:'HOLD',cleanupVerified:false},{id:'J7.d',outcome:'HOLD',cleanupVerified:false}]);
     assert.equal(v.journeys.find(j=>j.journey==='J2').subtests[0].sandboxOutcome,'PASS');
+});
+
+test('a deletion finalizer with no browser receipt contributes no execution credit',async t=>{
+    const f=await fixture(t);
+    const {finaliseDeletionReceipt}=await import('../../../../tests/billing/user-journey/deletionReceipt.mjs');
+    const deleted=finaliseDeletionReceipt(null,{},{
+        release:binding.orchestrationSha,stackRun:'billing-local-stack-126-1'});
+    assert.deepEqual(deleted.defects['J1.f'],['leg_account_count']);
+    await f.write('account-deletion-local-stack-126','account-deletion-combined.json',deleted);
+    const v=await reportFromHostedArtifacts({root:f.root,binding});
+    assert.deepEqual(v.plannedExecution.testMode,{required:4,executed:0});
+    assert.equal(v.journeys.find(j=>j.journey==='J1').plannedOutcome,'NOT RUN');
+    assert.equal(v.journeys.find(j=>j.journey==='J7').plannedOutcome,'NOT RUN');
+});
+
+test('J1.e secondary observations cannot count as a trial crossing',async t=>{
+    const f=await fixture(t);
+    await f.write('nightly-trial-J1e-126-1','nightly-trial-browser-disposition.json',{
+        binding,admitted:true,executed:true,cleanupVerified:true,
+        rows:{crossing:'NOT RUN',openSession:'NOT RUN',freshSignIn:'PASS',cleanup:'PASS'}});
+    const v=await reportFromHostedArtifacts({root:f.root,binding});
+    assert.equal(v.plannedExecution.deployed.executed,0);
+    assert.equal(v.plannedExecution.executionComplete,false);
+    const j1e=v.journeys.find(j=>j.journey==='J1').subtests.find(l=>l.id==='J1.e');
+    assert.equal(j1e.executed,false);
+    assert.equal(j1e.outcome,'NOT RUN');
+    assert.equal(v.supplemental.trialBrowser.freshSignIn,'PASS');
+    assert.equal(v.supplemental.trialBrowser.cleanupVerified,true);
+});
+
+test('J1.e counts an observed crossing failure as executed, not as passed',async t=>{
+    const f=await fixture(t);
+    await f.write('nightly-trial-J1e-126-1','nightly-trial-browser-disposition.json',{
+        binding,admitted:true,executed:true,cleanupVerified:true,
+        rows:{crossing:'FAIL',openSession:'NOT RUN',freshSignIn:'NOT RUN',cleanup:'PASS'}});
+    const v=await reportFromHostedArtifacts({root:f.root,binding});
+    assert.equal(v.plannedExecution.deployed.executed,1);
+    const j1e=v.journeys.find(j=>j.journey==='J1').subtests.find(l=>l.id==='J1.e');
+    assert.equal(j1e.executed,true);
+    assert.equal(j1e.outcome,'FAIL');
+});
+
+test('J1.e Option A scores the actual crossing, refusal, subscribe copy and sign-in evidence',async t=>{
+    const f=await fixture(t);
+    await f.write('nightly-trial-J1e-126-1','nightly-trial-browser-disposition.json',{
+        binding,admitted:true,executed:true,cleanupVerified:true,
+        rows:{crossing:'PASS',savedTranscriptMetrics:'PASS',coachingRefusal:'PASS',subscribeBeforeWall:'PASS',
+            openSession:'PASS',startRefusal:'PASS',saveRefusal:'PASS',freshSignIn:'PASS',accountActions:'PASS',cleanup:'PASS'}});
+    const v=await reportFromHostedArtifacts({root:f.root,binding});
+    const j1e=v.journeys.find(j=>j.journey==='J1').subtests.find(l=>l.id==='J1.e');
+    assert.equal(j1e.executed,true);
+    assert.equal(j1e.outcome,'PASS');
+    assert.deepEqual(v.plannedExecution.deployed,{required:19,executed:1});
+});
+
+test('J1.e records generic copy as FAIL and unreached assertions as NOT RUN',async t=>{
+    const f=await fixture(t);
+    const observedCopy='Your account cannot request a new review right now. Your saved session is unchanged.';
+    await f.write('nightly-trial-J1e-126-1','nightly-trial-browser-disposition.json',{
+        binding,admitted:true,executed:true,cleanupVerified:true,observedCopy,
+        rows:{crossing:'PASS',openSession:'PASS',freshSignIn:'NOT RUN',
+            coachingRefusal:'PASS',subscribeBeforeWall:'FAIL',cleanup:'PASS'}});
+    const v=await reportFromHostedArtifacts({root:f.root,binding});
+    const j1e=v.journeys.find(j=>j.journey==='J1').subtests.find(l=>l.id==='J1.e');
+    assert.equal(j1e.outcome,'FAIL');
+    assert.equal(v.supplemental.trialBrowser.freshSignIn,'NOT RUN');
+    assert.equal(v.supplemental.trialBrowser.observedCopy,observedCopy);
+    const {renderHostedNightlySummary}=require('../hosted-nightly-report.cjs');
+    assert.match(renderHostedNightlySummary(v),/Subscribe message before payment wall: FAIL/);
+    assert.match(renderHostedNightlySummary(v),/Payment wall after sign-in: NOT RUN/);
 });

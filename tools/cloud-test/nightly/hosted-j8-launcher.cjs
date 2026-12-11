@@ -3,6 +3,7 @@ const fs=require('node:fs/promises');
 const {constants}=require('node:fs');
 const path=require('node:path');
 const {isDeepStrictEqual}=require('node:util');
+const {isVerifiedManualRuntime}=require('./hosted-occurrence.cjs');
 const {coachingPlan}=require('./hosted-coaching-plan.cjs');
 const {BASE_URL,CANARY_ACK,WRITES_ACK}=require('./regression-sequence.cjs');
 const {spawnRunner}=require('./j8-live-adapters.cjs');
@@ -26,8 +27,11 @@ function safeSummary(r,status){
 }
 
 /** Use the existing one-account J8 parent and its cleanup, never a second privileged browser path. */
-async function launchJ8({plan,reservation,cwd,jobEnv={},run=runQuietly,clock=Date.now}={}) {
+async function launchJ8({plan,reservation,occurrence,cwd,jobEnv={},run=runQuietly,clock=Date.now}={}) {
     const fail=reason=>({executed:false,drained:false,reason});
+    const manual=jobEnv.GITHUB_EVENT_NAME==='workflow_dispatch'&&
+        isVerifiedManualRuntime(occurrence,reservation?.servedSha)&&occurrence.runId===reservation.runId&&
+        occurrence.sha===reservation.orchestrationSha;
     if(!isDeepStrictEqual(plan,coachingPlan('J8'))||
         reservation?.schema!=='nightly-coaching-reservation/v1'||reservation?.dispatch!=='J8'||reservation?.attempt!==1||
         reservation?.provider!=='gemini'||reservation?.providerGrant!==null||reservation?.claudeLeg!==null||
@@ -35,7 +39,7 @@ async function launchJ8({plan,reservation,cwd,jobEnv={},run=runQuietly,clock=Dat
         !SHA.test(reservation.servedSha??'')||!SHA.test(reservation.orchestrationSha??'')||
         !/^[1-9]\d{0,15}$/.test(reservation.runId??'')||
         jobEnv.GITHUB_REPOSITORY!==repo||jobEnv.GITHUB_WORKFLOW_REF!==WORKFLOW||jobEnv.GITHUB_ACTIONS!=='true'||
-        jobEnv.GITHUB_REF_PROTECTED!=='true'||jobEnv.GITHUB_EVENT_NAME!=='schedule'||jobEnv.GITHUB_REF!=='refs/heads/main'||
+        jobEnv.GITHUB_REF_PROTECTED!=='true'||(jobEnv.GITHUB_EVENT_NAME!=='schedule'&&!manual)||jobEnv.GITHUB_REF!=='refs/heads/main'||
         jobEnv.GITHUB_RUN_ID!==reservation.runId||jobEnv.GITHUB_RUN_ATTEMPT!=='1'||jobEnv.GITHUB_SHA!==reservation.orchestrationSha||
         !path.isAbsolute(cwd??'')||!path.isAbsolute(jobEnv.RUNNER_TEMP??'')||!jobEnv.PATH||
         !jobEnv.SUPABASE_URL||!jobEnv.SUPABASE_SERVICE_ROLE_KEY||!jobEnv.LIVE_TEST_EMAIL_DOMAIN||
@@ -96,12 +100,12 @@ async function launchJ8({plan,reservation,cwd,jobEnv={},run=runQuietly,clock=Dat
     } catch{return {...fail('j8-parent-runtime-unreadable'),executed};}
 }
 /** Connect the credential-holding implementation only after the parent verifies interrupted-run recovery coverage. */
-function createJ8LaunchPort({cwd,jobEnv,verifyRecovery,run,clock}={}){
+function createJ8LaunchPort({cwd,jobEnv,occurrence,verifyRecovery,run,clock}={}){
     return async ({plan,reservation}={})=>{
         if(typeof verifyRecovery!=='function'||
             await verifyRecovery({workflow:WORKFLOW,reservation})!==true)
             return {executed:false,drained:false,reason:'j8-interrupted-run-recovery-not-verified'};
-        return launchJ8({plan,reservation,cwd,jobEnv,run,clock});
+        return launchJ8({plan,reservation,occurrence,cwd,jobEnv,run,clock});
     };
 }
 module.exports={launchJ8,createJ8LaunchPort};

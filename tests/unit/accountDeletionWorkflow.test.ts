@@ -58,7 +58,7 @@ describe('consolidated nightly TEST callers retain the manual boundary', () => {
         const active = readFileSync('.github/workflows/billing-local-stack-journey.yml', 'utf8');
         expect(active).toContain("inputs.nightly_sandbox_scope == '' && 'billing-local-stack' || 'trusted-main-credentials'");
         expect(active.indexOf('Prove the exact nightly TEST lane before exposing any Stripe key')).toBeLessThan(active.indexOf('STRIPE_TEST_SECRET_KEY:'));
-        expect(active).toContain("github.event_name == 'schedule' && github.run_attempt == '1'");
+        expect(active.match(/\(github\.event_name == 'schedule' \|\| \(github\.event_name == 'workflow_dispatch' && inputs\.nightly_kickoff_mode == 'full-once' && inputs\.nightly_manual_state_commit != ''\)\) && github\.run_attempt == '1'/g)).toHaveLength(2);
         expect(active).toContain("inputs.nightly_sandbox_scope == '' && inputs.journey == 'paid_value_loop' && secrets.GEMINI_API_KEY");
         expect(active).not.toContain('secrets.STRIPE_SECRET_KEY');
     });

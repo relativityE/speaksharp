@@ -60,14 +60,26 @@ async function reportFromHostedArtifacts({root,binding}={}){
     if(trial){
         try{
             const report=JSON.parse(trial.toString('utf8'));
-            if(isDeepStrictEqual(report?.binding,binding)&&report.admitted===true&&
-                ['PASS','FAIL','HOLD'].includes(report.rows?.crossing)&&
-                ['PASS','FAIL','HOLD'].includes(report.rows?.openSession)&&
-                ['PASS','FAIL','HOLD'].includes(report.rows?.freshSignIn)){
-                const verdict=key=>['PASS','FAIL','HOLD'].includes(report.rows?.[key])?report.rows[key]:'HOLD';
-                trialBrowser={crossing:report.rows.crossing,openSession:report.rows.openSession,freshSignIn:report.rows.freshSignIn,
-                    startRefusal:verdict('startRefusal'),saveRefusal:verdict('saveRefusal'),coachingRefusal:verdict('coachingRefusal'),
-                    cleanupVerified:report.cleanupVerified===true,notCounted:'server-refusal-probes-not-proven'};
+            if(isDeepStrictEqual(report?.binding,binding)&&report.admitted===true&&report.rows&&
+                [report.rows.crossing,report.rows.openSession,report.rows.freshSignIn]
+                    .every(v=>['PASS','FAIL','HOLD','NOT RUN'].includes(v))){
+                const keys=['crossing','savedTranscriptMetrics','coachingRefusal','subscribeBeforeWall','openSession',
+                    'startRefusal','saveRefusal','freshSignIn','accountActions','cleanup'];
+                const assertions=Object.fromEntries(keys.map(key=>[key,
+                    ['PASS','FAIL'].includes(report.rows[key])?report.rows[key]:'NOT RUN']));
+                const copy=[
+                    'Your account cannot request a new review right now. Your saved session is unchanged.',
+                    "The review didn't load. Your session is saved.",
+                    'Your free trial has ended',
+                    'We could not confirm your access',
+                ].includes(report.observedCopy)?report.observedCopy:null;
+                trialBrowser={...assertions,cleanupVerified:report.cleanupVerified===true,observedCopy:copy};
+                const product=keys.filter(k=>k!=='cleanup').map(k=>assertions[k]);
+                if(report.executed===true&&assertions.crossing!=='NOT RUN'){
+                    rows.push({binding,id:'J1.e',scope:'deployed-product',executed:true,
+                        outcome:product.includes('FAIL')?'FAIL':product.every(o=>o==='PASS')?'PASS':'NOT RUN',
+                        cleanupVerified:trialBrowser.cleanupVerified,reason:'trial-option-a-checks'});
+                } else trialBrowser.notCounted='trial-execution-unwitnessed';
             }
         }catch{/* Invalid or absent trial evidence stays not run. */}
     }
@@ -97,9 +109,17 @@ async function reportFromHostedArtifacts({root,binding}={}){
     }
     const deleted=await readSandbox('account-deletion-local-stack-'+binding.runId,'account-deletion-combined.json',
         'account-deletion-combined/v1');
-    if(deleted?.accountRemoval==='SCORED_FROM_PRE_TEARDOWN_DELETION_ONLY'){
+    const unboundDeletionRun=new Set(['receipt_shape','receipt_schema','stripe_mode','release_mismatch',
+        'stack_run_mismatch','accounts_not_distinct']);
+    const unwitnessedDeletionLeg=new Set(['leg_account_count','account_shape','route_mismatch','account_ref','entry_not_reached']);
+    if(deleted?.accountRemoval==='SCORED_FROM_PRE_TEARDOWN_DELETION_ONLY'&&Array.isArray(deleted.defects?.run)&&
+        !deleted.defects.run.some(defect=>unboundDeletionRun.has(defect))){
         for(const id of ['J1.f','J7.d']){
-            if(['PASSED','NOT_PROVEN'].includes(deleted.legs?.[id]))addSandbox(id,deleted,deleted.legs[id]);
+            const defects=deleted.defects[id];
+            // Teardown and a combined diagnostic can exist without a browser
+            // receipt. Credit only a leg with its own observed pre-teardown entry.
+            if(['PASSED','NOT_PROVEN'].includes(deleted.legs?.[id])&&Array.isArray(defects)&&
+                !defects.some(defect=>unwitnessedDeletionLeg.has(defect)))addSandbox(id,deleted,deleted.legs[id]);
         }
     }
     return {...buildHostedNightlyReport({binding,receipts:rows}),supplemental:{trialBrowser,sandboxRows}};

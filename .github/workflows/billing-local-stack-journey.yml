@@ -36,6 +36,12 @@ on:
 
   workflow_call:
     inputs:
+      nightly_manual_state_commit:
+        required: false
+        type: string
+      nightly_kickoff_mode:
+        required: false
+        type: string
       lane:
         required: true
         type: string
@@ -69,7 +75,7 @@ concurrency:
 
 jobs:
   journey:
-    if: ${{ inputs.lane == 'billing' && ((github.event_name == 'workflow_dispatch' && github.workflow_ref == 'relativityE/speaksharp/.github/workflows/billing-local-stack-journey.yml@refs/heads/main' && inputs.nightly_sandbox_scope == '') || (inputs.nightly_sandbox_scope != '' && github.repository == 'relativityE/speaksharp' && github.workflow_ref == 'relativityE/speaksharp/.github/workflows/nightly-node.yml@refs/heads/main' && github.ref == 'refs/heads/main' && github.ref_protected && github.event_name == 'schedule' && github.run_attempt == '1')) }}
+    if: ${{ inputs.lane == 'billing' && ((github.event_name == 'workflow_dispatch' && github.workflow_ref == 'relativityE/speaksharp/.github/workflows/billing-local-stack-journey.yml@refs/heads/main' && inputs.nightly_sandbox_scope == '') || (inputs.nightly_sandbox_scope != '' && github.repository == 'relativityE/speaksharp' && github.workflow_ref == 'relativityE/speaksharp/.github/workflows/nightly-node.yml@refs/heads/main' && github.ref == 'refs/heads/main' && github.ref_protected && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.nightly_kickoff_mode == 'full-once' && inputs.nightly_manual_state_commit != '')) && github.run_attempt == '1')) }}
     name: billing ${{ inputs.journey }} (local stack, test mode)
     # Pinned: ubuntu-latest became Ubuntu 26.04, where Playwright 1.57 cannot install Chromium (run 43989874044,
     # "Playwright does not support chromium on ubuntu26.04-x64"). The other browser workflows already pin 24.04.
@@ -113,6 +119,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           NIGHTLY_ORCHESTRATION_SHA: ${{ github.sha }}
           NIGHTLY_SERVED_SHA: ${{ inputs.nightly_served_sha }}
+          NIGHTLY_KICKOFF_MODE: ${{ inputs.nightly_kickoff_mode }}
+          NIGHTLY_MANUAL_STATE_COMMIT: ${{ inputs.nightly_manual_state_commit }}
           NIGHTLY_ADDITIONAL_SCOPE_SHA256: ${{ inputs.nightly_scope_digest }}
           NIGHTLY_INTERRUPTED_RECOVERY_VERIFIED: ${{ vars.NIGHTLY_INTERRUPTED_RECOVERY_VERIFIED }}
           NIGHTLY_SANDBOX_SCOPE: ${{ inputs.nightly_sandbox_scope }}
@@ -581,7 +589,7 @@ jobs:
           if-no-files-found: warn
 
   deletion:
-    if: ${{ inputs.lane == 'account_deletion' && ((github.event_name == 'workflow_dispatch' && github.workflow_ref == 'relativityE/speaksharp/.github/workflows/billing-local-stack-journey.yml@refs/heads/main' && inputs.nightly_sandbox_scope == '') || (inputs.nightly_sandbox_scope != '' && github.repository == 'relativityE/speaksharp' && github.workflow_ref == 'relativityE/speaksharp/.github/workflows/nightly-node.yml@refs/heads/main' && github.ref == 'refs/heads/main' && github.ref_protected && github.event_name == 'schedule' && github.run_attempt == '1')) }}
+    if: ${{ inputs.lane == 'account_deletion' && ((github.event_name == 'workflow_dispatch' && github.workflow_ref == 'relativityE/speaksharp/.github/workflows/billing-local-stack-journey.yml@refs/heads/main' && inputs.nightly_sandbox_scope == '') || (inputs.nightly_sandbox_scope != '' && github.repository == 'relativityE/speaksharp' && github.workflow_ref == 'relativityE/speaksharp/.github/workflows/nightly-node.yml@refs/heads/main' && github.ref == 'refs/heads/main' && github.ref_protected && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.nightly_kickoff_mode == 'full-once' && inputs.nightly_manual_state_commit != '')) && github.run_attempt == '1')) }}
     name: account deletion J1.f + J7.d (local stack, test mode)
     runs-on: ubuntu-24.04
     # Protected environment: main only, and a required reviewer approves each run before any secret is exposed.
@@ -620,6 +628,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           NIGHTLY_ORCHESTRATION_SHA: ${{ github.sha }}
           NIGHTLY_SERVED_SHA: ${{ inputs.nightly_served_sha }}
+          NIGHTLY_KICKOFF_MODE: ${{ inputs.nightly_kickoff_mode }}
+          NIGHTLY_MANUAL_STATE_COMMIT: ${{ inputs.nightly_manual_state_commit }}
           NIGHTLY_ADDITIONAL_SCOPE_SHA256: ${{ inputs.nightly_scope_digest }}
           NIGHTLY_INTERRUPTED_RECOVERY_VERIFIED: ${{ vars.NIGHTLY_INTERRUPTED_RECOVERY_VERIFIED }}
           NIGHTLY_SANDBOX_SCOPE: ${{ inputs.nightly_sandbox_scope }}

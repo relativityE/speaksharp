@@ -28,3 +28,22 @@ test('no missing, rerun, foreign, interactive, branch or uncompleted identity ca
     assert.equal(await nightlyAttemptIsTerminal({...binding,runAttempt:'2'},async()=>assert.fail('rerun read')),false);
     assert.equal(await nightlyAttemptIsTerminal(binding,async()=>({ok:false})),false);
 });
+test('an ended manual attempt is recoverable only with its exact authoritative slot claim',async()=>{
+    const actor={id:69}, stateCommit='b'.repeat(40), date='2026-12-11',servedSha='c'.repeat(40);
+    const manual={...ended,event:'workflow_dispatch',created_at:date+'T15:00:00Z',actor,triggering_actor:actor};
+    const claim={schema:'speaksharp-nightly-claim/v1',runId:binding.runId,attempt:1,slot:date+'T03:00:00Z',
+        sourceSha:ended.head_sha,servedSha,policyDigest:'d'.repeat(64)};
+    const adapter=(row,grant)=>async(url)=>{
+        if(url.includes('/actions/runs/'))return {ok:true,json:async()=>row};
+        if(url.endsWith('/git/ref/heads/nightly-regression-state'))return {ok:true,
+            json:async()=>({ref:'refs/heads/nightly-regression-state',object:{type:'commit',sha:stateCommit}})};
+        if(url.endsWith('/contents/occurrence/'+date+'.json?ref='+stateCommit)){
+            const bytes=Buffer.from(JSON.stringify(grant));
+            return {ok:true,json:async()=>({type:'file',encoding:'base64',size:bytes.length,content:bytes.toString('base64')})};
+        }
+        return {ok:false};
+    };
+    assert.equal(await nightlyAttemptIsTerminal(binding,adapter(manual,claim)),true);
+    assert.equal(await nightlyAttemptIsTerminal(binding,adapter(manual,{...claim,runId:'130'})),false);
+    assert.equal(await nightlyAttemptIsTerminal(binding,adapter({...manual,status:'in_progress'},claim)),false);
+});

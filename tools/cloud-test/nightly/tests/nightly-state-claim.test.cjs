@@ -60,3 +60,37 @@ test('unverified current root and non-scheduled attempts cannot write state',asy
         api:async()=>assert.fail('invalid attempt should not reach GitHub')});
     assert.equal(bad.admitted,false);
 });
+
+function approvedManual(){
+    const {verifyManualOccurrence}=require('../manual-occurrence.cjs');
+    const {createHash}=require('node:crypto');
+    const nonce='1'.repeat(64),actor={id:12};
+    const bytes=Buffer.from(JSON.stringify({schema:'nightly-manual-once/v1',actorId:actor.id,nonce,
+        checkoutSha:occurrence.sha,servedSha,notBefore:'2026-12-10T13:00:00Z',notAfter:'2026-12-10T13:30:00Z'}));
+    const result=verifyManualOccurrence({
+        binding:{...occurrence,checkoutSha:occurrence.sha,servedSha},
+        inputs:{mode:'full-once',approval_nonce:nonce,expected_release_sha:servedSha},
+        run:{id:501,run_attempt:1,event:'workflow_dispatch',status:'in_progress',head_branch:'main',
+            head_sha:occurrence.sha,path:occurrence.workflow,repository:{full_name:repo},
+            head_repository:{full_name:repo},actor,triggering_actor:actor,created_at:'2026-12-10T13:15:00Z'},
+        bytes,digest:createHash('sha256').update(bytes).digest('hex'),now:Date.parse('2026-12-10T13:16:00Z'),
+    });
+    assert.equal(result.admitted,true);return result.occurrence;
+}
+test('manual and scheduled attempts compete for the same durable daily claim',async()=>{
+    const manual=approvedManual();
+    for(const [first,next] of [[manual,occurrence],[occurrence,manual]]){
+        const h=host();
+        assert.equal((await claimHostedNight({occurrence:first,servedSha,policyDigest,pinnedRoot,api:h.api})).admitted,true);
+        assert.equal((await claimHostedNight({occurrence:next,servedSha,policyDigest,pinnedRoot,api:h.api})).reason,'nightly-slot-already-claimed');
+        assert.equal(h.calls.filter(([method])=>method==='PATCH').length,1);
+    }
+});
+test('manually shaped input without a local verifier result cannot reach state',async()=>{
+    const manual=approvedManual();
+    for(const [candidate,release] of [[{...manual},servedSha],[manual,sha('0')]]){
+        const result=await claimHostedNight({occurrence:candidate,servedSha:release,policyDigest,pinnedRoot,
+            api:async()=>assert.fail('unverified manual occurrence reached GitHub')});
+        assert.equal(result.reason,'nightly-state-scope-unverified');
+    }
+});

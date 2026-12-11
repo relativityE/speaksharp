@@ -44,3 +44,26 @@ test('a changed pairing or absent policy does not reserve the slot; unproved sta
     assert.equal(state.admitted,false);
     assert.equal(state.files,undefined);
 });
+test('an exact corroborated one-shot can reserve the same nine ordinary children; a copied shape cannot',async()=>{
+    const {verifyManualOccurrence}=require('../manual-occurrence.cjs');
+    const nonce='e'.repeat(64),actorId=42;
+    const bytes=Buffer.from(JSON.stringify({schema:'nightly-manual-once/v1',actorId,nonce,checkoutSha:source.sourceSha,
+        servedSha:source.servedSha,notBefore:'2026-12-10T03:00:00Z',notAfter:'2026-12-10T04:00:00Z'}));
+    const result=verifyManualOccurrence({
+        binding:{...occurrence,runId:'501',checkoutSha:source.sourceSha,servedSha:source.servedSha},
+        run:{id:501,run_attempt:1,event:'workflow_dispatch',status:'in_progress',head_branch:'main',
+            head_sha:source.sourceSha,path:workflow,repository:{full_name:repo},head_repository:{full_name:repo},
+            created_at:'2026-12-10T03:01:00Z',actor:{id:actorId},triggering_actor:{id:actorId}},
+        inputs:{mode:'full-once',approval_nonce:nonce,expected_release_sha:source.servedSha},bytes,
+        digest:hash(bytes),now:Date.parse('2026-12-10T03:02:00Z'),
+    });
+    assert.equal(result.admitted,true);
+    const i=input();
+    assert.equal((await prepareBrowserAuthority({...i,occurrence:{...result.occurrence}})).admitted,false);
+    assert.equal(i.claims(),0);
+    const issued=await prepareBrowserAuthority({...i,occurrence:result.occurrence});
+    assert.equal(issued.admitted,true);
+    assert.equal(issued.files.size,9);
+    assert.equal(i.claims(),1);
+    assert.ok(!issued.files.has('J2'));
+});

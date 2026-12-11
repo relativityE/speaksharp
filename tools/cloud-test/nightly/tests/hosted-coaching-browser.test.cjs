@@ -7,22 +7,24 @@ const path=require('node:path');
 const {makeCoachingBrowserPort}=require('../hosted-coaching-browser.cjs');
 const {coachingPlan}=require('../hosted-coaching-plan.cjs');
 const {DISPATCHES}=require('../regression-sequence.cjs');
+const {createHash}=require('node:crypto');
+const {verifyManualOccurrence}=require('../manual-occurrence.cjs');
 const {readbackContract}=require('../../harness/draft-adapters/durable-save-oracle.cjs');
 const servedSha='a'.repeat(40), sourceSha='b'.repeat(40);
 const occurrence={repo:'relativityE/speaksharp',workflow:'.github/workflows/nightly-node.yml',name:'schedule',
     ref:'refs/heads/main',refProtected:true,attempt:1,runId:'129',slot:'2026-12-11T03:00:00Z',sha:sourceSha};
-async function fixture(t,id,approved=true){
+async function fixture(t,id,approved=true,boundOccurrence=occurrence,manualGemini=false){
     const dir=await fs.mkdtemp(path.join(os.tmpdir(),'coaching-browser-'));
     t.after(()=>fs.rm(dir,{recursive:true,force:true}));
     const cwd=await fs.mkdtemp(path.join(dir,'checkout-'));
-    const plan=coachingPlan(id);
+    const plan=coachingPlan(id,{manualGemini});
     const reservation={schema:'nightly-coaching-reservation/v1',runId:'129',attempt:1,orchestrationSha:sourceSha,servedSha,
         slot:occurrence.slot,dispatch:id,provider:plan.provider,providerGrant:plan.claudeLeg?'c88c231e-9362-46c3-bb30-5715005eb71a':null,
         claudeLeg:plan.claudeLeg,requests:plan.requests,maxOwnedAccounts:1};
     const calls=[];
     const jobEnv={PATH:'/usr/bin',RUNNER_TEMP:dir,SUPABASE_URL:'https://'+readbackContract.host,
         SUPABASE_SERVICE_ROLE_KEY:'not-real',LIVE_TEST_EMAIL_DOMAIN:'fixture.invalid',OTHER_SECRET:'should-not-print'};
-    const port=makeCoachingBrowserPort({cwd,jobEnv,occurrence,clock:()=>1760000000000,readServedSha:async()=>servedSha,
+    const port=makeCoachingBrowserPort({cwd,jobEnv,occurrence:boundOccurrence,clock:()=>1760000000000,readServedSha:async()=>servedSha,
         verifyGrant:async()=>approved,launch:async ({args,env,timeout})=>{
             const record=env.RWT_J1D_RUNNER_ADMISSION?JSON.parse(await fs.readFile(env.RWT_J1D_RUNNER_ADMISSION,'utf8')):null;
             calls.push({args,env,timeout,record});
@@ -49,6 +51,28 @@ test('one J1 job supplies its exact grant and reuses the same J1.a account for J
     assert.equal(timeout,28*60_000);
     assert.equal(record.reusesLeg,'J1.a');
     assert.equal(record.lookupRef,'rwt-journey-open-mic-1760000000000-129@fixture.invalid');
+});
+test('both protected manual Gemini launches retain the real specs and never forward Claude credentials',async t=>{
+    const nonce='c'.repeat(64), actorId=37;
+    const bytes=Buffer.from(JSON.stringify({schema:'nightly-manual-once/v1',actorId,nonce, checkoutSha:sourceSha,
+        servedSha,notBefore:occurrence.slot,notAfter:'2026-12-11T04:00:00Z'}));
+    const issued=verifyManualOccurrence({binding:{...occurrence,checkoutSha:sourceSha,servedSha},
+        run:{id:129,run_attempt:1,event:'workflow_dispatch',status:'in_progress',head_branch:'main',head_sha:sourceSha,
+            path:occurrence.workflow,repository:{full_name:occurrence.repo},head_repository:{full_name:occurrence.repo},
+            actor:{id:actorId},triggering_actor:{id:actorId},created_at:'2026-12-11T03:02:00Z'},
+        inputs:{mode:'full-once',approval_nonce:nonce,expected_release_sha:servedSha},bytes,
+        digest:createHash('sha256').update(bytes).digest('hex'),now:Date.parse('2026-12-11T03:03:00Z')});
+    assert.equal(issued.admitted,true);
+    for(const id of ['J1','J3.b']){
+        const denied=await fixture(t,id,true,{...issued.occurrence},true);
+        assert.equal((await denied.port(denied)).executed,false);
+        const f=await fixture(t,id,true,issued.occurrence,true);
+        assert.equal((await f.port({...f,reservation:{...f.reservation,providerGrant:'unexpected'}})).executed,false);
+        assert.equal((await f.port(f)).executed,true);
+        assert.equal(f.calls.length,1);
+        assert.ok(f.calls[0].args.includes(coachingPlan(id).spec));
+        assert.equal(f.calls[0].env.RWT_CLAUDE_GRANT,undefined);
+    }
 });
 test('unreviewed launch gets no account; J3.a cannot inherit a Claude grant or J1.d admission',async t=>{
     const blocked=await fixture(t,'J1',false);

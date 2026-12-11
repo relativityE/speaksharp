@@ -1,8 +1,9 @@
 "use strict";
 const {createHash}=require('node:crypto');
 const {isDeepStrictEqual}=require('node:util');
-const {coachingPlan,bindCoachingAdmission}=require('./hosted-coaching-plan.cjs');
+const {coachingPlan,admittedCoachingPlan,bindCoachingAdmission}=require('./hosted-coaching-plan.cjs');
 const {verifyStandingAdditionalWindow}=require('./standing-additional-window.cjs');
+const {isAuthorizedManualOccurrence}=require('./manual-occurrence.cjs');
 const SHA=/^[a-f0-9]{40}$/;
 const HEX=/^[a-f0-9]{64}$/;
 const CLAIM='speaksharp-nightly-claim/v1';
@@ -11,8 +12,9 @@ const hash=b=>createHash('sha256').update(b).digest('hex');
 const deny=reason=>({admitted:false,reason});
 
 function reviewedAdditionalScope({occurrence,servedSha,reviewBytes,reviewDigest}={}){
+    const manual=isAuthorizedManualOccurrence(occurrence,servedSha);
     if(!SHA.test(occurrence?.sha??'')||!SHA.test(servedSha??'')||occurrence?.repo!=='relativityE/speaksharp'||
-        occurrence.workflow!=='.github/workflows/nightly-node.yml'||occurrence.name!=='schedule'||
+        occurrence.workflow!=='.github/workflows/nightly-node.yml'||(occurrence.name!=='schedule'&&!manual)||
         occurrence.ref!=='refs/heads/main'||occurrence.refProtected!==true||occurrence.attempt!==1||
         !run.test(occurrence.runId??'')||!/^\d{4}-\d{2}-\d{2}T03:00:00Z$/.test(occurrence.slot??'')||
         !Buffer.isBuffer(reviewBytes)||reviewBytes.length>8192||!HEX.test(reviewDigest??'')||hash(reviewBytes)!==reviewDigest)
@@ -23,6 +25,7 @@ function reviewedAdditionalScope({occurrence,servedSha,reviewBytes,reviewDigest}
             const plan=verifyStandingAdditionalWindow({occurrence,servedSha,bytes:reviewBytes,digest:reviewDigest});
             return plan.admitted?{admitted:true,pins:plan.pins,review:plan.policy}:plan;
         }
+        if(manual)return deny('manual-reviewed-single-slot-required');
         const grants=review?.claudeGrantDigests;
         if(!HEX.test(grants?.['J1.b']??'')||!HEX.test(grants?.['J3.b']??''))
             return deny('additional-nightly-provider-review-unavailable');
@@ -49,17 +52,17 @@ function additionalNightlyAdmission({state,occurrence,servedSha,reviewBytes,revi
     const {pins,review}=check;
     const result={schema:'nightly-additional-child-scope/v1',...pins,stateCommit:state.stateCommit,reviewDigest,
         recoveryScope:review.recoveryScope,
-        coaching:['J1','J3.a','J3.b','J8'].map(coachingPlan).map(plan=>({
+        coaching:['J1','J3.a','J3.b','J8'].map(id=>coachingPlan(id,{
+            manualGemini:review.claudeGrantDigests['J1.b']===null&&review.claudeGrantDigests['J3.b']===null})).map(plan=>({
             dispatch:plan.dispatch,claudeLeg:plan.claudeLeg,
             grantDigest:plan.claudeLeg?review.claudeGrantDigests[plan.claudeLeg]:null,requests:plan.requests,maxOwnedAccounts:1})),
         trialExpiry:{...review.trialExpiry},sandbox:{...review.sandbox}};
     return {admitted:true,bytes:Buffer.from(JSON.stringify(result))};
 }
 
-/** Resolve a grant in-process, from the protected child environment, never from the artifact. */
-function bindAdditionalCoachingChild({occurrence,servedSha,dispatch,manifest,manifestDigest,providerGrant=null}={}){
-    const plan=coachingPlan(dispatch);
-    if(!plan||!Buffer.isBuffer(manifest)||manifest.length>8192||
+/** Check the exact reserved child scope without reading provider credentials. */
+function inspectAdditionalCoachingChild({occurrence,servedSha,dispatch,manifest,manifestDigest}={}){
+    if(!coachingPlan(dispatch)||!Buffer.isBuffer(manifest)||manifest.length>8192||
         !HEX.test(manifestDigest??'')||hash(manifest)!==manifestDigest)return null;
     try{
         const m=JSON.parse(manifest.toString('utf8'));
@@ -68,9 +71,23 @@ function bindAdditionalCoachingChild({occurrence,servedSha,dispatch,manifest,man
             m.orchestrationSha!==occurrence.sha||m.servedSha!==servedSha||m.slot!==occurrence.slot||
             !Array.isArray(m.coaching)||m.coaching.length!==4)return null;
         const matches=m.coaching.filter(r=>r.dispatch===dispatch);
-        const digest=plan.claudeLeg?(typeof providerGrant==='string'&&providerGrant.length<=128?hash(providerGrant):false):null;
-        if(digest===false||(!plan.claudeLeg&&providerGrant!==null)||matches.length!==1||!isDeepStrictEqual(matches[0],{
-            dispatch,claudeLeg:plan.claudeLeg,grantDigest:digest,requests:plan.requests,maxOwnedAccounts:1}))return null;
+        if(matches.length!==1)return null;
+        const row=matches[0];
+        const plan=admittedCoachingPlan(dispatch,occurrence,servedSha,row.grantDigest===null?'gemini':'claude');
+        if((plan.claudeLeg?!HEX.test(row.grantDigest??''):row.grantDigest!==null)||!isDeepStrictEqual(row,{
+            dispatch,claudeLeg:plan.claudeLeg,grantDigest:row.grantDigest,requests:plan.requests,maxOwnedAccounts:1}))return null;
+        return {m,plan,grantDigest:row.grantDigest};
+    }catch{return null;}
+}
+
+/** Resolve a grant in-process, from the protected child environment, never from the artifact. */
+function bindAdditionalCoachingChild({occurrence,servedSha,dispatch,manifest,manifestDigest,providerGrant=null}={}){
+    const checked=inspectAdditionalCoachingChild({occurrence,servedSha,dispatch,manifest,manifestDigest});
+    if(!checked)return null;
+    try{
+        const {m,plan,grantDigest}=checked;
+        if(plan.claudeLeg?(typeof providerGrant!=='string'||providerGrant.length>128||hash(providerGrant)!==grantDigest):
+            providerGrant!==null)return null;
         const scope={schema:'nightly-coaching-reservation/v1',runId:m.runId,attempt:1,orchestrationSha:m.orchestrationSha,
             servedSha,slot:m.slot,dispatch,provider:plan.provider,providerGrant,claudeLeg:plan.claudeLeg,
             requests:plan.requests,maxOwnedAccounts:1};
@@ -78,4 +95,4 @@ function bindAdditionalCoachingChild({occurrence,servedSha,dispatch,manifest,man
         return bindCoachingAdmission({occurrence,servedSha,dispatch,bytes,pinnedDigest:hash(bytes)});
     }catch{return null;}
 }
-module.exports={reviewedAdditionalScope,additionalNightlyAdmission,bindAdditionalCoachingChild};
+module.exports={reviewedAdditionalScope,additionalNightlyAdmission,inspectAdditionalCoachingChild,bindAdditionalCoachingChild};

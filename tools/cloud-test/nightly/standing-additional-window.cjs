@@ -2,6 +2,8 @@
 const { createHash } = require('node:crypto');
 const { isDeepStrictEqual } = require('node:util');
 
+const {isAuthorizedManualOccurrence}=require('./manual-occurrence.cjs');
+
 const DAY = 86_400_000;
 const DIGEST = /^[a-f0-9]{64}$/;
 const SHA = /^[a-f0-9]{40}$/;
@@ -21,9 +23,10 @@ function millis(value) {
  */
 function verifyStandingAdditionalWindow({ occurrence, servedSha, bytes, digest } = {}) {
     const no = (reason) => ({ admitted: false, reason });
+    const manual = isAuthorizedManualOccurrence(occurrence,servedSha);
     const at = millis(occurrence?.slot);
     if (occurrence?.repo !== 'relativityE/speaksharp' || occurrence.workflow !== '.github/workflows/nightly-node.yml' ||
-        occurrence.name !== 'schedule' || occurrence.attempt !== 1 || occurrence.ref !== 'refs/heads/main' ||
+        (occurrence.name !== 'schedule' && !manual) || occurrence.attempt !== 1 || occurrence.ref !== 'refs/heads/main' ||
         occurrence.refProtected !== true || !RUN.test(occurrence.runId ?? '') ||
         !SHA.test(occurrence.sha ?? '') || !SHA.test(servedSha ?? '') || at === null ||
         !Buffer.isBuffer(bytes) || bytes.length > 8192 || !DIGEST.test(digest ?? '') ||
@@ -34,8 +37,12 @@ function verifyStandingAdditionalWindow({ occurrence, servedSha, bytes, digest }
         if (first === null || last === null || at < first || at > last ||
             !Number.isInteger(policy.maximumSlots) || policy.maximumSlots < 1 || policy.maximumSlots > 7 ||
             (last - first) / DAY + 1 !== policy.maximumSlots) return no('standing-review-window-unapproved');
+        if (manual && (policy.maximumSlots !== 1 || first !== at || last !== at))
+            return no('manual-review-must-cover-one-slot');
         const grants = policy.claudeGrantDigests;
-        if (!DIGEST.test(grants?.['J1.b'] ?? '') || !DIGEST.test(grants?.['J3.b'] ?? '')) return no('standing-provider-review-unavailable');
+        const manualGemini=manual&&grants?.['J1.b']===null&&grants?.['J3.b']===null;
+        if (!manualGemini&&(!DIGEST.test(grants?.['J1.b'] ?? '') || !DIGEST.test(grants?.['J3.b'] ?? '')))
+            return no('standing-provider-review-unavailable');
         const exact = { schema: 'nightly-additional-standing/v2',
             orchestrationSha: occurrence.sha, servedSha, firstSlot: policy.firstSlot, lastSlot: policy.lastSlot,
             maximumSlots: policy.maximumSlots,

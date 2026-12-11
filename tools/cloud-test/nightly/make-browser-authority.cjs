@@ -2,6 +2,7 @@
 
 const {createHash}=require('node:crypto');
 const {isDeepStrictEqual}=require('node:util');
+const {isAuthorizedManualOccurrence}=require('./manual-occurrence.cjs');
 const SHA=/^[a-f0-9]{40}$/;
 const DIGEST=/^[a-f0-9]{64}$/;
 const DOMAIN=/^(?:[a-z0-9-]{1,63}\.)+[a-z]{2,16}$/;
@@ -19,7 +20,7 @@ async function prepareBrowserAuthority({occurrence,servedSha,approvedPolicy,appr
     reviewedSource=source,commandFor,claim,reviewedPairs}={}) {
     if (!Buffer.isBuffer(approvedPolicy)||approvedPolicy.length>8192||!DIGEST.test(approvedDigest??'')||
         hash(approvedPolicy)!==approvedDigest||!SHA.test(servedSha??'')||!SHA.test(occurrence?.sha??'')||
-        occurrence?.name!=='schedule'||occurrence?.ref!=='refs/heads/main'||occurrence.refProtected!==true||
+        (occurrence?.name!=='schedule'&&!isAuthorizedManualOccurrence(occurrence,servedSha))||occurrence?.ref!=='refs/heads/main'||occurrence.refProtected!==true||
         occurrence.attempt!==1||!/^\d{4}-\d{2}-\d{2}T03:00:00Z$/.test(occurrence.slot??'')||
         !/^[1-9]\d{0,15}$/.test(occurrence.runId??'')||typeof commandFor!=='function'||typeof claim!=='function')
         return refuse('nightly-parent-policy-unverified');

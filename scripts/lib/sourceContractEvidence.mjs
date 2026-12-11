@@ -460,7 +460,8 @@ const wiring={
   [TRIAL_EXPIRY_SPEC]:[
     'raw.maxOwnedAccounts === 1 && raw.maxExpiryWrites === 1 && [0, 1].includes(raw.maxSaveRefusalProbes)',
     'saveAuthorized: raw.maxSaveRefusalProbes === 1',
-    'const checks = await observeOwnedExpiryRefusals({ page: freshPage, plan, anonKey, saveAuthorized: admission.saveAuthorized, coachingAuthorized: false });',
+    'coachingAuthorized: raw.maxCoachingProbes === 1',
+    'const checks = await observeOwnedExpiryRefusals({ page: freshPage, plan, anonKey, saveAuthorized: admission.saveAuthorized, coachingAuthorized: admission.coachingAuthorized });',
     'const ownedTakeCountBefore = await countOwnedTakes();',
     'const ownedTakeCountAfter = await countOwnedTakes();',
     'save: checks.save && { ...checks.save, ownedTakeCountBefore, ownedTakeCountAfter }',
