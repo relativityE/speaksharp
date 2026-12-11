@@ -242,6 +242,17 @@ export class TransformersJSEngine extends STTEngine {
     private workerRequestId: number = 0;
     private activeLoadRequestId: number | null = null;
     private pendingWorkerRequests = new Map<number, PendingWorkerRequest>();
+    /**
+     * F3 (repeat-take wait): the worker posts `loaded` once the ONNX session exists and `ready` after its
+     * one-second silent warm-up decode. Init resolves at `loaded`, so recording can begin while that warm-up
+     * runs. A decode asked for meanwhile waits here and reaches the worker only after the warm-up, in the
+     * order asked, so the warm-up and a live decode never run on the session at once. Settles to the
+     * warm-up's failure (or the teardown that ended it), which a held decode reports instead of sending.
+     * Null outside that window.
+     */
+    private warmUpPending: Promise<Error | null> | null = null;
+    /** Set only while an init waits for its `loaded` message. */
+    private onSessionLoaded: (() => void) | null = null;
     private restorePackageFetch: (() => void) | null = null;
 
     private resolvedModel() {
@@ -605,7 +616,13 @@ export class TransformersJSEngine extends STTEngine {
 
         try {
             if (this.worker) {
+                // Copied when asked, so a held decode sends exactly the samples it was given.
                 const workerAudio = audio.slice(0);
+                const warmUp = this.warmUpPending;
+                if (warmUp) {
+                    const warmUpFailure = await warmUp;
+                    if (warmUpFailure) throw warmUpFailure;
+                }
                 const candidate = (this.options as { resolvedCandidate?: Candidate }).resolvedCandidate
                     ?? effectiveCandidate().candidate;
                 const profile = candidate.execution.decode;
@@ -813,6 +830,8 @@ export class TransformersJSEngine extends STTEngine {
                 // Privacy invariant: Private STT never routes to Cloud.
                 cloudFallbackAttempted: false,
             });
+            // F3: the session exists; the warm-up decode that follows no longer holds up the init.
+            this.onSessionLoaded?.();
             return;
         }
 
@@ -933,34 +952,50 @@ export class TransformersJSEngine extends STTEngine {
         this.settledAttempt = attempt;
         this.acquisitionReceipt = null;
         this.runtimeEvidence = null;
-        let response;
+        const sessionLoaded = new Promise<'loaded'>((resolve) => { this.onSessionLoaded = () => resolve('loaded'); });
+        const ready = this.sendWorkerRequest({
+            type: 'init',
+            isE2E: Boolean(isMock),
+            model: { key: selectedModel, localId: modelCfg.localId, remoteId: modelCfg.remoteId },
+            // #1259: the worker measures its OWN acquisition, because the model is fetched there and
+            // the main window's Resource Timing cannot see a worker's requests. It needs to know
+            // which requests are the model's.
+            assetPrefixes: acquisitionScopeFor(candidateForAttempt),
+            responsePins: candidateForAttempt.modelPackage ? modelResponsePins(candidateForAttempt) : undefined,
+            expectedComponentGroups: acquisitionComponentGroupsFor(candidateForAttempt),
+            ...(candidateForAttempt.execution.traceBrowserModelAssets && (this.options as TranscriptionModeOptions).onModelAssetCheckpoint
+                ? { modelAssetFiles: candidateForAttempt.execution.cacheFiles } : {}),
+            // The setup timer's "every model file has arrived" (setupActivity). Without it, startup begins at `loaded`.
+            ...(candidateForAttempt.execution.cacheFiles ? { setupFiles: candidateForAttempt.execution.cacheFiles } : {}),
+            attempt,
+        });
+        let first: WorkerResponse | 'loaded';
         try {
-            response = await this.sendWorkerRequest({
-                type: 'init',
-                isE2E: Boolean(isMock),
-                model: { key: selectedModel, localId: modelCfg.localId, remoteId: modelCfg.remoteId },
-                // #1259: the worker measures its OWN acquisition, because the model is fetched there and
-                // the main window's Resource Timing cannot see a worker's requests. It needs to know
-                // which requests are the model's.
-                assetPrefixes: acquisitionScopeFor(candidateForAttempt),
-                responsePins: candidateForAttempt.modelPackage ? modelResponsePins(candidateForAttempt) : undefined,
-                expectedComponentGroups: acquisitionComponentGroupsFor(candidateForAttempt),
-                ...(candidateForAttempt.execution.traceBrowserModelAssets && (this.options as TranscriptionModeOptions).onModelAssetCheckpoint
-                    ? { modelAssetFiles: candidateForAttempt.execution.cacheFiles } : {}),
-                // The setup timer's "every model file has arrived" (setupActivity). Without it, startup begins at `loaded`.
-                ...(candidateForAttempt.execution.cacheFiles ? { setupFiles: candidateForAttempt.execution.cacheFiles } : {}),
-                attempt,
-            });
+            first = await Promise.race([ready, sessionLoaded]);
         } finally {
+            this.onSessionLoaded = null;
             // RETIRED THE MOMENT THE LOAD SETTLES — success, failure or cancellation alike. After this
             // there is no active attempt for a late receipt to match, which is what makes "ignore the
-            // stale one" a property of the code rather than of timing luck.
+            // stale one" a property of the code rather than of timing luck. With F3 the load settles at
+            // `loaded`, after the handler has already taken that message's receipt.
             this.activeAttempt = null;
         }
         // #1259: the receipt is captured in the message handler, not here: the `loaded` message arrives
         // BEFORE `ready`, and `sendWorkerRequest` resolves on `ready`.
-        if (response.type !== 'ready') {
-            throw new Error(`Unexpected TransformersJS worker init response: ${response.type}`);
+        if (first === 'loaded') {
+            // F3: the warm-up decode is still running in the worker; decodes wait for it (`warmUpPending`).
+            const warmUp: Promise<Error | null> = ready.then(
+                (response) => response.type === 'ready'
+                    ? null
+                    : new Error(`Unexpected TransformersJS worker init response: ${response.type}`),
+                (error: unknown) => error instanceof Error ? error : new Error(String(error)),
+            );
+            this.warmUpPending = warmUp;
+            void warmUp.then(() => { if (this.warmUpPending === warmUp) this.warmUpPending = null; });
+            return;
+        }
+        if (first.type !== 'ready') {
+            throw new Error(`Unexpected TransformersJS worker init response: ${first.type}`);
         }
     }
 
