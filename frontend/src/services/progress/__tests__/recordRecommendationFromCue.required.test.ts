@@ -5,7 +5,9 @@
  * The cue the person saw is the take's saved next_action_signal. On main the writer re-derives pace from the evaluation's
  * own words-per-minute, which can land on the other side of the 130–150 band edge than the saved cue did, so a take told
  * to slow down is compared next time on clear delivery, and an on-track take gets a pace goal it was never given. It also
- * never reads the cue, so a failed read cannot hold the write. These cases drive the real writer over stubbed rows.
+ * never reads the cue. The cue rides on the evaluation read (an embed hinted by `session_id`, since the evaluation has three
+ * keys to `sessions` and an unhinted embed is refused), so settling costs no extra request. These cases drive the real
+ * writer over stubbed rows that resolve the embed the way PostgREST does.
  *
  * Controls (pass on main too): matching pace cues; a take with no saved cue keeps the existing rule; a filler cue stays on
  * the existing path (out of this slice); a missing evaluation is still unconfirmed.
@@ -15,18 +17,30 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const rpc = vi.fn();
 let evaluation: Record<string, unknown> | null;
 let sessionRow: Record<string, unknown> | null;
-let sessionError: unknown;
+let evaluationError: unknown;
 let recommendationId: string | null;
+/** Every transmitted read, in order, with its select. */
+let reads: { table: string; select: string }[];
+
+const AMBIGUOUS = { code: 'PGRST201', message: "Could not embed because more than one relationship was found for 'session_progress_evaluations' and 'sessions'" };
+/** Resolves the embed like PostgREST: `sessions!session_id(...)` is resolvable; a bare `sessions(` is not. */
+const unhintedSessionsEmbed = (select: string) => /(^|[\s,])sessions\(/.test(select);
 
 function chain(table: string) {
     const c: Record<string, unknown> = {};
-    c.select = () => c;
+    let select = '';
+    c.select = (s: string) => { select = s; return c; };
     c.eq = () => c;
     c.maybeSingle = async () => {
+        reads.push({ table, select });
         if (table === 'progress_recommendations') return { data: recommendationId ? { id: recommendationId } : null, error: null };
-        if (table === 'session_progress_evaluations') return { data: evaluation, error: null };
-        if (table === 'sessions') return { data: sessionRow, error: sessionError };
-        return { data: null, error: null };
+        if (table === 'session_progress_evaluations') {
+            if (unhintedSessionsEmbed(select)) return { data: null, error: AMBIGUOUS };
+            if (evaluationError) return { data: null, error: evaluationError };
+            if (!evaluation) return { data: null, error: null };
+            return { data: select.includes('sessions!session_id(next_action_signal)') ? { ...evaluation, sessions: sessionRow } : evaluation, error: null };
+        }
+        throw new Error(`unexpected read of ${table}: settling a recommendation reads no other table`);
     };
     return c;
 }
@@ -54,8 +68,9 @@ beforeEach(() => {
         if (fn === 'record_progress_recommendation') recommendationId = 'rec-1';
         return { data: fn === 'record_progress_recommendation' ? 'rec-1' : null, error: null };
     });
-    sessionError = null;
+    evaluationError = null;
     recommendationId = null;
+    reads = [];
 });
 
 describe('the repeat is recorded on the pace goal the person was shown', () => {
@@ -83,12 +98,13 @@ describe('the repeat is recorded on the pace goal the person was shown', () => {
         expect(recorded()[0]).toMatchObject({ p_target_metric: 'clear_delivery', p_target_direction: 'maintain' });
     });
 
-    it('a failed read of the cue records nothing and stays retryable', async () => {
-        evaluation = evaluationAt(160);
-        sessionRow = null;
-        sessionError = { message: 'read failed' };
-        await expect(reconcileProgressRecommendationDetailed('take-A')).resolves.toEqual({ kind: 'failed' });
-        expect(recorded()).toHaveLength(0);
+    it('the cue is read on the evaluation read itself: no extra request, and the embed is hinted', async () => {
+        evaluation = evaluationAt(149);
+        sessionRow = { next_action_signal: cueAt(151) };
+        await reconcileProgressRecommendationDetailed('take-A');
+        expect(reads.map((r) => r.table)).toEqual(['progress_recommendations', 'session_progress_evaluations', 'progress_recommendations']);
+        expect(reads[1].select).toContain('sessions!session_id(next_action_signal)');
+        expect(recorded()[0]).toMatchObject({ p_target_metric: 'pace', p_target_direction: 'decrease' });
     });
 });
 
@@ -116,6 +132,14 @@ describe('controls', () => {
         sessionRow = { next_action_signal: cueAt(140, 20) };
         await reconcileProgressRecommendationDetailed('take-A');
         expect(recorded()[0]).toMatchObject({ p_target_metric: 'filler_rate', p_target_direction: 'decrease' });
+    });
+
+    it('a failed evaluation read records nothing and stays retryable', async () => {
+        evaluation = evaluationAt(160);
+        sessionRow = { next_action_signal: cueAt(160) };
+        evaluationError = { message: 'read failed' };
+        await expect(reconcileProgressRecommendationDetailed('take-A')).resolves.toEqual({ kind: 'failed' });
+        expect(recorded()).toHaveLength(0);
     });
 
     it('a missing evaluation is still unconfirmed', async () => {
