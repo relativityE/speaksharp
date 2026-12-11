@@ -685,8 +685,10 @@ async function readDocumentationPostimages({ repository, number, pullRequest, to
       || pullRequest.files?.pageInfo?.hasNextPage !== false || !Array.isArray(pullRequest.files.nodes)) return null;
   const changedFiles = new Map(pullRequest.files.nodes.map(row => [row.path, row.changeType]));
   if (admission.modifiedOnly && [...changedFiles.values()].some(type => type !== 'MODIFIED')) return null;
-  const paths = pullRequest.files.nodes.map(row => row.path);
-  const expected = new Set(admission.files.map(row => row.path));
+  const removed = admission.removed ?? [];
+  // A removal profile is compared against the full review scope, including each renamed-away old path.
+  const paths = removed.length ? reviewScopePaths(pullRequest.files) : pullRequest.files.nodes.map(row => row.path);
+  const expected = new Set([...admission.files, ...removed].map(row => row.path));
   if (paths.length !== expected.size || new Set(paths).size !== paths.length || !paths.every(path => expected.has(path))) return null;
   const commit = await githubRequest(`/repos/${repository}/git/commits/${head}`, token);
   if (commit?.sha !== head || !/^[0-9a-f]{40}$/.test(commit?.tree?.sha ?? '')) return null;
@@ -700,6 +702,23 @@ async function readDocumentationPostimages({ repository, number, pullRequest, to
     if (expected.has(row.path)) entries.push({ path: row.path, oid: row.sha, mode: row.mode, size: row.size, type: row.type,
       ...(admission.modifiedOnly ? { changeType: changedFiles.get(row.path) } : {}) });
   }
+  let removedEntries;
+  if (removed.length) {
+    const removedPaths = new Set(removed.map(row => row.path));
+    if ([...removedPaths].some(path => seen.has(path))) return null;
+    const baseCommit = await githubRequest(`/repos/${repository}/git/commits/${base}`, token);
+    if (baseCommit?.sha !== base || !/^[0-9a-f]{40}$/.test(baseCommit?.tree?.sha ?? '')) return null;
+    const baseTree = await githubRequest(`/repos/${repository}/git/trees/${baseCommit.tree.sha}?recursive=1`, token);
+    if (baseTree?.sha !== baseCommit.tree.sha || baseTree.truncated !== false || !Array.isArray(baseTree.tree)) return null;
+    const baseSeen = new Set();
+    removedEntries = [];
+    for (const row of baseTree.tree) {
+      if (typeof row?.path !== 'string' || row.path === '' || baseSeen.has(row.path)) return null;
+      baseSeen.add(row.path);
+      if (removedPaths.has(row.path)) removedEntries.push({ path: row.path, oid: row.sha, mode: row.mode, size: row.size,
+        type: row.type, absentAtHead: !seen.has(row.path) });
+    }
+  }
   const [owner, name] = repository.split('/');
   const final = await githubRequest('/graphql', token, { method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ query: DOCUMENTATION_POSTIMAGE_IDENTITY_QUERY, variables: { owner, name, number } }) });
@@ -707,7 +726,7 @@ async function readDocumentationPostimages({ repository, number, pullRequest, to
   if (final?.errors?.length || !finalPr || pageIdentity(finalPr) !== pageIdentity(pullRequest)
       || finalPr.number !== number || finalPr.baseRefName !== 'main') return null;
   return { repository, number, headRepository: repository, baseRef: 'main', headSha: head, baseSha: base,
-    treeSha: tree.sha, complete: true, entries };
+    treeSha: tree.sha, complete: true, entries, ...(removedEntries ? { removedEntries } : {}) };
 }
 
 // Trust GitHub's immutable head tree, the writer and CI run attempts, and the writer's exact bytes.
