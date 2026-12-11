@@ -4,8 +4,8 @@ This directory contains end-to-end (E2E) tests for the SpeakSharp application us
 
 ## 🏁 Core Guideposts
 
-### 1. Fail Fast, Fail Hard
-Tests should surface failures immediately. If a selector isn't visible or a signal doesn't fire, the test should fail explicitly rather than hanging or retrying silently.
+### 1. Fail the assertion, not the regression sequence
+Tests should surface failures immediately. If a selector isn't visible or a signal doesn't fire, the test should fail explicitly rather than hanging or retrying silently. The [nightly sequence](../tools/cloud-test/nightly/README.md) records ordinary failures per leg and continues; it stops only when the release or execution can no longer be verified or a safety stop applies.
 
 ### 2. Event-Based Waits (Deterministic Synchronization)
 **Preference:** Always prefer event-based waits over static timeouts.
@@ -13,10 +13,10 @@ Tests should surface failures immediately. If a selector isn't visible or a sign
 - **❌ BAD:** `await page.waitForTimeout(5000)` (Hard to tune, slow if too long, flaky if too short)
 - **✅ GOOD:** `await page.waitForFunction(() => (window as unknown as { __e2eProfileLoaded__: boolean }).__e2eProfileLoaded__ === true)`
 
-By injecting signals into the app (e.g., `__e2eProfileLoaded`, `__e2eBridgeReady`), we ensure that tests can wait for the observed contract instead of a fixed delay. A signal proves only its documented boundary: selectors are not readiness, sent events are not received proof, and missing/lost observations cannot be inferred.
+By injecting signals into the app (e.g., `__e2eProfileLoaded__`, `__e2eBridgeReady__`), we ensure that tests can wait for the observed contract instead of a fixed delay. A signal proves only its documented boundary: selectors are not readiness, sent events are not received proof, and missing/lost observations cannot be inferred.
 
 ### 3. Print Negatives, Assert Positives
-- **Logging:** Only log diagnostic information (errors, warnings, state changes) using helpers like `attachLiveTranscript` or `debugLog`.
+- **Logging:** Record sanitized error codes, transitions and timings only. Do not copy transcript-bearing console text, audio or raw payloads into logs or shared artifacts.
 - **Assertions:** Use `expect()` for success conditions. Avoid "Success ✅" console clutter.
 
 ## 🛠️ Infrastructure Layers

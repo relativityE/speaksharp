@@ -18,7 +18,7 @@ import { MODES, PHASES, PREREQUISITES, STRIPE_WRITE_ALLOWLIST, planRun, finalise
 import { PAID_LOOP_STEPS, PAID_LOOP_PAID_STEPS } from './paidLoopSteps.mjs';
 
 const SPEC = readFileSync('tests/billing/user-journey/journey.billing.spec.ts', 'utf8');
-const WORKFLOW = '.github/workflows/billing-local-stack-journey.yml';
+const WORKFLOW = 'product_release/archive/workflows/billing-local-stack-journey.yml';
 let fetchCalls = 0;
 const realFetch = globalThis.fetch;
 beforeAll(() => { globalThis.fetch = (async () => { fetchCalls += 1; throw new Error('network is not allowed here'); }) as typeof fetch; });
@@ -377,7 +377,7 @@ test('combined receipt negative controls: no journey may claim a PENDING_POLICY 
 
 const fullPlanReader = (path: string) => {
   // Every prerequisite present and the workflow able to dispatch every phase: the best case a dry run can see.
-  if (path === WORKFLOW) {
+  if (path === '.github/workflows/billing-local-stack-journey.yml') {
     const doc = parse(readFileSync(WORKFLOW, 'utf8'));
     doc.on.workflow_dispatch.inputs.journey.options = PHASES.map(phase => phase.id);
     doc.jobs.journey.steps.push({ run: 'if [ "$JOURNEY" = \'paid_value_loop\' ]; then playwright test -c playwright.paid-value-loop.config.ts; fi' });

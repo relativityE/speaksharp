@@ -1,5 +1,5 @@
 // Deterministic controls for scripts/ci/install-supabase-cli.mjs, the bounded installer that replaces the unbounded
-// `supabase/setup-cli@v2` step in .github/workflows/account-closure-full-chain-proof.yml. No real network: a local HTTP
+// `supabase/setup-cli@v2` step in .github/workflows/db-contract-matrix.yml. No real network: a local HTTP
 // server serves a fake CLI archive and can stall (headers and part of the body, then silence), fail with 5xx/404, or
 // serve the wrong bytes. The workflow policy test proves the current unbounded setup path fails the bound, and that the
 // proof steps cannot run unless the bounded installer succeeded.
@@ -11,6 +11,7 @@ import { mkdtempSync, writeFileSync, readFileSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { parse } from 'yaml';
 import { installSupabaseCli, downloadOnce, SUPABASE_CLI, DEFAULT_LIMITS } from '../../scripts/ci/install-supabase-cli.mjs';
 
 const VERSION = '9.9.9';
@@ -132,27 +133,70 @@ test('a binary reporting another version is refused', async () => {
     try { await assert.rejects(install(s.url, { version: '2.101.0' }), /reports "9.9.9", pinned 2.101.0/); } finally { await s.close(); }
 });
 
-test('the production pin and limits: exact version, digest and URL; the worst case fits inside the step bound', () => {
+const matrixJobs = () => parse(readFileSync('.github/workflows/db-contract-matrix.yml', 'utf8')).jobs;
+const archivedJobs = (file) => parse(readFileSync(`product_release/archive/workflows/${file}.yml`, 'utf8')).jobs;
+
+function assertAccountClosureInstallerPolicy(job) {
+    assert.ok(Array.isArray(job?.steps), 'the exact account_closure_proof job must still exist');
+    assert.ok(!Object.hasOwn(job, 'continue-on-error'), 'a job-level waiver must not manufacture a passed proof');
+    const steps = job.steps;
+    assert.ok(steps.every(step => !String(step.uses ?? '').includes('supabase/setup-cli')),
+        'unbounded Supabase CLI setup must not return to the account-closure proof job');
+    const install = steps.findIndex(step => step.name === 'Install pinned Supabase CLI (bounded, verified)');
+    const proofs = ['Prove native closure concurrency', 'Replay actual baseline and closure migration']
+        .map(prefix => steps.findIndex(step => step.name?.startsWith(prefix)));
+    assert.ok(install >= 0 && proofs.every(index => index > install), 'both proofs must follow the install in the same job');
+    for (const index of [install, ...proofs]) {
+        assert.ok(!Object.hasOwn(steps[index], 'if') && !Object.hasOwn(steps[index], 'continue-on-error'),
+            'a failed install stops the job; no proof runs or passes');
+    }
+    assert.equal(steps[install].run, 'node scripts/ci/install-supabase-cli.mjs');
+    assert.ok(Number.isInteger(steps[install]['timeout-minutes']) && steps[install]['timeout-minutes'] > 0,
+        'the bounded install must have a positive step timeout');
+    return steps[install]['timeout-minutes'];
+}
+
+test('the production pin and limits: exact version, digest and URL; the worst case fits inside the exact proof step bound', () => {
     assert.equal(SUPABASE_CLI.version, '2.101.0');
     assert.equal(SUPABASE_CLI.sha256, '285877ef9de845d76487772e0d36019a095ee28b527b9abbd6739eeba4d3dbf9');
     assert.equal(SUPABASE_CLI.url, 'https://github.com/supabase/cli/releases/download/v2.101.0/supabase_linux_amd64.tar.gz');
-    const worstMs = DEFAULT_LIMITS.attempts * DEFAULT_LIMITS.attemptTimeoutMs + DEFAULT_LIMITS.backoffMs * (DEFAULT_LIMITS.attempts * (DEFAULT_LIMITS.attempts - 1)) / 2;
-    const workflow = readFileSync('.github/workflows/account-closure-full-chain-proof.yml', 'utf8');
-    const step = /- name: Install pinned Supabase CLI \(bounded, verified\)\n\s+timeout-minutes: (\d+)\n\s+run: node scripts\/ci\/install-supabase-cli\.mjs/.exec(workflow);
-    assert.ok(step, 'the workflow installs the CLI through the bounded installer, with a step timeout');
-    assert.ok(worstMs + 60_000 <= Number(step[1]) * 60_000, 'retries finish (or fail explicitly) before the step timeout');
+    const worstMs = DEFAULT_LIMITS.attempts * DEFAULT_LIMITS.attemptTimeoutMs
+        + DEFAULT_LIMITS.backoffMs * (DEFAULT_LIMITS.attempts * (DEFAULT_LIMITS.attempts - 1)) / 2;
+    const timeoutMinutes = assertAccountClosureInstallerPolicy(matrixJobs().account_closure_proof);
+    assert.ok(worstMs + 60_000 <= timeoutMinutes * 60_000, 'retries finish (or fail explicitly) before the step timeout');
 });
 
-test('policy: no unbounded CLI setup remains, and no proof step can run unless the bounded install succeeded', () => {
-    const workflow = readFileSync('.github/workflows/account-closure-full-chain-proof.yml', 'utf8');
-    // The previous path (`uses: supabase/setup-cli@v2`, no deadline) is what stalled for 29m51s; it must not return.
-    assert.doesNotMatch(workflow, /supabase\/setup-cli/);
-    const steps = workflow.split('\n      - ').slice(1);
-    const install = steps.findIndex((s) => s.startsWith('name: Install pinned Supabase CLI (bounded, verified)'));
-    const proofs = ['name: Prove native closure concurrency', 'name: Replay actual baseline and closure migration']
-        .map((p) => steps.findIndex((s) => s.startsWith(p)));
-    assert.ok(install >= 0 && proofs.every((i) => i > install), 'the proofs follow the install');
-    for (const i of [install, ...proofs]) {
-        assert.doesNotMatch(steps[i], /\n\s+if:|continue-on-error/, 'a failed install stops the job; no proof runs or passes');
-    }
+test('account-closure policy rejects unbounded setup or proof ordering and waiver regressions in its own job', () => {
+    const job = matrixJobs().account_closure_proof;
+    assertAccountClosureInstallerPolicy(job);
+    const regression = structuredClone(job);
+    regression.steps.unshift({ uses: 'supabase/setup-cli@v2' });
+    assert.throws(() => assertAccountClosureInstallerPolicy(regression), /unbounded Supabase CLI setup/);
+    const reordered = structuredClone(job);
+    const proof = reordered.steps.findIndex(step => step.name?.startsWith('Prove native closure concurrency'));
+    reordered.steps.unshift(reordered.steps.splice(proof, 1)[0]);
+    assert.throws(() => assertAccountClosureInstallerPolicy(reordered), /both proofs must follow/);
+    const waived = structuredClone(job);
+    waived.steps.find(step => step.name?.startsWith('Replay actual baseline and closure migration'))['continue-on-error'] = true;
+    assert.throws(() => assertAccountClosureInstallerPolicy(waived), /failed install stops the job/);
+});
+
+test('sibling installer policies remain independent: native PG16 journal, pinned disposable partial-apply', () => {
+    const current = matrixJobs();
+    const originalClosure = archivedJobs('account-closure-full-chain-proof');
+    const originalPartial = archivedJobs('db-push-partial-apply-matrix').proof;
+    assert.deepEqual(Object.keys(originalClosure), ['proof', 'save-journal-cleanup']);
+    assertAccountClosureInstallerPolicy(originalClosure.proof);
+    const journal = current['account_closure_save-journal-cleanup'].steps;
+    const oldJournal = originalClosure['save-journal-cleanup'].steps;
+    assert.deepEqual(journal.find(step => step.name === "Use the runner's native PostgreSQL 16 host binaries"),
+        oldJournal.find(step => step.name === "Use the runner's native PostgreSQL 16 host binaries"));
+    assert.ok(journal.every(step => !String(step.uses ?? '').includes('supabase/setup-cli')));
+    const partial = current.partial_apply;
+    const before = originalPartial.steps.find(step => step.uses === 'supabase/setup-cli@v2');
+    const after = partial.steps.find(step => step.uses === 'supabase/setup-cli@v2');
+    assert.deepEqual(after, before);
+    assert.equal(after.with.version, '2.101.0');
+    assert.equal(partial['timeout-minutes'], originalPartial['timeout-minutes']);
+    assert.ok(partial.steps.indexOf(after) < partial.steps.findIndex(step => step.name?.startsWith('Start SSL-enabled disposable Postgres')));
 });

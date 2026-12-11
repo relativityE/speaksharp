@@ -191,6 +191,16 @@ describe('JourneyWatchdog — trips once, closes the journey\'s contexts, and re
         expect(await w.tick(t0 + STALL_MS.START_DEAD + 1)).toMatchObject({ kind: 'start_dead', event: null, fields: { runtimeState: 'TERMINATED', control: 'mic-start', controlEnabled: false } });
     });
 
+    it.each([0, 37, 100, 101])('reports only the bounded number the model loading UI showed (%s)', async progress => {
+        const h = harness({ runtimeState: 'ENGINE_INITIALIZING', modelStatus: 'loading', control: null, controlEnabled: null, progress });
+        const w = new JourneyWatchdog({ page: h.page as never, tap: h.tap as never, profile: {}, label: 'case', log: () => undefined });
+        expect(await w.tick()).toBeNull();
+        const expected = progress <= 100 ? progress : null;
+        expect(JSON.parse(w.heartbeat().slice('RWT_HEARTBEAT '.length))).toMatchObject({ displayedModelProgressPct: expected });
+        await w.record(h.receipt as never);
+        expect(h.rows).toEqual([expect.objectContaining({ evidence: expect.objectContaining({ lastDisplayedModelProgressPct: expected }) })]);
+    });
+
     it('a clean journey records PASS, and the heartbeat is one content-free line', async () => {
         const h = harness({ runtimeState: 'READY', modelStatus: 'ready', control: 'mic-start', controlEnabled: true });
         const w = new JourneyWatchdog({ page: h.page as never, tap: h.tap as never, profile: {}, label: 'case', log: () => undefined });
@@ -1518,7 +1528,7 @@ describe('Codex P2 on 06fe109b — telemetry settles before the watchdog verdict
             }
         }
         // Ten campaign finalizers plus J8's (the nine-journey same-account feedback adapter, #1870) and J6 strict one-instance.
-        expect(records, 'every finalizer that records a watchdog verdict was checked').toBe(12);
+        expect(records, 'every finalizer including J1.e that records a watchdog verdict was checked').toBe(13);
     });
 
     it('Sam 845401a5 #2 + Codex P2 r4316425029: EVERY finalizer settles every attached page, not the first flush', () => {
@@ -1593,7 +1603,9 @@ describe('Codex P2 on 06fe109b — telemetry settles before the watchdog verdict
 
     it('Codex P2 r4314462589: the return retry is strict — the refusal allowance and fault phase end BEFORE the second press', () => {
         const src = readFileSync('tests/live/rwt-abandon-and-two-tabs.live.spec.ts', 'utf8');
-        const branch = src.slice(src.indexOf('if (refusalCopyShown) {'), src.indexOf('secondPressRecorded = await isRecording(returned, 60_000);'));
+        // J5.c: the second press is the one bounded press after the left take's lease window.
+        const branch = src.slice(src.indexOf("if (refusal !== 'none') {"), src.indexOf('boundedPressRecorded = await isRecording(returned, 60_000);'));
+        expect(branch.length).toBeGreaterThan(0);
         // #1835 (Sam, #1916): the second press reads consent back inside the press, at its click.
         const click = branch.indexOf("await pressCaptureControl(returned, ['mic-start'], { beforeClick: () => requireGate(consentGate).confirm() });");
         expect(click).toBeGreaterThan(-1);

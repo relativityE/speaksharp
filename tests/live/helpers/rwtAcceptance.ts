@@ -11,7 +11,7 @@
 import { createHash } from 'node:crypto';
 import { coherentCoachingResult } from '../../../frontend/src/services/telemetry/coachingDiagnosticReceipt';
 import { SAVE_RETRY_SUITE } from './rwtSaveRetry';
-import { ABANDON_SUITE, TWO_TAB_SUITE } from './rwtAbandonTakeover';
+import { ABANDON_SUITE, CLOSED_TAB_TAKE_ROW, LATE_RETRY_SAVE_ROW, NEVER_RETURN_ROW, TWO_TAB_SUITE } from './rwtAbandonTakeover';
 import { ADVERSE_SUITE, MIC_DENIED_RECOVERY_ROWS, NO_TAKE_SAVED_ROW } from './rwtAdverse';
 import { SAME_PAGE_RECOVERY_STATES } from './rwtMicRecovery';
 
@@ -688,6 +688,15 @@ const ABANDON_PRODUCT_ROWS = Object.freeze([
  * save", requires the left take's saved row (Codex P1 r4296551953). Closing the tab has neither.
  */
 const ABANDON_NAVIGATE_PRODUCT_ROWS = Object.freeze([...ABANDON_PRODUCT_ROWS, 'leave prompt answered Leave', 'leaving saved the left take']);
+/**
+ * J5.c (Sam, Dec 7 14:02 ET; PO, Dec 8 05:57Z): closing the tab reports the left take's own recovery on its own row, apart
+ * from whether the person could record again ('return Start is truthful'): once in History as Interrupted, the notice with
+ * enforcement ON, never Completed, never more than billed, nothing added or charged by a replay. A lost take is a FAIL here,
+ * never folded into a pass. The late Retry Save and the never-return take are separate required rows with their own receipts
+ * (BROWSER-CASES C1 and C3); this journey exercises neither, so it records each as HOLD and the run stays INCOMPLETE until
+ * those receipts exist. A missing receipt is HOLD, never PASS.
+ */
+const ABANDON_CLOSE_TAB_PRODUCT_ROWS = Object.freeze([...ABANDON_PRODUCT_ROWS, CLOSED_TAB_TAKE_ROW, LATE_RETRY_SAVE_ROW, NEVER_RETURN_ROW]);
 const TWO_TAB_PRODUCT_ROWS = Object.freeze([
     ...SUPPLEMENTAL_ACCOUNT_ROWS, 'same-browser tab is refused', 'another device is refused by the account lease',
     'take-over moves the one engine',
@@ -761,7 +770,7 @@ export function requiredAutomatedRows(suite: string): { required: readonly strin
             return { required: [...ALWAYS_AUTOMATED_ROWS, RUN_OWNED_CLEANUP_ROW], product: ABANDON_NAVIGATE_PRODUCT_ROWS,
                 absent: [...JOURNEY_READBACK_ROWS, ...NO_COACHING_RESULT_ROWS] };
         case ABANDON_CLOSE_TAB_SUITE:
-            return { required: [...ALWAYS_AUTOMATED_ROWS, RUN_OWNED_CLEANUP_ROW], product: ABANDON_PRODUCT_ROWS,
+            return { required: [...ALWAYS_AUTOMATED_ROWS, RUN_OWNED_CLEANUP_ROW], product: ABANDON_CLOSE_TAB_PRODUCT_ROWS,
                 absent: [...JOURNEY_READBACK_ROWS, ...NO_COACHING_RESULT_ROWS] };
         case TWO_TAB_SUITE:
             return { required: [...ALWAYS_AUTOMATED_ROWS, RUN_OWNED_CLEANUP_ROW], product: TWO_TAB_PRODUCT_ROWS,

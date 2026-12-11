@@ -70,7 +70,7 @@ describe('plan', () => {
     });
     it('rehearsal dispatches J1, J3, J4, J5, J6, J7 in order, holds J8 and continues to J9', () => {
         const plan = seq.buildPlan({ mode: 'rehearsal', claudeGrant: GRANT });
-        expect(plan.steps.filter((s) => s.kind === 'dispatch').map((s) => s.id)).toEqual(['J1', 'J3.a', 'J3.b', 'J4', 'J5.a', 'J5.bc', 'J6', 'J7.a', 'J7.bc']);
+        expect(plan.steps.filter((s) => s.kind === 'dispatch').map((s) => s.id)).toEqual(['J1', 'J3.a', 'J3.b', 'J4.a', 'J4.b', 'J5.a', 'J5.b', 'J5.c', 'J6', 'J7.a', 'J7.b', 'J7.c']);
         const j8 = plan.steps.find((s) => s.id === 'J8');
         expect(j8.kind).toBe('held');
         expect(j8.reason).toContain('PO hold');
@@ -88,12 +88,13 @@ describe('plan', () => {
         expect(gaps.J2).toContain('Checkout');
         expect(gaps['J9.a']).toContain('not a production-paid result');
     });
-    it('J1.e is BLOCKED by the #1900 product gap: HOLD with the blocker named, in every mode, never NOT RUN or PASS', () => {
+    it('J1.e is HOLD until a hosted adapter witnesses both landed fixes, never NOT RUN or PASS', () => {
         for (const mode of ['rehearsal', 'full']) {
             const step = seq.buildPlan({ mode, claudeGrant: GRANT }).steps.find((s) => s.id === 'J1.e');
             expect(step.kind).toBe('blocked');
             expect(step.legs).toEqual(['J1.e']);
-            expect(step.reason).toContain('#1900');
+            expect(step.reason).toContain('#1900 and #2119 landed in source');
+            expect(step.reason).toContain('no hosted adapter');
             expect(step.reason).toContain('next sign-in');
         }
     });
@@ -123,7 +124,7 @@ describe('canary-claim acknowledgement follows each spec\'s own gate', () => {
     };
     it('every dispatch whose spec gates its account on the acknowledgement passes it', () => {
         const gated = seq.DISPATCHES.filter((d) => gatedBy(d.spec)).map((d) => d.id);
-        expect(gated).toEqual(['J4', 'J5.a', 'J5.bc', 'J6', 'J7.a', 'J7.bc', 'J8']);
+        expect(gated).toEqual(['J4.a', 'J4.b', 'J5.a', 'J5.b', 'J5.c', 'J6', 'J7.a', 'J7.b', 'J7.c', 'J8']);
         for (const d of seq.DISPATCHES.filter((x) => gatedBy(x.spec))) {
             expect(seq.dispatchArgv(d, { expectedSha: SHA, claudeGrant: GRANT })).toContain(`rwt_canary_claim_ack=${seq.CANARY_ACK}`);
         }
@@ -159,12 +160,12 @@ describe('dispatch arguments', () => {
         expect(a.slice(0, 5)).toEqual(['workflow', 'run', 'rc-gates.yml', '--ref', 'main']);
         for (const kv of [`diagnostic_release_sha=${SHA}`, 'gate=gate-3-dast', `rwt_writes_ack=${seq.WRITES_ACK}`, 'rwt_practice_consent=save_on_coaching_on',
             `rwt_canary_claim_ack=${seq.CANARY_ACK}`, `rwt_j1d_leg=${seq.J1D_ON_J1A}`, `rwt_claude_grant=${GRANT}`]) expect(a).toContain(kv);
-        const j4 = seq.dispatchArgv(byId('J4'), { expectedSha: SHA });
+        const j4 = seq.dispatchArgv(byId('J4.a'), { expectedSha: SHA });
         expect(j4).toContain('rwt_practice_consent=save_on');
         expect(j4).toContain(`rwt_canary_claim_ack=${seq.CANARY_ACK}`);
         expect(j4.some((x) => x.startsWith('rwt_claude_grant='))).toBe(false);
         expect(seq.dispatchArgv(byId('J7.a'), { expectedSha: SHA })).toContain('rwt_practice_consent=save_on');
-        expect(() => seq.dispatchArgv(byId('J4'), { expectedSha: 'main' })).toThrow();
+        expect(() => seq.dispatchArgv(byId('J4.a'), { expectedSha: 'main' })).toThrow();
     });
     it('each grep selects exactly its own tests and none of its siblings in the same spec', () => {
         const title = (d, t) => [...d.describe, t].join(' ');
@@ -188,8 +189,8 @@ describe('serial run', () => {
         const ex = executor();
         const res = await run.runSequence({ mode: 'rehearsal', expectedSha: SHA, claudeGrant: GRANT, executor: ex });
         expect(ex.overlap).toBe(false);
-        expect(ex.calls).toEqual(['J1', 'J3.a', 'J3.b', 'J4', 'J5.a', 'J5.bc', 'J6', 'J7.a', 'J7.bc']);
-        expect(ex.preflights).toBe(10); // one per dispatch, plus the recheck after the last one
+        expect(ex.calls).toEqual(['J1', 'J3.a', 'J3.b', 'J4.a', 'J4.b', 'J5.a', 'J5.b', 'J5.c', 'J6', 'J7.a', 'J7.b', 'J7.c']);
+        expect(ex.preflights).toBe(13); // one per dispatch, plus the recheck after the last one
         expect(res.stopped).toBe(null);
         for (const leg of ['J1.a', 'J1.b', 'J1.c', 'J1.d', 'J3.a', 'J3.b', 'J4.a', 'J4.b', 'J5.a', 'J5.b', 'J5.c', 'J7.b', 'J7.c']) expect(legOutcome(res, leg)).toBe('PASS');
         // The default fixture receipt carries no meta: J7.a's recovery and J6's enforcement are unproven, so both HOLD.
@@ -206,22 +207,35 @@ describe('serial run', () => {
         expect(report.split('\n').filter((l) => /^\| [1-9] \| J[1-9] /.test(l))).toHaveLength(9);
         expect(report).toContain('J8.a NOT RUN');
     });
-    it('J4: both paths run in one dispatch and are scored separately; a missing path is never a pass', async () => {
-        const d = byId('J4');
-        expect(d.tests).toHaveLength(2);
-        const ok = run.scoreDispatch(d, artifact(d), SHA);
-        expect([ok.legs.get('J4.a').outcome, ok.legs.get('J4.b').outcome]).toEqual(['PASS', 'PASS']);
-        const missing = run.scoreDispatch(d, artifact(d, { 'save-retry-recovery-response-lost': null }), SHA);
+    it('independent J4 paths have separate receipts; one missing path never passes', () => {
+        const a = byId('J4.a');
+        const b = byId('J4.b');
+        expect(a.tests).toHaveLength(1);
+        expect(b.tests).toHaveLength(1);
+        expect(run.scoreDispatch(a, artifact(a), SHA).legs.get('J4.a').outcome).toBe('PASS');
+        expect(run.scoreDispatch(b, artifact(b), SHA).legs.get('J4.b').outcome).toBe('PASS');
+        const missing = run.scoreDispatch(b, artifact(b, { 'save-retry-recovery-response-lost': null }), SHA);
         expect(missing.stop).toContain('no receipt');
         expect(missing.legs.get('J4.b')).toBe(undefined);
     });
+    it('a J5.b regression with clean teardown still reaches J5.c, J6 and the last planned dispatch', async () => {
+        const suite = 'abandon-and-two-tabs-navigate-away';
+        const failing = receipt(suite, { rows: [{step: 'cold setup', verdict: 'FAIL', detail: 'Private model timeout'}] });
+        const ex = executor({ files: { 'J5.b': (d) => artifact(d, { [suite]: failing }) } });
+        const res = await run.runSequence({ expectedSha: SHA, claudeGrant: GRANT, executor: ex });
+        expect(res.stopped).toBe(null);
+        expect(legOutcome(res, 'J5.b')).toBe('FAIL');
+        expect(legOutcome(res, 'J5.c')).toBe('PASS');
+        expect(ex.calls.slice(ex.calls.indexOf('J5.b'))).toEqual(['J5.b', 'J5.c', 'J6', 'J7.a', 'J7.b', 'J7.c']);
+        expect(run.journeyVerdict('J5', res.verdicts).outcome).toBe('FAIL');
+    });
     it('a cleanly torn-down product FAIL is reported with its first error and the run moves on', async () => {
         const failing = receipt('save-retry-recovery-response-lost', { rows: [{ step: 'saved exactly once', verdict: 'FAIL', detail: 'two rows saved for one take' }] });
-        const ex = executor({ files: { J4: (d) => artifact(d, { 'save-retry-recovery-response-lost': failing }) } });
+        const ex = executor({ files: { 'J4.b': (d) => artifact(d, { 'save-retry-recovery-response-lost': failing }) } });
         const res = await run.runSequence({ expectedSha: SHA, claudeGrant: GRANT, executor: ex });
         expect(legOutcome(res, 'J4.b')).toBe('FAIL');
         expect(legOutcome(res, 'J4.a')).toBe('PASS');
-        expect(ex.calls.slice(ex.calls.indexOf('J4') + 1)).toEqual(['J5.a', 'J5.bc', 'J6', 'J7.a', 'J7.bc']);
+        expect(ex.calls.slice(ex.calls.indexOf('J4.b') + 1)).toEqual(['J5.a', 'J5.b', 'J5.c', 'J6', 'J7.a', 'J7.b', 'J7.c']);
         expect(res.journeys.get('J4').firstError).toContain('saved exactly once: two rows saved for one take');
         expect(run.journeyVerdict('J4', res.verdicts).outcome).toBe('FAIL');
         expect(res.run.outcome).toBe('FAIL');
@@ -232,7 +246,7 @@ describe('stops', () => {
     it('release drift before a dispatch stops the run; nothing later is dispatched and every later leg is NOT RUN', async () => {
         const ex = executor({ preflight: (n) => ({ served: n >= 4 ? OTHER : SHA, main: SHA }) });
         const res = await run.runSequence({ expectedSha: SHA, claudeGrant: GRANT, executor: ex });
-        expect(ex.calls).toEqual(['J1', 'J3.a', 'J3.b', 'J4']);
+        expect(ex.calls).toEqual(['J1', 'J3.a', 'J3.b', 'J4.a']);
         expect(res.stopped).toContain('release drift');
         for (const leg of ['J5.a', 'J5.b', 'J6', 'J7.b', 'J9.b']) {
             expect(legOutcome(res, leg)).toBe('NOT RUN');
@@ -483,7 +497,7 @@ describe('J8 through its parent runner', () => {
 // Sam on 192afe5e: main and served were checked only BEFORE each dispatch, so drift during the last one was never seen. They are
 // rechecked once more after the last dispatch, and drift or an unreadable recheck there stops the run before it can be called passed.
 describe('release recheck after the last dispatch', () => {
-    const LAST = 9; // rehearsal dispatches
+    const LAST = 12; // rehearsal dispatches
     for (const [name, pf, why] of [
         ['served moving during the last dispatch', (n) => ({ served: n >= LAST ? OTHER : SHA, main: SHA }), 'served'],
         ['main moving during the last dispatch', (n) => ({ served: SHA, main: n >= LAST ? OTHER : SHA }), 'main'],
@@ -580,7 +594,7 @@ describe('a cleanup stop keeps the observed product failures', () => {
 // bound, final, diagnostic-scope result whose automated rows all passed, with every human check PASS and nothing EXTERNAL,
 // is the journey's PASS (labelled not-Gate-3). Anything else the finalizer reported stays as it was.
 describe('diagnostic scope is not a journey verdict', () => {
-    const d = byId('J4');
+    const d = byId('J4.a');
     const suite = Object.keys(d.suites)[0];
     const sha = (t) => createHash('sha256').update(t).digest('hex');
     const scored = ({ runScope = 'diagnostic', final = {} } = {}) => {
@@ -646,10 +660,10 @@ describe('J1.d is scored from its raw receipt, never through the finalizer', () 
 describe('quota', () => {
     it('counts the real coaching requests, Claude for J1/J3.b, and the readiness upper bound', () => {
         const r = seq.quotaEstimate(seq.buildPlan({ mode: 'rehearsal', claudeGrant: GRANT }));
-        expect(r).toMatchObject({ dispatches: 9, coachingRequests: 15, claude: { requests: 8, worstCalls: 24 }, gemini: { requests: 7, worstCalls: 21 } });
+        expect(r).toMatchObject({ dispatches: 12, minutes: 180, coachingRequests: 15, claude: { requests: 8, worstCalls: 24 }, gemini: { requests: 7, worstCalls: 21 } });
         expect(r.gemini.readinessCallsWorst).toBe(r.gemini.readinessChecksWorst * seq.READINESS_REQUESTS_PER_CHECK);
         const full = seq.quotaEstimate(seq.buildPlan({ mode: 'full', claudeGrant: GRANT }));
-        expect(full).toMatchObject({ dispatches: 10, coachingRequests: 17, gemini: { requests: 9 } });
+        expect(full).toMatchObject({ dispatches: 13, minutes: 195, coachingRequests: 17, gemini: { requests: 9 } });
     });
 });
 
@@ -674,5 +688,222 @@ describe('every planned test title selects exactly one test in its spec', () => 
     it('NEGATIVE: a stale title (the pre-#2081 J7.a name) selects zero tests', () => {
         const stale = 'mic denied: stated truthfully, capture never starts, no take saved, no Cloud; same-page recovery untested';
         expect(titlesIn(byId('J7.a').spec).filter((x) => x === stale)).toHaveLength(0);
+    });
+});
+
+describe('nine-row report: verdict coverage from the canonical plan, scoring unchanged (Sam, 9-row report plan)', () => {
+    const { JOURNEYS } = require('../journey-plan.cjs');
+    const ledger = (entries) => new Map(Object.entries(entries).map(([leg, outcome]) => [leg, { outcome, reason: `fixture ${outcome}` }]));
+    const legsOf = (jid) => JOURNEYS.find((j) => j.id === jid).legs.map((l) => l.id);
+    const allPass = (jid) => Object.fromEntries(legsOf(jid).map((l) => [l, 'PASS']));
+
+    it('G1: coverage and counts are a recount of the leg verdicts over the canonical branches', async () => {
+        const res = await run.runSequence({ mode: 'rehearsal', expectedSha: SHA, claudeGrant: GRANT, executor: executor() });
+        const s = run.rowSummary(res);
+        for (const r of s.rows) {
+            const reported = legsOf(r.journey).filter((l) => (res.verdicts.get(l)?.outcome ?? 'NOT RUN') !== 'NOT RUN').length;
+            expect(r.reported).toBe(reported);
+            expect(r.branches).toBe(legsOf(r.journey).length);
+            expect(r.coverage).toBe(reported === 0 ? 'not reported' : reported === r.branches ? 'complete' : 'incomplete');
+            expect(r.outcome).toBe(run.journeyVerdict(r.journey, res.verdicts).outcome);
+        }
+        expect(s.complete + s.incomplete + s.notReported).toBe(9);
+        expect(Object.values(s.outcomes).reduce((a, b) => a + b, 0)).toBe(9);
+        // J1 reports J1.a–J1.e but not J1.f; J2 and J8 report nothing in a rehearsal.
+        expect(s.rows.find((r) => r.journey === 'J1').coverage).toBe('incomplete');
+        for (const jid of ['J2', 'J8']) expect(s.rows.find((r) => r.journey === jid).coverage).toBe('not reported');
+    });
+    it('G1 control: a single NOT RUN branch makes the row incomplete, never complete', () => {
+        const entries = allPass('J5');
+        entries[legsOf('J5')[0]] = 'NOT RUN';
+        expect(run.rowCoverage('J5', ledger(entries)).coverage).toBe('incomplete');
+    });
+    it('a HOLD with no execution is reported coverage, not a run: the report never says a row "ran"', async () => {
+        const verdicts = ledger({ J6: 'HOLD' });
+        const r = run.rowCoverage('J6', verdicts);
+        expect([r.coverage, r.outcome]).toEqual(['complete', 'HOLD']);
+        const res = await run.runSequence({ mode: 'rehearsal', expectedSha: SHA, claudeGrant: GRANT, executor: executor() });
+        expect(/\bran\b/.test(run.renderReport(res, { expectedSha: SHA }))).toBe(false);
+    });
+    it('G2: every non-PASS branch is listed in its row; a branch missing from the ledger is NOT RUN and the row is never "all passed"', () => {
+        const legs = legsOf('J4');
+        const entries = allPass('J4');
+        delete entries[legs[1]];
+        const r = run.rowCoverage('J4', ledger(entries));
+        expect(r.notPassed).toEqual([{ leg: legs[1], outcome: 'NOT RUN' }]);
+        expect(r.outcome).toBe('PARTIAL');
+        expect(run.rowCoverage('J4', ledger(allPass('J4'))).notPassed).toEqual([]);
+    });
+    it('G2: every raw non-PASS outcome is rendered, whatever its value', () => {
+        const legs = legsOf('J1');
+        const entries = allPass('J1');
+        entries[legs[0]] = 'FAIL'; entries[legs[1]] = 'HOLD'; entries[legs[2]] = 'BLOCKED';
+        expect(run.rowCoverage('J1', ledger(entries)).notPassed.map((l) => l.outcome)).toEqual(['FAIL', 'HOLD', 'BLOCKED']);
+    });
+    it('G3: scoring unchanged: a FAIL branch still fails its row, and verdicts.json keeps the raw leg verdicts as they were', async () => {
+        const entries = allPass('J7');
+        entries[legsOf('J7')[2]] = 'FAIL';
+        expect(run.rowCoverage('J7', ledger(entries)).outcome).toBe('FAIL');
+        const res = await run.runSequence({ mode: 'rehearsal', expectedSha: SHA, claudeGrant: GRANT, executor: executor() });
+        const json = run.verdictsJson(res, SHA);
+        expect(JSON.stringify(json.verdicts)).toBe(JSON.stringify(Object.fromEntries(res.verdicts)));
+        expect(Object.keys(json)).toEqual(['release', 'releaseBinding', 'mode', 'order', 'stopped', 'run', 'verdicts', 'rowSummary', 'executionEvidence']);
+        expect(json.run).toEqual(res.run);
+    });
+    it('prints and exports mixed subtest results without changing the failed journey verdict', async () => {
+        const res = await run.runSequence({ mode: 'rehearsal', expectedSha: SHA, claudeGrant: GRANT, executor: executor() });
+        res.verdicts = ledger({ 'J5.a': 'PASS', 'J5.b': 'FAIL' });
+        const report = run.renderReport(res, { expectedSha: SHA });
+        const row = report.split('\n').find((line) => line.startsWith('| 5 | J5 '));
+        expect(row).toContain('**FAIL**');
+        expect(row).toContain('J5.a PASS<br>J5.b FAIL<br>J5.c NOT RUN');
+        const json = run.verdictsJson(res, SHA);
+        expect(json.rowSummary.rows[4].outcome).toBe('FAIL');
+        expect(json.rowSummary.rows[4].subtests).toEqual([
+            { leg: 'J5.a', outcome: 'PASS', reason: 'fixture PASS' },
+            { leg: 'J5.b', outcome: 'FAIL', reason: 'fixture FAIL' },
+            { leg: 'J5.c', outcome: 'NOT RUN' },
+        ]);
+        expect(json.rowSummary.rows.every((r) => r.subtests.length === r.branches)).toBe(true);
+    });
+    it('G4: exactly nine rows in J1 → J9 order, even when nothing at all was reported', () => {
+        const s = run.rowSummary({ verdicts: new Map() });
+        expect(s.rows.map((r) => r.journey)).toEqual(['J1', 'J2', 'J3', 'J4', 'J5', 'J6', 'J7', 'J8', 'J9']);
+        expect([s.complete, s.incomplete, s.notReported]).toEqual([0, 0, 9]);
+        expect(s.outcomes['NOT RUN']).toBe(9);
+    });
+    it('G4 control: a journey missing from the run\'s own map still renders as its own row', async () => {
+        const res = await run.runSequence({ mode: 'rehearsal', expectedSha: SHA, claudeGrant: GRANT, executor: executor() });
+        res.journeys.delete('J9');
+        const rows = run.renderReport(res, { expectedSha: SHA }).split('\n').filter((l) => /^\| [1-9] \| J[1-9] /.test(l));
+        expect(rows.map((l) => l.split(' | ')[1].split(' ')[0])).toEqual(['J1', 'J2', 'J3', 'J4', 'J5', 'J6', 'J7', 'J8', 'J9']);
+        expect(rows[8]).toContain('not reported');
+    });
+});
+
+describe('receipt-backed execution metrics', () => {
+    it('does not count receipt hygiene or cleanup as a witnessed product check', async () => {
+        const hygiene = { step: 'receipt content-free', verdict: 'PASS', detail: 'no registered value in the receipt' };
+        const cleanup = { step: 'run-owned cleanup', verdict: 'PASS', detail: 'zero residue' };
+        const cases = [
+            { step: 'preflight', verdict: 'HOLD', detail: 'required capability unavailable' },
+            { step: 'recover saved take', verdict: 'PASS', detail: 'recovered exactly once' },
+            { step: 'recover saved take', verdict: 'FAIL', detail: 'saved take missing' },
+        ];
+        for (const product of cases) {
+            const files = { 'J4.a': (d) => {
+                const [suite] = Object.keys(d.suites);
+                return artifact(d, { [suite]: {
+                    suite, release: SHA, meta: {}, rows: [product, cleanup, hygiene],
+                    testStatus: product.verdict === 'FAIL' ? 'failed' : 'passed',
+                } });
+            } };
+            const ex = executor({ files });
+            const res = await run.runSequence({ mode: 'rehearsal', expectedSha: SHA, claudeGrant: GRANT, executor: ex });
+            const j4 = run.executionEvidence(res).rows.find((r) => r.journey === 'J4');
+            const witnessed = product.verdict !== 'HOLD';
+            expect(j4.subtests.find((s) => s.leg === 'J4.a')).toMatchObject({
+                outcome: product.verdict, executed: witnessed, witnessedVerdict: witnessed ? product.verdict : null,
+                witnessedAssertions: witnessed ? 1 : 0,
+            });
+            expect(j4.suites.find((s) => s.dispatch === 'J4.a').assertions.map((a) => a.assertion)).toEqual([product.step]);
+            expect(ex.calls).toContain('J7.c');
+        }
+    });
+    it('counts no preflight holds or fabricated manifest-only passes', () => {
+        const e = run.executionEvidence({ verdicts: new Map([['J6', { outcome: 'PASS', reason: 'not evidence' }]]) });
+        expect(e.rows).toHaveLength(9);
+        expect(e.executedSubtests).toBe(0);
+        expect(e.executedAssertions).toBe(0);
+    });
+    it('counts an honestly failed assertion and continues to later dispatches', async () => {
+        const ex = executor({ files: {
+            'J5.b': (d) => { const [suite] = Object.keys(d.suites);
+                return artifact(d, { [suite]: receipt(suite, { testStatus: 'failed', rows: [{ step: 'resume check', verdict: 'FAIL', detail: 'interrupted take missing' }] }) }); },
+        } });
+        const res = await run.runSequence({ mode: 'rehearsal', expectedSha: SHA, claudeGrant: GRANT, executor: ex });
+        const e = run.executionEvidence(res);
+        const j5 = e.rows.find((r) => r.journey === 'J5');
+        expect(j5.subtests.find((l) => l.leg === 'J5.b')).toMatchObject({ executed: true, outcome: 'FAIL' });
+        expect(j5.suites.find((x) => x.dispatch === 'J5.b').assertions.find((x) => x.assertion === 'resume check')).toEqual({ assertion: 'resume check', verdict: 'FAIL', reason: 'interrupted take missing' });
+        expect(ex.calls.indexOf('J5.c')).toBeGreaterThan(ex.calls.indexOf('J5.b'));
+        expect(ex.calls).toContain('J7.c');
+        expect(run.renderReport(res, { expectedSha: SHA })).toContain('interrupted take missing');
+    });
+    it('counts shared J1 receipt assertion outcomes once and does not invent leg-specific execution', async () => {
+        const res = await run.runSequence({ mode: 'rehearsal', expectedSha: SHA, claudeGrant: GRANT, executor: executor() });
+        const j1 = run.executionEvidence(res).rows[0];
+        expect(j1.suites).toHaveLength(2);
+        expect(j1.assertions).toEqual({ executed: 2, reported: 2 });
+        expect(j1.subtests.filter((s) => s.executed).map((s) => s.leg)).toEqual(['J1.d']);
+        expect(j1.subtests.find((s) => s.leg === 'J1.e').executed).toBe(false);
+    });
+    it('ties J1.c execution to its own witnessed Short Stop, not the shared verdict', async () => {
+        for (const stopPressedWhileRecording of [false, true]) {
+            const files = { J1: (d) => artifact(d, { 'open-mic-first-session': receipt('open-mic-first-session', {
+                rows: [{ step: 'short-stop-no-save', verdict: 'PASS', evidence: { leg: 'J1.c', stopPressedWhileRecording } }],
+            }) }) };
+            const res = await run.runSequence({ mode: 'rehearsal', expectedSha: SHA, claudeGrant: GRANT, executor: executor({ files }) });
+            const j1 = run.executionEvidence(res).rows[0];
+            expect(j1.subtests.find((x) => x.leg === 'J1.c').executed).toBe(stopPressedWhileRecording);
+            expect(j1.subtests.find((x) => x.leg === 'J1.b').executed).toBe(false);
+        }
+    });
+    it('does not attribute a shared J1 failure to a passing separately witnessed short Stop', async () => {
+        const files = { J1: (d) => artifact(d, { 'open-mic-first-session': receipt('open-mic-first-session', {
+            testStatus: 'failed', rows: [
+                { step: 'unrelated repeat', verdict: 'FAIL', detail: 'repeat failed' },
+                { step: 'short-stop-no-save', verdict: 'PASS', evidence: { leg: 'J1.c', stopPressedWhileRecording: true } },
+            ],
+        }) }) };
+        const res = await run.runSequence({ mode: 'rehearsal', expectedSha: SHA, claudeGrant: GRANT, executor: executor({ files }) });
+        expect(run.executionEvidence(res).rows[0].subtests.find((s) => s.leg === 'J1.c'))
+            .toMatchObject({ executed: true, witnessedVerdict: 'PASS', witnessedAssertions: 1, outcome: 'FAIL' });
+    });
+});
+
+describe('trusted ordinary nightly versus strict release', () => {
+    function movingMain(files = {}) {
+        const ex = executor({ files, preflight: n => ({ served:SHA, main:n ? OTHER : SHA }) });
+        const fixtureRun = ex.run;
+        ex.run = async (...args) => ({ ...await fixtureRun(...args), orchestrationSha: OTHER });
+        ex.orchestrationSha = OTHER;
+        ex.discoverTrustedServed = async () => ({ allowed:true,state:'SERVED',releaseSha:SHA });
+        return ex;
+    }
+    it('ordinary nightly continues after a main-only change and a real failed child; strict snapshot stops', async () => {
+        const fail = { 'J5.b': d => artifact(d, { 'abandon-and-two-tabs-navigate-away':receipt('abandon-and-two-tabs-navigate-away',
+            { rows:[{step:'actual simulated regression',verdict:'FAIL',detail:'synthetic failure'}] }) }) };
+        const ordinary = movingMain(fail);
+        const r = await run.runSequence({ expectedSha:SHA, releasePolicy:'trusted-nightly', orchestrationSha:OTHER, claudeGrant:GRANT, executor:ordinary });
+        expect(r.stopped).toBe(null);
+        expect(r.order.includes('J7.c')).toBe(true);
+        expect(legOutcome(r,'J5.b')).toBe('FAIL');
+        expect(run.executionEvidence(r).rows.length).toBe(9);
+        const strict = await run.runSequence({ expectedSha:SHA, claudeGrant:GRANT, executor:movingMain(fail) });
+        expect(strict.order).toEqual(['J1']);
+        expect(strict.stopped).toContain('main');
+    });
+    it('rejects untrusted served lineage, unbound orchestration code, mixed raw receipts and missing cleanup', async () => {
+        const opt = { expectedSha:SHA, releasePolicy:'trusted-nightly', orchestrationSha:OTHER, claudeGrant:GRANT };
+        for (const untrusted of [
+            {...movingMain(), discoverTrustedServed:async()=>({ allowed:false,state:'HOLD',releaseSha:SHA })},
+            {...movingMain(), orchestrationSha:SHA},
+        ]) {
+            const r = await run.runSequence({...opt,executor:untrusted});
+            expect(r.order.length).toBe(0);
+            expect(r.stopped).toContain('trusted nightly');
+        }
+        for (const rec of [receipt('focus-points-session',{ release:OTHER }),receipt('focus-points-session',{ omitCleanup:true })]) {
+            const r = await run.runSequence({...opt,executor:movingMain({'J3.a':d=>artifact(d,{'focus-points-session':rec})})});
+            expect(r.order).toEqual(['J1','J3.a']);
+            expect(typeof r.stopped).toBe('string');
+        }
+    });
+    it('serving identity drifting during the last child still invalidates nightly evidence', async () => {
+        const ex = movingMain();
+        ex.preflight = async () => ({ served: ex.calls.length >= 12 ? OTHER : SHA, main:OTHER });
+        const r = await run.runSequence({ expectedSha:SHA,releasePolicy:'trusted-nightly',orchestrationSha:OTHER,claudeGrant:GRANT,executor:ex });
+        expect(r.stopped).toContain('after the last dispatch');
     });
 });

@@ -17,12 +17,12 @@ const WORKFLOW_REF = `${REPO}/.github/workflows/rc-gates.yml@refs/heads/main`;
 const RUN_ID = 812345;
 const ISSUED_AT = Date.parse('2026-09-13T12:00:00.000Z');
 const DOCUMENT = '11111111-1111-4111-8111-111111111111';
-const EXPECTED = { candidateId: 'v4:distil:q4', journey: 'focus_points', releaseSha: RELEASE, origin: PRODUCTION_ORIGIN, evidenceDocumentId: DOCUMENT };
+const EXPECTED = { candidateId: 'v2:base.en', journey: 'focus_points', releaseSha: RELEASE, origin: PRODUCTION_ORIGIN, evidenceDocumentId: DOCUMENT };
 
 const mint = (overrides = {}) => mintRunAuthorization({
   repository: REPO, ref: 'refs/heads/main', workflowRef: WORKFLOW_REF, workflowSha: WORKFLOW_SHA, sha: RELEASE,
   owner: OWNER, actor: OWNER, triggeringActor: OWNER, runId: RUN_ID, runAttempt: 1, releaseSha: RELEASE,
-  cell: 'v4:distil:q4/focus_points', evidenceDocumentId: DOCUMENT, randomHex: '0123456789abcdef01234567', now: ISSUED_AT,
+  cell: 'v2:base.en/focus_points', evidenceDocumentId: DOCUMENT, randomHex: '0123456789abcdef01234567', now: ISSUED_AT,
   ...overrides,
 });
 /** GitHub's readback of the attempt: `terminal` is a completed authorization run; `in_run` is the executing diagnostic. */
@@ -52,15 +52,15 @@ describe('#1432 PM decisions 5651830241 / 5651842972 — minting one cell\'s aut
     expect(artifact).toEqual({
       schemaVersion: RUN_AUTHORIZATION_VERSION, repository: REPO, workflowPath: '.github/workflows/rc-gates.yml',
       workflowRef: WORKFLOW_REF, workflowSha: WORKFLOW_SHA, runId: RUN_ID, runAttempt: 1, actor: OWNER, releaseSha: RELEASE,
-      origin: PRODUCTION_ORIGIN, candidateId: 'v4:distil:q4', journey: 'focus_points', evidenceDocumentId: DOCUMENT,
+      origin: PRODUCTION_ORIGIN, candidateId: 'v2:base.en', journey: 'focus_points', evidenceDocumentId: DOCUMENT,
       nonce: `run-${RUN_ID}-1-0123456789abcdef01234567`, issuedAt: new Date(ISSUED_AT).toISOString(),
     });
     expect(JSON.stringify(artifact)).not.toMatch(/expires|ttl|key|signature|secret|token/i);
   });
 
-  it('the dispatch vocabulary is exactly the four authorised candidate/journey cells', () => {
+  it('the dispatch vocabulary is exactly the two Base v2 candidate/journey cells', () => {
     expect(COMPARISON_CELLS).toEqual([
-      'v2:base.en/open_mic', 'v2:base.en/focus_points', 'v4:distil:q4/open_mic', 'v4:distil:q4/focus_points',
+      'v2:base.en/open_mic', 'v2:base.en/focus_points',
     ]);
     expect(parseComparisonCell('v2:base.en')).toBeNull();
   });
@@ -80,13 +80,13 @@ describe('#1432 PM decisions 5651830241 / 5651842972 — minting one cell\'s aut
       expect(isDispatchableComparisonCell(cell)).toBe(false);
     }
     // Every dispatchable cell names an authorised candidate, so the matrix cannot grow by accident.
-    expect(COMPARISON_CELLS).toHaveLength(4);
+    expect(COMPARISON_CELLS).toHaveLength(2);
     for (const cell of COMPARISON_CELLS) {
-      expect(cell.startsWith('v2:base.en/') || cell.startsWith('v4:distil:q4/')).toBe(true);
+      expect(cell.startsWith('v2:base.en/')).toBe(true);
       expect(isDispatchableComparisonCell(cell)).toBe(true);
     }
     // The workflow dropdown is covered by the dispatch-input test below, which pins it to
-    // ['none', ...COMPARISON_CELLS] — so it now enforces these four cells and excludes anything deferred.
+    // ['none', ...COMPARISON_CELLS] — so it now enforces these two cells and excludes anything deferred or retired.
   });
 
   it('CASUALTY: historical deferred-candidate evidence still parses, and parsing authorises nothing', () => {
@@ -104,6 +104,19 @@ describe('#1432 PM decisions 5651830241 / 5651842972 — minting one cell\'s aut
     // The parseable set is strictly wider than the dispatchable one, never equal.
     expect(HISTORICAL_COMPARISON_CELLS.length).toBeGreaterThan(COMPARISON_CELLS.length);
     for (const cell of COMPARISON_CELLS) expect(HISTORICAL_COMPARISON_CELLS).toContain(cell);
+  });
+
+  it('never mints a new v4 run but still verifies existing v4 receipts', () => {
+    for (const journey of ['open_mic', 'focus_points']) {
+      const cell = `v4:distil:q4/${journey}`;
+      expect(parseComparisonCell(cell)).toEqual({ candidateId: 'v4:distil:q4', journey });
+      expect(isDispatchableComparisonCell(cell)).toBe(false);
+      expect(() => mint({ cell })).toThrow(/v4 candidate is retired/);
+      const historicalArtifact = { ...mint({ cell: `v2:base.en/${journey}` }), candidateId: 'v4:distil:q4' };
+      expect(check(bundle(historicalArtifact), {
+        expected: { ...EXPECTED, candidateId: 'v4:distil:q4', journey },
+      })).toEqual([]);
+    }
   });
 
   it('CONTROL: a rerun is a distinct attempt and mints a distinct nonce', () => {
@@ -156,6 +169,7 @@ describe('#1432 PM decisions 5651830241 / 5651842972 — minting one cell\'s aut
   });
 
   it.each([
+    ['for a retired v4 cell', { COMPARISON_CELL: 'v4:distil:q4/open_mic' }, /HOLD: comparison cell .* v4 candidate is retired/],
     ['outside GitHub Actions', { GITHUB_ACTIONS: '' }, /HOLD: authorizations are minted only inside the rc-gates\.yml run/],
     ['a rerun triggered by a non-owner', { GITHUB_TRIGGERING_ACTOR: 'intruder' }, /HOLD: authorization must be dispatched and triggered by the repository owner/],
     ['a release other than the dispatched head', { RELEASE_SHA: 'b'.repeat(40) }, /HOLD: release must be the exact commit this run executes/],
@@ -213,7 +227,7 @@ describe('#1432 PM decisions 5651830241 / 5651842972 — trusted check of an aut
     ['reliance before the run completed', (b) => { b.run.updated_at = new Date(ISSUED_AT + 10 * 60_000).toISOString(); }, /relied on before its run completed/],
     ['a nonce from another run', (b) => { b.artifact = { ...b.artifact, nonce: `run-1-1-${'0'.repeat(24)}` }; b.record = b.artifact; }, /nonce was not generated by its authorization run/],
     ['a nonce from another attempt', (b) => { b.artifact = { ...b.artifact, nonce: `run-${RUN_ID}-2-${'0'.repeat(24)}` }; b.record = b.artifact; }, /nonce was not generated by its authorization run/],
-    ['another cell', (b) => { b.artifact = { ...b.artifact, candidateId: 'v2:base.en' }; b.record = b.artifact; }, /candidateId must be "v4:distil:q4"/],
+    ['another cell', (b) => { b.artifact = { ...b.artifact, candidateId: 'v4:distil:q4' }; b.record = b.artifact; }, /candidateId must be "v2:base.en"/],
     ['another document', (b) => { b.artifact = { ...b.artifact, evidenceDocumentId: '33333333-3333-4333-8333-333333333333' }; b.record = b.artifact; }, /evidenceDocumentId must be/],
   ])('CASUALTY: refuses %s', (_label, mutate, message) => {
     const b = bundle();

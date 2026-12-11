@@ -11,12 +11,18 @@ import { privacyRolloutCatalogQuery } from '../../scripts/account-closure-privac
 const config = target => resolveExactMigrationConfig({ SELECTED_TARGET_VERSION: target.version });
 const row = (version, applied = true) => `${version} | ${applied ? version : ''} | `;
 function history(installed, pending) {
-    return [...installed.map(v => row(v)), ...[...pending, '20261203180000'].map(v => row(v, false))].sort().join('\n');
+    return [...installed.map(v => row(v)), ...[...pending, '20261203180000', '20261208010000', '20261209023000'].map(v => row(v, false))].sort().join('\n');
 }
 const refund = '20261112130000';
 const activation = '20260812042000';
 // The coaching fallback (PO 2026-12-04) is allowlisted after both privacy entries and stays pending through this rollout.
 const fallback = '20261204120000';
+// #1900 (20261205030000) is allowlisted after the fallback and stays pending through this rollout too.
+const takeCrossesExpiry = '20261205030000';
+// #2079 (20261205160000) is allowlisted after #1900 and stays pending through this rollout too.
+const atCapLease = '20261205160000';
+// #2090 (20261207140000) is allowlisted after #2079 and stays pending through this rollout too.
+const atCapFirstCompletion = '20261207140000';
 
 describe('exact account/privacy rollout', () => {
     it('pins both migrations, requires post-Claude state and never applies them together', () => {
@@ -35,16 +41,16 @@ describe('exact account/privacy rollout', () => {
             expect(() => assertExactDryRun(` • ${qualification.file}\n • ${retention.file}`, c)).toThrow();
         }
         const start = [...q.requiredAppliedVersions, activation];
-        const before = history(start, [refund, qualification.version, retention.version, fallback]);
-        const middle = history([...start, qualification.version], [refund, retention.version, fallback]);
-        const after = history([...start, qualification.version, retention.version], [refund, fallback]);
+        const before = history(start, [refund, qualification.version, retention.version, fallback, takeCrossesExpiry, atCapLease, atCapFirstCompletion]);
+        const middle = history([...start, qualification.version], [refund, retention.version, fallback, takeCrossesExpiry, atCapLease, atCapFirstCompletion]);
+        const after = history([...start, qualification.version, retention.version], [refund, fallback, takeCrossesExpiry, atCapLease, atCapFirstCompletion]);
         expect(() => assertBeforeApply(before, q)).not.toThrow();
         expect(() => assertBeforeApply(before, r)).toThrow();
         expect(() => assertAfterApply(before, middle, q)).not.toThrow();
         expect(() => assertBeforeApply(middle, r)).not.toThrow();
         expect(() => assertAfterApply(middle, after, r)).not.toThrow();
         expect(() => assertAfterApply(before, after, q)).toThrow();
-        expect(() => assertBeforeApply(history([...start, retention.version], [refund, qualification.version, fallback]), q))
+        expect(() => assertBeforeApply(history([...start, retention.version], [refund, qualification.version, fallback, takeCrossesExpiry, atCapLease, atCapFirstCompletion]), q))
             .toThrow(/must remain pending/);
     });
 

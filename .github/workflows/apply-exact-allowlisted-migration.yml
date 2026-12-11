@@ -5,13 +5,24 @@ name: Apply one allowlisted migration (exact)
 on:
   workflow_dispatch:
     inputs:
+      operation:
+        description: 'Select one separately authorized production database operation'
+        required: true
+        type: choice
+        default: select-explicit-operation
+        options: [select-explicit-operation, apply-selected-migration, apply-legacy-webhook-prerequisite, postflight-1314, retention-proof-1306]
+      base_url:
+        description: 'Only for the exact run-owned retention proof'
+        required: false
+        default: 'https://speaksharp-public.vercel.app/'
+        type: string
       deploy_production:
         description: 'Explicit separately authorized production operation; defaults off'
         type: boolean
         default: false
       target_version:
-        description: 'One checked-in migration target'
-        required: true
+        description: 'One checked-in migration target (only apply-selected-migration)'
+        required: false
         type: choice
         options:
           - '20260811143000'
@@ -61,13 +72,18 @@ on:
           - '20261128220000'
           - '20261129233000'
           - '20261204120000'
+          - '20261205030000'
+          - '20261205160000'
+          - '20261207140000'
           - '20261203180000'
+          - '20261208010000'
+          - '20261209023000'
       expected_head_sha:
         description: 'Exact 40-character main SHA authorized by the Product Owner'
         required: true
         type: string
       confirm:
-        description: 'Exact allowlist-derived phrase, including filename, SHA-256, and main SHA'
+        description: 'Exact owner confirmation phrase for the selected operation; includes exact main SHA'
         required: true
         type: string
 
@@ -80,8 +96,45 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+
+  exact-operation-admission:
+    if: ${{ github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      contents: read
+    steps:
+      - name: Check reviewed main and one explicit operation before credentials
+        env:
+          OPERATION: ${{ inputs.operation }}
+          EXPECTED_SHA: ${{ inputs.expected_head_sha }}
+          CONFIRM: ${{ inputs.confirm }}
+          MUTATION_AUTHORIZED: ${{ inputs.deploy_production }}
+          TARGET_VERSION: ${{ inputs.target_version }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = 'refs/heads/main'
+          [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$GITHUB_SHA" = "$EXPECTED_SHA"
+          case "$OPERATION" in
+            apply-selected-migration)
+              test "$MUTATION_AUTHORIZED" = true
+              [[ "$TARGET_VERSION" =~ ^[0-9]{14}$ ]] ;;
+            apply-legacy-webhook-prerequisite)
+              test "$MUTATION_AUTHORIZED" = true
+              test "$CONFIRM" = "APPLY 20260812002000 AT $EXPECTED_SHA" ;;
+            postflight-1314)
+              test "$MUTATION_AUTHORIZED" = false
+              test "$CONFIRM" = "POSTFLIGHT 20260819120000_complete_session_v2_atomic_retention_1314.sql AT $EXPECTED_SHA" ;;
+            retention-proof-1306)
+              test "$MUTATION_AUTHORIZED" = true
+              test "$CONFIRM" = "AUTHORIZE #1306 THREE-SESSION PRODUCTION PROOF AT $EXPECTED_SHA WITH RUN-OWNED SYNTHETIC DATA AND MANDATORY ZERO-RESIDUE CLEANUP" ;;
+            *) exit 1 ;;
+          esac
+
   production-policy:
-    if: ${{ inputs.deploy_production == true && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
+    needs: exact-operation-admission
+    if: ${{ inputs.deploy_production == true && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && (inputs.operation == 'apply-selected-migration' || inputs.operation == 'apply-legacy-webhook-prerequisite') }}
     runs-on: ubuntu-latest
     outputs:
       allowed: ${{ steps.policy.outputs.allowed }}
@@ -102,7 +155,7 @@ jobs:
 
   apply-one-allowlisted-migration:
     needs: production-policy
-    if: ${{ inputs.deploy_production == true && needs.production-policy.outputs.allowed == 'true' }}
+    if: ${{ inputs.operation == 'apply-selected-migration' && inputs.deploy_production == true && needs.production-policy.outputs.allowed == 'true' }}
     environment: production-db
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -145,7 +198,7 @@ jobs:
           done
 
       - name: Require existing C1 database password before linked CLI setup
-        if: ${{ inputs.target_version == '20261024083000' || inputs.target_version == '20261025021046' || inputs.target_version == '20261110173548' || inputs.target_version == '20261112133000' || inputs.target_version == '20261114100000' || inputs.target_version == '20261114170000' || inputs.target_version == '20261117105700' || inputs.target_version == '20261119120000' || inputs.target_version == '20261119200000' || inputs.target_version == '20261027192550' || inputs.target_version == '20261126005433' || inputs.target_version == '20261127144500' || inputs.target_version == '20261127210000' || inputs.target_version == '20261129190000' || inputs.target_version == '20261129230000' || inputs.target_version == '20261128220000' || inputs.target_version == '20261129233000' || inputs.target_version == '20261204120000' || inputs.target_version == '20261203180000' }}
+        if: ${{ inputs.target_version == '20261024083000' || inputs.target_version == '20261025021046' || inputs.target_version == '20261110173548' || inputs.target_version == '20261112133000' || inputs.target_version == '20261114100000' || inputs.target_version == '20261114170000' || inputs.target_version == '20261117105700' || inputs.target_version == '20261119120000' || inputs.target_version == '20261119200000' || inputs.target_version == '20261027192550' || inputs.target_version == '20261126005433' || inputs.target_version == '20261127144500' || inputs.target_version == '20261127210000' || inputs.target_version == '20261129190000' || inputs.target_version == '20261129230000' || inputs.target_version == '20261128220000' || inputs.target_version == '20261129233000' || inputs.target_version == '20261204120000' || inputs.target_version == '20261205030000' || inputs.target_version == '20261205160000' || inputs.target_version == '20261207140000' || inputs.target_version == '20261203180000' || inputs.target_version == '20261208010000' || inputs.target_version == '20261209023000' }}
         run: |
           set -euo pipefail
           [ -n "${SUPABASE_DB_PASSWORD:-}" ] || { echo '::error::C1 requires existing hosted database password injection before any linked CLI command; refusing credential setup'; exit 1; }
@@ -226,7 +279,7 @@ jobs:
         # ONE resolution serves both. Stage B originally resolved the pooler a second time, which the
         # SEC-002 contract rejects: two resolutions can drift, leaving this proof attesting to parameters
         # the postflight never uses.
-        if: ${{ contains(steps.contract.outputs.target_file, '20260819120000_complete_session_v2_atomic_retention_1314') || contains(steps.contract.outputs.target_file, '20260829120000_retire_complete_session_v1_1306') || contains(steps.contract.outputs.target_file, '20260904150000_share_feedback_redesign') || contains(steps.contract.outputs.target_file, '20260926190000_session_product_marker_1258') || contains(steps.contract.outputs.target_file, '20260928120000_focus_points_trial_capability') || contains(steps.contract.outputs.target_file, '20261013120000_retention_expiry_without_superuser_1258') || contains(steps.contract.outputs.target_file, '20261013140000_retention_expiry_typed_empty_array_1258') || contains(steps.contract.outputs.target_file, '20261013180000_account_closure_tokens') || contains(steps.contract.outputs.target_file, '20261016090000_account_closure_drain_persistence') || contains(steps.contract.outputs.target_file, '20261016180000_account_closure_drain_enforcement') || contains(steps.contract.outputs.target_file, '20261017200000_checkout_rejection_recovery') || contains(steps.contract.outputs.target_file, '20261018090000_analytics_summary_observed_filler_rate_1472') || contains(steps.contract.outputs.target_file, '20261018170000_account_closure_pending_checkout') || contains(steps.contract.outputs.target_file, '20261019010000_heartbeat_session_cap_keeps_take_open_1593') || contains(steps.contract.outputs.target_file, '20261019055102_account_pending_recording_admission_1643') || contains(steps.contract.outputs.target_file, '20261019202856_account_coaching_admission_1643') || contains(steps.contract.outputs.target_file, '20261020230653_account_pending_completion_journal_1643') || steps.contract.outputs.target_version == '20261024083000' || steps.contract.outputs.target_version == '20261025021046' || steps.contract.outputs.target_version == '20261110173548' || steps.contract.outputs.target_version == '20261112133000' || steps.contract.outputs.target_version == '20261114100000' || steps.contract.outputs.target_version == '20261114170000' || steps.contract.outputs.target_version == '20261117105700' || steps.contract.outputs.target_version == '20261119120000' || steps.contract.outputs.target_version == '20261119200000' || steps.contract.outputs.target_version == '20261027192550' || steps.contract.outputs.target_version == '20261127144500' || steps.contract.outputs.target_version == '20261127210000' || steps.contract.outputs.target_version == '20261129190000' || steps.contract.outputs.target_version == '20261129230000' || steps.contract.outputs.target_version == '20261128220000' || steps.contract.outputs.target_version == '20261129233000' || steps.contract.outputs.target_version == '20261204120000' || steps.contract.outputs.target_version == '20261203180000' }}
+        if: ${{ contains(steps.contract.outputs.target_file, '20260819120000_complete_session_v2_atomic_retention_1314') || contains(steps.contract.outputs.target_file, '20260829120000_retire_complete_session_v1_1306') || contains(steps.contract.outputs.target_file, '20260904150000_share_feedback_redesign') || contains(steps.contract.outputs.target_file, '20260926190000_session_product_marker_1258') || contains(steps.contract.outputs.target_file, '20260928120000_focus_points_trial_capability') || contains(steps.contract.outputs.target_file, '20261013120000_retention_expiry_without_superuser_1258') || contains(steps.contract.outputs.target_file, '20261013140000_retention_expiry_typed_empty_array_1258') || contains(steps.contract.outputs.target_file, '20261013180000_account_closure_tokens') || contains(steps.contract.outputs.target_file, '20261016090000_account_closure_drain_persistence') || contains(steps.contract.outputs.target_file, '20261016180000_account_closure_drain_enforcement') || contains(steps.contract.outputs.target_file, '20261017200000_checkout_rejection_recovery') || contains(steps.contract.outputs.target_file, '20261018090000_analytics_summary_observed_filler_rate_1472') || contains(steps.contract.outputs.target_file, '20261018170000_account_closure_pending_checkout') || contains(steps.contract.outputs.target_file, '20261019010000_heartbeat_session_cap_keeps_take_open_1593') || contains(steps.contract.outputs.target_file, '20261019055102_account_pending_recording_admission_1643') || contains(steps.contract.outputs.target_file, '20261019202856_account_coaching_admission_1643') || contains(steps.contract.outputs.target_file, '20261020230653_account_pending_completion_journal_1643') || steps.contract.outputs.target_version == '20261024083000' || steps.contract.outputs.target_version == '20261025021046' || steps.contract.outputs.target_version == '20261110173548' || steps.contract.outputs.target_version == '20261112133000' || steps.contract.outputs.target_version == '20261114100000' || steps.contract.outputs.target_version == '20261114170000' || steps.contract.outputs.target_version == '20261117105700' || steps.contract.outputs.target_version == '20261119120000' || steps.contract.outputs.target_version == '20261119200000' || steps.contract.outputs.target_version == '20261027192550' || steps.contract.outputs.target_version == '20261127144500' || steps.contract.outputs.target_version == '20261127210000' || steps.contract.outputs.target_version == '20261129190000' || steps.contract.outputs.target_version == '20261129230000' || steps.contract.outputs.target_version == '20261128220000' || steps.contract.outputs.target_version == '20261129233000' || steps.contract.outputs.target_version == '20261204120000' || steps.contract.outputs.target_version == '20261205030000' || steps.contract.outputs.target_version == '20261205160000' || steps.contract.outputs.target_version == '20261207140000' || steps.contract.outputs.target_version == '20261203180000' || steps.contract.outputs.target_version == '20261208010000' || steps.contract.outputs.target_version == '20261209023000' }}
         run: |
           set -euo pipefail
           sudo apt-get install -y -qq postgresql-client >/dev/null 2>&1 || true
@@ -539,6 +592,48 @@ jobs:
           export PGPASSWORD="${SUPABASE_DB_PASSWORD}"
           unset DB_URL
           node scripts/save-journal-cleanup-migration-postflight.mjs before '20261119200000' "$RUNNER_TEMP/save-journal-cleanup-before.json"
+
+      - name: Verify take-crosses-expiry predecessor catalog before exact apply
+        if: ${{ steps.contract.outputs.target_version == '20261205030000' }}
+        run: |
+          set -euo pipefail
+          [ -f "$RUNNER_TEMP/pooler.env" ] || { echo '::error::verified pooler absent'; exit 1; }
+          set -a; . "$RUNNER_TEMP/pooler.env"; set +a
+          export PGPASSWORD="${SUPABASE_DB_PASSWORD}"
+          unset DB_URL
+          node scripts/take-crosses-expiry-migration-postflight.mjs before '20261205030000' "$RUNNER_TEMP/take-crosses-expiry-before.json"
+
+      - name: Verify at-cap lease predecessor catalog before exact apply
+        if: ${{ steps.contract.outputs.target_version == '20261205160000' }}
+        run: |
+          set -euo pipefail
+          [ -f "$RUNNER_TEMP/pooler.env" ] || { echo '::error::verified pooler absent'; exit 1; }
+          set -a; . "$RUNNER_TEMP/pooler.env"; set +a
+          export PGPASSWORD="${SUPABASE_DB_PASSWORD}"
+          unset DB_URL
+          node scripts/at-cap-lease-migration-postflight.mjs before '20261205160000' "$RUNNER_TEMP/at-cap-lease-before.json"
+
+      - name: Verify at-cap first-completion predecessor catalog before exact apply
+        if: ${{ steps.contract.outputs.target_version == '20261207140000' }}
+        run: |
+          set -euo pipefail
+          [ -f "$RUNNER_TEMP/pooler.env" ] || { echo '::error::verified pooler absent'; exit 1; }
+          set -a; . "$RUNNER_TEMP/pooler.env"; set +a
+          export PGPASSWORD="${SUPABASE_DB_PASSWORD}"
+          unset DB_URL
+          node scripts/at-cap-first-completion-migration-postflight.mjs before '20261207140000' "$RUNNER_TEMP/at-cap-first-completion-before.json"
+
+      - name: Verify closed-tab checkpoint predecessor catalog and Supabase Cron before exact apply
+        # J5.c registers its checkpoint-expiry job only when pg_cron is installed; without it a checkpoint would outlive
+        # its keep for an account that never returns, so the before receipt refuses a database without Supabase Cron.
+        if: ${{ steps.contract.outputs.target_version == '20261208010000' }}
+        run: |
+          set -euo pipefail
+          [ -f "$RUNNER_TEMP/pooler.env" ] || { echo '::error::verified pooler absent'; exit 1; }
+          set -a; . "$RUNNER_TEMP/pooler.env"; set +a
+          export PGPASSWORD="${SUPABASE_DB_PASSWORD}"
+          unset DB_URL
+          node scripts/closed-tab-take-checkpoint-migration-postflight.mjs before '20261208010000' "$RUNNER_TEMP/closed-tab-checkpoint-before.json"
 
       - name: Verify completion-settlement predecessor catalog before exact apply
         if: ${{ steps.contract.outputs.target_version == '20261027192550' }}
@@ -1178,6 +1273,42 @@ jobs:
           unset DB_URL
           node scripts/t2-migration-postflight.mjs verify coaching-fallback-release
 
+      - name: Verify installed take-crosses-expiry functions, helper access and release catalog
+        id: postflight_20261205030000
+        if: ${{ always() && steps.apply.outcome == 'success' && steps.contract.outputs.target_version == '20261205030000' }}
+        run: |
+          set -euo pipefail
+          [ -f "$RUNNER_TEMP/pooler.env" ] || { echo '::error::verified pooler absent'; exit 1; }
+          set -a; . "$RUNNER_TEMP/pooler.env"; set +a
+          export PGPASSWORD="${SUPABASE_DB_PASSWORD}"
+          unset DB_URL
+          node scripts/take-crosses-expiry-migration-postflight.mjs after '20261205030000' "$RUNNER_TEMP/take-crosses-expiry-before.json"
+          node scripts/t2-migration-postflight.mjs verify take-crosses-expiry-release
+
+      - name: Verify installed at-cap lease function, its access and release catalog
+        id: postflight_20261205160000
+        if: ${{ always() && steps.apply.outcome == 'success' && steps.contract.outputs.target_version == '20261205160000' }}
+        run: |
+          set -euo pipefail
+          [ -f "$RUNNER_TEMP/pooler.env" ] || { echo '::error::verified pooler absent'; exit 1; }
+          set -a; . "$RUNNER_TEMP/pooler.env"; set +a
+          export PGPASSWORD="${SUPABASE_DB_PASSWORD}"
+          unset DB_URL
+          node scripts/at-cap-lease-migration-postflight.mjs after '20261205160000' "$RUNNER_TEMP/at-cap-lease-before.json"
+          node scripts/t2-migration-postflight.mjs verify at-cap-lease-release
+
+      - name: Verify installed at-cap first-completion function, its access and release catalog
+        id: postflight_20261207140000
+        if: ${{ always() && steps.apply.outcome == 'success' && steps.contract.outputs.target_version == '20261207140000' }}
+        run: |
+          set -euo pipefail
+          [ -f "$RUNNER_TEMP/pooler.env" ] || { echo '::error::verified pooler absent'; exit 1; }
+          set -a; . "$RUNNER_TEMP/pooler.env"; set +a
+          export PGPASSWORD="${SUPABASE_DB_PASSWORD}"
+          unset DB_URL
+          node scripts/at-cap-first-completion-migration-postflight.mjs after '20261207140000' "$RUNNER_TEMP/at-cap-first-completion-before.json"
+          node scripts/t2-migration-postflight.mjs verify at-cap-first-completion-release
+
       - name: Verify installed app-instance admission with enforcement OFF
         id: postflight_20261203180000
         if: ${{ always() && steps.apply.outcome == 'success' && steps.contract.outputs.target_version == '20261203180000' }}
@@ -1198,6 +1329,29 @@ jobs:
           )"
           [ "$observed" = t ] || { echo '::error::App-instance schema or OFF state not verified'; exit 1; }
           echo 'App-instance admission installed; enforcement verified OFF (read-only).'
+
+      - name: Verify installed closed-tab checkpoint functions, access, triggers, expiry job and release catalog
+        id: postflight_20261208010000
+        if: ${{ always() && steps.apply.outcome == 'success' && steps.contract.outputs.target_version == '20261208010000' }}
+        run: |
+          set -euo pipefail
+          [ -f "$RUNNER_TEMP/pooler.env" ] || { echo '::error::verified pooler absent'; exit 1; }
+          set -a; . "$RUNNER_TEMP/pooler.env"; set +a
+          export PGPASSWORD="${SUPABASE_DB_PASSWORD}"
+          unset DB_URL
+          node scripts/closed-tab-take-checkpoint-migration-postflight.mjs after '20261208010000' "$RUNNER_TEMP/closed-tab-checkpoint-before.json"
+          node scripts/t2-migration-postflight.mjs verify closed-tab-checkpoint-release
+
+      - name: Verify exact installed canary readiness boundary (read-only)
+        id: postflight_20261209023000
+        if: ${{ always() && steps.apply.outcome == 'success' && steps.contract.outputs.target_version == '20261209023000' }}
+        run: |
+          set -euo pipefail
+          [ -f "$RUNNER_TEMP/pooler.env" ] || { echo '::error::verified pooler absent'; exit 1; }
+          set -a; . "$RUNNER_TEMP/pooler.env"; set +a
+          export PGPASSWORD="${SUPABASE_DB_PASSWORD}"
+          unset DB_URL
+          psql -X -v ON_ERROR_STOP=1 -qtA -f scripts/canary-readiness-db-postflight.sql
 
       - name: Require unambiguous exact-operation success
         id: terminal
@@ -1244,7 +1398,12 @@ jobs:
             "postflight_20261128220000=${{ steps.postflight_20261128220000.outcome }}" \
             "postflight_20261129233000=${{ steps.postflight_20261129233000.outcome }}" \
             "postflight_20261204120000=${{ steps.postflight_20261204120000.outcome }}" \
-            "postflight_20261203180000=${{ steps.postflight_20261203180000.outcome }}"
+            "postflight_20261205030000=${{ steps.postflight_20261205030000.outcome }}" \
+            "postflight_20261205160000=${{ steps.postflight_20261205160000.outcome }}" \
+            "postflight_20261207140000=${{ steps.postflight_20261207140000.outcome }}" \
+            "postflight_20261203180000=${{ steps.postflight_20261203180000.outcome }}" \
+            "postflight_20261208010000=${{ steps.postflight_20261208010000.outcome }}" \
+            "postflight_20261209023000=${{ steps.postflight_20261209023000.outcome }}"
 
       - name: Publish sanitized result
         if: always()
@@ -1268,3 +1427,389 @@ jobs:
           echo "- 20261013140000 typed-expiry postflight outcome: \`${{ steps.postflight_20261013140000.outcome }}\`" >> "$GITHUB_STEP_SUMMARY"
           echo "- Terminal exact-operation gate: \`${{ steps.terminal.outcome }}\`" >> "$GITHUB_STEP_SUMMARY"
           echo '- The selected migration is the only authorized mutation. `--include-all` is permitted only for the isolated #1276 target and must be disclosed by its exact authorization phrase. No repair, broad-directory application, Edge deployment, payment configuration, or secrets/config change is performed.' >> "$GITHUB_STEP_SUMMARY"
+
+  apply-exact-webhook-prerequisite:
+    needs: production-policy
+    if: ${{ inputs.operation == 'apply-legacy-webhook-prerequisite' && inputs.deploy_production == true && needs.production-policy.outputs.allowed == 'true' }}
+    environment: production-db
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+      SUPABASE_PROJECT_ID: ${{ vars.SUPABASE_PROJECT_ID }}
+      GH_TOKEN: ${{ github.token }}
+      TARGET_VERSION: '20260812002000'
+      TARGET_FILE: '20260812002000_webhook_lifecycle_completeness_1282.sql'
+      TARGET_SHA256: 'e2e77217547100158d4324c29feafaa2d6ecd3462b96add3b0e9002b0d923a13'
+      HELD_FILE: '20260811143000_harden_exposed_security_definer_acl.sql'
+    steps:
+      - name: Checkout the dispatched commit
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Validate exact main identity and authorization phrase
+        env:
+          EXPECTED_HEAD_SHA: ${{ inputs.expected_head_sha }}
+          CONFIRM: ${{ inputs.confirm }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          RESOLVED_SHA: ${{ github.sha }}
+          RESOLVED_REF: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          sha_re='^[0-9a-f]{40}$'
+          [[ "$EXPECTED_HEAD_SHA" =~ $sha_re ]] || { echo '::error::expected_head_sha must be a full lowercase SHA'; exit 1; }
+          [ "$RESOLVED_REF" = "$DEFAULT_BRANCH" ] || { echo '::error::workflow must be dispatched from the default branch'; exit 1; }
+          [ "$RESOLVED_SHA" = "$EXPECTED_HEAD_SHA" ] || { echo '::error::dispatch resolved a different SHA'; exit 1; }
+          [ "$CONFIRM" = "APPLY $TARGET_VERSION AT $EXPECTED_HEAD_SHA" ] || { echo '::error::exact authorization phrase missing'; exit 1; }
+          current_main="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$DEFAULT_BRANCH" --jq '.object.sha')"
+          [ "$current_main" = "$EXPECTED_HEAD_SHA" ] || { echo '::error::default branch advanced before execution'; exit 1; }
+
+          for status in in_progress queued waiting pending requested; do
+            runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?status=$status&per_page=100")"
+            others="$(jq --argjson current "$GITHUB_RUN_ID" '[.workflow_runs[] | select(.id != $current) | select(.name == "Deploy Supabase" or .name == "Apply webhook DB prerequisite (exact migration)" or .name == "Apply one allowlisted migration (exact)" or .name == "Migrations Preflight (read-only)")] | length' <<<"$runs")"
+            [ "$others" = '0' ] || { echo '::error::another migration-capable or migration-preflight workflow is active or pending'; exit 1; }
+          done
+
+      - uses: supabase/setup-cli@v2
+        env:
+          SUPABASE_CLI_GITHUB_TOKEN: ${{ github.token }}
+        with:
+          version: 2.101.0
+
+      - name: Verify migration source identity
+        working-directory: backend/supabase
+        run: |
+          set -euo pipefail
+          actual="$(sha256sum "migrations/$TARGET_FILE" | awk '{print $1}')"
+          [ "$actual" = "$TARGET_SHA256" ] || { echo '::error::target migration hash differs from the reviewed source'; exit 1; }
+          test -f "migrations/$HELD_FILE"
+
+      - name: Establish exact pre-apply state
+        working-directory: backend/supabase
+        run: |
+          set -euo pipefail
+          supabase link --project-ref "$SUPABASE_PROJECT_ID"
+          supabase migration list 2>&1 | tee "$RUNNER_TEMP/migrations-before.txt"
+          node ../../scripts/exact-migration-gate.mjs before "$RUNNER_TEMP/migrations-before.txt"
+
+      - name: Establish read-only production lint baseline
+        working-directory: backend/supabase
+        run: |
+          set -euo pipefail
+          supabase db lint --linked --schema public --level warning 2>&1 | tee "$RUNNER_TEMP/lint-before.txt"
+
+      - name: Build isolated target-only migration workspace
+        run: |
+          set -euo pipefail
+          node scripts/exact-migration-gate.mjs prepare-workspace backend/supabase "$RUNNER_TEMP"
+
+      - name: Prove dry-run is target-only
+        working-directory: ${{ runner.temp }}/exact-backend
+        run: |
+          set -euo pipefail
+          supabase link --project-ref "$SUPABASE_PROJECT_ID"
+          supabase db push --dry-run 2>&1 | tee "$RUNNER_TEMP/exact-dry-run.txt"
+          node "$GITHUB_WORKSPACE/scripts/exact-migration-gate.mjs" dry-run "$RUNNER_TEMP/exact-dry-run.txt"
+
+      - name: Revalidate main immediately before apply
+        env:
+          DEPLOY_PRODUCTION: ${{ inputs.deploy_production }}
+          EXPECTED_HEAD_SHA: ${{ inputs.expected_head_sha }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          node scripts/production-release-policy.mjs authorize
+          current_main="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$DEFAULT_BRANCH" --jq '.object.sha')"
+          [ "$current_main" = "$EXPECTED_HEAD_SHA" ] || { echo '::error::default branch advanced after dry-run'; exit 1; }
+
+      - name: Apply the exact reviewed migration
+        id: apply
+        continue-on-error: true
+        working-directory: ${{ runner.temp }}/exact-backend
+        run: supabase db push --yes
+
+      - name: Verify target applied and held migration remained pending
+        id: verify
+        if: ${{ always() && steps.apply.outcome != 'skipped' }}
+        working-directory: backend/supabase
+        run: |
+          set -euo pipefail
+          supabase migration list 2>&1 | tee "$RUNNER_TEMP/migrations-after.txt"
+          node ../../scripts/exact-migration-gate.mjs after "$RUNNER_TEMP/migrations-before.txt" "$RUNNER_TEMP/migrations-after.txt"
+
+      - name: Verify migration introduced no production lint change
+        id: lint_verify
+        if: ${{ always() && steps.apply.outcome != 'skipped' }}
+        working-directory: backend/supabase
+        run: |
+          set -euo pipefail
+          supabase db lint --linked --schema public --level warning 2>&1 | tee "$RUNNER_TEMP/lint-after.txt"
+          node ../../scripts/exact-migration-gate.mjs lint-delta "$RUNNER_TEMP/lint-before.txt" "$RUNNER_TEMP/lint-after.txt"
+
+      - name: Require unambiguous exact-operation success
+        id: terminal
+        if: always()
+        run: node scripts/exact-migration-gate.mjs final "${{ steps.apply.outcome }}" "${{ steps.verify.outcome }}" "${{ steps.lint_verify.outcome }}"
+
+      - name: Publish sanitized result
+        if: always()
+        run: |
+          echo '## Exact migration gate' >> "$GITHUB_STEP_SUMMARY"
+          echo "- Checked-out SHA: \`$GITHUB_SHA\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Authorized target: \`$TARGET_VERSION\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Held migration: \`20260811143000\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Apply step outcome: \`${{ steps.apply.outcome }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Post-apply verification outcome: \`${{ steps.verify.outcome }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Baseline-relative lint outcome: \`${{ steps.lint_verify.outcome }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Terminal exact-operation gate: \`${{ steps.terminal.outcome }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo '- No migration repair, `--include-all`, Edge deployment, secrets/config change, or trial/billing activation is performed.' >> "$GITHUB_STEP_SUMMARY"
+
+  postflight-only:
+    needs: exact-operation-admission
+    if: ${{ inputs.operation == 'postflight-1314' && inputs.deploy_production == false }}
+    environment: production-db
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      TARGET_VERSION: '20260819120000'
+      TARGET_FILE: '20260819120000_complete_session_v2_atomic_retention_1314.sql'
+      HELD_VERSION: '20260812042000'
+      SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+      SUPABASE_PROJECT_ID: ${{ vars.SUPABASE_PROJECT_ID }}
+      SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+      SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Checkout the dispatched commit
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Validate exact main identity and authorization phrase
+        env:
+          EXPECTED_HEAD_SHA: ${{ inputs.expected_head_sha }}
+          CONFIRM: ${{ inputs.confirm }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          RESOLVED_SHA: ${{ github.sha }}
+          RESOLVED_REF: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          sha_re='^[0-9a-f]{40}$'
+          [[ "$EXPECTED_HEAD_SHA" =~ $sha_re ]] || { echo '::error::expected_head_sha must be a full lowercase SHA'; exit 1; }
+          [ "$RESOLVED_REF" = "$DEFAULT_BRANCH" ] || { echo '::error::workflow must be dispatched from the default branch'; exit 1; }
+          [ "$RESOLVED_SHA" = "$EXPECTED_HEAD_SHA" ] || { echo '::error::dispatch resolved a different SHA'; exit 1; }
+          expected_phrase="POSTFLIGHT ${TARGET_FILE} AT ${EXPECTED_HEAD_SHA}"
+          [ "$CONFIRM" = "$expected_phrase" ] || { echo '::error::exact postflight authorization phrase missing'; exit 1; }
+          current_main="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$DEFAULT_BRANCH" --jq '.object.sha')"
+          [ "$current_main" = "$EXPECTED_HEAD_SHA" ] || { echo '::error::default branch advanced before execution'; exit 1; }
+
+          for status in in_progress queued waiting pending requested; do
+            runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?status=$status&per_page=100")"
+            others="$(jq --argjson current "$GITHUB_RUN_ID" '[.workflow_runs[] | select(.id != $current) | select(.name == "Deploy Supabase" or .name == "Apply webhook DB prerequisite (exact migration)" or .name == "Apply one allowlisted migration (exact)" or .name == "Migrations Preflight (read-only)")] | length' <<<"$runs")"
+            [ "$others" = '0' ] || { echo '::error::a migration-capable workflow is active or pending'; exit 1; }
+          done
+
+      - uses: supabase/setup-cli@v2
+        env:
+          SUPABASE_CLI_GITHUB_TOKEN: ${{ github.token }}
+        with:
+          version: 2.101.0
+
+      - name: Assert target applied and held migrations still pending (read-only)
+        working-directory: backend/supabase
+        run: |
+          set -euo pipefail
+          supabase link --project-ref "$SUPABASE_PROJECT_ID"
+          supabase migration list 2>&1 | tee "$RUNNER_TEMP/migrations-now.txt"
+          bash "$GITHUB_WORKSPACE/scripts/postflight-migration-state.sh" \
+            "$RUNNER_TEMP/migrations-now.txt" "$TARGET_VERSION" "$HELD_VERSION"
+
+      - name: Revalidate main immediately before production postflight
+        env:
+          EXPECTED_HEAD_SHA: ${{ inputs.expected_head_sha }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          current_main="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$DEFAULT_BRANCH" --jq '.object.sha')"
+          [ "$current_main" = "$EXPECTED_HEAD_SHA" ] || { echo '::error::default branch advanced before postflight'; exit 1; }
+
+      - name: 'Enforce reviewed #1314 operation (postflight gate + reload proof)'
+        id: postflight_1314
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y -qq postgresql-client >/dev/null 2>&1 || true
+          # CONNECTION — libpq environment, never a connection URI (SEC-001). A credential embedded in a
+          # URI authority is re-parsed by the client and echoed back on a parse failure; libpq environment
+          # variables are never re-parsed or re-emitted.
+          # SEC-002 — resolve the IPv4-reachable SESSION pooler at runtime. The direct endpoint
+          # (db.<ref>.supabase.co) is IPv6-only and unreachable from GitHub runners; no region or host
+          # is hardcoded, since a stale one would fail the same silent way. The env file is 0600 and is
+          # sourced, never printed.
+          POOLER_ENV="$RUNNER_TEMP/pooler.env"
+          bash scripts/supabase-pooler-connection.sh "$POOLER_ENV"
+          set -a; . "$POOLER_ENV"; set +a
+          export PGPASSWORD="${SUPABASE_DB_PASSWORD}"
+          unset DB_URL   # postflight-gate-1314.sh prefers DB_URL when set; force the ambient PG* path.
+          # Prove the verification path actually works before relying on it (SEC-002).
+          bash scripts/assert-db-connectivity-tls.sh
+          # 1) reviewed object/signature/ACL contract (read-only SELECTs).
+          bash scripts/postflight-gate-1314.sh after
+          # 2) reload PostgREST and CONFIRM resolution — FAIL-CLOSED. `{}` cannot resolve an RPC with no
+          #    defaultable p_session_id, so send the FULL arg set with a nonexistent session id. A RESOLVED
+          #    function returns the frozen non-mutating contract: HTTP 200 whose body contains
+          #    "profile_not_found" or "session_not_found". Anything else — network failure, non-200,
+          #    PGRST202, malformed/empty body — FAILS. Absence-of-PGRST202 is NOT sufficient.
+          psql -v ON_ERROR_STOP=1 -qAtc "NOTIFY pgrst, 'reload schema';"
+          BOGUS='{"p_session_id":"00000000-0000-0000-0000-000000000000","p_status":"completed","p_final_duration":1,"p_reason":null,"p_next_action":null,"p_total_words":null,"p_clarity_score":null,"p_wpm":null,"p_filler_counts":null,"p_pause_metrics":null,"p_final_transcript":null}'
+          ok=no
+          for i in $(seq 1 15); do
+            code=$(curl -sS -o /tmp/probe.json -w '%{http_code}' \
+              -H "apikey: ${SUPABASE_SERVICE_ROLE_KEY}" \
+              -H "Authorization: Bearer ${SUPABASE_SERVICE_ROLE_KEY}" \
+              -H 'Content-Type: application/json' \
+              -X POST "${SUPABASE_URL}/rest/v1/rpc/complete_session_v2" -d "$BOGUS") || { sleep 2; continue; }
+            if bash scripts/postgrest-reload-confirmed.sh "$code" /tmp/probe.json; then ok=yes; break; fi
+            sleep 2
+          done
+          if [ "$ok" != yes ]; then
+            echo "::error::reload probe did not observe the frozen resolved-function response (last http=$code)"
+            exit 1
+          fi
+          echo "postflight gate + reload proof passed on production"
+
+      - name: Require unambiguous postflight success
+        if: always()
+        run: |
+          set -euo pipefail
+          outcome='${{ steps.postflight_1314.outcome }}'
+          [ "$outcome" = 'success' ] || { echo "::error::postflight outcome was '$outcome' (must be success)"; exit 1; }
+          echo "#1314 postflight verified on production"
+
+  three-session-retention-proof:
+    permissions:
+      contents: read
+    needs: exact-operation-admission
+    if: ${{ inputs.operation == 'retention-proof-1306' && inputs.deploy_production == true }}
+    environment: production-db
+    runs-on: ubuntu-latest
+    # REVISED after attempt 4 (run 32792672770), which hit the spec's 25-minute test ceiling while
+    # stalled at `modelStatus: download-required`. Direct probes ruled out the environmental causes:
+    # the deployed app is correctly cross-origin isolated, and the full 77MB model serves in ~2.5s.
+    # The remaining candidates are product-side, so the budget now exists to let the run DIAGNOSE
+    # rather than be truncated: model readiness <=600s, three recordings, six exact-session reopens,
+    # two PDF exports, and fail-closed cleanup. The spec's own timeout is 40min; 60 leaves room for
+    # that plus setup without letting a hung run hold the production-database group indefinitely.
+    timeout-minutes: 60
+    steps:
+      # A selectable feature-branch workflow must NEVER become production-proof authority.
+      # Fail closed (exit 1, not a silent skip) unless dispatched from the default branch.
+      - name: Assert default-branch authority
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          echo "ref=${{ github.ref_name }} sha=${{ github.sha }}"
+          [ "${{ github.ref_name }}" = "$DEFAULT_BRANCH" ] \
+            || { echo "::error::production proof must be dispatched from the default branch, got ${{ github.ref_name }}"; exit 1; }
+
+      - name: Validate exact SHA and PO authorization phrase
+        env:
+          EXPECT_SHA: ${{ inputs.expected_head_sha }}
+          CONFIRM: ${{ inputs.confirm }}
+          RESOLVED_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECT_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo '::error::expect_sha must be a full lowercase 40-character SHA'; exit 1; }
+          [ "$RESOLVED_SHA" = "$EXPECT_SHA" ] || { echo '::error::dispatch resolved a different SHA than expect_sha'; exit 1; }
+          expected="AUTHORIZE #1306 THREE-SESSION PRODUCTION PROOF AT ${EXPECT_SHA} WITH RUN-OWNED SYNTHETIC DATA AND MANDATORY ZERO-RESIDUE CLEANUP"
+          [ "$CONFIRM" = "$expected" ] || { echo '::error::exact production-data authorization phrase missing or does not name this SHA'; exit 1; }
+          echo "authorization phrase accepted for ${EXPECT_SHA}"
+
+      - name: Checkout Code (pinned to the exact dispatch commit)
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Prove checked-out commit equals the dispatch SHA
+        run: |
+          set -euo pipefail
+          HEAD_SHA="$(git rev-parse HEAD)"
+          echo "checked-out=$HEAD_SHA dispatch=${{ github.sha }}"
+          [ "$HEAD_SHA" = "${{ github.sha }}" ] || { echo "::error::checked-out commit $HEAD_SHA != dispatch ${{ github.sha }}"; exit 1; }
+
+      - name: Setup Environment
+        uses: ./.github/actions/setup-environment
+        with:
+          install-playwright: 'true'
+
+      # READ AUTHORITY PREFLIGHT — read-only Management API probe of the replica inventory.
+      #
+      # DELIBERATELY AFTER `Setup Environment`. This step runs `node --experimental-strip-types`, and
+      # `.nvmrc` (22.12.0) is only applied by that setup action. Running it earlier meant relying on
+      # whatever Node the mutable `ubuntu-latest` image happens to ship — which works today and is not
+      # a pin. Placing it here makes the claimed version the version that actually runs.
+      #
+      # The management token is exposed to THIS STEP ONLY: it is deliberately absent from the job-wide
+      # environment and from the Playwright step, so the proof itself can never see it. The step emits
+      # two derived tokens into GITHUB_ENV and nothing else — never the token, project reference, URL
+      # or response body. It always exits 0: an unresolved authority CAPS the proof's verdict rather
+      # than failing the run.
+      - name: Resolve read authority (read-only, token scoped to this step)
+        env:
+          SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+        timeout-minutes: 3
+        run: node --experimental-strip-types scripts/verify-read-authority.mjs
+
+      - name: Run #1306 three-session retention proof against production
+        id: proof
+        env:
+          VITE_USE_LIVE_DB: 'true'
+          VITE_SKIP_MSW: 'true'
+          BASE_URL: ${{ inputs.base_url }}
+          EXPECT_RELEASE_SHA: ${{ inputs.expected_head_sha }}
+          SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          LIVE_TEST_EMAIL_DOMAIN: ${{ vars.LIVE_TEST_EMAIL_DOMAIN }}
+          PROOF_CLEANUP_VERDICT_FILE: ${{ runner.temp }}/cleanup-verdict.txt
+        run: pnpm exec playwright test tests/live/three-session-retention-proof.live.spec.ts --config=playwright.live.config.ts --project=live-stt-chromium --reporter=list
+
+      # TWO INDEPENDENT VERDICTS. A failed product assertion and a successful cleanup can and should
+      # coexist: the proof result must never be inferred from the cleanup result, nor the reverse. The
+      # cleanup verdict is REQUIRED whenever the run could have created an account, because "no second
+      # Playwright hook error" is absence of a complaint, not proof of deletion — and a failed proof is
+      # exactly when an operator needs to know whether a real account was left behind.
+      #
+      # Fails closed on a missing file, an empty file, or an unrecognised token.
+      - name: Require an explicit cleanup verdict, then an unambiguous proof result
+        if: always()
+        env:
+          PROOF_CLEANUP_VERDICT_FILE: ${{ runner.temp }}/cleanup-verdict.txt
+        run: |
+          set -euo pipefail
+
+          # ---- 1. CLEANUP VERDICT (independent of the proof outcome) ----
+          if [ ! -f "$PROOF_CLEANUP_VERDICT_FILE" ]; then
+            echo "::error::no cleanup verdict was written — residue is UNPROVEN and must be checked by hand"
+            exit 1
+          fi
+          # Positive control: the file must be non-empty, so an absent/zero-length verdict can never be
+          # mistaken for a clean run.
+          [ -s "$PROOF_CLEANUP_VERDICT_FILE" ] || { echo '::error::cleanup verdict file is empty — residue UNPROVEN'; exit 1; }
+          verdict="$(tail -n 1 "$PROOF_CLEANUP_VERDICT_FILE")"
+          echo "cleanup verdict: $verdict"
+          case "$verdict" in
+            cleanup_verified\ residue=0\ tables_verified=*) echo 'cleanup: run-owned account deleted, zero residue verified' ;;
+            cleanup_not_required\ *)                          echo 'cleanup: no signup was attempted, nothing to remove' ;;
+            *) echo "::error::unrecognised cleanup verdict — failing closed"; exit 1 ;;
+          esac
+
+          # ---- 2. PROOF OUTCOME (reported separately, never replaced by the cleanup result) ----
+          outcome='${{ steps.proof.outcome }}'
+          [ "$outcome" = 'success' ] || { echo "::error::three-session retention proof outcome was '$outcome' (must be success); the cleanup verdict above states separately whether residue remains"; exit 1; }
+          echo "#1306 three-session retention proof verified on production with zero residue"
+
+      # No artifact upload: the proof emits only content-free console evidence (digests, booleans,
+      # counts), and trace/video/screenshots are disabled in the spec's test.use.

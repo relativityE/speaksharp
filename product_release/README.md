@@ -1,7 +1,7 @@
 **Status:** Authoritative (canonical portal)
 **Owner:** Product Owner (relativityE)
 **Last Reviewed:** 2026-09-15
-**Last Verified:** 2026-09-15 — the complete 142-file tree was inventoried; all 14 canonical authorities were reviewed; archived and dated evidence remained immutable.
+**Last Verified:** 2026-12-08 (partial) — the tracked-file census and the 14-authority map were checked on main. As of 2026-09-15: the complete 142-file tree was inventoried; all 14 canonical authorities were reviewed; archived and dated evidence remained immutable.
 **Applies To:** All SpeakSharp product/release documentation under `product_release/`
 **Class:** Procedure (documentation portal)
 **Authority:** Entry point, precedence model, and canonical-document map — the SSOT for *documentation structure and authority*.
@@ -17,6 +17,12 @@
 <!-- /pm-currentization:2026-09-15 -->
 
 # SpeakSharp Documentation Portal
+
+**Tracked-file snapshot (8 December 2026, main):** 186 files, of which 128 are Markdown.
+By area: 14 canonical root Markdown files, 56 `archive/` files (52 Markdown), 94 `evidence/` files
+(48 Markdown), five historical `v4_work/` Markdown files, 13 `work_items/` files (nine Markdown),
+and four JSON files in `release-records/`. These are inventory counts, not a freshness or cleanup verdict.
+Any archive move from `v4_work/` or `work_items/` waits for an explicit Product Owner decision.
 
 **Reconciliation boundary.** September census figures below describe that dated
 review. The current nonarchive inventory must be regenerated from the selected
@@ -85,7 +91,7 @@ After migration, these — and only these — are the active canonical Markdown 
 | 4 | **ARCHITECTURE.md** | Structural invariants, authoritative sources of truth, durable design decisions (ADRs), code map | Architecture invariant / ADR | `ARCHITECTURE.operational.md`, `CODEBASE_MAP.md`, historical `docs/ARCHITECTURE.md` |
 | 5 | **STT.md** | STT baselines, contracts, accuracy/perf, STT-specific SLOs | Acceptance criterion / SLO | `STT_BASELINE_CONTRACTS.operational.md`, `PRIVATE_STT_ACCURACY_LEVERS.md`, `stt-perf-proof-protocol.md`, STT-specific SLOs from `SERVICE_LEVELS.operational.md` |
 | 6 | **PROGRESS_AND_NEXT_ACTION.md** | Personal progress and next-action contract (comparable-session direction + one measurable action; legacy score retired) | Product requirement / decision | `SPEAKSHARP_SESSION_PROGRESS.operational.md`, scoring material in historical `docs/PRD.md` |
-| 7 | **ENTITLEMENTS_AND_BILLING.md** | Tier/entitlement rules, quota limits, billing gating requirements | Product requirement | entitlement/billing requirements from `PRD.operational.md`; requirements distilled from `ENTITLEMENT_PRO_LIMIT_EVIDENCE.md` (evidence stays evidence) |
+| 7 | **ENTITLEMENTS_AND_BILLING.md** | Trial and paid entitlements, per-recording safety cap, and billing activation rules (no accumulated usage quota) | Product requirement | entitlement/billing requirements from `PRD.operational.md`; requirements distilled from `ENTITLEMENT_PRO_LIMIT_EVIDENCE.md` (evidence stays evidence) |
 | 8 | **QUALITY.md** | Quality-evidence taxonomy, general SLOs, engineering test protocol, RC test acceptance detail | Procedure / SLO | `SOFTWARE_QUALITY.operational.md`, `QUALITY_METRICS.md`, general `SERVICE_LEVELS.operational.md`, `RC_TEST_INVENTORY.md`, engineering parts of `INTERNAL_TEST_PROTOCOL.md` / `MANUAL_HARDWARE_VALIDATION.md` |
 | 9 | **RELEASE_PROCESS.md** | Release-gate definitions, release workflow, recovery/rollback | Acceptance criterion / procedure | `RC_GATES.md`, `RELEASE_RECOVERY.md`, release-workflow material |
 | 10 | **RELEASE_STATUS.md** | Current release/deployment posture (**SSOT**) | Runtime fact | `RELEASE_STATUS.md` (unchanged) |

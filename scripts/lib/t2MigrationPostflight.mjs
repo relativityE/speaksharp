@@ -4,7 +4,8 @@
 import { createHash } from 'node:crypto';
 import { readFileSync, lstatSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
-import { ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION, ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION, CLAUDE_PROVIDER_MIGRATION, COACHING_CHECKS_MIGRATION, COACHING_FALLBACK_MIGRATION, COACHING_READINESS_MIGRATION, EXACT_MIGRATION_ALLOWLIST, FOCUS_PARTIAL_MIGRATION, resolveExactMigrationConfig, REVIEW_EVIDENCE_MIGRATION, STRICT_APP_INSTANCE_MIGRATION } from './exactMigrationGate.mjs';
+import { ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION, ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION, CLAUDE_PROVIDER_MIGRATION, COACHING_CHECKS_MIGRATION, COACHING_FALLBACK_MIGRATION, COACHING_READINESS_MIGRATION, EXACT_MIGRATION_ALLOWLIST, FOCUS_PARTIAL_MIGRATION, resolveExactMigrationConfig, REVIEW_EVIDENCE_MIGRATION, STRICT_APP_INSTANCE_MIGRATION, TAKE_CROSSES_EXPIRY_MIGRATION, AT_CAP_LEASE_MIGRATION, AT_CAP_FIRST_COMPLETION_MIGRATION, CLOSED_TAB_CHECKPOINT_MIGRATION, CANARY_READINESS_OBSERVER_MIGRATION } from './exactMigrationGate.mjs';
+import { CLOSED_TAB_FUNCTIONS, closedTabSourceFunctions } from './closedTabTakeCheckpointMigrationPostflight.mjs';
 import { completionSettlementContract, completionSettlementSnapshotQuery } from './completionSettlementMigrationPostflight.mjs';
 import { C1_VERSIONS, c1Contract, c1CatalogQuery, functionDefinitions } from './c1MigrationPostflight.mjs';
 import { RETIREMENT_CATALOG_DELTA } from './retirementCatalogPins.mjs';
@@ -497,6 +498,44 @@ export const CLOSURE_REPLAY_RETENTION_CATALOG_DELTA = Object.freeze({
   "table:public.account_closure_attempts": "8ae204566d7d0709659e12811997196b",
 });
 
+// #1900 / J1.e (20261205030000): of the T2 inventory only complete_session_v2 changes (its #1900 trial-take line). Derived by
+// executing the exact release ledger's checked-in sources with and without the migration (PGlite, retained-production context;
+// tests/unit/t2MigrationPostflightTakeCrossesExpiry.test.js reproduces it). CREATE OR REPLACE keeps the owner and ACL, so the
+// native and retained-production identities are the same.
+export const TAKE_CROSSES_EXPIRY_CATALOG_DELTA = Object.freeze({
+  "function:public.complete_session_v2(uuid, text, integer, text, jsonb, integer, double precision, double precision, jsonb, jsonb, text)": "0529ea7e5237303726150c3f81abc268",
+});
+// The functions 20261205030000 defines, each checked by its source body: the two owner-only helpers (no API role may execute
+// either) and the two replaced functions outside the T2 inventory. complete_session_v2 is checked by the C1 row and the catalog.
+const TAKE_CROSSES_EXPIRY_HELPERS = Object.freeze(['public._ss_take_admitted_in_trial_1900(uuid,uuid)', 'public._ss_product_access_at_clock_1900(uuid)']);
+const TAKE_CROSSES_EXPIRY_REPLACED = Object.freeze(['public.update_user_usage(integer,text,uuid)',
+  'public.persist_account_coaching_with_consent_v1(uuid,boolean,uuid,uuid,jsonb,text,text,text,date,integer,integer,integer)']);
+const TAKE_CROSSES_EXPIRY_C1 = 'public.complete_session_v2(uuid,text,integer,text,jsonb,integer,double precision,double precision,jsonb,jsonb,text)';
+// #2079 (20261205160000): of the T2 inventory, create_session_and_update_usage changes (its at-cap lease), and the
+// save-obligation lease trigger function and account_save_obligations change (the lease's start, kept past release). Derived
+// the same way as #1900's delta (tests/unit/t2MigrationPostflightAtCapLease.test.js reproduces it). create_session_and_update_usage
+// is also a C1 function, so the C1 checker expects its #2079 body; #1900's admission helper, which #2079 also replaces, is
+// checked by #1900's catalog row against its #2079 body.
+export const AT_CAP_LEASE_CATALOG_DELTA = Object.freeze({
+  "function:public._account_save_lease_obligation_v1()": "23615ebc54231353ce85efc77e0428da",
+  "table:public.account_save_obligations": "9ebabe17b5e350856f582cbf669cf2a2",
+  "function:public.create_session_and_update_usage(jsonb, text, uuid, text, text, text)": "41e33b1f31359fb51164fd27823b4e7c",
+});
+const AT_CAP_LEASE_C1 = 'public.create_session_and_update_usage(jsonb,text,uuid,text,text,text)';
+// Every function 20261205160000 defines, in source order: the C1 function, the T2 lease trigger function, #1900's helper.
+const AT_CAP_LEASE_DEFINED = Object.freeze([AT_CAP_LEASE_C1, 'public._account_save_lease_obligation_v1()',
+  'public._ss_take_admitted_in_trial_1900(uuid,uuid)']);
+// #2090 (20261207140000): of the T2 inventory only complete_session_v2 changes again (its at-cap first completion). Derived the
+// same way as #1900's delta (tests/unit/t2MigrationPostflightAtCapFirstCompletion.test.js reproduces it). complete_session_v2 is a
+// C1 function, so the C1 checker expects its #2090 body. The migration defines nothing else.
+export const AT_CAP_FIRST_COMPLETION_CATALOG_DELTA = Object.freeze({
+  "function:public.complete_session_v2(uuid, text, integer, text, jsonb, integer, double precision, double precision, jsonb, jsonb, text)": "15eff6a2f4b83cf284afbbe7c426f344",
+});
+const AT_CAP_FIRST_COMPLETION_DEFINED = Object.freeze([TAKE_CROSSES_EXPIRY_C1]);
+// J5.c (20261208010000): of the T2 inventory nothing changes. Its seven functions, three sessions columns, two CHECKs, two sessions
+// triggers and its Supabase Cron job are all new and outside the T2 catalog (its own exact postflight proves each of them), and it
+// replaces no T2 or C1 function. tests/unit/t2MigrationPostflightClosedTabCheckpoint.test.js reproduces the empty delta on PGlite.
+export const CLOSED_TAB_CHECKPOINT_CATALOG_DELTA = Object.freeze({});
 // #2062: exact postflight fingerprints reproduced by replaying the checked-in schema on a disposable PostgreSQL catalog.
 // This includes the wrapped lease RPC, its now-private predecessor, every added RPC, the private tables and both write guards.
 export const STRICT_APP_INSTANCE_CATALOG_DELTA = Object.freeze({
@@ -539,7 +578,7 @@ export function t2ReleaseContract(root, installed, options = {}) {
   if (strictAppInstance && JSON.stringify(originalLedger) !== JSON.stringify([...new Set(originalLedger)].sort())) {
     throw new Error(instanceMessage);
   }
-  const ledgerIn = strictAppInstance ? originalLedger.filter(version => version !== instanceVersion) : originalLedger;
+  const ledgerWithObserver = strictAppInstance ? originalLedger.filter(version => version !== instanceVersion) : originalLedger;
   // PO 2026-11-29 (Claude path): the review evidence table (20261129190000) follows Focus partial coverage, and the Claude
   // provider migration (20261129230000) follows it. Each is admitted only with its predecessor and its exact reviewed bytes.
   const exactSource = (migration, message) => {
@@ -547,13 +586,54 @@ export function t2ReleaseContract(root, installed, options = {}) {
     if (!lstatSync(file).isFile() || realpathSync(file) !== file
       || createHash('sha256').update(readFileSync(file)).digest('hex') !== migration.sha256) throw new Error(message);
   };
+  // The observer is optional for releases. If applied, admit only its pinned source directly after J5.c,
+  // and retain its row in the full snapshot. Its own migration postflight verifies the view and ACLs.
+  const observer = CANARY_READINESS_OBSERVER_MIGRATION;
+  const canaryReadinessObserver = Array.isArray(ledgerWithObserver) && ledgerWithObserver.includes(observer.version);
+  const observerMessage = 'T2 canary readiness observer migration source or predecessor mismatch';
+  if (canaryReadinessObserver && (ledgerWithObserver.at(-1) !== observer.version
+    || ledgerWithObserver.at(-2) !== CLOSED_TAB_CHECKPOINT_MIGRATION.version)) throw new Error(observerMessage);
+  if (canaryReadinessObserver) exactSource(observer, observerMessage);
+  const ledgerFull = canaryReadinessObserver ? ledgerWithObserver.slice(0, -1) : ledgerWithObserver;
+  // J5.c (20261208010000) sorts after #2090, so it is admitted only as the ledger's last row, only directly after #2090's row
+  // (which then must be admitted as below), only with #2062 installed (its settle path reads the one-instance admission, and the
+  // exact apply gate requires #2062 first) and only with its exact reviewed bytes.
+  const closedTabMessage = 'T2 closed-tab checkpoint migration source or predecessor mismatch';
+  const closedTabCheckpoint = Array.isArray(ledgerFull) && ledgerFull.includes(CLOSED_TAB_CHECKPOINT_MIGRATION.version);
+  if (closedTabCheckpoint && (ledgerFull.at(-1) !== CLOSED_TAB_CHECKPOINT_MIGRATION.version
+    || ledgerFull.at(-2) !== AT_CAP_FIRST_COMPLETION_MIGRATION.version || !strictAppInstance)) throw new Error(closedTabMessage);
+  const ledgerFirst = closedTabCheckpoint ? ledgerFull.slice(0, -1) : ledgerFull;
+  // #2090 (20261207140000) sorts after #2079, so it is admitted only as the ledger's last row (before J5.c's, if installed), only
+  // directly after #2079's row (which then must be admitted as below) and only with its exact reviewed bytes.
+  const firstCompletionMessage = 'T2 at-cap first-completion migration source or predecessor mismatch';
+  const atCapFirstCompletion = Array.isArray(ledgerFirst) && ledgerFirst.includes(AT_CAP_FIRST_COMPLETION_MIGRATION.version);
+  if (atCapFirstCompletion && (ledgerFirst.at(-1) !== AT_CAP_FIRST_COMPLETION_MIGRATION.version
+    || ledgerFirst.at(-2) !== AT_CAP_LEASE_MIGRATION.version)) throw new Error(firstCompletionMessage);
+  const ledgerRaw = atCapFirstCompletion ? ledgerFirst.slice(0, -1) : ledgerFirst;
+  // #2079 (20261205160000) sorts after #1900, so it is admitted only as the ledger's last row, only directly after #1900's row
+  // (which then must be admitted as below) and only with its exact reviewed bytes.
+  const atCapMessage = 'T2 at-cap lease migration source or predecessor mismatch';
+  const atCapLease = Array.isArray(ledgerRaw) && ledgerRaw.includes(AT_CAP_LEASE_MIGRATION.version);
+  if (atCapLease && (ledgerRaw.at(-1) !== AT_CAP_LEASE_MIGRATION.version
+    || ledgerRaw.at(-2) !== TAKE_CROSSES_EXPIRY_MIGRATION.version)) throw new Error(atCapMessage);
+  const ledgerIn = atCapLease ? ledgerRaw.slice(0, -1) : ledgerRaw;
+  // #1900 / J1.e (20261205030000) sorts after every other release row, so it is admitted only as the ledger's last row, only on
+  // a ledger this contract admits without it that holds every release row the exact apply gate requires before it (through
+  // the #1906 save-journal cleanup, stage 9, checked below), and only with its exact reviewed bytes. The coaching chain and the
+  // privacy rollout may be present or absent beneath it: the migration replaces none of their objects. (The exact apply gate
+  // still requires the chain, as Production holds it; the native full-chain proof replays it on the closure chain, which
+  // withholds the coaching chain.)
+  const takeMessage = 'T2 take-crosses-expiry migration source or predecessor mismatch';
+  const takeCrossesExpiry = Array.isArray(ledgerIn) && ledgerIn.includes(TAKE_CROSSES_EXPIRY_MIGRATION.version);
+  if (takeCrossesExpiry && ledgerIn.at(-1) !== TAKE_CROSSES_EXPIRY_MIGRATION.version) throw new Error(takeMessage);
+  const ledgerAll = takeCrossesExpiry ? ledgerIn.slice(0, -1) : ledgerIn;
   // PO 2026-12-04 (coaching fallback): 20261204120000 sorts after every privacy entry, so it is admitted only as the ledger's
-  // last row, only after the Claude provider (checked below) and only with its exact reviewed bytes. The privacy entries
-  // before it may be present or absent: the fallback neither requires nor withholds them.
+  // last row (before #1900's, if installed), only after the Claude provider (checked below) and only with its exact reviewed
+  // bytes. The privacy entries before it may be present or absent: the fallback neither requires nor withholds them.
   const fallbackMessage = 'T2 coaching fallback migration source or predecessor mismatch';
-  const coachingFallback = Array.isArray(ledgerIn) && ledgerIn.includes(COACHING_FALLBACK_MIGRATION.version);
-  if (coachingFallback && ledgerIn.at(-1) !== COACHING_FALLBACK_MIGRATION.version) throw new Error(fallbackMessage);
-  const ledgerCore = coachingFallback ? ledgerIn.slice(0, -1) : ledgerIn;
+  const coachingFallback = Array.isArray(ledgerAll) && ledgerAll.includes(COACHING_FALLBACK_MIGRATION.version);
+  if (coachingFallback && ledgerAll.at(-1) !== COACHING_FALLBACK_MIGRATION.version) throw new Error(fallbackMessage);
+  const ledgerCore = coachingFallback ? ledgerAll.slice(0, -1) : ledgerAll;
   const qualificationVersion = ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION.version;
   const retentionVersion = ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION.version;
   const closureReplayRetention = Array.isArray(ledgerCore) && ledgerCore.includes(retentionVersion);
@@ -644,6 +724,50 @@ export function t2ReleaseContract(root, installed, options = {}) {
     if (stage < 9 || required.some(version => !ledgerIn.includes(version))) throw new Error(instanceMessage);
     exactSource(STRICT_APP_INSTANCE_MIGRATION, instanceMessage);
   }
+  let takeCrossesExpiryContract = null;
+  if (takeCrossesExpiry) {
+    if (stage < 9) throw new Error(takeMessage);
+    exactSource(TAKE_CROSSES_EXPIRY_MIGRATION, takeMessage);
+    const defined = functionDefinitions(readFileSync(join(root, 'backend/supabase/migrations', TAKE_CROSSES_EXPIRY_MIGRATION.file), 'utf8'));
+    const pick = signature => {
+      const found = defined.filter(fn => fn.signature === signature);
+      if (found.length !== 1) throw new Error(takeMessage);
+      return found[0];
+    };
+    takeCrossesExpiryContract = { helpers: TAKE_CROSSES_EXPIRY_HELPERS.map(pick), replaced: TAKE_CROSSES_EXPIRY_REPLACED.map(pick),
+      c1: pick(TAKE_CROSSES_EXPIRY_C1) };
+  }
+  let atCapLeaseC1 = null;
+  if (atCapLease) {
+    exactSource(AT_CAP_LEASE_MIGRATION, atCapMessage);
+    const defined = functionDefinitions(readFileSync(join(root, 'backend/supabase/migrations', AT_CAP_LEASE_MIGRATION.file), 'utf8'));
+    if (JSON.stringify(defined.map(fn => fn.signature)) !== JSON.stringify(AT_CAP_LEASE_DEFINED)) throw new Error(atCapMessage);
+    atCapLeaseC1 = defined[0];
+    // #2079 replaces #1900's admission helper: #1900's catalog row now expects the #2079 body.
+    const helper = defined[2];
+    if (!takeCrossesExpiryContract || !takeCrossesExpiryContract.helpers.some(fn => fn.signature === helper.signature)) {
+      throw new Error(atCapMessage);
+    }
+    takeCrossesExpiryContract.helpers = takeCrossesExpiryContract.helpers.map(fn => fn.signature === helper.signature ? helper : fn);
+  }
+  let atCapFirstCompletionC1 = null;
+  if (atCapFirstCompletion) {
+    if (!atCapLease) throw new Error(firstCompletionMessage);
+    exactSource(AT_CAP_FIRST_COMPLETION_MIGRATION, firstCompletionMessage);
+    const defined = functionDefinitions(readFileSync(join(root, 'backend/supabase/migrations', AT_CAP_FIRST_COMPLETION_MIGRATION.file), 'utf8'));
+    if (JSON.stringify(defined.map(fn => fn.signature)) !== JSON.stringify(AT_CAP_FIRST_COMPLETION_DEFINED)) {
+      throw new Error(firstCompletionMessage);
+    }
+    [atCapFirstCompletionC1] = defined;
+  }
+  if (closedTabCheckpoint) {
+    exactSource(CLOSED_TAB_CHECKPOINT_MIGRATION, closedTabMessage);
+    // Exactly the seven reviewed new functions: none of them is a T2 or C1 function, so no T2 expectation moves.
+    const defined = closedTabSourceFunctions(readFileSync(join(root, 'backend/supabase/migrations', CLOSED_TAB_CHECKPOINT_MIGRATION.file), 'utf8'))
+      .map(row => `${row[0]}(${row[1]})`).sort();
+    if (JSON.stringify(defined) !== JSON.stringify(CLOSED_TAB_FUNCTIONS.map(fn => `${fn.name}(${fn.args})`).sort())
+      || CLOSED_TAB_FUNCTIONS.some(fn => T2_INVENTORY.functions.includes(fn.name))) throw new Error(closedTabMessage);
+  }
   // Bind every local source of this ledger, including absent successors. Installed state
   // is proved independently by catalogs; the local source is not installation.
   const sources = {};
@@ -665,6 +789,11 @@ export function t2ReleaseContract(root, installed, options = {}) {
     }
   }
   if (strictAppInstance) pins.push({ version: instanceVersion, sha256: STRICT_APP_INSTANCE_MIGRATION.sha256 });
+  if (takeCrossesExpiry) pins.push({ version: TAKE_CROSSES_EXPIRY_MIGRATION.version, sha256: TAKE_CROSSES_EXPIRY_MIGRATION.sha256 });
+  if (atCapLease) pins.push({ version: AT_CAP_LEASE_MIGRATION.version, sha256: AT_CAP_LEASE_MIGRATION.sha256 });
+  if (atCapFirstCompletion) pins.push({ version: AT_CAP_FIRST_COMPLETION_MIGRATION.version, sha256: AT_CAP_FIRST_COMPLETION_MIGRATION.sha256 });
+  if (closedTabCheckpoint) pins.push({ version: CLOSED_TAB_CHECKPOINT_MIGRATION.version, sha256: CLOSED_TAB_CHECKPOINT_MIGRATION.sha256 });
+  if (canaryReadinessObserver) pins.push({ version: observer.version, sha256: observer.sha256 });
   const c1Sources = [...C1_VERSIONS.slice(0, stage), ...(stage >= 3 ? [RETIREMENT_VERSION] : []),
     ...(stage >= 4 ? [ABANDONMENT_VERSION] : []), ...(stage >= 5 ? [FEEDBACK_FENCE_VERSION] : [])].map(version => sources[version]);
   const inventory = {
@@ -689,7 +818,9 @@ export function t2ReleaseContract(root, installed, options = {}) {
     stage >= 7 ? PRACTICE_PRIVACY_T2_CATALOG_DELTA : {}, claudeProvider ? CLAUDE_PROVIDER_CATALOG_DELTA : {},
     completionQualification ? COMPLETION_QUALIFICATION_CATALOG_DELTA : {},
     closureReplayRetention ? CLOSURE_REPLAY_RETENTION_CATALOG_DELTA : {},
-    strictAppInstance ? STRICT_APP_INSTANCE_CATALOG_DELTA : {});
+    strictAppInstance ? STRICT_APP_INSTANCE_CATALOG_DELTA : {},
+    takeCrossesExpiry ? TAKE_CROSSES_EXPIRY_CATALOG_DELTA : {}, atCapLease ? AT_CAP_LEASE_CATALOG_DELTA : {},
+    atCapFirstCompletion ? AT_CAP_FIRST_COMPLETION_CATALOG_DELTA : {}, closedTabCheckpoint ? CLOSED_TAB_CHECKPOINT_CATALOG_DELTA : {});
   // The independent source-derived C1 checker also refuses future/partial
   // objects and old body/ACL/trigger shapes, even before their ledger entry.
   const c1 = stage >= 2 ? c1Contract(root, 'after', C1_VERSIONS[1])
@@ -708,6 +839,23 @@ export function t2ReleaseContract(root, installed, options = {}) {
         .map(fn => [fn.signature, fn])));
     c1.functions = c1.functions.map(fn => replacements.has(fn.signature)
       ? { signature: fn.signature, expected: replacements.get(fn.signature) } : fn);
+  }
+  // #1900 replaces complete_session_v2 (one of the C1 functions): its source checker now expects the #1900 definition.
+  if (takeCrossesExpiryContract) {
+    const { c1: replacement } = takeCrossesExpiryContract;
+    if (!c1.functions.some(fn => fn.signature === replacement.signature)) throw new Error(takeMessage);
+    c1.functions = c1.functions.map(fn => fn.signature === replacement.signature ? { signature: fn.signature, expected: replacement } : fn);
+  }
+  // #2079 replaces create_session_and_update_usage (one of the C1 functions): its source checker now expects the #2079 definition.
+  if (atCapLeaseC1) {
+    if (!c1.functions.some(fn => fn.signature === atCapLeaseC1.signature)) throw new Error(atCapMessage);
+    c1.functions = c1.functions.map(fn => fn.signature === atCapLeaseC1.signature ? { signature: fn.signature, expected: atCapLeaseC1 } : fn);
+  }
+  // #2090 replaces complete_session_v2 again (after #1900): its source checker now expects the #2090 definition.
+  if (atCapFirstCompletionC1) {
+    if (!c1.functions.some(fn => fn.signature === atCapFirstCompletionC1.signature)) throw new Error(firstCompletionMessage);
+    c1.functions = c1.functions.map(fn => fn.signature === atCapFirstCompletionC1.signature
+      ? { signature: fn.signature, expected: atCapFirstCompletionC1 } : fn);
   }
   const futureFile = join(root, 'backend/supabase/migrations', NEXT_RELEASE_SOURCE.file);
   if (!lstatSync(futureFile).isFile() || realpathSync(futureFile) !== futureFile) throw new Error('T2 release source alias');
@@ -729,6 +877,8 @@ export function t2ReleaseContract(root, installed, options = {}) {
   return { profile, catalogContext, stage, ledger: [...originalLedger], pins, inventory, expected, c1, settlement, ...strictAppInstance && { strictAppInstance }, ...readiness && { readiness }, ...coachingChecks && { coachingChecks }, ...focusPartial && { focusPartial },
     ...reviewEvidence && { reviewEvidence }, ...claudeProvider && { claudeProvider }, ...coachingFallback && { coachingFallback },
     ...completionQualification && { completionQualification }, ...closureReplayRetention && { closureReplayRetention },
+    ...takeCrossesExpiryContract && { takeCrossesExpiry: takeCrossesExpiryContract }, ...atCapLease && { atCapLease: true },
+    ...atCapFirstCompletion && { atCapFirstCompletion: true }, ...closedTabCheckpoint && { closedTabCheckpoint: true },
     knownAbsent: { ...NEXT_RELEASE_SOURCE, families: [...absentFamilies, ...(stage < 3 ? RETIREMENT_FUNCTIONS : []),
       ...(stage < 4 ? ABANDONMENT_FUNCTIONS : []), ...(stage < 5 ? FEEDBACK_FENCE_FUNCTIONS : [])],
       tables: [...(stage < 3 ? RETIREMENT_TABLES : []), ...(stage < 4 ? ABANDONMENT_TABLES : []),
@@ -767,6 +917,7 @@ export function assertT2ReleaseSnapshot(contract, rows) {
     ['focusPartial', 'T2 Focus Points partial coverage catalog or ACL mismatch'], ['reviewEvidence', 'T2 review evidence catalog or ACL mismatch'],
     ['claudeProvider', 'T2 Claude provider catalog or ACL mismatch'],
     ['coachingFallback', 'T2 coaching fallback catalog or ACL mismatch'],
+    ['takeCrossesExpiry', 'T2 take-crosses-expiry catalog or ACL mismatch'],
     ['strictAppInstance', 'T2 strict app-instance rollout row missing or malformed']].filter(([key]) => contract[key]);
   if (rows.length !== 6 + Number(Boolean(contract.settlement)) + chain.length) throw new Error('incomplete T2 release evidence');
   chain.forEach(([, message], index) => { if (rows.at(index - chain.length) !== 'true') throw new Error(message); });
@@ -934,6 +1085,28 @@ export function coachingFallbackCatalogQuery() {
   ) IS TRUE)::text AS ok;`;
 }
 
+/** #1900 / J1.e: one boolean row. Each helper exists once, exactly as its source (body, SECURITY DEFINER, search_path, volatility)
+ * with no API role able to execute it; the two replaced functions outside the T2 inventory carry exactly their #1900 bodies; and
+ * the content-free retention pins (complete_session_v2's re-pinned) still hold. ACLs of the replaced functions are not restated
+ * here: CREATE OR REPLACE keeps them, and the migration's own postflight proves them unchanged against its before receipt. */
+export function takeCrossesExpiryCatalogQuery(expected) {
+  const body = fn => `md5(p.prosrc) = ${sqlLiteral(fn.bodyMd5)}`;
+  const helpers = expected.helpers.map(fn => `1 = (SELECT count(*) FROM pg_proc p WHERE p.oid = to_regprocedure(${sqlLiteral(fn.signature)})
+      AND ${body(fn)} AND p.prosecdef = ${fn.securityDefiner} AND p.provolatile = ${sqlLiteral(fn.volatility)}
+      AND p.proconfig IS NOT DISTINCT FROM ${fn.config ? `ARRAY[${fn.config.map(sqlLiteral).join(',')}]::text[]` : 'NULL::text[]'}
+      AND NOT has_function_privilege('anon', p.oid, 'EXECUTE') AND NOT has_function_privilege('authenticated', p.oid, 'EXECUTE')
+      AND NOT has_function_privilege('service_role', p.oid, 'EXECUTE'))
+    AND 1 = (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace
+      AND proname = ${sqlLiteral(fn.signature.slice('public.'.length, fn.signature.indexOf('(')))})`).join('\n    AND ');
+  const replaced = expected.replaced.map(fn => `1 = (SELECT count(*) FROM pg_proc p WHERE p.oid = to_regprocedure(${sqlLiteral(fn.signature)})
+      AND ${body(fn)})`).join('\n    AND ');
+  return `SELECT ((
+    ${helpers}
+    AND ${replaced}
+    AND public.retention_content_free_compatible()
+  ) IS TRUE)::text AS ok;`;
+}
+
 export function t2ReleaseSnapshotQuery(contract) {
   return `BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL search_path=public,pg_temp;
 ${t2ReleaseLedgerQuery()}
@@ -949,6 +1122,7 @@ ${contract.focusPartial ? focusPartialCatalogQuery() : ''}
 ${contract.reviewEvidence ? reviewEvidenceCatalogQuery() : ''}
 ${contract.claudeProvider ? claudeProviderCatalogQuery() : ''}
 ${contract.coachingFallback ? coachingFallbackCatalogQuery() : ''}
+${contract.takeCrossesExpiry ? takeCrossesExpiryCatalogQuery(contract.takeCrossesExpiry) : ''}
 ${contract.strictAppInstance ? "SELECT ((SELECT count(*) = 1 AND bool_and(singleton AND enforced IS NOT NULL) FROM public.app_instance_rollout) IS TRUE)::text;" : ''}
 COMMIT;`;
 }

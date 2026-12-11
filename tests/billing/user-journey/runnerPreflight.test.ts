@@ -123,7 +123,7 @@ test('the runner runs the preflight before its first Stripe call, independently 
 });
 
 test('the workflow gives the runner the stack\'s key and price fingerprints and the test publishable key', () => {
-  const workflow = readFileSync('.github/workflows/billing-local-stack-journey.yml', 'utf8');
+  const workflow = readFileSync('product_release/archive/workflows/billing-local-stack-journey.yml', 'utf8');
   assert.match(workflow, /BILLING_LOCAL_FUNCTIONS_STRIPE_KEY_SHA256=\$\(printf '%s' "\$STRIPE_TEST_SECRET_KEY" \| sha256sum \| cut -d' ' -f1\)/);
   assert.match(workflow, /BILLING_LOCAL_FUNCTIONS_PRICE_SHA256=\$\(printf '%s' "\$STRIPE_TEST_PRO_PRICE_ID" \| sha256sum \| cut -d' ' -f1\)/);
   assert.match(workflow, /BILLING_SANDBOX_PUBLISHABLE_KEY: \$\{\{ vars\.STRIPE_TEST_PUBLISHABLE_KEY \}\}/);

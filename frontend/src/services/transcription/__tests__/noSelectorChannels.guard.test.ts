@@ -16,6 +16,7 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { resolvePrivateModel } from '../utils/privateModelFlag';
 import { PRIV_STT_MODELS } from '../sttConstants';
+import { activeCandidate } from '../candidateSelection';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
@@ -186,9 +187,14 @@ describe('the retired channels are inert, proven in the fixture that owns their 
     });
 
     it('CASUALTY: the window global changes nothing, even with a VALID candidate id', () => {
-        const other = Object.keys(PRIV_STT_MODELS.CANDIDATES).find((k) => k !== PRIV_STT_MODELS.DEFAULT);
-        expect(other, 'need a second registered candidate for this to mean anything').toBeTruthy();
-        (window as unknown as ModelWindow).__PRIVATE_MODEL__ = other;
+        const configured = activeCandidate();
+        const alternative = activeCandidate(
+            { candidate: 'parakeet:tdt-v3:int8', acknowledgeNotProductionReady: true },
+            { VITE_INTERNAL_BUILD: 'true' },
+        );
+        expect(alternative.id).not.toBe(configured.id);
+        (window as unknown as ModelWindow).__PRIVATE_MODEL__ = alternative.id;
+        expect(activeCandidate().id).toBe(configured.id);
         expect(resolvePrivateModel()).toBe(PRIV_STT_MODELS.DEFAULT);
     });
 });

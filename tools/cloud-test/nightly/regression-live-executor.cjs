@@ -13,6 +13,9 @@
 // - A dispatch is never repeated. If the dispatch does not return exactly one run link, or the run cannot be bound,
 //   the executor throws; runSequence records a STOP and every later leg is NOT RUN. Nothing is retried or cancelled.
 // - A rerun attempt (run_attempt > 1) is not this run's evidence: STOP.
+// - A read of the exact run id the dispatch returned that answers HTTP 404 is read again, at most NOT_FOUND_READS times in all,
+//   NOT_FOUND_WAIT_MS apart (12-07: J8 run 47742984197 answered 404 right after its dispatch, then completed). A persistent 404,
+//   any other read error and any identity mismatch still STOP; the dispatch itself is never repeated.
 // - A missing or failed download leaves no receipt, which the scorer turns into a STOP ("cleanup cannot be proven").
 // - The run's conclusion is never read as a verdict: a diagnostic run always ends red. Only receipts count.
 //
@@ -22,6 +25,7 @@ const path = require('node:path');
 const { execFile } = require('node:child_process');
 const { createHash } = require('node:crypto');
 // Not from regression-run.cjs: that module requires this one before its exports exist when it is the CLI (Codex P1 on c85ff7fe).
+const { NIGHTLY, STRICT } = require('./release-binding-policy.cjs');
 const { UNFINALIZED_NOTE, UNFINALIZED_SUITES, readArtifactDir } = require('./artifact-files.cjs');
 
 const REPO = 'relativityE/speaksharp';
@@ -31,6 +35,12 @@ const ARTIFACT = 'rwt-receipts-attempt-1';
 const J8_ARTIFACT = 'rwt-j8-runner-attempt-1';
 const SHA = /^[0-9a-f]{40}$/;
 const RUN_LINK = /https:\/\/github\.com\/relativityE\/speaksharp\/actions\/runs\/(\d+)\b/g;
+/** Bounded recovery of a GitHub read miss on the bound run id: total reads and the wait between them. */
+const NOT_FOUND_READS = 4;
+const NOT_FOUND_WAIT_MS = 5_000;
+const NOT_FOUND = /\bHTTP 404\b/;
+/** A status read's subprocess bound (the default `gh` bound), never more than the run's remaining time. */
+const READ_TIMEOUT_MS = 120_000;
 const short = (t, n = 200) => { const s = String(t ?? '').replace(/\s+/g, ' ').trim(); return s.length > n ? `${s.slice(0, n - 3)}...` : s; };
 
 class ExecutorStop extends Error {}
@@ -45,6 +55,11 @@ function defaultGh(args, { timeoutMs = 120_000 } = {}) {
 }
 
 /** Default served-release reader: the reviewed production-release policy reader (exactly one marker, full SHA). */
+async function defaultDiscoverTrustedServed() {
+    const { discoverServedRelease } = await import(path.join(__dirname, '../../../scripts/production-release-policy.mjs'));
+    return discoverServedRelease();
+}
+
 async function defaultReadServed(expectedSha) {
     const { verifyServedRelease } = await import(path.join(__dirname, '../../../scripts/production-release-policy.mjs'));
     const v = await verifyServedRelease(expectedSha);
@@ -86,6 +101,9 @@ function defaultSettle({ receipt, readback, out, repoRoot }) {
 
 function createLiveExecutor({
     expectedSha,
+    orchestrationSha = expectedSha,
+    releasePolicy = STRICT,
+    discoverTrustedServed = defaultDiscoverTrustedServed,
     workDir,
     gh = defaultGh,
     readServed = defaultReadServed,
@@ -99,13 +117,39 @@ function createLiveExecutor({
     log = () => {},
 }) {
     if (!SHA.test(expectedSha ?? '')) throw new Error('the live executor needs the exact 40-hex release SHA');
+    if (![STRICT, NIGHTLY].includes(releasePolicy) || !SHA.test(orchestrationSha ?? '') ||
+        (releasePolicy === STRICT && orchestrationSha !== expectedSha)) throw new Error('unverified orchestration source policy');
     if (!workDir || !path.isAbsolute(workDir)) throw new Error('the live executor needs an absolute work directory');
     const dispatched = new Set();
 
-    async function ghJson(args, what) {
-        const r = await gh(args);
-        if (r.code !== 0) throw new ExecutorStop(`${what}: gh exited ${r.code}: ${short(r.stderr)}`);
-        try { return JSON.parse(r.stdout); } catch { throw new ExecutorStop(`${what}: gh returned unreadable JSON`); }
+    /**
+     * One status read of the bound run, inside the run's deadline (Sam 12-07 on 8629c389): the remaining time is checked
+     * immediately before every read (including after a 404 backoff), the read's subprocess is capped to it, and an answer that
+     * returns at or after the cutoff is not used. A 404 is read again (bounded); any other failure or unreadable JSON STOPs.
+     */
+    async function readRun(api, what, deadline) {
+        const late = (how) => new ExecutorStop(`${what}: did not complete within ${Math.round(deadlineMs / 60_000)} min (${how}); `
+            + 'not cancelled and not re-dispatched');
+        for (let read = 1; ; read += 1) {
+            const remaining = deadline - now();
+            if (remaining <= 0) throw late('the deadline passed before the read');
+            const r = await gh(api, { timeoutMs: Math.min(READ_TIMEOUT_MS, remaining) });
+            if (now() >= deadline) throw late(`the read returned at or after the deadline (gh exit ${r.code}); its answer is not used`);
+            if (r.code === 0 || !NOT_FOUND.test(r.stderr ?? '')) {
+                if (r.code !== 0) throw new ExecutorStop(`${what}: gh exited ${r.code}: ${short(r.stderr)}`);
+                try { return JSON.parse(r.stdout); } catch { throw new ExecutorStop(`${what}: gh returned unreadable JSON`); }
+            }
+            if (read >= NOT_FOUND_READS) {
+                throw new ExecutorStop(`${what}: gh exited ${r.code}: ${short(r.stderr)} (still not found after ${read} reads `
+                    + `${NOT_FOUND_WAIT_MS / 1000} s apart; not re-dispatched)`);
+            }
+            if (now() + NOT_FOUND_WAIT_MS >= deadline) {
+                throw new ExecutorStop(`${what}: gh exited ${r.code}: ${short(r.stderr)} (another read would pass the run's `
+                    + `${deadlineMs / 1000} s deadline; not re-dispatched)`);
+            }
+            log(`${what}: HTTP 404, reading the same run again in ${NOT_FOUND_WAIT_MS / 1000} s (${read}/${NOT_FOUND_READS})`);
+            await sleep(NOT_FOUND_WAIT_MS);
+        }
     }
 
     async function readMain() {
@@ -125,7 +169,7 @@ function createLiveExecutor({
         if (run.path !== WORKFLOW_PATH) bad.push(`workflow ${run.path}`);
         if (run.event !== 'workflow_dispatch') bad.push(`event ${run.event}`);
         if (run.head_branch !== 'main') bad.push(`branch ${run.head_branch}`);
-        if (run.head_sha !== expectedSha) bad.push(`head ${String(run.head_sha).slice(0, 12)}`);
+        if (run.head_sha !== orchestrationSha) bad.push(`head ${String(run.head_sha).slice(0, 12)}`);
         if (run.run_attempt !== 1) bad.push(`attempt ${run.run_attempt}`);
         if (bad.length) throw new ExecutorStop(`run ${runId} ${when} is not this dispatch's evidence (${bad.join(', ')})`);
     }
@@ -145,13 +189,14 @@ function createLiveExecutor({
         const runId = ids[0];
         const runUrl = `https://github.com/${REPO}/actions/runs/${runId}`;
         const api = ['api', `repos/${REPO}/actions/runs/${runId}`];
-        checkRun(await ghJson(api, `${d.id} run ${runId}`), runId, 'at dispatch');
+        // One deadline from dispatch: the identity read and its bounded 404 recovery count against it (Sam 12-07).
+        const deadline = now() + deadlineMs;
+        checkRun(await readRun(api, `${d.id} run ${runId}`, deadline), runId, 'at dispatch');
         log(`${d.id} bound to ${runUrl}`);
 
-        const deadline = now() + deadlineMs;
         let latest;
         for (;;) {
-            latest = await ghJson(api, `${d.id} run ${runId}`);
+            latest = await readRun(api, `${d.id} run ${runId}`, deadline);
             if (latest.status === 'completed') break;
             if (now() >= deadline) {
                 throw new ExecutorStop(`${d.id}: run ${runId} did not complete within ${Math.round(deadlineMs / 60_000)} min `
@@ -171,7 +216,7 @@ function createLiveExecutor({
         if (dl.code !== 0) throw new ExecutorStop(`${d.id}: artifact ${artifact} download from run ${runId} failed (gh exit ${dl.code}); nothing it wrote is scored`);
         const notes = [];
         // J8's parent runner already settled its own readback and evaluation; its summary is scored as written.
-        if (d.parentRunner) return { runUrl, artifact, conclusion: latest.conclusion ?? null, notes, files: readArtifactDir(dir) };
+        if (d.parentRunner) return { runUrl, artifact, orchestrationSha, conclusion: latest.conclusion ?? null, notes, files: readArtifactDir(dir) };
 
         const unfinalized = (f) => UNFINALIZED_SUITES.includes(f.slice(0, -'.receipt.json'.length));
         for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.receipt.json') && unfinalized(x))) notes.push(`${f.slice(0, -'.receipt.json'.length)}: ${UNFINALIZED_NOTE}`);
@@ -193,10 +238,10 @@ function createLiveExecutor({
             const fin = await finalize({ receipt: path.join(dir, f), worksheet, readback: fs.existsSync(readbackPath) ? readbackPath : null, repoRoot });
             if (![0, 1, 2].includes(fin.code)) notes.push(`${suite}: rwt:finalize exited ${fin.code}; the raw receipt is scored`);
         }
-        return { runUrl, artifact, conclusion: latest.conclusion ?? null, notes, files: readArtifactDir(dir) };
+        return { runUrl, artifact, orchestrationSha, conclusion: latest.conclusion ?? null, notes, files: readArtifactDir(dir) };
     }
 
-    return { preflight, run };
+    return { preflight, run, orchestrationSha, discoverTrustedServed };
 }
 
-module.exports = { ARTIFACT, ExecutorStop, J8_ARTIFACT, REPO, WORKFLOW_PATH, createLiveExecutor };
+module.exports = { ARTIFACT, ExecutorStop, J8_ARTIFACT, NOT_FOUND_READS, NOT_FOUND_WAIT_MS, REPO, WORKFLOW_PATH, createLiveExecutor };

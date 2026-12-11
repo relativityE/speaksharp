@@ -49,7 +49,9 @@ import {
 } from '@/services/transcription/privateTelemetry';
 import { ATTRIBUTION_STATUS, type AttributionStatus } from '@/constants/attributionStatus';
 import { useReadinessStore } from '@/stores/useReadinessStore';
-import { saveSession, completeSession, heartbeatSession, type CompleteSessionOptions } from '@/lib/storage';
+import { saveSession, completeSession, heartbeatSession, checkpointSession, type CompleteSessionOptions } from '@/lib/storage';
+import { buildTakeCheckpoint, getMeasuringTake, setMeasuringTake, TAKE_CHECKPOINT_INTERVAL_MS } from '@/utils/takeCheckpoint';
+import { transcriptSaveAllowed } from '@/services/practicePrivacy';
 import { flattenToFillerCounts, deriveNextActionSignal } from '@/utils/nextAction';
 import { PRIV_STT } from './transcription/sttConstants';
 import { useSessionStore } from '@/stores/useSessionStore';
@@ -87,6 +89,7 @@ import { evaluateStartGate, startGateMessage } from '@/services/progress/progres
 import { installSttEvidenceCollector } from '@/services/transcription/sttEvidenceCollector';
 import { installSttIdentityAccessor } from '@/services/transcription/sttIdentity';
 import { evaluateRuntimeCandidateTakeGate } from '@/services/transcription/runtimeCandidateTakeGate';
+import { accessRefusalCopy, accessRefusalFor, noteAccessRefused, refusedTakeStatus, usageRefusalReason } from '@/services/accessRefusal';
 
 declare global {
     interface Window {
@@ -770,6 +773,10 @@ export class SpeechRuntimeController {
     /** #891 Phase 5.8 Step 1: sanitized numbers-only artifact for the owner known-script take (custom words anonymized, no transcript text). */
     private lastFillerArtifact: SanitizedFillerArtifact | null = null;
     private heartbeatInterval: NodeJS.Timeout | null = null;
+    /** J5.c: the live take's content-free checkpoint timer; started and stopped with the billing heartbeat. */
+    private checkpointTimer: ReturnType<typeof setInterval> | null = null;
+    /** J5.c: the take this controller registered as measuring, so it clears only its own registration. */
+    private measuringTakeId: string | null = null;
     private readonly HEARTBEAT_PERIOD_MS = STT_CONFIG.HEARTBEAT_TIMEOUT_MS;
     private readonly MAX_HEARTBEAT_FAILURES = 3;
 
@@ -3341,7 +3348,11 @@ export class SpeechRuntimeController {
                     : isMicAccessMessage(rawMessage) ? rawMessage
                     : isMicPermissionError ? MIC_BLOCKED_MESSAGE
                     : rawMessage;
-                store.setSTTStatus({ type: 'error', message: displayMessage });
+                // A server usage refusal is shown in words, never as the internal "Usage limit exceeded: <code>".
+                const refusedReason = usageRefusalReason(error);
+                store.setSTTStatus(refusedReason !== null
+                    ? { type: 'error', ...refusedTakeStatus(refusedReason) }
+                    : { type: 'error', message: displayMessage });
             }
             // #1258: never close a take whose full save is still recoverable (see holdsRecoverableSave).
             if (this.sessionId && !this.holdsRecoverableSave(this.sessionId)) {
@@ -4505,6 +4516,15 @@ export class SpeechRuntimeController {
             refuseStart(startGateMessage(startGate) ?? 'Recording is unavailable right now.');
             return;
         }
+        // J1.e/J9: the server refused this account's recording access during this page's life. The cached usage answer
+        // can still say "allowed" until its refresh lands, so the refusal itself is the gate: no engine, no microphone.
+        // Cleared only by a usage answer fetched after the refusal that allows recording (see accessRefusal.ts).
+        const refusedAccess = accessRefusalFor(gateOwner);
+        if (refusedAccess) {
+            logger.warn({ reason: refusedAccess.reason }, '[controller] startRecording blocked: server refused recording access');
+            refuseStart(accessRefusalCopy(refusedAccess.reason).message);
+            return;
+        }
         if (this.pendingAttributionRetry || this.pendingFullSaveRetry || this.pendingDiscardSettlement || this.recordingStartedUnresolved) {
             logger.warn({ pendingSession: (this.pendingFullSaveRetry ?? this.pendingAttributionRetry ?? this.pendingDiscardSettlement)?.sessionId ?? null, kind: this.pendingResolutionKind(), unresolved: this.recordingStartedUnresolved }, '[controller] startRecording blocked: prior recording unresolved (#1033)');
             refuseStart('Finish saving your previous recording before starting a new one.');
@@ -5144,6 +5164,7 @@ export class SpeechRuntimeController {
                         { id: userId } as UserProfile, negMode, idempotencyKey, metadata);
                     pushNativeRuntimeTrace('controller_placeholder_save_done', { status: saveResult.status });
                     if (saveResult.status === 'usage_exceeded') {
+                        noteAccessRefused(userId ?? null, saveResult.error ?? 'usage_exceeded');
                         throw new Error(`Usage limit exceeded${saveResult.error ? `: ${saveResult.error}` : ''}`);
                     }
                     if (saveResult.status === 'failed') {
@@ -5966,15 +5987,19 @@ export class SpeechRuntimeController {
                                 engine: mode,
                                 ...stopProductMarker,
                             };
+                            // #2087: the take's recording identity, as the placeholder save and the save-only Retry Save
+                            // send it. Without it a repeated create (a resent request, or a Retry Save after the answer was
+                            // lost) found nothing to replay and saved and counted the same take a second time.
                             const saveResult = await saveSession(
                                 fallbackSessionData,
                                 { id: userId } as UserProfile,
                                 mode,
-                                undefined,
+                                stopRecordingId ?? undefined,
                                 metadata
                             );
 
                             if (saveResult.status === 'usage_exceeded') {
+                                noteAccessRefused(userId, saveResult.error ?? 'usage_exceeded');
                                 throw new Error(`Usage limit exceeded${saveResult.error ? `: ${saveResult.error}` : ''}`);
                             }
                             if (saveResult.status === 'failed') {
@@ -7398,8 +7423,33 @@ export class SpeechRuntimeController {
                     try {
                         const currentState = service.getState();
                         if (!sessionId || (currentState !== 'RECORDING' && currentState !== 'ENGINE_INITIALIZING')) return;
-                        await heartbeatSession(sessionId, Math.round(this.HEARTBEAT_PERIOD_MS / 1000));
+                        const beat = await heartbeatSession(sessionId, Math.round(this.HEARTBEAT_PERIOD_MS / 1000));
                         if (version !== this.heartbeatVersion) return;
+                        if (!beat.success) {
+                            // A definitive lease refusal ends the take at once.
+                            if (beat.error === 'session_not_active' || beat.error === 'session_not_found') {
+                                this.stopHeartbeat();
+                                await this.transition('FAILED', withFailureCode(new Error(beat.error), 'heartbeat_failure'));
+                                return;
+                            }
+                            // The server refused this take's usage (a paid lapse; an admitted trial take gets success),
+                            // so it cannot save: stop now and say so truthfully.
+                            if (beat.error === 'trial_expired') {
+                                // Recorded before the transition, so an immediate second Start is refused before
+                                // any engine opens, whatever the cached usage answer still says.
+                                noteAccessRefused(this.capturedUserId, beat.error);
+                                this.stopHeartbeat();
+                                await this.transition('FAILED', new Error('Usage limit exceeded: trial_expired'));
+                                useSessionStore.getState().setSTTStatus({
+                                    type: 'error',
+                                    message: 'Your access has ended.',
+                                    detail: 'This recording was not saved.',
+                                });
+                                return;
+                            }
+                            // Anything else is transient and counts toward the existing limit.
+                            throw new Error(beat.error ?? 'HEARTBEAT_FAILURE');
+                        }
                         consecutiveFailures = 0; // Reset on success
                         scheduleNext();
                     } catch (error: unknown) {
@@ -7425,6 +7475,46 @@ export class SpeechRuntimeController {
             }, delay);
         };
         scheduleNext(true);
+        this.startTakeCheckpoints(sessionId, service, version);
+    }
+
+    /**
+     * J5.c (Sam, Dec 7: "The lost original take gates J5.c"). A tab closed mid-recording leaves nothing: Stop never runs,
+     * so the take's numbers are never computed. Every 5 s while RECORDING, and only while the person has saving on
+     * (#1835), this writes the numbers the take has reached (never text, never a next action: PO, Dec 7 22:59Z) onto the
+     * take's row. The reopened page saves the take from them, as INTERRUPTED, once the take's lease has lapsed.
+     * Saving off: nothing is sent, and once the server says saving is off nothing more is sent for this take.
+     * Best effort: a failed, refused or offline checkpoint never fails, slows or ends the take, one request is in flight
+     * at most, and nothing about it is logged beyond the server's error code.
+     */
+    private startTakeCheckpoints(sessionId: string, service: TranscriptionService, version: number): void {
+        let inFlight = false;
+        let stopped = false;
+        this.measuringTakeId = sessionId || null;
+        setMeasuringTake(this.measuringTakeId);
+        this.checkpointTimer = setInterval(() => {
+            if (stopped || version !== this.heartbeatVersion || inFlight || !sessionId) return;
+            if (!transcriptSaveAllowed()) return;
+            if (service.getState() !== 'RECORDING') return;
+            const startTime = service.getStartTime();
+            if (!startTime) return;
+            const store = useSessionStore.getState();
+            const checkpoint = buildTakeCheckpoint({
+                transcript: store.transcript.transcript,
+                durationSeconds: (Date.now() - startTime) / 1000,
+                userWords: this.userWords,
+                pauseMetrics: store.pauseMetrics,
+            });
+            if (!checkpoint) return;
+            inFlight = true;
+            void checkpointSession(sessionId, checkpoint)
+                .then((r) => {
+                    if (r.error === 'saving_not_opted_in') stopped = true;
+                    else if (!r.success) logger.debug({ code: r.error ?? 'unknown' }, '[J5.c] take checkpoint not kept');
+                })
+                .catch(() => undefined)
+                .finally(() => { inFlight = false; });
+        }, TAKE_CHECKPOINT_INTERVAL_MS);
     }
 
     /**
@@ -7447,6 +7537,13 @@ export class SpeechRuntimeController {
             clearTimeout(this.heartbeatInterval);
             this.heartbeatInterval = null;
         }
+        if (this.checkpointTimer) {
+            clearInterval(this.checkpointTimer);
+            this.checkpointTimer = null;
+        }
+        // J5.c: this page no longer records the take (a finalized draft names it from here on, by its own id).
+        if (this.measuringTakeId && getMeasuringTake() === this.measuringTakeId) setMeasuringTake(null);
+        this.measuringTakeId = null;
     }
 
     private startWatchdog(service: TranscriptionService): void {

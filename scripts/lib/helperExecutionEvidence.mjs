@@ -9,6 +9,14 @@ export const HELPER_CONTRACTS = Object.freeze([{
   helperFile: 'tests/evidence/normalization/officialNormalizer.ts',
   testFile: 'tests/evidence/normalization/__tests__/officialNormalizer.goldens.test.ts',
   callables: ['normalizeOfficialCore', 'normalizeOfficialTrackA', 'normalizeOfficialTrackB'],
+},{
+  helperFile:'tests/evidence/certification/arms/registry.ts',
+  testFile:'tests/evidence/certification/__tests__/registry.test.ts',
+  callables:['isRetiredArm'],
+},{
+  helperFile:'tests/evidence/certification/arms/build.ts',
+  testFile:'tests/evidence/certification/__tests__/armBuild.test.ts',
+  callables:['buildArm','expectationFor'],
 }, {
   // Run 47418828925: the Stripe teardown's own time budget, forced through a real Playwright timeout by its own test.
   helperFile:'tests/billing/user-journey/teardownBudget.ts', testFile:'tests/billing/user-journey/teardownBudget.test.ts',
@@ -192,6 +200,14 @@ export const HELPER_CONTRACTS = Object.freeze([{
   // J1.b (#1961): the coaching collector's hold-window witness, through the unit consumer that drives a real capture.
   helperFile:'tests/live/helpers/rwtCoachingCollector.ts',testFile:'tests/unit/rwtCoachingRetentionEvidence1593.test.ts',
   callables:['createCoachingTakeCapture','witnessShownTake'],
+}, {
+  // #2055 one app instance per user: the Focus journey's saved-review reads in its ONE page, bound to the take's exact card.
+  helperFile:'tests/live/helpers/rwtOnePageReview.ts',testFile:'tests/unit/rwtFocusOnePageReads2055.test.ts',
+  callables:['journeyDocument','journeyDocumentFence','openFreshSessionInJourneyDocument','readBoundReviewPairOnPage','routeInJourneyDocument','stillInJourneyDocumentOn','unchangedDocument'],
+}, {
+  // #2106 (#2055): J1's interrupted take — the in-window timing claim and the after-Stop visible claim in the admitted document.
+  helperFile:'tests/live/helpers/rwtInterruptedTakeClaims.ts',testFile:'tests/unit/rwtInterruptedTakeClaims2106.test.ts',
+  callables:['combineInterruptedClaims','interruptedTimingClaim','interruptedVisibleClaim'],
 }, {
   helperFile:'tests/live/helpers/rwtWatchdog.ts',testFile:'tests/unit/rwtCleanupExecution1812.test.ts',
   callables:['OwnedCleanup#run','OwnedCleanup#settle','finalizeOwnedCleanup'],

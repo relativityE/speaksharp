@@ -27,6 +27,7 @@ import { MIN_SESSION_DURATION_SECONDS } from '@/config/env';
 import { PRIV_STT } from '@/services/transcription/sttConstants';
 import { buildPolicyForUser, type TranscriptionMode } from '@/services/transcription/TranscriptionPolicy';
 import { isPrivateModelBlockingStart } from '@/services/transcription/privateModelStartBlock';
+import { publishPageModelStatus } from '@/services/transcription/pageModelStatus';
 import type { FillerCounts } from '@/utils/fillerWordUtils';
 import type { SttStatus } from '@/types/transcription';
 import { ENV } from '@/config/TestFlags';
@@ -55,6 +56,7 @@ import { getSessionCoachingExperimentProperties } from '@/services/sessionCoachi
 import { captureCoachingConsent, coachingConsentStillHolds } from '@/services/practicePrivacy';
 import { startMicCoachingCheck } from '@/services/micStartCoachingCheck';
 import { getSupabaseClient } from '@/lib/supabaseClient';
+import { accessRefusalCopy, accessRefusalFor } from '@/services/accessRefusal';
 import {
     beginSessionReviewLatency,
     beginSessionSaveLatency,
@@ -716,6 +718,18 @@ export const useSessionLifecycle = ({
             // (or a fresh Focus Points) session's after-state can never inherit the prior brief's coverage.
             useSessionStore.getState().setCompletedObjectiveBrief(null);
             lastActivityTimeRef.current = Date.now();
+
+            // J1.e/J9: the server refused this account's recording access during this page's life. The cached answer
+            // above may still say "allowed" until its refresh lands; the refusal decides first. (The controller
+            // enforces the same refusal at its own Start entry, before any engine opens.)
+            const refusedAccess = accessRefusalFor(user?.id ?? null);
+            if (refusedAccess) {
+                setSTTStatus({ type: 'error', message: accessRefusalCopy(refusedAccess.reason).message });
+                void queryClient.invalidateQueries({ queryKey: ['usageLimit'] });
+                reportIntent('blocked_usage_limit');
+                isProcessingRef.current = false;
+                return;
+            }
 
             if (usageLimit && !usageLimit.can_start) {
                 // #1282 — a fail-closed expired trial returns the raw code 'trial_expired'; show a
@@ -1444,9 +1458,7 @@ export const useSessionLifecycle = ({
                 // the recording controls (MicCard / MobileActionBar) render an ENABLED "Retry Private setup"
                 // action routed to the setup entry point — the consumed token guarantees we do not silently loop.
                 logger.warn({ err }, '[useSessionLifecycle] foreground-return reload failed — surfacing Private setup retry');
-                if (typeof document !== 'undefined') {
-                    document.documentElement.setAttribute('data-model-status', 'init-failed');
-                }
+                publishPageModelStatus('init-failed'); // J7.a: application state; the attribute is its projection
                 setSTTStatus({ type: 'init-failed', message: 'Private transcription setup did not complete.', detail: 'Retry the local model setup. Your audio stays on your machine.' });
             });
         };

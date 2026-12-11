@@ -7,6 +7,7 @@ import { clearRetryCancelled, currentStartAttempt, markRetryCancelled } from '@/
 import { useUnresolvedRecovery } from '@/hooks/useUnresolvedRecovery';
 import { useAuthProvider } from '@/contexts/AuthProvider';
 import { Button } from '@/components/ui/button';
+import { closedTabSavedNotice } from '@/lib/closedTabSavedNotice';
 import { SessionPageSkeleton } from '@/components/session/SessionPageSkeleton';
 import { UnresolvedRecoveryBanner } from '@/components/session/UnresolvedRecoveryBanner';
 import { MobileActionBar } from '@/components/session/MobileActionBar';
@@ -58,6 +59,7 @@ const RECORDING_ACTIVE_MESSAGE = 'Recording active';
  * All complex state orchestration, timer logic, and persistence flows 
  * have been extracted into useSessionLifecycle.
  */
+
 export const SessionPage: React.FC = () => {
     // #1222: the session overhaul is the ONLY session page (PO 2026-08-08). The legacy two-column body was
     // retained behind a never-true flag pending this test-migration ticket (#1231); it and its now-unused
@@ -286,7 +288,7 @@ export const SessionPage: React.FC = () => {
     // #1033 Part-2b (A5/A6): all owner-scoped recovery orchestration lives in this hook —
     // owner-scoped read, fail-closed on unresolved auth, same-user rehydrate-once, account-change
     // isolation, and scoped (never destructive no-arg) draft deletion.
-    const { recoveryDraft, dismissRecoveryDraft } = useUnresolvedRecovery({
+    const { recoveryDraft, dismissRecoveryDraft, closedTabSaved, dismissClosedTabSaved } = useUnresolvedRecovery({
         authUserId,
         isListening,
         sessionSaved,
@@ -332,6 +334,10 @@ export const SessionPage: React.FC = () => {
     // optional extra unable to take the user's transcript away.
     const reviewSessionId = finalizedAnalysis?.sessionId ?? completedSessionId ?? null;
     const queryClient = useQueryClient();
+    // J5.c: a take recovered, as interrupted, on return shows in History at once (History's list is otherwise cached).
+    React.useEffect(() => {
+        if (closedTabSaved) void queryClient.invalidateQueries({ queryKey: ['interruptedTakes'] });
+    }, [closedTabSaved, queryClient]);
     const {
         data: savedSession, isFetching: reviewFetching,
         // How many times the query layer has failed and retried THIS read. It is progress, not noise:
@@ -943,6 +949,25 @@ export const SessionPage: React.FC = () => {
                                 Dismiss
                             </Button>
                         </div>
+                    </div>
+                )}
+                {/* J5.c (PO, Dec 7 22:59Z; Sam, Dec 8): a take that ended mid-recording was recovered on return, as INTERRUPTED,
+                    from its last checkpoint. The notice says exactly that: recovered only through its last checkpoint
+                    (whatever came after it is lost), with no transcript; History only, never Progress, comparisons or
+                    coaching. */}
+                {closedTabSaved && !isListening && (
+                    <div
+                        className="mt-3 flex flex-col gap-2 rounded-md border border-neutral-border bg-neutral-band p-3 text-sm shadow-sm sm:flex-row sm:items-center sm:justify-between"
+                        data-testid="session-closed-tab-saved"
+                        role="status"
+                    >
+                        <span className="font-medium text-foreground/80" data-testid="session-closed-tab-saved-message">
+                            {closedTabSavedNotice(closedTabSaved)}
+                        </span>
+                        <Button type="button" variant="outline" size="sm" onClick={dismissClosedTabSaved}
+                            data-testid="session-closed-tab-saved-dismiss">
+                            Dismiss
+                        </Button>
                     </div>
                 )}
                 {/* The separate post-save-review-actions surface was removed and its actions folded into

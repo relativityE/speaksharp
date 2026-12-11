@@ -1,0 +1,225 @@
+name: Account closure full Supabase chain (disposable)
+
+on:
+  pull_request:
+    paths:
+      - 'backend/supabase/migrations/**'
+      - 'tests/db/account-closure-full-chain*'
+      - 'tests/db/retention-edited-take-full-chain.mjs'
+      - 'tests/db/retention-edited-take-full-chain.test.mjs'
+      - 'tests/db/t2-native-catalog-proof.mjs'
+      - 'tests/db/t2-native-catalog-proof.test.mjs'
+      - 'tests/db/t2-native-catalog-expanded.test.mjs'
+      # The attested catalog query and pins: a pin/query change must receive native verification before production
+      # postflight consumes it; the offline tests echo the pins back and cannot catch a wrong one (Codex P2 4363567722).
+      - 'scripts/lib/t2MigrationPostflight.mjs'
+      - 'scripts/lib/saveJournalCleanupMigrationPostflight.mjs'
+      - 'scripts/lib/completionSettlementMigrationPostflight.mjs'
+      - 'scripts/lib/retirementCatalogPins.mjs'
+      - 'scripts/lib/abandonmentCatalogPins.mjs'
+      - 'scripts/lib/feedbackFenceCatalogPins.mjs'
+      - 'scripts/lib/paymentWallPrivacyT2CatalogPins.mjs'
+      - 'scripts/lib/retirementMigrationPostflight.mjs'
+      - 'scripts/retirement-migration-postflight.mjs'
+      - 'scripts/t2-migration-postflight.mjs'
+      - 'scripts/lib/exactMigrationGate.mjs'
+      - 'tests/db/recording-start-abandonment-realpg.test.mjs'
+      - 'tests/db/recording-start-abandonment.integration.test.ts'
+      - 'tests/db/rwt-feedback-fence-realpg.test.mjs'
+      - 'tests/db/feedback-fence-postflight-realpg.test.mjs'
+      - 'scripts/lib/feedbackFenceMigrationPostflight.mjs'
+      - 'scripts/feedback-fence-migration-postflight.mjs'
+      - 'tests/db/account-closure-concurrency-realpg.mjs'
+      - 'tests/db/account-closure-attestation-realpg.mjs'
+      - 'tests/db/account-closure-pending-realpg.mjs'
+      - 'tests/db/account-closure-schema-realpg.mjs'
+      - 'tests/db/account-coaching-admission-realpg.mjs'
+      - 'tests/db/account-completion-realpg.test.mjs'
+      - 'tests/db/account-recording-admission-realpg.mjs'
+      # #1643 follow-up: deleted run-owned account save-journal cleanup, its native proof and the shared live cleanup step it drives.
+      - 'tests/db/deleted-account-save-journal-cleanup-realpg.test.mjs'
+      - 'tests/db/save-journal-restart-runner.mjs'
+      - 'tests/live/helpers/runOwnedCleanup.ts'
+      - 'tests/live/helpers/rwtInterruptedRunRecovery.ts'
+      - 'tests/db/account-closure-tokens.integration.test.ts'
+      - 'tests/db/account-closure-enforcement-full-chain.sql'
+      - 'tests/db/account-closure-denial-control.sql'
+      - 'tests/db/checkout-rejection-recovery.sql'
+      - 'tests/db/checkoutRejectionRecovery.integration.test.ts'
+      - 'tests/db/analytics-observed-rate-full-chain.sql'
+      - 'tests/db/analytics-observed-rate-full-chain.integration.test.ts'
+      - 'tests/db/account-closure-pending-invariants.sql'
+      - 'tests/db/account-recording-admission-invariants.sql'
+      - 'tests/db/account-coaching-admission-invariants.sql'
+      - 'tests/db/account-completion-full-chain-invariants.sql'
+      - 'tests/db/account-completion-billing-full-chain-invariants.sql'
+      # #1643 completion qualification (single use): its real-schema oracle and native race proof (the migration is under migrations/**).
+      - 'tests/db/account-completion-qualification-full-chain-invariants.sql'
+      - 'tests/db/account-completion-qualification-realpg.test.mjs'
+      # Claude adapter (PO 2026-11-29): the one-time spend grant's native two-session contention and racing-replay proof.
+      - 'tests/db/claude-spend-realpg.test.mjs'
+      # Coaching fallback (PO 2026-12-04): the monthly Claude cap's native two-session contention, racing replay, racing override
+      # starts and the no-lock control.
+      - 'tests/db/coaching-fallback-realpg.test.mjs'
+      # #1900 / J1.e take crosses trial expiry: its exact pre/post verifier and the native two-session expiry race.
+      - 'scripts/lib/takeCrossesExpiryMigrationPostflight.mjs'
+      - 'scripts/take-crosses-expiry-migration-postflight.mjs'
+      - 'tests/db/coaching-persist-product-access-1900-realpg.test.mjs'
+      # #2079 at-cap save keeps the take lease: its exact pre/post verifier (the migration is under migrations/**).
+      - 'scripts/lib/atCapLeaseMigrationPostflight.mjs'
+      - 'scripts/at-cap-lease-migration-postflight.mjs'
+      # #2090 at-cap first completion: its exact pre/post verifier (the migration is under migrations/**).
+      - 'scripts/lib/atCapFirstCompletionMigrationPostflight.mjs'
+      - 'scripts/at-cap-first-completion-migration-postflight.mjs'
+      # #1643 UNKNOWN-coaching fence: its native and PGlite proofs and every source they consume, so a test-only or
+      # fixture-only change cannot skip the proof.
+      - 'tests/db/account-coaching-fence.realpg.mjs'
+      - 'tests/db/account-coaching-local-fence.realpg.mjs'
+      - 'tests/db/account-coaching-expiry-proposal.integration.test.ts'
+      - 'tests/db/account-coaching-fence.integration.test.ts'
+      - 'tests/db/account-completion-fixture.mjs'
+      - 'tests/db/account-closure-pending-fixture.mjs'
+      - 'backend/supabase/functions/get-ai-suggestions/contract.json'
+      - 'backend/supabase/functions/_shared/accountClosureCompletionStatus.ts'
+      - 'backend/supabase/functions/_shared/accountClosureCompletionAdapter.ts'
+      - 'scripts/lib/accountClosure*'
+      - 'scripts/lib/checkoutRejectionGate.mjs'
+      - 'scripts/checkout-rejection-gate.mjs'
+      - 'scripts/account-closure-*-gate.mjs'
+      - '.github/workflows/account-closure-full-chain-proof.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: account-closure-full-chain-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  proof:
+    name: Supabase 17.6.1.155 ${{ matrix.profile }}
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [main-completion-billing-129, main-coaching-retirement-129, main-start-abandonment-130, main-feedback-fence-131, main-payment-wall-132, main-practice-privacy-133, main-repeat-tip-134, main-save-journal-cleanup-135, main-completion-settlement-136, main-completion-qualification-137, main-take-crosses-expiry-138, main-at-cap-lease-139, main-at-cap-first-completion-140]
+    # Pinned with #1839/#1841/#1845: on ubuntu-26.04 the historical Supabase replay refuses ('running image configuration
+    # differs from immutable pin', run 43467911148); the last green proof ran on ubuntu-24.04. Remove with #1840.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      DOCKER_HOST: unix:///var/run/docker.sock
+      SUPABASE_ACCESS_TOKEN: ''
+      SUPABASE_DB_PASSWORD: ''
+      PROOF_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      # Original106 FAIL and fixed155 PASS retained in run38972853890.
+      # Driver pins/verifies immutable image content, not merely this tag.
+      PROOF_POSTGRES_VERSION: '17.6.1.155'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - name: Prove explicit main, Analytics, U1 and account replay plans offline
+        run: node --test tests/db/account-closure-full-chain-main-u1-plan.test.mjs tests/db/account-closure-full-chain-retirement-plan.test.mjs tests/db/t2-native-catalog-proof.test.mjs tests/db/t2-native-catalog-expanded.test.mjs tests/db/retention-edited-take-full-chain.test.mjs
+      # Bounded and verified (replaces the setup-cli v2 action, whose download has no deadline: run 44645972965 job
+      # 135988517462 stalled 29m51s in "Setup Supabase CLI" until the job limit; 2.8 s on the rerun). Pinned CLI 2.101.0 and
+      # its SHA-256; transient stalls are retried within this step's timeout, otherwise the step fails and no proof runs.
+      - name: Install pinned Supabase CLI (bounded, verified)
+        timeout-minutes: 8
+        run: node scripts/ci/install-supabase-cli.mjs
+      - name: Install native PostgreSQL 17 host binaries (bounded)
+        run: |
+          set -euo pipefail
+          timeout 180 sudo apt-get update -qq
+          timeout 180 sudo apt-get install -y -qq postgresql-common
+          timeout 240 sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          timeout 300 sudo apt-get install -y -qq postgresql-17
+          echo '/usr/lib/postgresql/17/bin' >> "$GITHUB_PATH"
+          /usr/lib/postgresql/17/bin/initdb --version
+          /usr/lib/postgresql/17/bin/pg_ctl --version
+          /usr/lib/postgresql/17/bin/psql --version
+      - name: Prove native closure concurrency on the exact requested head
+        run: |
+          set -euo pipefail
+          actual_head="$(git rev-parse HEAD)"
+          [ "$actual_head" = "$PROOF_HEAD_SHA" ] || { echo '::error::native proof source differs from requested head'; exit 1; }
+          echo "Native concurrency tested head: $actual_head"
+          node tests/db/account-closure-concurrency-realpg.mjs
+          node tests/db/account-closure-attestation-realpg.mjs
+          node tests/db/account-coaching-fence.realpg.mjs
+          # Separate native retirement fixture proof; historical replay below stops at 129.
+          node tests/db/account-coaching-local-fence.realpg.mjs
+          # Separate missing-Start fixture proof, not an extension of either historical catalog.
+          node tests/db/recording-start-abandonment-realpg.test.mjs
+          # #1811 AHT-02/07/08 feedback fence: the write fence on the real report chain, and its exact pre/postflight.
+          node --test tests/db/rwt-feedback-fence-realpg.test.mjs tests/db/feedback-fence-postflight-realpg.test.mjs
+          # #1843 item 4: native #1643 suites that no workflow ran (closure pending/schema, coaching and recording
+          # admission, completion). Each owns a disposable cluster; none touches a hosted database.
+          node tests/db/account-closure-pending-realpg.mjs
+          node tests/db/account-closure-schema-realpg.mjs
+          node tests/db/account-coaching-admission-realpg.mjs
+          node tests/db/account-completion-realpg.test.mjs
+          node tests/db/account-recording-admission-realpg.mjs
+          # #1643 completion qualification (single use): native single use, exact-run revoke and the two-session grant race.
+          node --test tests/db/account-completion-qualification-realpg.test.mjs
+          # Claude adapter: two independent sessions race the final reservation of one grant (exactly one wins) and a replayed attempt.
+          node --test tests/db/claude-spend-realpg.test.mjs
+          # Coaching fallback: two sessions race the last room under the monthly Claude cap (exactly one wins), a replayed
+          # attempt, two racing override starts, and the control without the month-row lock (over-commits).
+          node --test tests/db/coaching-fallback-realpg.test.mjs
+          # #1900 / J1.e: a coaching persist that waits on the profile lock across the trial expiry instant is refused; the
+          # control (lock released before expiry) stores it; the transaction-start mutant stores it too.
+          node --test tests/db/coaching-persist-product-access-1900-realpg.test.mjs
+      - name: Replay actual baseline and closure migration; prove invariants
+        run: node tests/db/account-closure-full-chain.mjs --profile=${{ matrix.profile }}
+      - name: Recover owned disposable resources after interruption
+        if: always()
+        run: node tests/db/account-closure-full-chain.mjs --cleanup --profile=${{ matrix.profile }}
+      - name: Retain bounded proof manifest
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: account-closure-full-chain-17.6.1.155-${{ matrix.profile }}-${{ github.event.pull_request.head.sha }}
+          path: |
+            artifacts/account-closure-full-chain/*.json
+            artifacts/account-coaching-fence/*.json
+            artifacts/account-coaching-local-fence/receipts.json
+            artifacts/recording-start-abandonment/receipts.json
+          if-no-files-found: error
+          retention-days: 1
+
+  # #1643 follow-up: a deleted run-owned proof account's finished save-journal rows. Native disposable PostgreSQL (one owned
+  # cluster, no hosted database); the test also drives the SHARED live cleanup step (TypeScript, so it needs the workspace).
+  save-journal-cleanup:
+    name: Deleted-account save-journal cleanup (native PostgreSQL)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      PROOF_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: 'pnpm'
+      - run: pnpm install --frozen-lockfile
+      - name: Use the runner's native PostgreSQL 16 host binaries
+        run: |
+          set -euo pipefail
+          echo '/usr/lib/postgresql/16/bin' >> "$GITHUB_PATH"
+          /usr/lib/postgresql/16/bin/initdb --version
+          /usr/lib/postgresql/16/bin/pg_ctl --version
+          /usr/lib/postgresql/16/bin/psql --version
+      - name: Prove the save-journal cleanup on the exact requested head
+        run: |
+          set -euo pipefail
+          actual_head="$(git rev-parse HEAD)"
+          [ "$actual_head" = "$PROOF_HEAD_SHA" ] || { echo '::error::native proof source differs from requested head'; exit 1; }
+          node --import tsx --test tests/db/deleted-account-save-journal-cleanup-realpg.test.mjs

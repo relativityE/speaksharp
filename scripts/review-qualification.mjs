@@ -63,9 +63,83 @@ export const FINANCIAL_EVIDENCE_ADMISSION = Object.freeze({
   ]),
 });
 
+// #2141 is restricted to its 15 reviewed-scope postimages; exact-head review is independent.
+// Source head records where the pins were taken, not a review approval.
+const WHOLE_REPO_DOCUMENTATION_ADMISSION = Object.freeze({
+  repository: 'relativityE/speaksharp', number: 2141, modifiedOnly: true,
+  sourceHead: '2a2cbede1a421b354d7d353f9354f03be9009925',
+  files: Object.freeze([
+    Object.freeze({"path":".agent/workflows/canary-tests.md","oid":"e51cb928cc838810514fb86156bb1ed32ab95c3e","mode":"100644","size":1626}),
+    Object.freeze({"path":".github/runbooks/PAID_CANARY_CUTOVER.md","oid":"d165323000b7cc36a707da0d0fc2fc5a518b0142","mode":"100644","size":2846}),
+    Object.freeze({"path":"USER_GUIDE.md","oid":"7a426c99063e4693a77f316c9b9e2aed81381ed5","mode":"100644","size":3514}),
+    Object.freeze({"path":"backend/supabase/howto-remote-supabase-deploy.md","oid":"c90625709beab750efc948ce8b5eb9fa40a5ebad","mode":"100644","size":948}),
+    Object.freeze({"path":"product_release/ARCHITECTURE.md","oid":"c60c42f64ce895ca7890d9887c217969daf30ac1","mode":"100644","size":29879}),
+    Object.freeze({"path":"product_release/ENTITLEMENTS_AND_BILLING.md","oid":"1cf2b54fc4ed4ccd0227946dbe30f6738566bfde","mode":"100644","size":13336}),
+    Object.freeze({"path":"product_release/EVIDENCE_INDEX.md","oid":"4860a265f6c4c8b9592a0dbedb8a06d4a5b38da3","mode":"100644","size":62056}),
+    Object.freeze({"path":"product_release/PRODUCT_REQUIREMENTS.md","oid":"9d40e8eeb45a621c04e7b7736c1708bbd7f56aa5","mode":"100644","size":34617}),
+    Object.freeze({"path":"product_release/PROGRESS_AND_NEXT_ACTION.md","oid":"59f50f072aeda7cc7f89be23abc1b1d172049ba6","mode":"100644","size":29046}),
+    Object.freeze({"path":"product_release/QUALITY.md","oid":"eea4e5ae632db6ddde9a1865ab8a190305fa6f80","mode":"100644","size":47043}),
+    Object.freeze({"path":"product_release/RELEASE_PROCESS.md","oid":"d474d7f4d3fe1677cc6998ec8f6d3baeb02c0140","mode":"100644","size":48957}),
+    Object.freeze({"path":"product_release/STT.md","oid":"ad62c1aade6e53c80a48e08d8d19f7890dd0c508","mode":"100644","size":31335}),
+    Object.freeze({"path":"product_release/TESTER_GUIDE.md","oid":"645d7a0f618c556717257a0eb743cc7a981a8e76","mode":"100644","size":12321}),
+    Object.freeze({"path":"tests/release/tester-instructions.test.ts","oid":"1e8823b9aa12faa6b7346b6efaf6055d37453b86","mode":"100644","size":4921}),
+    Object.freeze({"path":"tools/cloud-test/nightly/README.md","oid":"27ca373274e2e55bdd2fd9bc06491ca66f64fa09","mode":"100644","size":13700})
+  ]),
+});
+
+// #2163 (PO 2026-12-11): docs-only cleanup of exact deletions and archive moves. `files` pins each
+// postimage at the reviewed head; `removed` pins each deleted path and each renamed-away old path by its
+// base blob. A removed path qualifies only if it is absent at the head and its base blob matches the pin.
+export const DOCUMENTATION_REMOVAL_ADMISSION = Object.freeze({
+  repository: 'relativityE/speaksharp', number: 2163,
+  sourceHead: '8a6e567dddf5132cced8b2d093357f8cf7f0bb0b',
+  files: Object.freeze([
+    Object.freeze({"path":"docs/model-evaluation-handover/README.md","oid":"b713c7f9cbfb87da6c13d2cb95846d08616d722d","mode":"100644","size":19122}),
+    Object.freeze({"path":"product_release/EVIDENCE_INDEX.md","oid":"7f2c47d3cbc479a6872946eedfe6fc4b87cd5245","mode":"100644","size":62381}),
+    Object.freeze({"path":"product_release/archive/superseded-work-2026-12-11/.agent/workflows/skills/code-review/SKILL.md","oid":"a636fc932ea5d21a6a2abc884b1c15ccca745bce","mode":"100644","size":568}),
+    Object.freeze({"path":"product_release/archive/superseded-work-2026-12-11/docs/outcome4-d2-tip-retention-proposal.md","oid":"2a16262e115bff2fdf086648d6e59ef856972778","mode":"100644","size":6495}),
+    Object.freeze({"path":"product_release/archive/superseded-work-2026-12-11/tools/cloud-test/nightly/review-prep/j4a-privacy-terminal.md","oid":"30ac0615218b3e0c1cc63c19ab7125e628564b61","mode":"100644","size":2075}),
+    Object.freeze({"path":"product_release/archive/superseded-work-2026-12-11/tools/cloud-test/nightly/review-prep/j4a-signup-admission.md","oid":"0d5fb522cb681fbc47d64e2c8c6048f47c09455e","mode":"100644","size":2360}),
+    Object.freeze({"path":"product_release/archive/superseded-work-2026-12-11/tools/cloud-test/nightly/review-prep/j4a-writer-loopback.md","oid":"9048e5d1cb16198b08a02da2cb537b699fefafd9","mode":"100644","size":1547}),
+  ]),
+  removed: Object.freeze([
+    Object.freeze({"path":".agent/workflows/skills/code-review/SKILL.md","oid":"a636fc932ea5d21a6a2abc884b1c15ccca745bce","mode":"100644","size":568}),
+    Object.freeze({"path":"docs/outcome4-d2-tip-retention-proposal.md","oid":"2a16262e115bff2fdf086648d6e59ef856972778","mode":"100644","size":6495}),
+    Object.freeze({"path":"product_release/v4_work/V4_APP_PATH_PROOF_RUNBOOK.md","oid":"635b07b8c626853e812d3e5e8676b97ee7260e85","mode":"100644","size":255}),
+    Object.freeze({"path":"product_release/v4_work/V4_COMPLETE_TEST_RUNBOOK.md","oid":"9b8bd894d74ae53a4015c147c3ad3f857b5593e8","mode":"100644","size":252}),
+    Object.freeze({"path":"product_release/v4_work/V4_DECODE_ROOT_CAUSE_EXPERIMENT.md","oid":"556ab5e61b60b7779435c1fc183a2d0458ad8afc","mode":"100644","size":273}),
+    Object.freeze({"path":"product_release/v4_work/V4_POSTHOG_READINESS_PROOF.md","oid":"4b5521de678ac941e89fccc760dfbf7cf6288459","mode":"100644","size":258}),
+    Object.freeze({"path":"product_release/v4_work/V4_RECOVERY.md","oid":"26a38f2a3671eab36b732f6fe2725030fa6dd0ba","mode":"100644","size":213}),
+    Object.freeze({"path":"product_release/work_items/J8_FEEDBACK_TRACE_PROOF.md","oid":"80ea8f8596ace79b7047a3f3679e7d3b7e25f95e","mode":"100644","size":226}),
+    Object.freeze({"path":"product_release/work_items/P0_PRIVATE_STT_FINDINGS.md","oid":"429d10f548ef9302c0a2d0762c00ccecee000d63","mode":"100644","size":247}),
+    Object.freeze({"path":"product_release/work_items/financial-analysis/FINANCIAL_MODEL_REVIEW_2026-09-05.md","oid":"a809737d09357a1f0923144f7f313e1d0b988743","mode":"100644","size":299}),
+    Object.freeze({"path":"product_release/work_items/post-rwt-product-recommendations-2026-10-16.md","oid":"bac5904975fb52be6be65bd2fe2e751d6b7fd245","mode":"100644","size":307}),
+    Object.freeze({"path":"tools/cloud-test/nightly/review-prep/j4a-privacy-terminal.md","oid":"30ac0615218b3e0c1cc63c19ab7125e628564b61","mode":"100644","size":2075}),
+    Object.freeze({"path":"tools/cloud-test/nightly/review-prep/j4a-signup-admission.md","oid":"0d5fb522cb681fbc47d64e2c8c6048f47c09455e","mode":"100644","size":2360}),
+    Object.freeze({"path":"tools/cloud-test/nightly/review-prep/j4a-writer-loopback.md","oid":"9048e5d1cb16198b08a02da2cb537b699fefafd9","mode":"100644","size":1547}),
+  ]),
+});
+
 export function documentationEvidenceAdmission(repository, number) {
-  return [DOCUMENTATION_EVIDENCE_ADMISSION, FINANCIAL_EVIDENCE_ADMISSION]
+  return [DOCUMENTATION_EVIDENCE_ADMISSION, FINANCIAL_EVIDENCE_ADMISSION, WHOLE_REPO_DOCUMENTATION_ADMISSION,
+    DOCUMENTATION_REMOVAL_ADMISSION]
     .find(profile => profile.repository === repository && profile.number === number) ?? null;
+}
+
+// A profile without `removed` accepts no removal evidence at all, so earlier carriers behave as before.
+function pinnedRemovalsMatch(removed, removedEntries) {
+  if (removed.length === 0) return removedEntries === undefined || (Array.isArray(removedEntries) && removedEntries.length === 0);
+  if (!Array.isArray(removedEntries) || removedEntries.length !== removed.length) return false;
+  const observed = new Map();
+  for (const row of removedEntries) {
+    if (!row || typeof row.path !== 'string' || observed.has(row.path)) return false;
+    observed.set(row.path, row);
+  }
+  return removed.every(pin => {
+    const actual = observed.get(pin.path);
+    return actual?.absentAtHead === true && actual.type === 'blob' && actual.oid === pin.oid
+      && actual.mode === pin.mode && Number.isSafeInteger(actual.size) && actual.size === pin.size;
+  });
 }
 
 export function isPinnedDocumentationEvidence({
@@ -74,15 +148,18 @@ export function isPinnedDocumentationEvidence({
   const admission = documentationEvidenceAdmission(repository, pullRequestNumber);
   if (!admission || repository !== admission.repository || pullRequestNumber !== admission.number
       || !FULL_SHA.test(currentSha ?? '') || !FULL_SHA.test(baseSha ?? '')
-      || !Array.isArray(changedFiles) || changedFiles.length !== admission.files.length
+      || !Array.isArray(changedFiles) || changedFiles.length !== admission.files.length + (admission.removed?.length ?? 0)
       || new Set(changedFiles).size !== changedFiles.length
       || evidence?.complete !== true || evidence.repository !== repository
       || evidence.number !== pullRequestNumber || evidence.headSha !== currentSha || evidence.baseSha !== baseSha
       || evidence.headRepository !== repository || evidence.baseRef !== 'main'
       || !FULL_SHA.test(evidence.treeSha ?? '') || !Array.isArray(evidence.entries)
       || evidence.entries.length !== admission.files.length) return false;
-  const expected = new Map(admission.files.map(row => [row.path, row]));
+  const removed = admission.removed ?? [];
+  const expected = new Map([...admission.files, ...removed].map(row => [row.path, row]));
+  if (expected.size !== admission.files.length + removed.length) return false;
   if (!changedFiles.every(path => expected.has(path))) return false;
+  if (!pinnedRemovalsMatch(removed, evidence.removedEntries)) return false;
   const observed = new Map();
   for (const row of evidence.entries) {
     if (!row || observed.has(row.path)) return false;
@@ -91,6 +168,7 @@ export function isPinnedDocumentationEvidence({
   return admission.files.every(pin => {
     const actual = observed.get(pin.path);
     return actual?.oid === pin.oid && actual.mode === pin.mode && actual.type === 'blob'
+      && (!admission.modifiedOnly || actual.changeType === 'MODIFIED')
       && Number.isSafeInteger(actual.size) && actual.size === pin.size;
   });
 }
@@ -212,11 +290,23 @@ export function isTestIntegrityFile(file) {
  */
 export const RECEIPT_MAX_AGE_MS = 30 * 60 * 1000;
 
+const RECORD_REPOSITORY = 'relativityE/speaksharp';
+export const CANDIDATE_RECORD_PATH = /^product_release\/release-records\/[0-9a-f]{40}-candidate-run[1-9]\d*-[1-9]\d*\.json$/;
+const RECORD_CARRIER_DOCS = new Set(['product_release/RELEASE_STATUS.md', 'product_release/ROADMAP.md']);
+
+export function candidateRecordPaths(changedFiles) {
+  const records = changedFiles.filter(path => CANDIDATE_RECORD_PATH.test(path));
+  return records.length > 0 && records.length <= 8 && new Set(changedFiles).size === changedFiles.length
+    && changedFiles.some(path => RECORD_CARRIER_DOCS.has(path))
+    && changedFiles.every(path => RECORD_CARRIER_DOCS.has(path) || CANDIDATE_RECORD_PATH.test(path)) ? records : [];
+}
+
 export function evaluateReviewQualification({
   repository,
   pullRequestNumber,
   baseSha,
   documentationEvidence,
+  candidateRecordEvidence,
   currentSha,
   reviewedSha,
   reviewStatus,
@@ -244,6 +334,14 @@ export function evaluateReviewQualification({
   const substantiveFiles = files.filter(isSubstantiveImplementationFile);
   const documentationFiles = files.filter(isCanonicalProductReleaseDocument);
   const canonicalDocumentationOnly = files.length > 0 && documentationFiles.length === files.length;
+  const records = candidateRecordPaths(files);
+  const verifiedCandidateDocs = repository === RECORD_REPOSITORY && FULL_SHA.test(normalizedCurrent)
+    && FULL_SHA.test(baseSha ?? '') && records.length > 0
+    && candidateRecordEvidence?.repository === repository
+    && candidateRecordEvidence?.number === pullRequestNumber
+    && candidateRecordEvidence?.headSha === normalizedCurrent && candidateRecordEvidence?.baseSha === baseSha
+    && Array.isArray(candidateRecordEvidence?.paths) && candidateRecordEvidence.paths.length === records.length
+    && records.every(path => candidateRecordEvidence.paths.includes(path));
   const testIntegrityOnly = files.length > 0 && files.every(isTestIntegrityFile);
   // #1796: a canonical product-release document together with ITS bound guard test is still a documentation claim.
   // Every file is a canonical document or a guard test bound to a canonical document in the same PR, with at least one
@@ -260,7 +358,7 @@ export function evaluateReviewQualification({
     ? pinnedDocumentation ? 'pinned_product_release_documentation_evidence' : null
     : substantiveFiles.length > 0
     ? 'implementation'
-    : canonicalDocumentationOnly ? 'canonical_product_release_documentation'
+    : canonicalDocumentationOnly || verifiedCandidateDocs ? 'canonical_product_release_documentation'
       : canonicalDocumentationWithTests ? 'canonical_product_release_documentation_with_tests'
       : testIntegrityOnly ? 'test_integrity'
         : humanTestEvidenceOnly ? 'human_test_evidence_documentation' : null;

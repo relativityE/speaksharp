@@ -58,7 +58,7 @@ export const ThisRunCard: React.FC<ThisRunCardProps> = ({
 
         <div className="grid grid-cols-[1fr_auto] items-baseline gap-x-4 gap-y-3 [font-variant-numeric:tabular-nums]">
             {fillers !== null && (
-                <Row label="Fillers" testid="this-run-card-fillers" valueClassName="text-signature-text">{fillers}</Row>
+                <Row label="Fillers (at least)" testid="this-run-card-fillers" valueClassName="text-signature-text">{fillers}</Row>
             )}
             {wordsPerMinute !== null && (
                 <Row label="Pace (wpm)" testid="this-run-card-pace" valueClassName="text-neutral-heading">{Math.round(wordsPerMinute)}</Row>
@@ -70,6 +70,10 @@ export const ThisRunCard: React.FC<ThisRunCardProps> = ({
 
         <p className="mt-[15px] border-t border-neutral-border-soft pt-[13px] text-[12px] font-semibold leading-[1.45] text-neutral-muted">
             Counted on device from the transcript.{' '}
+            {fillers !== null && (
+                // R7: the on-device model misses many quick fillers, so the count is a minimum, never an exact total.
+                <span data-testid="this-run-card-filler-limit">Quick fillers like "uh" can be missed, so this is a minimum.{' '}</span>
+            )}
             {onCountLookWrong && (
                 <button
                     type="button"

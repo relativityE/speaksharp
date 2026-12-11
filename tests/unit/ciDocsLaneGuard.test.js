@@ -256,7 +256,8 @@ describe('docs-lane workflow wiring', () => {
     const step = jobs.report.steps.find((s) => s.name === 'Enforce Selected Lane');
     expect(jobs.report.needs).toContain('docs-evidence');
     const run = (env) => spawnSync('bash', ['-c', step.run], {
-      env: { ...process.env, SCOPE_RESULT: 'success', FULL_REQUIRED: 'false', DOCS_LANE: 'true', DRAFT_RESULT: 'skipped', QUALITY_RESULT: 'success', ...env },
+      env: { ...process.env, SCOPE_RESULT: 'success', FULL_REQUIRED: 'false', DOCS_LANE: 'true', DRAFT_RESULT: 'skipped', QUALITY_RESULT: 'success', CORE_CI_REQUIRED: 'true', DOMAIN_SCAN_REQUIRED: 'true', DOMAIN_HOSTED_REQUIRED: 'false', U3_REQUIRED: 'true',
+        SCA_RESULT: 'success', DOMAIN_SCAN_RESULT: 'success', U3_PREP_RESULT: 'success', U3_RESULT: 'success', ...env },
       encoding: 'utf8',
     }).status;
     expect(run({ UNIT_RESULT: 'success', DOCS_RESULT: 'success' })).toBe(0);

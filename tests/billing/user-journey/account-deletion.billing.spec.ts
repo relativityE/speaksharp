@@ -21,7 +21,7 @@ import { cleanupRunOwnedAccount } from '../../live/helpers/runOwnedCleanup';
 import { loopbackTargets, receiptLeaks, smokeIdentity, type MailSummary } from '../../smoke/j1dSmokeChecks';
 import { openFromHomepage, sessionUid, signInThroughForm } from '../../smoke/smokePage';
 import { waitForAppVisibleReady } from '../../e2e/helpers';
-import { ENTRY_ROUTE, classifyRetainedData, combinedDeletionReceipt, deletionLink, deletionLoopStep, legReceipt, legScorerFile, combineLegScorerFiles, retainedGaps, scorerAccount, signInOutcome, terminalMessage, type DeletionLeg, type DeletionLegFacts, type RetainedData, type SignInOutcome } from './accountDeletionJourney';
+import { ENTRY_ROUTE, classifyRetainedData, finalPageEvidence, replayChecksApply, StateSampler, type PageSnapshot, combinedDeletionReceipt, deletionLink, deletionLoopStep, legReceipt, legScorerFile, combineLegScorerFiles, retainedGaps, scorerAccount, signInOutcome, terminalMessage, type DeletionLeg, type DeletionLegFacts, type RetainedData, type SignInOutcome } from './accountDeletionJourney';
 import { closurePhaseSql, coverageSql, localDbUrl, retainedDataSql } from './accountDeletionLocalStack.mjs';
 
 const APP = process.env.BILLING_SANDBOX_APP_URL ?? '';
@@ -73,6 +73,42 @@ async function linkFromMailbox(address: string): Promise<string | null> {
 }
 
 const statusTexts = (page: Page) => page.getByRole('status').allInnerTexts().catch(() => [] as string[]);
+
+/**
+ * One document-bound reading in a single page evaluation: the url, whether the deletion page is mounted, the status texts,
+ * the first h1 and the button names all come from the same document. A navigation during the read destroys the context, so
+ * the read FAILS CLOSED (null) instead of mixing two pages or passing as an empty reading. Only labels derived from it ever
+ * leave this process.
+ */
+const documentSnapshot = (page: Page): Promise<PageSnapshot> => Promise.race([
+    page.evaluate(() => ({
+        url: location.href,
+        mounted: document.querySelector('[data-testid="account-deletion-page"]') !== null,
+        statusTexts: [...document.querySelectorAll('[role="status"]')].map((e) => (e as HTMLElement).innerText),
+        heading: (document.querySelector('h1') as HTMLElement | null)?.innerText ?? null,
+        buttons: [...document.querySelectorAll('button, [role="button"]')].map((e) => (e as HTMLElement).innerText),
+    })).then((s) => s, () => null),
+    // A read that does not answer is not a reading: the serialized queue never waits on it for long.
+    new Promise<null>((resolve) => { setTimeout(() => resolve(null), 5_000); }),
+]);
+
+/**
+ * Diagnosis only, never part of the verdict (run 47766124925 ended with terminal 'none' and no way to tell why). Fixed labels
+ * only (Sam on #2095 deea6253): route label, heading class, status states, mount, known buttons, and the state trail. No
+ * screenshot, no page text, no browser storage. Leak-checked like the receipts all the same.
+ */
+async function captureFinalPage(page: Page, leg: DeletionLeg, account: { email: string; password: string; uid: string },
+    sampler: StateSampler): Promise<void> {
+    const tag = leg === 'J1.f' ? 'j1f' : 'j7d';
+    // ONE reading of ONE document for the whole final record; it is also the trail's last row.
+    const reading = await sampler.sample();
+    const evidence = finalPageEvidence(leg, reading, sampler.trail);
+    const text = JSON.stringify(evidence, null, 2);
+    const clean = receiptLeaks(text, [account.email, account.password, account.uid, SERVICE, ANON]).length === 0;
+    mkdirSync(OUT, { recursive: true });
+    if (clean) writeFileSync(join(OUT, `${tag}-final-page.json`), text, { mode: 0o600 });
+    await test.info().attach(`${tag}-final-page.json`, { body: clean ? text : '{"refused":"receipt_leak"}', contentType: 'application/json' });
+}
 
 /**
  * SEEDED, this stack only: the request-scoped completion coverage for this run-owned user's pending request
@@ -207,6 +243,9 @@ async function runLeg(leg: DeletionLeg, browser: import('@playwright/test').Brow
         residueClear: null, retainedData: null, signInAfterDeletion: 'unread', fallbackCleanup: 'not_run' };
     const context = await browser.newContext();
     const page = await context.newPage();
+    // Route changes as they happen, and document-bound samples while the deletion completes: one serialized trail (labels only).
+    const sampler = new StateSampler(() => documentSnapshot(page), () => Date.now() - started);
+    page.on('framenavigated', (frame) => { if (frame === page.mainFrame()) sampler.navigated(frame.url()); });
     let beforeReplayExpiry: RetainedData | null = null;
     let verifyExistingTab: Awaited<ReturnType<typeof openExistingTab>> | undefined;
     let oldAccess = { readDenied: false, recordingDenied: false };
@@ -241,8 +280,12 @@ async function runLeg(leg: DeletionLeg, browser: import('@playwright/test').Brow
         if (!link) return facts;
         await page.goto(link);
         await page.waitForURL((u) => u.pathname === '/account/delete', { timeout: 30_000 });
-        facts.terminal = await confirmAndComplete(page, account.uid);
+        // Sample the page once a second while the deletion completes (fixed labels; recordState keeps changes only).
+        const ticker = setInterval(() => { sampler.tick(); }, 1_000);
+        try { facts.terminal = await confirmAndComplete(page, account.uid); } finally { clearInterval(ticker); }
     } finally {
+        // Before the context closes, whatever step the leg ended on: diagnosis only, never part of the score.
+        await captureFinalPage(page, leg, account, sampler).catch(() => undefined);
         await context.close().catch(() => undefined);
         // READ-ONLY, before any cleanup: the attempt's phase, the Auth user, and the shipped residue check.
         facts.closurePhase = readClosurePhase(account.uid);
@@ -256,7 +299,7 @@ async function runLeg(leg: DeletionLeg, browser: import('@playwright/test').Brow
         facts.signInAfterDeletion = await signInAfterDeletion(account.email, account.password);
         if (facts.authUser === 'absent' && verifyExistingTab)
             oldAccess = await verifyExistingTab().catch(() => ({ readDenied: false, recordingDenied: false }));
-        if (facts.authUser === 'absent' && facts.closurePhase === 'completed' && facts.terminal === 'deleted') {
+        if (replayChecksApply(facts)) {
             beforeReplayExpiry = facts.retainedData;
             facts.retainedData = expireDisposableReplay(account.uid, account.email);
         }
@@ -285,10 +328,13 @@ async function runLeg(leg: DeletionLeg, browser: import('@playwright/test').Brow
     expect(oldAccess, 'the old session cannot read the deleted take or start a recording').toEqual({
         readDenied: true, recordingDenied: true,
     });
-    expect(beforeReplayExpiry?.records.find((r) => r.type === 'public.account_closure_attempts.user_id')?.withEmail,
-        'the closure receipt no longer carries a copy of the email').toBe(0);
-    expect(beforeReplayExpiry?.records.find((r) => r.type === 'public.account_completion_coverage.user_id')?.count ?? 0,
-        'consumed coverage is already removed before expiry').toBe(0);
+    // Only on a deletion the page reported: otherwise the test's floor fails on the real missing fact (replayChecksApply).
+    if (beforeReplayExpiry) {
+        expect(beforeReplayExpiry.records.find((r) => r.type === 'public.account_closure_attempts.user_id')?.withEmail,
+            'the closure receipt no longer carries a copy of the email').toBe(0);
+        expect(beforeReplayExpiry.records.find((r) => r.type === 'public.account_completion_coverage.user_id')?.count ?? 0,
+            'consumed coverage is already removed before expiry').toBe(0);
+    }
     return facts;
 }
 

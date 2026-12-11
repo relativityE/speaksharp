@@ -171,6 +171,6 @@ test('teardown_timeout: dispatchable, in no runner mode, collected only when dis
   const stall = spec.slice(spec.indexOf('  async stallPastTimeout(): Promise<void> {'), spec.indexOf('  async cleanup(): Promise<void> {'));
   assert.match(stall, /requireFact\(this\.clock && this\.customer, 'teardown_timeout_fixture_missing'\);/);
   assert.match(stall, /\.click\(\{ timeout: 0 \}\);\n {4}throw new Error\('BILLING_JOURNEY:teardown_timeout_did_not_stall'\);/);
-  const workflow = fs.readFileSync(path.join(root, '.github/workflows/billing-local-stack-journey.yml'), 'utf8');
+  const workflow = fs.readFileSync(path.join(root, 'product_release/archive/workflows/billing-local-stack-journey.yml'), 'utf8');
   assert.match(workflow, /options: \[conversion, renewal_recovery, portal_expiry, failed_checkout, portal_recovery, refund_period_end, restore_access, paid_account_kept, webhook_redelivery, enrollment_stop, paid_value_loop, teardown_timeout\]/);
 });

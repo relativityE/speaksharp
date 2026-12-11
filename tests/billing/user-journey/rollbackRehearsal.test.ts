@@ -131,7 +131,7 @@ describe('enrollment_stop checks', () => {
     expect(run(base)).toBe(5);
   });
   it('the workflow arms the switch for enrollment_stop only', () => {
-    const doc = parse(readFileSync('.github/workflows/billing-local-stack-journey.yml', 'utf8'));
+    const doc = parse(readFileSync('product_release/archive/workflows/billing-local-stack-journey.yml', 'utf8'));
     const step = doc.jobs.journey.steps.find((s: { name?: string }) => s.name === 'Run the billing journey against the local stack');
     expect(step.env.BILLING_PAYMENTS_SWITCH).toBe("${{ inputs.journey == 'enrollment_stop' && 'ISOLATED-TEST-MODE-ONLY' || '' }}");
     expect(readFileSync(SWITCH, 'utf8')).toContain('supabase functions serve --workdir "$SUPABASE_WORKDIR" --no-verify-jwt --env-file "$env_file"');

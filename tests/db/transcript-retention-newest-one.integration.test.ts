@@ -642,8 +642,8 @@ describe('newest-ONE transcript retention, executed against the real migrations'
         // fail closed in Production against a definition the product no longer runs; a workflow that
         // read the digest from the tree would pin nothing at all.
         for (const wf of [
-            '.github/workflows/transcript-retention-preflight.yml',
-            '.github/workflows/transcript-retention-function-identity-proof.yml',
+            'product_release/archive/workflows/transcript-retention-preflight.yml',
+            '.github/workflows/db-contract-matrix.yml',
         ]) {
             const text = readFileSync(wf, 'utf8');
             const pinned = text.match(/EXPECTED_PREFLIGHT_FUNCTION_MD5:\s*([0-9a-f]{32})/)?.[1];
@@ -656,7 +656,7 @@ describe('newest-ONE transcript retention, executed against the real migrations'
 
     it('the R3 workflow reads newest-one aggregate names and enforces a retained maximum of one', async () => {
         const { readFileSync } = await import('node:fs');
-        const wf = readFileSync('.github/workflows/transcript-retention-preflight.yml', 'utf8');
+        const wf = readFileSync('product_release/archive/workflows/transcript-retention-preflight.yml', 'utf8');
         expect(wf, 'reads the newest-one candidate aggregate').toContain('rank_gt1_eligible');
         expect(wf, 'the newest-two aggregate name is gone').not.toContain('rank_gt2_eligible');
         expect(wf, 'retained ceiling is one').toMatch(/simulated_max_retained_per_user"\]\) <= 1/);

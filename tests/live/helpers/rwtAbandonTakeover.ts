@@ -8,8 +8,14 @@ export const ABANDON_VARIANTS = ['navigate-away', 'close-tab'] as const;
 export type AbandonVariant = (typeof ABANDON_VARIANTS)[number];
 export const TWO_TAB_SUITE = `${ABANDON_SUITE}-take-over`;
 
-/** The product's own refusal copy (#1476 account lease; the pre-#1476 same-browser tab lock may answer first). */
-export const BLOCKED_COPY = /A recording is active on .+\. Stop it there, or press Start again to take over here/;
+/**
+ * The product's own account-lease refusal, whole text (recordingLeasePolicy.ts `LEASE_BUSY_MESSAGE`; the same-browser tab
+ * lock may answer first). J5.c (Sam, Dec 7): neutral and truthful for a take still running elsewhere and for a closed tab
+ * whose lease is still live, so it names no place and offers no take-over.
+ */
+export const LEASE_BUSY_COPY =
+    'A recording on your account is still running elsewhere, or was just closed and is still ending. If it’s still running, stop it there. Otherwise wait about 15 seconds, then try again here.';
+export const BLOCKED_COPY = new RegExp(LEASE_BUSY_COPY.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
 /** Both wordings the product shows: the hook's longer line, and the controller's own status line. */
 export const SAME_BROWSER_TAB_COPY = /Active session in another tab\./;
 export const DISPLACED_COPY = 'This recording stopped because another device took over. What was recorded here is being saved.';
@@ -111,16 +117,419 @@ export function leavePromptVerdict(o: LeaveDialogs & { arrived: boolean }): Verd
 }
 
 /**
- * Returning: the first Start either records, or refuses with the product's truthful copy and records on the person's
- * explicit second press. A refusal without that copy, or a take-over that never records, is a FAIL.
+ * J5.c (Sam, Dec 7 13:47 and 14:02 ET) — the bounds a returning person is told to wait out, from the server's own rules.
+ * The left take's lease is live while its heartbeat is under 15 s old (acquire_recording_lease, `interval '15 seconds'`);
+ * its last heartbeat is no later than the leave, so 15 s after the leave it has lapsed. The margin covers clock skew and the
+ * RPC. The one admitted instance clears at its own deadline (rwtOneInstance.ts `SLOT_DEADLINE_MS`, `LAPSE_MARGIN_MS`).
+ */
+export const LEASE_LIVENESS_MS = 15_000;
+export const LEASE_RECOVERY_MARGIN_MS = 10_000;
+
+/**
+ * What the reopened tab's entry showed, observed BEFORE any Open Mic or app-readiness wait (Sam 13:47): the account's
+ * admission screen (occupied, or could not confirm), this browser's own tab lock, the admitted app (its Products menu), or
+ * nothing recognisable within the look's bound.
+ */
+export type ReturnEntry = 'admitted' | 'occupied' | 'unavailable' | 'same_browser_lock' | 'unknown';
+export type ReturnEntryFacts = {
+    /** The first look after the reopened tab loaded. */
+    first: ReturnEntry;
+    /** When `first` is `occupied`: whether the screen showed the product's whole wait-and-retry wording; else null. */
+    occupiedCopyExact: boolean | null;
+    /** The one recovery action taken after the bound: Try again on the admission screen, a reload, or none. */
+    recovery: 'none' | 'try_again' | 'reload';
+    /** The look after that action (the first look again when no action was needed). */
+    final: ReturnEntry;
+    /** Milliseconds from the leave to each look; evidence only. */
+    firstAtMs: number; finalAtMs: number;
+};
+/** Which refusal the first return Start showed when it did not record. */
+export type StartRefusalCopy = 'lease' | 'same_browser_tab' | 'none';
+
+/**
+ * Returning (J5.c, Sam 14:02 ET): a truthful refusal is diagnostic, never a pass by itself. PASS needs an actual recording
+ * within the bound: the first press records, or it is refused with the product's truthful copy and the ONE press made after
+ * the left take's lease window records. No take-over, no immediate re-press, no extra press. For a closed tab the entry is
+ * judged first: the occupied wording must be the product's own, this browser's tab lock must not claim the closed tab is
+ * open, and the tab must be admitted once the closed tab's slot has cleared. The recording itself is saved and fenced on
+ * `next take saves only itself`; the left take's own fate is reported apart (`closedTabRecoveryVerdict`, navigate away's
+ * `leftTakeSavedVerdict`).
  */
 export function returnStartVerdict(o: {
-    firstPressRecorded: boolean; refusalCopyShown: boolean; secondPressRecorded: boolean | null;
+    entry: ReturnEntryFacts | null;
+    firstPressRecorded: boolean; refusal: StartRefusalCopy; boundedPressRecorded: boolean | null;
 }): Verdict {
-    if (o.firstPressRecorded) return { status: 'PASS', detail: 'Start recorded on the first press after returning' };
-    if (!o.refusalCopyShown) return { status: 'FAIL', detail: 'Start did not record and gave no truthful reason' };
-    if (o.secondPressRecorded !== true) return { status: 'FAIL', detail: 'Start was refused truthfully, but the explicit second press did not record' };
-    return { status: 'PASS', detail: 'Start was refused with the truthful reason, and the explicit second press recorded' };
+    const e = o.entry;
+    if (e) {
+        if (e.first === 'occupied' && e.occupiedCopyExact !== true) {
+            return { status: 'FAIL', detail: 'the reopened tab was refused without the product\'s truthful wait-and-retry wording' };
+        }
+        if (e.first === 'same_browser_lock' || e.final === 'same_browser_lock') {
+            return { status: 'FAIL', detail: 'this browser\'s tab lock said SpeakSharp was open in another tab after that tab was closed' };
+        }
+        if (e.final !== 'admitted') {
+            return { status: 'FAIL', detail: `the reopened tab was not admitted after waiting out the closed tab's slot (first ${e.first}, then ${e.final})` };
+        }
+    }
+    const entered = e && e.first !== 'admitted' ? ' after the reopened tab was admitted once the closed tab\'s slot cleared' : '';
+    if (o.firstPressRecorded) return { status: 'PASS', detail: `Start recorded on the first press after returning${entered}` };
+    if (o.refusal === 'none') return { status: 'FAIL', detail: 'Start did not record and gave no truthful reason' };
+    if (o.boundedPressRecorded !== true) {
+        return { status: 'FAIL', detail: 'Start was refused truthfully, but the one press after the left take\'s lease window did not record' };
+    }
+    return { status: 'PASS', detail: `Start was refused with the truthful reason while the left take's lease was live, and the one press after its window recorded${entered}` };
+}
+
+/**
+ * J5.c (PO, Dec 8 05:57Z, after PO Dec 7 22:59Z and Sam's calls): a take whose tab closed mid-recording is recovered ONCE,
+ * only through its last checkpoint, into History as INTERRUPTED, never Completed. PASS needs all of these, read from the
+ * server and from what the person sees:
+ *  - the original take appears exactly once in History as Interrupted, never as a saved session, with no Open, Compare or
+ *    PDF, and it is the account's one new row for that take;
+ *  - one-instance enforcement ON, and the reopened page's notice says what was recovered (with enforcement OFF a missing
+ *    notice is accepted as diagnostic coverage only: the row then reads HOLD, never PASS, since launch needs ON);
+ *  - no transcript is kept and no audio leaves the page;
+ *  - the recovered length is never more than the take was billed for, and the take is never charged again;
+ *  - a replay (opening SpeakSharp again, which settles again) adds no row, changes no row, charges nothing and reports no
+ *    second recovery;
+ *  - it stays out of Progress, comparisons and export (the product's completed-only reads) and out of coaching.
+ * An observed failure is FAIL. Any fact that was not read is HOLD: a missing receipt is never a pass. The late Retry Save
+ * and the never-return take are separate checks with their own receipts (LATE_RETRY_SAVE_ROW, NEVER_RETURN_ROW).
+ * Content-free: states, counts, seconds and booleans only, never an id or text.
+ */
+export const CLOSED_TAB_TAKE_ROW = 'left take recovered once, as interrupted, after the tab closed';
+/** The numbers an interrupted take may hold, exactly a checkpoint's (migration 20261208010000, `_ss_take_checkpoint_ok_j5c`). */
+export const INTERRUPTED_METRIC_KEYS: readonly string[] = Object.freeze([
+    'duration_seconds', 'total_words', 'wpm', 'clarity_score', 'filler_counts', 'pause_metrics',
+]);
+/** The statuses History lists an interrupted take under (storage.ts `getInterruptedTakes`). */
+export const INTERRUPTED_TAKE_STATUSES: readonly string[] = Object.freeze(['active', 'failed']);
+/** The sessions columns the recovery reads. `transcript` and the two number columns are reduced in memory, never kept. */
+export const RECOVERY_ROW_COLUMNS = 'id,status,status_reason,duration,transcript,interrupted_metrics,take_checkpoint';
+/** The product's completed-only filter: Progress, comparisons and export read only these (storage.ts). */
+export const COMPLETED_ONLY_FILTER = 'status.is.null,status.eq.completed';
+
+export type RecoveryEnforcement = 'ON' | 'OFF';
+export type RecoveryRowFacts = {
+    id: string;
+    status: string | null;
+    statusReason: string | null;
+    /** `sessions.duration`: what heartbeat_session billed. */
+    billedSeconds: number | null;
+    /** `interrupted_metrics.duration_seconds`; null when the take holds no interrupted numbers. */
+    recoveredSeconds: number | null;
+    interruptedKeys: readonly string[] | null;
+    hasTranscript: boolean;
+    hasCheckpoint: boolean;
+};
+/** The left take's own billing beats, and the account's usage. */
+export type RecoveryCharge = { takeBeats: number; takeSeconds: number; usageSeconds: number | null; dailyUsageSeconds: number | null };
+/**
+ * A take's identity as its own Start's create exchange bound it (rwtRecoveryCapture `TakeBinding`, structurally): observed with
+ * its id, unavailable, or a creation that contradicted itself. The id stays in memory; it never reaches a receipt.
+ */
+export type LeftTakeBinding =
+    | { state: 'observed'; sessionId: string }
+    | { state: 'unavailable'; reason: string }
+    | { state: 'contradiction'; reason: string };
+export type ClosedTabRecoveryFacts = {
+    /**
+     * The take the person's first Start created, bound from its own create exchange (SessionCreateBinding phase A) before the
+     * tab closed and kept in memory. Every later read is matched against its id; a receipt carries only match flags.
+     */
+    leftTake: LeftTakeBinding | null;
+    /** The reopened page's own open answers (true or false: ON; null: OFF). Unread or contradictory: null. */
+    enforcement: RecoveryEnforcement | null;
+    /** Whether the left take's own row (its bound id) held a checkpoint on the server before its tab closed. */
+    checkpointBeforeLeave: boolean | null;
+    /** The account's new rows since the pre-first-Start baseline, read on return, before any next take. */
+    atReturn: readonly RecoveryRowFacts[] | null;
+    chargeAtReturn: RecoveryCharge | null;
+    /** The reopened page's closed-tab notice on return; `exactCopy` is null when it was not shown or could not be read. */
+    notice: { shown: boolean; exactCopy: boolean | null } | null;
+    /** The account's new rows and charge just before and just after the replay, and whether the replay's page reported a recovery. */
+    replay: {
+        rowsBefore: readonly RecoveryRowFacts[]; rowsAfter: readonly RecoveryRowFacts[];
+        chargeBefore: RecoveryCharge; chargeAfter: RecoveryCharge; noticeShown: boolean;
+    } | null;
+    /** The left take as it stands at the end (after the next take and the replay); 'gone' when the read found no row for it. */
+    final: RecoveryRowFacts | 'gone' | null;
+    /** The ids the product's completed-only reads return at the end. */
+    completedOnlyIds: readonly string[] | null;
+    /**
+     * History at the end: the left take's Interrupted items (by its bound id), every other take shown as Interrupted, its
+     * saved-session items, and controls inside its item.
+     */
+    history: { interruptedItems: number; otherInterruptedItems: number; savedItems: number; itemControls: number } | null;
+    /** Coaching requests any page of the journey sent for the left take. */
+    coachingRequests: number | null;
+    /** Storage writes any page of the journey sent: audio never leaves the page. */
+    storageWrites: number | null;
+};
+export const emptyClosedTabRecoveryFacts = (): ClosedTabRecoveryFacts => ({
+    leftTake: null, enforcement: null, checkpointBeforeLeave: null, atReturn: null, chargeAtReturn: null, notice: null, replay: null,
+    final: null, completedOnlyIds: null, history: null, coachingRequests: null, storageWrites: null,
+});
+
+/** The left take's id as its own Start's creation bound it; null when it was not bound. Kept in memory, never in a receipt. */
+export function leftTakeIdOf(f: Pick<ClosedTabRecoveryFacts, 'leftTake'>): string | null {
+    return f.leftTake?.state === 'observed' && f.leftTake.sessionId !== '' ? f.leftTake.sessionId : null;
+}
+
+const finiteOrNull = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+/** One sessions row (RECOVERY_ROW_COLUMNS) reduced to content-free facts. No text and no number object is kept. */
+export function recoveryRowOf(raw: Record<string, unknown>): RecoveryRowFacts {
+    const metrics = raw.interrupted_metrics;
+    const numbers = metrics !== null && typeof metrics === 'object' && !Array.isArray(metrics) ? metrics as Record<string, unknown> : null;
+    return {
+        id: String(raw.id),
+        status: typeof raw.status === 'string' ? raw.status : null,
+        statusReason: typeof raw.status_reason === 'string' ? raw.status_reason : null,
+        billedSeconds: finiteOrNull(raw.duration),
+        recoveredSeconds: numbers ? finiteOrNull(numbers.duration_seconds) : null,
+        interruptedKeys: numbers ? Object.keys(numbers).sort() : null,
+        hasTranscript: typeof raw.transcript === 'string' ? raw.transcript.length > 0 : raw.transcript !== null && raw.transcript !== undefined,
+        hasCheckpoint: raw.take_checkpoint !== null && raw.take_checkpoint !== undefined,
+    };
+}
+
+/** The account's rows created since the baseline, in order. */
+export function recoveryRowsSince(baseline: readonly RowFacts[], rows: readonly RecoveryRowFacts[]): RecoveryRowFacts[] {
+    const before = new Set(baseline.map((r) => r.id));
+    return rows.filter((r) => !before.has(r.id));
+}
+
+/**
+ * The enforcement the reopened page met, from its own open answers as rwtOneInstance's `enforcementOf` reads them:
+ * STRICT_ENFORCED (admitted) or REFUSED (occupied) only happen ON; OFF answers null. UNVERIFIED answers are ignored. None,
+ * or both kinds, is null: never guessed.
+ */
+export function recoveryEnforcementOf(modes: readonly string[]): RecoveryEnforcement | null {
+    const on = modes.some((m) => m === 'STRICT_ENFORCED' || m === 'REFUSED');
+    const off = modes.some((m) => m === 'OFF');
+    return on && !off ? 'ON' : off && !on ? 'OFF' : null;
+}
+
+/** closedTabSavedNotice.ts, one take, with `mmss` (displayFormat.ts). A unit test keeps it equal to the product's. */
+export function closedTabNoticeCopy(recoveredSeconds: number): string {
+    const s = Math.max(0, Math.round(recoveredSeconds));
+    const mmss = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+    return `Your last take ended before it was saved, so we recovered it only through its last checkpoint (${mmss}), with no transcript. It’s in History as interrupted and doesn’t count toward Progress, comparisons or coaching.`;
+}
+/** Whether the shown notice is the product's whole wording for exactly this recovered length. */
+export function closedTabNoticeExact(text: string, recoveredSeconds: number): boolean {
+    return text.trim() === closedTabNoticeCopy(recoveredSeconds);
+}
+
+/** A write to Storage (an upload): audio would leave the page this way. Reads are not counted. */
+export function isStorageWrite(method: string, url: string): boolean {
+    let path: string;
+    try { path = new URL(url).pathname; } catch { return false; }
+    return /\/storage\/v1\/object\//.test(path) && !['GET', 'HEAD', 'OPTIONS'].includes(method.toUpperCase());
+}
+
+const sameRow = (a: RecoveryRowFacts, b: RecoveryRowFacts): boolean =>
+    a.status === b.status && a.statusReason === b.statusReason && a.billedSeconds === b.billedSeconds
+    && a.recoveredSeconds === b.recoveredSeconds && a.hasTranscript === b.hasTranscript && a.hasCheckpoint === b.hasCheckpoint;
+const sameCharge = (a: RecoveryCharge, b: RecoveryCharge): boolean =>
+    a.takeBeats === b.takeBeats && a.takeSeconds === b.takeSeconds && a.usageSeconds === b.usageSeconds && a.dailyUsageSeconds === b.dailyUsageSeconds;
+
+export function closedTabRecoveryVerdict(f: ClosedTabRecoveryFacts): Verdict & { evidence: Record<string, string | number | boolean | null> } {
+    const failed: string[] = [];
+    const unread: string[] = [];
+    // Sam (Dec 8 07:04Z): the take is the one the person's Start created and checkpointed before the close, by its id, never
+    // whichever row happens to be there later. Every read below is matched against that id.
+    const leftId = leftTakeIdOf(f);
+    const leftAgain = (rows: readonly RecoveryRowFacts[]) => (leftId === null ? [] : rows.filter((r) => r.id === leftId));
+    const mineAtReturn = f.atReturn !== null && leftId !== null ? leftAgain(f.atReturn) : null;
+    const othersAtReturn = f.atReturn !== null && leftId !== null ? f.atReturn.filter((r) => r.id !== leftId) : null;
+    const left = mineAtReturn !== null && mineAtReturn.length === 1 ? mineAtReturn[0] : null;
+    const final = f.final === 'gone' || f.final === null || f.final.id !== leftId ? null : f.final;
+    // Every look at the left take, by its id: on return, around the replay, and at the end.
+    const seen = [...(mineAtReturn ?? []), ...(f.replay ? [...leftAgain(f.replay.rowsBefore), ...leftAgain(f.replay.rowsAfter)] : []), ...(final ? [final] : [])];
+
+    if (f.leftTake === null) unread.push('which take was left (its Start\'s creation was not read before the tab closed)');
+    else if (f.leftTake.state === 'contradiction') failed.push(`the left take's creation contradicted itself (${f.leftTake.reason})`);
+    else if (leftId === null) unread.push(`which take was left (its Start's creation was not bound: ${f.leftTake.state === 'unavailable' ? f.leftTake.reason : 'no id'})`);
+    if (f.checkpointBeforeLeave === false) failed.push('the take recorded but held no checkpoint when its tab closed, so nothing could be recovered');
+    else if (f.checkpointBeforeLeave === null) unread.push('whether the take held a checkpoint when it was left');
+    if (f.atReturn === null) unread.push('the account\'s rows on return');
+    else if (mineAtReturn !== null && othersAtReturn !== null) {
+        if (mineAtReturn.length === 0) failed.push('the take left by closing the tab has no row on return: it was lost');
+        if (othersAtReturn.length > 0) failed.push('a take other than the one left has a row on return');
+    }
+    // The product's completed-only reads also count a null status, so null is Completed too.
+    if (seen.some((r) => r.status === 'completed' || r.status === null)) failed.push('the left take was saved as Completed');
+    if (seen.some((r) => r.hasTranscript)) failed.push('the left take kept a transcript');
+    if (seen.some((r) => r.interruptedKeys !== null && r.interruptedKeys.some((k) => !INTERRUPTED_METRIC_KEYS.includes(k)))) {
+        failed.push('the left take\'s interrupted numbers hold more than a checkpoint\'s numbers');
+    }
+    if (seen.some((r) => r.recoveredSeconds !== null && (r.billedSeconds === null || r.recoveredSeconds > r.billedSeconds))) {
+        failed.push('the recovered length is more than the take was billed for');
+    }
+    if (left) {
+        // ON: the reopened page recovers it at once (its own notice says so). OFF: the next Start, or its server expiry, does.
+        if (f.enforcement === 'ON' && left.recoveredSeconds === null) failed.push('with enforcement ON the reopened page did not recover the take');
+        if (f.final === null) unread.push('the left take at the end');
+        else if (f.final === 'gone') failed.push('the left take\'s row is gone at the end: it was lost');
+        else if (f.final.id !== left.id) failed.push('the take read at the end is not the take that was left');
+        else {
+            if (f.final.recoveredSeconds === null) {
+                if (f.enforcement === 'ON') failed.push('the left take was not recovered: it holds no interrupted numbers');
+                else unread.push('a recovered take (with enforcement OFF it is recovered by the next Start or after its server expiry, and was not yet)');
+            }
+            if (f.final.status !== null && f.final.status !== 'completed' && !INTERRUPTED_TAKE_STATUSES.includes(f.final.status)) {
+                failed.push('the left take ended in a state History does not list');
+            }
+            if (f.final.billedSeconds !== left.billedSeconds) failed.push('the left take was charged again after it was left');
+        }
+        if (f.chargeAtReturn === null) unread.push('the left take\'s charge on return');
+        if (f.completedOnlyIds === null) unread.push('the completed-only reads');
+        else if (f.completedOnlyIds.includes(left.id)) failed.push('the left take is in Progress, comparisons and export');
+    }
+    // A replay judges only a take already recovered before it; otherwise it would be the first recovery, not a second one.
+    const recoveredBeforeReplay = f.replay !== null && leftAgain(f.replay.rowsBefore).some((r) => r.recoveredSeconds !== null);
+    if (f.replay === null) unread.push('the replay');
+    else if (leftId !== null && (leftAgain(f.replay.rowsBefore).length !== 1 || leftAgain(f.replay.rowsAfter).length !== 1)) {
+        failed.push('the left take has no row of its own around the replay');
+    } else if (!recoveredBeforeReplay) unread.push('a replay after the recovery (the take was not recovered before it)');
+    else {
+        const ids = (rows: readonly RecoveryRowFacts[]) => rows.map((r) => r.id).join(',');
+        if (ids(f.replay.rowsBefore) !== ids(f.replay.rowsAfter)) failed.push('opening SpeakSharp again added or removed a row');
+        else if (f.replay.rowsBefore.some((r, i) => !sameRow(r, f.replay!.rowsAfter[i]))) failed.push('opening SpeakSharp again changed a take');
+        if (!sameCharge(f.replay.chargeBefore, f.replay.chargeAfter)) failed.push('opening SpeakSharp again charged the account');
+        if (f.replay.noticeShown) failed.push('opening SpeakSharp again reported the recovery a second time');
+        if (f.chargeAtReturn && (f.replay.chargeAfter.takeBeats !== f.chargeAtReturn.takeBeats || f.replay.chargeAfter.takeSeconds !== f.chargeAtReturn.takeSeconds)) {
+            failed.push('the left take was charged again after it was left');
+        }
+    }
+    if (f.history === null) unread.push('History');
+    else {
+        if (f.history.interruptedItems === 0) failed.push('the left take is not in History as Interrupted');
+        if (f.history.otherInterruptedItems > 0) failed.push('History shows a take other than the one left as Interrupted');
+        if (f.history.interruptedItems > 1) failed.push('the left take is in History as Interrupted more than once');
+        if (f.history.savedItems > 0) failed.push('the left take is in History as a saved session');
+        if (f.history.itemControls > 0) failed.push('the left take\'s History item offers Open, Compare or PDF');
+    }
+    if (f.coachingRequests === null) unread.push('the coaching requests');
+    else if (f.coachingRequests > 0) failed.push('coaching was requested for the left take');
+    if (f.storageWrites === null) unread.push('the storage writes');
+    else if (f.storageWrites > 0) failed.push('audio left the page');
+    if (f.notice === null) unread.push('the reopened page\'s notice');
+    else if (f.notice.shown && f.notice.exactCopy === false) failed.push('the reopened page\'s notice does not say what was recovered');
+    else if (f.notice.shown && f.notice.exactCopy === null) unread.push('the notice\'s wording');
+    if (f.enforcement === null) unread.push('the enforcement the reopened page met');
+    else if (f.enforcement === 'ON' && f.notice && !f.notice.shown) failed.push('with enforcement ON the reopened page did not say the take was recovered');
+
+    const end = final ?? left;
+    // Match flags only: whether each read found the take that was left, never its id.
+    const sameTakeOnReplay = f.replay === null || leftId === null ? null
+        : leftAgain(f.replay.rowsBefore).length === 1 && leftAgain(f.replay.rowsAfter).length === 1;
+    const evidence = {
+        enforcement: f.enforcement, leftTakeBound: f.leftTake?.state ?? null, checkpointBeforeLeave: f.checkpointBeforeLeave,
+        newRowsAtReturn: f.atReturn?.length ?? null,
+        sameTakeAtReturn: mineAtReturn === null ? null : mineAtReturn.length === 1,
+        otherTakesAtReturn: othersAtReturn?.length ?? null,
+        sameTakeOnReplay,
+        sameTakeAtEnd: f.final === null || leftId === null ? null : f.final !== 'gone' && f.final.id === leftId,
+        sameTakeInHistory: f.history === null || leftId === null ? null : f.history.interruptedItems === 1 && f.history.otherInterruptedItems === 0,
+        statusAtEnd: end?.status ?? null,
+        recoveredSeconds: end?.recoveredSeconds ?? null, billedSeconds: end?.billedSeconds ?? null,
+        noticeShown: f.notice?.shown ?? null, noticeExact: f.notice?.exactCopy ?? null,
+        replayNewRows: f.replay?.rowsAfter.length ?? null, replayNoticeShown: f.replay?.noticeShown ?? null,
+        historyInterrupted: f.history?.interruptedItems ?? null, historyOtherInterrupted: f.history?.otherInterruptedItems ?? null, historySaved: f.history?.savedItems ?? null,
+        historyItemControls: f.history?.itemControls ?? null, coachingRequests: f.coachingRequests, storageWrites: f.storageWrites,
+        launchEvidence: false,
+    };
+    if (failed.length > 0) return { status: 'FAIL', detail: [...new Set(failed)].join('; '), evidence };
+    if (unread.length > 0) return { status: 'HOLD', detail: `not read, so not judged: ${unread.join(', ')}`, evidence };
+    if (f.enforcement === 'OFF') {
+        return { status: 'HOLD', detail: 'diagnostic only: with one-instance enforcement OFF the take was recovered once, as interrupted, and History shows it; the notice is not required OFF, and launch needs the run with enforcement ON', evidence };
+    }
+    return {
+        status: 'PASS',
+        detail: 'with enforcement ON the take left by closing the tab (the one its Start created, matched by id at every read) was recovered once, as interrupted, through its last checkpoint: once in History, the notice shown, no transcript or audio, never more than billed, nothing added or charged by a replay, and out of Progress, comparisons, coaching and export',
+        evidence: { ...evidence, launchEvidence: true },
+    };
+}
+
+/**
+ * J5.c (PO, Dec 8 05:57Z): the late Retry Save and the never-return take are SEPARATE checks, each judged only from its own
+ * receipt of the isolated browser proof (BROWSER-CASES C1 and C3, enforcement OFF and ON). The close-tab journey exercises
+ * neither, so it records each with no receipt: HOLD, never PASS.
+ */
+export const LATE_RETRY_SAVE_ROW = 'late Retry Save after the keep saves its take once';
+export const NEVER_RETURN_ROW = 'never-return take keeps nothing past its keep';
+/** C1 (J4.a request lost): Stop's save lost, the page kept open, a Retry Save only after the keep and the expiry job. */
+export type LateRetrySaveFacts = {
+    enforcement: RecoveryEnforcement;
+    /** 1 s before the keep, the job left the checkpoint (no early purge). */
+    checkpointKeptBeforeKeep: boolean;
+    /** Past the keep, the job deleted the checkpoint and changed nothing else on the row. */
+    checkpointGoneAfterKeep: boolean;
+    rowOtherwiseUnchanged: boolean;
+    /** After the late Retry Save: completed rows for the take, and whether its exact transcript was kept. */
+    completedRows: number;
+    transcriptKept: boolean;
+    /** After the save: interrupted numbers left on the take, its Interrupted items in History, and any closed-tab notice. */
+    recovered: boolean;
+    historyInterruptedItems: number;
+    closedTabNoticeShown: boolean;
+    chargeUnchanged: boolean;
+    /** Rows for the take after a replayed save. */
+    rowsAfterReplay: number;
+};
+/** C3: the tab closes mid-recording and nobody comes back; then the owner signs in later. */
+export type NeverReturnFacts = {
+    enforcement: RecoveryEnforcement;
+    checkpointKeptBeforeKeep: boolean;
+    checkpointGoneAfterKeep: boolean;
+    /** The job changed only the two checkpoint columns. */
+    onlyCheckpointChanged: boolean;
+    recovered: boolean;
+    transcript: boolean;
+    completedRows: number;
+    chargeUnchanged: boolean;
+    /** Signing in afterwards: a closed-tab notice, or an Interrupted take in History. */
+    laterNoticeShown: boolean;
+    laterHistoryInterruptedItems: number;
+    /** The same with saving off: checkpoints ever written. */
+    savingOffCheckpoints: number;
+};
+const separateCheck = (failed: string[], pass: string, mode: RecoveryEnforcement): Verdict & { evidence: Record<string, string | boolean> } =>
+    failed.length > 0
+        ? { status: 'FAIL', detail: failed.join('; '), evidence: { enforcement: mode, receipt: true } }
+        : { status: 'PASS', detail: pass, evidence: { enforcement: mode, receipt: true } };
+export function lateRetrySaveVerdict(f: LateRetrySaveFacts | null): Verdict & { evidence: Record<string, string | boolean> } {
+    if (f === null) {
+        return { status: 'HOLD', detail: 'no receipt: the late Retry Save is a separate check, proved only by its own isolated browser run (BROWSER-CASES C1)', evidence: { receipt: false } };
+    }
+    const failed: string[] = [];
+    if (!f.checkpointKeptBeforeKeep) failed.push('the checkpoint was deleted before its keep');
+    if (!f.checkpointGoneAfterKeep) failed.push('the checkpoint outlived its keep');
+    if (!f.rowOtherwiseUnchanged) failed.push('the expiry job changed more than the checkpoint');
+    if (f.completedRows !== 1) failed.push(`the late Retry Save left ${f.completedRows} completed rows, not 1`);
+    if (!f.transcriptKept) failed.push('the late Retry Save lost the exact transcript');
+    if (f.recovered || f.historyInterruptedItems > 0) failed.push('the saved take is still shown as interrupted');
+    if (f.closedTabNoticeShown) failed.push('the closed-tab notice showed for a take its own page saved');
+    if (!f.chargeUnchanged) failed.push('the late Retry Save charged again');
+    if (f.rowsAfterReplay !== 1) failed.push('a replayed save added a row');
+    return separateCheck(failed, 'the take whose save was lost kept its checkpoint until its keep, lost only the checkpoint after it, and the late Retry Save then saved it once with its exact transcript and no charge', f.enforcement);
+}
+export function neverReturnVerdict(f: NeverReturnFacts | null): Verdict & { evidence: Record<string, string | boolean> } {
+    if (f === null) {
+        return { status: 'HOLD', detail: 'no receipt: the never-return take is a separate check, proved only by its own isolated browser run (BROWSER-CASES C3)', evidence: { receipt: false } };
+    }
+    const failed: string[] = [];
+    if (!f.checkpointKeptBeforeKeep) failed.push('the checkpoint was deleted before its keep');
+    if (!f.checkpointGoneAfterKeep) failed.push('the checkpoint outlived its keep');
+    if (!f.onlyCheckpointChanged) failed.push('the expiry job changed more than the checkpoint');
+    if (f.recovered || f.laterNoticeShown || f.laterHistoryInterruptedItems > 0) failed.push('a take nobody came back to was recovered after its keep');
+    if (f.transcript) failed.push('the take kept a transcript');
+    if (f.completedRows !== 0) failed.push('the take was saved as Completed');
+    if (!f.chargeUnchanged) failed.push('the take was charged again');
+    if (f.savingOffCheckpoints !== 0) failed.push('a checkpoint was written with saving off');
+    return separateCheck(failed, 'the take nobody came back to kept its checkpoint until its keep, then lost only the checkpoint, was never recovered, saved or charged, and saving off wrote none', f.enforcement);
 }
 
 /**

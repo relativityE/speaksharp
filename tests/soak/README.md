@@ -1,6 +1,6 @@
 # Backend stress and browser endurance source guide
 
-Owner:Engineering/Quality. Authority:[OPERATIONS_AND_SECURITY](../../product_release/OPERATIONS_AND_SECURITY.md), [QUALITY](../../product_release/QUALITY.md). Active workflow:[stress-endurance.yml](../../.github/workflows/stress-endurance.yml).
+Owner:Engineering/Quality. Authority:[OPERATIONS_AND_SECURITY](../../product_release/OPERATIONS_AND_SECURITY.md), [QUALITY](../../product_release/QUALITY.md). Historical workflow:[stress-endurance.yml](../../product_release/archive/workflows/stress-endurance.yml) (no hosted dispatch).
 
 Backend API stress uses backend-api-stress-test.ts and its metrics collector; browser endurance uses the selected Playwright soak config/spec. Public anon transport plus the signed-in user's token exercises that user's authorization, not every RLS/rate-limit property. Privileged provisioning is a separate action.
 

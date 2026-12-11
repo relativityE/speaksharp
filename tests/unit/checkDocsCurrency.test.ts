@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { emergencyWaiver, measureCurrency, recordedBaseline, report, stalenessVerdict } from '../../scripts/check-docs-currency.mjs';
+import { BaselineNotAncestorError, emergencyWaiver, measureCurrency, recordedBaseline, report, reportLines, stalenessVerdict } from '../../scripts/check-docs-currency.mjs';
 
 /**
  * The real-history half of the #1258 currency guard, against a deterministic throwaway repository: the unit suite
@@ -83,7 +83,7 @@ describe('release-docs currency CLI on real history', () => {
     r.record(tip);
     for (const n of [1, 2, 3]) r.commit(`refresh ${n}`);
     expect(measure(r.dir, 'refs/pull/7/merge')).toMatchObject({ behind: 0, distance: 1, verdict: 'warn', remaining: 3 });
-    expect(report(measure(r.dir, 'refs/pull/7/merge'), 'pr').line).toMatch(/^::warning title=Stale release docs::.*1 commit once this change lands.*warning 1 of 4; 3 left/);
+    expect(report(measure(r.dir, 'refs/pull/7/merge'), 'pr').line).toMatch(/^::warning title=Stale release docs::.*1 commit once this change lands.*Advisory only/);
   });
 
   it('fails closed: a baseline that is not a commit, not an ancestor, or unmeasurable without origin/main', () => {
@@ -112,7 +112,7 @@ describe('release-docs currency CLI on real history', () => {
     expect(() => measure(r.dir)).toThrow(/cannot resolve origin\/main/);
   });
 
-  it('pr mode never fails on staleness: 5, 6 and 20 behind warn that the NEXT release will block (exit 0)', () => {
+  it('pr mode reports age without blocking CI or deployment at 5, 6 or 20 commits behind', () => {
     for (const behind of [5, 6, 20]) {
       const r = repo();
       const baseline = r.commit('baseline');
@@ -124,7 +124,7 @@ describe('release-docs currency CLI on real history', () => {
       const pr = report(result, 'pr');
       expect(pr.exitCode).toBe(0);
       expect(pr.line).toMatch(/^::warning title=Stale release docs::/);
-      expect(pr.line).toMatch(/will block the next frontend or Edge release/);
+      expect(pr.line).toMatch(/CI and deployment do not depend on Markdown age/);
       // Negative control: the same measurement in release mode is a hard stop.
       const release = report(result, 'release');
       expect(release.exitCode).toBe(1);
@@ -138,7 +138,7 @@ describe('release-docs currency CLI on real history', () => {
     r.record(baseline);
     r.commit('one'); r.publishMain();
     expect(report(measure(r.dir), 'pr')).toMatchObject({ exitCode: 0 });
-    expect(report(measure(r.dir), 'pr').line).toMatch(/warning 1 of 4; 3 left/);
+    expect(report(measure(r.dir), 'pr').line).toMatch(/Advisory only/);
   });
 
   it('refuses an unknown or missing mode instead of guessing one', () => {
@@ -186,7 +186,7 @@ describe('release-docs currency CLI on real history', () => {
     for (const n of [1, 2, 3, 4, 5, 6]) stale.commit(`main ${n}`);
     stale.publishMain();
     expect(run(stale.dir, ['--mode=pr'])).toMatchObject({ code: 0 });
-    expect(run(stale.dir, ['--mode=pr']).out).toMatch(/will block the next frontend or Edge release/);
+    expect(run(stale.dir, ['--mode=pr']).out).toMatch(/CI and deployment do not depend on Markdown age/);
     expect(run(stale.dir, ['--mode=release'], { GITHUB_REF: 'refs/heads/main', EXPECTED_HEAD_SHA: stale.git('rev-parse', 'HEAD') }))
       .toMatchObject({ code: 1 });
     expect(run(stale.dir, [])).toMatchObject({ code: 1 });
@@ -278,6 +278,133 @@ describe('release-docs currency CLI on real history', () => {
         DOCS_AGE_WAIVER: `WAIVE DOCS AGE FOR edge-functions AT ${brokenHead}: incident #2070 auth outage` });
       expect(brokenRun.code).toBe(1);
       expect(brokenRun.out).toMatch(/is not a commit/);
+    });
+  });
+
+  // Sam (2026-12-07), design start #1920: an owner-approved, verified identical-tree squash may carry the baseline it
+  // displaced. The authority's claim is re-proved on local Git; an unrelated or forged baseline, a changed tree, a wrong
+  // parent or an unapproved rewrite (no claim) still fails, and every original commit the baseline missed still counts.
+  describe('baseline carried across one approved identical-tree squash', () => {
+    /** tag T <- c1 <- c2 <- c3 (displaced main); squash S = tree(c3) with sole parent T; main = S + `onTop` commits. */
+    function squashed(onTop: number) {
+      const r = repo();
+      const parent = r.commit('tagged release');
+      r.git('tag', 'v1.0.0', parent);
+      const c1 = r.commit('one');
+      const c2 = r.commit('two');
+      const before = r.commit('three');
+      const tree = r.git('rev-parse', `${before}^{tree}`);
+      const after = r.git('commit-tree', tree, '-p', parent, '-m', 'owner-approved squash');
+      r.git('update-ref', 'refs/heads/main', after);
+      r.git('checkout', '-q', '-f', 'main');
+      for (let n = 1; n <= onTop; n++) r.commit(`after squash ${n}`);
+      r.publishMain();
+      const claim = { before, after, parent, tree, source: 'test authority' };
+      return { r, parent, c1, c2, before, after, tree, claim };
+    }
+
+    it('without an approved squash the displaced baseline still fails exactly as before', () => {
+      const { r, c2 } = squashed(2);
+      r.record(c2);
+      expect(() => measure(r.dir)).toThrow(BaselineNotAncestorError);
+      expect(() => measure(r.dir)).toThrow(/recorded baseline .* is not an ancestor of this checkout/);
+    });
+
+    it('carries the baseline and still counts every original commit it missed: squashed ones plus those on top', () => {
+      const { r, c2, before, after, claim } = squashed(2);
+      r.record(c2);
+      // c3 was squashed after the baseline (1) + 2 commits on top of the squash = 3, never 0 because history was rewritten.
+      const result = measureCurrency({ cwd: r.dir, ref: 'refs/heads/main', squash: claim });
+      expect(result).toMatchObject({ behind: 3, distance: 3, verdict: 'warn', carried: { before, after, squashedAfterBaseline: 1 } });
+      // A pull request still adds its own prospective squash.
+      expect(measureCurrency({ cwd: r.dir, ref: 'refs/pull/7/merge', squash: claim })).toMatchObject({ distance: 4, verdict: 'warn' });
+      const { exitCode, lines } = reportLines(result, 'pr');
+      expect(exitCode).toBe(0);
+      expect(lines[1]).toMatch(/^::notice title=Release docs baseline carried across an approved squash::/);
+      expect(lines[1]).toContain(`${before.slice(0, 8)} -> ${after.slice(0, 8)}`);
+      // Release mode counts what the authorized SHA ships, across the squash too, and still blocks the 5th.
+      const head = r.git('rev-parse', 'HEAD');
+      expect(measureCurrency({ cwd: r.dir, ref: 'refs/heads/main', mode: 'release', expectedSha: head, squash: claim }))
+        .toMatchObject({ behind: 3, verdict: 'warn' });
+      r.commit('four'); r.commit('five'); r.publishMain();
+      const stale = measureCurrency({ cwd: r.dir, ref: 'refs/heads/main', mode: 'release', expectedSha: r.git('rev-parse', 'HEAD'), squash: claim });
+      expect(stale).toMatchObject({ behind: 5, verdict: 'block' });
+      expect(report(stale, 'release').exitCode).toBe(1);
+    });
+
+    it('a baseline at the displaced main tip is current across the squash itself', () => {
+      const { r, before, claim } = squashed(0);
+      r.record(before);
+      expect(measureCurrency({ cwd: r.dir, ref: 'refs/heads/main', squash: claim })).toMatchObject({ behind: 0, verdict: 'current' });
+    });
+
+    it('a changed tree is not carried, even with an approved claim', () => {
+      const { r, c2, parent, claim } = squashed(0);
+      r.record(c2);
+      writeFileSync(path.join(r.dir, 'changed.txt'), 'not the approved tree\n');
+      r.git('add', 'changed.txt');
+      const changedTree = r.git('write-tree');
+      const changed = r.git('commit-tree', changedTree, '-p', parent, '-m', 'rewrite that changed the tree');
+      r.git('update-ref', 'refs/heads/main', changed); r.git('checkout', '-q', '-f', 'main'); r.publishMain();
+      r.record(c2);
+      expect(() => measureCurrency({ cwd: r.dir, ref: 'refs/heads/main', squash: { ...claim, after: changed } }))
+        .toThrow(/changed the tree/);
+      // Nor can a forged claim smuggle the new tree in as the approved one.
+      expect(() => measureCurrency({ cwd: r.dir, ref: 'refs/heads/main', squash: { ...claim, after: changed, tree: changedTree } }))
+        .toThrow(/changed the tree/);
+    });
+
+    it('a forged claim is refused: wrong parent, a squash not on main, an incomplete identity, a missing displaced main', () => {
+      const { r, c1, c2, claim } = squashed(1);
+      r.record(c2);
+      const at = (squash: Record<string, unknown>) => () => measureCurrency({ cwd: r.dir, ref: 'refs/heads/main', squash: squash as typeof claim });
+      expect(at({ ...claim, parent: c1 })).toThrow(/does not have the single approved parent/);
+      expect(at({ ...claim, tree: undefined })).toThrow(/incomplete identity/);
+      expect(at({ ...claim, source: '' })).toThrow(/incomplete identity/);
+      expect(at({ ...claim, before: 'e'.repeat(40) })).toThrow(/not available locally/);
+      // A squash commit that exists but that main never took.
+      const stray = r.git('commit-tree', claim.tree, '-p', claim.parent, '-m', 'unpublished squash');
+      expect(at({ ...claim, after: stray })).toThrow(/is not an ancestor of this checkout|is not an ancestor of origin\/main/);
+    });
+
+    it('an unrelated baseline outside the squashed range still fails', () => {
+      const { r, claim } = squashed(1);
+      r.git('checkout', '-q', '-b', 'side', claim.parent);
+      const side = r.commit('unrelated side commit');
+      r.git('checkout', '-q', 'main');
+      r.record(side);
+      expect(() => measureCurrency({ cwd: r.dir, ref: 'refs/heads/main', squash: claim })).toThrow(/is not inside the approved squash/);
+    });
+
+    it('CLI: when the squash authority refuses, the original ancestry error is kept and the run fails', () => {
+      const { r, c2, before, after } = squashed(0);
+      r.record(c2);
+      const eventPath = path.join(r.dir, 'event.json');
+      writeFileSync(eventPath, JSON.stringify({ forced: true, ref: 'refs/heads/main', before, after, created: false, deleted: false,
+        repository: { full_name: 'relativityE/speaksharp' } }));
+      const cli = path.resolve(__dirname, '../../scripts/check-docs-currency.mjs');
+      let out = '';
+      let code = 0;
+      try {
+        out = execFileSync(process.execPath, [cli, '--mode=pr'], { cwd: r.dir, encoding: 'utf8', env: { PATH: process.env.PATH ?? '',
+          GITHUB_EVENT_NAME: 'push', GITHUB_REF: 'refs/heads/main', GITHUB_REPOSITORY: 'relativityE/speaksharp',
+          GITHUB_EVENT_PATH: eventPath, GITHUB_SHA: after, TEST_EFFICACY_EVENT_BASE: 'f'.repeat(40) } });
+      } catch (error) {
+        const e = error as { status: number; stdout: string };
+        code = e.status; out = e.stdout;
+      }
+      // A forced push that the trusted #1920 verifier cannot bind is a HOLD, never a carried baseline.
+      expect(code).toBe(1);
+      expect(out).toMatch(/Release docs currency unmeasured::recorded baseline .* is not an ancestor of this checkout, and no approved squash carries it: Unbound forced-main push/);
+    });
+
+    it('a branch still on the displaced history is not carried: it must take the squashed main first', () => {
+      const { r, c2, before, claim } = squashed(1);
+      r.git('checkout', '-q', '-b', 'old-topic', before);
+      r.commit('topic on old history');
+      r.record(c2);
+      expect(() => measureCurrency({ cwd: r.dir, ref: 'refs/pull/7/merge', squash: claim }))
+        .toThrow(/approved squash .* is not an ancestor of this checkout/);
     });
   });
 

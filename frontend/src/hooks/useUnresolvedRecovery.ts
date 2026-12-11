@@ -5,6 +5,7 @@ import {
     getRecoverableDraftForUser,
     type SessionRecoveryDraft,
 } from '@/services/sessionRecoveryDraft';
+import { useClosedTabSettlement } from './useClosedTabSettlement';
 
 /**
  * #1033 Part-2b (A5/A6) — the SessionPage recovery wiring, extracted so its account-isolation and
@@ -38,6 +39,9 @@ export function useUnresolvedRecovery({
 }: UseUnresolvedRecoveryArgs) {
     const [recoveryDraft, setRecoveryDraft] = React.useState<SessionRecoveryDraft | null>(null);
     const setRecoveredStatus = useSessionStore((s) => s.setSTTStatus);
+    const { closedTabSaved, dismissClosedTabSaved, settledFor } = useClosedTabSettlement(authUserId, (_owner, ids) => {
+        setRecoveryDraft((shown) => (shown?.recoveryState === 'active_interrupted' && ids.includes(shown.sessionId) ? null : shown));
+    });
 
     // #1306: recovery is CONTENT-FREE — there is no transcript to rehydrate into the UI. A finalized draft's
     // metrics are re-armed for a save retry by the controller (rehydrateUnresolvedRecording); an interrupted
@@ -126,5 +130,10 @@ export function useUnresolvedRecovery({
         setRecoveryDraft(null);
     }, []);
 
-    return { recoveryDraft, acknowledgeRecoveryDraft, dismissRecoveryDraft };
+    // An interrupted draft's "not saved" waits until this owner's closed-tab settle has answered: its take may be the
+    // one the server is saving. A finalized draft is this device's own exact save and shows at once.
+    const shownDraft = recoveryDraft?.recoveryState === 'active_interrupted' && settledFor !== authUserId
+        ? null
+        : recoveryDraft;
+    return { recoveryDraft: shownDraft, acknowledgeRecoveryDraft, dismissRecoveryDraft, closedTabSaved, dismissClosedTabSaved };
 }
