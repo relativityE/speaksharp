@@ -2,10 +2,9 @@
 // release time by the PO's 2026-12-04 adoption of P8).
 //
 // Two explicit modes, and no default:
-//   --mode=pr       CI's `scope` job. Staleness only WARNS, however far behind: a stale baseline says the next
-//                   frontend or Edge release will block, but it never stops a pull request or a push to main.
-//   --mode=release  production-release.yml, before frontend or Edge publishing, on the exact authorized SHA
-//                   (EXPECTED_HEAD_SHA). 1-4 behind warn; the 5th blocks the release.
+//   --mode=pr       CI's `scope` job. Staleness is advisory, however far behind.
+//   --mode=release  Legacy local audit mode, on an exact SHA (EXPECTED_HEAD_SHA). Its historical threshold is
+//                   retained for inspecting old evidence; current deploy workflows verify exact CI instead.
 // Emergency (Sam, 2026-12-04): an Edge-only staleness override, default off (DOCS_AGE_WAIVER, from the release
 // workflow's optional `emergency_docs_waiver` input). It must read exactly
 //   WAIVE DOCS AGE FOR edge-functions AT <the authorized SHA>: <incident reference or reason>
@@ -194,7 +193,7 @@ export async function measureWithSquashAuthority(input, resolve) {
 }
 
 /**
- * @param {'pr' | 'release'} mode Staleness blocks only in release mode; pr mode warns ahead of the release.
+ * @param {'pr' | 'release'} mode Only the legacy release audit applies the historical age threshold.
  * @param {{ sha: string, reason: string } | null} [waiver] From emergencyWaiver(); release mode only.
  */
 export function report(result, mode, waiver = null) {
@@ -203,10 +202,9 @@ export function report(result, mode, waiver = null) {
   const where = result.prospective ? 'once this change lands on origin/main'
     : mode === 'release' ? 'behind this release SHA' : 'behind origin/main';
   const counted = `${result.distance} commit${result.distance === 1 ? '' : 's'} ${where}`;
-  if (result.verdict === 'block' && mode === 'pr') {
-    return { exitCode: 0, line: `::warning title=Stale release docs::RELEASE_STATUS/ROADMAP baseline is ${counted}, `
-      + `past ${STALE_WARNINGS_BEFORE_BLOCK} warnings. This does not block CI, but it will block the next frontend or Edge release. `
-      + 'Refresh the release docs before releasing.' };
+  if (result.verdict !== 'current' && mode === 'pr') {
+    return { exitCode: 0, line: `::warning title=Stale release docs::RELEASE_STATUS/ROADMAP baseline is ${counted}. `
+      + 'Advisory only; CI and deployment do not depend on Markdown age.' };
   }
   if (result.verdict === 'block' && waiver) {
     return { exitCode: 0, line: `::warning title=Stale release docs WAIVED::RELEASE_STATUS/ROADMAP baseline is ${counted}, `

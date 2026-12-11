@@ -83,7 +83,7 @@ describe('release-docs currency CLI on real history', () => {
     r.record(tip);
     for (const n of [1, 2, 3]) r.commit(`refresh ${n}`);
     expect(measure(r.dir, 'refs/pull/7/merge')).toMatchObject({ behind: 0, distance: 1, verdict: 'warn', remaining: 3 });
-    expect(report(measure(r.dir, 'refs/pull/7/merge'), 'pr').line).toMatch(/^::warning title=Stale release docs::.*1 commit once this change lands.*warning 1 of 4; 3 left/);
+    expect(report(measure(r.dir, 'refs/pull/7/merge'), 'pr').line).toMatch(/^::warning title=Stale release docs::.*1 commit once this change lands.*Advisory only/);
   });
 
   it('fails closed: a baseline that is not a commit, not an ancestor, or unmeasurable without origin/main', () => {
@@ -112,7 +112,7 @@ describe('release-docs currency CLI on real history', () => {
     expect(() => measure(r.dir)).toThrow(/cannot resolve origin\/main/);
   });
 
-  it('pr mode never fails on staleness: 5, 6 and 20 behind warn that the NEXT release will block (exit 0)', () => {
+  it('pr mode reports age without blocking CI or deployment at 5, 6 or 20 commits behind', () => {
     for (const behind of [5, 6, 20]) {
       const r = repo();
       const baseline = r.commit('baseline');
@@ -124,7 +124,7 @@ describe('release-docs currency CLI on real history', () => {
       const pr = report(result, 'pr');
       expect(pr.exitCode).toBe(0);
       expect(pr.line).toMatch(/^::warning title=Stale release docs::/);
-      expect(pr.line).toMatch(/will block the next frontend or Edge release/);
+      expect(pr.line).toMatch(/CI and deployment do not depend on Markdown age/);
       // Negative control: the same measurement in release mode is a hard stop.
       const release = report(result, 'release');
       expect(release.exitCode).toBe(1);
@@ -138,7 +138,7 @@ describe('release-docs currency CLI on real history', () => {
     r.record(baseline);
     r.commit('one'); r.publishMain();
     expect(report(measure(r.dir), 'pr')).toMatchObject({ exitCode: 0 });
-    expect(report(measure(r.dir), 'pr').line).toMatch(/warning 1 of 4; 3 left/);
+    expect(report(measure(r.dir), 'pr').line).toMatch(/Advisory only/);
   });
 
   it('refuses an unknown or missing mode instead of guessing one', () => {
@@ -186,7 +186,7 @@ describe('release-docs currency CLI on real history', () => {
     for (const n of [1, 2, 3, 4, 5, 6]) stale.commit(`main ${n}`);
     stale.publishMain();
     expect(run(stale.dir, ['--mode=pr'])).toMatchObject({ code: 0 });
-    expect(run(stale.dir, ['--mode=pr']).out).toMatch(/will block the next frontend or Edge release/);
+    expect(run(stale.dir, ['--mode=pr']).out).toMatch(/CI and deployment do not depend on Markdown age/);
     expect(run(stale.dir, ['--mode=release'], { GITHUB_REF: 'refs/heads/main', EXPECTED_HEAD_SHA: stale.git('rev-parse', 'HEAD') }))
       .toMatchObject({ code: 1 });
     expect(run(stale.dir, [])).toMatchObject({ code: 1 });
