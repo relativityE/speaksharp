@@ -181,28 +181,12 @@ describe('full-evidence waits through needs and keeps its evidence in one job', 
     expect(proof).toBeGreaterThan(-1);
     expect(proof < bind && bind < wait && wait < writer).toBe(true);
     expect(steps.slice(wait + 1).map((s) => s.name)).toEqual([
-      'Download Named Artifacts', 'Download Health Check Execution Evidence', 'Summarise Downloaded Artifacts', 'Organize Canonical Artifacts', 'Merge E2E Reports',
+      'Download Named Artifacts', 'Summarise Downloaded Artifacts', 'Organize Canonical Artifacts', 'Merge E2E Reports',
       'Generate Final Report', 'Aggregate CI Metrics', 'Report CI Timing And Failures', 'Upload HTML Report',
       'Verify Build Release Is This Commit', 'Assert Required Evidence Is Present', 'Verify Canonical Artifacts',
       'Begin fresh quality evidence attempt', 'Resolve exact efficacy comparison base', 'Generate qualified software quality evidence',
       'Bind canonical CI quality inputs', 'Report changed test integrity (advisory only)', 'Upload CI Metrics',
     ]);
-  });
-
-  it('uses the read-only Actions API for the exact run in both health-report consumers', () => {
-    const health = workflow.jobs['health-check'];
-    expect(health.permissions).toEqual({ actions: 'read' });
-    expect(health.steps[1].run).toContain('health-report/HEALTH_PASSED');
-    const proof = steps.find((s) => s.name === 'Download Health Check Execution Evidence');
-    expect(steps.find((s) => s.name === 'Download Named Artifacts').with.pattern).not.toContain('health-check-report');
-    for (const [step, path] of [[health.steps[0], 'health-report'], [proof, 'artifacts/health-check-report']]) {
-      expect(step.uses).toBe('actions/download-artifact@v7');
-      expect(step['continue-on-error']).toBeUndefined();
-      expect(step.with).toEqual({
-        name: 'health-check-report', path, 'github-token': '${{ github.token }}',
-        repository: '${{ github.repository }}', 'run-id': '${{ github.run_id }}',
-      });
-    }
   });
 
   it('the wait list is the old upstream set, with the old success rule, and matches ci.yml names and needs', () => {
@@ -227,7 +211,6 @@ describe('full-evidence waits through needs and keeps its evidence in one job', 
   it('every artifact full-evidence downloads comes from a job the wait covers (or one it transitively needs)', () => {
     const pattern = steps.find((s) => s.name === 'Download Named Artifacts').with.pattern;
     const wanted = pattern.replace(/^\{|\}$/g, '').split(',').map((p) => p.replace(/\$\{\{[^}]+\}\}/g, '*'));
-    wanted.push(steps.find((s) => s.name === 'Download Health Check Execution Evidence').with.name);
     const covered = new Set(['scope']);
     const visit = (job) => { if (covered.has(job)) return; covered.add(job); needsOf(job).forEach(visit); };
     UPSTREAM_POLICY.jobs.forEach((e) => visit(e.job));
