@@ -74,11 +74,14 @@ async function trialBrowserCli({env=process.env,cwd=process.cwd(),preflight=fals
             reason:cleanupVerified?'trial-browser-and-new-work-checks':'trial-run-owned-cleanup-unproven'};
     }catch{return out('trial-browser-runtime-unreadable');}
 }
+function trialExitCode(result,preflight=false) {
+    return result?.admitted===true&&result.stop===false&&(preflight||result.cleanupVerified===true)?0:78;
+}
 if(require.main===module){
     const preflight=process.argv[2]==='--preflight';
     trialBrowserCli({preflight}).then(r=>{
         process.stdout.write(JSON.stringify(r)+'\n');
-        process.exitCode=r.admitted&&!r.stop&&(preflight||r.browserObserved)?0:78;
+        process.exitCode=trialExitCode(r,preflight);
     });
 }
-module.exports={trialBrowserCli};
+module.exports={trialBrowserCli,trialExitCode};

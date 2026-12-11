@@ -65,4 +65,10 @@ function buildHostedNightlyReport({binding,receipts}={}){
     return {binding:pins,required:REQUIRED.length,executed,executionComplete:executed===REQUIRED.length,
         cleanupComplete:legs.filter(l=>l.required).every(l=>l.cleanupVerified===true),journeys,plannedExecution};
 }
-module.exports={buildHostedNightlyReport};
+function renderHostedNightlySummary(report){
+    const {plannedExecution:p,journeys}=report;
+    const header=`**${p.executed}/${p.required} checks executed** (${p.deployed.executed}/${p.deployed.required} deployed, ${p.testMode.executed}/${p.testMode.required} Stripe TEST). Cleanup: ${p.cleanupComplete?'verified':'not fully verified'}.`;
+    return [header,'','| Journey | Verdict | Executed in planned scope |','| --- | --- | --- |',
+        ...journeys.map(j=>`| ${j.journey} | ${j.plannedOutcome} | ${j.plannedExecuted}/${j.required} |`)].join('\n');
+}
+module.exports={buildHostedNightlyReport,renderHostedNightlySummary};

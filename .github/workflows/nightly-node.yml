@@ -530,7 +530,7 @@ jobs:
         run: |
           set -euo pipefail
           node tools/cloud-test/nightly/hosted-nightly-report-cli.cjs > nightly-journey-report.json
-          node -e 'const r=require("./nightly-journey-report.json"); for(const j of r.journeys) console.log(j.journey+": "+j.outcome+" ("+j.executed+"/"+j.required+" observed)")' >> "$GITHUB_STEP_SUMMARY"
+          node -e 'const {renderHostedNightlySummary}=require("./tools/cloud-test/nightly/hosted-nightly-report.cjs"); console.log(renderHostedNightlySummary(require("./nightly-journey-report.json")))' >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v6
         with:
           name: nightly-journey-report-${{ github.run_id }}-1

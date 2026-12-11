@@ -51,3 +51,19 @@ test('cross-scope, partially executed trial, duplicate and unclean TEST evidence
         deployed:{required:19,executed:0},testMode:{required:4,executed:1}});
     assert.equal(report.journeys.find(j=>j.journey==='J9').plannedOutcome,'HOLD');
 });
+test('visible Actions summary gives distinct deployed and TEST counts and all nine planned outcomes',()=>{
+    const {renderHostedNightlySummary}=require('../hosted-nightly-report.cjs');
+    const testOnly=new Set(['J1.f','J2','J7.d','J9.a']);
+    const r=buildHostedNightlyReport({binding,receipts:REQUIRED.map(id=>receipt(id,{
+        scope:testOnly.has(id)?'stripe-test-mode-sandbox':'deployed-product',
+        ...(id==='J5.b'?{outcome:'FAIL'}:{}),
+    }))});
+    const s=renderHostedNightlySummary(r);
+    assert.match(s,/23\/23 checks executed/);
+    assert.match(s,/19\/19 deployed/);
+    assert.match(s,/4\/4 Stripe TEST/);
+    assert.match(s,/\| J2 \| PASS \|/);
+    assert.match(s,/\| J5 \| FAIL \|/);
+    assert.match(s,/\| J9 \| PASS \|/);
+    assert.equal(s.split('\n').filter(l=>/^\| J[1-9] \|/.test(l)).length,9);
+});
