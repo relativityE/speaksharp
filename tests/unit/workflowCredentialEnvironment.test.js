@@ -154,9 +154,9 @@ describe('the real workflow tree keeps both database credentials inside main-onl
             envName(wf['deploy-supabase-migrations.yml'].jobs['deploy-edge-functions']),
             envName(wf['migrations-preflight.yml'].jobs.preflight),
             envName(wf['deploy-supabase-migrations.yml'].jobs['verify-edge-functions']),
-            envName(wf['read-authority-preflight.yml'].jobs.preflight),
-            envName(wf['db-grant-check.yml'].jobs['grant-check']),
-            envName(wf['no-unaffiliated-domain.yml'].jobs['hosted-config']),
+            envName(wf['diagnostics.yml'].jobs['read-authority-preflight']),
+            envName(wf['diagnostics.yml'].jobs['db-grant-check']),
+            envName(wf['ci.yml'].jobs['domain-hosted-config']),
         ]).toEqual(['production-db', 'production-db', 'trusted-main-credentials', 'trusted-main-credentials', 'trusted-main-credentials', 'trusted-main-credentials']);
     });
     it('finds every reference the guard is meant to cover (so a parser blind spot cannot pass the tree)', () => {
@@ -164,7 +164,9 @@ describe('the real workflow tree keeps both database credentials inside main-onl
         const jobs = Object.entries(wf).flatMap(([f, w]) => Object.entries(w.jobs ?? {}).filter(([, j]) => referenced(j).size).map(([id]) => `${f} › ${id}`));
         const grep = readdirSync(DIR).filter((f) => /\.ya?ml$/.test(f) && /secrets\s*(\.|\[)\s*['"]?SUPABASE_(ACCESS_TOKEN|DB_PASSWORD)/.test(readFileSync(`${DIR}/${f}`, 'utf8')));
         expect(new Set(jobs.map((j) => j.split(' › ')[0]))).toEqual(new Set(grep));
-        expect(jobs.length).toBeGreaterThanOrEqual(18); // 18 credentialed jobs on main at step 1
+        // 17 credentialed jobs on main at 177c3ed0: 18 at step 1 minus canary.yml › migration-readiness, which #2149 moved to
+        // the credential-free canary-readiness environment (#2143 consolidated three jobs into ci.yml and diagnostics.yml).
+        expect(jobs.length).toBeGreaterThanOrEqual(17);
     });
 });
 

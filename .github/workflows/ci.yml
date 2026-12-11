@@ -1364,6 +1364,8 @@ jobs:
     if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.pr == '' && inputs.reviewed_sha == '')) }}
     name: hosted ALLOWED_ORIGIN read-only check
     runs-on: ubuntu-latest
+    # Credential boundary: read-only, main-only environment.
+    environment: trusted-main-credentials
     timeout-minutes: 5
     env:
       VITE_SUPABASE_URL: ''
