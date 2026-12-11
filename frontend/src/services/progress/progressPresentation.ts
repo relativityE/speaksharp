@@ -26,15 +26,6 @@ import type { ProgressEvaluation } from './buildProgressEvaluation';
  */
 export const MEANINGFUL_MOVEMENT_POINTS = 3;
 
-/**
- * PROVISIONAL `clarity_v1` action-selection thresholds and targets — provisionally approved
- * (2026-07-31), to be revised on real-user evidence. These are product policy, not proven facts.
- */
-export const PROVISIONAL_ACTION_POLICY = {
-    fillerTriggerPercent: 5,
-    fillerTargetPercent: 3,
-} as const;
-
 export type ProgressDirection = 'improved' | 'declined' | 'below_policy' | 'baseline' | 'unavailable';
 
 /** Why a comparison could not be made — shown to the user, never a blank or a zero. */
@@ -183,23 +174,16 @@ export function buildTakeaways(
     previous: ProgressEvaluation | null,
     opts: { meaningfulPoints?: number; cue?: NextActionSignal } = {},
 ): Takeaways {
-    const fillerRate = current.wordCount > 0 && current.fillerCount !== null
-        ? (current.fillerCount / current.wordCount) * 100
-        : null;
-
     // ── Action selection (PROVISIONAL clarity_v1 policy). Action copy is aligned to the target it
     //    carries, so the words and the structured target can never disagree. ──
-    const P = PROVISIONAL_ACTION_POLICY;
     let target: StructuredTarget;
     let practiceThisNext: string;
     const pace = opts.cue ? paceGoalForCue(opts.cue) : pacePracticeFor(current.wpm);
     if (pace) {
         target = { ...pace.target };
         practiceThisNext = pace.copy;
-    } else if (fillerRate !== null && fillerRate >= P.fillerTriggerPercent) {
-        target = { metric: 'filler_rate', direction: 'decrease', targetValue: P.fillerTargetPercent, units: 'percent of words' };
-        practiceThisNext = `Cut filler words toward ${P.fillerTargetPercent}%`;
     } else {
+        // R7: a counted filler total is a lower bound ("at least N"), so it never becomes the action target.
         target = { metric: 'clear_delivery', direction: 'maintain', targetValue: current.clarityRaw ?? 0, units: 'points' };
         practiceThisNext = 'Hold this clear delivery next time';
     }
@@ -221,15 +205,13 @@ export function buildTakeaways(
 
     if (improvedVsPrevious) {
         whatWorked = 'Clearer than your previous comparable session';
-    } else if (fillerRate !== null && fillerRate < P.fillerTargetPercent) {
-        whatWorked = 'Very few filler words';
     } else if (current.wpm !== null && current.wpm >= PACE_MIN_WPM && current.wpm <= PACE_MAX_WPM) {
         whatWorked = 'Pace stayed in range';
     } else {
         // No valid positive: a neutral MEASURED observation — a fact about this session's delivery, not
         // praise, not improvement, and never "you finished / you showed up".
         whatWorked = current.fillerCount !== null
-            ? `${current.fillerCount} filler words this session`
+            ? `At least ${current.fillerCount} filler words`
             : 'Pace measured this session';
     }
 

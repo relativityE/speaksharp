@@ -108,6 +108,27 @@ describe('TransformersJSEngine worker message contract', () => {
         delete window.__PRIVATE_V2_WORKER_INPUT_EVIDENCE__;
     });
 
+    it('accepts asset checkpoints only from the active pending init', async () => {
+        const { TransformersJSEngine } = await import('../TransformersJSEngine');
+        const onModelAssetCheckpoint = vi.fn();
+        fakeWorkerMode = 'silent';
+        const engine = new TransformersJSEngine({
+            onReady: vi.fn(), onTranscriptUpdate: vi.fn(), onModelAssetCheckpoint,
+        });
+        const result = engine.init();
+        await vi.waitFor(() => expect(fakeWorkerInstances[0]?.postMessage).toHaveBeenCalled());
+        const worker = fakeWorkerInstances[0]!;
+        const { id } = worker.postMessage.mock.calls[0]![0];
+        const checkpoint = { stage: 'requested', completed: 0, source: 'unknown' };
+        const deliver = (data: Record<string, unknown>) => worker.onmessage?.({ data } as MessageEvent);
+        deliver({ id: id + 1, type: 'model-assets', checkpoint });
+        deliver({ id, type: 'model-assets', checkpoint });
+        deliver({ id, type: 'ready' });
+        expect((await result).isOk).toBe(true);
+        deliver({ id, type: 'model-assets', checkpoint });
+        expect(onModelAssetCheckpoint.mock.calls).toEqual([[checkpoint]]);
+    });
+
     it('contract: init resolves when the worker responds with ready', async () => {
         const { TransformersJSEngine } = await import('../TransformersJSEngine');
         const engine = new TransformersJSEngine({ onReady: vi.fn(), onTranscriptUpdate: vi.fn() });

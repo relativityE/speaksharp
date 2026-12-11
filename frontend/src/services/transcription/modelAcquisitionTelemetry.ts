@@ -29,6 +29,7 @@ import { configuredCandidateExpectation } from '@/services/transcription/candida
 import type {
     MeasurementCompleteness, MeasurementReasonCode,
 } from './acquisitionNetworkObservation';
+import type { ModelAssetMilestones } from './privateModelStartupMilestones';
 import logger from '@/lib/logger';
 
 /** What the cache boundary actually reported. `unobservable` is a real answer, never a stand-in for a guess. */
@@ -253,11 +254,12 @@ const subjectProps = (s: AcquisitionSubject) => ({
     trigger: s.trigger,
 });
 
-export function recordAcquisitionStart(subject: AcquisitionSubject, cacheResult: CacheResult): void {
+export function recordAcquisitionStart(subject: AcquisitionSubject, cacheResult: CacheResult): number {
     // #1259 F15 — the acquisition's PLACE IN THE SEQUENCE, not just its measurements. Production shows
     // three setups in one Open Mic take (134s, then 12ms, then 1ms); without an ordinal and an interval
     // those are indistinguishable from three unrelated sessions, and a re-init one second after
     // readiness is indistinguishable from one five minutes later.
+    const context = nextInitContext();
     emit('private_model_acquisition_start', {
         ...subjectProps(subject),
         cache_result: cacheResult,
@@ -275,11 +277,12 @@ export function recordAcquisitionStart(subject: AcquisitionSubject, cacheResult:
         // If a safety kill forces the fallback, the configured expectation remains visible beside the
         // acquired/running fallback identity so the mismatch is evidence, not a silent substitution.
         expected_candidate_id: runtimeCandidateExpectation() ?? configuredCandidateExpectation(),
-        ...nextInitContext(),
+        ...context,
     });
+    return context.init_sequence;
 }
 
-export function recordAcquisitionSuccess(subject: AcquisitionSubject, outcome: AcquisitionOutcome): void {
+export function recordAcquisitionSuccess(subject: AcquisitionSubject, outcome: AcquisitionOutcome, milestones?: ModelAssetMilestones): void {
     // THE COMPLETE FIELDS ARE NEVER OVERLOADED.
     //
     // `network_bytes` and `download_ms` mean "this is the whole download". A partial observation carries
@@ -320,6 +323,8 @@ export function recordAcquisitionSuccess(subject: AcquisitionSubject, outcome: A
 
         // Always measurable: this is wall time around the whole acquisition, not a network figure.
         total_ms: outcome.totalMs,
+        ...milestones,
+        ...(milestones ? { model_setup_result: 'model_ready' } : {}),
         outcome: 'success',
     });
 }
@@ -329,12 +334,16 @@ export function recordAcquisitionFailure(
     cacheResult: CacheResult,
     errorCode: AcquisitionErrorCode,
     totalMs: number,
+    milestones?: ModelAssetMilestones,
 ): void {
     emit('private_model_acquisition_failure', {
         ...subjectProps(subject),
         cache_result: cacheResult,
         error_code: errorCode,
         total_ms: totalMs,
+        ...milestones,
+        ...(milestones ? { model_setup_result: milestones.model_assets_retrieved_ms === null
+            ? 'failed_before_assets_retrieved' : 'failed_after_assets_retrieved' } : {}),
         outcome: 'failure',
     });
 }

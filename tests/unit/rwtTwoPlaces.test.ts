@@ -162,7 +162,9 @@ describe('J5.b/c and J6: the run\'s own account opts in before any Start (#1835;
     const spec = src('tests/live/rwt-abandon-and-two-tabs.live.spec.ts');
     const settleFn = spec.slice(spec.indexOf('async function settleRunConsent'), spec.indexOf('function requireGate'));
     const openFn = spec.slice(spec.indexOf('async function openOpenMic'), spec.indexOf('async function startFirstPrivateTake'));
-    const firstTake = spec.slice(spec.indexOf('async function startFirstPrivateTake'), spec.indexOf('/** #1593 (live case 12)'));
+    const singleMicTake = spec.indexOf('async function startJ5bFirstTake');
+    const firstTake = spec.slice(spec.indexOf('async function startFirstPrivateTake'), singleMicTake);
+    const j5bTake = spec.slice(singleMicTake, spec.indexOf('/** #1593 (live case 12)'));
     const abandon = spec.slice(spec.indexOf('async function abandonAndReturn'), spec.indexOf("test.describe('RWT — leaving a recording"));
     const test11 = spec.slice(spec.indexOf("test('one account, two places"), spec.indexOf("test('one account, one open app"));
     const strictJ6 = spec.slice(spec.indexOf("test('one account, one open app"));
@@ -206,7 +208,14 @@ describe('J5.b/c and J6: the run\'s own account opts in before any Start (#1835;
         expect(firstTake).not.toMatch(/await gate\.confirm\(\)/);
         expect(spec.match(/preparePrivateModelIfPrompted\(/g)).toHaveLength(1);
         expect(spec.match(/await startBenchmarkRecording\(/g)).toHaveLength(1);
-        expect(spec.match(/recordPass\(\)/g)).toHaveLength(2);
+        expect(firstTake.match(/recordPass\(\)/g)).toHaveLength(2);
+    });
+    it('J5.b confirms consent inside its only mic press and records PASS only after recording starts', () => {
+        expect(j5bTake.match(/pressCaptureControl\(/g)).toHaveLength(1);
+        expect(j5bTake).toContain("pressCaptureControl(page, ['mic-download', 'mic-start'], {");
+        expect(j5bTake).toContain('beforeClick: async () => { await gate.confirm(); beforePress(); },');
+        expect(j5bTake).toMatch(/if \(!await isRecording[\s\S]*throw new Error\([^\n]*\);\s*gate\.recordPass\(\);/);
+        expect(j5bTake.match(/recordPass\(\)/g)).toHaveLength(1);
     });
     it('J5.b/c: the first Practice visit settles it after the claim; every Start press, first take included, is confirmed first', () => {
         const claimed = abandon.indexOf('if (!claimed) return;');
@@ -215,6 +224,9 @@ describe('J5.b/c and J6: the run\'s own account opts in before any Start (#1835;
         expect(claimed).toBeGreaterThan(0);
         expect(claimed).toBeLessThan(open);
         expect(open).toBeLessThan(take);
+        const navigateAway = abandon.indexOf("if (variant === 'navigate-away') {\n            await startJ5bFirstTake");
+        expect(navigateAway).toBeGreaterThan(open);
+        expect(navigateAway).toBeLessThan(take);
         // J5.c: the reopened tab's entry is observed before Open Mic; it is the same owner, so its visit settles nothing.
         expect(abandon).toContain('entry = await enterAfterClose(returned, leftAt);');
         expect(abandon).toContain("await openProductsItem(returned, 'open-mic');");
