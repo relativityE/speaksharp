@@ -177,6 +177,52 @@ describe('transformers-js.worker protocol contract', () => {
         expect(fetchAsset).toHaveBeenCalledTimes(1);
     });
 
+    it('uses the prepared in-memory model on the repeat without new model acquisition', async () => {
+        const model = CANDIDATES['v2:base.en'].execution.localModelId;
+        if (!model) throw new Error('The shipping candidate has no local model ID');
+        const file = 'config.json';
+        const url = `/models/${model}/${file}`;
+        const cacheLookup = vi.fn(async (_url: string) => undefined);
+        const fetchAsset = vi.fn<typeof fetch>(async () => new Response('model'));
+        const decode = vi.fn(async () => ({ text: 'repeat transcript' }));
+        vi.stubGlobal('fetch', fetchAsset);
+        const pipeline = vi.fn(async (_task: string, _model: string, options: {
+            progress_callback: (event: { name: string; file: string; status: string }) => void;
+        }) => {
+            const progress = (status: string) => options.progress_callback({ name: model, file, status });
+            progress('initiate');
+            await cacheLookup(url);
+            await (await self.fetch(url)).text();
+            progress('download');
+            progress('done');
+            return decode;
+        });
+        vi.doMock('@xenova/transformers', () => ({ env: {}, pipeline }));
+
+        await loadWorkerModule();
+        // The next take gets a fresh worker while the review is open. It loads once before the press.
+        dispatchWorkerMessage({ id: 17, type: 'init', modelAssetFiles: [file] });
+        await vi.waitFor(() => expect(postedMessages).toContainEqual({ id: 17, type: 'ready' }));
+        expect(postedMessages).toContainEqual(expect.objectContaining({
+            id: 17, type: 'model-assets', checkpoint: expect.objectContaining({ stage: 'body', completed: 1 }),
+        }));
+
+        // Even if Start asks this same prepared worker to initialize again, it should reuse its pipeline.
+        const decodesAfterPreparation = decode.mock.calls.length;
+        postedMessages.length = 0;
+        dispatchWorkerMessage({ id: 18, type: 'init', modelAssetFiles: [file] });
+        await vi.waitFor(() => expect(postedMessages).toContainEqual({ id: 18, type: 'ready' }));
+        dispatchWorkerMessage({ id: 19, type: 'transcribe', audio: new Float32Array(16_000).fill(0.25) });
+        await vi.waitFor(() => expect(postedMessages).toContainEqual(expect.objectContaining({
+            id: 19, type: 'result', transcript: 'repeat transcript',
+        })));
+        expect(pipeline).toHaveBeenCalledOnce();
+        expect(cacheLookup).toHaveBeenCalledExactlyOnceWith(url);
+        expect(fetchAsset).toHaveBeenCalledExactlyOnceWith(url, undefined);
+        expect(decode).toHaveBeenCalledTimes(decodesAfterPreparation + 1);
+        expect(postedMessages.some((message) => message.type === 'model-assets')).toBe(false);
+    });
+
     it('reports a host denial on the worker path before an init error and restores fetch', async () => {
         const candidate = CANDIDATES['v2:base.en'];
         const file = 'config.json';
