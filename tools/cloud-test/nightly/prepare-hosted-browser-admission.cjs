@@ -27,8 +27,15 @@ async function readPinnedAuthority(api,ref,file,max) {
     return bytes;
 }
 function makeGh(apiToken) {
+    const prefix=`/repos/${REPO}/`;
     return async(method,endpoint,body)=>{
-        if(!endpoint?.startsWith(`/repos/${REPO}/`)||endpoint.includes('..')||!/^[a-zA-Z0-9._/=?-]+$/.test(endpoint))
+        if(!endpoint?.startsWith(prefix)||!/^[a-zA-Z0-9._/=?-]+$/.test(endpoint))
+            throw Error('nightly-authority-endpoint');
+        // The independent release read needs one literal GitHub compare route. Leave
+        // all other double-dot paths (and any write using this route) forbidden.
+        const exactMainComparison=method==='GET'&&body===undefined&&
+            /^compare\/[a-f0-9]{40}\.\.\.main$/.test(endpoint.slice(prefix.length));
+        if(endpoint.includes('..')&&!exactMainComparison)
             throw Error('nightly-authority-endpoint');
         const r=await fetch('https://api.github.com'+endpoint,{method,redirect:'error',signal:AbortSignal.timeout(15_000),
             headers:{accept:'application/vnd.github+json',authorization:`Bearer ${apiToken}`,'content-type':'application/json'},
@@ -117,4 +124,4 @@ async function run(env=process.env,cwd=process.cwd()) {
     } catch {return out('nightly-parent-authority-or-state-unavailable');}
 }
 if(require.main===module)run().then(r=>{process.stdout.write(JSON.stringify(r)+'\n');process.exitCode=r.admitted?0:78;});
-module.exports={run};
+module.exports={run,makeGh};
