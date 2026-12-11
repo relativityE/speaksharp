@@ -109,6 +109,68 @@ describe('transformers-js.worker protocol contract', () => {
         expect(postedMessages).not.toContainEqual(expect.objectContaining({ id: 6, type: 'ready' }));
     });
 
+    it('reports actual Cache Storage reuse and restores fetch after worker init', async () => {
+        const candidate = CANDIDATES['v2:base.en'];
+        const file = 'config.json';
+        const loadEvent = { name: candidate.execution.localModelId, file };
+        const fetchAsset = vi.fn<typeof fetch>();
+        vi.stubGlobal('fetch', fetchAsset);
+        vi.doMock('@xenova/transformers', () => ({
+            env: {},
+            pipeline: async (_task: string, _model: string, options: {
+                progress_callback: (event: typeof loadEvent & { status: string }) => void;
+            }) => {
+                for (const status of ['initiate', 'download', 'done']) options.progress_callback({ ...loadEvent, status });
+                return vi.fn();
+            },
+        }));
+        await loadWorkerModule();
+        dispatchWorkerMessage({ id: 14, type: 'init', isE2E: false, modelAssetFiles: [file] });
+
+        await vi.waitFor(() => expect(postedMessages).toContainEqual({ id: 14, type: 'ready' }));
+        const observations = postedMessages.filter((item) => item.type === 'model-assets').map((item) => item.checkpoint);
+        expect(observations).toEqual([
+            { stage: 'requested', completed: 0, source: 'unknown' },
+            { stage: 'response', completed: 0, source: 'cache_storage_observed' },
+            { stage: 'body', completed: 1, source: 'cache_storage_observed' },
+        ]);
+        expect(fetchAsset).not.toHaveBeenCalled();
+        expect(self.fetch).toBe(fetchAsset);
+    });
+
+    it('reports a host denial on the worker path before an init error and restores fetch', async () => {
+        const candidate = CANDIDATES['v2:base.en'];
+        const file = 'config.json';
+        const loadEvent = { name: candidate.execution.localModelId, file };
+        const url = `/models/${candidate.execution.localModelId}/${file}`;
+        const denied = new Response(null, { status: 403 });
+        const fetchAsset = vi.fn<typeof fetch>().mockResolvedValue(denied);
+        vi.stubGlobal('fetch', fetchAsset);
+        vi.doMock('@xenova/transformers', () => ({
+            env: {},
+            pipeline: async (_task: string, _model: string, options: {
+                progress_callback: (event: typeof loadEvent & { status: string }) => void;
+            }) => {
+                options.progress_callback({ ...loadEvent, status: 'initiate' });
+                const response = await self.fetch(url);
+                if (!response.ok) throw new Error('model unavailable');
+                return vi.fn();
+            },
+        }));
+        await loadWorkerModule();
+        dispatchWorkerMessage({ id: 15, type: 'init', isE2E: false, modelAssetFiles: [file] });
+
+        await vi.waitFor(() => expect(postedMessages).toContainEqual(expect.objectContaining({ id: 15, type: 'error' })));
+        const observations = postedMessages.filter((item) => item.type === 'model-assets').map((item) => item.checkpoint);
+        expect(observations).toEqual([
+            { stage: 'requested', completed: 0, source: 'unknown' },
+            { stage: 'fetch_failed', completed: 0, source: 'unknown', failure: 'access_denied' },
+        ]);
+        expect(fetchAsset).toHaveBeenCalledTimes(1);
+        expect(self.fetch).toBe(fetchAsset);
+        expect(postedMessages).not.toContainEqual({ id: 15, type: 'ready' });
+    });
+
     it.each([
         ['missing WASM configuration object', {}, null],
         ['throwing WASM thread assignment', {
