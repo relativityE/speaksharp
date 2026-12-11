@@ -34,6 +34,30 @@ on:
         default: conversion
         options: [conversion, renewal_recovery, portal_expiry, failed_checkout, portal_recovery, refund_period_end, restore_access, paid_account_kept, webhook_redelivery, enrollment_stop, paid_value_loop, teardown_timeout]
 
+  workflow_call:
+    inputs:
+      lane:
+        required: true
+        type: string
+      acknowledge_test_mode:
+        required: true
+        type: string
+      commit_sha:
+        required: true
+        type: string
+      journey:
+        required: true
+        type: string
+      nightly_sandbox_scope:
+        required: true
+        type: string
+      nightly_served_sha:
+        required: true
+        type: string
+      nightly_scope_digest:
+        required: true
+        type: string
+
 permissions:
   contents: read
 
@@ -45,13 +69,16 @@ concurrency:
 
 jobs:
   journey:
-    if: ${{ inputs.lane == 'billing' }}
+    if: ${{ inputs.lane == 'billing' && ((github.event_name == 'workflow_dispatch' && github.workflow_ref == 'relativityE/speaksharp/.github/workflows/billing-local-stack-journey.yml@refs/heads/main' && inputs.nightly_sandbox_scope == '') || (inputs.nightly_sandbox_scope != '' && github.repository == 'relativityE/speaksharp' && github.workflow_ref == 'relativityE/speaksharp/.github/workflows/nightly-node.yml@refs/heads/main' && github.ref == 'refs/heads/main' && github.ref_protected && github.event_name == 'schedule' && github.run_attempt == '1')) }}
     name: billing ${{ inputs.journey }} (local stack, test mode)
     # Pinned: ubuntu-latest became Ubuntu 26.04, where Playwright 1.57 cannot install Chromium (run 43989874044,
     # "Playwright does not support chromium on ubuntu26.04-x64"). The other browser workflows already pin 24.04.
     runs-on: ubuntu-24.04
     # Protected environment: required reviewers must approve each run before any secret is exposed.
-    environment: billing-local-stack
+    environment: ${{ inputs.nightly_sandbox_scope == '' && 'billing-local-stack' || 'trusted-main-credentials' }}
+    permissions:
+      contents: read
+      actions: read
     # The paid loop records audio and waits on coaching; the billing journeys keep their 60 minutes.
     timeout-minutes: ${{ inputs.journey == 'paid_value_loop' && 90 || 60 }}
     env:
@@ -65,6 +92,33 @@ jobs:
       # anything that is not {"object":"list","data":[...]} is an error, never zero.
       STRIPE_LIST_COUNT: 'if type == "object" and .object == "list" and (.data | type) == "array" then (.data | length) else error("not a Stripe list") end'
     steps:
+      - uses: actions/checkout@v6
+        if: ${{ inputs.nightly_sandbox_scope != '' }}
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        if: ${{ inputs.nightly_sandbox_scope != '' }}
+        with:
+          name: nightly-authorized-browser-${{ github.run_id }}-1
+          path: ${{ runner.temp }}/nightly-additional-admission
+      - uses: actions/setup-node@v6
+        if: ${{ inputs.nightly_sandbox_scope != '' }}
+        with:
+          node-version: '22.23.4'
+      - name: Prove the exact nightly TEST lane before exposing any Stripe key
+        if: ${{ inputs.nightly_sandbox_scope != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NIGHTLY_ORCHESTRATION_SHA: ${{ github.sha }}
+          NIGHTLY_SERVED_SHA: ${{ inputs.nightly_served_sha }}
+          NIGHTLY_ADDITIONAL_SCOPE_SHA256: ${{ inputs.nightly_scope_digest }}
+          NIGHTLY_INTERRUPTED_RECOVERY_VERIFIED: ${{ vars.NIGHTLY_INTERRUPTED_RECOVERY_VERIFIED }}
+          NIGHTLY_SANDBOX_SCOPE: ${{ inputs.nightly_sandbox_scope }}
+          NIGHTLY_SANDBOX_LANE: ${{ inputs.lane }}
+          NIGHTLY_SANDBOX_JOURNEY: ${{ inputs.journey }}
+        run: node tools/cloud-test/nightly/hosted-sandbox-admission-cli.cjs
       - name: Refuse an unacknowledged or inexact dispatch
         id: dispatch_check
         env:
@@ -286,7 +340,7 @@ jobs:
           STRIPE_TEST_SECRET_KEY: ${{ secrets.STRIPE_TEST_SECRET_KEY }}
           STRIPE_TEST_PRO_PRICE_ID: ${{ secrets.STRIPE_TEST_PRO_PRICE_ID }}
           # Coaching (get-ai-suggestions) reads its provider key from env; the paid-value-loop journey needs it.
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_API_KEY: ${{ inputs.nightly_sandbox_scope == '' && inputs.journey == 'paid_value_loop' && secrets.GEMINI_API_KEY || '' }}
         run: |
           set -euo pipefail
           env_file="$RUNNER_TEMP/functions.env"
@@ -341,6 +395,8 @@ jobs:
         run: pnpm exec playwright install --with-deps chromium
 
       - name: Run the billing journey against the local stack
+        # Keep an assertion failure in the nightly report. The finalizer below still blocks on unsafe teardown.
+        continue-on-error: ${{ inputs.nightly_sandbox_scope != '' }}
         env:
           BILLING_SANDBOX_TARGET: local-disposable-stack
           BILLING_JOURNEY_APPROVAL: ISOLATED-TEST-MODE-ONLY
@@ -451,6 +507,7 @@ jobs:
           STACK_STOPPED: ${{ steps.stack_stop.outcome }}
           STACK_DESTROYED: ${{ steps.stack_destroyed.outcome }}
           STRIPE_CLEAN: ${{ steps.stripe_residue.outcome }}
+          NIGHTLY_SANDBOX_SCOPE: ${{ inputs.nightly_sandbox_scope }}
         run: |
           set -euo pipefail
           [ -f billing-local-stack-receipt.json ] || echo 'null' > billing-local-stack-receipt.json
@@ -465,6 +522,11 @@ jobs:
             > billing-local-stack-combined.json && status=0 || status=$?
           cat billing-local-stack-combined.json
           sha256sum billing-local-stack-combined.json | tee billing-local-stack-combined.sha256
+          if [ "$status" != '0' ] && [ "$NIGHTLY_SANDBOX_SCOPE" != '' ] &&
+              jq -e '.stackStopped == "PASSED" and .stackDestroyed == "PASSED" and .stripeFixturesRemoved == "PASSED"' billing-local-stack-combined.json >/dev/null; then
+            echo '::warning::Nightly TEST-mode journey did not pass; teardown verified. Continuing to the other journeys.'
+            exit 0
+          fi
           [ "$status" = '0' ] || { echo '::error::Combined receipt is NOT_PROVEN: the journey, teardown, destruction proof or Stripe residue check did not all pass.'; exit 1; }
 
       # Runs even after the dispatch check refused the inputs, so every value reaches the shell only as a quoted
@@ -519,11 +581,14 @@ jobs:
           if-no-files-found: warn
 
   deletion:
-    if: ${{ inputs.lane == 'account_deletion' }}
+    if: ${{ inputs.lane == 'account_deletion' && ((github.event_name == 'workflow_dispatch' && github.workflow_ref == 'relativityE/speaksharp/.github/workflows/billing-local-stack-journey.yml@refs/heads/main' && inputs.nightly_sandbox_scope == '') || (inputs.nightly_sandbox_scope != '' && github.repository == 'relativityE/speaksharp' && github.workflow_ref == 'relativityE/speaksharp/.github/workflows/nightly-node.yml@refs/heads/main' && github.ref == 'refs/heads/main' && github.ref_protected && github.event_name == 'schedule' && github.run_attempt == '1')) }}
     name: account deletion J1.f + J7.d (local stack, test mode)
     runs-on: ubuntu-24.04
     # Protected environment: main only, and a required reviewer approves each run before any secret is exposed.
-    environment: billing-local-stack
+    environment: ${{ inputs.nightly_sandbox_scope == '' && 'billing-local-stack' || 'trusted-main-credentials' }}
+    permissions:
+      contents: read
+      actions: read
     timeout-minutes: 45
     env:
       SUPABASE_WORKDIR: backend
@@ -534,6 +599,33 @@ jobs:
       LOCAL_MAIL_URL: http://127.0.0.1:54324
       STRIPE_LIST_COUNT: 'if type == "object" and .object == "list" and (.data | type) == "array" then (.data | length) else error("not a Stripe list") end'
     steps:
+      - uses: actions/checkout@v6
+        if: ${{ inputs.nightly_sandbox_scope != '' }}
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        if: ${{ inputs.nightly_sandbox_scope != '' }}
+        with:
+          name: nightly-authorized-browser-${{ github.run_id }}-1
+          path: ${{ runner.temp }}/nightly-additional-admission
+      - uses: actions/setup-node@v6
+        if: ${{ inputs.nightly_sandbox_scope != '' }}
+        with:
+          node-version: '22.23.4'
+      - name: Prove the exact nightly TEST lane before exposing any Stripe key
+        if: ${{ inputs.nightly_sandbox_scope != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NIGHTLY_ORCHESTRATION_SHA: ${{ github.sha }}
+          NIGHTLY_SERVED_SHA: ${{ inputs.nightly_served_sha }}
+          NIGHTLY_ADDITIONAL_SCOPE_SHA256: ${{ inputs.nightly_scope_digest }}
+          NIGHTLY_INTERRUPTED_RECOVERY_VERIFIED: ${{ vars.NIGHTLY_INTERRUPTED_RECOVERY_VERIFIED }}
+          NIGHTLY_SANDBOX_SCOPE: ${{ inputs.nightly_sandbox_scope }}
+          NIGHTLY_SANDBOX_LANE: ${{ inputs.lane }}
+          NIGHTLY_SANDBOX_JOURNEY: ${{ inputs.journey }}
+        run: node tools/cloud-test/nightly/hosted-sandbox-admission-cli.cjs
       - name: Refuse an unacknowledged or inexact dispatch
         id: dispatch_check
         env:
@@ -701,6 +793,7 @@ jobs:
 
       - name: Run both deletion journeys (J1.f, J7.d) against the local stack
         id: journeys
+        continue-on-error: ${{ inputs.nightly_sandbox_scope != '' }}
         env:
           BILLING_SANDBOX_TARGET: local-disposable-stack
           BILLING_JOURNEY_APPROVAL: ISOLATED-TEST-MODE-ONLY
@@ -759,6 +852,7 @@ jobs:
           STACK_STOPPED: ${{ steps.stack_stop.outcome }}
           STACK_DESTROYED: ${{ steps.stack_destroyed.outcome }}
           STRIPE_CLEAN: ${{ steps.stripe_residue.outcome }}
+          NIGHTLY_SANDBOX_SCOPE: ${{ inputs.nightly_sandbox_scope }}
         run: |
           set -euo pipefail
           receipt=test-results/account-deletion/account-deletion-receipt.json
@@ -770,6 +864,11 @@ jobs:
             > account-deletion-combined.json && status=0 || status=$?
           cat account-deletion-combined.json
           sha256sum account-deletion-combined.json | tee account-deletion-combined.sha256
+          if [ "$status" != '0' ] && [ "$NIGHTLY_SANDBOX_SCOPE" != '' ] &&
+              jq -e '.stackStopped == "PASSED" and .stackDestroyed == "PASSED" and .stripeFixturesRemoved == "PASSED"' account-deletion-combined.json >/dev/null; then
+            echo '::warning::Nightly deletion journey did not pass; teardown verified. Continuing to the other journeys.'
+            exit 0
+          fi
           [ "$status" = '0' ] || { echo '::error::NOT_PROVEN: a leg did not reach terminal deletion with zero residue, or teardown, destruction or the Stripe check did not pass.'; exit 1; }
 
       - name: Summarize
@@ -803,7 +902,7 @@ jobs:
           retention-days: 14
 
   qualify:
-    if: ${{ inputs.lane == 'commercial_lifecycle' }}
+    if: ${{ inputs.lane == 'commercial_lifecycle' && (github.event_name == 'workflow_dispatch' && github.workflow_ref == 'relativityE/speaksharp/.github/workflows/billing-local-stack-journey.yml@refs/heads/main' && inputs.nightly_sandbox_scope == '') }}
     name: commercial lifecycle (test mode)
     runs-on: ubuntu-latest
     timeout-minutes: 30

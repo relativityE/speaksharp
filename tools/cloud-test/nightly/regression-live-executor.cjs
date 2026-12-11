@@ -25,6 +25,7 @@ const path = require('node:path');
 const { execFile } = require('node:child_process');
 const { createHash } = require('node:crypto');
 // Not from regression-run.cjs: that module requires this one before its exports exist when it is the CLI (Codex P1 on c85ff7fe).
+const { NIGHTLY, STRICT } = require('./release-binding-policy.cjs');
 const { UNFINALIZED_NOTE, UNFINALIZED_SUITES, readArtifactDir } = require('./artifact-files.cjs');
 
 const REPO = 'relativityE/speaksharp';
@@ -54,6 +55,11 @@ function defaultGh(args, { timeoutMs = 120_000 } = {}) {
 }
 
 /** Default served-release reader: the reviewed production-release policy reader (exactly one marker, full SHA). */
+async function defaultDiscoverTrustedServed() {
+    const { discoverServedRelease } = await import(path.join(__dirname, '../../../scripts/production-release-policy.mjs'));
+    return discoverServedRelease();
+}
+
 async function defaultReadServed(expectedSha) {
     const { verifyServedRelease } = await import(path.join(__dirname, '../../../scripts/production-release-policy.mjs'));
     const v = await verifyServedRelease(expectedSha);
@@ -95,6 +101,9 @@ function defaultSettle({ receipt, readback, out, repoRoot }) {
 
 function createLiveExecutor({
     expectedSha,
+    orchestrationSha = expectedSha,
+    releasePolicy = STRICT,
+    discoverTrustedServed = defaultDiscoverTrustedServed,
     workDir,
     gh = defaultGh,
     readServed = defaultReadServed,
@@ -108,6 +117,8 @@ function createLiveExecutor({
     log = () => {},
 }) {
     if (!SHA.test(expectedSha ?? '')) throw new Error('the live executor needs the exact 40-hex release SHA');
+    if (![STRICT, NIGHTLY].includes(releasePolicy) || !SHA.test(orchestrationSha ?? '') ||
+        (releasePolicy === STRICT && orchestrationSha !== expectedSha)) throw new Error('unverified orchestration source policy');
     if (!workDir || !path.isAbsolute(workDir)) throw new Error('the live executor needs an absolute work directory');
     const dispatched = new Set();
 
@@ -158,7 +169,7 @@ function createLiveExecutor({
         if (run.path !== WORKFLOW_PATH) bad.push(`workflow ${run.path}`);
         if (run.event !== 'workflow_dispatch') bad.push(`event ${run.event}`);
         if (run.head_branch !== 'main') bad.push(`branch ${run.head_branch}`);
-        if (run.head_sha !== expectedSha) bad.push(`head ${String(run.head_sha).slice(0, 12)}`);
+        if (run.head_sha !== orchestrationSha) bad.push(`head ${String(run.head_sha).slice(0, 12)}`);
         if (run.run_attempt !== 1) bad.push(`attempt ${run.run_attempt}`);
         if (bad.length) throw new ExecutorStop(`run ${runId} ${when} is not this dispatch's evidence (${bad.join(', ')})`);
     }
@@ -205,7 +216,7 @@ function createLiveExecutor({
         if (dl.code !== 0) throw new ExecutorStop(`${d.id}: artifact ${artifact} download from run ${runId} failed (gh exit ${dl.code}); nothing it wrote is scored`);
         const notes = [];
         // J8's parent runner already settled its own readback and evaluation; its summary is scored as written.
-        if (d.parentRunner) return { runUrl, artifact, conclusion: latest.conclusion ?? null, notes, files: readArtifactDir(dir) };
+        if (d.parentRunner) return { runUrl, artifact, orchestrationSha, conclusion: latest.conclusion ?? null, notes, files: readArtifactDir(dir) };
 
         const unfinalized = (f) => UNFINALIZED_SUITES.includes(f.slice(0, -'.receipt.json'.length));
         for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.receipt.json') && unfinalized(x))) notes.push(`${f.slice(0, -'.receipt.json'.length)}: ${UNFINALIZED_NOTE}`);
@@ -227,10 +238,10 @@ function createLiveExecutor({
             const fin = await finalize({ receipt: path.join(dir, f), worksheet, readback: fs.existsSync(readbackPath) ? readbackPath : null, repoRoot });
             if (![0, 1, 2].includes(fin.code)) notes.push(`${suite}: rwt:finalize exited ${fin.code}; the raw receipt is scored`);
         }
-        return { runUrl, artifact, conclusion: latest.conclusion ?? null, notes, files: readArtifactDir(dir) };
+        return { runUrl, artifact, orchestrationSha, conclusion: latest.conclusion ?? null, notes, files: readArtifactDir(dir) };
     }
 
-    return { preflight, run };
+    return { preflight, run, orchestrationSha, discoverTrustedServed };
 }
 
 module.exports = { ARTIFACT, ExecutorStop, J8_ARTIFACT, NOT_FOUND_READS, NOT_FOUND_WAIT_MS, REPO, WORKFLOW_PATH, createLiveExecutor };

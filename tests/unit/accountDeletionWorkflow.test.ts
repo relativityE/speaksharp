@@ -51,3 +51,21 @@ describe('account deletion local-stack workflow', () => {
         expect(billing).not.toMatch(/account_deletion|accountDeletionLocalStack|deletionReceipt/);
     });
 });
+
+
+describe('consolidated nightly TEST callers retain the manual boundary', () => {
+    it('keeps manual approval and uses the existing main-only credentials for exact, guarded reuse', () => {
+        const active = readFileSync('.github/workflows/billing-local-stack-journey.yml', 'utf8');
+        expect(active).toContain("inputs.nightly_sandbox_scope == '' && 'billing-local-stack' || 'trusted-main-credentials'");
+        expect(active.indexOf('Prove the exact nightly TEST lane before exposing any Stripe key')).toBeLessThan(active.indexOf('STRIPE_TEST_SECRET_KEY:'));
+        expect(active).toContain("github.event_name == 'schedule' && github.run_attempt == '1'");
+        expect(active).toContain("inputs.nightly_sandbox_scope == '' && inputs.journey == 'paid_value_loop' && secrets.GEMINI_API_KEY");
+        expect(active).not.toContain('secrets.STRIPE_SECRET_KEY');
+    });
+    it('can continue after a nightly assertion failure only when all teardown checks passed', () => {
+        const active = readFileSync('.github/workflows/billing-local-stack-journey.yml', 'utf8');
+        expect(active.match(/continue-on-error: \$\{\{ inputs\.nightly_sandbox_scope != '' \}\}/g)).toHaveLength(2);
+        expect(active.match(/\.stackStopped == "PASSED" and \.stackDestroyed == "PASSED" and \.stripeFixturesRemoved == "PASSED"/g)).toHaveLength(2);
+        expect(active.match(/\[ "\$status" != '0' \] && \[ "\$NIGHTLY_SANDBOX_SCOPE" != '' \]/g)).toHaveLength(2);
+    });
+});

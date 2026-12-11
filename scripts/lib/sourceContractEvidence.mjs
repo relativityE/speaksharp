@@ -16,13 +16,19 @@ export const BILLING_README='tests/billing/user-journey/README.md';
 export const NIGHTLY_JOURNEY_PLAN='tools/cloud-test/nightly/journey-plan.cjs';
 export const E2E_GUIDE='tests/README.md';
 export const TESTING_GUIDE='tests/TESTING.md';
+export const TRIAL_EXPIRY_SPEC='tests/live/rwt-trial-expiry-crossing.live.spec.ts';
+export const TRIAL_REFUSAL_BROWSER='tests/live/helpers/rwtTrialRefusalBrowser.ts';
 const GUIDE_AUTHORITIES={
   [E2E_GUIDE]:{
     'tools/cloud-test/nightly/regression-run.cjs':[
       'for (const [leg, v] of scored.legs) record(leg, v.outcome, v.reason);',
       'if (scored.stop) {',
       "fault('executor', e); continue;",
-      'if (pre.served !== expectedSha || pre.main !== expectedSha) {',
+      'if (!preflightMatches(releasePolicy, pre, expectedSha)) {',
+    ],
+    'tools/cloud-test/nightly/release-binding-policy.cjs':[
+      'return preflight?.served === releaseSha && (policy === NIGHTLY || preflight.main === releaseSha);',
+      "return result?.allowed === true && result.state === 'SERVED' && result.releaseSha === releaseSha;",
     ],
     'frontend/src/hooks/useUserProfile.ts':['window.__e2eProfileLoaded__ = true;'],
     'frontend/src/lib/e2e-bridge.ts':['e2eWindow.__e2eBridgeReady__ = true;'],
@@ -141,6 +147,9 @@ export const SOURCE_CONTRACTS=Object.freeze([
   'tests/live/helpers/rwtFocusPointsJourney.ts',
   'tests/live/helpers/rwtAdverseJourney.ts',
   'tests/live/auth.live.spec.ts',
+  // Protected J1.e browser wiring only. No deployed-path or verdict credit.
+  TRIAL_EXPIRY_SPEC,
+  TRIAL_REFUSAL_BROWSER,
   'tests/e2e/helpers/feedbackDiagnosticsJourney.ts',
   ...WORKFLOW_CONSOLIDATION_INPUTS,
 ]);
@@ -266,6 +275,7 @@ const REQUIRED_IMPORTS=Object.freeze({
   'tests/live/helpers/rwtFocusPointsJourney.ts':{module:'./rwtHarnessParity',names:['probeSaveIsolationRow','numericComparisonRow','readRepeatEligibility']},
   'tests/live/helpers/rwtAdverseJourney.ts':{module:'./rwtAdverseRecovery',names:['recoverySavedVerdict','reviewReopenVerdict']},
   "tests/live/auth.live.spec.ts":{module:"./helpers/servedReleaseBinding",names:["requiresReleaseBinding","servedReleaseVerdict"]},
+  [TRIAL_EXPIRY_SPEC]:{module:'./helpers/rwtTrialRefusalBrowser',names:['observeOwnedExpiryRefusals']},
   [SOURCE_CONTRACTS[0]]:{module:'./canaryStopSaveOracle',names:['collectCanaryStopSave','isOwnedStopSettledInPage','startOwnerId']},
   [SOURCE_CONTRACTS[1]]:{module:'./helpers/rwtFillerReference',names:['corpusRows','crossCheckCounts','fillerAnnotationsOf','hesitationTotals']},
   [BILLING_SPEC]:{module:'./contract',names:['BILLING_JOURNEYS','receipt','requireFact','assertSandboxConfiguration',
@@ -447,6 +457,24 @@ const MODEL_WIRING=Object.freeze({
   ],
 });
 const wiring={
+  [TRIAL_EXPIRY_SPEC]:[
+    'raw.maxOwnedAccounts === 1 && raw.maxExpiryWrites === 1 && [0, 1].includes(raw.maxSaveRefusalProbes)',
+    'saveAuthorized: raw.maxSaveRefusalProbes === 1',
+    'const checks = await observeOwnedExpiryRefusals({ page: freshPage, plan, anonKey, saveAuthorized: admission.saveAuthorized, coachingAuthorized: false });',
+    'const ownedTakeCountBefore = await countOwnedTakes();',
+    'const ownedTakeCountAfter = await countOwnedTakes();',
+    'save: checks.save && { ...checks.save, ownedTakeCountBefore, ownedTakeCountAfter }',
+    'binding: { expectedRelease: admission.servedSha, beforeRelease, afterRelease, ownedIdentityVerified: true, freshSignInVerified: authenticatedFresh }',
+    "receipt.row('J1.e: server refuses new save', observed.save.outcome, observed.save.reason);",
+  ],
+  [TRIAL_REFUSAL_BROWSER]:[
+    "if (auth?.user?.id !== plan.owner || typeof auth.access_token !== 'string' || !auth.access_token) return empty;",
+    "if (start?.status !== 200 || start.body.can_start !== false || start.body.error !== 'trial_expired') return { ...empty, start };",
+    "const save = saveAuthorized === true ? await call(plan.save.path, plan.save.body, ['new_session', 'usage_exceeded', 'error']) : null;",
+    'const coaching = coachingAuthorized === true && plan.coaching.requiresBoundProviderProbeGrant',
+    "redirect: 'error'",
+    '}, { plan, anonKey, saveAuthorized, coachingAuthorized });',
+  ],
 'tests/billing/user-journey/account-deletion.billing.spec.ts':[
   "expect(process.env.BILLING_SANDBOX_TARGET, 'the disposable local stack only').toBe('local-disposable-stack');",
   "expect(loopbackTargets({ app: APP, api: API, mail: MAIL }), 'every target must be loopback before anything is created').toEqual({ status: 'PASS', reason: 'loopback_only' });",

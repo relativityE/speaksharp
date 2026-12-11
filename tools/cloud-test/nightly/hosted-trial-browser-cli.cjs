@@ -1,0 +1,84 @@
+"use strict";
+const fs=require('node:fs/promises');
+const path=require('node:path');
+const {constants}=require('node:fs');
+const {isDeepStrictEqual}=require('node:util');
+const {BASE_URL,CANARY_ACK,WRITES_ACK}=require('./regression-sequence.cjs');
+const {hostedJ8Cli,readManifest}=require('./hosted-j8-cli.cjs');
+const {spawnRunner}=require('./j8-live-adapters.cjs');
+const {approvedAdminOrigin}=require('./j4a-nightly-entry.cjs');
+const out=reason=>({admitted:false,executed:false,stop:true,reason});
+const SUITE='nightly-trial-expiry-crossing';
+const SPEC='tests/live/rwt-trial-expiry-crossing.live.spec.ts';
+const SELECTOR='J1[.]e: an owned take spans expiry and a fresh login sees the wall$';
+const runQuiet=spawnRunner({stderr:'ignore'});
+
+/** Starts the reviewed UI, expiry and non-provider refusal checks. Absent coaching proof never earns full-leg credit. */
+async function trialBrowserCli({env=process.env,cwd=process.cwd(),preflight=false,inject={}}={}){
+    try{
+        const verify=inject.preflight??hostedJ8Cli;
+        const auth=await verify({env:{...env,NIGHTLY_COACHING_DISPATCH:'J8'},cwd,preflight:true});
+        const manifest=await (inject.readManifest??readManifest)(env);
+        if(!auth.admitted||!manifest)return out('trial-browser-exact-authority-missing');
+        const expiry=JSON.parse(manifest).trialExpiry;
+        const legacy={maxOwnedAccounts:1,maxExpiryWrites:1,maxCoachingProbes:1};
+        const approvedSave=isDeepStrictEqual(expiry,{...legacy,maxSaveRefusalProbes:1});
+        if(!approvedSave&&!isDeepStrictEqual(expiry,legacy))return out('trial-browser-exact-authority-missing');
+        if(preflight)return {admitted:true,executed:false,binding:auth.binding,stop:false,reason:'trial-read-only-preflight'};
+        if(!env.SUPABASE_SERVICE_ROLE_KEY||!env.LIVE_TEST_EMAIL_DOMAIN||!path.isAbsolute(env.RUNNER_TEMP??'')||!env.PATH)
+            return out('trial-browser-owned-account-capability-missing');
+        const origin=approvedAdminOrigin(env.SUPABASE_URL);
+        const results=path.join(cwd,'test-results');
+        try{await fs.lstat(results);return out('trial-browser-checkout-not-fresh');}
+        catch(e){if(e?.code!=='ENOENT')return out('trial-browser-checkout-unreadable');}
+        const privateRoot=path.join(env.RUNNER_TEMP,'nightly-additional-admission');
+        const file=path.join(privateRoot,'trial-browser-scope.once.json');
+        await fs.writeFile(file,JSON.stringify({schema:'nightly-trial-browser/v1',...auth.binding,
+            maxOwnedAccounts:1,maxExpiryWrites:1,maxSaveRefusalProbes:approvedSave?1:0}),{flag:'wx',mode:0o600});
+        // Omit the GitHub token, provider grants, telemetry keys, and unrelated environment values.
+        const allow=['PATH','HOME','COREPACK_HOME','PLAYWRIGHT_BROWSERS_PATH','CI','GITHUB_ACTIONS','GITHUB_REPOSITORY',
+            'GITHUB_WORKFLOW_REF','GITHUB_EVENT_NAME','GITHUB_REF','GITHUB_SHA','GITHUB_RUN_ID','GITHUB_RUN_ATTEMPT',
+            'LIVE_TEST_EMAIL_DOMAIN','SUPABASE_SERVICE_ROLE_KEY','SUPABASE_ANON_KEY'];
+        const scoped={...Object.fromEntries(allow.filter(k=>typeof env[k]==='string').map(k=>[k,env[k]])),
+            BASE_URL,EXPECTED_RELEASE_SHA:auth.binding.servedSha,SUPABASE_URL:origin,VITE_SUPABASE_URL:origin,
+            NIGHTLY_TRIAL_BROWSER_SCOPE:file,RWT_WRITES_ACK:WRITES_ACK,RWT_CANARY_CLAIM_ACK:CANARY_ACK,
+            RWT_RUN_SCOPE:'diagnostic',RWT_PRACTICE_CONSENT:'save_on',VITE_USE_LIVE_DB:'true',VITE_SKIP_MSW:'true'};
+        const ran=await (inject.run??runQuiet)('pnpm',['exec','playwright','test',SPEC,'--grep',SELECTOR,
+            '--config=playwright.nightly-deployed.config.ts','--project=deployed-live-chromium','--retries=0','--forbid-only'],
+            {cwd,env:scoped,timeout:13*60_000});
+        if(ran?.drained!==true||![0,1].includes(ran.status))return out('trial-browser-process-not-proven-drained');
+        const folder=path.join(results,'rwt');
+        if(!(await fs.lstat(results)).isDirectory()||!(await fs.lstat(folder)).isDirectory())return out('trial-receipt-directory-missing');
+        const f=await fs.open(path.join(folder,SUITE+'.receipt.json'),constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+        let raw;
+        try{
+            const st=await f.stat();
+            if(!st.isFile()||st.nlink!==1||st.size<1||st.size>256*1024)return out('trial-receipt-file-unverified');
+            raw=JSON.parse(await f.readFile('utf8'));
+        }finally{await f.close();}
+        if(raw.suite!==SUITE||raw.release!==auth.binding.servedSha||!Array.isArray(raw.rows)||
+            !raw.rows.some(row=>row.step==='receipt content-free'&&row.verdict==='PASS'))return out('trial-receipt-binding-unverified');
+        const get=label=>raw.rows.find(row=>row.step===label)?.verdict;
+        const cleanupVerified=get('run-owned cleanup')==='PASS';
+        const browser={
+            crossing:get('J1.e: same take saved after expiry'),
+            openSession:get('J1.e: payment wall in the open session'),
+            freshSignIn:get('J1.e: payment wall after fresh sign-in'),
+            startRefusal:get('J1.e: server refuses new start'),
+            saveRefusal:get('J1.e: server refuses new save'),
+            coachingRefusal:get('J1.e: server refuses coaching'),
+        };
+        const rows=Object.fromEntries(Object.entries(browser).map(([k,v])=>[k,['PASS','FAIL'].includes(v)?v:'HOLD']));
+        return {admitted:true,executed:false,browserObserved:Object.values(rows).some(v=>v!=='HOLD'),binding:auth.binding,
+            stop:!cleanupVerified,cleanupVerified,rows,serverDenied:'HOLD',
+            reason:cleanupVerified?'coaching-refusal-probe-not-authorized':'trial-run-owned-cleanup-unproven'};
+    }catch{return out('trial-browser-runtime-unreadable');}
+}
+if(require.main===module){
+    const preflight=process.argv[2]==='--preflight';
+    trialBrowserCli({preflight}).then(r=>{
+        process.stdout.write(JSON.stringify(r)+'\n');
+        process.exitCode=r.admitted&&!r.stop&&(preflight||r.browserObserved)?0:78;
+    });
+}
+module.exports={trialBrowserCli};
