@@ -51,6 +51,21 @@ These terms are deliberately separate; shipping a feature does not prove the nex
 
 Filler counts, pace, clarity metrics, generic AI advice, reports and real-time feedback are competitive-parity capabilities. They support the Practice Loop but do not carry the strategy alone. Personal Progress being implemented is also not proof of switching costs: users must return, accept actions and value the accumulated history before that claim is earned.
 
+### Free-pilot success metrics (proposed targets)
+
+The free pilot exists to answer three questions: does the loop get repeated, which next actions get followed, and would users pay $10/month. These metrics define success for that pilot. The targets are **proposals for the Product Owner to confirm**; none has been measured. Real pilot users are post-MVP, so this section defines what the pilot must measure. It does not claim the measurement is instrumented or live.
+
+| Metric | Definition | Proposed target |
+|---|---|---|
+| Activation | A new user completes and saves a first take within 15 minutes of signing up | 60% of new users |
+| Loop completion | After a take, the user records a second take in the same visit | 40% of first-take visits |
+| Action follow-through | The second take moves the metric the next action named, in the suggested direction | 50% of completed loops |
+| Return before the moment | The user practises on two or more separate days | 30% of activated users |
+| Perceived readiness | One question after the real speaking moment: "Did SpeakSharp help you prepare?" (1–5) | Median 4 |
+| Trust | Users who decline transcript saving still complete the loop | No lower than users who opt in |
+
+Action follow-through counts only next actions the product may name (§5): a filler count is never a next-action target, so it never enters this metric. Any willingness-to-pay finding is a pilot learning goal, not a metric with a target.
+
 ---
 
 ## 2. Private Practice Loop
@@ -113,6 +128,7 @@ The implementation and attribution contracts belong to `STT.md`.
 - During a session, the interface may show the transcript and delivery evidence supported by Private STT.
 - After save, the interface shows one authoritative completion/status surface with review and next actions.
 - A recording is evaluated only after the mode-specific save requirements are satisfied. Focus Points evaluation additionally requires confirmed objective registration.
+- **Filler counts are a lower bound.** The on-device model misses or mislabels many short fillers in real speech (see Known limits, §8.1), so a filler count means "at least N". The interface labels it that way and discloses the limit in one line. A filler count is never the next action, a Progress target, or praise ("very few fillers"). A missing or unverified count is shown as unavailable, never as zero. *This is a requirement, not a deployed-state claim: the "at least" label and the removal of filler next actions are not yet deployed, and live state belongs in `RELEASE_STATUS.md`.*
 
 ### C10 — Honest Start and repeat-take readiness
 
@@ -315,6 +331,19 @@ consent controls, settings, revocation, deletion, or audio-locality proof have s
 | Objective registration fails or throws ambiguously | Do not create a Focus Points evaluation. |
 | Trial expires during a journey | Enforce the server-authoritative access boundary: the payment wall replaces product and saved-work routes; one take begun before expiry may finish and save (#1900), after which the wall shows; account, billing, payment and deletion stay reachable. |
 
+### 8.1 Known limits
+
+These limits are verified product truths for the free pilot. User-facing copy must not contradict them. Each is a limit to disclose or design around, not a failure that this document excuses.
+
+| Limit | What is true | Required handling |
+|---|---|---|
+| Fillers are undercounted in real speech | In the cases tested, the shipped on-device model missed or mislabelled "uh": it was dropped in annotated meeting speech and written as "ah" in the scripted test audio (#1940). Counts for real speakers are therefore a lower bound, and filler checks on scripted audio do not establish accuracy for real voices. | Show filler counts as "at least N" and never as a next action (§5). Filler accuracy for real speakers is a post-MVP model-evaluation item, not a pilot gate. |
+| First use needs a model download | Private transcription needs a one-time download of about 47 MB before the first take. Later takes can reuse what the browser has cached, but prior setup telemetry recorded no full-hit label, so a cached setup is not yet evidenced. | Show visible setup progress, an honest failure and a "Try again" action. Never switch to another transcription provider (§4). |
+| Some browsers cannot run Private transcription | Private transcription requires on-device capabilities that some browsers and devices lack. | Say the browser is unsupported. Do not offer a server transcription fallback. |
+| Not qualified on real devices or human testers for the pilot | Under the free-pilot scope (§11), device and human testing are post-MVP. Automated journeys use scripted audio. | Do not claim device coverage or real-speaker accuracy in pilot messaging. |
+| Progress needs comparable evidence | Takes under 30 seconds, or without the required clear-delivery evidence, are not compared (§13.2). | Show that there is not yet enough evidence; never invent a trend. |
+| One app instance per account | A second tab is refused (§10). | Explain and ask the user to close the other tab. |
+
 ---
 
 ## 9. Progress contract
@@ -359,6 +388,8 @@ The product contract is not launch evidence by itself. Launch requires:
 - sanitized telemetry, SLO, canary, and rollback verification;
 - zero unresolved critical residue; and
 - an explicit GO decision and separately authorized release tag.
+
+**Filler checks in release gates.** Automated filler checks on scripted synthetic audio are regression checks: they catch a change that breaks counting. They are not evidence of accuracy for real speakers, which §8.1 records as a known limit. Requirement and gate therefore agree: the product shows a lower bound, and the gate protects that lower bound from regressing.
 
 **Free-pilot scope (Product Owner, 30 November 2026):** Offer Open Mic and Focus Points, one mode per take. Human/device testing and paid qualification are post-MVP for this pilot; the on-device product requirement remains. Require the approved active-trial-only canary on the exact selected setup and an explicit owner GO. No real-user charging or Claude spend is authorized.
 
