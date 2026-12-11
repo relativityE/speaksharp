@@ -1,7 +1,7 @@
 **Status:** Authoritative for the bounded current work routing below; wider canonical reconciliation remains open under #1318.
 **Owner:** Product Owner (relativityE)
 **Last Reviewed:** 2026-10-28 — bounded source/component currency correction; independent review and qualification remain required.
-**Last Verified:** 2026-12-10 for release routing only. [RELEASE_STATUS.md](./RELEASE_STATUS.md) owns the exact verified frontend, Edge, migrations and GO/HOLD.
+**Last Verified:** 2026-12-11 for the release references only. The audited source-routing baseline is `cd6bd564`. [RELEASE_STATUS.md](./RELEASE_STATUS.md) owns the exact verified frontend, Edge, migrations and GO/HOLD.
 **Applies To:** RWT/Alpha, MVP/Beta sequencing and explicitly deferred SpeakSharp work.
 **Class:** Open gap / risk.
 **Authority:** The source for Now / Next / Later / Declined work and implementation order.
@@ -79,9 +79,9 @@ dated source/release receipt and does not independently verify GitHub or Product
 Routing here grants no deployment, activation or acceptance authority.
 
 <!-- CURRENCY-BLOCK
-# 2026-12-10: live frontend identity verified on 12732422 (48279415337). The retained saved-candidate baseline is 8414fb7a; live identity is not acceptance.
+# 2026-12-11: audited source cd6bd564; last verified served frontend remains 12732422. CI is not live acceptance.
 # Fallback enabled in configuration 4 December (v231, same Edge source); automatic fallback not yet proven; no release-bound J1-J9 acceptance. Historical 24/24 credit is unchanged.
-baseline: 8414fb7acebd2b9415792899cd07c2318651539e
+baseline: cd6bd56418042b18f1a1cf96d78347cdde9d0852
 deployed-release: 12732422e4d66ff0710d29c5e5323a78ae25ccaa
 # verified-on dates the verified served identity, not the current source audit.
 verified-on: 2026-12-10
