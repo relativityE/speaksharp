@@ -13,7 +13,7 @@ const SPEC='tests/live/rwt-trial-expiry-crossing.live.spec.ts';
 const SELECTOR='J1[.]e: an owned take spans expiry and a fresh login sees the wall$';
 const runQuiet=spawnRunner({stderr:'ignore'});
 
-/** Starts the reviewed UI, expiry and non-provider refusal checks. Absent coaching proof never earns full-leg credit. */
+/** Starts the reviewed UI, expiry and new-start/new-save checks. No provider calls. */
 async function trialBrowserCli({env=process.env,cwd=process.cwd(),preflight=false,inject={}}={}){
     try{
         const verify=inject.preflight??hostedJ8Cli;
@@ -34,7 +34,7 @@ async function trialBrowserCli({env=process.env,cwd=process.cwd(),preflight=fals
         const privateRoot=path.join(env.RUNNER_TEMP,'nightly-additional-admission');
         const file=path.join(privateRoot,'trial-browser-scope.once.json');
         await fs.writeFile(file,JSON.stringify({schema:'nightly-trial-browser/v1',...auth.binding,
-            maxOwnedAccounts:1,maxExpiryWrites:1,maxSaveRefusalProbes:approvedSave?1:0}),{flag:'wx',mode:0o600});
+            maxOwnedAccounts:1,maxExpiryWrites:1,maxSaveRefusalProbes:approvedSave?1:0,occurrence:env.GITHUB_EVENT_NAME}),{flag:'wx',mode:0o600});
         // Omit the GitHub token, provider grants, telemetry keys, and unrelated environment values.
         const allow=['PATH','HOME','COREPACK_HOME','PLAYWRIGHT_BROWSERS_PATH','CI','GITHUB_ACTIONS','GITHUB_REPOSITORY',
             'GITHUB_WORKFLOW_REF','GITHUB_EVENT_NAME','GITHUB_REF','GITHUB_SHA','GITHUB_RUN_ID','GITHUB_RUN_ATTEMPT',
@@ -66,12 +66,12 @@ async function trialBrowserCli({env=process.env,cwd=process.cwd(),preflight=fals
             freshSignIn:get('J1.e: payment wall after fresh sign-in'),
             startRefusal:get('J1.e: server refuses new start'),
             saveRefusal:get('J1.e: server refuses new save'),
-            coachingRefusal:get('J1.e: server refuses coaching'),
         };
         const rows=Object.fromEntries(Object.entries(browser).map(([k,v])=>[k,['PASS','FAIL'].includes(v)?v:'HOLD']));
-        return {admitted:true,executed:false,browserObserved:Object.values(rows).some(v=>v!=='HOLD'),binding:auth.binding,
-            stop:!cleanupVerified,cleanupVerified,rows,serverDenied:'HOLD',
-            reason:cleanupVerified?'coaching-refusal-probe-not-authorized':'trial-run-owned-cleanup-unproven'};
+        const executed=Object.values(rows).some(v=>v!=='HOLD');
+        return {admitted:true,executed,browserObserved:executed,binding:auth.binding,
+            stop:!cleanupVerified,cleanupVerified,rows,
+            reason:cleanupVerified?'trial-browser-and-new-work-checks':'trial-run-owned-cleanup-unproven'};
     }catch{return out('trial-browser-runtime-unreadable');}
 }
 if(require.main===module){

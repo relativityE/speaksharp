@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 const read = (path) => parse(readFileSync(path, 'utf8'));
 const active = read('.github/workflows/billing-local-stack-journey.yml');
 const directManual = "(github.event_name == 'workflow_dispatch' && github.workflow_ref == 'relativityE/speaksharp/.github/workflows/billing-local-stack-journey.yml@refs/heads/main' && inputs.nightly_sandbox_scope == '')";
-const approvedNightly = "(inputs.nightly_sandbox_scope != '' && github.repository == 'relativityE/speaksharp' && github.workflow_ref == 'relativityE/speaksharp/.github/workflows/nightly-node.yml@refs/heads/main' && github.ref == 'refs/heads/main' && github.ref_protected && github.event_name == 'schedule' && github.run_attempt == '1')";
+const approvedNightly = "(inputs.nightly_sandbox_scope != '' && github.repository == 'relativityE/speaksharp' && github.workflow_ref == 'relativityE/speaksharp/.github/workflows/nightly-node.yml@refs/heads/main' && github.ref == 'refs/heads/main' && github.ref_protected && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.nightly_kickoff_mode == 'full-once' && inputs.nightly_manual_state_commit != '')) && github.run_attempt == '1')";
 const exactNightly = "${{ inputs.nightly_sandbox_scope != '' }}";
 
 function manualView(job, archived) {
@@ -14,6 +14,10 @@ function manualView(job, archived) {
     expect(job.steps.slice(0, 4).map(s => s.if)).toEqual(Array(4).fill(exactNightly));
     expect(job.steps[3].run).toBe('node tools/cloud-test/nightly/hosted-sandbox-admission-cli.cjs');
     expect(job.steps[3].env).not.toHaveProperty('STRIPE_TEST_SECRET_KEY');
+    expect(job.steps[3].env).toMatchObject({
+        NIGHTLY_MANUAL_STATE_COMMIT: '${{ inputs.nightly_manual_state_commit }}',
+        NIGHTLY_KICKOFF_MODE: '${{ inputs.nightly_kickoff_mode }}',
+    });
     const view = structuredClone(job);
     view.environment = 'billing-local-stack';
     delete view.permissions;
@@ -47,9 +51,13 @@ describe('disposable test-mode journey consolidation', () => {
         };
         expect(Object.keys(active.on)).toEqual(['workflow_dispatch', 'workflow_call']);
         const calls = active.on.workflow_call.inputs;
-        expect(Object.keys(calls)).toEqual(['lane', 'acknowledge_test_mode', 'commit_sha', 'journey',
+        expect(calls.nightly_manual_state_commit).toEqual({ required: false, type: 'string' });
+        expect(calls.nightly_kickoff_mode).toEqual({ required: false, type: 'string' });
+        const { nightly_manual_state_commit: manualCommit, nightly_kickoff_mode: kickoffMode, ...originalCalls } = calls;
+        expect([manualCommit, kickoffMode]).toHaveLength(2);
+        expect(Object.keys(originalCalls)).toEqual(['lane', 'acknowledge_test_mode', 'commit_sha', 'journey',
             'nightly_sandbox_scope', 'nightly_served_sha', 'nightly_scope_digest']);
-        expect(Object.values(calls)).toEqual(Array(7).fill({ required: true, type: 'string' }));
+        expect(Object.values(originalCalls)).toEqual(Array(7).fill({ required: true, type: 'string' }));
         expect(active.on.workflow_dispatch.inputs.lane).toEqual({
             description: 'Run a billing journey, both deletion journeys, or the commercial lifecycle',
             type: 'choice', required: true, default: 'billing', options: [...Object.keys(cases), 'commercial_lifecycle'],

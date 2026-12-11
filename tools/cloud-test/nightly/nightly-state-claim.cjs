@@ -1,4 +1,5 @@
 "use strict";
+const {isAuthorizedManualOccurrence}=require('./manual-occurrence.cjs');
 
 const REPO='relativityE/speaksharp';
 const WORKFLOW='.github/workflows/nightly-node.yml';
@@ -17,7 +18,7 @@ const refused=reason=>({admitted:false,reason});
 async function claimHostedNight({ occurrence, servedSha, policyDigest, pinnedRoot, api } = {}) {
     const slot=occurrence?.slot;
     const runId=occurrence?.runId;
-    if (occurrence?.repo!==REPO||occurrence?.workflow!==WORKFLOW||occurrence?.name!=='schedule'||
+    if (occurrence?.repo!==REPO||occurrence?.workflow!==WORKFLOW||(occurrence?.name!=='schedule'&&!isAuthorizedManualOccurrence(occurrence,servedSha))||
         occurrence?.ref!=='refs/heads/main'||occurrence.refProtected!==true||occurrence.attempt!==1||
         !/^[1-9]\d{0,15}$/.test(runId??'')||!/^\d{4}-\d{2}-\d{2}T03:00:00Z$/.test(slot??'')||
         !Number.isFinite(Date.parse(slot))||new Date(slot).toISOString().replace('.000Z','Z')!==slot||

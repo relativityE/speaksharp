@@ -45,3 +45,55 @@ test('wrong GitHub row, fork, early slot and unreadable metadata fail closed', a
     const unreadable = await readHostedOccurrence({env,checkoutSha:sha,readGithub:async()=>{throw Error('private response details');}});
     assert.deepEqual(unreadable,{admitted:false,reason:'github-attempt-unreadable'});
 });
+test('one-shot parent corroborates manual metadata without treating it as scheduled', async()=>{
+    const {createHash}=require('node:crypto');
+    const release='b'.repeat(40),nonce='2'.repeat(64),actor={id:55};
+    const bytes=Buffer.from(JSON.stringify({schema:'nightly-manual-once/v1',actorId:actor.id,nonce,
+        checkoutSha:sha,servedSha:release,notBefore:'2026-12-10T03:00:00Z',notAfter:'2026-12-10T03:30:00Z'}));
+    const manualAdmission={bytes,digest:createHash('sha256').update(bytes).digest('hex'),servedSha:release,
+        inputs:{mode:'full-once',approval_nonce:nonce,expected_release_sha:release},now:Date.parse('2026-12-10T03:07:00Z')};
+    const seen=[];
+    const input={env:{...env,GITHUB_EVENT_NAME:'workflow_dispatch'},checkoutSha:sha,manualAdmission,
+        readGithub:async p=>{seen.push(p);return {...run,event:'workflow_dispatch',actor,triggering_actor:actor};}};
+    assert.equal((await readHostedOccurrence(input)).occurrence?.name,'workflow_dispatch');
+    assert.deepEqual(seen,[`/repos/${REPO}/actions/runs/501/attempts/1`]);
+    assert.equal((await readHostedOccurrence({...input,readGithub:async()=>run})).admitted,false);
+    assert.equal((await readHostedOccurrence({...input,manualAdmission:{...manualAdmission,inputs:{mode:'preflight'}}})).admitted,false);
+});
+
+test('issuer only prepares a protected saved approval in one-shot mode and preserves the schedule order',async()=>{
+    const assert=require('node:assert/strict');
+    const {readIssuerOccurrence}=require('../issuer-occurrence.cjs');
+    const calls=[];
+    const dir={env:{GITHUB_EVENT_NAME:'workflow_dispatch',NIGHTLY_KICKOFF_MODE:'preflight'},
+        discover:async()=>{calls.push('served');return {allowed:true,state:'SERVED',releaseSha:'b'.repeat(40)};},
+        readOccurrence:async ({manualAdmission})=>{calls.push(manualAdmission?'manual':'schedule');return {admitted:true};},
+        readPinned:async()=>{calls.push('approval');return Buffer.from('{}');},readGithub:async()=>{},now:1};
+    assert.equal((await readIssuerOccurrence(dir)).admitted,false);
+    assert.deepEqual(calls,[]);
+    const scheduled=await readIssuerOccurrence({...dir,env:{GITHUB_EVENT_NAME:'schedule'}});
+    assert.equal(scheduled.admitted,true);
+    assert.deepEqual(calls.splice(0),['schedule','served']);
+    const bound=await readIssuerOccurrence({...dir,env:{...dir.env,NIGHTLY_KICKOFF_MODE:'full-once',
+        NIGHTLY_APPROVAL_NONCE:'c'.repeat(64),NIGHTLY_MANUAL_APPROVAL_SHA256:'d'.repeat(64),
+        NIGHTLY_AUTHORITY_COMMIT:'a'.repeat(40),NIGHTLY_EXPECTED_RELEASE_SHA:'b'.repeat(40)}});
+    assert.equal(bound.admitted,true);
+    assert.deepEqual(calls,['served','approval','manual']);
+});
+test('manual child requires a matching durable first-attempt reservation and cannot be forged by copying the result', async()=>{
+    const {isVerifiedManualRuntime}=require('../hosted-occurrence.cjs');
+    const state='c'.repeat(40), served='b'.repeat(40), actor={id:12};
+    const claim={schema:'speaksharp-nightly-claim/v1',slot:'2026-12-10T03:00:00Z',runId:'501',
+        attempt:1,sourceSha:sha,servedSha:served,policyDigest:'d'.repeat(64)};
+    const bytes=Buffer.from(JSON.stringify(claim));
+    const readGithub=async p=>p.includes('/actions/')?{...run,event:'workflow_dispatch',actor,triggering_actor:actor}:
+        p.includes('/git/')?{ref:'refs/heads/nightly-regression-state',object:{type:'commit',sha:state}}:
+            {type:'file',encoding:'base64',size:bytes.length,content:bytes.toString('base64')};
+    const input={env:{...env,GITHUB_EVENT_NAME:'workflow_dispatch',NIGHTLY_KICKOFF_MODE:'full-once',
+        NIGHTLY_MANUAL_STATE_COMMIT:state,NIGHTLY_SERVED_SHA:served},checkoutSha:sha,readGithub};
+    const result=await readHostedOccurrence(input);
+    assert.equal(result.admitted,true);
+    assert.equal(isVerifiedManualRuntime(result.occurrence,served),true);
+    assert.equal(isVerifiedManualRuntime({...result.occurrence},served),false);
+    assert.equal((await readHostedOccurrence({...input,env:{...input.env,NIGHTLY_MANUAL_STATE_COMMIT:'e'.repeat(40)}})).admitted,false);
+});

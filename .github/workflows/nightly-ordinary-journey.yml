@@ -3,6 +3,12 @@ name: Nightly ordinary journey (protected same-run child)
 on:
   workflow_call:
     inputs:
+      manual_state_commit:
+        type: string
+        required: false
+      kickoff_mode:
+        type: string
+        required: false
       orchestration_sha:
         required: true
         type: string
@@ -31,7 +37,7 @@ permissions:
 
 jobs:
   ordinary:
-    if: ${{ inputs.coaching_dispatch == '' && github.repository == 'relativityE/speaksharp' && github.workflow_ref == 'relativityE/speaksharp/.github/workflows/nightly-node.yml@refs/heads/main' && github.ref_protected && github.event_name == 'schedule' && github.run_attempt == '1' && inputs.orchestration_sha == github.sha && vars.NIGHTLY_RUN_OWNED_BROWSER == 'enabled' }}
+    if: ${{ inputs.coaching_dispatch == '' && github.repository == 'relativityE/speaksharp' && github.workflow_ref == 'relativityE/speaksharp/.github/workflows/nightly-node.yml@refs/heads/main' && github.ref_protected && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.kickoff_mode == 'full-once' && inputs.manual_state_commit != '')) && github.run_attempt == '1' && inputs.orchestration_sha == github.sha && vars.NIGHTLY_RUN_OWNED_BROWSER == 'enabled' }}
     permissions:
       contents: read
       actions: read
@@ -55,6 +61,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           NIGHTLY_ORCHESTRATION_SHA: ${{ inputs.orchestration_sha }}
+          NIGHTLY_KICKOFF_MODE: ${{ inputs.kickoff_mode }}
+          NIGHTLY_MANUAL_STATE_COMMIT: ${{ inputs.manual_state_commit }}
           NIGHTLY_SERVED_SHA: ${{ inputs.served_sha }}
           NIGHTLY_OCCURRENCE_SHA256: ${{ inputs.reviewed_occurrence_sha256 }}
           NIGHTLY_TEST_COMPATIBILITY_SHA256: ${{ inputs.reviewed_test_compatibility_sha256 }}
@@ -79,7 +87,7 @@ jobs:
           retention-days: 14
 
   coaching:
-    if: ${{ (inputs.coaching_dispatch == 'J1' || inputs.coaching_dispatch == 'J3.a' || inputs.coaching_dispatch == 'J3.b') && github.repository == 'relativityE/speaksharp' && github.workflow_ref == 'relativityE/speaksharp/.github/workflows/nightly-node.yml@refs/heads/main' && github.ref_protected && github.event_name == 'schedule' && github.run_attempt == '1' && inputs.orchestration_sha == github.sha && vars.NIGHTLY_RUN_OWNED_BROWSER == 'enabled' }}
+    if: ${{ (inputs.coaching_dispatch == 'J1' || inputs.coaching_dispatch == 'J3.a' || inputs.coaching_dispatch == 'J3.b') && github.repository == 'relativityE/speaksharp' && github.workflow_ref == 'relativityE/speaksharp/.github/workflows/nightly-node.yml@refs/heads/main' && github.ref_protected && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.kickoff_mode == 'full-once' && inputs.manual_state_commit != '')) && github.run_attempt == '1' && inputs.orchestration_sha == github.sha && vars.NIGHTLY_RUN_OWNED_BROWSER == 'enabled' }}
     permissions:
       contents: read
       actions: read
@@ -89,6 +97,8 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       NIGHTLY_ORCHESTRATION_SHA: ${{ inputs.orchestration_sha }}
+      NIGHTLY_KICKOFF_MODE: ${{ inputs.kickoff_mode }}
+      NIGHTLY_MANUAL_STATE_COMMIT: ${{ inputs.manual_state_commit }}
       NIGHTLY_SERVED_SHA: ${{ inputs.served_sha }}
       NIGHTLY_COACHING_DISPATCH: ${{ inputs.coaching_dispatch }}
       NIGHTLY_ADDITIONAL_SCOPE_SHA256: ${{ inputs.additional_scope_sha256 }}

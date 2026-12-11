@@ -6,11 +6,11 @@ const {REQUIRED}=require('../schedule-node-contract.cjs');
 const binding={runId:'123',attempt:1,orchestrationSha:'a'.repeat(40),servedSha:'b'.repeat(40)};
 const receipt=(id,edits={})=>({id,binding,executed:true,cleanupVerified:true,outcome:'PASS',scope:'deployed-product',
     reason:'browser-check-observed',...edits});
-test('nine rows and twenty-three individual subtests can finish even when a product assertion failed',()=>{
+test('a deployed receipt cannot satisfy an isolated TEST leg',()=>{
     const report=buildHostedNightlyReport({binding,receipts:REQUIRED.map(id=>receipt(id,id==='J5.b'?{outcome:'FAIL'}:{}))});
-    assert.deepEqual([report.journeys.length,report.required,report.executed,report.executionComplete,report.cleanupComplete],[9,23,23,true,true]);
+    assert.deepEqual([report.journeys.length,report.required,report.executed,report.executionComplete,report.cleanupComplete],[9,23,19,false,false]);
     assert.equal(report.journeys.find(r=>r.journey==='J5').outcome,'FAIL');
-    assert.equal(report.journeys.find(r=>r.journey==='J9').outcome,'PASS');
+    assert.equal(report.journeys.find(r=>r.journey==='J9').outcome,'NOT RUN');
     assert.equal(report.journeys.at(-1).subtests.find(l=>l.id==='J9.b').required,false);
 });
 test('sandbox, an older attempt, no execution and duplicate evidence never add deployed credit',()=>{
@@ -28,4 +28,26 @@ test('sandbox, an older attempt, no execution and duplicate evidence never add d
     assert.equal(row('J4.a').reason,'duplicate-same-attempt-receipts');
     assert.equal(row('J8.c').outcome,'HOLD');
     assert.equal(row('J9.b').outcome,'NOT RUN');
+});
+test('planned completion reports separate deployed and TEST lanes, and continues after a failure',()=>{
+    const testOnly=new Set(['J1.f','J2','J7.d','J9.a']);
+    const report=buildHostedNightlyReport({binding,receipts:REQUIRED.map(id=>receipt(id,{
+        scope:testOnly.has(id)?'stripe-test-mode-sandbox':'deployed-product',
+        ...(id==='J5.b'?{outcome:'FAIL'}:{}),
+    }))});
+    assert.deepEqual(report.plannedExecution,{required:23,executed:23,executionComplete:true,cleanupComplete:true,
+        deployed:{required:19,executed:19},testMode:{required:4,executed:4}});
+    assert.equal(report.journeys.find(j=>j.journey==='J5').plannedOutcome,'FAIL');
+    assert.equal(report.journeys.find(j=>j.journey==='J9').plannedOutcome,'PASS');
+    assert.equal(report.journeys.find(j=>j.journey==='J9').outcome,'NOT RUN');
+});
+test('cross-scope, partially executed trial, duplicate and unclean TEST evidence stay uncredited',()=>{
+    const report=buildHostedNightlyReport({binding,receipts:[
+        receipt('J4.a',{scope:'stripe-test-mode-sandbox'}),receipt('J2'),receipt('J1.e',{executed:false}),
+        receipt('J7.d',{scope:'stripe-test-mode-sandbox'}),receipt('J7.d',{scope:'stripe-test-mode-sandbox'}),
+        receipt('J9.a',{scope:'stripe-test-mode-sandbox',cleanupVerified:false}),
+    ]});
+    assert.deepEqual(report.plannedExecution,{required:23,executed:1,executionComplete:false,cleanupComplete:false,
+        deployed:{required:19,executed:0},testMode:{required:4,executed:1}});
+    assert.equal(report.journeys.find(j=>j.journey==='J9').plannedOutcome,'HOLD');
 });

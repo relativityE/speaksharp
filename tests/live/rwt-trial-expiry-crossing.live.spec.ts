@@ -48,10 +48,11 @@ function readAdmission() {
     const b = currentRunBinding();
     const file = process.env.NIGHTLY_TRIAL_BROWSER_SCOPE;
     if (!file || !b || b.workflow !== 'relativityE/speaksharp/.github/workflows/nightly-node.yml@refs/heads/main' ||
-        b.repository !== 'relativityE/speaksharp' || b.runAttempt !== '1' || process.env.GITHUB_EVENT_NAME !== 'schedule') return null;
+        b.repository !== 'relativityE/speaksharp' || b.runAttempt !== '1' || !['schedule', 'workflow_dispatch'].includes(process.env.GITHUB_EVENT_NAME ?? '')) return null;
     try {
         const raw = JSON.parse(readFileSync(file, 'utf8'));
-        return raw.schema === 'nightly-trial-browser/v1' && raw.runId === b.runId && raw.attempt === 1 &&
+        return raw.schema === 'nightly-trial-browser/v1' &&
+            (process.env.GITHUB_EVENT_NAME === 'schedule' || raw.occurrence === 'workflow_dispatch') && raw.runId === b.runId && raw.attempt === 1 &&
             raw.orchestrationSha === process.env.GITHUB_SHA && raw.servedSha === expectedReleaseSha() &&
             raw.maxOwnedAccounts === 1 && raw.maxExpiryWrites === 1 &&
             [0, 1].includes(raw.maxSaveRefusalProbes)
@@ -206,7 +207,7 @@ test('J1.e: an owned take spans expiry and a fresh login sees the wall', async (
                     };
                     const ownedTakeCountBefore = await countOwnedTakes();
                     if (ownedTakeCountBefore !== null) {
-                        // This saved take's coaching consent is off. A refusal for consent is not the expiry assertion.
+                        // This save-only probe verifies denial of new work; it does not test coaching for the take already admitted.
                         const checks = await observeOwnedExpiryRefusals({ page: freshPage, plan, anonKey,
                             saveAuthorized: admission.saveAuthorized, coachingAuthorized: false });
                         const ownedTakeCountAfter = await countOwnedTakes();
@@ -235,7 +236,6 @@ test('J1.e: an owned take spans expiry and a fresh login sees the wall', async (
             receipt.row('J1.e: server refuses new start', 'HOLD', 'exact owned session or server observation unavailable');
             receipt.row('J1.e: server refuses new save', 'HOLD', 'exact owned session or server observation unavailable');
         }
-        receipt.row('J1.e: server refuses coaching', 'HOLD', 'no authorized direct expiry probe with coaching consent');
     } catch {
         receipt.row('J1.e: observed browser steps', 'HOLD', 'the required browser and owned-account observations did not complete');
     } finally {

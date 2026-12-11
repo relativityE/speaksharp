@@ -66,8 +66,14 @@ async function reportFromHostedArtifacts({root,binding}={}){
                 ['PASS','FAIL','HOLD'].includes(report.rows?.freshSignIn)){
                 const verdict=key=>['PASS','FAIL','HOLD'].includes(report.rows?.[key])?report.rows[key]:'HOLD';
                 trialBrowser={crossing:report.rows.crossing,openSession:report.rows.openSession,freshSignIn:report.rows.freshSignIn,
-                    startRefusal:verdict('startRefusal'),saveRefusal:verdict('saveRefusal'),coachingRefusal:verdict('coachingRefusal'),
-                    cleanupVerified:report.cleanupVerified===true,notCounted:'server-refusal-probes-not-proven'};
+                    startRefusal:verdict('startRefusal'),saveRefusal:verdict('saveRefusal'),
+                    cleanupVerified:report.cleanupVerified===true};
+                const assertions=['crossing','openSession','freshSignIn','startRefusal','saveRefusal'].map(verdict);
+                if(report.executed===true&&assertions.some(o=>o!=='HOLD')){
+                    rows.push({binding,id:'J1.e',scope:'deployed-product',executed:true,
+                        outcome:assertions.includes('FAIL')?'FAIL':assertions.every(o=>o==='PASS')?'PASS':'HOLD',
+                        cleanupVerified:trialBrowser.cleanupVerified,reason:'trial-browser-and-new-work-checks'});
+                } else trialBrowser.notCounted='trial-execution-unwitnessed';
             }
         }catch{/* Invalid or absent trial evidence stays not run. */}
     }

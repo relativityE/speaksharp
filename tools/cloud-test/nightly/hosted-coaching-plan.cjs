@@ -1,4 +1,5 @@
 "use strict";
+const {isVerifiedManualRuntime}=require('./hosted-occurrence.cjs');
 const {createHash} = require('node:crypto');
 const {isDeepStrictEqual} = require('node:util');
 const {CLAUDE_GRANT_ID,DISPATCHES,grepFor} = require('./regression-sequence.cjs');
@@ -24,7 +25,7 @@ function bindCoachingAdmission({occurrence,servedSha,dispatch,bytes,pinnedDigest
     const plan=coachingPlan(dispatch);
     if (!plan||!SHA.test(servedSha??'')||!SHA.test(occurrence?.sha??'')||
         occurrence?.repo!=='relativityE/speaksharp'||occurrence?.workflow!=='.github/workflows/nightly-node.yml'||
-        occurrence?.name!=='schedule'||occurrence?.ref!=='refs/heads/main'||occurrence?.refProtected!==true||
+        (occurrence?.name!=='schedule'&&!isVerifiedManualRuntime(occurrence,servedSha))||occurrence?.ref!=='refs/heads/main'||occurrence?.refProtected!==true||
         occurrence?.attempt!==1||!/^[1-9]\d{0,15}$/.test(occurrence?.runId??'')||
         !/^\d{4}-\d{2}-\d{2}T03:00:00Z$/.test(occurrence?.slot??'')||
         !Buffer.isBuffer(bytes)||bytes.length<1||bytes.length>8192||!HASH.test(pinnedDigest??'')||

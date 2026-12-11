@@ -27,11 +27,11 @@ test('the report survives an ordinary failure, but partial trial and a prereq-on
     assert.equal(v.executed,2);
     assert.equal(v.journeys.find(j=>j.journey==='J8').outcome,'FAIL');
     assert.equal(v.journeys.find(j=>j.journey==='J1').outcome,'NOT RUN');
-    assert.equal(v.supplemental.trialBrowser.notCounted,'server-refusal-probes-not-proven');
+    assert.equal(v.supplemental.trialBrowser.notCounted,'trial-execution-unwitnessed');
     assert.equal(v.supplemental.trialBrowser.openSession,'FAIL');
     assert.equal(v.supplemental.trialBrowser.startRefusal,'PASS');
     assert.equal(v.supplemental.trialBrowser.saveRefusal,'FAIL');
-    assert.equal(v.supplemental.trialBrowser.coachingRefusal,'HOLD');
+    assert.equal('coachingRefusal' in v.supplemental.trialBrowser,false);
 });
 test('an artifact from a foreign deployment cannot supply a row',async t=>{
     const f=await fixture(t);
@@ -57,7 +57,22 @@ test('isolated billing and deletion stay separate from the deployed run and reta
     });
     const v=await reportFromHostedArtifacts({root:f.root,binding});
     assert.equal(v.executed,0);
+    assert.deepEqual(v.plannedExecution.testMode,{required:4,executed:3});
+    assert.equal(v.plannedExecution.deployed.executed,0);
+    assert.equal(v.plannedExecution.cleanupComplete,false);
     assert.deepEqual(v.supplemental.sandboxRows,[{id:'J2',outcome:'PASS',cleanupVerified:true},
         {id:'J1.f',outcome:'HOLD',cleanupVerified:false},{id:'J7.d',outcome:'HOLD',cleanupVerified:false}]);
     assert.equal(v.journeys.find(j=>j.journey==='J2').subtests[0].sandboxOutcome,'PASS');
+});
+
+test('J1.e counts actual trial boundary checks without requiring refusal of coaching on the admitted take',async t=>{
+    const f=await fixture(t);
+    await f.write('nightly-trial-J1e-126-1','nightly-trial-browser-disposition.json',{
+        binding,admitted:true,executed:true,cleanupVerified:true,
+        rows:{crossing:'PASS',openSession:'PASS',freshSignIn:'PASS',startRefusal:'PASS',saveRefusal:'PASS'}});
+    const v=await reportFromHostedArtifacts({root:f.root,binding});
+    const j1e=v.journeys.find(j=>j.journey==='J1').subtests.find(l=>l.id==='J1.e');
+    assert.equal(j1e.executed,true);
+    assert.equal(j1e.outcome,'PASS');
+    assert.deepEqual(v.plannedExecution.deployed,{required:19,executed:1});
 });

@@ -3,6 +3,7 @@ const {createHash}=require('node:crypto');
 const {isDeepStrictEqual}=require('node:util');
 const {coachingPlan,bindCoachingAdmission}=require('./hosted-coaching-plan.cjs');
 const {verifyStandingAdditionalWindow}=require('./standing-additional-window.cjs');
+const {isAuthorizedManualOccurrence}=require('./manual-occurrence.cjs');
 const SHA=/^[a-f0-9]{40}$/;
 const HEX=/^[a-f0-9]{64}$/;
 const CLAIM='speaksharp-nightly-claim/v1';
@@ -11,8 +12,9 @@ const hash=b=>createHash('sha256').update(b).digest('hex');
 const deny=reason=>({admitted:false,reason});
 
 function reviewedAdditionalScope({occurrence,servedSha,reviewBytes,reviewDigest}={}){
+    const manual=isAuthorizedManualOccurrence(occurrence,servedSha);
     if(!SHA.test(occurrence?.sha??'')||!SHA.test(servedSha??'')||occurrence?.repo!=='relativityE/speaksharp'||
-        occurrence.workflow!=='.github/workflows/nightly-node.yml'||occurrence.name!=='schedule'||
+        occurrence.workflow!=='.github/workflows/nightly-node.yml'||(occurrence.name!=='schedule'&&!manual)||
         occurrence.ref!=='refs/heads/main'||occurrence.refProtected!==true||occurrence.attempt!==1||
         !run.test(occurrence.runId??'')||!/^\d{4}-\d{2}-\d{2}T03:00:00Z$/.test(occurrence.slot??'')||
         !Buffer.isBuffer(reviewBytes)||reviewBytes.length>8192||!HEX.test(reviewDigest??'')||hash(reviewBytes)!==reviewDigest)
@@ -23,6 +25,7 @@ function reviewedAdditionalScope({occurrence,servedSha,reviewBytes,reviewDigest}
             const plan=verifyStandingAdditionalWindow({occurrence,servedSha,bytes:reviewBytes,digest:reviewDigest});
             return plan.admitted?{admitted:true,pins:plan.pins,review:plan.policy}:plan;
         }
+        if(manual)return deny('manual-reviewed-single-slot-required');
         const grants=review?.claudeGrantDigests;
         if(!HEX.test(grants?.['J1.b']??'')||!HEX.test(grants?.['J3.b']??''))
             return deny('additional-nightly-provider-review-unavailable');

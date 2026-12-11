@@ -4,7 +4,7 @@ const path=require('node:path');
 const {createHash}=require('node:crypto');
 const {inspectTestSource}=require('./same-run-ordinary-child.cjs');
 const {ordinaryBrowserCommand}=require('./ordinary-browser-command.cjs');
-const {readHostedOccurrence}=require('./hosted-occurrence.cjs');
+const {readIssuerOccurrence}=require('./issuer-occurrence.cjs');
 const {claimHostedNight}=require('./nightly-state-claim.cjs');
 const {prepareBrowserAuthority}=require('./make-browser-authority.cjs');
 const {additionalNightlyAdmission,reviewedAdditionalScope}=require('./additional-nightly-admission.cjs');
@@ -58,11 +58,15 @@ async function run(env=process.env,cwd=process.cwd()) {
         return out('nightly-parent-protected-scope-not-installed');
     try {
         const api=makeGh(env.GH_TOKEN);
-        const seen=await readHostedOccurrence({env,checkoutSha:env.GITHUB_SHA,readGithub:(p)=>api('GET',p)});
+        const readGithub=p=>api('GET',p);
+        const seen=await readIssuerOccurrence({env,readGithub,now:Date.now(),
+            readPinned:(pin,file,max)=>readPinnedAuthority(api,pin,file,max),
+            async discover(){
+                const release=await import('../../../scripts/production-release-policy.mjs');
+                return release.discoverServedRelease(fetch,readGithub);
+            }});
         if(!seen.admitted)return out(seen.reason);
-        const release=await import('../../../scripts/production-release-policy.mjs');
-        const deployed=await release.discoverServedRelease(fetch,p=>api('GET',p));
-        if(!deployed.allowed)return out('nightly-parent-deployed-build-unverified');
+        const {deployed}=seen;
         const source=inspectTestSource({cwd,servedSha:deployed.releaseSha,sourceSha:seen.occurrence.sha});
         const policy=await readPinnedAuthority(api,env.NIGHTLY_AUTHORITY_COMMIT,'reviewed-browser-standing.json',8192);
         const pairBytes=await readPinnedAuthority(api,env.NIGHTLY_AUTHORITY_COMMIT,'reviewed-browser-test-pairs.json',128*1024);
@@ -75,6 +79,8 @@ async function run(env=process.env,cwd=process.cwd()) {
         if(!FILE_IDS.every(id=>pairs[id]?.sourceSha===approvedSha))return out('nightly-parent-review-pairs-mixed');
         const reviewedSource=readReviewedSourcePair({cwd,servedSha:deployed.releaseSha,currentSha:seen.occurrence.sha,approvedSha});
         const reviewDigest=env.NIGHTLY_ADDITIONAL_SCOPE_SHA256;
+        if(seen.occurrence.name==='workflow_dispatch'&&!HASH.test(reviewDigest??''))
+            return out('nightly-parent-manual-additional-scope-required');
         let additional=null;
         if(reviewDigest){
             const reviewBytes=await readPinnedAuthority(api,env.NIGHTLY_AUTHORITY_COMMIT,'reviewed-nightly-additional-scope.json',8192);

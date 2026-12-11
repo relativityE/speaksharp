@@ -27,3 +27,20 @@ test('extra spend, extra accounts, live Stripe, altered digest, and nonexistent 
         a.equal(verify(input({...policy,...p})).admitted,false);
     a.equal(verify({...input(),digest:'d'.repeat(64)}).admitted,false);
 });
+test('an exact one-shot may use one reviewed slot, never a multi-day standing approval',()=>{
+    const {verifyManualOccurrence}=require('../manual-occurrence.cjs');
+    const nonce='c'.repeat(64),actorId=37;
+    const approval=Buffer.from(JSON.stringify({schema:'nightly-manual-once/v1',actorId,nonce,
+        checkoutSha:source,servedSha:served,notBefore:firstSlot,notAfter:'2026-12-11T04:00:00Z'}));
+    const issued=verifyManualOccurrence({binding:{...occ,checkoutSha:source,servedSha:served},
+        run:{id:1234,run_attempt:1,event:'workflow_dispatch',status:'in_progress',head_branch:'main',head_sha:source,
+            path:occ.workflow,repository:{full_name:occ.repo},head_repository:{full_name:occ.repo},actor:{id:actorId},
+            triggering_actor:{id:actorId},created_at:'2026-12-11T03:02:00Z'},
+        inputs:{mode:'full-once',approval_nonce:nonce,expected_release_sha:served},bytes:approval,
+        digest:createHash('sha256').update(approval).digest('hex'),now:Date.parse('2026-12-11T03:03:00Z')});
+    a.equal(issued.admitted,true);
+    const one={...policy,maximumSlots:1,lastSlot:firstSlot};
+    a.equal(verify(input(one,{...issued.occurrence})).admitted,false);
+    a.equal(verify(input(policy,issued.occurrence)).reason,'manual-review-must-cover-one-slot');
+    a.equal(verify(input(one,issued.occurrence)).admitted,true);
+});

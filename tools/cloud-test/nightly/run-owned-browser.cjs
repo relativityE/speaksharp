@@ -1,4 +1,5 @@
 "use strict";
+const {isVerifiedManualRuntime}=require('./hosted-occurrence.cjs');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const {constants} = require('node:fs');
@@ -60,7 +61,7 @@ async function executeRunOwnedBrowser({ occurrence, servedSha, dispatchId, cwd, 
     const dispatch = DISPATCHES.find(d => d.id === dispatchId);
     if (!args || !dispatch || !SHA.test(servedSha ?? '') || !SHA.test(occurrence?.sha ?? '') ||
         occurrence?.repo !== REPOSITORY || occurrence?.workflow !== '.github/workflows/nightly-node.yml' ||
-        occurrence?.name !== 'schedule' || occurrence?.ref !== 'refs/heads/main' || occurrence.refProtected !== true ||
+        (occurrence?.name !== 'schedule'&&!isVerifiedManualRuntime(occurrence,servedSha)) || occurrence?.ref !== 'refs/heads/main' || occurrence.refProtected !== true ||
         occurrence.attempt !== 1 || !/^[1-9]\d{0,15}$/.test(occurrence.runId ?? '') ||
         !path.isAbsolute(cwd ?? '') || typeof reserve !== 'function' || typeof readAdmission !== 'function' ||
         typeof readServedSha !== 'function') {
