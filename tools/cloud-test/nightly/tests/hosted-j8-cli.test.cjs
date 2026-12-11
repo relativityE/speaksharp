@@ -52,11 +52,22 @@ test('preflight cannot reserve or launch and the same attempt returns individual
     const f=fixture();
     const pre=await hostedJ8Cli({...f,preflight:true});
     assert.deepEqual([pre.admitted,pre.executed,f.calls.length],[true,false,0]);
+    assert.equal(pre.coachingRoute,'gemini');
     const actual=await hostedJ8Cli(f);
     assert.deepEqual(f.calls,['reserve','launch']);
     assert.equal(actual.stop,false);
     assert.deepEqual(actual.executedLegs,['J8.a','J8.b']);
     assert.deepEqual(actual.legs,{'J8.a':'FAIL','J8.b':'PASS','J8.c':'HOLD'});
+});
+test('the reusable coaching job supplies Claude grants only after exact provider preflight selects Claude',()=>{
+    const workflow=require('node:fs').readFileSync(require('node:path').resolve(__dirname,
+        '../../../../.github/workflows/nightly-ordinary-journey.yml'),'utf8');
+    const coaching=workflow.split('\n  coaching:')[1];
+    assert.match(coaching,/id: coaching-scope\s+run: \|[\s\S]*?hosted-j8-cli\.cjs --preflight/);
+    const grant=coaching.split('\n').find(line=>line.trim().startsWith('NIGHTLY_COACHING_PROVIDER_GRANT:'));
+    for(const dispatch of ['J1','J3.b']){
+        assert.ok(grant.includes("steps.coaching-scope.outputs.provider == 'claude' && inputs.coaching_dispatch == '"+dispatch+"'"));
+    }
 });
 test('missing recovery or stale served build refuses before taking a test account',async()=>{
     const f=fixture();

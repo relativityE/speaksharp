@@ -54,9 +54,11 @@ async function hostedJ8Cli({env=process.env,cwd=process.cwd(),preflight=false,in
             return refuse('j8-served-build-unverified');
         const binding={runId:env.GITHUB_RUN_ID,attempt:1,orchestrationSha:checkoutSha,servedSha};
         if(preflight){
-            if(!inspectAdditionalCoachingChild({...common,dispatch}))
+            const reviewed=inspectAdditionalCoachingChild({...common,dispatch});
+            if(!reviewed)
                 return refuse('coaching-exact-reviewed-test-missing');
-            return {admitted:true,executed:false,stop:false,binding,reason:'protected-authentication-preflight-only'};
+            return {admitted:true,executed:false,stop:false,binding,reason:'protected-authentication-preflight-only',
+                coachingRoute:reviewed.plan.provider};
         }
         const exact=bindAdditionalCoachingChild({...common,dispatch,providerGrant:env.NIGHTLY_COACHING_PROVIDER_GRANT||null});
         if(!exact)return refuse('coaching-protected-grant-mismatch');
