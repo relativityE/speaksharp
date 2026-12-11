@@ -225,6 +225,35 @@ describe('TransformersJSEngine F3: recording may begin before the warm-up decode
         await engine.destroy();
     });
 
+    it('a warm-up that never finishes is still bounded by the setup startup budget, then the engine is not ready', async () => {
+        // Main's setup timer gives model startup its own budget from `loaded`. Before F3 a hung warm-up failed the
+        // init at that budget; with F3 the same timer must still end it, so a held decode cannot wait forever.
+        vi.useFakeTimers();
+        const { PRIVATE_SETUP_STARTUP_TIMEOUT_MS } = await import('../TransformersJSEngine');
+        const { engine, init, worker } = await engineAtLoaded();
+        expect((await init).isOk).toBe(true);
+        const warmUp = engine.whenWarmedUp();
+        expect(warmUp).not.toBeNull();
+        const held = engine.transcribe(speechLike(16_000, 17));
+        const heldState = settledFlag(held);
+
+        await vi.advanceTimersByTimeAsync(PRIVATE_SETUP_STARTUP_TIMEOUT_MS - 1);
+        expect(heldState.settled).toBe(false);
+        expect(worker.decodes()).toHaveLength(0);
+
+        await vi.advanceTimersByTimeAsync(1);
+        const failure = await warmUp;
+        // The same message a hung startup gave before F3, so acquisition telemetry still records `timeout`.
+        expect(failure?.message).toMatch(/timed out: model startup did not finish/);
+        const result = await held;
+        expect(result.isOk).toBe(false);
+        expect((result as { isOk: false; error: Error }).error.message).toMatch(/model startup did not finish/);
+        expect(worker.decodes()).toHaveLength(0);
+        expect(worker.terminate).toHaveBeenCalled();
+        await expect(engine.start()).rejects.toThrow(/not initialized/);
+        await engine.destroy();
+    });
+
     it('a warm-up failure that lands before init returns fails the init, as it did before F3', async () => {
         const { TransformersJSEngine } = await import('../TransformersJSEngine');
         const engine = new TransformersJSEngine({ onReady: vi.fn(), onTranscriptUpdate: vi.fn() });
