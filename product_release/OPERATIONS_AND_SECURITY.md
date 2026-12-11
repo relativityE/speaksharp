@@ -213,6 +213,19 @@ post-test action. Neither installation nor the preflight authorizes activation, 
 
 **Verification after rotation:** run `pnpm rc:sast:secrets`, `pnpm test:edge`, and `pnpm run rc:dast:live`; verify tracked environment files contain no real secret, update timestamps post-date the cleanup commit, production uses real Supabase auth with no mock/test mode, checkout obeys both payment switches, and the retired provider-token endpoint denies customers without a provider call. **Ownership:** product-ops owns provider credential rotation; dev/test own repo-side scans, app verification, and content-safe proof. Never paste secret values or fingerprints into coordination files, logs, chat, or commits.
 
+
+### 3.1 CI supply-chain hardening backlog (open, 11 December 2026)
+
+> **Status: noted, not an immediate priority.** Recorded by the owner after a publicly reported supply-chain incident at another vendor (December 2026), in which a trusted automation account pushed a branch whose workflow could read repository secrets. No SpeakSharp incident or exposure is known. Each item lands later as its own small, reviewed PR; settings and secret moves remain owner actions.
+
+| # | Action | Who | Notes |
+|---|---|---|---|
+| 1 | Scope deployment and production credentials to the main-only protected environments, so a workflow on any other branch cannot read them. | Owner (settings) after a CI PR | First, the release and migration workflows must declare the matching environment, or they lose access. |
+| 2 | Review every long-lived provider credential stored for CI and remove any that no current workflow needs. | Owner | Removal follows the rotation and fingerprint rules above; never delete on inventory alone. |
+| 3 | Pin third-party GitHub Actions to full commit SHAs instead of version tags, with the version in a trailing comment. | Agent PR | Covers the setup, artifact, cache and CLI actions. |
+| 4 | Limit what automation credentials can push, and require review for changes under `.github/workflows/`. | Owner | Agents currently push branches with the owner's credentials. |
+| 5 | Alert on unusual CI output and egress, for example encoded blobs in logs or unexpected outbound hosts. | Later | Lower priority after items 1–4. |
+
 ---
 
 ## 4. Live-value verification protocol
