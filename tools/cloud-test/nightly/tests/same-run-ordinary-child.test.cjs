@@ -95,7 +95,7 @@ test('a mismatched pair/grant/attempt blocks before any test; stale and mixed re
     f.stale();
     assert.equal((await runSameRunOrdinaryChild(f.options())).reason,'same-run-serving-lineage-unverified');
 });
-test('default CLI refuses and the protected child stays dark with no manual trigger or write token', () => {
+test('default CLI refuses and the child requires full-once admission with no direct trigger or write token', () => {
     assert.throws(()=>execFileSync(process.execPath,[file,'--run'],{encoding:'utf8'}), e=>
         e.status===78&&JSON.parse(e.stdout).reason==='same-run-runtime-not-installed');
     const home=path.resolve(__dirname,'../../../../.github/workflows');
@@ -105,10 +105,12 @@ test('default CLI refuses and the protected child stays dark with no manual trig
     assert.match(y,/^permissions:\n  contents: read$/m);
     const sequence=['ordinary-j4-a','ordinary-j4-b','ordinary-j5-a','ordinary-j5-b','ordinary-j5-c',
         'ordinary-j6','ordinary-j7-a','ordinary-j7-b','ordinary-j7-c'];
-    const calls=[...p.matchAll(/^  (ordinary-[\w-]+):\n    needs: \[([\w, -]+)\]\n    if: \$\{\{ false \}\}/gm)];
+    const calls=[...p.matchAll(/^  (ordinary-[\w-]+):\n    needs: \[([\w, -]+)\]\n    if: \$\{\{ ([^\n]+) \}\}/gm)];
     assert.deepEqual(calls.map(m=>m[1]),sequence);
     assert.deepEqual(calls.map(m=>m[2]),sequence.map((_,i)=>
         i ? 'reviewed-browser-issuer, '+sequence[i-1] : 'reviewed-browser-issuer, coaching-j3-b'));
+    assert.ok(calls.every(m=>m[3]==="inputs.mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true'"));
+    assert.match(p,/^        default: preflight$/m);
     assert.doesNotMatch(p,/^  schedule:|^    - cron:/m);
     assert.match(y,/vars\.NIGHTLY_RUN_OWNED_BROWSER == 'enabled'/);
     assert.match(y,/environment: trusted-main-credentials/);

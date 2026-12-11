@@ -75,7 +75,7 @@ async function reportFromHostedArtifacts({root,binding}={}){
                 ].includes(report.observedCopy)?report.observedCopy:null;
                 trialBrowser={...assertions,cleanupVerified:report.cleanupVerified===true,observedCopy:copy};
                 const product=keys.filter(k=>k!=='cleanup').map(k=>assertions[k]);
-                if(report.executed===true&&product.some(o=>o!=='NOT RUN')){
+                if(report.executed===true&&assertions.crossing!=='NOT RUN'){
                     rows.push({binding,id:'J1.e',scope:'deployed-product',executed:true,
                         outcome:product.includes('FAIL')?'FAIL':product.every(o=>o==='PASS')?'PASS':'NOT RUN',
                         cleanupVerified:trialBrowser.cleanupVerified,reason:'trial-option-a-checks'});

@@ -65,6 +65,33 @@ test('isolated billing and deletion stay separate from the deployed run and reta
     assert.equal(v.journeys.find(j=>j.journey==='J2').subtests[0].sandboxOutcome,'PASS');
 });
 
+test('J1.e secondary observations cannot count as a trial crossing',async t=>{
+    const f=await fixture(t);
+    await f.write('nightly-trial-J1e-126-1','nightly-trial-browser-disposition.json',{
+        binding,admitted:true,executed:true,cleanupVerified:true,
+        rows:{crossing:'NOT RUN',openSession:'NOT RUN',freshSignIn:'PASS',cleanup:'PASS'}});
+    const v=await reportFromHostedArtifacts({root:f.root,binding});
+    assert.equal(v.plannedExecution.deployed.executed,0);
+    assert.equal(v.plannedExecution.executionComplete,false);
+    const j1e=v.journeys.find(j=>j.journey==='J1').subtests.find(l=>l.id==='J1.e');
+    assert.equal(j1e.executed,false);
+    assert.equal(j1e.outcome,'NOT RUN');
+    assert.equal(v.supplemental.trialBrowser.freshSignIn,'PASS');
+    assert.equal(v.supplemental.trialBrowser.cleanupVerified,true);
+});
+
+test('J1.e counts an observed crossing failure as executed, not as passed',async t=>{
+    const f=await fixture(t);
+    await f.write('nightly-trial-J1e-126-1','nightly-trial-browser-disposition.json',{
+        binding,admitted:true,executed:true,cleanupVerified:true,
+        rows:{crossing:'FAIL',openSession:'NOT RUN',freshSignIn:'NOT RUN',cleanup:'PASS'}});
+    const v=await reportFromHostedArtifacts({root:f.root,binding});
+    assert.equal(v.plannedExecution.deployed.executed,1);
+    const j1e=v.journeys.find(j=>j.journey==='J1').subtests.find(l=>l.id==='J1.e');
+    assert.equal(j1e.executed,true);
+    assert.equal(j1e.outcome,'FAIL');
+});
+
 test('J1.e Option A scores the actual crossing, refusal, subscribe copy and sign-in evidence',async t=>{
     const f=await fixture(t);
     await f.write('nightly-trial-J1e-126-1','nightly-trial-browser-disposition.json',{
