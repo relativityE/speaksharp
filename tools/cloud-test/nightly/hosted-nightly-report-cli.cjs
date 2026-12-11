@@ -109,9 +109,17 @@ async function reportFromHostedArtifacts({root,binding}={}){
     }
     const deleted=await readSandbox('account-deletion-local-stack-'+binding.runId,'account-deletion-combined.json',
         'account-deletion-combined/v1');
-    if(deleted?.accountRemoval==='SCORED_FROM_PRE_TEARDOWN_DELETION_ONLY'){
+    const unboundDeletionRun=new Set(['receipt_shape','receipt_schema','stripe_mode','release_mismatch',
+        'stack_run_mismatch','accounts_not_distinct']);
+    const unwitnessedDeletionLeg=new Set(['leg_account_count','account_shape','route_mismatch','account_ref','entry_not_reached']);
+    if(deleted?.accountRemoval==='SCORED_FROM_PRE_TEARDOWN_DELETION_ONLY'&&Array.isArray(deleted.defects?.run)&&
+        !deleted.defects.run.some(defect=>unboundDeletionRun.has(defect))){
         for(const id of ['J1.f','J7.d']){
-            if(['PASSED','NOT_PROVEN'].includes(deleted.legs?.[id]))addSandbox(id,deleted,deleted.legs[id]);
+            const defects=deleted.defects[id];
+            // Teardown and a combined diagnostic can exist without a browser
+            // receipt. Credit only a leg with its own observed pre-teardown entry.
+            if(['PASSED','NOT_PROVEN'].includes(deleted.legs?.[id])&&Array.isArray(defects)&&
+                !defects.some(defect=>unwitnessedDeletionLeg.has(defect)))addSandbox(id,deleted,deleted.legs[id]);
         }
     }
     return {...buildHostedNightlyReport({binding,receipts:rows}),supplemental:{trialBrowser,sandboxRows}};
