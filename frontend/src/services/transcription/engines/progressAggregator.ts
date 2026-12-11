@@ -22,6 +22,7 @@
 
 export interface ProgressEvent {
     status?: string;
+    name?: string;
     file?: string;
     progress?: number;
     loaded?: number;

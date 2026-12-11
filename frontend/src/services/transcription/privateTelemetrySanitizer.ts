@@ -15,6 +15,20 @@
  * can, and it is the same UUID present in the saved row.
  */
 
+import { MODEL_ASSET_COUNT_MAX, MODEL_ASSET_ELAPSED_MAX_MS } from './privateModelStartupMilestones';
+
+const MODEL_ASSET_FIELDS = [
+    'model_assets_requested_ms', 'model_first_response_ms', 'model_assets_retrieved_ms',
+    'model_assets_completed_count', 'model_assets_expected_count', 'model_asset_source',
+    'model_fetch_failure', 'model_setup_result',
+] as const;
+const MODEL_ASSET_KEYS = new Set<string>(MODEL_ASSET_FIELDS);
+const MODEL_ASSET_ENUMS: Readonly<Record<string, readonly unknown[]>> = {
+    model_asset_source: ['network_observed', 'http_cache_observed', 'cache_storage_observed', 'mixed_cache_observed', 'mixed_observed', 'unknown'],
+    model_fetch_failure: [null, 'access_denied', 'not_found', 'host_error', 'http_error', 'no_http_response'],
+    model_setup_result: ['model_ready', 'failed_before_assets_retrieved', 'failed_after_assets_retrieved'],
+};
+
 export const PRIVATE_TELEMETRY_ALLOWED_PROPS = [
     'release_sha',
     'engine_variant',
@@ -79,6 +93,7 @@ export const PRIVATE_TELEMETRY_ALLOWED_PROPS = [
     'download_ms',
     'init_ms',
     'total_ms',
+    ...MODEL_ASSET_FIELDS,
     'outcome',
     // #1259 F15 — where this acquisition sits in the sequence, and what preceded it. Bounded numbers
     // and a bounded cause; the repetition is already observable, its reason was not.
@@ -106,6 +121,13 @@ export function sanitizePrivateTelemetryProps(input?: Record<string, unknown>): 
         if (!ALLOWED.has(key)) continue;
         const value = input[key];
         if (value === undefined) continue;
+        if (MODEL_ASSET_KEYS.has(key)) {
+            const allowedValues = MODEL_ASSET_ENUMS[key];
+            const valid = allowedValues ? allowedValues.includes(value)
+                : (value === null && key.endsWith('_ms')) || (typeof value === 'number' && Number.isInteger(value)
+                    && value >= 0 && value <= (key.endsWith('_ms') ? MODEL_ASSET_ELAPSED_MAX_MS : MODEL_ASSET_COUNT_MAX));
+            if (!valid) continue;
+        }
         if (value === null || typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
             out[key as PrivateTelemetryProp] = value;
         }
