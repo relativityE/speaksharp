@@ -775,6 +775,8 @@ jobs:
   # gate on it unchanged. `if: always()` so it still evaluates when the E2E matrix has failures.
   health-check:
     name: health-check
+    permissions:
+      actions: read
     needs: [scope, e2e]
     if: (always() && needs.scope.outputs.full_required == 'true') && needs.scope.outputs.base_only_proof == ''
     runs-on: ubuntu-latest
@@ -784,6 +786,10 @@ jobs:
         with:
           name: health-check-report
           path: health-report
+          # Use the authenticated Actions API instead of the runner's internal artifact service.
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ github.run_id }}
 
       - name: Verify Browser Infrastructure Health Passed
         run: |
@@ -1090,7 +1096,16 @@ jobs:
         uses: actions/download-artifact@v7
         with:
           path: artifacts
-          pattern: '{unit-artifacts,build-artifacts,shard-report-*,health-check-report,ux-review-screenshots-shard-*,lighthouse-report,j1d-smoke-evidence-${{ github.run_id }}-${{ github.run_attempt }}}'
+          pattern: '{unit-artifacts,build-artifacts,shard-report-*,ux-review-screenshots-shard-*,lighthouse-report,j1d-smoke-evidence-${{ github.run_id }}-${{ github.run_attempt }}}'
+
+      - name: Download Health Check Execution Evidence
+        uses: actions/download-artifact@v7
+        with:
+          name: health-check-report
+          path: artifacts/health-check-report
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ github.run_id }}
 
       - name: Summarise Downloaded Artifacts
         run: find artifacts -maxdepth 2 -type d -print
