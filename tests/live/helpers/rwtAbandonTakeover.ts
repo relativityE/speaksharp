@@ -198,6 +198,17 @@ export function returnStartVerdict(o: {
  * Content-free: states, counts, seconds and booleans only, never an id or text.
  */
 export const CLOSED_TAB_TAKE_ROW = 'left take recovered once, as interrupted, after the tab closed';
+export const CLOSED_TAB_REPLACEMENT_HISTORY_ROW = 'replacement take appears once as completed in History';
+export type ClosedTabReplacementHistory = { distinct: boolean; completed: number; visible: boolean; interrupted: number };
+
+export function closedTabReplacementHistoryVerdict(facts: ClosedTabReplacementHistory | null) {
+    if (!facts) return { status: 'HOLD' as const, detail: 'No History read for the bound replacement take.', evidence: {} };
+    const { distinct, completed, visible, interrupted } = facts;
+    const evidence = { distinct, completed, visible, interrupted };
+    return distinct && completed === 1 && visible && interrupted === 0
+        ? { status: 'PASS' as const, detail: 'The bound replacement appears once as completed, never interrupted.', evidence }
+        : { status: 'FAIL' as const, detail: 'The bound replacement is not a distinct, single completed History item.', evidence };
+}
 /** The numbers an interrupted take may hold, exactly a checkpoint's (migration 20261208010000, `_ss_take_checkpoint_ok_j5c`). */
 export const INTERRUPTED_METRIC_KEYS: readonly string[] = Object.freeze([
     'duration_seconds', 'total_words', 'wpm', 'clarity_score', 'filler_counts', 'pause_metrics',

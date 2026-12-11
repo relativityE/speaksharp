@@ -45,6 +45,7 @@ import {
     TWO_TAB_SUITE, answerLeaveDialog, classifyRecoveryClaim, leavePromptVerdict, leftTakeSavedOnce, leftTakeSavedVerdict, newLeaveDialogs, newRowsSince, priorTakeSaved, noCloudVerdict, recoveryNoticeVerdict, releasedVerdict,
     LEASE_LIVENESS_MS, LEASE_RECOVERY_MARGIN_MS, type ReturnEntry, type ReturnEntryFacts, type StartRefusalCopy,
     type ClosedTabRecoveryFacts, type RecoveryCharge, type RecoveryRowFacts, COMPLETED_ONLY_FILTER, RECOVERY_ROW_COLUMNS, closedTabNoticeExact,
+    type ClosedTabReplacementHistory, closedTabReplacementHistoryVerdict,
     closedTabRecoveryVerdict, emptyClosedTabRecoveryFacts, isStorageWrite, lateRetrySaveVerdict, leftTakeIdOf, type LeftTakeBinding, neverReturnVerdict, recoveryEnforcementOf, recoveryRowOf, recoveryRowsSince,
     addCompletedTakeIds, installModelStatusHistory, leaseRefusalWindowVerdict, openObservationWindow, closeObservationWindow, armTakeoverGesture, measureRealmClock, crossRealmBoundary, type ObservationClose, refreshCompletedTakeIds, returnStartVerdict, takeOverRowsVerdict, takeOverVerdict, pressPrivateStartForLease,
 } from './helpers/rwtAbandonTakeover';
@@ -242,7 +243,9 @@ function countStorageWrites(page: Page, storage: { writes: number }): void {
  * the left take's Interrupted items, its saved-session items, and any control inside its item. Null when History did not
  * render its list, so nothing is judged from an empty page.
  */
-async function readHistory(page: Page, leftId: string): Promise<ClosedTabRecoveryFacts['history']> {
+async function readHistory(page: Page, leftId: string, replacementId: string | null): Promise<{
+    abandoned: ClosedTabRecoveryFacts['history']; replacement: ClosedTabReplacementHistory | null;
+} | null> {
     const nav = page.getByTestId('nav-analytics-link').first();
     if (!(await nav.click({ timeout: 20_000 }).then(() => true, () => false))) return null;
     const arrived = await page.waitForURL((url) => /^\/(progress|analytics)\/?$/.test(url.pathname), { timeout: 30_000 }).then(() => true, () => false);
@@ -261,10 +264,17 @@ async function readHistory(page: Page, leftId: string): Promise<ClosedTabRecover
     const itemControls = interruptedItems > 0
         ? await item.locator('button, a, input, select, textarea, [role="button"], [role="link"], [role="checkbox"]').count()
         : 0;
-    return { interruptedItems, otherInterruptedItems, savedItems, itemControls };
+    let replacement: ClosedTabReplacementHistory | null = null;
+    if (replacementId) {
+        const completed = page.getByTestId(`session-history-item-${replacementId}`);
+        const visible = await completed.first().waitFor({ state: 'visible', timeout: 15_000 }).then(() => true, () => false);
+        replacement = { distinct: leftId !== replacementId, visible, completed: await completed.count(),
+            interrupted: await page.getByTestId(`interrupted-take-item-${replacementId}`).count() };
+    }
+    return { abandoned: { interruptedItems, otherInterruptedItems, savedItems, itemControls }, replacement };
 }
 /** J5.c: the reopened tab whose recovery is judged at the end, and the left take's id as its own Start's creation bound it. */
-type RecoveryProbe = { page: Page; leftId: string | null; admitted: boolean };
+type RecoveryProbe = { page: Page; leftId: string | null; admitted: boolean; replacementId: string | null };
 /** J5.c: the replay may wait out one closed slot (as on return) before it opens Open Mic again. */
 const RECOVERY_REPLAY_STEP_MS = 300_000;
 const RECOVERY_HISTORY_STEP_MS = 150_000;
@@ -284,6 +294,7 @@ async function judgeClosedTabRecovery(steps: FinalizationSteps, receipt: RwtRece
     const probe = o.probe;
     const baseline = o.baseline;
     const leftId = probe?.leftId ?? null;
+    const historyFacts: { replacement: ClosedTabReplacementHistory | null } = { replacement: null };
     if (admin && o.uid && baseline && probe && leftId) {
         if (probe.admitted) {
             await steps.step('closed-tab recovery replay', async (alive) => {
@@ -313,8 +324,11 @@ async function judgeClosedTabRecovery(steps: FinalizationSteps, receipt: RwtRece
         });
         if (probe.admitted) {
             await steps.step('closed-tab recovery history', async (alive) => {
-                const history = await readHistory(probe.page, leftId);
-                if (alive()) f.history = history;
+                const history = await readHistory(probe.page, leftId, probe.replacementId);
+                if (alive() && history) {
+                    f.history = history.abandoned;
+                    historyFacts.replacement = history.replacement;
+                }
             }, RECOVERY_HISTORY_STEP_MS);
         }
     }
@@ -323,6 +337,8 @@ async function judgeClosedTabRecovery(steps: FinalizationSteps, receipt: RwtRece
         f.storageWrites = o.storage.writes;
         const outcome = closedTabRecoveryVerdict(f);
         rows.row('left take recovered once, as interrupted, after the tab closed', outcome.status, outcome.detail, outcome.evidence);
+        const replacement = closedTabReplacementHistoryVerdict(historyFacts.replacement);
+        rows.row('replacement take appears once as completed in History', replacement.status, replacement.detail, replacement.evidence);
         const late = lateRetrySaveVerdict(null);
         rows.row('late Retry Save after the keep saves its take once', late.status, late.detail, late.evidence);
         const never = neverReturnVerdict(null);
@@ -776,7 +792,7 @@ async function abandonAndReturn(page: Page, testInfo: TestInfo, variant: Abandon
                 recoveryFacts.enforcement = recoveryEnforcementOf(returnedRpc.opens.map(enforcementOf));
                 recoveryFacts.atReturn = await readRecoveryRows(owner.uid).then((rows) => recoveryRowsSince(baseline, rows), () => null);
                 if (recoveryFacts.atReturn) addCompletedTakeIds(takes, recoveryFacts.atReturn);
-                recoveryProbe = { page: returned, leftId: leftTakeIdOf(recoveryFacts), admitted: false };
+                recoveryProbe = { page: returned, leftId: leftTakeIdOf(recoveryFacts), admitted: false, replacementId: null };
                 const refused = returnStartVerdict({ entry, firstPressRecorded: false, refusal: 'none', boundedPressRecorded: null });
                 receipt.row('return Start is truthful', refused.status, refused.detail, entryEvidence(entry));
                 return;
@@ -828,7 +844,7 @@ async function abandonAndReturn(page: Page, testInfo: TestInfo, variant: Abandon
                     ? closedTabNoticeExact(noticeText, leftRow.recoveredSeconds) : null,
             };
             recoveryFacts.chargeAtReturn = leftRow ? await readRecoveryCharge(owner.uid, leftRow.id) : null;
-            recoveryProbe = { page: returned, leftId, admitted: true };
+            recoveryProbe = { page: returned, leftId, admitted: true, replacementId: null };
         }
         const recovery = recoveryNoticeVerdict({
             shown,
@@ -889,6 +905,7 @@ async function abandonAndReturn(page: Page, testInfo: TestInfo, variant: Abandon
         const savedSessionId: RecoveryRead<string | null> = { state: 'observed', value: nextId };
         const only = recoveryFenceRow(creations, fence, afterSave, savedSessionId, recoveryRunId, owner.uid);
         receipt.row('next take saves only itself', only.status, only.detail, { ...only.evidence, rowsBefore: rowsBeforeNext.length });
+        if (recoveryProbe && only.status === 'PASS' && nextId) recoveryProbe.replacementId = nextId;
     } catch (error) {
         receipt.row('scenario execution', 'FAIL', error instanceof Error ? error.name : 'scenario_error');
         throw error;
