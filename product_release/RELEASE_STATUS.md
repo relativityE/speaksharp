@@ -79,6 +79,20 @@ The recorded ordinary pilot path was Gemini; Claude was synthetic-only. The prop
 
 No hosted rollback rehearsal or owner GO was recorded. The isolated switch-and-restore passed, but did not exercise protected controls. Before any separately authorized rollback, verify the exact target, Edge/schema compatibility, closed checkout, served identity, smoke and zero residue. The database stays forward-only. [Preserved receipt digests, targets, and stop conditions](https://github.com/relativityE/speaksharp/blob/0e4765cc5dcb1eb90ab3b86d8aee8f4c27aa6f23/product_release/RELEASE_STATUS.md#rollback-and-go-record--1-december-2026)
 
+### Non-destructive rollback drill — 11 December 2026
+
+A timed, read-only drill was run under owner approval (RELEASE_PROCESS §7.6/§7.8). Nothing in production changed, and no owner GO is recorded. Scenario: the served frontend `3d0680d0` ([release run](https://github.com/relativityE/speaksharp/actions/runs/48833654158)) is defective; the target is the previous proven frontend `845c9076` ([release run](https://github.com/relativityE/speaksharp/actions/runs/48807331009)).
+
+| Leg | Result | Evidence |
+|---|---|---|
+| Detect served identity (<1 s) | PASS | Canonical host served `__APP_RELEASE__` `3d0680d0edba3153ff3d24445d17c4a492101381`. |
+| Choose target (2 s) | PASS | 10 files apart (#2159 frontend, #2158 requirements); none under `backend/supabase`, `.github/workflows` or `vercel.json`. |
+| Frontend rollback | PARTIAL | Immutable deployments identified from the release logs: `845c9076` → `speaksharp-fvvka717h-speaksharp.vercel.app` ([job](https://github.com/relativityE/speaksharp/actions/runs/48807331009/job/150061466759)); `3d0680d0` → `speaksharp-5w47pbjup-speaksharp.vercel.app` ([job](https://github.com/relativityE/speaksharp/actions/runs/48833654158/job/150154802981)). NOT RUN: current Vercel rollback eligibility and promotion, which need owner Vercel access. `production-release.yml` releases only current `main`, so it is not a rollback path. |
+| Edge, database, flags (tabletop) | PASS | No Edge change between the two builds. Latest migration `b5779243` predates both, and the database stays forward-only. Flag storage homes checked by name only; no flag is coupled to this rollback. |
+| Return forward | FINDING | Returning to an exact earlier build is also a Vercel promotion: once `main` moves, rerunning the release ships the new `main`. |
+
+Read-only legs took about 25 seconds. Still required for the launch gate: the owner confirms in Vercel that the `845c9076` deployment is eligible for promotion, then a separately approved, timed real rollback and return.
+
 ## 9 November 2026 MVP acceptance map
 
 **HOLD.** The release outcome is customer benefit worth paying for: useful, trustworthy
