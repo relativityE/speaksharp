@@ -1,9 +1,8 @@
 import React from 'react';
 import { Bug, ChevronDown } from 'lucide-react';
 import { useLocation } from 'react-router-dom';
-import { deriveSessionIdFromPath, isUuid } from '@/lib/sessionRoute';
+import { isUuid } from '@/lib/sessionRoute';
 import { currentLogin, readLoginSessions } from '@/services/loginSessionLog';
-import { PRODUCT_NAMES } from '@/constants/productNames';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { toast } from '@/lib/toast';
@@ -28,6 +27,7 @@ import { usePracticeSurface } from '@/components/practice/PracticeSurfaceContext
 import type { TranscriptionMode } from '@/services/transcription/TranscriptionPolicy';
 import { submitBlockers, lengthBand, emitFeedbackFieldState, emitFeedbackDialogOpened, emitFeedbackSubmit, type FeedbackField, classifyFeedbackStorageError } from '@/services/telemetry/feedbackTelemetry';
 import { coachingDiagnosticForSession } from '@/services/coachingDiagnosticLink';
+import { feedbackStartFailure, feedbackTraceRef } from '@/services/telemetry/feedbackTrace';
 import { useFeedbackOpenRequest } from '@/contexts/feedbackOpener';
 
 interface IssueReportDialogProps {
@@ -202,18 +202,14 @@ const mapSeverity = (type: FeedbackType, severity: FeedbackSeverity | null): Iss
 
 /** FEEDBACK_SESSION_SELECTOR_SPEC §3: the "No session" option value. Session values are the opaque saved-session key. */
 export const NO_SESSION = '__none';
-const PRODUCT_LABEL = { open_mic: PRODUCT_NAMES.freeform, focus_points: PRODUCT_NAMES.objective } as const;
-const TIME_FORMAT = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
-/** Local save time, with am/pm lowercased where the locale uses it ("2:18 pm"). */
-const formatTime = (savedAt: number): string => TIME_FORMAT.format(new Date(savedAt)).replace(/\b(AM|PM)\b/, (m) => m.toLowerCase());
-interface SessionOption { key: string; n: number; label: string }
+interface SessionOption { key: string; label: 'Current session' | 'Last session' }
 
 export const IssueReportDialog: React.FC<IssueReportDialogProps> = ({ userId, plan, sttMode, runtimeState }) => {
   const location = useLocation();
   const { surface } = usePracticeSurface();
   const [open, setOpen] = React.useState(false);
   const [pageContext, setPageContext] = React.useState<PageContext>(() => resolvePageContext(location.pathname, surface));
-  // FEEDBACK_SESSION_SELECTOR_SPEC §3–§5: the sessions saved during THIS login, newest first, read once per open so the list
+  // FEEDBACK_SESSION_SELECTOR_SPEC §3–§5: at most the two latest sessions saved during this login, read once per open so the list
   // cannot change while the dialog is up. The only source of the report's session link (the route no longer is).
   const [sessionOptions, setSessionOptions] = React.useState<SessionOption[]>([]);
   const [sessionKey, setSessionKey] = React.useState<string>(NO_SESSION);
@@ -289,7 +285,7 @@ export const IssueReportDialog: React.FC<IssueReportDialogProps> = ({ userId, pl
   // the linked session after a failed attempt is an edit and rotates the idempotency key.
   const selectedSessionId = sessionKey !== NO_SESSION && isUuid(sessionKey) && sessionOptions.some((o) => o.key === sessionKey)
     ? sessionKey : null;
-  const selectedSessionN = sessionOptions.find((o) => o.key === selectedSessionId)?.n ?? null;
+  const selectedSessionLabel = sessionOptions.find((o) => o.key === selectedSessionId)?.label ?? null;
   const draftSignature = JSON.stringify([type, body, severity, selectedSessionId]);
   const bodyCopy = type ? BODY_COPY[type] : null;
   const canSubmit = type !== null && body.trim().length > 0 && !isSubmitting;
@@ -360,26 +356,25 @@ export const IssueReportDialog: React.FC<IssueReportDialogProps> = ({ userId, pl
       const context = resolvePageContext(location.pathname, surface);
       const draft = readFeedbackDraft(userId ?? null);
       setPageContext(context);
-      // §5.3: this login's saved sessions, newest first, labelled "{name} · {product} · {time}". No id is ever shown.
+      // Only confirmed saves from this login are eligible. No id is shown.
       const login = currentLogin();
       const entries = readLoginSessions(userId ?? null, login && login.ownerId === (userId ?? null) ? login.loginStartedAt : null);
-      const options: SessionOption[] = [...entries].sort((a, b) => b.n - a.n).map((e, i) => ({
+      const options: SessionOption[] = entries.filter((e) => isUuid(e.key)).sort((a, b) => b.n - a.n).slice(0, 2).map((e, i) => ({
         key: e.key,
-        n: e.n,
-        label: `${i === 0 ? `Current session (${e.n})` : `Session ${e.n}`} · ${PRODUCT_LABEL[e.product]} · ${formatTime(e.savedAt)}`,
+        label: i === 0 ? 'Current session' : 'Last session',
       }));
       setSessionOptions(options);
-      // §4 default: a restored choice the user made (still listed, or No session) → the session being viewed, if it was saved
-      // in this login (§4.1) → the newest → No session. A route-derived id outside the list is never sent silently.
-      const listed = (key: string | null | undefined) => !!key && options.some((o) => o.key === key);
-      const viewed = deriveSessionIdFromPath(location.pathname);
-      const restored = draft?.sessionTouched && (draft.sessionKey === NO_SESSION || listed(draft.sessionKey)) ? draft.sessionKey : null;
-      setSessionKey(restored ?? (listed(viewed) ? (viewed as string) : (options[0]?.key ?? NO_SESSION)));
+      // Never infer consent to link from the page or the newest save. Restore only an explicit draft choice still listed.
+      const restored = draft?.sessionTouched && (draft.sessionKey === NO_SESSION || options.some((o) => o.key === draft.sessionKey))
+        ? draft.sessionKey : null;
+      setSessionKey(restored ?? NO_SESSION);
       setSessionTouched(restored !== null);
       setType(draft?.type ?? null);
       setBody(draft?.body ?? '');
       setSeverity(draft?.severity ?? null);
-      setIdempotencyKey(draft?.idempotencyKey || makeIdempotencyKey());
+      // A stale association changes the payload; do not replay a previous insert under its key.
+      setIdempotencyKey(!draft?.sessionTouched || restored !== null
+        ? (draft?.idempotencyKey || makeIdempotencyKey()) : makeIdempotencyKey());
       setAttempted(null);
       setError(null);
       setShowDisclosure(false);
@@ -391,9 +386,8 @@ export const IssueReportDialog: React.FC<IssueReportDialogProps> = ({ userId, pl
   /*
    * #1474 (opener disposition 6239720648) — page content ("Count look wrong?") opens THIS dialog through the one typed,
    * owner-scoped request path, never by clicking the navigation button or mounting a second form. The request goes through
-   * the same opening initialization as the button (`handleOpenChange(true)`: the session snapshot, the restored-choice →
-   * viewed → newest → No session default, the draft restore), and only when its owner is this dialog's user — a request
-   * filed for another account is acknowledged and dropped. Closing returns focus to the control that asked.
+   * the same initialization as the button (session snapshot, No session by default, explicit draft restore), but only
+   * for this dialog's owner. Other requests are dropped. Closing returns focus to the control that asked.
    */
   const openRequest = useFeedbackOpenRequest();
   const pendingRequest = openRequest?.request ?? null;
@@ -459,10 +453,12 @@ export const IssueReportDialog: React.FC<IssueReportDialogProps> = ({ userId, pl
     const submitSeq = Math.min(100, ++submitSeqRef.current);
     const attemptedAt = performance.now();
     const coachingDiagnosticId = coachingDiagnosticForSession(selectedSessionId);
+    const startFailure = type === 'broke' && selectedSessionId === null ? feedbackStartFailure(userId) : null;
+    const feedbackTrace = await feedbackTraceRef(idempotencyKey);
     // The ATTEMPT, recorded before anything can fail. Without it a submit that throws before reaching
     // storage is indistinguishable from a user who never pressed Send — and "I reported it and nothing
     // happened" is precisely the report this instrumentation exists to make legible.
-    emitFeedbackSubmit({ outcome: 'attempted', submitSeq, coachingDiagnosticId });
+    emitFeedbackSubmit({ outcome: 'attempted', submitSeq, coachingDiagnosticId, feedbackTrace });
     try {
       const feedbackKind: FeedbackKind = type === 'broke' ? 'issue' : 'comment';
       // #1416 — NULL, NOT A GUESS.
@@ -482,7 +478,7 @@ export const IssueReportDialog: React.FC<IssueReportDialogProps> = ({ userId, pl
         title: deriveTitle(body),
         description: body,
         pageUrl: pageContext.canonicalRoute,
-        metadata: buildIssueReportMetadata({ context: pageContext, issueArea, feedbackKind, feedbackType: type, feedbackSeverity: severity, plan, sttMode, runtimeState, coachingDiagnosticRef: coachingDiagnosticId }),
+        metadata: buildIssueReportMetadata({ context: pageContext, issueArea, feedbackKind, feedbackType: type, feedbackSeverity: severity, plan, sttMode, runtimeState, coachingDiagnosticRef: coachingDiagnosticId, feedbackTrace, startFailure }),
         includeAudio: false,
         audioAttachmentNote: null,
         idempotencyKey,
@@ -503,7 +499,7 @@ export const IssueReportDialog: React.FC<IssueReportDialogProps> = ({ userId, pl
       // the render rather than predicting it.
       emitFeedbackSubmit({
         outcome: 'storage_ok', acknowledgementVisible: true, hasSession: selectedSessionId !== null,
-        submitSeq, elapsedMs: performance.now() - attemptedAt, coachingDiagnosticId,
+        submitSeq, elapsedMs: performance.now() - attemptedAt, coachingDiagnosticId, feedbackTrace,
       });
     } catch (err) {
       setAttempted({ key: idempotencyKey, signature: draftSignature });
@@ -512,7 +508,7 @@ export const IssueReportDialog: React.FC<IssueReportDialogProps> = ({ userId, pl
       // can now see and do, and neither is knowable from the storage layer.
       emitFeedbackSubmit({
         outcome: 'storage_failed', acknowledgementVisible: true, errorCategory: classifyFeedbackStorageError(err),
-        submitSeq, elapsedMs: performance.now() - attemptedAt, coachingDiagnosticId,
+        submitSeq, elapsedMs: performance.now() - attemptedAt, coachingDiagnosticId, feedbackTrace,
       });
     } finally {
       setIsSubmitting(false);
@@ -681,9 +677,8 @@ export const IssueReportDialog: React.FC<IssueReportDialogProps> = ({ userId, pl
                 aria-describedby={sessionOptions.length === 0 ? 'feedback-session-help' : undefined}
                 className="h-12 w-full appearance-none rounded-[11px] border border-neutral-border-strong bg-white pl-[14px] pr-10 text-[15px] font-semibold text-neutral-body focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
               >
-                {sessionOptions.map((o) => <option key={o.key} value={o.key}>{o.label}</option>)}
-                {sessionOptions.length > 0 && <option disabled value="__sep">──────────</option>}
                 <option value={NO_SESSION}>No session</option>
+                {sessionOptions.map((o) => <option key={o.key} value={o.key}>{o.label}</option>)}
               </select>
               <ChevronDown aria-hidden="true" className="pointer-events-none absolute right-[14px] top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-secondary" />
             </div>
@@ -711,7 +706,7 @@ export const IssueReportDialog: React.FC<IssueReportDialogProps> = ({ userId, pl
               The detail stays behind "What's included" so the default form remains short. The long
               introductory privacy block and the audio checkbox are deliberately NOT restored.
             */}
-            Sent from <strong className="font-extrabold text-foreground">{pageContext.pageLabel}</strong>{selectedSessionN !== null && <> · linked to Session {selectedSessionN}</>} · only what you write here &mdash; no transcript or audio.{' '}
+            Sent from <strong className="font-extrabold text-foreground">{pageContext.pageLabel}</strong>{selectedSessionLabel !== null && <> · linked to {selectedSessionLabel}</>} · only what you write here &mdash; no transcript or audio.{' '}
             <button type="button" onClick={() => setShowDisclosure((value) => !value)} className="font-extrabold text-neutral-heading underline-offset-2 hover:underline">What&apos;s included</button>
             {showDisclosure && (
               <p className="mt-2 leading-relaxed" data-testid="issue-report-disclosure">

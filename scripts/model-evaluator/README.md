@@ -31,7 +31,6 @@ at `v2:base.en` until the owner separately approves promotion.
 | Candidate | Configured runtime | Evaluation backend |
 | --- | --- | --- |
 | `v2:base.en` | Xenova Transformers.js 2.17.2 | WASM |
-| `v4:base:q4` | Hugging Face Transformers.js 4.3.0 | Explicit WASM or WebGPU |
 | `granite:turboctc-q4f16` | Pinned IBM export / ORT Web 1.26.0 | WebGPU, matching the app descriptor |
 | `parakeet:tdt-v3:int8` | Published parakeet.js 1.4.4 / ORT Web 1.24.1 | WASM/int8 |
 
@@ -185,7 +184,7 @@ Full candidate-weight/corpus and product journey qualification belong to Eval.
 Parakeet. Consolidating Whisper onto one runtime follows successful shared-path
 qualification; both current locked Whisper runtimes remain until that evidence.
 
-`pnpm model:evaluate` runs a **model-only corpus lane**. It does not change the product selector, activate a model, or prove an Open Mic/Focus journey. The old `benchmark-v4.live.spec.ts` remains disabled because its retired selector and fake microphone timing cannot qualify a candidate. Today the checked-in product default is v2; v4 is optional, with a roadmap toward v4 primary and v2 backup. The evaluator does not encode that roadmap as an activation decision.
+`pnpm model:evaluate` runs a **model-only corpus lane**. It does not change the product selector, activate a model, or prove an Open Mic/Focus journey. The legacy v4 browser benchmark is archived because its retired selector and fake microphone timing cannot qualify a candidate. The checked-in product default remains Private v2.
 
 The command accepts versioned baseline, candidate, corpus, and device manifests. A model-specific adapter implements `initialize`, `decode`, `finalize`, and `dispose` in `adapter.ts`. The runner reads each WAV once, verifies WAV and Float32 PCM SHA256, gives the same PCM samples and boundaries to each arm, and alternates AB/BA order across trials. It writes one JSON report with manifest hashes and refuses to overwrite an existing path. Missing policy yields HOLD. A candidate's observed model/runtime/assets/backend must match its manifest; a silent v4→v2 fallback fails.
 
@@ -206,7 +205,7 @@ the documented setup, consent and shared-host interlock prerequisites.
 
 Using the same shared baseline manifest in both arms proves adapter execution and baseline-vs-baseline mechanics, not candidate non-inferiority. The three synthetic WAVs are one speaker cluster, lack required noisy/accented/long-take/Focus slices, and have no approved numeric policy; a successful smoke therefore returns HOLD (exit code 2). FAIL exits 1. This first increment never emits an overall PASS: even if its model-only comparison passes, missing product-path and required metrics hold acceptance. A report's transcript content is from public synthetic fixtures only; do not publish private recordings or user transcripts.
 
-The current bounded slate is incumbent Whisper, Granite TurboCTC and Parakeet TDT. Retained v4, distil and Moonshine manifests belong to earlier comparisons; retaining them does not select those alternatives. WebGPU needs a real-device run with a headed browser and checked GPU vendor. The local browser adapter uses `model-evaluator.local.html`, a dev-server-only page excluded from Vite's production build input; it requires `VITE_INTERNAL_BUILD=true`. The unchanged lock retains `@huggingface/transformers@4.3.0`; configured package pins are not introspected weight identity. The adapter recomputes v4's committed pin-set digest but does not yet verify each downloaded response body, so that historical proof remains outstanding. V4 activation remains separate. Moonshine's model/revision also come from configured pins because its runtime does not introspect them; its pinned loader verifies downloaded bytes.
+The current bounded slate is incumbent Whisper, Granite TurboCTC and Parakeet TDT. Retained v4, distil and Moonshine manifests belong to earlier comparisons; retaining them does not select those alternatives. WebGPU needs a real-device run with a headed browser and checked GPU vendor. The local browser adapter uses `model-evaluator.local.html`, a dev-server-only page excluded from Vite's production build input; it requires `VITE_INTERNAL_BUILD=true`. The unchanged lock retains `@huggingface/transformers@4.3.0`; configured package pins are not introspected weight identity. Older v4 receipts describe the former pin-set check, not present execution. Current model-only and browser evaluators reject retired v4 candidates; do not run the historical manifests. Moonshine's model/revision also come from configured pins because its runtime does not introspect them; its pinned loader verifies downloaded bytes.
 
 Current scope: pooled and per-slice WER, paired cluster-bootstrap upper bounds, model/input identity, finalized decode latency, audio duration and real-time factor. Each completed transcript records the shipping coachable-filler regex count, the same count on its human reference, and detected keys. This is **final-transcript detection**, not a human-annotated contextual filler score or the product's interim/final counting path.
 

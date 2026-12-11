@@ -22,6 +22,12 @@ export interface CoachingDiagnosticExpectation {
     configuredModel: string;
     /** The page's raw terminal vocabulary; a failed chain can be received without coaching having succeeded. */
     outcome: 'success' | 'failure';
+    /**
+     * J8 (exact receipt join): SHA-256 of the STORED report's `feedback_trace_ref`, read back by report id before cleanup.
+     * When present, the feedback side is judged only on received storage-success outcomes of the anchor journey, and one
+     * of them must carry this exact trace; the coaching link is then checked on that report alone. Absent: unchanged.
+     */
+    feedbackTraceSha256?: string;
 }
 
 /** One received row, as the readback query returns it (raw; validated here, never trusted). */
@@ -42,6 +48,9 @@ export interface ReceivedCoachingRow {
     /** #1258 smoke item 3 (PM 6182446740): PostHog's event `uuid` and the page's `client_attempt` — identity diagnostics only. */
     uuid?: unknown;
     clientAttempt?: unknown;
+    /** J8 exact receipt join: the received event's journey and `feedback_trace_ref` (hashed here, never printed). */
+    journeyId?: unknown;
+    feedbackTraceRef?: unknown;
 }
 
 /**
@@ -93,16 +102,18 @@ export type CoachingReceiptReason =
     | 'diagnostic_not_received' | 'observed_model_missing' | 'feedback_not_received'
     | 'duplicate_terminal_diagnostic' | 'attempt_mismatch' | 'outcome_mismatch' | 'product_mismatch'
     | 'configured_model_mismatch' | 'release_mismatch' | 'status_incoherent' | 'provenance_incoherent'
-    | 'report_link_mismatch' | 'report_link_missing';
+    | 'report_link_mismatch' | 'report_link_missing'
+    | 'report_trace_not_received' | 'report_trace_missing' | 'report_trace_mismatch' | 'report_trace_duplicate';
 
 export const COACHING_RECEIPT_REASONS: readonly CoachingReceiptReason[] = [
     'diagnostic_not_received', 'observed_model_missing', 'feedback_not_received',
     'duplicate_terminal_diagnostic', 'attempt_mismatch', 'outcome_mismatch', 'product_mismatch',
     'configured_model_mismatch', 'release_mismatch', 'status_incoherent', 'provenance_incoherent',
     'report_link_mismatch', 'report_link_missing',
+    'report_trace_not_received', 'report_trace_missing', 'report_trace_mismatch', 'report_trace_duplicate',
 ];
 /** Missing-evidence reasons: the only reasons a HOLD may carry. Every other reason is a contradiction (FAIL). */
-export const COACHING_RECEIPT_HOLD_REASONS: ReadonlySet<CoachingReceiptReason> = new Set(['diagnostic_not_received', 'observed_model_missing', 'feedback_not_received']);
+export const COACHING_RECEIPT_HOLD_REASONS: ReadonlySet<CoachingReceiptReason> = new Set(['diagnostic_not_received', 'observed_model_missing', 'feedback_not_received', 'report_trace_not_received']);
 const HOLD_REASONS = COACHING_RECEIPT_HOLD_REASONS;
 const TERMINAL = new Set(['success', 'failure', 'network_failure']);
 const SHA64 = /^[0-9a-f]{64}$/;
@@ -119,14 +130,19 @@ export function validExpectation(value: unknown): value is CoachingDiagnosticExp
         && typeof e.attemptSha256 === 'string' && SHA64.test(e.attemptSha256)
         && (e.product === 'open_mic' || e.product === 'focus_points')
         && typeof e.configuredModel === 'string' && e.configuredModel.length > 0
-        && (e.outcome === 'success' || e.outcome === 'failure');
+        && (e.outcome === 'success' || e.outcome === 'failure')
+        && (e.feedbackTraceSha256 === undefined || (typeof e.feedbackTraceSha256 === 'string' && SHA64.test(e.feedbackTraceSha256)))
+        && Object.keys(e).every((k) => EXPECTATION_FIELDS.has(k));
 }
+const EXPECTATION_FIELDS: ReadonlySet<string> = new Set(['requestSha256', 'attemptSha256', 'product', 'configuredModel', 'outcome', 'feedbackTraceSha256']);
 
 export function evaluateCoachingDiagnosticReceipt(
     rows: readonly ReceivedCoachingRow[],
     expected: CoachingDiagnosticExpectation,
     releaseSha: string,
     sha256: (value: string) => string,
+    /** The anchor journey the readback was bound to; required to judge a `feedbackTraceSha256` expectation. */
+    anchorJourneyId?: string | null,
 ): {
     verdict: CoachingReceiptVerdict; reasons: CoachingReceiptReason[]; diagnosticsForRequest: number; feedbackOutcomes: number;
     /** Diagnostic only (smoke item 3): never part of the verdict. */
@@ -179,9 +195,27 @@ export function evaluateCoachingDiagnosticReceipt(
         if (t.outcome === 'success' && !(typeof t.observedModel === 'string' && t.observedModel.length > 0)) reasons.add('observed_model_missing');
     }
 
-    const stored = rows.filter((r) => r.event === 'feedback_submit' && r.outcome === 'storage_ok');
+    const allStored = rows.filter((r) => r.event === 'feedback_submit' && r.outcome === 'storage_ok');
+    // J8 exact receipt join: only the anchor journey's storage-success outcomes are this report's candidates (other reports in
+    // the run may legitimately link other takes). Every one must carry the stored report's trace; a lost-response retry may
+    // repeat the event, never change it. Without the expectation the identity-wide rule below is unchanged.
+    let stored = allStored;
+    if (expected.feedbackTraceSha256 !== undefined) {
+        const anchor = typeof anchorJourneyId === 'string' && anchorJourneyId.length > 0 ? anchorJourneyId : null;
+        stored = anchor === null ? [] : allStored.filter((r) => r.journeyId === anchor);
+        const traces = stored.map((r) => digest(r.feedbackTraceRef));
+        if (stored.length === 0) reasons.add('report_trace_not_received');
+        else if (traces.some((d) => d === null)) reasons.add('report_trace_missing');
+        else if (traces.some((d) => d !== expected.feedbackTraceSha256)) reasons.add('report_trace_mismatch');
+        else {
+            const ids = stored.map((r) => (typeof r.uuid === 'string' && EVENT_UUID.test(r.uuid) ? r.uuid.toLowerCase() : null));
+            // Repeated delivery of ONE event is fine; two distinct storage successes for one report are not one report.
+            if (new Set(ids.filter((u): u is string => u !== null)).size > 1) reasons.add('report_trace_duplicate');
+        }
+    }
     const linked = stored.map((r) => digest(r.coachingDiagnosticId));
-    if (stored.length === 0) reasons.add('feedback_not_received');
+    // With the trace expectation an empty anchor set is already `report_trace_not_received` (HOLD).
+    if (stored.length === 0) { if (expected.feedbackTraceSha256 === undefined) reasons.add('feedback_not_received'); }
     else if (linked.some((d) => d !== null && d !== expected.requestSha256)) reasons.add('report_link_mismatch');
     else if (!linked.includes(expected.requestSha256)) reasons.add('report_link_missing');
 

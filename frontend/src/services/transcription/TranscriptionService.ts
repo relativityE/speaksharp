@@ -39,6 +39,7 @@ import type { TranscriptUpdate, HistorySegment, SttStatus } from '@/types/transc
 import type { LifecycleToken } from '../SpeechRuntimeController';
 export { sanitizeTranscriptText } from './transcriptSanitizer';
 import { sanitizeTranscriptText } from './transcriptSanitizer';
+import { pageModelStatus, pageModelStatusGeneration, publishPageModelStatus } from './pageModelStatus';
 
 import {
   saveSession,
@@ -104,7 +105,7 @@ const appendTranscriptSegment = (base: string, segment: string): string => {
   return [baseWords.join(' '), segmentWords.slice(overlap).join(' ')].filter(Boolean).join(' ').trim();
 };
 
-const mergeFinalTranscriptUpdate = (currentTranscript: string, nextFinal: string): string => {
+export const mergeFinalTranscriptUpdate = (currentTranscript: string, nextFinal: string): string => {
   const currentText = currentTranscript.trim();
   const nextText = nextFinal.trim();
   if (!currentText) return nextText;
@@ -122,6 +123,17 @@ const mergeFinalTranscriptUpdate = (currentTranscript: string, nextFinal: string
   }
 
   return appendTranscriptSegment(currentText, nextText);
+};
+
+/**
+ * The transcript Stop saves: the engine's own transcript, unless the visible one (what the service has shown) is longer.
+ * Streaming providers can expose useful live text as partial turns until the final turn arrives, so Stop/save must keep
+ * that visible transcript instead of treating a missing provider final as an empty session.
+ */
+export const selectStopTranscript = (visibleTranscript: string, strategyTranscript: string): string => {
+  const visible = visibleTranscript.trim();
+  const strategy = strategyTranscript.trim();
+  return visible.length > strategy.length ? visible : strategy || visible;
 };
 
 /**
@@ -192,6 +204,8 @@ export default class TranscriptionService {
   public fsm: TranscriptionFSM;
   private failureManager: FailureManager;
   public strategy: STTStrategy | null = null;
+  /** J3.b: whether the current take runs the engine's overlap marker pass (Focus Points takes with points only). */
+  private focusDetectionForTake = false;
   private mic: MicStream | null = null;
   private micFrameDisposer: (() => void) | null = null;
   private micFramePumpCount: number = 0;
@@ -269,6 +283,26 @@ export default class TranscriptionService {
    * re-entering a live state, e.g. Retry's re-initialization) or by a successor service taking the page.
    */
   private unresolvedSetupFailure = false;
+  /**
+   * J7.a — A REFUSED MICROPHONE IS NOT A FAILED MODEL.
+   * Mic acquisition runs before any model work, so a denied/missing/busy microphone says nothing about Private setup.
+   * Publishing it as model `error` made MicCard offer only "Retry Private setup", which re-runs setup and never records:
+   * once the person allowed the microphone they needed a second press. Instead the page keeps the model status it showed
+   * before the press (`ready` → Start, `download-required` → Download & start), so ONE press re-asks and records. The
+   * actionable mic copy still comes from the start error. A genuine setup failure (INIT_FAILED, or FAILED after the mic
+   * was acquired) is unchanged and keeps its Retry.
+   */
+  private micAcquisitionRefused = false;
+  private modelStatusBeforeMic: string | null = null;
+  /**
+   * J7.a (Sam ownership) — the page-status publication generation this attempt last saw: at the press, then after each of
+   * its own publications. A refusal that arrives after anything else published (a newer service, or another writer such
+   * as the foreground-return Retry) is LATE: it restores nothing and claims nothing, so it never overwrites a newer
+   * attempt's status. Read from application state (`pageModelStatus`), never from the `data-model-status` signal.
+   */
+  private expectedModelStatusGeneration = 0;
+  /** J7.a — the restored pre-press status is on the page; this service's own teardown must not project `idle` over it. */
+  private micRefusalShown = false;
   /**
    * #1258 RWT round 2 finding A (run 38876581848) — a NEXT-TAKE preparation (`SpeechRuntimeController.prepareNextTake`)
    * builds and warms this service while the saved review is on screen. Its warm-up is not the user's: published, it
@@ -583,6 +617,12 @@ export default class TranscriptionService {
         // fallback (v2 <-> v4) is handled downstream, so a strategy error is terminal.
         this.fsm.transition({ type: 'ERROR_OCCURRED', error });
         this.emitError(error);
+      },
+      // Private's engine owns the mic frames (the service pump skips analysis for Private), so its frames reach
+      // pause/mic-level analysis only through here. Read options at call time: the controller attaches via subscribe().
+      onAudioData: (data) => {
+        if (this.isTerminated) return;
+        this.options.onAudioData?.(data);
       },
       onConnectionStateChange: (s) => {
         // Connection state is usually global to the strategy/service
@@ -1008,6 +1048,8 @@ export default class TranscriptionService {
     // #891: re-arm the immediate-start gate for this recording so a stale value from a prior
     // session can't let the FSM emit "Speak now" before the mic has warmed up.
     this.privateMicReadyToSpeak = false;
+    this.modelStatusBeforeMic = pageModelStatus();
+    this.expectedModelStatusGeneration = pageModelStatusGeneration();
     this.fsm.transition({ type: 'START_REQUESTED' });
 
     // 1. Mic Acquisition
@@ -1020,6 +1062,7 @@ export default class TranscriptionService {
       this.fsm.transition({ type: 'MIC_ACQUIRED' });
     } catch (error) {
       this.micError = error as Error;
+      this.micAcquisitionRefused = true; // J7.a — see `micAcquisitionRefused`
       // #P1-observability: keep the diagnostic leaf so the controller can attach it as the wrapper's
       // cause. logger.error surfaces it to the CONSOLE for live debugging (console breadcrumbs are
       // dropped from Sentry by design — logRedaction — so this cannot leak transcript/PII there).
@@ -1056,10 +1099,16 @@ export default class TranscriptionService {
   /**
    * Unified Entry Point for starting transcription.
    */
-  public async startTranscription(runtimePolicy?: TranscriptionPolicy, userWords: string[] = []): Promise<void> {
+  public async startTranscription(
+    runtimePolicy?: TranscriptionPolicy,
+    userWords: string[] = [],
+    takeOptions: { focusDetection?: boolean } = {},
+  ): Promise<void> {
     logger.debug('[TRACE] START_TRANSCRIPTION');
     this.assertAlive();
     this.options.userWords = userWords;
+    // J3.b: decided per take by the caller (a Focus Points take with points). Off unless said otherwise.
+    this.focusDetectionForTake = takeOptions.focusDetection === true;
     if (runtimePolicy) await this.updatePolicy(runtimePolicy);
     // #P1-observability: fresh diagnostic slate per start attempt so a stale leaf from a prior failed
     // start can never be misattributed as the cause of a later, unrelated failure.
@@ -1146,6 +1195,7 @@ export default class TranscriptionService {
       enginesNotConfirmedStopped.add(this);
       this.terminationConfirmed = false; // a new run: an earlier proof never vouches for this engine
       this.engineEpoch += 1;
+      this.strategy.setFocusDetection?.(this.focusDetectionForTake);
       await this.strategy.start(this.mic!, this.options.userWords ?? []);
 
       // 🛡️ Step 4: Strict Success Coupling
@@ -1234,6 +1284,8 @@ export default class TranscriptionService {
   private async ensureMicReadyForStart(): Promise<boolean> {
     if (this.mic) return true;
 
+    this.modelStatusBeforeMic = pageModelStatus();
+    this.expectedModelStatusGeneration = pageModelStatusGeneration();
     try {
       if (this.options.mockMic) {
         this.mic = this.options.mockMic;
@@ -1245,6 +1297,7 @@ export default class TranscriptionService {
       return true;
     } catch (error) {
       this.micError = error as Error;
+      this.micAcquisitionRefused = true; // J7.a — see `micAcquisitionRefused`
       // #P1-observability: see init()'s catch above — keep the diagnostic leaf + console-log it, without
       // touching lastError (user-facing copy stays generic).
       this.startError = error as Error;
@@ -1329,13 +1382,8 @@ export default class TranscriptionService {
         await this.strategy.stop();
         this.detachMicFramePump();
         const strategyTranscript = (await this.strategy.getTranscript()).trim();
-        // Streaming providers can expose useful live text as partial turns until
-        // the final turn arrives. Stop/save must preserve that visible transcript
-        // instead of treating a missing provider final as an empty session.
         const visibleTranscript = (this.currentTranscript || this.partialTranscript).trim();
-        transcript = visibleTranscript.length > strategyTranscript.length
-          ? visibleTranscript
-          : strategyTranscript || visibleTranscript;
+        transcript = selectStopTranscript(visibleTranscript, strategyTranscript);
         // #891 data-integrity (FLAG-ONLY): preserve the saved transcript. We previously collapsed
         // repetition loops here for "saved-transcript integrity", but a hallucinated loop cannot be
         // reliably distinguished from genuine repeated speech, so we keep the raw authoritative text
@@ -1970,6 +2018,12 @@ export default class TranscriptionService {
     }
 
     if (!transcript.final && !transcript.partial) {
+      if (typeof transcript.focusDetectionText === 'string' && transcript.focusDetectionText.trim()) {
+        // J3.b overlap marker pass: forwarded alone, after the same guards as text, and never merged into
+        // currentTranscript, so neither the service result nor the saved transcript can contain it.
+        this.options.onTranscriptUpdate?.({ transcript: { focusDetectionText: transcript.focusDetectionText } });
+        return;
+      }
       if (transcript.liveTextIncomplete === true) {
         // J3.b: the engine reports a live-text gap on its own when the capped decode yielded no text. Forward the
         // flag alone (after the same terminated/queued/paused guards as text) so the take's notice still appears.
@@ -2066,13 +2120,28 @@ export default class TranscriptionService {
     if (this.backgroundPreparation) return; // #1258 A — a background preparation publishes nothing until claimed
     // #1593 — who may publish this state, and whether a teardown would erase an unresolved failure.
     const teardown = TEARDOWN_STATES.has(state);
-    if (state === 'INIT_FAILED' || state === 'FAILED') this.unresolvedSetupFailure = true;
-    else if (!teardown) this.unresolvedSetupFailure = false; // an owned recovery: setup, download or ready again
-    if (!teardown) modelStatusOwner = this.serviceId;
-    const publish = !teardown || ((modelStatusOwner === null || modelStatusOwner === this.serviceId) && !this.unresolvedSetupFailure);
-    // A clean teardown by the owner releases the page; a failed one keeps it, so the failure stays until a successor.
-    if (teardown && state === 'TERMINATED' && modelStatusOwner === this.serviceId && !this.unresolvedSetupFailure) modelStatusOwner = null;
-    if (publish && typeof document !== 'undefined') {
+    // J7.a — a FAILED reached by a refused microphone restores the pre-press model status and is not a setup failure.
+    const micRefused = state === 'FAILED' && this.micAcquisitionRefused;
+    this.micAcquisitionRefused = false;
+    // Sam ownership: a refusal is late when another service owns the page or the page no longer shows what this attempt left.
+    const lateRefusal = micRefused && ((modelStatusOwner !== null && modelStatusOwner !== this.serviceId)
+      || pageModelStatusGeneration() !== this.expectedModelStatusGeneration);
+    if (micRefused) {
+      // The model is untouched: keep whatever setup failure (if any) was already unresolved.
+      this.micRefusalShown = true;
+    } else if (state === 'INIT_FAILED' || state === 'FAILED') {
+      this.unresolvedSetupFailure = true;
+      this.micRefusalShown = false;
+    } else if (!teardown) {
+      this.unresolvedSetupFailure = false; // an owned recovery: setup, download or ready again
+      this.micRefusalShown = false;
+    }
+    if (!teardown && !lateRefusal) modelStatusOwner = this.serviceId;
+    const keepsPage = this.unresolvedSetupFailure || this.micRefusalShown;
+    const publish = (!teardown && !lateRefusal) || (teardown && (modelStatusOwner === null || modelStatusOwner === this.serviceId) && !keepsPage);
+    // A clean teardown by the owner releases the page; a failed or mic-refused one keeps it until a successor.
+    if (teardown && state === 'TERMINATED' && modelStatusOwner === this.serviceId && !keepsPage) modelStatusOwner = null;
+    if (publish) {
       const modelStatus: Record<TranscriptionState, string> = {
         IDLE: 'idle',
         ACTIVATING_MIC: 'loading',
@@ -2089,7 +2158,9 @@ export default class TranscriptionService {
         FAILED: 'error',
         TERMINATED: 'idle',
       };
-      document.documentElement.setAttribute('data-model-status', modelStatus[state]);
+      const restored = this.modelStatusBeforeMic && this.modelStatusBeforeMic !== 'loading' ? this.modelStatusBeforeMic : 'idle';
+      publishPageModelStatus(micRefused ? restored : modelStatus[state]); // state first; the signal is its projection
+      this.expectedModelStatusGeneration = pageModelStatusGeneration();
     }
 
     let status: SttStatus;
@@ -2170,6 +2241,10 @@ export default class TranscriptionService {
       getMetadata?: () => ReturnType<IPrivateSTT['getMetadata']> | null;
     })?.getMetadata?.();
     return strategyMetadata || this.metadata;
+  }
+  /** The model the active strategy declares as EXPECTED to attestation (intention, never saved provenance), or null. */
+  public getDeclaredModel(): string | null {
+    return (this.strategy as unknown as { getDeclaredModel?: () => string | null })?.getDeclaredModel?.() ?? null;
   }
   /** Resolved engine type of the active strategy (e.g. 'transformers-js' | 'transformers-js-v4'). */
   public getEngineType(): string | null {

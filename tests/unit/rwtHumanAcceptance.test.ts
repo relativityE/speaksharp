@@ -90,8 +90,9 @@ describe('finalization: the completed worksheet produces the final verdict', () 
         expect(r).toMatchObject({ status: 'final', finalAcceptance: 'PASS', errors: [] });
         expect(r.humanObservations.map((h) => h.result)).toEqual(['PASS', 'PASS']);
     });
-    it('any human FAIL → FAIL', () => {
-        const r = finalizeReceipt(receipt, parseHumanWorksheet(complete(blank, { open_mic_coaching_relevant: 'PASS', open_mic_uh_detected: 'FAIL' })));
+    // PO 2026-12-02: open_mic_uh_detected is report-only (rwtOptionalHumanObservation.test.ts); a GATING human FAIL → FAIL.
+    it('any gating human FAIL → FAIL', () => {
+        const r = finalizeReceipt(receipt, parseHumanWorksheet(complete(blank, { open_mic_coaching_relevant: 'FAIL', open_mic_uh_detected: 'PASS' })));
         expect(r).toMatchObject({ status: 'final', finalAcceptance: 'FAIL' });
     });
     it('an automated FAIL stays FAIL even when every human check passed', () => {
@@ -112,8 +113,10 @@ describe('finalization: the completed worksheet produces the final verdict', () 
         }
     });
     it('CASUALTY: a missing, extra or invalid observation, or a PASS with no observer, is refused', () => {
-        const partial = complete(blank, { open_mic_coaching_relevant: 'PASS' });
-        expect(finalizeReceipt(receipt, parseHumanWorksheet(partial)).errors.join(' ')).toMatch(/open_mic_uh_detected has no PASS\/FAIL/);
+        // PO 2026-12-02: open_mic_uh_detected is optional (see rwtOptionalHumanObservation.test.ts); a REQUIRED row left
+        // blank is still refused.
+        const partial = complete(blank, { open_mic_uh_detected: 'PASS' });
+        expect(finalizeReceipt(receipt, parseHumanWorksheet(partial)).errors.join(' ')).toMatch(/open_mic_coaching_relevant has no PASS\/FAIL/);
         const invalid = complete(blank, { open_mic_coaching_relevant: 'MAYBE', open_mic_uh_detected: 'PASS' });
         expect(finalizeReceipt(receipt, parseHumanWorksheet(invalid)).status).toBe('binding_error');
         const extra = `${complete(blank, { open_mic_coaching_relevant: 'PASS', open_mic_uh_detected: 'PASS' })}| \`invented_check\` | x | x | x | PASS | PO |\n`;
@@ -230,7 +233,7 @@ describe('the finalization STEP itself (`pnpm rwt:finalize` → scripts/rwt-fina
         expect(pass.final).toMatchObject({ finalAcceptance: 'PASS', release: SHA, journeyIds: [JOURNEY], suite: SUITE, status: 'final' });
         expect(pass.final.receiptSha256).toMatch(/^[0-9a-f]{64}$/);
         expect(pass.final.worksheetSha256).toMatch(/^[0-9a-f]{64}$/);
-        const fail = run({ open_mic_coaching_relevant: 'PASS', open_mic_uh_detected: 'FAIL' });
+        const fail = run({ open_mic_coaching_relevant: 'FAIL', open_mic_uh_detected: 'PASS' });
         expect(fail.code).toBe(1);
         expect(fail.final.finalAcceptance).toBe('FAIL');
     }, 60_000);

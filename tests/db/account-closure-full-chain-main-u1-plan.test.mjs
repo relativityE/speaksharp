@@ -5,7 +5,9 @@ import { createHash } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { MAIN_MIGRATION_SNAPSHOT, buildMainU1ReplayPlan, parseMainProofArguments,
-  observeC1ReleaseCatalog } from './account-closure-full-chain.mjs';
+  observeC1ReleaseCatalog, QUALIFICATION_T2_CHANGES, assertQualificationDrift, NATIVE_PROOF_PORTS, nativeProofConfig,
+  assertPortsOutsideEphemeralRange, assertProofPortsFree } from './account-closure-full-chain.mjs';
+import net from 'node:net';
 import { T2_VERSIONS, t2ReleaseContract } from '../../scripts/lib/t2MigrationPostflight.mjs';
 import { c1CatalogQuery } from '../../scripts/lib/c1MigrationPostflight.mjs';
 
@@ -145,7 +147,34 @@ const REPEAT_TIP=Object.freeze({name:'20261119120000_repeat_practised_tip.sql',
 // #1643 follow-up: deleted proof-account save-journal cleanup. Repository inventory that no historical profile replays.
 const SAVE_JOURNAL_CLEANUP=Object.freeze({name:'20261119200000_deleted_account_save_journal_cleanup_1643.sql',
   version:'20261119200000',sha256:'48088287571cca34007a42018a67df6ccd702bddcda1579ec85f208daaef834c'});
-const physical=repositoryPhysical.filter(row=>![WITHHELD.name,START_ABANDONMENT.name,REFUND.name,FEEDBACK_FENCE.name,PAYMENT_WALL.name,PRACTICE_PRIVACY.name,REPEAT_TIP.name,SAVE_JOURNAL_CLEANUP.name].includes(row.name));
+const COACHING_READINESS=Object.freeze({name:'20261126005433_coaching_model_readiness.sql',version:'20261126005433',
+  sha256:'fa07703cef9764d346621e6a2a2543606a1e3eb5b24fa1e1265bd0f24e243079'});
+// #1643 completion qualification (single use): account-deletion authority, so withheld (never REVIEWED_UNRELATED) from every
+// historical profile; main-completion-qualification-137 stages it after 129.
+const COMPLETION_QUALIFICATION=Object.freeze({name:'20261128220000_account_completion_qualification_single_use.sql',version:'20261128220000',
+  sha256:'bdedf4d20fa526c5c9db9b2887f0b29b7df37746d855d309a669d7764fbf0ebc'});
+const COACHING_CHECKS=Object.freeze({name:'20261127144500_coaching_model_selection_checks.sql',version:'20261127144500',sha256:'8698f1aee329f0c64b7342f8b72dd0cf5cb0514684ab90f96f634a0f3e43320d'});
+const FOCUS_PARTIAL=Object.freeze({name:'20261127210000_objective_evidence_partial_coverage.sql',version:'20261127210000',sha256:'ebd84ec68178edc8ece0e91cd5040411c10fe91f5de504e371b4891ae077f33c'});
+// PR 2 (PO 2026-11-29): service-role-only synthetic review evidence (ON DELETE CASCADE only): reviewed-unrelated inventory.
+const REVIEW_EVIDENCE=Object.freeze({name:'20261129190000_coaching_review_evidence.sql',version:'20261129190000',sha256:'1f213b62440c9124e9a5a99b703bf77b9cd4ed47a16874678a6327029ed3e0c7'});
+// Claude adapter (PO 2026-11-29): receipt provider widened + service-role pin/grant/spend tables: reviewed-unrelated inventory.
+const CLAUDE_PROVIDER=Object.freeze({name:'20261129230000_claude_provider.sql',version:'20261129230000',sha256:'2b74870c09a38bbc9235f4da37b1612d5da081815fb5ade813da47bb29a30f49'});
+// Coaching fallback (PO 2026-12-04): service-role-only override/ranking/month/spend tables + RPCs: reviewed-unrelated inventory.
+const COACHING_FALLBACK=Object.freeze({name:'20261204120000_coaching_fallback.sql',version:'20261204120000',sha256:'ce0b43dd37b1da0e0ea303f9ffd581239ecdb70d76f2d97aa8e71c5c011dc7ed'});
+const TERMINAL_EMAIL_MINIMIZATION=Object.freeze({name:'20261129233000_account_closure_terminal_email_minimization.sql',
+  version:'20261129233000',sha256:'cf795d22b37683b089d58a78269aab532d9d534fb2775d079ed6e4934e87c2dd'});
+// #1900 / J1.e take crosses trial expiry: save/admission behavior, withheld by every profile but main-take-crosses-expiry-138.
+const TAKE_CROSSES_EXPIRY=Object.freeze({name:'20261205030000_take_crosses_trial_expiry_1900.sql',version:'20261205030000',sha256:'33d633d56cf1372dea7b0626ecfd5872e656c84994f22bcaffcc5b54e286b75a'});
+// #2079 at-cap save keeps the take lease: withheld by every profile but main-at-cap-lease-139.
+const AT_CAP_LEASE=Object.freeze({name:'20261205160000_at_cap_save_keeps_take_lease_2079.sql',version:'20261205160000',sha256:'10496d376cbdd3fd6308235486eaebea45f058749a28aeaae226d1d28f5909c3'});
+// #2090 at-cap first completion: withheld by every profile but main-at-cap-first-completion-140.
+const AT_CAP_FIRST_COMPLETION=Object.freeze({name:'20261207140000_at_cap_first_completion_2090.sql',version:'20261207140000',sha256:'422014738271e9663329d1b55374ebf30c0e2f373153b8bea1048a67a116089e'});
+// J5.c closed-tab take checkpoint (local candidate): repository inventory that no profile replays.
+const CLOSED_TAB_CHECKPOINT=Object.freeze({name:'20261208010000_closed_tab_take_checkpoint_j5c.sql',version:'20261208010000',sha256:'05f4964835afa6b76d36fd5a5a8b00d59396cf718fc42f3b0f7dc0ce59d2937b'});
+const CANARY_READINESS_OBSERVER=Object.freeze({name:'20261209023000_canary_runtime_readiness_v1.sql',version:'20261209023000',sha256:'95454759b7533d81f58eb0eee38e280b0d193996d8b75a4b0536450910f84965'});
+const STRICT_APP_INSTANCE=Object.freeze({name:'20261203180000_strict_app_instance.sql',
+  version:'20261203180000',sha256:'df952050eb596337568fea8876516696a9286b11c1cd4148e31da6d7eabe1f55'});
+const physical=repositoryPhysical.filter(row=>![WITHHELD.name,START_ABANDONMENT.name,REFUND.name,FEEDBACK_FENCE.name,PAYMENT_WALL.name,PRACTICE_PRIVACY.name,REPEAT_TIP.name,SAVE_JOURNAL_CLEANUP.name,COACHING_READINESS.name,COACHING_CHECKS.name,FOCUS_PARTIAL.name,COMPLETION_QUALIFICATION.name,REVIEW_EVIDENCE.name,CLAUDE_PROVIDER.name,TERMINAL_EMAIL_MINIMIZATION.name,STRICT_APP_INSTANCE.name,COACHING_FALLBACK.name,TAKE_CROSSES_EXPIRY.name,AT_CAP_LEASE.name,AT_CAP_FIRST_COMPLETION.name,CLOSED_TAB_CHECKPOINT.name,CANARY_READINESS_OBSERVER.name].includes(row.name));
 const main = physical.filter(row => ![U1.name, ANALYTICS.name, ...ACCOUNT.map(row=>row.name), FENCE.name, RETENTION.name, BILLING.name].includes(row.name));
 const receiving = [...main, U1].sort((a, b) => a.name.localeCompare(b.name, 'en'));
 const analyticsReceiving=[...receiving,ANALYTICS].sort((a,b)=>a.name.localeCompare(b.name,'en'));
@@ -174,8 +203,8 @@ test('reviewed withheld retirement is repository inventory, never historical rep
   // Adding the exact withheld pin does not let an old profile accept later applied members.
   assert.throws(()=>buildMainU1ReplayPlan(repositoryPhysical,'main-t2-retention-128'),/unreviewed migration/);
   const plan=buildMainU1ReplayPlan(repositoryPhysical,'main-completion-billing-129');
-  assert.equal(plan.migrations,129);assert.equal(plan.repositoryMigrations,137);
-  assert.deepEqual(plan.withheld.map(row=>row.name),[WITHHELD.name,REFUND.name,START_ABANDONMENT.name,FEEDBACK_FENCE.name,PAYMENT_WALL.name,PRACTICE_PRIVACY.name,REPEAT_TIP.name,SAVE_JOURNAL_CLEANUP.name]);
+  assert.equal(plan.migrations,129);assert.equal(plan.repositoryMigrations,151);
+  assert.deepEqual(plan.withheld.map(row=>row.name),[WITHHELD.name,REFUND.name,START_ABANDONMENT.name,FEEDBACK_FENCE.name,PAYMENT_WALL.name,PRACTICE_PRIVACY.name,REPEAT_TIP.name,SAVE_JOURNAL_CLEANUP.name,COACHING_READINESS.name,COACHING_CHECKS.name,FOCUS_PARTIAL.name,COMPLETION_QUALIFICATION.name,REVIEW_EVIDENCE.name,CLAUDE_PROVIDER.name,TERMINAL_EMAIL_MINIMIZATION.name,STRICT_APP_INSTANCE.name,COACHING_FALLBACK.name,TAKE_CROSSES_EXPIRY.name,AT_CAP_LEASE.name,AT_CAP_FIRST_COMPLETION.name,CLOSED_TAB_CHECKPOINT.name,CANARY_READINESS_OBSERVER.name]);
 });
 // Repository registration is NOT an installed-schema or release attestation.
 test('the feedback fence is pinned and excluded from every profile before main-feedback-fence-131',()=>{
@@ -262,8 +291,8 @@ test('the refund follow-up migration is pinned inventory that no profile replays
     assert.throws(()=>buildMainU1ReplayPlan([...rows,{...REFUND,sha256:'0'.repeat(64)}],profile),/withheld migration digest changed/);
   }
   const plan=buildMainU1ReplayPlan(repositoryPhysical,'main-coaching-retirement-129');
-  assert.equal(plan.migrations,129);assert.equal(plan.repositoryMigrations,137);
-  assert.deepEqual(plan.withheld.map(row=>row.name),[BILLING.name,REFUND.name,START_ABANDONMENT.name,FEEDBACK_FENCE.name,PAYMENT_WALL.name,PRACTICE_PRIVACY.name,REPEAT_TIP.name,SAVE_JOURNAL_CLEANUP.name]);
+  assert.equal(plan.migrations,129);assert.equal(plan.repositoryMigrations,151);
+  assert.deepEqual(plan.withheld.map(row=>row.name),[BILLING.name,REFUND.name,START_ABANDONMENT.name,FEEDBACK_FENCE.name,PAYMENT_WALL.name,PRACTICE_PRIVACY.name,REPEAT_TIP.name,SAVE_JOURNAL_CLEANUP.name,COACHING_READINESS.name,COACHING_CHECKS.name,FOCUS_PARTIAL.name,COMPLETION_QUALIFICATION.name,REVIEW_EVIDENCE.name,CLAUDE_PROVIDER.name,TERMINAL_EMAIL_MINIMIZATION.name,STRICT_APP_INSTANCE.name,COACHING_FALLBACK.name,TAKE_CROSSES_EXPIRY.name,AT_CAP_LEASE.name,AT_CAP_FIRST_COMPLETION.name,CLOSED_TAB_CHECKPOINT.name,CANARY_READINESS_OBSERVER.name]);
 });
 test('the deleted-account save-journal cleanup is digest-pinned inventory that no profile replays',()=>{
   const observed=repositoryPhysical.find(row=>row.name===SAVE_JOURNAL_CLEANUP.name);
@@ -295,7 +324,7 @@ test('runtime stages only replay members and checks withheld ledger/catalog abse
   assert.ok(driver.includes("'historical final ledger differs from replay profile'"));
   assert.ok(driver.includes("'withheld retirement catalog must remain absent'"));
   assert.ok(driver.includes('repositoryMigrations:plan.repositoryMigrations,withheld:plan.withheld'));
-  const workflow=read('.github/workflows/account-closure-full-chain-proof.yml');
+  const workflow=read('.github/workflows/db-contract-matrix.yml');
   assert.ok(workflow.includes('node tests/db/account-coaching-local-fence.realpg.mjs'));
   assert.ok(workflow.includes('artifacts/account-coaching-local-fence/receipts.json'));
   assert.ok(workflow.includes('[ "$actual_head" = "$PROOF_HEAD_SHA" ]'));
@@ -454,7 +483,7 @@ test('retention128 is staged after the fence with catalog and non-activation evi
     'retention_content_free_compatible()', 'retention-catalog.json', 'retention catalog/ACL',
     'completion must remain disabled after retention', 'CONTENT-FREE RETENTION FULL-CHAIN CATALOG PASSED'])
     assert.ok(tail.includes(token),token);
-  assert.ok(driver.includes('MAIN_T2_FENCE_MIGRATION.name,MAIN_T2_RETENTION_MIGRATION.name,MAIN_COMPLETION_BILLING_MIGRATION.name,RETIREMENT_MIGRATION.name,START_ABANDONMENT_MIGRATION.name,FEEDBACK_FENCE_MIGRATION.name,PAYMENT_WALL_MIGRATION.name,PRACTICE_PRIVACY_MIGRATION.name,REPEAT_TIP_MIGRATION.name,SAVE_JOURNAL_CLEANUP_MIGRATION.name].includes(name)'));
+  assert.ok(driver.includes('MAIN_T2_FENCE_MIGRATION.name,MAIN_T2_RETENTION_MIGRATION.name,MAIN_COMPLETION_BILLING_MIGRATION.name,RETIREMENT_MIGRATION.name,START_ABANDONMENT_MIGRATION.name,FEEDBACK_FENCE_MIGRATION.name,PAYMENT_WALL_MIGRATION.name,PRACTICE_PRIVACY_MIGRATION.name,REPEAT_TIP_MIGRATION.name,SAVE_JOURNAL_CLEANUP_MIGRATION.name,TAKE_CROSSES_EXPIRY_MIGRATION.name,AT_CAP_LEASE_MIGRATION.name,AT_CAP_FIRST_COMPLETION_MIGRATION.name].includes(name)'));
 });
 test('fence127 runtime applies the fence only after the completion proof and native catalog finish',()=>{
   const driver=read('tests/db/account-closure-full-chain.mjs');
@@ -573,7 +602,7 @@ for (const { path, sha256 } of unchangedProofs) test('original proof/helper unch
 test('U1 is excluded from initial staging and all four final proof layers remain explicit', () => {
   const driver = read('tests/db/account-closure-full-chain.mjs');
   const replay = driver.indexOf("if (args.profile !== 'main-120')");
-  assert.ok(driver.includes('![candidate,recovery,MAIN_U1_MIGRATION.name,MAIN_ANALYTICS_MIGRATION.name,...MAIN_T2_ACCOUNT_MIGRATIONS.map(row=>row.name),MAIN_T2_FENCE_MIGRATION.name,MAIN_T2_RETENTION_MIGRATION.name,MAIN_COMPLETION_BILLING_MIGRATION.name,RETIREMENT_MIGRATION.name,START_ABANDONMENT_MIGRATION.name,FEEDBACK_FENCE_MIGRATION.name,PAYMENT_WALL_MIGRATION.name,PRACTICE_PRIVACY_MIGRATION.name,REPEAT_TIP_MIGRATION.name,SAVE_JOURNAL_CLEANUP_MIGRATION.name].includes(name)'));
+  assert.ok(driver.includes('![candidate,recovery,MAIN_U1_MIGRATION.name,MAIN_ANALYTICS_MIGRATION.name,...MAIN_T2_ACCOUNT_MIGRATIONS.map(row=>row.name),MAIN_T2_FENCE_MIGRATION.name,MAIN_T2_RETENTION_MIGRATION.name,MAIN_COMPLETION_BILLING_MIGRATION.name,RETIREMENT_MIGRATION.name,START_ABANDONMENT_MIGRATION.name,FEEDBACK_FENCE_MIGRATION.name,PAYMENT_WALL_MIGRATION.name,PRACTICE_PRIVACY_MIGRATION.name,REPEAT_TIP_MIGRATION.name,SAVE_JOURNAL_CLEANUP_MIGRATION.name,TAKE_CROSSES_EXPIRY_MIGRATION.name,AT_CAP_LEASE_MIGRATION.name,AT_CAP_FIRST_COMPLETION_MIGRATION.name].includes(name)'));
   const final = driver.slice(replay, driver.indexOf('} catch (error)', replay));
   assert.ok(replay > driver.indexOf("console.log('CHECKOUT REJECTION RECOVERY INVARIANTS PASSED')"));
   for (const token of [
@@ -592,12 +621,23 @@ test('U1 is excluded from initial staging and all four final proof layers remain
 });
 
 test('existing workflow collects Node tests and explicitly selects the exact129 and ledger-10 to ledger-13 profiles on replay AND cleanup', () => {
-  const workflow = read('.github/workflows/account-closure-full-chain-proof.yml');
+  const workflow = read('.github/workflows/db-contract-matrix.yml');
   const collection = workflow.indexOf('run: node --test tests/db/account-closure-full-chain-main-u1-plan.test.mjs');
   assert.ok(collection > workflow.indexOf('actions/setup-node@v6'));
   assert.ok(collection < workflow.indexOf('- name: Install pinned Supabase CLI (bounded, verified)'));
-  assert.ok(workflow.includes('profile: [main-completion-billing-129, main-coaching-retirement-129, main-start-abandonment-130, main-feedback-fence-131, main-payment-wall-132, main-practice-privacy-133, main-repeat-tip-134, main-save-journal-cleanup-135, main-completion-settlement-136]'));
+  assert.ok(workflow.includes('profile: [main-completion-billing-129, main-coaching-retirement-129, main-start-abandonment-130, main-feedback-fence-131, main-payment-wall-132, main-practice-privacy-133, main-repeat-tip-134, main-save-journal-cleanup-135, main-completion-settlement-136, main-completion-qualification-137, main-take-crosses-expiry-138, main-at-cap-lease-139, main-at-cap-first-completion-140]'));
   assert.ok(workflow.includes('run: node tests/db/account-closure-full-chain.mjs --profile=${{ matrix.profile }}'));
+  // #1900 / J1.e: its native two-session expiry race runs on the exact head, and its pre/post verifier triggers the proof.
+  assert.ok(workflow.indexOf('node --test tests/db/coaching-persist-product-access-1900-realpg.test.mjs') > workflow.indexOf('[ "$actual_head" = "$PROOF_HEAD_SHA" ]'));
+  for (const file of ['scripts/lib/takeCrossesExpiryMigrationPostflight.mjs', 'scripts/take-crosses-expiry-migration-postflight.mjs',
+    'tests/db/coaching-persist-product-access-1900-realpg.test.mjs'])
+    assert.ok(workflow.includes("- '" + file + "'"), 'missing #1900 proof trigger: ' + file);
+  // #2079: its pre/post verifier triggers the proof (its native catalog check runs in main-at-cap-lease-139).
+  for (const file of ['scripts/lib/atCapLeaseMigrationPostflight.mjs', 'scripts/at-cap-lease-migration-postflight.mjs'])
+    assert.ok(workflow.includes("- '" + file + "'"), 'missing #2079 proof trigger: ' + file);
+  // #2090: its pre/post verifier triggers the proof (its native catalog check runs in main-at-cap-first-completion-140).
+  for (const file of ['scripts/lib/atCapFirstCompletionMigrationPostflight.mjs', 'scripts/at-cap-first-completion-migration-postflight.mjs'])
+    assert.ok(workflow.includes("- '" + file + "'"), 'missing #2090 proof trigger: ' + file);
   assert.ok(workflow.includes('run: node tests/db/account-closure-full-chain.mjs --cleanup --profile=${{ matrix.profile }}'));
   assert.ok(!workflow.includes('--profile=main-t2-retention-128'),'the billing file makes retention128 refuse the real tree');
   assert.ok(workflow.includes("- 'tests/db/account-completion-billing-full-chain-invariants.sql'"));
@@ -628,7 +668,7 @@ const accountProofs=[
 ];
 for(const [file,sha] of accountProofs) test('pins exact reviewed account oracle or bounded fixture successor: '+file,()=>{
   assert.equal(hash(readFileSync(join(root,'tests/db',file))),sha);
-  assert.ok(read('.github/workflows/account-closure-full-chain-proof.yml').includes("'tests/db/"+file+"'"));
+  assert.ok(read('.github/workflows/db-contract-matrix.yml').includes("'tests/db/"+file+"'"));
 });
 test('complete126 reuses existing substantive account proofs and verifies disabled rollout/residue',()=>{
   const driver=read('tests/db/account-closure-full-chain.mjs');
@@ -718,9 +758,169 @@ test('missing-Start is pinned and excluded from every historical replay, includi
   }
 });
 test('missing-Start native proof runs on the exact head and retains its separate receipts',()=>{
-  const workflow=read('.github/workflows/account-closure-full-chain-proof.yml');
+  const workflow=read('.github/workflows/db-contract-matrix.yml');
   for(const file of ['recording-start-abandonment-realpg.test.mjs','recording-start-abandonment.integration.test.ts'])
     assert.ok(workflow.includes("- 'tests/db/"+file+"'"));
   assert.ok(workflow.indexOf('node tests/db/recording-start-abandonment-realpg.test.mjs')>workflow.indexOf('[ "$actual_head" = "$PROOF_HEAD_SHA" ]'));
   assert.ok(workflow.includes('artifacts/recording-start-abandonment/receipts.json'));
+});
+
+test('coaching readiness is pinned physical inventory but never added to a historical account replay', () => {
+  assert.deepEqual(repositoryPhysical.find(row => row.name === COACHING_READINESS.name), COACHING_READINESS);
+  const profile = 'main-completion-billing-129';
+  const plan = buildMainU1ReplayPlan(repositoryPhysical, profile);
+  assert.deepEqual(plan.withheld.find(row => row.name === COACHING_READINESS.name), {...COACHING_READINESS, status:'NOT REPLAYED'});
+  assert.ok(!plan.replayFiles.includes(COACHING_READINESS.name));
+  assert.ok(plan.stages.every(stage => !stage.versions.includes(COACHING_READINESS.version)));
+  assert.throws(() => buildMainU1ReplayPlan(repositoryPhysical.map(row => row.name === COACHING_READINESS.name
+    ? {...row, sha256:'0'.repeat(64)} : row), profile), /withheld migration digest changed/);
+});
+
+test('completion qualification is pinned withheld inventory: no historical profile replays, stages or records it', () => {
+  assert.deepEqual(repositoryPhysical.find(row => row.name === COMPLETION_QUALIFICATION.name), COMPLETION_QUALIFICATION);
+  for (const profile of ['main-completion-billing-129', 'main-coaching-retirement-129', 'main-save-journal-cleanup-135', 'main-completion-settlement-136']) {
+    const plan = buildMainU1ReplayPlan(repositoryPhysical, profile);
+    assert.deepEqual(plan.withheld.find(row => row.name === COMPLETION_QUALIFICATION.name), {...COMPLETION_QUALIFICATION, status:'NOT REPLAYED'}, profile);
+    assert.ok(!plan.replayFiles.includes(COMPLETION_QUALIFICATION.name), profile);
+    assert.ok(plan.stages.every(stage => !stage.versions.includes(COMPLETION_QUALIFICATION.version)), profile);
+    assert.throws(() => buildMainU1ReplayPlan(repositoryPhysical.map(row => row.name === COMPLETION_QUALIFICATION.name
+      ? {...row, sha256:'0'.repeat(64)} : row), profile), /withheld migration digest changed/, profile);
+  }
+});
+
+test('main-completion-qualification-137 replays the settlement rehearsal, keeps 20261128220000 out of the version-sorted stages, and runs its oracle and native race', () => {
+  const plan = buildMainU1ReplayPlan(repositoryPhysical, 'main-completion-qualification-137');
+  const settlement = buildMainU1ReplayPlan(repositoryPhysical, 'main-completion-settlement-136');
+  assert.deepEqual(plan.stages, settlement.stages, 'the qualification profile replays exactly the settlement rehearsal stages');
+  assert.deepEqual(plan.replayFiles, settlement.replayFiles);
+  assert.ok(plan.withheld.some(row => row.name === COMPLETION_QUALIFICATION.name && row.status === 'NOT REPLAYED'));
+  assert.ok(plan.stages.every(stage => !stage.versions.includes(COMPLETION_QUALIFICATION.version)));
+  const source = read('tests/db/account-closure-full-chain.mjs');
+  const step = source.slice(source.indexOf('if(qualificationT2) {'), source.indexOf("console.log('ACCOUNT COMPLETION QUALIFICATION FULL-CHAIN CATALOG PASSED');"));
+  assert.ok(step.indexOf("cli(['migration','up','--local','--include-all'])") > 0);
+  assert.ok(step.indexOf("readFileSync('tests/db/account-completion-qualification-full-chain-invariants.sql','utf8')") > step.indexOf("'qualification installed ledger differs'"));
+  assert.ok(source.indexOf('if(qualificationT2) {') > source.indexOf('if(settlementT2) {'), 'qualification applies after 129');
+  const workflow = read('.github/workflows/db-contract-matrix.yml');
+  assert.ok(workflow.includes('node --test tests/db/account-completion-qualification-realpg.test.mjs'));
+  assert.ok(workflow.indexOf('node --test tests/db/account-completion-qualification-realpg.test.mjs') > workflow.indexOf('[ "$actual_head" = "$PROOF_HEAD_SHA" ]'));
+  for (const file of ['tests/db/account-completion-qualification-full-chain-invariants.sql', 'tests/db/account-completion-qualification-realpg.test.mjs'])
+    assert.ok(workflow.includes("- '" + file + "'"), 'missing qualification proof trigger: ' + file);
+});
+
+test('profile 137 judges the post-129 inventory with an exact change map: pending fails, exact passes, any other drift fails', () => {
+  const keys = Object.keys(QUALIFICATION_T2_CHANGES).sort();
+  assert.deepEqual(keys, ['function:public._account_completion_lock_v1(uuid, uuid, uuid, text)',
+    'function:public.claim_account_pending_completion_v1(uuid, uuid, text)',
+    'function:public.complete_account_pending_completion_v1(uuid, uuid, uuid, text)',
+    'function:public.read_account_completion_status_v1(uuid, text, text)', 'table:public.account_completion_coverage']);
+  const previous = { ledger: ['20261027192550', '20261119200000'],
+    expected: Object.fromEntries([...keys, 'function:public.get_analytics_summary(uuid)'].map((k, i) => [k, `old${i}`])) };
+  // Proof run 46209603687: the admission checks of the two re-declared reviewed functions flip, and the settlement block's
+  // ledger gains exactly 20261128220000. Nothing else outside the catalog may change.
+  const flips = ['function:public.claim_account_pending_completion_v1(uuid,uuid,text)', 'function:public.read_account_completion_status_v1(uuid,text,text)'];
+  const checks = ok => JSON.stringify({ checks: [...flips.map(name => ({ ok, name })), { ok: true, name: 'capture-column' }] });
+  const settlement = ledger => JSON.stringify({ major: 17, ledger, functions: [['f', 'x']] });
+  const tailBefore = ['true', 'true', checks(true), 'true', settlement(previous.ledger)];
+  const tail = ['true', 'true', checks(false), 'true', settlement([...previous.ledger, '20261128220000'].sort())];
+  const before = [JSON.stringify(previous.ledger), JSON.stringify(previous.expected), ...tailBefore];
+  const observed = { ...previous.expected, ...Object.fromEntries(keys.map((k, i) => [k, `new${i}`])) };
+  const after = [JSON.stringify([...previous.ledger, '20261128220000'].sort()), JSON.stringify(observed), ...tail];
+  const exact = Object.fromEntries(keys.map((k, i) => [k, `new${i}`]));
+  // A pending pin retains its observation and still fails.
+  assert.throws(() => assertQualificationDrift(previous, before, after), /qualification catalog mismatch/);
+  assert.deepEqual(assertQualificationDrift(previous, before, after, exact), exact);
+  const drift = [after[0], JSON.stringify({ ...observed, 'function:public.get_analytics_summary(uuid)': 'drift' }), ...tail];
+  assert.throws(() => assertQualificationDrift(previous, before, drift, exact), /drift outside the expected change map/);
+  const unchangedFn = [after[0], JSON.stringify({ ...observed, [keys[0]]: previous.expected[keys[0]] }), ...tail];
+  assert.throws(() => assertQualificationDrift(previous, before, unchangedFn, exact), /drift outside the expected change map/);
+  assert.throws(() => assertQualificationDrift(previous, before, [after[0], after[1], 'false', ...tail.slice(1)], exact), /non-catalog evidence changed/);
+  // Only the two named admission checks may flip, and only true -> false.
+  const otherFlip = JSON.stringify({ checks: [...flips.map(name => ({ ok: false, name })), { ok: false, name: 'capture-column' }] });
+  assert.throws(() => assertQualificationDrift(previous, before, [after[0], after[1], 'true', 'true', otherFlip, 'true', tail[4]], exact), /non-catalog evidence changed/);
+  const oneFlip = JSON.stringify({ checks: [{ ok: false, name: flips[0] }, { ok: true, name: flips[1] }, { ok: true, name: 'capture-column' }] });
+  assert.throws(() => assertQualificationDrift(previous, before, [after[0], after[1], 'true', 'true', oneFlip, 'true', tail[4]], exact), /non-catalog evidence changed/);
+  // The settlement block's ledger gains exactly the qualification version; its functions must not change.
+  assert.throws(() => assertQualificationDrift(previous, before, [...after.slice(0, 6), settlement(previous.ledger)], exact), /non-catalog evidence changed/);
+  assert.throws(() => assertQualificationDrift(previous, before,
+    [...after.slice(0, 6), JSON.stringify({ major: 17, ledger: [...previous.ledger, '20261128220000'].sort(), functions: [['f', 'drift']] })], exact), /non-catalog evidence changed/);
+  assert.throws(() => assertQualificationDrift(previous, before, [JSON.stringify(previous.ledger), after[1], ...tail], exact), /ledger mismatch/);
+  const source = read('tests/db/account-closure-full-chain.mjs');
+  const step = source.slice(source.indexOf('if(qualificationT2) {'), source.indexOf("console.log('ACCOUNT COMPLETION QUALIFICATION FULL-CHAIN CATALOG PASSED');"));
+  assert.ok(step.indexOf('observeQualificationReleaseCatalog({') >= 0 && step.indexOf('observeQualificationReleaseCatalog({') < step.indexOf("cli(['migration','up','--local','--include-all'])"));
+});
+
+test('strict app-instance migration is pinned repository inventory, not historical replay authority',()=>{
+  assert.deepEqual(repositoryPhysical.find(row=>row.name===STRICT_APP_INSTANCE.name),STRICT_APP_INSTANCE);
+  const prior=buildMainU1ReplayPlan(main,'main-120');
+  const after=buildMainU1ReplayPlan([...main,STRICT_APP_INSTANCE],'main-120');
+  assert.deepEqual(after.stages,prior.stages);
+  assert.deepEqual(after.replayFiles,prior.replayFiles);
+  assert.deepEqual(after.withheld,[{...STRICT_APP_INSTANCE,status:'NOT REPLAYED'}]);
+  assert.throws(()=>buildMainU1ReplayPlan([...main,{...STRICT_APP_INSTANCE,sha256:'0'.repeat(64)}],'main-120'),/withheld migration digest changed/);
+});
+
+// Host-port collision controls (#2083 follow-up). A real bind probe, no Docker: the stack must publish only ports the
+// kernel never hands to outgoing connections, and must stop before "supabase start" if one is already held.
+const listen = (port = 0) => new Promise((done, fail) => { const server = net.createServer();
+  server.once('error', fail).listen(port, '127.0.0.1', () => done(server)); });
+const close = server => new Promise(done => server.close(done));
+const freePort = async () => { const server = await listen(); const { port } = server.address(); await close(server); return port; };
+
+test('native proof config publishes api and db below the ephemeral range and keeps the mail catcher off', () => {
+  const config = nativeProofConfig('closure-proof-0123456789abcdef');
+  assert.equal(config, 'project_id = "closure-proof-0123456789abcdef"\n[api]\nport = 24321\n[db]\nport = 24322\nshadow_port = 24320\n'
+    + 'major_version = 17\n[db.seed]\nenabled = false\n[inbucket]\nenabled = false\n');
+  assert.deepEqual(Object.values(NATIVE_PROOF_PORTS).filter(port => port >= 32768), []);
+  assert.doesNotThrow(() => assertPortsOutsideEphemeralRange('32768\t60999\n'));
+});
+
+test('ephemeral-range guard refuses ports the kernel can hand to clients (negative controls)', () => {
+  assert.throws(() => assertPortsOutsideEphemeralRange('32768\t60999', { api: 54321, db: 54322 }),
+    /inside the ephemeral range 32768-60999: api 54321, db 54322/, 'the CLI defaults must be refused');
+  assert.throws(() => assertPortsOutsideEphemeralRange('1024 65535'), /api 24321, db 24322/, 'a runner whose range covers the new ports must stop');
+  assert.throws(() => assertPortsOutsideEphemeralRange(''), /unreadable ephemeral port range/);
+  assert.throws(() => assertPortsOutsideEphemeralRange('60999 32768'), /unreadable ephemeral port range/);
+});
+
+test('port probe passes when every proof port is free', async () => {
+  const ports = { api: await freePort(), db: await freePort() };
+  assert.doesNotThrow(() => assertProofPortsFree(ports));
+});
+
+test('port probe stops when a service is listening on a proof port', async () => {
+  const holder = await listen();
+  const ports = { api: await freePort(), db: holder.address().port };
+  try {
+    assert.throws(() => assertProofPortsFree(ports), new RegExp(`already in use before supabase start \\(stopping, not retried\\): ${ports.db} \\(`));
+  } finally { await close(holder); }
+  assert.doesNotThrow(() => assertProofPortsFree(ports), 'the same port passes once released');
+});
+
+test('port probe stops when an ordinary outgoing connection holds a proof port', async () => {
+  const server = await listen();
+  const client = net.connect(server.address().port, '127.0.0.1');
+  await new Promise(done => client.once('connect', done));
+  try {
+    assert.throws(() => assertProofPortsFree({ db: client.localPort }), new RegExp(`: ${client.localPort} \\(`));
+  } finally { client.destroy(); await close(server); }
+});
+
+test('port probe stops when a closed connection still holds a proof port in TIME_WAIT', async () => {
+  // The client closes first, so its port sits in TIME_WAIT: the same state that failed the mail catcher's bind.
+  const peers = [];
+  const server = net.createServer(socket => { peers.push(socket); socket.on('end', () => socket.end()); });
+  await new Promise(done => server.listen(0, '127.0.0.1', done));
+  const client = net.connect(server.address().port, '127.0.0.1');
+  await new Promise(done => client.once('connect', done));
+  const port = client.localPort;
+  await new Promise(done => { client.once('close', done); client.end(); });
+  try {
+    assert.throws(() => assertProofPortsFree({ db: port }), new RegExp(`: ${port} \\(`));
+  } finally { peers.forEach(socket => socket.destroy()); await close(server); }
+});
+
+test('a probe that cannot run stops the proof instead of passing', () => {
+  assert.throws(() => assertProofPortsFree(NATIVE_PROOF_PORTS, () => ({ status: null, error: new Error('spawn python3 ENOENT'), stdout: '' })),
+    /port probe did not run: spawn python3 ENOENT/);
+  assert.throws(() => assertProofPortsFree(NATIVE_PROOF_PORTS, () => ({ status: 1, stderr: 'Traceback', stdout: '' })), /port probe did not run: Traceback/);
 });

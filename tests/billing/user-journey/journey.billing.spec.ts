@@ -1,7 +1,8 @@
-import { test, expect, type Page } from '@playwright/test';
+import { test as base, expect, type Page, type Locator } from '@playwright/test';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { randomUUID } from 'node:crypto';
-import { readdirSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import sandboxTarget from './sandbox-target.json' with { type: 'json' };
 import localStackTarget from './sandbox-target.local.json' with { type: 'json' };
@@ -11,14 +12,26 @@ import { BILLING_JOURNEYS, FULL_MODE_JOURNEYS, selectRunnerJourneys, receipt, re
   assertFullRefund, isRefundCancellation, assertCheckoutGrantedNothing, assertDeclinedCheckoutGrantedNothing, assertNoAppAccess, assertSubscriptionsAllowed, declinedSubscriptionStatuses, assertOnePaidRetrySubscription,
   checkoutSessionFromUrl, assertCheckoutIdentity, newlyAddedCard, assertNoSecondCharge,
   type RunnerJourney, type BillingEvent, hostedFieldUnavailable, hostedEmailDecision, type HostedField,
-  HOSTED_ACTION_MS, HOSTED_READ_MS, HOSTED_LINK_OPT_IN_NOT_CLEARED, progressLine, HOSTED_SELECTORS, checkoutNotReturned, hostedFieldNotEditable, hostedSubmitUnavailable, invalidFieldToken, hostedFormNotConfirmable, fixtureCustomerFields, firstVisibleControl, cleanupFailureCode, proveStripeFixtureDeleted,
+  HOSTED_ACTION_MS, HOSTED_READ_MS, HOSTED_LINK_OPT_IN_NOT_CLEARED, progressLine, HOSTED_SELECTORS, checkoutNotReturned, hostedFieldNotEditable, hostedSubmitUnavailable, invalidFieldToken, hostedFormNotConfirmable, fixtureCustomerFields, firstVisibleControl, cleanupFailureCode, proveStripeFixtureDeleted, PORTAL_ACTION_MS, portalClickBlocker,
   observeCaptureLive, holdThenStop, APP_TOO_SHORT_STATUS, WATCH_INSTALL_SCRIPT, takeStatusScript, stopGateScript, pageScript, takeOutcome,
-  type StopGateResult, privacyBuildState, PRIVACY_PROMPT, optInThroughPrompt, type PrivacyTableRead, trustedCheckoutFrame, keptHistoryVerdict } from './contract';
+  type StopGateResult, privacyBuildState, PRIVACY_PROMPT, optInThroughPrompt, type PrivacyTableRead, trustedCheckoutFrame, historySeedFailure, seedProgressFailure,
+  retentionActive, retentionActivationFailure, retentionRowsFailure, retentionViewFailure, RETENTION_ROW_COLUMNS, type RetentionDetailFacts } from './contract';
 import { fillHostedEmail } from './hostedEmail';
+import { ROLLBACK_REHEARSAL_JOURNEYS, assertEventId, listenAnswers, webhookSkips, assertFirstDeliveryOnly, redeliveryAnswered,
+  assertLedgerUnchanged, assertOneSubscription, assertPaymentsDisabled, switchFailure } from './rollbackRehearsal';
 import { cleanupRunOwnedAccount } from '../../live/helpers/runOwnedCleanup';
+import { withStripeTeardown, onceOnly, TEARDOWN_PROOF_TIMEOUT_MS } from './teardownBudget';
+import type { PROOF_JOURNEYS } from './journeySteps.mjs';
+
+type ProofJourney = typeof PROOF_JOURNEYS[number];
+
+// Run 47418828925: the Stripe teardown also runs from a fixture with its own time budget, so a test timeout cannot skip it.
+const test = withStripeTeardown(base);
 import { SESSION_FACT_COLUMNS, sessionFactsFromRows, type SessionRowFacts } from '../../live/helpers/rwtNavigationRows';
 import { assertTakeReadable, assertMemberIsRunAccount, assertHistoryWalled, assertHistoryRestored, assertSingleCharge, firstInvoiceCharge,
-  portalShowsPlan, visiblePlanChains } from './restoreAccess';
+  portalPlanVerdict, assertPortalSubscription, portalPlanSplit, portalPlanSplitCheckpoint, visiblePlanSample, planSampleChains, portalPlanObserver, PLAN_PROBE_ARGS, type PortalPlanMiss,
+  currentSubscriptionSection, sectionArgs, type SectionRead,
+  type PlanSample } from './restoreAccess';
 import { selectBenchmarkMode, preparePrivateModelIfPrompted, startBenchmarkRecording,
   expectBenchmarkRecordingStarted, expectBenchmarkTranscriptOutput } from '../../live/helpers/benchmark-utils';
 
@@ -45,11 +58,12 @@ const id = (value: unknown): string => typeof value === 'string' ? value
   : value && typeof value === 'object' && 'id' in value ? String(value.id) : '';
 
 /** No POST to stripe-webhook, no signing key, no local replay, and no entitlement writes after fixture setup. */
-/** J9.a: two earlier sessions, oldest first. Each transcript has its own phrase so the detail view is matched to its row. */
-const EARLIER_SESSIONS = [
-  { daysAgo: 3, phrase: 'earlier practice one about planning the quarterly review with the whole team' },
-  { daysAgo: 2, phrase: 'earlier practice two about presenting the launch timeline to new customers' },
-] as const;
+/**
+ * J9.a: the one older session, seeded three days back. Its phrase is its own, so any view or row that still carries it is caught.
+ * Its metrics are fixed here so the verdict can prove they survive the expiry of its text.
+ */
+const OLDER_SESSION = { daysAgo: 3, phrase: 'earlier practice one about planning the quarterly review with the whole team',
+  duration: 60, total_words: 12, wpm: 12 } as const;
 
 class SandboxJourney {
   readonly started = Date.now();
@@ -75,8 +89,8 @@ class SandboxJourney {
   firstInvoice = '';
   /** J2: the declined session's own verified subscription (unpaid), allowed beside the paid retry's; null when none was attached. */
   declinedSubscription: string | null = null;
-  /** J9.a: the earlier sessions this run seeded during the trial, oldest first. */
-  earlier: string[] = [];
+  /** J9.a: the older session this run seeded during the trial, and the newest take the app then saved for real. */
+  older = ''; newest = '';
   /** The Checkout session openCheckout positively bound to this run (assertCheckoutIdentity); null until then. */
   boundCheckout: string | null = null;
   /** Whether the bound Customer's email IS this run's fixture email: compared only, never kept or reported; null when unread. */
@@ -87,7 +101,7 @@ class SandboxJourney {
   get stage(): string { return this.currentStage; }
   set stage(name: string) { this.currentStage = name; this.checkpoint(name, 'stage'); }
   startedAt = Math.floor(Date.now() / 1000) - 5;
-  constructor(readonly journey: RunnerJourney, readonly page: Page) {}
+  constructor(readonly journey: RunnerJourney | ProofJourney, readonly page: Page) {}
 
   async stripe(path: string, method = 'GET', fields: Record<string, string> = {}): Promise<Obj> {
     // Paths are private in-memory identifiers. No provider error body is ever emitted.
@@ -217,14 +231,94 @@ class SandboxJourney {
     await manage.click();
     await this.page.waitForURL(url => url.origin === 'https://billing.stripe.com', { timeout: 60_000 })
       .catch(() => { throw new Error('BILLING_JOURNEY:portal_not_opened'); });
-    // For each element showing $10.00, its own text and its ancestors' (innermost first), in memory only: only whether one
-    // element holds the price with its cadence inside the current-plan block leaves.
-    await this.poll(async () => portalShowsPlan(await this.planAncestries().catch(() => null)), Boolean, 'portal_plan_not_shown');
+    await this.awaitPortalPlan(this.page);
   }
 
-  /** Visible $10.00 elements only, each with its own and its ancestors' visible text, innermost first (`visiblePlanChains`). */
-  async planAncestries(): Promise<string[][]> {
-    return this.page.getByText(/\$\s?10\.00/).evaluateAll(visiblePlanChains);
+  /**
+   * J9.a and J9.b: the open portal shows the $10.00 monthly plan, within the poll bound. Each poll reads the visible $10.00
+   * elements twice from the same locator: the sample (its chains feed the unchanged "Current plan" text rule) and the section rule
+   * (`currentSubscriptionSection`, Stripe's real "Current subscription" layout, bound to this run's own product name from Stripe's
+   * test-mode record). On a timeout the miss stays one fixed word and the section rule adds one more. No picture or page text of
+   * the portal is kept or uploaded (Akin, 2026-11-25).
+   */
+  async awaitPortalPlan(page: Page): Promise<void> {
+    const product = await this.planProduct();
+    let miss: PortalPlanMiss | null = 'unreadable';
+    let sample: unknown = null;
+    let section: SectionRead | null = null;
+    await this.poll(async () => {
+      sample = await this.planSample(page).catch(() => null);
+      section = await page.getByText(/\$\s?10\.00/).evaluateAll(currentSubscriptionSection, sectionArgs(product)).catch(() => null);
+      return (miss = portalPlanVerdict(sample, section));
+    }, (m) => m === null, 'portal_plan_not_shown').catch(() => {
+      // Diagnostic only, after the verdict is already a miss: which of no_plan_block's two causes the last read shows (fixed words).
+      if (miss === 'no_plan_block') this.checkpoint(portalPlanSplitCheckpoint(portalPlanSplit(planSampleChains(sample))));
+      // Local-only observer, from the same sample that judged the miss: no second read, never throws, same failure code below.
+      if (miss === 'no_plan_block') this.portalPlanProbe(sample);
+      if (miss === 'no_plan_block') this.checkpoint(`portal_plan_section_${(section as SectionRead | null)?.miss ?? 'unreadable'}`);
+      throw new Error(`BILLING_JOURNEY:portal_plan_not_shown_${miss ?? 'unreadable'}`);
+    });
+    // Option 1: the plan the portal shows is still this run's current $10.00 monthly test subscription in Stripe's own record.
+    assertPortalSubscription(await this.stripe(`subscriptions/${this.subscription}`),
+      { subscription: this.subscription, customer: this.customer, price: env.BILLING_SANDBOX_PRICE_ID });
+  }
+
+  /** The name of this run's own test product, from Stripe's test-mode record, for the section rule (never logged). */
+  async planProduct(): Promise<string> {
+    const sub = await this.stripe(`subscriptions/${this.subscription}`) as { items?: { data?: Array<{ price?: { product?: unknown } } | null> } };
+    const id = sub.items?.data?.[0]?.price?.product;
+    requireFact(typeof id === 'string' && id.startsWith('prod_'), 'portal_product_unreadable');
+    const product = await this.stripe(`products/${id}`) as { name?: unknown; livemode?: unknown };
+    requireFact(product.livemode === false && typeof product.name === 'string' && product.name.trim().length > 0
+      && product.name.length <= 80, 'portal_product_unreadable');
+    return product.name;
+  }
+
+  /**
+   * Visible $10.00 elements only, each with its own and its ancestors' visible text, innermost first: the sample's `chains`, the
+   * same text `visiblePlanChains` gives and the only part the verdict reads. The rest of the sample feeds the observer.
+   */
+  async planSample(page: Page): Promise<PlanSample> {
+    return page.getByText(/\$\s?10\.00/).evaluateAll(visiblePlanSample, PLAN_PROBE_ARGS);
+  }
+
+  /** J9 observer, diagnostic only (`portalPlanObserver`): fixed words from the sample that judged a no_plan_block miss. */
+  portalPlanProbe(sample: unknown): void {
+    try {
+      for (const name of portalPlanObserver(sample)) this.checkpoint(name);
+    } catch {
+      this.checkpoint('portal_plan_probe_unreadable');
+    }
+  }
+
+  /**
+   * Cancel in the Stripe portal as the member does: the plan's Cancel button, then, if the portal asks, its confirmation's own
+   * Cancel button. Every click is bounded (run 47418828925 waited out the test timeout on the first one, so cleanup never ran);
+   * a blocked click is named by portalClickBlocker. Only Stripe's own subscription state counts as scheduled.
+   */
+  async portalCancel(): Promise<Obj> {
+    const scheduled = (s: Obj) => s.cancel_at_period_end === true && s.status === 'active';
+    const read = () => this.stripe(`subscriptions/${this.subscription}`);
+    const click = async (stage: 'plan' | 'confirm') => {
+      const button = this.page.getByRole('button', { name: /Cancel (plan|subscription)/i }).last();
+      try { await button.click({ timeout: PORTAL_ACTION_MS }); } catch (error) {
+        const blocker = portalClickBlocker(error);
+        this.checkpoint(`portal_cancel_${stage}_${blocker}`);
+        throw new Error(`BILLING_JOURNEY:portal_cancel_${stage}_click_${blocker}`);
+      }
+    };
+    await click('plan');
+    const deadline = Date.now() + 20_000;
+    while (Date.now() < deadline) {
+      if (scheduled(await read())) return this.poll(read, scheduled, 'portal_did_not_schedule_cancellation');
+      await sleep(1500);
+    }
+    // Not scheduled by the first click: the portal is showing its confirmation step.
+    this.checkpoint('portal_cancel_confirmation_shown');
+    await expect(this.page.getByRole('button', { name: /Cancel (plan|subscription)/i }).last()).toBeVisible()
+      .catch(() => { throw new Error('BILLING_JOURNEY:portal_cancel_confirm_unavailable'); });
+    await click('confirm');
+    return this.poll(read, scheduled, 'portal_did_not_schedule_cancellation');
   }
 
   async account(label: RegExp): Promise<void> {
@@ -272,7 +366,7 @@ class SandboxJourney {
     const usage = await this.usage();
     requireFact(usage.trial_active === false && usage.can_start === false && usage.is_pro === false, 'expired_access_not_blocked');
     if (this.journey === 'conversion' || this.journey === 'failed_checkout' || this.journey === 'restore_access'
-      || this.journey === 'paid_account_kept') this.steps.add('trial_expired');
+      || this.journey === 'paid_account_kept' || this.journey === 'enrollment_stop') this.steps.add('trial_expired');
     if (this.journey === 'restore_access') await this.historyWalled();
 
     // Clock-backed customers keep each branch independent; unsupported sandbox capabilities fail closed.
@@ -293,8 +387,10 @@ class SandboxJourney {
     if (this.journey === 'conversion') this.checkpoint('existing_customer_fixture');
     const seeded = await this.admin.from('user_profiles').update({ stripe_customer_id: this.customer }).eq('id', this.uid);
     requireFact(!seeded.error, 'fixture_customer_binding_failed');
-    // restore_access signed in before the trial ended, to save its take.
-    if (this.journey !== 'restore_access') await this.login();
+    // restore_access (its take) and paid_account_kept (J9.a's real newest save) signed in before the trial ended. A second login
+    // on that page would land on /auth/signin with a live session, which redirects away before the email field ever shows
+    // (Elon on f3eadc1f, AuthPage's PostAuthRedirect).
+    if (this.journey !== 'restore_access' && this.journey !== 'paid_account_kept') await this.login();
   }
 
   /** Fills Stripe's hosted card form (Checkout or the portal) and submits. Never reads or reports its content. */
@@ -654,6 +750,21 @@ class SandboxJourney {
       // Retry: the server reconciles the expired session and issues a new one.
       checkoutUrl = await invoke();
       requireFact(checkoutUrl && sessionOf(checkoutUrl) && sessionOf(checkoutUrl) !== declined, 'retry_checkout_refused');
+    } else if (this.journey === 'enrollment_stop') {
+      // #2051 rollback: with the Edge switch off, this expired member (no subscription yet) is refused before any Stripe call.
+      await this.paymentsSwitch('off');
+      this.steps.add('enrollment_stopped');
+      await this.refusedCheckout();
+      this.steps.add('new_checkout_refused');
+      requireFact((await customerSessions()).length === 0, 'checkout_created_while_enrollment_stopped');
+      // No paid access and no subscription of any status on the customer.
+      await this.noPaidAccess();
+      this.steps.add('no_checkout_created');
+      // On again: the same member's next request is the ordinary Checkout, so the refusal above was the switch and nothing else.
+      await this.paymentsSwitch('on');
+      checkoutUrl = await invoke();
+      requireFact(checkoutUrl && sessionOf(checkoutUrl), 'enrollment_not_reopened');
+      this.steps.add('enrollment_reopened');
     } else {
       checkoutUrl = await invoke();
     }
@@ -768,41 +879,104 @@ class SandboxJourney {
   }
 
   /**
-   * J9.a: two completed, run-marked earlier sessions, seeded by service role during the live trial (no takes). The
-   * account first records its own choice through its own API, as the Practice prompt does: transcripts saved and coaching
-   * ON, so "no new coaching" later is a real check, not a consequence of coaching being off.
+   * J9.a under the reviewed retention policy (Sam, 2026-11-24): only the newest saved take keeps its text. During the live trial:
+   * 1. The policy is proven ACTIVE before anything is seeded, read back from the database. The disposable local stack starts with
+   *    it off, so its service role switches it on first, as hosted was switched on; the hosted sandbox is only ever read.
+   * 2. The account records its own choice (transcripts saved, coaching off, exactly as the Practice prompt would) and seeds ONE
+   *    older completed session three days back, written by the MEMBER: the #1835 consent trigger reads the owner's choice FOR SHARE
+   *    as the writing role, and service_role holds only SELECT on that table (run 45370792241).
+   * 3. The newest take is a REAL app save (lease, create, complete_session_v2), which is where the policy expires older text.
+   * 4. The member's own read must then show the older row listed with its metrics, its text expired, and the newest take's text.
+   * Coaching is switched ON afterwards, so "no new coaching" on the paid return is a real check.
    */
   async seedHistory(): Promise<void> {
     this.stage = 'history_seeded';
-    const choice = await this.member.rpc('set_practice_privacy_choices_v1',
-      { p_transcript_save: true, p_ai_coaching: true, p_expected_revision: null });
-    requireFact(!choice.error, 'history_privacy_choice_failed');
-    for (const [index, earlier] of EARLIER_SESSIONS.entries()) {
-      const words = earlier.phrase.split(' ').length;
-      const { data, error } = await this.admin.from('sessions').insert({
-        user_id: this.uid, title: `${this.marker} earlier session ${index + 1}`, status: 'completed',
-        transcript: earlier.phrase, duration: 60, total_words: words, wpm: words,
-        created_at: new Date(Date.now() - earlier.daysAgo * 86_400_000).toISOString(),
-      }).select('id').single();
-      requireFact(!error && /^[0-9a-f-]{36}$/i.test(data?.id ?? ''), 'history_seed_failed');
-      this.earlier.push(data.id);
+    if (useLocalStack && !(await this.retentionIsActive())) {
+      const activated = await this.admin.rpc('activate_transcript_retention_newest_one');
+      requireFact(!activated.error, retentionActivationFailure(activated.error));
     }
-    const rows = await this.earlierRows();
-    requireFact(rows.length === EARLIER_SESSIONS.length
-      && rows.every(row => row.user_id === this.uid && row.status === 'completed' && row.ai_suggestions === null), 'history_seed_not_read_back');
+    requireFact(await this.retentionIsActive(), 'retention_not_active');
+    const choice = await this.member.rpc('set_practice_privacy_choices_v1',
+      { p_transcript_save: true, p_ai_coaching: false, p_expected_revision: null });
+    const revision = (Array.isArray(choice.data) ? choice.data[0] : choice.data)?.choice_revision;
+    requireFact(!choice.error && Number.isSafeInteger(revision), 'history_privacy_choice_failed');
+    const { data, error } = await this.member.from('sessions').insert({
+      user_id: this.uid, title: `${this.marker} earlier session 1`, status: 'completed', transcript: OLDER_SESSION.phrase,
+      duration: OLDER_SESSION.duration, total_words: OLDER_SESSION.total_words, wpm: OLDER_SESSION.wpm,
+      created_at: new Date(Date.now() - OLDER_SESSION.daysAgo * 86_400_000).toISOString(),
+    }).select('id').single();
+    requireFact(!error && /^[0-9a-f-]{36}$/i.test(data?.id ?? ''), historySeedFailure(error));
+    this.older = data.id;
+    await this.settleSeededProgress(this.older);
+    await this.login();
+    await this.record();
+    this.newest = this.savedSession;
+    this.retentionHolds(await this.retentionRows());
+    const coaching = await this.member.rpc('set_practice_privacy_choices_v1',
+      { p_transcript_save: true, p_ai_coaching: true, p_expected_revision: revision });
+    requireFact(!coaching.error, 'history_privacy_choice_failed');
     this.steps.add('history_seeded');
   }
 
-  async earlierRows(): Promise<{ id: string; user_id: string; status: string; ai_suggestions: unknown }[]> {
-    const { data, error } = await this.admin.from('sessions').select('id,user_id,status,ai_suggestions')
-      .eq('user_id', this.uid).in('id', this.earlier);
-    requireFact(!error && Array.isArray(data), 'history_read_failed');
-    return data;
+  /**
+   * J9.a (run 45700227820): the app owes Progress for every completed take of the last 14 days that has no evaluation
+   * (get_progress_obligations), and holds Start until it is settled. A take written straight into the table has no
+   * attribution, so it is listed `pending` forever, record_progress_evaluation writes nothing for it, and the next
+   * recording's Start (with its model download button) stays disabled. A real take with no runtime evidence is resolved
+   * as unattributed by the server and then evaluated; this seed is settled the same way, by the same two functions, and
+   * nothing may be owed before the member records.
+   */
+  async settleSeededProgress(sessionId: string): Promise<void> {
+    const resolved = await this.admin.rpc('resolve_session_unattributed_v1',
+      { p_session_id: sessionId, p_reason: 'missing_runtime_evidence' });
+    requireFact(!resolved.error && resolved.data === 'unattributed', seedProgressFailure('unresolved', resolved.error));
+    const evaluated = await this.member.rpc('record_progress_evaluation', { p_session_id: sessionId });
+    requireFact(!evaluated.error && /^[0-9a-f-]{36}$/i.test(String(evaluated.data ?? '')),
+      seedProgressFailure('unsettled', evaluated.error));
+    const owed = await this.member.rpc('get_progress_obligations', { p_limit: 50 });
+    requireFact(!owed.error && Array.isArray(owed.data) && owed.data.length === 0, seedProgressFailure('still_owed', owed.error));
+  }
+
+  /** The reviewed policy version, and active, read back from the database (service role; the member cannot call either). */
+  async retentionIsActive(): Promise<boolean> {
+    const [version, active] = await Promise.all([this.admin.rpc('transcript_retention_policy_version'),
+      this.admin.rpc('transcript_retention_is_active')]);
+    return !version.error && !active.error && retentionActive({ version: version.data, active: active.data });
+  }
+
+  /** The account's session rows as the MEMBER reads them (its own surface); null when the read is not a clean list. */
+  async retentionRows(): Promise<Parameters<typeof retentionRowsFailure>[0]> {
+    const { data, error } = await this.member.from('sessions').select(RETENTION_ROW_COLUMNS).eq('user_id', this.uid);
+    return error || !Array.isArray(data) ? null : data;
+  }
+
+  /** Throws the first failing retention reason as a content-free receipt code. */
+  retentionHolds(rows: Parameters<typeof retentionRowsFailure>[0]): void {
+    const miss = retentionRowsFailure(rows, { id: this.older, ...OLDER_SESSION }, this.newest);
+    if (miss) throw new Error(`BILLING_JOURNEY:${miss}`);
+  }
+
+  /** One session's detail page, by its own id, read as element counts (never the page's text). */
+  async detailFacts(page: Page, sessionId: string): Promise<RetentionDetailFacts> {
+    await page.goto(`/progress/${sessionId}`);
+    await expect(page.getByTestId('trial-payment-wall')).toHaveCount(0);
+    const transcript = page.getByTestId('session-detail-transcript');
+    const expired = page.getByTestId('session-detail-transcript-expired');
+    await transcript.or(expired).first().waitFor({ state: 'visible', timeout: 60_000 }).catch(() => undefined);
+    const count = (locator: Locator) => locator.count().catch(() => null);
+    const transcripts = await count(transcript);
+    return {
+      id: new URL(page.url()).pathname.split('/').pop() ?? null,
+      expiredNotices: await count(expired), transcripts,
+      transcriptHasText: transcripts === 1 ? await transcript.textContent().then(t => /\S/.test(t ?? ''), () => null) : false,
+      oldPhraseElements: await count(page.getByText(OLDER_SESSION.phrase)),
+    };
   }
 
   /**
-   * J9.a: a fresh sign-in on the paid account keeps Pro, opens both earlier sessions and Progress, asks for no coaching for
-   * them, and Manage billing shows the $10.00 monthly plan as the current plan in one compact block of Stripe's portal.
+   * J9.a: a fresh sign-in on the paid account keeps Pro; the older session opens by its own id as expired (no text, metrics kept)
+   * and the newest take opens with its own text; Progress lists both; no coaching is asked for or stored for the older session;
+   * and Manage billing shows the $10.00 monthly plan as the current plan in one compact block of Stripe's portal.
    */
   async keptOnReturn(): Promise<void> {
     // A fresh browser context proves a real new sign-in, not cleared storage.
@@ -827,34 +1001,28 @@ class SandboxJourney {
       this.steps.add('entitlement_kept');
 
       this.stage = 'history_opens';
-      // Each seeded session is opened by its own id and must show its own transcript (keptHistoryVerdict): a count of
-      // opens, or one session opened twice, can never pass.
-      const opened: { id: string; text: string | null }[] = [];
-      for (const [index, sessionId] of this.earlier.entries()) {
-        await other.goto(`/progress/${sessionId}`);
-        await expect(other.getByTestId('trial-payment-wall')).toHaveCount(0);
-        const transcript = other.getByTestId('session-detail-transcript');
-        await expect(transcript).toContainText(EARLIER_SESSIONS[index].phrase, { timeout: 60_000 });
-        opened.push({ id: new URL(other.url()).pathname.split('/').pop() ?? '', text: await transcript.textContent() });
-      }
-      requireFact(keptHistoryVerdict(this.earlier.map((sessionId, index) => ({ id: sessionId, phrase: EARLIER_SESSIONS[index].phrase })),
-        opened), 'history_not_kept_per_session');
+      // Each session is opened by its own id and read as element counts (retentionViewFailure); the server rows are read again
+      // as the member, so an expired transcript restored at any point after the save fails here too.
+      const miss = retentionViewFailure({ older: await this.detailFacts(other, this.older), newest: await this.detailFacts(other, this.newest) },
+        { older: this.older, newest: this.newest });
+      if (miss) throw new Error(`BILLING_JOURNEY:${miss}`);
+      this.retentionHolds(await this.retentionRows());
       this.steps.add('history_opens');
 
       this.stage = 'progress_opens';
       await other.goto('/progress');
       await expect(other.getByTestId('analytics-dashboard')).toBeVisible({ timeout: 60_000 });
       await expect(other.getByTestId('trial-payment-wall')).toHaveCount(0);
-      for (const sessionId of this.earlier) {
+      for (const sessionId of [this.older, this.newest]) {
         await expect(other.getByTestId(`session-history-item-${sessionId}`)).toBeVisible({ timeout: 60_000 });
       }
       this.steps.add('progress_opens');
 
       this.stage = 'no_new_coaching';
-      // Coaching is ON for this account, yet opening its old sessions never asks for coaching or stores any.
+      // Coaching is ON for this account, yet opening its sessions on the paid return never asks for coaching, and the older
+      // session stores none (retentionRowsFailure: retention_coaching_stored_for_old_session).
       requireFact(coachingRequests.length === 0, 'coaching_requested_for_old_sessions');
-      const rows = await this.earlierRows();
-      requireFact(rows.length === EARLIER_SESSIONS.length && rows.every(row => row.ai_suggestions === null), 'coaching_stored_for_old_sessions');
+      this.retentionHolds(await this.retentionRows());
       this.steps.add('no_new_coaching');
 
       this.stage = 'portal_plan_shown';
@@ -862,15 +1030,10 @@ class SandboxJourney {
       const manage = other.getByRole('button', { name: 'Manage billing', exact: true });
       await expect(manage).toBeVisible({ timeout: 30_000 }).catch(() => { throw new Error('BILLING_JOURNEY:manage_billing_unavailable'); });
       await manage.click();
-      await other.waitForURL(url => url.origin === 'https://billing.stripe.com', { timeout: 60_000 });
-      // One compact block names the current plan with its price and cadence; the whole page matching is not enough.
-      await this.poll(() => other.evaluate(() => {
-        const wanted = [/current plan/i, /\$10\.00/, /per month|\/\s?month|monthly/i];
-        return Array.from(document.querySelectorAll('body *')).some((node) => {
-          const text = (node as HTMLElement).innerText ?? '';
-          return text.length > 0 && text.length <= 600 && wanted.every((pattern) => pattern.test(text));
-        });
-      }), Boolean, 'portal_plan_not_shown');
+      await other.waitForURL(url => url.origin === 'https://billing.stripe.com', { timeout: 60_000 })
+        .catch(() => { throw new Error('BILLING_JOURNEY:portal_not_opened'); });
+      // The same visible-text check as J9.b: one compact block names the current plan with its price and cadence.
+      await this.awaitPortalPlan(other);
       this.steps.add('portal_plan_shown');
     } finally { await fresh.close(); }
   }
@@ -879,7 +1042,10 @@ class SandboxJourney {
     // Before ANY Stripe call, and independently of the app's payment gate: test keys only, the same key and
     // price the local Edge functions were served with, and a loopback stack that answers (runnerPreflight.mjs).
     if (useLocalStack) await runnerPreflight(env);
+    // #2051's rehearsal journeys need this run's listener log and Edge switch: the disposable local stack only.
+    requireFact(useLocalStack || !(ROLLBACK_REHEARSAL_JOURNEYS as readonly string[]).includes(this.journey), 'rehearsal_local_stack_only');
     await this.setup();
+    if (this.journey === 'teardown_timeout') return this.stallPastTimeout();
     await this.checkout();
     this.stage = this.journey;
     if (this.journey === 'conversion') {
@@ -979,16 +1145,18 @@ class SandboxJourney {
       requireFact(recoveryCharge.livemode === false && recoveryCharge.paid === true
         && recoveryCharge.payment_method === newCard, 'portal_recovery_not_new_card');
       await this.recovered(paid, failedInvoice);
+    } else if (this.journey === 'webhook_redelivery') {
+      await this.redelivered();
+    } else if (this.journey === 'enrollment_stop') {
+      await this.stoppedWithSubscriber();
     } else if (this.journey === 'portal_expiry') {
       await this.record();
       await this.account(/Pro · Active/);
       await this.page.getByRole('button', { name: 'Cancel membership', exact: true }).click();
-      await this.page.waitForURL(url => url.origin === 'https://billing.stripe.com');
+      await this.page.waitForURL(url => url.origin === 'https://billing.stripe.com', { timeout: 60_000 });
       await expect(this.page.getByRole('button', { name: /Cancel (plan|subscription)/i }).last()).toBeVisible();
       this.steps.add('portal_opened');
-      await this.page.getByRole('button', { name: /Cancel (plan|subscription)/i }).last().click();
-      const ending = await this.poll(() => this.stripe(`subscriptions/${this.subscription}`),
-        s => s.cancel_at_period_end === true && s.status === 'active', 'portal_did_not_schedule_cancellation');
+      const ending = await this.portalCancel();
       this.steps.add('portal_cancelled');
       await this.paidUntilPeriodEnd(ending);
     } else {
@@ -1085,6 +1253,121 @@ class SandboxJourney {
     this.steps.add('history_retained');
   }
 
+  /**
+   * #2051 rollback lever: turns the local Edge functions' PAYMENTS_ENABLED switch on or off and re-serves them
+   * (localPaymentsSwitch.sh). The workflow arms the script for enrollment_stop only; anything else is refused before it runs.
+   */
+  async paymentsSwitch(state: 'on' | 'off'): Promise<void> {
+    requireFact(useLocalStack && this.journey === 'enrollment_stop', 'payments_switch_not_allowed');
+    this.checkpoint(`payments_switch_${state}`);
+    const run = spawnSync('bash', [resolve(process.cwd(), 'tests/billing/user-journey/localPaymentsSwitch.sh'), state],
+      { stdio: 'ignore', timeout: 240_000 });
+    const failure = switchFailure(state, run.status, run.signal);
+    requireFact(failure === null, failure ?? 'payments_switch_unread');
+  }
+
+  /** The member's own Checkout request, as the app sends it, is refused `payments_disabled` (403) with no Checkout URL. */
+  async refusedCheckout(): Promise<void> {
+    const { data, error } = await this.member.functions.invoke('stripe-checkout', { body: {
+      plan: 'pro', conversionSource: 'billing_user_journey',
+    } });
+    const response = (error as { context?: unknown } | null)?.context;
+    const status = response instanceof Response ? response.status : null;
+    const body = response instanceof Response ? await response.json().catch(() => null) : data;
+    assertPaymentsDisabled(error ? status : 200, body);
+  }
+
+  /**
+   * #2051 webhook_redelivery: Stripe delivers the granting checkout.session.completed event a second time (the Stripe CLI's
+   * `events resend`, which goes through this run's own `stripe listen` and is signed by it; never a local replay). The listener
+   * shows a second 2xx answer for that id, the webhook logs its own duplicate skip, and nothing it granted changes.
+   */
+  async redelivered(): Promise<void> {
+    requireFact(useLocalStack && typeof env.RUNNER_TEMP === 'string' && env.RUNNER_TEMP, 'redelivery_local_stack_only');
+    requireFact(this.eventIds.size === 1, 'redelivery_event_unbound');
+    const [event] = [...this.eventIds];
+    assertEventId(event);
+    const read = (name: string): string | null => { try { return readFileSync(resolve(env.RUNNER_TEMP!, name), 'utf8'); } catch { return null; } };
+    const ledger = async () => {
+      const { data, error } = await this.admin.from('processed_webhook_events').select('event_id,event_type,processed_at').eq('event_id', event);
+      requireFact(!error, 'event_ledger_read_failed');
+      return data;
+    };
+    const before = await ledger();
+    assertFirstDeliveryOnly(listenAnswers(read('stripe-listen.log'), event), webhookSkips(read('functions.log'), event));
+    const owner = await this.profile();
+    // Stripe's own resend of the same event id. The CLI reads the test key from its environment only.
+    const resend = spawnSync('stripe', ['events', 'resend', event], { stdio: 'ignore', timeout: 60_000,
+      env: { PATH: env.PATH ?? '', HOME: env.HOME ?? '', STRIPE_API_KEY: env.BILLING_SANDBOX_STRIPE_KEY ?? '' } });
+    requireFact(resend.status === 0, `redelivery_resend_${resend.status === null ? 'signal' : `exit_${resend.status}`}`);
+    this.steps.add('redelivery_sent');
+    await this.poll(async () => redeliveryAnswered(listenAnswers(read('stripe-listen.log'), event)), Boolean, 'redelivery_not_answered');
+    this.steps.add('redelivery_answered');
+    await this.poll(async () => webhookSkips(read('functions.log'), event) === 1, Boolean, 'redelivery_not_skipped');
+    this.steps.add('redelivery_skipped');
+    assertLedgerUnchanged(before, await ledger(), event);
+    this.steps.add('ledger_unchanged');
+    assertOneSubscription(await this.stripe(`subscriptions?${new URLSearchParams({ customer: this.customer, status: 'all', limit: '10' })}`),
+      this.subscription);
+    this.steps.add('single_subscription');
+    const invoice = await this.stripe(`invoices/${encodeURIComponent(this.firstInvoice)}`);
+    assertSingleCharge(await this.stripe(`charges?${new URLSearchParams({ customer: this.customer, limit: '10' })}`),
+      { customer: this.customer, invoiceCharge: firstInvoiceCharge(invoice, { firstInvoice: this.firstInvoice, customer: this.customer,
+        subscription: this.subscription }) });
+    this.steps.add('single_charge');
+    await this.entitlement(true);
+    const after = await this.profile();
+    requireFact(after.stripe_subscription_id === owner.stripe_subscription_id && after.subscription_status === owner.subscription_status
+      && after.stripe_customer_id === owner.stripe_customer_id, 'entitlement_changed_by_redelivery');
+    this.steps.add('entitlement_unchanged');
+  }
+
+  /**
+   * #2051 enrollment_stop after paying: the switch goes off again. New enrollment is still refused, while the paying subscriber keeps
+   * Pro, opens Manage billing, and a renewal on the test clock is delivered and applied by the webhook.
+   */
+  async stoppedWithSubscriber(): Promise<void> {
+    await this.paymentsSwitch('off');
+    await this.refusedCheckout();
+    this.steps.add('stopped_with_subscriber');
+    await this.entitlement(true);
+    await this.account(/Pro · Active/);
+    this.steps.add('subscriber_access_kept');
+    const manage = this.page.getByRole('button', { name: 'Manage billing', exact: true });
+    await expect(manage).toBeVisible({ timeout: 30_000 }).catch(() => { throw new Error('BILLING_JOURNEY:manage_billing_unavailable'); });
+    await manage.click();
+    await this.page.waitForURL(url => url.origin === 'https://billing.stripe.com', { timeout: 60_000 })
+      .catch(() => { throw new Error('BILLING_JOURNEY:portal_not_opened_while_stopped'); });
+    this.steps.add('portal_still_opens');
+    let sub = await this.stripe(`subscriptions/${this.subscription}`);
+    const firstInvoice = id(sub.latest_invoice);
+    await this.advance(sub.current_period_end + 3600);
+    sub = await this.poll(() => this.stripe(`subscriptions/${this.subscription}`),
+      s => id(s.latest_invoice) !== firstInvoice && s.status === 'active', 'renewal_not_created');
+    // While enrollment is stopped: the renewal is paid at Stripe and its webhook still applies.
+    const renewedWhileStopped = await this.poll(() => this.stripe(`invoices/${id(sub.latest_invoice)}`), i => i.status === 'paid', 'renewal_not_paid');
+    assertInvoice(renewedWhileStopped, this.customer, this.subscription, 'subscription_cycle');
+    this.steps.add('renewal_paid');
+    await this.delivery('invoice.payment_succeeded', renewedWhileStopped.id);
+    await this.entitlement(true);
+    this.steps.add('renewal_delivery');
+  }
+
+  /** One teardown for this run, shared by the test body's `finally` and the stripeTeardown fixture: never deletes twice. */
+  readonly teardown = onceOnly(() => this.cleanup());
+
+  /**
+   * Run 47418828925 proof: this run's own clock and customer exist, then a click waits on a control that never appears, as the
+   * portal click did, until the short test timeout. Only the stripeTeardown fixture can then remove the fixture.
+   */
+  async stallPastTimeout(): Promise<void> {
+    requireFact(this.clock && this.customer, 'teardown_timeout_fixture_missing');
+    this.steps.add('fixture_ready');
+    this.checkpoint('stalling_past_timeout');
+    await this.page.getByTestId('teardown-timeout-proof-never-present').click({ timeout: 0 });
+    throw new Error('BILLING_JOURNEY:teardown_timeout_did_not_stall');
+  }
+
   async cleanup(): Promise<void> {
     // Test Clock deletion owns its customer/subscriptions; confirm the customer is marked deleted.
     let stripeClean = !this.clock && !this.customer;
@@ -1130,16 +1413,17 @@ class SandboxJourney {
 // Not serial: one failed branch cannot suppress collection/execution of the others. No skips or retries.
 // No mode keeps today's three journeys; BILLING_RUNNER_MODE=smoke or full selects the runner's branches.
 const { journeys: RUN_JOURNEYS } = selectRunnerJourneys(env.BILLING_RUNNER_MODE);
-function journeyTest(journey: RunnerJourney): void {
-  test(`billing ${journey}: genuine Stripe sandbox delivery`, async ({ page }, info) => {
+function journeyTest(journey: RunnerJourney | ProofJourney): void {
+  test(`billing ${journey}: genuine Stripe sandbox delivery`, async ({ page, stripeTeardown }, info) => {
+    if (journey === 'teardown_timeout') test.setTimeout(TEARDOWN_PROOF_TIMEOUT_MS);
     let run: SandboxJourney | undefined;
     let failed = false;
     let reason: string | null = null;
     let cleanupFailed = false;
-    try { run = new SandboxJourney(journey, page); await run.run(); }
+    try { run = new SandboxJourney(journey, page); stripeTeardown.own(run.teardown); await run.run(); }
     catch (error) { failed = true; reason = safeFailureReason(error); }
     finally {
-      if (run) { try { await run.cleanup(); } catch (error) { cleanupFailed = true; reason ??= safeFailureReason(error); } }
+      if (run) { try { await run.teardown(); } catch (error) { cleanupFailed = true; reason ??= safeFailureReason(error); } }
       const result = receipt(journey, run?.steps ?? new Set());
       // On the local stack the receipt never says PASSED/VERIFIED by itself; the workflow finalises it only
       // after the checked teardown and destruction proof (localStackReceipt.mjs).
@@ -1167,3 +1451,5 @@ function journeyTest(journey: RunnerJourney): void {
 // The three lifecycle branches first, then the full-mode branches, each only when the mode selects it.
 for (const journey of BILLING_JOURNEYS) if (RUN_JOURNEYS.includes(journey)) journeyTest(journey);
 for (const journey of FULL_MODE_JOURNEYS) if (RUN_JOURNEYS.includes(journey)) journeyTest(journey);
+// Run 47418828925 proof (billing teardown_timeout:): collected only when the workflow is dispatched for it, never in a mode.
+if (env.JOURNEY === 'teardown_timeout') journeyTest('teardown_timeout');

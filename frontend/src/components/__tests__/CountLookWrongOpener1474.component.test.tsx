@@ -110,8 +110,9 @@ describe.each(CALLERS)('#1474 "Count look wrong?" from the %s', (caller) => {
         const user = renderWith(caller);
         await user.click(link());
         await screen.findByRole('heading', { name: 'Share feedback' });
-        // The default is the dialog's own: newest eligible. Neither route is a path the selector reads as "being viewed".
-        expect(select().value).toBe(NEWER);
+        // Neither review entry point preselects the viewed or newest take.
+        expect(select().value).toBe('__none');
+        expect(Array.from(select().options).map((option) => option.value)).toEqual(['__none', NEWER, OLDER]);
         await user.selectOptions(select(), OLDER);
         await user.click(screen.getByTestId('feedback-type-broke'));
         await user.type(screen.getByTestId('issue-report-description'), 'Count look wrong.');
@@ -131,7 +132,7 @@ describe.each(CALLERS)('#1474 "Count look wrong?" from the %s', (caller) => {
         const user = renderWith(caller);
         await user.click(link());
         await screen.findByRole('heading', { name: 'Share feedback' });
-        await user.selectOptions(select(), '__none');
+        expect(select().value).toBe('__none');
         await user.click(screen.getByTestId('feedback-type-broke'));
         await user.type(screen.getByTestId('issue-report-description'), 'General count issue.');
         await user.click(screen.getByTestId('issue-report-submit'));

@@ -1,5 +1,6 @@
 import { AUDIO_CONFIG, PAUSE_DETECTION, STT_CONFIG } from '@/config';
 import { CANDIDATES } from './candidateRegistry';
+import privateSttConfig from '../../config/private-stt.config.json';
 
 function assignBoundedNumber(
   value: number,
@@ -59,6 +60,12 @@ export const PRIV_STT = {
   // Product latency target, not a Transformers.js provider minimum. Whisper can
   // run on shorter Float32Array inputs; waiting longer only delays first text.
   MIN_TRANSCRIPTION_SECONDS: 1.0,
+  // After the first committed transcript, avoid cutting voiced audio just because the
+  // minimum buffer filled. A quiet tail can trigger immediately; continuous speech
+  // decodes at the next existing poll after the batch target, without overlap.
+  LIVE_ENDPOINT_QUIET_SECONDS: 0.12,
+  LIVE_ENDPOINT_QUIET_RMS: 0.005,
+  LIVE_ENDPOINT_BATCH_SECONDS: 2.25,
   // Private v2 is the default browser-local engine. It is not fast enough to
   // keep decoding every accumulated live sample while speech continues, so
   // live/provisional decodes use a recent window. Stop/final save still uses
@@ -265,17 +272,22 @@ export const PRIV_STT_V4_DEFAULT_VARIANT: PrivSttV4VariantId = DEFAULT_HF_WHISPE
 // RETIRED: the localStorage engine-override key. Its only readers are gone; the constant is removed
 // rather than left defined, because a key that still exists is a key someone can start reading again.
 
-/**
- * Private model-eval candidates (flag-gated A/B). The CI Private v2 benchmark showed
- * ~51.7% WER vs a 6.1% ceiling, so decode/model quality — not just onset detection — is
- * the dominant gap. This lets the test agent A/B larger local models against the default
- * whisper-tiny.en WITHOUT a blind switch. Selection is via `?privateModel=` /
- * `window.__PRIVATE_MODEL__`; DEFAULT keeps current production behavior byte-identical.
- * Download sizes are approximate (quantized) and confirmed by the browser proof.
- */
+/** Configured local Whisper model; the legacy cache view falls back to the shipping v2 model. */
+function configuredLocalWhisperModelId(): string {
+  const configured = (CANDIDATES as Record<string, (typeof CANDIDATES)[keyof typeof CANDIDATES] | undefined>)[
+    String((privateSttConfig as { candidate?: unknown }).candidate ?? '')];
+  return configured?.engine === 'transformers-js' && configured.execution.localModelId
+    ? configured.execution.localModelId
+    : CANDIDATES['v2:base.en'].execution.localModelId!;
+}
+
 /** Legacy telemetry/cache view, derived from registered local Whisper descriptors. */
 export const PRIV_STT_MODELS = {
-  DEFAULT: CANDIDATES['v2:base.en'].execution.localModelId!,
+  // The CONFIGURED v2 Whisper model (turn-key, PO 2026-12-01): derived from the one `candidate` line in
+  // config/private-stt.config.json, so adopting a qualified v2 candidate never needs a second edit here. A configured
+  // candidate that is not a local v2 Whisper model keeps the incumbent id: this view only describes the v2 runtime, and
+  // the engine/selection identity for other runtimes comes from the candidate itself.
+  DEFAULT: configuredLocalWhisperModelId(),
   CANDIDATES: Object.fromEntries(Object.values(CANDIDATES)
     .filter(candidate => candidate.engine === 'transformers-js' && candidate.execution.localModelId)
     .map(candidate => [candidate.execution.localModelId!, {

@@ -50,7 +50,9 @@ export default defineConfig({
     // widens a glob to `**/`.
     exclude: ['node_modules/', 'dist/', 'build/', '**/*.spec.{ts,tsx}', 'test-support/**', '**/test-support/**'],
     setupFiles: [
-      path.resolve(__dirname, './tests/setup.ts')
+      path.resolve(__dirname, './tests/setup.ts'),
+      // #2034 diagnostic: observation only, and only when CI sets VITEST_DIAG_DIR (unit shard 3).
+      ...(process.env.VITEST_DIAG_DIR ? [path.resolve(__dirname, '../scripts/diagnostics/vitest-worker-diagnostics.mjs')] : []),
     ],
     testTimeout: 30000,
     hookTimeout: 10000,

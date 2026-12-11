@@ -1,3 +1,6 @@
+// PR 2 (PO 2026-11-29): any provider's model id and provider slug are reportable — never a Gemini-only pattern.
+const isReportableModel = (value) => typeof value === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(value);
+const isReportableProvider = (value) => typeof value === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test(value);
 // Pure rendering / aggregation for the ops-health dashboard. Extracted from ops-health.mjs so the JSON and
 // Markdown output surfaces (and the exit-code rule) are importable and unit-testable without executing the
 // full dashboard. No I/O, no network, no process side effects.
@@ -78,9 +81,9 @@ function renderCanaryActivity(lines, activity) {
     return '- ' + label + ': ' + when + ', [' + esc(where) + '](' + evidence.logUrl + ')' + reason + '.';
   };
   if (activity.firstFailure) lines.push(failureLine('First failure', activity.firstFailure));
-  for (const row of activity.distinct) lines.push(failureLine('Distinct later failure', row));
+  for (const row of activity.distinct) lines.push(failureLine(row.evidence.step ? 'Distinct later failed step' : 'Distinct later failure', row));
   if (activity.unclassifiedFailures) {
-    lines.push('- ' + activity.unclassifiedFailures + ' later failed attempt(s); GitHub did not report enough detail to tell whether the errors differed.');
+    lines.push('- ' + activity.unclassifiedFailures + ' failed attempt(s) also had later evidence without a recognized upstream job and step.');
   }
   lines.push('', 'Based on runs created on this UTC date and their same-day attempts. Retries of earlier runs are not included.');
 }
@@ -110,6 +113,17 @@ export function renderMarkdown({ generatedAt, baseUrl, repo, runContext, summary
   lines.push('', '| Area | Status | Meaning | Evidence | Next Action | Drill-down |', '|---|---|---|---|---|---|');
 
   for (const check of checks) {
+    if (check.github) {
+      const { repository, actions, actionsUrl } = check.github;
+      const status = repository === 'fail' || actions === 'fail' ? 'fail'
+        : repository === 'pass' && actions === 'pass' ? 'pass' : 'warn';
+      const read = { pass: 'readable', fail: 'could not read', skip: 'not checked', warn: 'partially readable' };
+      lines.push(['GitHub access', statusBadge({ status }), 'Repository and workflow run lists',
+        'Repository: ' + read[repository] + '; Actions: ' + read[actions],
+        'Workflow outcomes are listed separately below.', actionsUrl ? '[Open Actions](' + actionsUrl + ')' : '',
+      ].map(esc).join(' | '));
+      continue;
+    }
     lines.push(
       [
         esc(check.name),
@@ -120,6 +134,18 @@ export function renderMarkdown({ generatedAt, baseUrl, repo, runContext, summary
         check.drilldownUrl ? `[Open](${check.drilldownUrl})` : '',
       ].join(' | '),
     );
+  }
+
+  const gh = checks.find((check) => check.github)?.github;
+  if (gh?.workflows?.length) {
+    lines.push('', '## SpeakSharp workflow results', '', 'These results affect release readiness, not GitHub availability.');
+    const names = { ci: 'Latest CI', canary: 'Latest canary', release: 'Full live release gate on main' };
+    const outcomes = { passed: 'passed', failed: 'failed', pending: 'in progress', missing: 'no qualifying run', unavailable: 'could not read' };
+    for (const item of gh.workflows) {
+      const scope = item.branch === 'other' ? ' (other branch)' : item.branch === 'main' && item.kind !== 'release' ? ' (main)' : '';
+      lines.push('- ' + names[item.kind] + scope + ': ' + outcomes[item.outcome]
+        + (item.runAt ? ' · recorded ' + item.runAt : '') + (item.url ? ' · [Open in Actions](' + item.url + ')' : ''));
+    }
   }
 
   if (canaryActivity) renderCanaryActivity(lines, canaryActivity);
@@ -137,6 +163,8 @@ export function renderMarkdown({ generatedAt, baseUrl, repo, runContext, summary
   );
   return `${lines.join('\n')}\n`;
 }
+
+const PUBLIC_MODEL_ROWS = new Set(['AI Suggestions provider', 'AI Suggestions generation', 'AI Suggestions candidates']);
 
 export function renderPublicSummary({ generatedAt, baseUrl, repo, runContext, summary, checks, canaryActivity }) {
   return {
@@ -158,6 +186,15 @@ export function renderPublicSummary({ generatedAt, baseUrl, repo, runContext, su
       latencyMs: check.latencyMs,
       checkedAt: check.checkedAt,
       drilldownUrl: check.drilldownUrl,
+      ...(check.github ? { github: check.github } : {}),
+      ...(PUBLIC_MODEL_ROWS.has(check.name) && isReportableProvider(check.servingProvider) ? { servingProvider: check.servingProvider } : {}),
+      ...(PUBLIC_MODEL_ROWS.has(check.name) && isReportableModel(check.configuredModelVersion)
+        ? { configuredModelVersion: check.configuredModelVersion } : {}),
+      ...(PUBLIC_MODEL_ROWS.has(check.name)
+        && ['not_checked', 'checking', 'verified', 'backoff', 'unavailable'].includes(check.coachingReadiness)
+        ? { coachingReadiness: check.coachingReadiness } : {}),
+      ...(check.name === 'AI Suggestions provider' && isReportableProvider(check.observedProvider) && isReportableModel(check.providerModelVersion)
+        ? { observedProvider: check.observedProvider, providerModelVersion: check.providerModelVersion } : {}),
     })),
   };
 }

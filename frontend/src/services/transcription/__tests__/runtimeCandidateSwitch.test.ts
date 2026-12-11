@@ -16,6 +16,10 @@ import {
     engineIntegrationRefusal,
 } from '../runtimeCandidateSwitch';
 import { authorizeProduction, resetAuthorization } from './modelComparisonAuthorization.helper';
+import configuredSelection from '../../../config/private-stt.config.json';
+import type { CandidateId as RegisteredCandidateId } from '../candidateRegistry';
+/** Turn-key: the ONE checked-in selection line, read the way the app reads it, so adopting a qualified candidate needs no test edit. */
+const CONFIGURED_CANDIDATE_ID = configuredSelection.candidate as RegisteredCandidateId;
 
 vi.mock('posthog-js', () => ({
     default: {
@@ -63,18 +67,18 @@ describe('the in-page model switch', () => {
         analyticsBuffer.queue.length = 0;
     });
 
-    it('CASUALTY: the FULL comparison runs in one page — v2 → distil → moonshine → v2', async () => {
+    it('CASUALTY: retained internal candidates run in one page — v2 → Parakeet → Moonshine → v2', async () => {
         // The sequence the human test actually performs. Moonshine was refused here until it was
         // registered on the real provider path; the refusal is now lifted, so the whole slate is
         // reachable without a reload.
         const e = executor(); registerSwitchExecutor(e);
         const hops: Array<{ id: string; outcome: unknown; running: string }> = [];
-        for (const id of ['v4:distil:q4', 'moonshine:streaming-medium', 'v2:base.en'] as const) {
+        for (const id of ['parakeet:tdt-v3:int8', 'moonshine:streaming-medium', 'v2:base.en'] as const) {
             const outcome = await switchCandidate(id);
             hops.push({ id, outcome, running: effectiveCandidate(undefined, INTERNAL_SELECTION, false).candidate.id });
         }
         expect(hops).toEqual([
-            { id: 'v4:distil:q4', outcome: { ok: true, candidate: 'v4:distil:q4' }, running: 'v4:distil:q4' },
+            { id: 'parakeet:tdt-v3:int8', outcome: { ok: true, candidate: 'parakeet:tdt-v3:int8' }, running: 'parakeet:tdt-v3:int8' },
             { id: 'moonshine:streaming-medium', outcome: { ok: true, candidate: 'moonshine:streaming-medium' }, running: 'moonshine:streaming-medium' },
             { id: 'v2:base.en', outcome: { ok: true, candidate: 'v2:base.en' }, running: 'v2:base.en' },
         ]);
@@ -104,7 +108,7 @@ describe('the in-page model switch', () => {
         e.teardown = vi.fn(async () => { await gate; });
         registerSwitchExecutor(e);
 
-        const first = switchCandidate('v4:distil:q4');
+        const first = switchCandidate('moonshine:streaming-medium');
         const second = await switchCandidate('v2:base.en');
         expect(second).toMatchObject({ ok: false, code: 'switch_in_progress' });
         release();
@@ -113,22 +117,24 @@ describe('the in-page model switch', () => {
         expect((await switchCandidate('v2:base.en')).ok).toBe(true);
     });
 
-    it('CASUALTY: canonical Production can run the three-model CDP comparison', async () => {
+    it('a legacy v4 authorization cannot construct the retired engine or move selection', async () => {
         vi.stubEnv('VITE_INTERNAL_BUILD', '');
-        expect((await authorizeProduction()).accepted).toBe(true);
-        registerSwitchExecutor(executor());
-        const out = await switchCandidate('v4:distil:q4', CANDIDATES, 'open_mic');
-        expect(out).toEqual({ ok: true, candidate: 'v4:distil:q4' });
-        expect(runtimeCandidateOverride()).toBe('v4:distil:q4');
+        expect((await authorizeProduction({ candidateId: 'v4:distil:q4' })).accepted).toBe(true);
+        const e = executor(); registerSwitchExecutor(e);
+        expect(await switchCandidate('v4:distil:q4', CANDIDATES, 'open_mic'))
+            .toMatchObject({ ok: false, code: 'engine_not_integrated' });
+        expect(e.teardown).not.toHaveBeenCalled();
+        expect(e.initialize).not.toHaveBeenCalled();
+        expect(runtimeCandidateOverride()).toBeNull();
     });
 
     it('CASUALTY: the first authorized switch emits one real governed transport control per document', async () => {
         vi.stubEnv('VITE_INTERNAL_BUILD', '');
         analyticsBuffer.ready = true;
-        const first = await authorizeProduction({ nonce: 'first-positive-control-take' });
+        const first = await authorizeProduction({ nonce: 'first-positive-control-take', candidateId: 'moonshine:streaming-medium' });
         expect(first.accepted).toBe(true);
         registerSwitchExecutor(executor());
-        expect((await switchCandidate('v4:distil:q4', CANDIDATES, 'open_mic')).ok).toBe(true);
+        expect((await switchCandidate('moonshine:streaming-medium', CANDIDATES, 'open_mic')).ok).toBe(true);
 
         const second = await authorizeProduction({
             nonce: 'second-positive-control-take', candidateId: 'v2:base.en',
@@ -187,9 +193,9 @@ describe('the in-page model switch', () => {
 
     it('CASUALTY: canonical Production spends one authorization on one row', async () => {
         vi.stubEnv('VITE_INTERNAL_BUILD', '');
-        expect((await authorizeProduction()).accepted).toBe(true);
+        expect((await authorizeProduction({ candidateId: 'moonshine:streaming-medium' })).accepted).toBe(true);
         registerSwitchExecutor(executor());
-        expect((await switchCandidate('v4:distil:q4', CANDIDATES, 'open_mic')).ok).toBe(true);
+        expect((await switchCandidate('moonshine:streaming-medium', CANDIDATES, 'open_mic')).ok).toBe(true);
         expect(await switchCandidate('v2:base.en', CANDIDATES, 'open_mic'))
             .toMatchObject({ ok: false, code: 'not_armed' });
     });
@@ -230,7 +236,7 @@ describe('the in-page model switch', () => {
         const leakedOverride: string[] = [];
         for (const state of SWITCH_BLOCKING_STATES) {
             const e = executor(state); registerSwitchExecutor(e);
-            const out = await switchCandidate('v4:distil:q4');
+            const out = await switchCandidate('moonshine:streaming-medium');
             if (!out.ok && out.code === 'busy') refused.push(state);
             if ((e.teardown as unknown as { mock: { calls: unknown[] } }).mock.calls.length > 0) touchedEngine.push(state);
             if (runtimeCandidateOverride() !== null) leakedOverride.push(state);
@@ -243,12 +249,12 @@ describe('the in-page model switch', () => {
 
     it('POSITIVE CONTROL: it is ALLOWED from a settled state', async () => {
         registerSwitchExecutor(executor('READY'));
-        expect((await switchCandidate('v4:distil:q4')).ok).toBe(true);
+        expect((await switchCandidate('moonshine:streaming-medium')).ok).toBe(true);
     });
 
     it('CASUALTY: the safety kill still outranks the switch', async () => {
         registerSwitchExecutor(executor());
-        await switchCandidate('v4:distil:q4');
+        await switchCandidate('moonshine:streaming-medium');
         const sel = effectiveCandidate(undefined, INTERNAL_SELECTION, /* killEngaged */ true);
         expect(sel.candidate.id).toBe('v2:base.en');
         expect(sel.fallbackCause).toBe('remote_safety_kill');
@@ -266,7 +272,7 @@ describe('the in-page model switch', () => {
         const e = executor();
         e.teardown = vi.fn(async () => { throw new Error('worker would not die'); });
         registerSwitchExecutor(e);
-        const out = await switchCandidate('v4:distil:q4');
+        const out = await switchCandidate('moonshine:streaming-medium');
         expect(out).toMatchObject({ ok: false, code: 'teardown_failed' });
         expect(runtimeCandidateOverride()).toBeNull();
     });
@@ -275,31 +281,31 @@ describe('the in-page model switch', () => {
         const e = executor();
         e.initialize = vi.fn(async () => { throw new Error('model would not load'); });
         registerSwitchExecutor(e);
-        const out = await switchCandidate('v4:distil:q4');
+        const out = await switchCandidate('moonshine:streaming-medium');
         expect(out).toMatchObject({ ok: false, code: 'init_failed' });
         // Reporting the OLD candidate here would name a model that is not running.
-        expect(runtimeCandidateOverride()).toBe('v4:distil:q4');
+        expect(runtimeCandidateOverride()).toBe('moonshine:streaming-medium');
     });
 
     it('with no engine registered it refuses instead of pretending', async () => {
-        expect(await switchCandidate('v4:distil:q4')).toMatchObject({ ok: false, code: 'no_executor' });
+        expect(await switchCandidate('moonshine:streaming-medium')).toMatchObject({ ok: false, code: 'no_executor' });
     });
 
     it('subscribers are told what is now running', async () => {
         registerSwitchExecutor(executor());
         const seen: (string | null)[] = [];
         const off = onRuntimeCandidateChange((id) => seen.push(id));
-        await switchCandidate('v4:distil:q4');
+        await switchCandidate('moonshine:streaming-medium');
         clearRuntimeCandidateOverride();
         off();
-        expect(seen).toEqual(['v4:distil:q4', null]);
+        expect(seen).toEqual(['moonshine:streaming-medium', null]);
     });
 
     it('clearing the override hands the decision back to config', async () => {
         registerSwitchExecutor(executor());
-        await switchCandidate('v4:distil:q4');
+        await switchCandidate('moonshine:streaming-medium');
         clearRuntimeCandidateOverride();
-        expect(effectiveCandidate(undefined, INTERNAL_SELECTION, false).candidate.id).toBe(CANDIDATES['v2:base.en'].id);
+        expect(effectiveCandidate(undefined, INTERNAL_SELECTION, false).candidate.id).toBe(CONFIGURED_CANDIDATE_ID);
     });
 });
 
@@ -335,14 +341,14 @@ describe('the switch refuses to report success for a model that is not running',
         e.useSelectionAsObserved = false;
         e.observed = null;
 
-        const out = await switchCandidate('v4:distil:q4');
+        const out = await switchCandidate('moonshine:streaming-medium');
         expect(out).toMatchObject({ ok: false, code: 'identity_mismatch' });
         expect(out.ok === false && out.reason).toMatch(/published no identity/);
     });
 
     it('POSITIVE CONTROL: agreement still reports success', async () => {
         const e = executor(); registerSwitchExecutor(e);
-        const out = await switchCandidate('v4:distil:q4');
-        expect(out).toEqual({ ok: true, candidate: 'v4:distil:q4' });
+        const out = await switchCandidate('moonshine:streaming-medium');
+        expect(out).toEqual({ ok: true, candidate: 'moonshine:streaming-medium' });
     });
 });

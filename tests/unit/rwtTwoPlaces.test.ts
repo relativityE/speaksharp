@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import type { Page } from '@playwright/test';
-import { BLOCKED_COPY, type TabState } from '../live/helpers/rwtAbandonTakeover';
+import { BLOCKED_COPY, LEASE_BUSY_COPY, type TabState } from '../live/helpers/rwtAbandonTakeover';
 import {
     DISPLACED_FENCE_COLUMNS, type FenceRowRead, LOCAL_TAB_LOCK_COPY, LOCAL_TAB_LOCK_WORDINGS, displacedFenceVerdict, sameBrowserRefusedVerdict,
 } from '../live/helpers/rwtTwoPlaces';
@@ -50,7 +50,7 @@ describe('same-browser-refused — only this browser\'s own tab lock refuses', (
     });
     it('the local copy matches both product wordings whole, and never the lease copy or a longer line', () => {
         for (const w of LOCAL_TAB_LOCK_WORDINGS) expect(LOCAL_TAB_LOCK_COPY.test(w)).toBe(true);
-        const lease = 'A recording is active on another device. Stop it there, or press Start again to take over here — that stops the recording there, and what it recorded so far is saved.';
+        const lease = LEASE_BUSY_COPY;
         expect(BLOCKED_COPY.test(lease)).toBe(true);
         expect(LOCAL_TAB_LOCK_COPY.test(lease)).toBe(false);
         expect(LOCAL_TAB_LOCK_COPY.test(`${lease} Active session in another tab.`)).toBe(false);
@@ -114,7 +114,7 @@ describe('takeover-fences-old-owner — the displaced take\'s server fence stamp
 
 describe('the AHT-11 spec wiring', () => {
     const spec = src('tests/live/rwt-abandon-and-two-tabs.live.spec.ts');
-    const test11 = spec.slice(spec.indexOf("test('one account, two places"));
+    const test11 = spec.slice(spec.indexOf("test('one account, two places"), spec.indexOf("test('one account, one open app"));
 
     it('the same-browser tab is judged by its own copy observation and the case-only verdict, never the lease-or-local locator', () => {
         const press = test11.indexOf("await pressCaptureControl(sameBrowserTab, ['mic-start'], { beforeClick: () => requireGate(consentGate).confirm() });");
@@ -150,8 +150,11 @@ describe('the AHT-11 spec wiring', () => {
         expect(reader.match(/state: 'observed'/g)).toHaveLength(1);
         expect(reader.match(/state: 'unreadable'/g)?.length).toBeGreaterThanOrEqual(5);
     });
-    it('the AHT-09/10 return Start still uses the lease-or-local locator (unchanged)', () => {
-        expect(spec).toContain('refusalCopyShown = await refusalShown(returned);');
+    it('the AHT-09/10 return Start still reads the lease-or-local refusal (J5.c: now classified, and never a pass by itself)', () => {
+        expect(spec).toContain('refusal = await startRefusalCopy(returned);');
+        const classify = spec.slice(spec.indexOf('async function startRefusalCopy('), spec.indexOf('async function readReturnEntry('));
+        expect(classify).toContain('page.getByText(BLOCKED_COPY)');
+        expect(classify).toContain('page.getByText(SAME_BROWSER_TAB_COPY)');
     });
 });
 
@@ -159,9 +162,12 @@ describe('J5.b/c and J6: the run\'s own account opts in before any Start (#1835;
     const spec = src('tests/live/rwt-abandon-and-two-tabs.live.spec.ts');
     const settleFn = spec.slice(spec.indexOf('async function settleRunConsent'), spec.indexOf('function requireGate'));
     const openFn = spec.slice(spec.indexOf('async function openOpenMic'), spec.indexOf('async function startFirstPrivateTake'));
-    const firstTake = spec.slice(spec.indexOf('async function startFirstPrivateTake'), spec.indexOf('/** #1593 (live case 12)'));
+    const singleMicTake = spec.indexOf('async function startJ5bFirstTake');
+    const firstTake = spec.slice(spec.indexOf('async function startFirstPrivateTake'), singleMicTake);
+    const j5bTake = spec.slice(singleMicTake, spec.indexOf('/** #1593 (live case 12)'));
     const abandon = spec.slice(spec.indexOf('async function abandonAndReturn'), spec.indexOf("test.describe('RWT — leaving a recording"));
-    const test11 = spec.slice(spec.indexOf("test('one account, two places"));
+    const test11 = spec.slice(spec.indexOf("test('one account, two places"), spec.indexOf("test('one account, one open app"));
+    const strictJ6 = spec.slice(spec.indexOf("test('one account, one open app"));
     const CONSENT = 'practice privacy choice';
     /** #1835 (Sam, #1916): a direct capture-capable press reads the owner's row back INSIDE the press, at its click. */
     const pressAtClick = (page: string, ids: string) => `await pressCaptureControl(${page}, [${ids}], { beforeClick: () => requireGate(consentGate).confirm() });`;
@@ -202,7 +208,14 @@ describe('J5.b/c and J6: the run\'s own account opts in before any Start (#1835;
         expect(firstTake).not.toMatch(/await gate\.confirm\(\)/);
         expect(spec.match(/preparePrivateModelIfPrompted\(/g)).toHaveLength(1);
         expect(spec.match(/await startBenchmarkRecording\(/g)).toHaveLength(1);
-        expect(spec.match(/recordPass\(\)/g)).toHaveLength(2);
+        expect(firstTake.match(/recordPass\(\)/g)).toHaveLength(2);
+    });
+    it('J5.b confirms consent inside its only mic press and records PASS only after recording starts', () => {
+        expect(j5bTake.match(/pressCaptureControl\(/g)).toHaveLength(1);
+        expect(j5bTake).toContain("pressCaptureControl(page, ['mic-download', 'mic-start'], {");
+        expect(j5bTake).toContain('beforeClick: async () => { await gate.confirm(); beforePress(); },');
+        expect(j5bTake).toMatch(/if \(!await isRecording[\s\S]*throw new Error\([^\n]*\);\s*gate\.recordPass\(\);/);
+        expect(j5bTake.match(/recordPass\(\)/g)).toHaveLength(1);
     });
     it('J5.b/c: the first Practice visit settles it after the claim; every Start press, first take included, is confirmed first', () => {
         const claimed = abandon.indexOf('if (!claimed) return;');
@@ -211,7 +224,12 @@ describe('J5.b/c and J6: the run\'s own account opts in before any Start (#1835;
         expect(claimed).toBeGreaterThan(0);
         expect(claimed).toBeLessThan(open);
         expect(open).toBeLessThan(take);
-        expect(abandon).toContain('await openOpenMic(returned);');
+        const navigateAway = abandon.indexOf("if (variant === 'navigate-away') {\n            await startJ5bFirstTake");
+        expect(navigateAway).toBeGreaterThan(open);
+        expect(navigateAway).toBeLessThan(take);
+        // J5.c: the reopened tab's entry is observed before Open Mic; it is the same owner, so its visit settles nothing.
+        expect(abandon).toContain('entry = await enterAfterClose(returned, leftAt);');
+        expect(abandon).toContain("await openProductsItem(returned, 'open-mic');");
         expect(abandon.match(/settleRunConsent\(/g)).toHaveLength(1);
         // The return Start and the person's second press: each reads consent back inside the press, at its click.
         expect(abandon.split(pressAtClick('returned', "'mic-start'")).length - 1).toBe(2);
@@ -241,7 +259,34 @@ describe('J5.b/c and J6: the run\'s own account opts in before any Start (#1835;
     });
     it('a press before the first visit settled the gate is refused', () => {
         expect(spec).toContain("if (!gate) throw new Error('HOLD practice consent: not_settled');");
-        expect(spec.match(/let consentGate: CaptureConsentGate \| null = null;/g)).toHaveLength(2);
+        expect(spec.match(/let consentGate: CaptureConsentGate \| null = null;/g)).toHaveLength(3);
+    });
+    it('J6 strict: tab A\'s first visit settles it and A\'s one take is confirmed first; no refused place ever presses a capture control', () => {
+        const claimed = strictJ6.indexOf('if (!claimed) return;');
+        const open = strictJ6.indexOf('await openOpenMic(tabA, async () => { consentGate = await settleRunConsent(tabA, receipt, owner); });');
+        const take = strictJ6.indexOf("await startFirstPrivateTake(tabA, 'one-instance-a', requireGate(consentGate));");
+        expect(claimed).toBeGreaterThan(0);
+        expect(claimed).toBeLessThan(open);
+        expect(open).toBeLessThan(take);
+        expect(strictJ6.match(/settleRunConsent\(/g)).toHaveLength(1);
+        expect(strictJ6).not.toContain('pressCaptureControl(');
+        expect(strictJ6).not.toMatch(STANDALONE_CONFIRM);
+        expect(strictJ6).not.toMatch(LOCATOR_CAPTURE_CLICK);
+    });
+    // Codex P2 on 856e5796: an unplanned close lets an early CDP detach mark the tab's provenance lost, so the watchdog HOLDs
+    // an otherwise passing J6. Every close of the same-browser tab (journey and cleanup) is planned immediately before it.
+    it('J6 strict: every close of the same-browser tab is planned immediately before it', () => {
+        const closes = [...strictJ6.matchAll(/sameBrowserTab\??\.close\(/g)];
+        expect(closes).toHaveLength(2);
+        for (const c of closes) {
+            const before = strictJ6.slice(Math.max(0, (c.index ?? 0) - 120), c.index);
+            expect(before).toMatch(/planPageClose\(sameBrowserTab\);\s*(?:return\s+)?(?:await\s+)?$/);
+        }
+    });
+    it('J6 strict negative control: the planned-close pin rejects an unplanned close', () => {
+        const unplanned = 'watch.setPage(tabA);\n            await sameBrowserTab.close();';
+        const at = unplanned.indexOf('sameBrowserTab.close(');
+        expect(unplanned.slice(Math.max(0, at - 120), at)).not.toMatch(/planPageClose\(sameBrowserTab\);\s*(?:return\s+)?(?:await\s+)?$/);
     });
 
     // Caller-level controls (Sam, Nov 20): the journey's order offline, with the spec's own helpers and its fixed mode. A press

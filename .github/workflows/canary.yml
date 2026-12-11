@@ -19,125 +19,57 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  release-binding:
-    name: read the release production serves
+  migration-readiness:
+    # This observer is deliberately outside production-db. Deployment/apply still use the protected environments.
+    if: ${{ github.ref == 'refs/heads/main' }}
+    environment: canary-readiness
+    name: read-only runtime migration readiness
     runs-on: ubuntu-latest
-    timeout-minutes: 2
-    # Read-only: the compare call below needs only repository contents.
+    timeout-minutes: 10
     permissions:
       contents: read
     outputs:
       release_sha: ${{ steps.served.outputs.release_sha }}
-      # Which HOLD it is (production-unreadable | served-sha-invalid | served-not-on-main), so canary-result can name it.
-      reason: ${{ steps.served.outputs.reason }}
+      binding_result: ${{ steps.served.outcome }}
+      binding_reason: ${{ steps.served.outputs.reason }}
       observed_sha: ${{ steps.served.outputs.observed_sha }}
+      ready: ${{ steps.readiness.outputs.ready }}
+      state: ${{ steps.readiness.outputs.state }}
     steps:
-      - uses: actions/checkout@v6
+      - name: Checkout release discovery tooling (workflow source)
+        uses: actions/checkout@v6
         with:
+          ref: ${{ github.sha }}
+          path: .canary-binding
           persist-credentials: false
       - uses: actions/setup-node@v6
         with:
           node-version: '22'
-      # The canary tests whatever production serves at run time, read from window.__APP_RELEASE__ on the live page.
-      # No hand-maintained variable is involved. The page is public, so the SHA is accepted only when GitHub
-      # confirms it is a commit on main; the password-using jobs below check out nothing else.
+      # The public release marker is accepted only if GitHub confirms the SHA is on main.
       - id: served
         name: Read the served release from production and require it to be a commit on main
+        working-directory: .canary-binding
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/production-release-policy.mjs discover
 
-  migration-readiness:
-    needs: release-binding
-    # The database password is only ever handed to this job on protected main, inside the protected
-    # production-db environment that every other password-using job runs in. A workflow_dispatch from another
-    # branch runs that branch's copy of this file, so without both bindings a pushed branch could read it.
-    if: ${{ github.ref == 'refs/heads/main' }}
-    environment: production-db
-    name: read-only runtime migration readiness
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    outputs:
-      ready: ${{ steps.readiness.outputs.ready }}
-      state: ${{ steps.readiness.outputs.state }}
-      pending: ${{ steps.readiness.outputs.pending }}
-    env:
-      SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
-      SUPABASE_PROJECT_ID: ${{ vars.SUPABASE_PROJECT_ID }}
-      # The selected injection path #1738 left open: the guard below refuses without it, so every canary that
-      # got past the release binding would stop here. Read-only use (`migration list`); the guard still fails
-      # closed when the secret is not visible to this job.
-      SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v6
-        with:
-          ref: ${{ needs.release-binding.outputs.release_sha }}
-          persist-credentials: false
-
-      - name: Require existing database password before preflight CLI setup
-        run: |
-          set -euo pipefail
-          [ -n "${SUPABASE_DB_PASSWORD:-}" ] || { echo '::error::Preflight requires an existing database password; refusing preflight CLI setup'; exit 1; }
-          echo 'Preflight existing database password injection present'
-
-      - uses: supabase/setup-cli@v2
+      - id: readiness
+        name: Read the fresh public canary readiness observation
+        working-directory: .canary-binding
         env:
-          SUPABASE_CLI_GITHUB_TOKEN: ${{ github.token }}
-        with:
-          version: 2.101.0
-
-      - name: Read exact production migration history
-        working-directory: backend/supabase
-        run: |
-          set -euo pipefail
-          supabase link --project-ref "$SUPABASE_PROJECT_ID"
-          supabase migration list 2>&1 | tee "$RUNNER_TEMP/canary-migrations.txt"
-
-      - name: Evaluate canary runtime prerequisite
-        id: readiness
-        run: |
-          set -euo pipefail
-          result="$(node scripts/canary-migration-readiness.mjs "$RUNNER_TEMP/canary-migrations.txt")"
-          echo "ready=$(jq -r '.ready' <<<"$result")" >> "$GITHUB_OUTPUT"
-          echo "state=$(jq -r '.state' <<<"$result")" >> "$GITHUB_OUTPUT"
-          # The `\"` inside these single quotes were literal backslash-quotes, so jq refused to compile.
-          # The failure sits in a command substitution inside an `echo` argument, which `bash -e` does not
-          # treat as fatal: the step continued with an EMPTY `pending` output. That hid the pending list
-          # whenever the state really was `pending`. Runs on main@338431791ff8 (34737083558) printed this
-          # jq error and then reached the verdict branch below, failing on the activation rule, not here.
-          echo "pending=$(jq -r '(.pending // []) | join(", ")' <<<"$result")" >> "$GITHUB_OUTPUT"
-          echo "### Canary migration readiness" >> "$GITHUB_STEP_SUMMARY"
-          # Render the set the gate ACTUALLY enforces. This line used to be a hardcoded list, and it had
-          # already drifted: it never mentioned 20260819120000 (#1314), so the summary advertised a
-          # required set smaller than the one being enforced.
-          echo "- Required ordered set (all must be applied): $(jq -r '((.required // .appliedSet) // []) | map("`" + . + "`") | join(" → ")' <<<"$result")" >> "$GITHUB_STEP_SUMMARY"
-          # `20260812042000` is RECORDED applied and was never executed (#1282). The summary reports that
-          # fact and stops short of interpreting it: the migration history cannot distinguish a recorded
-          # skip from a real activation, so a line claiming either would be inventing evidence.
-          echo "- Commercial activation \`20260812042000\`: recorded applied = \`$(jq -r '.activationRecorded' <<<"$result")\` (recorded, NOT executed — see #1282)" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Read-only state: \`$(jq -r '.state' <<<"$result")\`" >> "$GITHUB_STEP_SUMMARY"
-          # The `activation-applied` fail-closed branch that stood here is REMOVED, not disabled. It asserted
-          # that 42000 appearing applied means the environment is activated; since the recorded skip that is
-          # false, and the branch was unreachable-by-intent while still reading as an enforced invariant.
-          # Dead code that states a false rule is worse than no code: it invites the next reader to trust it.
-          if [ "$(jq -r '.ready' <<<"$result")" != 'true' ]; then
-            pending="$(jq -r '(.pending // []) | join(", ")' <<<"$result")"
-            echo "- **HOLD — required migration(s) pending: \`$pending\`; canary product lanes were not executed.**" >> "$GITHUB_STEP_SUMMARY"
-            # A HOLD skips `canary-check` while the run still concludes SUCCESS. Without an annotation that
-            # is a green run with ZERO product qualification, which reads exactly like a passing canary.
-            # This does not change pass/fail — it only makes the silence visible.
-            echo "::warning::CANARY HELD — no product qualification ran. Pending required migration(s): $pending (the terminal canary-result job fails this run)"
-          fi
+          BOUND_RELEASE_SHA: ${{ steps.served.outputs.release_sha }}
+          CANARY_PUBLIC_SUPABASE_URL: ${{ vars.CANARY_PUBLIC_SUPABASE_URL }}
+          CANARY_PUBLIC_SUPABASE_ANON_KEY: ${{ vars.CANARY_PUBLIC_SUPABASE_ANON_KEY }}
+        run: node scripts/canary-observe-readiness.mjs
 
   canary-check:
     environment: trusted-main-credentials
     name: canary-check (${{ matrix.lane }})
-    needs: [release-binding, migration-readiness]
-    if: ${{ needs.migration-readiness.outputs.ready == 'true' }}
+    needs: migration-readiness
+    if: ${{ needs.migration-readiness.outputs.binding_result == 'success' && needs.migration-readiness.outputs.release_sha != '' && needs.migration-readiness.outputs.ready == 'true' }}
     strategy:
       fail-fast: false
-      # DAILY (and push): the active-trial lane proves the complete product through a genuine active trial.
+      # DAILY: the active-trial lane proves the complete product through a genuine active trial.
       # WEEKLY (Mondays, or an optional opt-in dispatch): ALSO run the automated Stripe test-mode/test-clock
       # billing-qualification lane. It never charges a real card and is never implied by a daily green canary.
       matrix:
@@ -163,7 +95,7 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v6
         with:
-          ref: ${{ needs.release-binding.outputs.release_sha }}
+          ref: ${{ needs.migration-readiness.outputs.release_sha }}
           persist-credentials: false
 
       - name: Setup Environment
@@ -231,7 +163,7 @@ jobs:
           CANARY_EXPECTED_ACCESS: active-trial
           BASE_URL: https://speaksharp-public.vercel.app/
           # A later main merge is not a deployment. Test the verified served release, not github.sha.
-          EXPECTED_RELEASE_SHA: ${{ needs.release-binding.outputs.release_sha }}
+          EXPECTED_RELEASE_SHA: ${{ needs.migration-readiness.outputs.release_sha }}
         run: pnpm test:deploy:prod
 
       # ── Routine active-trial lane: the COMPLETE Pro product path through a genuine, server-active 30-day
@@ -269,7 +201,7 @@ jobs:
           CANARY_EXPECTED_ACCESS: active-trial
           BASE_URL: https://speaksharp-public.vercel.app/
           # A later main merge is not a deployment. Test the verified served release, not github.sha.
-          EXPECTED_RELEASE_SHA: ${{ needs.release-binding.outputs.release_sha }}
+          EXPECTED_RELEASE_SHA: ${{ needs.migration-readiness.outputs.release_sha }}
         run: pnpm test:deploy:prod
 
       # Always delete THIS run+attempt's account, whatever happened above. Unproven deletion or residue fails
@@ -355,24 +287,25 @@ jobs:
   canary-result:
     name: canary-result
     if: always()
-    needs: [release-binding, migration-readiness, canary-check]
+    needs: [migration-readiness, canary-check]
     runs-on: ubuntu-latest
     steps:
       - name: Require truthful terminal state
         env:
-          BINDING_RESULT: ${{ needs.release-binding.result }}
-          BINDING_REASON: ${{ needs.release-binding.outputs.reason }}
-          OBSERVED_SHA: ${{ needs.release-binding.outputs.observed_sha }}
+          BINDING_RESULT: ${{ needs.migration-readiness.outputs.binding_result }}
+          BOUND_RELEASE_SHA: ${{ needs.migration-readiness.outputs.release_sha }}
+          BINDING_REASON: ${{ needs.migration-readiness.outputs.binding_reason }}
+          OBSERVED_SHA: ${{ needs.migration-readiness.outputs.observed_sha }}
           READINESS_RESULT: ${{ needs.migration-readiness.result }}
           MIGRATION_READY: ${{ needs.migration-readiness.outputs.ready }}
           PRODUCT_LANES_RESULT: ${{ needs.canary-check.result }}
-          PENDING_MIGRATIONS: ${{ needs.migration-readiness.outputs.pending }}
+          MIGRATION_READINESS_STATE: ${{ needs.migration-readiness.outputs.state }}
           # This run INCLUDED the billing-qualification lane iff it is the weekly schedule or an opt-in dispatch.
           # The billing-qualification lane runs ONLY on the weekly schedule — there is no manual route.
           BILLING_QUALIFICATION_RAN: ${{ github.event.schedule == '0 6 * * 1' }}
         run: |
           set -euo pipefail
-          if [ "$BINDING_RESULT" != 'success' ]; then
+          if [ "$BINDING_RESULT" != 'success' ] || [[ ! "$BOUND_RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
             # Name WHICH hold it is, so a hold is never misread as a product failure.
             case "${BINDING_REASON:-}" in
               production-unreadable)
@@ -385,8 +318,8 @@ jobs:
                 why="production serves ${OBSERVED_SHA:-an unknown release}, which GitHub could not confirm is a commit on main"
                 todo='Investigate what production serves: only a release of a commit on main may be canaried.' ;;
               *)
-                why='the release binding job did not report a reason'
-                todo='Open the release-binding job log.' ;;
+                why='the served release binding did not report a reason'
+                todo='Open the read-only runtime migration readiness job log.' ;;
             esac
             echo "## HOLD — served release binding: $why; NO product qualification ran" >> "$GITHUB_STEP_SUMMARY"
             echo "- $todo" >> "$GITHUB_STEP_SUMMARY"
@@ -402,16 +335,16 @@ jobs:
             # the run's terminal result. Concluding success here produced a green canary that had proven
             # nothing — indistinguishable, to anyone reading the badge, from a passing product run. The
             # summary keeps the three states separate so the failure is not mistaken for a product failure.
-            echo '## HOLD — required migration(s) pending; NO product qualification ran' >> "$GITHUB_STEP_SUMMARY"
+            echo '## HOLD — runtime prerequisites not ready; NO product qualification ran' >> "$GITHUB_STEP_SUMMARY"
             echo "- Terminal state: **HELD (non-success)** — this is NOT a product-canary failure." >> "$GITHUB_STEP_SUMMARY"
-            echo "- Pending required migration(s): \`${PENDING_MIGRATIONS:-unknown}\`" >> "$GITHUB_STEP_SUMMARY"
+            echo "- Readiness state: \`${MIGRATION_READINESS_STATE:-unknown}\`" >> "$GITHUB_STEP_SUMMARY"
             echo 'Daily active-trial product lane: produced no evidence (held).' >> "$GITHUB_STEP_SUMMARY"
             if [ "$BILLING_QUALIFICATION_RAN" = 'true' ]; then
               echo 'Weekly Stripe test-mode/test-clock billing qualification: produced no evidence (held).' >> "$GITHUB_STEP_SUMMARY"
             else
               echo 'Weekly billing qualification: not part of this run (daily active-trial cadence).' >> "$GITHUB_STEP_SUMMARY"
             fi
-            echo '::error::CANARY HELD — required migration(s) pending; zero product qualification executed. This run proves nothing about the product.'
+            echo '::error::CANARY HELD — runtime prerequisites not ready; zero product qualification executed. This run proves nothing about the product.'
             exit 1
           fi
           if [ "$PRODUCT_LANES_RESULT" != 'success' ]; then

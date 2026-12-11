@@ -45,7 +45,17 @@ async function endRunOwnedTrial(ports, req) {
         throw new TrialEndRefused('the account does not carry the server-issued canary claim');
     if (!sameBinding(user.appMetadata.ct_run, req.runBinding))
         throw new TrialEndRefused('the account is not bound to this run (foreign or missing app_metadata.ct_run)');
-    const expiresAt = new Date(req.nowMs - ENDED_AGO_MS).toISOString();
+    let expiresAtMs=req.nowMs-ENDED_AGO_MS;
+    // J1.e proves a crossing, not simply an expired account. Backdating
+    // past the server's take creation would invalidate the grandfathered take.
+    if(req.takeAdmittedAtMs!==undefined){
+        const admitted=req.takeAdmittedAtMs;
+        if(!Number.isSafeInteger(admitted)||!Number.isSafeInteger(req.nowMs)||
+            admitted<req.nowMs-30*60*1000||admitted+1000>=req.nowMs)
+            throw new TrialEndRefused('the owned take has no server admission timestamp before the expiry write');
+        expiresAtMs=admitted+1000;
+    }
+    const expiresAt = new Date(expiresAtMs).toISOString();
     const { updatedIds } = await ports.setTrialExpiresAt(req.uid, expiresAt);
     if (updatedIds.length !== 1 || updatedIds[0] !== req.uid) {
         throw new TrialEndRefused(`the write changed ${updatedIds.length} row(s), expected exactly this account`);

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 /**
  * Outcome 4, first increment — `loadRepeatOrigin`. A small in-memory PostgREST fake that HONOURS the eq/in filters the
@@ -56,7 +56,7 @@ import { loadSessionProgress } from '../loadSessionProgress';
 const USER = 'user-1';
 const COHORT = 'private|v2|base|clarity_v1';
 const ev = (session_id: string, over: Row = {}): Row => ({
-    session_id, formula_version: 'clarity_v1', eligible: true, exclusion_reasons: [], clarity_raw: 88, filler_count: 4,
+    session_id, user_id: USER, formula_version: 'clarity_v1', eligible: true, exclusion_reasons: [], clarity_raw: 88, filler_count: 4,
     error_marker_count: 0, wpm: 142, word_count: 245, cohort_key: COHORT, baseline_session_id: null,
     previous_comparable_session_id: null, ...over,
 });
@@ -75,9 +75,9 @@ beforeEach(() => {
             shown_text: 'Cut filler words toward 2%', source_metric_value: (4 / 245) * 100,
         }],
         sessions: [
-            { id: 'A', created_at: '2025-01-17T14:00:00.000Z' },
-            { id: 'B', created_at: '2025-01-17T15:00:00.000Z' },
-            { id: 'C', created_at: '2025-01-17T16:00:00.000Z' },
+            { id: 'A', user_id: USER, created_at: '2025-01-17T14:00:00.000Z' },
+            { id: 'B', user_id: USER, created_at: '2025-01-17T15:00:00.000Z' },
+            { id: 'C', user_id: USER, created_at: '2025-01-17T16:00:00.000Z' },
         ],
         session_progress_evaluations: [
             ev('A'),
@@ -95,6 +95,7 @@ describe('outcome 4 loadRepeatOrigin', () => {
             lifecycle: 'completed', outcome: 'moved',
             repeatResult: { status: 'available', metric: 'filler_rate', direction: 'decrease', units: 'percent of words', before: (4 / 245) * 100, after: 0.8 },
             tip: { status: 'not_saved' },
+            comparisons: { clarity: { before: 88, after: 88 }, extendedPausesPerMinute: null },
         });
     });
 
@@ -314,5 +315,127 @@ describe('outcome 4 D2: the tip the repeat practised', () => {
         errors.progress_recommendation_attempts = { code: '42703', message: 'column foo does not exist' };
         expect(await loadRepeatOrigin('B', USER)).toEqual({ status: 'error', sessionId: 'B' });
         expect(selects).toHaveLength(1);
+    });
+});
+
+describe('Open Mic repeat pace comparison in loadRepeatOrigin (flag VITE_REPEAT_PACE_COMPARISON_ENABLED)', () => {
+    const tablesRead = () => from.mock.calls.map(([table]) => table);
+    const openMicTakes = (b: Row = {}) => {
+        tables.sessions = [
+            { id: 'A', user_id: USER, product: 'open_mic', created_at: '2025-01-17T14:00:00.000Z' },
+            { id: 'B', user_id: USER, product: 'open_mic', created_at: '2025-01-17T15:00:00.000Z' },
+        ];
+        tables.session_progress_evaluations = [
+            ev('A', { user_id: USER, duration_seconds: 100, wpm: 150 }),
+            ev('B', { user_id: USER, duration_seconds: 95, filler_count: 2, word_count: 250, wpm: 120, ...b }),
+        ];
+    };
+    afterEach(() => { vi.unstubAllEnvs(); });
+
+    it('flag off (default): no pace key and no extra read; the view is exactly today\'s', async () => {
+        openMicTakes();
+        const view = await loadRepeatOrigin('B', USER);
+        expect(view).not.toHaveProperty('pace');
+        expect(tablesRead().filter((t) => t === 'sessions')).toHaveLength(1);
+        expect(tablesRead().filter((t) => t === 'session_progress_evaluations')).toHaveLength(1);
+        vi.stubEnv('VITE_REPEAT_PACE_COMPARISON_ENABLED', 'yes');
+        expect(await loadRepeatOrigin('B', USER)).not.toHaveProperty('pace');
+    });
+
+    it('flag on: compares the two Open Mic takes on pace', async () => {
+        vi.stubEnv('VITE_REPEAT_PACE_COMPARISON_ENABLED', 'true');
+        openMicTakes();
+        expect(await loadRepeatOrigin('B', USER)).toMatchObject({
+            status: 'repeat', lifecycle: 'completed', repeatResult: { status: 'available' },
+            pace: { status: 'compared', beforeWpm: 150, afterWpm: 120, changePercent: -20, band: 'changed' },
+        });
+    });
+
+    it('flag on: a not-comparable repeat still gets its own pace line (here, a too-short take)', async () => {
+        vi.stubEnv('VITE_REPEAT_PACE_COMPARISON_ENABLED', 'true');
+        openMicTakes({ eligible: false, exclusion_reasons: ['too_short'], wpm: null, cohort_key: null });
+        tables.progress_recommendation_attempts = [attempt({ lifecycle: 'not_comparable', outcome: 'not_comparable', next_comparable_session_id: null })];
+        expect(await loadRepeatOrigin('B', USER)).toMatchObject({
+            lifecycle: 'not_comparable', pace: { status: 'cant_compare', reason: 'not_eligible', exclusionReason: 'too_short' },
+        });
+    });
+
+    it('flag on: a Focus Points loop is not an Open Mic comparison', async () => {
+        vi.stubEnv('VITE_REPEAT_PACE_COMPARISON_ENABLED', 'true');
+        openMicTakes();
+        tables.sessions = tables.sessions.map((row) => ({ ...row, product: 'focus_points' }));
+        expect(await loadRepeatOrigin('B', USER)).toMatchObject({ pace: { status: 'cant_compare', reason: 'not_open_mic' } });
+    });
+
+    it('flag on: a read error makes pace unavailable and leaves the rest of the block standing', async () => {
+        vi.stubEnv('VITE_REPEAT_PACE_COMPARISON_ENABLED', 'true');
+        openMicTakes();
+        errors.session_progress_evaluations = { code: '500', message: 'boom' };
+        expect(await loadRepeatOrigin('B', USER)).toMatchObject({ status: 'repeat', originalSessionId: 'A', pace: { status: 'unavailable' } });
+    });
+
+    it('flag on: another account\'s rows served by a wider read are ignored (pace unavailable, never compared)', async () => {
+        vi.stubEnv('VITE_REPEAT_PACE_COMPARISON_ENABLED', 'true');
+        openMicTakes();
+        tables.session_progress_evaluations = tables.session_progress_evaluations.map((row) => row.session_id === 'B' ? { ...row, user_id: 'someone-else' } : row);
+        ignoreFilters.session_progress_evaluations = true;
+        expect(await loadRepeatOrigin('B', USER)).toMatchObject({ pace: { status: 'unavailable' } });
+    });
+
+    it('flag on: a duplicate evaluation for a take is unavailable, never a guess', async () => {
+        vi.stubEnv('VITE_REPEAT_PACE_COMPARISON_ENABLED', 'true');
+        openMicTakes();
+        tables.session_progress_evaluations.push(ev('B', { user_id: USER, duration_seconds: 95, wpm: 200 }));
+        const view = await loadRepeatOrigin('B', USER);
+        expect(view).toMatchObject({ pace: { status: 'unavailable' } });
+    });
+});
+
+describe('supplemental linked-repeat comparisons', () => {
+    function pair() {
+        tables.session_progress_evaluations = [
+            ev('A', { clarity_raw: 84, duration_seconds: 120 }),
+            ev('B', { clarity_raw: 89, duration_seconds: 60 }),
+            ev('C', { clarity_raw: 100, duration_seconds: 60 }),
+        ];
+        tables.sessions = tables.sessions.map(row => ({
+            ...row, user_id: USER, status: 'completed', product: 'open_mic',
+            pause_metrics: row.id === 'A'
+                ? { silencePercentage: 12, transitionPauses: 2, extendedPauses: 4, longestPause: 2.4 }
+                : { silencePercentage: 6, transitionPauses: 3, extendedPauses: 1, longestPause: 1.8 },
+        }));
+    }
+    it('shows same-cohort clarity and long pauses per minute for only the linked two takes', async () => {
+        pair();
+        expect(await loadRepeatOrigin('B', USER)).toMatchObject({
+            comparisons: { clarity: { before:84, after:89 }, extendedPausesPerMinute: { before:2, after:1 } },
+        });
+    });
+    it('withholds pause comparisons when a row is another owner even if the query returns it', async () => {
+        pair();
+        tables.sessions[1].user_id = 'another-user';
+        ignoreFilters.sessions = true;
+        expect(await loadRepeatOrigin('B', USER)).toMatchObject({
+            comparisons: { clarity: { before:84, after:89 }, extendedPausesPerMinute: null },
+        });
+    });
+    it('withholds pause comparisons on an unobservable all-zero snapshot, not clarity', async () => {
+        pair();
+        tables.sessions[1].pause_metrics = { silencePercentage:0, transitionPauses:0, extendedPauses:0, longestPause:0 };
+        expect(await loadRepeatOrigin('B', USER)).toMatchObject({
+            comparisons: { clarity: { before:84, after:89 }, extendedPausesPerMinute: null },
+        });
+    });
+    it('recognizes zero extended pauses when shorter measured pauses prove the snapshot is not default zero', async () => {
+        pair();
+        tables.sessions[1].pause_metrics = { silencePercentage:3, transitionPauses:2, extendedPauses:0, longestPause:1.1 };
+        expect(await loadRepeatOrigin('B', USER)).toMatchObject({
+            comparisons: { clarity: { before:84, after:89 }, extendedPausesPerMinute: { before:2, after:0 } },
+        });
+    });
+    it('does not compare a different recording setup', async () => {
+        pair();
+        tables.session_progress_evaluations[1].cohort_key = 'different';
+        expect(await loadRepeatOrigin('B', USER)).not.toHaveProperty('comparisons');
     });
 });

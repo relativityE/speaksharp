@@ -35,9 +35,9 @@ import { assertNoRootDotenv } from './helpers/isolatedBuildDotenv';
 import { MOCK_SESSION } from '@shared/test-fixtures';
 import { navigateToRoute } from './helpers';
 import { setupE2EMocks } from './mock-routes';
-import { BetweenFilesHold, MODEL_ASSETS, ModelTransferTracker, armRuntimeStateLog, readRuntimeStateLog } from '../live/helpers/rwtAdverse';
+import { BetweenFilesHold, FINISH_REPORT_BOUND_MS, MODEL_ASSETS, ModelTransferTracker, armRuntimeStateLog, readPendingStartSnapshot, readRuntimeStateLog } from '../live/helpers/rwtAdverse';
 import {
-    attemptPhase, betweenFilesGate, pollShownFailure, runBetweenFilesFault, shownFailureVerdict, shownToastTexts, type BetweenFilesSnapshot, type ModelBytesRead,
+    attemptPhase, betweenFilesGate, phaseAcrossPendingStart, pollShownFailure, runBetweenFilesFault, shownFailureVerdict, shownToastTexts, type BetweenFilesSnapshot, type ModelBytesRead,
 } from '../live/helpers/rwtAdverseRecovery';
 
 const PINNED = JSON.parse(readFileSync(join(process.cwd(), 'frontend', 'src', 'services', 'transcription', 'selfHostedAssetPins.json'), 'utf8')) as
@@ -139,6 +139,7 @@ async function realPathFakes(page: Page) {
     // No Progress debt owed (the in-page harness answers the same).
     await page.route(/\/rest\/v1\/rpc\/get_progress_obligations$/, (route) => route.fulfill(json([])));
     await page.route(/\/rest\/v1\/session_progress_evaluations(\?.*)?$/, (route) => route.fulfill(json([])));
+    await page.route(/\/rest\/v1\/rpc\/(open|renew|close)_app_instance$/, (route) => route.fulfill(json(true)));
     await page.route(/\/rest\/v1\/rpc\/acquire_recording_lease$/, (route) => route.fulfill(json({ acquired: true, took_over: false })));
     await page.route(/\/rest\/v1\/rpc\/heartbeat_recording_lease$/, (route) => route.fulfill(json({ valid: true })));
     await page.route(/\/rest\/v1\/rpc\/release_recording_lease$/, (route) => route.fulfill(json({ released: true })));
@@ -200,13 +201,17 @@ isolatedTest.describe('J7.c isolated: the network drops between model files', ()
         // and page routes come before context routes) and before the guard. Page routes see a dedicated worker's fetches.
         const transfer = new ModelTransferTracker<object>();
         const hold = new BetweenFilesHold<object>();
-        await page.route(MODEL_ASSETS, (route) => hold.onRoute(route.request(), route.request().url(), transfer.snapshot().finished, () => route.continue()));
+        // A finish reported after the next request's route still counts when that file had already answered (CI run 47445905649).
+        await page.route(MODEL_ASSETS, (route) => hold.onRoute(route.request(), route.request().url(),
+            () => transfer.finishedForNext(route.request(), { boundMs: FINISH_REPORT_BOUND_MS, pollMs: 20, sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)), now: () => Date.now() }),
+            () => route.continue()));
         await isolate(page, blocked);
         await signIn(page);
         const workers: string[] = [];
         page.on('worker', (w) => workers.push(new URL(w.url()).pathname));
         const context = page.context();
         context.on('request', (r) => transfer.onRequest(r, r.url()));
+        context.on('response', (r) => transfer.onResponse(r.request()));
         context.on('requestfinished', (r) => transfer.onFinished(r));
         context.on('requestfailed', (r) => transfer.onFailed(r));
 
@@ -236,6 +241,13 @@ isolatedTest.describe('J7.c isolated: the network drops between model files', ()
         const run = await runBetweenFilesFault({
             setOffline: (offline) => context.setOffline(offline).then(() => true, () => false),
             phase: () => phaseOf(pressIndex),
+            // J7.c :194 (CI run 47516793819): one snapshot of the log and the mic control, so the same pending Start's transient IDLE is not an exit.
+            phaseAcrossPendingStart: async () => {
+                // ONE snapshot: the log and the control from the same browser task, never an old IDLE paired with a newer control.
+                const snap = await page.evaluate(readPendingStartSnapshot).catch(() => null);
+                if (!snap) return phaseAcrossPendingStart(null, pressIndex, null);
+                return phaseAcrossPendingStart({ observed: snap.token === token, states: snap.states }, pressIndex, snap.control);
+            },
             files,
             read: readBytes,
             release: () => hold.release(),

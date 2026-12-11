@@ -10,8 +10,8 @@ import {runInNewContext} from 'node:vm';
 import {NATIVE_REPORTER,NATIVE_HELPERS,SQL_INPUTS,SQL_CONSUMER,SQL_CONTRACTS,nativeTestRoute,selectNativeContracts,executionBatchIdentity,reconcileExecutionBatches,
   nativeCommand,nativeWarmupCommand,nativeRuntime,validateWarmup,nativeChildTracker,produceNativePhase,validateNativePhase,validateNativeReceipt,
   parseDenoJunit,validateNativeCallables,nativeDenoPolicy,nativeEnvironment,validateSyntheticSource,sqlSourceBinding,validateSqlWitness,
-  PROOF_CASES_TEST,REAL_BROWSER_TEST,MODEL_PRIVACY_BROWSER_TEST,nativeBrowserBinding,proofCasesBinding,phaseProofCasesBinding,validatePhaseProofCases,generatedProofCases,
-  BILLING_DENO_PROFILE,nativeDependencyPin} from '../../scripts/lib/nativeTestExecutionEvidence.mjs';
+  PROOF_CASES_TEST,REAL_BROWSER_TEST,MODEL_PRIVACY_BROWSER_TEST,NIGHTLY_BROWSER_TIMEOUT_TEST,nativeBrowserBinding,proofCasesBinding,phaseProofCasesBinding,validatePhaseProofCases,generatedProofCases,
+  BILLING_DENO_PROFILE,nativeDependencyPin,COACHING_SELECTION_FILE,matchApprovedSelection} from '../../scripts/lib/nativeTestExecutionEvidence.mjs';
 import {drainOwnedPhase,dependencyPaths,initializeCopyRepository,cleanupOwnedCopy,selectExecutionContracts} from '../../scripts/run-test-efficacy.mjs';
 import {testEnvironment,executionContext,sourceIdentity,executionRoute,changedEvidencePaths} from '../../scripts/lib/testExecutionEvidence.mjs';
 import {execFileSync} from 'node:child_process';
@@ -21,6 +21,23 @@ const hash=value=>createHash('sha256').update(value).digest('hex');
 const provenance={schemaVersion:1,invocation:randomUUID(),source:'github-actions',runId:'901',runAttempt:'2',
   commit:'a'.repeat(40),tree:'b'.repeat(40),snapshotSha256:'c'.repeat(64)};
 const inputSha256='d'.repeat(64),runId=randomUUID();
+
+// The trusted full-evidence job runs this native suite with its pinned installed Chrome.
+// Require the same real-browser cleanup witness there without changing the workflow that qualifies the PR.
+if(process.env.TEST_EFFICACY_DENO_REAL_RUNTIME==='1')test('hosted native evidence proves nightly timeout cleanup in the pinned browser', {
+  timeout:35_000,
+},()=>{
+  const binding=nativeBrowserBinding({testFile:NIGHTLY_BROWSER_TIMEOUT_TEST},process.env);
+  assert.ok(binding,'A pinned installed browser is required in hosted native evidence');
+  // Do not inherit Node's parent test context (it silently skips nested runs) or CI credentials.
+  const env=Object.fromEntries(['PATH','HOME','TMPDIR','LANG','LC_ALL'].filter(key=>typeof process.env[key]==='string')
+    .map(key=>[key,process.env[key]]));
+  const output=execFileSync(process.execPath,['--test','--test-reporter=tap',NIGHTLY_BROWSER_TIMEOUT_TEST],{
+    cwd:root,timeout:30_000,encoding:'utf8',env:{...env,CT_CHROME:binding.path,CT_REQUIRE_BROWSER_TIMEOUT_PROOF:'1'},
+  });
+  assert.match(output,/^# pass 1$/m);
+  assert.match(output,/^# skipped 0$/m);
+});
 
 test('local coaching PostgreSQL resolver supports the Ubuntu26 installed toolchain without widening PATH',()=>{
   const source=fs.readFileSync(path.join(root,'tests/db/account-coaching-local-fence.realpg.mjs'),'utf8');
@@ -258,16 +275,18 @@ test('INSTALLED Node reporter observes actual collection/assertion/drain and rej
   }finally{f.clean();}
 });
 
-for(const testFile of [REAL_BROWSER_TEST,MODEL_PRIVACY_BROWSER_TEST]) test(`${testFile}: native phase binds and forwards only the exact executable identity`,()=>{
+for(const testFile of [REAL_BROWSER_TEST,MODEL_PRIVACY_BROWSER_TEST,NIGHTLY_BROWSER_TIMEOUT_TEST]) test(`${testFile}: native phase binds and forwards only the exact executable identity`,()=>{
   const f=fixture(),chrome=path.join(f.dir,'installed-chrome');
   fs.writeFileSync(chrome,'synthetic reviewed browser bytes');fs.chmodSync(chrome,0o700);
-  const environment={...testEnvironment(f.dir,null,''),CT_CHROME:chrome};
+  const environment={...testEnvironment(f.dir,null,''),CT_CHROME:chrome,CT_REQUIRE_BROWSER_TIMEOUT_PROOF:'untrusted'};
+  const childAssertions=`assert.equal(process.env.CT_CHROME,${JSON.stringify(chrome)});`
+    +`assert.equal(process.env.CT_REQUIRE_BROWSER_TIMEOUT_PROOF,${testFile===NIGHTLY_BROWSER_TIMEOUT_TEST?"'1'":'undefined'});`;
   f.contract.testFile=testFile;
   f.write(testFile,testFile.endsWith('.cjs')
     ? "const test=require('node:test'),assert=require('node:assert/strict');"
-      +`test('bound browser reaches the exact consumer',()=>assert.equal(process.env.CT_CHROME,${JSON.stringify(chrome)}));`
+      +`test('bound browser reaches the exact consumer',()=>{${childAssertions}});`
     : "import test from 'node:test'; import assert from 'node:assert/strict';"
-      +`test('bound browser reaches the exact consumer',()=>assert.equal(process.env.CT_CHROME,${JSON.stringify(chrome)}));`);
+      +`test('bound browser reaches the exact consumer',()=>{${childAssertions}});`);
   try {
     const expected={path:chrome,sha256:hash(fs.readFileSync(chrome))};
     assert.deepEqual(nativeBrowserBinding(f.contract,environment),expected);
@@ -405,6 +424,12 @@ test('frozen source refuses global, aliased and imported setters even while all 
   try {
     const admitted=validateSyntheticSource(f.dir,entry);
     assert.equal(admitted.files[entry],hash(fs.readFileSync(path.join(root,entry))));
+    const manifest=fs.readFileSync(path.join(f.dir,'package.json'));
+    assert.equal(admitted.files['package.json'],hash(manifest));
+    f.write('package.json',Buffer.concat([manifest,Buffer.from(' ')]));
+    assert.throws(()=>validateSyntheticSource(f.dir,entry),/Synthetic-key test\/import profile is not admitted/);
+    f.write('package.json',manifest);
+
     for(const [file,suffix] of [
       [entry,"\nglobalThis.Deno.env.set('GEMINI_API_KEY','unapproved-value');\n"],
       [entry,"\nconst setter=Deno.env.set;setter('GEMINI_API_KEY','unapproved-value');\n"],
@@ -444,9 +469,17 @@ test('reviewed coaching source admits exactly its pinned inputs (handler, provid
   try {
     const admitted=validateSyntheticSource(f.dir,entry);
 
-    assert.equal(admitted.id,'coaching-consent-efficacy-1905');
-    assert.equal(Object.keys(admitted.files).length,17);
-    for(const added of ['evaluation/prompt.ts','evaluation/transcripts.json','practicePrivacy.ts'])
+    assert.equal(admitted.id,'coaching-focus-omission-guard');
+    // Claude adapter (PO 2026-11-29): + providers/claude.ts, claudeDecode.ts, claudeModels.ts and providerSpend.ts.
+    // Turn-key selection (PO 2026-12-01): + coaching-selection.json and providers/approvedSelections.ts.
+    assert.equal(Object.keys(admitted.files).length,33);
+    assert.deepEqual(nativeDenoPolicy(entry).environment.names,['GEMINI_API_KEY']);
+    assert.equal(nativeDenoPolicy(entry).network,'denied');
+    for(const added of ['evaluation/prompt.ts','evaluation/transcripts.json','evaluation/evaluator.ts','practicePrivacy.ts',
+      'modelReadback.ts','modelReadiness.ts','modelReadinessStore.ts','providers/geminiQuota.ts','providers/geminiDecode.ts',
+      'providers/geminiModels.ts','__golden__/coaching-wire.json','reviewEvidence.ts','focusOmissionGuard.ts',
+      'providers/claude.ts','providers/claudeDecode.ts','providers/claudeModels.ts','providerSpend.ts',
+      'coaching-selection.json','providers/approvedSelections.ts'])
       assert.ok(files.includes(`backend/supabase/functions/get-ai-suggestions/${added}`),added);
     assert.deepEqual(Object.keys(admitted.files).sort(),files.sort());
     for(const file of files) {
@@ -457,8 +490,65 @@ test('reviewed coaching source admits exactly its pinned inputs (handler, provid
       f.write(file,original);
     }
 
-    assert.equal(validateSyntheticSource(f.dir,entry).id,'coaching-consent-efficacy-1905');
+    assert.equal(validateSyntheticSource(f.dir,entry).id,'coaching-focus-omission-guard');
   }finally{f.clean();}
+});
+test('turn-key coaching selection: the one-line file must match a digest approved at qualification for its exact pair',()=>{
+  const f=fixture(),entry='backend/supabase/functions/get-ai-suggestions/index.test.ts';
+  const files=[...new Set([...dependencyPaths(root,entry),'package.json','pnpm-lock.yaml',
+    'backend/supabase/functions/deno.json','backend/supabase/functions/deno.lock'])];
+  for(const file of files)f.write(file,fs.readFileSync(path.join(root,file)));
+  fs.symlinkSync(path.join(root,'node_modules'),path.join(f.dir,'node_modules'),'dir');
+  const original=fs.readFileSync(path.join(root,COACHING_SELECTION_FILE));
+  const line=pair=>Buffer.from(original.toString('utf8').replace(/"selection": "[^"]+"/,`"selection": "${pair}"`));
+  const refuse=(bytes,label)=>{
+    f.write(COACHING_SELECTION_FILE,bytes);
+    assert.throws(()=>validateSyntheticSource(f.dir,entry),/Synthetic-key test\/import profile/,label);
+    f.write(COACHING_SELECTION_FILE,original);
+  };
+  try {
+    // The receipt records the selected pair and the approved digest it matched. Coaching fallback (PO 2026-12-04): the line is
+    // Auto, so the pair is the Gemini Auto serves by default (the incumbent), with the mode and the approved Claude hop.
+    const admitted=validateSyntheticSource(f.dir,entry);
+    assert.equal(JSON.parse(original.toString('utf8')).selection,'auto');
+    assert.deepEqual(admitted.selection,{id:'google_gemini:gemini-3.6-flash',sha256:hash(original),mode:'auto',
+      fallback:'anthropic_claude:claude-sonnet-5-5'});
+    assert.equal(admitted.files[COACHING_SELECTION_FILE],hash(original));
+    refuse(Buffer.from(JSON.stringify(JSON.parse(original.toString('utf8')))),'approved pair, unapproved bytes');
+    refuse(Buffer.from('{"selection": '),'malformed selection file');
+    refuse(line('google_gemini:gemini-0-never-qualified'),'one-line edit to a pair with no approved digest');
+    refuse(line('anthropic_claude:claude-sonnet-5-5'),'Claude stays synthetic-pin only');
+    // An Auto line with another Claude hop or cap is a new reviewed digest, never admitted by these bytes' approval.
+    refuse(Buffer.from(original.toString('utf8').replace('"claude": "anthropic_claude:claude-sonnet-5-5"','"claude": "anthropic_claude:claude-haiku-5-5"')),'other Claude hop');
+    refuse(Buffer.from(original.toString('utf8').replace('"claudeMonthlyCapUsd": 5','"claudeMonthlyCapUsd": 50')),'other monthly cap');
+    // The one-line revert to Fixed on the incumbent is approved: the same pair, no mode.
+    const fixed=line('google_gemini:gemini-3.6-flash');
+    f.write(COACHING_SELECTION_FILE,fixed);
+    assert.deepEqual(validateSyntheticSource(f.dir,entry).selection,{id:'google_gemini:gemini-3.6-flash',sha256:hash(fixed)});
+    f.write(COACHING_SELECTION_FILE,original);
+    assert.equal(validateSyntheticSource(f.dir,entry).id,'coaching-focus-omission-guard');
+  }finally{f.clean();}
+});
+test('an approved selection digest admits exactly its own pair: no reuse for another pair, no inherited or malformed entry',()=>{
+  const bytes=Buffer.from('{"selection": "google_gemini:a"}\n'),digest=hash(bytes);
+  assert.deepEqual(matchApprovedSelection(bytes,{[digest]:'google_gemini:a'}),{id:'google_gemini:a',sha256:digest});
+  assert.equal(matchApprovedSelection(bytes,{[digest]:'google_gemini:b'}),null);
+  assert.equal(matchApprovedSelection(bytes,{}),null);
+  assert.equal(matchApprovedSelection(bytes,Object.create({[digest]:'google_gemini:a'})),null);
+  const malformed=Buffer.from('{"selection": ');
+  assert.equal(matchApprovedSelection(malformed,{[hash(malformed)]:'google_gemini:a'}),null);
+});
+test('an approved Auto digest admits only an Auto line naming its exact Claude hop, and returns the Gemini it serves',()=>{
+  const auto=Buffer.from('{"selection": "auto", "auto": {"claude": "anthropic_claude:c"}}\n'),digest=hash(auto);
+  const entry={selection:'auto',serving:'google_gemini:a',claude:'anthropic_claude:c'};
+  assert.deepEqual(matchApprovedSelection(auto,{[digest]:entry}),{id:'google_gemini:a',sha256:digest,mode:'auto',fallback:'anthropic_claude:c'});
+  assert.equal(matchApprovedSelection(auto,{[digest]:{...entry,claude:'anthropic_claude:d'}}),null);
+  assert.equal(matchApprovedSelection(auto,{[digest]:{...entry,selection:'google_gemini:a'}}),null);
+  assert.equal(matchApprovedSelection(auto,{[digest]:{selection:'auto',claude:'anthropic_claude:c'}}),null);
+  assert.equal(matchApprovedSelection(auto,{[digest]:'google_gemini:a'}),null);
+  assert.equal(matchApprovedSelection(auto,Object.create({[digest]:entry})),null);
+  const fixed=Buffer.from('{"selection": "google_gemini:a", "auto": {"claude": "anthropic_claude:c"}}\n');
+  assert.equal(matchApprovedSelection(fixed,{[hash(fixed)]:entry}),null);
 });
 test('owned frozen import warmup is separate and cannot disappear, fail, drift or grant test permissions',()=>{
   const binding={cwd:'/owned/copy',cacheDirectory:'/owned/copy/.native-deno-cache',testFile:'actual.test.ts',
@@ -574,7 +664,7 @@ test('ordinary full CI runs both Node evidence suites before writing the quality
 
 test('service caller provisions Deno before any live setup and the paired quality writer',()=>{
   const require=createRequire(path.join(root,'package.json')),yaml=require('yaml');
-  const workflow=yaml.parse(fs.readFileSync(path.join(root,'.github/workflows/service-level-evidence.yml'),'utf8'));
+  const workflow=yaml.parse(fs.readFileSync(path.join(root,'.github/workflows/specialized-release-proofs.yml'),'utf8'));
   const steps=workflow.jobs['service-level-evidence'].steps;
   const deno=steps.findIndex(step=>step.uses==='denoland/setup-deno@v2');
   assert.equal(steps.filter(step=>step.uses==='denoland/setup-deno@v2').length,1);

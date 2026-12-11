@@ -288,7 +288,9 @@ async function j8ReadbackVerdicts(receipt, { qualify, coaching }, { binding, dea
     if (!chain) return out;
     const e = chain.evidence;
     const expectation = { requestSha256: e.expectedRequestSha256, attemptSha256: e.expectedAttemptSha256, product: e.expectedProduct,
-        configuredModel: e.expectedConfiguredModel, outcome: e.expectedOutcome };
+        configuredModel: e.expectedConfiguredModel, outcome: e.expectedOutcome,
+        // J8 exact receipt join: the stored report's hashed trace travels with the binding, so the readback judges THAT report.
+        ...(e.expectedFeedbackTraceSha256 !== undefined ? { feedbackTraceSha256: e.expectedFeedbackTraceSha256 } : {}) };
     const anchor = bIds.length === 1 && journeys.filter((j) => j.journeyId === bIds[0]).length === 1 ? bIds[0] : null;
     let result = null;
     if (anchor && typeof coaching === 'function' && !cutOff) {
@@ -606,5 +608,5 @@ function j8RunSummary(r) {
 
 module.exports = {
     DEADLINES, EVALUATION_ENV, J8_STEP_MS, STEP_MARGIN_MS, STEP_CUT_OFF, ParentOperationRefused, parentOperations, LOCAL_PREFIX, TIMED_OUT, withinSettled, RECOVERY_DEPS, READBACK_STAGES, RECEIPT_FILE, SIGNUP_DEADLINE_MS, SIGNUP_LEG, admitJ8, finalizerEvaluate, holdAll, j8CaseResult, j8ReadbackVerdicts, j8Reservation,
-    J8_LOOKUP_PAGES, J8_PARENT_OP_REQUESTS, cliArgs, j8AdminTransport, j8OpsTransport, j8RunSummary, main, ownBlocks, readBoundReceipt, recordRunIdFor, runJ8Nightly, sameDirectory, specOutcomeFault, teardownJ8,
+    J8_LOOKUP_PAGES, J8_PARENT_OP_REQUESTS, boundReadback, cliArgs, j8AdminTransport, j8OpsTransport, j8RunSummary, main, ownBlocks, readBoundReceipt, recordRunIdFor, runJ8Nightly, sameDirectory, specOutcomeFault, teardownJ8,
 };

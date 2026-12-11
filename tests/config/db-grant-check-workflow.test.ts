@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
-const workflow = readFileSync(resolve(process.cwd(), '.github/workflows/db-grant-check.yml'), 'utf8');
+const workflow = readFileSync(resolve(process.cwd(), 'product_release/archive/workflows/db-grant-check.yml'), 'utf8');
 
 describe('#1261 read-only DB grant workflow', () => {
   it('accepts only closed audit modes and never interpolates a free-form function signature', () => {

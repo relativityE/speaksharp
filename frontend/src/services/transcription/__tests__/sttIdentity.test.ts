@@ -29,7 +29,7 @@ describe('buildSttIdentity', () => {
         expect(id.userHidden).toBe(true);
     });
 
-    it('private + tiny.en -> fallback status, local', () => {
+    it('private + the safety-kill floor model -> default when configured, else fallback; local', () => {
         const id = buildSttIdentity({
             mode: 'private',
             privateModelKey: PRIVATE_FALLBACK_MODEL,
@@ -39,7 +39,13 @@ describe('buildSttIdentity', () => {
         });
         expect(id.modelId).toBe(PRIVATE_FALLBACK_MODEL);
         expect(id.modelSource).toBe('local');
-        expect(id.releaseStatus).toBe('fallback');
+        expect(id.releaseStatus).toBe(PRIVATE_FALLBACK_MODEL === PRIV_STT_MODELS.DEFAULT ? 'default' : 'fallback');
+    });
+
+    it('an unknown model key is never labelled self-hosted or the default', () => {
+        const id = buildSttIdentity({ mode: 'private', privateModelKey: 'test-whisper' });
+        expect(id.modelSource).not.toBe('local');
+        expect(id.releaseStatus).toBe('override');
     });
 
     it('private + explicit override -> override status, remote-only candidate', () => {

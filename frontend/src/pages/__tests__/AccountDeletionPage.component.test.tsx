@@ -739,6 +739,23 @@ describe('J1.f/J7.d step 6: the server readiness decision (no injected readiness
     await waitFor(() => expect(button()).not.toBeInTheDocument(), { timeout: 4_000 });
     expect(calls('completion_readiness').length).toBeGreaterThanOrEqual(2);
   });
+  it('the deadline render and its effect straddling the deadline still withdraw the effect (no stranded expired offer)', async () => {
+    // The expiry timer can wake a hair early relative to Date.now() (or its effect can run after the render crossed
+    // the deadline). Model that: the first two clock reads after the expiry wake (the render) still see
+    // just-before-deadline time, and the effect that follows sees the deadline passed.
+    const realNow = Date.now.bind(Date);
+    const realSetTimeout = globalThis.setTimeout;
+    let skew = 0;
+    vi.spyOn(Date, 'now').mockImplementation(() => (skew > 0 ? (skew--, realNow() - 50) : realNow()));
+    vi.stubGlobal('setTimeout', ((fn: (...a: unknown[]) => void, ms?: number, ...a: unknown[]) =>
+      realSetTimeout((...args: unknown[]) => { if ((ms ?? 0) >= 1_000) skew = 2; fn(...args); }, ms, ...a)) as typeof setTimeout);
+    decision = { outcome: 'execution_ready', requestId, expiresAt: realNow() + 1_500 };
+    page();
+    await screen.findByRole('button', { name: 'Complete permanent account deletion' });
+    decision = { outcome: 'unavailable', canRetry: false };
+    await waitFor(() => expect(calls('completion_readiness').length).toBeGreaterThanOrEqual(2), { timeout: 4_000 });
+    await waitFor(() => expect(button()).not.toBeInTheDocument(), { timeout: 1_000 });
+  });
   it('another owner signing in drops the previous owner\'s decision', async () => {
     const view = page();
     await screen.findByRole('button', { name: 'Complete permanent account deletion' });

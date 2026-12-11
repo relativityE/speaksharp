@@ -49,8 +49,6 @@ on:
           - none
           - 'v2:base.en/open_mic'
           - 'v2:base.en/focus_points'
-          - 'v4:distil:q4/open_mic'
-          - 'v4:distil:q4/focus_points'
       rwt_writes_ack:
         description: "RWT ONLY (tests/live/rwt-*.live.spec.ts) — the exact acknowledgement RWT-DISPOSABLE-ACCOUNT-WRITES. The first-visit suites create, use and delete one disposable Production account per test; the full journeys file one marked feedback report that product policy RETAINS after account deletion. Empty = the suites HOLD before any write. The SAME input also carries the distinct value RWT-INTERRUPTED-RUN-RECOVERY-DELETE@<the exact 40-hex commit this run executes>, accepted ONLY by tests/live/interrupted-run-recovery.live.spec.ts dispatched from the protected default branch (main): a SEPARATE Production-delete authorization that deletes run-owned accounts older than the gate-3 timeout + margin through the fail-closed cleanup (residue 0); a recovery value bound to any other commit fails before credentials; any other value = detect and HOLD only. The journeys refuse that value, so one dispatch never authorizes both."
         required: false
@@ -97,6 +95,11 @@ on:
           - save_on
           - save_on_coaching_on
           - save_off
+      rwt_claude_grant:
+        description: "RWT ONLY — the id of a PO-approved one-time Claude spend grant this run may draw from (J3.b / J1.b on Claude). Written into the run-owned synthetic account's server-issued claim; empty = no Claude (Gemini as usual). The grant itself binds the run, owner, model and amount."
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: read
@@ -414,6 +417,7 @@ jobs:
           RWT_HUMAN_REFLEX_MS: ${{ github.event.inputs.rwt_human_reflex_ms }}
           # #1897 Codex P2: the run's Practice consent mode, read only through consentModeFrom (exact keys; anything else = unset).
           RWT_PRACTICE_CONSENT: ${{ github.event.inputs.rwt_practice_consent }}
+          RWT_CLAUDE_GRANT: ${{ github.event.inputs.rwt_claude_grant }}
           LIVE_TEST_EMAIL_DOMAIN: ${{ vars.LIVE_TEST_EMAIL_DOMAIN }}
           RWT_J1D_LEG: ${{ github.event.inputs.rwt_j1d_leg }}
         run: |
@@ -459,6 +463,11 @@ jobs:
             RWT_PRIVATE_EVIDENCE_DIR="$(mktemp -d "$RUNNER_TEMP/rwt-private.XXXXXX")"
             chmod 700 "$RWT_PRIVATE_EVIDENCE_DIR"
             export RWT_PRIVATE_EVIDENCE_DIR
+            # PO 2026-11-29: the coaching judge's exact input, output and judgement for a SYNTHETIC fixture, uploaded as a
+            # separate artifact kept 1 day (artifact access follows repository access). The receipt stays content-free.
+            RWT_COACHING_REVIEW_DIR="$RUNNER_TEMP/rwt-coaching-review"
+            mkdir -p "$RWT_COACHING_REVIEW_DIR" && chmod 700 "$RWT_COACHING_REVIEW_DIR"
+            export RWT_COACHING_REVIEW_DIR
             # Same frozen run/attempt/spec/source; deployment drift is HOLD, never a rebind.
             node tools/cloud-test/scripts/resolve_rwt_served_release.mjs verify
           fi
@@ -577,9 +586,21 @@ jobs:
             test-results/rwt/*.readback-verdicts.json
           retention-days: 14
           if-no-files-found: error
+      # PO 2026-11-29: the coaching judge's input, output and judgement (synthetic fixture only), kept 1 day.
+      - name: Upload coaching review (synthetic fixture, 1 day)
+        timeout-minutes: 1
+        if: ${{ always() && startsWith(github.event.inputs.diagnostic_dast_spec, 'tests/live/rwt-') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: rwt-coaching-review-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/rwt-coaching-review/*.coaching-review.json
+          retention-days: 1
+          # A missing packet is a visible warning (Sam on 343a8696), never a gate result.
+          if-no-files-found: warn
       # Content-free: repository, run, actor, release, origin, cell, document and nonce. Never a credential or content.
       - name: Upload model-comparison authorization (content-free)
-        timeout-minutes: 3
+        # One small JSON file; 2 minutes keeps the Gate 3 step envelope inside the 105-minute job with the 1-day coaching review upload.
+        timeout-minutes: 2
         if: ${{ always() && github.event.inputs.diagnostic_dast_spec != '' && github.event.inputs.comparison_cell != 'none' }}
         uses: actions/upload-artifact@v4
         with:
@@ -740,6 +761,7 @@ jobs:
           RWT_CANARY_CLAIM_ACK: ${{ github.event.inputs.rwt_canary_claim_ack }}
           RWT_HUMAN_REFLEX_MS: ${{ github.event.inputs.rwt_human_reflex_ms }}
           RWT_PRACTICE_CONSENT: ${{ github.event.inputs.rwt_practice_consent }}
+          RWT_CLAUDE_GRANT: ${{ github.event.inputs.rwt_claude_grant }}
           LIVE_TEST_EMAIL_DOMAIN: ${{ vars.LIVE_TEST_EMAIL_DOMAIN }}
           # The parent's own PostHog readback (j8-live-adapters qualify and coaching), as the Gate 3 readback step reads it.
           POSTHOG_API_HOST: ${{ vars.POSTHOG_API_HOST }}

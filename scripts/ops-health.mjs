@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { evaluateCanaryActivity } from './lib/github-canary-activity.mjs';
+import { readDeployedCoachingModel } from './lib/coaching-model-readback.mjs';
 import { evaluateGithubRow } from './lib/github-ops-row.mjs';
 import { summarize, renderMarkdown, renderPublicSummary, exitCodeForRows } from './lib/ops-health-report.mjs';
 import { evaluateVercelRow } from './lib/vercel-ops-row.mjs';
@@ -16,6 +17,9 @@ const generatedAt = new Date().toISOString();
 const runContext = process.env.GITHUB_ACTIONS === 'true' ? 'GitHub Actions' : 'local shell';
 
 const rows = [];
+// PR 2 (PO 2026-11-29): Ops Health makes ZERO AI-provider calls. Optional live probes need a durable spend reservation first
+// (later step); until then they are disabled, never sent from here, and never sent to a provider directly.
+const LIVE_PROBE_DISABLED = 'live_probe_disabled_pending_budget_reservation';
 
 await row('App', 'Can users reach SpeakSharp?', async () => {
   const app = await http(baseUrl);
@@ -42,11 +46,30 @@ await row('Supabase API', 'Can clients reach Auth and SpeakSharp Edge Functions?
   ], 'https://supabase.com/dashboard');
 });
 
-await row('Gemini API', 'Can AI suggestions provider credentials reach Gemini?', async () => {
-  const key = env('GEMINI_API_KEY', ['GOOGLE_API_KEY']);
-  const response = await http(`https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(key)}`);
-  return simple(response.ok, `models=${response.status}`, 'https://aistudio.google.com/', response.ms);
+const deployedCoaching = await readDeployedCoachingModel({
+  url: optionalEnv('SUPABASE_URL'), projectRef: optionalEnv('SUPABASE_PROJECT_ID'),
+  serviceKey: optionalEnv('SUPABASE_SERVICE_ROLE_KEY'),
 });
+// Which provider and model serve the next AI Suggestions request (the same live selection the handler uses), and the last
+// response bound to that selection. No provider call.
+await row('AI Suggestions provider', 'Which AI provider and model serve AI Suggestions now?', async () => {
+  if (!deployedCoaching) return { status: 'skip', detail: 'active_model_readback_unavailable' };
+  const observed = deployedCoaching.observed;
+  return {
+    status: deployedCoaching.provider ? 'pass' : 'warn',
+    detail: `serving=${deployedCoaching.provider ?? 'unknown'}/${deployedCoaching.model}; `
+      + `observed=${observed ? observed.provider + '/' + observed.model : 'unknown'}; readiness=${deployedCoaching.readiness}`,
+    servingProvider: deployedCoaching.provider ?? undefined,
+    configuredModelVersion: deployedCoaching.model, coachingReadiness: deployedCoaching.readiness,
+    ...(observed ? { observedProvider: observed.provider, providerModelVersion: observed.model } : {}),
+  };
+});
+await row('AI Suggestions generation', 'Can the serving model generate a response to a synthetic prompt?', async () =>
+  ({ status: 'skip', detail: LIVE_PROBE_DISABLED,
+    ...(deployedCoaching ? { servingProvider: deployedCoaching.provider ?? undefined, configuredModelVersion: deployedCoaching.model,
+      coachingReadiness: deployedCoaching.readiness } : {}) }));
+await row('AI Suggestions candidates', 'Which approved candidate models pass a synthetic generation probe?', async () =>
+  ({ status: 'skip', detail: LIVE_PROBE_DISABLED }));
 
 await row('Stripe API', 'Can billing credentials reach Stripe and read product prices?', async () => {
   const secret = env('STRIPE_SECRET_KEY');
@@ -123,6 +146,12 @@ async function row(name, question, fn) {
       latencyMs: result.latencyMs ?? Math.round(performance.now() - started),
       drilldownUrl: result.drilldownUrl ?? null,
       checkedAt: new Date().toISOString(),
+      ...(result.github ? { github: result.github } : {}),
+      ...(result.servingProvider ? { servingProvider: result.servingProvider } : {}),
+      ...(result.observedProvider ? { observedProvider: result.observedProvider } : {}),
+      ...(result.providerModelVersion ? { providerModelVersion: result.providerModelVersion } : {}),
+      ...(result.configuredModelVersion ? { configuredModelVersion: result.configuredModelVersion } : {}),
+      ...(result.coachingReadiness ? { coachingReadiness: result.coachingReadiness } : {}),
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

@@ -6,6 +6,7 @@ import { runInNewContext } from 'node:vm';
 import { performance } from 'node:perf_hooks';
 import { summarize, renderMarkdown, renderPublicSummary, exitCodeForRows } from '../../scripts/lib/ops-health-report.mjs';
 
+
 // Participate in the regular Vitest lane and allow dependency-free offline reproduction.
 const { test } = process.env.NODE_TEST_CONTEXT ? await import('node:test') : await import('vitest');
 const source = readFileSync(new URL('../../scripts/ops-health.mjs', import.meta.url), 'utf8');
@@ -14,7 +15,7 @@ const supabaseUrl = 'https://supabase.example.invalid';
 const authUrl = `${supabaseUrl}/auth/v1/settings`;
 const usageUrl = `${supabaseUrl}/functions/v1/check-usage-limit`;
 
-async function runMonitor({ statuses = {}, rejects = [], environment = {} } = {}) {
+async function runMonitor({ statuses = {}, rejects = [], environment = {}, activeModel = null } = {}) {
   const requests = [];
   const writes = new Map();
   const unexpected = [];
@@ -39,6 +40,10 @@ async function runMonitor({ statuses = {}, rejects = [], environment = {} } = {}
     path, performance, AbortController, setTimeout, clearTimeout,
     console: { log: () => {} },
     summarize, renderMarkdown, renderPublicSummary, exitCodeForRows,
+    readDeployedCoachingModel: async ({ serviceKey }) => {
+      assert.equal(serviceKey, null);
+      return activeModel;
+    },
     evaluateGithubRow: async () => { throw new Error('Unexpected GitHub evaluation'); },
     evaluateCanaryActivity: async (_repo, token, generatedAt) => {
       assert.equal(token, '');
@@ -76,7 +81,13 @@ test('healthy active checks make only App, Auth and usage preflight requests, wi
   assert.equal(supabaseRow(result).status, 'pass');
   assert.equal(supabaseRow(result).detail, 'auth=200; check-usage-limit=200');
   assert.equal(result.exitCode, 0);
-  assert.deepEqual(result.payload.summary, { pass: 2, warn: 0, fail: 0, skip: 6 });
+  assert.deepEqual(result.payload.checks.filter(({ name }) => name.startsWith('AI Suggestions')).map(({ name, status }) => ({ name, status })), [
+    { name: 'AI Suggestions provider', status: 'skip' },
+    { name: 'AI Suggestions generation', status: 'skip' },
+    { name: 'AI Suggestions candidates', status: 'skip' },
+  ]);
+  assert.equal(result.payload.checks.some(({ name }) => name.startsWith('Gemini')), false, 'no row is named after one provider');
+  assert.deepEqual(result.payload.summary, { pass: 2, warn: 0, fail: 0, skip: 8 });
 });
 
 for (const [label, url] of [['Auth', authUrl], ['usage preflight', usageUrl]]) {
@@ -93,7 +104,7 @@ for (const [label, url] of [['Auth', authUrl], ['usage preflight', usageUrl]]) {
     assert.equal(supabaseRow(result).status, 'fail');
     assert.match(supabaseRow(result).detail, /offline transport failure/);
     assert.equal(result.exitCode, 1);
-    assert.equal(result.payload.checks.length, 8);
+    assert.equal(result.payload.checks.length, 10);
     assert.equal(result.payload.checks.at(-1).name, 'GitHub API');
   });
 }
@@ -111,4 +122,32 @@ test('an unrelated active App failure still makes the monitor exit nonzero', asy
   assert.equal(supabaseRow(result).status, 'pass');
   assert.equal(result.payload.checks.find(row => row.name === 'App').status, 'fail');
   assert.equal(result.exitCode, 1);
+});
+
+
+test('PR 2: zero provider calls on any trigger, even with a key and the old diagnostic flag; the serving provider and model are reported', async () => {
+  for (const event of ['schedule', 'workflow_dispatch']) {
+    const result = await runMonitor({ environment: { GITHUB_ACTIONS:'true', GITHUB_EVENT_NAME:event,
+      OPS_HEALTH_GEMINI_DIAGNOSTICS:'true', GEMINI_API_KEY:'synthetic', ANTHROPIC_API_KEY:'synthetic' },
+      activeModel:{ provider:'google_gemini', model:'gemini-4-hydrogen', readiness:'verified', observed:{ provider:'google_gemini', model:'gemini-4-hydrogen' } } });
+    assert.deepEqual(result.unexpected, [], event);
+    assert.ok(!result.requests.some(({ url }) => /googleapis|anthropic|openai/.test(url)), event);
+    const serving = result.payload.checks.find(({ name }) => name === 'AI Suggestions provider');
+    assert.equal(serving.status, 'pass');
+    assert.equal(serving.servingProvider, 'google_gemini');
+    assert.equal(serving.configuredModelVersion, 'gemini-4-hydrogen');
+    assert.equal(serving.providerModelVersion, 'gemini-4-hydrogen');
+    const probe = result.payload.checks.find(({ name }) => name === 'AI Suggestions generation');
+    assert.equal(probe.detail, 'live_probe_disabled_pending_budget_reservation');
+  }
+});
+test('PR 2 swap: a second provider serving is named as itself; its observed model stays unknown until a response is bound to it', async () => {
+  const swapped = await runMonitor({ activeModel:{ provider:'claude_double', model:'second-model-1', readiness:'not_checked', observed:null } });
+  const serving = swapped.payload.checks.find(({ name }) => name === 'AI Suggestions provider');
+  assert.equal(serving.servingProvider, 'claude_double');
+  assert.equal(serving.configuredModelVersion, 'second-model-1');
+  assert.equal(serving.providerModelVersion, undefined);
+  assert.match(serving.detail, /^serving=claude_double\/second-model-1; observed=unknown;/);
+  const back = await runMonitor({ activeModel:{ provider:'google_gemini', model:'gemini-4-hydrogen', readiness:'verified', observed:{ provider:'google_gemini', model:'gemini-4-hydrogen' } } });
+  assert.equal(back.payload.checks.find(({ name }) => name === 'AI Suggestions provider').servingProvider, 'google_gemini');
 });

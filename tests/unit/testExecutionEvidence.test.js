@@ -19,6 +19,11 @@ import {executionBatchIdentity} from '../../scripts/lib/nativeTestExecutionEvide
 import {PYTHON_INPUT_CONTRACTS} from '../../scripts/lib/pythonTestExecutionEvidence.mjs';
 const framework=process.env.NODE_TEST_CONTEXT?await import('node:test'):await import('vitest');
 const {test:registerTest}=framework;
+// #2034: most tests here run child processes synchronously, and Vitest does not return to the event loop between
+// synchronous tests. Until a test awaits real I/O, the worker cannot read the replies to its onTaskUpdate RPCs, each
+// of which has a fixed 60 s timer; a long run of synchronous tests on a slow runner outlasts it. Hand the event loop
+// one full turn (poll included) after every test so those replies are read. No test, timeout or gate changes.
+framework.afterEach(()=>new Promise(resolve=>setImmediate(()=>setImmediate(resolve))));
 const fixtureConsumer=registeredFixture('tests/fixtures/efficacy/service-level-evidence.adfeab34.yml');
 // A dedicated fixture phase has one explicit consumer contract. Ordinary execution still
 // registers the complete file; this is not a skipped-test waiver or a reduced global gate.
@@ -578,7 +583,7 @@ function executionFixture(installed=false) {
   const dir=canonicalPath(fs.mkdtempSync(path.join(os.tmpdir(),'quality-vitest-execution-')));
   const write=(file,bytes)=>{fs.mkdirSync(path.dirname(path.join(dir,file)),{recursive:true});fs.writeFileSync(path.join(dir,file),bytes);};
   for(const file of ['scripts/write-software-quality-evidence.mjs','scripts/run-test-efficacy.mjs','scripts/lib/ciManualSquashComparison.mjs',
-    'scripts/efficacy-reporter.mjs','scripts/coverage-thresholds.mjs','scripts/lib/testExecutionEvidence.mjs','scripts/j1d-smoke/ciEvidence.mjs','scripts/j1d-smoke/smokeEvidence.mjs','scripts/lib/nativeTestExecutionEvidence.mjs','scripts/lib/pythonTestExecutionEvidence.mjs','scripts/lib/python-unittest-reporter.py','scripts/lib/playwrightExecutionEvidence.mjs','scripts/lib/helperExecutionEvidence.mjs','scripts/lib/sourceContractEvidence.mjs',
+    'scripts/efficacy-reporter.mjs','scripts/coverage-thresholds.mjs','scripts/lib/testExecutionEvidence.mjs','scripts/j1d-smoke/ciEvidence.mjs','scripts/j1d-smoke/smokeEvidence.mjs','scripts/lib/nativeTestExecutionEvidence.mjs','scripts/lib/pythonTestExecutionEvidence.mjs','scripts/lib/python-unittest-reporter.py','scripts/lib/playwrightExecutionEvidence.mjs','scripts/lib/helperExecutionEvidence.mjs','scripts/lib/sourceContractEvidence.mjs','scripts/lib/workflowConsolidationSourceEvidence.mjs',
     'scripts/lib/softwareQualityEvidenceQualification.mjs',...dependencyPaths(root,contract.testFile)]) {
     write(file,fs.readFileSync(path.join(root,file)));
   }
@@ -728,7 +733,7 @@ function serviceWorkflowFixture({childFailure=false}={}) {
   const {dir,write,git,commit}=fixture;
   const scratch=fs.mkdtempSync(path.join(os.tmpdir(),'ci-quality-download-'));
   const ci=fs.readFileSync(path.join(root,'.github/workflows/ci.yml'),'utf8');
-  const caller=fs.readFileSync(path.join(root,'.github/workflows/service-level-evidence.yml'),'utf8');
+  const caller=fs.readFileSync(path.join(root,'.github/workflows/specialized-release-proofs.yml'),'utf8');
   write('package.json',fs.readFileSync(path.join(root,'package.json')));
   write('scripts/pnpm-only.mjs',fs.readFileSync(path.join(root,'scripts/pnpm-only.mjs')));
   write('scripts/write-service-level-evidence.mjs',childFailure?"throw new Error('controlled-service-child-failure');\n"
@@ -871,7 +876,7 @@ function fixtureWriterProject(weakened=false,preparationFailure=false) {
   const scratch=fs.mkdtempSync(path.join(os.tmpdir(),'fixture-writer-environment-'));
   const diagnosticFile=path.join(scratch,'failed-phase.json');
   for(const file of ['package.json','scripts/pnpm-only.mjs','scripts/run-metrics.sh','scripts/write-service-level-evidence.mjs',
-    '.github/workflows/ci.yml','.github/workflows/service-level-evidence.yml',fixtureConsumer.testFile]) {
+    '.github/workflows/ci.yml','.github/workflows/specialized-release-proofs.yml',fixtureConsumer.testFile]) {
     f.write(file,fs.readFileSync(path.join(root,file)));
   }
   if(weakened) f.write(fixtureConsumer.testFile,`import {test,expect} from 'vitest';\ntest(${JSON.stringify(fixtureConsumer.assertion)},()=>expect(2+3).toBe(5));\n`);
@@ -1199,7 +1204,9 @@ if(process.env.GITHUB_ACTIONS==='true' || process.env.TEST_EFFICACY_REAL_RUNTIME
     const reportScript=ciStepProgram('report','Enforce Selected Lane');
     const report=state=>spawnSync('/bin/bash',['-c',reportScript],{encoding:'utf8',env:{...process.env,
       BASE_ONLY_PROOF:'',FULL_REQUIRED:'true',SCOPE_RESULT:'success',UNIT_RESULT:'success',EDGE_RESULT:'success',BUILD_RESULT:'success',
-      HEALTH_RESULT:'success',E2E_RESULT:'success',QUALITY_RESULT:'success',EVIDENCE_RESULT:state}});
+      HEALTH_RESULT:'success',E2E_RESULT:'success',QUALITY_RESULT:'success',EVIDENCE_RESULT:state,
+      CORE_CI_REQUIRED:'true',DOMAIN_SCAN_REQUIRED:'true',SCA_RESULT:'success',DOMAIN_SCAN_RESULT:'success',
+      DOMAIN_HOSTED_REQUIRED:'false',DOMAIN_HOSTED_RESULT:'skipped',U3_REQUIRED:'true',U3_PREP_RESULT:'success',U3_RESULT:'success'}});
     const run=()=>{const head=git(['rev-parse','HEAD']);return runAsync(process.execPath,['scripts/write-software-quality-evidence.mjs'],{
       cwd:dir,timeout:80_000,env:{...process.env,GITHUB_ACTIONS:'true',GITHUB_SHA:head,
         GITHUB_RUN_ID:'902',GITHUB_RUN_ATTEMPT:'1',TEST_EFFICACY_BASE:head,SOFTWARE_QUALITY_INVOCATION:randomUUID()}});};
@@ -1239,7 +1246,7 @@ test('CI-invoked writer fails incomplete coverage and succeeds after valid evide
     assert.equal(command.trim(),`node ${entry}`,'exercise the writer command actually invoked by CI');
     const files=['scripts/write-software-quality-evidence.mjs','scripts/run-test-efficacy.mjs',
       'scripts/efficacy-reporter.mjs','scripts/coverage-thresholds.mjs',
-      'scripts/lib/testExecutionEvidence.mjs','scripts/j1d-smoke/ciEvidence.mjs','scripts/j1d-smoke/smokeEvidence.mjs','scripts/lib/nativeTestExecutionEvidence.mjs','scripts/lib/pythonTestExecutionEvidence.mjs','scripts/lib/python-unittest-reporter.py','scripts/lib/playwrightExecutionEvidence.mjs','scripts/lib/helperExecutionEvidence.mjs','scripts/lib/sourceContractEvidence.mjs','scripts/lib/softwareQualityEvidenceQualification.mjs',
+      'scripts/lib/testExecutionEvidence.mjs','scripts/j1d-smoke/ciEvidence.mjs','scripts/j1d-smoke/smokeEvidence.mjs','scripts/lib/nativeTestExecutionEvidence.mjs','scripts/lib/pythonTestExecutionEvidence.mjs','scripts/lib/python-unittest-reporter.py','scripts/lib/playwrightExecutionEvidence.mjs','scripts/lib/helperExecutionEvidence.mjs','scripts/lib/sourceContractEvidence.mjs','scripts/lib/workflowConsolidationSourceEvidence.mjs','scripts/lib/softwareQualityEvidenceQualification.mjs',
       ...dependencyPaths(root,contract.testFile)];
     for (const file of files) {
       fs.mkdirSync(path.dirname(path.join(dir,file)),{recursive:true});

@@ -54,8 +54,10 @@ const NON_GATING_STEPS = Object.freeze(['base_q4 primary', 'signup-stage telemet
 const ACCOUNT = [J('run-owned signup'), J('canary claim in fresh login')];
 const NO_CLOUD_STT = [J('no Cloud speech-to-text request')];
 const PAGES_CLOSED = [J('owned pages closed')];
+// `picker selection` (PO directive, 3 Dec): the leg's chosen take (Current for the Praise lost-response retry, Last otherwise)
+// read as the person sees it, kept through the failure, with exactly one report stored for that take.
 const FAULT_ROWS = (name) => ['fault exercised', 'alert copy truthful', 'dialog kept open', 'same key on Retry',
-    'no fresh acknowledgement before the Retry', 'Retry treated as stored', 'exactly one stored row for the leg key']
+    'no fresh acknowledgement before the Retry', 'Retry treated as stored', 'exactly one stored row for the leg key', 'picker selection']
     .map((s) => L(`feedback leg ${name}: ${s}`));
 const NO_SESSION_SUBMIT = [L('fresh acknowledgment'), L('no-session report stored once'), L('no-session association'),
     L('no-session diagnostic binding'), L('received feedback'), READBACK];
@@ -78,7 +80,7 @@ const MAP = Object.freeze({
         'invariant:owned-pages-closed': PAGES_CLOSED,
         'AHT-08:owner-bound': ACCOUNT,
         'AHT-08:fresh-acknowledgment': [L('fresh acknowledgment')],
-        'AHT-08:feedback-stored-once': [L('no-session report stored once')],
+        'AHT-08:feedback-stored-once': [L('no-session report stored once'), L('private feedback review: confused')],
         'AHT-08:no-session-association': [L('no-session association')],
         'AHT-08:no-coaching-association': [L('no-session diagnostic binding'), L('no coaching before any take')],
         'AHT-08:received-feedback-proof': [L('received feedback'), J(BINDINGS_ROW), READBACK],
@@ -93,17 +95,18 @@ const MAP = Object.freeze({
         'invariant:owned-pages-closed': PAGES_CLOSED,
         'AHT-07:owner-bound': ACCOUNT,
         'AHT-07:fresh-acknowledgment': [L('fresh acknowledgment')],
-        'AHT-07:feedback-stored-once': [L('older-take report stored once')],
+        'AHT-07:feedback-stored-once': [L('older-take report stored once'), L('private feedback review: broke')],
         'AHT-07:older-take-association': [L('two saved takes'), L('older-take association')],
         'AHT-07:older-coaching-association': [L('older take coaching request observed'), L('older-take diagnostic binding'),
             L('feedback diagnostic chain'), J('coaching request budget')],
+        // The chain row is settled only by the readback's exact join to THIS stored report (its hashed trace in J8.b's journey).
         'AHT-07:received-feedback-proof': [L('final feedback pair sent'), L('final submit isolated from the fault legs'), J(BINDINGS_ROW),
-            READBACK],
+            READBACK, L('feedback diagnostic chain')],
         'AHT-07:feedback-failure-retry-form': [...FAULT_ROWS('synthetic 42501'), ...FAULT_ROWS('request lost'),
             ...FAULT_ROWS('stored response lost')],
         'AHT-07:feedback-transport-form-retry': FAULT_ROWS('request lost'),
         'AHT-07:feedback-rejection-form-retry': FAULT_ROWS('synthetic 42501'),
-        'AHT-07:feedback-response-lost-form-retry': FAULT_ROWS('stored response lost'),
+        'AHT-07:feedback-response-lost-form-retry': [...FAULT_ROWS('stored response lost'), L('private feedback review: praise')],
         'AHT-07:feedback-attempts': [L('feedback attempts within the cap'),
             L('feedback attempts are three faults, three Retries and one final submit'), L('final submit isolated from the fault legs'),
             J('feedback writer drained'), J('J8 write windows')],
@@ -117,7 +120,7 @@ const MAP = Object.freeze({
         'invariant:start-press-budget': [L('no extra Start or coaching')],
         'invariant:no-cloud-stt': NO_CLOUD_STT,
         'invariant:owned-pages-closed': PAGES_CLOSED,
-        'new:no-session-choice-with-takes': [...NO_SESSION_SUBMIT, L('both saved takes unchanged'), L('no extra Start or coaching'),
+        'new:no-session-choice-with-takes': [...NO_SESSION_SUBMIT, L('private feedback review: idea'), L('both saved takes unchanged'), L('no extra Start or coaching'),
             J(BINDINGS_ROW)],
     },
 });

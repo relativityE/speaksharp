@@ -129,11 +129,10 @@ describe('bounded MVP acceptance-map contract', () => {
   it('preserves the exact historical suffix instead of rewriting prior evidence', () => {
     const offset = source.indexOf(stop);
     expect(offset).toBeGreaterThanOrEqual(0);
-    // Re-pinned for the 22 November currency update only: add the verified source (02c77cf3) and served frontend
-    // (7c9e4727, release run 44954497204) rows; date their prior rows and update the CURRENCY-BLOCK identities/date.
-    // The rest of the retained suffix, including historical evidence and HOLD/acceptance, is unchanged.
+    // Re-pinned for the 7 December paired currency record: audited parent f6742fcb, served frontend 427e7235, Edge d6b4efe8, enforcement ON.
+    // Only the current identity rows and currency metadata change; retained evidence and HOLD/acceptance are unchanged.
     expect(createHash('sha256').update(source.slice(offset)).digest('hex'))
-      .toBe('bac2e1fbe4f08e24a940169a942ca171766f71964d1fddf86b018c3e5875cda9');
+      .toBe('0977e7dbb4ac5e32608bfbb414da3c6ffed4ce38d85ac2ed2f42c82e0c4fdbbe');
   });
 
   it('preserves ten outcomes, all four stages, inventories and retained source identities', () => {

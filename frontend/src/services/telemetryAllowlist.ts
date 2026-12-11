@@ -517,6 +517,7 @@ export const EVENT_SCHEMAS = Object.freeze({
             'network', 'timeout', 'server_error', 'unknown']),
         elapsed_ms: { kind: 'int', min: 0, max: 600_000 } as FieldRule,
         submit_seq: { kind: 'int', min: 1, max: 100 } as FieldRule,
+        feedback_trace_ref: { kind: 'sha256' } as FieldRule,
         coaching_diagnostic_id: uuid,
     },
 
@@ -712,7 +713,7 @@ export const EVENT_SCHEMAS = Object.freeze({
         phase: enumOf(['request', 'auth', 'session', 'focus', 'cache', 'entitlement', 'quota', 'provider', 'persist', 'complete', 'client']),
         reason: enumOf([
             'none', 'invalid_request', 'auth_failed', 'profile_unavailable', 'session_not_found', 'product_mismatch',
-            'focus_context_unavailable', 'focus_results_pending', 'transcript_unavailable', 'product_unknown',
+            'focus_context_unavailable', 'focus_results_pending', 'coaching_model_pending', 'coaching_model_backoff', 'transcript_unavailable', 'product_unknown',
             'service_configuration', 'entitlement_unavailable', 'access_denied', 'quota_unavailable', 'quota_exceeded',
             'provider_http_4xx', 'provider_http_5xx', 'provider_transport', 'provider_timeout', 'missing_text',
             'invalid_shape', 'over_character_ceiling', 'missing_model_version', 'authority_unverified', 'persist_failed',
@@ -720,7 +721,8 @@ export const EVENT_SCHEMAS = Object.freeze({
         ]),
         status: { kind: 'int', min: 0, max: 599 } as FieldRule,
         provider_status: { kind: 'int', min: 100, max: 599 } as FieldRule,
-        provider: enumOf(['google_gemini', 'none']),
+        // PR 2: a catalogued provider id (server-issued slug) or `none`; never free text.
+        provider: slug(64),
         configured_model: slug(128),
         observed_model: slug(128),
         source: enumOf(['fresh', 'cache', 'unknown']),
@@ -730,6 +732,8 @@ export const EVENT_SCHEMAS = Object.freeze({
         provider_duration_ms: { kind: 'int', min: 0, max: 600_000 } as FieldRule,
         total_duration_ms: { kind: 'int', min: 0, max: 600_000 } as FieldRule,
         prompt_sha256: { kind: 'sha256' } as FieldRule,
+        guard_decision: enumOf(['kept', 'replaced_omission_claim', 'not_applicable']),
+        pre_guard_sha256: { kind: 'sha256' } as FieldRule,
         product: enumOf(['open_mic', 'focus_points', 'unknown']),
         has_session: { kind: 'bool' } as FieldRule,
         client_release_id: slug(64),

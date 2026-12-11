@@ -18,6 +18,28 @@ import { type ActionCaptureAttempt, type BindingMissReason, type ReadbackPlan, b
 import { accessTokenFromAuthStorage, tokenSubject } from './rwtLateCoaching';
 import type { ChoiceClient, ConsentMode } from './rwtPracticeConsent';
 
+export const J8_REVIEW_FEEDBACK = Object.freeze({
+    broke: 'Synthetic J8 review: Something broke.',
+    confused: 'Synthetic J8 review: Unclear or confusing.',
+    idea: 'Synthetic J8 review: I have an idea.',
+    praise: 'Synthetic J8 review: This worked well.',
+});
+export type J8ReviewFeedback = keyof typeof J8_REVIEW_FEEDBACK;
+
+export function j8ReviewFeedbackType(value: unknown): value is J8ReviewFeedback {
+    return typeof value === 'string' && Object.prototype.hasOwnProperty.call(J8_REVIEW_FEEDBACK, value);
+}
+
+/** Compare inside the trusted parent and return no report data. */
+export function matchesJ8ReviewFeedback(rows: unknown, type: J8ReviewFeedback): boolean {
+    if (!Array.isArray(rows) || rows.length !== 1) return false;
+    const row = rows[0];
+    return row?.description === J8_REVIEW_FEEDBACK[type]
+        && row.metadata?.feedback_type === type
+        && row.metadata?.feedback_kind === (type === 'broke' ? 'issue' : 'comment')
+        && row.metadata?.feedback_severity === null;
+}
+
 export const J8_SUITE = 'feedback-association-boundaries-j8';
 export const J8_LEGS = ['J8.a', 'J8.b', 'J8.c'] as const;
 export type J8Leg = (typeof J8_LEGS)[number];
@@ -363,6 +385,23 @@ export function readTakeDigests(result: { data: unknown; error: unknown }, owner
     return new Map((result.data as Record<string, unknown>[]).map((r) => [String(r?.id), takeDigest(r, ownerId)]));
 }
 
+/**
+ * J8.c's session choices (Sam, 2026-11-15: exactly "No session" plus the two distinct saved takes, each listed once). The
+ * dialog also draws ONE disabled `__sep` rule between the listed sessions and "No session" whenever a session is listed
+ * (IssueReportDialog, #1541); it is not a choice. So: the ENABLED options are exactly `__none` and the two takes, each once,
+ * and the only disabled option allowed is that one rule. Run 45375829329 stopped here: the old exact-3 count included the rule.
+ */
+export function j8cSessionChoices(options: ReadonlyArray<{ value: string; disabled: boolean }>, takes: readonly [string, string]):
+    { ok: true } | { ok: false; reason: string } {
+    if (new Set(takes).size !== 2 || takes.includes('__none') || takes.includes('__sep')) return { ok: false, reason: 'takes_not_two_distinct' };
+    const enabled = options.filter((o) => !o.disabled).map((o) => o.value);
+    const disabled = options.filter((o) => o.disabled).map((o) => o.value);
+    if (disabled.length > 1 || (disabled.length === 1 && disabled[0] !== '__sep')) return { ok: false, reason: 'unexpected_disabled_option' };
+    if (enabled.length !== 3) return { ok: false, reason: 'choice_count' };
+    for (const want of ['__none', ...takes]) if (enabled.filter((v) => v === want).length !== 1) return { ok: false, reason: 'choice_not_listed_once' };
+    return { ok: true };
+}
+
 /** Both saved takes read completely and owner-bound: the precondition for opening J8.c (Sam on 94fe88d7). Unreadable is not. */
 export function takesReadComplete(takeIds: readonly [string, string], digests: ReadonlyMap<string, string | null> | null): boolean {
     return digests !== null && new Set(takeIds).size === 2 && takeIds.every((id) => typeof digests.get(id) === 'string') && digests.size === 2;
@@ -468,4 +507,45 @@ export function j8bFinalSentFeedbackVerdict(
         blindSinceSubmit: blindAt.filter(inWindow).length + windowEvents.filter((e) => !e.journeyId).length,
         expectedReleaseSha,
     });
+}
+
+/** The picker's visible labels for the two saved takes of the login (IssueReportDialog: newest first). */
+export type J8TakeLabel = 'Current session' | 'Last session';
+
+/** The leg-scoped receipt step for one fault leg's picker verdict, named like the leg's other rows (feedbackAttemptLedger). */
+export const J8_PICKER_ROWS = Object.freeze({
+    'synthetic-42501': 'feedback leg synthetic 42501: picker selection',
+    'request-lost': 'feedback leg request lost: picker selection',
+    'stored-response-lost': 'feedback leg stored response lost: picker selection',
+} as const);
+export const j8PickerRow = (leg: keyof typeof J8_PICKER_ROWS): string => J8_PICKER_ROWS[leg];
+
+/**
+ * J8 picker outcomes (PO directive, 3 Dec): which take each AHT-07 fault leg files on. The Praise lost-response retry
+ * (`stored-response-lost`) uses Current (the newer take); every other leg stays on Last (the older take), as does the final
+ * "Something broke" submit. Same submissions and write caps: only the selected take of one existing leg changes.
+ */
+export function j8FaultLegSelection(leg: string, olderId: string, newerId: string): { sessionId: string; label: J8TakeLabel } {
+    return leg === 'stored-response-lost' ? { sessionId: newerId, label: 'Current session' } : { sessionId: olderId, label: 'Last session' };
+}
+
+/**
+ * One fault leg's picker verdict: the option the person chose reads the expected label, the choice survived the failure
+ * (the dialog kept it for the Retry), and exactly one report is stored under the leg's key, for the chosen take. A wrong
+ * label, a lost selection, a second row or another take FAILs; anything unread HOLDs. Content-free (booleans, counts).
+ */
+export function j8PickerSelectionVerdict(expectedLabel: J8TakeLabel, o: {
+    selectedLabel: string | null; sessionKept: boolean | null; storedRows: number | null; storedSessionMatches: boolean | null;
+}): { verdict: 'PASS' | 'FAIL' | 'HOLD'; detail: string; evidence: Record<string, string | number | boolean | null> } {
+    const label = o.selectedLabel === null ? null : o.selectedLabel.trim();
+    const evidence = { expectedLabel, labelMatched: label === null ? null : label === expectedLabel, sessionKept: o.sessionKept,
+        storedRows: o.storedRows, storedSessionMatches: o.storedSessionMatches };
+    if (label !== null && label !== expectedLabel) return { verdict: 'FAIL', detail: `the chosen option did not read "${expectedLabel}"`, evidence };
+    if (o.sessionKept === false) return { verdict: 'FAIL', detail: 'the selection changed after the failed send', evidence };
+    if (o.storedRows !== null && o.storedRows !== 1) return { verdict: 'FAIL', detail: `${o.storedRows} reports are stored under the leg's key; exactly one is required`, evidence };
+    if (o.storedRows === 1 && o.storedSessionMatches === false) return { verdict: 'FAIL', detail: `the stored report is not linked to the "${expectedLabel}" take`, evidence };
+    if (label === null || o.sessionKept === null || o.storedRows === null || o.storedSessionMatches !== true) {
+        return { verdict: 'HOLD', detail: 'the selection or the stored report could not be read whole', evidence };
+    }
+    return { verdict: 'PASS', detail: `"${expectedLabel}" stayed selected through the failure and Retry, and exactly one report is stored for that take`, evidence };
 }

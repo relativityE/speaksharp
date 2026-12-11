@@ -1,20 +1,44 @@
 **Status:** Authoritative for the bounded current work routing below; wider canonical reconciliation remains open under #1318.
 **Owner:** Product Owner (relativityE)
 **Last Reviewed:** 2026-10-28 — bounded source/component currency correction; independent review and qualification remain required.
-**Last Verified:** 2026-11-22 — source through main `02c77cf3` (#1932), read from GitHub (source currency only). The separate observed Production frontend identity is recorded in RELEASE_STATUS; this is not acceptance.
+**Last Verified:** 2026-12-11 for the release references only. The audited source-routing baseline is `cd6bd564`. [RELEASE_STATUS.md](./RELEASE_STATUS.md) owns the exact verified frontend, Edge, migrations and GO/HOLD.
 **Applies To:** RWT/Alpha, MVP/Beta sequencing and explicitly deferred SpeakSharp work.
 **Class:** Open gap / risk.
 **Authority:** The source for Now / Next / Later / Declined work and implementation order.
 **Not Authoritative For:** deployed posture and GO/HOLD (→ `RELEASE_STATUS.md`); product guarantees (→ `PRODUCT_REQUIREMENTS.md`); technical contracts (→ owning canonical document); dated evidence (→ `EVIDENCE_INDEX.md`).
 **Supersedes:** the stale September active-queue narrative here; archived `BACKLOG.md` and `ROADMAP.operational.md` remain provenance.
 **Evidence Sources:** current linked owning issues, `RELEASE_STATUS.md`, and [Sam's #1318 assignment](https://github.com/relativityE/speaksharp/issues/1318#issuecomment-6234300137).
+**Release Records:** saved in Git and indexed from [`RELEASE_STATUS.md`](./RELEASE_STATUS.md), which owns release evidence and GO/HOLD.
 
 # SpeakSharp Roadmap
+
+**Current release order:** Finish and qualify the remaining source changes, then separately publish and verify the latest frontend before the unattended J1–J9 regression. The closed-tab migration is already present. Verify the nightly canary independently; its result does not replace J1–J9.
+
+## Free-pilot priorities (2 December)
+
+Release receipts, identities and verification results live only in the
+[current release checklist](./RELEASE_STATUS.md#current-release-checklist--2-december-2026) and the
+[J1–J9 ledger](./RELEASE_STATUS.md#canonical-j1j9-journey-ledger--1-december-2026). This list orders work; it does not
+restate them.
+
+1. **Jack, directive #1: J3.b.** Close the live point-3 marker failure on slow decode without worsening other
+   markers or live transcript fidelity: [#2039](https://github.com/relativityE/speaksharp/pull/2039) (merged), then
+   [#2043](https://github.com/relativityE/speaksharp/pull/2043). Candidate evidence and sequencing live in those PRs.
+   After both land: one release and one hosted J3.b on Claude (Elon). No hosted retry.
+2. **J1.b: full-run acceptance; investigation complete.** In the separately authorized full J1–J9 run, only
+   documented `uh`/`ah` labeling failures qualify for a conditional waiver; all other required checks must pass.
+   Historical credit is not a fresh result. No scoring change or run dispatch.
+3. **Sam, directive #3: live privacy, checkout and canary evidence.** Live customer deletion and the Vercel rollback
+   checks are deferred post-MVP in [#2040](https://github.com/relativityE/speaksharp/issues/2040); deletion completion
+   stays disabled and unbound. No activation or launch.
+4. **Sam, directive #4: capacity.** Verify Gemini limits and usage or document the exact evidence gap. Claude is synthetic-test only.
+5. **Canonical journey ledger.** Use one verdict per J1–J9 on the selected deployed release. Earlier leg-based results are historical, not current pass credit.
+6. **Sam, directive #6: rollback and GO record.** Verify immutable targets and operator handoff. Owner GO stays unsigned.
 
 ## Receiving and acceptance ownership
 
 The [5 November source reconciliation](./RELEASE_STATUS.md#5-november-2026-source-reconciliation-and-r10-hold)
-is the dated source-currency receipt for the earlier baseline `8f9f9451` (current source baseline `02c77cf3`; scope and history are in RELEASE_STATUS). It preserves the open
+is the dated source-currency receipt for the earlier baseline `8f9f9451` (current source baseline `6fa5ae2f`; scope and history are in RELEASE_STATUS). It preserves the open
 acceptance obligations below. Historical queue assignments do not restart writers;
 current file handoffs remain in the owning issue/PR thread.
 
@@ -55,10 +79,12 @@ dated source/release receipt and does not independently verify GitHub or Product
 Routing here grants no deployment, activation or acceptance authority.
 
 <!-- CURRENCY-BLOCK
-# 2026-11-22: baseline re-read from GitHub (source only); deployed-release is the separate direct Production frontend observation (2026-11-22).
-baseline: 02c77cf3940b85445b3cf15d93ec10cbba31a7c7
-deployed-release: 7c9e472763e5f7f31fb2aadbaab0a54a36176e3a
-verified-on: 2026-11-22
+# 2026-12-11: audited source cd6bd564; last verified served frontend 3d0680d0 (readback 2026-12-11). CI is not live acceptance.
+# Fallback enabled in configuration 4 December (v231, same Edge source); automatic fallback not yet proven; no release-bound J1-J9 acceptance. Historical 24/24 credit is unchanged.
+baseline: cd6bd56418042b18f1a1cf96d78347cdde9d0852
+deployed-release: 3d0680d0edba3153ff3d24445d17c4a492101381
+# verified-on dates the verified served identity, not the current source audit.
+verified-on: 2026-12-11
 release-blocker: production-journey-recovery
 retention-campaign: off-critical-path
 task-1304-1: merged

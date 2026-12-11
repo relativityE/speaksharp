@@ -12,7 +12,7 @@ import { REQUIRED_STEPS } from './journeySteps.mjs';
 import { stackIdentitySha256 } from './localStackResources.mjs';
 
 type Step = { name?: string; id?: string; if?: string; run?: string; env?: Record<string, string> };
-const workflowText = readFileSync('.github/workflows/billing-local-stack-journey.yml', 'utf8');
+const workflowText = readFileSync('product_release/archive/workflows/billing-local-stack-journey.yml', 'utf8');
 const workflow = parse(workflowText) as { jobs: { journey: { env: Record<string, string>; steps: Step[] } } };
 const job = workflow.jobs.journey;
 const step = (id: string): Step => {

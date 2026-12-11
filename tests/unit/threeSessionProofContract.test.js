@@ -11,13 +11,13 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 
 const SPEC = readFileSync('tests/live/three-session-retention-proof.live.spec.ts', 'utf8');
-const WORKFLOW = readFileSync('.github/workflows/three-session-retention-proof.yml', 'utf8');
+const WORKFLOW = readFileSync('product_release/archive/workflows/three-session-retention-proof.yml', 'utf8');
 const CLEANUP = readFileSync('tests/live/helpers/runOwnedCleanup.ts', 'utf8');
 const BENCH = readFileSync('tests/live/helpers/benchmark-utils.ts', 'utf8');
 const STORAGE = readFileSync('frontend/src/lib/storage.ts', 'utf8');
 const STATE_MIGRATION = readFileSync('backend/supabase/migrations/20260801000000_sessions_transcript_state.sql', 'utf8');
 const PREFLIGHT = readFileSync('scripts/verify-read-authority.mjs', 'utf8');
-const PREFLIGHT_WORKFLOW = readFileSync('.github/workflows/read-authority-preflight.yml', 'utf8');
+const PREFLIGHT_WORKFLOW = readFileSync('product_release/archive/workflows/read-authority-preflight.yml', 'utf8');
 
 describe('three-session production proof — assertion contract', () => {
   it('the scan is not vacuous', () => {

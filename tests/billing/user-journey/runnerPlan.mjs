@@ -33,6 +33,9 @@ export const STRIPE_WRITE_ALLOWLIST = [
   'POST invoices/:id/pay',
   'POST checkout/sessions/:id/expire',
   'POST refunds',
+  // #2051 webhook_redelivery: Stripe's own resend of an event this run already received, issued by the Stripe CLI's
+  // `events resend` through this run's listener. It re-delivers; it creates, charges and changes nothing at Stripe.
+  'POST events/:id/retry',
 ];
 const FIXTURE_WRITES = ['POST test_helpers/test_clocks', 'POST customers', 'DELETE test_helpers/test_clocks/:id'];
 
@@ -108,11 +111,24 @@ export const PHASES = [
     events: ['checkout.session.completed'],
     proves: 'a take saved in the trial is walled after it ends, then one $10 test-mode payment restores access and the same take; Manage billing shows the plan',
   }),
-  // J9.a: a returning paid account. Seeded earlier sessions, no takes and no coaching; seeded test-mode proof only.
+  // J9.a: a returning paid account under newest_one_v1. One seeded older session and one real take; seeded test-mode proof only.
   browser('paid_account_kept', ['full'], {
     requires: ['payment_gate'],
     events: ['checkout.session.completed'],
-    proves: 'a returning paid account keeps its earlier sessions and Progress, gets no new coaching for them, and sees its $10 monthly plan as current in Manage billing (seeded test-mode proof, not longevity)',
+    proves: 'with the newest_one_v1 retention policy proven active first, a real save expires the older session\'s text while both sessions and their metrics stay listed; the returning paid account keeps Pro, opens the older session as expired and the newest with its text, gets no new coaching, and sees its $10 monthly plan as current in Manage billing (seeded test-mode proof, not longevity)',
+  }),
+  // #2051 rehearsal: the same granting event delivered twice by Stripe grants once. Disposable local stack only.
+  browser('webhook_redelivery', ['full'], {
+    writes: ['POST events/:id/retry'],
+    events: ['checkout.session.completed'],
+    proves: 'Stripe re-delivers the granting event through this run\'s listener; it is answered, the webhook logs its duplicate skip, and the ledger row, the one subscription, the one $10 charge and paid access are unchanged',
+  }),
+  // #2051 rehearsal of the production rollback lever (Edge PAYMENTS_ENABLED) on the disposable local stack only.
+  browser('enrollment_stop', ['full'], {
+    requires: ['payment_gate'],
+    writes: ['POST test_helpers/test_clocks/:id/advance'],
+    events: ['checkout.session.completed', 'invoice.payment_succeeded'],
+    proves: 'payments switched off refuses a member with no subscription (payments_disabled) and creates no Checkout; switched on, the same member pays; switched off again, the subscriber keeps Pro and Manage billing, and a renewal webhook still applies',
   }),
   // Outcome 8 (#1822): its own spec, config and mode, but the same disposable local stack, receipt and combined
   // receipt as the branches above, so it is re-validated exactly like them (no separate outside contract).
@@ -122,6 +138,12 @@ export const PHASES = [
     events: ['checkout.session.completed'],
     proves: 'paid practice with coaching, a linked repeat, comparison and a returning sign-in on one paid account',
     runtimeNeeds: ['GEMINI_API_KEY in the protected environment (coaching)'],
+  }),
+  // Run 47418828925: a runner proof, in no mode, so no plan ever counts it. Dispatched on its own, it makes its fixture, stalls
+  // past a short test timeout and stays red; the workflow's Stripe residue check then shows the teardown still removed it.
+  browser('teardown_timeout', [], {
+    events: [],
+    proves: 'a journey stuck past its test timeout still has its own Stripe test fixture removed (never billing evidence)',
   }),
 ];
 

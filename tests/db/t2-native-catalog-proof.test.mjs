@@ -188,13 +188,25 @@ test('transport error is a retained failure, not a skipped snapshot', () => {
   assert.throws(() => proof.finish(), /failed/);
 });
 
-const workflow = readFileSync(new URL('../../.github/workflows/account-closure-full-chain-proof.yml', import.meta.url), 'utf8');
+const workflow = readFileSync(new URL('../../.github/workflows/db-contract-matrix.yml', import.meta.url), 'utf8');
 const trigger = workflow.match(/^on:\n([\s\S]*?)^permissions:/m)?.[1] ?? '';
 for (const file of ['tests/db/t2-native-catalog-proof.mjs', 'tests/db/t2-native-catalog-proof.test.mjs']) {
   test(`proof workflow triggers on independently changed ${file}`, () => {
     assert.ok(trigger.split('\n').some(line => line.trim() === `- '${file}'`), `missing explicit proof trigger: ${file}`);
   });
 }
+// #1900: every profile the proof workflow runs replays T2 through this observer, so each must be a reviewed identity.
+// main-take-crosses-expiry-138 reached CI unlisted and failed there; this keeps the matrix and the observer in step.
+const matrix = workflow.match(/^\s*profile: \[([^\]\n]+)\]$/m)?.[1].split(',').map(name => name.trim()) ?? [];
+test('every proof workflow matrix profile is a reviewed native T2 observer identity', () => {
+  assert.ok(matrix.includes('main-completion-qualification-137') && matrix.includes('main-take-crosses-expiry-138'),
+    'proof workflow matrix not found');
+  for (const profile of matrix) {
+    const { proof } = fixture(undefined, { ...identity, profile });
+    for (let n = 0; n < 7; n++) proof.record(n);
+    assert.equal(proof.finish().status, 'PASS', profile);
+  }
+});
 test('offline proof command collects the new test alongside the preserved replay-plan test', () => {
   const commands = [...workflow.matchAll(/^\s*run: node --test ([^\n]+)$/gm)].map(match => match[1].trim().split(/\s+/));
   assert.ok(commands.some(files => files.includes('tests/db/account-closure-full-chain-main-u1-plan.test.mjs')

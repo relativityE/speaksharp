@@ -20,10 +20,11 @@ import { CoachingDisclosure } from './CoachingDisclosure';
 import { createCoachingDiagnosticId, rememberCoachingDiagnostic } from '@/services/coachingDiagnosticLink';
 import { savedTakeAttempt } from '@/services/telemetry/savedTakeTarget';
 import {
-  reportedProviderAttempts, snapshotCoachingOrigin, trackAiCoachingDiagnostic, trackAiCoachingLifecycle,
-  type AiCoachingDiagnosticTelemetry, type CoachingLifecycleEndReason, type CoachingLifecycleOrigin, type CoachingLifecycleStage,
+  snapshotCoachingOrigin, trackAiCoachingDiagnostic, trackAiCoachingLifecycle,
+  type CoachingLifecycleEndReason, type CoachingLifecycleOrigin, type CoachingLifecycleStage,
 } from '@/services/practiceLoopTelemetry';
-import { coachingErrorMessage, providerCodeFields } from '@/services/telemetry/providerCodes';
+import { coachingErrorMessage } from '@/services/telemetry/providerCodes';
+import { diagnosticEvent } from '@/services/coachingDiagnosticEvent';
 import {
   captureCoachingConsent, coachingAllowed, coachingConsentStillHolds, loadPracticePrivacy, transcriptSaveAllowed,
   usePracticePrivacyStore,
@@ -140,53 +141,6 @@ const readServerDiagnostic = async (value: unknown): Promise<Record<string, unkn
   return null;
 };
 
-const validUuid = (value: unknown): value is string => typeof value === 'string'
-  && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
-
-const diagnosticEvent = (
-  server: Record<string, unknown> | null,
-  input: { requestId: string | null; attemptId: string | null; clientAttempt: number; outcome: AiCoachingDiagnosticTelemetry['outcome']; reason: string; totalMs: number; product?: 'open_mic' | 'focus_points'; },
-): AiCoachingDiagnosticTelemetry => {
-  const release = typeof window !== 'undefined' ? window.__APP_RUNTIME_CONFIG__?.release : null;
-  const boundedInt = (value: unknown, max: number): number | null =>
-    Number.isInteger(value) && Number(value) >= 0 ? Math.min(max, Number(value)) : null;
-  const knownReason = new Set([
-    'none', 'invalid_request', 'auth_failed', 'profile_unavailable', 'session_not_found', 'product_mismatch',
-    'focus_context_unavailable', 'focus_results_pending', 'transcript_unavailable', 'product_unknown',
-    'service_configuration', 'entitlement_unavailable', 'access_denied', 'quota_unavailable', 'quota_exceeded',
-    'provider_http_4xx', 'provider_http_5xx', 'provider_transport', 'provider_timeout', 'missing_text',
-    'invalid_shape', 'over_character_ceiling', 'missing_model_version', 'authority_unverified', 'persist_failed',
-    'internal_error', 'network', 'invalid_response', 'unavailable', 'provider_malformed_response',
-  ]);
-  const phase = new Set(['request', 'auth', 'session', 'focus', 'cache', 'entitlement', 'quota', 'provider', 'persist', 'complete', 'client']);
-  return {
-    ...(validUuid(server?.request_id) || input.requestId
-      ? { diagnostic_request_id: validUuid(server?.request_id) ? server!.request_id as string : input.requestId! } : {}),
-    ...(validUuid(server?.attempt_id) || input.attemptId
-      ? { diagnostic_attempt_id: validUuid(server?.attempt_id) ? server!.attempt_id as string : input.attemptId! } : {}),
-    client_attempt: input.clientAttempt,
-    outcome: input.outcome,
-    phase: typeof server?.phase === 'string' && phase.has(server.phase) ? server.phase : 'client',
-    reason: typeof server?.reason === 'string' && knownReason.has(server.reason) ? server.reason : input.reason,
-    status: boundedInt(server?.status, 599),
-    provider_status: boundedInt(server?.provider_status, 599),
-    provider: server?.provider === 'google_gemini' ? 'google_gemini' : 'none',
-    configured_model: typeof server?.configured_model === 'string' ? server.configured_model : null,
-    observed_model: typeof server?.observed_model === 'string' ? server.observed_model : null,
-    source: server?.source === 'fresh' || server?.source === 'cache' ? server.source : 'unknown',
-    provider_attempts: reportedProviderAttempts(server?.provider_attempts),
-    retry_count: boundedInt(server?.retry_count, 4) ?? 0,
-    provider_duration_ms: boundedInt(server?.provider_duration_ms, 600_000),
-    total_duration_ms: boundedInt(server?.total_duration_ms, 600_000) ?? Math.min(600_000, Math.max(0, Math.round(input.totalMs))),
-    prompt_sha256: typeof server?.prompt_sha256 === 'string' && /^[0-9a-f]{64}$/i.test(server.prompt_sha256) ? server.prompt_sha256 : null,
-    product: input.product ?? 'unknown',
-    has_session: true,
-    client_release_id: typeof release === 'string' && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(release) ? release : null,
-    // #1258 (PO 2026-10-12): the provider's decoded codes and each attempt's outcome, re-validated here.
-    ...providerCodeFields(server),
-  };
-};
-
 /**
  * Classify a failed review request FROM THE SERVER'S STATUS, never from its prose.
  *
@@ -205,6 +159,7 @@ const diagnosticEvent = (
  * The status is what the server decided. The mapping below is taken from the function's own responses.
  */
 /** #1473 — the ONLY closed code the edge function may send, and the only one this client acts on. */
+const COACHING_MODEL_BACKOFF_CODE = 'coaching_model_backoff';
 const SERVICE_CONFIGURATION_CODE = 'service_configuration';
 /**
  * #1835 — the coaching function's consent refusals: `consent_required` (403) when the owner's own choice does not allow
@@ -212,9 +167,9 @@ const SERVICE_CONFIGURATION_CODE = 'service_configuration';
  */
 const CONSENT_REQUIRED_CODE = 'consent_required';
 const CONSENT_UNAVAILABLE_CODE = 'consent_unavailable';
-type ClosedFailureCode = typeof SERVICE_CONFIGURATION_CODE | typeof CONSENT_REQUIRED_CODE | typeof CONSENT_UNAVAILABLE_CODE;
+type ClosedFailureCode = typeof COACHING_MODEL_BACKOFF_CODE | typeof SERVICE_CONFIGURATION_CODE | typeof CONSENT_REQUIRED_CODE | typeof CONSENT_UNAVAILABLE_CODE;
 const CLOSED_FAILURE_CODES: ReadonlySet<string> = new Set<ClosedFailureCode>([
-  SERVICE_CONFIGURATION_CODE, CONSENT_REQUIRED_CODE, CONSENT_UNAVAILABLE_CODE,
+  COACHING_MODEL_BACKOFF_CODE, SERVICE_CONFIGURATION_CODE, CONSENT_REQUIRED_CODE, CONSENT_UNAVAILABLE_CODE,
 ]);
 
 /** #1835 — the S4/S5 band copy, and the band shown when a review is dropped because coaching was turned off. */
@@ -307,6 +262,9 @@ const getSafeAiSuggestionError = (
   }
 
   // #1473 — the server's closed code, honoured only on the status the edge function sends it with.
+  if (closedCode === COACHING_MODEL_BACKOFF_CODE && errorStatus(err) === 503) {
+    return { reason: 'unavailable', message: 'Coaching is busy. Your session is saved; please try again later.' };
+  }
   if (closedCode === SERVICE_CONFIGURATION_CODE && errorStatus(err) === 503) {
     return {
       reason: 'service_configuration',
@@ -830,13 +788,12 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
         if (lifecycle.watchdog) { clearTimeout(lifecycle.watchdog); lifecycle.watchdog = null; }
         lifecycle.abort = null;
         serverDiagnostic = await readServerDiagnostic(err);
-        // #1258 — Focus Points results not saved yet: nothing was spent, so wait and ask again (still "coming",
-        // never an error), without consuming a lifecycle attempt. Bounded by FOCUS_RESULTS_PENDING_WAITS.
+        // Focus results or model readiness can be briefly pending before any quota or provider call.
+        // Both use the same bounded wait without consuming a lifecycle attempt.
         if (errorStatus(err) === 425 && pendingWaits < FOCUS_RESULTS_PENDING_WAITS) {
-          serverDiagnostic = await readServerDiagnostic(err);
           trackAiCoachingDiagnostic(diagnosticEvent(serverDiagnostic, {
             requestId: diagnosticRequestId, attemptId: diagnosticAttemptId, clientAttempt: attempt,
-            outcome: 'retrying', reason: 'focus_results_pending',
+            outcome: 'retrying', reason: serverDiagnostic?.reason === 'coaching_model_pending' ? 'coaching_model_pending' : 'focus_results_pending',
             totalMs: performance.now() - attemptStartedAt, product,
           }));
           pendingWaits += 1;

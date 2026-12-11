@@ -33,9 +33,11 @@ const observerAuthorization = ({ candidateId, journey, ordinal, releaseSha = REL
   const artifact = mintRunAuthorization({
     repository: 'relativityE/speaksharp', ref, workflowRef: `relativityE/speaksharp/.github/workflows/rc-gates.yml@${ref}`,
     workflowSha: releaseSha, sha: releaseSha, owner: OWNER, actor: OWNER, triggeringActor: OWNER, runId, runAttempt,
-    releaseSha, cell: `${candidateId}/${journey}`, evidenceDocumentId: EVIDENCE_DOCUMENT_ID,
+    releaseSha, cell: `v2:base.en/${journey}`, evidenceDocumentId: EVIDENCE_DOCUMENT_ID,
     randomHex: String(ordinal).padStart(24, '0'), now: ISSUED_AT,
   });
+  // v4 is now historical only: reconstruct that prior receipt without minting new v4 authority.
+  artifact.candidateId = candidateId;
   LIVE_RUNS.set(`${artifact.runId}/${runAttempt}`, {
     artifact: structuredClone(artifact),
     repo: { full_name: 'relativityE/speaksharp', default_branch: 'main', owner: { login: OWNER } },
@@ -315,8 +317,10 @@ describe('#1432 F-17 model-downselection evidence contract', () => {
     const schema = JSON.parse(readFileSync('product_release/evidence/human-test/model-downselection.schema.json', 'utf8'));
     expect(schema.properties.schemaVersion.const).toBe(MODEL_DOWNSELECTION_SCHEMA_VERSION);
     expect(schema.$defs.candidate.enum).toEqual(COMPARISON_CANDIDATES);
+    // Turn-key: the model is the approved selection's, enforced by the validator; the schema keeps only its safe-id shape.
+    expect(new RegExp(schema.$defs.coachingModel.pattern).test(LOCKED_GEMINI_CONTRACT.model)).toBe(true);
     expect(schema.properties.geminiContract.properties).toMatchObject({
-      model: { const: LOCKED_GEMINI_CONTRACT.model },
+      model: { $ref: '#/$defs/coachingModel' },
       uncachedRequestsPerUserUtcDay: { const: LOCKED_GEMINI_CONTRACT.uncachedRequestsPerUserUtcDay },
       whatWorkedItems: { const: 1 }, whatToImproveItems: { const: 1 },
       targetWhitespaceWordsPerPhrase: { const: 10 }, cachedResultsReadable: { const: true },
@@ -1066,27 +1070,29 @@ describe('#1432 PM RETURN `5654016276` — the validator, schema and template fo
     return found;
   };
 
-  it('CASUALTY: the locked model and uncached daily cap are the Edge contract values, read from that one file', () => {
-    expect(LOCKED_GEMINI_CONTRACT.model).toBe(edge.model);
+  it('CASUALTY: the locked model is the approved selection line\'s; the uncached daily cap is the Edge contract value', () => {
+    const selection = JSON.parse(readFileSync('backend/supabase/functions/get-ai-suggestions/coaching-selection.json', 'utf8')).selection;
+    // Coaching fallback (PO 2026-12-04): Auto serves the incumbent contract Gemini by default; a Fixed line names its pair.
+    expect(`google_gemini:${LOCKED_GEMINI_CONTRACT.model}`).toBe(selection === 'auto' ? `google_gemini:${edge.model}` : selection);
     expect(LOCKED_GEMINI_CONTRACT.uncachedRequestsPerUserUtcDay).toBe(edge.uncachedGenerationCapPerUtcDay);
     const validatorSource = readFileSync('scripts/human-test/modelDownselectionEvidence.mjs', 'utf8');
     expect(validatorSource).toContain("'../../backend/supabase/functions/get-ai-suggestions/contract.json'");
     expect(validatorSource).not.toMatch(/model:\s*'gemini-|uncachedRequestsPerUserUtcDay:\s*\d/);
   });
 
-  it('CASUALTY: the schema and the template carry exactly the same contract', () => {
-    const models = schemaModelConsts(schema);
-    expect(models.length).toBeGreaterThanOrEqual(2);
-    expect(new Set(models)).toEqual(new Set([edge.model]));
+  it('CASUALTY: the schema and the template carry exactly the same contract, and no copy of the selected model', () => {
+    // Turn-key: no `model` const anywhere (a copy would make adoption a second edit); every model field uses the one def.
+    expect(schemaModelConsts(schema)).toEqual([]);
+    expect(JSON.stringify(schema).match(/"model":\{"\$ref":"#\/\$defs\/coachingModel"\}/g)?.length).toBeGreaterThanOrEqual(2);
     expect(schema.properties.geminiContract.properties.uncachedRequestsPerUserUtcDay.const).toBe(edge.uncachedGenerationCapPerUtcDay);
     // Codex P1 `4000011161` — the nested quota definition every fresh observation references must carry the same cap.
     const quotaCaps = schemaQuotaCaps(schema);
     expect(quotaCaps.length).toBeGreaterThanOrEqual(2);
     expect(quotaCaps).toEqual(quotaCaps.map(({ path }) => ({ path, value: edge.uncachedGenerationCapPerUtcDay })));
     // Compared to the contract file directly, not only to the validator's derived value (PM guardrail).
-    expect(template.geminiContract.model).toBe(edge.model);
+    expect(template.geminiContract.model).toBeNull(); // filled from the approved selection when a packet is assembled
     expect(template.geminiContract.uncachedRequestsPerUserUtcDay).toBe(edge.uncachedGenerationCapPerUtcDay);
-    expect(template.geminiContract).toEqual({ ...LOCKED_GEMINI_CONTRACT });
+    expect(template.geminiContract).toEqual({ ...LOCKED_GEMINI_CONTRACT, model: null });
   });
 
   it('BOUNDARY (PM RETURN `5654225901`): request number at the contract cap is accepted; cap + 1 is refused — validator and schema', () => {

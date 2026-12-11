@@ -18,7 +18,7 @@ import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, type Page } from '@playwright/test';
 import type { CoachingExchange, CoachingSentRequest, CoachingSuggestionPair } from './coachingGenerationTap';
-import { EDGE_MAX_PROVIDER_ATTEMPTS, buildRwtCoachingEvidenceArtifact, coachingContract, writeRwtCoachingEvidenceArtifact, type RwtCoachingTakeEvidence } from './rwtCoachingEvidence';
+import { EDGE_MAX_PROVIDER_ATTEMPTS, buildRwtCoachingEvidenceArtifact, isApprovedCoachingSelection, writeRwtCoachingEvidenceArtifact, type RwtCoachingTakeEvidence } from './rwtCoachingEvidence';
 import { takesDifferVerdict } from './rwtCoachingConsistency';
 
 type Verdict = 'PASS' | 'FAIL' | 'HOLD';
@@ -69,7 +69,7 @@ export interface SavedPromptInputs {
     promptContext: {
         transcriptState: string;
         focusContext: { kind: 'none' } | { kind: 'pending' | 'error' }
-            | { kind: 'focus'; topic: string | null; points: Array<{ label: string; verdict: 'detected' | 'not_detected' | 'unavailable'; detectedAtSeconds: number | null }> };
+            | { kind: 'focus'; topic: string | null; points: Array<{ label: string; verdict: 'detected' | 'partial' | 'not_detected' | 'unavailable'; detectedAtSeconds: number | null }> };
     };
 }
 
@@ -226,11 +226,11 @@ export async function readSavedPromptObservation(admin: AdminClient, userId: str
     const [brief, points, evidence] = await Promise.all([
         admin.from('objective_brief').select('event_goal').eq('id', objective.brief_id).eq('user_id', userId).maybeSingle(),
         admin.from('objective_brief_point').select('id, label, sort_order').eq('brief_id', objective.brief_id).eq('user_id', userId).order('sort_order', { ascending: true }),
-        admin.from('objective_evidence').select('brief_point_id, verdict, detected_at_seconds').eq('session_id', objective.id).eq('user_id', userId),
+        admin.from('objective_evidence').select('brief_point_id, verdict, detected_at_seconds, coverage').eq('session_id', objective.id).eq('user_id', userId),
     ] as const);
     if (brief.error || points.error || evidence.error) return { state: 'query_error' };
     const pointRows = (points.data ?? []) as Array<{ id: string; label: string }>;
-    const evidenceRows = (evidence.data ?? []) as Array<{ brief_point_id: string; verdict: string; detected_at_seconds: number | null }>;
+    const evidenceRows = (evidence.data ?? []) as Array<{ brief_point_id: string; verdict: string; detected_at_seconds: number | null; coverage?: string | null }>;
     if (!brief.data || pointRows.length === 0 || evidenceRows.length !== pointRows.length) return { state: 'malformed' };
     const byPoint = new Map(evidenceRows.map((r) => [r.brief_point_id, r]));
     const verdicts = new Set(['detected', 'not_detected', 'unavailable']);
@@ -245,8 +245,10 @@ export async function readSavedPromptObservation(admin: AdminClient, userId: str
                 kind: 'focus', topic,
                 points: pointRows.map((p) => {
                     const r = byPoint.get(p.id);
-                    const verdict = (r && verdicts.has(r.verdict) ? r.verdict : 'unavailable') as 'detected' | 'not_detected' | 'unavailable';
-                    return { label: p.label, verdict, detectedAtSeconds: verdict === 'detected' && typeof r?.detected_at_seconds === 'number' ? r.detected_at_seconds : null };
+                    const saved = (r && verdicts.has(r.verdict) ? r.verdict : 'unavailable') as 'detected' | 'not_detected' | 'unavailable';
+                    // Mirrors the Edge (Nat F1): a detection saved with coverage = partial is told to the coach as partial.
+                    const verdict: 'detected' | 'partial' | 'not_detected' | 'unavailable' = saved === 'detected' && r?.coverage === 'partial' ? 'partial' : saved;
+                    return { label: p.label, verdict, detectedAtSeconds: (verdict === 'detected' || verdict === 'partial') && typeof r?.detected_at_seconds === 'number' ? r.detected_at_seconds : null };
                 }),
             },
         },
@@ -341,6 +343,8 @@ export function createCoachingTakeCapture(input: {
     admin: AdminClient;
     tap: { exchanges: readonly CoachingExchange[]; inFlight(): { sent: CoachingSentRequest }[] };
     fixture: { key: string; kind: string; sha256?: string };
+    /** J3.b: every take other than `firstSessionId` played this recording (the Practice-again repeat), so it is bound to it. */
+    repeat?: { firstSessionId: string; fixture: { key: string; kind: string; sha256?: string } };
     suiteId: string;
     product: Product;
     userId: string;
@@ -354,7 +358,9 @@ export function createCoachingTakeCapture(input: {
     const activeReads = new Set<Promise<void>>();
     const cancellations = new Set<() => void>();
     const runId = `${process.env.GITHUB_RUN_ID ?? 'local'}-${process.env.GITHUB_RUN_ATTEMPT ?? '1'}`;
-    const synthetic = input.fixture.kind === 'synthetic' && Boolean(input.fixture.sha256);
+    const synthetic = [input.fixture, ...(input.repeat ? [input.repeat.fixture] : [])]
+        .every((f) => f.kind === 'synthetic' && Boolean(f.sha256));
+    const fixtureOf = (sessionId: string) => input.repeat && sessionId !== input.repeat.firstSessionId ? input.repeat.fixture : input.fixture;
     let stopped = false;
     let disposed = false;
     let started = false;
@@ -405,8 +411,8 @@ export function createCoachingTakeCapture(input: {
                 const shown = rendered === undefined ? await (input.readRendered?.() ?? readLiveCoachingPair(input.page, input.product)) : null;
                 if (!active || disposed) return { hold: 'saved_evidence_read_timeout' };
                 return captureCoachingTake({
-                identity: { runId, suiteId: input.suiteId, product: input.product, fixtureName: input.fixture.key,
-                    fixtureSha256: input.fixture.sha256!, sessionId, userId: input.userId },
+                identity: { runId, suiteId: input.suiteId, product: input.product, fixtureName: fixtureOf(sessionId).key,
+                    fixtureSha256: fixtureOf(sessionId).sha256!, sessionId, userId: input.userId },
                 exchanges: input.tap.exchanges, observed, authority,
                 rendered: rendered === undefined ? (shown?.sessionId === sessionId ? shown.pair : null) : rendered,
                 });
@@ -493,12 +499,11 @@ export function coachingEvidenceOutcome(input: {
     repeatTake: ReturnType<typeof assembleTake>;
     write?: typeof writeRwtCoachingEvidenceArtifact;
 }): CoachingEvidenceOutcome {
-    const base = { configuredModel: coachingContract.model };
-    if ('hold' in input.destination) return { verdict: 'HOLD', detail: 'no private evidence destination; the restricted artifact was not written', evidence: { ...base, reason: input.destination.hold } };
-    if ('hold' in input.firstTake) return { verdict: 'HOLD', detail: 'the first take\'s evidence is unavailable', evidence: { ...base, reason: input.firstTake.hold, take: 'first' } };
-    if ('hold' in input.repeatTake) return { verdict: 'HOLD', detail: 'the repeat take\'s evidence is unavailable', evidence: { ...base, reason: input.repeatTake.hold, take: 'repeat' } };
+    if ('hold' in input.destination) return { verdict: 'HOLD', detail: 'no private evidence destination; the restricted artifact was not written', evidence: { reason: input.destination.hold } };
+    if ('hold' in input.firstTake) return { verdict: 'HOLD', detail: 'the first take\'s evidence is unavailable', evidence: { reason: input.firstTake.hold, take: 'first' } };
+    if ('hold' in input.repeatTake) return { verdict: 'HOLD', detail: 'the repeat take\'s evidence is unavailable', evidence: { reason: input.repeatTake.hold, take: 'repeat' } };
     let written: { file: string; sha256: string; mode: number };
-    let artifact: { firstTake: { promptBinding: { verdict: Verdict; reason: string } }; repeatTake: { promptBinding: { verdict: Verdict; reason: string } } };
+    let artifact: ReturnType<typeof buildRwtCoachingEvidenceArtifact>;
     try {
         written = (input.write ?? writeRwtCoachingEvidenceArtifact)({ releaseSha: input.releaseSha, firstTake: input.firstTake.take, repeatTake: input.repeatTake.take }, input.destination.dir);
         artifact = JSON.parse(readFileSync(written.file, 'utf8'));
@@ -506,8 +511,14 @@ export function coachingEvidenceOutcome(input: {
         // The helper's refusals are fixed sentences naming the take and the failed check — never a field VALUE.
         const message = error instanceof Error ? error.message : 'unknown';
         const refusal = /^(firstTake|repeatTake)[.:\w]*: [a-z][a-z ,/-]+$/i.test(message) ? message.slice(0, 160) : 'artifact_write_refused';
-        return { verdict: 'FAIL', detail: 'the run\'s coaching evidence did not satisfy the restricted artifact contract', evidence: { ...base, refusal } };
+        return { verdict: 'FAIL', detail: 'the run\'s coaching evidence did not satisfy the restricted artifact contract', evidence: { refusal } };
     }
+    // For a cache replay, the terminal request's configured model can be the
+    // default. Only the bound original generation says what generated the pair.
+    const provenModel = (take: typeof artifact.firstTake): string | null => {
+        const model = take.promptGenerationReceipt?.response.configured_model;
+        return take.promptBinding.verdict === 'PASS' && typeof model === 'string' && isApprovedCoachingSelection(model) ? model : null;
+    };
     const first = artifact.firstTake.promptBinding;
     const repeat = artifact.repeatTake.promptBinding;
     const verdict: Verdict = first.verdict === 'FAIL' || repeat.verdict === 'FAIL' ? 'FAIL'
@@ -516,7 +527,8 @@ export function coachingEvidenceOutcome(input: {
         verdict,
         detail: verdict === 'PASS' ? 'both takes\' coaching is bound to their saved prompt inputs and the server generation receipt'
             : verdict === 'FAIL' ? 'a take\'s generation does not match its saved prompt inputs or binding' : 'a take\'s prompt binding could not be proven',
-        evidence: { ...base, artifactSha256: written.sha256, firstBinding: first.verdict, firstReason: first.reason, repeatBinding: repeat.verdict, repeatReason: repeat.reason },
+        evidence: { firstConfiguredModel: provenModel(artifact.firstTake), repeatConfiguredModel: provenModel(artifact.repeatTake),
+            artifactSha256: written.sha256, firstBinding: first.verdict, firstReason: first.reason, repeatBinding: repeat.verdict, repeatReason: repeat.reason },
     };
 }
 
@@ -533,6 +545,45 @@ export async function readSavedReviewPair(page: Page, sessionId: string, version
     const well = await text('review-what-went-well');
     const next = await text('review-try-next');
     return well && next ? { version, what_worked: well, what_to_try_next: next } : null;
+}
+
+
+/** One DOM snapshot from the exact saved review. Never fall back to live C or the server's copy. */
+export function readBoundFocusReviewPairInPage(sessionId: string): CoachingSuggestionPair | null {
+    if (location.pathname !== '/progress/' + sessionId) return null;
+    const shown = (el: HTMLElement): boolean => {
+        const style = getComputedStyle(el);
+        return el.getClientRects().length > 0 && style.visibility === 'visible';
+    };
+    const cards = [...document.querySelectorAll<HTMLElement>('[data-testid="saved-review"]')]
+        .filter((el) => el.getAttribute('data-session-id') === sessionId);
+    if (cards.length !== 1 || !shown(cards[0]) || cards[0].getAttribute('data-review-state') !== 'review'
+        || cards[0].getAttribute('data-product') !== 'focus_points') return null;
+    const pairs = [...cards[0].querySelectorAll<HTMLElement>('[data-testid="saved-review-pair"]')];
+    if (pairs.length !== 1 || !shown(pairs[0])) return null;
+    const phrase = (id: string): string => {
+        const matches = [...pairs[0].querySelectorAll<HTMLElement>(`[data-testid="${id}"]`)];
+        return matches.length === 1 && shown(matches[0]) ? matches[0].innerText.trim() : '';
+    };
+    const worked = phrase('review-what-went-well');
+    const next = phrase('review-try-next');
+    return worked && next ? { version: 'gemini_coaching_focus_v1', what_worked: worked, what_to_try_next: next } : null;
+}
+
+/** Bounded visual witness for an interrupted repeat whose settled saved review can still be reopened. */
+export async function reopenBoundFocusReviewPair(page: Page, sessionId: string): Promise<CoachingSuggestionPair | null> {
+    if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(sessionId)) return null;
+    let pair: CoachingSuggestionPair | null = null;
+    try {
+        await page.goto('/progress/' + sessionId, { timeout: 15_000 });
+        await expect.poll(async () => {
+            pair = await page.evaluate(readBoundFocusReviewPairInPage, sessionId);
+            return pair !== null;
+        }, { timeout: 15_000 }).toBe(true);
+    } catch {
+        return null;
+    }
+    return pair;
 }
 
 interface ReceiptLike {
@@ -552,6 +603,8 @@ export async function coachingPromptBindingRow(input: {
     admin: AdminClient;
     exchanges: readonly CoachingExchange[];
     fixture: { key: string; kind: string; sha256?: string };
+    /** J3.b: the recording the Practice-again (repeat) take played, when it is not the first take's. */
+    repeatFixture?: { key: string; kind: string; sha256?: string };
     suiteId: string;
     product: Product;
     userId: string;
@@ -564,7 +617,8 @@ export async function coachingPromptBindingRow(input: {
     captured?: { get(sessionId: string | null): CapturedCoachingTake };
 }): Promise<void> {
     const { receipt, page, admin, product, userId } = input;
-    if (input.fixture.kind !== 'synthetic' || !input.fixture.sha256) {
+    const repeatFixture = input.repeatFixture ?? input.fixture;
+    if ([input.fixture, repeatFixture].some((f) => f.kind !== 'synthetic' || !f.sha256)) {
         receipt.row('coaching prompt binding', 'HOLD', 'the restricted collector runs only on a synthetic fixture', { reason: 'collector_synthetic_only' });
         return;
     }
@@ -589,18 +643,19 @@ export async function coachingPromptBindingRow(input: {
         const tab = await page.context().newPage();
         try { return await readSavedReviewPair(tab, sessionId, version); } finally { await tab.close(); }
     };
-    const takeFor = async (sessionId: string | null, rendered: CoachingSuggestionPair | null, missing: string): Promise<ReturnType<typeof assembleTake>> => {
+    const takeFor = async (sessionId: string | null, rendered: CoachingSuggestionPair | null, missing: string,
+        fixture: { key: string; sha256?: string }): Promise<ReturnType<typeof assembleTake>> => {
         if (!sessionId) return { hold: missing };
         return assembleTake({
-            identity: { runId, suiteId: input.suiteId, product, fixtureName: input.fixture.key, fixtureSha256: input.fixture.sha256!, sessionId, userId },
+            identity: { runId, suiteId: input.suiteId, product, fixtureName: fixture.key, fixtureSha256: fixture.sha256!, sessionId, userId },
             exchanges: input.exchanges,
             saved: await readSavedPromptInputs(admin, userId, sessionId, product),
             authority: await readAuthority(admin, userId, sessionId),
             rendered: rendered ?? await renderedFromAnalytics(sessionId),
         });
     };
-    const firstTake = await takeFor(input.firstSessionId, input.firstRendered, 'no_saved_take');
-    const repeatTake = await takeFor(input.repeatSessionId, null, 'no_repeat_take');
+    const firstTake = await takeFor(input.firstSessionId, input.firstRendered, 'no_saved_take', input.fixture);
+    const repeatTake = await takeFor(input.repeatSessionId, null, 'no_repeat_take', repeatFixture);
     const outcome = coachingEvidenceOutcome({ releaseSha: input.releaseSha, destination, firstTake, repeatTake });
     receipt.row('coaching prompt binding', outcome.verdict, outcome.detail, outcome.evidence);
 }
@@ -649,7 +704,7 @@ export function inFlightTimeline(open: readonly { sent: CoachingExchange['sent']
 
 export function coachingRequestBudgetRow(
     receipt: ReceiptLike,
-    tap: { sentCount: number; exchanges: readonly CoachingExchange[]; inFlight?: () => { sent: CoachingExchange['sent']; sentAt: number | null; ageMs: number | null; status: number | null }[] },
+    tap: { sentCount: number; readinessSentCount?: number; readiness204Count?: number; exchanges: readonly CoachingExchange[]; inFlight?: () => { sent: CoachingExchange['sent']; sentAt: number | null; ageMs: number | null; status: number | null }[] },
     budget: { maximum: number; oneRequestPerSession?: readonly string[]; sessionIdsVerified?: boolean },
 ): void {
     const answered = tap.exchanges.filter((e) => e.status !== null);
@@ -693,6 +748,7 @@ export function coachingRequestBudgetRow(
                 : holdReason,
         {
             maximum: budget.maximum, browserRequests: tap.sentCount, answered: answered.length,
+            ...(tap.readinessSentCount === undefined ? {} : { readinessBrowserRequests: tap.readinessSentCount, readinessResponses204: tap.readiness204Count ?? 0 }),
             withDiagnostics: readable.length, malformedProviderAttempts: malformed, providerAttemptsReported,
             providerAttemptAllowance, perRequestProviderAttemptCap: EDGE_MAX_PROVIDER_ATTEMPTS, maxProviderAttemptsForOneRequest,
             maxRequestsForOneTake: perSession.length > 0 ? Math.max(...perSession) : 0,

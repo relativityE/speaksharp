@@ -17,6 +17,8 @@
 import type { BrowserContext, Page } from '@playwright/test';
 import type { AnalyticsTap, DocumentRef, RwtReceipt, SentEvent } from './rwtJourney';
 import { documentTrackerIfAny } from './rwtDocumentIdentity';
+/** #2072: a journey that closes its own page marks the close as planned, through the watchdog it already imports. */
+export { planPageClose } from './rwtDocumentIdentity';
 import { COACHING_SETTLE_BOUND_MS } from './rwtCoachingEvidence';
 import { cleanupFailureStep } from './runOwnedCleanup';
 
@@ -58,6 +60,13 @@ export interface WatchProfile {
      * FAILED transition stay fatal.
      */
     readonly allowAcquisitionAbortAfterNavigation?: boolean;
+    /**
+     * J7.c run 45364395660 (Sam's review 1795522438, finding 1): the offline-download scenario only. Inside the fault phase a
+     * code-less FAILED -> FAILED_VISIBLE that arrives before the FAILED it presents waits `PRESENTATION_GRACE_MS` for it.
+     * Only a FAILED the watchdog first saw BEFORE that deadline can bind it; one first seen at or after it never rescues the
+     * row. Every other suite (save-retry included) judges an unbound presentation the moment it arrives, as before.
+     */
+    readonly bindLatePresentation?: boolean;
     /**
      * AHT-13 (run 43156423671): a failed model download reaches FAILED with failure_code `other`, because the download error
      * is not one of the authored messages `recordingFailureCode` maps. Excuses `other` ONLY on a FAILED transition out of
@@ -117,6 +126,16 @@ export function presentedFailureOf(visible: StateRecord, history: readonly State
     return latest[0].fields.to_state === 'FAILED' ? latest[0].fields : undefined;
 }
 
+/**
+ * J7.c run 45364395660: events a page sends while offline reach the tap only after it reconnects, and not in capture order,
+ * so a FAILED -> FAILED_VISIBLE can arrive before the FAILED it presents. Only for a profile with `bindLatePresentation`
+ * (the offline-download scenario) and only inside its fault phase, an unbound presentation waits up to this long after the
+ * watchdog first SAW it for its same-attempt FAILED, then is bound by capture order as before. Only a FAILED first seen
+ * strictly before that deadline may bind it. Still unbound at the deadline, or at finalization, it is judged as it stands,
+ * which trips. Only the presentation waits: every FAILED, a Retry's included, is judged the moment it arrives.
+ */
+export const PRESENTATION_GRACE_MS = 5_000;
+
 export interface WatchSignal {
     readonly kind: FatalKind | StallKind;
     readonly event: string | null;
@@ -145,6 +164,8 @@ export const WATCH_PROFILES: Readonly<Record<string, WatchProfile>> = Object.fre
     'abandon-and-two-tabs-navigate-away': { allowStartRefused: true, allowFailureCodes: [...LEASE_CODES, 'aborted'] },
     'abandon-and-two-tabs-close-tab': { allowStartRefused: true, allowFailureCodes: [...LEASE_CODES, 'aborted'] },
     'abandon-and-two-tabs-take-over': { allowStartRefused: true, allowFailureCodes: [...LEASE_CODES, 'aborted'] },
+    // J6 strict one-instance: refused places never render the app, so nothing is excused (strictest profile, declared).
+    'one-instance-strict': {},
     // The denied microphone must fail the Start truthfully; RECORDING during that step trips (`setForbidRecording`).
     'adverse-mic-model-mic-denied': {
         // AHT-12 (run 43156420645): the served release fails the denied Start as ENGINE_INITIALIZING -> FAILED with
@@ -157,7 +178,7 @@ export const WATCH_PROFILES: Readonly<Record<string, WatchProfile>> = Object.fre
         allowFailureCodes: ['start_model_unavailable', 'engine_error', 'start_failed', 'timeout'],
     },
     'adverse-mic-model-offline-mid-download': {
-        allowModelFailure: true, allowStartRefused: true, allowUnclassifiedWhilePreparing: true,
+        allowModelFailure: true, allowStartRefused: true, allowUnclassifiedWhilePreparing: true, bindLatePresentation: true,
         allowFailureCodes: ['start_model_unavailable', 'engine_error', 'start_failed', 'timeout', ...LEASE_CODES],
     },
     'returning-user-navigation': {},
@@ -198,6 +219,12 @@ export const DOM_READ_TIMEOUT_MS = 5_000;
 /** The closed watched fields of one decoded event, from the tap's in-memory record. */
 export const watchedFieldsOf = (e: Pick<SentEvent, 'watch'>): Record<string, string> => ({ ...(e.watch ?? {}) });
 
+/** The failure allowances shared by the verdict and the offline diagnostic. */
+function allowsRecordingFailure(fields: Readonly<Record<string, string>>, profile: WatchProfile): boolean {
+    return (profile.allowFailureCodes ?? []).includes(fields.failure_code ?? '')
+        || (profile.allowUnclassifiedWhilePreparing === true && fields.failure_code === 'other' && PREPARING_STATES.has(fields.from_state ?? ''));
+}
+
 /**
  * Pure: the fatal signal an event carries for this profile, or null. `forbidRecording` is set by the spec around a step
  * whose truthful outcome is NOT a recording (a denied microphone).
@@ -216,9 +243,7 @@ export function fatalSignalOf(e: Pick<SentEvent, 'event' | 'watch'>, profile: Wa
                 f = { ...presentedFailure };
             }
             if (f.to_state === 'FAILED' || f.to_state === 'FAILED_VISIBLE') {
-                if ((profile.allowFailureCodes ?? []).includes(f.failure_code ?? '')) return null;
-                if (profile.allowUnclassifiedWhilePreparing && f.failure_code === 'other' && PREPARING_STATES.has(f.from_state ?? '')) return null;
-                return 'recording_failed';
+                return allowsRecordingFailure(f, profile) ? null : 'recording_failed';
             }
             return f.to_state === 'RECORDING' && forbidRecording ? 'recording_while_forbidden' : null;
         case 'session_save_latency_measured':
@@ -282,6 +307,14 @@ export function stallOf(dom: DomState, heldMs: number): StallKind | null {
 
 /** A closed key naming the condition a stall is timed against, so a change in any part restarts the clock. */
 const conditionKey = (dom: DomState) => `${dom.runtimeState}|${dom.modelStatus}|${dom.control}|${dom.controlEnabled}|${dom.progress ?? '-'}`;
+
+// The page may label downloading and initialization with the same runtime state. Preserve the bounded
+// percentage the UI actually displayed; do not infer transfer completion or an engine failure from it.
+function displayedModelProgress(dom: DomState | null): number | null {
+    const pct = dom?.progress;
+    return dom?.modelStatus === 'loading' && typeof pct === 'number' && Number.isInteger(pct) && pct >= 0 && pct <= 100
+        ? pct : null;
+}
 
 async function readDom(page: Page): Promise<DomState | null> {
     return page.evaluate(() => {
@@ -360,11 +393,18 @@ export class JourneyWatchdog {
      * had its fault phase open — recorded as time intervals and judged by the event's own capture time, never by the phase
      * at scan time. An expected event scanned late stays excused; an earlier unexpected one scanned inside stays fatal.
      */
+    private retryAdmissionAt?: number;
     private readonly faultIntervals: { from: number; to: number }[] = [];
     /** Every `recording_state` seen, per attempt (boot + attempt id), so a presentation binds to its own predecessor. */
     private readonly stateHistory = new Map<string, StateRecord[]>();
+    private readonly stateSources = new WeakMap<StateRecord, SentEvent>();
+    private provenPairRedeliveries = 0;
     /** Presentations excused by binding: a same-attempt event that later proves to sit between the pair trips. */
     private readonly boundPresentations = new Map<string, Array<{ failed: StateRecord; visible: StateRecord }>>();
+    /** Unbound fault-phase presentations still waiting for their late FAILED (`PRESENTATION_GRACE_MS`), in arrival order. */
+    private readonly pendingPresentations: Array<{ e: SentEvent; attempt: string; record: StateRecord; deadline: number }> = [];
+    /** When the watchdog first saw each attempt-bound record (the scan's clock): the arrival cutoff for a waiting presentation. */
+    private readonly firstSeen = new WeakMap<StateRecord, number>();
     /** `markNavigationIntent`: when, from which page, until when (`closeNavigationIntent`), and whether the one abort was claimed. */
     private navigationIntent: { at: number; until: number | null; page: unknown; claimed: boolean } | null = null;
     /** Time after which the suite's refusal allowance is withdrawn (a take-over press must not be refused again). */
@@ -449,6 +489,41 @@ export class JourneyWatchdog {
         const last = this.faultIntervals[this.faultIntervals.length - 1];
         if (open && (!last || last.to !== Infinity)) this.faultIntervals.push({ from: now, to: Infinity });
         if (!open && last && last.to === Infinity) last.to = now;
+    }
+
+    /** Diagnostic only: the consent readback just passed at the Retry press boundary. */
+    noteRetryAdmission(): void { this.retryAdmissionAt ??= Date.now(); }
+
+    private offlineRecordingDiagnostic(disposition: string, captured: number | undefined, seen: number, attempt: string | null, presentation?: StateRecord): WatchSignal['fields'] {
+        if (!this.o.profile.bindLatePresentation) return {};
+        const faultEnd = this.faultIntervals[this.faultIntervals.length - 1]?.to;
+        const retry = this.retryAdmissionAt;
+        const delta = (a: number | undefined, b: number | undefined) =>
+            a !== undefined && Number.isFinite(a) && b !== undefined && Number.isFinite(b) ? a - b : 'unknown';
+        // Evidence only. A single tied record in a different request can describe transport, not prove order.
+        const history = attempt === null ? [] : (this.stateHistory.get(attempt) ?? []).filter((r) => r !== presentation);
+        const coded = (r: StateRecord) => r.fields.to_state === 'FAILED' && Boolean(r.fields.failure_code);
+        const proved = presentation && disposition !== 'pair_invalidated' ? presentedFailureOf(presentation, history) : undefined;
+        const predecessor = history.find((r) => r.fields === proved && coded(r));
+        const tied = presentation && disposition !== 'pair_invalidated' ? history.filter((r) => r.capturedAt === presentation.capturedAt) : [];
+        const tiedCandidate = presentation?.batch !== undefined && tied.length === 1 && coded(tied[0])
+            && tied[0].batch !== undefined && tied[0].batch !== presentation.batch ? tied[0] : undefined;
+        const transport = predecessor ?? tiedCandidate;
+        const firstSeenGap = delta(seen, transport ? this.firstSeen.get(transport) : undefined);
+        const observedFaultAttempts = [...this.stateHistory].filter(([, records]) => records.some((r) =>
+            r.fields.to_state === 'FAILED' && this.inFaultAt(r.capturedAt)
+            && allowsRecordingFailure(r.fields, this.o.profile)));
+        return {
+            presentationDisposition: disposition,
+            retryAdmissionOrigin: retry === undefined ? 'unknown' : 'consent_confirmed_before_retry',
+            firstSeenGapMs: typeof firstSeenGap === 'number' && Math.abs(firstSeenGap) <= 60_000 ? firstSeenGap : 'unknown',
+            sameRequest: presentation?.batch !== undefined && transport?.batch !== undefined ? presentation.batch === transport.batch : 'unknown',
+            causalCaptureGapMs: predecessor ? delta(captured, predecessor.capturedAt) : 'unknown',
+            capturedVsFaultEndMs: delta(captured, faultEnd), seenVsFaultEndMs: delta(seen, faultEnd),
+            capturedVsRetryAdmissionMs: delta(captured, retry), seenVsRetryAdmissionMs: delta(seen, retry),
+            sameObservedFaultAttempt: attempt !== null && observedFaultAttempts.length === 1
+                ? observedFaultAttempts[0][0] === attempt : 'unknown',
+        };
     }
 
     /** Around a step whose truthful outcome is no recording (a denied microphone): a RECORDING captured then trips. */
@@ -579,6 +654,33 @@ export class JourneyWatchdog {
         return Math.abs(e.capturedAt - ref.committedAt) < CAPTURE_BOUNDARY_UNCERTAINTY_MS;
     }
 
+    /** Capture provenance must be explicit; a known boot on an ambiguous document cannot prove a redelivery. */
+    private deliveryDocument(e: SentEvent): { page: object; generation: number } | undefined {
+        const source = e as SentEvent & { sourcePage?: object; sourceDocument?: number; sourceDocumentRef?: DocumentRef };
+        const ref = source.sourceDocumentRef;
+        if (!source.sourcePage || source.sourceDocument === undefined
+            || (ref && (!ref.resolved || ref.ambiguous || ref.replaced)) || this.atDocumentBoundary(e)) return undefined;
+        return { page: source.sourcePage, generation: source.sourceDocument };
+    }
+
+    /**
+     * J7.c only: do not add an already judged accepted-pair endpoint to causal history a second time. Same fields and
+     * capture time are not identity; require the SDK UUID, the entire wire-event digest, explicit same page/document,
+     * same attempt/boot (the caller's pair key), same release, and a different request. First-seen order never changes.
+     */
+    private pairDelivery(e: SentEvent, record: StateRecord, end: StateRecord): 'same' | 'conflict' | 'unproven' {
+        const previous = this.stateSources.get(end);
+        if (!e.recordingDelivery || !previous?.recordingDelivery
+            || e.recordingDelivery.uuid !== previous.recordingDelivery.uuid) return 'unproven';
+        const doc = this.deliveryDocument(e);
+        const previousDoc = this.deliveryDocument(previous);
+        if (!doc || !previousDoc || doc.page !== previousDoc.page || doc.generation !== previousDoc.generation
+            || !e.releaseSha || e.releaseSha !== previous.releaseSha) return 'unproven';
+        if (e.recordingDelivery.digest !== previous.recordingDelivery.digest || record.capturedAt !== end.capturedAt) return 'conflict';
+        if (record.batch === undefined || end.batch === undefined || record.batch === end.batch) return 'unproven';
+        return 'same';
+    }
+
     /** Judge one event whose document identity is settled; returns its fatal signal, if any. */
     private judge(e: SentEvent, now: number): WatchSignal | null {
         if (!(e.event in WATCHED_FIELDS)) {
@@ -601,17 +703,40 @@ export class JourneyWatchdog {
             : { capturedAt: e.capturedAt as number, batch: e.batch, batchIndex: e.batchIndex, fields };
         if (attempt !== null && record !== null) {
             // A late same-attempt event that is not provably outside an excused pair voids that binding.
-            for (const pair of this.boundPresentations.get(attempt) ?? []) {
-                if (!precedes(pair.visible, record) && !precedes(record, pair.failed)) {
-                    return { kind: 'recording_failed', event: e.event, fields: pair.visible.fields, elapsedMs: now - this.started };
+            const pairs = this.boundPresentations.get(attempt) ?? [];
+            const classified = pairs.map((pair) => ({
+                pair, deliveries: this.o.profile.bindLatePresentation === true
+                    ? [this.pairDelivery(e, record, pair.failed), this.pairDelivery(e, record, pair.visible)] : [],
+            }));
+            const conflict = classified.find(({ deliveries }) => deliveries.includes('conflict'));
+            if (!conflict && classified.some(({ deliveries }) => deliveries.includes('same'))) {
+                this.provenPairRedeliveries += 1;
+                return null;
+            }
+            for (const { pair, deliveries } of classified) {
+                const uncertain = !precedes(pair.visible, record) && !precedes(record, pair.failed);
+                if (deliveries.includes('conflict') || uncertain) {
+                    const invalidator: WatchSignal['fields'] = this.o.profile.bindLatePresentation === true
+                        ? { pairInvalidator: deliveries.includes('conflict') ? 'conflicting_wire_identity'
+                            : precedes(pair.failed, record) && precedes(record, pair.visible) ? 'between_endpoints' : 'order_unproven' }
+                        : {};
+                    return { kind: 'recording_failed', event: e.event, fields: { ...pair.visible.fields, ...invalidator,
+                        ...this.offlineRecordingDiagnostic('pair_invalidated', pair.visible.capturedAt,
+                            this.firstSeen.get(pair.visible) ?? now, attempt, pair.visible) }, elapsedMs: now - this.started };
                 }
             }
             const history = this.stateHistory.get(attempt) ?? [];
-            if (fields.to_state === 'FAILED_VISIBLE' && fields.from_state === 'FAILED' && fields.failure_code === undefined) {
-                ctx.presentedFailure = presentedFailureOf(record, history);
-            }
+            const presentation = fields.to_state === 'FAILED_VISIBLE' && fields.from_state === 'FAILED' && fields.failure_code === undefined;
+            if (presentation) ctx.presentedFailure = presentedFailureOf(record, history);
             history.push(record);
+            if (this.o.profile.bindLatePresentation === true && e.recordingDelivery) this.stateSources.set(record, e);
+            this.firstSeen.set(record, now);
             this.stateHistory.set(attempt, history);
+            if (presentation && !ctx.presentedFailure && this.inFaultAt(record.capturedAt)
+                && this.profileAt(record.capturedAt, sourcePage).bindLatePresentation === true) {
+                this.pendingPresentations.push({ e, attempt, record, deadline: now + PRESENTATION_GRACE_MS });
+                return null;
+            }
         }
         const intent = this.navigationIntent;
         if (e.event === 'private_model_acquisition_failure' && intent && !intent.claimed && sourcePage === intent.page
@@ -625,7 +750,46 @@ export class JourneyWatchdog {
             const failed = (this.stateHistory.get(attempt) ?? []).find((r) => r.fields === ctx.presentedFailure);
             if (failed) this.boundPresentations.set(attempt, [...(this.boundPresentations.get(attempt) ?? []), { failed, visible: record }]);
         }
+        if (kind === 'recording_failed') {
+            const presentation = fields.to_state === 'FAILED_VISIBLE' && fields.from_state === 'FAILED' && fields.failure_code === undefined;
+            const disposition = !presentation ? 'unexpected_failed_transition' : attempt === null ? 'missing_attempt_identity'
+                : ctx.presentedFailure ? 'bound_predecessor_unexpected' : 'unbound_outside_fault';
+            return { kind, event: e.event, fields: { ...fields,
+                ...this.offlineRecordingDiagnostic(disposition, e.capturedAt, now, attempt, presentation ? record ?? undefined : undefined) }, elapsedMs: now - this.started };
+        }
         return kind ? { kind, event: e.event, fields, elapsedMs: now - this.started } : null;
+    }
+
+    /**
+     * Re-judge each waiting presentation against what was seen before its deadline: bound, it is judged as the FAILED it
+     * presents (and recorded as a bound pair); unbound at its deadline, or when `force` (finalization), it is judged as it
+     * stands. A record first seen at or after the deadline is never a candidate (Sam 1795522438 finding 1: the scan judges
+     * new events before settling, so without this cutoff a FAILED first seen after 5 s could still rescue the row).
+     */
+    private settlePresentations(now: number, force: boolean): WatchSignal | null {
+        for (let i = 0; i < this.pendingPresentations.length;) {
+            const p = this.pendingPresentations[i];
+            const history = (this.stateHistory.get(p.attempt) ?? [])
+                .filter((r) => r !== p.record && (this.firstSeen.get(r) ?? Infinity) < p.deadline);
+            const presented = presentedFailureOf(p.record, history);
+            if (!presented && !force && now < p.deadline) { i += 1; continue; }
+            this.pendingPresentations.splice(i, 1);
+            const sourcePage = (p.e as { sourcePage?: unknown }).sourcePage;
+            const kind = fatalSignalOf(p.e, this.profileAt(p.e.capturedAt, sourcePage), this.forbiddenAt(p.e.capturedAt),
+                presented ? { presentedFailure: presented } : {});
+            if (kind) return { kind, event: p.e.event, fields: { ...p.record.fields,
+                ...this.offlineRecordingDiagnostic(presented ? 'bound_predecessor_unexpected'
+                    : now >= p.deadline ? 'grace_expired' : 'finalized_unbound', p.record.capturedAt,
+                this.firstSeen.get(p.record) ?? now, p.attempt, p.record) }, elapsedMs: now - this.started };
+            const failed = history.find((r) => r.fields === presented);
+            if (failed) this.boundPresentations.set(p.attempt, [...(this.boundPresentations.get(p.attempt) ?? []), { failed, visible: p.record }]);
+        }
+        return null;
+    }
+
+    /** Whether an event captured at `captured` fell inside the suite's fault phase. */
+    private inFaultAt(captured: number): boolean {
+        return this.faultIntervals.some((i) => captured >= i.from && captured <= i.to);
     }
 
     /** Classify every queued event (synchronous); the first unexpected fatal one is returned. */
@@ -645,7 +809,7 @@ export class JourneyWatchdog {
             const signal = this.judge(e, now);
             if (signal) { this.cursor += 1; return signal; }
         }
-        return null;
+        return this.settlePresentations(now, false);
     }
 
     /** One content-free status line: state, model, control, last watched event and its age. */
@@ -656,6 +820,7 @@ export class JourneyWatchdog {
             label: this.o.label, elapsedS: Math.round((Date.now() - this.started) / 1000),
             runtimeState: d?.runtimeState ?? null, modelStatus: d?.modelStatus ?? null, control: d?.control ?? null,
             controlEnabled: d?.controlEnabled ?? null, heldS: Math.round((Date.now() - this.heldSince) / 1000),
+            displayedModelProgressPct: displayedModelProgress(d),
             lastEvent: this.lastEvent?.name ?? null, lastEventAgeS: age, tripped: this.signal?.kind ?? null,
         })}`;
     }
@@ -733,7 +898,7 @@ export class JourneyWatchdog {
         // Sam, #1662 RETURN on f527a033 (item 4): the terminal window closes AFTER the drain — an event that arrived while
         // the last DOM read was draining still judges this journey before its row is written.
         if (!this.signal) {
-            const terminal = this.scanTelemetry(Date.now());
+            const terminal = this.scanTelemetry(Date.now()) ?? this.settlePresentations(Date.now(), true);
             if (terminal) this.mark(terminal);
         }
         const s = this.signal;
@@ -752,6 +917,8 @@ export class JourneyWatchdog {
             watchedEvents: this.watchedSeen, foreignIgnored: this.foreignIgnored, domReads: this.domOk, domUnreadable: this.domUnreadable,
             unresolvedIdentity, unprovenPages, unattributedRequests, provenanceConflicts, blindBeacons,
             releaseUnattested: this.releaseUnattested,
+            lastDisplayedModelProgressPct: displayedModelProgress(this.lastDom),
+            ...(this.o.profile.bindLatePresentation === true ? { provenPairRedeliveries: this.provenPairRedeliveries } : {}),
         };
         if (s) {
             receipt.row('fail-early watchdog', 'FAIL',

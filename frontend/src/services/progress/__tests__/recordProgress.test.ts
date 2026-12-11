@@ -65,6 +65,22 @@ describe('#1045 recordProgress consumer — the wiring guard', () => {
     });
 
     it.each([
+        [160, 'decrease', 150, 'Slow toward 150 words per minute'],
+        [120, 'increase', 130, 'Lift pace toward 130 words per minute'],
+    ])('stores the %i wpm coaching cue as the actual repeat target', async (wpm, direction, target, copy) => {
+        evalRow = { ...ELIGIBLE_ROW, wpm, filler_count: 18 };
+        await wireProgressEvaluationOnSave(ctx());
+        await vi.waitFor(() => expect(rpc).toHaveBeenCalledWith('record_progress_recommendation', {
+            p_source_session_id: 's1',
+            p_target_metric: 'pace',
+            p_target_direction: direction,
+            p_target_value: target,
+            p_target_units: 'words per minute',
+            p_shown_text: copy,
+        }));
+    });
+
+    it.each([
         ['missing', null],
         ['negative', -1],
         ['fractional', 1.5],

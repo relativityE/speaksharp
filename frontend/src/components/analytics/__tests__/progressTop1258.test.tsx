@@ -29,6 +29,7 @@ vi.mock('@/services/reviewSurfaceTelemetry', () => ({
     trackSavedReviewPracticeState: vi.fn(),
 }));
 vi.mock('@/stores/useSessionStore', () => ({ useSessionStore: { getState: () => ({ setActiveObjectiveBrief: vi.fn() }) } }));
+vi.mock('@/services/practiceProductSelection', () => ({ chooseFocusPoints: () => 'applied', chooseOpenMic: () => 'applied' }));
 
 const { SavedPracticeLoopReview } = await import('../SavedPracticeLoopReview');
 

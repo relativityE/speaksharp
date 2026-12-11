@@ -9,6 +9,7 @@
 // Each claim has a negative control: a mutant of the D2 triggers with the one rule removed, which must lose it.
 //
 // Content-free: synthetic identifiers and text only.
+import { isProductReplayMigration } from '../helpers/productReplayMigrations.mjs';
 import { describe, it, expect, afterEach, afterAll } from 'vitest';
 import { PGlite } from '@electric-sql/pglite';
 import { readFileSync, readdirSync } from 'node:fs';
@@ -16,11 +17,42 @@ import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 
 const DIR = resolve(process.cwd(), 'backend', 'supabase', 'migrations');
-const SHIPPED = readdirSync(DIR).filter((f) => /^\d{8,14}_.+\.sql$/.test(f)).sort();
+const SHIPPED = readdirSync(DIR).filter(isProductReplayMigration).sort();
 const D2 = '20261119120000_repeat_practised_tip.sql';
-// #1906 (merged after D2): the deleted-account save-journal cleanup is the only shipped migration after D2. It touches no
-// sessions, attempt or coaching object, so the shipped chain keeps it; any OTHER later migration must be reviewed here.
-const AFTER_D2 = ['20261119200000_deleted_account_save_journal_cleanup_1643.sql'];
+// Later migrations are part of the shipped chain, without replacing the D2 target or its save/retention oracles.
+const AFTER_D2 = [
+    '20261119200000_deleted_account_save_journal_cleanup_1643.sql',
+    '20261126005433_coaching_model_readiness.sql',
+    '20261127144500_coaching_model_selection_checks.sql',
+    '20261127210000_objective_evidence_partial_coverage.sql',
+    // #1643 completion qualification (single use): account-completion coverage/grant only; no sessions, attempt or coaching object.
+    '20261128220000_account_completion_qualification_single_use.sql',
+    // PR 2: service-role-only synthetic review evidence table; no sessions trigger, attempt column or coaching object changes.
+    '20261129190000_coaching_review_evidence.sql',
+    // Claude adapter: receipt provider widened (writer body otherwise identical) + service-role pin/grant/spend tables; no sessions trigger or attempt column.
+    '20261129230000_claude_provider.sql',
+    '20261129233000_account_closure_terminal_email_minimization.sql',
+    '20261203180000_strict_app_instance.sql',
+    // Coaching fallback: service-role-only override/ranking/month/spend tables + RPCs; no sessions trigger, attempt column or receipt change.
+    '20261204120000_coaching_fallback.sql',
+    // #1900 J1.e: complete_session_v2 and update_user_usage gain only an exemption from the expiry gate for the one take admitted
+    // in trial (every other line identical; v2's retention pin re-pinned), and the coaching persist wrapper gains a product-access
+    // check. No sessions trigger, attempt column or receipt change; the D2 save and retention oracles below run on the new v2.
+    '20261205030000_take_crosses_trial_expiry_1900.sql',
+    // #2079: create_session_and_update_usage only, so Stop's at-cap create records the take's own lease (every other line
+    // identical; its retention pin re-pinned). No sessions trigger, attempt column or receipt change.
+    '20261205160000_at_cap_save_keeps_take_lease_2079.sql',
+    // #2090: complete_session_v2 lets the at-cap row's first completion through only as the take's completed 600 s save
+    // (every other line identical; v2's retention pin re-pinned). No sessions trigger, attempt column or receipt change; the
+    // D2 save and retention oracles below run on the new v2.
+    '20261207140000_at_cap_first_completion_2090.sql',
+    // J5.c closed-tab take: adds two nullable sessions columns (take_checkpoint, interrupted_metrics; numbers-only CHECKs),
+    // two RPCs (checkpoint_session, settle_closed_tab_takes) and two sessions triggers that only touch those columns (the
+    // checkpoint is dropped when its take ends; a client INSERT may not carry either). settle ends the take through the
+    // unchanged complete_session_v2 as 'failed'. No attempt column or receipt change; v2 and retention are not replaced,
+    // so the D2 oracles below run unchanged.
+    '20261208010000_closed_tab_take_checkpoint_j5c.sql',
+];
 
 /** Only what Supabase provides outside the migrations (verbatim from the trial current-chain suite). */
 const SUPABASE_BOOTSTRAP = `
@@ -31,6 +63,7 @@ DO $r$ BEGIN
 END $r$;
 CREATE SCHEMA IF NOT EXISTS auth;
 CREATE TABLE auth.users (id uuid PRIMARY KEY, email text, created_at timestamptz DEFAULT now(), raw_user_meta_data jsonb DEFAULT '{}'::jsonb);
+CREATE TABLE auth.sessions (id uuid PRIMARY KEY, user_id uuid NOT NULL REFERENCES auth.users(id));
 CREATE OR REPLACE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS $f$ SELECT nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $f$;
 CREATE OR REPLACE FUNCTION auth.role() RETURNS text LANGUAGE sql STABLE AS $f$ SELECT nullif(current_setting('request.jwt.claim.role', true), '')::text $f$;
 CREATE OR REPLACE FUNCTION auth.jwt() RETURNS jsonb LANGUAGE sql STABLE AS $f$ SELECT '{}'::jsonb $f$;

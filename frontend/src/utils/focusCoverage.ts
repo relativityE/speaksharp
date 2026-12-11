@@ -200,6 +200,9 @@ export function deriveFocusCoverage(
             quote: c.status === 'missing' ? null : (c.evidence?.quote ?? null),
         };
         const prior = latched?.get(i);
+        // Contract (J3.b): a strictly stronger latched row is returned BY REFERENCE, never copied. SessionOverhaulView
+        // relies on that identity to keep quote-less detection rows out of the transcript latch
+        // (focusDetectionLatch.test.ts pins it).
         return prior && statusRank[prior.status] > statusRank[current.status] ? prior : current;
     });
 
@@ -242,3 +245,42 @@ export function deriveFocusCoverage(
 // there") was removed. The local keyword engine measures keyword evidence + timestamps, NOT causal time
 // allocation, so that sentence overclaimed. An undetected point now simply reads "Not detected" with an
 // action for the retry (see FocusPointsRail).
+
+const DETECTION_RANK: Record<CoverageStatus, number> = { missing: 0, partial: 1, covered: 2 };
+
+/**
+ * J3.b overlap marker pass. Scores each NEW detection text (the engine's re-decode of two live pieces) with the same
+ * matcher, alone, and latches the strongest status per point into `detectionLatch`. A detection row carries no quote and
+ * no time, so nothing from the detection text can be highlighted, quoted or shown; only the status reaches the rail.
+ * Returns how many texts have now been consumed. Never emits telemetry (settled is always false here).
+ */
+export function latchDetectionCoverage(
+    points: string[],
+    detectionTexts: readonly string[],
+    consumed: number,
+    detectionLatch: Map<number, FocusCoverageRow>,
+): number {
+    for (let k = Math.max(0, consumed); k < detectionTexts.length; k++) {
+        const read = deriveFocusCoverage(points, detectionTexts[k] ?? '', 0, undefined, false);
+        read.rows.forEach((row, i) => {
+            if (row.status === 'missing') return;
+            const prior = detectionLatch.get(i);
+            if (prior && DETECTION_RANK[prior.status] >= DETECTION_RANK[row.status]) return;
+            detectionLatch.set(i, { label: row.label, status: row.status, covered: row.covered, coveredAtSec: null, quote: null });
+        });
+    }
+    return detectionTexts.length;
+}
+
+/** The live latch to score with during a take: the transcript latch, raised by any strictly stronger detection status. */
+export function mergeDetectionLatch(
+    transcriptLatch: ReadonlyMap<number, FocusCoverageRow>,
+    detectionLatch: ReadonlyMap<number, FocusCoverageRow>,
+): Map<number, FocusCoverageRow> {
+    const merged = new Map(transcriptLatch);
+    detectionLatch.forEach((row, i) => {
+        const prior = merged.get(i);
+        if (!prior || DETECTION_RANK[row.status] > DETECTION_RANK[prior.status]) merged.set(i, row);
+    });
+    return merged;
+}

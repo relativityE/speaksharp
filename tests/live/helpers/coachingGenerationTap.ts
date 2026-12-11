@@ -59,6 +59,18 @@ export interface CoachingExchange {
 const str = (v: unknown): string | null => (typeof v === 'string' && v.length > 0 ? v : null);
 const int = (v: unknown): number | null => (Number.isInteger(v) ? Number(v) : null);
 
+// Count probes separately: an empty 204 never proves a provider attempt.
+export function isMicStartReadiness(request: Pick<Request, 'postDataJSON'>) {
+    try {
+        const body = request.postDataJSON();
+        return body?.operation === 'mic_start_readiness'
+            && Object.keys(body).sort().join(',') === 'consentRevision,leaseId,operation'
+            && typeof body.leaseId === 'string'
+            && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(body.leaseId)
+            && Number.isSafeInteger(body.consentRevision);
+    } catch { return false; }
+}
+
 export function readSentRequest(request: Pick<Request, 'postDataJSON'>): CoachingSentRequest {
     let body: Record<string, unknown> | null = null;
     try {
@@ -89,6 +101,12 @@ export class CoachingGenerationTap {
     readonly exchanges: CoachingExchange[] = [];
     /** Coaching POSTs the BROWSER sent (including any still unanswered). Not a provider-invocation count. */
     sentCount = 0;
+    /** #2106 (Sam) — every non-readiness coaching POST in send order, as named AT THE REQUEST EVENT (bound or not), so a
+     *  window can be counted from its own start without filtering out a send that carries a missing or wrong id. */
+    readonly sentLog: CoachingSentRequest[] = [];
+    readinessSentCount = 0;
+    readiness204Count = 0;
+    private readonly readinessRequests = new WeakSet<Request>();
     private readonly startedAt = new WeakMap<Request, number>();
     /** #1593 (Sam, #1656 review) — what each request named, captured AT THE REQUEST EVENT, so one still in flight is identifiable. */
     private readonly sentInfo = new WeakMap<Request, CoachingSentRequest>();
@@ -125,9 +143,16 @@ export class CoachingGenerationTap {
         };
         page.on('request', (request: Request) => {
             if (!isCoaching(request)) return;
+            if (isMicStartReadiness(request)) {
+                this.readinessRequests.add(request);
+                this.readinessSentCount += 1;
+                return;
+            }
             this.sentCount += 1;
             this.startedAt.set(request, Date.now());
-            this.sentInfo.set(request, readSentRequest(request));
+            const info = readSentRequest(request);
+            this.sentInfo.set(request, info);
+            this.sentLog.push(info);
             let resolve: () => void = () => undefined;
             const done = new Promise<void>((r) => { resolve = r; });
             this.outstanding.set(request, { done, resolve });
@@ -136,6 +161,10 @@ export class CoachingGenerationTap {
         page.on('response', (response: Response) => {
             const request = response.request();
             if (!isCoaching(request)) return;
+            if (this.readinessRequests.has(request)) {
+                if (response.status() === 204) this.readiness204Count += 1;
+                return;
+            }
             const sent = readSentRequest(request);
             const status = response.status();
             const clientMs = elapsed(request);
@@ -151,7 +180,7 @@ export class CoachingGenerationTap {
             }, () => { this.record(request, { sent, status, diagnostics: null, suggestions: null, clientMs, at: Date.now(), outcome: 'answered' }); });
         });
         page.on('requestfailed', (request: Request) => {
-            if (!isCoaching(request)) return;
+            if (!isCoaching(request) || this.readinessRequests.has(request)) return;
             this.record(request, {
                 sent: readSentRequest(request), status: this.statusSeen.get(request) ?? null, diagnostics: null, suggestions: null,
                 clientMs: elapsed(request), at: Date.now(), outcome: 'failed',

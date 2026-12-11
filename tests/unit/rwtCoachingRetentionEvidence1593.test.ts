@@ -511,3 +511,51 @@ describe('saved coaching witnesses survive lawful retention, never absence', () 
         }
     });
 });
+
+/**
+ * Hosted J3.b run 46964120028 (Sam's preflight on main): the collector bound BOTH takes to the first fixture's name and hash,
+ * though the Practice-again take plays its own repeat recording. With `repeat` set, the first take keeps its fixture and every
+ * other take is bound to the repeat recording's pinned name and hash.
+ */
+describe('J3.b: each take is bound to the recording it played', () => {
+    it('binds the first take to its fixture and the repeat take to the repeat recording', async () => {
+        const a = fixture(1); const b = fixture(2); const db = database([a, b]);
+        const repeat = { key: 'focus_points_partial_repeat_tts', kind: 'synthetic', sha256: manifest.fixtures.focus_points_partial_repeat_tts.sha256 };
+        const c = createCoachingTakeCapture({ page: {} as never, admin: db.admin as never,
+            tap: { exchanges: [a.exchange, b.exchange], inFlight: () => [] },
+            fixture: { key: 'open_mic_tts', kind: 'synthetic', sha256: manifest.fixtures.open_mic_tts.sha256 },
+            repeat: { firstSessionId: a.id.sessionId, fixture: repeat },
+            suiteId: 'open-mic-first-session', product: 'open_mic', userId: USER, readRendered: vi.fn(async () => null) });
+        await c.sample(a.id.sessionId, a.rendered);
+        await c.sample(b.id.sessionId, b.rendered);
+        const first = c.get(a.id.sessionId); const second = c.get(b.id.sessionId);
+        expect('take' in first && [first.take.fixtureName, first.take.fixtureSha256, first.take.runOwnedBinding.fixtureSha256])
+            .toEqual(['open_mic_tts', manifest.fixtures.open_mic_tts.sha256, manifest.fixtures.open_mic_tts.sha256]);
+        expect('take' in second && [second.take.fixtureName, second.take.fixtureSha256, second.take.runOwnedBinding.fixtureSha256])
+            .toEqual([repeat.key, repeat.sha256, repeat.sha256]);
+        await c.dispose();
+    });
+
+    it('without a repeat recording, every take keeps the one fixture, as before', async () => {
+        const a = fixture(1); const b = fixture(2); const db = database([a, b]);
+        const c = observer(db, [a, b]);
+        await c.sample(a.id.sessionId, a.rendered);
+        await c.sample(b.id.sessionId, b.rendered);
+        for (const id of [a.id.sessionId, b.id.sessionId]) {
+            const got = c.get(id);
+            expect('take' in got && got.take.fixtureName).toBe('open_mic_tts');
+        }
+        await c.dispose();
+    });
+
+    it('holds when the repeat recording is not a synthetic pinned fixture', async () => {
+        const a = fixture(1); const db = database([a]);
+        const c = createCoachingTakeCapture({ page: {} as never, admin: db.admin as never,
+            tap: { exchanges: [a.exchange], inFlight: () => [] },
+            fixture: { key: 'open_mic_tts', kind: 'synthetic', sha256: manifest.fixtures.open_mic_tts.sha256 },
+            repeat: { firstSessionId: a.id.sessionId, fixture: { key: 'focus_points_partial_repeat_tts', kind: 'human' } },
+            suiteId: 'open-mic-first-session', product: 'open_mic', userId: USER });
+        expect(c.get(a.id.sessionId)).toEqual({ hold: 'collector_synthetic_only' });
+        await c.dispose();
+    });
+});

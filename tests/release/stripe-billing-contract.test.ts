@@ -38,6 +38,7 @@ describe('paid soft-launch billing contract', () => {
     expect(reusable).toMatch(/verify-edge-functions:[\s\S]*deploy_edge_functions == 'true'/);
     expect(releaseCaller).toMatch(/uses: \.\/\.github\/workflows\/deploy-supabase-migrations\.yml/);
     expect(releaseCaller).toMatch(/deploy_edge_functions: true/);
+    expect(releaseCaller).toContain('if: ${{ false }}');
     expect(releaseCaller).toMatch(/backend\/supabase\/functions\/\*\*/);
     expect(releaseCaller).not.toMatch(/tests\/|docs\/|frontend\//);
     expect(releaseCaller).not.toMatch(/- ['"]\.github\/workflows\//);

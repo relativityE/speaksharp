@@ -8,6 +8,7 @@
  *   fence {fn, args}                one of the four feedback-fence RPCs; `open` must name the bound uid and this run's binding,
  *                                   the others this run's J8 run key. Nothing else.
  *   issue_reports {by, value}       user_issue_reports rows of the bound uid only, by idempotency key(s) or report id, fixed columns.
+ *   issue_reports {by:'review',value,type} compares one bound synthetic submission; returns only a boolean.
  *   take_digests {ids}              sessions rows of the bound uid only, the take projection's fixed columns.
  * No caller-chosen table, column, filter, account or run. Every request needs this run's bearer token (constant-time compared).
  * Every refusal is a closed code, never an email, id or row.
@@ -19,7 +20,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { timingSafeEqual } from 'node:crypto';
 import { markRunOwnedAccountCanary, runOwnedIdentityFailures } from '../tests/live/helpers/rwtJourney';
 import { fenceRunKey } from '../tests/live/helpers/feedbackFence';
-import { J8_FENCE_CASE, TAKE_PROJECTION_FIELDS } from '../tests/live/helpers/rwtJ8Journey';
+import { J8_FENCE_CASE, TAKE_PROJECTION_FIELDS, j8ReviewFeedbackType, matchesJ8ReviewFeedback } from '../tests/live/helpers/rwtJ8Journey';
 
 export const J8_PARENT_OPS = Object.freeze(['identity_and_claim', 'fence', 'issue_reports', 'take_digests'] as const);
 export const FENCE_FUNCTIONS = Object.freeze(['open_rwt_feedback_fence_v1', 'close_rwt_feedback_fence_v1',
@@ -39,9 +40,14 @@ type Reply = { status: number; body: Record<string, unknown>; outcomeUnknown?: b
 const UNKNOWN: Reply = { status: 502, body: { refused: 'outcome_unknown' }, outcomeUnknown: true };
 /** A definite refusal names a database or API code; an error without one (transport, abort) leaves the write's outcome unknown. */
 const definiteRefusal = (error: { code?: string | null } | null | undefined) => !!error && typeof error.code === 'string' && error.code.length > 0;
+type ParentRead = PromiseLike<{ data: unknown; error: { code?: string | null } | null }> & {
+    eq(column: string, value: string): ParentRead;
+    in(column: string, values: string[]): ParentRead;
+    limit(max: number): ParentRead;
+};
 type Admin = {
     auth: { admin: { getUserById(uid: string): PromiseLike<{ data: { user: { email?: string | null } | null } | null; error: unknown }> } };
-    from(table: string): any;
+    from(table: string): { select(columns: string): ParentRead };
     rpc(fn: string, args: Record<string, unknown>): PromiseLike<{ data: unknown; error: { code?: string; message?: string } | null }>;
 };
 
@@ -100,7 +106,16 @@ export function createJ8ParentOps({ admin, email, binding, token, helpers = { ru
 
     async function issueReports(args: Record<string, unknown>): Promise<Reply> {
         if (!boundUid) return refuse('no_bound_account');
-        const { by, value } = args;
+        const { by, value, type } = args;
+        if (by === 'review') {
+            if (Object.keys(args).sort().join(',') !== 'by,type,value'
+                || typeof value !== 'string' || !KEY.test(value) || !j8ReviewFeedbackType(type)) return refuse('bad_arguments', 400);
+            const { data, error } = await admin.from('user_issue_reports').select('description,metadata')
+                .eq('user_id', boundUid).eq('idempotency_key', value).limit(2);
+            return { status: 200, body: {
+                data: error ? null : { matched: matchesJ8ReviewFeedback(data, type) }, error: error ? { code: 'feedback_review_unavailable' } : null,
+            } };
+        }
         let q = admin.from('user_issue_reports').select(REPORT_COLUMNS).eq('user_id', boundUid);
         if (by === 'keys' && Array.isArray(value) && value.length > 0 && value.length <= 8 && value.every((k) => typeof k === 'string' && KEY.test(k))) q = q.in('idempotency_key', value);
         else if (by === 'key' && typeof value === 'string' && KEY.test(value)) q = q.eq('idempotency_key', value);

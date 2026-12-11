@@ -21,6 +21,7 @@ import type { UserProfile } from '../types/user';
 import type { AnalyticsSummary } from '../types/analytics';
 import type { NextActionSignal } from '../contracts/nextActionSignal';
 import { validatePersistedFillerCounts, type PersistedFillerCounts } from '../contracts/fillerCounts';
+import type { TakeCheckpoint } from '@/utils/takeCheckpoint';
 
 /**
  * Pagination options for session history queries.
@@ -295,8 +296,99 @@ export const heartbeatSession = async (
     return { success: false, error: error.message };
   }
 
-  const result = data as { success: boolean } | null;
-  return { success: !!result?.success };
+  const result = data as { success: boolean; error?: string } | null;
+  return result?.success ? { success: true } : { success: false, error: result?.error };
+};
+
+/**
+ * J5.c: writes the live take's checkpoint (numbers only: never text, never a next action) so a take whose tab closes
+ * mid-recording can still be recovered, as interrupted, from it. The server takes it only from the take's live lease and
+ * only with saving on (`saving_not_opted_in` otherwise, dropping any kept earlier), keeps the newest, and refuses
+ * anything else. Best effort: a failed or offline checkpoint never fails the take.
+ */
+export const checkpointSession = async (sessionId: string, checkpoint: TakeCheckpoint): Promise<{ success: boolean; error?: string }> => {
+  try {
+    const { data, error } = await getSupabaseClient().rpc('checkpoint_session', { p_session_id: sessionId, p_checkpoint: checkpoint });
+    if (error) return { success: false, error: error.code ?? 'rpc_error' };
+    const result = data as { success?: boolean; error?: string } | null;
+    return { success: !!result?.success, ...(result?.error ? { error: result.error } : {}) };
+  } catch {
+    return { success: false, error: 'transport' };
+  }
+};
+
+/**
+ * Why a left take was not saved yet. `recording`: its lease is still live, so it may be recording (asked again when the
+ * lease lapses). `may_resume`: its own page may still save it (an offline tab that can come back), so it is never claimed
+ * here; it is recovered, as interrupted, only once that page can no longer write it.
+ */
+export type ClosedTabPendingReason = 'recording' | 'may_resume';
+
+/** What the reopened page learned about takes whose tab closed mid-recording. */
+export interface ClosedTabSettlement {
+  saved: { session_id: string; duration_seconds: number }[];
+  pending: { session_id: string; reason: ClosedTabPendingReason | string; retry_after_ms: number }[];
+  unsaved: { session_id: string; reason: string }[];
+}
+
+/**
+ * J5.c: at page entry, recovers each of this account's takes whose tab closed mid-recording from its last checkpoint
+ * (numbers only, into History as interrupted; the take itself is left as it was).
+ * Never touches a take whose lease is still live, one its own page may still save, or one its own device released
+ * (pending, with why and when to ask again). `except` names takes this page already holds (the take it is measuring, a
+ * finalized draft it will save exactly). Null when unavailable or refused (this page not admitted): nothing is claimed.
+ */
+export const settleClosedTabTakes = async (except: string[] = []): Promise<ClosedTabSettlement | null> => {
+  try {
+    const { data, error } = await getSupabaseClient().rpc('settle_closed_tab_takes', { p_except: except });
+    if (error) {
+      logger.warn({ code: error.code }, '[Supabase DB] Closed-tab takes not settled');
+      return null;
+    }
+    const r = data as Partial<ClosedTabSettlement> & { success?: boolean } | null;
+    if (!r?.success) return null;
+    return { saved: r.saved ?? [], pending: r.pending ?? [], unsaved: r.unsaved ?? [] };
+  } catch {
+    return null;
+  }
+};
+
+/** J5.c: a take recovered, as interrupted, from its last checkpoint after its tab closed mid-recording. */
+export interface InterruptedTake {
+  id: string;
+  created_at: string;
+  metrics: TakeCheckpoint;
+}
+
+/**
+ * J5.c (PO, Dec 7 22:59Z): the account's two newest interrupted takes, for History only. The server recovers a take whose
+ * page closed mid-recording by moving its last checkpoint into `interrupted_metrics` and changing nothing else: the take
+ * stays as it was (still open, or later ended by its expiry), so its own page may still save it, and that exact save then
+ * replaces the recovery. Never a completed row, so never in Progress, comparisons or coaching (those read completed takes,
+ * and the numbers are never in the row's own metric columns). Numbers only: no transcript is read. Empty when
+ * unavailable: History then simply shows no interrupted takes.
+ */
+export const getInterruptedTakes = async (userId: string): Promise<InterruptedTake[]> => {
+  if (!userId) return [];
+  try {
+    const { data, error } = await getSupabaseClient()
+      .from('sessions')
+      .select('id, created_at, interrupted_metrics')
+      .eq('user_id', userId)
+      .in('status', ['active', 'failed'])
+      .not('interrupted_metrics', 'is', null)
+      .order('created_at', { ascending: false })
+      .limit(2);
+    if (error) {
+      logger.warn({ code: error.code }, '[Supabase DB] Interrupted takes not read');
+      return [];
+    }
+    return ((data ?? []) as { id: string; created_at: string; interrupted_metrics: TakeCheckpoint | null }[])
+      .filter((r) => r.interrupted_metrics !== null && typeof r.interrupted_metrics === 'object')
+      .map((r) => ({ id: r.id, created_at: r.created_at, metrics: r.interrupted_metrics as TakeCheckpoint }));
+  } catch {
+    return [];
+  }
 };
 
 /** Content-free FINAL metrics written atomically at completion. Numbers only — never transcript/prose. */

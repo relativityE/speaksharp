@@ -42,7 +42,7 @@ vi.mock('../live/helpers/rwtStepDiagnostics', async (importOriginal) => ({
     readPracticeActionState: async () => null,
 }));
 
-const { practiceAgainEvidence, practiceAgainRows, RwtReceipt } = await import('../live/helpers/rwtJourney');
+const { nextStartEvidence, practiceAgainEvidence, practiceAgainRows, RwtReceipt } = await import('../live/helpers/rwtJourney');
 
 /** A scripted page: the review shell appears unless the review step fails; evaluate answers by what it reads. */
 const fakePage = (): Page => ({
@@ -126,5 +126,45 @@ describe('practiceAgainRows — an incomplete save take stays HOLD and carries i
         // Zero live tracks after teardown does NOT prove the repeated take stopped: still HOLD, never PASS.
         expect(off.evidence?.liveTracksAfterStop).toBe(0);
         expect(off.verdict).toBe('HOLD');
+    });
+});
+
+describe('#2055 (J3.b): the Practice-again detail opens in the caller\'s admitted document when the caller asks', () => {
+    it('openDetail false → no goto, no Start: the take is never attempted and the reason names the document', async () => {
+        const routes: string[] = [];
+        const ev = await practiceAgainEvidence(fakePage(), 'pa', 'take-1', 'focus_points', [], undefined,
+            { openDetail: async (route) => { routes.push(route); return false; } });
+        expect(routes).toEqual(['/analytics/take-1']);
+        expect(ev.reason).toBe('the Analytics detail did not open in the journey\'s own document');
+        expect(script.calls.filter((c) => c.startsWith('goto:') || c.startsWith('start:'))).toEqual([]);
+    });
+    it('openDetail true → the router move replaces the goto; the take proceeds as before', async () => {
+        const ev = await practiceAgainEvidence(fakePage(), 'pa', 'take-1', 'open_mic', [], undefined, { openDetail: async () => true });
+        expect(script.calls.some((c) => c.startsWith('goto:/analytics/'))).toBe(false);
+        expect(ev).toMatchObject({ reviewReached: true, saveTakeStartPressed: true });
+    });
+    it('control: every other caller is unchanged — no openDetail still opens the detail with goto', async () => {
+        await practiceAgainEvidence(fakePage(), 'pa', 'take-1', 'open_mic');
+        expect(script.calls[0]).toBe('goto:/analytics/take-1');
+    });
+});
+
+describe('#2106 (#2055): the next Start opens /session in the caller\'s admitted document when the caller asks', () => {
+    it('openSession false → no goto, no Start: nothing is pressed and the reason names the document', async () => {
+        const routes: string[] = [];
+        const next = await nextStartEvidence(fakePage(), 'ns', undefined, { openSession: async (route) => { routes.push(route); return false; } });
+        expect(routes).toEqual(['/session']);
+        expect(next).toMatchObject({ reason: 'the session page did not open in the journey\'s own document', stopped: false, nextStartMs: null });
+        expect(script.calls.filter((c) => c.startsWith('goto:') || c.startsWith('start:'))).toEqual([]);
+    });
+    it('openSession true → the router move replaces the goto; the Start proceeds as before', async () => {
+        const next = await nextStartEvidence(fakePage(), 'ns', undefined, { openSession: async () => true });
+        expect(script.calls.some((c) => c.startsWith('goto:'))).toBe(false);
+        expect(script.calls).toContain('start:ns');
+        expect(next).toMatchObject({ stopped: true, reason: null });
+    });
+    it('control: every other caller is unchanged — no openSession still opens /session with goto', async () => {
+        await nextStartEvidence(fakePage(), 'ns');
+        expect(script.calls[0]).toBe('goto:/session');
     });
 });

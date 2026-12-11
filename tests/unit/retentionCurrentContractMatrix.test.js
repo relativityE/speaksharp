@@ -9,7 +9,7 @@ import { PGlite } from '@electric-sql/pglite';
 import { bootstrapSql, cases, candidate, retentionOwnerCatalogSql, assertRetentionOwners,
   REQUIRED_RETENTION_FUNCTIONS } from '../db/content-free-retention-evidence.realpg.mjs';
 
-const workflowPath = '.github/workflows/retention-current-contract-matrix.yml';
+const workflowPath = '.github/workflows/db-contract-matrix.yml';
 const workflow = readFileSync(workflowPath, 'utf8');
 const parsed = load(workflow);
 const fixture = readFileSync('tests/db/content-free-retention-evidence.realpg.mjs', 'utf8');
@@ -19,7 +19,7 @@ const matches = (path, pattern) => pattern.endsWith('/**') ? path.startsWith(pat
 it('retention pin fixture is consumed by the actual workflow resolver with failure controls', () => {
   const fixtureFile = 'tests/db/retention-owner-matrix-pins.json';
   const bytes = readFileSync(fixtureFile);
-  const script = parsed.jobs['native-owner'].steps.find(step => step.id === 'pin').run.match(/<<'NODE'\n([\s\S]*?)\nNODE\s*$/)?.[1];
+  const script = parsed.jobs.retention_current.steps.find(step => step.id === 'pin').run.match(/<<'NODE'\n([\s\S]*?)\nNODE\s*$/)?.[1];
   expect(script, 'actual workflow resolver body missing').toBeTruthy();
   const copy = mkdtempSync(join(tmpdir(), 'retention-pin-consumer-'));
   const hash = value => createHash('sha256').update(value).digest('hex');
@@ -105,14 +105,15 @@ describe('#1610 current-contract owner matrix wiring', () => {
     expect(pins.versions.map(p => p.major)).toEqual([15, 16, 17]);
     expect(pins.versions.map(p => p.version)).toEqual(['15.19', '16.15', '17.11']);
     for (const p of pins.versions) expect(p.sha256).toMatch(/^[a-f0-9]{64}$/);
-    expect(parsed.jobs['native-owner'].strategy.matrix.major).toEqual([15, 16, 17]);
+    expect(parsed.jobs.retention_current.strategy.matrix.major).toEqual([15, 16, 17]);
     expect(workflow).toContain('sha256sum --check --strict');
     expect(workflow.indexOf('sha256sum --check --strict')).toBeLessThan(workflow.indexOf('tar --extract'));
-    expect(workflow).not.toMatch(/docker|supabase link|secrets\.|apt-get|sudo/);
+    expect(JSON.stringify(parsed.jobs.retention_current)).not.toMatch(/docker|supabase link|secrets\.|apt-get|sudo/);
+    expect(workflow).not.toMatch(/secrets\./);
     expect(parsed.permissions).toEqual({ contents: 'read' });
   });
   it('bounds every acquisition/build/test phase and opts into native execution only inside CI', () => {
-    expect(parsed.jobs['native-owner']['timeout-minutes']).toBe(35);
+    expect(parsed.jobs.retention_current['timeout-minutes']).toBe(35);
     for (const command of ['--max-time 180', 'timeout --kill-after=10s 120 ./configure',
       'timeout --kill-after=10s 900 make -j2', 'timeout --kill-after=10s 120 make install']) expect(workflow).toContain(command);
     expect(workflow).toContain("RETENTION_MATRIX_NATIVE: '1'");

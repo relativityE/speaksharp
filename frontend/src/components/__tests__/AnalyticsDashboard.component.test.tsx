@@ -5,6 +5,7 @@ import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
 import React from 'react';
 import type { UserProfile } from '@/types/user';
 import { TEST_IDS } from '@/constants/testIds';
+import { closedTabSavedNotice } from '@/lib/closedTabSavedNotice';
 
 // Mock dependencies
 vi.mock('../../lib/pdfGenerator', () => ({
@@ -1098,6 +1099,63 @@ describe('AnalyticsDashboard', () => {
             const panel = screen.getByTestId('session-detail-transcript-expired');
             expect(panel).toHaveTextContent('session metrics are unaffected');
             expect(panel.textContent ?? '').not.toContain('below');
+        });
+    });
+
+    describe('J5.c (PO, Dec 7 22:59Z): a take saved after its tab closed is in History as interrupted, never in Progress', () => {
+        const interruptedTakes = [{
+            id: 'take-left', created_at: '2026-12-07T22:00:00Z',
+            metrics: { duration_seconds: 42, total_words: 61, wpm: 87.4, clarity_score: 90, filler_counts: { um: 2 }, pause_metrics: {} },
+        }];
+
+        it('shows under Recent sessions, labelled, with its partial numbers and nothing to open, compare, download or coach', () => {
+            renderComponent({ sessionHistory: mockSessionHistory, interruptedTakes });
+            const row = screen.getByTestId(`${TEST_IDS.INTERRUPTED_TAKE_ITEM}-take-left`);
+            expect(within(screen.getByTestId(TEST_IDS.INTERRUPTED_TAKE_LIST)).getAllByTestId(/^interrupted-take-item-/)).toHaveLength(1);
+            expect(row).toHaveTextContent('Interrupted');
+            expect(row).toHaveTextContent('0:42');
+            expect(row).toHaveTextContent('61 words · 87 wpm');
+            expect(row).toHaveTextContent('doesn’t count toward Progress, comparisons or coaching');
+            // Sam, Dec 8: say it was recovered only through its last checkpoint, with no transcript.
+            expect(row).toHaveTextContent('recovered only through its last checkpoint, with no transcript');
+            expect(row.textContent ?? '').not.toMatch(/last few seconds|saved in full|complete/i);
+            expect(within(row).queryAllByRole('button')).toHaveLength(0);
+            expect(within(row).queryAllByRole('checkbox')).toHaveLength(0);
+            expect(within(row).queryAllByRole('link')).toHaveLength(0);
+            const recent = screen.getByTestId(TEST_IDS.SESSION_HISTORY_LIST);
+            expect(within(recent).queryByTestId(`${TEST_IDS.INTERRUPTED_TAKE_ITEM}-take-left`)).toBeNull();
+            expect(within(recent).getByTestId(`${TEST_IDS.SESSION_HISTORY_ITEM}-session-1`)).toBeInTheDocument();
+        });
+
+        it('changes nothing in Progress: header, totals and cards read the same with or without it', () => {
+            const props = { sessionHistory: mockSessionHistory, firstSessionAt: '2026-09-01T10:00:00Z' };
+            const without = renderComponent(props);
+            const progress = () => [screen.queryByTestId('progress-header-line')?.textContent ?? '',
+                ...screen.queryAllByTestId(/^stat-card-/).map((el) => el.textContent ?? '')];
+            const before = progress();
+            without.unmount();
+            renderComponent({ ...props, interruptedTakes });
+            expect(progress()).toEqual(before);
+        });
+
+        it('with no saved session yet, trends still wait for one, and the interrupted take is still listed', () => {
+            renderComponent({ sessionHistory: [], interruptedTakes });
+            expect(screen.getByTestId(TEST_IDS.ANALYTICS_EMPTY_STATE)).toHaveTextContent('Your trends start after one saved session');
+            expect(screen.getByTestId(`${TEST_IDS.INTERRUPTED_TAKE_ITEM}-take-left`)).toBeInTheDocument();
+        });
+
+        it('the reopened page\'s notice says it was recovered only through its last checkpoint, with no transcript', () => {
+            expect(closedTabSavedNotice({ count: 1, durationSeconds: 42 })).toBe(
+                'Your last take ended before it was saved, so we recovered it only through its last checkpoint (0:42), with no transcript. '
+                + 'It’s in History as interrupted and doesn’t count toward Progress, comparisons or coaching.');
+            expect(closedTabSavedNotice({ count: 3, durationSeconds: 42 })).toBe(
+                '3 takes ended before they were saved, so we recovered each only through its last checkpoint, with no transcript. '
+                + 'They’re in History as interrupted and don’t count toward Progress, comparisons or coaching.');
+        });
+
+        it('none: no interrupted section at all', () => {
+            renderComponent({ sessionHistory: mockSessionHistory });
+            expect(screen.queryByTestId(TEST_IDS.INTERRUPTED_TAKE_LIST)).toBeNull();
         });
     });
 });

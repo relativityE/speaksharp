@@ -11,6 +11,7 @@ const hash=value=>createHash('sha256').update(value).digest('hex');
 export const NATIVE_REPORTER='scripts/lib/nativeTestExecutionEvidence.mjs';
 export const PROOF_CASES_TEST='tools/cloud-test/tests/node/proof/harness-fixes-r15.offline.test.cjs';
 export const MODEL_PRIVACY_BROWSER_TEST='tests/model-dropin/errorContextPrivacy.node.test.mjs';
+export const NIGHTLY_BROWSER_TIMEOUT_TEST='tests/model-dropin/nightlyBrowserTimeout.node.test.mjs';
 export const REAL_BROWSER_TEST='tools/cloud-test/tests/node/proof/real-browser-r15.test.cjs';
 export const SQL_CONSUMER='tests/unit/accountCompletionBillingSettlement.test.ts';
 export const SQL_INPUTS=Object.freeze([
@@ -43,10 +44,65 @@ export const SQL_CONTRACTS=Object.freeze([
       'backend/supabase/migrations/20261117105700_practice_privacy_choices_1835.sql',
       'tests/db/fixtures/practice-privacy-choices-1835.sql',
     ])}),
+  // #1977: execute the exact migration in PGlite; no live database is involved.
+  Object.freeze({consumer:'tests/db/coaching-model-readiness.test.ts',
+    files:Object.freeze(['backend/supabase/migrations/20261126005433_coaching_model_readiness.sql'])}),
+  Object.freeze({consumer:'tests/db/coaching-model-selection-checks.test.ts',
+    files:Object.freeze(['backend/supabase/migrations/20261127144500_coaching_model_selection_checks.sql'])}),
+  // PO 2026-11-29 (PR 2): the synthetic-run review evidence table; the exact migration executes in PGlite (client denial, run
+  // binding, expiry, cascade). No live database is involved.
+  Object.freeze({consumer:'tests/db/coaching-review-evidence.test.ts',
+    files:Object.freeze(['backend/supabase/migrations/20261129190000_coaching_review_evidence.sql'])}),
+  // PO 2026-11-29 Claude adapter: the provider migration (receipt provider, serving pin, one-time spend grant and ledger) executes
+  // in PGlite over the actual receipt migration. No live database is involved.
+  Object.freeze({consumer:'tests/db/claude-provider.test.ts',
+    files:Object.freeze(['backend/supabase/migrations/20261129230000_claude_provider.sql'])}),
+  // PO 2026-12-04 coaching fallback: the override, ranking, monthly cap and spend ledger migration executes in PGlite with the real
+  // chain's default privileges mirrored; native contention for the cap runs in coaching-fallback-realpg. No live database is involved.
+  Object.freeze({consumer:'tests/db/coaching-fallback.test.ts',
+    files:Object.freeze(['backend/supabase/migrations/20261204120000_coaching_fallback.sql'])}),
+  // #1900 / J1.e: the exact migration executes over the full PGlite chain; a coaching result admitted in trial is refused at the
+  // wall clock once the trial ends. The native two-session race and the full-chain replay (profile main-take-crosses-expiry-138)
+  // run in the account-closure full-chain proof workflow.
+  Object.freeze({consumer:'tests/db/coaching-persist-product-access-1900.integration.test.ts',
+    files:Object.freeze(['backend/supabase/migrations/20261205030000_take_crosses_trial_expiry_1900.sql'])}),
+  // #2079: the exact migration executes over the full PGlite chain after #1900; a take admitted in trial whose first save is
+  // Stop's at-cap create after expiry saves under its lease, and every other at-cap create after expiry is still refused.
+  Object.freeze({consumer:'tests/db/at-cap-save-keeps-take-lease-2079.integration.test.ts',
+    files:Object.freeze(['backend/supabase/migrations/20261205160000_at_cap_save_keeps_take_lease_2079.sql'])}),
+  // #2090: the exact migration executes over the full PGlite chain after #2079; the real SpeechRuntimeController Stop and Retry Save
+  // on an at-cap take report the save, the take's own completed 600 s save completes its row once, and anything else is still 40003.
+  Object.freeze({consumer:'tests/db/at-cap-stop-reports-saved-2090.integration.test.ts',
+    files:Object.freeze(['backend/supabase/migrations/20261207140000_at_cap_first_completion_2090.sql'])}),
+  // Focus Points partial coverage: the integration suite executes the exact migration over the full PGlite chain, proves the
+  // finalize behavior (and its negative cases) as the owning user, and writes its witness. No live database is involved.
+  Object.freeze({consumer:'tests/db/objective-evidence-partial-coverage.integration.test.ts',
+    files:Object.freeze(['backend/supabase/migrations/20261127210000_objective_evidence_partial_coverage.sql'])}),
+  // #1643 completion qualification (single use): the exact migration over its actual predecessor chain in PGlite; the native race and
+  // the full-chain replay (profile main-completion-qualification-137) run in the account-closure full-chain proof workflow.
+  Object.freeze({consumer:'tests/db/account-completion-qualification.integration.test.ts',
+    files:Object.freeze(['backend/supabase/migrations/20261128220000_account_completion_qualification_single_use.sql',
+      'tests/db/account-completion-qualification-full-chain-invariants.sql'])}),
+  Object.freeze({consumer:'tests/db/account-closure-terminal-email.integration.test.ts',
+    files:Object.freeze(['backend/supabase/migrations/20261129233000_account_closure_terminal_email_minimization.sql'])}),
+  // The read-only retention report: executed exactly as written over the shipped closure chain and sweep in PGlite.
+  Object.freeze({consumer:'tests/db/account-closure-replay-unresolved-report.integration.test.ts',
+    files:Object.freeze(['scripts/retention/account-closure-replay-unresolved-report.sql'])}),
   // #1827 D2 repeat tip: the catalog gate test executes the exact migration over the shipped PGlite chain and writes its witness;
   // the native database runs in the account-closure full-chain proof workflow (profile main-repeat-tip-134).
   Object.freeze({consumer:'tests/db/repeatTipPostflight.integration.test.ts',
     files:Object.freeze(['backend/supabase/migrations/20261119120000_repeat_practised_tip.sql'])}),
+  // #2055: execute the exact staged SQL in a disposable PGlite schema, including compatibility and strict refusal.
+  Object.freeze({consumer:'tests/unit/strictAppInstanceMigration.test.js',
+    files:Object.freeze(['backend/supabase/migrations/20261203180000_strict_app_instance.sql'])}),
+  // J5.c closed-tab checkpoint: the exact-apply catalog gate executes the exact migration over the full PGlite chain, with Supabase
+  // Cron and Supabase's default function grants, and writes its witness; tests/db/closed-tab-take-checkpoint-j5c.integration.test.ts
+  // runs the same bytes on the same chain for recovery, expiry and the no-duplicate checks under enforcement OFF and ON.
+  Object.freeze({consumer:'tests/db/closedTabCheckpointPostflight.integration.test.ts',
+    files:Object.freeze(['backend/supabase/migrations/20261208010000_closed_tab_take_checkpoint_j5c.sql'])}),
+  Object.freeze({consumer:'tests/db/canaryReadinessPostflight.integration.test.js',
+    files:Object.freeze(['backend/supabase/migrations/20261209023000_canary_runtime_readiness_v1.sql',
+      'scripts/canary-readiness-db-postflight.sql'])}),
 ]);
 export const sqlContract=file=>SQL_CONTRACTS.find(item=>item.files.includes(file));
 export const NATIVE_HELPERS=Object.freeze([
@@ -90,6 +146,8 @@ export const NATIVE_HELPERS=Object.freeze([
   {file:'tests/db/save-journal-restart-runner.mjs',consumer:'tests/db/deleted-account-save-journal-cleanup-realpg.test.mjs',
     callables:['createPsqlAdmin','runTeardown','runRecovery','tampered'],
     claim:'actual runner processes (shared teardown and governed recovery entry points) against an owned disposable PostgreSQL; hosted database, GitHub and live runs NOT RUN'},
+  {file:'tests/helpers/productReplayMigrations.mjs',consumer:'tests/helpers/productReplayMigrations.test.mjs',
+    callables:['isProductReplayMigration'],claim:'exact product replay filter exercised; native database NOT RUN'},
 ]);
 const fail=message=>{throw new Error(message);};
 function regular(root,file) {
@@ -291,6 +349,9 @@ const checkoutTest='backend/supabase/functions/stripe-checkout/index.test.ts';
 export const COACHING_EDGE_TEST='backend/supabase/functions/get-ai-suggestions/index.test.ts';
 export const COACHING_EDGE_CONSENT_CASE='#1905 saved Open Mic and Focus coaching honor owner consent at send and persist';
 const COACHING_EFFICACY_PROFILE='coaching-consent-efficacy-1905';
+const COACHING_READINESS_EFFICACY_PROFILE='coaching-readiness-efficacy-1977';
+const COACHING_BACKOFF_EFFICACY_PROFILE='coaching-readiness-backoff-1986';
+const COACHING_NEVER_BLOCKS_PROFILE='coaching-readiness-never-blocks';
 export const COACHING_QUALITY_TEST='backend/supabase/functions/get-ai-suggestions/evaluation/coachingBotChecks.test.ts';
 const COACHING_WRONG_TAKE_CASE='#1905 wrong-take coaching fails when only one advice section is cross-wired';
 const coachingTest=COACHING_EDGE_TEST;
@@ -302,7 +363,7 @@ const coachingClosure=Object.freeze({
   'backend/supabase/functions/get-ai-suggestions/providerDecode.ts':'b4f98578977e13d9359bc843a4c286d37f530af49c3f208237317dbfb9f75f30',
   'backend/supabase/functions/get-ai-suggestions/providerRetry.ts':'5f5fd7ad5c3e727a801b443429d1d967bfdf97677b497f9a64fd48f689b39fa5',
   'package.json':'0363d0291c1725f9acce27578099a48195e463efd8def276a1282c72597d48c9',
-  'pnpm-lock.yaml':'847997ce69bb4fe97c27eafd0ca40c1021fef6ac32adbe4be240a56be3867b55',
+  'pnpm-lock.yaml':'36affe64bb839b7c37eb7b003740660a462e74289ce25ea04d8daa8377865570',
 });
 // Deliberately closed profiles: source changes require explicit re-pinning and review.
 // Runtime/config/lock and every local import are included, so aliases/imported
@@ -475,6 +536,31 @@ const coachingProfiles=Object.freeze([
     'backend/supabase/functions/get-ai-suggestions/providers/types.ts':'f401085b1542bc07b514f793e1b557886ab11f72442313e8c85d89823999d0cb',
     'backend/supabase/functions/get-ai-suggestions/evaluation/prompt.ts':'16d40c6b1500b535bf45e0d1d07699ab509f68879c39586cf8ebd4363c7f92ee',
     'backend/supabase/functions/get-ai-suggestions/evaluation/transcripts.json':'a4db4fdac8c4e2bd6c113d83c87ed458eac6197d99b1ccc747822bfad52b9a1a'}},
+  // #1977: exact runtime, config and local import closure. The native permission policy is unchanged.
+  {id:COACHING_READINESS_EFFICACY_PROFILE,files:{
+    'backend/supabase/functions/_shared/cors.ts':'74ab664c710d733534d8e0af433b0c4c48110a2dec1d5436f04f55147225e608',
+    'backend/supabase/functions/deno.json':'6e88bc8b0df10b78fb39e1c26492164a351f350d6d4046eca09df4ebebd681a0',
+    'backend/supabase/functions/deno.lock':'fdb2c5763d857063bde2fd3560f3f23c35bb11da5843ca2649cd961992c7bfdb',
+    'backend/supabase/functions/get-ai-suggestions/contract.json':'70c3099769cf24ac4faf3b4c191e322e50a0f1b34228a3aa72199a8f06adbe1b',
+    'backend/supabase/functions/get-ai-suggestions/evaluation/evaluator.ts':'6cc2300713d3393cca7c8c026418214fe5a073c297c48cf5b08c8b8d75470074',
+    'backend/supabase/functions/get-ai-suggestions/evaluation/prompt.ts':'16d40c6b1500b535bf45e0d1d07699ab509f68879c39586cf8ebd4363c7f92ee',
+    'backend/supabase/functions/get-ai-suggestions/evaluation/transcripts.json':'a4db4fdac8c4e2bd6c113d83c87ed458eac6197d99b1ccc747822bfad52b9a1a',
+    'backend/supabase/functions/get-ai-suggestions/index.test.ts':'1dd9896f9ded01f6cdec5459f05ba4cd0f8ebf5b247492f63b3353e80516ec4d',
+    'backend/supabase/functions/get-ai-suggestions/index.ts':'45d161bca9e994d0910c22592a230b0ecacd3697e513bb81a8cbe6db76dee3c1',
+    'backend/supabase/functions/get-ai-suggestions/modelReadback.ts':'c51e7517265dddb5e30f8e25f85814c21bcee751d5741a3a71c9d7022ce3e9c6',
+    'backend/supabase/functions/get-ai-suggestions/modelReadiness.ts':'242aed9faf2c95b6da37650272f9e38bffa066a22b43329c44bc19a6fc3d0a94',
+    'backend/supabase/functions/get-ai-suggestions/modelReadinessStore.ts':'78c49dbbe42d123234eae38092f9cce887900a2f6d095706b4dfa30304bb15d1',
+    'backend/supabase/functions/get-ai-suggestions/practicePrivacy.ts':'525f36728d57c98ef03261acabb343c55a3a327319c585cf70df80cc76108015',
+    'backend/supabase/functions/get-ai-suggestions/providerDecode.ts':'ecc8034bd53bd6b3b88dcbb981a6bf29be8c85d08cd031d0483e2d083e10d2a2',
+    'backend/supabase/functions/get-ai-suggestions/providerRetry.ts':'eda8685f3f005e3cb774c54cadf8a04e43bb483d68c7a31130fd268b06ff7820',
+    'backend/supabase/functions/get-ai-suggestions/providers/catalog.ts':'59d4a83989239a71085415d9fc3eaa8b3145786db085c8de8abe35cd052eaac1',
+    'backend/supabase/functions/get-ai-suggestions/providers/gemini.ts':'fe32c21fa3b35a549813234447f2b19358f8dbd670c5c161fec4ce58427495f1',
+    'backend/supabase/functions/get-ai-suggestions/providers/registry.ts':'e5744505a502ecc525a3604dfa8fa687a03dc18a33b9ef9aa9080d4df12571f7',
+    'backend/supabase/functions/get-ai-suggestions/providers/types.ts':'ac6303cb3299b142f825be09d9b18ec3d1b3b71f79cfb0982ede8d1af09ad85a',
+    'backend/supabase/functions/get-ai-suggestions/readinessQuota.ts':'8cebc384f62221aa5fcdaadbc2d3cc88233a51fdbc4c2e6eb4a59ac7c2a51b8f',
+    'package.json':'afaad509e196b4cf0d784a55b47d3f17e51409dcd91d9d7f6a2e341b175eb0ed',
+    'pnpm-lock.yaml':'36affe64bb839b7c37eb7b003740660a462e74289ce25ea04d8daa8377865570',
+  }},
 ]);
 // #1905 adds assertions only. The authority, permission envelope and every import remain pinned.
 const coachingEfficacyProfiles=coachingProfiles.filter(item=>item.id==='coaching-persist-entitlement-1899').map(item=>({
@@ -482,6 +568,193 @@ const coachingEfficacyProfiles=coachingProfiles.filter(item=>item.id==='coaching
     [coachingTest]:'765e7041f7abdbd80790f0ca34cf4f71d7ccffe078a62ae3befdc7c0e0a91449',
   },
 }));
+// #1986 updates only these five exact files in the reviewed readiness closure.
+// The required saved-coaching consent proof and all native permissions stay unchanged.
+const coachingBackoffProfiles=coachingProfiles.filter(item=>item.id===COACHING_READINESS_EFFICACY_PROFILE).map(item=>({
+  id:COACHING_BACKOFF_EFFICACY_PROFILE,files:{...item.files,
+    'backend/supabase/functions/get-ai-suggestions/index.test.ts':'9116c3a671ea720ae93b85af856cc1c96553de75cd83c0873f319a5d82c64720',
+    'backend/supabase/functions/get-ai-suggestions/index.ts':'5f29ab52312e42796f528b17ffc72d2daf73fbd4076aa34dc73ee76de5d9682a',
+    'backend/supabase/functions/get-ai-suggestions/modelReadback.ts':'95553bad7ef68502db10ff4d5a6333557069b133d9ba3b2fc3a8ded55c78a3e3',
+    'backend/supabase/functions/get-ai-suggestions/modelReadiness.ts':'837664c6f1080fc3b89f02ddaaf109211d56bd941a08af9e18ac927197b004b0',
+    'backend/supabase/functions/get-ai-suggestions/modelReadinessStore.ts':'3379ffcb9116fe3c10cd1b16509561ee1048404f1961043cb85b9df0c67f139b',
+  },
+}));
+// PO 11-27: a readiness check never refuses coaching; one coaching test per candidate; a model-scoped hint is never shared.
+// Pins the current handler, readiness and readback beside the existing consent proof and unchanged native permissions.
+const coachingNeverBlocksProfiles=coachingBackoffProfiles.map(item=>({
+  id:COACHING_NEVER_BLOCKS_PROFILE,files:{...item.files,
+    'backend/supabase/functions/get-ai-suggestions/index.test.ts':'59873abd8fb3a5b840cd0dcb6a6626f7becce3d87a6ef406c04ccc41d274949b',
+    'backend/supabase/functions/get-ai-suggestions/index.ts':'bf267e708a0311a60e9d06779134e5ac604087ae6d76c29d2fb03ea4ab8be932',
+    'backend/supabase/functions/get-ai-suggestions/modelReadiness.ts':'fe71c8541439876c067cd710d8de1bd1af8daba80a6ed4675ca8df46accba08b',
+    'backend/supabase/functions/get-ai-suggestions/modelReadinessStore.ts':'1751ea1a5e7211a5108e73603df4884df0b4f9d9cbfd92721dbc2cf8433aef6b',
+    'backend/supabase/functions/get-ai-suggestions/modelReadback.ts':'7f7b168ffb3c4763d557374171a782bd480482ee7170f667f137d3cbb084d60b',
+  },
+}));
+// Pins the exact timeout fallback and request-cancellation wiring with the same synthetic-key permissions.
+const coachingTimeoutFallbackProfiles=coachingNeverBlocksProfiles.map(item=>({
+  id:'coaching-readiness-timeout-fallback',files:{...item.files,
+    'backend/supabase/functions/get-ai-suggestions/index.ts':'bc66dafa576fb488d5629de643625467029a540ff599caee4a71e3dcdb5ab64d',
+    'backend/supabase/functions/get-ai-suggestions/modelReadiness.ts':'bd6376ce87b970b159f12e9cf481b5a5f3f87a82c1398218bebe1a5ff508ae74',
+  },
+}));
+// Live J3.b run 46097290741: the handler checks a fresh Focus answer for omission claims before it is saved. Pins the
+// changed handler and test and adds the guard module to the closure; native permissions and every other input are unchanged.
+const coachingFocusOmissionGuardProfiles=coachingTimeoutFallbackProfiles.map(item=>({
+  id:'coaching-focus-omission-guard',files:{...item.files,
+    'backend/supabase/functions/get-ai-suggestions/index.ts':'05680278fb9c1b020e5824d9cc27bb6e7be4266de80b02ee88cef743dbadebf6',
+    'backend/supabase/functions/get-ai-suggestions/index.test.ts':'3bd67a28530ae9a8f8314169e8ca8aa74f46daf75a9c5cbd04dc9369e0a5ebcb',
+    'backend/supabase/functions/get-ai-suggestions/focusOmissionGuard.ts':'19759ef3dba8a7e3b53f708d04ad81c8f5323abbc5203ab2c84675846a865a18',
+  },
+}));
+// #1997: the controlled late-answer persistence assertions change only the exact test source.
+const coachingOneRequestProofProfiles=coachingFocusOmissionGuardProfiles.map(item=>({
+  id:item.id,files:{...item.files,
+    [coachingTest]:'6b80552ff901061d1b449e0fb0e460b5cc35d5430ec88a5b8f1a69ca7f38f6e8',
+  },
+}));
+// PO 2026-11-29: a failed request with the selected model's 503 asks for an immediate readiness re-check (bounded, once per
+// spacing). Pins the changed handler, its test and the selection store; native permissions and every other input unchanged.
+const coachingRecheckProfiles=coachingOneRequestProofProfiles.map(item=>({
+  id:item.id,files:{...item.files,
+    'backend/supabase/functions/get-ai-suggestions/index.ts':'0c38173a6ca303d3ae4692f2163e667e34f15f46ffe647cf4c90a10ea966bb37',
+    [coachingTest]:'995f4f7d73880bec2268eeb0b63ce87108efcafc363e6eb8c6af63f9b2650045',
+    'backend/supabase/functions/get-ai-suggestions/modelReadinessStore.ts':'eecf13c77f497ba6213fcaaf8df757c0e25aa3cc888ff037eadd650cee22fbbe',
+  },
+}));
+// PO 2026-11-29 adapter refactor: Gemini's wire decoding, quota reading and model catalog move beside its adapter
+// (readinessQuota.ts → providers/geminiQuota.ts byte-for-byte; providers/geminiDecode.ts and providers/geminiModels.ts carved out
+// unchanged), and the handler reaches them only through the registry. Pins the new closure; native permissions unchanged.
+const coachingAdapterProfiles=coachingRecheckProfiles.map(item=>{
+  const files={...item.files};
+  delete files['backend/supabase/functions/get-ai-suggestions/readinessQuota.ts'];
+  return {id:item.id,files:{...files,
+    'backend/supabase/functions/get-ai-suggestions/index.ts':'3eee1596d22d3ad448677d478ef59dc524c81d9a4d0cb8a3b6206b9f4f7f29ae',
+    [coachingTest]:'4b230f5ab24ac7bf0b3db549ddf2b93985a5cbb4251385e9e2f7dc5c8d317a57',
+    'backend/supabase/functions/get-ai-suggestions/__golden__/coaching-wire.json':'3ae6be9dc9a5702771a200a62fd919fef8b0a45e4f8330c3ca35c92b95ce8c03',
+    'backend/supabase/functions/get-ai-suggestions/providerDecode.ts':'7118e817c3aa272e1f75e485249094c832d6f5b6732c5411198953f9f226443d',
+    'backend/supabase/functions/get-ai-suggestions/modelReadinessStore.ts':'daf71b95dc330ddfa8e38907e632f9e60b21d4a70fc904f0c27b8db699485bb1',
+    'backend/supabase/functions/get-ai-suggestions/providers/gemini.ts':'48b7f7785c87a0612fc8c70decf56a7879983a399c179bcfdfba372b3f61411a',
+    'backend/supabase/functions/get-ai-suggestions/providers/registry.ts':'6dd0f19225d4493ce4071607d7999f501b72c18c693cce1645db5d7ebdbbf7ba',
+    'backend/supabase/functions/get-ai-suggestions/providers/geminiDecode.ts':'5f4f44cab8ce4dea6345eeef277b343613a4a00b721bc3fb2a884de77102855f',
+    'backend/supabase/functions/get-ai-suggestions/providers/geminiModels.ts':'07957ea02b8239ca48a7ed5501728aa6d2c31858d6e9e0e5ed4d17bdc0de6f0a',
+    'backend/supabase/functions/get-ai-suggestions/providers/geminiQuota.ts':'8cebc384f62221aa5fcdaadbc2d3cc88233a51fdbc4c2e6eb4a59ac7c2a51b8f',
+  }};
+});
+// PO 2026-11-29 PR 2: provider-neutral review evidence (guard decision + pre-guard digest; run-bound evidence write) adds
+// reviewEvidence.ts to the closure and changes the handler, its test and the coaching golden. Native permissions unchanged.
+const coachingEvidenceProfiles=coachingAdapterProfiles.map(item=>({id:item.id,files:{...item.files,
+  'backend/supabase/functions/get-ai-suggestions/index.ts':'deaa51cef3fb1f3de887e659068166660bd0304dcc7f97feab2a5ea850a5c774',
+  [coachingTest]:'67d9dc074a31bd2665445c1719972f6fd50510f7d9cee741cede03283d3c280e',
+  'backend/supabase/functions/get-ai-suggestions/reviewEvidence.ts':'2fd8460a4ddd408f23873e38dd0de205b19e837d15b2225aa51507181318f735',
+  'backend/supabase/functions/get-ai-suggestions/__golden__/coaching-wire.json':'6ca611c2ce316bcabd24baa23b643658f7d1e62c83b64ea80fc92f2b74ccc30f',
+  // The readback names the serving provider (registry) and the response bound to that selection.
+  'backend/supabase/functions/get-ai-suggestions/modelReadback.ts':'bca30c7c3a9f31903d70b12262f5468dac142a8138ae6d433c28636e8af4cfe5',
+  'backend/supabase/functions/get-ai-suggestions/modelReadinessStore.ts':'70a36a6770db6554661d36eff76e11401c22b1198fbf9ebf3d8db76c53aed22d',
+}}));
+// PO 2026-11-29 Claude adapter: the anthropic-messages family (claude.ts, claudeDecode.ts, claudeModels.ts), the serving pin and
+// the metered-provider spend guard (providerSpend.ts) join the closure; the handler reads the provider key through its injected
+// secret reader, so the test injects the Anthropic key without the environment. Native permissions unchanged (GEMINI_API_KEY only).
+const coachingClaudeProfiles=coachingEvidenceProfiles.map(item=>({id:item.id,files:{...item.files,
+    'backend/supabase/functions/get-ai-suggestions/index.ts':'a0589934ef121e67c84fffb81f9e56b7c5533a6d0cc242920d1ed954a023e953',
+    [coachingTest]:'8c373589b9642b1f8ce5b09fe0e4ab85272e65e15e07ce7cf11bd2faa54664c9',
+    'backend/supabase/functions/get-ai-suggestions/modelReadback.ts':'03de155ad8911790a5a396ac339cef3ec03ac652250134b0328bdb1eeb608da1',
+    'backend/supabase/functions/get-ai-suggestions/providerSpend.ts':'bf931f63c817f38330ab9daf1fad9e0bc9eaafb926355a9ca801a3545eae2647',
+    'backend/supabase/functions/get-ai-suggestions/providers/registry.ts':'fa9665519f9bb3bd68c0d2d3f49e07e3d21048bf40953f841b22f3418cb349f5',
+    'backend/supabase/functions/get-ai-suggestions/providers/types.ts':'13c6505250b1dcceba24ff6134e17fcccc289118b7329d271cf4a212f758e495',
+    'backend/supabase/functions/get-ai-suggestions/providers/catalog.ts':'907dd91ca29efeb96d6fd3b11de9bf59c139718eb30339e666ce1b5aae53e677',
+    'backend/supabase/functions/get-ai-suggestions/providers/claude.ts':'8ee7d39aba43472c7c05caf5c61c9218ddd5ec5a3766e132ad4b366eaec25764',
+    'backend/supabase/functions/get-ai-suggestions/providers/claudeDecode.ts':'b99ea8a99bca7148f10b6153a8dcc6ff850e70577ed929e48fda91d75c398588',
+    'backend/supabase/functions/get-ai-suggestions/providers/claudeModels.ts':'877e1d4c02f0beff4ccb4b11aaa50a6dc8f1185bb090109d99c5c15f15ca3e21',
+}}));
+// PO 2026-12-01 turn-key coaching selection: coaching-selection.json (the one adoption line) and approvedSelections.ts (the
+// reviewed qualification record it must resolve in) join the closure; the handler, its test, the registry and the readback
+// read the selection (readiness probes/reports only while the incumbent is selected).
+// Native permissions unchanged (GEMINI_API_KEY only).
+// The selection file keeps a byte-integrity check, but against the EXACT digests approved at qualification, each bound to its
+// provider/model pair (coordinator decision, 2026-12-01): adopting an already-qualified pair is the one-line edit with no re-pin; any other bytes,
+// a malformed file or an unqualified pair is refused. Qualifying a new pair adds its digest here together with the re-pinned
+// approved record (approvedSelections.ts) in the same reviewed qualification change.
+export const COACHING_SELECTION_FILE='backend/supabase/functions/get-ai-suggestions/coaching-selection.json';
+const INCUMBENT_COACHING_SELECTIONS=Object.freeze({
+  '4be7fe6a9bae98d0b42fe95f09e599b4fc1f6600ea1608275da0ccb49668ae31':'google_gemini:gemini-3.6-flash',
+});
+/**
+ * The approved pair for these exact selection-file bytes, or null (unapproved bytes, malformed file, or a pair mismatch).
+ * A string entry is a Fixed line: the file must name exactly that pair. An Auto entry (coaching fallback, PO 2026-12-04) is
+ * `{selection:'auto', serving, claude}`: the file must be `auto` naming exactly that Claude hop, and the id returned is the Gemini
+ * pair Auto serves by default, so every release-evidence reader keeps binding to the model ordinary traffic is served by.
+ */
+export function matchApprovedSelection(bytes,selections) {
+  const sha256=hash(bytes),entry=Object.hasOwn(selections,sha256)?selections[sha256]:null;
+  if(typeof entry!=='string'&&!(entry&&typeof entry==='object'))return null;
+  let parsed;try{parsed=JSON.parse(bytes.toString('utf8'));}catch{return null;}
+  if(!parsed||typeof parsed!=='object')return null;
+  if(typeof entry==='string')return parsed.selection===entry?{id:entry,sha256}:null;
+  if(entry.selection!=='auto'||typeof entry.serving!=='string'||typeof entry.claude!=='string')return null;
+  return parsed.selection==='auto'&&parsed.auto&&typeof parsed.auto==='object'&&parsed.auto.claude===entry.claude
+    ?{id:entry.serving,sha256,mode:'auto',fallback:entry.claude}:null;
+}
+const coachingTurnkeyProfiles=coachingClaudeProfiles.map(item=>({id:item.id,selections:INCUMBENT_COACHING_SELECTIONS,files:{...item.files,
+    'backend/supabase/functions/get-ai-suggestions/index.ts':'8581901b233eee0a2ce8f8008047c7401bc08d052216f3e454e5d5f846fa1e29',
+    'backend/supabase/functions/get-ai-suggestions/modelReadback.ts':'5ef4bf52b7fcc46e080f860e7e4e1201e3f446a58149dc80cfe78973dc971d7e',
+    [coachingTest]:'5ccfd93bbe9843f6cd116100105679e6b1fd470bf4009802081006e6627a1259',
+    'backend/supabase/functions/get-ai-suggestions/providers/registry.ts':'1c04c46950ac91069ab1f12feb8760f94595c18472114b067a6c45bc860f6f32',
+    'backend/supabase/functions/get-ai-suggestions/providers/approvedSelections.ts':'32226a9cb05a724d49c4af322081a7018d918224d68b5f2d94fdab1975ce496a',
+}}));
+// PO 2026-12-04 coaching fallback (plan v2, Auto mode only): the reviewed Auto line (Claude Sonnet 5.5 second, $5 monthly cap,
+// 10-minute override) and the one-line revert to Fixed on the incumbent. Auto serves the incumbent Gemini by default (readiness
+// picks exactly as the incumbent line did); the kill switch (COACHING_FALLBACK_ENABLED) is off unless separately approved.
+// Changing the Claude model, order, cap or override length is a reviewed one-line edit that adds its digest here.
+const FALLBACK_COACHING_SELECTIONS=Object.freeze({
+  'c6eaa8e8a999a936ec93b5eda7194e1a3451e84a9fa5f6572074c107f7794e96':Object.freeze({selection:'auto',
+    serving:'google_gemini:gemini-3.6-flash',claude:'anthropic_claude:claude-sonnet-5-5'}),
+  '6ad8bd2f9fe7b6ec4f328dc9e4dd3b3866703f28bac51ad3f34d27148d128620':'google_gemini:gemini-3.6-flash',
+});
+// The handler (per-request Auto fallback, override, cap reservation), its test, the readback, the spend guard (monthly cap), the
+// selection record (Auto plan), the Gemini catalog, the registry and the adapter contract doc change; the closure is the same
+// files. Native permissions unchanged (GEMINI_API_KEY only; the test injects the Anthropic key through the secret reader).
+// Sam on #2059 (second review): the consent reader takes Auto's deadline and the readiness check probes the Gemini a Claude
+// override waits for, so both are pinned here too; nothing else in the closure moves.
+const coachingFallbackProfiles=coachingTurnkeyProfiles.map(item=>({id:item.id,selections:FALLBACK_COACHING_SELECTIONS,files:{...item.files,
+    'backend/supabase/functions/get-ai-suggestions/index.ts':'fc7e1cec5acd2aaf566c28f2d392cf55fae1a20c0a894358f29c6d2f81b08e2a',
+    [coachingTest]:'856a3485935bc289ef5100ed43db2cfa065dedb45cd9a1536e7987ef03c852fa',
+    'backend/supabase/functions/get-ai-suggestions/modelReadiness.ts':'70b4d92adcc91bfe8422c3d326002977aa98431d022f7bf6e7fd5a06884127e1',
+    'backend/supabase/functions/get-ai-suggestions/practicePrivacy.ts':'c00046d9e99d6e4b1250020b1b3cedf96ebef0f89c18dcc1fcfda216b3995710',
+    'backend/supabase/functions/get-ai-suggestions/modelReadback.ts':'c157971a18df36ebfa37df1e42c6a3fbfa25221fd043fea1b6f79fe8436b5b54',
+    'backend/supabase/functions/get-ai-suggestions/modelReadinessStore.ts':'a53c26590a217a77cce4f200bd705ffe71cb03970231992cbad111a8a11fafd1',
+    'backend/supabase/functions/get-ai-suggestions/providerSpend.ts':'a88c4d2e8214aa1abb8eb66edca0a700eb474677079cec4aa4adb893141fb3a7',
+    'backend/supabase/functions/get-ai-suggestions/providers/approvedSelections.ts':'1c8d74ea7d26471cfc750786d94f7479dacc2657caeb792d08c67921a455f855',
+    'backend/supabase/functions/get-ai-suggestions/providers/geminiModels.ts':'1a002ecc3cfdc6ef4347c8edff938bc75b7529a84e92bec686c43c43323b630e',
+    'backend/supabase/functions/get-ai-suggestions/providers/registry.ts':'35d33b5b7cba1db9037023c62172857a51484e7401aea9ea3ea4d15dbaa0f596',
+    'backend/supabase/functions/get-ai-suggestions/providers/types.ts':'7f181f81d89a291fbf800d4cc66243fe416ba700d555a8047bef097ff148a287',
+}}));
+// PO 2026-12-04 (pre-timer bounds): every call before the 45 s budget has its own bound, so the handler, its test and the
+// consent reader's comment change; nothing else in the closure moves. Native permissions unchanged (GEMINI_API_KEY only).
+const coachingPretimerProfiles=coachingFallbackProfiles.map(item=>({id:item.id,selections:item.selections,files:{...item.files,
+    'backend/supabase/functions/get-ai-suggestions/index.ts':'e0a67a89cc45a28fdfa02e9e5a57ee198972a378dce74df377691f394e2aa7ac',
+    [coachingTest]:'de3b831d00eb1aa5d7aab5ee9bc3a91a9d4f567053baec062f16fb8c9d26dc40',
+    'backend/supabase/functions/get-ai-suggestions/practicePrivacy.ts':'c362d008b4a45ed3175b0a0237ac001e056d29ff7a6c310fba2abc313a728f90',
+}}));
+// J3.a (rehearsal run 47442123302): the Gemini adapter reads the whole first-candidate answer (every non-thought text part,
+// joined in order) instead of parts[0] alone, and the handler test adds the split-answer and thought-part cases. Only those two
+// files move; the closure, the approved selections and the native permissions are unchanged (GEMINI_API_KEY only).
+const coachingAnswerPartsProfiles=coachingFallbackProfiles.map(item=>({id:item.id,selections:item.selections,files:{...item.files,
+    [coachingTest]:'34975c53e835cc15fe519b492198661b039c80cca6bc1646f1633c31d7c04550',
+    'backend/supabase/functions/get-ai-suggestions/providers/gemini.ts':'4ce7e37767ed4580d38e1c436c5f7ecc5d600482aeb48cd4bdc35c636a28eb50',
+}}));
+// #2063 + #2069 together (Dec 5, main a0d87104): the handler test now holds both the pre-timer bound cases and the J3.a
+// answer-parts cases, so only its bytes differ from the two layers above. The pre-timer handler and consent reader and the J3.a
+// Gemini adapter keep exactly the bytes those layers pinned. Native permissions unchanged (GEMINI_API_KEY only).
+const coachingPretimerAnswerPartsProfiles=coachingPretimerProfiles.map(item=>({id:item.id,selections:item.selections,files:{...item.files,
+    [coachingTest]:'caac2109aa3706a99d8cfc884c1b3326ae17921072007d172e3c4bde50296ab6',
+    'backend/supabase/functions/get-ai-suggestions/providers/gemini.ts':'4ce7e37767ed4580d38e1c436c5f7ecc5d600482aeb48cd4bdc35c636a28eb50',
+}}));
+// #2055 binds the reviewed instance admission handler, tests and CORS closure to the combined pre-timer profile.
+const coachingAppInstanceProfiles=coachingPretimerAnswerPartsProfiles.map(item=>({...item,files:{...item.files,
+    'backend/supabase/functions/get-ai-suggestions/index.ts':'fb115c56042d6236ac802684dc0ca7c171cee19967e358e66eaac648323d9b2a',
+    [coachingTest]:'b1e794549751de4ee7f64b45e55171d38aa2988b53c481dff36b4b7f2c4ed2ba',
+    'backend/supabase/functions/_shared/cors.ts':'11ad1ef3aefc8b5f9443e6915423b66f471d930ceb14401d59ca2bfd8d902e42',
+}}));
 export function nativeDenoPolicy(file) {
   const billing=isBillingDenoTest(file);
   return {schemaVersion:1,testFile:file,environment:{names:file===coachingTest?['GEMINI_API_KEY']:file===checkoutTest?['STRIPE_SECRET_KEY']:[],
@@ -490,10 +763,58 @@ export function nativeDenoPolicy(file) {
     write:'denied',run:'denied',prompt:'denied',warmupEnvironment:'denied',
     ...(billing?{profile:BILLING_DENO_PROFILE.id,config:BILLING_DENO_PROFILE.config,lock:BILLING_DENO_PROFILE.lock}:{})};
 }
+// The retired Stress and Endurance package alias is the only change to package.json. Add the exact current
+// manifest bytes to this one application profile; keep prior profile history and every dependency/permission pin.
+const coachingWorkflowArchiveProfiles=coachingAppInstanceProfiles.map(item=>({...item,files:{...item.files,
+    'package.json':'d1e64cac697f38cb207f8710e24051595a62e96a96afe9ecf3445d4e40844427',
+}}));
+// #2137 removes only two retired STT package scripts. Admit the new exact manifest with the same
+// reviewed coaching source, approved selections, lockfile and synthetic-only permissions.
+const coachingRetiredSttScriptsProfiles = coachingAppInstanceProfiles.map(item => ({
+  ...item, files: {...item.files, 'package.json': '5d4ab27c9cfb684cd117aa39d879c58df2e9ec11a70136d1c12bcca72430fc76'},
+}));
+// Exact package manifest after both independent removals; no dependency or capability change.
+const coachingArchiveAndRetiredSttProfiles = coachingAppInstanceProfiles.map(item => ({
+  ...item, files: {...item.files, 'package.json': '1fb5e31b46548299319dfa5e869c25a82ce1f4cf7cc3b8d1bd00501ed24291e3'},
+}));
+const ALL_COACHING_PROFILES=()=>[...coachingProfiles,...coachingEfficacyProfiles,...coachingBackoffProfiles,...coachingNeverBlocksProfiles,...coachingTimeoutFallbackProfiles,...coachingFocusOmissionGuardProfiles,...coachingOneRequestProofProfiles,...coachingRecheckProfiles,...coachingAdapterProfiles,...coachingEvidenceProfiles,...coachingClaudeProfiles,...coachingTurnkeyProfiles,...coachingFallbackProfiles,...coachingPretimerProfiles,...coachingAnswerPartsProfiles,...coachingPretimerAnswerPartsProfiles,...coachingAppInstanceProfiles,...coachingWorkflowArchiveProfiles,...coachingRetiredSttScriptsProfiles,...coachingArchiveAndRetiredSttProfiles];
+/**
+ * The trusted qualification registry for the coaching selection line: the pair these exact selection-file bytes were
+ * approved for at qualification, or null. Release-evidence checkers bind their expected model to this (turn-key).
+ */
+export function approvedCoachingSelection(bytes) {
+  for(const profile of ALL_COACHING_PROFILES()) {
+    const matched=profile.selections?matchApprovedSelection(bytes,profile.selections):null;
+    if(matched)return matched;
+  }
+  return null;
+}
+/**
+ * Turn-key (coordinator finding 2): the model an answer must name is the APPROVED selection line's model, resolved through the
+ * trusted default-branch qualification registry (`approvedCoachingSelection`). The line is read as inert bytes from the
+ * candidate; anything but exact approved bytes for a Gemini pair is refused, so a swap or revert needs no edit here.
+ */
+export function selectedGeminiModel(selectionBytes, approveSelection=approvedCoachingSelection) {
+  if (!Buffer.isBuffer(selectionBytes)) throw new Error('the candidate coaching selection line is required');
+  const matched = approveSelection(selectionBytes);
+  if (!matched) throw new Error('the candidate coaching selection is not an approved coaching selection');
+  const [provider, model, ...rest] = String(matched.id).split(':');
+  if (provider !== 'google_gemini' || !model || rest.length) throw new Error(`${matched.id} is not a Gemini selection`);
+  return { id: matched.id, sha256: matched.sha256, model };
+}
+
 export function validateSyntheticSource(root,file) {
   if(file!==coachingTest)return null;
-  const profile=[...coachingProfiles,...coachingEfficacyProfiles].find(candidate=>{
-    try{return Object.entries(candidate.files).every(([entry,digest])=>hash(fs.readFileSync(regular(root,entry)))===digest);}
+  // The selection the admitting profile matched (coordinator review of 20dc1ef6): carried into the receipt, never re-read afterwards.
+  let selection=null;
+  const profile=ALL_COACHING_PROFILES().find(candidate=>{
+    try{
+      if(!Object.entries(candidate.files).every(([entry,digest])=>hash(fs.readFileSync(regular(root,entry)))===digest))return false;
+      const matched=candidate.selections?matchApprovedSelection(fs.readFileSync(regular(root,COACHING_SELECTION_FILE)),candidate.selections):null;
+      if(candidate.selections&&!matched)return false;
+      selection=matched;
+      return true;
+    }
     catch{return false;}
   });
   if(!profile)fail('Synthetic-key test/import profile is not admitted');
@@ -513,7 +834,9 @@ export function validateSyntheticSource(root,file) {
     ts.forEachChild(node,visit);
   };visit(source);
   if(!operations.includes('set')||!operations.includes('delete'))fail('Synthetic-key initialization/reset absent');
-  return {id:profile.id,files:{...profile.files}};
+  // Recorded in the receipt: the selected pair and the approved digest the admitting profile matched.
+  return profile.selections?{id:profile.id,files:{...profile.files,[COACHING_SELECTION_FILE]:selection.sha256},selection}
+    :{id:profile.id,files:{...profile.files}};
 }
 export function nativeEnvironment(cwd,environment) {
   // Rebuild from a fixed allowlist even when a caller supplies an inherited secret.
@@ -524,7 +847,7 @@ export function nativeEnvironment(cwd,environment) {
     TMPDIR:temporary,TMP:temporary,TEMP:temporary,LANG:'C.UTF-8',LC_ALL:'C.UTF-8',TZ:'UTC',CI:'true',NODE_ENV:'test'};
 }
 export function nativeBrowserBinding(contract,environment) {
-  if(![REAL_BROWSER_TEST,MODEL_PRIVACY_BROWSER_TEST].includes(contract.testFile))return null;
+  if(![REAL_BROWSER_TEST,MODEL_PRIVACY_BROWSER_TEST,NIGHTLY_BROWSER_TIMEOUT_TEST].includes(contract.testFile))return null;
   const file=environment?.CT_CHROME;
   try {
     if(typeof file!=='string'||!path.isAbsolute(file)||fs.realpathSync(file)!==file||!fs.lstatSync(file).isFile())throw new Error();
@@ -817,6 +1140,7 @@ export function produceNativePhase({root,cwd,contract,provenance,inputSha256,sou
   binding.command=nativeCommand(binding);
   const env={...nativeEnvironment(cwd,environment),...(proofCases?{CT_PROOF_CASES_DIR:proofCases.directory}:{}),
     ...(browser?{CT_CHROME:browser.path}:{}),
+    ...(browser&&contract.testFile===NIGHTLY_BROWSER_TIMEOUT_TEST?{CT_REQUIRE_BROWSER_TIMEOUT_PROOF:'1'}:{}),
     TEST_EFFICACY_BINDING:JSON.stringify(binding),NODE_V8_COVERAGE:contract.runner==='node-test'?coverageDirectory:''};
   let warmup;
   if(contract.runner==='deno') {
@@ -869,7 +1193,7 @@ export function validateNativePhase(phase,{root,provenance,inputSha256,runId,con
   }
   else if(phase.warmup||b.cacheDirectory)fail('Unexpected Node warmup/cache');
   const requiredCases=contract.testFile===COACHING_QUALITY_TEST?[COACHING_WRONG_TAKE_CASE]
-    :b.syntheticSource?.id===COACHING_EFFICACY_PROFILE?[COACHING_EDGE_CONSENT_CASE]:[];
+    :[COACHING_EFFICACY_PROFILE,COACHING_READINESS_EFFICACY_PROFILE,COACHING_BACKOFF_EFFICACY_PROFILE,COACHING_NEVER_BLOCKS_PROFILE].includes(b.syntheticSource?.id)?[COACHING_EDGE_CONSENT_CASE]:[];
   const counts=contract.runner==='deno'?parseDenoJunit(phase.stdout,b,root,requiredCases):parseNodeEvents(phase.stdout,b);
   if(!counts.assertions)fail('Native zero-test execution');
   return {counts,helpers:validateNativeCallables(phase.coverage,b,root,contract.helpers)};

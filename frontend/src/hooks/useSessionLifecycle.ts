@@ -27,6 +27,7 @@ import { MIN_SESSION_DURATION_SECONDS } from '@/config/env';
 import { PRIV_STT } from '@/services/transcription/sttConstants';
 import { buildPolicyForUser, type TranscriptionMode } from '@/services/transcription/TranscriptionPolicy';
 import { isPrivateModelBlockingStart } from '@/services/transcription/privateModelStartBlock';
+import { publishPageModelStatus } from '@/services/transcription/pageModelStatus';
 import type { FillerCounts } from '@/utils/fillerWordUtils';
 import type { SttStatus } from '@/types/transcription';
 import { ENV } from '@/config/TestFlags';
@@ -39,6 +40,8 @@ import {
 import { emitRecordingIntent } from '@/services/telemetry/journeyEvents';
 import { beginRecordingAttempt, endRecordingAttempt } from '@/services/telemetry/journeyIdentity';
 import { applyRecordingFailureContext, captureRecordingFailureContext, type RecordingFailureContext } from '@/services/telemetry/recordingFailureContext';
+import { clearFeedbackStartFailure, rememberFeedbackStartFailure } from '@/services/telemetry/feedbackTrace';
+import { authEpoch } from '@/services/loginSessionLog';
 import { markCompletionStage } from '@/services/telemetry/completionStages';
 import { emitTranscriptAuthority } from '@/services/telemetry/transcriptAuthority';
 import { emitRetentionObservation } from '@/services/telemetry/retentionObservation';
@@ -50,6 +53,10 @@ import { toast } from '@/lib/toast';
 import { hydrateServerProgressObligations } from '@/services/progress/serverProgressObligations';
 import { reconstructGateFromQueue } from '@/services/progress/progressStartGate';
 import { getSessionCoachingExperimentProperties } from '@/services/sessionCoachingExperiment';
+import { captureCoachingConsent, coachingConsentStillHolds } from '@/services/practicePrivacy';
+import { startMicCoachingCheck } from '@/services/micStartCoachingCheck';
+import { getSupabaseClient } from '@/lib/supabaseClient';
+import { accessRefusalCopy, accessRefusalFor } from '@/services/accessRefusal';
 import {
     beginSessionReviewLatency,
     beginSessionSaveLatency,
@@ -87,8 +94,6 @@ const getStartFailureMessage = (error: unknown, mode: TranscriptionMode): string
  * to a clean idle/needs-load state (never mid-record, never for a still-ready foreground-preserved engine).
  */
 
-/** #1476: how long a refused Start stays armed as an explicit take-over (the user's second press). */
-const TAKEOVER_WINDOW_MS = 60_000;
 /** #1476: the most a Start waits for the server's per-session obligations before failing closed. */
 const START_OBLIGATIONS_TIMEOUT_MS = 5_000;
 /** #1476: a server-confirmed Progress obligation could not be stored on this device (quota or blocked storage). */
@@ -105,7 +110,7 @@ const FAILED_TEARDOWN_CONFIRM_MS = 20_000;
 const START_PRIOR_ENGINE_CONFIRM_MS = 5_000;
 /** #1476: shown when the page went away and this tab could not confirm its recording engine stopped. */
 export const ENGINE_RETIRE_UNCONFIRMED_MESSAGE =
-    'SpeakSharp could not confirm the last recording stopped, so this tab still holds your account\'s recording. Reload or close this tab to end it, or start on another device and take over.';
+    'SpeakSharp could not confirm the last recording stopped, so this tab still holds your account\'s recording. Reload or close this tab, then try again.';
 
 /**
  * #1643 Codex P2s on 3c9de91 / b9f36b4 — RECORDING HISTORY IS BOUND TO THE LEASE.
@@ -131,8 +136,7 @@ export function resetLeaseRecordingHistoryForTests(): void {
  * #1476 PM RETURN on 54576db9 and PM pre-push review — RELEASE ONLY WHEN THE ENGINE IS ACTUALLY TERMINAL. Unmounting the
  * session page retires the engine through the controller's bounded, explicit route (a Start still preparing never
  * becomes a recording; a live engine is stopped and saved, and if that fails, destroyed — the Retry Save is kept).
- * Only a confirmed `terminal` releases the account's lease. Otherwise the lease is KEPT (other devices stay blocked, and
- * may still take over explicitly) and the unresolved state is reported, never presented as cleaned up.
+ * Only a confirmed `terminal` releases the account's lease. Otherwise it remains held and the unresolved state is reported.
  */
 export async function releaseTakeLeaseOnUnmount(wasListening: boolean): Promise<boolean> {
     // #1476 Codex P1 on 1414f0c89: bound to the retiring take's lease. A remounted page may acquire a new take's lease
@@ -263,11 +267,6 @@ export const useSessionLifecycle = ({
 
     const [showAnalyticsPrompt, setShowAnalyticsPrompt] = useState(false);
     const isProcessingRef = useRef(false);
-    /**
-     * #1476 take-over gesture: after a Start is refused because another device holds the account's one engine, a
-     * second Start within this window is the explicit "take over here". Never armed by default.
-     */
-    const takeoverArmedUntilRef = useRef(0);
     /** #1476: set once the current take reaches RECORDING, so the lease is released when that take ends by any path. */
     const takeReachedRecordingRef = useRef(false);
     const isMounted = useRef(false);
@@ -720,6 +719,18 @@ export const useSessionLifecycle = ({
             useSessionStore.getState().setCompletedObjectiveBrief(null);
             lastActivityTimeRef.current = Date.now();
 
+            // J1.e/J9: the server refused this account's recording access during this page's life. The cached answer
+            // above may still say "allowed" until its refresh lands; the refusal decides first. (The controller
+            // enforces the same refusal at its own Start entry, before any engine opens.)
+            const refusedAccess = accessRefusalFor(user?.id ?? null);
+            if (refusedAccess) {
+                setSTTStatus({ type: 'error', message: accessRefusalCopy(refusedAccess.reason).message });
+                void queryClient.invalidateQueries({ queryKey: ['usageLimit'] });
+                reportIntent('blocked_usage_limit');
+                isProcessingRef.current = false;
+                return;
+            }
+
             if (usageLimit && !usageLimit.can_start) {
                 // #1282 — a fail-closed expired trial returns the raw code 'trial_expired'; show a
                 // human message instead. Recording is closed once the 30-day trial ends and the account
@@ -741,6 +752,7 @@ export const useSessionLifecycle = ({
             // #1258 C10 (PM 6207105255): this press's own identity; settled only when THIS invocation returns (finally).
             const { attempt: startAttempt, settle: settleStartAttempt } = beginStartAttempt();
             let failureContext: RecordingFailureContext | null = null;
+            let failureLoginEpoch = authEpoch();
             useSessionStore.getState().setStartupWaitStartedAt(Date.now());
             try {
                 setSTTStatus({ type: 'idle', message: 'Ready to record' });
@@ -795,9 +807,8 @@ export const useSessionLifecycle = ({
                 }
 
                 // #1476 — ONE ACCOUNT, ONE AUTHORIZED ENGINE. Acquire the account-wide lease BEFORE any engine
-                // preparation (a cold Start downloads first, and the controller resumes the held take afterwards — the
-                // lease covers both). Another live device BLOCKS with truthful copy; pressing Start again while that
-                // notice shows is the explicit take-over. An unanswerable authority fails closed.
+                // preparation (a cold Start downloads first, and the controller resumes the held take afterwards).
+                // A blocked Start never arms takeover. An unanswerable authority fails closed.
                 // #1476 Codex P1 on 56cc5ad3: a lease this tab KEPT because its previous engine could not be proven off must
                 // not be released by a new acquire (acquireTakeLease first releases this device's own lease). Refuse the
                 // Start — keeping that lease — until the prior engine is proven stopped.
@@ -809,9 +820,7 @@ export const useSessionLifecycle = ({
                     reportIntent('blocked_lock_held');
                     return;
                 }
-                const takeover = takeoverArmedUntilRef.current > Date.now();
-                takeoverArmedUntilRef.current = 0;
-                const lease = await acquireTakeLease({ force: takeover });
+                const lease = await acquireTakeLease();
                 // The lease this Start acquired, captured synchronously. A cancelled Start releases exactly this lease (and
                 // with it the heartbeat) — never a newer take's.
                 const acquiredLeaseId = lease.action === 'start' ? currentTakeLeaseId() : null;
@@ -834,7 +843,6 @@ export const useSessionLifecycle = ({
                 };
                 if (startCancelled()) { abandonStart(); return; }
                 if (lease.action !== 'start') {
-                    if (lease.action === 'blocked') takeoverArmedUntilRef.current = Date.now() + TAKEOVER_WINDOW_MS;
                     setSTTStatus({ type: 'error', message: lease.message });
                     reportIntent('blocked_lock_held');
                     return;
@@ -918,7 +926,7 @@ export const useSessionLifecycle = ({
                     }
                 }
                 // #1476 Codex P1 on 1414f0c89: wait out an operation already in flight BEFORE the ownership check. A
-                // take-over during this wait marks the Start revoked (no engine of this take is starting yet), and the
+                // lease loss during this wait marks the Start revoked (no engine of this take is starting yet), and the
                 // check below then refuses it — nothing is awaited between that check and startRecording().
                 const currentRuntimeState = useSessionStore.getState().runtimeState;
                 if (currentRuntimeState === 'ENGINE_INITIALIZING' || currentRuntimeState === 'INITIATING') {
@@ -930,12 +938,10 @@ export const useSessionLifecycle = ({
                 const confirmation = revokedBeforeEngine ? 'revoked' : await confirmTakeLease();
                 if (startCancelled()) { abandonStart(); return; }
                 if (confirmation === 'revoked' || revokedBeforeEngine) {
-                    // Another device took the account's one engine while this Start was still checking. Nothing was
-                    // recorded here, so say the Start did not happen, and arm the explicit take-over the copy offers.
+                    // Lease was lost while this Start was still checking. Nothing was recorded here.
                     // #1643 missing-Start: the displaced lease is no longer held here, but its identity is still open
                     // save debt on the server. Settle exactly that identity as abandoned (never the other device's lease).
                     if (acquiredLeaseId !== null && currentTakeLeaseId() === null) void releaseTakeLease({ startFailed: acquiredLeaseId });
-                    takeoverArmedUntilRef.current = Date.now() + TAKEOVER_WINDOW_MS;
                     setSTTStatus({ type: 'error', message: LEASE_NOT_HELD_MESSAGE });
                     reportIntent('blocked_lock_held');
                     return;
@@ -980,7 +986,9 @@ export const useSessionLifecycle = ({
                 // starts, and still before the await, so a hung start is both visible and attributable.
                 endRecordingAttempt();
                 beginRecordingAttempt();
+                clearFeedbackStartFailure();
                 failureContext = captureRecordingFailureContext();
+                failureLoginEpoch = authEpoch();
                 reportIntent('accepted');
                 // #1428 F-15 — controller Start -> authoritative RECORDING. `startRecording` deliberately
                 // remains pending across cold model preparation, so this captures the delay the user experiences
@@ -1018,12 +1026,31 @@ export const useSessionLifecycle = ({
                  * treated as possibly recorded, so uncertainty never abandons.
                  */
                 const leaseOfStart = acquiredLeaseId ?? currentTakeLeaseId();
+                let probeDecided = false;
+                const scheduleReadiness = () => {
+                    if (probeDecided || currentStartAttempt()?.id !== startAttempt.id) return;
+                    probeDecided = true;
+                    // Read the checkbox at the first confirmed RECORDING state, not at the initial click.
+                    const choice = captureCoachingConsent();
+                    if (!choice || choice.ownerId !== user?.id || !leaseOfStart) return;
+                    startMicCoachingCheck({
+                        enabled: import.meta.env.VITE_COACHING_MODEL_READINESS_ENABLED === 'true',
+                        recordingConfirmed: true,
+                        consentStillHolds: () => currentStartAttempt()?.id === startAttempt.id
+                            && useSessionStore.getState().runtimeState === 'RECORDING'
+                            && currentTakeLeaseId() === leaseOfStart
+                            && coachingConsentStillHolds(choice),
+                    }, () => getSupabaseClient().functions.invoke('get-ai-suggestions', {
+                        body: { operation: 'mic_start_readiness', leaseId: leaseOfStart, consentRevision: choice.revision },
+                    }));
+                };
                 let startSawRecording = useSessionStore.getState().runtimeState === 'RECORDING';
                 const stopWatchingRecording = typeof useSessionStore.subscribe === 'function'
                     ? useSessionStore.subscribe((state) => {
                         if (state.runtimeState !== 'RECORDING') return;
                         startSawRecording = true;
                         markLeaseMayHaveRecorded(leaseOfStart);
+                        scheduleReadiness();
                     })
                     : null;
                 if (startSawRecording || stopWatchingRecording === null) markLeaseMayHaveRecorded(leaseOfStart);
@@ -1042,6 +1069,7 @@ export const useSessionLifecycle = ({
                         return;
                     }
                     stopWatchingRecording?.();
+                    scheduleReadiness();
                     startLatency.settle('recording_started');
                 } catch (error) {
                     // A cancellation settles no outcome and leaves the lease to the unmount/successor that owns it.
@@ -1144,6 +1172,7 @@ export const useSessionLifecycle = ({
                     Sentry.captureException(err);
                 });
                 reportIntent('failed');
+                rememberFeedbackStartFailure(user?.id, failureContext, failureLoginEpoch);
                 analyticsBuffer.push('recording_start_failed', {
                     mode: latestMode,
                     requested_mode: requestedMode,
@@ -1429,9 +1458,7 @@ export const useSessionLifecycle = ({
                 // the recording controls (MicCard / MobileActionBar) render an ENABLED "Retry Private setup"
                 // action routed to the setup entry point — the consumed token guarantees we do not silently loop.
                 logger.warn({ err }, '[useSessionLifecycle] foreground-return reload failed — surfacing Private setup retry');
-                if (typeof document !== 'undefined') {
-                    document.documentElement.setAttribute('data-model-status', 'init-failed');
-                }
+                publishPageModelStatus('init-failed'); // J7.a: application state; the attribute is its projection
                 setSTTStatus({ type: 'init-failed', message: 'Private transcription setup did not complete.', detail: 'Retry the local model setup. Your audio stays on your machine.' });
             });
         };

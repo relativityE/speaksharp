@@ -6,8 +6,8 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 
-const wf = readFileSync('.github/workflows/account-deletion-local-stack.yml', 'utf8');
-const billing = readFileSync('.github/workflows/billing-local-stack-journey.yml', 'utf8');
+const wf = readFileSync('product_release/archive/workflows/account-deletion-local-stack.yml', 'utf8');
+const billing = readFileSync('product_release/archive/workflows/billing-local-stack-journey.yml', 'utf8');
 const at = (needle: string) => { const i = wf.indexOf(needle); if (i < 0) throw new Error(`missing in the workflow: ${needle}`); return i; };
 
 describe('account deletion local-stack workflow', () => {
@@ -49,5 +49,23 @@ describe('account deletion local-stack workflow', () => {
     });
     it('leaves the billing journey workflow without any deletion wiring', () => {
         expect(billing).not.toMatch(/account_deletion|accountDeletionLocalStack|deletionReceipt/);
+    });
+});
+
+
+describe('consolidated nightly TEST callers retain the manual boundary', () => {
+    it('keeps manual approval and uses the existing main-only credentials for exact, guarded reuse', () => {
+        const active = readFileSync('.github/workflows/billing-local-stack-journey.yml', 'utf8');
+        expect(active).toContain("inputs.nightly_sandbox_scope == '' && 'billing-local-stack' || 'trusted-main-credentials'");
+        expect(active.indexOf('Prove the exact nightly TEST lane before exposing any Stripe key')).toBeLessThan(active.indexOf('STRIPE_TEST_SECRET_KEY:'));
+        expect(active.match(/\(github\.event_name == 'schedule' \|\| \(github\.event_name == 'workflow_dispatch' && inputs\.nightly_kickoff_mode == 'full-once' && inputs\.nightly_manual_state_commit != ''\)\) && github\.run_attempt == '1'/g)).toHaveLength(2);
+        expect(active).toContain("inputs.nightly_sandbox_scope == '' && inputs.journey == 'paid_value_loop' && secrets.GEMINI_API_KEY");
+        expect(active).not.toContain('secrets.STRIPE_SECRET_KEY');
+    });
+    it('can continue after a nightly assertion failure only when all teardown checks passed', () => {
+        const active = readFileSync('.github/workflows/billing-local-stack-journey.yml', 'utf8');
+        expect(active.match(/continue-on-error: \$\{\{ inputs\.nightly_sandbox_scope != '' \}\}/g)).toHaveLength(2);
+        expect(active.match(/\.stackStopped == "PASSED" and \.stackDestroyed == "PASSED" and \.stripeFixturesRemoved == "PASSED"/g)).toHaveLength(2);
+        expect(active.match(/\[ "\$status" != '0' \] && \[ "\$NIGHTLY_SANDBOX_SCOPE" != '' \]/g)).toHaveLength(2);
     });
 });

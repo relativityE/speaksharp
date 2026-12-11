@@ -97,46 +97,29 @@ describe('canary billing lane — test-mode wiring (structural)', () => {
   });
 });
 
-describe('canary migration/recorded-activation — reports the fact, does not fail closed (structural)', () => {
-  /*
-   * This suite asserted the opposite until 2026-09-12: that the readiness step hard-fails when
-   * `20260812042000` reads as applied. That rule is gone, and its removal is the point.
-   *
-   * The migration sorts before the remote head, so it blocked every ordinary `supabase db push` as
-   * out-of-order. It was recorded applied WITHOUT executing (`migration repair … --status applied`;
-   * deploy `34691493637`'s dry-run listed only the three release migrations) so the retention migration
-   * could land. PO determined it is intentionally skipped — no existing unpaid accounts, so it stamps
-   * nothing — and it is not to be reverted or run (#1282).
-   *
-   * Migration history cannot distinguish a recorded skip from a real activation, so the old rule became
-   * permanently unsatisfiable: it failed the canary closed on what is now the intended state. The step
-   * therefore reports the recorded fact and stops short of interpreting it.
-   */
-  const readiness = wf.jobs['migration-readiness'].steps.find(
-    (s) => typeof s.run === 'string' && s.run.includes('activationRecorded'),
-  );
+describe('unattended canary migration readiness boundary', () => {
+  const job = wf.jobs['migration-readiness'];
+  const readiness = job.steps.find(step => step.id === 'readiness');
 
-  it('reports whether 20260812042000 is RECORDED applied, without claiming it executed', () => {
-    expect(readiness.run).toContain('20260812042000');
-    expect(readiness.run).toContain('activationRecorded');
-    expect(readiness.run).toMatch(/recorded, NOT executed/);
+  it('binds the production release before a public read from the same trusted tooling checkout', () => {
+    expect(job.environment).toBe('canary-readiness');
+    expect(job.if).toBe("${{ github.ref == 'refs/heads/main' }}");
+    expect(job.permissions).toEqual({ contents: 'read' });
+    expect(job.steps.findIndex(step => step.id === 'served')).toBeLessThan(job.steps.indexOf(readiness));
+    expect(readiness['working-directory']).toBe('.canary-binding');
+    expect(readiness.env).toEqual({
+      BOUND_RELEASE_SHA: '${{ steps.served.outputs.release_sha }}',
+      CANARY_PUBLIC_SUPABASE_URL: '${{ vars.CANARY_PUBLIC_SUPABASE_URL }}',
+      CANARY_PUBLIC_SUPABASE_ANON_KEY: '${{ vars.CANARY_PUBLIC_SUPABASE_ANON_KEY }}',
+    });
+    expect(readiness.run).toBe('node scripts/canary-observe-readiness.mjs');
+    expect(JSON.stringify(job)).not.toMatch(/secrets|SUPABASE_DB_PASSWORD|SUPABASE_ACCESS_TOKEN|setup-cli|production-db/);
   });
 
-  it('CASUALTY: no step fails the canary closed on the recorded activation any more', () => {
-    // The deleted branch, asserted absent by name. A future re-introduction fails here.
-    const everyRun = Object.values(wf.jobs)
-      .flatMap((job) => job.steps ?? [])
-      .map((step) => (typeof step.run === 'string' ? step.run : ''))
-      .join('\n');
-    expect(everyRun).not.toContain("= 'activation-applied'");
-    expect(everyRun).not.toMatch(/must NOT be applied/);
-    expect(everyRun).not.toMatch(/canary must not run in an activated state/);
-  });
-
-  it('CONTROL: a genuinely pending required migration still holds the canary and skips the lanes', () => {
-    // Loosening the activation rule must not loosen what the canary is actually for.
-    expect(readiness.run).toMatch(/ready.*!=.*'true'/);
-    expect(readiness.run).toContain('required migration(s) pending');
+  it('terminates HOLD without exposing migration versions', () => {
+    expect(job.outputs).not.toHaveProperty('pending');
+    expect(JSON.stringify(job)).not.toContain('activationRecorded');
+    expect(JSON.stringify(job)).not.toContain('20260812042000');
   });
 });
 
@@ -150,7 +133,7 @@ describe('canary terminal-state — executed bash (summary / failure / migration
     const summaryPath = join(dir, 'summary.md');
     writeFileSync(scriptPath, script);
     writeFileSync(summaryPath, '');
-    const res = spawnSync('bash', [scriptPath], { env: { ...process.env, BINDING_RESULT: 'success', GITHUB_STEP_SUMMARY: summaryPath, ...env }, encoding: 'utf8' });
+    const res = spawnSync('bash', [scriptPath], { env: { ...process.env, BINDING_RESULT: 'success', BOUND_RELEASE_SHA: 'a'.repeat(40), GITHUB_STEP_SUMMARY: summaryPath, ...env }, encoding: 'utf8' });
     return { code: res.status, out: (res.stdout ?? '') + (res.stderr ?? ''), summary: readFileSync(summaryPath, 'utf8') };
   };
   const READY = { READINESS_RESULT: 'success', MIGRATION_READY: 'true' };
@@ -171,7 +154,7 @@ describe('canary terminal-state — executed bash (summary / failure / migration
     ['served-not-on-main', { OBSERVED_SHA: 'b'.repeat(40) },
       new RegExp(`production serves ${'b'.repeat(40)}, which GitHub could not confirm is a commit on main`), /only a release of a commit on main/],
     ['production-unreadable', {}, /could not be read/, /production site is up/],
-    ['', {}, /did not report a reason/, /release-binding job log/],
+    ['', {}, /did not report a reason/, /read-only runtime migration readiness job log/],
   ])('binding HOLD reason %j is named in the summary and the error, and still fails', (reason, extra, why, todo) => {
     const r = runTerminal({ ...READY, BINDING_RESULT: 'failure', BINDING_REASON: reason, PRODUCT_LANES_RESULT: 'success', ...extra });
     expect(r.code).toBe(1);
@@ -179,6 +162,13 @@ describe('canary terminal-state — executed bash (summary / failure / migration
     expect(r.summary).toMatch(todo);
     expect(r.out).toMatch(/::error::CANARY HELD/);
     expect(r.out).toMatch(why);
+    expect(r.summary).toContain('NO product qualification ran');
+    expect(r.summary).not.toContain('Canary qualification passed');
+  });
+
+  it.each(['', 'not-a-commit'])('a successful discovery step with unusable SHA %j cannot qualify', (sha) => {
+    const r = runTerminal({ ...READY, BOUND_RELEASE_SHA: sha, PRODUCT_LANES_RESULT: 'success' });
+    expect(r.code).toBe(1);
     expect(r.summary).toContain('NO product qualification ran');
     expect(r.summary).not.toContain('Canary qualification passed');
   });
@@ -199,31 +189,32 @@ describe('canary terminal-state — executed bash (summary / failure / migration
   // ZERO product qualification — indistinguishable, to anyone reading the badge, from a passing product
   // run. The test encoded the defect as correct behaviour. A HOLD is now NON-SUCCESS.
   it('migration pending → HOLD is NON-SUCCESS; zero product lanes ran', () => {
-    const r = runTerminal({ READINESS_RESULT: 'success', MIGRATION_READY: 'false', PRODUCT_LANES_RESULT: 'skipped', BILLING_QUALIFICATION_RAN: 'false', PENDING_MIGRATIONS: '20260829120000' });
+    const r = runTerminal({ READINESS_RESULT: 'success', MIGRATION_READY: 'false', PRODUCT_LANES_RESULT: 'skipped', BILLING_QUALIFICATION_RAN: 'false', MIGRATION_READINESS_STATE: 'prerequisites_missing' });
     expect(r.code).not.toBe(0);
     expect(r.summary).toContain('NO product qualification ran');
     expect(r.summary).toContain('Weekly billing qualification: not part of this run');
   });
 
-  it('a HOLD names the pending migration(s), so the cause is not guesswork', () => {
-    const r = runTerminal({ READINESS_RESULT: 'success', MIGRATION_READY: 'false', PRODUCT_LANES_RESULT: 'skipped', BILLING_QUALIFICATION_RAN: 'false', PENDING_MIGRATIONS: '20260829120000' });
-    expect(r.summary).toContain('20260829120000');
+  it('a HOLD names the bounded readiness state, without exposing migration history', () => {
+    const r = runTerminal({ READINESS_RESULT: 'success', MIGRATION_READY: 'false', PRODUCT_LANES_RESULT: 'skipped', BILLING_QUALIFICATION_RAN: 'false', MIGRATION_READINESS_STATE: 'prerequisites_missing' });
+    expect(r.summary).toContain('prerequisites_missing');
+    expect(r.summary).not.toContain('20260829120000');
   });
 
   it('a HOLD stays DISTINGUISHABLE from a product-lane failure', () => {
     // Both are non-success. Conflating them would send someone debugging a product regression that never
     // ran, so the distinction has to survive in the emitted text.
-    const held = runTerminal({ READINESS_RESULT: 'success', MIGRATION_READY: 'false', PRODUCT_LANES_RESULT: 'skipped', BILLING_QUALIFICATION_RAN: 'false', PENDING_MIGRATIONS: 'x' });
+    const held = runTerminal({ READINESS_RESULT: 'success', MIGRATION_READY: 'false', PRODUCT_LANES_RESULT: 'skipped', BILLING_QUALIFICATION_RAN: 'false', MIGRATION_READINESS_STATE: 'readiness_unavailable' });
     const failed = runTerminal({ ...READY, PRODUCT_LANES_RESULT: 'failure', BILLING_QUALIFICATION_RAN: 'false' });
     expect(held.out + held.summary).toContain('HELD');
     expect(failed.out).toContain('required daily active-trial product lane failed');
     expect(failed.out + failed.summary).not.toContain('CANARY HELD');
   });
 
-  it('the readiness job publishes `pending`, and canary-check is still gated on readiness', () => {
+  it('the readiness job publishes its state and canary-check is still gated on readiness', () => {
     // The HOLD can only name its cause if readiness exports it; the HOLD only MEANS anything if the
     // product lanes are genuinely skipped when not ready.
-    expect(wf.jobs['migration-readiness'].outputs).toHaveProperty('pending');
+    expect(wf.jobs['migration-readiness'].outputs).toHaveProperty('state');
     expect(wf.jobs['canary-check'].if).toContain("needs.migration-readiness.outputs.ready == 'true'");
   });
 

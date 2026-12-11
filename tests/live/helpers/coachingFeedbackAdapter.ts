@@ -1,3 +1,4 @@
+import { approvedCoachingProvider, isApprovedCoachingSelection } from './rwtCoachingEvidence';
 /**
  * #1258 (PM 6114590729) — adapter from the #1589 coaching diagnostics to the #1590 feedback-diagnostic contract.
  *
@@ -317,6 +318,44 @@ export function takeExpectation(input: {
     };
 }
 
+/**
+ * The model that SERVED one take, checked against the approved model policy (PO: "no LLM version should be fixed. There should
+ * be a single system of record for LLM version to use"). The configured selection comes from the Edge's own answer for the exact
+ * request; this is the serving side of that answer. Null when the serving model is consistent with policy, otherwise a closed
+ * reason (FAIL). An approved name alone never passes:
+ *   - no serving model reported → null here (the contract HOLDs a success without one, `observed_model_missing`);
+ *   - the serving model is the configured one, or a dated version of it (`<configured>-NNN`) → consistent;
+ *   - a cache replay (`source` cache) is served by the model its digest-verified authority receipt recorded when the answer
+ *     was first generated, which may differ from today's configured model; it makes no provider call and has no Auto fields,
+ *     so only that recorded model's policy and provider are checked;
+ *   - any other serving model must itself be approved AND the Edge must report the Auto step that served it: a fallback that
+ *     moved (`fallback_moved` true) or a live override it applied (`fallback_override` applied), with `fallback_mode` auto and
+ *     a `fallback_path` whose last step belongs to the serving provider; otherwise `serving_model_not_authorized`;
+ *   - a serving model outside the approved policy → `serving_model_not_approved`;
+ *   - a provider that does not offer the serving model → `serving_provider_mismatch`.
+ */
+export function servingModelPolicyReason(exchange: CoachingExchange | undefined):
+    'serving_model_not_approved' | 'serving_model_not_authorized' | 'serving_provider_mismatch' | null {
+    const d = exchange?.diagnostics ?? null;
+    const configured = typeof d?.configured_model === 'string' ? d.configured_model : null;
+    const observed = typeof d?.observed_model === 'string' && d.observed_model.length > 0 ? d.observed_model : null;
+    if (!d || configured === null || observed === null) return null;
+    const sameModel = observed === configured
+        || (observed.startsWith(configured) && /^-\d{3}$/.test(observed.slice(configured.length)));
+    const servingProvider = sameModel ? approvedCoachingProvider(configured) : approvedCoachingProvider(observed);
+    if (servingProvider === null) return 'serving_model_not_approved';
+    if (!sameModel && d.source !== 'cache') {
+        const path = typeof d.fallback_path === 'string' && d.fallback_path.length > 0 ? d.fallback_path.split('>') : [];
+        const lastStep = path[path.length - 1];
+        const stepProvider = lastStep === 'claude' ? 'anthropic_claude'
+            : lastStep === 'selected_gemini' || lastStep === 'other_gemini' ? 'google_gemini' : null;
+        const autoStep = d.fallback_mode === 'auto' && (d.fallback_moved === true || d.fallback_override === 'applied');
+        if (!autoStep || stepProvider !== servingProvider) return 'serving_model_not_authorized';
+    }
+    if (typeof d.provider === 'string' && d.provider !== 'none' && d.provider !== servingProvider) return 'serving_provider_mismatch';
+    return null;
+}
+
 interface ReceiptLike {
     readonly rows: ReadonlyArray<{ step: string; verdict: string }>;
     row(step: string, verdict: 'PASS' | 'FAIL' | 'HOLD', detail: string, evidence?: Record<string, string | number | boolean | null>): void;
@@ -348,8 +387,14 @@ export async function feedbackDiagnosticChainRow(input: {
     exchanges: readonly CoachingExchange[];
     /** #1258 R11: the tap's observed events; failure reports are bound to their request by `bindFailureReports`. */
     observedEvents?: readonly ObservedEvent[];
-    configuredModel: string;
+    configuredModel?: string;
     product: 'open_mic' | 'focus_points';
+    /**
+     * J8 exact receipt join: also bind the received storage outcome to THIS stored report. The report's own
+     * `feedback_trace_ref` (read here by report id, before cleanup) is carried only as a SHA-256 comparison value; a report
+     * without a well-formed trace carries no binding, so the readback cannot settle the row (HOLD, never PASS).
+     */
+    bindFeedbackTrace?: boolean;
 }): Promise<void> {
     const { receipt } = input;
     const failureBindings = bindFailureReports(input.observedEvents ?? []);
@@ -359,7 +404,25 @@ export async function feedbackDiagnosticChainRow(input: {
             { reasons: input.reportId ? 'no_saved_take' : 'report_not_found' });
         return;
     }
-    const expected = takeExpectation({ reportId: input.reportId, reportedSessionId, currentSessionId: input.currentSessionId, exchanges: input.exchanges, configuredModel: input.configuredModel });
+    // No global pin (PO: "no LLM version should be fixed"): unless a caller fixes the model on purpose (a Pin/Fixed check),
+    // the expected model is the approved selection the Edge reported for the exact request of the REPORTED take, and the
+    // received telemetry is later compared to that. The model that served the take must also fit the approved policy.
+    const reportedTerminal = terminalFor(input.exchanges, reportedSessionId);
+    const observedSelection = reportedTerminal?.diagnostics?.configured_model;
+    const configuredModel = input.configuredModel ?? (typeof observedSelection === 'string'
+        && isApprovedCoachingSelection(observedSelection) ? observedSelection : null);
+    if (configuredModel === null) {
+        receipt.row('feedback diagnostic chain', 'HOLD', 'the selected model for the reported take is unavailable',
+            { reasons: 'configured_model_not_proven' });
+        return;
+    }
+    const servingReason = input.configuredModel === undefined ? servingModelPolicyReason(reportedTerminal) : null;
+    if (servingReason !== null) {
+        receipt.row('feedback diagnostic chain', 'FAIL', 'the model that served the reported take is outside the approved policy',
+            { reasons: servingReason });
+        return;
+    }
+    const expected = takeExpectation({ reportId: input.reportId, reportedSessionId, currentSessionId: input.currentSessionId, exchanges: input.exchanges, configuredModel });
     if (!expected) {
         receipt.row('feedback diagnostic chain', 'HOLD', 'the run sent no coaching request for the reported take', { reasons: 'request_not_found' });
         return;
@@ -375,6 +438,8 @@ export async function feedbackDiagnosticChainRow(input: {
     if (error) throw new Error(`feedback report read failed (fail closed): ${error.code ?? 'unknown'}`);
     const row = (data ?? [])[0];
     const ref = (row?.metadata as { coaching_diagnostic_ref?: unknown } | null | undefined)?.coaching_diagnostic_ref;
+    const traceRef = (row?.metadata as { feedback_trace_ref?: unknown } | null | undefined)?.feedback_trace_ref;
+    const trace = typeof traceRef === 'string' && /^[0-9a-f]{64}$/.test(traceRef) ? traceRef : null;
     const lookup = row ? buildFeedbackLookup({
         report: { id: String(row.id), sessionId: typeof row.session_id === 'string' ? row.session_id : null, coachingDiagnosticRef: typeof ref === 'string' ? ref : null, storedRows: (data ?? []).length },
         currentSessionId: input.currentSessionId,
@@ -398,16 +463,19 @@ export async function feedbackDiagnosticChainRow(input: {
     // missing page-failure evidence still prevent settlement.
     const receivedOutcome = expected.outcome === 'success' ? 'success'
         : expected.outcome !== null && expected.outcome !== 'client_network' ? 'failure' : null;
-    const settleable = v.verdict === 'HOLD' && v.reasons.length === 1 && v.reasons[0] === 'telemetry_not_received'
+    const traceBound = !input.bindFeedbackTrace || trace !== null;
+    const settleable = v.verdict === 'HOLD' && v.reasons.length === 1 && v.reasons[0] === 'telemetry_not_received' && traceBound
         && receivedOutcome !== null && expected.requestId !== null && expected.requestId !== '' && expected.attemptId !== null && expected.attemptId !== '';
     receipt.row('feedback diagnostic chain', v.verdict,
         v.verdict === 'PASS' ? 'the report resolves to the exact coaching request for this take'
             : v.verdict === 'FAIL' ? 'the report and the coaching request contradict each other' : 'the chain is incomplete',
         {
             reasons: v.reasons.join(',') || 'none', echoMismatches,
+            ...(input.bindFeedbackTrace ? { feedbackTraceStored: trace !== null } : {}),
             ...(settleable ? {
                 expectedRequestSha256: sha(expected.requestId!), expectedAttemptSha256: sha(expected.attemptId!),
-                expectedProduct: input.product, expectedConfiguredModel: input.configuredModel, expectedOutcome: receivedOutcome,
+                expectedProduct: input.product, expectedConfiguredModel: configuredModel, expectedOutcome: receivedOutcome,
+                ...(input.bindFeedbackTrace && trace !== null ? { expectedFeedbackTraceSha256: sha(trace) } : {}),
             } : {}),
         });
 }

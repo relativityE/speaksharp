@@ -1,4 +1,6 @@
-import { useQuery } from '@tanstack/react-query';
+import { useEffect } from 'react';
+import { useQuery, useQueryClient, type QueryFunction } from '@tanstack/react-query';
+import { accessRefusalFor, clearAccessRefusalOnFreshAllow, subscribeAccessRefusal } from '@/services/accessRefusal';
 import { getSupabaseClient } from '@/lib/supabaseClient';
 import { useAuthProvider } from '@/contexts/AuthProvider';
 
@@ -47,12 +49,17 @@ const defaultFetchUsageLimit = async (session?: { access_token: string }): Promi
  */
 function usageLimitQueryFn(
     session: unknown,
+    ownerId: string | undefined,
     fetchUsageLimit?: () => Promise<UsageLimitCheck>,
-): () => Promise<UsageLimitCheck> {
-    return async (): Promise<UsageLimitCheck> => {
+): QueryFunction<UsageLimitCheck> {
+    return async ({ signal }) => {
+        const refusalAtRequestStart = accessRefusalFor(ownerId);
         const e2eDeps = (typeof window !== 'undefined' ? (window as unknown as Record<string, unknown>).__E2E_DEPS__ : null) as { fetchUsageLimit?: () => Promise<UsageLimitCheck> } | null;
         const fetcher = fetchUsageLimit || e2eDeps?.fetchUsageLimit || (() => defaultFetchUsageLimit(session as { access_token: string }));
-        return fetcher();
+        const answer = await fetcher();
+        // React Query timestamps receipt, not request start. A canceled or pre-refusal response is not a fresh permit.
+        if (!signal.aborted) clearAccessRefusalOnFreshAllow(ownerId, answer, refusalAtRequestStart);
+        return answer;
     };
 }
 
@@ -61,13 +68,26 @@ export function useUsageLimit(deps?: { fetchUsageLimit?: () => Promise<UsageLimi
 
     // Prescribed Path: const fetcher = deps?.fetchUsageLimit ?? defaultFetchUsageLimit
     // Note: We wrap in useQuery for UI-side state management (loading/error).
-    return useQuery({
+    const queryClient = useQueryClient();
+    const query = useQuery({
         queryKey: ['usageLimit', user?.id],
-        queryFn: usageLimitQueryFn(session, deps?.fetchUsageLimit),
+        queryFn: usageLimitQueryFn(session, user?.id, deps?.fetchUsageLimit),
         enabled: !!user && !!session,
         staleTime: 0,
         refetchOnWindowFocus: true,
     });
+
+    // J1.e/J9: when the server refuses this account's recording access mid-page, ask for a fresh answer at once, so
+    // the trial-ended screen and the Start gate stop reading a stale "allowed".
+    const userId = user?.id;
+    useEffect(() => subscribeAccessRefusal((refusal) => {
+        if (!userId || refusal.ownerId !== userId) return;
+        const filters = { queryKey: ['usageLimit', userId], exact: true };
+        // Invalidation alone can join an initial in-flight request. Cancel first, then coalesce observers' refreshes.
+        void queryClient.cancelQueries(filters).then(() => queryClient.invalidateQueries(filters, { cancelRefetch: false }));
+    }), [queryClient, userId]);
+
+    return query;
 }
 
 /**
@@ -79,7 +99,7 @@ export function useCachedUsageLimit() {
     const { user, session } = useAuthProvider();
     return useQuery({
         queryKey: ['usageLimit', user?.id],
-        queryFn: usageLimitQueryFn(session),
+        queryFn: usageLimitQueryFn(session, user?.id),
         enabled: false,
     });
 }

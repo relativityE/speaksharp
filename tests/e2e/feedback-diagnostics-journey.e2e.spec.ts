@@ -33,7 +33,8 @@ async function saveTake(page: Page, coaching: CoachingAnswer[]): Promise<string>
 }
 
 /** Share Feedback: a "Something broke" report about `session` (a value of the session select, or 'none'). */
-async function sendFeedback(page: Page, session: string | 'none' | 'default', note: string): Promise<void> {
+async function sendFeedback(page: Page, session: string | 'none' | 'default', note: string,
+    type: 'broke' | 'confused' | 'idea' | 'praise' = 'broke', expectedChoices?: string[]): Promise<void> {
     // The previous report's dialog must have finished closing before it is reopened, and the new one must own the keyboard
     // before it is used: a type click 23 ms after it appeared, while the last one was still closing, never took effect
     // and Send stayed disabled for the whole test timeout (run 40211203363).
@@ -45,11 +46,14 @@ async function sendFeedback(page: Page, session: string | 'none' | 'default', no
         () => dialog.evaluate((element) => element.contains(document.activeElement)),
         { message: 'the feedback dialog has keyboard focus', timeout: 5_000 },
     ).toBe(true);
-    await page.getByTestId('feedback-type-broke').click();
-    await expect(page.getByTestId('feedback-type-broke'), 'the "Something broke" choice took effect').toHaveAttribute('aria-checked', 'true');
+    const choice = page.getByTestId('feedback-type-' + type);
+    await choice.click();
+    await expect(choice, 'the chosen feedback type took effect').toHaveAttribute('aria-checked', 'true');
     await page.getByTestId('issue-report-description').fill(note);
+    const select = page.getByTestId('feedback-session-select');
+    await expect(select).toHaveValue('__none');
+    if (expectedChoices) await expect(select.locator('option')).toHaveText(expectedChoices);
     if (session !== 'default') {
-        const select = page.getByTestId('feedback-session-select');
         if (session === 'none') await select.selectOption({ label: 'No session' });
         else await select.selectOption(session);
     }
@@ -66,10 +70,21 @@ test.describe('#1258 MOCKED — coaching failure → Share Feedback journey', ()
         await navigateToRoute(page, '/session');
     });
 
+    for (const type of ['broke', 'confused', 'idea', 'praise'] as const) {
+        test('Share Feedback submits the exact selected category and message: ' + type, async ({ page }) => {
+            const description = 'Synthetic feedback category check: ' + type;
+            await sendFeedback(page, 'none', description, type);
+            await expect(acknowledged(page)).toHaveCount(1);
+            const { storedReports } = await boundaryRecord(page);
+            expect(storedReports).toHaveLength(1);
+            expect(storedReports[0]).toMatchObject({ feedbackType: type, description, sessionId: null });
+        });
+    }
+
     test('coaching succeeds; feedback about the current take is stored exactly once and acknowledged', async ({ page }) => {
         const saved = await saveTake(page, ['success']);
         await expect(page.getByTestId('ai-suggestions-pair')).toBeVisible({ timeout: 15_000 });
-        await sendFeedback(page, 'default', 'MOCKED journey: coaching was fine, testing the report path.');
+        await sendFeedback(page, saved, 'MOCKED journey: coaching was fine, testing the report path.');
         await expect(acknowledged(page)).toBeVisible({ timeout: 15_000 });
         await expect(page.getByTestId('issue-report-dialog')).toHaveCount(0);
         const record = await boundaryRecord(page);
@@ -111,7 +126,7 @@ test.describe('#1258 MOCKED — coaching failure → Share Feedback journey', ()
     test('a storage failure is told truthfully, keeps the draft, and the retry stores exactly one row', async ({ page }) => {
         const saved = await saveTake(page, ['unavailable']);
         await scriptBoundary(page, { storage: ['failed'] });
-        await sendFeedback(page, 'default', 'MOCKED journey: the review did not load.');
+        await sendFeedback(page, saved, 'MOCKED journey: the review did not load.');
         await expect(page.getByRole('alert')).toHaveText('That didn’t go through. Try again?', { timeout: 15_000 });
         await expect(page.getByTestId('issue-report-dialog')).toBeVisible();
         await expect(page.getByTestId('issue-report-description')).toHaveValue('MOCKED journey: the review did not load.');
@@ -135,7 +150,7 @@ test.describe('#1258 MOCKED — coaching failure → Share Feedback journey', ()
         });
         const saved = await saveTake(page, ['success']);
         await scriptBoundary(page, { storage: ['rejected'] });
-        await sendFeedback(page, 'default', 'MOCKED journey: server refused the report.');
+        await sendFeedback(page, saved, 'MOCKED journey: server refused the report.');
         await expect(page.getByRole('alert')).toHaveText('That didn’t go through. Try again?', { timeout: 15_000 });
         await expect(page.getByTestId('issue-report-description')).toHaveValue('MOCKED journey: server refused the report.');
         await expect(acknowledged(page)).toHaveCount(0);
@@ -166,13 +181,13 @@ test.describe('#1258 MOCKED — coaching failure → Share Feedback journey', ()
         await navigateToRoute(page, '/session');
         const current = await saveTake(page, ['success']);
         expect(current).not.toBe(older);
-        await sendFeedback(page, older, 'MOCKED journey: about my earlier take.');
+        await sendFeedback(page, older, 'MOCKED journey: about my earlier take.', 'broke', ['No session', 'Current session', 'Last session']);
         await expect(acknowledged(page)).toBeVisible({ timeout: 15_000 });
         // The first report's toast can still be on screen, so `.last()` alone could pass on it. Mark every toast already
         // shown; the second report is acknowledged only by an UNMARKED one, after its own dialog has closed. (A count
         // would race the first toast's own auto-dismissal.)
         await page.locator('li[data-sonner-toast]').evaluateAll((toasts) => toasts.forEach((t) => t.setAttribute('data-e2e-earlier', '')));
-        await sendFeedback(page, 'none', 'MOCKED journey: not about a session.');
+        await sendFeedback(page, 'default', 'MOCKED journey: not about a session.');
         await expect(page.getByTestId('issue-report-dialog'), 'the second report\'s dialog closed').toBeHidden({ timeout: 15_000 });
         await expect(
             page.locator('li[data-sonner-toast]:not([data-e2e-earlier])').filter({ hasText: 'Thanks — we’ve got it.' }),
@@ -184,7 +199,7 @@ test.describe('#1258 MOCKED — coaching failure → Share Feedback journey', ()
 
     test('today\'s client cannot satisfy the diagnostic-chain contract: the lookup HOLDs, it never falsely PASSes', async ({ page }) => {
         const saved = await saveTake(page, ['unavailable']);
-        await sendFeedback(page, 'default', 'MOCKED journey: the review did not load.');
+        await sendFeedback(page, saved, 'MOCKED journey: the review did not load.');
         await expect(acknowledged(page)).toBeVisible({ timeout: 15_000 });
         const [row] = (await boundaryRecord(page)).storedReports;
         // What support can retrieve from today's client: the report and its session, but no AI request identity — the

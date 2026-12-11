@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import yaml from 'js-yaml';
 import { describe, it, expect } from 'vitest';
 import { REQUIRED_JOBS } from '../../scripts/ci-merge-qualification.mjs';
+import { UPSTREAM_POLICY } from '../../scripts/ci-await-upstream-jobs.mjs';
 
 const workflow = yaml.load(readFileSync('.github/workflows/ci.yml', 'utf8'));
 const quality = workflow.jobs.quality;
@@ -25,7 +26,12 @@ describe('parallel quality preserves required merge evidence', () => {
   it('keeps quality upstream of the existing required coverage gate and report', () => {
     expect(coverage.needs).toEqual(['scope', 'unit-shard', 'quality']);
     expect(guard.env.QUALITY_RESULT).toBe('${{ needs.quality.result }}');
+    // full-evidence needs the coverage merge and verifies the same upstream results in-job (ciFullEvidenceUpstreamWait.test.js).
+    const required = (policy) => policy.jobs.filter((e) => e.must === 'success' && !e.onlyWhen).map((e) => e.job);
     expect(workflow.jobs['full-evidence'].needs).toContain('unit-coverage-merge');
+    expect(required(UPSTREAM_POLICY)).toContain('unit-coverage-merge');
+    // Dropped-job control: a wait list without the coverage merge is caught.
+    expect(required({ jobs: UPSTREAM_POLICY.jobs.filter((e) => e.job !== 'unit-coverage-merge') })).not.toContain('unit-coverage-merge');
     expect(workflow.jobs.report.needs).toContain('unit-coverage-merge');
   });
 
@@ -54,7 +60,9 @@ describe('parallel quality preserves required merge evidence', () => {
     const step = workflow.jobs.report.steps.find((s) => s.name === 'Enforce Selected Lane');
     expect(step.env.QUALITY_RESULT).toBe('${{ needs.quality.result }}');
     const ok = { SCOPE_RESULT: 'success', UNIT_RESULT: 'success', EDGE_RESULT: 'success', BUILD_RESULT: 'success', HEALTH_RESULT: 'success',
-      E2E_RESULT: 'success', EVIDENCE_RESULT: 'success', DOCS_RESULT: 'success', DRAFT_RESULT: 'success', QUALITY_RESULT: 'success' };
+      E2E_RESULT: 'success', EVIDENCE_RESULT: 'success', DOCS_RESULT: 'success', DRAFT_RESULT: 'success', QUALITY_RESULT: 'success',
+        CORE_CI_REQUIRED: 'true', DOMAIN_SCAN_REQUIRED: 'true', DOMAIN_HOSTED_REQUIRED: 'false', U3_REQUIRED: 'true',
+        SCA_RESULT: 'success', DOMAIN_SCAN_RESULT: 'success', U3_PREP_RESULT: 'success', U3_RESULT: 'success', };
     const lane = (lanes, quality) => spawnSync('bash', ['-c', step.run], { env: { ...process.env, ...ok, ...lanes, QUALITY_RESULT: quality } }).status;
     for (const lanes of [{ FULL_REQUIRED: 'true', DOCS_LANE: 'false' }, { FULL_REQUIRED: 'false', DOCS_LANE: 'true' }]) {
       expect(lane(lanes, 'success')).toBe(0);

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {createRequire} from 'node:module';
+import {WORKFLOW_CONSOLIDATION_INPUTS,inspectWorkflowConsolidationInput,workflowConsolidationInputs} from './workflowConsolidationSourceEvidence.mjs';
 
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
 export const SOURCE_CONSUMER='tests/unit/sourceContractEvidence.test.js';
@@ -12,6 +13,79 @@ const FIXTURE_GENERATOR='tests/fixtures/rwt/generate-rwt-tts-fixtures.sh';
 export const BILLING_SPEC='tests/billing/user-journey/journey.billing.spec.ts';
 export const BILLING_TARGET='tests/billing/user-journey/sandbox-target.json';
 export const BILLING_README='tests/billing/user-journey/README.md';
+export const NIGHTLY_JOURNEY_PLAN='tools/cloud-test/nightly/journey-plan.cjs';
+export const E2E_GUIDE='tests/README.md';
+export const TESTING_GUIDE='tests/TESTING.md';
+export const TRIAL_EXPIRY_SPEC='tests/live/rwt-trial-expiry-crossing.live.spec.ts';
+export const TRIAL_REFUSAL_BROWSER='tests/live/helpers/rwtTrialRefusalBrowser.ts';
+const GUIDE_AUTHORITIES={
+  [E2E_GUIDE]:{
+    'tools/cloud-test/nightly/regression-run.cjs':[
+      'for (const [leg, v] of scored.legs) record(leg, v.outcome, v.reason);',
+      'if (scored.stop) {',
+      "fault('executor', e); continue;",
+      'if (!preflightMatches(releasePolicy, pre, expectedSha)) {',
+    ],
+    'tools/cloud-test/nightly/release-binding-policy.cjs':[
+      'return preflight?.served === releaseSha && (policy === NIGHTLY || preflight.main === releaseSha);',
+      "return result?.allowed === true && result.state === 'SERVED' && result.releaseSha === releaseSha;",
+    ],
+    'frontend/src/hooks/useUserProfile.ts':['window.__e2eProfileLoaded__ = true;'],
+    'frontend/src/lib/e2e-bridge.ts':['e2eWindow.__e2eBridgeReady__ = true;'],
+    'tools/cloud-test/nightly/README.md':['regression-run.cjs'],
+    'product_release/QUALITY.md':['do not dump private speech, coaching or credentials.'],
+  },
+  [TESTING_GUIDE]:{
+    'product_release/QUALITY.md':[
+      'Prefer real implementations, then governed E2E configuration, then the test registry, with local mocks last',
+      '**Gate 1 (Product truth):**','**Gate 5 (UX smoke):**',
+    ],
+    [E2E_GUIDE]:['## 🛠️ Infrastructure Layers'],
+    'tests/TEST_PLAYBOOK.md':['# Test command and evidence guide'],
+    'tests/CODEBASE_FIX_APPROACH.md':['# Boundary-focused debugging'],
+  },
+};
+// Keep prose links bound to the real repository paths this reader consumes. The docs-lane
+// scanner must see those exact paths, not infer a wildcard from Markdown's link delimiters.
+const guideLink=(from,label,to)=>{
+  const relative=path.posix.relative(path.posix.dirname(from),to);
+  return `[${label}](${relative.startsWith('.')?relative:`./${relative}`})`;
+};
+const QUALITY_GUIDE='product_release/QUALITY.md';
+const GUIDE_CLAIMS={
+  [E2E_GUIDE]:[
+    `The ${guideLink(E2E_GUIDE,'nightly sequence','tools/cloud-test/nightly/README.md')} records ordinary failures per leg and continues; it stops only when the release or execution can no longer be verified or a safety stop applies.`,
+    '`__e2eProfileLoaded__`, `__e2eBridgeReady__`',
+    'Record sanitized error codes, transitions and timings only. Do not copy transcript-bearing console text, audio or raw payloads into logs or shared artifacts.',
+  ],
+  [TESTING_GUIDE]:[
+    `${guideLink(TESTING_GUIDE,path.posix.basename(QUALITY_GUIDE),QUALITY_GUIDE)} owns the testing strategy, mock hierarchy and acceptance gates.`,
+    `${guideLink(TESTING_GUIDE,'E2E guide',E2E_GUIDE)}: Playwright infrastructure and assertions.`,
+    `${guideLink(TESTING_GUIDE,'Test playbook','tests/TEST_PLAYBOOK.md')}: commands, evidence and execution boundaries.`,
+    `${guideLink(TESTING_GUIDE,'Boundary-focused debugging','tests/CODEBASE_FIX_APPROACH.md')}: how to isolate a failure.`,
+  ],
+};
+
+function inspectTestingGuide(root,file,source) {
+  const claims=GUIDE_CLAIMS[file];
+  const visible=text=>text.replace(/<!--[\s\S]*?-->/g,'').replace(/^ {0,3}(```|~~~)[^\n]*\n[\s\S]*?^ {0,3}\1[^\n]*/gm,'');
+  const hasClaims=text=>claims.every(claim=>visible(text).split(claim).length===2);
+  if(!hasClaims(source)) throw new Error('Testing guide claim contract failed');
+  const authorities=Object.entries(GUIDE_AUTHORITIES[file]);
+  for(const [target,required] of authorities) {
+    const upstream=read(root,target);
+    // Tokenize executable sources so an old line preserved in a comment cannot satisfy a claim.
+    const executable=/\.(?:cjs|ts)$/.test(target);
+    const claimsSource=executable?tokens(root,upstream):visible(upstream);
+    const contains=fragment=>claimsSource.includes(executable?tokens(root,fragment):fragment);
+    if(!required.every(contains)) throw new Error(`Testing guide authority contract failed: ${target}`);
+  }
+  const faults=claims.map(claim=>source.replace(claim,'CLAIM_REMOVED'));
+  if(faults.some(hasClaims)) throw new Error('Testing guide fault escaped');
+  return {file,sha256:hash(source),kind:'document-scope-contract',checks:claims.length,
+    detectedFaults:faults.length,liveExecution:'NOT RUN',scope:'documented testing guidance and authorities only; no browser or live journey credit'};
+}
+
 export const SOURCE_CONTRACTS=Object.freeze([
   'tests/canary/smoke.canary.spec.ts',
   'tests/live/rwt-open-mic-first-session.live.spec.ts',
@@ -27,6 +101,8 @@ export const SOURCE_CONTRACTS=Object.freeze([
   BILLING_SPEC,
   BILLING_TARGET,
   BILLING_README,
+  E2E_GUIDE,
+  TESTING_GUIDE,
   "tests/billing/user-journey/paid-value-loop.billing.spec.ts",
   // J1.f / J7.d (#1953): the disposable-stack deletion journeys, as wiring only; the browser legs run in their protected workflow.
   'tests/billing/user-journey/account-deletion.billing.spec.ts',
@@ -39,6 +115,9 @@ export const SOURCE_CONTRACTS=Object.freeze([
   "tests/billing/user-journey/paidLoopSteps.d.mts",
   "tests/billing/user-journey/runnerPlan.d.mts",
   "tests/billing/user-journey/runnerPreflight.d.mts",
+  // #2051 enrollment_stop: the local payments switch, as its refusal and single-line-edit statements only; it runs in the
+  // protected local-stack workflow, and its refusal exits run in rollbackRehearsal.test.ts.
+  "tests/billing/user-journey/localPaymentsSwitch.sh",
 
   // #1760 model comparison: operator-run harness and evaluator inputs with no unit execution of their own. Wiring, text and
   // data contracts only; the live in-app comparison, the standalone evaluator, browsers and models are NOT RUN.
@@ -68,6 +147,11 @@ export const SOURCE_CONTRACTS=Object.freeze([
   'tests/live/helpers/rwtFocusPointsJourney.ts',
   'tests/live/helpers/rwtAdverseJourney.ts',
   'tests/live/auth.live.spec.ts',
+  // Protected J1.e browser wiring only. No deployed-path or verdict credit.
+  TRIAL_EXPIRY_SPEC,
+  TRIAL_REFUSAL_BROWSER,
+  'tests/e2e/helpers/feedbackDiagnosticsJourney.ts',
+  ...WORKFLOW_CONSOLIDATION_INPUTS,
 ]);
 const MODEL_ADAPTER='./scripts/model-evaluator/adapters/candidate-browser.ts';
 const arm=(candidateId,engine,modelId,assetDigest,runtime,backend)=>Object.freeze({kind:'json',pins:[
@@ -102,9 +186,10 @@ const DATA_CONTRACTS=Object.freeze({
 });
 // Operator documentation: each required statement must appear exactly once (a raw-text wiring contract).
 const TEXT_CONTRACTS=Object.freeze({
-"tests/billing/user-journey/journeySteps.mjs":Object.freeze(["// The billing journeys and the steps each must prove. One source for the spec (via contract.ts), the workflow's\n// combined-receipt finalizer (localStackReceipt.mjs) and the runner plan (runnerPlan.mjs), so they can't drift.\nimport { PAID_LOOP_STEPS } from './paidLoopSteps.mjs';\n\n/** The three lifecycle journeys a run without a mode collects (unchanged). */\nexport const BILLING_JOURNEYS = Object.freeze(['conversion', 'renewal_recovery', 'portal_expiry']);\n/**\n * Branches only the Stripe test-mode runner's full mode adds. Each has its own fixture, test and receipt.\n * `paid_account_kept` is J9.a: a seeded test-mode proof, never evidence of calendar-time longevity.\n */\nexport const FULL_MODE_JOURNEYS = Object.freeze(['failed_checkout', 'portal_recovery', 'refund_period_end', 'restore_access', 'paid_account_kept']);\nexport const RUNNER_JOURNEYS = Object.freeze([...BILLING_JOURNEYS, ...FULL_MODE_JOURNEYS]);\n/**\n * The outcome 8 paid value loop (#1822). It has its own spec, Playwright config and runner mode (`paid_loop`), so the\n * lifecycle spec never collects it and billing's verdict never depends on it, but it runs on the same disposable\n * local stack and goes through the same receipt path.\n */\nexport const PAID_LOOP_JOURNEYS = Object.freeze(['paid_value_loop']);\n/** Every journey the local-stack workflow may dispatch, and so every journey its combined receipt accepts. */\nexport const LOCAL_STACK_JOURNEYS = Object.freeze([...RUNNER_JOURNEYS, ...PAID_LOOP_JOURNEYS]);\nexport const RUNNER_MODES = Object.freeze(['smoke', 'full']);\n\nconst PAID = ['hosted_checkout', 'first_invoice', 'stripe_delivery', 'paid_entitlement'];\nexport const REQUIRED_STEPS = Object.freeze({\n  conversion: Object.freeze(['trial_granted', 'trial_expired', 'repeated_click_one_session', 'checkout_cancelled',\n    'checkout_retried', ...PAID, 'returned_to_app', 'paid_ui', 'reload', 'sign_in_again', 'next_recording', 'cleanup']),\n  renewal_recovery: Object.freeze([...PAID,\n    'renewal_paid', 'renewal_delivery', 'failure_observed', 'failure_delivery', 'access_revoked',\n    'recovery_paid', 'recovery_delivery', 'access_restored', 'cleanup']),\n  portal_expiry: Object.freeze([...PAID,\n    'portal_opened', 'portal_cancelled', 'cancellation_delivery', 'paid_until_period_end',\n    'expiry_delivery', 'account_retained', 'access_expired', 'history_retained', 'cleanup']),\n  // Walking away from an open Checkout, a declined card and an abandoned session grant nothing; a retry then converts to\n  // exactly one subscription.\n  failed_checkout: Object.freeze(['trial_expired', 'walked_away_from_checkout', 'no_access_while_session_open',\n    'checkout_return_reused_session', 'declined_checkout', 'no_access_after_decline', 'abandoned_checkout',\n    'no_access_after_abandon', ...PAID, 'single_subscription', 'cleanup']),\n  // Recovery is the customer's own act in Manage billing (the Stripe portal), not an API payment.\n  portal_recovery: Object.freeze([...PAID,\n    'failure_observed', 'failure_delivery', 'access_revoked', 'portal_opened', 'portal_payment_method_updated',\n    'recovery_paid', 'recovery_delivery', 'access_restored', 'cleanup']),\n  // Akin, 2026-11-12: refunds are full only, and \"the customer uses the balance days/time of the monthly\n  // subscription\": Pro until the period ends, then no second charge.\n  refund_period_end: Object.freeze([...PAID,\n    'refund_issued', 'refund_cancellation_scheduled', 'cancellation_delivery', 'paid_until_period_end',\n    'expiry_delivery', 'no_second_charge', 'account_retained', 'access_expired', 'history_retained', 'cleanup']),\n  // J9.b (Akin, 2026-11-21): \"There will be no \"real charge\". Test charge is the success criteria. Period.\" A take saved during\n  // the trial is listed on Progress; after the trial ends the member is walled from the app and from that take; one Stripe\n  // test-mode payment restores both, the same take comes back unchanged, Manage billing shows the plan, and one more take saves.\n  restore_access: Object.freeze(['trial_granted', 'pre_expiry_take', 'pre_expiry_progress', 'trial_expired', 'history_walled',\n    ...PAID, 'returned_to_app', 'single_charge', 'paid_ui', 'history_restored', 'portal_plan', 'next_recording', 'cleanup']),\n  // J9.a: earlier sessions seeded during the trial, then paid once by test card. A fresh sign-in keeps Pro, finds the\n  // sessions and Progress, asks for no new coaching, and sees the $10 monthly plan as current in Manage billing.\n  paid_account_kept: Object.freeze(['history_seeded', 'trial_expired', ...PAID, 'sign_in_again', 'entitlement_kept',\n    'history_opens', 'progress_opens', 'no_new_coaching', 'portal_plan_shown', 'cleanup']),\n  // Outcome 8 (#1822) owns this list in paidLoopSteps.mjs; this file only lists it.\n  paid_value_loop: PAID_LOOP_STEPS,\n});\n\n/**\n * Steps held until a product policy is confirmed: each receipt shows them as PENDING_POLICY, and a journey holding\n * one cannot pass. None is held now. The end-of-access policy that held access_expired and history_retained\n * (Sam, 2026-11-12) is Akin's 2026-11-14 rule, \"No payment, no service or access to their past data\", which the\n * #1863 payment wall enforces; both steps are now asserted after the paid period ends.\n */\nexport const PENDING_POLICY = 'PENDING_POLICY';\nexport const POLICY_PENDING_STEPS = Object.freeze({});"]),
+"tests/billing/user-journey/localPaymentsSwitch.sh":Object.freeze(["[ \"${BILLING_PAYMENTS_SWITCH:-}\" = 'ISOLATED-TEST-MODE-ONLY' ] || exit 3", "[ \"${BILLING_SANDBOX_TARGET:-}\" = 'local-disposable-stack' ] || exit 3", "case \"${LOCAL_API_URL:-}\" in http://127.0.0.1:54321|http://localhost:54321) ;; *) exit 3 ;; esac", "[[ \"${LOCAL_STACK_PROJECT:-}\" =~ ^billing-local-stack-[0-9]{1,20}-[0-9]{1,6}$ ]] || exit 3", "[ \"$(grep -c '^PAYMENTS_ENABLED=' \"$env_file\")\" = '1' ] || exit 5", "sed -i \"s/^PAYMENTS_ENABLED=.*/PAYMENTS_ENABLED=$value/\" \"$env_file\"", "grep -qx \"PAYMENTS_ENABLED=$value\" \"$env_file\" || exit 5", "[ -n \"$(docker ps -q --filter \"name=^/${edge}\\$\" --filter status=running)\" ] || exit 9"]),
+"tests/billing/user-journey/journeySteps.mjs":Object.freeze(["// The billing journeys and the steps each must prove. One source for the spec (via contract.ts), the workflow's\n// combined-receipt finalizer (localStackReceipt.mjs) and the runner plan (runnerPlan.mjs), so they can't drift.\nimport { PAID_LOOP_STEPS } from './paidLoopSteps.mjs';\n\n/** The three lifecycle journeys a run without a mode collects (unchanged). */\nexport const BILLING_JOURNEYS = Object.freeze(['conversion', 'renewal_recovery', 'portal_expiry']);\n/**\n * Branches only the Stripe test-mode runner's full mode adds. Each has its own fixture, test and receipt.\n * `paid_account_kept` is J9.a: a seeded test-mode proof, never evidence of calendar-time longevity.\n */\nexport const FULL_MODE_JOURNEYS = Object.freeze(['failed_checkout', 'portal_recovery', 'refund_period_end', 'restore_access', 'paid_account_kept',\n  'webhook_redelivery', 'enrollment_stop']);\nexport const RUNNER_JOURNEYS = Object.freeze([...BILLING_JOURNEYS, ...FULL_MODE_JOURNEYS]);\n/**\n * The outcome 8 paid value loop (#1822). It has its own spec, Playwright config and runner mode (`paid_loop`), so the\n * lifecycle spec never collects it and billing's verdict never depends on it, but it runs on the same disposable\n * local stack and goes through the same receipt path.\n */\nexport const PAID_LOOP_JOURNEYS = Object.freeze(['paid_value_loop']);\n/**\n * Proofs about the runner itself, never billing evidence, and in no runner mode. `teardown_timeout` (run 47418828925): a journey\n * that makes its own Stripe test fixture, then stalls past a short test timeout, so the workflow's own Stripe residue check shows\n * the teardown still ran. It can never pass: its stall step is never reached.\n */\nexport const PROOF_JOURNEYS = Object.freeze(['teardown_timeout']);\n/** Every journey the local-stack workflow may dispatch, and so every journey its combined receipt accepts. */\nexport const LOCAL_STACK_JOURNEYS = Object.freeze([...RUNNER_JOURNEYS, ...PAID_LOOP_JOURNEYS, ...PROOF_JOURNEYS]);\nexport const RUNNER_MODES = Object.freeze(['smoke', 'full']);\n\nconst PAID = ['hosted_checkout', 'first_invoice', 'stripe_delivery', 'paid_entitlement'];\nexport const REQUIRED_STEPS = Object.freeze({\n  conversion: Object.freeze(['trial_granted', 'trial_expired', 'repeated_click_one_session', 'checkout_cancelled',\n    'checkout_retried', ...PAID, 'returned_to_app', 'paid_ui', 'reload', 'sign_in_again', 'next_recording', 'cleanup']),\n  renewal_recovery: Object.freeze([...PAID,\n    'renewal_paid', 'renewal_delivery', 'failure_observed', 'failure_delivery', 'access_revoked',\n    'recovery_paid', 'recovery_delivery', 'access_restored', 'cleanup']),\n  portal_expiry: Object.freeze([...PAID,\n    'portal_opened', 'portal_cancelled', 'cancellation_delivery', 'paid_until_period_end',\n    'expiry_delivery', 'account_retained', 'access_expired', 'history_retained', 'cleanup']),\n  // Walking away from an open Checkout, a declined card and an abandoned session grant nothing; a retry then converts to\n  // exactly one subscription.\n  failed_checkout: Object.freeze(['trial_expired', 'walked_away_from_checkout', 'no_access_while_session_open',\n    'checkout_return_reused_session', 'declined_checkout', 'no_access_after_decline', 'abandoned_checkout',\n    'no_access_after_abandon', ...PAID, 'single_subscription', 'cleanup']),\n  // Recovery is the customer's own act in Manage billing (the Stripe portal), not an API payment.\n  portal_recovery: Object.freeze([...PAID,\n    'failure_observed', 'failure_delivery', 'access_revoked', 'portal_opened', 'portal_payment_method_updated',\n    'recovery_paid', 'recovery_delivery', 'access_restored', 'cleanup']),\n  // Akin, 2026-11-12: refunds are full only, and \"the customer uses the balance days/time of the monthly\n  // subscription\": Pro until the period ends, then no second charge.\n  refund_period_end: Object.freeze([...PAID,\n    'refund_issued', 'refund_cancellation_scheduled', 'cancellation_delivery', 'paid_until_period_end',\n    'expiry_delivery', 'no_second_charge', 'account_retained', 'access_expired', 'history_retained', 'cleanup']),\n  // J9.b (Akin, 2026-11-21): \"There will be no \"real charge\". Test charge is the success criteria. Period.\" A take saved during\n  // the trial is listed on Progress; after the trial ends the member is walled from the app and from that take; one Stripe\n  // test-mode payment restores both, the same take comes back unchanged, Manage billing shows the plan, and one more take saves.\n  restore_access: Object.freeze(['trial_granted', 'pre_expiry_take', 'pre_expiry_progress', 'trial_expired', 'history_walled',\n    ...PAID, 'returned_to_app', 'single_charge', 'paid_ui', 'history_restored', 'portal_plan', 'next_recording', 'cleanup']),\n  // J9.a: earlier sessions seeded during the trial, then paid once by test card. A fresh sign-in keeps Pro, finds the\n  // sessions and Progress, asks for no new coaching, and sees the $10 monthly plan as current in Manage billing.\n  paid_account_kept: Object.freeze(['history_seeded', 'trial_expired', ...PAID, 'sign_in_again', 'entitlement_kept',\n    'history_opens', 'progress_opens', 'no_new_coaching', 'portal_plan_shown', 'cleanup']),\n  // #2051 rehearsal: Stripe delivers the same granting event twice (the Stripe CLI's resend through this run's own listener). The\n  // second delivery is answered, the webhook skips it, and the ledger row, the one subscription, the one charge and access are unchanged.\n  webhook_redelivery: Object.freeze([...PAID, 'redelivery_sent', 'redelivery_answered', 'redelivery_skipped', 'ledger_unchanged',\n    'single_subscription', 'single_charge', 'entitlement_unchanged', 'cleanup']),\n  // #2051 rehearsal of stopping new enrollment with the production lever (the Edge PAYMENTS_ENABLED switch), local stack only:\n  // off refuses a member with no subscription and creates no Checkout; on again lets the same member pay; off again keeps the paying\n  // subscriber's access and portal, and a renewal's webhook still applies.\n  enrollment_stop: Object.freeze(['trial_expired', 'enrollment_stopped', 'new_checkout_refused', 'no_checkout_created',\n    'enrollment_reopened', ...PAID, 'stopped_with_subscriber', 'subscriber_access_kept', 'portal_still_opens', 'renewal_paid',\n    'renewal_delivery', 'cleanup']),\n  // Outcome 8 (#1822) owns this list in paidLoopSteps.mjs; this file only lists it.\n  paid_value_loop: PAID_LOOP_STEPS,\n  // Its own fixture is made, then the test times out on purpose: `stalled_past_timeout` is never recorded, so it never passes.\n  teardown_timeout: Object.freeze(['fixture_ready', 'stalled_past_timeout', 'cleanup']),\n});\n\n/**\n * Steps held until a product policy is confirmed: each receipt shows them as PENDING_POLICY, and a journey holding\n * one cannot pass. None is held now. The end-of-access policy that held access_expired and history_retained\n * (Sam, 2026-11-12) is Akin's 2026-11-14 rule, \"No payment, no service or access to their past data\", which the\n * #1863 payment wall enforces; both steps are now asserted after the paid period ends.\n */\nexport const PENDING_POLICY = 'PENDING_POLICY';\nexport const POLICY_PENDING_STEPS = Object.freeze({});"]),
 "tests/billing/user-journey/paidLoopSteps.mjs":Object.freeze(["// The outcome 8 paid value loop's step list (#1822). Outcome 8 owns this list; journeySteps.mjs only lists it, so\n// the spec, the workflow's combined receipt and the runner plan all read the same 17 steps.\n\n/** The four steps every paid journey proves first (the same four as the billing journeys, in the same order). */\nexport const PAID_LOOP_PAID_STEPS = Object.freeze(['hosted_checkout', 'first_invoice', 'stripe_delivery', 'paid_entitlement']);\n\n/** One paid account gets coaching, a linked repeat, a comparison and a returning sign-in. */\nexport const PAID_LOOP_STEPS = Object.freeze(['trial_expired', ...PAID_LOOP_PAID_STEPS,\n  'first_take_saved', 'first_take_eligible', 'coaching_saved', 'coaching_rendered', 'recommendation_recorded',\n  'linked_repeat_started', 'repeat_take_saved', 'repeat_resolved', 'comparison_shown',\n  'sign_in_again', 'readback', 'cleanup']);"]),
-"tests/billing/user-journey/journeySteps.d.mts":Object.freeze(["export declare const BILLING_JOURNEYS: readonly ['conversion', 'renewal_recovery', 'portal_expiry'];\nexport type BillingJourney = typeof BILLING_JOURNEYS[number];\nexport declare const FULL_MODE_JOURNEYS: readonly ['failed_checkout', 'portal_recovery', 'refund_period_end', 'restore_access', 'paid_account_kept'];\nexport declare const RUNNER_JOURNEYS: readonly [...typeof BILLING_JOURNEYS, ...typeof FULL_MODE_JOURNEYS];\nexport type RunnerJourney = typeof RUNNER_JOURNEYS[number];\nexport declare const PAID_LOOP_JOURNEYS: readonly ['paid_value_loop'];\nexport declare const LOCAL_STACK_JOURNEYS: readonly [...typeof RUNNER_JOURNEYS, ...typeof PAID_LOOP_JOURNEYS];\nexport type LocalStackJourney = typeof LOCAL_STACK_JOURNEYS[number];\nexport declare const RUNNER_MODES: readonly ['smoke', 'full'];\nexport type RunnerMode = typeof RUNNER_MODES[number];\nexport declare const REQUIRED_STEPS: Readonly<Record<LocalStackJourney, readonly string[]>>;\nexport declare const PENDING_POLICY: 'PENDING_POLICY';\nexport declare const POLICY_PENDING_STEPS: Readonly<Partial<Record<LocalStackJourney, readonly string[]>>>;"]),
+"tests/billing/user-journey/journeySteps.d.mts":Object.freeze(["export declare const BILLING_JOURNEYS: readonly ['conversion', 'renewal_recovery', 'portal_expiry'];\nexport type BillingJourney = typeof BILLING_JOURNEYS[number];\nexport declare const FULL_MODE_JOURNEYS: readonly ['failed_checkout', 'portal_recovery', 'refund_period_end', 'restore_access', 'paid_account_kept', 'webhook_redelivery', 'enrollment_stop'];\nexport declare const RUNNER_JOURNEYS: readonly [...typeof BILLING_JOURNEYS, ...typeof FULL_MODE_JOURNEYS];\nexport type RunnerJourney = typeof RUNNER_JOURNEYS[number];\nexport declare const PAID_LOOP_JOURNEYS: readonly ['paid_value_loop'];\nexport declare const PROOF_JOURNEYS: readonly ['teardown_timeout'];\nexport declare const LOCAL_STACK_JOURNEYS: readonly [...typeof RUNNER_JOURNEYS, ...typeof PAID_LOOP_JOURNEYS, ...typeof PROOF_JOURNEYS];\nexport type LocalStackJourney = typeof LOCAL_STACK_JOURNEYS[number];\nexport declare const RUNNER_MODES: readonly ['smoke', 'full'];\nexport type RunnerMode = typeof RUNNER_MODES[number];\nexport declare const REQUIRED_STEPS: Readonly<Record<LocalStackJourney, readonly string[]>>;\nexport declare const PENDING_POLICY: 'PENDING_POLICY';\nexport declare const POLICY_PENDING_STEPS: Readonly<Partial<Record<LocalStackJourney, readonly string[]>>>;"]),
 "tests/billing/user-journey/localStackReceipt.d.mts":Object.freeze(["export declare const PENDING: 'PENDING_STACK_DESTRUCTION';\nexport declare const RECEIPT_KEYS: readonly string[];\nexport interface LocalStackChecks { stackStopped?: string; stackDestroyed?: string; stripeClean?: string }\nexport interface LocalStackExpected { journey?: string; release?: string; stackRun?: string; receiptSha256?: string; destruction?: unknown; identity?: unknown }\nexport interface CombinedLocalStackReceipt {\n  schema: 'billing-local-stack-combined/v4';\n  journey: string | null;\n  release: string | null;\n  stackRun: string | null;\n  rawReceiptSha256: string | null;\n  stackIdentitySha256: string | null;\n  journeyReceipt: 'PENDING_STACK_DESTRUCTION' | 'NOT_PROVEN';\n  stackStopped: 'PASSED' | 'NOT_PROVEN';\n  stackDestroyed: 'PASSED' | 'NOT_PROVEN';\n  stripeFixturesRemoved: 'PASSED' | 'NOT_PROVEN';\n  billingRowResidue: 'NOT_READ_DATABASE_DESTROYED' | 'NOT_READ_NOT_PROVEN';\n  testAccount: 'REMOVED_BY_VERIFIED_STACK_DESTRUCTION' | 'NOT_PROVEN';\n  authDelete: 'NOT_RUN';\n  defects: string[];\n  result: 'PASSED' | 'NOT_PROVEN';\n}\nexport declare function journeyReceiptDefects(receipt: unknown, expected: LocalStackExpected): string[];\nexport declare function destructionDefects(destruction: unknown, stackRun: string | null | undefined, identity: unknown): string[];\nexport declare function finaliseLocalStackReceipt(journeyReceipts: unknown, checks: LocalStackChecks, expected?: LocalStackExpected): CombinedLocalStackReceipt;"]),
 "tests/billing/user-journey/localStackResources.d.mts":Object.freeze(["export declare const IDENTITY_SCHEMA: 'billing-local-stack-identity/v1';\nexport declare const DESTROYED_SCHEMA: 'billing-local-stack-destroyed/v2';\nexport declare const PROJECT_PATTERN: RegExp;\nexport interface DockerAnswer { code: number; stdout: string; stderr: string }\nexport type DockerRunner = (args: string[]) => DockerAnswer;\nexport declare class StackProofError extends Error { code: string }\nexport interface StackIdentity {\n  schema: 'billing-local-stack-identity/v1'; project: string;\n  database: { container: string; volume: string; systemIdentifier: string };\n  containers: string[]; volumes: string[]; networks: string[];\n}\nexport interface StackDestroyed {\n  schema: 'billing-local-stack-destroyed/v2'; project: string; databaseSystemIdentifier: string; identitySha256: string;\n  containers: number; volumes: number; networks: number; destroyed: true;\n}\nexport declare function runDocker(args: string[]): DockerAnswer;\nexport declare function captureStackIdentity(project: string, docker?: DockerRunner): StackIdentity;\nexport declare function assertIdentityShape(identity: unknown, project: string): void;\nexport declare function stackIdentitySha256(identity: unknown, project: string): string;\nexport declare function verifyStackDestroyed(identity: unknown, project: string, docker?: DockerRunner): StackDestroyed;"]),
 "tests/billing/user-journey/paidLoopSteps.d.mts":Object.freeze(["export declare const PAID_LOOP_PAID_STEPS: readonly ['hosted_checkout', 'first_invoice', 'stripe_delivery', 'paid_entitlement'];\nexport declare const PAID_LOOP_STEPS: readonly string[];"]),
@@ -178,7 +263,7 @@ const CASE07_SQL=Object.freeze({
 });
 // Real (non-type, unrenamed) imports a wiring contract requires; route contracts require none.
 const REQUIRED_IMPORTS=Object.freeze({
-'tests/billing/user-journey/account-deletion.billing.spec.ts':{module:'./accountDeletionJourney',names:['ENTRY_ROUTE','combinedDeletionReceipt','deletionLink','deletionLoopStep','legReceipt','scorerAccount','terminalMessage']},
+'tests/billing/user-journey/account-deletion.billing.spec.ts':{module:'./accountDeletionJourney',names:['ENTRY_ROUTE','classifyRetainedData','combinedDeletionReceipt','deletionLink','deletionLoopStep','legReceipt','scorerAccount','signInOutcome','terminalMessage']},
 "tests/billing/user-journey/paid-value-loop.billing.spec.ts":{module:"./paidValueLoop",names:["paidValueLoopReceipt", "assertSavedTake", "assertEligibleEvaluation", "savedCoaching", "coachingShownAsSaved", "assertRecommendation", "comparisonExpectation", "assertComparisonShown"]},
 
   'tests/live/rwt-abandon-and-two-tabs.live.spec.ts':{module:'./helpers/rwtTwoPlaces',names:['displacedFenceVerdict','sameBrowserRefusedVerdict']},
@@ -190,6 +275,7 @@ const REQUIRED_IMPORTS=Object.freeze({
   'tests/live/helpers/rwtFocusPointsJourney.ts':{module:'./rwtHarnessParity',names:['probeSaveIsolationRow','numericComparisonRow','readRepeatEligibility']},
   'tests/live/helpers/rwtAdverseJourney.ts':{module:'./rwtAdverseRecovery',names:['recoverySavedVerdict','reviewReopenVerdict']},
   "tests/live/auth.live.spec.ts":{module:"./helpers/servedReleaseBinding",names:["requiresReleaseBinding","servedReleaseVerdict"]},
+  [TRIAL_EXPIRY_SPEC]:{module:'./helpers/rwtTrialRefusalBrowser',names:['observeOwnedExpiryRefusals']},
   [SOURCE_CONTRACTS[0]]:{module:'./canaryStopSaveOracle',names:['collectCanaryStopSave','isOwnedStopSettledInPage','startOwnerId']},
   [SOURCE_CONTRACTS[1]]:{module:'./helpers/rwtFillerReference',names:['corpusRows','crossCheckCounts','fillerAnnotationsOf','hesitationTotals']},
   [BILLING_SPEC]:{module:'./contract',names:['BILLING_JOURNEYS','receipt','requireFact','assertSandboxConfiguration',
@@ -255,8 +341,12 @@ export function sourceContractApplicability(root,file) {
   try {read(root,SOURCE_CONSUMER);} catch {return {supported:false,reason:'source contract consumer unavailable or aliased'};}
   try {
     const source=read(root,file);
-    if(file===BILLING_TARGET || file===BILLING_README) {
-      inspectBillingInput(file,source);
+    if(WORKFLOW_CONSOLIDATION_INPUTS.includes(file)) {
+      inspectWorkflowConsolidationInput(root,file,source,target=>read(root,target));
+    } else if(file===BILLING_TARGET || file===BILLING_README) {
+      inspectBillingInput(root,file,source);
+    } else if(GUIDE_CLAIMS[file]) {
+      inspectTestingGuide(root,file,source);
     } else if(CASE07_SQL[file]) {
       inspectCase07Sql(file,source);
     } else if(DATA_CONTRACTS[file]) {
@@ -367,13 +457,36 @@ const MODEL_WIRING=Object.freeze({
   ],
 });
 const wiring={
+  [TRIAL_EXPIRY_SPEC]:[
+    'raw.maxOwnedAccounts === 1 && raw.maxExpiryWrites === 1 && [0, 1].includes(raw.maxSaveRefusalProbes)',
+    'saveAuthorized: raw.maxSaveRefusalProbes === 1',
+    'coachingAuthorized: raw.maxCoachingProbes === 1',
+    'const checks = await observeOwnedExpiryRefusals({ page: freshPage, plan, anonKey, saveAuthorized: admission.saveAuthorized, coachingAuthorized: admission.coachingAuthorized });',
+    'const ownedTakeCountBefore = await countOwnedTakes();',
+    'const ownedTakeCountAfter = await countOwnedTakes();',
+    'save: checks.save && { ...checks.save, ownedTakeCountBefore, ownedTakeCountAfter }',
+    'binding: { expectedRelease: admission.servedSha, beforeRelease, afterRelease, ownedIdentityVerified: true, freshSignInVerified: authenticatedFresh }',
+    "receipt.row('J1.e: server refuses new save', observed.save.outcome, observed.save.reason);",
+  ],
+  [TRIAL_REFUSAL_BROWSER]:[
+    "if (auth?.user?.id !== plan.owner || typeof auth.access_token !== 'string' || !auth.access_token) return empty;",
+    "if (start?.status !== 200 || start.body.can_start !== false || start.body.error !== 'trial_expired') return { ...empty, start };",
+    "const save = saveAuthorized === true ? await call(plan.save.path, plan.save.body, ['new_session', 'usage_exceeded', 'error']) : null;",
+    'const coaching = coachingAuthorized === true && plan.coaching.requiresBoundProviderProbeGrant',
+    "redirect: 'error'",
+    '}, { plan, anonKey, saveAuthorized, coachingAuthorized });',
+  ],
 'tests/billing/user-journey/account-deletion.billing.spec.ts':[
   "expect(process.env.BILLING_SANDBOX_TARGET, 'the disposable local stack only').toBe('local-disposable-stack');",
   "expect(loopbackTargets({ app: APP, api: API, mail: MAIL }), 'every target must be loopback before anything is created').toEqual({ status: 'PASS', reason: 'loopback_only' });",
   "if (terminal === 'pending' && !covered) { seedCoverage(uid); covered = true; }",
   "if (step === 'stop') return terminal;",
   "facts.terminal = await confirmAndComplete(page, account.uid);",
-  "scored.push(scorerAccount(facts, sha256(account.uid)));",
+  "const scorer = legScorerFile(scorerAccount(facts, sha256(account.uid)), { release: RELEASE, stackRun: STACK_RUN });",
+  "facts.closurePhase = readClosurePhase(account.uid);",
+  "facts.retainedData = readRetainedData(account.uid, account.email);",
+  "facts.signInAfterDeletion = await signInAfterDeletion(account.email, account.password);",
+  "const accounts = combineLegScorerFiles(files, { release: RELEASE, stackRun: STACK_RUN });",
 ],
 "tests/billing/user-journey/paid-value-loop.billing.spec.ts":["readonly targets = assertSandboxConfiguration(env, committedTarget);", "if (useLocalStack) await runnerPreflight(env);", "requireFact(balance.livemode === false, 'stripe_account_not_test');", "assertEligibleEvaluation(evaluation, sessionId, this.uid);", "const result = paidValueLoopReceipt(run?.steps ?? new Set());", "result: status.result,", "requireFact(!stripeFailed && !accountFailed && stripeClean && !this.uncertainStripeCreate, 'cleanup_unproven');"],
 
@@ -427,6 +540,11 @@ const wiring={
     "await runVariant(page, browser, testInfo, 'offline-mid-download');",
     'await finalizer.drain();',
   ],
+  'tests/e2e/helpers/feedbackDiagnosticsJourney.ts':[
+    'feedbackType: row.metadata?.feedback_type ?? null, description: row.description ?? null',
+    "s.record.storedReports.some((r) => r.idempotencyKey === entry.idempotencyKey)",
+    "s.record.storedReports.push({ ...entry,",
+  ],
   'tests/live/rwt-feedback-association-boundaries.live.spec.ts':[
     // #1811 (Sam, #1859 review): the database feedback fence gates every feedback write and owns the cleanup.
     "feedbackFence = new JourneyFeedbackFence(admin as never, 'AHT-07', AHT07_FENCE_KEY_CAP);",
@@ -436,6 +554,11 @@ const wiring={
     'if (!fence.writable) { outcome = \'aborted-unsent\'; return await route.abort(\'failed\'); }',
     'await installFeedbackWriteRoute(page, ledger, feedbackFence);',
     'await runFeedbackFaultLeg(page, tap, ledger, leg, olderId, owner.uid, legJourneys)',
+    "recordJ8PrivateReview(a, 'confused', storedA.reviewMatched);",
+    "recordJ8PrivateReview(b, 'broke', storedB.reviewMatched);",
+    "recordJ8PrivateReview(c, 'idea', storedC.reviewMatched);",
+    "const reviewType = leg === 'stored-response-lost' ? 'praise' : undefined;",
+    "if (reviewType) recordJ8PrivateReview(b, reviewType, observation.reviewMatched);",
   ],
   'tests/live/rwt-pending-start-navigation.live.spec.ts':[
     'const plan = recoveryTakePlan(returned.settled, last?.expectedControl ?? null);',
@@ -505,7 +628,6 @@ const wiring={
 // Explicit data/document contracts for the dormant sandbox draft, not exclusions from execution.
 // They consume the exact selected bytes; their witness can never grant browser/payment credit.
 const BILLING_SCOPE_STATEMENTS=Object.freeze([
-  'This family is separate from, and does not renumber, the 15 practice journeys.',
   'The committed `sandbox-target.json` is deliberately UNCONFIGURED.',
   'This draft does not implement that privileged cleanup path.',
   'This sandbox family is not full `PAID-01` or `PAID-04` acceptance.',
@@ -513,7 +635,23 @@ const BILLING_SCOPE_STATEMENTS=Object.freeze([
   'Both broader requirements remain NOT PROVEN by this draft, regardless of any future sandbox-family PASSED receipts.',
   'No webhook signing secret is accepted.',
 ]);
-function inspectBillingInput(file,source) {
+// Parse and bind the canonical plan as data; never execute it to qualify a documentation claim.
+function nightlyJourneyScopeStatement(root) {
+  const ts=createRequire(path.join(root,'package.json'))('typescript');
+  const parsed=ts.createSourceFile(NIGHTLY_JOURNEY_PLAN,read(root,NIGHTLY_JOURNEY_PLAN),ts.ScriptTarget.Latest,true);
+  const declarations=parsed.statements.filter(ts.isVariableStatement).flatMap(node=>[...node.declarationList.declarations])
+    .filter(node=>ts.isIdentifier(node.name)&&node.name.text==='JOURNEY_IDS');
+  const value=declarations[0]?.initializer;
+  if(parsed.parseDiagnostics.length||declarations.length!==1||!value||!ts.isCallExpression(value)
+    ||value.expression.getText(parsed)!=='Object.freeze'||value.arguments.length!==1
+    ||!ts.isArrayLiteralExpression(value.arguments[0])) throw new Error('Invalid nightly journey inventory');
+  const ids=value.arguments[0].elements;
+  if(!ids.length||!ids.every((node,index)=>ts.isStringLiteral(node)&&node.text===`J${index+1}`))
+    throw new Error('Invalid nightly journey inventory');
+  return `These billing tests are separate from ${ids[0].text}–${ids.at(-1).text} (${ids.length} nightly journeys).`;
+}
+
+function inspectBillingInput(root,file,source) {
   if(file===BILLING_TARGET) {
     const target=JSON.parse(source);
     const expected={status:'UNCONFIGURED',appOrigin:null,apiOrigin:null,productionApiOrigin:null};
@@ -526,11 +664,12 @@ function inspectBillingInput(file,source) {
       liveExecution:'NOT RUN',scope:'closed unconfigured target only; no admission or credential use'};
   }
   if(file===BILLING_README) {
+    const statements=[nightlyJourneyScopeStatement(root),...BILLING_SCOPE_STATEMENTS];
     const prose=source.replace(/<!--[\s\S]*?-->/g,'').replace(/\s+/g,' ').trim();
-    if(BILLING_SCOPE_STATEMENTS.some(statement=>prose.split(statement).length!==2)) throw new Error('Billing documentation scope contract failed');
-    const faults=BILLING_SCOPE_STATEMENTS.map(statement=>prose.replace(statement,'SCOPE_REMOVED'));
-    if(faults.some(text=>BILLING_SCOPE_STATEMENTS.every(statement=>text.split(statement).length===2))) throw new Error('Billing documentation fault escaped');
-    return {file,sha256:hash(source),kind:'document-scope-contract',checks:BILLING_SCOPE_STATEMENTS.length,
+    if(statements.some(statement=>prose.split(statement).length!==2)) throw new Error('Billing documentation scope contract failed');
+    const faults=statements.map(statement=>prose.replace(statement,'SCOPE_REMOVED'));
+    if(faults.some(text=>statements.every(statement=>text.split(statement).length===2))) throw new Error('Billing documentation fault escaped');
+    return {file,sha256:hash(source),kind:'document-scope-contract',checks:statements.length,
       detectedFaults:faults.length,liveExecution:'NOT RUN',scope:'documented limits only; not billing acceptance'};
   }
   throw new Error('Unregistered billing input');
@@ -569,8 +708,10 @@ function savedMatchers(ts,parsed) {
 
 export function inspectSourceContract(root,file,source=read(root,file)) {
   if(!registeredSourceContract(file)) throw new Error('Unregistered source contract');
+  if(WORKFLOW_CONSOLIDATION_INPUTS.includes(file)) return inspectWorkflowConsolidationInput(root,file,source,target=>read(root,target));
   if(file===FIXTURE_GENERATOR) return inspectFixtureGenerator(root,source);
-  if(file===BILLING_TARGET || file===BILLING_README) return inspectBillingInput(file,source);
+  if(file===BILLING_TARGET || file===BILLING_README) return inspectBillingInput(root,file,source);
+  if(GUIDE_CLAIMS[file]) return inspectTestingGuide(root,file,source);
   if(CASE07_SQL[file]) return inspectCase07Sql(file,source);
   if(DATA_CONTRACTS[file]) {
     const problems=dataProblems(root,file,source);
@@ -704,7 +845,12 @@ export function sourceContractBinding(root,files) {
   if(files.some(file=>!sourceContractApplicability(root,file).supported)) throw new Error('Unsupported source contract input or consumer');
   const dependencies=[...files,SOURCE_CONSUMER,'scripts/lib/sourceContractEvidence.mjs'];
   if(files.includes(SOURCE_CONTRACTS[2])||files.includes(FIXTURE_GENERATOR)) dependencies.push(SOURCE_CONTRACTS[2],FIXTURE_GENERATOR,FILLER_REFERENCE);
-  for(const file of files) if(DATA_CONTRACTS[file]?.corpus) dependencies.push(...corpusAudio(root,file));
+  if(files.includes(BILLING_README)) dependencies.push(NIGHTLY_JOURNEY_PLAN);
+  for(const file of files) {
+    if(GUIDE_AUTHORITIES[file]) dependencies.push(...Object.keys(GUIDE_AUTHORITIES[file]));
+    dependencies.push(...workflowConsolidationInputs(file));
+    if(DATA_CONTRACTS[file]?.corpus) dependencies.push(...corpusAudio(root,file));
+  }
   return [...new Set(dependencies)].map(file=>({file,sha256:hash(read(root,file))}));
 }
 

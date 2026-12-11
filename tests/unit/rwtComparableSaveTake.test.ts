@@ -42,7 +42,15 @@ describe('save-take duration is behavioural: default, fallback and time budget',
         const partial = Number(sizing![1].replaceAll('_', ''));
         const full = Number(sizing![2].replaceAll('_', ''));
         expect([partial, full]).toEqual([60_000, 42_000]);
-        expect(callers[0]).toMatch(/practiceAgainEvidence\([\s\S]*?\{ saveTakeMs, beforeCapture: \(\) => captureGate\(\)\.confirm\(\) \}\)/);
+        const saveCall = /again = await practiceAgainEvidence\([\s\S]*?\n\s*\{ saveTakeMs, openDetail: \(route\) => routeInJourneyDocument\(page, route, journeyDoc\), beforeCapture: async \(\) => \{([\s\S]*?)\},\s*\.\.\.\(cueAligned \? \{ onSaveTakeRecording: async \(\) => \{([\s\S]*?)\} \} : \{\}\) \}\);/.exec(callers[0]);
+        expect(saveCall).not.toBeNull();
+        // J3.b: the Practice-again take plays its own repeat recording, swapped in after the reset and before the readback.
+        expect(saveCall![1].trim()).toMatch(/^if \(cueAligned\) await resetFixtureAudioToStart\(page\);\s+if \(repeatFixture\) await swapFixtureAudio\(page, repeatFixture\.path\);\s+await captureGate\(\)\.confirm\(\);\s+(?:\/\/[^\n]*\n\s*)*await pressFence\('a Practice-again press'\);$/);
+        const beforeCue = saveCall![2];
+        const arm = beforeCue.indexOf('await page.evaluate(armJ3bFailureObserver, [...UNAVAILABLE_HEADLINES])');
+        expect(arm).toBeGreaterThanOrEqual(0);
+        expect(beforeCue.indexOf('await playAfterCue();')).toBeGreaterThan(arm);
+        expect(beforeCue).not.toMatch(/settle\(|waitForResponse|get-ai-suggestions/);
         expect(callers[0]).toContain('numericComparisonRow(receipt, result, repeatEligibility, saveTakeMs)');
         expect(callers[0]).toContain("const sourceTakeMs = fixtureKey === 'focus_points_partial_tts' ? 60_000 : Math.round((fixture.entry.speechSeconds + 4) * 1000);");
         const frozen = callers[0].indexOf('await freezeMarkerObserver(page, armed.token)');

@@ -9,7 +9,7 @@ import { SAFE_MODEL_ID } from './types.ts';
  * The descriptor carries no key and no prompt: `keyVariable` is a NAME only, read by the handler. The Gemini model stays pinned by
  * contract.json (its bytes are fixed by the model-currency proof), so the Gemini descriptor reads it rather than restating it.
  */
-export const ADAPTER_FAMILIES = ['gemini-generate-content'] as const;
+export const ADAPTER_FAMILIES = ['gemini-generate-content', 'anthropic-messages'] as const;
 export type AdapterFamily = typeof ADAPTER_FAMILIES[number];
 
 export interface ProviderDescriptor {
@@ -48,7 +48,9 @@ export function parseProviderDescriptor(input: unknown): ProviderDescriptor {
   if (typeof d.family !== 'string' || !(ADAPTER_FAMILIES as readonly string[]).includes(d.family)) refuse('DESCRIPTOR_FAMILY_UNSUPPORTED');
   if (typeof d.model !== 'string' || !SAFE_MODEL_ID.test(d.model)) refuse('DESCRIPTOR_MODEL_INVALID');
   if (typeof d.keyVariable !== 'string' || !KEY_VARIABLE.test(d.keyVariable)) refuse('DESCRIPTOR_KEY_VARIABLE_INVALID');
-  if (typeof d.endpoint !== 'string' || d.endpoint.split('{model}').length !== 2) refuse('DESCRIPTOR_ENDPOINT_INVALID');
+  // Per family: Gemini names the model in the URL (exactly one `{model}`); Anthropic names it in the body (no placeholder).
+  const placeholders = typeof d.endpoint === 'string' ? d.endpoint.split('{model}').length - 1 : -1;
+  if (typeof d.endpoint !== 'string' || placeholders !== (d.family === 'anthropic-messages' ? 0 : 1)) refuse('DESCRIPTOR_ENDPOINT_INVALID');
   let url: URL;
   try {
     url = new URL(d.endpoint.replace('{model}', d.model));
@@ -74,5 +76,14 @@ export const PROVIDER_CATALOG: readonly ProviderDescriptor[] = Object.freeze([
     model: coachingContract.model,
     endpoint: 'https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent',
     keyVariable: 'GEMINI_API_KEY',
+  }),
+  // PO 2026-11-29: Claude, an approved provider that serves ONLY when the pin names one of its approved models
+  // (providers/claudeModels.ts). Its descriptor model is the default Claude model; the pin chooses the actual one.
+  parseProviderDescriptor({
+    id: 'anthropic_claude',
+    family: 'anthropic-messages',
+    model: 'claude-sonnet-5-5',
+    endpoint: 'https://api.anthropic.com/v1/messages',
+    keyVariable: 'ANTHROPIC_API_KEY',
   }),
 ]);

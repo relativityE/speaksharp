@@ -14,24 +14,26 @@
  */
 import { NOT_AVAILABLE, type Maybe } from './sttEvidence';
 import { PRIV_STT_MODELS } from './sttConstants';
-import {
-    resolvePrivateModel,
-    type PrivateModelSelectionSource,
-} from './utils/privateModelFlag';
+import { type PrivateModelSelectionSource } from './utils/privateModelFlag';
+import { CANDIDATES } from './candidateRegistry';
+import { SAFETY_KILL_TARGET } from './safetyKill';
 
 export type SttMode = 'private' | 'cloud' | 'native';
 
 /** Release disposition of the running engine/model (reviewer schema). */
 export type SttReleaseStatus =
     | 'default'      // v2 base.en — the shipping default
-    | 'fallback'     // v2 tiny.en — internal/emergency/faster fallback
+    | 'fallback'     // the safety-kill floor model, when it is not the configured model
     | 'override'     // explicitly selected non-default model/engine (test/dev)
     | 'experimental'; // v4 — off-flag, never user-facing
 
-/** The fallback (non-default) Private model: kept internal/emergency only, never the user default. */
-export const PRIVATE_FALLBACK_MODEL = 'whisper-tiny.en';
+/**
+ * The emergency floor's v2 model: the safety-kill target (`SAFETY_KILL_TARGET`). Turn-key (PO 2026-12-01): derived, not a
+ * hard-wired id, so adopting a qualified candidate does not leave a stale "fallback" label behind.
+ */
+export const PRIVATE_FALLBACK_MODEL = CANDIDATES[SAFETY_KILL_TARGET].execution.localModelId!;
 /** Models self-hosted under `public/models/` (load LOCAL, no Hugging Face at runtime). */
-const SELF_HOSTED_MODELS = new Set(['whisper-base.en', 'whisper-tiny.en']);
+const SELF_HOSTED_MODELS = new Set(Object.keys(PRIV_STT_MODELS.CANDIDATES));
 
 /** A v4 runtime snapshot (subset of `__PRIVATE_V4_RUNTIME__`). Present only on a v4 run. */
 export interface SttIdentityV4Input {
@@ -206,8 +208,12 @@ export function collectSttIdentityFromWindow(
         mode = null;
     }
 
-    const privateModelKey = resolvePrivateModel();
-    const approxMB = PRIV_STT_MODELS.CANDIDATES[privateModelKey]?.approxMB ?? null;
+    // Runtime evidence only (turn-key, PO + coordinator 2026-12-01): the model the v2 WORKER reported loading. Before
+    // that report (or on another runtime) the model is unknown — the selection is an intention, not proof of what ran.
+    const evidence = (win as unknown as { __PRIVATE_V2_WORKER_RUNTIME_EVIDENCE__?: { model?: unknown } })
+        .__PRIVATE_V2_WORKER_RUNTIME_EVIDENCE__;
+    const privateModelKey = typeof evidence?.model === 'string' ? evidence.model : undefined;
+    const approxMB = privateModelKey ? PRIV_STT_MODELS.CANDIDATES[privateModelKey]?.approxMB ?? null : null;
     const v4 = (win as unknown as { __PRIVATE_V4_RUNTIME__?: V4RuntimeGlobal }).__PRIVATE_V4_RUNTIME__ ?? null;
 
     return buildSttIdentity({

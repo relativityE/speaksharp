@@ -7,14 +7,14 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import {
     AHT12_CATALOG_CASE_OPEN, AHT12_STAND_IN_LABEL, MODEL_SETUP_FAILED_COPY, NOT_SUPPORTED_WORDING,
-    RECOVERY_CONTROLS, type BetweenFilesSnapshot, type ModelBytesRead, type OfflineFaultIo, type OfflineFaultOutcome, type RecoveryAttempt,
+    RECOVERY_CONTROLS, type BetweenFilesSnapshot, type MicControlRead, type ModelBytesRead, type OfflineFaultIo, type OfflineFaultOutcome, type RecoveryAttempt,
     type ReopenObservation, type ShownFailure, attemptPhase, betweenFilesFailureVerdict, betweenFilesGate, coldTakeSettledVerdict,
-    isRecoveryControl, offlineNotExercisedVerdict, runBetweenFilesFault, SETUP_RUNTIME_STATE, shownFailureVerdict, unprovenRestoreVerdict,
+    isRecoveryControl, offlineNotExercisedVerdict, phaseAcrossPendingStart, runBetweenFilesFault, SETUP_RUNTIME_STATE, shownFailureVerdict, unprovenRestoreVerdict,
     faultUnprovenRecoveryVerdict, worstVerdict, pollShownFailure, shownFailureSettled, shownToastTexts, recoverySavedVerdict, retrySetupOutcome, reviewReopenVerdict, savedTranscriptDigest,
 } from '../live/helpers/rwtAdverseRecovery';
 import { mapToRuntimeState } from '../../frontend/src/lib/forensicAnchors';
 import { createProgressAggregator } from '../../frontend/src/services/transcription/engines/progressAggregator';
-import { BetweenFilesHold, ModelTransferTracker } from '../live/helpers/rwtAdverse';
+import { BetweenFilesHold, ModelTransferTracker, readPendingStartSnapshot } from '../live/helpers/rwtAdverse';
 import type { SessionRowFacts } from '../live/helpers/rwtSaveRetry';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -124,7 +124,7 @@ describe('rwtAdverseJourney.ts — the recovery presses, in source order', () =>
     it('Retry is pressed, then the model must reach ready, then Start is enabled and pressed, then RECORDING is awaited', () => {
         const body = fn(aj(), 'pressRecovery');
         const order = [
-            "await pressCaptureControl(page, ['mic-retry'], { beforeClick: () => gate.confirm() });",
+            "await pressCaptureControl(page, ['mic-retry'], { beforeClick: () => gate.confirm().then(() => noteRetryAdmission?.()) });",
             'attempt.retry = await waitForRetrySetup(page,',
             "if (attempt.retry !== 'ready') return attempt;",
             'await expect(start).toBeEnabled({ timeout: START_ENABLED_MS })',
@@ -163,20 +163,20 @@ describe('rwtAdverseJourney.ts — the recovery presses, in source order', () =>
 
 describe('rwtAdverseJourney.ts — Start-press budgets cite every press', () => {
     // #1835 (Sam, #1916): every Start-control press is ONE pressCaptureControl call, its readback inside the press.
-    const START_CLICK = /await pressCaptureControl\(page, \[(?:'mic-(?:download|retry|start)'(?:, )?)+\], \{ beforeClick: \(\) => gate\.confirm\(\) \}\);/;
+    const START_CLICK = /await pressCaptureControl\(page, \[(?:'mic-(?:download|retry|start)'(?:, )?)+\], \{ beforeClick: \(\) => gate\.confirm\(\)(?:\.then\(\(\) => noteRetryAdmission\?\.\(\)\))? \}\);/;
     const budgetComment = (src: string) => src.slice(src.indexOf(' * Harness parity (PO route 2026-11-10)'), src.indexOf('const AHT12_START_PRESS_BUDGET'));
     it('every cited line is a Start-control press, and every Start-control press in the journey is cited', () => {
         const src = aj();
         const lines = src.split('\n');
         const cited = new Set([...budgetComment(src).matchAll(/rwtAdverseJourney\.ts:(\d+)|, :(\d+)\)/g)].map((m) => Number(m[1] ?? m[2])));
         const presses = new Set(lines.flatMap((l, i) => (START_CLICK.test(l) ? [i + 1] : [])));
-        expect(presses.size).toBe(5);
+        expect(presses.size).toBe(6);
         for (const n of cited) expect(lines[n - 1], `line ${n}`).toMatch(START_CLICK);
         expect([...cited].sort((a, b) => a - b)).toEqual([...presses].sort((a, b) => a - b));
     });
-    it('the budgets are the designed presses: AHT-12 one (the denied press, either id; J7.a), AHT-13/14 exactly download, Retry, Start', () => {
+    it('the budgets are the designed presses: AHT-12 two (the denied press, then ONE same-page recovery press; J7.a), AHT-13/14 exactly download, Retry, Start', () => {
         const src = aj();
-        expect(src).toContain("const AHT12_START_PRESS_BUDGET: StartPressBudget = { total: 1, perControl: { 'mic-download': 1, 'mic-start': 1 } };");
+        expect(src).toContain("const AHT12_START_PRESS_BUDGET: StartPressBudget = { total: 2, perControl: { 'mic-download': 1, 'mic-start': 2 } };");
         for (const c of ['AHT13', 'AHT14']) {
             expect(src).toContain(`const ${c}_START_PRESS_BUDGET: StartPressBudget = { total: 3, perControl: { 'mic-download': 1, 'mic-retry': 1, 'mic-start': 1 } };`);
         }
@@ -626,6 +626,93 @@ describe('J7.c option B — BetweenFilesHold: the next model file, held at its s
     });
 });
 
+describe('J7.c option B — a finish reported after the next request is routed (CI run 47445905649)', () => {
+    const CONFIG = 'https://x.test/models/whisper-base.en/config.json';
+    const ENCODER = 'https://x.test/models/whisper-base.en/onnx/encoder_model_quantized.onnx';
+    const clockFor = () => {
+        let t = 0;
+        return { now: () => t, sleep: async (ms: number) => { t += ms; await Promise.resolve(); }, advance: (ms: number) => { t += ms; } };
+    };
+    it('the CI failure, replayed: config.json answered, its finish lags the next route; the next file is now held, not let through', async () => {
+        const run = async (withLateFinishRead: boolean) => {
+            const t = new ModelTransferTracker<object>(); const h = new BetweenFilesHold<object>(); const clock = clockFor();
+            const sent: string[] = [];
+            t.startAttempt(); h.startAttempt();
+            const config = {}; t.onRequest(config, CONFIG);
+            await h.onRoute(config, CONFIG, 0, async () => { sent.push('config'); });
+            t.onResponse(config); // the page has its headers and reads its body; the FINISH event has not reached the test yet
+            const encoder = {}; t.onRequest(encoder, ENCODER);
+            const finished = withLateFinishRead
+                ? () => t.finishedForNext(encoder, { boundMs: 2_000, pollMs: 20, sleep: async (ms) => { await clock.sleep(ms); t.onFinished(config); }, now: clock.now })
+                : t.snapshot().finished; // the old read: a number taken at route time
+            const handler = h.onRoute(encoder, ENCODER, finished, async () => { sent.push('encoder'); });
+            await new Promise((resolve) => setTimeout(resolve, 0)); // let the route handler decide
+            const held = h.held();
+            t.onFinished(config);
+            await h.releaseAll(); await handler;
+            return { held, sent };
+        };
+        const before = await run(false);
+        expect(before.held).toBeNull(); // the defect: nothing held, the download ran on untouched
+        expect(before.sent).toEqual(['config', 'encoder']);
+        const after = await run(true);
+        expect(after.held).not.toBeNull(); // the fix: held once config.json's finish is reported
+        expect(after.sent).toEqual(['config', 'encoder']); // and still only ever continued, never dropped
+    });
+    it('files the page asks for together are never held against each other: an earlier file still unanswered never counts', async () => {
+        const t = new ModelTransferTracker<object>(); const clock = clockFor();
+        t.startAttempt();
+        const tokenizer = {}; const config = {};
+        t.onRequest(tokenizer, 'https://x.test/models/whisper-base.en/tokenizer.json'); t.onRequest(config, CONFIG);
+        const waited = t.finishedForNext(config, { boundMs: 2_000, pollMs: 20, sleep: clock.sleep, now: clock.now });
+        t.onResponse(tokenizer); t.onFinished(tokenizer); // tokenizer.json answers and finishes AFTER config.json was routed
+        expect(await waited).toBe(0);
+        expect(clock.now()).toBe(0); // and it never waited: nothing had answered when config.json was routed
+    });
+    it('an answered file that fails, or never reports within the bound, counts for nothing; one already counted answers at once', async () => {
+        const failing = new ModelTransferTracker<object>(); const c1 = clockFor();
+        failing.startAttempt();
+        const a = {}; const next = {};
+        failing.onRequest(a, CONFIG); failing.onResponse(a); failing.onRequest(next, ENCODER);
+        const failed = failing.finishedForNext(next, { boundMs: 2_000, pollMs: 20, sleep: async (ms) => { await c1.sleep(ms); failing.onFailed(a); }, now: c1.now });
+        expect(await failed).toBe(0);
+        expect(c1.now()).toBe(20); // decided as soon as the answered file ended
+
+        const silent = new ModelTransferTracker<object>(); const c2 = clockFor();
+        silent.startAttempt();
+        const b = {}; const next2 = {};
+        silent.onRequest(b, CONFIG); silent.onResponse(b); silent.onRequest(next2, ENCODER);
+        expect(await silent.finishedForNext(next2, { boundMs: 2_000, pollMs: 20, sleep: c2.sleep, now: c2.now })).toBe(0);
+        expect(c2.now()).toBe(2_000); // bounded: never longer than boundMs
+
+        const counted = new ModelTransferTracker<object>(); const c3 = clockFor();
+        counted.startAttempt();
+        const c = {}; counted.onRequest(c, CONFIG); counted.onFinished(c);
+        expect(await counted.finishedForNext({}, { boundMs: 2_000, pollMs: 20, sleep: c3.sleep, now: c3.now })).toBe(1);
+        expect(c3.now()).toBe(0);
+    });
+    it('a response for a request this attempt never started is ignored; the finished count is asked only for a request that could be held', async () => {
+        const t = new ModelTransferTracker<object>(); const clock = clockFor();
+        const old = {}; t.onResponse(old); // before the press: not this attempt's
+        t.startAttempt();
+        const next = {}; t.onRequest(next, ENCODER);
+        expect(await t.finishedForNext(next, { boundMs: 2_000, pollMs: 20, sleep: clock.sleep, now: clock.now })).toBe(0);
+        const asked: string[] = []; const sent: string[] = [];
+        const ask = (name: string) => async () => { asked.push(name); return 1; };
+        const h = new BetweenFilesHold<object>();
+        await h.onRoute({}, ENCODER, ask('before-press'), async () => { sent.push('before-press'); });
+        h.startAttempt();
+        await h.onRoute({}, 'https://x.test/api/thing', ask('api'), async () => { sent.push('api'); });
+        const handler = h.onRoute({}, ENCODER, ask('candidate'), async () => { sent.push('candidate'); });
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        await h.onRoute({}, CONFIG, ask('after-taken'), async () => { sent.push('after-taken'); });
+        expect(asked).toEqual(['candidate']);
+        expect(sent).toEqual(['before-press', 'api', 'after-taken']);
+        await h.releaseAll(); await handler;
+        expect(sent).toEqual(['before-press', 'api', 'after-taken', 'candidate']);
+    });
+});
+
 describe('J7.c option B — with the REAL publisher: sequential files and stale progress (Sam, #1868 on 887a76f6)', () => {
     // The product's own aggregator, fed per-file events in the order transformers.js reports them.
     const pctAfter = (events: Parameters<ReturnType<typeof createProgressAggregator>>[0][]) => {
@@ -698,6 +785,8 @@ function scriptedIo(o: {
     states?: string[]; read?: ModelBytesRead | null; files?: Partial<BetweenFilesSnapshot>; onOffline?: Step; onRelease?: Step;
     onRestore?: Step; afterRead?: Record<number, Step>; offlineRejects?: boolean; restoreRejects?: boolean; releaseFails?: boolean;
     onlineAfterRestore?: boolean | null; observed?: boolean;
+    /** J7.c :194: when set, the io also answers `phaseAcrossPendingStart` from the same log read plus this mic-control read. */
+    control?: (read: number) => MicControlRead;
 }) {
     const states = [...(o.states ?? ['IDLE', 'ENGINE_INITIALIZING'])];
     const files: BetweenFilesSnapshot = { finished: 1, failedUnderFault: 0, held: 'pending', ...o.files };
@@ -725,6 +814,12 @@ function scriptedIo(o: {
             apply(o.afterRead?.[reads]);
             return p;
         },
+        ...(o.control ? { phaseAcrossPendingStart: async () => {
+            reads += 1; calls.push('phase');
+            const p = phaseAcrossPendingStart({ observed: o.observed ?? true, states }, 0, o.control!(reads));
+            apply(o.afterRead?.[reads]);
+            return p;
+        } } : {}),
         files: () => { calls.push('files'); return { ...files }; },
         read: async () => { calls.push('read'); return o.read === undefined ? gateOk : o.read; },
         release: async () => {
@@ -744,6 +839,155 @@ function scriptedIo(o: {
 const bound = { holdBoundMs: 1_000, boundMs: 1_000, pollMs: 50 };
 const notExercised = (o: OfflineFaultOutcome) => offlineNotExercisedVerdict(o as Exclude<OfflineFaultOutcome, { kind: 'exercised' }>);
 const neverOffline = (calls: string[]) => { expect(calls).not.toContain('setOffline(true)'); expect(calls).not.toContain('arm'); };
+
+describe('J7.c :194 — a transient IDLE inside the same pending Start is not an exit (CI run 47516793819)', () => {
+    const E = 'ENGINE_INITIALIZING';
+    const pending: MicControlRead = { disabled: true, starting: true };
+    const settled: MicControlRead = { disabled: false, starting: false };
+    const log = (states: string[]) => ({ observed: true, states });
+
+    it('the phase: IDLE after setup with the Start pending is in-setup; settled is left-setup; unreadable is start-unreadable', () => {
+        expect(phaseAcrossPendingStart(log([E, 'IDLE']), 0, pending)).toBe('in-setup');
+        expect(phaseAcrossPendingStart(log([E, 'IDLE']), 0, settled)).toBe('left-setup');
+        expect(phaseAcrossPendingStart(log([E, 'IDLE']), 0, null)).toBe('start-unreadable');
+        // Disabled for another reason (not "Starting…") is not the same pending Start.
+        expect(phaseAcrossPendingStart(log([E, 'IDLE']), 0, { disabled: true, starting: false })).toBe('left-setup');
+        // READY and TERMINATED stay immediate exits, whatever the control shows (an unreadable one included).
+        expect(phaseAcrossPendingStart(log([E, 'READY']), 0, pending)).toBe('left-setup');
+        expect(phaseAcrossPendingStart(log([E, 'READY']), 0, null)).toBe('left-setup');
+        expect(phaseAcrossPendingStart(log([E, 'IDLE', E, 'READY', 'IDLE']), 0, pending)).toBe('left-setup');
+        expect(phaseAcrossPendingStart(log([E, 'TERMINATED']), 0, pending)).toBe('left-setup');
+        // Every other phase is attemptPhase unchanged: a transient IDLE can never make a failure, a recording or a setup.
+        expect(phaseAcrossPendingStart(log(['IDLE']), 0, pending)).toBe('pre-setup');
+        expect(phaseAcrossPendingStart(log([E, 'IDLE', E]), 0, null)).toBe('in-setup');
+        expect(phaseAcrossPendingStart(log([E, 'FAILED']), 0, pending)).toBe('setup-failed');
+        expect(phaseAcrossPendingStart({ observed: false, states: [E, 'IDLE'] }, 0, pending)).toBe('unobserved');
+    });
+
+    // Poll 1 lands in the blip (log [E, IDLE], control still "Starting…"); the log then returns to E and the next file is held.
+    const blipThenHeld = (control: (read: number) => MicControlRead) => scriptedIo({
+        states: [E, 'IDLE'], files: { held: 'none' }, control,
+        afterRead: { 1: { states: [E] }, 2: { held: 'pending' } },
+        onRelease: { held: 'failed', failedUnderFault: 1, states: ['FAILED'] },
+    });
+
+    it('REPRO (before): without the control read, the blip poll ends the run not-exercised (the CI signature)', async () => {
+        const t = scriptedIo({ states: [E, 'IDLE'], files: { held: 'none' }, afterRead: { 1: { states: [E] }, 2: { held: 'pending' } } });
+        expect((await runBetweenFilesFault(t.io, bound)).outcome)
+            .toEqual({ kind: 'not-exercised', reason: 'the attempt was left-setup before any next model file was held', restored: true });
+    });
+
+    it('with the same Start pending through the blip, the run waits, gates and is exercised by the real failure', async () => {
+        const t = blipThenHeld(() => pending);
+        expect((await runBetweenFilesFault(t.io, bound)).outcome).toEqual({ kind: 'exercised', settled: true });
+    });
+
+    it('control: a genuine exit (IDLE that stays, Start settled) still ends the run not-exercised, never offline', async () => {
+        const t = scriptedIo({ states: [E, 'IDLE'], files: { held: 'none' }, control: () => settled });
+        expect((await runBetweenFilesFault(t.io, bound)).outcome)
+            .toEqual({ kind: 'not-exercised', reason: 'the attempt was left-setup before any next model file was held', restored: true });
+        neverOffline(t.calls);
+    });
+
+    it('control: READY ends the run at once even while the control still reads "Starting…"', async () => {
+        const t = scriptedIo({ states: [E, 'READY'], files: { held: 'none' }, control: () => pending });
+        expect((await runBetweenFilesFault(t.io, bound)).outcome)
+            .toEqual({ kind: 'not-exercised', reason: 'the attempt was left-setup before any next model file was held', restored: true });
+        neverOffline(t.calls);
+    });
+
+    it('an IDLE whose Start state is unreadable HOLDs (not exercised, never offline), never read as in setup', async () => {
+        const t = scriptedIo({ states: [E, 'IDLE'], files: { held: 'none' }, control: () => null });
+        const { outcome } = await runBetweenFilesFault(t.io, bound);
+        expect(outcome).toEqual({ kind: 'not-exercised', reason: 'the attempt showed IDLE and its Start state was unreadable before any next model file was held', restored: true });
+        expect(notExercised(outcome).status).toBe('HOLD');
+        neverOffline(t.calls);
+    });
+
+    it('control: a transient IDLE alone cannot mark the fault exercised (no failure under the fault → not exercised)', async () => {
+        // Under the fault the blip comes and goes with the Start pending, the held file finishes and nothing fails.
+        const t = scriptedIo({ states: [E], control: () => pending, onRelease: { states: ['IDLE', E], held: 'finished' } });
+        const { outcome } = await runBetweenFilesFault(t.io, bound);
+        expect(outcome.kind).not.toBe('exercised');
+        expect(outcome).toMatchObject({ kind: 'not-exercised', reason: expect.stringMatching(/downloaded although the browser was offline/) });
+    });
+
+    it('the existing deadline still bounds a Start that stays pending at IDLE (no file is ever held)', async () => {
+        const t = scriptedIo({ states: [E, 'IDLE'], files: { held: 'none' }, control: () => pending });
+        expect((await runBetweenFilesFault(t.io, bound)).outcome)
+            .toEqual({ kind: 'not-exercised', reason: 'no model file of this attempt was requested after one had finished, within the bound', restored: true });
+        neverOffline(t.calls);
+    });
+
+    it('control: a confirmed exit wins over a later IDLE while the control still looks pending (TERMINATED → IDLE)', () => {
+        expect(phaseAcrossPendingStart(log([E, 'TERMINATED', 'IDLE']), 0, pending)).toBe('left-setup');
+        expect(phaseAcrossPendingStart(log([E, 'IDLE', E, 'TERMINATED', 'IDLE']), 0, pending)).toBe('left-setup');
+        // A new Start (INITIATING after this attempt's setup) is not the original Start's blip either.
+        expect(phaseAcrossPendingStart(log([E, 'IDLE', 'INITIATING', 'IDLE']), 0, pending)).toBe('left-setup');
+        expect(phaseAcrossPendingStart(log([E, 'TERMINATED', 'IDLE']), 0, null)).toBe('left-setup');
+        // Before this attempt's setup the pre-Start states are not the window (the CI sequence still counts as the blip).
+        expect(phaseAcrossPendingStart(log(['IDLE', 'INITIATING', 'INITIATING', 'IDLE', E, E, 'IDLE']), 0, pending)).toBe('in-setup');
+    });
+
+    it('control: TERMINATED → IDLE with the control still "Starting…" ends the run not exercised; the fault is never injected', async () => {
+        const t = scriptedIo({ states: [E, 'TERMINATED', 'IDLE'], files: { held: 'none' }, control: () => pending });
+        const { outcome } = await runBetweenFilesFault(t.io, bound);
+        expect(outcome).toEqual({ kind: 'not-exercised', reason: 'the attempt was left-setup before any next model file was held', restored: true });
+        neverOffline(t.calls);
+        // The same exit arriving while the held file waits at the gate: the gate is not re-read into an injection.
+        let gateReads = 0;
+        const g = scriptedIo({ states: [E, 'TERMINATED', 'IDLE'], files: { held: 'pending' }, control: () => pending });
+        const realRead = g.io.read;
+        g.io.read = async () => { gateReads += 1; return gateReads === 1 ? { ...gateOk, runtimeState: 'IDLE' } : realRead(); };
+        expect((await runBetweenFilesFault(g.io, bound)).outcome.kind).toBe('not-exercised');
+        expect(gateReads).toBe(1);
+        neverOffline(g.calls);
+    });
+
+    it('ONE snapshot: the log and the mic control come from a single browser read, tied to the armed attempt token', () => {
+        const w = window as unknown as Record<string, unknown>;
+        const states = [E, 'IDLE'];
+        let flushed = 0;
+        w.__rwtRuntimeStateLog__ = { token: 'tok-1', states, observer: { takeRecords: () => [] }, record: () => { flushed += 1; } };
+        document.body.innerHTML = '<div data-testid="mic-card"><button data-testid="mic-start" aria-label="Starting…" disabled>Starting…</button></div>';
+        try {
+            const snap = readPendingStartSnapshot();
+            expect(snap).toEqual({ token: 'tok-1', states: [E, 'IDLE'], control: { disabled: true, starting: true } });
+            expect(flushed).toBe(1);
+            states.push(E); // a later transition does not leak into a snapshot already taken
+            expect(snap.states).toEqual([E, 'IDLE']);
+            document.body.innerHTML = '';
+            expect(readPendingStartSnapshot().control).toBeNull();
+            delete w.__rwtRuntimeStateLog__;
+            expect(readPendingStartSnapshot()).toEqual({ token: null, states: [], control: null });
+        } finally { delete w.__rwtRuntimeStateLog__; document.body.innerHTML = ''; }
+        // Both wirings read the pair with exactly one page.evaluate, never a separate log read and control read.
+        for (const file of ['../live/helpers/rwtAdverseJourney.ts', '../e2e/j7c-real-worker-isolated.e2e.spec.ts']) {
+            const src = readFileSync(path.resolve(here, file), 'utf8');
+            const at = src.indexOf('phaseAcrossPendingStart: async () => {');
+            expect(at).toBeGreaterThan(0);
+            const body = src.slice(at, src.indexOf('},', at));
+            expect(body.match(/page\.evaluate\(/g)).toHaveLength(1);
+            expect(body).toContain('page.evaluate(readPendingStartSnapshot)');
+        }
+    });
+
+    it('a gate read that landed in the blip is read again while the same Start is pending; a READY gate read is final', async () => {
+        let gateReads = 0;
+        const t = scriptedIo({ states: [E], control: () => pending, onRelease: { held: 'failed', failedUnderFault: 1, states: ['FAILED'] } });
+        const realRead = t.io.read;
+        t.io.read = async () => { gateReads += 1; return gateReads === 1 ? { ...gateOk, runtimeState: 'IDLE' } : realRead(); };
+        // The log still shows [E, IDLE] at the first gate check, then returns to E.
+        const scripted = t.io.phaseAcrossPendingStart!;
+        const io2 = { ...t.io, phaseAcrossPendingStart: async () => (gateReads <= 1
+            ? phaseAcrossPendingStart({ observed: true, states: [E, 'IDLE'] }, 0, pending) : scripted()) };
+        expect((await runBetweenFilesFault(io2, bound)).outcome).toEqual({ kind: 'exercised', settled: true });
+        expect(gateReads).toBe(2);
+        const ready = scriptedIo({ states: [E], control: () => pending, read: { ...gateOk, runtimeState: 'READY' } });
+        expect((await runBetweenFilesFault(ready.io, bound)).outcome)
+            .toMatchObject({ kind: 'not-exercised', reason: 'the runtime state was READY, not ENGINE_INITIALIZING' });
+    });
+});
 
 describe('J7.c option B — runBetweenFilesFault: deterministic interleavings', () => {
     it('exercised: waits for the next file to be held, gates, arms, goes offline, and only THEN sends the held file; left offline', async () => {
@@ -986,13 +1230,13 @@ describe('AHT-12: the stand-in labels stay truthful; J7.a runs no stand-in and r
         expect(AHT12_STAND_IN_LABEL).toMatch(/does not prove Allow → Retry on the original denied page/);
         expect(AHT12_CATALOG_CASE_OPEN).toMatch(/separate requirement this test does not meet/);
     });
-    it('J7.a writes no fresh-browser stand-in row, and records same-page recovery as UNTESTED instead', () => {
+    it('J7.a writes no fresh-browser stand-in row; it recovers on the SAME page and records whether that was exercised (PO 2026-12-05)', () => {
         expect(src).not.toContain('AHT12_STAND_IN_LABEL');
         expect(src).not.toContain('standIn: true');
-        expect(src).toContain('receipt.meta.samePageRecovery = SAME_PAGE_RECOVERY;');
+        expect(src).toContain('receipt.meta.samePageRecovery = samePageRecoveryState({ pressed: plan.press, acquisition, boundAfterPress });');
     });
-    it('the catalog still asks three Starts for AHT-12 (not silently changed); J7.a is designed for the one denied press', () => {
+    it('the catalog still asks three Starts for AHT-12 (not silently changed); J7.a is designed for the denied press plus one recovery press', () => {
         expect(findCase(catalog)?.minimumStarts).toBe(3);
-        expect(src).toContain("const AHT12_START_PRESS_BUDGET: StartPressBudget = { total: 1,");
+        expect(src).toContain("const AHT12_START_PRESS_BUDGET: StartPressBudget = { total: 2,");
     });
 });
