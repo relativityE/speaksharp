@@ -27,11 +27,18 @@ function query(table: string) {
 vi.mock('@/lib/supabaseClient', () => ({ getSupabaseClient: () => ({ from: (t: string) => query(t), rpc: vi.fn() }) }));
 import { loadRepeatOrigin } from '../loadRepeatOrigin';
 import { deriveNextActionSignal } from '@/utils/nextAction';
+import { validateNextActionSignal } from '@/contracts/nextActionSignal';
 
 const USER = 'user-1';
 const cueAt = (wpm: number, fillers = 2) => deriveNextActionSignal({
     durationSeconds: 120, wordCount: Math.round(wpm * 2), wpm, countedFillerTotal: fillers,
 });
+// R7 (#2156): new takes no longer get a filler cue, but takes saved before it still carry one, so the control uses a saved
+// legacy filler cue rather than deriving one (deriving now yields an on-track cue, which the on-track case already covers).
+const LEGACY_FILLER_CUE = {
+    reasonCode: 'HIGH_FILLER_RATE', actionCode: 'REDUCE_FILLERS', metric: 'filler_rate', value: 10, comparator: 'above_target',
+    templateVersion: 'rec_v1',
+} as const;
 
 /** A resolved, not-comparable repeat B of original A, whose stored recommendation is a pace target. */
 function seed(originalCue: unknown, direction: 'decrease' | 'increase' = 'decrease') {
@@ -67,10 +74,14 @@ describe('the repeat knows the pace goal the original take actually gave', () =>
 });
 
 describe('controls: no pace goal the original did not give', () => {
+    it('the saved legacy filler cue is still a valid stored cue, so its control is not vacuous', () => {
+        expect(validateNextActionSignal(LEGACY_FILLER_CUE).ok).toBe(true);
+    });
+
     it.each([
         ['legacy take with no saved cue', null],
         ['on-track cue', cueAt(140)],
-        ['filler cue', cueAt(140, 20)],
+        ['saved legacy filler cue', LEGACY_FILLER_CUE],
         ['malformed cue', { actionCode: 'SLOW_DOWN', metric: 'wpm' }],
     ] as const)('%s', async (_label, cue) => {
         seed(cue);

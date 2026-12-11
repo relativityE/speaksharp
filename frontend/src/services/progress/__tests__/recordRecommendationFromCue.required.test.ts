@@ -9,8 +9,9 @@
  * keys to `sessions` and an unhinted embed is refused), so settling costs no extra request. These cases drive the real
  * writer over stubbed rows that resolve the embed the way PostgREST does.
  *
- * Controls (pass on main too): matching pace cues; a take with no saved cue keeps the existing rule; a filler cue stays on
- * the existing path (out of this slice); a missing evaluation is still unconfirmed.
+ * Controls (pass on main too): matching pace cues; a take with no saved cue keeps the existing rule; a take saved with a
+ * legacy filler cue (before R7 / #2156) gets no pace goal and, under R7, no filler goal either; a missing evaluation is still
+ * unconfirmed.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -60,6 +61,11 @@ const evaluationAt = (wpm: number, fillers = 2) => ({
 const cueAt = (wpm: number, countedFillers = 2) => deriveNextActionSignal({
     durationSeconds: 120, wordCount: Math.round(wpm * 2), wpm, countedFillerTotal: countedFillers,
 });
+/** A filler cue as takes saved before R7 (#2156) still carry it; new takes no longer derive one. */
+const LEGACY_FILLER_CUE = {
+    reasonCode: 'HIGH_FILLER_RATE', actionCode: 'REDUCE_FILLERS', metric: 'filler_rate', value: 10, comparator: 'above_target',
+    templateVersion: 'rec_v1',
+} as const;
 const recorded = () => rpc.mock.calls.filter((call) => call[0] === 'record_progress_recommendation').map((call) => call[1]);
 
 beforeEach(() => {
@@ -126,12 +132,11 @@ describe('controls', () => {
         expect(recorded()[0]).toMatchObject({ p_target_metric: 'pace', p_target_direction: 'decrease' });
     });
 
-    it('a filler cue stays on the existing path (out of this slice)', async () => {
-        expect(cueAt(140, 20).actionCode).toBe('REDUCE_FILLERS');
+    it('a take saved with a legacy filler cue gets no pace goal, and under R7 no filler goal', async () => {
         evaluation = evaluationAt(140, 20);
-        sessionRow = { next_action_signal: cueAt(140, 20) };
+        sessionRow = { next_action_signal: LEGACY_FILLER_CUE };
         await reconcileProgressRecommendationDetailed('take-A');
-        expect(recorded()[0]).toMatchObject({ p_target_metric: 'filler_rate', p_target_direction: 'decrease' });
+        expect(recorded()[0]).toMatchObject({ p_target_metric: 'clear_delivery', p_target_direction: 'maintain' });
     });
 
     it('a failed evaluation read records nothing and stays retryable', async () => {
