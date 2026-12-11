@@ -256,3 +256,97 @@ describe('TransformersJSEngine worker message contract', () => {
         await engine.destroy();
     });
 });
+
+describe('Private model setup timeout: a stall fails fast, a slow but moving download is allowed', () => {
+    // J5.b 12-09: one setup waited the full 120 s with no way to tell whether the download stalled or the model hung.
+    // The fix judges setup by progress, not by a single wall clock: no new progress for the stall budget fails
+    // the download; after the download completes, model startup has its own budget; a generous cap bounds the whole.
+    beforeEach(() => {
+        vi.restoreAllMocks();
+        vi.unstubAllGlobals();
+        fakeWorkerMode = 'silent';
+        fakeWorkerInstances.length = 0;
+        vi.stubGlobal('Worker', FakeWorker);
+        vi.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue(
+            'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+        );
+        vi.useFakeTimers();
+    });
+
+    afterEach(() => {
+        vi.useRealTimers();
+        vi.restoreAllMocks();
+        vi.unstubAllGlobals();
+    });
+
+    const start = async () => {
+        const mod = await import('../TransformersJSEngine');
+        const engine = new mod.TransformersJSEngine({ onReady: vi.fn(), onTranscriptUpdate: vi.fn() });
+        let settled: { isOk: boolean; error?: Error } | null = null;
+        void engine.init().then((r) => { settled = r as { isOk: boolean; error?: Error }; });
+        await vi.waitFor(() => expect(fakeWorkerInstances[0]?.postMessage).toHaveBeenCalled());
+        const worker = fakeWorkerInstances[0]!;
+        const { id } = worker.postMessage.mock.calls[0]![0];
+        const deliver = (data: Record<string, unknown>) => worker.onmessage?.({ data: { id, ...data } } as MessageEvent);
+        return { mod, deliver, result: () => settled };
+    };
+
+    it('a download that stops making progress fails at the stall budget, long before 120 s', async () => {
+        const { mod, deliver, result } = await start();
+        deliver({ type: 'progress', progress: 10 });
+        await vi.advanceTimersByTimeAsync(mod.PRIVATE_SETUP_STALL_TIMEOUT_MS - 1);
+        expect(result()).toBeNull();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(result()?.isOk).toBe(false);
+        expect(result()?.error?.message).toMatch(/timed out: model download stalled/);
+        expect(mod.PRIVATE_SETUP_STALL_TIMEOUT_MS).toBeLessThan(mod.TRANSFORMERS_WORKER_REQUEST_TIMEOUT_MS);
+    });
+
+    it('a slow download that keeps progressing is NOT cut off at 120 s', async () => {
+        const { mod, deliver, result } = await start();
+        // 47 MB at ~2 Mbps: about 190 s of steady progress.
+        for (let p = 5; p <= 100; p += 5) {
+            await vi.advanceTimersByTimeAsync(10_000);
+            deliver({ type: 'progress', progress: p });
+        }
+        expect(result()).toBeNull(); // 200 s in, still running
+        await vi.advanceTimersByTimeAsync(5_000);
+        deliver({ type: 'ready' });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(result()?.isOk).toBe(true);
+        expect(200_000).toBeGreaterThan(mod.TRANSFORMERS_WORKER_REQUEST_TIMEOUT_MS);
+    });
+
+    it('after the download completes, model startup has its own budget and its own message', async () => {
+        const { mod, deliver, result } = await start();
+        deliver({ type: 'progress', progress: 100 });
+        await vi.advanceTimersByTimeAsync(mod.PRIVATE_SETUP_STALL_TIMEOUT_MS);
+        expect(result()).toBeNull(); // the stall budget no longer applies once the download is done
+        await vi.advanceTimersByTimeAsync(mod.PRIVATE_SETUP_STARTUP_TIMEOUT_MS - mod.PRIVATE_SETUP_STALL_TIMEOUT_MS);
+        expect(result()?.isOk).toBe(false);
+        expect(result()?.error?.message).toMatch(/timed out: model startup did not finish/);
+    });
+
+    it('a download that trickles forever is still bounded by the overall cap', async () => {
+        const { mod, deliver, result } = await start();
+        let p = 0;
+        while (result() === null && p < 99) {
+            await vi.advanceTimersByTimeAsync(mod.PRIVATE_SETUP_STALL_TIMEOUT_MS - 1_000);
+            p = Math.min(99, p + 1);
+            deliver({ type: 'progress', progress: p });
+        }
+        expect(result()?.isOk).toBe(false);
+        expect(result()?.error?.message).toMatch(/timed out: model setup exceeded/);
+    });
+
+    it('CONTROL: progress for another request does not keep this setup alive', async () => {
+        const { mod, deliver, result } = await start();
+        const worker = fakeWorkerInstances[0]!;
+        const { id } = worker.postMessage.mock.calls[0]![0];
+        deliver({ type: 'progress', progress: 10 });
+        await vi.advanceTimersByTimeAsync(mod.PRIVATE_SETUP_STALL_TIMEOUT_MS - 1_000);
+        worker.onmessage?.({ data: { id: id + 7, type: 'progress', progress: 50 } } as MessageEvent);
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(result()?.isOk).toBe(false);
+    });
+});
