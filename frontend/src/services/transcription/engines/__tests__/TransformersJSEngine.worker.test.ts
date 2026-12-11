@@ -29,6 +29,7 @@ type FakeWorkerMessage = {
     audio?: Float32Array;
     decodeOptions?: Record<string, unknown>;
     captureEvidence?: boolean;
+    setupFiles?: readonly string[];
 };
 
 class FakeWorker {
@@ -373,6 +374,13 @@ describe('Private model setup timeout: a stall fails fast, a slow but moving dow
         deliver({ type: 'model-assets', checkpoint: { stage: 'body', completed: 1, source: 'unknown' } });
         await vi.advanceTimersByTimeAsync(1_000);
         expect(result()?.error?.message).toMatch(/timed out: model startup did not finish/);
+    });
+
+    it('sends the candidate model files, so the worker can tell when EVERY file has arrived', async () => {
+        await start();
+        const init = fakeWorkerInstances[0]!.postMessage.mock.calls[0]![0];
+        expect(init.setupFiles).toEqual(expect.arrayContaining(
+            ['config.json', 'onnx/encoder_model_quantized.onnx', 'onnx/decoder_model_merged_quantized.onnx']));
     });
 
     it('a download that trickles forever is still bounded by the overall cap', async () => {

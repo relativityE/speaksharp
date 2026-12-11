@@ -159,14 +159,41 @@ describe('transformers-js.worker protocol contract', () => {
             },
         }));
         await loadWorkerModule();
-        dispatchWorkerMessage({ id: 19, type: 'init', isE2E: false });
+        dispatchWorkerMessage({ id: 19, type: 'init', isE2E: false, setupFiles: ['config.json', 'encoder_model.onnx'] });
         await vi.waitFor(() => expect(postedMessages).toContainEqual({ id: 19, type: 'ready' }));
         const setup = postedMessages.filter((m) => m.type === 'progress' || m.type === 'setup-activity')
             .map((m) => (m.type === 'progress' ? `progress:${m.progress}` : `downloading:${m.downloading}`));
-        // config.json alone reads 100%, yet the encoder starting is reported as downloading, and only its done ends it.
-        expect(setup.indexOf('progress:100')).toBeLessThan(setup.lastIndexOf('downloading:true'));
+        // config.json alone reads 100%; setup stays "downloading" through the gap until the last expected file is done.
+        expect(setup.indexOf('progress:100')).toBeGreaterThanOrEqual(0);
+        expect(setup.filter((item) => item === 'downloading:false')).toEqual(['downloading:false']);
         expect(setup[setup.length - 1]).toBe('downloading:false');
-        expect(setup.filter((item) => item === 'downloading:false')).toHaveLength(2);
+    });
+
+    it('REPEATED UNCHANGED BYTES from the worker are not reported as setup activity', async () => {
+        const model = CANDIDATES['v2:base.en'].execution.localModelId;
+        let clock = 0;
+        vi.stubGlobal('performance', { now: () => clock, getEntriesByType: () => [] });
+        vi.doMock('@xenova/transformers', () => ({
+            env: {},
+            pipeline: async (_task: string, _model: string, options: {
+                progress_callback: (event: Record<string, unknown>) => void;
+            }) => {
+                const emit = (status: string, loaded?: number) =>
+                    options.progress_callback({ name: model, file: 'encoder_model.onnx', status, loaded, total: 1_000 });
+                emit('initiate');
+                clock += 2_000;
+                emit('progress', 500);
+                for (let i = 0; i < 4; i += 1) { clock += 10_000; emit('progress', 500); } // stuck at 500 bytes
+                return vi.fn();
+            },
+        }));
+        await loadWorkerModule();
+        dispatchWorkerMessage({ id: 20, type: 'init', isE2E: false, setupFiles: ['encoder_model.onnx'] });
+        await vi.waitFor(() => expect(postedMessages).toContainEqual({ id: 20, type: 'ready' }));
+        expect(postedMessages.filter((m) => m.type === 'setup-activity')).toEqual([
+            { id: 20, type: 'setup-activity', downloading: true },
+            { id: 20, type: 'setup-activity', downloading: true },
+        ]); // the initiate and the first 500 bytes — never the four repeats
     });
 
     it.each([true, false])('reports mixed Cache Storage and HTTP cache with Cache Storage first: %s', async (storageFirst) => {

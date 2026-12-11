@@ -49,6 +49,7 @@ type WorkerRequest =
         assetPrefixes?: string[];
         responsePins?: AssetResponsePin[];
         modelAssetFiles?: readonly string[];
+        setupFiles?: readonly string[];
         expectedComponentGroups?: Array<{
             prefixes: string[];
             minimumUniqueCount: number;
@@ -146,8 +147,9 @@ export const TRANSFORMERS_WORKER_REQUEST_TIMEOUT_MS = 120_000;
  * Model setup is judged by progress, not by one wall clock (J5.b 12-09: a single 120 s timer could not say whether the
  * download stalled or the model hung, and would also cut off a slow but healthy ~47 MB download).
  * - No new download progress for this long fails the setup as a stalled download.
- * - Once the worker reports that no model file is still downloading (or reports `loaded`), model startup gets its own
- *   budget. The progress PERCENT never decides this: it can read 100% while the large files have not started.
+ * - Only real download progress re-arms the stall budget: a model file starting, its bytes increasing or finishing.
+ * - Once every expected model file has arrived (or the worker reports `loaded`), model startup gets its own budget.
+ *   The progress PERCENT never decides this: it can read 100% while the large files have not started.
  * - The whole setup is bounded by a generous cap, so a trickling download cannot hold the user forever.
  * Every message keeps "timed out", so acquisition telemetry still classifies it as `timeout`.
  */
@@ -945,6 +947,8 @@ export class TransformersJSEngine extends STTEngine {
                 expectedComponentGroups: acquisitionComponentGroupsFor(candidateForAttempt),
                 ...(candidateForAttempt.execution.traceBrowserModelAssets && (this.options as TranscriptionModeOptions).onModelAssetCheckpoint
                     ? { modelAssetFiles: candidateForAttempt.execution.cacheFiles } : {}),
+                // The setup timer's "every model file has arrived" (setupActivity). Without it, startup begins at `loaded`.
+                ...(candidateForAttempt.execution.cacheFiles ? { setupFiles: candidateForAttempt.execution.cacheFiles } : {}),
                 attempt,
             });
         } finally {

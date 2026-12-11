@@ -20,6 +20,8 @@ type WorkerRequest =
         assetPrefixes?: string[];
         responsePins?: AssetResponsePin[];
         modelAssetFiles?: readonly string[];
+        /** The candidate's model files: setup counts as downloaded only when every one is done (setupActivity). */
+        setupFiles?: readonly string[];
         expectedComponentGroups?: Array<{
             prefixes: string[];
             minimumUniqueCount: number;
@@ -126,6 +128,7 @@ async function init(
     attempt?: { token: string; candidateId: string },
     responsePins?: AssetResponsePin[],
     modelAssetFiles?: readonly string[],
+    setupFiles?: readonly string[],
 ): Promise<void> {
     if (transcriber) {
         post({ id, type: 'ready' });
@@ -208,7 +211,7 @@ async function init(
         assetFetch ? (file) => !assetFetch.usedFetch(file) : undefined)
         : undefined;
     const aggregateProgress = createProgressAggregator();
-    const trackSetupActivity = createSetupActivityTracker(() => performance.now());
+    const trackSetupActivity = createSetupActivityTracker(() => performance.now(), setupFiles);
     const progress_callback = (data: ProgressEvent) => {
         trackAssets?.(data);
         const overall = aggregateProgress(data);
@@ -356,7 +359,8 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
             switch (request.type) {
                 case 'init':
                     await init(request.id, request.isE2E, request.model, request.assetPrefixes ?? [],
-                        request.expectedComponentGroups ?? [], request.diagnosticAssetUrls ?? [], request.attempt, request.responsePins, request.modelAssetFiles);
+                        request.expectedComponentGroups ?? [], request.diagnosticAssetUrls ?? [], request.attempt, request.responsePins, request.modelAssetFiles,
+                        request.setupFiles);
                     break;
                 case 'transcribe':
                     await transcribe(request.id, request.audio, request.decodeOptions, request.captureEvidence);
