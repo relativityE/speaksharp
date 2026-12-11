@@ -34,7 +34,7 @@
 import { TranscriptionModeOptions, Result, ITranscriptionEngine } from '@/services/transcription/modes/types';
 import { IPrivateSTTEngine, EngineType } from '@/contracts/IPrivateSTTEngine';
 import type { LiveResultKind, PrivateRuntimeEvidence } from '@/contracts/IPrivateSTTEngine';
-import { STTEngine, InitCancelledError, isInitCancelledError, validateEngine, assertEngineCanDecode } from '@/contracts/STTEngine';
+import { STTEngine, InitCancelledError, isInitCancelledError, isTeardownRejection, validateEngine, assertEngineCanDecode } from '@/contracts/STTEngine';
 import { PrivateSTTInitOptions } from '@/contracts/IPrivateSTT';
 import logger from '@/lib/logger';
 import { ModelManager } from '@/services/transcription/ModelManager';
@@ -1195,6 +1195,7 @@ export class PrivateSTT extends STTEngine implements IPrivateSTTEngine, ITranscr
                 const acquiring = this.engine as {
                     getAcquisitionReceipt?: () => AcquisitionReceipt | null;
                     getAcquisitionAttempt?: () => AcquisitionAttempt | null;
+                    whenWarmedUp?: () => Promise<Error | null> | null;
                 };
                 const workerReceipt = acquiring.getAcquisitionReceipt?.() ?? null;
                 const boundToThisLoad = receiptMatches(workerReceipt, acquiring.getAcquisitionAttempt?.() ?? null)
@@ -1215,7 +1216,7 @@ export class PrivateSTT extends STTEngine implements IPrivateSTTEngine, ITranscr
                         expectedComponents: candidate?.assets.componentCount ?? null,
                         expectedComponentGroups: candidate ? acquisitionComponentGroupsFor(candidate) : [],
                     });
-                recordAcquisitionSuccess(subject, {
+                const recordSuccess = (setupMs: number) => recordAcquisitionSuccess(subject, {
                     cacheResult,
                     // Carried through, not recomputed: only the observer knows how much of the download
                     // it actually covered, and that judgement cannot be reconstructed downstream.
@@ -1229,8 +1230,26 @@ export class PrivateSTT extends STTEngine implements IPrivateSTTEngine, ITranscr
                     // so a load that observed nothing reported a full asset count and looked measured.
                     assetCount: observed.assetCount,
                     downloadMs: observed.downloadMs,
-                    totalMs,
+                    totalMs: setupMs,
                 }, snapshot());
+                // F3: the engine may let Start go ahead while its warm-up decode still runs. SETUP STILL ENDS WHERE IT
+                // ALWAYS DID, at the end of that warm-up, and its outcome is classified there exactly as a failed or
+                // cancelled init was, so `total_ms` stays comparable with builds that waited for the warm-up.
+                const warmUp = acquiring.whenWarmedUp?.() ?? null;
+                if (warmUp) {
+                    const settle = (failure: Error | null) => {
+                        const setupMs = Math.round(performance.now() - acquisitionStartedAt);
+                        if (!failure) recordSuccess(setupMs);
+                        else if (isTeardownRejection(failure) || this.acquisitionCancelled(generation)) {
+                            this.reportCancelledAcquisition(subject, cacheResult, setupMs);
+                        } else {
+                            recordAcquisitionFailure(subject, cacheResult, classifyAcquisitionError(failure), setupMs, snapshot());
+                        }
+                    };
+                    void warmUp.then(settle, (error: unknown) => settle(error instanceof Error ? error : new Error(String(error))));
+                } else {
+                    recordSuccess(totalMs);
+                }
             } else if (isInitCancelledError(outcome.error)) {
                 // AHT-01/04 (runs 43583228045, 43586395706): a teardown (destroy/terminate) abandoned this load — the user
                 // left the page. That is a lifecycle outcome, not a model failure; reporting it as `failure`/`unknown` is

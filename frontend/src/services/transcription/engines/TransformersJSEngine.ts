@@ -251,6 +251,14 @@ export class TransformersJSEngine extends STTEngine {
      * Null outside that window.
      */
     private warmUpPending: Promise<Error | null> | null = null;
+    /** F3: this lifetime's warm-up that outlived init, kept after it settles (see `whenWarmedUp`). */
+    private lastWarmUp: Promise<Error | null> | null = null;
+    /**
+     * F3: set when a warm-up that outlived init fails. Baseline would have failed that init on the same message, so
+     * from then on the engine is not ready: its worker is ended, Start refuses and every decode reports this error.
+     * Cleared only by a fresh init.
+     */
+    private warmUpFailure: Error | null = null;
     /** Set only while an init waits for its `loaded` message. */
     private onSessionLoaded: (() => void) | null = null;
     private restorePackageFetch: (() => void) | null = null;
@@ -293,6 +301,8 @@ export class TransformersJSEngine extends STTEngine {
         if (generation !== this.lifecycleGeneration || this.isTerminated) {
             return Result.err(new InitCancelledError('[TransformersJS] init cancelled by destroy/terminate.'));
         }
+        // F3: a warm-up that already failed fails this init, exactly as it did before init stopped waiting for it.
+        if (this.warmUpFailure) return Result.err(this.warmUpFailure);
         (this.options as TranscriptionModeOptions).onReady?.();
         return Result.ok(undefined);
     }
@@ -323,6 +333,8 @@ export class TransformersJSEngine extends STTEngine {
                 await this.initWorker(isMock);
                 // App-developer review of c1585147: a worker attempt superseded while it started reports nothing ready.
                 if (superseded()) return cancelled();
+                // F3: a warm-up that already failed (its cleanup has run) fails this init before anything reports ready.
+                if (this.warmUpFailure) return Result.err(this.warmUpFailure);
                 if (options.onModelLoadProgress) {
                     options.onModelLoadProgress(100);
                 }
@@ -608,6 +620,8 @@ export class TransformersJSEngine extends STTEngine {
     }
 
     async transcribe(audio: Float32Array): Promise<Result<string, Error>> {
+        // F3: after a failed warm-up nothing is sent anywhere; the decode reports why the engine is not ready.
+        if (this.warmUpFailure) return { isOk: false, error: this.warmUpFailure };
         if (!this.transcriber && !this.worker) {
             return { isOk: false, error: new Error('TransformersJS engine not initialized. Call init() first.') };
         }
@@ -902,8 +916,52 @@ export class TransformersJSEngine extends STTEngine {
     /** Retained after settlement purely so the caller can verify; never used to accept a receipt. */
     private settledAttempt: AcquisitionAttempt | null = null;
 
+    /**
+     * F3: the outcome of the warm-up decode that outlived this lifetime's init: null once it finished, or the
+     * error that ended it (its own failure, or the teardown that cancelled it). Null instead of a promise when the
+     * init itself included the warm-up. A caller that times setup reads this so setup still ends where it always did.
+     */
+    public whenWarmedUp(): Promise<Error | null> | null {
+        return this.lastWarmUp;
+    }
+
+    /**
+     * F3: a warm-up that outlived init failed. Runs the same cleanup a failed init runs, so a decode can never be sent
+     * to the worker that failed. A teardown that already ended this lifetime owns the cleanup and is left alone.
+     */
+    private failLateWarmUp(failure: Error, generation: number): void {
+        if (generation !== this.lifecycleGeneration || this.isTerminated || isTeardownRejection(failure)) return;
+        this.warmUpFailure = failure;
+        this.isInitialized = false;
+        logger.error({
+            sId: this.serviceId,
+            rId: this.runId,
+            eId: this.instanceId,
+            errorName: failure.name,
+            errorMessage: failure.message,
+        }, '[TransformersJS] Warm-up decode failed after init; the engine is no longer ready.');
+        this.restorePackageFetch?.(); this.restorePackageFetch = null;
+        const activeWorker = this.worker as Worker | null;
+        if (activeWorker) {
+            activeWorker.terminate();
+            this.worker = null;
+        }
+        this.pendingWorkerRequests.forEach(({ reject, clearTimers }) => {
+            clearTimers();
+            reject(failure);
+        });
+        this.pendingWorkerRequests.clear();
+        this.activeLoadRequestId = null;
+        this.runtimeEvidence = null;
+        this.loadedModel = null;
+        this.retirePublishedRuntimeEvidence();
+    }
+
     private async initWorker(isMock?: boolean): Promise<void> {
         const options = (this.options || {}) as TranscriptionModeOptions;
+        this.warmUpFailure = null;
+        this.lastWarmUp = null;
+        this.warmUpPending = null;
         // STT-P6-HUMAN: reject an explicitly-requested-but-unsupported `?privateModel=` flag here,
         // before any worker/model load, instead of silently running tiny (which made invalid model
         // requests look honored). No flag or a valid candidate → no-op (default path unchanged).
@@ -984,13 +1042,19 @@ export class TransformersJSEngine extends STTEngine {
         // BEFORE `ready`, and `sendWorkerRequest` resolves on `ready`.
         if (first === 'loaded') {
             // F3: the warm-up decode is still running in the worker; decodes wait for it (`warmUpPending`).
+            const generation = this.lifecycleGeneration;
             const warmUp: Promise<Error | null> = ready.then(
                 (response) => response.type === 'ready'
                     ? null
                     : new Error(`Unexpected TransformersJS worker init response: ${response.type}`),
                 (error: unknown) => error instanceof Error ? error : new Error(String(error)),
-            );
+            ).then((failure) => {
+                // Cleanup runs before any held decode resumes, so none of them can reach the failed worker.
+                if (failure) this.failLateWarmUp(failure, generation);
+                return failure;
+            });
             this.warmUpPending = warmUp;
+            this.lastWarmUp = warmUp;
             void warmUp.then(() => { if (this.warmUpPending === warmUp) this.warmUpPending = null; });
             return;
         }

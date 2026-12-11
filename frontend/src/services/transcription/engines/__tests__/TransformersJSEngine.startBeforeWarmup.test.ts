@@ -11,7 +11,10 @@
  *  - init resolves at `loaded`;
  *  - a decode asked for during the warm-up is held on the main thread and sent only after `ready`,
  *    exactly once, with the samples it was given at the moment it was asked;
- *  - a warm-up that fails, or a teardown during it, ends the held decode with an error and sends nothing.
+ *  - a warm-up that fails, or a teardown during it, ends the held decode with an error and sends nothing;
+ *  - after a failed warm-up the engine is not ready (no false readiness): its worker is ended, Start
+ *    refuses and every later decode reports the failure without reaching any worker, until a fresh init;
+ *  - `whenWarmedUp()` reports how the warm-up ended, so setup timing can keep its old endpoint.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -195,6 +198,94 @@ describe('TransformersJSEngine F3: recording may begin before the warm-up decode
         expect(worker.terminate).toHaveBeenCalled();
     });
 
+    it('after a failed warm-up the engine is not ready: worker ended, Start refused, later decodes fail and send nothing', async () => {
+        const { engine, init, worker } = await engineAtLoaded();
+        expect((await init).isOk).toBe(true);
+        expect(engine.getLoadedModel()).not.toBeNull();
+        const warmUp = engine.whenWarmedUp();
+        expect(warmUp).not.toBeNull();
+
+        worker.deliver({ id: worker.initId(), type: 'error', errorName: 'Error', errorMessage: 'warm-up decode failed' });
+        const failure = await warmUp;
+        expect(failure?.message).toContain('warm-up decode failed');
+
+        // The failed worker is ended and nothing about it is reported as current.
+        expect(worker.terminate).toHaveBeenCalled();
+        expect(engine.getLoadedModel()).toBeNull();
+        expect(engine.getRuntimeEvidence()).toBeNull();
+
+        // A decode asked for AFTER the failure (for example the final decode at Stop) reports it and reaches no worker.
+        const later = await engine.transcribe(speechLike(16_000, 13));
+        expect(later.isOk).toBe(false);
+        expect((later as { isOk: false; error: Error }).error.message).toContain('warm-up decode failed');
+        expect(worker.decodes()).toHaveLength(0);
+
+        // Start on this engine is refused rather than recording into an engine that cannot decode.
+        await expect(engine.start()).rejects.toThrow(/not initialized/);
+        await engine.destroy();
+    });
+
+    it('a warm-up failure that lands before init returns fails the init, as it did before F3', async () => {
+        const { TransformersJSEngine } = await import('../TransformersJSEngine');
+        const engine = new TransformersJSEngine({ onReady: vi.fn(), onTranscriptUpdate: vi.fn() });
+        const init = engine.init();
+        await vi.waitFor(() => expect(workers[0]?.posted.some((m) => m.type === 'init')).toBe(true));
+        const worker = workers[0]!;
+        // Both messages arrive before any of init's continuations run. A browser delivers them as separate tasks, so
+        // there init has always finished first; this pins the backstop that init never succeeds over a known failure.
+        worker.loaded();
+        worker.deliver({ id: worker.initId(), type: 'error', errorName: 'Error', errorMessage: 'warm-up decode failed' });
+
+        const result = await init;
+        expect(result.isOk).toBe(false);
+        expect((result as { isOk: false; error: Error }).error.message).toContain('warm-up decode failed');
+        expect(worker.terminate).toHaveBeenCalled();
+        await expect(engine.start()).rejects.toThrow(/not initialized/);
+        await engine.destroy();
+    });
+
+    it('a fresh init after a failed warm-up starts a new worker and decodes normally there', async () => {
+        const { engine, init, worker } = await engineAtLoaded();
+        expect((await init).isOk).toBe(true);
+        worker.deliver({ id: worker.initId(), type: 'error', errorName: 'Error', errorMessage: 'warm-up decode failed' });
+        await engine.whenWarmedUp();
+
+        const retry = engine.init();
+        await vi.waitFor(() => expect(workers[1]?.posted.some((m) => m.type === 'init')).toBe(true));
+        const next = workers[1]!;
+        next.loaded();
+        expect((await retry).isOk).toBe(true);
+        next.ready();
+        await expect(engine.whenWarmedUp()).resolves.toBeNull();
+
+        const decode = engine.transcribe(speechLike(16_000, 17));
+        await vi.waitFor(() => expect(next.decodes()).toHaveLength(1));
+        const sent = next.decodes()[0]!;
+        next.deliver({ id: sent.id, type: 'result', transcript: 'after retry', latencyMs: 1, audioLengthSeconds: 1, resultShape: 'text' });
+        await expect(decode).resolves.toEqual({ isOk: true, data: 'after retry' });
+        expect(worker.decodes()).toHaveLength(0);
+        await engine.destroy();
+    });
+
+    it('whenWarmedUp resolves null when the warm-up finishes, and a teardown during it resolves to the teardown', async () => {
+        const first = await engineAtLoaded();
+        expect((await first.init).isOk).toBe(true);
+        const warmed = first.engine.whenWarmedUp();
+        first.worker.ready();
+        await expect(warmed).resolves.toBeNull();
+        await first.engine.destroy();
+
+        workers.length = 0;
+        const second = await engineAtLoaded();
+        expect((await second.init).isOk).toBe(true);
+        const cut = second.engine.whenWarmedUp();
+        await second.engine.destroy();
+        const teardown = await cut;
+        expect(teardown).not.toBeNull();
+        const { isTeardownRejection } = await import('@/contracts/STTEngine');
+        expect(isTeardownRejection(teardown)).toBe(true);
+    });
+
     it('CONTROL: a worker that answers ready without loaded (already warm) initializes and decodes at once', async () => {
         const { TransformersJSEngine } = await import('../TransformersJSEngine');
         const engine = new TransformersJSEngine({ onReady: vi.fn(), onTranscriptUpdate: vi.fn() });
@@ -203,6 +294,8 @@ describe('TransformersJSEngine F3: recording may begin before the warm-up decode
         const worker = workers[0]!;
         worker.ready();
         expect((await init).isOk).toBe(true);
+        // The init included the warm-up, so there is nothing left to wait for.
+        expect(engine.whenWarmedUp()).toBeNull();
 
         const decode = engine.transcribe(speechLike(16_000, 7));
         await vi.waitFor(() => expect(worker.decodes()).toHaveLength(1));
