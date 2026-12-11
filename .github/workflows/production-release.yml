@@ -348,4 +348,4 @@ jobs:
           name: production-release-receipt
           path: ${{ runner.temp }}/production-release-receipt.json
           if-no-files-found: warn
-          retention-days: 1
+          retention-days: 14
