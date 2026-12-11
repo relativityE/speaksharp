@@ -151,11 +151,25 @@ async function init(
     env.localModelPath = '/models/';
     env.allowRemoteModels = false;
     env.useBrowserCache = true;
+    const trackSetupActivity = createSetupActivityTracker(() => performance.now(), setupFiles);
+    const reportSetupActivity = (event: Parameters<typeof trackSetupActivity>[0]) => {
+        const activity = trackSetupActivity(event);
+        if (activity) post({ id, type: 'setup-activity', downloading: activity.downloading });
+    };
     if (responsePins) {
         env.useBrowserCache = false;
         restorePackageFetch?.();
+        // A pinned file is verified before the library sees it, so the library reports no progress during its
+        // transfer. Report the received bytes instead, against the expected setup file that the URL serves.
+        const setupFileForUrl = (url: string) => setupFiles?.length
+            ? setupFiles.filter((file) => url.endsWith(`/${file}`)).sort((a, b) => b.length - a.length)[0] ?? null
+            : url;
         restorePackageFetch = installVerifiedAssetFetch(responsePins,
-            [new URL(`/models/${model!.localId}/`, self.location.origin).href]);
+            [new URL(`/models/${model!.localId}/`, self.location.origin).href],
+            (url, loaded) => {
+                const file = setupFileForUrl(url);
+                if (file) reportSetupActivity({ status: 'progress', file, loaded });
+            });
     }
 
     // PERF (P3): The ONNX WASM backend defaults to a single thread, which is the
@@ -211,7 +225,6 @@ async function init(
         assetFetch ? (file) => !assetFetch.usedFetch(file) : undefined)
         : undefined;
     const aggregateProgress = createProgressAggregator();
-    const trackSetupActivity = createSetupActivityTracker(() => performance.now(), setupFiles);
     const progress_callback = (data: ProgressEvent) => {
         trackAssets?.(data);
         const overall = aggregateProgress(data);
@@ -219,8 +232,7 @@ async function init(
             post({ id, type: 'progress', progress: overall });
         }
         // After the percent, so a file's final `done` lands as "not downloading" once its 100% is posted.
-        const activity = trackSetupActivity(data);
-        if (activity) post({ id, type: 'setup-activity', downloading: activity.downloading });
+        reportSetupActivity(data);
     };
 
     // The main thread passes the selected local model descriptor.

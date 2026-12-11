@@ -196,6 +196,63 @@ describe('transformers-js.worker protocol contract', () => {
         ]); // the initiate and the first 500 bytes — never the four repeats
     });
 
+    /** #2159: a pinned package file is buffered and verified before the library sees it; its transfer must still count as download activity. */
+    const pinnedTransfer = async (options: { stallAfter?: number }) => {
+        const model = CANDIDATES['v2:base.en'].execution.localModelId!;
+        const file = 'onnx/encoder_model_quantized.onnx';
+        const url = new URL(`/models/${model}/${file}`, self.location.origin).href;
+        const chunks = [1, 2, 3, 4].map((n) => new Uint8Array(1_000).fill(n));
+        const body = new Uint8Array(4_000);
+        chunks.forEach((chunk, n) => body.set(chunk, n * 1_000));
+        const sha256 = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', body)))
+            .map((n) => n.toString(16).padStart(2, '0')).join('');
+        let clock = 0;
+        let index = 0;
+        vi.stubGlobal('performance', { now: () => clock, getEntriesByType: () => [] });
+        vi.stubGlobal('caches', undefined);
+        vi.stubGlobal('fetch', vi.fn(async () => new Response(new ReadableStream<Uint8Array>({
+            pull(controller) {
+                if (options.stallAfter !== undefined && index === options.stallAfter) return new Promise<void>(() => {}); // bytes stop arriving
+                clock += 2_000; // a slow network: each chunk arrives two seconds after the last
+                if (index < chunks.length) controller.enqueue(chunks[index++]);
+                else controller.close();
+                return undefined;
+            },
+        }))));
+        vi.doMock('@xenova/transformers', () => ({
+            env: {},
+            pipeline: async (_task: string, _model: string, opts: { progress_callback: (event: Record<string, unknown>) => void }) => {
+                opts.progress_callback({ name: model, file, status: 'initiate' });
+                const response = await globalThis.fetch(url);
+                await response.arrayBuffer();
+                opts.progress_callback({ name: model, file, status: 'done' });
+                return vi.fn();
+            },
+        }));
+        await loadWorkerModule();
+        dispatchWorkerMessage({ id: 21, type: 'init', isE2E: false, setupFiles: [file],
+            responsePins: [{ url, sha256, bytes: body.byteLength }] });
+    };
+
+    it('PINNED SLOW TRANSFER: received bytes are reported as download activity before the file is done', async () => {
+        await pinnedTransfer({});
+        await vi.waitFor(() => expect(postedMessages).toContainEqual({ id: 21, type: 'ready' }));
+        const activity = postedMessages.filter((m) => m.type === 'setup-activity');
+        expect(activity.filter((m) => m.downloading === true).length).toBeGreaterThanOrEqual(4); // initiate + bytes every 2 s
+        expect(activity[activity.length - 1]).toEqual({ id: 21, type: 'setup-activity', downloading: false });
+    });
+
+    it('PINNED TRUE STALL: once bytes stop arriving, nothing more is reported, so the stall budget runs out', async () => {
+        await pinnedTransfer({ stallAfter: 2 });
+        await vi.waitFor(() => expect(postedMessages.filter((m) => m.type === 'setup-activity').length).toBe(2));
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        expect(postedMessages.filter((m) => m.type === 'setup-activity')).toEqual([
+            { id: 21, type: 'setup-activity', downloading: true }, // initiate
+            { id: 21, type: 'setup-activity', downloading: true }, // bytes received (2,000 lands inside the 1 s throttle); then silence
+        ]);
+        expect(postedMessages).not.toContainEqual({ id: 21, type: 'ready' });
+    });
+
     it.each([true, false])('reports mixed Cache Storage and HTTP cache with Cache Storage first: %s', async (storageFirst) => {
         const candidate = CANDIDATES['v2:base.en'];
         const model = candidate.execution.localModelId;
