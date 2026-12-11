@@ -607,10 +607,13 @@ describe('interrupted scheduled nightly recovery stays bound to one owned comple
             GITHUB_RUN_ID: '38000000099', GITHUB_RUN_ATTEMPT: '1' })) vi.stubEnv(key, value);
         try {
             const rows = [
-                { ...user(1, journey(1), old), app_metadata: { ct_run: binding } },
-                { ...user(2, journey(2), old), app_metadata: { ct_run: { ...binding, runId: '38000000002', runAttempt: '2' } } },
-                { ...user(3, journey(3), old), app_metadata: { ct_run: { ...binding, runId: '38000000003',
+                { ...user(1, journey(1, 'trial-crossing'), old), app_metadata: { ct_run: binding } },
+                { ...user(2, journey(2, 'trial-crossing'), old), app_metadata: { ct_run: { ...binding, runId: '38000000002', runAttempt: '2' } } },
+                { ...user(3, journey(3, 'trial-crossing'), old), app_metadata: { ct_run: { ...binding, runId: '38000000003',
                     workflow: repo + '/' + path + '@refs/heads/topic' } } },
+                { ...user(4, journey(4, 'trial-crossing-copy'), old), app_metadata: { ct_run: { ...binding, runId: '38000000004' } } },
+                { ...user(5, journey(5, 'trial-crossing'), old), app_metadata: { ct_run: { ...binding, runId: '38000000006' } } },
+                { ...user(6, journey(6, 'trial-crossing', 'other.test'), old), app_metadata: { ct_run: { ...binding, runId: '38000000006' } } },
             ];
             expect(selectInterruptedRunAccounts(rows, NOW, D).eligible.map(x => x.id)).toEqual([uuid(1)]);
         } finally { vi.unstubAllEnvs(); }
