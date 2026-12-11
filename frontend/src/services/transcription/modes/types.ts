@@ -5,6 +5,7 @@ import { SttStatus } from '../../../types/transcription';
 import type { TranscriptionMode } from '@/services/transcription/TranscriptionPolicy';
 import { STTStrategy } from '../STTStrategy';
 import { TranscriptionError } from '../errors';
+import type { ModelAssetCheckpoint } from '../privateModelStartupMilestones';
 
 export type Result<T, E = Error> = { isOk: true; data: T } | { isOk: false; error: E };
 
@@ -51,6 +52,7 @@ export interface TranscriptionModeOptions {
    */
   onCaptureLimitReached?: (info: { bufferedSeconds: number; limitSeconds: number }) => void;
 
+  onModelAssetCheckpoint?: (checkpoint: ModelAssetCheckpoint) => void;
   onModelLoadProgress?: (progress: number | null) => void;
   onReady: () => void;
   onError?: (error: TranscriptionError) => void;

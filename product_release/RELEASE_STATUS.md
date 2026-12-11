@@ -1,23 +1,23 @@
 # Release Status
 
-**Status:** Authoritative for the bounded 9 November 2026 MVP acceptance map and source snapshot below; earlier dated component snapshots remain history. Release acceptance HOLD.
+**Status:** HOLD. Current source qualification, deployed build and live journey acceptance are tracked separately below. Dated sections retain historical evidence.
 **Owner:** Product Owner (relativityE)
 **Last Reviewed:** 2026-10-28 — specialist source review and current-main receiving; exact-head qualification remains a separate gate.
-**Last Verified:** 2026-12-10 for served frontend identity and the canary-readiness migration only. The saved CI candidate is `a6d8e051` ([record](./release-records/a6d8e051b95b0fe24bab7a72c1661719a8b81b24-candidate-run48624261514-1.json)); see the receipt below for source CI and live evidence. No MVP GO.
+**Last Verified:** 2026-12-11. Exact CI candidate `cd6bd564` ([saved candidate record](./release-records/cd6bd56418042b18f1a1cf96d78347cdde9d0852-candidate-run48783360407-1.json)); served frontend and canary-readiness migration last verified 2026-12-10.
 **Applies To:** Current production deployment + RWT/Alpha and MVP/Beta release tracks.
 **Class:** Runtime fact.
 **Authority:** The only source for changing release/deployment status, baselines, run IDs, blockers, and go/no-go.
 **Not Authoritative For:** stable product contracts (→ `PRODUCT_REQUIREMENTS.md`), architecture (→ `ARCHITECTURE.md`), STT contracts (→ `STT.md`), or documentation structure (→ `README.md`).
 **Supersedes:** the September current-status narrative and October baseline-only banner here. Historical evidence and archives remain unchanged.
 **Evidence Sources:** the exact GitHub PR, issue-comment and workflow receipts linked below.
-**Saved Release Records:** [`release-records/`](./release-records/), one JSON file per release-record run attempt (`<sha>-<phase>[-hold]-run<id>-<attempt>.json`), kept in Git and never overwritten, so a SHA that moves from HOLD to verified keeps both receipts. The [release record workflow](https://github.com/relativityE/speaksharp/actions/workflows/release-record.yml?query=branch%3Amain) writes each record automatically after a successful main CI run (candidate) or production release (live frontend): the exact SHA, the state (HOLD included, with its reason), the CI run and attempt, every required job's result (`unread` when the record never read it), both safety checks as observed (`UNVERIFIED` when they could not be checked), its own run and attempt, and the time. Actions keeps the run for 1 day, so the release-docs step saves the record verbatim with `node scripts/save-release-record.mjs --run=<run id>`, which first checks with GitHub that the record came from this repository's release-record run on main and cites this repository's main CI run at the same SHA. Records hold evidence only: GO/HOLD stays with this file, and a status line cites the exact saved file. First record: [`192977d2` candidate](./release-records/192977d2f7358c67181d93ac790a8c25ad43db41-candidate-run47950790700-1.json), preserved as-is; it is pre-v2 (no per-job results, safety checks or run binding) and is not v2 proof. The [first v2 candidate record](./release-records/ab7ab1ca5212536083c34afad76806ad54e99ec7-candidate-run47968647382-1.json) is CI qualification evidence only.
+**Saved Release Records:** [Exact, immutable CI and deployment receipts](./release-records/). The [release record workflow](https://github.com/relativityE/speaksharp/actions/workflows/release-record.yml?query=branch%3Amain) writes them; Git retains them beyond the Actions retention window. A candidate record is not live acceptance.
 
-**Current candidate:** The saved candidate `a6d8e051` passed [main CI](https://github.com/relativityE/speaksharp/actions/runs/48619607932); that is not a frontend deployment. The closed-tab recovery migration is present, and the separate canary readiness migration `20261209023000` passed its protected [target-specific postflight](https://github.com/relativityE/speaksharp/actions/runs/48549344437). The public frontend serves `12732422`, matching [frontend-only release 48279415337](https://github.com/relativityE/speaksharp/actions/runs/48279415337). These receipts do not prove one-instance enforcement on that build, an unattended canary run, or a matched full release. Latest required J1–J9 acceptance: **0/9; HOLD**.
+**Current candidate:** `cd6bd564` passed [main CI](https://github.com/relativityE/speaksharp/actions/runs/48780674954) ([candidate record](./release-records/cd6bd56418042b18f1a1cf96d78347cdde9d0852-candidate-run48783360407-1.json)). The last verified frontend remains `12732422` ([release receipt](https://github.com/relativityE/speaksharp/actions/runs/48279415337)). The canary-readiness migration has a separate [postflight receipt](https://github.com/relativityE/speaksharp/actions/runs/48549344437). **Live J1–J9 acceptance: 0/9; HOLD.** No live J5.b trace on the candidate.
 
 <!-- CURRENCY-BLOCK
-# 2026-12-10: live frontend identity verified on 12732422 (48279415337). The verified saved CI candidate is a6d8e051; live identity is not acceptance.
+# 2026-12-11: audited source cd6bd564; last verified served frontend remains 12732422. CI is not live acceptance.
 # Fallback enabled in configuration 4 December (v231, same Edge source); automatic fallback not yet proven; no release-bound J1-J9 acceptance. Historical 24/24 credit is unchanged.
-baseline: a6d8e051b95b0fe24bab7a72c1661719a8b81b24
+baseline: cd6bd56418042b18f1a1cf96d78347cdde9d0852
 deployed-release: 12732422e4d66ff0710d29c5e5323a78ae25ccaa
 # verified-on dates the verified served identity, not the current source audit.
 verified-on: 2026-12-10
@@ -51,14 +51,14 @@ lane-moonshine: returned
 
 ## Current release checklist — 2 December 2026
 
-**HOLD for release sign-off. Journey ledger: 24/24 recorded.** That tally tracks
+**HOLD for release sign-off. Historical journey inventory: 24/24 recorded.** That tally tracks
 journey credit, not current-release qualification or permissions to start a pilot
 or charge customers. The dated acceptance map below retains its original inventory
 and initial states; it is not the current execution ledger.
 
 | Area | Expected design | Implementation and observed result | Outstanding evidence |
 |---|---|---|---|
-| Repository `main` (last saved candidate / docs currency baseline) | `a6d8e051b95b0fe24bab7a72c1661719a8b81b24` | [Saved candidate record](./release-records/a6d8e051b95b0fe24bab7a72c1661719a8b81b24-candidate-run48624261514-1.json) verifies candidate CI only. | Not a frontend deployment or journey acceptance. |
+| Repository `main` (audited source, 2026-12-11) | `cd6bd56418042b18f1a1cf96d78347cdde9d0852` | [Saved candidate record](./release-records/cd6bd56418042b18f1a1cf96d78347cdde9d0852-candidate-run48783360407-1.json) verifies candidate CI only. | Not a frontend deployment or journey acceptance. |
 | Audited source (10 December 2026) | `a6d8e051b95b0fe24bab7a72c1661719a8b81b24` | [Exact candidate CI](https://github.com/relativityE/speaksharp/actions/runs/48619607932) passed. | Source evidence only; not a frontend deployment or journey pass. |
 | Production served frontend `__APP_RELEASE__ =` (verified 10 December 2026) | `12732422e4d66ff0710d29c5e5323a78ae25ccaa` | Public readback matches [frontend-only release 48279415337](https://github.com/relativityE/speaksharp/actions/runs/48279415337). | Identity only; no one-instance or J1–J9 acceptance inferred. |
 | Release identity | Bind frontend, Edge, schema and effective settings. | Frontend `12732422`; last verified Edge `d6b4efe812dd83dcef865b91d4d0ba62e3c42a6b` ([47386901157](https://github.com/relativityE/speaksharp/actions/runs/47386901157)). Production postflight verified [#2077](https://github.com/relativityE/speaksharp/actions/runs/47877627625), [#2080](https://github.com/relativityE/speaksharp/actions/runs/47884599963), and [the apply of `20261207140000`](https://github.com/relativityE/speaksharp/actions/runs/47901140554), whose source landed in [#2108](https://github.com/relativityE/speaksharp/pull/2108). [Protected postflight](https://github.com/relativityE/speaksharp/actions/runs/48549344437) confirmed readiness migration `20261209023000` and lists closed-tab version `20261208010000` as applied. The [CI candidate `6fa5ae2f`](./release-records/6fa5ae2f066189b7db91fa387dee2a6b80544524-candidate-run48043990083-1.json) is not a deployment or acceptance receipt. Coaching fallback is configured but has no verified automatic call. | No release-bound J1–J9 acceptance on this pairing. The earlier enforcement-OFF baseline passed J4 only (1/9). J8 passed separately and was not part of that result. The earlier enforcement-ON attempt stopped before J6. No release GO, checkout or paid launch. |
@@ -74,7 +74,7 @@ and initial states; it is not the current execution ledger.
 
 ## Canonical J1–J9 journey ledger — 1 December 2026
 
-**This is the one current journey ledger. 24/24 legs are credited.** The 24 credits are historical journey credit, not 24 clean passes on the current frontend `7f5c307d` and Edge `d6b4efe8` (no release-bound acceptance on the current pairing), and they are not pilot or launch permission. Older tallies (the 14/24 and 15/24 boards, the dated NOT RUN retarget table in the acceptance map below and any per-PR board) are historical starting inventory; they are kept, not rewritten. No leg was rerun to build this ledger.
+**Historical journey ledger: 24/24 legs had evidence recorded. Current live acceptance is 0/9.** The 24 credits are historical journey credit, not 24 clean passes on the current frontend `7f5c307d` and Edge `d6b4efe8` (no release-bound acceptance on the current pairing), and they are not pilot or launch permission. Older tallies (the 14/24 and 15/24 boards, the dated NOT RUN retarget table in the acceptance map below and any per-PR board) are historical starting inventory; they are kept, not rewritten. No leg was rerun to build this ledger.
 
 **Credit classes (24):** 13 hosted passes with a retained receipt (J1.a, J1.c, J4.a, J4.b, J5.a, J5.b, J5.c, J6, J7.b, J7.c, J8.a, J8.b, J8.c); 1 bounded hosted journey credit with a retained receipt (J3.b: raw verdict INCOMPLETE under the diagnostic run scope, 0 FAIL, 0 blocking HOLD); 2 bounded CI disposable-stack passes (J1.d, J1.e); 5 disposable-stack or Stripe test-mode passes (J1.f, J2, J7.d, J9.a, J9.b); 3 owner exceptions (J1.b free-quota, J3.a scoped provider rule, J7.a denial-only).
 
