@@ -36,6 +36,10 @@ const LATER_TAKE_CROSSES_EXPIRY = '20261205030000';
 const LATER_AT_CAP_LEASE = '20261205160000';
 // #2090: complete_session_v2 lets an at-cap row's first completion through only as the take's completed 600 s save; a later, unrelated successor.
 const LATER_AT_CAP_FIRST_COMPLETION = '20261207140000';
+// J5.c: two nullable sessions columns, two take RPCs that end the take through the unchanged complete_session_v2, and two
+// triggers on those columns only; a later, unrelated successor.
+const LATER_CLOSED_TAB_CHECKPOINT = '20261208010000';
+const LATER_CANARY_READINESS_OBSERVER = '20261209023000';
 const UNRELEASED_BEFORE_TARGET = ['20261119120000']; // #1827 repeat tip: merged, not yet in production
 const BOOT = readFileSync('tests/db/trial-read-access-current-chain.integration.test.ts', 'utf8').split('const BOOTSTRAP = `')[1].split('`;')[0];
 const TARGET_FILE = readdirSync(DIR).find(f => f.startsWith(`${TARGET}_`))!;
@@ -125,7 +129,7 @@ describe('#1906 save-journal cleanup: exact bytes in installed order on the prod
   it('applies directly after the last migration production holds, with nothing between and the withheld migrations still absent', () => {
     assert.equal(ledgerBefore.at(-1), LAST_IN_PRODUCTION, 'the predecessor ledger ends where production does');
     const later = readdirSync(DIR).map(f => f.split('_')[0]).filter(v => /^\d{14}$/.test(v) && v > LAST_IN_PRODUCTION);
-    assert.deepEqual(later, [...UNRELEASED_BEFORE_TARGET, TARGET, ...LATER_COACHING_READINESS, LATER_COMPLETION_QUALIFICATION, LATER_REVIEW_EVIDENCE, LATER_CLAUDE_PROVIDER, LATER_TERMINAL_EMAIL, LATER_APP_INSTANCE, LATER_COACHING_FALLBACK, LATER_TAKE_CROSSES_EXPIRY, LATER_AT_CAP_LEASE, LATER_AT_CAP_FIRST_COMPLETION], 'only the reviewed successors may follow the predecessor');
+    assert.deepEqual(later, [...UNRELEASED_BEFORE_TARGET, TARGET, ...LATER_COACHING_READINESS, LATER_COMPLETION_QUALIFICATION, LATER_REVIEW_EVIDENCE, LATER_CLAUDE_PROVIDER, LATER_TERMINAL_EMAIL, LATER_APP_INSTANCE, LATER_COACHING_FALLBACK, LATER_TAKE_CROSSES_EXPIRY, LATER_AT_CAP_LEASE, LATER_AT_CAP_FIRST_COMPLETION, LATER_CLOSED_TAB_CHECKPOINT, LATER_CANARY_READINESS_OBSERVER], 'only the reviewed successors may follow the predecessor');
     assert.ok(!ledgerAfter.includes(LATER_REVIEW_EVIDENCE), 'the later review-evidence migration is not part of this apply');
     assert.ok(!ledgerAfter.includes(LATER_CLAUDE_PROVIDER), 'the later Claude provider migration is not part of this apply');
     assert.ok(!ledgerAfter.includes(LATER_TERMINAL_EMAIL), 'the later closure retention migration is not part of this apply');
@@ -133,6 +137,7 @@ describe('#1906 save-journal cleanup: exact bytes in installed order on the prod
     assert.ok(!ledgerAfter.includes(LATER_TAKE_CROSSES_EXPIRY), 'the later take-crosses-expiry migration is not part of this apply');
     assert.ok(!ledgerAfter.includes(LATER_AT_CAP_LEASE), 'the later at-cap-lease migration is not part of this apply');
     assert.ok(!ledgerAfter.includes(LATER_AT_CAP_FIRST_COMPLETION), 'the later at-cap first-completion migration is not part of this apply');
+    assert.ok(!ledgerAfter.includes(LATER_CLOSED_TAB_CHECKPOINT), 'the later closed-tab checkpoint migration is not part of this apply');
     assert.ok(!ledgerAfter.includes(LATER_APP_INSTANCE), 'the later app-instance migration is not part of this apply');
     assert.ok(LATER_COACHING_READINESS.every((v) => !ledgerAfter.includes(v)), 'the later coaching migration is not part of this apply');
     assert.ok(!ledgerAfter.includes(LATER_COMPLETION_QUALIFICATION), 'the later completion-qualification migration is not part of this apply');

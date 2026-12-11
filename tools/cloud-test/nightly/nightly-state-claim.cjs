@@ -1,0 +1,61 @@
+"use strict";
+const {isAuthorizedManualOccurrence}=require('./manual-occurrence.cjs');
+
+const REPO='relativityE/speaksharp';
+const WORKFLOW='.github/workflows/nightly-node.yml';
+const SHA=/^[a-f0-9]{40}$/;
+const DIGEST=/^[a-f0-9]{64}$/;
+const REF='refs/heads/nightly-regression-state';
+const API=`/repos/${REPO}/git`;
+const refused=reason=>({admitted:false,reason});
+
+/**
+ * A durable once-per-UTC-slot claim on the separately reviewed nightly state ref.
+ * The existing AHT state ref has an incompatible single-ledger tree and must never be written here.
+ * This module cannot create a branch, force a ref, retry a failed write, or choose an authority URL.
+ * Only a dedicated audited parent job may supply api() with contents:write.
+ */
+async function claimHostedNight({ occurrence, servedSha, policyDigest, pinnedRoot, api } = {}) {
+    const slot=occurrence?.slot;
+    const runId=occurrence?.runId;
+    if (occurrence?.repo!==REPO||occurrence?.workflow!==WORKFLOW||(occurrence?.name!=='schedule'&&!isAuthorizedManualOccurrence(occurrence,servedSha))||
+        occurrence?.ref!=='refs/heads/main'||occurrence.refProtected!==true||occurrence.attempt!==1||
+        !/^[1-9]\d{0,15}$/.test(runId??'')||!/^\d{4}-\d{2}-\d{2}T03:00:00Z$/.test(slot??'')||
+        !Number.isFinite(Date.parse(slot))||new Date(slot).toISOString().replace('.000Z','Z')!==slot||
+        ![occurrence.sha,servedSha,pinnedRoot].every(s=>SHA.test(s??''))||!DIGEST.test(policyDigest??'')||typeof api!=='function')
+        return refused('nightly-state-scope-unverified');
+    const file=`occurrence/${slot.slice(0,10)}.json`;
+    try {
+        const before=await api('GET',`${API}/ref/heads/nightly-regression-state`);
+        const old=before?.object?.sha;
+        if (before?.ref!==REF||before.object?.type!=='commit'||!SHA.test(old??'')) return refused('nightly-state-ref-unverified');
+        const cmp=await api('GET',`/repos/${REPO}/compare/${pinnedRoot}...${old}`);
+        if (!['ahead','identical'].includes(cmp?.status)||cmp.behind_by!==0||cmp.base_commit?.sha!==pinnedRoot)
+            return refused('nightly-state-root-mismatch');
+        const parent=await api('GET',`${API}/commits/${old}`);
+        const oldTree=parent?.tree?.sha;
+        if (parent?.sha!==old||!SHA.test(oldTree??'')) return refused('nightly-state-head-mismatch');
+        const listed=await api('GET',`${API}/trees/${oldTree}?recursive=1`);
+        if (listed?.sha!==oldTree||listed.truncated!==false||!Array.isArray(listed.tree))
+            return refused('nightly-state-tree-unverified');
+        if (listed.tree.some(item=>item.path===file)) return refused('nightly-slot-already-claimed');
+        const claim={schema:'speaksharp-nightly-claim/v1',slot,runId,attempt:1,sourceSha:occurrence.sha,servedSha,policyDigest};
+        const tree=await api('POST',`${API}/trees`,{base_tree:oldTree,tree:[
+            {path:file,mode:'100644',type:'blob',content:`${JSON.stringify(claim)}\n`},
+        ]});
+        if (!SHA.test(tree?.sha??'')||tree.sha===oldTree) return refused('nightly-state-new-tree-unverified');
+        const commit=await api('POST',`${API}/commits`,{message:`Reserve nightly occurrence ${slot}`,tree:tree.sha,parents:[old]});
+        if (!SHA.test(commit?.sha??'')||commit.tree?.sha!==tree.sha||
+            !Array.isArray(commit.parents)||commit.parents.length!==1||commit.parents[0]?.sha!==old)
+            return refused('nightly-state-commit-unverified');
+        await api('PATCH',`${API}/refs/heads/nightly-regression-state`,{sha:commit.sha,force:false});
+        const back=await api('GET',`${API}/ref/heads/nightly-regression-state`);
+        if (back?.ref!==REF||back.object?.sha!==commit.sha) return refused('nightly-state-claim-readback-unverified');
+        return {admitted:true,claim:Object.freeze(claim),stateCommit:commit.sha};
+    } catch {
+        // On a lost response or CAS race, never run after an unconfirmed reservation.
+        return refused('nightly-state-claim-not-confirmed');
+    }
+}
+
+module.exports={claimHostedNight};

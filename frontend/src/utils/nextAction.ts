@@ -7,6 +7,7 @@ import {
   validateNextActionSignal,
   NEXT_ACTION_TEMPLATE_VERSION,
 } from '@/contracts/nextActionSignal';
+import { pacePracticeFor } from '@/contracts/pacePractice';
 import { ANALYTICS_THRESHOLDS } from '@/utils/sessionAnalysis';
 import type { FillerCounts } from '@/utils/fillerWordUtils';
 import { APPROVED_FILLER_KEYS, type PersistedFillerCounts } from '@/contracts/fillerCounts';
@@ -53,13 +54,14 @@ export interface FinalMetricsInput {
   clarityScore?: number | null;
 }
 
-// Mirrors liveCoaching.TRUE_FILLER_RATE_PER_MIN — a filler is "overused" at >= 3 per minute. Not invented here.
-const FILLER_RATE_PER_MIN_TARGET = 3;
+// R7 (reviewer MVP review, PO 2026-12-11): the on-device model misses many real "uh"/"um" (0/11 on annotated
+// meeting audio), so a counted filler total is a lower bound ("at least N"), not a measurement to coach on. Fillers
+// never choose the next action until a filler detector qualifies; `countedFillerTotal` stays on the input for that day.
 
 /**
  * Derive the ONE structured next action from a successfully completed session's FINAL metrics. Pure + content-
  * free (numbers only). Single-choice priority: too little reliable speech → establish a baseline; else the
- * single most impactful signal (filler rate → pace → on track). Thresholds reuse the app's existing product
+ * single most impactful signal (measurable pace → on track; fillers never choose it, R7). Thresholds reuse the app's existing product
  * values (ANALYTICS_THRESHOLDS pace band; liveCoaching filler rate) — none are invented here. The result is
  * validated against the strict contract before return, so it always satisfies the DB shape CHECK.
  */
@@ -76,19 +78,12 @@ export function deriveNextActionSignal(m: FinalMetricsInput): NextActionSignal {
     return build({ reasonCode: 'ESTABLISH_BASELINE', actionCode: 'RECORD_BASELINE', metric: 'none', value: 0, comparator: 'no_baseline', templateVersion: tv });
   }
 
-  const totalFillers = Number.isFinite(m.countedFillerTotal) && m.countedFillerTotal > 0 ? m.countedFillerTotal : 0;
-  const minutes = m.durationSeconds > 0 ? m.durationSeconds / 60 : 0;
-  const fillerRate = minutes > 0 ? totalFillers / minutes : 0;
-  if (fillerRate >= FILLER_RATE_PER_MIN_TARGET) {
-    return build({ reasonCode: 'HIGH_FILLER_RATE', actionCode: 'REDUCE_FILLERS', metric: 'filler_rate', value: Math.round(fillerRate * 100) / 100, comparator: 'above_target', templateVersion: tv });
-  }
-
-  const wpm = typeof m.wpm === 'number' && Number.isFinite(m.wpm) ? m.wpm : null;
-  if (wpm !== null && wpm > ANALYTICS_THRESHOLDS.TARGET_WPM_MAX) {
-    return build({ reasonCode: 'PACE_TOO_FAST', actionCode: 'SLOW_DOWN', metric: 'wpm', value: Math.round(wpm), comparator: 'above_target', templateVersion: tv });
-  }
-  if (wpm !== null && wpm > 0 && wpm < ANALYTICS_THRESHOLDS.TARGET_WPM_MIN) {
-    return build({ reasonCode: 'PACE_TOO_SLOW', actionCode: 'SPEED_UP', metric: 'wpm', value: Math.round(wpm), comparator: 'below_target', templateVersion: tv });
+  const pace = pacePracticeFor(m.wpm);
+  if (pace && typeof m.wpm === 'number') {
+    return build({
+      reasonCode: pace.reasonCode, actionCode: pace.actionCode, metric: 'wpm', value: Math.round(m.wpm),
+      comparator: pace.comparator, templateVersion: tv,
+    });
   }
 
   // Everything within target → maintain what worked.

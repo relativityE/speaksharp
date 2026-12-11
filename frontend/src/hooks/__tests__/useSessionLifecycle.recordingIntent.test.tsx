@@ -138,6 +138,7 @@ vi.mock('@/services/SpeechRuntimeController', () => ({
 }));
 
 import { speechRuntimeController } from '@/services/SpeechRuntimeController';
+import { __resetAccessRefusalForTests, noteAccessRefused } from '@/services/accessRefusal';
 
 // Global mock for useUsageLimit
 const baseUsageLimit: UsageLimitCheck = {
@@ -465,6 +466,37 @@ describe('#1259 F01 — every intent reaches analytics through the real hook', (
         await act(async () => { await result.current.handleStartStop(); });
 
         expect(intents().map((i) => i.intent_outcome)).toEqual(['blocked_usage_limit']);
+    });
+
+    it('J1.e/J9: a server refusal this page blocks Start while the cached answer still says allowed, before the controller', async () => {
+        // The cache still reads the pre-lapse "allowed"; the refusal recorded by the controller decides first.
+        vi.mocked(useUsageLimit).mockReturnValue({
+            ...mockUsageLimitQuery,
+            data: { ...baseUsageLimit, can_start: true },
+        } as never);
+        __resetAccessRefusalForTests();
+        noteAccessRefused('test-user', 'trial_expired');
+        try {
+            const { result } = mountWith({ runtimeState: 'READY' });
+            await act(async () => { await result.current.handleStartStop(); });
+
+            expect(speechRuntimeController.startRecording, 'the engine is never asked to start').not.toHaveBeenCalled();
+            expect(intents().map((i) => i.intent_outcome)).toEqual(['blocked_usage_limit']);
+        } finally {
+            __resetAccessRefusalForTests();
+        }
+    });
+
+    it('J1.e/J9 control: a refusal for another account does not block this one', async () => {
+        __resetAccessRefusalForTests();
+        noteAccessRefused('someone-else', 'trial_expired');
+        try {
+            const { result } = mountWith({ runtimeState: 'READY' });
+            await act(async () => { await result.current.handleStartStop(); });
+            expect(speechRuntimeController.startRecording).toHaveBeenCalled();
+        } finally {
+            __resetAccessRefusalForTests();
+        }
     });
 
     it('a start that THROWS reports a failed intent as well as recording_start_failed', async () => {

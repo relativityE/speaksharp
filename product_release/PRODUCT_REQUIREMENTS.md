@@ -51,6 +51,21 @@ These terms are deliberately separate; shipping a feature does not prove the nex
 
 Filler counts, pace, clarity metrics, generic AI advice, reports and real-time feedback are competitive-parity capabilities. They support the Practice Loop but do not carry the strategy alone. Personal Progress being implemented is also not proof of switching costs: users must return, accept actions and value the accumulated history before that claim is earned.
 
+### Free-pilot success metrics (proposed targets)
+
+The free pilot exists to answer three questions: does the loop get repeated, which next actions get followed, and would users pay $10/month. These metrics define success for that pilot. The targets are **proposals for the Product Owner to confirm**; none has been measured. Real pilot users are post-MVP, so this section defines what the pilot must measure. It does not claim the measurement is instrumented or live.
+
+| Metric | Definition | Proposed target |
+|---|---|---|
+| Activation | A new user completes and saves a first take within 15 minutes of signing up | 60% of new users |
+| Loop completion | After a take, the user records a second take in the same visit | 40% of first-take visits |
+| Action follow-through | The second take moves the metric the next action named, in the suggested direction | 50% of completed loops |
+| Return before the moment | The user practises on two or more separate days | 30% of activated users |
+| Perceived readiness | One question after the real speaking moment: "Did SpeakSharp help you prepare?" (1–5) | Median 4 |
+| Trust | Users who decline transcript saving still complete the loop | No lower than users who opt in |
+
+Action follow-through counts only next actions the product may name (§5): a filler count is never a next-action target, so it never enters this metric. Any willingness-to-pay finding is a pilot learning goal, not a metric with a target.
+
 ---
 
 ## 2. Private Practice Loop
@@ -113,12 +128,13 @@ The implementation and attribution contracts belong to `STT.md`.
 - During a session, the interface may show the transcript and delivery evidence supported by Private STT.
 - After save, the interface shows one authoritative completion/status surface with review and next actions.
 - A recording is evaluated only after the mode-specific save requirements are satisfied. Focus Points evaluation additionally requires confirmed objective registration.
+- **Filler counts are a lower bound.** The on-device model misses or mislabels many short fillers in real speech (see Known limits, §8.1), so a filler count means "at least N". The interface labels it that way and discloses the limit in one line. A filler count is never the next action, a Progress target, or praise ("very few fillers"). A missing or unverified count is shown as unavailable, never as zero. *This is a requirement, not a deployed-state claim: the "at least" label and the removal of filler next actions are not yet deployed, and live state belongs in `RELEASE_STATUS.md`.*
 
 ### C10 — Honest Start and repeat-take readiness
 
 > **Standalone.** Everything needed to build C10 is in this section. It's scoped to the gaps found in the App Dev gap check (mock browser, engine setup delayed 6 s, 15 Oct 2026). Behaviour that already works is listed under **Keep** so it isn't rebuilt.
 
-**Problem.** Starting a repeat take waits about 6 s: the diagnostic measured about 5.8 s in repeat-start preparation and about 0.5 s in the engine and mic start that follows. How much of the 5.8 s is releasing the previous engine versus preparing the new one isn't separately measured yet. Speech during that time isn't recorded. Today the screen doesn't say so. After `Practice again?`, the button only dims and the review stays unchanged. On a first take, the card keeps saying `Mic ready on this device`. When recording begins, the status bar still shows the previous take's `Finalizing your transcript…`.
+**Historical diagnostic (15 October 2026).** In that mock-browser setup, repeat Start took about 5.8 s in preparation and about 0.5 s in engine and microphone start. The waiting and stale-status observations motivated C10; they are not current deployed timings. Current source gives a distinct waiting status and uses the real-frame boundary for `Speak now` (`SessionPage.tsx`).
 
 **Keep (already correct, don't change):**
 - One start at a time: the pressed button is disabled within 0.3 s, and repeat presses do nothing.
@@ -311,8 +327,22 @@ consent controls, settings, revocation, deletion, or audio-locality proof have s
 | Private runtime unsupported or slow | Use the approved Private fallback within the on-device implementation; do not expose another customer engine. |
 | Billing confirmation delayed or uncertain | Do not grant paid access until authoritative confirmation succeeds. |
 | Save delayed | Show a saving state until persistence is confirmed; do not claim completion early. |
+| Tab closes during a recording | If transcript saving is enabled and an eligible checkpoint exists, recover only the measured portion as **Interrupted** in History after the server settles its recording ownership. No transcript, coaching, completed Progress credit, or additional billing. Without an eligible checkpoint, report the take as unsaved. |
 | Objective registration fails or throws ambiguously | Do not create a Focus Points evaluation. |
 | Trial expires during a journey | Enforce the server-authoritative access boundary: the payment wall replaces product and saved-work routes; one take begun before expiry may finish and save (#1900), after which the wall shows; account, billing, payment and deletion stay reachable. |
+
+### 8.1 Known limits
+
+These limits are verified product truths for the free pilot. User-facing copy must not contradict them. Each is a limit to disclose or design around, not a failure that this document excuses.
+
+| Limit | What is true | Required handling |
+|---|---|---|
+| Fillers are undercounted in real speech | In the cases tested, the shipped on-device model missed or mislabelled "uh": it was dropped in annotated meeting speech and written as "ah" in the scripted test audio (#1940). Counts for real speakers are therefore a lower bound, and filler checks on scripted audio do not establish accuracy for real voices. | Show filler counts as "at least N" and never as a next action (§5). Filler accuracy for real speakers is a post-MVP model-evaluation item, not a pilot gate. |
+| First use needs a model download | Private transcription downloads its model before the first take. The observed median transfer was about 47 MB; actual bytes vary (the seven files the current model loads total about 79 MB before browser and network effects). Later takes can reuse what the browser has cached. The setup telemetry's full-hit label comes from a legacy probe of all 12 shipped files, so its absence is not evidence against cache reuse. | Show visible setup progress, an honest failure and a "Try again" action. Never switch to another transcription provider (§4). |
+| Some browsers cannot run Private transcription | Private transcription requires on-device capabilities that some browsers and devices lack. | Say the browser is unsupported. Do not offer a server transcription fallback. |
+| Not qualified on real devices or human testers for the pilot | Under the free-pilot scope (§11), device and human testing are post-MVP. Automated journeys use scripted audio. | Do not claim device coverage or real-speaker accuracy in pilot messaging. |
+| Progress needs comparable evidence | Takes under 30 seconds, or without the required clear-delivery evidence, are not compared (§13.2). | Show that there is not yet enough evidence; never invent a trend. |
+| One app instance per account | A second tab is refused (§10). | Explain and ask the user to close the other tab. |
 
 ---
 
@@ -353,11 +383,13 @@ Future enterprise capabilities, scenario products, or alternative transcription 
 The product contract is not launch evidence by itself. Launch requires:
 
 - integrated exact-head CI, security, database, and documentation checks;
-- a deployed merge-SHA canary with the active-trial Private journey primary and paid-continuation Private journey secondary;
-- real-device Practice Loop qualification;
+- a deployed merge-SHA canary with the active-trial Private journey primary;
+- paid-continuation and real-device Practice Loop qualification for general release, subject to the free-pilot exception below;
 - sanitized telemetry, SLO, canary, and rollback verification;
 - zero unresolved critical residue; and
 - an explicit GO decision and separately authorized release tag.
+
+**Filler checks in release gates.** Automated filler checks on scripted synthetic audio are regression checks: they catch a change that breaks counting. They are not evidence of accuracy for real speakers, which §8.1 records as a known limit. Requirement and gate therefore agree: the product shows a lower bound, and the gate protects that lower bound from regressing.
 
 **Free-pilot scope (Product Owner, 30 November 2026):** Offer Open Mic and Focus Points, one mode per take. Human/device testing and paid qualification are post-MVP for this pilot; the on-device product requirement remains. Require the approved active-trial-only canary on the exact selected setup and an explicit owner GO. No real-user charging or Claude spend is authorized.
 
@@ -399,24 +431,25 @@ comparison, no CAC measurement, no cohort analysis. Actual revenue is zero and b
 of these could have been measured. Every economic advantage above is a **hypothesis**, and must be labelled as
 one wherever it is repeated.
 
-Serving cost is **lower, not zero**: transcription is on-device, but AI coaching calls a paid third-party model
-per request (§7.1).
+On-device transcription avoids per-minute transcription-provider charges. Opted-in AI coaching can call a third-party
+provider (§7.1); its configured tier and actual cost are separate facts, and cost per customer is unproven.
 
 ### 13.2 What is built, and what that does not prove
 
-- **Personal Progress ships** and is reachable by any authenticated user on the Progress page (`/progress`, and
-  `/progress/:sessionId` for one saved take; `AnalyticsDashboard.tsx`). Its baseline excludes sessions under 30 seconds and sessions without a composite quality value, so a new
-  user sees an insufficient-evidence state rather than an invented trend. **That it exists does not make it a
-  moat** — switching costs and retention effects are unproven.
+- **Personal Progress ships** for authenticated users with active access (`/progress` and `/progress/:sessionId`
+  for one saved take). Closed access retains saved work but does not open Progress. Comparisons exclude takes
+  under 30 seconds or without the required clear-delivery evidence, so a new user sees insufficient evidence
+  rather than an invented trend. **That it exists does not make it a moat** — switching costs and retention
+  effects are unproven.
 - **Focus Points coverage ships.** The broader executive-rehearsal use case — the assembled end-to-end
   experience — does **not**. "Executive Rehearsal" names a canonical USE CASE of Focus Points, not a
   separate product. These are two
   statuses, not one.
 - **Pro-interest capture does not ship.** No reachable frontend action and no complete submission journey exist.
-- **The advice → attempt → outcome loop is an instrumentation and attribution gap, not a database join.** The
-  prior recommendation is persisted (`next_action_signal`), but attempt evidence, comparable-session eligibility,
-  target-specific outcomes and stated attribution limits are all absent. Existing advice plus later improvement
-  shows **association only** — never that the user attempted the advice, and never causation.
+- **The advice → attempt → outcome loop has bounded evidence, not causation.** An explicit Practice this next
+  action records an attempt; an eligible linked repeat can show before/after values and the recorded movement
+  on its target. That shows the action was accepted and the observed delivery changed or did not change. It
+  does not prove the person followed a coaching tip or that the tip caused a change. See `PROGRESS_AND_NEXT_ACTION.md`.
 - **Filler counting is competitive parity and product quality**, currently **unqualified on annotated disfluent
   human speech**. It is not part of any moat claim.
 - **The evidence and compliance discipline is genuine trust and sales collateral** and demonstrates execution

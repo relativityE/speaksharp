@@ -12,7 +12,7 @@ generated phrase, provider error body, or credential in telemetry.
    UUID. It never falls back to the active/current session for a different selection.
 3. Share Feedback stores the opaque request UUID in the existing JSON metadata field
    `coaching_diagnostic_ref` only when the selected session has that exact mapping. “No session” and
-   an older session without a mapping omit it. This is metadata-only; no schema migration is needed.
+   an older session without a mapping store it as JSON null. This is metadata-only; no schema migration is needed.
 4. `feedback_submit` carries the same UUID on attempted, storage-success, and storage-failure events.
    The UUID is a governed UUID field; report prose and session identifiers are rejected by the event
    allowlist.

@@ -145,7 +145,7 @@ function installedFixture() {
   const write=(file,bytes)=>{fs.mkdirSync(path.dirname(path.join(directory,file)),{recursive:true});fs.writeFileSync(path.join(directory,file),bytes);};
   for(const file of ['scripts/efficacy-playwright-reporter.mjs','scripts/efficacy-reporter.mjs',
     'scripts/lib/playwrightExecutionEvidence.mjs','scripts/lib/testExecutionEvidence.mjs','scripts/j1d-smoke/ciEvidence.mjs','scripts/j1d-smoke/smokeEvidence.mjs','scripts/lib/nativeTestExecutionEvidence.mjs','scripts/lib/pythonTestExecutionEvidence.mjs','scripts/lib/python-unittest-reporter.py',
-    'scripts/lib/helperExecutionEvidence.mjs','scripts/lib/sourceContractEvidence.mjs',
+    'scripts/lib/helperExecutionEvidence.mjs','scripts/lib/sourceContractEvidence.mjs','scripts/lib/workflowConsolidationSourceEvidence.mjs',
     'scripts/lib/softwareQualityEvidenceQualification.mjs','scripts/coverage-thresholds.mjs']) {
     write(file,fs.readFileSync(path.join(root,file)));
   }

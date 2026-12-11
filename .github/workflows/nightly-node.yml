@@ -1,0 +1,539 @@
+name: Nightly J1-J9 Node parent
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Read-only preflight, or one protected full run
+        type: choice
+        options: [preflight, full-once]
+        default: preflight
+      approval_nonce:
+        description: Match the approved one-run nonce; not a credential
+        required: false
+        type: string
+      expected_release_sha:
+        description: Optional exact-release check; omit to discover the currently deployed build
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  preflight:
+    if: ${{ inputs.mode == 'preflight' && github.repository == 'relativityE/speaksharp' && github.ref == 'refs/heads/main' && github.ref_protected && github.run_attempt == '1' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22.23.4'
+      - name: Verify and list blocked runtime ports (no tests or deploys)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NIGHTLY_EXPECTED_RELEASE_SHA: ${{ inputs.expected_release_sha }}
+          NIGHTLY_CHECKOUT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$NIGHTLY_CHECKOUT_SHA"
+          node tools/cloud-test/nightly/scheduled-node-parent.cjs preflight > nightly-node-preflight.json
+          node -e 'const r=require("./nightly-node-preflight.json"); console.log(`Preflight only: deployment binding ${r.binding.state}, ${r.executed}/${r.required} legs executed. ${r.reason}`)' >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: nightly-node-preflight-${{ github.run_id }}-attempt-${{ github.run_attempt }}
+          path: nightly-node-preflight.json
+          if-no-files-found: error
+          retention-days: 14
+
+
+  weekly-billing-single-account:
+    # Until scheduled scope is reviewed and installed, even a manual preflight cannot call the child.
+    if: ${{ false }}
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/nightly-stripe-test-qualification.yml
+    with:
+      orchestration_sha: ${{ github.sha }}
+      expected_release_sha: ${{ github.sha }}
+      reviewed_occurrence_sha256: 'unconfigured'
+    secrets:
+      STRIPE_TEST_SECRET_KEY: ${{ secrets.STRIPE_TEST_SECRET_KEY }}
+      STRIPE_TEST_WEBHOOK_SECRET: ${{ secrets.STRIPE_TEST_WEBHOOK_SECRET }}
+      STRIPE_TEST_PRO_PRICE_ID: ${{ secrets.STRIPE_TEST_PRO_PRICE_ID }}
+
+
+  reviewed-browser-issuer:
+    # Deliberate one-run dispatch; the protected issuer still requires independent pins.
+    if: ${{ inputs.mode == 'full-once' && github.repository == 'relativityE/speaksharp' && github.ref == 'refs/heads/main' && github.ref_protected && github.run_attempt == '1' }}
+    runs-on: ubuntu-24.04
+    environment: nightly-parent-admission
+    permissions:
+      contents: write
+      actions: read
+    timeout-minutes: 5
+    outputs:
+      admitted: ${{ steps.issue.outputs.admitted }}
+      state_commit: ${{ steps.issue.outputs.state_commit }}
+      served_sha: ${{ steps.issue.outputs.served_sha }}
+      pair_digests: ${{ steps.issue.outputs.pair_digests }}
+      additional_scope_sha256: ${{ steps.issue.outputs.additional_scope_sha256 }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22.23.4'
+      - name: Bind reviewed test pairs and reserve this nightly occurrence
+        id: issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NIGHTLY_KICKOFF_MODE: ${{ inputs.mode }}
+          NIGHTLY_APPROVAL_NONCE: ${{ inputs.approval_nonce }}
+          NIGHTLY_EXPECTED_RELEASE_SHA: ${{ inputs.expected_release_sha }}
+          NIGHTLY_MANUAL_APPROVAL_SHA256: ${{ vars.NIGHTLY_MANUAL_APPROVAL_SHA256 }}
+          NIGHTLY_PARENT_ADMISSION: ${{ vars.NIGHTLY_PARENT_ADMISSION }}
+          NIGHTLY_AUTHORITY_COMMIT: ${{ vars.NIGHTLY_AUTHORITY_COMMIT }}
+          NIGHTLY_REVIEWED_POLICY_SHA256: ${{ vars.NIGHTLY_REVIEWED_POLICY_SHA256 }}
+          NIGHTLY_REVIEWED_TEST_PAIRS_SHA256: ${{ vars.NIGHTLY_REVIEWED_TEST_PAIRS_SHA256 }}
+          NIGHTLY_ADDITIONAL_SCOPE_SHA256: ${{ vars.NIGHTLY_ADDITIONAL_SCOPE_SHA256 }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/nightly-parent-disposition.json"
+          node tools/cloud-test/nightly/prepare-hosted-browser-admission.cjs > "$out"
+          jq -e '.admitted == true and (.dispositions | length == 9) and (.additionalDigest | test("^[a-f0-9]{64}$"))' "$out" >/dev/null
+          echo "state_commit=$(jq -er ' .stateCommit | select(test("^[a-f0-9]{40}$"))' "$out")" >> "$GITHUB_OUTPUT"
+          echo "admitted=true" >> "$GITHUB_OUTPUT"
+          echo "additional_scope_sha256=$(jq -r '.additionalDigest // ""' "$out")" >> "$GITHUB_OUTPUT"
+          echo "served_sha=$(jq -r '.servedSha' "$out")" >> "$GITHUB_OUTPUT"
+          echo "pair_digests=$(jq -c '[.dispositions[] | {key: .id, value: {claim: .occurrenceDigest, pair: .pairDigest}}] | from_entries' "$out")" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: nightly-authorized-browser-${{ github.run_id }}-1
+          path: ${{ runner.temp }}/nightly-authorized-browser-legs/
+          if-no-files-found: error
+          retention-days: 1
+
+  coaching-j1:
+    if: ${{ inputs.mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' }}
+    needs: [reviewed-browser-issuer]
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/nightly-ordinary-journey.yml
+    with:
+      manual_state_commit: ${{ needs.reviewed-browser-issuer.outputs.state_commit }}
+      kickoff_mode: ${{ inputs.mode }}
+      orchestration_sha: ${{ github.sha }}
+      served_sha: ${{ needs.reviewed-browser-issuer.outputs.served_sha }}
+      additional_scope_sha256: ${{ needs.reviewed-browser-issuer.outputs.additional_scope_sha256 }}
+      coaching_dispatch: J1
+
+  trial-j1-e:
+    # Kept off until the full expiry proof, including server refusals, is ready for hosted review.
+    if: ${{ inputs.mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' }}
+    needs: [reviewed-browser-issuer, coaching-j1]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    environment: trusted-main-credentials
+    permissions:
+      contents: read
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      NIGHTLY_ORCHESTRATION_SHA: ${{ github.sha }}
+      NIGHTLY_KICKOFF_MODE: ${{ inputs.mode }}
+      NIGHTLY_MANUAL_STATE_COMMIT: ${{ needs.reviewed-browser-issuer.outputs.state_commit }}
+      NIGHTLY_SERVED_SHA: ${{ needs.reviewed-browser-issuer.outputs.served_sha }}
+      NIGHTLY_ADDITIONAL_SCOPE_SHA256: ${{ needs.reviewed-browser-issuer.outputs.additional_scope_sha256 }}
+      NIGHTLY_INTERRUPTED_RECOVERY_VERIFIED: ${{ vars.NIGHTLY_INTERRUPTED_RECOVERY_VERIFIED }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: nightly-authorized-browser-${{ github.run_id }}-1
+          path: ${{ runner.temp }}/nightly-additional-admission
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22.23.4'
+      - name: Prove exact trial-browser scope before passing test credentials
+        run: node tools/cloud-test/nightly/hosted-trial-browser-cli.cjs --preflight
+      - uses: ./.github/actions/setup-environment
+        with:
+          install-playwright: 'true'
+      - name: Exercise trial expiry and clean up one owned account
+        env:
+          SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+          LIVE_TEST_EMAIL_DOMAIN: ${{ vars.LIVE_TEST_EMAIL_DOMAIN }}
+        run: node tools/cloud-test/nightly/hosted-trial-browser-cli.cjs > "$RUNNER_TEMP/nightly-trial-browser-disposition.json"
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: nightly-trial-J1e-${{ github.run_id }}-1
+          path: ${{ runner.temp }}/nightly-trial-browser-disposition.json
+          if-no-files-found: warn
+          retention-days: 14
+
+  sandbox-deletion:
+    if: ${{ inputs.mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' }}
+    needs: [reviewed-browser-issuer, trial-j1-e]
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/billing-local-stack-journey.yml
+    with:
+      nightly_manual_state_commit: ${{ needs.reviewed-browser-issuer.outputs.state_commit }}
+      nightly_kickoff_mode: ${{ inputs.mode }}
+      lane: account_deletion
+      journey: conversion
+      acknowledge_test_mode: 'ISOLATED-TEST-MODE-ONLY'
+      commit_sha: ${{ github.sha }}
+      nightly_sandbox_scope: account_deletion
+      nightly_served_sha: ${{ needs.reviewed-browser-issuer.outputs.served_sha }}
+      nightly_scope_digest: ${{ needs.reviewed-browser-issuer.outputs.additional_scope_sha256 }}
+
+  sandbox-j2:
+    if: ${{ inputs.mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' }}
+    needs: [reviewed-browser-issuer, sandbox-deletion]
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/billing-local-stack-journey.yml
+    with:
+      nightly_manual_state_commit: ${{ needs.reviewed-browser-issuer.outputs.state_commit }}
+      nightly_kickoff_mode: ${{ inputs.mode }}
+      lane: billing
+      journey: conversion
+      acknowledge_test_mode: 'ISOLATED-TEST-MODE-ONLY'
+      commit_sha: ${{ github.sha }}
+      nightly_sandbox_scope: conversion
+      nightly_served_sha: ${{ needs.reviewed-browser-issuer.outputs.served_sha }}
+      nightly_scope_digest: ${{ needs.reviewed-browser-issuer.outputs.additional_scope_sha256 }}
+
+  coaching-j3-a:
+    if: ${{ inputs.mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' }}
+    needs: [reviewed-browser-issuer, sandbox-j2]
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/nightly-ordinary-journey.yml
+    with:
+      manual_state_commit: ${{ needs.reviewed-browser-issuer.outputs.state_commit }}
+      kickoff_mode: ${{ inputs.mode }}
+      orchestration_sha: ${{ github.sha }}
+      served_sha: ${{ needs.reviewed-browser-issuer.outputs.served_sha }}
+      additional_scope_sha256: ${{ needs.reviewed-browser-issuer.outputs.additional_scope_sha256 }}
+      coaching_dispatch: J3.a
+
+  coaching-j3-b:
+    if: ${{ inputs.mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' }}
+    needs: [reviewed-browser-issuer, coaching-j3-a]
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/nightly-ordinary-journey.yml
+    with:
+      manual_state_commit: ${{ needs.reviewed-browser-issuer.outputs.state_commit }}
+      kickoff_mode: ${{ inputs.mode }}
+      orchestration_sha: ${{ github.sha }}
+      served_sha: ${{ needs.reviewed-browser-issuer.outputs.served_sha }}
+      additional_scope_sha256: ${{ needs.reviewed-browser-issuer.outputs.additional_scope_sha256 }}
+      coaching_dispatch: J3.b
+
+  ordinary-j4-a:
+    needs: [reviewed-browser-issuer, coaching-j3-b]
+    if: ${{ inputs.mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' }}
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/nightly-ordinary-journey.yml
+    with:
+      manual_state_commit: ${{ needs.reviewed-browser-issuer.outputs.state_commit }}
+      kickoff_mode: ${{ inputs.mode }}
+      orchestration_sha: ${{ github.sha }}
+      served_sha: ${{ needs.reviewed-browser-issuer.outputs.served_sha }}
+      reviewed_occurrence_sha256: ${{ fromJSON(needs.reviewed-browser-issuer.outputs.pair_digests)['J4.a'].claim }}
+      reviewed_test_compatibility_sha256: ${{ fromJSON(needs.reviewed-browser-issuer.outputs.pair_digests)['J4.a'].pair }}
+      journey_dispatch: J4.a
+
+  ordinary-j4-b:
+    needs: [reviewed-browser-issuer, ordinary-j4-a]
+    if: ${{ inputs.mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' }}
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/nightly-ordinary-journey.yml
+    with:
+      manual_state_commit: ${{ needs.reviewed-browser-issuer.outputs.state_commit }}
+      kickoff_mode: ${{ inputs.mode }}
+      orchestration_sha: ${{ github.sha }}
+      served_sha: ${{ needs.reviewed-browser-issuer.outputs.served_sha }}
+      reviewed_occurrence_sha256: ${{ fromJSON(needs.reviewed-browser-issuer.outputs.pair_digests)['J4.b'].claim }}
+      reviewed_test_compatibility_sha256: ${{ fromJSON(needs.reviewed-browser-issuer.outputs.pair_digests)['J4.b'].pair }}
+      journey_dispatch: J4.b
+
+  ordinary-j5-a:
+    needs: [reviewed-browser-issuer, ordinary-j4-b]
+    if: ${{ inputs.mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' }}
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/nightly-ordinary-journey.yml
+    with:
+      manual_state_commit: ${{ needs.reviewed-browser-issuer.outputs.state_commit }}
+      kickoff_mode: ${{ inputs.mode }}
+      orchestration_sha: ${{ github.sha }}
+      served_sha: ${{ needs.reviewed-browser-issuer.outputs.served_sha }}
+      reviewed_occurrence_sha256: ${{ fromJSON(needs.reviewed-browser-issuer.outputs.pair_digests)['J5.a'].claim }}
+      reviewed_test_compatibility_sha256: ${{ fromJSON(needs.reviewed-browser-issuer.outputs.pair_digests)['J5.a'].pair }}
+      journey_dispatch: J5.a
+
+  ordinary-j5-b:
+    needs: [reviewed-browser-issuer, ordinary-j5-a]
+    if: ${{ inputs.mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' }}
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/nightly-ordinary-journey.yml
+    with:
+      manual_state_commit: ${{ needs.reviewed-browser-issuer.outputs.state_commit }}
+      kickoff_mode: ${{ inputs.mode }}
+      orchestration_sha: ${{ github.sha }}
+      served_sha: ${{ needs.reviewed-browser-issuer.outputs.served_sha }}
+      reviewed_occurrence_sha256: ${{ fromJSON(needs.reviewed-browser-issuer.outputs.pair_digests)['J5.b'].claim }}
+      reviewed_test_compatibility_sha256: ${{ fromJSON(needs.reviewed-browser-issuer.outputs.pair_digests)['J5.b'].pair }}
+      journey_dispatch: J5.b
+
+  ordinary-j5-c:
+    needs: [reviewed-browser-issuer, ordinary-j5-b]
+    if: ${{ inputs.mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' }}
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/nightly-ordinary-journey.yml
+    with:
+      manual_state_commit: ${{ needs.reviewed-browser-issuer.outputs.state_commit }}
+      kickoff_mode: ${{ inputs.mode }}
+      orchestration_sha: ${{ github.sha }}
+      served_sha: ${{ needs.reviewed-browser-issuer.outputs.served_sha }}
+      reviewed_occurrence_sha256: ${{ fromJSON(needs.reviewed-browser-issuer.outputs.pair_digests)['J5.c'].claim }}
+      reviewed_test_compatibility_sha256: ${{ fromJSON(needs.reviewed-browser-issuer.outputs.pair_digests)['J5.c'].pair }}
+      journey_dispatch: J5.c
+
+  ordinary-j6:
+    needs: [reviewed-browser-issuer, ordinary-j5-c]
+    if: ${{ inputs.mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' }}
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/nightly-ordinary-journey.yml
+    with:
+      manual_state_commit: ${{ needs.reviewed-browser-issuer.outputs.state_commit }}
+      kickoff_mode: ${{ inputs.mode }}
+      orchestration_sha: ${{ github.sha }}
+      served_sha: ${{ needs.reviewed-browser-issuer.outputs.served_sha }}
+      reviewed_occurrence_sha256: ${{ fromJSON(needs.reviewed-browser-issuer.outputs.pair_digests)['J6'].claim }}
+      reviewed_test_compatibility_sha256: ${{ fromJSON(needs.reviewed-browser-issuer.outputs.pair_digests)['J6'].pair }}
+      journey_dispatch: J6
+
+  ordinary-j7-a:
+    needs: [reviewed-browser-issuer, ordinary-j6]
+    if: ${{ inputs.mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' }}
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/nightly-ordinary-journey.yml
+    with:
+      manual_state_commit: ${{ needs.reviewed-browser-issuer.outputs.state_commit }}
+      kickoff_mode: ${{ inputs.mode }}
+      orchestration_sha: ${{ github.sha }}
+      served_sha: ${{ needs.reviewed-browser-issuer.outputs.served_sha }}
+      reviewed_occurrence_sha256: ${{ fromJSON(needs.reviewed-browser-issuer.outputs.pair_digests)['J7.a'].claim }}
+      reviewed_test_compatibility_sha256: ${{ fromJSON(needs.reviewed-browser-issuer.outputs.pair_digests)['J7.a'].pair }}
+      journey_dispatch: J7.a
+
+  ordinary-j7-b:
+    needs: [reviewed-browser-issuer, ordinary-j7-a]
+    if: ${{ inputs.mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' }}
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/nightly-ordinary-journey.yml
+    with:
+      manual_state_commit: ${{ needs.reviewed-browser-issuer.outputs.state_commit }}
+      kickoff_mode: ${{ inputs.mode }}
+      orchestration_sha: ${{ github.sha }}
+      served_sha: ${{ needs.reviewed-browser-issuer.outputs.served_sha }}
+      reviewed_occurrence_sha256: ${{ fromJSON(needs.reviewed-browser-issuer.outputs.pair_digests)['J7.b'].claim }}
+      reviewed_test_compatibility_sha256: ${{ fromJSON(needs.reviewed-browser-issuer.outputs.pair_digests)['J7.b'].pair }}
+      journey_dispatch: J7.b
+
+  ordinary-j7-c:
+    needs: [reviewed-browser-issuer, ordinary-j7-b]
+    if: ${{ inputs.mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' }}
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/nightly-ordinary-journey.yml
+    with:
+      manual_state_commit: ${{ needs.reviewed-browser-issuer.outputs.state_commit }}
+      kickoff_mode: ${{ inputs.mode }}
+      orchestration_sha: ${{ github.sha }}
+      served_sha: ${{ needs.reviewed-browser-issuer.outputs.served_sha }}
+      reviewed_occurrence_sha256: ${{ fromJSON(needs.reviewed-browser-issuer.outputs.pair_digests)['J7.c'].claim }}
+      reviewed_test_compatibility_sha256: ${{ fromJSON(needs.reviewed-browser-issuer.outputs.pair_digests)['J7.c'].pair }}
+      journey_dispatch: J7.c
+
+
+  coaching-j8:
+    # This job is wired but cannot run before the approved schedule, recovery scope, and credentials are installed.
+    if: ${{ inputs.mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' }}
+    needs: [reviewed-browser-issuer, ordinary-j7-c]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 105
+    environment: trusted-main-credentials
+    permissions:
+      contents: read
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      NIGHTLY_ORCHESTRATION_SHA: ${{ github.sha }}
+      NIGHTLY_KICKOFF_MODE: ${{ inputs.mode }}
+      NIGHTLY_MANUAL_STATE_COMMIT: ${{ needs.reviewed-browser-issuer.outputs.state_commit }}
+      NIGHTLY_SERVED_SHA: ${{ needs.reviewed-browser-issuer.outputs.served_sha }}
+      NIGHTLY_ADDITIONAL_SCOPE_SHA256: ${{ needs.reviewed-browser-issuer.outputs.additional_scope_sha256 }}
+      NIGHTLY_INTERRUPTED_RECOVERY_VERIFIED: ${{ vars.NIGHTLY_INTERRUPTED_RECOVERY_VERIFIED }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: nightly-authorized-browser-${{ github.run_id }}-1
+          path: ${{ runner.temp }}/nightly-additional-admission
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22.23.4'
+      - name: Prove J8 is bound to the reviewed first attempt and serving build
+        run: node tools/cloud-test/nightly/hosted-j8-cli.cjs --preflight
+      - uses: ./.github/actions/setup-environment
+        with:
+          install-playwright: 'true'
+      - name: Run J8 on one owned account using its existing parent and cleanup
+        timeout-minutes: 90
+        env:
+          SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          LIVE_TEST_EMAIL_DOMAIN: ${{ vars.LIVE_TEST_EMAIL_DOMAIN }}
+          POSTHOG_API_HOST: ${{ vars.POSTHOG_API_HOST }}
+          POSTHOG_PERSONAL_API_KEY: ${{ secrets.POSTHOG_PERSONAL_API_KEY }}
+          POSTHOG_PROJECT_ID: ${{ secrets.POSTHOG_PROJECT_ID }}
+          VERCEL_AUTOMATION_BYPASS_SECRET: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
+        run: node tools/cloud-test/nightly/hosted-j8-cli.cjs > "$RUNNER_TEMP/nightly-j8-disposition.json"
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: nightly-coaching-J8-${{ github.run_id }}-1
+          path: ${{ runner.temp }}/nightly-j8-disposition.json
+          if-no-files-found: warn
+          retention-days: 14
+
+  sandbox-j9-a:
+    if: ${{ inputs.mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' }}
+    needs: [reviewed-browser-issuer, coaching-j8]
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/billing-local-stack-journey.yml
+    with:
+      nightly_manual_state_commit: ${{ needs.reviewed-browser-issuer.outputs.state_commit }}
+      nightly_kickoff_mode: ${{ inputs.mode }}
+      lane: billing
+      journey: paid_account_kept
+      acknowledge_test_mode: 'ISOLATED-TEST-MODE-ONLY'
+      commit_sha: ${{ github.sha }}
+      nightly_sandbox_scope: paid_account_kept
+      nightly_served_sha: ${{ needs.reviewed-browser-issuer.outputs.served_sha }}
+      nightly_scope_digest: ${{ needs.reviewed-browser-issuer.outputs.additional_scope_sha256 }}
+
+  nightly-journey-report:
+    # Remains off together with the default-off runtime. Once enabled the summary runs after every child settles.
+    if: ${{ always() && inputs.mode == 'full-once' && needs.reviewed-browser-issuer.result == 'success' && needs.reviewed-browser-issuer.outputs.admitted == 'true' }}
+    needs:
+      - reviewed-browser-issuer
+      - coaching-j1
+      - trial-j1-e
+      - sandbox-deletion
+      - sandbox-j2
+      - coaching-j3-a
+      - coaching-j3-b
+      - ordinary-j4-a
+      - ordinary-j4-b
+      - ordinary-j5-a
+      - ordinary-j5-b
+      - ordinary-j5-c
+      - ordinary-j6
+      - ordinary-j7-a
+      - ordinary-j7-b
+      - ordinary-j7-c
+      - coaching-j8
+      - sandbox-j9-a
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: nightly-*
+          path: ${{ runner.temp }}/nightly-dispositions
+          merge-multiple: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: billing-local-stack-*-${{ github.run_id }}
+          path: ${{ runner.temp }}/nightly-dispositions
+          merge-multiple: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: account-deletion-local-stack-${{ github.run_id }}
+          path: ${{ runner.temp }}/nightly-dispositions
+          merge-multiple: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22.23.4'
+      - name: Report all nine journeys from exact same-run artifacts
+        env:
+          NIGHTLY_SERVED_SHA: ${{ needs.reviewed-browser-issuer.outputs.served_sha }}
+          NIGHTLY_DISPOSITIONS_DIRECTORY: ${{ runner.temp }}/nightly-dispositions
+        run: |
+          set -euo pipefail
+          node tools/cloud-test/nightly/hosted-nightly-report-cli.cjs > nightly-journey-report.json
+          node -e 'const {renderHostedNightlySummary}=require("./tools/cloud-test/nightly/hosted-nightly-report.cjs"); console.log(renderHostedNightlySummary(require("./nightly-journey-report.json")))' >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: nightly-journey-report-${{ github.run_id }}-1
+          path: nightly-journey-report.json
+          if-no-files-found: error
+          retention-days: 14

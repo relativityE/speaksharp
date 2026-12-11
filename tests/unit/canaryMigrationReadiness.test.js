@@ -31,7 +31,7 @@ describe('canary migration readiness (full ordered staged set, not just 41500)',
     // new entry shows up here as an intentional change rather than a literal to be quietly edited.
     expect(REQUIRED_APPLIED_MIGRATIONS).toEqual([
       '20260812002000',
-      ...EXACT_MIGRATION_ALLOWLIST.filter((m) => m.classification === 'staged').map((m) => m.version),
+      ...EXACT_MIGRATION_ALLOWLIST.filter((m) => m.classification === 'staged' && !m.runtimeReadinessObserver).map((m) => m.version),
     ]);
     // The staged set still leads with the pre-activation ordering, and #1306 Stage B now joins it.
     expect(REQUIRED_APPLIED_MIGRATIONS).toContain('20260819120000');
@@ -39,6 +39,9 @@ describe('canary migration readiness (full ordered staged set, not just 41500)',
     // Activation is NOT in the required set — it is held, and holding it is the point.
     expect(REQUIRED_APPLIED_MIGRATIONS).not.toContain('20260812042000');
     expect(HELD_ACTIVATION_MIGRATION).toBe('20260812042000');
+    // The observer must not block the old canary while it is still pending.
+    expect(REQUIRED_APPLIED_MIGRATIONS).not.toContain('20261209023000');
+    expect(evaluateCanaryMigrationReadiness(listing({ ...allAppliedStates(), '20261209023000': 'pending' })).ready).toBe(true);
   });
 
   it('READY only when every required migration is applied and 42000 remains held', () => {

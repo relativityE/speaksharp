@@ -52,6 +52,22 @@ describe('ThisRunCard (S-13 rail)', () => {
         expect(screen.queryByTestId('this-run-card-count-wrong')).toBeNull();
     });
 
+    it('R7: the filler count is labelled a lower bound and the limit is disclosed in one line', () => {
+        render(<ThisRunCard fillers={6} fillersPerMinute={2.9} wordsPerMinute={122} words={147} />);
+        expect(screen.getByText('Fillers (at least)')).toBeInTheDocument();
+        expect(screen.queryByText('Fillers')).toBeNull();
+        // The value stays a bare number (#1258 R2-3); the qualifier lives in the label.
+        expect(screen.getByTestId('this-run-card-fillers').textContent).toBe('6');
+        expect(screen.getByTestId('this-run-card-filler-limit')).toHaveTextContent(
+            'Quick fillers like "uh" can be missed, so this is a minimum.',
+        );
+    });
+
+    it('R7: with no filler measurement there is no lower-bound note to make', () => {
+        render(<ThisRunCard fillers={null} fillersPerMinute={null} wordsPerMinute={120} words={147} />);
+        expect(screen.queryByTestId('this-run-card-filler-limit')).toBeNull();
+    });
+
     it('is white — the ink band in slot B is the one dark surface per screen', () => {
         render(<ThisRunCard fillers={1} fillersPerMinute={0.5} wordsPerMinute={100} words={120} />);
         const card = screen.getByTestId('this-run-card');

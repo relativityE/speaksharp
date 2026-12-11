@@ -8,7 +8,7 @@
 import { describe, it, expect } from 'vitest';
 import {
     ARM_MATRIX, ADMITTED_ARMS, PENDING_ARMS, REJECTED_ARMS, SELECTION_ARMS, DIAGNOSTIC_ARMS,
-    DISTINCT_CANDIDATES, ALIASED_ARMS,
+    DISTINCT_CANDIDATES, ALIASED_ARMS, isRetiredArm,
 } from '../arms/registry';
 import { certifyArm } from '../certify';
 import type { DecodeArm, RouteHonorReport } from '../engineArm';
@@ -35,6 +35,16 @@ const REQUIRED_CELLS = [
     'moonshine:tiny',
     'moonshine:base',
 ] as const;
+
+describe('fresh execution eligibility differs from historical catalogue membership', () => {
+    it('keeps retired v4 identities but excludes only v4 from fresh arm execution', () => {
+        const retired = ARM_MATRIX.filter(isRetiredArm);
+        expect(retired).not.toHaveLength(0);
+        expect(retired.map(arm => arm.id)).toContain('v4:distil-small.en:q4-decoder:webgpu');
+        expect(retired.every(arm => arm.runtime === 'v4')).toBe(true);
+        expect(ARM_MATRIX.filter(arm => arm.runtime !== 'v4').every(arm => !isRetiredArm(arm))).toBe(true);
+    });
+});
 
 describe('the matrix covers every required candidate', () => {
     it('contains every cell of the corrected #1304 specification', () => {

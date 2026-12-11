@@ -10,6 +10,7 @@
 // one rule removed, which must fail only its own assertion — so the cases are proven able to fail.
 //
 // Content-free: synthetic identifiers and text only.
+import { isProductReplayMigration } from '../helpers/productReplayMigrations.mjs';
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { PGlite } from '@electric-sql/pglite';
 import { readFileSync, readdirSync } from 'node:fs';
@@ -18,7 +19,7 @@ import { resolve } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 
 const DIR = resolve(process.cwd(), 'backend', 'supabase', 'migrations');
-const SHIPPED = readdirSync(DIR).filter((f) => /^\d{8,14}_.+\.sql$/.test(f)).sort();
+const SHIPPED = readdirSync(DIR).filter(isProductReplayMigration).sort();
 const V2_SIGNATURE = 'public.complete_session_v2(uuid,text,integer,text,jsonb,integer,double precision,double precision,jsonb,jsonb,text)';
 
 /** Only what Supabase provides outside the migrations: roles, auth.users/uid, uuid-ossp's v4, and storage tables. */

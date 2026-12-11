@@ -43,14 +43,16 @@ import {
 import {
     ABANDON_SUITE, type AbandonVariant, BLOCKED_COPY, DISPLACED_COPY, type RowFacts, SAME_BROWSER_TAB_COPY,
     TWO_TAB_SUITE, answerLeaveDialog, classifyRecoveryClaim, leavePromptVerdict, leftTakeSavedOnce, leftTakeSavedVerdict, newLeaveDialogs, newRowsSince, priorTakeSaved, noCloudVerdict, recoveryNoticeVerdict, releasedVerdict,
-    LEASE_LIVENESS_MS, LEASE_RECOVERY_MARGIN_MS, type ReturnEntry, type ReturnEntryFacts, type StartRefusalCopy, closedTabTakeVerdict,
+    LEASE_LIVENESS_MS, LEASE_RECOVERY_MARGIN_MS, type ReturnEntry, type ReturnEntryFacts, type StartRefusalCopy,
+    type ClosedTabRecoveryFacts, type RecoveryCharge, type RecoveryRowFacts, COMPLETED_ONLY_FILTER, RECOVERY_ROW_COLUMNS, closedTabNoticeExact,
+    closedTabRecoveryVerdict, emptyClosedTabRecoveryFacts, isStorageWrite, lateRetrySaveVerdict, leftTakeIdOf, type LeftTakeBinding, neverReturnVerdict, recoveryEnforcementOf, recoveryRowOf, recoveryRowsSince,
     addCompletedTakeIds, installModelStatusHistory, leaseRefusalWindowVerdict, openObservationWindow, closeObservationWindow, armTakeoverGesture, measureRealmClock, crossRealmBoundary, type ObservationClose, refreshCompletedTakeIds, returnStartVerdict, takeOverRowsVerdict, takeOverVerdict, pressPrivateStartForLease,
 } from './helpers/rwtAbandonTakeover';
 import { DISPLACED_FENCE_COLUMNS, type FenceRowRead, LOCAL_TAB_LOCK_COPY, displacedFenceVerdict, sameBrowserRefusedVerdict } from './helpers/rwtTwoPlaces';
 import {
     ADMISSION_TEST_ID, AUTH_LOGOUT_PATH, AUTH_TOKEN_PATH, CLOSE_RPC, LAPSE_MARGIN_MS, OCCUPIED_COPY, SLOT_DEADLINE_MS, ONE_INSTANCE_META_KEY, ONE_INSTANCE_SUITE, OPEN_RPC,
     RENEW_RPC, SAME_BROWSER_COPY, type RefusalObservation, type RpcRead, type StartedObservation, type Verdict as OneInstanceVerdict,
-    REVOKED_SESSION_CODES, type PriorLoginProbe, admittedAfterCloseVerdict, enforcementVerdict, readRpc, refusedAtBoundaryVerdict,
+    REVOKED_SESSION_CODES, type PriorLoginProbe, admittedAfterCloseVerdict, enforcementOf, enforcementVerdict, readRpc, refusedAtBoundaryVerdict,
     requestInstance, sameBrowserTabVerdict, serverSignOutVerdict, staysSignedInVerdict,
 } from './helpers/rwtOneInstance';
 import { reopenSavedTake } from './helpers/rwtAdverseJourney';
@@ -175,6 +177,159 @@ async function readRows(uid: string): Promise<RowFacts[]> {
     return data.map((r) => ({ id: String(r.id), status: typeof r.status === 'string' ? r.status : null }));
 }
 
+/**
+ * J5.c (PO, Dec 8 05:57Z): the account's rows as recovery facts, read by the service role. The transcript and the number
+ * columns are reduced to booleans, keys and seconds at once; no text or id reaches a receipt.
+ */
+async function readRecoveryRows(uid: string): Promise<RecoveryRowFacts[]> {
+    const { data, error } = await admin!.from('sessions').select(RECOVERY_ROW_COLUMNS).eq('user_id', uid).order('created_at');
+    if (error || !Array.isArray(data)) throw new Error(`session row read failed (fail closed): ${error?.code ?? 'unreadable'}`);
+    return data.map((r) => recoveryRowOf(r as unknown as Record<string, unknown>));
+}
+/**
+ * J5.c (Sam, Dec 8 07:04Z): the take now recording, as its own Start's create exchange bound it (phase A), and whether the
+ * server holds a checkpoint on THAT take's row, read once a second within the bound. The id stays in memory for every later
+ * read; only match flags reach the receipt. `checkpoint` is false when every read of that row worked and none held one, and
+ * null when the take was not bound or its row could not be read.
+ */
+async function waitForCheckpoint(uid: string, creations: Pick<SessionCreateBinding, 'binding'>, boundMs: number): Promise<{ take: LeftTakeBinding; checkpoint: boolean | null }> {
+    const until = Date.now() + boundMs;
+    let read = false;
+    for (;;) {
+        const take: LeftTakeBinding = creations.binding('A');
+        if (take.state === 'contradiction') return { take, checkpoint: null };
+        if (take.state === 'unavailable' && take.reason !== 'creation_unsettled') return { take, checkpoint: null };
+        const id = leftTakeIdOf({ leftTake: take });
+        if (admin && uid && id) {
+            const row = await readRecoveryRows(uid).then((all) => all.find((r) => r.id === id) ?? null, () => undefined);
+            if (row !== undefined) {
+                read = true;
+                if (row?.hasCheckpoint) return { take, checkpoint: true };
+            }
+        }
+        if (Date.now() >= until) return { take, checkpoint: id && read ? false : null };
+        await new Promise((resolve) => setTimeout(resolve, 1_000));
+    }
+}
+/** J5.c: the left take's own billing beats and the account's usage. Null when either read fails: never a guessed zero. */
+async function readRecoveryCharge(uid: string, takeId: string): Promise<RecoveryCharge | null> {
+    const [beats, profile] = await Promise.all([
+        admin!.from('usage_checkpoints').select('incremental_seconds').eq('session_id', takeId),
+        admin!.from('user_profiles').select('usage_seconds,daily_usage_seconds').eq('id', uid).maybeSingle(),
+    ]);
+    if (beats.error || !Array.isArray(beats.data) || profile.error || !profile.data) return null;
+    const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+    const seconds = beats.data.map((b) => num((b as Record<string, unknown>).incremental_seconds));
+    if (seconds.some((v) => v === null)) return null;
+    const p = profile.data as Record<string, unknown>;
+    return {
+        takeBeats: seconds.length, takeSeconds: seconds.reduce<number>((sum, v) => sum + (v ?? 0), 0),
+        usageSeconds: num(p.usage_seconds), dailyUsageSeconds: num(p.daily_usage_seconds),
+    };
+}
+/** J5.c: the ids the product's completed-only reads (Progress, comparisons, export) return for the account, same filter. */
+async function readCompletedOnlyIds(uid: string): Promise<string[]> {
+    const { data, error } = await admin!.from('sessions').select('id').eq('user_id', uid).or(COMPLETED_ONLY_FILTER);
+    if (error || !Array.isArray(data)) throw new Error(`completed-only read failed (fail closed): ${error?.code ?? 'unreadable'}`);
+    return data.map((r) => String((r as Record<string, unknown>).id));
+}
+/** J5.c: every write to Storage a page sends (an upload). The product never writes there, so audio never leaves this way. */
+function countStorageWrites(page: Page, storage: { writes: number }): void {
+    page.on('request', (request) => { if (isStorageWrite(request.method(), request.url())) storage.writes += 1; });
+}
+/**
+ * J5.c: History where the person reads it (Progress, opened from the app's own nav link, so no new document is opened):
+ * the left take's Interrupted items, its saved-session items, and any control inside its item. Null when History did not
+ * render its list, so nothing is judged from an empty page.
+ */
+async function readHistory(page: Page, leftId: string): Promise<ClosedTabRecoveryFacts['history']> {
+    const nav = page.getByTestId('nav-analytics-link').first();
+    if (!(await nav.click({ timeout: 20_000 }).then(() => true, () => false))) return null;
+    const arrived = await page.waitForURL((url) => /^\/(progress|analytics)\/?$/.test(url.pathname), { timeout: 30_000 }).then(() => true, () => false);
+    if (!arrived) return null;
+    const listed = await page.locator('[data-testid^="session-history-item-"], [data-testid="analytics-dashboard-empty-state"]').first()
+        .waitFor({ state: 'visible', timeout: 45_000 }).then(() => true, () => false);
+    if (!listed) return null;
+    const item = page.getByTestId(`interrupted-take-item-${leftId}`);
+    await item.first().waitFor({ state: 'visible', timeout: 15_000 }).catch(() => undefined);
+    const interruptedItems = await item.count();
+    // Any other take shown as Interrupted: the recovery must be of the take that was left, by its id.
+    const otherInterruptedItems = await page.locator('[data-testid^="interrupted-take-item-"]').count() - interruptedItems;
+    const savedItems = await page.locator([
+        `[data-testid="session-history-item-${leftId}"]`, `[data-testid="open-session-detail-${leftId}"]`, `[data-testid="open-session-detail-mobile-${leftId}"]`,
+    ].join(', ')).count();
+    const itemControls = interruptedItems > 0
+        ? await item.locator('button, a, input, select, textarea, [role="button"], [role="link"], [role="checkbox"]').count()
+        : 0;
+    return { interruptedItems, otherInterruptedItems, savedItems, itemControls };
+}
+/** J5.c: the reopened tab whose recovery is judged at the end, and the left take's id as its own Start's creation bound it. */
+type RecoveryProbe = { page: Page; leftId: string | null; admitted: boolean };
+/** J5.c: the replay may wait out one closed slot (as on return) before it opens Open Mic again. */
+const RECOVERY_REPLAY_STEP_MS = 300_000;
+const RECOVERY_HISTORY_STEP_MS = 150_000;
+/**
+ * J5.c (PO, Dec 8 05:57Z): the left take's recovery, judged at the close-tab journey's end, before its account is deleted and
+ * after the watchdog's window. Each read is its own bounded step and an unread fact stays null: HOLD, never PASS. The replay is
+ * the person opening SpeakSharp again in the same tab (a new document settles again): it must add, change and charge nothing
+ * and report no second recovery. History is read where the person reads it. The late Retry Save and the never-return take are
+ * separate checks with their own receipts (BROWSER-CASES C1, C3): this journey exercises neither, so each is recorded with no
+ * receipt, HOLD.
+ */
+async function judgeClosedTabRecovery(steps: FinalizationSteps, receipt: RwtReceipt, o: {
+    facts: ClosedTabRecoveryFacts; probe: RecoveryProbe | null; uid: string; baseline: readonly RowFacts[] | null;
+    generations: CoachingGenerationTap; storage: { writes: number };
+}): Promise<void> {
+    const f = o.facts;
+    const probe = o.probe;
+    const baseline = o.baseline;
+    const leftId = probe?.leftId ?? null;
+    if (admin && o.uid && baseline && probe && leftId) {
+        if (probe.admitted) {
+            await steps.step('closed-tab recovery replay', async (alive) => {
+                const rowsBefore = recoveryRowsSince(baseline, await readRecoveryRows(o.uid));
+                const chargeBefore = await readRecoveryCharge(o.uid, leftId);
+                if (!chargeBefore) return;
+                const entry = await enterAfterClose(probe.page, Date.now());
+                if (entry.final !== 'admitted') return;
+                await openProductsItem(probe.page, 'open-mic');
+                await probe.page.waitForURL(/\/session/, { timeout: 45_000 });
+                await probe.page.locator('html[data-app-visible-ready="true"]').waitFor({ timeout: 60_000 });
+                const noticeShown = await probe.page.getByTestId('session-closed-tab-saved')
+                    .waitFor({ state: 'visible', timeout: 10_000 }).then(() => true, () => false);
+                const rowsAfter = recoveryRowsSince(baseline, await readRecoveryRows(o.uid));
+                const chargeAfter = await readRecoveryCharge(o.uid, leftId);
+                if (chargeAfter && alive()) f.replay = { rowsBefore, rowsAfter, chargeBefore, chargeAfter, noticeShown };
+            }, RECOVERY_REPLAY_STEP_MS);
+        }
+        await steps.step('closed-tab recovery end', async (alive) => {
+            const rows = await readRecoveryRows(o.uid);
+            const completedOnlyIds = await readCompletedOnlyIds(o.uid);
+            const coachingRequests = (await o.generations.settledForSession(leftId)).length;
+            if (!alive()) return;
+            f.final = rows.find((r) => r.id === leftId) ?? 'gone';
+            f.completedOnlyIds = completedOnlyIds;
+            f.coachingRequests = coachingRequests;
+        });
+        if (probe.admitted) {
+            await steps.step('closed-tab recovery history', async (alive) => {
+                const history = await readHistory(probe.page, leftId);
+                if (alive()) f.history = history;
+            }, RECOVERY_HISTORY_STEP_MS);
+        }
+    }
+    await steps.step('closed-tab recovery rows', (alive) => {
+        const rows = aliveReceipt(receipt, alive);
+        f.storageWrites = o.storage.writes;
+        const outcome = closedTabRecoveryVerdict(f);
+        rows.row('left take recovered once, as interrupted, after the tab closed', outcome.status, outcome.detail, outcome.evidence);
+        const late = lateRetrySaveVerdict(null);
+        rows.row('late Retry Save after the keep saves its take once', late.status, late.detail, late.evidence);
+        const never = neverReturnVerdict(null);
+        rows.row('never-return take keeps nothing past its keep', never.status, never.detail, never.evidence);
+    });
+}
+
 /** Every page of the scenario: analytics, coaching and the Cloud STT observer (request URLs and sockets, never bodies). */
 function observe(page: Page, tap: AnalyticsTap, generations: CoachingGenerationTap, cloud: { requests: number }): void {
     tap.attach(page); generations.attach(page);
@@ -229,6 +384,34 @@ async function startFirstPrivateTake(page: Page, label: string, gate: CaptureCon
     }
     await waitForPrivateEngineReady(page, 600_000);
     await startBenchmarkRecording(page, label, undefined, { beforeClick: () => gate.confirm() });
+    gate.recordPass();
+}
+
+/**
+ * J5.b uses the actual enabled mic action, never a Private-mode selector or a readiness wait before Start.
+ * Cold: one Download & start click must record automatically. Warm: one Start click must record.
+ */
+async function startJ5bFirstTake(page: Page, gate: CaptureConsentGate, receipt: RwtReceipt, beforePress: () => void) {
+    const pressed = await pressCaptureControl(page, ['mic-download', 'mic-start'], {
+        beforeClick: async () => { await gate.confirm(); beforePress(); },
+    });
+    receipt.meta.firstMicControl = pressed;
+    const deadline = performance.now() + (pressed === 'mic-download' ? 900_000 : 600_000);
+    // Cold setup can be too fast to sample loading; distinguish that from an observed enabled mic while loading.
+    if (pressed === 'mic-download') {
+        const transition = await page.waitForFunction((recorder) => {
+            if (document.documentElement.getAttribute('data-runtime-state') === 'RECORDING' &&
+                document.querySelector(`[data-testid="${recorder}"]`)) return 'recording';
+            if (document.documentElement.getAttribute('data-model-status') !== 'loading') return false;
+            const control = document.querySelector<HTMLButtonElement>('[data-testid="mic-download"],[data-testid="mic-start"]');
+            if (!control) return false;
+            return control.disabled ? 'loading-disabled' : 'loading-enabled';
+        }, RECORDER_BAR, { timeout: 30_000 }).then(h => h.jsonValue()).catch(() => null);
+        receipt.meta.firstColdMicTransition = transition;
+        if (transition === 'loading-enabled') throw new Error('J5.b: mic remained enabled during observed Private setup');
+    }
+    if (!await isRecording(page, Math.max(1, deadline - performance.now())))
+        throw new Error('J5.b: the single mic action did not begin recording');
     gate.recordPass();
 }
 
@@ -461,6 +644,12 @@ async function abandonAndReturn(page: Page, testInfo: TestInfo, variant: Abandon
     const generations = new CoachingGenerationTap();
     const cloud = { requests: 0 };
     observe(page, tap, generations, cloud);
+    // J5.c (PO, Dec 8 05:57Z): Storage writes on every page of the journey, and the left take's recovery facts (close-tab only),
+    // gathered as the journey goes and judged once, in the finalization, before the account is deleted.
+    const storage = { writes: 0 };
+    countStorageWrites(page, storage);
+    const recoveryFacts = emptyClosedTabRecoveryFacts();
+    let recoveryProbe: RecoveryProbe | null = null;
     // Harness parity: Cloud STT and Start presses on every page of this journey's one context (the close-tab variant's reopened
     // tab is a page of the same context, so it is covered too). Attached in the body, before the first navigation.
     const parity = new HarnessParityTap();
@@ -481,17 +670,51 @@ async function abandonAndReturn(page: Page, testInfo: TestInfo, variant: Abandon
     const creations = new SessionCreateBinding((() => { try { return new URL(SUPABASE_URL).origin; } catch { return ''; } })(), () => owner.uid);
     creations.attach(page);
     const fence: FenceCaptures = {};
+    let firstPressAt: number | null = null;
+    let startObservationSettled = false;
+    let startObservationArmed = false;
+    const recordFirstSetup = async (alive: () => boolean) => {
+        if (!startObservationArmed || startObservationSettled) return;
+        const elapsed = firstPressAt === null ? null : Date.now() - firstPressAt;
+        const model = await page.evaluate(() => {
+            const root = document.documentElement;
+            const statuses = new Set(['idle', 'download-required', 'loading', 'ready', 'init-failed', 'error', 'absent']);
+            const raw = (window as unknown as { __rwtModelStatusHistory__?: string[] }).__rwtModelStatusHistory__;
+            const clean = (value: string | null) => value !== null && statuses.has(value) ? value : 'unknown';
+            const ready = root.getAttribute('data-stt-ready');
+            const runtime = root.getAttribute('data-runtime-state');
+            return {
+                history: Array.isArray(raw) ? raw.slice(-16).map(clean).join('>') : null,
+                status: clean(root.getAttribute('data-model-status')),
+                engineReady: ready === 'true' ? true : ready === 'false' ? false : null,
+                recording: runtime === null ? null : runtime === 'RECORDING',
+            };
+        }).catch(() => null);
+        if (!alive()) return;
+        startObservationSettled = true;
+        receipt.meta.firstPrivateModelStatusHistory = model?.history ?? null;
+        receipt.meta.firstPrivateModelStatus = model?.status ?? null;
+        receipt.meta.firstPrivateEngineReady = model?.engineReady ?? null;
+        receipt.meta.firstPrivateRecording = model?.recording ?? null;
+        receipt.meta.firstPrivatePressElapsedMs = elapsed;
+    };
     // #1593 (Sam, #1662 RETURN control 1): ONE owned finalization — the body's finally and the suite's afterEach
     // (which Playwright runs after a timeout) run this same memoized closure exactly once.
     const finish = finalizer.once(async () => {
         // Sam, #1662 RETURN: every step is bounded and isolated, so cleanup and the receipt always run.
         const steps = new FinalizationSteps();
+        await steps.step('first Private model observation', recordFirstSetup, 1_500);
         // Case 10: passive listeners end with the journey; raw identities never reach a receipt.
         await steps.step('session binding detach', () => { creations.detach(); receipt.forbid(...creations.identities()); });
         // Codex P2 r4313846488: a failure still queued in PostHog reaches the tap BEFORE the watchdog's terminal scan
         // (bounded; page-independent, since a finalizer may run after its tabs closed).
         await steps.step('telemetry settle', () => tap.settleEveryPage((ms) => new Promise((resolve) => setTimeout(resolve, ms))));
         await steps.step('watchdog', () => watch.record(receipt));
+        // J5.c: judged after the watchdog's window (its replay is the person opening SpeakSharp again, not part of the journey)
+        // and before finishJourney closes the pages and deletes the account. Close-tab only; navigate away saves its take.
+        if (variant === 'close-tab') {
+            await judgeClosedTabRecovery(steps, receipt, { facts: recoveryFacts, probe: recoveryProbe, uid: owner.uid, baseline: rowsBeforeFirst, generations, storage });
+        }
         await finishJourney(receipt, testInfo, tap, generations, owner, claimed, cloud, takes, rowsBeforeFirst, { tap: parity, budget: parityBudget, oneContext: true }, steps);
     });
     try {
@@ -505,7 +728,18 @@ async function abandonAndReturn(page: Page, testInfo: TestInfo, variant: Abandon
         // Case 10: the identity baseline before ANY possible Start, and phase A armed before it (cold setup may auto-start).
         fence.beforeFirst = await readBaselineRows(recoveryDb, owner.uid);
         creations.arm('A');
-        await startFirstPrivateTake(page, `abandon-${variant}-1`, requireGate(consentGate));
+        if (variant === 'navigate-away') {
+            startObservationArmed = await page.evaluate(installModelStatusHistory).then(() => true).catch(() => false);
+        }
+        if (variant === 'navigate-away') {
+            await startJ5bFirstTake(page, requireGate(consentGate), receipt, () => { firstPressAt ??= Date.now(); });
+        } else {
+            await startFirstPrivateTake(page, `abandon-${variant}-1`, requireGate(consentGate));
+        }
+        if (startObservationArmed) {
+            const observation = new FinalizationSteps();
+            await observation.step('first Private model observation', recordFirstSetup, 1_500);
+        }
         await page.waitForTimeout(MID_TAKE_MS);
         const during = await tabState(page);
         // Case 10 A: the first take as it records — strict live-track read, complete rows and current authority.
@@ -519,6 +753,8 @@ async function abandonAndReturn(page: Page, testInfo: TestInfo, variant: Abandon
         if (!midTake) return;
 
         let returned = page;
+        // J5.c: the reopened page's open answers (close-tab only).
+        let reopenedRpc: ReturnType<typeof recordInstanceRpc> | null = null;
         // J5.c: the moment the person left (its last lease heartbeat and slot renewal are no later), the base of every bound.
         let leftAt = Date.now();
         // J5.c: the reopened tab's entry, observed before any app wait (close-tab only).
@@ -572,6 +808,12 @@ async function abandonAndReturn(page: Page, testInfo: TestInfo, variant: Abandon
                 if (d.type() === 'beforeunload') { leavePrompt = true; void d.accept(); } else { void d.dismiss(); }
             });
             const context = page.context();
+            // J5.c (PO, Dec 8 05:57Z): recovery is judged for a take the server held a checkpoint of when it was left. The take
+            // keeps recording until the server holds its first one, bounded at 30 s; none by then is the product's failure.
+            // Sam (Dec 8 07:04Z): that take is the one its own Start created (phase A), kept by id for every later read.
+            const preClose = await waitForCheckpoint(owner.uid, creations, 30_000);
+            recoveryFacts.leftTake = preClose.take;
+            recoveryFacts.checkpointBeforeLeave = preClose.checkpoint;
             const closed = page.waitForEvent('close', { timeout: 30_000 }).then(() => true).catch(() => false);
             // #2072: this close is planned, so a CDP detach that reports before Playwright's `close` is not a lost source.
             planPageClose(page);
@@ -586,6 +828,10 @@ async function abandonAndReturn(page: Page, testInfo: TestInfo, variant: Abandon
             await rwtPageReady(returned);
             watch.setPage(returned);
             observe(returned, tap, generations, cloud);
+            countStorageWrites(returned, storage);
+            // J5.c: the reopened page's own open answers decide the enforcement its recovery is judged under.
+            const returnedRpc = recordInstanceRpc(returned);
+            reopenedRpc = returnedRpc;
             creations.attach(returned);
             await installMicAcquisitionCounter(returned);
             // J5.c (Sam, Dec 7 13:47 ET): observe the occupied shell vs the admitted app BEFORE any Open Mic or app-ready wait;
@@ -594,10 +840,11 @@ async function abandonAndReturn(page: Page, testInfo: TestInfo, variant: Abandon
             if (entry.final !== 'admitted') {
                 // Not admitted within the server's own bound: the left take's fate is still read and reported on its own row.
                 const baseline = rowsBeforeFirst;
-                const created = await readRows(owner.uid).then((rows) => newRowsSince(baseline, rows), () => null);
-                if (created) addCompletedTakeIds(takes, created);
-                const outcome = closedTabTakeVerdict(created);
-                receipt.row('left take saved once after the tab closed', outcome.status, outcome.detail, outcome.evidence);
+                await returnedRpc.settle();
+                recoveryFacts.enforcement = recoveryEnforcementOf(returnedRpc.opens.map(enforcementOf));
+                recoveryFacts.atReturn = await readRecoveryRows(owner.uid).then((rows) => recoveryRowsSince(baseline, rows), () => null);
+                if (recoveryFacts.atReturn) addCompletedTakeIds(takes, recoveryFacts.atReturn);
+                recoveryProbe = { page: returned, leftId: leftTakeIdOf(recoveryFacts), admitted: false };
                 const refused = returnStartVerdict({ entry, firstPressRecorded: false, refusal: 'none', boundedPressRecorded: null });
                 receipt.row('return Start is truthful', refused.status, refused.detail, entryEvidence(entry));
                 return;
@@ -630,9 +877,26 @@ async function abandonAndReturn(page: Page, testInfo: TestInfo, variant: Abandon
             const kept = leftTakeSavedVerdict(leftTakeOnce);
             receipt.row('leaving saved the left take', kept.status, kept.detail, { leftTakeOnce, leftTakeSaved, ...leftTakeRowCounts });
         } else {
-            // J5.c (Sam, Dec 7 14:02 ET): the take left by closing the tab, reported apart from whether the person can record again.
-            const outcome = closedTabTakeVerdict(leftTakeRows);
-            receipt.row('left take saved once after the tab closed', outcome.status, outcome.detail, outcome.evidence);
+            // J5.c (Sam, Dec 7 14:02 ET; PO, Dec 8 05:57Z): the take left by closing the tab, reported apart from whether the person
+            // can record again. Read on return, before the next take; judged with the replay and History at the end. With
+            // enforcement ON the reopened page decides at once (after the left take's lease lapses, a retry within 30 s).
+            const baseline = rowsBeforeFirst;
+            await reopenedRpc?.settle();
+            recoveryFacts.enforcement = reopenedRpc ? recoveryEnforcementOf(reopenedRpc.opens.map(enforcementOf)) : null;
+            const noticeShown = await returned.getByTestId('session-closed-tab-saved')
+                .waitFor({ state: 'visible', timeout: recoveryFacts.enforcement === 'OFF' ? 5_000 : 35_000 }).then(() => true, () => false);
+            const noticeText = noticeShown ? await returned.getByTestId('session-closed-tab-saved-message').innerText().catch(() => null) : null;
+            recoveryFacts.atReturn = await readRecoveryRows(owner.uid).then((rows) => recoveryRowsSince(baseline, rows), () => null);
+            // Sam (Dec 8 07:04Z): the row on return is the left take only by its bound id, never because it is the only new row.
+            const leftId = leftTakeIdOf(recoveryFacts);
+            const leftRow = leftId ? recoveryFacts.atReturn?.find((r) => r.id === leftId) ?? null : null;
+            recoveryFacts.notice = {
+                shown: noticeShown,
+                exactCopy: noticeShown && noticeText !== null && leftRow?.recoveredSeconds != null
+                    ? closedTabNoticeExact(noticeText, leftRow.recoveredSeconds) : null,
+            };
+            recoveryFacts.chargeAtReturn = leftRow ? await readRecoveryCharge(owner.uid, leftRow.id) : null;
+            recoveryProbe = { page: returned, leftId, admitted: true };
         }
         const recovery = recoveryNoticeVerdict({
             shown,

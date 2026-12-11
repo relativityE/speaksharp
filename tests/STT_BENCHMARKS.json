@@ -180,7 +180,7 @@
             "fallback": false,
             "sessions_saved": true,
             "note": "v4 selected via PostHog flag for the targeted operator (single-user targeting verified read-only); sessions saved.",
-            "source": ".github/workflows/posthog-gate-b.yml + scripts/posthog-stt-ab-authenticated-user-targeting-proof.mjs"
+            "source": "product_release/archive/workflows/posthog-gate-b.yml + product_release/evidence/stt/retained-contracts/posthog-stt-ab-authenticated-user-targeting-proof.mjs"
           }
         },
         "floors": {

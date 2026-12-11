@@ -25,6 +25,7 @@
 // the at-cap path; these cases read what was saved and counted, whatever Stop reports.
 //
 // Content-free: synthetic UUIDs and synthetic fixture words only.
+import { isProductReplayMigration } from '../helpers/productReplayMigrations.mjs';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PGlite } from '@electric-sql/pglite';
 import { readFileSync, readdirSync } from 'node:fs';
@@ -185,7 +186,7 @@ describe('#2087 in trial, a take saved at the 10-minute cap is saved once and co
     beforeAll(async () => {
         H.db = new PGlite();
         await H.db.exec(BOOTSTRAP);
-        for (const file of readdirSync(DIR).filter((f) => /^\d{8,14}_.+\.sql$/.test(f)).sort()) {
+        for (const file of readdirSync(DIR).filter(isProductReplayMigration).sort()) {
             await H.db.exec(readFileSync(resolve(DIR, file), 'utf8'));
         }
         await H.db.exec('GRANT SELECT ON public.user_profiles TO authenticated');

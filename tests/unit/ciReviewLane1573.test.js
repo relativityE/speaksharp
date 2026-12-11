@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import yaml from 'js-yaml';
 import { evaluateEngineeringEvidence, ENGINEERING_HOLD } from '../../scripts/ci-engineering-evidence.mjs';
-import { DOCUMENTATION_EVIDENCE_ADMISSION } from '../../scripts/review-qualification.mjs';
+import { DOCUMENTATION_EVIDENCE_ADMISSION, DOCUMENTATION_REMOVAL_ADMISSION, isPinnedDocumentationEvidence } from '../../scripts/review-qualification.mjs';
 
 describe('#1674 documentation metadata reaches the actual collection CLI', () => {
     it.each(['accepted', 'wrong blob', 'truncated tree', 'base drift'])('collects and refuses from the same shared reader: %s', scenario => {
@@ -66,6 +66,96 @@ describe('#1674 documentation metadata reaches the actual collection CLI', () =>
             expect(calls).toContain('/repos/' + repo + '/git/commits/' + head);
             expect(calls).toContain('/repos/' + repo + '/git/trees/' + tree + '?recursive=1');
         } finally { rmSync(root, { recursive: true, force: true }); }
+    });
+});
+describe('#2163 exact pinned documentation removals (deletions and archive moves)', () => {
+    const repo = 'relativityE/speaksharp';
+    const head = '8a6e567dddf5132cced8b2d093357f8cf7f0bb0b';
+    const base = '47ee4dc25479727c3401e503a9211b03746c874e';
+    const tree = 'c'.repeat(40), baseTree = 'd'.repeat(40);
+    const ARCHIVE = 'product_release/archive/superseded-work-2026-12-11/';
+    const { files, removed } = DOCUMENTATION_REMOVAL_ADMISSION;
+    const renamed = files.filter(f => f.path.startsWith(ARCHIVE)).map(f => ({ to: f.path, from: f.path.slice(ARCHIVE.length) }));
+    const deleted = removed.filter(r => !renamed.some(m => m.from === r.path)).map(r => r.path);
+    const fixture = (scenario) => {
+        const nodes = [
+            ...files.map(f => ({ path: f.path, changeType: renamed.some(m => m.to === f.path) ? 'RENAMED' : 'MODIFIED' })),
+            ...deleted.map(path => ({ path, changeType: 'DELETED' })),
+        ];
+        const compareFiles = nodes.map(n => n.changeType === 'RENAMED'
+            ? { filename: n.path, status: 'renamed', previous_filename: renamed.find(m => m.to === n.path).from }
+            : { filename: n.path, status: n.changeType === 'DELETED' ? 'removed' : 'modified' });
+        const headEntries = [...files.map(({ oid, ...row }) => ({ ...row, sha: oid, type: 'blob' })),
+            { path: 'README.md', sha: 'e'.repeat(40), mode: '100644', size: 1, type: 'blob' }];
+        const baseEntries = [...removed.map(({ oid, ...row }) => ({ ...row, sha: oid, type: 'blob' })),
+            { path: 'README.md', sha: 'e'.repeat(40), mode: '100644', size: 1, type: 'blob' }];
+        if (scenario === 'changed base blob') baseEntries[0].sha = 'a'.repeat(40);
+        const stillAtHead = path => headEntries.push({ ...baseEntries.find(row => row.path === path) });
+        if (scenario === 'renamed old path still at head') stillAtHead(renamed[0].from);
+        if (scenario === 'deleted path still at head') stillAtHead(deleted[0]);
+        if (scenario === 'extra path') { nodes.push({ path: 'README.md', changeType: 'MODIFIED' });
+            compareFiles.push({ filename: 'README.md', status: 'modified' }); }
+        if (scenario === 'missing removal') { const i = nodes.findIndex(n => n.changeType === 'DELETED');
+            compareFiles.splice(compareFiles.findIndex(c => c.filename === nodes[i].path), 1); nodes.splice(i, 1); }
+        if (scenario === 'unpinned old path') compareFiles.find(c => c.status === 'renamed').previous_filename = 'docs/other.md';
+        return { nodes, compareFiles, headEntries, baseEntries, baseTruncated: scenario === 'truncated base tree' };
+    };
+    it.each(['accepted', 'changed base blob', 'renamed old path still at head', 'deleted path still at head', 'extra path', 'missing removal',
+        'unpinned old path', 'truncated base tree'])('collects and qualifies only the exact reviewed removals: %s', scenario => {
+        const root = mkdtempSync(resolve(tmpdir(), 'documentation-removal-'));
+        const f = fixture(scenario);
+        const pull = { number: 2163, headRefOid: head, baseRefOid: base, baseRefName: 'main', headRefName: 'docs',
+            baseRepository: { nameWithOwner: repo }, headRepository: { nameWithOwner: repo },
+            files: { nodes: f.nodes, pageInfo: { hasNextPage: false } },
+            reviews: { nodes: [{ author: { login: 'chatgpt-codex-connector' }, state: 'COMMENTED', commit: { oid: head },
+                body: 'reviewed', submittedAt: '2026-12-11T20:00:00Z' }], pageInfo: { hasPreviousPage: false } },
+            reviewThreads: { nodes: [], pageInfo: { hasNextPage: false } }, comments: { nodes: [], pageInfo: { hasPreviousPage: false } } };
+        try {
+            writeFileSync(resolve(root, 'fixture.json'), JSON.stringify({ pull, ...f, head, base, tree, baseTree }));
+            writeFileSync(resolve(root, 'fetch.mjs'), `
+                import { readFileSync, writeFileSync } from 'node:fs';
+                const f=JSON.parse(readFileSync(new URL('./fixture.json',import.meta.url),'utf8'));const calls=[];
+                process.on('exit',()=>writeFileSync(new URL('./calls.json',import.meta.url),JSON.stringify(calls)));
+                globalThis.fetch=async(url,options)=>{
+                    const u=new URL(url);calls.push(u.pathname+u.search);
+                    if(u.origin!=='https://api.github.com'||options.headers.Authorization!=='Bearer synthetic')throw Error('unexpected network');
+                    let value;
+                    if(u.pathname==='/graphql')value={data:{repository:{pullRequest:structuredClone(f.pull)}}};
+                    else if(u.pathname.endsWith('/compare/'+f.base+'...'+f.head))value={base_commit:{sha:f.base},commits:[{sha:f.head}],files:f.compareFiles};
+                    else if(u.pathname.endsWith('/git/commits/'+f.head))value={sha:f.head,tree:{sha:f.tree}};
+                    else if(u.pathname.endsWith('/git/commits/'+f.base))value={sha:f.base,tree:{sha:f.baseTree}};
+                    else if(u.pathname.endsWith('/git/trees/'+f.tree))value={sha:f.tree,truncated:false,tree:f.headEntries};
+                    else if(u.pathname.endsWith('/git/trees/'+f.baseTree))value={sha:f.baseTree,truncated:f.baseTruncated,tree:f.baseEntries};
+                    else if(u.pathname.endsWith('/activity'))value=[];
+                    else if(u.pathname.endsWith('/branches/main/protection'))value={required_conversation_resolution:{enabled:true},enforce_admins:{enabled:true}};
+                    else if(u.pathname.endsWith('/rules/branches/main'))value=[];
+                    else throw Error('unexpected API '+u.pathname);
+                    return {ok:true,status:200,json:async()=>value};
+                };`);
+            const output = resolve(root, 'receipt.json');
+            const child = spawnSync(process.execPath, ['--import', resolve(root, 'fetch.mjs'),
+                resolve(process.cwd(), 'scripts/collect-review-qualification.mjs')], {
+                cwd: process.cwd(), encoding: 'utf8', timeout: 10000,
+                env: { GITHUB_REPOSITORY: repo, GITHUB_TOKEN: 'synthetic', PR_NUMBER: '2163',
+                    EXPECTED_HEAD_SHA: head, REVIEW_QUALIFICATION_FILE: output },
+            });
+            expect(child.error).toBeUndefined();
+            const receipt = JSON.parse(readFileSync(output, 'utf8'));
+            expect({ scenario, qualified: receipt.qualified }).toEqual({ scenario, qualified: scenario === 'accepted' });
+            expect(child.status).toBe(scenario === 'accepted' ? 0 : 1);
+            expect(receipt.reviewScope ?? null).toBe(scenario === 'accepted' ? 'pinned_product_release_documentation_evidence' : null);
+        } finally { rmSync(root, { recursive: true, force: true }); }
+    });
+
+    it('keeps every earlier carrier closed to removal evidence', () => {
+        const evidence = { complete: true, repository: repo, number: 1674, headSha: head, baseSha: base, headRepository: repo,
+            baseRef: 'main', treeSha: tree, entries: DOCUMENTATION_EVIDENCE_ADMISSION.files.map(row => ({ ...row, type: 'blob' })) };
+        const args = { repository: repo, pullRequestNumber: 1674, currentSha: head, baseSha: base,
+            changedFiles: DOCUMENTATION_EVIDENCE_ADMISSION.files.map(row => row.path), documentationEvidence: evidence };
+        expect(isPinnedDocumentationEvidence(args)).toBe(true);
+        expect(isPinnedDocumentationEvidence({ ...args, documentationEvidence: { ...evidence, removedEntries: [
+            { path: 'x.md', oid: 'a'.repeat(40), mode: '100644', size: 1, type: 'blob', absentAtHead: true }] } })).toBe(false);
+        expect(isPinnedDocumentationEvidence({ ...args, changedFiles: [...args.changedFiles, 'x.md'] })).toBe(false);
     });
 });
 const load = (f) => yaml.load(readFileSync(resolve(process.cwd(), '.github/workflows', f), 'utf8'));

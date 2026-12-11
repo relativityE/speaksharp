@@ -188,7 +188,7 @@ test('transport error is a retained failure, not a skipped snapshot', () => {
   assert.throws(() => proof.finish(), /failed/);
 });
 
-const workflow = readFileSync(new URL('../../.github/workflows/account-closure-full-chain-proof.yml', import.meta.url), 'utf8');
+const workflow = readFileSync(new URL('../../.github/workflows/db-contract-matrix.yml', import.meta.url), 'utf8');
 const trigger = workflow.match(/^on:\n([\s\S]*?)^permissions:/m)?.[1] ?? '';
 for (const file of ['tests/db/t2-native-catalog-proof.mjs', 'tests/db/t2-native-catalog-proof.test.mjs']) {
   test(`proof workflow triggers on independently changed ${file}`, () => {

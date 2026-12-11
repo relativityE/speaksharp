@@ -8,7 +8,7 @@
 // for byte, refuses an invalid or unproven record and never overwrites a saved one. It commits nothing: the file goes
 // into the release-docs update PR. There is no save from a local file, so every saved record has this provenance.
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -24,13 +24,21 @@ function readRunAttempt(runId, attempt) {
         : `repos/${REPOSITORY}/actions/runs/${runId}/attempts/${attempt}`;
     return JSON.parse(execFileSync('gh', ['api', path], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }));
 }
-function downloadRecord(runId, attempt) {
+export function downloadRecord(runId, attempt, token) {
+    if (![runId, attempt].every(id => Number.isSafeInteger(id) && id > 0)) throw new Error('invalid record run identity');
     const dir = mkdtempSync(join(tmpdir(), 'release-record-'));
-    execFileSync('gh', ['run', 'download', String(runId), '--repo', REPOSITORY, '--name', `release-record-${runId}-${attempt}`,
-        '--dir', dir], { stdio: ['ignore', 'ignore', 'inherit'] });
-    const found = readdirSync(dir, { recursive: true }).filter(name => String(name).endsWith('release-record.json'));
-    if (found.length !== 1) throw new Error(`expected one release-record.json in run ${runId} attempt ${attempt}, found ${found.length}`);
-    return readFileSync(join(dir, String(found[0])), 'utf8');
+    try {
+        execFileSync('gh', ['run', 'download', String(runId), '--repo', REPOSITORY, '--name', `release-record-${runId}-${attempt}`,
+            '--dir', dir], { timeout: 20_000, env: token ? { ...process.env, GH_TOKEN: token } : process.env,
+            stdio: ['ignore', 'ignore', 'pipe'] });
+        const found = readdirSync(dir, { withFileTypes: true });
+        if (found.length !== 1 || found[0].name !== 'release-record.json' || !found[0].isFile()) {
+            throw new Error('expected one regular release-record.json in artifact');
+        }
+        return readFileSync(join(dir, 'release-record.json'), 'utf8');
+    } finally {
+        rmSync(dir, { recursive: true, force: true });
+    }
 }
 
 const fromThisRepoOnMain = (run) => run?.repository?.full_name === REPOSITORY

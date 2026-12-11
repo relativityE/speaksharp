@@ -1,7 +1,7 @@
 **Status:** Authoritative (SSOT for internal tester administration and evidence handling)
 **Owner:** Product Operations / Quality
 **Last Reviewed:** 2026-09-15
-**Last Verified:** 2026-12-07 (partial) — §2 expiry checks (#1863, #1900), §4 post-MVP timing and §6 selector checked against main `8deef902`. Otherwise as of 2026-09-16: the two-candidate procedure (v4 provisional primary against v2 fallback, Moonshine deferred until after RWT or MVP), managed-account read-only verification path, and filler completeness were reconciled.
+**Last Verified:** 2026-12-07 (partial) — §2 expiry checks (#1863, #1900), §4 post-MVP timing and the then-current §6 selector checked against main `8deef902`. Otherwise as of 2026-09-16: the two-candidate procedure (v4 provisional primary against v2 fallback, Moonshine deferred until after RWT or MVP), managed-account read-only verification path, and filler completeness were reconciled.
 **Applies To:** Internal release operators, invited testers, synthetic qualification accounts, and evidence handling.
 **Class:** Procedure.
 **Authority:** Tester preparation, scope verification, real-device execution, cleanup, and evidence recording.
@@ -91,6 +91,13 @@ A green journey does not prove cleanup. If deletion or the post-delete lookup is
 
 Reusable qualification accounts are not disposable. Their purpose, owner, commercial state, and retention must be recorded explicitly.
 
+### Automated live account selection
+
+- The source of truth for an account's binding is the maintained spec and its approved workflow. Inspect both before reporting that a credential is missing. GitHub injects credentials; never read or print values. Maintained account emails are repository variables; passwords are secrets. The create-only throwaway Free workflow uses a fixed email variable and password secret, never a maintained-account fallback. A collision or uncertain identity stops the run.
+- Use maintained Free accounts for ordinary Free authentication and Pro accounts for authenticated Pro-path checks. Checkout and soak use their dedicated fixtures. The daily canary uses the active-trial lane; a maintained paid-canary identity does not authorize real paid proof.
+- Use the read-only verification action in [Setup test users](../.github/workflows/setup-test-users.yml) to confirm configured accounts and tiers. Prefer a registered spec that creates and deletes its own fixture. Only use [Setup throwaway Free test user](../.github/workflows/setup-throwaway-test-user.yml) or the registered disposable-user command when the exact test expects a supplied fixture and production writes are separately approved.
+- For a live diagnostic, select a currently maintained spec using the registered evidence in [QUALITY.md](./QUALITY.md) and the targeted inputs in [RC gates](../.github/workflows/rc-gates.yml). Confirm the spec exists at the tested SHA. For a diagnostic that needs fresh entitlement state, use its run-owned fixture and verify the entitlement assertion and a zero-result post-cleanup lookup. A targeted diagnostic is not a full release-gate pass.
+
 ---
 
 ## 4. Real-device matrix
@@ -120,30 +127,32 @@ On failure, capture only content-safe diagnostics and file one narrowly reproduc
 
 ## 5. Canary contract
 
-Before GO, the deployed merge-SHA canary must contain both journeys:
+The scheduled canary runs **active-trial Private Practice** daily. Its Monday schedule adds **Stripe test-mode billing qualification**, not a live paid-continuation browser journey. Manual dispatch is active-trial diagnostic only. The [canary workflow](../.github/workflows/canary.yml) checks the served release and a fresh read-only readiness response in the reviewer-free `canary-readiness` environment. The smoke runs only if both checks pass. The protected `production-db` environment is still required for database changes, not for the nightly check.
 
-1. **Primary:** active-trial Private Practice.
-2. **Secondary:** paid-continuation Private Practice.
+Accept the cutover only after an actual scheduled run reaches smoke without an approval wait, records the exact served release, and proves that its run-owned account was cleaned up. A manual run, a skipped smoke, or an approval wait is not unattended proof.
 
-Both must prove entitlement readback, Private setup/start, transcript, save, exact-session reopen, Progress/analysis, and retained permissions appropriate to their state. The canary must reject alternate customer engines and must not bypass retired limits by merely changing the account class.
-
-The canary may be red while the sprint corrects its underlying contract. It must be green on the integrated deployed merge SHA before GO or epic closure.
+Use the deployed release identity, account class, and content-safe receipt when recording results. A green active-trial run does not prove paid continuation, and Stripe test-mode billing is not proof of a real paid customer's retained access. Where paid-continuation proof is in scope, follow the separately authorized procedure in §2 and the gate definitions in [RELEASE_PROCESS.md](./RELEASE_PROCESS.md). This does not change release acceptance requirements.
 
 ---
 
-## 6. Private v4 administration
+<a id="6-private-v4-administration"></a>
 
-Private v4 is OFF. Operators must not target, expose, or activate it for customers. The customer model is whatever the one-line selector `frontend/src/config/private-stt.config.json` names, currently `v2:base.en` (`STT.md` §1.1).
+## 6. Current Private model qualification
 
-- Verify the build kill switch and control-plane flags are OFF/empty as part of #1263 evidence.
-- Deterministic v4 tests remain isolated internal diagnostics and do not count as customer entitlement proof.
-- Any benchmark or future promotion requires separate Product Owner authorization and the comparison protocol in `STT.md`.
-- A flag cleanup or production targeting change is a production mutation and requires explicit authorization.
+Private v4 is retired in this source. Its historical IDs remain readable, but it
+cannot start a recording or a new comparison. Verify the model actually served
+for any separately authorized run; source changes are not deployment evidence.
 
-### 6.1 Authorized two-candidate Production comparison
+The current comparison authorization workflow offers only `v2:base.en/open_mic`
+and `v2:base.en/focus_points` as dispatchable cells. These are two modes of the
+same model, not authorization for a two-model comparison. The procedure below
+is retained to interpret historical receipts only.
 
-This retained procedure is for the separately authorized model evaluation phase under the accepted #1565 plan and is available
-only during a separately Product Owner-authorized comparison window. It exercises the
+<a id="61-authorized-two-candidate-production-comparison"></a>
+
+### 6.1 Historical two-candidate Production comparison (do not dispatch)
+
+This retained procedure records the accepted #1565 model evaluation protocol. It is not available for a new four-cell comparison under the current selector. It exercises the
 canonical Production deployment; a pull-request Preview, local build, URL flag, browser-storage value, or
 visible customer control is not qualifying evidence.
 
@@ -164,7 +173,7 @@ Preparation is separate from execution:
    exactly one `https://speaksharp-public.vercel.app` tab and sign in manually through the normal product path.
    Never expose the debugging endpoint off-device.
 
-For each of the **two authorised candidates** in that future comparison — v4 (provisional primary) and v2 (fallback) — perform one Open Mic take and one Focus Points take. Moonshine remains deferred: it is not dispatchable under this two-candidate procedure and must not be attempted, because `rc-gates.yml` no longer offers its cells. The
+The historical two-candidate packet paired an Open Mic and a Focus Points take for each of v4 and v2. Moonshine was deferred and was not authorized under that procedure. The
 Focus Points count is user-selected within the MVP's 1–7 range; the comparison does not prescribe four or
 any other count. Every point the user enters and substantively speaks must remain present, in order, and be
 evaluated. Generate one lowercase UUIDv4 as the evidence-document id and reuse that id for exactly these

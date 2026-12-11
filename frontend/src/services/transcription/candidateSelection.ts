@@ -40,6 +40,15 @@ export const PRIVATE_STT_CONFIG_PATH = 'frontend/src/config/private-stt.config.j
 
 export class UnusableCandidateError extends Error {}
 export class InactiveCandidateError extends Error {}
+
+// Keep legacy identities available to readers of saved sessions, not to recording or acquisition.
+function assertNotRetired(candidate: Candidate): void {
+    if (candidate.engine === 'transformers-js-v4') {
+        throw new InactiveCandidateError(
+            `Private STT candidate "${candidate.id}" is retired (benchmark control only; historical attribution).`,
+        );
+    }
+}
 /**
  * Resolve a candidate id to its full identity, FAILING CLOSED.
  *
@@ -135,6 +144,7 @@ export function activeCandidate(
         );
     }
     const candidate = resolveCandidate(id);
+    assertNotRetired(candidate);
 
     /**
      * THE ESCAPE HATCH IS NOT A PRODUCTION BACKDOOR — AND IT DOES NOT DEPEND ON BUILD MODE.
@@ -227,7 +237,9 @@ export function effectiveCandidate(
         // Only reachable through the hidden qualification switch, whose closed slate is narrower than
         // the registry. The candidate is returned WITHOUT the activation check because the comparison
         // must run candidates before one of them can be approved as the default.
-        return { candidate: CANDIDATES[runtimeOverride], fallbackCause: null };
+        const candidate = CANDIDATES[runtimeOverride];
+        assertNotRetired(candidate);
+        return { candidate, fallbackCause: null };
     }
     return { candidate: activeCandidate(config, env), fallbackCause: null };
 }

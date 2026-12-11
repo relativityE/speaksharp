@@ -7,7 +7,7 @@ against its own author's assumptions — the "check that appears to verify and d
 this program has paid for repeatedly. Upstream does not publish a comprehensive golden suite for
 `EnglishTextNormalizer`, so we generate our own from pinned official source.
 
-This runs in CI ONLY (see .github/workflows/generate-normalizer-goldens.yml), against a checkout of
+This runs in CI ONLY (see .github/actions/generate-normalizer-goldens/action.yml), against a checkout of
 openai/whisper at a pinned commit. It imports the normalizer module DIRECTLY from that checkout — it
 never pip-installs `whisper`, so no model weights or torch are involved.
 

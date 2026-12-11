@@ -134,9 +134,9 @@ const retentionPinsFixture = Object.freeze({
   testFile:'tests/unit/retentionCurrentContractMatrix.test.js',
   assertion:'retention pin fixture is consumed by the actual workflow resolver with failure controls',
   sha256:'e2284ebe3a3b499df71da7a5c24ab577e34affa3fe5e23c4cfa0955eaf22d95c',
-  consumerSha256:'a5284e74aae74495c7ddd747c437c1ee0dc5b2e2899c9220a31c5c90172dcbec',
-  workflowFile:'.github/workflows/retention-current-contract-matrix.yml', protocol:'retention-pins',
-  workflowSha256:'1531c95c1fa19558fba0eecf34a76e9c66073a1f5f41785d1461b7045a1d02b7',
+  consumerSha256:'27533d504979c2e888aa2de5454dc58878f47d663aa004c84f167651097751c3',
+  workflowFile:'.github/workflows/db-contract-matrix.yml', protocol:'retention-pins',
+  workflowSha256:'a9d1c3a495511695719d00342a07f98257989918ae09921da7d58bd98a263c75',
   resolverSha256:'63935ffc8708aba82aa2721b224cd4da3c3a2e3d19b748477ec469d6478fdfd3',
 });
 const deployedCoachingFixture = Object.freeze({
@@ -465,13 +465,15 @@ export function dependencyPaths(root, entry, seen = new Set()) {
     throw new Error(`Unresolved contract dependency: ${entry}`);
   seen.add(entry);
   const content = fs.readFileSync(path.join(root, entry), 'utf8');
-  const imports = content.matchAll(/(?:\bfrom\s*|\bimport\s*\(?\s*)['"]([^'"]+)['"]/g);
+  const imports = content.matchAll(entry.endsWith('.cjs')
+    ? /(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)['"]([^'"]+)['"]/g
+    : /(?:\bfrom\s*|\bimport\s*\(?\s*)['"]([^'"]+)['"]/g);
   for (const [, specifier] of imports) {
     if (!specifier.startsWith('.') && !specifier.startsWith('@/')) continue;
     const lookup=specifier.replace(/\?(?:worker(?:&url)?|url|raw)$/,'');
     const stem = lookup.startsWith('@/') ? `frontend/src/${lookup.slice(2)}` : path.posix.join(path.posix.dirname(entry), lookup);
     if(path.posix.isAbsolute(stem) || stem.startsWith('../'))throw new Error(`Dependency escapes checkout: ${entry}: ${specifier}`);
-    const resolved = ['', '.ts', '.tsx', '.js', '.jsx', '.mjs', '/index.ts', '/index.tsx'].map(suffix => stem + suffix)
+    const resolved = ['', '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '/index.ts', '/index.tsx'].map(suffix => stem + suffix)
       .find(candidate => fs.lstatSync(path.join(root,candidate),{throwIfNoEntry:false})?.isFile());
     if (!resolved) throw new Error(`Unresolved contract dependency: ${entry}: ${specifier}`);
     if (/\.[cm]?[jt]sx?$/.test(resolved)) dependencyPaths(root, resolved, seen);

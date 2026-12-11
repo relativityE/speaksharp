@@ -76,7 +76,7 @@ How to test the Practice Loop
 6. Keep the page open while the transcript finishes on your device.
 7. The session saves automatically once the transcript finishes. Then review the transcript, delivery evidence, and suggested next action.
 8. Open the saved session again from Progress (under Recent sessions). If a PDF report is available, open or export it.
-9. Repeat once using the suggested next action, if one is shown. You may use Open Mic again or try Focus Points.
+9. If you see a suggested next action, try it on another Open Mic take. Try Focus Points separately; its results aren’t compared with Open Mic.
 10. Use Share Feedback from any page — whenever something is confusing, broken, slow, inaccurate, or surprising, and equally when you have a suggestion, a question, or something that worked well.
 
 What to evaluate
@@ -96,7 +96,7 @@ What to evaluate
 - Was anything confusing or difficult to navigate?
 - What one change would make you want to return tomorrow?
 
-Share feedback asks what kind of feedback you have—Something broke, Something confused me, I have an idea, or This worked well—and gives you one message box. If something broke, you may optionally say whether it stopped you. The page and technical context are attached automatically; transcript and audio are not. Your text is preserved if an accidental close interrupts the form.
+Share feedback asks what kind of feedback you have—Something broke, Unclear or confusing, I have an idea, or This worked well—and gives you one message box. If something broke, you may optionally say whether it stopped you. The page and technical context are attached automatically; transcript and audio are not. Your text is preserved if an accidental close interrupts the form.
 
 The complete product is free for 30 days. You will not need a card for this test. If any page asks you to pay during this beta test, stop and report it.
 
@@ -142,7 +142,7 @@ Beta link: https://speaksharp-public.vercel.app/
 1. Complete one **Open Mic** take from start through saved review.
 2. Confirm the live transcript and recording visualization respond during the take.
 3. Reopen the exact saved session from Progress (Recent sessions) and inspect the transcript, evidence, recording visualization, and next action.
-4. Repeat using the suggested next action.
+4. If a next action is shown, try it on another take in the same mode.
 5. Try **Focus Points** if you can identify two or three ideas that should be detected.
 6. Confirm Focus Points results remain separate from Open Mic Progress.
 7. Try Share Feedback from the page you are on — send one short item of feedback and confirm the acknowledgement.

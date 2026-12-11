@@ -14,6 +14,7 @@
 // account's admitted browser (its auth session and app instance, as the release client does); the persist itself is the Edge
 // function's service-role call, which the admission trigger leaves to the Edge's own instance check. Under both settings the
 // coaching must be refused after expiry.
+import { isProductReplayMigration } from '../helpers/productReplayMigrations.mjs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PGlite } from '@electric-sql/pglite';
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
@@ -54,7 +55,7 @@ async function chain(record = false, enforced = false): Promise<PGlite> {
     const db = new PGlite();
     await db.exec(BOOTSTRAP);
     await db.exec(SIGN_IN);
-    for (const file of readdirSync(DIR).filter((f) => /^\d{8,14}_.+\.sql$/.test(f)).sort()) {
+    for (const file of readdirSync(DIR).filter(isProductReplayMigration).sort()) {
         const bytes = readFileSync(resolve(DIR, file));
         await db.exec(bytes.toString('utf8'));
         if (record && `backend/supabase/migrations/${file}` === CANDIDATE) {
