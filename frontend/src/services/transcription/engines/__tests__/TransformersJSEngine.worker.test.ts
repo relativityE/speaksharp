@@ -317,13 +317,61 @@ describe('Private model setup timeout: a stall fails fast, a slow but moving dow
         expect(200_000).toBeGreaterThan(mod.TRANSFORMERS_WORKER_REQUEST_TIMEOUT_MS);
     });
 
-    it('after the download completes, model startup has its own budget and its own message', async () => {
+    it('after every model file finishes downloading, model startup has its own budget and its own message', async () => {
         const { mod, deliver, result } = await start();
-        deliver({ type: 'progress', progress: 100 });
+        deliver({ type: 'setup-activity', downloading: false });
         await vi.advanceTimersByTimeAsync(mod.PRIVATE_SETUP_STALL_TIMEOUT_MS);
         expect(result()).toBeNull(); // the stall budget no longer applies once the download is done
         await vi.advanceTimersByTimeAsync(mod.PRIVATE_SETUP_STARTUP_TIMEOUT_MS - mod.PRIVATE_SETUP_STALL_TIMEOUT_MS);
         expect(result()?.isOk).toBe(false);
+        expect(result()?.error?.message).toMatch(/timed out: model startup did not finish/);
+    });
+
+    it('EARLY 100%: a small file finishing first is not mistaken for the end of a slow, healthy download', async () => {
+        // Sam's review of 945a0482: the worker's aggregate counts only files that have started, so a small file that
+        // completes before the large model files begin reads 100% — and the monotonic guard then suppresses every later
+        // percent. Startup must begin only when the worker says no file is still downloading (or the model loaded).
+        const { mod, deliver, result } = await start();
+        deliver({ type: 'progress', progress: 100 }); // config.json done; the ~47 MB model files have not started yet
+        for (let t = 0; t < 150_000; t += 10_000) {
+            await vi.advanceTimersByTimeAsync(10_000);
+            deliver({ type: 'setup-activity', downloading: true }); // bytes still arriving; no new percent is posted
+        }
+        expect(result()).toBeNull(); // 150 s in: well past the 60 s startup budget, and still a healthy download
+        deliver({ type: 'setup-activity', downloading: false });
+        await vi.advanceTimersByTimeAsync(20_000);
+        deliver({ type: 'ready' });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(result()?.isOk).toBe(true);
+        expect(150_000).toBeGreaterThan(mod.PRIVATE_SETUP_STARTUP_TIMEOUT_MS);
+    });
+
+    it('EARLY 100%: if nothing else arrives, the setup fails as a stalled download, not as model startup', async () => {
+        const { mod, deliver, result } = await start();
+        deliver({ type: 'progress', progress: 100 });
+        await vi.advanceTimersByTimeAsync(mod.PRIVATE_SETUP_STALL_TIMEOUT_MS);
+        expect(result()?.isOk).toBe(false);
+        expect(result()?.error?.message).toMatch(/timed out: model download stalled/);
+    });
+
+    it('a file starting after the others finished returns setup to the download budget', async () => {
+        const { mod, deliver, result } = await start();
+        deliver({ type: 'setup-activity', downloading: false });
+        await vi.advanceTimersByTimeAsync(mod.PRIVATE_SETUP_STARTUP_TIMEOUT_MS - 1_000);
+        deliver({ type: 'setup-activity', downloading: true });
+        await vi.advanceTimersByTimeAsync(mod.PRIVATE_SETUP_STALL_TIMEOUT_MS - 1);
+        expect(result()).toBeNull();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(result()?.error?.message).toMatch(/timed out: model download stalled/);
+    });
+
+    it('CONTROL: during model startup, further non-download activity does not extend the startup budget', async () => {
+        const { mod, deliver, result } = await start();
+        deliver({ type: 'setup-activity', downloading: false });
+        await vi.advanceTimersByTimeAsync(mod.PRIVATE_SETUP_STARTUP_TIMEOUT_MS - 1_000);
+        deliver({ type: 'setup-activity', downloading: false });
+        deliver({ type: 'model-assets', checkpoint: { stage: 'body', completed: 1, source: 'unknown' } });
+        await vi.advanceTimersByTimeAsync(1_000);
         expect(result()?.error?.message).toMatch(/timed out: model startup did not finish/);
     });
 

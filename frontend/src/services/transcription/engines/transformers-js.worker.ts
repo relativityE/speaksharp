@@ -1,6 +1,7 @@
 import { PRIV_CLOUD_AUDIO, PRIV_STT, samplesToSeconds } from '../sttConstants';
 import { computeWasmThreadCount, getHardwareThreads, isCrossOriginIsolated } from '../utils/wasmThreads';
 import { createProgressAggregator, type ProgressEvent } from './progressAggregator';
+import { createSetupActivityTracker } from './setupActivity';
 import { TRANSFORMERS_V2_WASM_PATH_PREFIX } from './transformersV2WasmAssets';
 import { installVerifiedAssetFetch, type AssetResponsePin } from '../verifiedAssetFetch';
 
@@ -36,6 +37,8 @@ type WorkerRequest =
 type WorkerResponse =
     | { id: number; type: 'ready' }
     | { id: number; type: 'progress'; progress: number }
+    /** Setup timer input: whether any model file is still downloading (the percent cannot say; see setupActivity). */
+    | { id: number; type: 'setup-activity'; downloading: boolean }
     | { id: number; type: 'model-assets'; checkpoint: ModelAssetCheckpoint }
     | {
         id: number;
@@ -205,12 +208,16 @@ async function init(
         assetFetch ? (file) => !assetFetch.usedFetch(file) : undefined)
         : undefined;
     const aggregateProgress = createProgressAggregator();
+    const trackSetupActivity = createSetupActivityTracker(() => performance.now());
     const progress_callback = (data: ProgressEvent) => {
         trackAssets?.(data);
         const overall = aggregateProgress(data);
         if (overall !== null) {
             post({ id, type: 'progress', progress: overall });
         }
+        // After the percent, so a file's final `done` lands as "not downloading" once its 100% is posted.
+        const activity = trackSetupActivity(data);
+        if (activity) post({ id, type: 'setup-activity', downloading: activity.downloading });
     };
 
     // The main thread passes the selected local model descriptor.

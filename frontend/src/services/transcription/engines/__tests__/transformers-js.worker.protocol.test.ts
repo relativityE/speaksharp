@@ -138,6 +138,37 @@ describe('transformers-js.worker protocol contract', () => {
         expect(self.fetch).toBe(fetchAsset);
     });
 
+    it('EARLY 100%: keeps reporting a still-downloading model after a small file reaches 100%', async () => {
+        // The percent reads 100% once config.json is done (the large file has not joined the total yet) and then holds,
+        // so the setup timer reads the per-file setup activity instead.
+        const model = CANDIDATES['v2:base.en'].execution.localModelId;
+        vi.doMock('@xenova/transformers', () => ({
+            env: {},
+            pipeline: async (_task: string, _model: string, options: {
+                progress_callback: (event: Record<string, unknown>) => void;
+            }) => {
+                const emit = (file: string, status: string, loaded?: number, total?: number) =>
+                    options.progress_callback({ name: model, file, status, loaded, total });
+                emit('config.json', 'initiate');
+                emit('config.json', 'progress', 10, 10);
+                emit('config.json', 'done', 10, 10);
+                emit('encoder_model.onnx', 'initiate');
+                emit('encoder_model.onnx', 'progress', 1, 1_000);
+                emit('encoder_model.onnx', 'done', 1_000, 1_000);
+                return vi.fn();
+            },
+        }));
+        await loadWorkerModule();
+        dispatchWorkerMessage({ id: 19, type: 'init', isE2E: false });
+        await vi.waitFor(() => expect(postedMessages).toContainEqual({ id: 19, type: 'ready' }));
+        const setup = postedMessages.filter((m) => m.type === 'progress' || m.type === 'setup-activity')
+            .map((m) => (m.type === 'progress' ? `progress:${m.progress}` : `downloading:${m.downloading}`));
+        // config.json alone reads 100%, yet the encoder starting is reported as downloading, and only its done ends it.
+        expect(setup.indexOf('progress:100')).toBeLessThan(setup.lastIndexOf('downloading:true'));
+        expect(setup[setup.length - 1]).toBe('downloading:false');
+        expect(setup.filter((item) => item === 'downloading:false')).toHaveLength(2);
+    });
+
     it.each([true, false])('reports mixed Cache Storage and HTTP cache with Cache Storage first: %s', async (storageFirst) => {
         const candidate = CANDIDATES['v2:base.en'];
         const model = candidate.execution.localModelId;
