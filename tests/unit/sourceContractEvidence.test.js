@@ -14,7 +14,8 @@ test('J1.e source evidence refuses changes to admission, probe limits, and obser
     [TRIAL_EXPIRY_SPEC,[
       ['[0, 1].includes(raw.maxSaveRefusalProbes)','[0, 1, 2].includes(raw.maxSaveRefusalProbes)'],
       ['saveAuthorized: admission.saveAuthorized','saveAuthorized: true'],
-      ['coachingAuthorized: false','coachingAuthorized: true'],
+      ['coachingAuthorized: raw.maxCoachingProbes === 1','coachingAuthorized: true'],
+      ['coachingAuthorized: admission.coachingAuthorized','coachingAuthorized: true'],
       ['save: checks.save && { ...checks.save, ownedTakeCountBefore, ownedTakeCountAfter }','save: checks.save'],
     ]],
     [TRIAL_REFUSAL_BROWSER,[
