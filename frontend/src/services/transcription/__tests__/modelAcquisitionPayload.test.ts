@@ -52,9 +52,16 @@ async function drainToPostHog(): Promise<void> {
 
 /** A registry engine that satisfies the real contract and downloads nothing. */
 const fakeEngine = () => ({
+    checkAvailability: vi.fn(async () => ({ isAvailable: true })),
     init: vi.fn(async () => ({ isOk: true as const, data: undefined })),
     start: vi.fn(async () => undefined),
     stop: vi.fn(async () => undefined),
+    resume: vi.fn(async () => undefined),
+    pause: vi.fn(async () => undefined),
+    terminate: vi.fn(async () => undefined),
+    getTranscript: vi.fn(async () => ''),
+    getLastHeartbeatTimestamp: () => 0,
+    getEngineType: () => 'transformers-js',
     transcribe: vi.fn(async () => ''),
     getMetadata: () => ({ engineVersion: 'test', modelName: 'test', deviceType: 'browser' }),
 });
@@ -260,6 +267,37 @@ describe('#1259 the acquisition payload carries real measurements', () => {
         expect(fail.acquired_candidate_id, 'the requested candidate was known before the load began').toBe('v2:base.en');
         expect(fail.model_identity).not.toBe('unknown');
         expect(fail.error_code).toBe('network');
+    });
+
+    it('keeps bounded progress on the same v2 acquisition when the worker times out', async () => {
+        sttRegistry.clear();
+        sttRegistry.register('transformers-js', options => ({
+            ...fakeEngine(),
+            init: vi.fn(async () => {
+                options.onModelAssetCheckpoint?.({ stage: 'requested', completed: 0, source: 'unknown' });
+                options.onModelAssetCheckpoint?.({ stage: 'response', completed: 0, source: 'unknown' });
+                options.onModelAssetCheckpoint?.({ stage: 'body', completed: 2, source: 'network_observed' });
+                return { isOk: false as const, error: new Error('worker request timed out') };
+            }),
+        }));
+        stageCache([]);
+        stageResourceTiming([]);
+
+        await engineFor(V2).initSelectedEngine('transformers-js');
+        await drainToPostHog();
+
+        const [start] = eventNamed('private_model_acquisition_start');
+        const [fail] = eventNamed('private_model_acquisition_failure');
+        expect(fail).toMatchObject({
+            init_sequence: start.init_sequence,
+            error_code: 'timeout',
+            model_assets_requested_ms: 0,
+            model_first_response_ms: 0,
+            model_assets_retrieved_ms: null,
+            model_assets_completed_count: 2,
+            model_assets_expected_count: 7,
+            model_asset_source: 'network_observed',
+        });
     });
 
     it('the payload reaching PostHog carries no URL, path or asset name', async () => {

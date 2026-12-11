@@ -26,6 +26,7 @@ import { PRIV_CLOUD_AUDIO, PRIV_STT, samplesToSeconds } from '../sttConstants';
 import { publishPrivateModelTelemetry } from '../utils/privateModelFlag';
 import workerUrl from './transformers-js.worker.ts?worker&url';
 import { TRANSFORMERS_V2_WASM_PATH_PREFIX } from './transformersV2WasmAssets';
+import type { ModelAssetCheckpoint } from '../privateModelStartupMilestones';
 import { acquisitionComponentGroupsFor, acquisitionScopeFor } from '../candidateAssetRequests';
 import { effectiveCandidate } from '../candidateSelection';
 import type { Candidate } from '../candidateRegistry';
@@ -47,6 +48,7 @@ type WorkerRequest =
         model?: { key: string; localId: string; remoteId: string };
         assetPrefixes?: string[];
         responsePins?: AssetResponsePin[];
+        modelAssetFiles?: readonly string[];
         expectedComponentGroups?: Array<{
             prefixes: string[];
             minimumUniqueCount: number;
@@ -60,6 +62,7 @@ type WorkerRequest =
 type WorkerResponse =
     | { id: number; type: 'ready' }
     | { id: number; type: 'progress'; progress: number }
+    | { id: number; type: 'model-assets'; checkpoint: ModelAssetCheckpoint }
     | {
         id: number;
         type: 'loaded';
@@ -692,6 +695,13 @@ export class TransformersJSEngine extends STTEngine {
 
     /** The worker message handler. Extracted from the constructor closure so it can be driven directly. */
     private handleWorkerMessage(response: WorkerResponse, options: TranscriptionModeOptions): void {
+        if (response.type === 'model-assets') {
+            if (!this.isTerminated && response.id === this.activeLoadRequestId
+                && this.pendingWorkerRequests.has(response.id)) {
+                options.onModelAssetCheckpoint?.(response.checkpoint);
+            }
+            return;
+        }
         if (response.type === 'progress') {
             // During a teardown's round trip to the worker, its progress belongs to no live attempt (review of 29c088e4).
             if (!this.isTerminated) options.onModelLoadProgress?.(response.progress);
@@ -900,6 +910,8 @@ export class TransformersJSEngine extends STTEngine {
                 assetPrefixes: acquisitionScopeFor(candidateForAttempt),
                 responsePins: candidateForAttempt.modelPackage ? modelResponsePins(candidateForAttempt) : undefined,
                 expectedComponentGroups: acquisitionComponentGroupsFor(candidateForAttempt),
+                ...(candidateForAttempt.id === 'v2:base.en' && (this.options as TranscriptionModeOptions).onModelAssetCheckpoint
+                    ? { modelAssetFiles: candidateForAttempt.execution.cacheFiles } : {}),
                 attempt,
             });
         } finally {

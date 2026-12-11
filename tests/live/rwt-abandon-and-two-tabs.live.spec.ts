@@ -377,13 +377,42 @@ async function openOpenMic(page: Page, firstVisit?: () => Promise<void>): Promis
  */
 async function startFirstPrivateTake(page: Page, label: string, gate: CaptureConsentGate): Promise<void> {
     await selectBenchmarkMode(page, 'private');
-    const setup = await preparePrivateModelIfPrompted(page, 900_000, { beforeClick: () => gate.confirm() });
+    const beforeClick = () => gate.confirm();
+    const setup = await preparePrivateModelIfPrompted(page, 900_000, { beforeClick });
     if (setup.recordingAlreadyStarted) {
         gate.recordPass();
         return;
     }
     await waitForPrivateEngineReady(page, 600_000);
-    await startBenchmarkRecording(page, label, undefined, { beforeClick: () => gate.confirm() });
+    await startBenchmarkRecording(page, label, undefined, { beforeClick });
+    gate.recordPass();
+}
+
+/**
+ * J5.b uses the actual enabled mic action, never a Private-mode selector or a readiness wait before Start.
+ * Cold: one Download & start click must record automatically. Warm: one Start click must record.
+ */
+async function startJ5bFirstTake(page: Page, gate: CaptureConsentGate, receipt: RwtReceipt, beforePress: () => void) {
+    const pressed = await pressCaptureControl(page, ['mic-download', 'mic-start'], {
+        beforeClick: async () => { await gate.confirm(); beforePress(); },
+    });
+    receipt.meta.firstMicControl = pressed;
+    const deadline = performance.now() + (pressed === 'mic-download' ? 900_000 : 600_000);
+    // Cold setup can be too fast to sample loading; distinguish that from an observed enabled mic while loading.
+    if (pressed === 'mic-download') {
+        const transition = await page.waitForFunction((recorder) => {
+            if (document.documentElement.getAttribute('data-runtime-state') === 'RECORDING' &&
+                document.querySelector(`[data-testid="${recorder}"]`)) return 'recording';
+            if (document.documentElement.getAttribute('data-model-status') !== 'loading') return false;
+            const control = document.querySelector<HTMLButtonElement>('[data-testid="mic-download"],[data-testid="mic-start"]');
+            if (!control) return false;
+            return control.disabled ? 'loading-disabled' : 'loading-enabled';
+        }, RECORDER_BAR, { timeout: 30_000 }).then(h => h.jsonValue()).catch(() => null);
+        receipt.meta.firstColdMicTransition = transition;
+        if (transition === 'loading-enabled') throw new Error('J5.b: mic remained enabled during observed Private setup');
+    }
+    if (!await isRecording(page, Math.max(1, deadline - performance.now())))
+        throw new Error('J5.b: the single mic action did not begin recording');
     gate.recordPass();
 }
 
@@ -642,11 +671,40 @@ async function abandonAndReturn(page: Page, testInfo: TestInfo, variant: Abandon
     const creations = new SessionCreateBinding((() => { try { return new URL(SUPABASE_URL).origin; } catch { return ''; } })(), () => owner.uid);
     creations.attach(page);
     const fence: FenceCaptures = {};
+    let firstPressAt: number | null = null;
+    let startObservationSettled = false;
+    let startObservationArmed = false;
+    const recordFirstSetup = async (alive: () => boolean) => {
+        if (!startObservationArmed || startObservationSettled) return;
+        const elapsed = firstPressAt === null ? null : Date.now() - firstPressAt;
+        const model = await page.evaluate(() => {
+            const root = document.documentElement;
+            const statuses = new Set(['idle', 'download-required', 'loading', 'ready', 'init-failed', 'error', 'absent']);
+            const raw = (window as unknown as { __rwtModelStatusHistory__?: string[] }).__rwtModelStatusHistory__;
+            const clean = (value: string | null) => value !== null && statuses.has(value) ? value : 'unknown';
+            const ready = root.getAttribute('data-stt-ready');
+            const runtime = root.getAttribute('data-runtime-state');
+            return {
+                history: Array.isArray(raw) ? raw.slice(-16).map(clean).join('>') : null,
+                status: clean(root.getAttribute('data-model-status')),
+                engineReady: ready === 'true' ? true : ready === 'false' ? false : null,
+                recording: runtime === null ? null : runtime === 'RECORDING',
+            };
+        }).catch(() => null);
+        if (!alive()) return;
+        startObservationSettled = true;
+        receipt.meta.firstPrivateModelStatusHistory = model?.history ?? null;
+        receipt.meta.firstPrivateModelStatus = model?.status ?? null;
+        receipt.meta.firstPrivateEngineReady = model?.engineReady ?? null;
+        receipt.meta.firstPrivateRecording = model?.recording ?? null;
+        receipt.meta.firstPrivatePressElapsedMs = elapsed;
+    };
     // #1593 (Sam, #1662 RETURN control 1): ONE owned finalization — the body's finally and the suite's afterEach
     // (which Playwright runs after a timeout) run this same memoized closure exactly once.
     const finish = finalizer.once(async () => {
         // Sam, #1662 RETURN: every step is bounded and isolated, so cleanup and the receipt always run.
         const steps = new FinalizationSteps();
+        await steps.step('first Private model observation', recordFirstSetup, 1_500);
         // Case 10: passive listeners end with the journey; raw identities never reach a receipt.
         await steps.step('session binding detach', () => { creations.detach(); receipt.forbid(...creations.identities()); });
         // Codex P2 r4313846488: a failure still queued in PostHog reaches the tap BEFORE the watchdog's terminal scan
@@ -671,7 +729,18 @@ async function abandonAndReturn(page: Page, testInfo: TestInfo, variant: Abandon
         // Case 10: the identity baseline before ANY possible Start, and phase A armed before it (cold setup may auto-start).
         fence.beforeFirst = await readBaselineRows(recoveryDb, owner.uid);
         creations.arm('A');
-        await startFirstPrivateTake(page, `abandon-${variant}-1`, requireGate(consentGate));
+        if (variant === 'navigate-away') {
+            startObservationArmed = await page.evaluate(installModelStatusHistory).then(() => true).catch(() => false);
+        }
+        if (variant === 'navigate-away') {
+            await startJ5bFirstTake(page, requireGate(consentGate), receipt, () => { firstPressAt ??= Date.now(); });
+        } else {
+            await startFirstPrivateTake(page, `abandon-${variant}-1`, requireGate(consentGate));
+        }
+        if (startObservationArmed) {
+            const observation = new FinalizationSteps();
+            await observation.step('first Private model observation', recordFirstSetup, 1_500);
+        }
         await page.waitForTimeout(MID_TAKE_MS);
         const during = await tabState(page);
         // Case 10 A: the first take as it records — strict live-track read, complete rows and current authority.

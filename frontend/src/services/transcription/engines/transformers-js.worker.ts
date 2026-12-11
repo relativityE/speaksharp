@@ -5,6 +5,7 @@ import { TRANSFORMERS_V2_WASM_PATH_PREFIX } from './transformersV2WasmAssets';
 import { installVerifiedAssetFetch, type AssetResponsePin } from '../verifiedAssetFetch';
 
 type Pipeline = Awaited<ReturnType<typeof import('@xenova/transformers')['pipeline']>>;
+import { modelAssetNetworkUse, trackModelAssets, type ModelAssetCheckpoint } from '../privateModelStartupMilestones';
 import { observeAcquisitionNetwork } from '../acquisitionNetworkObservation';
 import { composeAcquisitionReceipt, type AcquisitionReceipt } from '../acquisitionAttempt';
 type WhisperDecodeOptions = Record<string, unknown>;
@@ -17,6 +18,7 @@ type WorkerRequest =
          *  fetches and not whatever else the worker might request. */
         assetPrefixes?: string[];
         responsePins?: AssetResponsePin[];
+        modelAssetFiles?: readonly string[];
         expectedComponentGroups?: Array<{
             prefixes: string[];
             minimumUniqueCount: number;
@@ -34,6 +36,7 @@ type WorkerRequest =
 type WorkerResponse =
     | { id: number; type: 'ready' }
     | { id: number; type: 'progress'; progress: number }
+    | { id: number; type: 'model-assets'; checkpoint: ModelAssetCheckpoint }
     | {
         id: number;
         type: 'loaded';
@@ -119,6 +122,7 @@ async function init(
     diagnosticAssetUrls: string[] = [],
     attempt?: { token: string; candidateId: string },
     responsePins?: AssetResponsePin[],
+    modelAssetFiles?: readonly string[],
 ): Promise<void> {
     if (transcriber) {
         post({ id, type: 'ready' });
@@ -181,15 +185,24 @@ async function init(
     // non-monotonic, oscillating stream that drives a React render loop ("Maximum
     // update depth exceeded"). Aggregate to one monotonic overall percent at the
     // source — see createProgressAggregator for the full rationale + the trace.
+    const loadStart = performance.now();
+    const assetUrls = model?.localId && modelAssetFiles?.length
+        ? modelAssetFiles.map((file) => new URL(`/models/${model.localId}/${file}`, self.location.origin).href)
+        : [];
+    const trackAssets = model?.localId && modelAssetFiles?.length
+        ? trackModelAssets(model.localId, modelAssetFiles, () => modelAssetNetworkUse(
+            self.performance.getEntriesByType('resource') as PerformanceResourceTiming[], assetUrls, loadStart,
+        ), (checkpoint) => post({ id, type: 'model-assets', checkpoint }))
+        : undefined;
     const aggregateProgress = createProgressAggregator();
     const progress_callback = (data: ProgressEvent) => {
+        trackAssets?.(data);
         const overall = aggregateProgress(data);
         if (overall !== null) {
             post({ id, type: 'progress', progress: overall });
         }
     };
 
-    const loadStart = performance.now();
     // The main thread passes the selected local model descriptor.
     if (!model?.localId || !model.key || !model.remoteId) {
         throw new Error('MODEL_DESCRIPTOR_REQUIRED: local Whisper loading requires explicit model identity');
@@ -323,7 +336,7 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
             switch (request.type) {
                 case 'init':
                     await init(request.id, request.isE2E, request.model, request.assetPrefixes ?? [],
-                        request.expectedComponentGroups ?? [], request.diagnosticAssetUrls ?? [], request.attempt, request.responsePins);
+                        request.expectedComponentGroups ?? [], request.diagnosticAssetUrls ?? [], request.attempt, request.responsePins, request.modelAssetFiles);
                     break;
                 case 'transcribe':
                     await transcribe(request.id, request.audio, request.decodeOptions, request.captureEvidence);
