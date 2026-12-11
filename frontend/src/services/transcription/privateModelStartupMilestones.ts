@@ -1,5 +1,6 @@
 // Worker observations stay on one acquisition. File names never leave the worker as observations.
-export type ModelAssetSource = 'network_observed' | 'http_cache_observed' | 'cache_storage_observed' | 'mixed_observed' | 'unknown';
+export type ModelAssetSource = 'network_observed' | 'http_cache_observed' | 'cache_storage_observed'
+    | 'mixed_cache_observed' | 'mixed_observed' | 'unknown';
 export type ModelFetchFailure = 'access_denied' | 'not_found' | 'host_error' | 'http_error' | 'no_http_response';
 export interface ModelAssetCheckpoint {
     stage: 'requested' | 'response' | 'body' | 'fetch_failed';
@@ -74,7 +75,7 @@ export function createModelFetchObservation(
 export function trackModelAssets(
     model: string,
     files: readonly string[],
-    observeNetwork: () => boolean | null,
+    observeNetwork: (file: string) => boolean | null,
     report: (checkpoint: ModelAssetCheckpoint) => void,
     servedFromCacheStorage?: (file: string) => boolean,
 ) {
@@ -83,12 +84,13 @@ export function trackModelAssets(
     let requested = false;
     let response = false;
     let networkObserved = false;
+    let httpCacheObserved = false;
     let cacheStorageObserved = false;
-    const sourceFor = (network: boolean | null): ModelAssetSource => {
-        networkObserved ||= network === true;
-        if (networkObserved) return cacheStorageObserved ? 'mixed_observed' : 'network_observed';
+    const sourceFor = (): ModelAssetSource => {
+        if (networkObserved) return cacheStorageObserved || httpCacheObserved ? 'mixed_observed' : 'network_observed';
+        if (cacheStorageObserved && httpCacheObserved) return 'mixed_cache_observed';
         if (cacheStorageObserved) return 'cache_storage_observed';
-        return network === false && completed.size === expected.size ? 'http_cache_observed' : 'unknown';
+        return httpCacheObserved ? 'http_cache_observed' : 'unknown';
     };
     return (event: { name?: string; file?: string; status?: string }) => {
         if (event.name !== model || !event.file || !expected.has(event.file)) return;
@@ -101,13 +103,18 @@ export function trackModelAssets(
             if (!response || (cache && !cacheStorageObserved)) {
                 response = true;
                 cacheStorageObserved ||= cache;
-                report({ stage: 'response', completed: completed.size, source: sourceFor(null) });
+                report({ stage: 'response', completed: completed.size, source: sourceFor() });
             }
         } else if (event.status === 'done' && response && !completed.has(event.file)) {
             completed.add(event.file);
-            let observed: boolean | null = null;
-            try { observed = observeNetwork(); } catch { /* Timing can be unavailable. */ }
-            report({ stage: 'body', completed: completed.size, source: sourceFor(observed) });
+            if (servedFromCacheStorage?.(event.file) !== true) {
+                try {
+                    const observed = observeNetwork(event.file);
+                    networkObserved ||= observed === true;
+                    httpCacheObserved ||= observed === false;
+                } catch { /* Timing can be unavailable. */ }
+            }
+            report({ stage: 'body', completed: completed.size, source: sourceFor() });
         }
     };
 }

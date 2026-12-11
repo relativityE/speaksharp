@@ -72,6 +72,8 @@ describe('Private model startup checkpoints', () => {
     });
 
     it('drops invalid values at the real Private send boundary', () => {
+        expect(sanitizePrivateTelemetryProps({ model_asset_source: 'mixed_cache_observed' }))
+            .toEqual({ model_asset_source: 'mixed_cache_observed' });
         expect(sanitizePrivateTelemetryProps({
             model_asset_source: 'https://example.test/secret',
             model_assets_requested_ms: 'raw error',

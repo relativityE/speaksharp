@@ -186,19 +186,22 @@ async function init(
     // update depth exceeded"). Aggregate to one monotonic overall percent at the
     // source — see createProgressAggregator for the full rationale + the trace.
     const loadStart = performance.now();
-    const assetUrls = model?.localId && modelAssetFiles?.length
-        ? modelAssetFiles.map((file) => new URL(`/models/${model.localId}/${file}`, self.location.origin).href)
-        : [];
+    const assetUrlByFile = new Map(model?.localId && modelAssetFiles?.length
+        ? modelAssetFiles.map((file) => [file, new URL(`/models/${model.localId}/${file}`, self.location.origin).href] as const)
+        : []);
     const previousFetch = self.fetch;
-    const assetFetch = assetUrls.length && !responsePins && env.useBrowserCache && !env.useFSCache
+    const assetFetch = assetUrlByFile.size && !responsePins && env.useBrowserCache && !env.useFSCache
         ? createModelFetchObservation(previousFetch.bind(self),
-            new Map(assetUrls.map((url, index) => [url, modelAssetFiles![index]!])), self.location.origin,
+            new Map(Array.from(assetUrlByFile, ([file, url]) => [url, file])), self.location.origin,
             (failure) => post({ id, type: 'model-assets', checkpoint: { stage: 'fetch_failed', completed: 0, source: 'unknown', failure } }))
         : undefined;
     const trackAssets = model?.localId && modelAssetFiles?.length
-        ? trackModelAssets(model.localId, modelAssetFiles, () => modelAssetNetworkUse(
-            self.performance.getEntriesByType('resource') as PerformanceResourceTiming[], assetUrls, loadStart,
-        ), (checkpoint) => post({ id, type: 'model-assets', checkpoint }),
+        ? trackModelAssets(model.localId, modelAssetFiles, (file) => {
+            const url = assetUrlByFile.get(file);
+            return url ? modelAssetNetworkUse(
+                self.performance.getEntriesByType('resource') as PerformanceResourceTiming[], [url], loadStart,
+            ) : null;
+        }, (checkpoint) => post({ id, type: 'model-assets', checkpoint }),
         assetFetch ? (file) => !assetFetch.usedFetch(file) : undefined)
         : undefined;
     const aggregateProgress = createProgressAggregator();

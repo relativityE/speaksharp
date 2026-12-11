@@ -138,6 +138,45 @@ describe('transformers-js.worker protocol contract', () => {
         expect(self.fetch).toBe(fetchAsset);
     });
 
+    it.each([true, false])('reports mixed Cache Storage and HTTP cache with Cache Storage first: %s', async (storageFirst) => {
+        const candidate = CANDIDATES['v2:base.en'];
+        const model = candidate.execution.localModelId;
+        if (!model) throw new Error('The shipping candidate has no local model ID');
+        const storageFile = 'config.json';
+        const httpFile = 'tokenizer.json';
+        const httpUrl = new URL(`/models/${model}/${httpFile}`, self.location.origin).href;
+        const files = storageFirst ? [storageFile, httpFile] : [httpFile, storageFile];
+        const timings: Array<{ name: string; startTime: number; transferSize: number; encodedBodySize: number }> = [];
+        vi.stubGlobal('performance', { now: () => 0, getEntriesByType: () => timings });
+        const fetchAsset = vi.fn<typeof fetch>().mockResolvedValue(new Response('model'));
+        vi.stubGlobal('fetch', fetchAsset);
+        vi.doMock('@xenova/transformers', () => ({
+            env: {},
+            pipeline: async (_task: string, _model: string, options: {
+                progress_callback: (event: { name: string; file: string; status: string }) => void;
+            }) => {
+                for (const file of files) {
+                    const progress = (status: string) => options.progress_callback({ name: model, file, status });
+                    progress('initiate');
+                    if (file === httpFile) {
+                        const response = await self.fetch(httpUrl);
+                        await response.clone().text();
+                        timings.push({ name: httpUrl, startTime: 1, transferSize: 0, encodedBodySize: 5 });
+                    }
+                    progress('download');
+                    progress('done');
+                }
+                return vi.fn();
+            },
+        }));
+        await loadWorkerModule();
+        dispatchWorkerMessage({ id: 16, type: 'init', isE2E: false, modelAssetFiles: files });
+        await vi.waitFor(() => expect(postedMessages).toContainEqual({ id: 16, type: 'ready' }));
+        const observations = postedMessages.filter((item) => item.type === 'model-assets').map((item) => item.checkpoint);
+        expect(observations[observations.length - 1]).toEqual({ stage: 'body', completed: 2, source: 'mixed_cache_observed' });
+        expect(fetchAsset).toHaveBeenCalledTimes(1);
+    });
+
     it('reports a host denial on the worker path before an init error and restores fetch', async () => {
         const candidate = CANDIDATES['v2:base.en'];
         const file = 'config.json';
