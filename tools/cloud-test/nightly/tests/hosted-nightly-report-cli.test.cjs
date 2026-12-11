@@ -31,7 +31,7 @@ test('the report survives an ordinary failure, but partial trial and a prereq-on
     assert.equal(v.supplemental.trialBrowser.openSession,'FAIL');
     assert.equal(v.supplemental.trialBrowser.startRefusal,'PASS');
     assert.equal(v.supplemental.trialBrowser.saveRefusal,'FAIL');
-    assert.equal('coachingRefusal' in v.supplemental.trialBrowser,false);
+    assert.equal(v.supplemental.trialBrowser.coachingRefusal,'NOT RUN');
 });
 test('an artifact from a foreign deployment cannot supply a row',async t=>{
     const f=await fixture(t);
@@ -65,14 +65,32 @@ test('isolated billing and deletion stay separate from the deployed run and reta
     assert.equal(v.journeys.find(j=>j.journey==='J2').subtests[0].sandboxOutcome,'PASS');
 });
 
-test('J1.e counts actual trial boundary checks without requiring refusal of coaching on the admitted take',async t=>{
+test('J1.e Option A scores the actual crossing, refusal, subscribe copy and sign-in evidence',async t=>{
     const f=await fixture(t);
     await f.write('nightly-trial-J1e-126-1','nightly-trial-browser-disposition.json',{
         binding,admitted:true,executed:true,cleanupVerified:true,
-        rows:{crossing:'PASS',openSession:'PASS',freshSignIn:'PASS',startRefusal:'PASS',saveRefusal:'PASS'}});
+        rows:{crossing:'PASS',savedTranscriptMetrics:'PASS',coachingRefusal:'PASS',subscribeBeforeWall:'PASS',
+            openSession:'PASS',startRefusal:'PASS',saveRefusal:'PASS',freshSignIn:'PASS',accountActions:'PASS',cleanup:'PASS'}});
     const v=await reportFromHostedArtifacts({root:f.root,binding});
     const j1e=v.journeys.find(j=>j.journey==='J1').subtests.find(l=>l.id==='J1.e');
     assert.equal(j1e.executed,true);
     assert.equal(j1e.outcome,'PASS');
     assert.deepEqual(v.plannedExecution.deployed,{required:19,executed:1});
+});
+
+test('J1.e records generic copy as FAIL and unreached assertions as NOT RUN',async t=>{
+    const f=await fixture(t);
+    const observedCopy='Your account cannot request a new review right now. Your saved session is unchanged.';
+    await f.write('nightly-trial-J1e-126-1','nightly-trial-browser-disposition.json',{
+        binding,admitted:true,executed:true,cleanupVerified:true,observedCopy,
+        rows:{crossing:'PASS',openSession:'PASS',freshSignIn:'NOT RUN',
+            coachingRefusal:'PASS',subscribeBeforeWall:'FAIL',cleanup:'PASS'}});
+    const v=await reportFromHostedArtifacts({root:f.root,binding});
+    const j1e=v.journeys.find(j=>j.journey==='J1').subtests.find(l=>l.id==='J1.e');
+    assert.equal(j1e.outcome,'FAIL');
+    assert.equal(v.supplemental.trialBrowser.freshSignIn,'NOT RUN');
+    assert.equal(v.supplemental.trialBrowser.observedCopy,observedCopy);
+    const {renderHostedNightlySummary}=require('../hosted-nightly-report.cjs');
+    assert.match(renderHostedNightlySummary(v),/Subscribe message before payment wall: FAIL/);
+    assert.match(renderHostedNightlySummary(v),/Payment wall after sign-in: NOT RUN/);
 });

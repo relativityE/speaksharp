@@ -34,7 +34,7 @@ async function trialBrowserCli({env=process.env,cwd=process.cwd(),preflight=fals
         const privateRoot=path.join(env.RUNNER_TEMP,'nightly-additional-admission');
         const file=path.join(privateRoot,'trial-browser-scope.once.json');
         await fs.writeFile(file,JSON.stringify({schema:'nightly-trial-browser/v1',...auth.binding,
-            maxOwnedAccounts:1,maxExpiryWrites:1,maxSaveRefusalProbes:approvedSave?1:0,occurrence:env.GITHUB_EVENT_NAME}),{flag:'wx',mode:0o600});
+            maxOwnedAccounts:1,maxExpiryWrites:1,maxSaveRefusalProbes:approvedSave?1:0,maxCoachingProbes:expiry.maxCoachingProbes,occurrence:env.GITHUB_EVENT_NAME}),{flag:'wx',mode:0o600});
         // Omit the GitHub token, provider grants, telemetry keys, and unrelated environment values.
         const allow=['PATH','HOME','COREPACK_HOME','PLAYWRIGHT_BROWSERS_PATH','CI','GITHUB_ACTIONS','GITHUB_REPOSITORY',
             'GITHUB_WORKFLOW_REF','GITHUB_EVENT_NAME','GITHUB_REF','GITHUB_SHA','GITHUB_RUN_ID','GITHUB_RUN_ATTEMPT',
@@ -42,7 +42,7 @@ async function trialBrowserCli({env=process.env,cwd=process.cwd(),preflight=fals
         const scoped={...Object.fromEntries(allow.filter(k=>typeof env[k]==='string').map(k=>[k,env[k]])),
             BASE_URL,EXPECTED_RELEASE_SHA:auth.binding.servedSha,SUPABASE_URL:origin,VITE_SUPABASE_URL:origin,
             NIGHTLY_TRIAL_BROWSER_SCOPE:file,RWT_WRITES_ACK:WRITES_ACK,RWT_CANARY_CLAIM_ACK:CANARY_ACK,
-            RWT_RUN_SCOPE:'diagnostic',RWT_PRACTICE_CONSENT:'save_on',VITE_USE_LIVE_DB:'true',VITE_SKIP_MSW:'true'};
+            RWT_RUN_SCOPE:'diagnostic',RWT_PRACTICE_CONSENT:'save_on_coaching_on',VITE_USE_LIVE_DB:'true',VITE_SKIP_MSW:'true'};
         const ran=await (inject.run??runQuiet)('pnpm',['exec','playwright','test',SPEC,'--grep',SELECTOR,
             '--config=playwright.nightly-deployed.config.ts','--project=deployed-live-chromium','--retries=0','--forbid-only'],
             {cwd,env:scoped,timeout:13*60_000});
@@ -66,11 +66,24 @@ async function trialBrowserCli({env=process.env,cwd=process.cwd(),preflight=fals
             freshSignIn:get('J1.e: payment wall after fresh sign-in'),
             startRefusal:get('J1.e: server refuses new start'),
             saveRefusal:get('J1.e: server refuses new save'),
+            savedTranscriptMetrics:get('J1.e: saved transcript and metrics'),
+            coachingRefusal:get('J1.e: server refuses coaching'),
+            subscribeBeforeWall:get('J1.e: subscribe message before wall'),
+            accountActions:get('J1.e: billing deletion and sign-out available'),
+            cleanup:get('run-owned cleanup'),
         };
-        const rows=Object.fromEntries(Object.entries(browser).map(([k,v])=>[k,['PASS','FAIL'].includes(v)?v:'HOLD']));
-        const executed=Object.values(rows).some(v=>v!=='HOLD');
+        const knownCopy=[
+            'Your account cannot request a new review right now. Your saved session is unchanged.',
+            "The review didn't load. Your session is saved.",
+            'Your free trial has ended',
+            'We could not confirm your access',
+        ];
+        const copy=raw.rows.find(row=>row.step==='J1.e: subscribe message before wall')?.detail;
+        const observedCopy=knownCopy.find(text=>copy===`Observed: ${text}`)??null;
+        const rows=Object.fromEntries(Object.entries(browser).map(([k,v])=>[k,['PASS','FAIL'].includes(v)?v:'NOT RUN']));
+        const executed=Object.values(rows).some(v=>v!=='NOT RUN');
         return {admitted:true,executed,browserObserved:executed,binding:auth.binding,
-            stop:!cleanupVerified,cleanupVerified,rows,
+            stop:!cleanupVerified,cleanupVerified,rows,observedCopy,
             reason:cleanupVerified?'trial-browser-and-new-work-checks':'trial-run-owned-cleanup-unproven'};
     }catch{return out('trial-browser-runtime-unreadable');}
 }
