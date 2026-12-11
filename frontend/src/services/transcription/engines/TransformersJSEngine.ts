@@ -910,7 +910,7 @@ export class TransformersJSEngine extends STTEngine {
                 assetPrefixes: acquisitionScopeFor(candidateForAttempt),
                 responsePins: candidateForAttempt.modelPackage ? modelResponsePins(candidateForAttempt) : undefined,
                 expectedComponentGroups: acquisitionComponentGroupsFor(candidateForAttempt),
-                ...(candidateForAttempt.id === 'v2:base.en' && (this.options as TranscriptionModeOptions).onModelAssetCheckpoint
+                ...(candidateForAttempt.execution.traceBrowserModelAssets && (this.options as TranscriptionModeOptions).onModelAssetCheckpoint
                     ? { modelAssetFiles: candidateForAttempt.execution.cacheFiles } : {}),
                 attempt,
             });

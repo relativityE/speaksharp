@@ -377,14 +377,13 @@ async function openOpenMic(page: Page, firstVisit?: () => Promise<void>): Promis
  */
 async function startFirstPrivateTake(page: Page, label: string, gate: CaptureConsentGate): Promise<void> {
     await selectBenchmarkMode(page, 'private');
-    const beforeClick = () => gate.confirm();
-    const setup = await preparePrivateModelIfPrompted(page, 900_000, { beforeClick });
+    const setup = await preparePrivateModelIfPrompted(page, 900_000, { beforeClick: () => gate.confirm() });
     if (setup.recordingAlreadyStarted) {
         gate.recordPass();
         return;
     }
     await waitForPrivateEngineReady(page, 600_000);
-    await startBenchmarkRecording(page, label, undefined, { beforeClick });
+    await startBenchmarkRecording(page, label, undefined, { beforeClick: () => gate.confirm() });
     gate.recordPass();
 }
 

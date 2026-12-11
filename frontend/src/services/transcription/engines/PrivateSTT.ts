@@ -1162,7 +1162,7 @@ export class PrivateSTT extends STTEngine implements IPrivateSTTEngine, ITranscr
         const loadStartedAt = performance.now();
         const prefixes = candidate ? acquisitionScopeFor(candidate) : [];
         const initSequence = recordAcquisitionStart(subject, cacheResult);
-        const expectedFiles = candidate?.id === 'v2:base.en' ? candidate.execution.cacheFiles?.length : undefined;
+        const expectedFiles = candidate?.execution.traceBrowserModelAssets ? candidate.execution.cacheFiles?.length : undefined;
         const milestones = expectedFiles ? collectModelAssetMilestones(expectedFiles) : undefined;
         const snapshot = () => milestones ? { ...milestones.snapshot(), init_sequence: initSequence } : undefined;
         const onModelAssetCheckpoint = milestones ? (checkpoint: ModelAssetCheckpoint) => {
