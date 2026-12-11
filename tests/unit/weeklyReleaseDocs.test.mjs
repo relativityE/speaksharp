@@ -80,3 +80,31 @@ test('a finished real-shape frontend receipt produces a dry-run weekly report', 
     const runs = [{ ...fixture().run, updated_at: '2026-12-06T17:11:40Z' }];
     assert.equal((await runWeekly(input, io({ runs }))).state, 'PUBLISH');
 });
+
+function rerunPort({ priorReceipt = fixture().receipt, priorSha = sha } = {}) {
+    const original = { ...fixture().run, head_sha: priorSha };
+    const latest = { ...fixture().run, run_attempt: 2, updated_at: '2026-12-07T17:11:40Z' };
+    const port = io({ runs: [latest] });
+    const read = port.read;
+    port.read = (path) => path.endsWith('/actions/runs/123/attempts/1') ? original : read(path);
+    port.observeRun = async (run) => ({ ...fixture({ status: run.run_attempt === 1 ? 'success' : 'skipped' }),
+        run, receipt: run.run_attempt === 1 ? priorReceipt : null });
+    return port;
+}
+test('a later skipped frontend attempt does not erase a verified earlier release', async () => {
+    const result = await runWeekly(input, rerunPort());
+    assert.equal(result.state, 'PUBLISH');
+    assert.match(result.markdown, /attempt 1/);
+});
+test('an earlier attempt without a receipt is not silently ignored', async () => {
+    assert.equal((await runWeekly(input, rerunPort({ priorReceipt: null }))).reason, 'served-receipt-unverified');
+});
+test('an earlier attempt must bind to the same run and commit', async () => {
+    await assert.rejects(runWeekly(input, rerunPort({ priorSha: other })), /release-attempt-unverified/);
+});
+test('a targeted rerun with no frontend job still reports the earlier served build', async () => {
+    const port = rerunPort();
+    const observe = port.observeRun;
+    port.observeRun = async (run) => run.run_attempt === 2 ? { run, jobs: [], receipt: null } : observe(run);
+    assert.equal((await runWeekly(input, port)).state, 'PUBLISH');
+});

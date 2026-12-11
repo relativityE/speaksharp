@@ -10,6 +10,7 @@ const REPO = 'relativityE/speaksharp';
 const API = `repos/${REPO}`;
 const ARTIFACT = 'production-release-receipt';
 const MAX_HISTORY = 1000;
+const MAX_ATTEMPTS = 100;
 const fileName = 'production-release-receipt.json';
 const finite = (x) => Number.isSafeInteger(x) && x > 0;
 const read = (path, paginate = false) => JSON.parse(execFileSync('gh', [
@@ -35,7 +36,12 @@ function readReceipt(artifactId) {
 async function observeRun(run) {
     if (!finite(run.id) || !finite(run.run_attempt)) throw Error('release-run-id-unverified');
     const pages = read(`${API}/actions/runs/${run.id}/attempts/${run.run_attempt}/jobs?per_page=100`, true);
+    if (!Array.isArray(pages) || !pages.length || pages.some((page) => !Array.isArray(page.jobs))) {
+        throw Error('release-jobs-unreadable');
+    }
     const jobs = pages.flatMap((page) => page.jobs);
+    if (jobs.length !== pages[0].total_count || jobs.some((job) => job.run_id !== run.id || job.head_sha !== run.head_sha)
+        || new Set(jobs.map((job) => job.id)).size !== jobs.length) throw Error('release-jobs-unreadable');
     const frontend = jobs.find((job) => job.name === 'release-frontend');
     if (frontend?.conclusion !== 'success') return { run, jobs, receipt: null };
     const receipts = read(`${API}/actions/runs/${run.id}/artifacts?name=${ARTIFACT}&per_page=100`, true)
@@ -79,7 +85,19 @@ export async function runWeekly(input, port = { read, observeRun }) {
     const observations = [];
     for (const run of relevant) {
         if (run.status !== 'completed') return { state: 'HOLD', reason: 'release-run-still-pending', ...window };
-        observations.push(await port.observeRun(run));
+        if (!finite(run.id) || !finite(run.run_attempt) || run.run_attempt > MAX_ATTEMPTS) {
+            throw Error('release-run-id-unverified');
+        }
+        // A rerun can skip the frontend or run only another job. The earlier deploy still counts.
+        for (let attempt = 1; attempt <= run.run_attempt; attempt++) {
+            const candidate = attempt === run.run_attempt ? run
+                : port.read(`${API}/actions/runs/${run.id}/attempts/${attempt}`);
+            if (candidate?.id !== run.id || candidate.head_sha !== run.head_sha
+                || candidate.run_attempt !== attempt || candidate.status !== 'completed') {
+                throw Error('release-attempt-unverified');
+            }
+            observations.push(await port.observeRun(candidate));
+        }
     }
     return weeklyReleaseDocs(input, observations);
 }

@@ -30,6 +30,7 @@ export function verifiedFrontendChange({ run, jobs, receipt }, { start, end }) {
     // Jobs and receipt are read from this run's exact current attempt. Never infer a frontend from an Edge or settings run.
     if (!Array.isArray(jobs)) return { state: 'HOLD', reason: 'release-jobs-unreadable' };
     const frontend = jobs.filter((job) => job.name === 'release-frontend');
+    if (frontend.length === 0 && run.run_attempt > 1) return { state: 'NOOP' };
     if (frontend.length !== 1) return { state: 'HOLD', reason: 'frontend-job-unreadable' };
     const [job] = frontend;
     if (job.conclusion === 'skipped') return { state: 'NOOP' };
@@ -43,7 +44,7 @@ export function verifiedFrontendChange({ run, jobs, receipt }, { start, end }) {
         || Object.keys(receipt).sort().join(',') !== 'allowed,releaseSha,state') {
         return { state: 'HOLD', reason: 'served-receipt-unverified' };
     }
-    return { state: 'VERIFIED', change: { at: iso(at), sha: run.head_sha, runId: run.id } };
+    return { state: 'VERIFIED', change: { at: iso(at), sha: run.head_sha, runId: run.id, attempt: run.run_attempt } };
 }
 
 export function weeklyReleaseDocs(input, observedRuns) {
@@ -53,13 +54,13 @@ export function weeklyReleaseDocs(input, observedRuns) {
     const hold = observations.find((result) => result.state === 'HOLD');
     if (hold) return { ...hold, ...window };
     const changes = observations.filter((entry) => entry.state === 'VERIFIED').map((entry) => entry.change)
-        .sort((a, b) => a.at.localeCompare(b.at) || a.runId - b.runId);
+        .sort((a, b) => a.at.localeCompare(b.at) || a.runId - b.runId || a.attempt - b.attempt);
     if (!changes.length) return { state: 'NOOP', reason: 'no-verified-frontend-changes', ...window };
     return {
         state: 'PUBLISH',
         ...window,
         markdown: `# Weekly release changes\n\nWindow (UTC): ${window.start} to ${window.end} (exclusive).\n\n`
-            + changes.map(({ at, sha, runId }) => `- ${at}: frontend served \`${sha.slice(0, 8)}\` ([verified deployment](${RUN_URL}${runId})).`).join('\n')
+            + changes.map(({ at, sha, runId, attempt }) => `- ${at}: frontend served \`${sha.slice(0, 8)}\` ([verified deployment, attempt ${attempt}](${RUN_URL}${runId})).`).join('\n')
             + '\n\nFrontend identity only. Edge, schema, settings and product acceptance are not evaluated by this digest.\n',
     };
 }
