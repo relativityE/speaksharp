@@ -1071,3 +1071,17 @@ describe('#1593 case 11 — the lease refusal is judged over its WHOLE window (S
         expect(spec).not.toContain('tabStateOrNull');
     });
 });
+
+describe('J5.b uses the mic presented by the Private-only product', () => {
+    it('presses the one enabled cold or warm mic, preserves consent, and waits for recording without a mode check', () => {
+        const spec = src('tests/live/rwt-abandon-and-two-tabs.live.spec.ts');
+        const path = spec.slice(spec.indexOf('async function startJ5bFirstTake('), spec.indexOf('/** #1593 (live case 12)'));
+        expect(path.match(/pressCaptureControl\(/g)).toHaveLength(1);
+        expect(path).toContain("['mic-download', 'mic-start']");
+        expect(path).toContain('await gate.confirm()');
+        expect(path).toContain("transition === 'loading-enabled'");
+        expect(path).toContain('isRecording(page, Math.max(1, deadline - performance.now()))');
+        expect(path).not.toMatch(/selectBenchmarkMode|waitForPrivateEngineReady|startBenchmarkRecording/);
+        expect(spec).toMatch(/if \(variant === 'navigate-away'\) \{\s*await startJ5bFirstTake/);
+    });
+});
