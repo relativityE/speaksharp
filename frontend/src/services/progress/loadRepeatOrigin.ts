@@ -1,6 +1,7 @@
 import { getSupabaseClient } from '@/lib/supabaseClient';
 import { hasCompleteEligibleProgressEvidence, PROGRESS_FORMULA_VERSION } from './buildProgressEvaluation';
-import type { StructuredTarget } from './progressPresentation';
+import { paceGoalForCue, type StructuredTarget } from './progressPresentation';
+import { validateNextActionSignal } from '@/contracts/nextActionSignal';
 import type { ProgressAttemptView, RepeatResultView } from './loadSessionProgress';
 import { isRepeatPaceComparisonEnabled } from '@/config/repeatPaceComparison';
 import { hasValidPauseEvidence } from '@/utils/metricValidity';
@@ -47,6 +48,12 @@ export type RepeatOriginView =
          * off the key is absent and no extra read is made, so today's view is unchanged.
          */
         pace?: RepeatPaceComparison;
+        /**
+         * #1265: the pace goal the ORIGINAL take's saved cue (next_action_signal) gave the person, when it gave one. Absent
+         * for an on-track, filler or baseline cue, and for a legacy take with no saved cue. Only this can back a claim
+         * that the repeat met "the goal you were given".
+         */
+        originalPaceGoal?: 'decrease' | 'increase';
     };
 
 /**
@@ -169,7 +176,7 @@ export async function loadRepeatOrigin(sessionId: string, userId: string): Promi
     // Read the two exact, owner-scoped session rows together. No extra pause request on a repeat.
     const { data: sessionData, error: originalError } = await supabase
         .from('sessions')
-        .select('id, created_at, user_id, status, product, pause_metrics')
+        .select('id, created_at, user_id, status, product, pause_metrics, next_action_signal')
         .eq('user_id', userId).in('id', [originalSessionId, sessionId]);
     if (originalError || !Array.isArray(sessionData)) return failed;
     const sessionRows = sessionData as unknown as RepeatSessionRow[];
@@ -185,8 +192,10 @@ export async function loadRepeatOrigin(sessionId: string, userId: string): Promi
         targetValue: recommendation.target_value,
         units: recommendation.target_units,
     };
+    const originalPaceGoal = savedPaceGoal(original.next_action_signal);
     const base = {
         status: 'repeat' as const, sessionId, originalSessionId, originalCreatedAt, target,
+        ...(originalPaceGoal ? { originalPaceGoal } : {}),
         outcome: attempt.outcome,
         tip: tipColumn ? practisedTip(attempt.practised_tip) : { status: 'unavailable' as const },
     };
@@ -296,8 +305,16 @@ const completeEvidence = (row: OriginEvalRow): boolean => hasCompleteEligiblePro
  */
 type RepeatSessionRow = {
     id: string; user_id: string; created_at: string | null;
-    status?: string | null; product?: string | null; pause_metrics?: unknown;
+    status?: string | null; product?: string | null; pause_metrics?: unknown; next_action_signal?: unknown;
 };
+
+/** The pace goal a saved cue gave, read through the strict cue contract; anything else gave none. */
+function savedPaceGoal(raw: unknown): 'decrease' | 'increase' | null {
+    const cue = validateNextActionSignal(raw);
+    if (!cue.ok) return null;
+    const goal = paceGoalForCue(cue.value);
+    return goal && (goal.target.direction === 'decrease' || goal.target.direction === 'increase') ? goal.target.direction : null;
+}
 
 function exactSession(rows: RepeatSessionRow[], userId: string, id: string): RepeatSessionRow | null {
     const matches = rows.filter(row => row.id === id);

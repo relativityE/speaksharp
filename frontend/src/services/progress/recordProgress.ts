@@ -15,6 +15,7 @@ import logger from '@/lib/logger';
 import { useSessionStore } from '@/stores/useSessionStore';
 import { hasCompleteEligibleProgressEvidence, PROGRESS_FORMULA_VERSION, type ProgressEvaluation } from './buildProgressEvaluation';
 import { buildTakeaways } from './progressPresentation';
+import { validateNextActionSignal } from '@/contracts/nextActionSignal';
 import {
     enqueueProgressReconcile,
     clearProgressReconcileEntry,
@@ -345,7 +346,17 @@ export async function reconcileProgressRecommendationDetailed(sessionId: string)
         // Decided from the authoritative row alone, so it is as terminal as `eligible: false`.
         if (!hasCompleteEligibleProgressEvidence(current)) return { kind: 'not_eligible' };
 
-        const { target, practiceThisNext } = buildTakeaways(current, null);
+        // #1265 / #1458: the repeat's pace goal is the one the person was shown, so read the take's saved cue rather than
+        // re-deriving it from the evaluation's own pace. A failed read is unconfirmed and retryable. A take with no valid
+        // saved cue keeps the existing rule.
+        const { data: sessionRow, error: sessionError } = await supabase
+            .from('sessions')
+            .select('next_action_signal')
+            .eq('id', sessionId)
+            .maybeSingle();
+        if (sessionError) return { kind: 'failed' };
+        const storedCue = validateNextActionSignal((sessionRow as { next_action_signal?: unknown } | null)?.next_action_signal);
+        const { target, practiceThisNext } = buildTakeaways(current, null, storedCue.ok ? { cue: storedCue.value } : {});
         await recordProgressRecommendation({
             sourceSessionId: sessionId,
             targetMetric: target.metric,

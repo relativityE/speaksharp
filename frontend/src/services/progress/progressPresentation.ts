@@ -11,7 +11,8 @@
  * Prohibited by §2 and enforced here by construction: no absolute score, no grade, no ranking, no
  * cross-user comparison, no "overall speaking quality" claim, and no fabricated positive.
  */
-import { pacePracticeFor, PACE_MIN_WPM, PACE_MAX_WPM } from '@/contracts/pacePractice';
+import { pacePracticeFor, PACE_PRACTICE, PACE_MIN_WPM, PACE_MAX_WPM } from '@/contracts/pacePractice';
+import type { NextActionSignal } from '@/contracts/nextActionSignal';
 import type { ProgressEvaluation } from './buildProgressEvaluation';
 
 /**
@@ -152,7 +153,26 @@ export const PRACTICE_THIS_NEXT_LABEL = 'Practice this next';
 const wordCount = (s: string) => s.trim().split(/\s+/).filter(Boolean).length;
 
 /**
+ * #1265 / #1458 — the pace goal of the next comparable take comes from the cue the person was shown.
+ *
+ * The take's cue is its saved next action (next_action_signal, from `deriveNextActionSignal`): what the immediate review,
+ * the saved review and the PDF show. When that cue says slow down or speed up, the repeat is recorded on the same pace
+ * target, in the same units (words per minute). When the saved cue names no pace goal (on track, a baseline, or fillers),
+ * no pace goal is invented from the evaluation's own pace, which can sit on the other side of the band edge. Filler cues
+ * stay on the existing path (Sam, sprint scope: pace only). A take with no saved cue keeps the existing rule.
+ */
+export function paceGoalForCue(cue: NextActionSignal): (typeof PACE_PRACTICE)[keyof typeof PACE_PRACTICE] | null {
+    if (cue.metric !== 'wpm') return null;
+    if (cue.actionCode === PACE_PRACTICE.fast.actionCode) return PACE_PRACTICE.fast;
+    if (cue.actionCode === PACE_PRACTICE.slow.actionCode) return PACE_PRACTICE.slow;
+    return null;
+}
+
+/**
  * §7 — exactly two takeaways, selected deterministically.
+ *
+ * `opts.cue` is the take's saved cue. When present it alone decides whether the action is a pace goal
+ * (`paceGoalForCue`); without one, pace follows the evaluation as before.
  *
  * `whatWorked` prefers a genuine positive; when every measured metric declined or sits outside its
  * healthy band there is NO valid positive, so it falls back to a NEUTRAL factual observation rather than
@@ -161,7 +181,7 @@ const wordCount = (s: string) => s.trim().split(/\s+/).filter(Boolean).length;
 export function buildTakeaways(
     current: ProgressEvaluation,
     previous: ProgressEvaluation | null,
-    opts: { meaningfulPoints?: number } = {},
+    opts: { meaningfulPoints?: number; cue?: NextActionSignal } = {},
 ): Takeaways {
     const fillerRate = current.wordCount > 0 && current.fillerCount !== null
         ? (current.fillerCount / current.wordCount) * 100
@@ -172,7 +192,7 @@ export function buildTakeaways(
     const P = PROVISIONAL_ACTION_POLICY;
     let target: StructuredTarget;
     let practiceThisNext: string;
-    const pace = pacePracticeFor(current.wpm);
+    const pace = opts.cue ? paceGoalForCue(opts.cue) : pacePracticeFor(current.wpm);
     if (pace) {
         target = { ...pace.target };
         practiceThisNext = pace.copy;
