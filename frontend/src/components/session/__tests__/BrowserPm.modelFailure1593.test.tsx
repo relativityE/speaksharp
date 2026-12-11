@@ -152,7 +152,7 @@ describe('Browser PM case13: public service transitions drive actual rendered fa
             await act(async () => { void s.initiateDownload('private'); await flush(); });
             expect(workers).toHaveLength(1);
             expect(workers[0].postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'init' }), []);
-            await act(async () => { await vi.advanceTimersByTimeAsync(PRIVATE_SETUP_STALL_TIMEOUT_MS - 1); });
+            await act(async () => { await vi.advanceTimersByTimeAsync(PRIVATE_SETUP_STALL_TIMEOUT_MS / 2); });
             expect(document.documentElement).toHaveAttribute('data-model-status', 'loading');
             expect(screen.getByTestId('mic-status')).toHaveTextContent(/downloading private transcription/i);
             expect(screen.getByTestId('mic-start')).toBeDisabled();
@@ -160,7 +160,7 @@ describe('Browser PM case13: public service transitions drive actual rendered fa
             expect(adapterReady).not.toHaveBeenCalled();
             expect(strategy.start).not.toHaveBeenCalled();
 
-            await act(async () => { await vi.advanceTimersByTimeAsync(1); await flush(); }); // a silent setup fails at the stall budget, not 120 s
+            await act(async () => { await vi.advanceTimersByTimeAsync(PRIVATE_SETUP_STALL_TIMEOUT_MS / 2 + 1); await flush(); }); // a silent setup fails at the stall budget (exact boundary: engine worker test), not 120 s
             const retry = expectRetry();
             expect(s.getState()).toBe('INIT_FAILED');
             expect(workers[0].terminate).toHaveBeenCalledTimes(1);
