@@ -324,6 +324,7 @@ export function recordAcquisitionSuccess(subject: AcquisitionSubject, outcome: A
         // Always measurable: this is wall time around the whole acquisition, not a network figure.
         total_ms: outcome.totalMs,
         ...milestones,
+        ...(milestones ? { model_setup_result: 'model_ready' } : {}),
         outcome: 'success',
     });
 }
@@ -341,6 +342,8 @@ export function recordAcquisitionFailure(
         error_code: errorCode,
         total_ms: totalMs,
         ...milestones,
+        ...(milestones ? { model_setup_result: milestones.model_assets_retrieved_ms === null
+            ? 'failed_before_assets_retrieved' : 'failed_after_assets_retrieved' } : {}),
         outcome: 'failure',
     });
 }

@@ -1,7 +1,9 @@
 // Worker observations stay on one acquisition. File names never leave the worker as observations.
-export type ModelAssetSource = 'network_observed' | 'http_cache_observed' | 'unknown';
+export type ModelAssetSource = 'network_observed' | 'http_cache_observed' | 'cache_storage_observed' | 'mixed_observed' | 'unknown';
+export type ModelFetchFailure = 'access_denied' | 'not_found' | 'host_error' | 'http_error' | 'no_http_response';
 export interface ModelAssetCheckpoint {
-    stage: 'requested' | 'response' | 'body';
+    stage: 'requested' | 'response' | 'body' | 'fetch_failed';
+    failure?: ModelFetchFailure;
     completed: number;
     source: ModelAssetSource;
 }
@@ -29,35 +31,83 @@ export function modelAssetNetworkUse(
     return !opaque && expected.size > 0 && timedCache.size === expected.size ? false : null;
 }
 
+/**
+ * Observe only the exact pinned model requests, without changing fetch inputs or reading bodies.
+ * Xenova's browser worker reads Cache Storage first. Its first response callback without a
+ * corresponding fetch for that file therefore records an actual Cache Storage read, not a probe.
+ */
+export function createModelFetchObservation(
+    fetchAsset: typeof fetch,
+    assets: ReadonlyMap<string, string>,
+    origin: string,
+    onFailure: (reason: ModelFetchFailure) => void,
+) {
+    const fetched = new Set<string>();
+    const reportFailure = (reason: ModelFetchFailure) => {
+        try { onFailure(reason); } catch { /* An observation must not affect fetch. */ }
+    };
+    const observedFetch: typeof fetch = async (input, init) => {
+        let file: string | undefined;
+        try {
+            const url = new URL(typeof input === 'object' && 'url' in input ? input.url : String(input), origin);
+            file = assets.get(url.href);
+        } catch { /* Let the browser give its original failure for an invalid request. */ }
+        if (!file) return fetchAsset(input, init);
+        fetched.add(file);
+        let response: Response;
+        try {
+            response = await fetchAsset(input, init);
+        } catch (err) {
+            reportFailure('no_http_response');
+            throw err;
+        }
+        if (!response.ok) {
+            const code = response.status;
+            reportFailure(code === 401 || code === 403 ? 'access_denied' : code === 404 ? 'not_found'
+                : code >= 500 ? 'host_error' : code === 0 ? 'no_http_response' : 'http_error');
+        }
+        return response;
+    };
+    return { observedFetch, usedFetch: (file: string) => fetched.has(file) };
+}
+
 export function trackModelAssets(
     model: string,
     files: readonly string[],
     observeNetwork: () => boolean | null,
     report: (checkpoint: ModelAssetCheckpoint) => void,
+    servedFromCacheStorage?: (file: string) => boolean,
 ) {
     const expected = new Set(files);
     const completed = new Set<string>();
     let requested = false;
     let response = false;
     let networkObserved = false;
+    let cacheStorageObserved = false;
+    const sourceFor = (network: boolean | null): ModelAssetSource => {
+        networkObserved ||= network === true;
+        if (networkObserved) return cacheStorageObserved ? 'mixed_observed' : 'network_observed';
+        if (cacheStorageObserved) return 'cache_storage_observed';
+        return network === false && completed.size === expected.size ? 'http_cache_observed' : 'unknown';
+    };
     return (event: { name?: string; file?: string; status?: string }) => {
         if (event.name !== model || !event.file || !expected.has(event.file)) return;
         if (event.status === 'initiate' && !requested) {
             requested = true;
             report({ stage: 'requested', completed: 0, source: 'unknown' });
-        } else if (event.status === 'download' && requested && !response) {
+        } else if (event.status === 'download' && requested) {
             // Xenova calls this "download" for both cached and fetched responses.
-            response = true;
-            report({ stage: 'response', completed: 0, source: 'unknown' });
+            const cache = servedFromCacheStorage?.(event.file) === true;
+            if (!response || (cache && !cacheStorageObserved)) {
+                response = true;
+                cacheStorageObserved ||= cache;
+                report({ stage: 'response', completed: completed.size, source: sourceFor(null) });
+            }
         } else if (event.status === 'done' && response && !completed.has(event.file)) {
             completed.add(event.file);
             let observed: boolean | null = null;
             try { observed = observeNetwork(); } catch { /* Timing can be unavailable. */ }
-            networkObserved ||= observed === true;
-            const source = networkObserved ? 'network_observed'
-                : observed === false && completed.size === expected.size ? 'http_cache_observed'
-                    : 'unknown';
-            report({ stage: 'body', completed: completed.size, source });
+            report({ stage: 'body', completed: completed.size, source: sourceFor(observed) });
         }
     };
 }
@@ -69,19 +119,27 @@ export function collectModelAssetMilestones(expected: number, now: () => number 
     let retrieved: number | null = null;
     let completed = 0;
     let source: ModelAssetSource = 'unknown';
+    let fetchFailure: ModelFetchFailure | null = null;
 
     return {
         observe(checkpoint: ModelAssetCheckpoint) {
             const elapsed = Math.round(now() - started);
             if (checkpoint.stage === 'requested' && requested === null) requested = elapsed;
-            if (checkpoint.stage === 'response' && requested !== null && response === null) response = elapsed;
+            if (checkpoint.stage === 'fetch_failed' && checkpoint.failure && requested !== null) {
+                // A concrete HTTP denial is stronger than an earlier opaque transport failure.
+                if (!fetchFailure || checkpoint.failure === 'access_denied') fetchFailure = checkpoint.failure;
+                return;
+            }
+            if (checkpoint.stage === 'response' && requested !== null) {
+                response ??= elapsed;
+                if (checkpoint.source !== 'unknown') source = checkpoint.source;
+            }
             if (checkpoint.stage === 'body' && response !== null && Number.isInteger(checkpoint.completed)
                 && checkpoint.completed > completed && checkpoint.completed <= expected) {
                 completed = checkpoint.completed;
-                if (checkpoint.source === 'network_observed') source = checkpoint.source;
+                if (checkpoint.source !== 'unknown') source = checkpoint.source;
                 if (completed === expected) {
                     retrieved = elapsed;
-                    if (source === 'unknown' && checkpoint.source === 'http_cache_observed') source = checkpoint.source;
                 }
             }
         },
@@ -93,6 +151,7 @@ export function collectModelAssetMilestones(expected: number, now: () => number 
                 model_assets_completed_count: completed,
                 model_assets_expected_count: expected,
                 model_asset_source: source,
+                model_fetch_failure: fetchFailure,
             };
         },
     };

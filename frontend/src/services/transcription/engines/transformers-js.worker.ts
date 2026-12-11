@@ -5,7 +5,7 @@ import { TRANSFORMERS_V2_WASM_PATH_PREFIX } from './transformersV2WasmAssets';
 import { installVerifiedAssetFetch, type AssetResponsePin } from '../verifiedAssetFetch';
 
 type Pipeline = Awaited<ReturnType<typeof import('@xenova/transformers')['pipeline']>>;
-import { modelAssetNetworkUse, trackModelAssets, type ModelAssetCheckpoint } from '../privateModelStartupMilestones';
+import { createModelFetchObservation, modelAssetNetworkUse, trackModelAssets, type ModelAssetCheckpoint } from '../privateModelStartupMilestones';
 import { observeAcquisitionNetwork } from '../acquisitionNetworkObservation';
 import { composeAcquisitionReceipt, type AcquisitionReceipt } from '../acquisitionAttempt';
 type WhisperDecodeOptions = Record<string, unknown>;
@@ -189,10 +189,17 @@ async function init(
     const assetUrls = model?.localId && modelAssetFiles?.length
         ? modelAssetFiles.map((file) => new URL(`/models/${model.localId}/${file}`, self.location.origin).href)
         : [];
+    const previousFetch = self.fetch;
+    const assetFetch = assetUrls.length && !responsePins && env.useBrowserCache && !env.useFSCache
+        ? createModelFetchObservation(previousFetch.bind(self),
+            new Map(assetUrls.map((url, index) => [url, modelAssetFiles![index]!])), self.location.origin,
+            (failure) => post({ id, type: 'model-assets', checkpoint: { stage: 'fetch_failed', completed: 0, source: 'unknown', failure } }))
+        : undefined;
     const trackAssets = model?.localId && modelAssetFiles?.length
         ? trackModelAssets(model.localId, modelAssetFiles, () => modelAssetNetworkUse(
             self.performance.getEntriesByType('resource') as PerformanceResourceTiming[], assetUrls, loadStart,
-        ), (checkpoint) => post({ id, type: 'model-assets', checkpoint }))
+        ), (checkpoint) => post({ id, type: 'model-assets', checkpoint }),
+        assetFetch ? (file) => !assetFetch.usedFetch(file) : undefined)
         : undefined;
     const aggregateProgress = createProgressAggregator();
     const progress_callback = (data: ProgressEvent) => {
@@ -216,6 +223,7 @@ async function init(
     // (env.allowLocalModels/localModelPath='/models/' are set to the local floor above.)
     env.allowLocalModels = true;
     env.allowRemoteModels = false;
+    if (assetFetch) self.fetch = assetFetch.observedFetch;
     try {
         transcriber = await pipeline('automatic-speech-recognition', localModelId, {
             quantized: true,
@@ -226,6 +234,8 @@ async function init(
         // The worker's onmessage handler catches this and posts a single type:'error'.
         const detail = loadError instanceof Error ? loadError.message : String(loadError);
         throw new Error(`MODEL_LOAD_FAILED [${loadedModelKey} local /models/${localModelId}]: ${detail}`);
+    } finally {
+        if (assetFetch && self.fetch === assetFetch.observedFetch) self.fetch = previousFetch;
     }
 
     // Read the WORKER's own Resource Timing for the window this load occupied. `self.performance` is

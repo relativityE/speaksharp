@@ -277,6 +277,7 @@ describe('#1259 the acquisition payload carries real measurements', () => {
                 options.onModelAssetCheckpoint?.({ stage: 'requested', completed: 0, source: 'unknown' });
                 options.onModelAssetCheckpoint?.({ stage: 'response', completed: 0, source: 'unknown' });
                 options.onModelAssetCheckpoint?.({ stage: 'body', completed: 2, source: 'network_observed' });
+                options.onModelAssetCheckpoint?.({ stage: 'fetch_failed', completed: 0, source: 'unknown', failure: 'access_denied' });
                 return { isOk: false as const, error: new Error('worker request timed out') };
             }),
         }));
@@ -297,6 +298,8 @@ describe('#1259 the acquisition payload carries real measurements', () => {
             model_assets_completed_count: 2,
             model_assets_expected_count: 7,
             model_asset_source: 'network_observed',
+            model_fetch_failure: 'access_denied',
+            model_setup_result: 'failed_before_assets_retrieved',
         });
     });
 
