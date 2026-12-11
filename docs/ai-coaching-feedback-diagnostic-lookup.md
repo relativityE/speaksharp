@@ -34,3 +34,5 @@ Exact transcript and suggestions are intentionally absent from logs and telemetr
 collector may retain exact input and output only in a restricted synthetic-only artifact after it
 validates fixture, release, run-owned account/session, server authority receipt, and rendered/saved
 equality. That artifact is not a Share Feedback attachment or a public RWT receipt.
+
+For the broader support triage map, see [Reconstructing a customer journey from Share Feedback](feedback-journey-reconstruction.md).
