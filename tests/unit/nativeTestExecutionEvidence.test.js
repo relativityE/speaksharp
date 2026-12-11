@@ -24,8 +24,8 @@ const inputSha256='d'.repeat(64),runId=randomUUID();
 
 // The trusted full-evidence job runs this native suite with its pinned installed Chrome.
 // Require the same real-browser cleanup witness there without changing the workflow that qualifies the PR.
-test('hosted native evidence proves nightly timeout cleanup in the pinned browser', {
-  skip: process.env.TEST_EFFICACY_DENO_REAL_RUNTIME!=='1',timeout:35_000,
+if(process.env.TEST_EFFICACY_DENO_REAL_RUNTIME==='1')test('hosted native evidence proves nightly timeout cleanup in the pinned browser', {
+  timeout:35_000,
 },()=>{
   const binding=nativeBrowserBinding({testFile:NIGHTLY_BROWSER_TIMEOUT_TEST},process.env);
   assert.ok(binding,'A pinned installed browser is required in hosted native evidence');
