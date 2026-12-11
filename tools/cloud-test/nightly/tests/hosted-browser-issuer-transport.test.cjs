@@ -47,14 +47,65 @@ test('a real compare response that disagrees with main stops before reading the 
     assert.equal(result.reason,'nightly-parent-manual-approval-unavailable');
 });
 
-test('only a same-repo, literal SHA-to-main GET can use triple dots', async t => {
+test('verified manual occurrence reserves the slot through the real GitHub transport',async t=>{
+    const {createHash}=require('node:crypto');
+    const {verifyManualOccurrence}=require('../manual-occurrence.cjs');
+    const {claimHostedNight}=require('../nightly-state-claim.cjs');
+    const {makeGh}=require('../prepare-hosted-browser-admission.cjs');
+    const workflow='.github/workflows/nightly-node.yml',ref='refs/heads/main';
+    const nonce='c'.repeat(64),actor={id:42};
+    const arrived='2026-12-12T03:10:00Z';
+    const bytes=Buffer.from(JSON.stringify({schema:'nightly-manual-once/v1',actorId:actor.id,
+        checkoutSha:head,servedSha:release,nonce,notBefore:'2026-12-12T03:00:00Z',notAfter:'2026-12-12T03:45:00Z'}));
+    const manual=verifyManualOccurrence({binding:{repo,workflow,ref,refProtected:true,attempt:1,
+        runId:'400',checkoutSha:head,servedSha:release},
+        run:{id:400,run_attempt:1,event:'workflow_dispatch',status:'in_progress',head_branch:'main',
+            head_sha:head,path:workflow,repository:{full_name:repo},head_repository:{full_name:repo},
+            actor,triggering_actor:actor,created_at:arrived},
+        inputs:{mode:'full-once',approval_nonce:nonce,expected_release_sha:release},
+        bytes,digest:createHash('sha256').update(bytes).digest('hex'),now:Date.parse(arrived)});
+    assert.equal(manual.admitted,true);
+    const pinnedRoot='1'.repeat(40),old='2'.repeat(40),oldTree='3'.repeat(40);
+    const nextTree='4'.repeat(40),nextCommit='5'.repeat(40),policyDigest='b'.repeat(64);
+    const stateRef='refs/heads/nightly-regression-state';
+    const requests=[
+        ['GET','/git/ref/heads/nightly-regression-state',{ref:stateRef,object:{type:'commit',sha:old}}],
+        ['GET','/compare/'+pinnedRoot+'...'+old,{status:'ahead',behind_by:0,base_commit:{sha:pinnedRoot}}],
+        ['GET','/git/commits/'+old,{sha:old,tree:{sha:oldTree}}],
+        ['GET','/git/trees/'+oldTree+'?recursive=1',{sha:oldTree,truncated:false,tree:[]}],
+        ['POST','/git/trees',{sha:nextTree}],
+        ['POST','/git/commits',{sha:nextCommit,tree:{sha:nextTree},parents:[{sha:old}]}],
+        ['PATCH','/git/'+stateRef,{}],
+        ['GET','/git/ref/heads/nightly-regression-state',{ref:stateRef,object:{type:'commit',sha:nextCommit}}]
+    ];
+    const calls=[];
+    t.mock.method(globalThis,'fetch',async(url,options)=>{
+        const [method,path,response]=requests[calls.length];
+        assert.equal(url,github+path);
+        assert.equal(options.method,method);
+        calls.push([method,path,options.body===undefined?undefined:JSON.parse(options.body)]);
+        return Response.json(response);
+    });
+    const result=await claimHostedNight({occurrence:manual.occurrence,servedSha:release,policyDigest,
+        pinnedRoot,api:makeGh('fake-test-token')});
+    assert.equal(result.admitted,true,result.reason);
+    assert.equal(result.stateCommit,nextCommit);
+    assert.equal(calls.length,requests.length);
+    assert.equal(calls[1][2],undefined);
+    assert.equal(calls[4][2].tree[0].path,'occurrence/2026-12-12.json');
+    assert.deepEqual(calls[6][2],{sha:nextCommit,force:false});
+});
+
+test('only literal same-repo, bodyless GET comparisons can use triple dots', async t => {
     const { makeGh } = require('../prepare-hosted-browser-admission.cjs');
     const remote = t.mock.method(globalThis,'fetch',async()=>Response.json({status:'ahead'}));
     const api=makeGh('fake-test-token');
     const prefix='/repos/'+repo;
     const exact=prefix+'/compare/'+release+'...main';
+    const state=prefix+'/compare/'+release+'...'+head;
     for(const [method,path,body] of [
-        ['POST',exact], ['GET',exact,{}],
+        ['POST',exact], ['GET',exact,{}], ['PATCH',state], ['GET',state,{}],
+        ['GET',state.replace(head,head.slice(1))], ['GET',state+'/extra'],
         ['GET',exact+'?per_page=1'], ['GET',exact.replace('...','..')],
         ['GET',exact.replace('main','review')], ['GET',exact.replace(release,'short')],
         ['GET',exact.replace(repo,'another/speaksharp')],
@@ -62,5 +113,6 @@ test('only a same-repo, literal SHA-to-main GET can use triple dots', async t =>
     ])await assert.rejects(api(method,path,body),/nightly-authority-endpoint/);
     assert.equal(remote.mock.callCount(),0);
     assert.deepEqual(await api('GET',exact),{status:'ahead'});
-    assert.equal(remote.mock.callCount(),1);
+    assert.deepEqual(await api('GET',state),{status:'ahead'});
+    assert.equal(remote.mock.callCount(),2);
 });
