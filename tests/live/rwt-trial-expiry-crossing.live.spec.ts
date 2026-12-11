@@ -117,14 +117,23 @@ test('J1.e: an owned take spans expiry and a fresh login sees the wall', async (
     ];
     const captureCoachingScreen = async () => {
         const result = await page.waitForFunction(() => {
-            const text = (selector: string) => {
+            const visible = (selector: string) => {
                 const n = document.querySelector(selector);
-                return n instanceof HTMLElement && n.getClientRects().length > 0 ? n.innerText.trim() : '';
+                return n instanceof HTMLElement && n.getClientRects().length > 0 ? n : null;
             };
-            const screen = text('[data-testid="ai-suggestions-headline"]') ||
-                text('[data-testid="practice-loop-review-blocked"]');
-            const wall = text('[data-testid="trial-payment-wall"] h1');
-            return screen ? { screen, wall: false } : wall ? { screen: wall, wall: true } : null;
+            const wall = visible('[data-testid="trial-payment-wall"] h1')?.innerText.trim();
+            if (wall) return { screen: wall, wall: true };
+            const settledText = (selector: string) => {
+                const n = visible(selector);
+                return n && !n.closest('[data-testid="ai-suggestions-card"][data-lifecycle="pending"]')
+                    ? n.innerText.trim() : '';
+            };
+            const screen = settledText('[data-testid="ai-suggestions-headline"]') ||
+                settledText('[data-testid="practice-loop-review-blocked"]');
+            if (screen) return { screen, wall: false };
+            // Do not read or upload the generated coaching text.
+            return visible('[data-testid="ai-suggestions-card"][data-lifecycle="complete"] [data-testid="ai-suggestions-pair"]')
+                ? { screen: 'Coaching appeared after expiry', wall: false } : null;
         }, undefined, { timeout: 60_000 }).then(h => h.jsonValue()).catch(() => null);
         const seen = result?.screen ?? '';
         const subscribe = !result?.wall && /(?:subscribe.{0,60}coach|coach.{0,60}subscribe)/i.test(seen);
