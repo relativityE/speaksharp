@@ -2,7 +2,7 @@
 const fs=require('node:fs/promises');
 const path=require('node:path');
 const {isDeepStrictEqual}=require('node:util');
-const {coachingPlan}=require('./hosted-coaching-plan.cjs');
+const {admittedCoachingPlan}=require('./hosted-coaching-plan.cjs');
 const {executeRunOwnedBrowser}=require('./run-owned-browser.cjs');
 const {J1D_ON_J1A}=require('./regression-sequence.cjs');
 const validDomain=/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,16}$/;
@@ -11,7 +11,7 @@ const validDomain=/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,16}$/;
 function makeCoachingBrowserPort({cwd,jobEnv,occurrence,readServedSha,verifyGrant,clock=Date.now,launch}={}){
     return async({plan,reservation}={})=>{
         const denied={executed:false,drained:false};
-        if(plan?.launcher!=='protected-browser'||!isDeepStrictEqual(plan,coachingPlan(plan.dispatch))||
+        if(plan?.launcher!=='protected-browser'||!isDeepStrictEqual(plan,admittedCoachingPlan(plan.dispatch,occurrence,reservation?.servedSha,plan.provider))||
             typeof verifyGrant!=='function'||await verifyGrant(plan,reservation)!==true||
             !path.isAbsolute(jobEnv?.RUNNER_TEMP??'')||
             !validDomain.test(jobEnv?.LIVE_TEST_EMAIL_DOMAIN??'')||jobEnv.LIVE_TEST_EMAIL_DOMAIN==='example.com')return denied;

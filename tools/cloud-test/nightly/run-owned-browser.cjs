@@ -8,7 +8,7 @@ const {isDeepStrictEqual} = require('node:util');
 const {approvedAdminOrigin} = require('./j4a-nightly-entry.cjs');
 const {BASE_URL, CANARY_ACK, DISPATCHES, WRITES_ACK} = require('./regression-sequence.cjs');
 const {ordinaryBrowserCommand} = require('./ordinary-browser-command.cjs');
-const {coachingPlan}=require('./hosted-coaching-plan.cjs');
+const {admittedCoachingPlan}=require('./hosted-coaching-plan.cjs');
 
 const REPOSITORY = 'relativityE/speaksharp';
 const WORKFLOW = `${REPOSITORY}/.github/workflows/nightly-node.yml@refs/heads/main`;
@@ -48,11 +48,13 @@ async function executeRunOwnedBrowser({ occurrence, servedSha, dispatchId, cwd, 
     reserve, coaching, launch = runBrowser } = {}) {
     const plan=coaching?.plan;
     const reservation=coaching?.reservation;
-    const exactCoaching=!!plan&&plan.launcher==='protected-browser'&&isDeepStrictEqual(plan,coachingPlan(dispatchId))&&
+    const exactCoaching=!!plan&&plan.launcher==='protected-browser'&&
+        isDeepStrictEqual(plan,admittedCoachingPlan(dispatchId,occurrence,servedSha,plan.provider))&&
         reservation?.schema==='nightly-coaching-reservation/v1'&&reservation.dispatch===dispatchId&&
         reservation.runId===occurrence?.runId&&reservation.orchestrationSha===occurrence.sha&&reservation.servedSha===servedSha&&
         reservation.attempt===1&&reservation.provider===plan.provider&&reservation.requests===plan.requests&&
-        reservation.maxOwnedAccounts===1;
+        reservation.maxOwnedAccounts===1&&reservation.claudeLeg===plan.claudeLeg&&
+        (plan.provider==='gemini'?reservation.providerGrant===null:true);
     if(coaching&&!exactCoaching)return failure('run-owned-coaching-boundary-unverified');
     const args=exactCoaching
         ? ['pnpm','exec','playwright','test',plan.spec,'--grep',plan.grep,'--config=playwright.nightly-deployed.config.ts',

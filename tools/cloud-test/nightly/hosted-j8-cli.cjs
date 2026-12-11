@@ -5,10 +5,9 @@ const {constants}=require('node:fs');
 const {execFileSync}=require('node:child_process');
 const {createHash}=require('node:crypto');
 const {readHostedOccurrence}=require('./hosted-occurrence.cjs');
-const {bindAdditionalCoachingChild}=require('./additional-nightly-admission.cjs');
+const {bindAdditionalCoachingChild,inspectAdditionalCoachingChild}=require('./additional-nightly-admission.cjs');
 const {createJ8LaunchPort}=require('./hosted-j8-launcher.cjs');
 const {runHostedCoaching}=require('./hosted-coaching-entry.cjs');
-const {coachingPlan}=require('./hosted-coaching-plan.cjs');
 const {makeCoachingBrowserPort}=require('./hosted-coaching-browser.cjs');
 const {coachingReadback}=require('./hosted-coaching-readback.cjs');
 const {isDeepStrictEqual}=require('node:util');
@@ -42,11 +41,10 @@ async function hostedJ8Cli({env=process.env,cwd=process.cwd(),preflight=false,in
         const occurrence=await readHostedOccurrence({env,checkoutSha,readGithub:release.readGithub});
         if(!occurrence.admitted)return refuse(occurrence.reason);
         const dispatch=env.NIGHTLY_COACHING_DISPATCH??'J8';
-        const plan=coachingPlan(dispatch);
         const manifest=await (inject.readManifest??readManifest)(env);
         const common={occurrence:occurrence.occurrence,servedSha,manifest,manifestDigest:env.NIGHTLY_ADDITIONAL_SCOPE_SHA256};
         const anchor=bindAdditionalCoachingChild({...common,dispatch:'J8'});
-        if(!anchor||!plan||env.NIGHTLY_INTERRUPTED_RECOVERY_VERIFIED!=='reviewed')
+        if(!anchor||env.NIGHTLY_INTERRUPTED_RECOVERY_VERIFIED!=='reviewed')
             return refuse('j8-reviewed-authority-or-recovery-not-installed');
         const ancestor=inject.isAncestor??((a,b)=>{
             try{exec(['merge-base','--is-ancestor',a,b]);return true;}catch{return false;}
@@ -56,10 +54,7 @@ async function hostedJ8Cli({env=process.env,cwd=process.cwd(),preflight=false,in
             return refuse('j8-served-build-unverified');
         const binding={runId:env.GITHUB_RUN_ID,attempt:1,orchestrationSha:checkoutSha,servedSha};
         if(preflight){
-            const rows=JSON.parse(manifest).coaching.filter(r=>r?.dispatch===dispatch);
-            if(rows.length!==1||rows[0].requests!==plan.requests||rows[0].maxOwnedAccounts!==1||
-                rows[0].claudeLeg!==plan.claudeLeg||
-                (plan.claudeLeg?!HASH.test(rows[0].grantDigest??''):rows[0].grantDigest!==null))
+            if(!inspectAdditionalCoachingChild({...common,dispatch}))
                 return refuse('coaching-exact-reviewed-test-missing');
             return {admitted:true,executed:false,stop:false,binding,reason:'protected-authentication-preflight-only'};
         }
@@ -89,7 +84,7 @@ async function hostedJ8Cli({env=process.env,cwd=process.cwd(),preflight=false,in
                 (inject.readback??coachingReadback)({cwd,env}),
         };
         const report=await runHostedCoaching({env,checkoutSha,servedSha,dispatch,ports});
-        return {...report,binding};
+        return {...report,binding,coachingRoute:exact.plan.provider};
     }catch{return refuse('j8-protected-runtime-unavailable');}
 }
 if(require.main===module){

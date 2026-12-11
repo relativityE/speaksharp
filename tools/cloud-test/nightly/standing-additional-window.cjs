@@ -40,7 +40,9 @@ function verifyStandingAdditionalWindow({ occurrence, servedSha, bytes, digest }
         if (manual && (policy.maximumSlots !== 1 || first !== at || last !== at))
             return no('manual-review-must-cover-one-slot');
         const grants = policy.claudeGrantDigests;
-        if (!DIGEST.test(grants?.['J1.b'] ?? '') || !DIGEST.test(grants?.['J3.b'] ?? '')) return no('standing-provider-review-unavailable');
+        const manualGemini=manual&&grants?.['J1.b']===null&&grants?.['J3.b']===null;
+        if (!manualGemini&&(!DIGEST.test(grants?.['J1.b'] ?? '') || !DIGEST.test(grants?.['J3.b'] ?? '')))
+            return no('standing-provider-review-unavailable');
         const exact = { schema: 'nightly-additional-standing/v2',
             orchestrationSha: occurrence.sha, servedSha, firstSlot: policy.firstSlot, lastSlot: policy.lastSlot,
             maximumSlots: policy.maximumSlots,
