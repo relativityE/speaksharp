@@ -775,8 +775,6 @@ jobs:
   # gate on it unchanged. `if: always()` so it still evaluates when the E2E matrix has failures.
   health-check:
     name: health-check
-    permissions:
-      actions: read
     needs: [scope, e2e]
     if: (always() && needs.scope.outputs.full_required == 'true') && needs.scope.outputs.base_only_proof == ''
     runs-on: ubuntu-latest
@@ -786,10 +784,6 @@ jobs:
         with:
           name: health-check-report
           path: health-report
-          # Use the authenticated Actions API instead of the runner's internal artifact service.
-          github-token: ${{ github.token }}
-          repository: ${{ github.repository }}
-          run-id: ${{ github.run_id }}
 
       - name: Verify Browser Infrastructure Health Passed
         run: |
@@ -1079,7 +1073,6 @@ jobs:
             --receipt "$RUNNER_TEMP/software-quality-privacy-browser.json")"
           [[ -n "$browser" && "$browser" == "$CT_CHROME" ]]
           CT_CHROME="$browser" node --test tests/model-dropin/errorContextPrivacy.node.test.mjs
-          CT_CHROME="$browser" CT_REQUIRE_BROWSER_TIMEOUT_PROOF=1 node --test tests/model-dropin/nightlyBrowserTimeout.node.test.mjs
 
       # Nothing above this step reads upstream results. Unit merge, edge tests, build, health check and every e2e shard
       # must be success, the disposable smoke too when scope requires it, and Lighthouse (advisory) must have finished.
@@ -1096,16 +1089,7 @@ jobs:
         uses: actions/download-artifact@v7
         with:
           path: artifacts
-          pattern: '{unit-artifacts,build-artifacts,shard-report-*,ux-review-screenshots-shard-*,lighthouse-report,j1d-smoke-evidence-${{ github.run_id }}-${{ github.run_attempt }}}'
-
-      - name: Download Health Check Execution Evidence
-        uses: actions/download-artifact@v7
-        with:
-          name: health-check-report
-          path: artifacts/health-check-report
-          github-token: ${{ github.token }}
-          repository: ${{ github.repository }}
-          run-id: ${{ github.run_id }}
+          pattern: '{unit-artifacts,build-artifacts,shard-report-*,health-check-report,ux-review-screenshots-shard-*,lighthouse-report,j1d-smoke-evidence-${{ github.run_id }}-${{ github.run_attempt }}}'
 
       - name: Summarise Downloaded Artifacts
         run: find artifacts -maxdepth 2 -type d -print

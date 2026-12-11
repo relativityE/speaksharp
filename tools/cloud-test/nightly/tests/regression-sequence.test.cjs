@@ -782,6 +782,34 @@ describe('nine-row report: verdict coverage from the canonical plan, scoring unc
 });
 
 describe('receipt-backed execution metrics', () => {
+    it('does not count receipt hygiene or cleanup as a witnessed product check', async () => {
+        const hygiene = { step: 'receipt content-free', verdict: 'PASS', detail: 'no registered value in the receipt' };
+        const cleanup = { step: 'run-owned cleanup', verdict: 'PASS', detail: 'zero residue' };
+        const cases = [
+            { step: 'preflight', verdict: 'HOLD', detail: 'required capability unavailable' },
+            { step: 'recover saved take', verdict: 'PASS', detail: 'recovered exactly once' },
+            { step: 'recover saved take', verdict: 'FAIL', detail: 'saved take missing' },
+        ];
+        for (const product of cases) {
+            const files = { 'J4.a': (d) => {
+                const [suite] = Object.keys(d.suites);
+                return artifact(d, { [suite]: {
+                    suite, release: SHA, meta: {}, rows: [product, cleanup, hygiene],
+                    testStatus: product.verdict === 'FAIL' ? 'failed' : 'passed',
+                } });
+            } };
+            const ex = executor({ files });
+            const res = await run.runSequence({ mode: 'rehearsal', expectedSha: SHA, claudeGrant: GRANT, executor: ex });
+            const j4 = run.executionEvidence(res).rows.find((r) => r.journey === 'J4');
+            const witnessed = product.verdict !== 'HOLD';
+            expect(j4.subtests.find((s) => s.leg === 'J4.a')).toMatchObject({
+                outcome: product.verdict, executed: witnessed, witnessedVerdict: witnessed ? product.verdict : null,
+                witnessedAssertions: witnessed ? 1 : 0,
+            });
+            expect(j4.suites.find((s) => s.dispatch === 'J4.a').assertions.map((a) => a.assertion)).toEqual([product.step]);
+            expect(ex.calls).toContain('J7.c');
+        }
+    });
     it('counts no preflight holds or fabricated manifest-only passes', () => {
         const e = run.executionEvidence({ verdicts: new Map([['J6', { outcome: 'PASS', reason: 'not evidence' }]]) });
         expect(e.rows).toHaveLength(9);

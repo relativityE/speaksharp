@@ -22,6 +22,23 @@ const provenance={schemaVersion:1,invocation:randomUUID(),source:'github-actions
   commit:'a'.repeat(40),tree:'b'.repeat(40),snapshotSha256:'c'.repeat(64)};
 const inputSha256='d'.repeat(64),runId=randomUUID();
 
+// The trusted full-evidence job runs this native suite with its pinned installed Chrome.
+// Require the same real-browser cleanup witness there without changing the workflow that qualifies the PR.
+test('hosted native evidence proves nightly timeout cleanup in the pinned browser', {
+  skip: process.env.TEST_EFFICACY_DENO_REAL_RUNTIME!=='1',timeout:35_000,
+},()=>{
+  const binding=nativeBrowserBinding({testFile:NIGHTLY_BROWSER_TIMEOUT_TEST},process.env);
+  assert.ok(binding,'A pinned installed browser is required in hosted native evidence');
+  // Do not inherit Node's parent test context (it silently skips nested runs) or CI credentials.
+  const env=Object.fromEntries(['PATH','HOME','TMPDIR','LANG','LC_ALL'].filter(key=>typeof process.env[key]==='string')
+    .map(key=>[key,process.env[key]]));
+  const output=execFileSync(process.execPath,['--test','--test-reporter=tap',NIGHTLY_BROWSER_TIMEOUT_TEST],{
+    cwd:root,timeout:30_000,encoding:'utf8',env:{...env,CT_CHROME:binding.path,CT_REQUIRE_BROWSER_TIMEOUT_PROOF:'1'},
+  });
+  assert.match(output,/^# pass 1$/m);
+  assert.match(output,/^# skipped 0$/m);
+});
+
 test('local coaching PostgreSQL resolver supports the Ubuntu26 installed toolchain without widening PATH',()=>{
   const source=fs.readFileSync(path.join(root,'tests/db/account-coaching-local-fence.realpg.mjs'),'utf8');
   const start=source.indexOf("  const names = ['initdb', 'pg_ctl', 'psql'];");

@@ -70,6 +70,8 @@ export interface CandidateExecution {
     /** Directory beneath the product's /models/ origin for local-only Whisper exports. */
     localModelId?: string;
     cacheFiles?: readonly string[];
+    /** Worker can observe the shipped model files separately from runtime initialization. */
+    traceBrowserModelAssets?: true;
     /** Our attribution token for a Moonshine model (persisted as its variant); package data, not a code union. */
     modelArch?: string;
 }
@@ -252,7 +254,7 @@ const CANDIDATE_DEFINITIONS = deepFreeze({
         comparisonReady: true,
         engine: 'transformers-js',
         execution: { family: 'whisper', variant: null, implemented: true, liveResultKind: 'incremental', preprocessing: PCM_16K, decode: WHISPER_DECODE,
-            localModelId: 'whisper-base.en', expectedDownloadMb: 80, cacheFiles: LOCAL_WHISPER_CACHE_FILES },
+            localModelId: 'whisper-base.en', expectedDownloadMb: 80, cacheFiles: LOCAL_WHISPER_CACHE_FILES, traceBrowserModelAssets: true },
         runtime: { package: '@xenova/transformers', version: '2.17.2' },
         model: {
             id: 'Xenova/whisper-base.en',

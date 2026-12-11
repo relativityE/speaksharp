@@ -29,6 +29,7 @@ const worse = (a, b) => (RANK[b] > RANK[a] ? b : a);
 const SHA = /^[0-9a-f]{40}$/;
 const CLEANUP_ROW = 'run-owned cleanup';
 const FENCE_CLEANUP_ROW = 'feedback fence cleanup';
+const RECEIPT_HYGIENE_ROW = 'receipt content-free';
 const sha256 = (s) => createHash('sha256').update(s).digest('hex');
 const short = (t, n = 140) => { const s = String(t ?? '').replace(/\s+/g, ' ').trim(); return s.length > n ? `${s.slice(0, n - 3)}...` : s; };
 
@@ -94,12 +95,14 @@ function diagnosticScopeOnly(final, receipt) {
 }
 
 /** Count receipt-backed assertions, not manifest entries or unobserved verdicts.
- * Cleanup is tracked separately. A suite spanning several legs contributes its assertions once;
+ * Cleanup and the receipt's own privacy check do not witness product execution.
+ * A suite spanning several legs contributes its assertions once;
  * without a reviewed mapping those checks cannot prove execution of each individual leg.
  */
 function observedAssertions(rows, nonGating = [], { suite = '', raw = rows } = {}) {
     const notes = new Set((Array.isArray(nonGating) ? nonGating : []).filter((r) => r?.verdict === 'HOLD').map((r) => r.step));
     return rows.filter((r) => typeof r?.step === 'string' && r.step && r.step !== CLEANUP_ROW && r.step !== FENCE_CLEANUP_ROW
+        && r.step !== RECEIPT_HYGIENE_ROW
         && !(r.verdict === 'HOLD' && notes.has(r.step)))
         .map((r) => {
             const j8 = suite === J8_SUITE && /^(J8\.[abc]): (?!prerequisites$).+/.exec(r.step);

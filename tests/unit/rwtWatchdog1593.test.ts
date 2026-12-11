@@ -191,6 +191,16 @@ describe('JourneyWatchdog — trips once, closes the journey\'s contexts, and re
         expect(await w.tick(t0 + STALL_MS.START_DEAD + 1)).toMatchObject({ kind: 'start_dead', event: null, fields: { runtimeState: 'TERMINATED', control: 'mic-start', controlEnabled: false } });
     });
 
+    it.each([0, 37, 100, 101])('reports only the bounded number the model loading UI showed (%s)', async progress => {
+        const h = harness({ runtimeState: 'ENGINE_INITIALIZING', modelStatus: 'loading', control: null, controlEnabled: null, progress });
+        const w = new JourneyWatchdog({ page: h.page as never, tap: h.tap as never, profile: {}, label: 'case', log: () => undefined });
+        expect(await w.tick()).toBeNull();
+        const expected = progress <= 100 ? progress : null;
+        expect(JSON.parse(w.heartbeat().slice('RWT_HEARTBEAT '.length))).toMatchObject({ displayedModelProgressPct: expected });
+        await w.record(h.receipt as never);
+        expect(h.rows).toEqual([expect.objectContaining({ evidence: expect.objectContaining({ lastDisplayedModelProgressPct: expected }) })]);
+    });
+
     it('a clean journey records PASS, and the heartbeat is one content-free line', async () => {
         const h = harness({ runtimeState: 'READY', modelStatus: 'ready', control: 'mic-start', controlEnabled: true });
         const w = new JourneyWatchdog({ page: h.page as never, tap: h.tap as never, profile: {}, label: 'case', log: () => undefined });
