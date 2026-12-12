@@ -117,7 +117,8 @@ test('review finding: a slug-shaped planted value is never published as the laun
         assert.equal(out.launchReason,'unreported');
         assert.ok(!JSON.stringify(out).includes(planted));
     }
-    // Control: a real launcher code is still named.
+    // Control: a real launcher code is still named, including one returned as a direct property (Codex review).
+    assert.equal(launchDiagnosis({reason:'j8-interrupted-run-recovery-not-verified'}).launchReason,'j8-interrupted-run-recovery-not-verified');
     assert.equal(launchDiagnosis({reason:'run-owned-browser-ended-without-proof'}).launchReason,'run-owned-browser-ended-without-proof');
 });
 
@@ -127,7 +128,8 @@ test('the published reason codes are exactly the codes the launchers can return'
     const found=new Set();
     for(const name of ['run-owned-browser.cjs','hosted-coaching-browser.cjs','hosted-j8-launcher.cjs']){
         const src=fsSync.readFileSync(path.join(__dirname,'..',name),'utf8');
-        for(const m of src.matchAll(/\b[A-Za-z]+\('((?:run-owned|coaching-port|j8)-[a-z0-9-]+)'\)/g))found.add(m[1]);
+        // Both forms a launcher uses: a helper call, refuse('code'), and a direct property, {reason:'code'} (Codex review).
+        for(const m of src.matchAll(/(?:\b[A-Za-z]+\(|\breason\s*:\s*)'((?:run-owned|coaching-port|j8)-[a-z0-9-]+)'/g))found.add(m[1]);
     }
     assert.ok(found.size>=30,'the launcher scan found the reason codes');
     assert.deepEqual([...found].filter(r=>!LAUNCH_REASONS.has(r)).sort(),[],'a launcher code is missing from the allowlist');

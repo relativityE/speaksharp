@@ -11,7 +11,7 @@ const LAUNCH_REASONS=new Set([
     'run-owned-browser-serving-drift','run-owned-coaching-boundary-unverified',
     'coaching-port-clock-invalid','coaching-port-email-domain-invalid','coaching-port-grant-unverified',
     'coaching-port-plan-unverified','coaching-port-runner-temp-invalid',
-    'j8-checkout-not-fresh','j8-checkout-unreadable','j8-parent-process-not-proven-drained','j8-parent-result-missing',
+    'j8-checkout-not-fresh','j8-checkout-unreadable','j8-interrupted-run-recovery-not-verified','j8-parent-process-not-proven-drained','j8-parent-result-missing',
     'j8-parent-runtime-unreadable','j8-parent-summary-unverified','j8-private-directory-unverified',
     'j8-protected-launch-inputs-unverified','j8-receipt-binding-unverified','j8-receipt-directory-missing',
     'j8-receipt-set-unverified','j8-receipt-size-unverified','j8-receipt-type-unverified',
