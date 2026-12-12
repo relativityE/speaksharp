@@ -4,6 +4,7 @@ const {bindCoachingAdmission}=require('./hosted-coaching-plan.cjs');
 const {readHostedOccurrence}=require('./hosted-occurrence.cjs');
 const {DISPATCHES}=require('./regression-sequence.cjs');
 const {scoreDispatch}=require('./regression-run.cjs');
+const {ROW_ALLOWLIST,rowDiagnostics,mappedExecutedLegs}=require('./coaching-row-allowlist.cjs');
 const deny=reason=>({admitted:false,executed:false,reason,qualification:'nightly-only'});
 const SLUG=/^[a-z][a-z0-9-]{0,79}$/;
 const OUTPUT_CLASSES=new Set(['blocked-setup','no-tests-found','browser-launch-failed','timeout','config-or-module-error',
@@ -69,13 +70,22 @@ async function runHostedCoaching({env,checkoutSha,servedSha,dispatch,ports}={}) 
             return {...deny('coaching-release-drift'),admitted:true,executed:true,stop:true};
         const score=scoreDispatch(expected,settled,servedSha);
         const telemetryVerified=settling.telemetryVerified===true;
+        // A mapped suite (coaching-row-allowlist.cjs) proves a leg ran only through a row the reviewed map owns to that leg,
+        // or a row the receipt itself binds to it; suite coverage alone never does. Unmapped suites (J3, J8) are unchanged.
+        const mapped=mappedExecutedLegs(score.suites);
         const executedLegs=plan.legs.filter(id=>score.suites.some(suite=>{
             const covered=expected.suites[suite.suite]??[];
-            return covered.includes(id)&&(suite.assertions??[]).some(row=>
+            if(!covered.includes(id))return false;
+            const rows=suite.assertions??[];
+            if(ROW_ALLOWLIST.has(suite.suite))
+                return mapped.has(id)||rows.some(row=>row.leg===id&&['PASS','FAIL'].includes(row.verdict));
+            return rows.some(row=>
                 (row.leg===id||(covered.length===1&&row.assertion!=='receipt content-free'))&&
                 ['PASS','FAIL'].includes(row.verdict));
         }));
+        const diagnostics=rowDiagnostics(score.suites);
         return {admitted:true,executed:true,qualification:'nightly-only',stop:score.stop!==null,executedLegs,
+            ...(Object.keys(diagnostics.byOwner).length||diagnostics.unlisted?{diagnostics}:{}),
             legs:Object.fromEntries([...score.legs].map(([id,row])=>[id,row.outcome==='PASS'&&!telemetryVerified?'HOLD':row.outcome])),
             reason:score.stop!==null?'cleanup-or-settled-receipts-unverified':
                 telemetryVerified?'scored-settled-receipts':'independent-telemetry-readback-not-proven'};
