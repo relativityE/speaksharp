@@ -6,6 +6,20 @@ on:
       next_safe:
         description: "'true' only when this leg's own run-owned cleanup proof (or a never-started credentialed step) makes the next leg safe"
         value: ${{ format('{0}{1}', jobs.ordinary.outputs.next_safe, jobs.coaching.outputs.next_safe) }}
+    # A called workflow receives no caller secret unless passed: nightly-node.yml maps each leg exactly what it reads.
+    secrets:
+      SUPABASE_ANON_KEY:
+        required: false
+      SUPABASE_SERVICE_ROLE_KEY:
+        required: false
+      POSTHOG_PERSONAL_API_KEY:
+        required: false
+      POSTHOG_PROJECT_ID:
+        required: false
+      NIGHTLY_J1_CLAUDE_GRANT:
+        required: false
+      NIGHTLY_J3B_CLAUDE_GRANT:
+        required: false
     inputs:
       manual_state_commit:
         type: string
@@ -63,6 +77,11 @@ jobs:
       - uses: ./.github/actions/setup-environment
         with:
           install-playwright: 'true'
+      - name: Require this route's credentials to be non-empty (names only, never values)
+        env:
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: node tools/cloud-test/nightly/require-credentials-cli.cjs ordinary
       - name: Run the exact browser test and validate its run-owned cleanup receipt
         id: test
         env:
@@ -142,6 +161,14 @@ jobs:
       - uses: ./.github/actions/setup-environment
         with:
           install-playwright: 'true'
+      - name: Require this route's credentials to be non-empty (names only, never values)
+        env:
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          POSTHOG_PERSONAL_API_KEY: ${{ secrets.POSTHOG_PERSONAL_API_KEY }}
+          POSTHOG_PROJECT_ID: ${{ secrets.POSTHOG_PROJECT_ID }}
+          NIGHTLY_COACHING_PROVIDER_GRANT: ${{ steps.coaching-scope.outputs.provider == 'claude' && inputs.coaching_dispatch == 'J1' && secrets.NIGHTLY_J1_CLAUDE_GRANT || steps.coaching-scope.outputs.provider == 'claude' && inputs.coaching_dispatch == 'J3.b' && secrets.NIGHTLY_J3B_CLAUDE_GRANT || '' }}
+        run: node tools/cloud-test/nightly/require-credentials-cli.cjs coaching-${{ steps.coaching-scope.outputs.provider }}
       - name: Run the named one-account test with private evidence and exact readback
         id: test
         timeout-minutes: 55

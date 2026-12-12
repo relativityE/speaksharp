@@ -39,6 +39,12 @@ on:
       next_safe:
         description: "'true' only when this nightly sandbox leg proved teardown (or never started its stack)"
         value: ${{ format('{0}{1}', jobs.journey.outputs.next_safe, jobs.deletion.outputs.next_safe) }}
+    # A called workflow receives no caller secret unless passed: nightly-node.yml maps each leg exactly what it reads.
+    secrets:
+      STRIPE_TEST_SECRET_KEY:
+        required: false
+      STRIPE_TEST_PRO_PRICE_ID:
+        required: false
     inputs:
       nightly_manual_state_commit:
         required: false
@@ -133,6 +139,12 @@ jobs:
           NIGHTLY_SANDBOX_LANE: ${{ inputs.lane }}
           NIGHTLY_SANDBOX_JOURNEY: ${{ inputs.journey }}
         run: node tools/cloud-test/nightly/hosted-sandbox-admission-cli.cjs
+      - name: Require this route's credentials to be non-empty (names only, never values)
+        if: ${{ inputs.nightly_sandbox_scope != '' }}
+        env:
+          STRIPE_TEST_SECRET_KEY: ${{ secrets.STRIPE_TEST_SECRET_KEY }}
+          STRIPE_TEST_PRO_PRICE_ID: ${{ secrets.STRIPE_TEST_PRO_PRICE_ID }}
+        run: node tools/cloud-test/nightly/require-credentials-cli.cjs sandbox
       - name: Refuse an unacknowledged or inexact dispatch
         id: dispatch_check
         env:
@@ -651,6 +663,12 @@ jobs:
           NIGHTLY_SANDBOX_LANE: ${{ inputs.lane }}
           NIGHTLY_SANDBOX_JOURNEY: ${{ inputs.journey }}
         run: node tools/cloud-test/nightly/hosted-sandbox-admission-cli.cjs
+      - name: Require this route's credentials to be non-empty (names only, never values)
+        if: ${{ inputs.nightly_sandbox_scope != '' }}
+        env:
+          STRIPE_TEST_SECRET_KEY: ${{ secrets.STRIPE_TEST_SECRET_KEY }}
+          STRIPE_TEST_PRO_PRICE_ID: ${{ secrets.STRIPE_TEST_PRO_PRICE_ID }}
+        run: node tools/cloud-test/nightly/require-credentials-cli.cjs sandbox
       - name: Refuse an unacknowledged or inexact dispatch
         id: dispatch_check
         env:

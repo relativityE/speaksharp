@@ -120,7 +120,11 @@ test('default CLI refuses and the child requires full-once admission with no dir
     assert.match(y,/hosted-ordinary-cli\.cjs/);
     assert.match(y,/path: \$\{\{ runner\.temp \}\}\/nightly-disposition\.json/);
     assert.doesNotMatch(y,/\b(actions|contents): write|workflow_dispatch:|schedule:|cron:/);
-    const [ordinary,coaching]=y.split('\n  coaching:');
+    const [head,coaching]=y.split('\n  coaching:');
+    // The workflow_call header declares every secret any caller may pass (the coaching grants included); the
+    // ordinary job's own body must still never read a provider or billing secret.
+    const ordinary=head.slice(head.indexOf('\n  ordinary:'));
+    assert.ok(ordinary.startsWith('\n  ordinary:'));
     assert.doesNotMatch(ordinary,/CLAUDE|GEMINI|STRIPE/);
     assert.match(coaching,/hosted-j8-cli[.]cjs --preflight/);
     assert.ok(coaching.indexOf('--preflight')<coaching.indexOf('SUPABASE_SERVICE_ROLE_KEY:'));
