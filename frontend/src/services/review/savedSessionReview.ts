@@ -19,6 +19,7 @@ import logger from '@/lib/logger';
 import { readSavedReview, savedReviewVersion, type SavedReview } from '@/components/practice/lastSessionFix';
 import { loadSavedFocusPointsCoverage, type SavedFocusBrief } from '@/services/objective/savedFocusPointsCoverage';
 import { focusPointsEvidence, openMicEvidence } from './sessionEvidence';
+import { validateNextActionSignal, type NextActionSignal } from '@/contracts/nextActionSignal';
 
 /** Shown for a Focus Points take whose point results were not saved (the marker or a source row proves it was Focus). */
 export const FOCUS_RESULTS_NOT_SAVED = 'Focus Points results weren’t saved for this take.';
@@ -55,6 +56,12 @@ export interface SavedSessionReview {
     focusEvidenceSaved?: boolean;
     /** #1535 (Codex P2 r4116859975): the saved review ITSELF could not be read — retryable, never a product choice. */
     reviewReadFailed?: true;
+    /**
+     * R3 #2176: this take's OWN saved next action (`next_action_signal`, the one structured cue saved at completion), for Open
+     * Mic and Focus Points alike. Present only with `loadedSessionId` (the row read is provably this take) and only when the
+     * stored value passes the contract; absent otherwise, never inferred.
+     */
+    nextAction?: NextActionSignal;
 }
 
 /**
@@ -63,12 +70,14 @@ export interface SavedSessionReview {
  * rendered card can positively prove whose saved review it is (absent = unproven, never inferred from the request).
  */
 export async function loadSavedSessionReview(sessionId: string): Promise<SavedSessionReview> {
-    const seen: { rowId?: unknown } = {};
+    const seen: { rowId?: unknown; nextActionSignal?: unknown } = {};
     const value = await readSavedSessionReview(sessionId, seen);
-    return !value.reviewReadFailed && seen.rowId === sessionId ? { ...value, loadedSessionId: sessionId } : value;
+    if (value.reviewReadFailed || seen.rowId !== sessionId) return value;
+    const own = validateNextActionSignal(seen.nextActionSignal);
+    return { ...value, loadedSessionId: sessionId, ...(own.ok ? { nextAction: own.value } : {}) };
 }
 
-async function readSavedSessionReview(sessionId: string, seen: { rowId?: unknown }): Promise<SavedSessionReview> {
+async function readSavedSessionReview(sessionId: string, seen: { rowId?: unknown; nextActionSignal?: unknown }): Promise<SavedSessionReview> {
     const failed: SavedSessionReview = {
         coaching: { kind: 'error' }, product: 'unknown', evidence: [], focusBrief: null, focusPoints: [], reviewReadFailed: true,
     };
@@ -94,6 +103,7 @@ async function readSavedSessionReview(sessionId: string, seen: { rowId?: unknown
         } | null;
         if (!row) return failed;
         seen.rowId = row.id;
+        seen.nextActionSignal = row.next_action_signal;
 
         const review = readSavedReview(row.ai_suggestions);
         const coaching: SavedCoaching = review
