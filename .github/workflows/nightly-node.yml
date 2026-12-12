@@ -147,7 +147,7 @@ jobs:
 
   trial-j1-e:
     # Kept off until the full expiry proof, including server refusals, is ready for hosted review.
-    if: ${{ inputs.mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' }}
+    if: ${{ !cancelled() && inputs.mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' && needs.coaching-j1.outputs.next_safe == 'true' }}
     needs: [reviewed-browser-issuer, coaching-j1]
     runs-on: ubuntu-24.04
     timeout-minutes: 22
@@ -155,6 +155,8 @@ jobs:
     permissions:
       contents: read
       actions: read
+    outputs:
+      next_safe: ${{ steps.next-safe.outputs.next_safe }}
     env:
       GH_TOKEN: ${{ github.token }}
       NIGHTLY_ORCHESTRATION_SHA: ${{ github.sha }}
@@ -182,6 +184,7 @@ jobs:
         with:
           install-playwright: 'true'
       - name: Exercise trial expiry and clean up one owned account
+        id: test
         env:
           SUPABASE_URL: ${{ vars.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
@@ -195,9 +198,13 @@ jobs:
           path: ${{ runner.temp }}/nightly-trial-browser-disposition.json
           if-no-files-found: warn
           retention-days: 14
+      - name: Decide whether the next leg may start (shared next_safe proof)
+        id: next-safe
+        if: ${{ !cancelled() }}
+        run: node tools/cloud-test/nightly/next-safe-cli.cjs trial "$RUNNER_TEMP/nightly-trial-browser-disposition.json" "${{ steps.test.outcome }}"
 
   sandbox-deletion:
-    if: ${{ inputs.mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' }}
+    if: ${{ !cancelled() && inputs.mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' && needs.trial-j1-e.outputs.next_safe == 'true' }}
     needs: [reviewed-browser-issuer, trial-j1-e]
     permissions:
       contents: read
@@ -215,7 +222,7 @@ jobs:
       nightly_scope_digest: ${{ needs.reviewed-browser-issuer.outputs.additional_scope_sha256 }}
 
   sandbox-j2:
-    if: ${{ inputs.mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' }}
+    if: ${{ !cancelled() && inputs.mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' && needs.sandbox-deletion.outputs.next_safe == 'true' }}
     needs: [reviewed-browser-issuer, sandbox-deletion]
     permissions:
       contents: read
@@ -233,7 +240,7 @@ jobs:
       nightly_scope_digest: ${{ needs.reviewed-browser-issuer.outputs.additional_scope_sha256 }}
 
   coaching-j3-a:
-    if: ${{ inputs.mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' }}
+    if: ${{ !cancelled() && inputs.mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' && needs.sandbox-j2.outputs.next_safe == 'true' }}
     needs: [reviewed-browser-issuer, sandbox-j2]
     permissions:
       contents: read
@@ -248,7 +255,7 @@ jobs:
       coaching_dispatch: J3.a
 
   coaching-j3-b:
-    if: ${{ inputs.mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' }}
+    if: ${{ !cancelled() && inputs.mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' && needs.coaching-j3-a.outputs.next_safe == 'true' }}
     needs: [reviewed-browser-issuer, coaching-j3-a]
     permissions:
       contents: read
@@ -264,7 +271,7 @@ jobs:
 
   ordinary-j4-a:
     needs: [reviewed-browser-issuer, coaching-j3-b]
-    if: ${{ inputs.mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' }}
+    if: ${{ !cancelled() && inputs.mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' && needs.coaching-j3-b.outputs.next_safe == 'true' }}
     permissions:
       contents: read
       actions: read
@@ -280,7 +287,7 @@ jobs:
 
   ordinary-j4-b:
     needs: [reviewed-browser-issuer, ordinary-j4-a]
-    if: ${{ inputs.mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' }}
+    if: ${{ !cancelled() && inputs.mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' && needs.ordinary-j4-a.outputs.next_safe == 'true' }}
     permissions:
       contents: read
       actions: read
@@ -296,7 +303,7 @@ jobs:
 
   ordinary-j5-a:
     needs: [reviewed-browser-issuer, ordinary-j4-b]
-    if: ${{ inputs.mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' }}
+    if: ${{ !cancelled() && inputs.mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' && needs.ordinary-j4-b.outputs.next_safe == 'true' }}
     permissions:
       contents: read
       actions: read
@@ -312,7 +319,7 @@ jobs:
 
   ordinary-j5-b:
     needs: [reviewed-browser-issuer, ordinary-j5-a]
-    if: ${{ inputs.mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' }}
+    if: ${{ !cancelled() && inputs.mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' && needs.ordinary-j5-a.outputs.next_safe == 'true' }}
     permissions:
       contents: read
       actions: read
@@ -328,7 +335,7 @@ jobs:
 
   ordinary-j5-c:
     needs: [reviewed-browser-issuer, ordinary-j5-b]
-    if: ${{ inputs.mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' }}
+    if: ${{ !cancelled() && inputs.mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' && needs.ordinary-j5-b.outputs.next_safe == 'true' }}
     permissions:
       contents: read
       actions: read
@@ -344,7 +351,7 @@ jobs:
 
   ordinary-j6:
     needs: [reviewed-browser-issuer, ordinary-j5-c]
-    if: ${{ inputs.mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' }}
+    if: ${{ !cancelled() && inputs.mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' && needs.ordinary-j5-c.outputs.next_safe == 'true' }}
     permissions:
       contents: read
       actions: read
@@ -360,7 +367,7 @@ jobs:
 
   ordinary-j7-a:
     needs: [reviewed-browser-issuer, ordinary-j6]
-    if: ${{ inputs.mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' }}
+    if: ${{ !cancelled() && inputs.mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' && needs.ordinary-j6.outputs.next_safe == 'true' }}
     permissions:
       contents: read
       actions: read
@@ -376,7 +383,7 @@ jobs:
 
   ordinary-j7-b:
     needs: [reviewed-browser-issuer, ordinary-j7-a]
-    if: ${{ inputs.mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' }}
+    if: ${{ !cancelled() && inputs.mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' && needs.ordinary-j7-a.outputs.next_safe == 'true' }}
     permissions:
       contents: read
       actions: read
@@ -392,7 +399,7 @@ jobs:
 
   ordinary-j7-c:
     needs: [reviewed-browser-issuer, ordinary-j7-b]
-    if: ${{ inputs.mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' }}
+    if: ${{ !cancelled() && inputs.mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' && needs.ordinary-j7-b.outputs.next_safe == 'true' }}
     permissions:
       contents: read
       actions: read
@@ -409,7 +416,7 @@ jobs:
 
   coaching-j8:
     # This job is wired but cannot run before the approved schedule, recovery scope, and credentials are installed.
-    if: ${{ inputs.mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' }}
+    if: ${{ !cancelled() && inputs.mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' && needs.ordinary-j7-c.outputs.next_safe == 'true' }}
     needs: [reviewed-browser-issuer, ordinary-j7-c]
     runs-on: ubuntu-24.04
     timeout-minutes: 105
@@ -417,6 +424,8 @@ jobs:
     permissions:
       contents: read
       actions: read
+    outputs:
+      next_safe: ${{ steps.next-safe.outputs.next_safe }}
     env:
       GH_TOKEN: ${{ github.token }}
       NIGHTLY_ORCHESTRATION_SHA: ${{ github.sha }}
@@ -444,6 +453,7 @@ jobs:
         with:
           install-playwright: 'true'
       - name: Run J8 on one owned account using its existing parent and cleanup
+        id: test
         timeout-minutes: 90
         env:
           SUPABASE_URL: ${{ vars.SUPABASE_URL }}
@@ -461,9 +471,15 @@ jobs:
           path: ${{ runner.temp }}/nightly-j8-disposition.json
           if-no-files-found: warn
           retention-days: 14
+      - name: Decide whether the next leg may start (shared next_safe proof)
+        id: next-safe
+        if: ${{ !cancelled() }}
+        env:
+          NIGHTLY_COACHING_DISPATCH: J8
+        run: node tools/cloud-test/nightly/next-safe-cli.cjs coaching "$RUNNER_TEMP/nightly-j8-disposition.json" "${{ steps.test.outcome }}"
 
   sandbox-j9-a:
-    if: ${{ inputs.mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' }}
+    if: ${{ !cancelled() && inputs.mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' && needs.coaching-j8.outputs.next_safe == 'true' }}
     needs: [reviewed-browser-issuer, coaching-j8]
     permissions:
       contents: read
