@@ -404,7 +404,8 @@ The release-window record copies this checklist and records evidence links, not 
 - [ ] Actual deployed retention behavior and user-facing retention wording agree; source-only,
       unapplied migrations are not presented as production policy.
 - [ ] One tabletop and one non-destructive rollback drill are recorded; proposed rollback targets,
-      owners, abort conditions, and verification are explicit.
+      owners, abort conditions, and verification are explicit. For the free pilot this read-only
+      drill is the rollback gate; the live rehearsal in §7.9 is post-MVP.
 - [ ] Required telemetry/ops-health evidence is sanitized and green; no claim of pseudonymous identity
       is made without proof.
 
@@ -429,9 +430,35 @@ History read, retention anomaly, mobile clipping, and an unexpected paid/retired
 non-destructive rollback drill must resolve and inspect an immutable target, enumerate changed
 frontend/Edge/migration/config surfaces, state the exact authorized command or dashboard action, and
 stop before mutation. Record the drill and tabletop under `product_release/evidence/`; a source-only
-exercise proves operator readiness, not that production was changed or that the release is GO.
+exercise proves operator readiness, not that production was changed or that the release is GO. The
+later live rehearsal that does change production is defined in §7.9.
 
 Communication cadence for S1/S2: acknowledge internally at the severity target; publish an approved
 content-free investigating notice by 15 minutes if customer impact continues; record the next update
 time; at 60 minutes without safe mitigation, remain HOLD and explicitly postpone expansion. Never
 promise a recovery time that the Engineering and Operations owners have not accepted.
+
+### 7.9 Live rollback rehearsal (post-MVP)
+
+Product Owner decision, 12 December 2026: for the free pilot, the non-destructive drill in §7.7/§7.8
+satisfies the rollback gate. A live rehearsal that actually changes production is required after MVP
+and is tracked in [#2040](https://github.com/relativityE/speaksharp/issues/2040). This section defines
+it; it does not authorize it. Each execution needs its own Product Owner authorization naming the exact
+current and target deployments, plus Release owner sequencing.
+
+1. **Prepare (read-only).** Resolve the current served frontend and an immutable prior Vercel deployment
+   already proven compatible, per the Frontend row of §7.6. Confirm no Edge, migration, or flag change
+   lies between them; if one does, stop, because this rehearsal covers the frontend only. Record both
+   identities, the expected readback, the abort condition, and who executes.
+2. **Roll back (timed).** Start the clock and promote the prior deployment through the authorized
+   control. Read back the canonical host until it serves the prior `window.__APP_RELEASE__`, then check
+   sign-in and one Private practice page load.
+3. **Roll forward (timed).** Promote the original deployment again and repeat the same readback against
+   the original identity.
+4. **Record.** Log each leg's duration, both readbacks, and any deviation under
+   `product_release/evidence/`, linked from #2040. Record the result as PASS, PARTIAL, or FAIL; a
+   rehearsal is never a GO.
+
+**Abort:** if either readback does not match within the agreed window, or sign-in or the Private page
+fails, roll forward to the original deployment immediately and record a FAIL. Do not attempt Edge,
+database, or flag changes during this rehearsal.

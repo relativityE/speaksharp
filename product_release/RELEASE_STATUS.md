@@ -93,6 +93,8 @@ A timed, read-only drill was run under owner approval (RELEASE_PROCESS §7.6/§7
 
 Read-only legs took about 25 seconds. Still required for the launch gate: the owner confirms in Vercel that the `845c9076` deployment is eligible for promotion, then a separately approved, timed real rollback and return.
 
+**Clarification, 12 December 2026.** The Product Owner decided that for the free pilot, this read-only drill satisfies the rollback gate. The timed real rollback and return named above moves to the post-MVP live rehearsal defined in [RELEASE_PROCESS §7.9](./RELEASE_PROCESS.md#79-live-rollback-rehearsal-post-mvp), tracked in [#2040](https://github.com/relativityE/speaksharp/issues/2040). The PARTIAL result above stands, and this is not an owner GO.
+
 ## 9 November 2026 MVP acceptance map
 
 **HOLD.** The release outcome is customer benefit worth paying for: useful, trustworthy
