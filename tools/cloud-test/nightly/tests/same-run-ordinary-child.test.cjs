@@ -109,7 +109,10 @@ test('default CLI refuses and the child requires full-once admission with no dir
     assert.deepEqual(calls.map(m=>m[1]),sequence);
     assert.deepEqual(calls.map(m=>m[2]),sequence.map((_,i)=>
         i ? 'reviewed-browser-issuer, '+sequence[i-1] : 'reviewed-browser-issuer, coaching-j3-b'));
-    assert.ok(calls.every(m=>m[3]==="inputs.mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true'"));
+    // Each leg starts only after its predecessor's shared next_safe proof (nightly-continuation-graph.test.cjs).
+    assert.deepEqual(calls.map(m=>m[3]),sequence.map((_,i)=>"!cancelled() && inputs.mode == 'full-once' && "+
+        "needs.reviewed-browser-issuer.outputs.admitted == 'true' && needs."+(i?sequence[i-1]:'coaching-j3-b')+
+        ".outputs.next_safe == 'true'"));
     assert.match(p,/^        default: preflight$/m);
     assert.doesNotMatch(p,/^  schedule:|^    - cron:/m);
     assert.match(y,/vars\.NIGHTLY_RUN_OWNED_BROWSER == 'enabled'/);
