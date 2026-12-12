@@ -109,7 +109,14 @@ jobs:
         run: |
           set -euo pipefail
           out="$RUNNER_TEMP/nightly-parent-disposition.json"
-          node tools/cloud-test/nightly/prepare-hosted-browser-admission.cjs > "$out"
+          if node tools/cloud-test/nightly/prepare-hosted-browser-admission.cjs > "$out"; then
+            :
+          else
+            rc=$?
+            reason="$(jq -er '.reason | select(type == "string") | select(test("^[a-z][a-z0-9-]{0,95}$"))' "$out" 2>/dev/null || true)"
+            echo "::error::Nightly admission refused: ${reason:-issuer-exit-$rc}"
+            exit "$rc"
+          fi
           jq -e '.admitted == true and (.dispositions | length == 9) and (.additionalDigest | test("^[a-f0-9]{64}$"))' "$out" >/dev/null
           echo "state_commit=$(jq -er ' .stateCommit | select(test("^[a-f0-9]{40}$"))' "$out")" >> "$GITHUB_OUTPUT"
           echo "admitted=true" >> "$GITHUB_OUTPUT"
