@@ -521,10 +521,19 @@ const quoteLabel = (text: string): string => `"${text.replace(/[\r\n"]+/g, ' ').
  * NOT sent as coaching signals: clarity score (a composite of the same delivery evidence - it would double-count),
  * raw pause metrics (not yet validated for coaching), total words and duration (WPM already carries them).
  */
+/**
+ * R7 (PO 2026-12-11; wording Sam): sent only with filler evidence. Neutral mention is allowed; an exact count, low-count praise
+ * and a filler-based next step or target are not. This proves what the prompt says, not what a model will always return.
+ * `tests/live/helpers/rwtCoachingEvidence.ts` reconstructs it byte for byte; change both together.
+ */
+export const FILLER_LOWER_BOUND_RULE = 'Detected filler words are a lower bound, not an exact count. You may mention filler words neutrally, but never state an exact filler count, never praise a low filler count, and never make filler words the next step or a target, numeric or otherwise (for example, do not recommend "pause instead of um").';
+
 export function buildDeliverySignals(session: SessionEvidence, focusContext: FocusContext): string {
   // #1258: saves write `filler_counts` and strip `filler_words`; the legacy field is only a fallback for older rows.
   const fillerEvidence = session.filler_counts ?? session.filler_words;
-  const fillers = `- Filler Words: ${fillerEvidence == null ? 'N/A' : JSON.stringify(fillerEvidence)}`;
+  // R7 (PO 2026-12-11): the app can miss fillers, so the count is a lower bound. Sent with a rule, never as an exact count.
+  const fillers = `- Detected filler words (lower bound; some may be missed): ${fillerEvidence == null ? 'N/A' : JSON.stringify(fillerEvidence)}
+      ${FILLER_LOWER_BOUND_RULE}`;
   const pace = `- Words Per Minute (WPM): ${session.wpm ?? 'N/A'}`;
   if (focusContext.kind !== 'focus') {
     return `
