@@ -17,7 +17,8 @@ const DOMAIN = /^(?:[a-z0-9-]{1,63}\.)+[a-z]{2,16}$/;
 const MAX_BYTES = 1024 * 1024;
 const failure = (reason) => ({admitted:false, reason, files:null});
 
-const runQuietly = spawnRunner({stderr:'ignore'});
+// Stderr is captured in memory only so it can be classified (Playwright reports config and module failures there).
+const runQuietly = spawnRunner({stderr:'capture'});
 /**
  * A fixed, content-free category for the browser's own output. The output itself is never kept, echoed or uploaded:
  * only one of these slugs leaves this function, so a failed launch can say *why* without exposing a transcript,
@@ -38,12 +39,16 @@ function classifyBrowserOutput(text) {
     for (const [name, pattern] of OUTPUT_CLASSES) if (pattern.test(text)) return name;
     return 'unclassified';
 }
-async function runBrowser({args, cwd, env, timeout=450_000}) {
-    // Use the existing process-tree drain and never emit browser output; keep only its category.
-    const result = await runQuietly(args[0],args.slice(1),{cwd,env,timeout});
-    return {code:result.status,drained:result.drained,timedOut:result.timedOut===true,
-        outputClass:classifyBrowserOutput(result.stdout)};
+function makeRunBrowser(run) {
+    return async function runBrowser({args, cwd, env, timeout=450_000}) {
+        // Use the existing process-tree drain and never emit browser output; keep only its category.
+        const result = await run(args[0],args.slice(1),{cwd,env,timeout});
+        const text = [result?.stdout, result?.stderr].filter(t => typeof t === 'string' && t).join('\n');
+        return {code:result?.status,drained:result?.drained,timedOut:result?.timedOut===true,
+            outputClass:classifyBrowserOutput(text)};
+    };
 }
+const runBrowser = makeRunBrowser(runQuietly);
 /** Content-free facts about one launch: integers, booleans and a known category only. */
 function launchFacts(result, ms) {
     return Object.freeze({
@@ -162,4 +167,4 @@ async function executeRunOwnedBrowser({ occurrence, servedSha, dispatchId, cwd, 
     } catch { return after('run-owned-browser-receipt-unreadable'); }
 }
 
-module.exports = { classifyBrowserOutput, executeRunOwnedBrowser };
+module.exports = { classifyBrowserOutput, executeRunOwnedBrowser, makeRunBrowser };

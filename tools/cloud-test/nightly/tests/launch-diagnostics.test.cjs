@@ -135,3 +135,51 @@ test('output is classified into a fixed category set and never echoed', ()=>{
         assert.match(c,SLUG);
     }
 });
+
+// Review finding on #2171: Playwright writes config/module load failures to stderr, which was discarded, so the hosted diagnosis
+// said "no-output" for exactly the early-launch failure the category exists for. Stderr is now captured privately and classified;
+// the raw text still never leaves the runner.
+const {spawnRunner}=require('../j8-live-adapters.cjs');
+const {makeRunBrowser}=require('../run-owned-browser.cjs');
+const stderrOnly="process.stderr.write(\"Error: Cannot find module './missing-config-helper'\\n\");process.exit(1)";
+
+test('FAIL-FIRST: the spawn runner can capture stderr privately and still reports the exit status', async()=>{
+    const r=await spawnRunner({stderr:'capture',drain:async()=>true})(process.execPath,['-e',stderrOnly],{env:{PATH:process.env.PATH},
+        cwd:process.cwd(),timeout:20_000});
+    assert.equal(r.status,1);
+    assert.equal(r.drained,true);
+    assert.match(r.stderr,/Cannot find module/);
+    assert.equal(r.stdout,'');
+});
+
+test('FAIL-FIRST: a config or module failure written only to stderr is classified, and no raw output is returned', async()=>{
+    const run=makeRunBrowser(spawnRunner({stderr:'capture',drain:async()=>true}));
+    const out=await run({args:[process.execPath,'-e',stderrOnly],cwd:process.cwd(),env:{PATH:process.env.PATH},timeout:20_000});
+    assert.deepEqual(out,{code:1,drained:true,timedOut:false,outputClass:'config-or-module-error'});
+    const fake=makeRunBrowser(async()=>({status:1,drained:true,timedOut:false,stdout:'',stderr:'Error loading config'}));
+    assert.equal((await fake({args:['x']})).outputClass,'config-or-module-error');
+});
+
+test('CONTROL: the existing stderr modes are unchanged and return no stderr field', async()=>{
+    const r=await spawnRunner({stderr:'ignore',drain:async()=>true})(process.execPath,['-e',stderrOnly],{env:{PATH:process.env.PATH},
+        cwd:process.cwd(),timeout:20_000});
+    assert.equal(r.status,1);
+    assert.equal('stderr' in r,false);
+    const silent=makeRunBrowser(async()=>({status:1,drained:true,stdout:''}));
+    assert.equal((await silent({args:['x']})).outputClass,'no-output');
+});
+
+test('END-TO-END: a real stderr-only launch failure reaches the uploaded disposition as a category, never as text', async t=>{
+    const sentinel='person@private.invalid said "my private transcript"';
+    const script=`process.stderr.write(${JSON.stringify("Error: Cannot find module './x' "+sentinel+"\n")});process.exit(1)`;
+    const real=makeRunBrowser(spawnRunner({stderr:'capture',drain:async()=>true}));
+    const p=await port(t,{launch:({cwd,env,timeout})=>real({args:[process.execPath,'-e',script],cwd,env,timeout:Math.min(timeout??20_000,20_000)})});
+    const portOut=await p({plan,reservation});
+    assert.equal(portOut.reason,'run-owned-browser-receipt-unreadable');
+    const out=await runHostedCoaching(entry(async()=>portOut));
+    assert.deepEqual([out.reason,out.stop,out.launchReason],['coaching-launched-without-exact-proof',true,'run-owned-browser-receipt-unreadable']);
+    assert.equal(out.launch.outputClass,'config-or-module-error');
+    assert.equal(out.launch.exitCode,1);
+    const uploaded=JSON.stringify(out);
+    for(const leak of ['private.invalid','transcript','Cannot find module','./x'])assert.ok(!uploaded.includes(leak),leak);
+});
