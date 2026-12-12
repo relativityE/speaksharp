@@ -459,6 +459,9 @@ current and target deployments, plus Release owner sequencing.
    `product_release/evidence/`, linked from #2040. Record the result as PASS, PARTIAL, or FAIL; a
    rehearsal is never a GO.
 
-**Abort:** if either readback does not match within the agreed window, or sign-in or the Private page
-fails, roll forward to the original deployment immediately and record a FAIL. Do not attempt Edge,
-database, or flag changes during this rehearsal.
+**Abort:** if the rollback target's readback does not match within the agreed window, or sign-in or the
+Private page fails on it, restore the original deployment, verify it with the same readback, and record a
+FAIL. If restoring or verifying the original itself fails, do not attempt another promotion: record a
+FAIL, stop all further promotions, and escalate to the Release owner. When Vercel Instant Rollback is
+used, also verify that normal production-domain assignment was restored, not only that the page loads.
+Do not attempt Edge, database, or flag changes during this rehearsal.
