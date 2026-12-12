@@ -18,10 +18,41 @@ const MAX_BYTES = 1024 * 1024;
 const failure = (reason) => ({admitted:false, reason, files:null});
 
 const runQuietly = spawnRunner({stderr:'ignore'});
+/**
+ * A fixed, content-free category for the browser's own output. The output itself is never kept, echoed or uploaded:
+ * only one of these slugs leaves this function, so a failed launch can say *why* without exposing a transcript,
+ * address or credential. Order matters: the most specific cause wins.
+ */
+const OUTPUT_CLASSES = Object.freeze([
+    ['blocked-setup', /BLOCKED_SETUP/],
+    ['no-tests-found', /No tests found/i],
+    ['browser-launch-failed', /browserType\.launch|Executable doesn't exist|Failed to launch/i],
+    ['timeout', /Timeout \d+ms exceeded|Test timeout of \d+ms exceeded/i],
+    ['config-or-module-error', /Cannot find module|Error loading config|SyntaxError|ERR_MODULE_NOT_FOUND/],
+    ['test-failed', /^\s*\d+ failed\b/m],
+    ['test-passed', /^\s*\d+ passed\b/m],
+]);
+const OUTPUT_CLASS_SET = new Set([...OUTPUT_CLASSES.map(([name]) => name), 'no-output', 'unclassified']);
+function classifyBrowserOutput(text) {
+    if (typeof text !== 'string' || !text.trim()) return 'no-output';
+    for (const [name, pattern] of OUTPUT_CLASSES) if (pattern.test(text)) return name;
+    return 'unclassified';
+}
 async function runBrowser({args, cwd, env, timeout=450_000}) {
-    // Use the existing process-tree drain and never emit browser output.
+    // Use the existing process-tree drain and never emit browser output; keep only its category.
     const result = await runQuietly(args[0],args.slice(1),{cwd,env,timeout});
-    return {code:result.status,drained:result.drained};
+    return {code:result.status,drained:result.drained,timedOut:result.timedOut===true,
+        outputClass:classifyBrowserOutput(result.stdout)};
+}
+/** Content-free facts about one launch: integers, booleans and a known category only. */
+function launchFacts(result, ms) {
+    return Object.freeze({
+        spawned:true,
+        exitCode:Number.isInteger(result?.code) ? result.code : null,
+        timedOut:result?.timedOut === true,
+        ms:Number.isInteger(ms) && ms >= 0 ? ms : null,
+        outputClass:OUTPUT_CLASS_SET.has(result?.outputClass) ? result.outputClass : 'unclassified',
+    });
 }
 
 async function readExactReceipt(dir, expected, servedSha) {
@@ -105,25 +136,30 @@ async function executeRunOwnedBrowser({ occurrence, servedSha, dispatchId, cwd, 
         if (await readServedSha() !== servedSha) return failure('run-owned-browser-serving-drift');
         if (await reserve(identity) !== true) return failure('run-owned-browser-reservation-refused');
     } catch { return failure('run-owned-browser-admission-unreadable'); }
+    let launchInfo;
+    // Every outcome after the spawn carries the launch facts, so a refusal can be told apart on the hosted runner.
+    const after = (reason) => ({ ...failure(reason), admitted:true, ...(launchInfo ? {launch:launchInfo} : {}) });
     try {
+        const started = Date.now();
         const result = await launch({args,cwd,env,...(exactCoaching?{timeout:28*60_000}:{})});
-        if (await readServedSha() !== servedSha) return { ...failure('run-owned-browser-serving-drift'), admitted:true };
-        if (result?.drained !== true) return { ...failure('run-owned-browser-process-tree-unverified'), admitted:true };
-        if (![0,1].includes(result?.code)) return { ...failure('run-owned-browser-ended-without-proof'), admitted:true };
+        launchInfo = launchFacts(result, Date.now() - started);
+        if (await readServedSha() !== servedSha) return after('run-owned-browser-serving-drift');
+        if (result?.drained !== true) return after('run-owned-browser-process-tree-unverified');
+        if (![0,1].includes(result?.code)) return after('run-owned-browser-ended-without-proof');
         if (!(await fs.lstat(path.dirname(dir))).isDirectory() || !(await fs.lstat(dir)).isDirectory())
-            return { ...failure('run-owned-browser-receipt-unverified'), admitted:true };
+            return after('run-owned-browser-receipt-unverified');
         const names = Object.keys(dispatch.suites).map(suite=>suite+'.receipt.json');
         const receipts = (await fs.readdir(dir)).filter(name=>name.endsWith('.receipt.json'));
-        if (!isDeepStrictEqual(receipts.sort(),names.sort())) return { ...failure('run-owned-browser-receipt-set-mismatch'), admitted:true };
+        if (!isDeepStrictEqual(receipts.sort(),names.sort())) return after('run-owned-browser-receipt-set-mismatch');
         const files = new Map();
         for (const name of names) {
             const raw = await readExactReceipt(dir,name,servedSha);
-            if (!raw) return { ...failure('run-owned-browser-receipt-unverified'), admitted:true };
+            if (!raw) return after('run-owned-browser-receipt-unverified');
             files.set(name,raw);
         }
         // Exit 1 is not itself the product verdict. Let the caller require a passing cleanup row and a verified readback.
-        return {admitted:true, exitCode:result.code, qualification:'nightly-only', identity, files};
-    } catch { return { ...failure('run-owned-browser-receipt-unreadable'), admitted:true }; }
+        return {admitted:true, exitCode:result.code, qualification:'nightly-only', identity, files, launch:launchInfo};
+    } catch { return after('run-owned-browser-receipt-unreadable'); }
 }
 
-module.exports = { executeRunOwnedBrowser };
+module.exports = { classifyBrowserOutput, executeRunOwnedBrowser };
