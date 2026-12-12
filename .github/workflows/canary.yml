@@ -118,6 +118,8 @@ jobs:
             scripts/canary-run-owned.ts
             scripts/lib
             tests/live/helpers
+            tools/cloud-test/nightly/nightly-recovery-readback.cjs
+            tools/cloud-test/nightly/manual-child-claim.cjs
           sparse-checkout-cone-mode: false
 
       - name: Validate protected canary identities
