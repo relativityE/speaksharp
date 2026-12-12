@@ -5,6 +5,26 @@ const {readHostedOccurrence}=require('./hosted-occurrence.cjs');
 const {DISPATCHES}=require('./regression-sequence.cjs');
 const {scoreDispatch}=require('./regression-run.cjs');
 const deny=reason=>({admitted:false,executed:false,reason,qualification:'nightly-only'});
+const SLUG=/^[a-z][a-z0-9-]{0,79}$/;
+const OUTPUT_CLASSES=new Set(['blocked-setup','no-tests-found','browser-launch-failed','timeout','config-or-module-error',
+    'test-failed','test-passed','no-output','unclassified']);
+/**
+ * Why a launch gave no exact proof, in content-free form: the launcher's own refusal slug and, if Playwright spawned,
+ * its exit code, timeout, duration and output category. Anything else (free text, unknown keys) is dropped, because
+ * this disposition is uploaded. It never changes the stop decision or the top-level reason.
+ */
+function launchDiagnosis(launched){
+    const launchReason=typeof launched?.reason==='string'&&SLUG.test(launched.reason)?launched.reason:'unreported';
+    const l=launched?.launch;
+    if(!l||typeof l!=='object')return {launchReason};
+    return {launchReason,launch:{
+        spawned:l.spawned===true,
+        exitCode:Number.isInteger(l.exitCode)?l.exitCode:null,
+        timedOut:l.timedOut===true,
+        ms:Number.isInteger(l.ms)&&l.ms>=0?l.ms:null,
+        outputClass:OUTPUT_CLASSES.has(l.outputClass)?l.outputClass:'unclassified',
+    }};
+}
 
 /** Binds a protected launch and scores settled receipts; there is intentionally no credential or provider default. */
 async function runHostedCoaching({env,checkoutSha,servedSha,dispatch,ports}={}) {
@@ -28,7 +48,7 @@ async function runHostedCoaching({env,checkoutSha,servedSha,dispatch,ports}={}) 
         const launched=await action({plan,reservation});
         const bound=launched?.drained===true && launched.executed===true &&
             isDeepStrictEqual(launched.reservation,reservation) && launched.files instanceof Map;
-        if(!bound)return {...deny('coaching-launched-without-exact-proof'),admitted:true,stop:true};
+        if(!bound)return {...deny('coaching-launched-without-exact-proof'),admitted:true,stop:true,...launchDiagnosis(launched)};
         if(await ports.readServedSha()!==servedSha)
             return {...deny('coaching-release-drift'),admitted:true,executed:true,stop:true};
         const expected=DISPATCHES.find(d=>d.id===dispatch);
