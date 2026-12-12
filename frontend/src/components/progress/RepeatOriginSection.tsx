@@ -7,6 +7,7 @@ import { loadRepeatOrigin } from '@/services/progress/loadRepeatOrigin';
 import { openAttemptSnapshot, subscribeOpenAttempt } from '@/services/progress/openAttempt';
 import { formatOriginalSessionLabel, formatRepeatValues, reviewOwnedOutcome, TARGET_METRIC_LABELS } from './repeatOutcomeCopy';
 import { repeatPaceSentence } from './repeatPaceCopy';
+import { repeatGoalCopy, repeatGoalVerdict } from '@/services/progress/repeatGoalVerdict';
 
 /**
  * Outcome 4, first increment: on a repeat's Progress page, say which session it repeated (linked) and what the stored
@@ -67,6 +68,8 @@ export const RepeatOriginSection: React.FC<{ sessionId: string }> = ({ sessionId
     const label = formatOriginalSessionLabel(view.originalCreatedAt);
     const metric = TARGET_METRIC_LABELS[view.target.metric];
     const result = view.repeatResult;
+    // #1265: the repeat judged against the goal the cue gave (achieved / not yet); no line when there is no valid claim.
+    const goalLine = repeatGoalCopy(repeatGoalVerdict(view));
     // Present only when the pace-comparison flag is on (the loader adds it). When the stored target is pace and its
     // values are already shown above, the pace line keeps only the variation sentence so the numbers are not repeated.
     const paceSentence = view.pace ? repeatPaceSentence(view.pace, {
@@ -119,6 +122,9 @@ export const RepeatOriginSection: React.FC<{ sessionId: string }> = ({ sessionId
                     </p>
                 </>;
             })()}
+            {goalLine && (
+                <p data-testid="repeat-origin-goal" className="text-sm text-foreground/80">{goalLine}</p>
+            )}
             {view.comparisons && (
                 <dl className="space-y-1 text-sm text-foreground/80" data-testid="repeat-delivery-comparisons">
                     {view.target.metric !== 'clear_delivery' && (
