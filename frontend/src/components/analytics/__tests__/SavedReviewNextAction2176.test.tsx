@@ -1,11 +1,13 @@
 /**
  * R3 #2176 — one measurable next action that belongs to the saved take.
  *
- * Reopening a saved take renders `SavedPracticeLoopReview` through the REAL `loadSavedSessionReview`. For an eligible Open Mic
- * or Focus Points take the card shows exactly ONE next action, built from that take's own saved cue (`next_action_signal`), and
- * it names a measurable change (the pace target in words per minute). The action is bound to the take it was read from: a
- * reopen, a second reopen on the same page and a cross-wired store are checked, and a take whose evidence is too thin keeps
- * the honest baseline state with no invented number. All rows are SYNTHETIC CONTROLS.
+ * PO, Dec 12: "approve one saved, measurable next action per take — pace when relevant in Open Mic, a point/coverage action in
+ * Focus; AI may explain it but not add a second action; no valid signal means no action."
+ * Reopening a saved take renders `SavedPracticeLoopReview` through the REAL `loadSavedSessionReview`. An Open Mic take whose
+ * saved cue asks for a pace change shows exactly ONE next action toward the pace target; a Focus Points take with a missed
+ * point shows exactly ONE next action naming the missed point against the whole set, never a pace cue. The saved AI sentence
+ * is never presented as a second action. The action is bound to the take it was read from (reopen, a second reopen on the same
+ * page, a cross-wired store), and a take with no measurable action shows none. All rows are SYNTHETIC CONTROLS.
  */
 import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
@@ -14,8 +16,9 @@ import type { SavedFocusPointsCoverage } from '@/services/objective/savedFocusPo
 
 const X = '20000000-0000-4000-8000-00000000000a'; // Open Mic, too fast
 const Y = '20000000-0000-4000-8000-00000000000b'; // Open Mic, too slow
-const F = '20000000-0000-4000-8000-00000000000f'; // Focus Points, too fast
+const F = '20000000-0000-4000-8000-00000000000f'; // Focus Points: one point missed (and a pace cue saved on the same row)
 const B = '20000000-0000-4000-8000-0000000000b0'; // Open Mic, too little speech
+const T = '20000000-0000-4000-8000-0000000000c0'; // Open Mic, on track
 const N = '20000000-0000-4000-8000-0000000000e0'; // Open Mic, no valid saved cue
 
 const PAIR = { version: 'gemini_coaching_v1', what_worked: 'Synthetic worked line.', what_to_try_next: 'Synthetic try-next line.' };
@@ -25,12 +28,13 @@ const cue = (reasonCode: string, actionCode: string, metric: string, value: numb
 const FAST = cue('PACE_TOO_FAST', 'SLOW_DOWN', 'wpm', 172, 'above_target');
 const SLOW = cue('PACE_TOO_SLOW', 'SPEED_UP', 'wpm', 112, 'below_target');
 const BASELINE = cue('ESTABLISH_BASELINE', 'RECORD_BASELINE', 'none', 0, 'no_baseline');
+const ON_TRACK = cue('ON_TRACK', 'MAINTAIN', 'none', 0, 'within_target');
 
 const row = (id: string, product: 'open_mic' | 'focus_points', signal: unknown) => ({
     id, ai_suggestions: product === 'focus_points' ? FOCUS_PAIR : PAIR, transcript_state: 'available', next_action_signal: signal, duration: 75, product,
 });
 /** Saved in this order; F is the newest. */
-const ROWS = [row(X, 'open_mic', FAST), row(Y, 'open_mic', SLOW), row(B, 'open_mic', BASELINE),
+const ROWS = [row(X, 'open_mic', FAST), row(Y, 'open_mic', SLOW), row(B, 'open_mic', BASELINE), row(T, 'open_mic', ON_TRACK),
     row(N, 'open_mic', { reasonCode: 'PACE_TOO_FAST', note: 'not a contract cue' }), row(F, 'focus_points', FAST)];
 const F_COVERAGE: SavedFocusPointsCoverage = {
     kind: 'coverage', detected: 1, total: 2, evidenceRows: 2, brief: { briefId: 'brief-f', projectId: 'proj-f', topic: 'Synthetic topic' },
@@ -93,6 +97,9 @@ function oneMeasurableActionFor(id: string, target: RegExp): string[] {
     const action = shown[0];
     if (action && action.getAttribute('data-next-action-session') !== id) why.push('the next action is not bound to the reopened take');
     if (action && !target.test(action.textContent ?? '')) why.push(`the next action does not name the measurable change (${action.textContent})`);
+    // The saved AI sentence may explain, never act: one "next run" heading on the card, and it is the saved action's.
+    const headings = screen.queryAllByRole('heading', { name: /next run/i });
+    if (headings.length !== 1 || (action && !action.contains(headings[0]))) why.push('the AI sentence is shown as a second next action');
     if (invoke.mock.calls.length !== 0) why.push('the coaching function was called on a reopen');
     return why;
 }
@@ -110,11 +117,12 @@ describe('R3 #2176: one measurable next action that belongs to the saved take', 
         expect(oneMeasurableActionFor(Y, /130 words per minute/)).toEqual([]);
     });
 
-    it('Focus Points, too fast: exactly one next action from the take\'s own saved cue', async () => {
+    it('Focus Points: exactly one next action naming the missed point against the whole set, never the pace cue', async () => {
         render(<SavedPracticeLoopReview sessionId={F} />);
         await settle(F);
         expect(screen.getByTestId('saved-review')).toHaveAttribute('data-product', 'focus_points');
-        expect(oneMeasurableActionFor(F, /150 words per minute/)).toEqual([]);
+        expect(oneMeasurableActionFor(F, /point 2[\s\S]*1 of 2 points/)).toEqual([]);
+        expect(actions()[0]?.textContent ?? '').not.toMatch(/words per minute/);
     });
 
     it('reopen and reopen again on the same page: X, Y, X each show their own single action, never the last one shown', async () => {
@@ -126,14 +134,14 @@ describe('R3 #2176: one measurable next action that belongs to the saved take', 
         }
     });
 
-    it('too little speech: one honest baseline action, with no invented number', async () => {
-        render(<SavedPracticeLoopReview sessionId={B} />);
-        await settle(B);
-        const shown = actions();
-        expect(shown).toHaveLength(1);
-        expect(shown[0]).toHaveAttribute('data-next-action-session', B);
-        expect(shown[0]).toHaveAttribute('data-next-action-reason', 'ESTABLISH_BASELINE');
-        expect(shown[0].textContent).not.toMatch(/\d/);
+    it('too little speech, or on track: no measurable change to ask for, so no next action and no AI sentence posing as one', async () => {
+        for (const id of [B, T]) {
+            cleanup();
+            render(<SavedPracticeLoopReview sessionId={id} />);
+            await settle(id);
+            expect(actions()).toHaveLength(0);
+            expect(screen.queryAllByRole('heading', { name: /next run/i })).toHaveLength(0);
+        }
     });
 
     it('CONTROL: a take with no contract-valid saved cue shows no next action and no number', async () => {

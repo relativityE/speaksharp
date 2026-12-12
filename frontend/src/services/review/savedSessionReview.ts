@@ -19,7 +19,7 @@ import logger from '@/lib/logger';
 import { readSavedReview, savedReviewVersion, type SavedReview } from '@/components/practice/lastSessionFix';
 import { loadSavedFocusPointsCoverage, type SavedFocusBrief } from '@/services/objective/savedFocusPointsCoverage';
 import { focusPointsEvidence, openMicEvidence } from './sessionEvidence';
-import { validateNextActionSignal, type NextActionSignal } from '@/contracts/nextActionSignal';
+import { focusNextAction, openMicNextAction, type SavedNextAction } from './savedNextAction';
 
 /** Shown for a Focus Points take whose point results were not saved (the marker or a source row proves it was Focus). */
 export const FOCUS_RESULTS_NOT_SAVED = 'Focus Points results weren’t saved for this take.';
@@ -57,11 +57,11 @@ export interface SavedSessionReview {
     /** #1535 (Codex P2 r4116859975): the saved review ITSELF could not be read — retryable, never a product choice. */
     reviewReadFailed?: true;
     /**
-     * R3 #2176: this take's OWN saved next action (`next_action_signal`, the one structured cue saved at completion), for Open
-     * Mic and Focus Points alike. Present only with `loadedSessionId` (the row read is provably this take) and only when the
-     * stored value passes the contract; absent otherwise, never inferred.
+     * R3 #2176: this take's ONE saved, measurable next action (`savedNextAction.ts`): its pace cue on Open Mic, its missed points
+     * on Focus Points. Present only with `loadedSessionId` (the row read is provably this take); absent when there is no
+     * measurable action to take, never inferred.
      */
-    nextAction?: NextActionSignal;
+    nextAction?: SavedNextAction;
 }
 
 /**
@@ -70,14 +70,16 @@ export interface SavedSessionReview {
  * rendered card can positively prove whose saved review it is (absent = unproven, never inferred from the request).
  */
 export async function loadSavedSessionReview(sessionId: string): Promise<SavedSessionReview> {
-    const seen: { rowId?: unknown; nextActionSignal?: unknown } = {};
+    const seen: Seen = {};
     const value = await readSavedSessionReview(sessionId, seen);
     if (value.reviewReadFailed || seen.rowId !== sessionId) return value;
-    const own = validateNextActionSignal(seen.nextActionSignal);
-    return { ...value, loadedSessionId: sessionId, ...(own.ok ? { nextAction: own.value } : {}) };
+    return { ...value, loadedSessionId: sessionId, ...(seen.nextAction ? { nextAction: seen.nextAction } : {}) };
 }
 
-async function readSavedSessionReview(sessionId: string, seen: { rowId?: unknown; nextActionSignal?: unknown }): Promise<SavedSessionReview> {
+/** What the read saw of the row itself: its id, and the mode-relevant action its own saved values give. */
+type Seen = { rowId?: unknown; nextAction?: SavedNextAction | null };
+
+async function readSavedSessionReview(sessionId: string, seen: Seen): Promise<SavedSessionReview> {
     const failed: SavedSessionReview = {
         coaching: { kind: 'error' }, product: 'unknown', evidence: [], focusBrief: null, focusPoints: [], reviewReadFailed: true,
     };
@@ -103,7 +105,6 @@ async function readSavedSessionReview(sessionId: string, seen: { rowId?: unknown
         } | null;
         if (!row) return failed;
         seen.rowId = row.id;
-        seen.nextActionSignal = row.next_action_signal;
 
         const review = readSavedReview(row.ai_suggestions);
         const coaching: SavedCoaching = review
@@ -130,9 +131,11 @@ async function readSavedSessionReview(sessionId: string, seen: { rowId?: unknown
 
         // The stored marker is the product identity; a failed Focus results read never erases it.
         if (marker === 'open_mic') {
+            seen.nextAction = openMicNextAction(row.next_action_signal);
             return { coaching, product: 'open_mic', evidence: openMicEvidence(row.next_action_signal), focusBrief: null, focusPoints: [] };
         }
         if (focus.kind === 'coverage') {
+            seen.nextAction = focusNextAction(focus.points);
             return {
                 coaching: focusCoaching, product: 'focus_points', evidence: focusPointsEvidence(focus.points, duration),
                 focusBrief: focus.brief, focusPoints: focus.points.map((p) => p.label),
