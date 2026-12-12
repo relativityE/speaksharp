@@ -1,6 +1,6 @@
 "use strict";
-// The coaching disposition names a failing row only by a fixed reviewed id, never by receipt text; a leg counts as
-// executed only through a row the reviewed map owns to it; J3 and J8 reporting is unchanged (shakeout 49002004878).
+// The coaching disposition names a failing row only by a fixed reviewed id, never by receipt text. Diagnostics only: which
+// legs ran and every leg outcome are decided exactly as before, and J3 and J8 reporting is unchanged (shakeout 49002004878).
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -10,7 +10,7 @@ const { runHostedCoaching } = require('../hosted-coaching-entry.cjs');
 const { coachingPlan } = require('../hosted-coaching-plan.cjs');
 const { DISPATCHES } = require('../regression-sequence.cjs');
 const { scoreDispatch } = require('../regression-run.cjs');
-const { ROW_ALLOWLIST, SHARED, rowDiagnostics, mappedExecutedLegs } = require('../coaching-row-allowlist.cjs');
+const { ROW_ALLOWLIST, SHARED, rowDiagnostics } = require('../coaching-row-allowlist.cjs');
 
 const repo = 'relativityE/speaksharp', workflow = '.github/workflows/nightly-node.yml';
 const checkoutSha = 'a'.repeat(40), servedSha = 'b'.repeat(40);
@@ -87,30 +87,26 @@ test('planted detail, quotes and an unlisted step never reach the disposition; t
     assert.deepEqual(v.diagnostics.byOwner['J1.a'].notPassing.map((r) => r.id), ['signup', 'coaching-rendered']);
 });
 
-test('execution comes only from rows the map owns to a leg; shared rows prove nothing', async () => {
-    const sharedOnly = fixture('J1', { 'open-mic-first-session': [
-        { step: 'telemetry sent', verdict: 'PASS' }, { step: 'coaching request budget', verdict: 'FAIL' },
-    ] });
-    const a = await runHostedCoaching(sharedOnly.args);
-    assert.deepEqual(a.executedLegs.filter((l) => l !== 'J1.d'), [], 'shared rows must not prove J1.a, J1.b or J1.c ran');
-    // Control: one mapped J1.b row proves exactly J1.b.
-    const oneMapped = fixture('J1', { 'open-mic-first-session': [
-        { step: 'telemetry sent', verdict: 'PASS' }, { step: 'next Start', verdict: 'PASS' },
-    ] });
-    const b = await runHostedCoaching(oneMapped.args);
-    assert.deepEqual(b.executedLegs.filter((l) => l !== 'J1.d'), ['J1.b']);
-    // An unlisted row proves nothing either.
-    const unlisted = fixture('J1', { 'open-mic-first-session': [{ step: PLANTED[3], verdict: 'PASS' }] });
-    const c = await runHostedCoaching(unlisted.args);
-    assert.deepEqual(c.executedLegs.filter((l) => l !== 'J1.d'), []);
+test('diagnostics never change which legs ran: J1.a, J1.b and J1.c keep the existing explicit-binding rule', async () => {
+    for (const rows of [
+        [{ step: 'telemetry sent', verdict: 'PASS' }, { step: 'coaching request budget', verdict: 'FAIL' }],
+        [{ step: 'telemetry sent', verdict: 'PASS' }, { step: 'next Start', verdict: 'PASS' }],
+        [{ step: 'signup', verdict: 'FAIL' }, { step: PLANTED[3], verdict: 'PASS' }],
+    ]) {
+        const v = await runHostedCoaching(fixture('J1', { 'open-mic-first-session': rows }).args);
+        assert.deepEqual(v.executedLegs.filter((l) => l !== 'J1.d'), [], 'only a receipt-bound row (the J1.c short Stop) proves a J1 leg');
+    }
+    // Control: the receipt's own J1.c binding still proves J1.c, exactly as before.
+    const bound = fixture('J1', { 'open-mic-first-session': [{ step: 'short-stop-no-save', verdict: 'PASS',
+        evidence: { leg: 'J1.c', stopPressedWhileRecording: true } }] });
+    assert.deepEqual((await runHostedCoaching(bound.args)).executedLegs.filter((l) => l !== 'J1.d'), ['J1.c']);
 });
 
-test('one mapped passing row cannot turn a failing or held leg into a PASS', async () => {
+test('diagnostics never change a leg outcome', async () => {
     const x = fixture('J1', { 'open-mic-first-session': [
         { step: 'next Start', verdict: 'PASS' }, { step: 'signup', verdict: 'FAIL' },
     ] });
     const v = await runHostedCoaching(x.args);
-    assert.ok(v.executedLegs.includes('J1.b'));
     assert.equal(v.legs['J1.b'], 'FAIL', 'the suite verdict still governs the leg outcome');
     const held = fixture('J1', { 'open-mic-first-session': [{ step: 'next Start', verdict: 'PASS' }] }, { telemetryVerified: false });
     assert.equal((await runHostedCoaching(held.args)).legs['J1.b'], 'HOLD');
@@ -144,7 +140,7 @@ test('the map is well formed: unique ids per suite, owners are the dispatch legs
     const d = rowDiagnostics([{ suite: 'open-mic-first-session', assertions: many }]);
     assert.equal(d.byOwner['J1.a'].notPassing.length, 20);
     assert.equal(d.byOwner['J1.a'].truncated, 5);
-    assert.deepEqual([...mappedExecutedLegs([{ suite: 'not-mapped', assertions: [{ assertion: 'signup', verdict: 'PASS' }] }])], []);
+    assert.deepEqual(rowDiagnostics([{ suite: 'not-mapped', assertions: [{ assertion: 'signup', verdict: 'FAIL' }] }]), { byOwner: {}, unlisted: 0 });
 });
 
 // Drift guard (one direction): every mapped step is still authored by the live journeys, so the map holds no invented or
@@ -173,4 +169,11 @@ test('drift guard: every mapped step is authored by the live journeys', () => {
 test('drift guard negative control: a step the live source no longer authors is reported', () => {
     const without = SOURCE.split('next take stopped, microphone off').join('');
     assert.deepEqual(missingFromSource(without), ['open-mic-first-session: next take stopped, microphone off']);
+});
+
+test('a lone mapped PASS row with verified telemetry never reports a leg as an executed PASS (review finding)', async () => {
+    const x = fixture('J1', { 'open-mic-first-session': [{ step: 'next Start', verdict: 'PASS' }] });
+    const v = await runHostedCoaching(x.args);
+    assert.equal(v.legs['J1.b'], 'PASS', 'precondition: the suite verdict is PASS');
+    assert.ok(!v.executedLegs.includes('J1.b'), 'one row must not make J1.b an executed PASS');
 });

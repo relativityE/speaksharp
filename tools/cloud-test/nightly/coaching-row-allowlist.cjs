@@ -3,8 +3,8 @@
 //
 // The uploaded disposition must never carry receipt text, so it names a non-passing row only through this reviewed map:
 // suite -> exact receipt step -> { id, leg }. The id is a fixed identifier written here, never derived from the step text.
-// A step the map does not list is counted as `unlisted`, never named. A row on `shared` (cross-cutting checks such as
-// budgets, telemetry and fences) is reported, but it never proves that any one leg ran.
+// A step the map does not list is counted as `unlisted`, never named. A row on `shared` covers cross-cutting checks such as
+// budgets, telemetry and fences. Diagnostics only: the map never decides which legs ran or what any leg's outcome is.
 //
 // Leg ownership follows the reviewed catalog homes in journey-plan.cjs (CATALOG_ROW_HOMES: grounded coaching, review
 // reopen and PDF on J1.a; same-target repeat, repeat gates and next Start on J1.b; short Stop and probe isolation on J1.c).
@@ -140,19 +140,4 @@ function rowDiagnostics(suites) {
     return out;
 }
 
-/** Legs with at least one PASS/FAIL row the map owns to that leg. `shared` and unlisted rows never prove a leg ran. */
-function mappedExecutedLegs(suites) {
-    const legs = new Set();
-    for (const suite of Array.isArray(suites) ? suites : []) {
-        const map = ROW_ALLOWLIST.get(suite?.suite);
-        if (!map) continue;
-        for (const row of Array.isArray(suite.assertions) ? suite.assertions : []) {
-            if (!['PASS', 'FAIL'].includes(row?.verdict) || typeof row?.assertion !== 'string') continue;
-            const hit = map.get(row.assertion);
-            if (hit && hit.leg !== SHARED) legs.add(hit.leg);
-        }
-    }
-    return legs;
-}
-
-module.exports = { ROW_ALLOWLIST, SHARED, rowDiagnostics, mappedExecutedLegs };
+module.exports = { ROW_ALLOWLIST, SHARED, rowDiagnostics };
