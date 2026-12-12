@@ -87,7 +87,7 @@ const { SavedPracticeLoopReview } = await import('../SavedPracticeLoopReview');
 beforeEach(() => { store.crossWired = false; invoke.mockClear(); cleanup(); });
 
 const settle = (id: string) => waitFor(() => expect(screen.getByTestId('saved-review')).toHaveAttribute('data-session-id', id));
-const actions = () => screen.queryAllByTestId('saved-review-next-action');
+const actions = () => screen.queryAllByTestId('review-next-action');
 
 /** The R3 check for one reopened take: exactly one next action, bound to that take, naming the expected measurable change. */
 function oneMeasurableActionFor(id: string, target: RegExp): string[] {

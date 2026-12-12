@@ -14,6 +14,7 @@ import {
 } from '@/services/practiceLoopTelemetry';
 import { PracticeLoopReviewPair } from '@/components/review/PracticeLoopReviewPair';
 import { loadSavedSessionReview } from '@/services/review/savedSessionReview';
+import type { SavedNextAction } from '@/services/review/savedNextAction';
 import { deriveReviewState } from './reviewState';
 import { COACHING_ERROR_SESSION_ASSURANCE, UNAVAILABLE_MESSAGE } from './reviewCopy';
 import { CoachingDisclosure } from './CoachingDisclosure';
@@ -406,17 +407,20 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
    * review is showing. A read only: it never requests coaching. Keyed on the session so a superseded session's
    * evidence can never appear under the current one.
    */
-  const [evidenceFor, setEvidenceFor] = useState<{ sessionId: string; lines: string[] } | null>(null);
+  const [evidenceFor, setEvidenceFor] = useState<{ sessionId: string; lines: string[]; nextAction: SavedNextAction | null } | null>(null);
   const hasSuggestions = Boolean(suggestions);
   useEffect(() => {
     if (!sessionId || !hasSuggestions) return;
     let active = true;
     void loadSavedSessionReview(sessionId).then((saved) => {
-      if (active) setEvidenceFor({ sessionId, lines: saved.evidence });
+      // R3 #2176: the take's ONE saved next action, carried only when the loader proved the row is this take's.
+      if (active) setEvidenceFor({ sessionId, lines: saved.evidence, nextAction: saved.loadedSessionId === sessionId ? saved.nextAction ?? null : null });
     });
     return () => { active = false; };
   }, [sessionId, hasSuggestions]);
   const evidence = evidenceFor && evidenceFor.sessionId === sessionId ? evidenceFor.lines : [];
+  const savedNextAction = evidenceFor && evidenceFor.sessionId === sessionId && evidenceFor.nextAction
+    ? { sessionId, action: evidenceFor.nextAction } : null;
 
   useEffect(() => {
     setView({
@@ -1053,6 +1057,7 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
           whatWorked={suggestions.what_worked}
           whatToTryNext={suggestions.what_to_try_next}
           evidence={evidence}
+          nextAction={savedNextAction}
         />
       )}
 

@@ -289,6 +289,8 @@ export const SavedPracticeLoopReview: React.FC<SavedPracticeLoopReviewProps> = (
                     whatToTryNext={coaching.review.whatToTryNext}
                     evidence={review?.evidence}
                     action={action}
+                    // R3 #2176: present only when the loader proved the row is this take's (`loadedSessionId`).
+                    nextAction={review?.nextAction && review.loadedSessionId === sessionId ? { sessionId, action: review.nextAction } : null}
                 />
             )}
 

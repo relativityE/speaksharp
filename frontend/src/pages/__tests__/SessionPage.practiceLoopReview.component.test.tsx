@@ -241,9 +241,12 @@ describe('F-07 completed-session Practice Loop review', () => {
         const [first] = invoke.mock.calls.map((call) => (call[1] as { body: CoachingBody }).body);
         expect(first.diagnostic_attempt_id, 'the attempt id identifies the invocation, not the lifecycle').not.toBe(first.diagnostic_request_id);
         expect(await screen.findAllByText('What went well')).toHaveLength(1);
-        // The fix sits in the signature `TRY THIS NEXT RUN` block (S-12b). Still exactly one of each: the
-        // 1+1 contract is unchanged, only the fix's label moved to the slot a future verdict will sit above.
-        expect(screen.getAllByText('Try this next run')).toHaveLength(1);
+        // The fix sits in the signature block (S-12b). Still exactly one of each: the 1+1 contract is unchanged.
+        // R3 #2176: this take has no saved measurable action, so the AI sentence is the coach's note and no
+        // "Try this next run" action is shown.
+        expect(screen.getAllByText('Coach’s note')).toHaveLength(1);
+        expect(screen.getByText('Put the supporting example before the implementation detail.')).toBeInTheDocument();
+        expect(screen.queryByText('Try this next run')).not.toBeInTheDocument();
         expect(screen.getByText('Your opening stated the decision clearly.')).toBeInTheDocument();
         expect(screen.queryByText(/Session saved — nice work/i)).not.toBeInTheDocument();
     });

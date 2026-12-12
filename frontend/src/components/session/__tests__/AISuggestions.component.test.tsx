@@ -802,13 +802,16 @@ describe('AISuggestions Integration', () => {
             render(<AISuggestions transcript="Hello world um uh" sessionId="session-test" />);
 
 
-            // The pair is rendered as the strength plus the fix in its `TRY THIS NEXT RUN` block; what the
-            // user must be able to read is the SENTENCES, not the old labels.
+            // The pair is rendered as the strength plus the fix; what the user must be able to read is the SENTENCES,
+            // not the old labels. R3 #2176: with no saved measurable action the fix is the coach's note, never a
+            // "Try this next run" action.
             await waitFor(() => {
                 expect(screen.getByTestId('ai-suggestions-pair')).toBeInTheDocument();
                 expect(screen.getByText('What went well')).toBeInTheDocument();
-                expect(screen.getByText('Try this next run')).toBeInTheDocument();
+                expect(screen.getByText('Coach’s note')).toBeInTheDocument();
+                expect(screen.getByTestId('review-try-next')).toHaveTextContent('Cut the repeated setup and close on the decision.');
             });
+            expect(screen.queryByText('Try this next run')).not.toBeInTheDocument();
         });
 
         it('rejects a malformed or expanded response instead of rendering partial coaching', async () => {
