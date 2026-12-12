@@ -204,6 +204,9 @@ jobs:
     needs: [validate-edge-configuration, verify-t2-database-prerequisites, invalidate-account-closure-authority, deploy-production-db]
     if: ${{ always() && inputs.deploy_production == true && needs.validate-edge-configuration.outputs.allowed == 'true' && needs.validate-edge-configuration.result == 'success' && needs.verify-t2-database-prerequisites.result == 'success' && needs.invalidate-account-closure-authority.result == 'success' && needs.validate-edge-configuration.outputs.deploy_edge_functions == 'true' && (needs.deploy-production-db.result == 'success' || needs.deploy-production-db.result == 'skipped') }}
     runs-on: ubuntu-latest
+    # Credential boundary: this job holds the DB password and a write-capable token, so it runs only in the
+    # reviewer-gated, main-only production-db environment (may add an Edge-release approval).
+    environment: production-db
     env:
       SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
       SUPABASE_PROJECT_ID: ${{ vars.SUPABASE_PROJECT_ID }}
@@ -441,6 +444,8 @@ jobs:
     # deploy itself succeeded — mirroring the deploy-edge-functions gate above.
     if: ${{ always() && inputs.deploy_production == true && needs.validate-edge-configuration.outputs.allowed == 'true' && needs.validate-edge-configuration.outputs.deploy_edge_functions == 'true' && needs.deploy-edge-functions.result == 'success' }}
     runs-on: ubuntu-latest
+    # Credential boundary: read-only readback, main-only environment.
+    environment: trusted-main-credentials
     env:
       SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
       SUPABASE_PROJECT_ID: ${{ vars.SUPABASE_PROJECT_ID }}
