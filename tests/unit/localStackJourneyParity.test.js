@@ -18,10 +18,17 @@ function manualView(job, archived) {
         NIGHTLY_MANUAL_STATE_COMMIT: '${{ inputs.nightly_manual_state_commit }}',
         NIGHTLY_KICKOFF_MODE: '${{ inputs.nightly_kickoff_mode }}',
     });
+    // Fifth nightly-only step: the route's Stripe TEST credentials must have arrived non-empty (names only).
+    expect(job.steps[4].if).toBe(exactNightly);
+    expect(job.steps[4].run).toBe('node tools/cloud-test/nightly/require-credentials-cli.cjs sandbox');
+    expect(job.steps[4].env).toEqual({
+        STRIPE_TEST_SECRET_KEY: '${{ secrets.STRIPE_TEST_SECRET_KEY }}',
+        STRIPE_TEST_PRO_PRICE_ID: '${{ secrets.STRIPE_TEST_PRO_PRICE_ID }}',
+    });
     const view = structuredClone(job);
     view.environment = 'billing-local-stack';
     delete view.permissions;
-    view.steps = view.steps.slice(4);
+    view.steps = view.steps.slice(5);
     // Nightly-only continuation proof: one output plus a final step that runs only in the nightly scope.
     expect(view.outputs).toEqual({ next_safe: '${{ steps.next-safe.outputs.next_safe }}' });
     delete view.outputs;

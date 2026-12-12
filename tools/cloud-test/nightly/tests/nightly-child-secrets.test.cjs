@@ -114,3 +114,96 @@ test('negative controls: missing, extra, wrongly mapped and inherited secrets ar
     });
     assert.ok(undeclared.includes('billing-local-stack-journey.yml: workflow_call must declare STRIPE_TEST_SECRET_KEY'));
 });
+
+// ---- Runtime presence check: mapping is proved above; this proves the values arrived before any work. ----
+const { spawnSync } = require('node:child_process');
+const { ROUTES, checkCredentials } = require('../require-credentials-cli.cjs');
+const CLI = path.join(__dirname, '..', 'require-credentials-cli.cjs');
+const CHECK = /^node tools\/cloud-test\/nightly\/require-credentials-cli\.cjs (\S+|coaching-\$\{\{ steps\.coaching-scope\.outputs\.provider \}\})$/;
+
+test('credential check: names only, fixed codes, every route, unknown route refused', () => {
+    const full = route => Object.fromEntries(ROUTES[route].map(n => [n, `value-of-${n}`]));
+    for (const route of Object.keys(ROUTES)) {
+        assert.deepEqual(checkCredentials(route, full(route)), { ok: true, codes: [`credentials-present:${route}`] });
+        for (const name of ROUTES[route]) {
+            for (const bad of [undefined, '', '   ']) {
+                const env = { ...full(route), [name]: bad };
+                assert.deepEqual(checkCredentials(route, env), { ok: false, codes: [`credential-missing:${name}`] });
+            }
+        }
+    }
+    assert.deepEqual(checkCredentials('coaching-', {}), { ok: false, codes: ['credential-route-unknown'] });
+    assert.deepEqual(checkCredentials('toString', {}), { ok: false, codes: ['credential-route-unknown'] });
+    // This morning's J1 shape: URL and domain present, service-role key empty.
+    const j1 = { ...full('coaching-gemini'), SUPABASE_SERVICE_ROLE_KEY: '' };
+    assert.deepEqual(checkCredentials('coaching-gemini', j1).codes, ['credential-missing:SUPABASE_SERVICE_ROLE_KEY']);
+    // A Claude-routed leg without its grant stops before any work.
+    assert.deepEqual(checkCredentials('coaching-claude', full('coaching-gemini')).codes,
+        ['credential-missing:NIGHTLY_COACHING_PROVIDER_GRANT']);
+});
+
+test('credential check CLI exits non-zero and never prints a value', () => {
+    const secret = 'sk_test_SHOULD_NEVER_APPEAR_0123456789';
+    const run = (route, env) => spawnSync(process.execPath, [CLI, route], { env: { PATH: process.env.PATH, ...env }, encoding: 'utf8' });
+    const bad = run('sandbox', { STRIPE_TEST_SECRET_KEY: secret, STRIPE_TEST_PRO_PRICE_ID: '' });
+    assert.equal(bad.status, 1);
+    assert.equal(bad.stdout, 'credential-missing:STRIPE_TEST_PRO_PRICE_ID\n');
+    assert.ok(!(bad.stdout + bad.stderr).includes(secret));
+    const good = run('sandbox', { STRIPE_TEST_SECRET_KEY: secret, STRIPE_TEST_PRO_PRICE_ID: 'price_x' });
+    assert.equal(good.status, 0);
+    assert.equal(good.stdout, 'credentials-present:sandbox\n');
+    assert.ok(!(good.stdout + good.stderr).includes(secret));
+});
+
+/** Each nightly child job checks its route's credentials before any other step that reads a secret. */
+function presenceFailures(loadChild = load) {
+    const failures = [];
+    const expected = {
+        'nightly-ordinary-journey.yml': { ordinary: ['ordinary'], coaching: ['coaching-${{ steps.coaching-scope.outputs.provider }}'] },
+        'billing-local-stack-journey.yml': { journey: ['sandbox'], deletion: ['sandbox'] },
+    };
+    for (const [file, jobs] of Object.entries(expected)) {
+        const child = loadChild(file);
+        for (const [jobName, [route]] of Object.entries(jobs)) {
+            const steps = child.jobs[jobName].steps;
+            const at = steps.findIndex(s => CHECK.test(s.run ?? ''));
+            if (at < 0) { failures.push(`${file}#${jobName}: no credential check`); continue; }
+            const check = steps[at];
+            if (check.run.match(CHECK)[1] !== route) failures.push(`${file}#${jobName}: wrong route`);
+            const firstSecret = steps.findIndex((s, i) => i !== at && /secrets\./.test(JSON.stringify(s)));
+            if (firstSecret >= 0 && firstSecret < at) failures.push(`${file}#${jobName}: a secret is read before the check`);
+            if (check['continue-on-error']) failures.push(`${file}#${jobName}: check must not continue on error`);
+            const routes = route.startsWith('coaching-') ? ['coaching-gemini', 'coaching-claude'] : [route];
+            const need = [...new Set(routes.flatMap(r => ROUTES[r]))].sort();
+            if (JSON.stringify(Object.keys(check.env ?? {}).sort()) !== JSON.stringify(need))
+                failures.push(`${file}#${jobName}: check env must be exactly ${need.join(',')}`);
+            const work = steps.findIndex((s, i) => i > at && /secrets\./.test(JSON.stringify(s)));
+            for (const name of Object.keys(check.env ?? {})) {
+                const used = steps[work]?.env?.[name];
+                if (used !== undefined && used !== check.env[name]) failures.push(`${file}#${jobName}: ${name} differs from the step it guards`);
+            }
+        }
+    }
+    return failures;
+}
+
+test('every nightly child job runs the credential check before any secret-reading step', () => {
+    assert.deepEqual(presenceFailures(), []);
+});
+
+test('negative controls: missing, late, wrongly routed or non-blocking checks are rejected', () => {
+    const mutate = (file, job, change) => presenceFailures(f => { const c = load(f); if (f === file) change(c.jobs[job].steps); return c; });
+    const idx = steps => steps.findIndex(s => CHECK.test(s.run ?? ''));
+    assert.ok(mutate('nightly-ordinary-journey.yml', 'ordinary', s => s.splice(idx(s), 1))
+        .includes('nightly-ordinary-journey.yml#ordinary: no credential check'));
+    assert.ok(mutate('billing-local-stack-journey.yml', 'journey', s => { const [c] = s.splice(idx(s), 1); s.push(c); })
+        .includes('billing-local-stack-journey.yml#journey: a secret is read before the check'));
+    assert.ok(mutate('billing-local-stack-journey.yml', 'deletion', s => { s[idx(s)].run = s[idx(s)].run.replace('sandbox', 'ordinary'); })
+        .includes('billing-local-stack-journey.yml#deletion: wrong route'));
+    assert.ok(mutate('nightly-ordinary-journey.yml', 'coaching', s => { s[idx(s)]['continue-on-error'] = true; })
+        .includes('nightly-ordinary-journey.yml#coaching: check must not continue on error'));
+    assert.ok(mutate('nightly-ordinary-journey.yml', 'coaching', s => { delete s[idx(s)].env.NIGHTLY_COACHING_PROVIDER_GRANT; })
+        .some(f => f.startsWith('nightly-ordinary-journey.yml#coaching: check env must be exactly')));
+    assert.ok(mutate('nightly-ordinary-journey.yml', 'ordinary', s => { s[idx(s)].env.SUPABASE_ANON_KEY = '${{ secrets.OTHER }}'; })
+        .includes('nightly-ordinary-journey.yml#ordinary: SUPABASE_ANON_KEY differs from the step it guards'));
+});
