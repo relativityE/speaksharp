@@ -44,7 +44,7 @@ function makeRunBrowser(run) {
         // Use the existing process-tree drain and never emit browser output; keep only its category.
         const result = await run(args[0],args.slice(1),{cwd,env,timeout});
         const text = [result?.stdout, result?.stderr].filter(t => typeof t === 'string' && t).join('\n');
-        return {code:result?.status,drained:result?.drained,timedOut:result?.timedOut===true,
+        return {code:result?.status,drained:result?.drained,timedOut:result?.timedOut===true,spawned:result?.spawned===true,
             outputClass:classifyBrowserOutput(text)};
     };
 }
@@ -52,7 +52,8 @@ const runBrowser = makeRunBrowser(runQuietly);
 /** Content-free facts about one launch: integers, booleans and a known category only. */
 function launchFacts(result, ms) {
     return Object.freeze({
-        spawned:true,
+        // Only a launcher that confirms the process was created can claim it spawned.
+        spawned:result?.spawned === true,
         exitCode:Number.isInteger(result?.code) ? result.code : null,
         timedOut:result?.timedOut === true,
         ms:Number.isInteger(ms) && ms >= 0 ? ms : null,

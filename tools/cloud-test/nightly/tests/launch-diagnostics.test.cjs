@@ -52,7 +52,7 @@ async function port(t,{launch,jobEnv={}}={}){
 }
 
 test('FAIL-FIRST: a Playwright exit without receipts names the runner reason and the launch facts', async t=>{
-    const p=await port(t,{launch:async()=>({code:1,drained:true,timedOut:false,outputClass:'test-failed'})});
+    const p=await port(t,{launch:async()=>({code:1,drained:true,timedOut:false,spawned:true,outputClass:'test-failed'})});
     const out=await p({plan,reservation});
     assert.equal(out.executed,false);
     assert.equal(out.reason,'run-owned-browser-receipt-unreadable');
@@ -63,7 +63,7 @@ test('FAIL-FIRST: a Playwright exit without receipts names the runner reason and
 });
 
 test('FAIL-FIRST: exit 2 and a pre-existing test-results folder are told apart', async t=>{
-    const p=await port(t,{launch:async()=>({code:2,drained:true,timedOut:false,outputClass:'config-or-module-error'})});
+    const p=await port(t,{launch:async()=>({code:2,drained:true,timedOut:false,spawned:true,outputClass:'config-or-module-error'})});
     const out=await p({plan,reservation});
     assert.equal(out.reason,'run-owned-browser-ended-without-proof');
     assert.deepEqual([out.launch.spawned,out.launch.exitCode,out.launch.outputClass],[true,2,'config-or-module-error']);
@@ -155,7 +155,7 @@ test('FAIL-FIRST: the spawn runner can capture stderr privately and still report
 test('FAIL-FIRST: a config or module failure written only to stderr is classified, and no raw output is returned', async()=>{
     const run=makeRunBrowser(spawnRunner({stderr:'capture',drain:async()=>true}));
     const out=await run({args:[process.execPath,'-e',stderrOnly],cwd:process.cwd(),env:{PATH:process.env.PATH},timeout:20_000});
-    assert.deepEqual(out,{code:1,drained:true,timedOut:false,outputClass:'config-or-module-error'});
+    assert.deepEqual(out,{code:1,drained:true,timedOut:false,spawned:true,outputClass:'config-or-module-error'});
     const fake=makeRunBrowser(async()=>({status:1,drained:true,timedOut:false,stdout:'',stderr:'Error loading config'}));
     assert.equal((await fake({args:['x']})).outputClass,'config-or-module-error');
 });
@@ -182,4 +182,28 @@ test('END-TO-END: a real stderr-only launch failure reaches the uploaded disposi
     assert.equal(out.launch.exitCode,1);
     const uploaded=JSON.stringify(out);
     for(const leak of ['private.invalid','transcript','Cannot find module','./x'])assert.ok(!uploaded.includes(leak),leak);
+});
+
+// Review finding 2 on #2171: when the runner command cannot be started at all, the diagnosis must say spawned:false,
+// not report a silent launched process.
+test('FAIL-FIRST: a runner that cannot be started reports spawned:false end to end', async t=>{
+    const r=await spawnRunner({stderr:'capture',drain:async()=>true})('pnpm',['--version'],{env:{PATH:'/nonexistent'},
+        cwd:process.cwd(),timeout:20_000});
+    assert.equal(r.spawned,false);
+    assert.equal(r.status,null);
+    const run=makeRunBrowser(spawnRunner({stderr:'capture',drain:async()=>true}));
+    const direct=await run({args:['pnpm','--version'],cwd:process.cwd(),env:{PATH:'/nonexistent'},timeout:20_000});
+    assert.equal(direct.spawned,false);
+    const p=await port(t,{launch:({cwd,timeout})=>run({args:['pnpm','--version'],cwd,env:{PATH:'/nonexistent'},timeout:Math.min(timeout??20_000,20_000)})});
+    const out=await p({plan,reservation});
+    assert.equal(out.executed,false);
+    assert.equal(out.launch.spawned,false);
+    assert.equal(out.launch.exitCode,null);
+});
+
+test('CONTROL: a process that really started reports spawned:true', async()=>{
+    const r=await spawnRunner({stderr:'capture',drain:async()=>true})(process.execPath,['-e','process.exit(0)'],{env:{PATH:process.env.PATH},
+        cwd:process.cwd(),timeout:20_000});
+    assert.equal(r.spawned,true);
+    assert.equal(r.status,0);
 });

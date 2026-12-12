@@ -205,7 +205,7 @@ function spawnRunner({ drain = drainTagged, newTag = () => require('node:crypto'
                     if (!eof) { try { child.stdout.destroy(); } catch { /* already closed */ } }
                     if (capture) { await errEnd(); try { child.stderr.destroy(); } catch { /* already closed */ } }
                     resolve({ status: timedOut ? null : status, stdout, timedOut, drained: drained && eof,
-                        ...(capture ? { stderr: errText } : {}) });
+                        ...(capture ? { stderr: errText, spawned: Boolean(child?.pid) } : {}) });
                 });
         };
         try { child = spawn(command, args, { env: { ...env, [PROC_TAG_ENV]: tag }, cwd, stdio: ['ignore', 'pipe', capture ? 'pipe' : stderr], detached: true }); }
