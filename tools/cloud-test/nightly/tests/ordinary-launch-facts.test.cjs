@@ -107,3 +107,29 @@ test('the coaching path keeps the identical diagnosis through the shared module'
     assert.deepEqual(launchDiagnosis({reason:'Not A Slug',launch:{exitCode:2,outputClass:'x'}}),
         {launchReason:'unreported',launch:{spawned:false,exitCode:2,timedOut:false,ms:null,outputClass:'unclassified'}});
 });
+
+test('review finding: a slug-shaped planted value is never published as the launch reason', ()=>{
+    // Lowercase-and-hyphen text passes a slug pattern, so only the launchers' own reason codes may be published.
+    for(const planted of ['fixture-key-not-a-secret','planted-person-nightly-example-test','my-private-transcript']){
+        assert.equal(launchDiagnosis({reason:planted}).launchReason,'unreported');
+        const out=publishOrdinary({admitted:true,executed:false,reason:'run-owned-browser-ended-without-proof',
+            launchReason:planted,launch:{spawned:true,exitCode:null,timedOut:true,ms:1,outputClass:'timeout'}});
+        assert.equal(out.launchReason,'unreported');
+        assert.ok(!JSON.stringify(out).includes(planted));
+    }
+    // Control: a real launcher code is still named.
+    assert.equal(launchDiagnosis({reason:'run-owned-browser-ended-without-proof'}).launchReason,'run-owned-browser-ended-without-proof');
+});
+
+test('the published reason codes are exactly the codes the launchers can return', ()=>{
+    const {LAUNCH_REASONS}=require('../launch-diagnosis.cjs');
+    const fsSync=require('node:fs');
+    const found=new Set();
+    for(const name of ['run-owned-browser.cjs','hosted-coaching-browser.cjs','hosted-j8-launcher.cjs']){
+        const src=fsSync.readFileSync(path.join(__dirname,'..',name),'utf8');
+        for(const m of src.matchAll(/\b[A-Za-z]+\('((?:run-owned|coaching-port|j8)-[a-z0-9-]+)'\)/g))found.add(m[1]);
+    }
+    assert.ok(found.size>=30,'the launcher scan found the reason codes');
+    assert.deepEqual([...found].filter(r=>!LAUNCH_REASONS.has(r)).sort(),[],'a launcher code is missing from the allowlist');
+    assert.deepEqual([...LAUNCH_REASONS].filter(r=>!found.has(r)).sort(),[],'the allowlist names a code no launcher returns');
+});
