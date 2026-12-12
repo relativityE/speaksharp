@@ -39,6 +39,12 @@ on:
       next_safe:
         description: "'true' only when this nightly sandbox leg proved teardown (or never started its stack)"
         value: ${{ format('{0}{1}', jobs.journey.outputs.next_safe, jobs.deletion.outputs.next_safe) }}
+    # A called workflow receives no caller secret unless passed: nightly-node.yml maps each leg exactly what it reads.
+    secrets:
+      STRIPE_TEST_SECRET_KEY:
+        required: false
+      STRIPE_TEST_PRO_PRICE_ID:
+        required: false
     inputs:
       nightly_manual_state_commit:
         required: false

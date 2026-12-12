@@ -144,6 +144,12 @@ jobs:
       served_sha: ${{ needs.reviewed-browser-issuer.outputs.served_sha }}
       additional_scope_sha256: ${{ needs.reviewed-browser-issuer.outputs.additional_scope_sha256 }}
       coaching_dispatch: J1
+    secrets:
+      SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      POSTHOG_PERSONAL_API_KEY: ${{ secrets.POSTHOG_PERSONAL_API_KEY }}
+      POSTHOG_PROJECT_ID: ${{ secrets.POSTHOG_PROJECT_ID }}
+      NIGHTLY_J1_CLAUDE_GRANT: ${{ secrets.NIGHTLY_J1_CLAUDE_GRANT }}
 
   trial-j1-e:
     # Kept off until the full expiry proof, including server refusals, is ready for hosted review.
@@ -220,6 +226,9 @@ jobs:
       nightly_sandbox_scope: account_deletion
       nightly_served_sha: ${{ needs.reviewed-browser-issuer.outputs.served_sha }}
       nightly_scope_digest: ${{ needs.reviewed-browser-issuer.outputs.additional_scope_sha256 }}
+    secrets:
+      STRIPE_TEST_SECRET_KEY: ${{ secrets.STRIPE_TEST_SECRET_KEY }}
+      STRIPE_TEST_PRO_PRICE_ID: ${{ secrets.STRIPE_TEST_PRO_PRICE_ID }}
 
   sandbox-j2:
     if: ${{ !cancelled() && inputs.mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' && needs.sandbox-deletion.outputs.next_safe == 'true' }}
@@ -238,6 +247,9 @@ jobs:
       nightly_sandbox_scope: conversion
       nightly_served_sha: ${{ needs.reviewed-browser-issuer.outputs.served_sha }}
       nightly_scope_digest: ${{ needs.reviewed-browser-issuer.outputs.additional_scope_sha256 }}
+    secrets:
+      STRIPE_TEST_SECRET_KEY: ${{ secrets.STRIPE_TEST_SECRET_KEY }}
+      STRIPE_TEST_PRO_PRICE_ID: ${{ secrets.STRIPE_TEST_PRO_PRICE_ID }}
 
   coaching-j3-a:
     if: ${{ !cancelled() && inputs.mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' && needs.sandbox-j2.outputs.next_safe == 'true' }}
@@ -253,6 +265,11 @@ jobs:
       served_sha: ${{ needs.reviewed-browser-issuer.outputs.served_sha }}
       additional_scope_sha256: ${{ needs.reviewed-browser-issuer.outputs.additional_scope_sha256 }}
       coaching_dispatch: J3.a
+    secrets:
+      SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      POSTHOG_PERSONAL_API_KEY: ${{ secrets.POSTHOG_PERSONAL_API_KEY }}
+      POSTHOG_PROJECT_ID: ${{ secrets.POSTHOG_PROJECT_ID }}
 
   coaching-j3-b:
     if: ${{ !cancelled() && inputs.mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' && needs.coaching-j3-a.outputs.next_safe == 'true' }}
@@ -268,6 +285,12 @@ jobs:
       served_sha: ${{ needs.reviewed-browser-issuer.outputs.served_sha }}
       additional_scope_sha256: ${{ needs.reviewed-browser-issuer.outputs.additional_scope_sha256 }}
       coaching_dispatch: J3.b
+    secrets:
+      SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      POSTHOG_PERSONAL_API_KEY: ${{ secrets.POSTHOG_PERSONAL_API_KEY }}
+      POSTHOG_PROJECT_ID: ${{ secrets.POSTHOG_PROJECT_ID }}
+      NIGHTLY_J3B_CLAUDE_GRANT: ${{ secrets.NIGHTLY_J3B_CLAUDE_GRANT }}
 
   ordinary-j4-a:
     needs: [reviewed-browser-issuer, coaching-j3-b]
@@ -284,6 +307,9 @@ jobs:
       reviewed_occurrence_sha256: ${{ fromJSON(needs.reviewed-browser-issuer.outputs.pair_digests)['J4.a'].claim }}
       reviewed_test_compatibility_sha256: ${{ fromJSON(needs.reviewed-browser-issuer.outputs.pair_digests)['J4.a'].pair }}
       journey_dispatch: J4.a
+    secrets:
+      SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
 
   ordinary-j4-b:
     needs: [reviewed-browser-issuer, ordinary-j4-a]
@@ -300,6 +326,9 @@ jobs:
       reviewed_occurrence_sha256: ${{ fromJSON(needs.reviewed-browser-issuer.outputs.pair_digests)['J4.b'].claim }}
       reviewed_test_compatibility_sha256: ${{ fromJSON(needs.reviewed-browser-issuer.outputs.pair_digests)['J4.b'].pair }}
       journey_dispatch: J4.b
+    secrets:
+      SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
 
   ordinary-j5-a:
     needs: [reviewed-browser-issuer, ordinary-j4-b]
@@ -316,6 +345,9 @@ jobs:
       reviewed_occurrence_sha256: ${{ fromJSON(needs.reviewed-browser-issuer.outputs.pair_digests)['J5.a'].claim }}
       reviewed_test_compatibility_sha256: ${{ fromJSON(needs.reviewed-browser-issuer.outputs.pair_digests)['J5.a'].pair }}
       journey_dispatch: J5.a
+    secrets:
+      SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
 
   ordinary-j5-b:
     needs: [reviewed-browser-issuer, ordinary-j5-a]
@@ -332,6 +364,9 @@ jobs:
       reviewed_occurrence_sha256: ${{ fromJSON(needs.reviewed-browser-issuer.outputs.pair_digests)['J5.b'].claim }}
       reviewed_test_compatibility_sha256: ${{ fromJSON(needs.reviewed-browser-issuer.outputs.pair_digests)['J5.b'].pair }}
       journey_dispatch: J5.b
+    secrets:
+      SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
 
   ordinary-j5-c:
     needs: [reviewed-browser-issuer, ordinary-j5-b]
@@ -348,6 +383,9 @@ jobs:
       reviewed_occurrence_sha256: ${{ fromJSON(needs.reviewed-browser-issuer.outputs.pair_digests)['J5.c'].claim }}
       reviewed_test_compatibility_sha256: ${{ fromJSON(needs.reviewed-browser-issuer.outputs.pair_digests)['J5.c'].pair }}
       journey_dispatch: J5.c
+    secrets:
+      SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
 
   ordinary-j6:
     needs: [reviewed-browser-issuer, ordinary-j5-c]
@@ -364,6 +402,9 @@ jobs:
       reviewed_occurrence_sha256: ${{ fromJSON(needs.reviewed-browser-issuer.outputs.pair_digests)['J6'].claim }}
       reviewed_test_compatibility_sha256: ${{ fromJSON(needs.reviewed-browser-issuer.outputs.pair_digests)['J6'].pair }}
       journey_dispatch: J6
+    secrets:
+      SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
 
   ordinary-j7-a:
     needs: [reviewed-browser-issuer, ordinary-j6]
@@ -380,6 +421,9 @@ jobs:
       reviewed_occurrence_sha256: ${{ fromJSON(needs.reviewed-browser-issuer.outputs.pair_digests)['J7.a'].claim }}
       reviewed_test_compatibility_sha256: ${{ fromJSON(needs.reviewed-browser-issuer.outputs.pair_digests)['J7.a'].pair }}
       journey_dispatch: J7.a
+    secrets:
+      SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
 
   ordinary-j7-b:
     needs: [reviewed-browser-issuer, ordinary-j7-a]
@@ -396,6 +440,9 @@ jobs:
       reviewed_occurrence_sha256: ${{ fromJSON(needs.reviewed-browser-issuer.outputs.pair_digests)['J7.b'].claim }}
       reviewed_test_compatibility_sha256: ${{ fromJSON(needs.reviewed-browser-issuer.outputs.pair_digests)['J7.b'].pair }}
       journey_dispatch: J7.b
+    secrets:
+      SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
 
   ordinary-j7-c:
     needs: [reviewed-browser-issuer, ordinary-j7-b]
@@ -412,6 +459,9 @@ jobs:
       reviewed_occurrence_sha256: ${{ fromJSON(needs.reviewed-browser-issuer.outputs.pair_digests)['J7.c'].claim }}
       reviewed_test_compatibility_sha256: ${{ fromJSON(needs.reviewed-browser-issuer.outputs.pair_digests)['J7.c'].pair }}
       journey_dispatch: J7.c
+    secrets:
+      SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
 
 
   coaching-j8:
@@ -495,6 +545,9 @@ jobs:
       nightly_sandbox_scope: paid_account_kept
       nightly_served_sha: ${{ needs.reviewed-browser-issuer.outputs.served_sha }}
       nightly_scope_digest: ${{ needs.reviewed-browser-issuer.outputs.additional_scope_sha256 }}
+    secrets:
+      STRIPE_TEST_SECRET_KEY: ${{ secrets.STRIPE_TEST_SECRET_KEY }}
+      STRIPE_TEST_PRO_PRICE_ID: ${{ secrets.STRIPE_TEST_PRO_PRICE_ID }}
 
   nightly-journey-report:
     # Remains off together with the default-off runtime. Once enabled the summary runs after every child settles.
