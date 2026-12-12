@@ -69,12 +69,14 @@ export interface ReceivedCoachingRow {
  *  - `moved_to_other_gemini`: moved, and another approved Gemini answered (Claude failed, was capped or had no key).
  *  - `moved_no_answer`: moved, and nothing answered (an honest failure).
  *  - `not_moved`: the selected Gemini answered. `override_applied`: an earlier move's override started this request on Claude.
+ *  - `override_cleared`: an override started this request on Claude and this request ended it (Claude failed, or the cap could
+ *    not fund another call); whoever answered, it is not a move from Gemini to Claude.
  *  - `cache_replay`: a saved pair replayed, no provider call. `not_reported`: no record (switch off, a pin, Fixed, older page).
  *  - `incoherent`: the record contradicts itself or the answer — also a `provenance_incoherent` FAIL.
  *  - `none`: no single terminal diagnostic to classify.
  */
 export type FallbackEvidenceClass =
-    | 'none' | 'not_reported' | 'cache_replay' | 'not_moved' | 'override_applied'
+    | 'none' | 'not_reported' | 'cache_replay' | 'not_moved' | 'override_applied' | 'override_cleared'
     | 'moved_to_claude' | 'moved_to_other_gemini' | 'moved_no_answer' | 'incoherent';
 export interface FallbackEvidence {
     classification: FallbackEvidenceClass;
@@ -103,6 +105,14 @@ export function fallbackEvidence(terminal: readonly ReceivedCoachingRow[]): Fall
     if (record.fallback_path === undefined || t.source === 'cache') return result('incoherent');
     const steps = record.fallback_path.split('>');
     if (record.fallback_override === 'applied') return result(steps[0] === 'claude' && !record.fallback_moved ? 'override_applied' : 'incoherent');
+    // Codex P2 on #2180: a request a live override started on Claude ends that override when Claude fails or the cap cannot fund
+    // another call (`cleared`, or `clear_skipped` with no time to clear it). Valid, and never a move from Gemini to Claude; an
+    // answer must come from the provider of the path's last step.
+    if (steps[0] === 'claude' && (record.fallback_override === 'cleared' || record.fallback_override === 'clear_skipped')) {
+        if (t.outcome !== 'success') return result('override_cleared');
+        const answeredBy = steps[steps.length - 1] === 'claude' ? 'anthropic_claude' : 'google_gemini';
+        return result(t.source === 'fresh' && t.provider === answeredBy ? 'override_cleared' : 'incoherent');
+    }
     if (steps[0] !== 'selected_gemini') return result('incoherent');
     if (!record.fallback_moved) return result(t.provider === 'anthropic_claude' ? 'incoherent' : 'not_moved');
     if (t.outcome !== 'success') return result('moved_no_answer');

@@ -52,6 +52,11 @@ describe('R9 #2173: the receipt credits a move to Claude only when this request 
         ['an older page that does not forward the record', diag({ ...NO_FALLBACK, fallbackMode: undefined }), 'not_reported'],
         ['the selected Gemini answered', diag({ provider: 'google_gemini', observedModel: MODEL, fallbackPath: 'selected_gemini', fallbackMoved: false, fallbackClaude: 'not_needed', fallbackOverride: 'none' }), 'not_moved'],
         ['an earlier move\'s override started this request on Claude', diag({ fallbackPath: 'claude', fallbackMoved: false, fallbackOverride: 'applied' }), 'override_applied'],
+        // Codex P2 on #2180: a request started on Claude by a live override ends that override when Claude fails or the cap cannot
+        // fund another call. Both are valid records the Edge suite covers; neither is a move from Gemini to Claude.
+        ['the override was cleared after Claude failed and the selected Gemini answered', diag({ provider: 'google_gemini', observedModel: MODEL, fallbackPath: 'claude>selected_gemini', fallbackOverride: 'cleared' }), 'override_cleared'],
+        ['Claude answered under the override and the override was cleared', diag({ fallbackPath: 'claude', fallbackMoved: false, fallbackOverride: 'cleared' }), 'override_cleared'],
+        ['the override clear was skipped for lack of time', diag({ fallbackPath: 'claude', fallbackMoved: false, fallbackOverride: 'clear_skipped' }), 'override_cleared'],
         ['Claude failed and another Gemini answered', diag({ provider: 'google_gemini', observedModel: 'gemini-4-neon', fallbackPath: 'selected_gemini>claude>other_gemini', fallbackOverride: 'none' }), 'moved_to_other_gemini'],
         ['the cap refused Claude and another Gemini answered', diag({ provider: 'google_gemini', observedModel: 'gemini-4-neon', fallbackPath: 'selected_gemini>other_gemini', fallbackClaude: 'cap_reached', fallbackOverride: 'none' }), 'moved_to_other_gemini'],
         ['a cache replay of a take Claude answered earlier', diag({ ...NO_FALLBACK, source: 'cache', providerAttempts: 0, providerStatus: null }), 'cache_replay'],
@@ -75,6 +80,8 @@ describe('R9 #2173: the receipt credits a move to Claude only when this request 
         ['ended on Claude without a reserved Claude attempt', diag({ fallbackClaude: 'cap_reached' })],
         ['a cache replay that claims a move', diag({ source: 'cache', providerAttempts: 0, providerStatus: null })],
         ['an override that did not start on Claude', diag({ fallbackPath: 'selected_gemini', fallbackMoved: false, fallbackOverride: 'applied' })],
+        ['a cleared override whose answer is not the last step\'s provider', diag({ fallbackPath: 'claude>selected_gemini', fallbackOverride: 'cleared' })],
+        ['a cleared override on a Claude-only path answered by Gemini', diag({ provider: 'google_gemini', fallbackPath: 'claude', fallbackMoved: false, fallbackOverride: 'cleared' })],
         ['an unknown code', diag({ fallbackClaude: 'free text' })],
         ['half a record', diag({ fallbackOverride: null })],
     ])('CONTRADICTION is FAIL, never proof: %s', (_label, row) => {
