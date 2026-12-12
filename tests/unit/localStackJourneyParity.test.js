@@ -22,6 +22,14 @@ function manualView(job, archived) {
     view.environment = 'billing-local-stack';
     delete view.permissions;
     view.steps = view.steps.slice(4);
+    // Nightly-only continuation proof: one output plus a final step that runs only in the nightly scope.
+    expect(view.outputs).toEqual({ next_safe: '${{ steps.next-safe.outputs.next_safe }}' });
+    delete view.outputs;
+    const nextSafe = view.steps.at(-1);
+    expect(nextSafe.id).toBe('next-safe');
+    expect(nextSafe.if).toBe("${{ !cancelled() && inputs.nightly_sandbox_scope != '' }}");
+    expect(nextSafe.run).toMatch(/^node tools\/cloud-test\/nightly\/next-safe-cli\.cjs sandbox-(billing|deletion) "\$GITHUB_WORKSPACE\/[a-z-]+-combined\.json" "\$\{\{ steps\.stack_start\.outcome \}\}"$/);
+    view.steps = view.steps.slice(0, -1);
     for (const [index, step] of view.steps.entries()) {
         const previous = archived.steps[index];
         if ('continue-on-error' in step) {

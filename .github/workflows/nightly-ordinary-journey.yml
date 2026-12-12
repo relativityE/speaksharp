@@ -2,6 +2,10 @@ name: Nightly ordinary journey (protected same-run child)
 
 on:
   workflow_call:
+    outputs:
+      next_safe:
+        description: "'true' only when this leg's own run-owned cleanup proof (or a never-started credentialed step) makes the next leg safe"
+        value: ${{ format('{0}{1}', jobs.ordinary.outputs.next_safe, jobs.coaching.outputs.next_safe) }}
     inputs:
       manual_state_commit:
         type: string
@@ -41,6 +45,8 @@ jobs:
     permissions:
       contents: read
       actions: read
+    outputs:
+      next_safe: ${{ steps.next-safe.outputs.next_safe }}
     environment: trusted-main-credentials
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -58,6 +64,7 @@ jobs:
         with:
           install-playwright: 'true'
       - name: Run the exact browser test and validate its run-owned cleanup receipt
+        id: test
         env:
           GH_TOKEN: ${{ github.token }}
           NIGHTLY_ORCHESTRATION_SHA: ${{ inputs.orchestration_sha }}
@@ -85,12 +92,22 @@ jobs:
           path: ${{ runner.temp }}/nightly-disposition.json
           if-no-files-found: warn
           retention-days: 14
+      - name: Decide whether the next leg may start (shared next_safe proof)
+        id: next-safe
+        if: ${{ !cancelled() }}
+        env:
+          NIGHTLY_ORCHESTRATION_SHA: ${{ inputs.orchestration_sha }}
+          NIGHTLY_SERVED_SHA: ${{ inputs.served_sha }}
+          NIGHTLY_JOURNEY_DISPATCH: ${{ inputs.journey_dispatch }}
+        run: node tools/cloud-test/nightly/next-safe-cli.cjs ordinary "$RUNNER_TEMP/nightly-disposition.json" "${{ steps.test.outcome }}"
 
   coaching:
     if: ${{ (inputs.coaching_dispatch == 'J1' || inputs.coaching_dispatch == 'J3.a' || inputs.coaching_dispatch == 'J3.b') && github.repository == 'relativityE/speaksharp' && github.workflow_ref == 'relativityE/speaksharp/.github/workflows/nightly-node.yml@refs/heads/main' && github.ref_protected && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.kickoff_mode == 'full-once' && inputs.manual_state_commit != '')) && github.run_attempt == '1' && inputs.orchestration_sha == github.sha && vars.NIGHTLY_RUN_OWNED_BROWSER == 'enabled' }}
     permissions:
       contents: read
       actions: read
+    outputs:
+      next_safe: ${{ steps.next-safe.outputs.next_safe }}
     environment: trusted-main-credentials
     runs-on: ubuntu-24.04
     timeout-minutes: 65
@@ -126,6 +143,7 @@ jobs:
         with:
           install-playwright: 'true'
       - name: Run the named one-account test with private evidence and exact readback
+        id: test
         timeout-minutes: 55
         env:
           SUPABASE_URL: ${{ vars.SUPABASE_URL }}
@@ -144,3 +162,7 @@ jobs:
           path: ${{ runner.temp }}/nightly-coaching-disposition.json
           if-no-files-found: warn
           retention-days: 14
+      - name: Decide whether the next leg may start (shared next_safe proof)
+        id: next-safe
+        if: ${{ !cancelled() }}
+        run: node tools/cloud-test/nightly/next-safe-cli.cjs coaching "$RUNNER_TEMP/nightly-coaching-disposition.json" "${{ steps.test.outcome }}"
