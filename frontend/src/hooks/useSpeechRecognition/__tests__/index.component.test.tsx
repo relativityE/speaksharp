@@ -42,7 +42,7 @@ vi.mock('../../useProfile', () => ({
 }));
 
 vi.mock('sonner', () => ({
-  toast: { error: vi.fn(), loading: vi.fn(), dismiss: vi.fn(), success: vi.fn() },
+  toast: { error: vi.fn(), loading: vi.fn(), dismiss: vi.fn(), success: vi.fn(), info: vi.fn(), warning: vi.fn() },
   Toaster: vi.fn(() => null)
 }));
 
@@ -273,5 +273,73 @@ describe('useSpeechRecognition', () => {
 
     // Verify hook reacts to store error
     expect(result.current.error).toEqual(error);
+  });
+});
+
+/**
+ * J7.a user-facing copy. The controller hands a start failure to the hook as an Error; the hook turns it
+ * into the one toast the person sees. Main's merged coverage (CI 47966762743) showed the mic-specific and
+ * fallback branches unreached; these drive each one through the real hook and the real classifier.
+ */
+describe('useSpeechRecognition — start-failure message the person sees (J7.a)', () => {
+  let callbacks: Record<string, (...args: unknown[]) => void>;
+
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    callbacks = {};
+    vi.mocked(useTranscriptionContext).mockReturnValue(
+      { isReady: true, error: null, status: { type: 'idle', message: '' } } as unknown as ReturnType<typeof useTranscriptionContext>,
+    );
+    vi.mocked(useTranscriptionState).mockReturnValue({
+      finalChunks: [], interimTranscript: '', transcript: '', addChunk: vi.fn(), setInterimTranscript: vi.fn(),
+      reset: vi.fn(), state: 'IDLE', error: null, isRecording: false, isInitializing: false, setError: vi.fn(),
+      transcriptText: '',
+    } as unknown as ReturnType<typeof useTranscriptionState>);
+    vi.mocked(useFillerWords).mockReturnValue({ counts: { total: { count: 0, color: '' } }, totalCount: 0 } as unknown as ReturnType<typeof useFillerWords>);
+    const { speechRuntimeController } = await import('../../../services/SpeechRuntimeController');
+    vi.mocked(speechRuntimeController.setSubscriberCallbacks).mockImplementation((registered) => {
+      callbacks = registered as unknown as Record<string, (...args: unknown[]) => void>;
+    });
+    renderHook(() => useSpeechRecognition(), { wrapper });
+    if (typeof callbacks.onError !== 'function') throw new Error('the hook did not register its error handler with the controller');
+  });
+
+  const lastToast = async (kind: 'error' | 'info' | 'warning') => {
+    const { toast } = await import('sonner');
+    const calls = vi.mocked(toast[kind as 'error']).mock.calls;
+    return calls[calls.length - 1];
+  };
+
+  it('a refused microphone shows the blocked-microphone instructions, not the browser exception', async () => {
+    const { MIC_BLOCKED_MESSAGE } = await import('@/lib/micAccessErrors');
+    callbacks.onError(Object.assign(new Error('Permission denied by system'), { name: 'NotAllowedError' }));
+    const [message, opts] = (await lastToast('error')) as [string, { id?: string }];
+    expect(message).toBe(MIC_BLOCKED_MESSAGE);
+    expect(opts).toEqual(expect.objectContaining({ id: 'stt-error-toast' }));
+  });
+
+  it('a missing or busy microphone at acquisition gets its own instruction, including through the start wrapper', async () => {
+    const { MIC_NOT_FOUND_MESSAGE, MIC_IN_USE_MESSAGE, markMicAcquisitionError } = await import('@/lib/micAccessErrors');
+
+    callbacks.onError(markMicAcquisitionError(Object.assign(new Error('Requested device not found'), { name: 'NotFoundError' })));
+    expect((await lastToast('error'))[0]).toBe(MIC_NOT_FOUND_MESSAGE);
+
+    const busy = markMicAcquisitionError(Object.assign(new Error('Could not start audio source'), { name: 'NotReadableError' }));
+    callbacks.onError(Object.assign(new Error('TRANSCRIPTION_START_DID_NOT_RECORD: engine start failed'), { cause: busy }));
+    expect((await lastToast('error'))[0]).toBe(MIC_IN_USE_MESSAGE);
+  });
+
+  it('an error with no usable message falls back to the generic, actionable start copy', async () => {
+    callbacks.onError(new Error(''));
+    expect((await lastToast('error'))[0]).toBe('Transcription could not start. Try again, or switch speech mode for this session.');
+    callbacks.onError(new Error('Error occurred'));
+    expect((await lastToast('error'))[0]).toBe('Transcription could not start. Try again, or switch speech mode for this session.');
+  });
+
+  it('engine info and warning statuses reach the person as the matching toast', async () => {
+    callbacks.onStatusChange({ type: 'warning', message: 'Transcription is taking longer than expected. You can keep recording.' });
+    expect((await lastToast('warning'))[0]).toBe('Transcription is taking longer than expected. You can keep recording.');
+    callbacks.onStatusChange({ type: 'info', message: 'Maximum recording length reached. Saving what you recorded…' });
+    expect((await lastToast('info'))[0]).toBe('Maximum recording length reached. Saving what you recorded…');
   });
 });
