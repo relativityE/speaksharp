@@ -203,7 +203,7 @@ function cleanFailure(name) {
     if (kind === 'ordinary') return { qualification: 'nightly-only', admitted: true, executed: true, cleanup: 'verified',
         identity: { ...BIND, dispatchId: dispatchOf(name) }, legs: { [dispatchOf(name)]: 'FAIL' } };
     if (kind === 'coaching') return { admitted: true, executed: true, qualification: 'nightly-only', stop: false, binding: BIND,
-        executedLegs: ownedLegs(dispatchOf(name)), legs: {} };
+        executedLegs: ownedLegs(dispatchOf(name)), legs: Object.fromEntries(ownedLegs(dispatchOf(name)).map(l => [l, 'HOLD'])) };
     if (kind === 'trial') return { admitted: true, executed: true, stop: false, cleanupVerified: true, binding: BIND, rows: {} };
     return { journey: SANDBOX_JOURNEY[name], schema: kind === 'sandbox-deletion' ? 'account-deletion-combined/v1' : 'billing-local-stack-combined/v4',
         release: O, stackRun: `billing-local-stack-${RUN}-1`, stackStopped: 'PASSED', stackDestroyed: 'PASSED', stripeFixturesRemoved: 'PASSED' };
@@ -235,7 +235,7 @@ function simulate(j1Disposition, { cancelled = false } = {}) {
 
 test('end-to-end: J1 fails but proves cleanup → J1.e and every later leg still run', () => {
     const { order, ran } = simulate({ admitted: true, executed: true, qualification: 'nightly-only', stop: false,
-        binding: BIND, executedLegs: ['J1.a', 'J1.b'], legs: { 'J1.a': 'FAIL' } });
+        binding: BIND, executedLegs: ['J1.a', 'J1.b'], legs: { 'J1.a': 'FAIL', 'J1.b': 'HOLD', 'J1.c': 'HOLD', 'J1.d': 'HOLD' } });
     assert.deepEqual(ran, order);
     assert.equal(ran[1], 'trial-j1-e');
 });

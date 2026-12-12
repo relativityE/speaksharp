@@ -25,12 +25,19 @@ const cleanupProven=Object.freeze({
     sandbox:d=>[d?.stackStopped,d?.stackDestroyed,d?.stripeFixturesRemoved].every(x=>x==='PASSED'),
 });
 
-/** The exact legs a dispatch may report. Zero, unknown, duplicate or foreign legs never count. */
-function ownsExactly(dispatchId,ids){
+const ownedLegs=dispatchId=>{
     const owned=DISPATCHES.find(d=>d.id===dispatchId);
-    if(!owned||!Array.isArray(ids)||ids.length===0||new Set(ids).size!==ids.length)return false;
-    const legs=Object.values(owned.suites).flat();
-    return ids.every(id=>legs.includes(id));
+    return owned?Object.values(owned.suites).flat():null;
+};
+/** Cleanup is inferred from the scored legs, so they must be EXACTLY the dispatch's legs: none missing, none foreign. */
+function coversExactly(dispatchId,ids){
+    const legs=ownedLegs(dispatchId);
+    return !!legs&&Array.isArray(ids)&&ids.length===legs.length&&new Set(ids).size===ids.length&&ids.every(id=>legs.includes(id));
+}
+/** Legs that produced a verdict may be any non-empty subset of the dispatch's legs, never a foreign or repeated leg. */
+function withinDispatch(dispatchId,ids){
+    const legs=ownedLegs(dispatchId);
+    return !!legs&&Array.isArray(ids)&&new Set(ids).size===ids.length&&ids.every(id=>legs.includes(id));
 }
 
 function validBinding(b){
@@ -68,7 +75,7 @@ function legProof({kind,binding,testStep,bytes}={}){
         if(typeof binding.dispatchId!=='string'||!SHA.test(servedSha??''))return no('job-binding-invalid');
         const identity={runId,attempt:1,orchestrationSha,servedSha,dispatchId:binding.dispatchId};
         if(d.qualification!=='nightly-only'||d.admitted!==true||d.executed!==true||!isDeepStrictEqual(d.identity,identity)||
-            !d.legs||typeof d.legs!=='object'||!ownsExactly(binding.dispatchId,Object.keys(d.legs)))
+            !d.legs||typeof d.legs!=='object'||!coversExactly(binding.dispatchId,Object.keys(d.legs)))
             return no('disposition-not-bound-to-this-leg');
         return cleanupProven.ordinary(d)?{nextSafe:true,reason:'run-owned-cleanup-verified'}:no('run-owned-cleanup-unverified');
     }
@@ -78,8 +85,11 @@ function legProof({kind,binding,testStep,bytes}={}){
         if(d.admitted!==true||d.executed!==true||!isDeepStrictEqual(d.binding,{runId,attempt:1,orchestrationSha,servedSha}))
             return no('disposition-not-bound-to-this-leg');
         // The coaching producer sets stop:false only when every expected suite of the dispatch proved its own
-        // cleanup (regression-run.cjs scoreDispatch); also require that it ran this dispatch's legs and no other.
-        if(kind==='coaching'&&(d.qualification!=='nightly-only'||!ownsExactly(binding.dispatchId,d.executedLegs)))
+        // cleanup (regression-run.cjs scoreDispatch), and that scoring sets a verdict for every leg of every suite.
+        // So the scored legs must cover the dispatch exactly; legs with a PASS/FAIL may be any subset of them.
+        if(kind==='coaching'&&(d.qualification!=='nightly-only'||!d.legs||typeof d.legs!=='object'||
+            !coversExactly(binding.dispatchId,Object.keys(d.legs))||!withinDispatch(binding.dispatchId,d.executedLegs)||
+            d.executedLegs.length===0))
             return no('disposition-not-bound-to-this-leg');
         if(kind==='trial'&&(!d.rows||typeof d.rows!=='object'))return no('disposition-not-bound-to-this-leg');
         return cleanupProven[kind](d)?{nextSafe:true,reason:'run-owned-cleanup-verified'}:no('run-owned-cleanup-unverified');
