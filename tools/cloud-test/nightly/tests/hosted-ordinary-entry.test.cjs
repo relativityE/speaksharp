@@ -1,0 +1,76 @@
+"use strict";
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const os = require('node:os');
+const {runHostedOrdinary} = require('../hosted-ordinary-entry.cjs');
+const {readbackContract} = require('../../harness/draft-adapters/durable-save-oracle.cjs');
+const {DISPATCHES} = require('../regression-sequence.cjs');
+
+const REPO = 'relativityE/speaksharp';
+const WORKFLOW = '.github/workflows/nightly-node.yml';
+const sha = 'a'.repeat(40);
+const servedSha = 'b'.repeat(40);
+const domain = 'nightly.example.test';
+const hostedEnv = {
+    GITHUB_ACTIONS:'true', GITHUB_REPOSITORY:REPO, GITHUB_WORKFLOW_REF:`${REPO}/${WORKFLOW}@refs/heads/main`,
+    GITHUB_EVENT_NAME:'schedule', GITHUB_REF:'refs/heads/main', GITHUB_REF_PROTECTED:'true',
+    GITHUB_RUN_ATTEMPT:'1', GITHUB_RUN_ID:'501', GITHUB_SHA:sha, PATH:'/usr/bin', LIVE_TEST_EMAIL_DOMAIN:domain,
+    SUPABASE_URL:'https://'+readbackContract.host, SUPABASE_SERVICE_ROLE_KEY:'fixture-key-not-a-secret',
+};
+async function fixture(t,id,cleanup='PASS') {
+    const cwd = await fs.mkdtemp(path.join(os.tmpdir(),'hosted-browser-entry-'));
+    t.after(()=>fs.rm(cwd,{recursive:true,force:true}));
+    const [suite] = Object.keys(DISPATCHES.find(d=>d.id===id).suites);
+    const calls=[];
+    return {calls, input:{env:hostedEnv,cwd,checkoutSha:sha,servedSha,dispatchId:id,ports:{
+        readGithub: async request=>{
+            assert.equal(request,'/repos/relativityE/speaksharp/actions/runs/501/attempts/1');
+            return {id:501,run_attempt:1,repository:{full_name:REPO},head_repository:{full_name:REPO},event:'schedule',
+                head_branch:'main',head_sha:sha,path:WORKFLOW,status:'in_progress',created_at:'2026-12-10T03:07:00Z'};
+        },
+        discoverServed:async()=>({allowed:true,state:'SERVED',releaseSha:servedSha}),
+        isAncestor:async (release,checkout)=>release===servedSha&&checkout===sha,
+        readServedSha:async()=>servedSha,
+        readAdmission:async identity=>({...identity,domain,allowedWrites:'run-owned-account-only',coachProvider:'none',maxCreates:1}),
+        reserve:async identity=>{calls.push('reserve '+identity.dispatchId);return true;},
+        launch:async ({cwd})=>{
+            calls.push('browser '+id);
+            const dir = path.join(cwd,'test-results','rwt');
+            await fs.mkdir(dir,{recursive:true});
+            const failed = id==='J5.b';
+            await fs.writeFile(path.join(dir,suite+'.receipt.json'),JSON.stringify({suite,release:servedSha,meta:{},
+                testStatus:failed?'failed':'passed',rows:[
+                    {step:'receipt content-free',verdict:'PASS'},
+                    {step:'product assertion',verdict:failed?'FAIL':'PASS'},
+                    {step:'run-owned cleanup',verdict:cleanup},
+                ]}));
+            return {code:failed?1:0,drained:true};
+        },
+        settle:async args=>{calls.push('settle '+args.identity.dispatchId);return args;},
+    }}};
+}
+
+test('hosted boundary composes admission, exact launch and cleanup-aware scoring; ordinary failure preserves next leg',async t=>{
+    const b=await fixture(t,'J5.b');
+    const c=await fixture(t,'J5.c');
+    const before=await runHostedOrdinary(b.input);
+    const after=await runHostedOrdinary(c.input);
+    assert.equal(before.legs['J5.b'].outcome,'FAIL');
+    assert.equal(before.stop,null);
+    assert.equal(after.legs['J5.c'].outcome,'PASS');
+    assert.equal(before.identity.runId,after.identity.runId);
+    assert.deepEqual(b.calls,['reserve J5.b','browser J5.b','settle J5.b']);
+});
+test('missing installed ports or mismatched source never launches, and unproven cleanup still stops',async t=>{
+    const none=await runHostedOrdinary();
+    assert.equal(none.reason,'hosted-nightly-ports-not-installed');
+    const b=await fixture(t,'J5.b','FAIL');
+    const no=await runHostedOrdinary({...b.input,ports:{...b.input.ports,isAncestor:async()=>false}});
+    assert.equal(no.reason,'hosted-served-release-unverified');
+    assert.deepEqual(b.calls,[]);
+    const failed=await runHostedOrdinary(b.input);
+    assert.equal(failed.legs['J5.b'].outcome,'FAIL');
+    assert.match(failed.stop,/cleanup not proven/);
+});

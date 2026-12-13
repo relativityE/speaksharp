@@ -137,14 +137,9 @@ const GAP_LEGS = Object.freeze({
     'J9.b': 'NOT RUN by design: no safe, approved way to hold a paid account on production; no test account is ever charged for real',
 });
 
-/**
- * Legs blocked by a known product gap: HOLD (never NOT RUN, never PASS) with the blocker named. J1.e (Sam, 12-04): the
- * PO's rule enforces expiry at the NEXT sign-in, so a take started in trial that crosses the expiry instant must finish
- * and save; the shipped #1863 server refuses that save at the expiry instant. Recorded offline on the real migration
- * chain by tests/db/j1e-take-crosses-trial-expiry-1900.integration.test.ts (expected behaviour as it.fails).
- */
+/** A shipped implementation or a disposable proof cannot substitute for an exact deployed witness. */
 const BLOCKED_LEGS = Object.freeze({
-    'J1.e': 'BLOCKER (#1900): expected per the PO, a take started in trial crosses expiry, finishes and saves, and only the next sign-in is refused; the shipped #1863 server refuses that save at the expiry instant (tests/db/j1e-take-crosses-trial-expiry-1900). No live spec until the server matches; its live run also needs a PO-approved trial-expiry write on the run-owned account',
+    'J1.e': 'HOLD: #1900 and #2119 landed in source; no hosted adapter yet proves a take admitted during trial saves once across expiry, the next sign-in shows the wall, and the server refuses expired access. The hosted check requires scoped approval for trial expiry on its run-owned account.',
 });
 
 const MODES = Object.freeze({

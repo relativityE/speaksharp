@@ -465,13 +465,15 @@ export function dependencyPaths(root, entry, seen = new Set()) {
     throw new Error(`Unresolved contract dependency: ${entry}`);
   seen.add(entry);
   const content = fs.readFileSync(path.join(root, entry), 'utf8');
-  const imports = content.matchAll(/(?:\bfrom\s*|\bimport\s*\(?\s*)['"]([^'"]+)['"]/g);
+  const imports = content.matchAll(entry.endsWith('.cjs')
+    ? /(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)['"]([^'"]+)['"]/g
+    : /(?:\bfrom\s*|\bimport\s*\(?\s*)['"]([^'"]+)['"]/g);
   for (const [, specifier] of imports) {
     if (!specifier.startsWith('.') && !specifier.startsWith('@/')) continue;
     const lookup=specifier.replace(/\?(?:worker(?:&url)?|url|raw)$/,'');
     const stem = lookup.startsWith('@/') ? `frontend/src/${lookup.slice(2)}` : path.posix.join(path.posix.dirname(entry), lookup);
     if(path.posix.isAbsolute(stem) || stem.startsWith('../'))throw new Error(`Dependency escapes checkout: ${entry}: ${specifier}`);
-    const resolved = ['', '.ts', '.tsx', '.js', '.jsx', '.mjs', '/index.ts', '/index.tsx'].map(suffix => stem + suffix)
+    const resolved = ['', '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '/index.ts', '/index.tsx'].map(suffix => stem + suffix)
       .find(candidate => fs.lstatSync(path.join(root,candidate),{throwIfNoEntry:false})?.isFile());
     if (!resolved) throw new Error(`Unresolved contract dependency: ${entry}: ${specifier}`);
     if (/\.[cm]?[jt]sx?$/.test(resolved)) dependencyPaths(root, resolved, seen);

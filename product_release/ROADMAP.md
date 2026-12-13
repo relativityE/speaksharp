@@ -79,12 +79,12 @@ dated source/release receipt and does not independently verify GitHub or Product
 Routing here grants no deployment, activation or acceptance authority.
 
 <!-- CURRENCY-BLOCK
-# 2026-12-11: audited source cd6bd564; last verified served frontend remains 12732422. CI is not live acceptance.
+# 2026-12-11: audited source cd6bd564; last verified served frontend 3d0680d0 (readback 2026-12-11). CI is not live acceptance.
 # Fallback enabled in configuration 4 December (v231, same Edge source); automatic fallback not yet proven; no release-bound J1-J9 acceptance. Historical 24/24 credit is unchanged.
 baseline: cd6bd56418042b18f1a1cf96d78347cdde9d0852
-deployed-release: 12732422e4d66ff0710d29c5e5323a78ae25ccaa
+deployed-release: 3d0680d0edba3153ff3d24445d17c4a492101381
 # verified-on dates the verified served identity, not the current source audit.
-verified-on: 2026-12-10
+verified-on: 2026-12-11
 release-blocker: production-journey-recovery
 retention-campaign: off-critical-path
 task-1304-1: merged

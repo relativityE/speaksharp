@@ -1528,7 +1528,7 @@ describe('Codex P2 on 06fe109b — telemetry settles before the watchdog verdict
             }
         }
         // Ten campaign finalizers plus J8's (the nine-journey same-account feedback adapter, #1870) and J6 strict one-instance.
-        expect(records, 'every finalizer that records a watchdog verdict was checked').toBe(12);
+        expect(records, 'every finalizer including J1.e that records a watchdog verdict was checked').toBe(13);
     });
 
     it('Sam 845401a5 #2 + Codex P2 r4316425029: EVERY finalizer settles every attached page, not the first flush', () => {

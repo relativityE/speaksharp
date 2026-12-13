@@ -49,6 +49,7 @@ type WorkerRequest =
         assetPrefixes?: string[];
         responsePins?: AssetResponsePin[];
         modelAssetFiles?: readonly string[];
+        setupFiles?: readonly string[];
         expectedComponentGroups?: Array<{
             prefixes: string[];
             minimumUniqueCount: number;
@@ -62,6 +63,7 @@ type WorkerRequest =
 type WorkerResponse =
     | { id: number; type: 'ready' }
     | { id: number; type: 'progress'; progress: number }
+    | { id: number; type: 'setup-activity'; downloading: boolean }
     | { id: number; type: 'model-assets'; checkpoint: ModelAssetCheckpoint }
     | {
         id: number;
@@ -91,7 +93,13 @@ type WorkerResponse =
 type PendingWorkerRequest = {
     resolve: (response: WorkerResponse) => void;
     reject: (error: Error) => void;
-    timeoutId: ReturnType<typeof setTimeout>;
+    /** Stops every timer this request owns. */
+    clearTimers: () => void;
+    /**
+     * Model setup only: a message for THIS request re-arms its timer. `download`/`startup` set the phase (from the
+     * worker's per-file setup activity, or `loaded`); a phase-less message is activity within the current phase.
+     */
+    noteSetupActivity?: (phase?: 'download' | 'startup') => void;
 };
 
 interface TranscriptionResult {
@@ -133,7 +141,21 @@ const isPrivateTranscriptTraceEnabled = () =>
     typeof window !== 'undefined' &&
     Boolean((window as unknown as { __PRIVATE_TRANSCRIPT_TRACE__?: boolean }).__PRIVATE_TRANSCRIPT_TRACE__);
 
+/** Non-setup worker requests (transcribe, destroy) keep one wall-clock budget. */
 export const TRANSFORMERS_WORKER_REQUEST_TIMEOUT_MS = 120_000;
+/**
+ * Model setup is judged by progress, not by one wall clock (J5.b 12-09: a single 120 s timer could not say whether the
+ * download stalled or the model hung, and would also cut off a slow but healthy ~47 MB download).
+ * - No new download progress for this long fails the setup as a stalled download.
+ * - Only real download progress re-arms the stall budget: a model file starting, its bytes increasing or finishing.
+ * - Once every expected model file has arrived (or the worker reports `loaded`), model startup gets its own budget.
+ *   The progress PERCENT never decides this: it can read 100% while the large files have not started.
+ * - The whole setup is bounded by a generous cap, so a trickling download cannot hold the user forever.
+ * Every message keeps "timed out", so acquisition telemetry still classifies it as `timeout`.
+ */
+export const PRIVATE_SETUP_STALL_TIMEOUT_MS = 30_000;
+export const PRIVATE_SETUP_STARTUP_TIMEOUT_MS = 60_000;
+export const PRIVATE_SETUP_MAX_MS = 600_000;
 
 const ALLOWED_DECODE_OPTIONS = new Set([
     'return_timestamps',
@@ -480,8 +502,8 @@ export class TransformersJSEngine extends STTEngine {
                 activeWorker.terminate();
                 this.worker = null;
             }
-            this.pendingWorkerRequests.forEach(({ reject, timeoutId }) => {
-                clearTimeout(timeoutId);
+            this.pendingWorkerRequests.forEach(({ reject, clearTimers }) => {
+                clearTimers();
                 reject(e);
             });
             this.pendingWorkerRequests.clear();
@@ -567,8 +589,8 @@ export class TransformersJSEngine extends STTEngine {
             this.worker.terminate();
             this.worker = null;
         }
-        this.pendingWorkerRequests.forEach(({ reject, timeoutId }) => {
-            clearTimeout(timeoutId);
+        this.pendingWorkerRequests.forEach(({ reject, clearTimers }) => {
+            clearTimers();
             reject(new TeardownRejectionError('TransformersJS worker destroyed.'));
         });
         this.pendingWorkerRequests.clear();
@@ -698,12 +720,23 @@ export class TransformersJSEngine extends STTEngine {
         if (response.type === 'model-assets') {
             if (!this.isTerminated && response.id === this.activeLoadRequestId
                 && this.pendingWorkerRequests.has(response.id)) {
+                this.pendingWorkerRequests.get(response.id)?.noteSetupActivity?.();
                 options.onModelAssetCheckpoint?.(response.checkpoint);
+            }
+            return;
+        }
+        if (response.type === 'setup-activity') {
+            if (!this.isTerminated && response.id === this.activeLoadRequestId) {
+                this.pendingWorkerRequests.get(response.id)?.noteSetupActivity?.(response.downloading ? 'download' : 'startup');
             }
             return;
         }
         if (response.type === 'progress') {
             // During a teardown's round trip to the worker, its progress belongs to no live attempt (review of 29c088e4).
+            // Activity only: the percent can read 100% before the large files start, so it never ends the download phase.
+            if (!this.isTerminated && response.id === this.activeLoadRequestId) {
+                this.pendingWorkerRequests.get(response.id)?.noteSetupActivity?.();
+            }
             if (!this.isTerminated) options.onModelLoadProgress?.(response.progress);
             return;
         }
@@ -713,6 +746,8 @@ export class TransformersJSEngine extends STTEngine {
                 // for cached loads; request ownership and single publication are mandatory.
                 if (response.id !== this.activeLoadRequestId ||
                     !this.pendingWorkerRequests.has(response.id) || this.runtimeEvidence !== null) return;
+            // The model is loaded: whatever download progress last said, setup is now in its startup phase.
+            this.pendingWorkerRequests.get(response.id)?.noteSetupActivity?.('startup');
             // The model key THIS load request's worker reported (owned, published once): saved provenance reads only this.
             this.loadedModel = typeof response.model === 'string' && response.model.trim() ? response.model : null;
             this.runtimeEvidence = {
@@ -788,7 +823,7 @@ export class TransformersJSEngine extends STTEngine {
             this.activeLoadRequestId = null;
             if (response.type === 'error') { this.runtimeEvidence = null; this.loadedModel = null; this.retirePublishedRuntimeEvidence(); }
         }
-        clearTimeout(pending.timeoutId);
+        pending.clearTimers();
 
         if (response.type === 'error') {
             pending.reject(new Error(response.errorMessage));
@@ -865,8 +900,8 @@ export class TransformersJSEngine extends STTEngine {
         this.worker.onerror = (event) => {
             if (this.worker !== currentWorker) return;
             const error = new Error(event.message || 'TransformersJS worker failed.');
-            this.pendingWorkerRequests.forEach(({ reject, timeoutId }) => {
-                clearTimeout(timeoutId);
+            this.pendingWorkerRequests.forEach(({ reject, clearTimers }) => {
+                clearTimers();
                 reject(error);
             });
             this.pendingWorkerRequests.clear();
@@ -912,6 +947,8 @@ export class TransformersJSEngine extends STTEngine {
                 expectedComponentGroups: acquisitionComponentGroupsFor(candidateForAttempt),
                 ...(candidateForAttempt.execution.traceBrowserModelAssets && (this.options as TranscriptionModeOptions).onModelAssetCheckpoint
                     ? { modelAssetFiles: candidateForAttempt.execution.cacheFiles } : {}),
+                // The setup timer's "every model file has arrived" (setupActivity). Without it, startup begins at `loaded`.
+                ...(candidateForAttempt.execution.cacheFiles ? { setupFiles: candidateForAttempt.execution.cacheFiles } : {}),
                 attempt,
             });
         } finally {
@@ -945,18 +982,49 @@ export class TransformersJSEngine extends STTEngine {
             this.publishedRuntimeEvidence = null;
         }
         return new Promise((resolve, reject) => {
-            const timeoutId = setTimeout(() => {
-                if (!this.pendingWorkerRequests.has(id)) return;
+            let pending: PendingWorkerRequest;
+            const fail = (reason: string) => {
+                if (this.pendingWorkerRequests.get(id) !== pending) return;
                 this.pendingWorkerRequests.delete(id);
+                pending.clearTimers();
                 if (this.activeLoadRequestId === id) {
                     this.activeLoadRequestId = null;
                     this.runtimeEvidence = null;
                     this.loadedModel = null;
                     this.retirePublishedRuntimeEvidence();
                 }
-                reject(new Error(`TransformersJS worker request timed out after ${TRANSFORMERS_WORKER_REQUEST_TIMEOUT_MS}ms (${request.type}).`));
-            }, TRANSFORMERS_WORKER_REQUEST_TIMEOUT_MS);
-            this.pendingWorkerRequests.set(id, { resolve, reject, timeoutId });
+                reject(new Error(`TransformersJS worker request timed out: ${reason} (${request.type}).`));
+            };
+            if (request.type !== 'init') {
+                const timeoutId = setTimeout(() => fail(`no response after ${TRANSFORMERS_WORKER_REQUEST_TIMEOUT_MS}ms`),
+                    TRANSFORMERS_WORKER_REQUEST_TIMEOUT_MS);
+                pending = { resolve, reject, clearTimers: () => clearTimeout(timeoutId) };
+            } else {
+                let startingUp = false;
+                const arm = () => setTimeout(() => fail(startingUp
+                    ? `model startup did not finish within ${PRIVATE_SETUP_STARTUP_TIMEOUT_MS}ms`
+                    : `model download stalled (no progress for ${PRIVATE_SETUP_STALL_TIMEOUT_MS}ms)`),
+                startingUp ? PRIVATE_SETUP_STARTUP_TIMEOUT_MS : PRIVATE_SETUP_STALL_TIMEOUT_MS);
+                let phaseTimer = arm();
+                const capTimer = setTimeout(() => fail(`model setup exceeded ${PRIVATE_SETUP_MAX_MS}ms`), PRIVATE_SETUP_MAX_MS);
+                pending = {
+                    resolve,
+                    reject,
+                    clearTimers: () => { clearTimeout(phaseTimer); clearTimeout(capTimer); },
+                    noteSetupActivity: (phase) => {
+                        if (phase === 'download') {
+                            startingUp = false; // a file is (again) downloading: the stall budget applies
+                        } else if (startingUp) {
+                            return; // startup is one budget; later non-download messages do not extend it
+                        } else if (phase === 'startup') {
+                            startingUp = true;
+                        }
+                        clearTimeout(phaseTimer);
+                        phaseTimer = arm();
+                    },
+                };
+            }
+            this.pendingWorkerRequests.set(id, pending);
             this.worker?.postMessage({ id, ...request }, transfer ?? []);
         });
     }

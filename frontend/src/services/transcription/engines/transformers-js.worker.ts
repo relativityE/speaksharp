@@ -1,6 +1,7 @@
 import { PRIV_CLOUD_AUDIO, PRIV_STT, samplesToSeconds } from '../sttConstants';
 import { computeWasmThreadCount, getHardwareThreads, isCrossOriginIsolated } from '../utils/wasmThreads';
 import { createProgressAggregator, type ProgressEvent } from './progressAggregator';
+import { createSetupActivityTracker } from './setupActivity';
 import { TRANSFORMERS_V2_WASM_PATH_PREFIX } from './transformersV2WasmAssets';
 import { installVerifiedAssetFetch, type AssetResponsePin } from '../verifiedAssetFetch';
 
@@ -19,6 +20,8 @@ type WorkerRequest =
         assetPrefixes?: string[];
         responsePins?: AssetResponsePin[];
         modelAssetFiles?: readonly string[];
+        /** The candidate's model files: setup counts as downloaded only when every one is done (setupActivity). */
+        setupFiles?: readonly string[];
         expectedComponentGroups?: Array<{
             prefixes: string[];
             minimumUniqueCount: number;
@@ -36,6 +39,8 @@ type WorkerRequest =
 type WorkerResponse =
     | { id: number; type: 'ready' }
     | { id: number; type: 'progress'; progress: number }
+    /** Setup timer input: whether any model file is still downloading (the percent cannot say; see setupActivity). */
+    | { id: number; type: 'setup-activity'; downloading: boolean }
     | { id: number; type: 'model-assets'; checkpoint: ModelAssetCheckpoint }
     | {
         id: number;
@@ -123,6 +128,7 @@ async function init(
     attempt?: { token: string; candidateId: string },
     responsePins?: AssetResponsePin[],
     modelAssetFiles?: readonly string[],
+    setupFiles?: readonly string[],
 ): Promise<void> {
     if (transcriber) {
         post({ id, type: 'ready' });
@@ -145,11 +151,25 @@ async function init(
     env.localModelPath = '/models/';
     env.allowRemoteModels = false;
     env.useBrowserCache = true;
+    const trackSetupActivity = createSetupActivityTracker(() => performance.now(), setupFiles);
+    const reportSetupActivity = (event: Parameters<typeof trackSetupActivity>[0]) => {
+        const activity = trackSetupActivity(event);
+        if (activity) post({ id, type: 'setup-activity', downloading: activity.downloading });
+    };
     if (responsePins) {
         env.useBrowserCache = false;
         restorePackageFetch?.();
+        // A pinned file is verified before the library sees it, so the library reports no progress during its
+        // transfer. Report the received bytes instead, against the expected setup file that the URL serves.
+        const setupFileForUrl = (url: string) => setupFiles?.length
+            ? setupFiles.filter((file) => url.endsWith(`/${file}`)).sort((a, b) => b.length - a.length)[0] ?? null
+            : url;
         restorePackageFetch = installVerifiedAssetFetch(responsePins,
-            [new URL(`/models/${model!.localId}/`, self.location.origin).href]);
+            [new URL(`/models/${model!.localId}/`, self.location.origin).href],
+            (url, loaded) => {
+                const file = setupFileForUrl(url);
+                if (file) reportSetupActivity({ status: 'progress', file, loaded });
+            });
     }
 
     // PERF (P3): The ONNX WASM backend defaults to a single thread, which is the
@@ -211,6 +231,8 @@ async function init(
         if (overall !== null) {
             post({ id, type: 'progress', progress: overall });
         }
+        // After the percent, so a file's final `done` lands as "not downloading" once its 100% is posted.
+        reportSetupActivity(data);
     };
 
     // The main thread passes the selected local model descriptor.
@@ -349,7 +371,8 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
             switch (request.type) {
                 case 'init':
                     await init(request.id, request.isE2E, request.model, request.assetPrefixes ?? [],
-                        request.expectedComponentGroups ?? [], request.diagnosticAssetUrls ?? [], request.attempt, request.responsePins, request.modelAssetFiles);
+                        request.expectedComponentGroups ?? [], request.diagnosticAssetUrls ?? [], request.attempt, request.responsePins, request.modelAssetFiles,
+                        request.setupFiles);
                     break;
                 case 'transcribe':
                     await transcribe(request.id, request.audio, request.decodeOptions, request.captureEvidence);

@@ -3,7 +3,7 @@
 **Status:** HOLD. Current source qualification, deployed build and live journey acceptance are tracked separately below. Dated sections retain historical evidence.
 **Owner:** Product Owner (relativityE)
 **Last Reviewed:** 2026-10-28 — specialist source review and current-main receiving; exact-head qualification remains a separate gate.
-**Last Verified:** 2026-12-11. Exact CI candidate `cd6bd564` ([saved candidate record](./release-records/cd6bd56418042b18f1a1cf96d78347cdde9d0852-candidate-run48783360407-1.json)); served frontend and canary-readiness migration last verified 2026-12-10.
+**Last Verified:** 2026-12-11. Exact CI candidate `cd6bd564` ([saved candidate record](./release-records/cd6bd56418042b18f1a1cf96d78347cdde9d0852-candidate-run48783360407-1.json)); served frontend `3d0680d0` verified 2026-12-11; canary-readiness migration last verified 2026-12-10.
 **Applies To:** Current production deployment + RWT/Alpha and MVP/Beta release tracks.
 **Class:** Runtime fact.
 **Authority:** The only source for changing release/deployment status, baselines, run IDs, blockers, and go/no-go.
@@ -12,15 +12,15 @@
 **Evidence Sources:** the exact GitHub PR, issue-comment and workflow receipts linked below.
 **Saved Release Records:** [Exact, immutable CI and deployment receipts](./release-records/). The [release record workflow](https://github.com/relativityE/speaksharp/actions/workflows/release-record.yml?query=branch%3Amain) writes them; Git retains them beyond the Actions retention window. A candidate record is not live acceptance.
 
-**Current candidate:** `cd6bd564` passed [main CI](https://github.com/relativityE/speaksharp/actions/runs/48780674954) ([candidate record](./release-records/cd6bd56418042b18f1a1cf96d78347cdde9d0852-candidate-run48783360407-1.json)). The last verified frontend remains `12732422` ([release receipt](https://github.com/relativityE/speaksharp/actions/runs/48279415337)). The canary-readiness migration has a separate [postflight receipt](https://github.com/relativityE/speaksharp/actions/runs/48549344437). **Live J1–J9 acceptance: 0/9; HOLD.** No live J5.b trace on the candidate.
+**Current candidate:** `cd6bd564` passed [main CI](https://github.com/relativityE/speaksharp/actions/runs/48780674954) ([candidate record](./release-records/cd6bd56418042b18f1a1cf96d78347cdde9d0852-candidate-run48783360407-1.json)). The last verified served frontend is `3d0680d0` ([release receipt](https://github.com/relativityE/speaksharp/actions/runs/48833654158); canonical readback 11 December 20:05 UTC). It succeeds `12732422` ([release receipt](https://github.com/relativityE/speaksharp/actions/runs/48279415337)). The canary-readiness migration has a separate [postflight receipt](https://github.com/relativityE/speaksharp/actions/runs/48549344437). **Live J1–J9 acceptance: 0/9; HOLD.** No live J5.b trace on the candidate.
 
 <!-- CURRENCY-BLOCK
-# 2026-12-11: audited source cd6bd564; last verified served frontend remains 12732422. CI is not live acceptance.
+# 2026-12-11: audited source cd6bd564; last verified served frontend 3d0680d0 (readback 2026-12-11). CI is not live acceptance.
 # Fallback enabled in configuration 4 December (v231, same Edge source); automatic fallback not yet proven; no release-bound J1-J9 acceptance. Historical 24/24 credit is unchanged.
 baseline: cd6bd56418042b18f1a1cf96d78347cdde9d0852
-deployed-release: 12732422e4d66ff0710d29c5e5323a78ae25ccaa
+deployed-release: 3d0680d0edba3153ff3d24445d17c4a492101381
 # verified-on dates the verified served identity, not the current source audit.
-verified-on: 2026-12-10
+verified-on: 2026-12-11
 release-blocker: production-journey-recovery
 retention-campaign: off-critical-path
 task-1304-1: merged
@@ -56,7 +56,7 @@ lane-moonshine: returned
 | Area | Target or identity | Verified state | Still needed |
 |---|---|---|---|
 | Repository `main` (audited source, 2026-12-11) | `cd6bd56418042b18f1a1cf96d78347cdde9d0852` | [Saved candidate record](./release-records/cd6bd56418042b18f1a1cf96d78347cdde9d0852-candidate-run48783360407-1.json) verifies candidate CI only. | Not a frontend deployment or journey acceptance. |
-| Production served frontend `__APP_RELEASE__ =` (verified 10 December 2026) | `12732422e4d66ff0710d29c5e5323a78ae25ccaa` | Public readback matches [frontend-only release 48279415337](https://github.com/relativityE/speaksharp/actions/runs/48279415337). | Identity only; no one-instance or J1–J9 acceptance inferred. |
+| Production served frontend `__APP_RELEASE__ =` (verified 11 December 2026) | `3d0680d0edba3153ff3d24445d17c4a492101381` | Public readback matches [frontend release 48833654158](https://github.com/relativityE/speaksharp/actions/runs/48833654158); it succeeds `12732422` ([release 48279415337](https://github.com/relativityE/speaksharp/actions/runs/48279415337)). | Identity only; no one-instance or J1–J9 acceptance inferred. |
 | Edge and database | Runtime and schema identity | Last verified Edge `d6b4efe8` ([receipt](https://github.com/relativityE/speaksharp/actions/runs/47386901157)). [Database postflight](https://github.com/relativityE/speaksharp/actions/runs/48549344437) confirmed the canary-readiness migration and lists the closed-tab migration as applied. | Automatic coaching fallback is configured, not demonstrated. |
 | Journeys | Hosted J1–J9 on the intended release | No live J5.b trace on this candidate. Older J3.b and J8 evidence does not carry forward as a pass. | Verify the served candidate, collect the J5.b trace, then record current-build J1–J9 verdicts and cleanup. |
 | Safety and launch | Checkout closed and owner GO | The checkout-closed proof is pinned to [its tested build](https://github.com/relativityE/speaksharp/actions/runs/46666898091). Live deletion and Vercel rollback checks were deferred in [#2040](https://github.com/relativityE/speaksharp/issues/2040); disposable deletion is not a live-route proof. | No pilot GO, checkout opening, or paid launch. |
@@ -78,6 +78,20 @@ The recorded ordinary pilot path was Gemini; Claude was synthetic-only. The prop
 ## Rollback and GO record — 1 December 2026
 
 No hosted rollback rehearsal or owner GO was recorded. The isolated switch-and-restore passed, but did not exercise protected controls. Before any separately authorized rollback, verify the exact target, Edge/schema compatibility, closed checkout, served identity, smoke and zero residue. The database stays forward-only. [Preserved receipt digests, targets, and stop conditions](https://github.com/relativityE/speaksharp/blob/0e4765cc5dcb1eb90ab3b86d8aee8f4c27aa6f23/product_release/RELEASE_STATUS.md#rollback-and-go-record--1-december-2026)
+
+### Non-destructive rollback drill — 11 December 2026
+
+A timed, read-only drill was run under owner approval (RELEASE_PROCESS §7.6/§7.8). Nothing in production changed, and no owner GO is recorded. Scenario: the served frontend `3d0680d0` ([release run](https://github.com/relativityE/speaksharp/actions/runs/48833654158)) is defective; the target is the previous proven frontend `845c9076` ([release run](https://github.com/relativityE/speaksharp/actions/runs/48807331009)).
+
+| Leg | Result | Evidence |
+|---|---|---|
+| Detect served identity (<1 s) | PASS | Canonical host served `__APP_RELEASE__` `3d0680d0edba3153ff3d24445d17c4a492101381`. |
+| Choose target (2 s) | PASS | 10 files apart (#2159 frontend, #2158 requirements); none under `backend/supabase`, `.github/workflows` or `vercel.json`. |
+| Frontend rollback | PARTIAL | Immutable deployments identified from the release logs: `845c9076` → `speaksharp-fvvka717h-speaksharp.vercel.app` ([job](https://github.com/relativityE/speaksharp/actions/runs/48807331009/job/150061466759)); `3d0680d0` → `speaksharp-5w47pbjup-speaksharp.vercel.app` ([job](https://github.com/relativityE/speaksharp/actions/runs/48833654158/job/150154802981)). NOT RUN: current Vercel rollback eligibility and promotion, which need owner Vercel access. `production-release.yml` releases only current `main`, so it is not a rollback path. |
+| Edge, database, flags (tabletop) | PASS | No Edge change between the two builds. Latest migration `b5779243` predates both, and the database stays forward-only. Flag storage homes checked by name only; no flag is coupled to this rollback. |
+| Return forward | FINDING | Returning to an exact earlier build is also a Vercel promotion: once `main` moves, rerunning the release ships the new `main`. |
+
+Read-only legs took about 25 seconds. Still required for the launch gate: the owner confirms in Vercel that the `845c9076` deployment is eligible for promotion, then a separately approved, timed real rollback and return.
 
 ## 9 November 2026 MVP acceptance map
 

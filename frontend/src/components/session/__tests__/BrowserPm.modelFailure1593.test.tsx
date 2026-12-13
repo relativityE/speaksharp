@@ -9,7 +9,7 @@ import { render } from '../../../../tests/support/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import TranscriptionService from '@/services/transcription/TranscriptionService';
 import { STTStrategyFactory } from '@/services/transcription/STTStrategyFactory';
-import { TransformersJSEngine, TRANSFORMERS_WORKER_REQUEST_TIMEOUT_MS } from '@/services/transcription/engines/TransformersJSEngine';
+import { TransformersJSEngine, PRIVATE_SETUP_STALL_TIMEOUT_MS } from '@/services/transcription/engines/TransformersJSEngine';
 import { Result } from '@/services/transcription/modes/types';
 import { useSessionStore } from '@/stores/useSessionStore';
 import { isPrivateModelBlockingStart } from '@/services/transcription/privateModelStartBlock';
@@ -152,7 +152,7 @@ describe('Browser PM case13: public service transitions drive actual rendered fa
             await act(async () => { void s.initiateDownload('private'); await flush(); });
             expect(workers).toHaveLength(1);
             expect(workers[0].postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'init' }), []);
-            await act(async () => { await vi.advanceTimersByTimeAsync(TRANSFORMERS_WORKER_REQUEST_TIMEOUT_MS / 2); });
+            await act(async () => { await vi.advanceTimersByTimeAsync(PRIVATE_SETUP_STALL_TIMEOUT_MS / 2); });
             expect(document.documentElement).toHaveAttribute('data-model-status', 'loading');
             expect(screen.getByTestId('mic-status')).toHaveTextContent(/downloading private transcription/i);
             expect(screen.getByTestId('mic-start')).toBeDisabled();
@@ -160,7 +160,7 @@ describe('Browser PM case13: public service transitions drive actual rendered fa
             expect(adapterReady).not.toHaveBeenCalled();
             expect(strategy.start).not.toHaveBeenCalled();
 
-            await act(async () => { await vi.advanceTimersByTimeAsync(TRANSFORMERS_WORKER_REQUEST_TIMEOUT_MS / 2 + 1); await flush(); });
+            await act(async () => { await vi.advanceTimersByTimeAsync(PRIVATE_SETUP_STALL_TIMEOUT_MS / 2 + 1); await flush(); }); // a silent setup fails at the stall budget (exact boundary: engine worker test), not 120 s
             const retry = expectRetry();
             expect(s.getState()).toBe('INIT_FAILED');
             expect(workers[0].terminate).toHaveBeenCalledTimes(1);

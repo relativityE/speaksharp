@@ -608,5 +608,5 @@ function j8RunSummary(r) {
 
 module.exports = {
     DEADLINES, EVALUATION_ENV, J8_STEP_MS, STEP_MARGIN_MS, STEP_CUT_OFF, ParentOperationRefused, parentOperations, LOCAL_PREFIX, TIMED_OUT, withinSettled, RECOVERY_DEPS, READBACK_STAGES, RECEIPT_FILE, SIGNUP_DEADLINE_MS, SIGNUP_LEG, admitJ8, finalizerEvaluate, holdAll, j8CaseResult, j8ReadbackVerdicts, j8Reservation,
-    J8_LOOKUP_PAGES, J8_PARENT_OP_REQUESTS, cliArgs, j8AdminTransport, j8OpsTransport, j8RunSummary, main, ownBlocks, readBoundReceipt, recordRunIdFor, runJ8Nightly, sameDirectory, specOutcomeFault, teardownJ8,
+    J8_LOOKUP_PAGES, J8_PARENT_OP_REQUESTS, boundReadback, cliArgs, j8AdminTransport, j8OpsTransport, j8RunSummary, main, ownBlocks, readBoundReceipt, recordRunIdFor, runJ8Nightly, sameDirectory, specOutcomeFault, teardownJ8,
 };

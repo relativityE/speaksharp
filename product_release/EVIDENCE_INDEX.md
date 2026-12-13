@@ -163,9 +163,9 @@ These dated proofs are retained under `evidence/retained/`. The current interpre
 
 ---
 
-## 8. Exploratory reference (`v4_work/`)
+## 8. Exploratory reference (v4 exploration)
 
-`product_release/v4_work/**` holds historical v4 exploration material. It is **EVIDENCE_ONLY / retained reference**, not a current release path or activation authority. Future model administration is described in [`TESTER_OPERATIONS.md` §6](./TESTER_OPERATIONS.md#6-private-v4-administration) and `STT.md`; current runtime posture belongs only in `RELEASE_STATUS.md`.
+The historical v4 exploration material lives in [`evidence/stt/retained-v4-exploration/`](evidence/stt/retained-v4-exploration/); the former `product_release/v4_work/` redirect stubs were removed on 2026-12-11. It is **EVIDENCE_ONLY / retained reference**, not a current release path or activation authority. Future model administration is described in [`TESTER_OPERATIONS.md` §6](./TESTER_OPERATIONS.md#6-private-v4-administration) and `STT.md`; current runtime posture belongs only in `RELEASE_STATUS.md`.
 
 ---
 
