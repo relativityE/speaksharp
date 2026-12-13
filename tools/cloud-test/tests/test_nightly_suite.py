@@ -19,7 +19,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 NIGHTLY = ROOT / "nightly"
-EXPECTED_TESTS = 690  # on Linux; macOS skips 5 /proc-only process-runner tests
+EXPECTED_TESTS = 1073  # on Linux; macOS skips 5 /proc-only process-runner tests
 REPO = ROOT.parents[1]
 OFFLINE_PATCH = ROOT / "tests" / "fixtures" / "j4a-offline-packet.patch.fixture"
 OFFLINE_PATCH_SHA256 = "46e131f1680a24de69a59c19f3b6fefeb7861bb797da1400fd4c098ce5b8eaf2"
@@ -90,14 +90,24 @@ class NightlySuite(unittest.TestCase):
             shutil.copytree(ROOT, candidate, ignore=shutil.ignore_patterns("__pycache__", "node_modules"))
             shutil.copytree(REPO / "tests" / "live", top / "tests" / "live",
                             ignore=shutil.ignore_patterns("__pycache__", "node_modules"))
-            for name in ("scripts/production-release-policy.mjs", "scripts/lib/releaseEvidenceEligibility.mjs"):
+            # The nightly tests also read repository files outside tools/cloud-test: the workflow files they pin, the
+            # billing journey receipt modules they import, and the sources their budgets are re-derived from. Copy them
+            # unchanged so the packet runs the same tests as the checkout; the candidate patch touches none of them.
+            shutil.copytree(REPO / ".github" / "workflows", top / ".github" / "workflows")
+            shutil.copytree(REPO / "tests" / "billing" / "user-journey", top / "tests" / "billing" / "user-journey",
+                            ignore=shutil.ignore_patterns("__pycache__", "node_modules"))
+            for name in ("scripts/production-release-policy.mjs", "scripts/lib/releaseEvidenceEligibility.mjs",
+                         "scripts/billing-qualification/qualify.ts", "playwright.nightly-deployed.config.ts",
+                         "backend/supabase/functions/get-ai-suggestions/providerRetry.ts"):
                 target = top / name
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(REPO / name, target)
-            # Reuse only the checkout's installed compiler for the TypeScript drift test.
-            dependency = (REPO / "node_modules" / "typescript").resolve(strict=True)
+            # Reuse only the checkout's installed compiler for the TypeScript drift test, and its YAML parser for the
+            # tests that read workflow files.
             (top / "node_modules").mkdir()
-            (top / "node_modules" / "typescript").symlink_to(dependency, target_is_directory=True)
+            for package in ("typescript", "js-yaml"):
+                dependency = (REPO / "node_modules" / package).resolve(strict=True)
+                (top / "node_modules" / package).symlink_to(dependency, target_is_directory=True)
             applied = subprocess.run(["git", "apply", "--whitespace=nowarn", "-"], input=patch,
                                      capture_output=True, cwd=top, env=env, timeout=30)
             self.assertEqual(applied.returncode, 0, applied.stderr.decode(errors="replace"))
