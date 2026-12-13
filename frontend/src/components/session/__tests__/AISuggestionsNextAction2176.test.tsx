@@ -33,12 +33,12 @@ beforeEach(() => {
 });
 
 describe('R3 #2176: the Session page shows the take\'s one saved next action through the shared component', () => {
-    it('shows the take\'s own action with its measured fact, and the AI sentence only as the coach\'s note', async () => {
+    it('shows the take\'s own action with its measured fact, and not the AI\'s own next step (#2187)', async () => {
         render(<AISuggestions sessionId={A} canReview product="open_mic" initialSuggestions={PAIR} />);
         await waitFor(() => expect(screen.getByTestId('review-next-action')).toHaveAttribute('data-next-action-session', A));
         expect(screen.getByTestId('review-next-action')).toHaveTextContent(/Lift pace toward 130 words per minute[\s\S]*This take: 112 words per minute/);
         expect(screen.getAllByRole('heading', { name: /next run/i })).toHaveLength(1);
-        expect(screen.getByTestId('review-next-action')).toContainElement(screen.getByTestId('review-try-next'));
+        expect(screen.queryByTestId('review-try-next')).not.toBeInTheDocument();
         expect(screen.getByTestId('review-what-went-well')).toHaveTextContent('Synthetic worked.');
     });
 

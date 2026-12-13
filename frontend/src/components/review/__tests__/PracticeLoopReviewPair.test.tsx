@@ -8,7 +8,7 @@ const PACE: SavedNextAction = { kind: 'pace', reasonCode: 'PACE_TOO_FAST', measu
 const FOCUS: SavedNextAction = { kind: 'focus_coverage', missedPoints: [2, 4], detected: 1, total: 4 };
 
 describe('PracticeLoopReviewPair (#1258 G20 — one component, both places)', () => {
-    it('R3 #2176: the saved action heads the next run, with its measured fact, the coach\'s note, evidence and the action inside it', () => {
+    it('R3 #2176 / #2187: the saved action heads the next run, with its measured fact, evidence and the action inside it, and no second AI action', () => {
         render(<PracticeLoopReviewPair whatWorked="Clear opening." whatToTryNext="Pause instead of um." evidence={['6.2 filler words a minute, above your target.']} action={<button type="button">Go</button>} nextAction={{ sessionId: 'take-1', action: PACE }} testId="pair" />);
         expect(screen.getByRole('heading', { name: 'What went well' })).toBeInTheDocument();
         expect(screen.getAllByRole('heading', { name: 'Try this next run' })).toHaveLength(1);
@@ -18,9 +18,11 @@ describe('PracticeLoopReviewPair (#1258 G20 — one component, both places)', ()
         expect(screen.getByTestId('review-next-action-title')).toHaveTextContent('Slow toward 150 words per minute.');
         expect(screen.getByTestId('review-next-action-measure')).toHaveTextContent('This take: 172 words per minute.');
         expect(screen.getByTestId('review-what-went-well')).toHaveTextContent('Clear opening.');
-        // The AI sentence explains; it is the coach's note inside the action, never a second next-run heading.
-        expect(screen.getByTestId('review-try-next')).toHaveTextContent('Pause instead of um.');
-        expect(block).toContainElement(screen.getByTestId('review-try-next'));
+        // #2187 (Sam): the coaching prompt still asks the AI for its own next step, so beside a saved action it is not shown
+        // at all, under any heading; "What went well" stays.
+        expect(screen.queryByTestId('review-try-next')).not.toBeInTheDocument();
+        expect(screen.queryByRole('heading', { name: 'Coach’s note' })).not.toBeInTheDocument();
+        expect(screen.getByTestId('pair')).not.toHaveTextContent('Pause instead of um.');
         expect(screen.getByTestId('review-evidence')).toHaveTextContent('From this session6.2 filler words a minute, above your target.');
         expect(block).toContainElement(screen.getByRole('button', { name: 'Go' }));
     });
@@ -44,9 +46,8 @@ describe('PracticeLoopReviewPair (#1258 G20 — one component, both places)', ()
         const follows = (a: Element, b: Element) => Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
         const wentWell = screen.getByRole('heading', { name: 'What went well' });
         // Reading order (headings as a screen reader lists them) and focus order (the one action) both put the next run first.
-        expect(screen.getAllByRole('heading').map((h) => h.textContent)).toEqual(['Try this next run', 'Coach’s note', 'What went well']);
+        expect(screen.getAllByRole('heading').map((h) => h.textContent)).toEqual(['Try this next run', 'What went well']);
         expect(follows(screen.getByTestId('review-next-action-title'), wentWell)).toBe(true);
-        expect(follows(screen.getByTestId('review-try-next'), wentWell)).toBe(true);
         expect(follows(screen.getByTestId('review-evidence'), wentWell)).toBe(true);
         expect(follows(screen.getByRole('button', { name: 'Go' }), wentWell)).toBe(true);
     });

@@ -286,7 +286,9 @@ describe('#1548 — the saved review names the target actually measured by its l
         loadProgress.mockResolvedValue(persistedProgress);
         const initial = renderReview(true);
         await waitFor(() => expect(action()).toHaveAttribute('data-link-state', 'linked'));
-        expect(screen.getByTestId('saved-review')).toHaveTextContent('Name the price first.');
+        // #2187 (Sam): the review shows the saved action, not the AI's own next step beside it.
+        expect(screen.getByTestId('saved-review')).toHaveTextContent(SAVED_ACTION);
+        expect(screen.getByTestId('saved-review')).not.toHaveTextContent('Name the price first.');
         expect(screen.queryByTestId('progress-accept')).not.toBeInTheDocument();
         fireEvent.click(action());
         await waitFor(() => expect(navigate).toHaveBeenCalledWith('/session', PRACTICE_NAV));
@@ -307,7 +309,8 @@ describe('#1548 — the saved review names the target actually measured by its l
         expect(measuredTarget).toHaveTextContent('Separate delivery comparison: Filler rate (saved target: decrease toward 7 percent of words).');
         expect(result.parentElement).toContainElement(measuredTarget);
         expect(measuredTarget).not.toHaveTextContent(/price|3 percent/);
-        expect(screen.getByTestId('saved-review')).toHaveTextContent('Name the price first.');
+        expect(screen.getByTestId('saved-review')).toHaveTextContent(SAVED_ACTION);
+        expect(screen.getByTestId('saved-review')).not.toHaveTextContent('Name the price first.');
         expect(screen.getAllByRole('button')).toHaveLength(1); // review still owns the only practice action
         expect(screen.queryByTestId('progress-accept')).not.toBeInTheDocument();
         expect(recordAttempt).toHaveBeenCalledTimes(1); // reloading the outcome never accepts another attempt
@@ -732,7 +735,8 @@ describe('#2187 (Sam) — Practice Again repeats the take-bound action the revie
         loadReview.mockResolvedValue(OPEN_MIC);
         renderReview();
         await waitFor(() => expect(screen.getByTestId('saved-review')).toHaveTextContent('Slow toward 150 words per minute.'));
-        expect(screen.getByTestId('saved-review')).toHaveTextContent('Speed up and fill the pauses.');
+        // #2187 (Sam): the contrary AI step is not shown beside the saved action at all.
+        expect(screen.getByTestId('saved-review')).not.toHaveTextContent('Speed up and fill the pauses.');
         const stored = await press();
         expect(stored.repeatTarget).toEqual({ version: 1, criterion: 'repeat_saved_action_v1', product: 'open_mic',
             instructionHash: (await savedActionInstruction(SLOW_ACTION)).instructionHash });

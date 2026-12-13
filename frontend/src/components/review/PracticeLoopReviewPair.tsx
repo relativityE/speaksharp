@@ -13,9 +13,10 @@ import { savedNextActionCopy, type SavedNextAction } from '@/services/review/sav
  *
  * R3 #2176 (PO, Dec 12): "one saved, measurable next action per take — pace when relevant in Open Mic, a point/coverage
  * action in Focus; AI may explain it but not add a second action; no valid signal means no action." The "Try this next run"
- * block is the take's ONE saved action and its measured "This take" fact, bound to the take it was read from. The saved AI
- * sentence is shown as the coach's note beneath it, never under its own next-run heading. With no saved action there is no
- * next-run block at all: the coach's note, the evidence and the surface's normal action stay, under neutral labels.
+ * block is the take's ONE saved action and its measured "This take" fact, bound to the take it was read from. The coaching
+ * prompt still asks the AI for its own next step, so when a saved action exists that sentence is NOT shown (#2187 review P2,
+ * Sam's call: "Keep What went well; omit the independent AI action when a saved action exists"). With no saved action there
+ * is no next-run block at all: the coach's note, the evidence and the surface's normal action stay, under neutral labels.
  */
 /**
  * R3 #2176 — the take's ONE saved next action as its own block, so a surface can show it with or without an AI review
@@ -75,7 +76,6 @@ export const PracticeLoopReviewPair: React.FC<{
                 font; "What went well" follows it. */}
             {nextAction ? (
                 <SavedNextActionBlock nextAction={nextAction}>
-                    {note(false)}
                     {evidenceBlock}
                     {action && <div className="mt-4">{action}</div>}
                 </SavedNextActionBlock>
