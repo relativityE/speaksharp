@@ -7,9 +7,11 @@
  * lookup or an incomplete or unreadable readback never clears. With the delete acknowledgement, only `CLEARED` passes the run.
  * The entry point checks authority and the state ref's claim before any credential exists.
  */
-import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { MIN_AGE_MS, RWT_JOURNEY_LABELS, recoveryDeleteAck, selectInterruptedRunAccounts, type AuthUserLike } from '../live/helpers/rwtInterruptedRunRecovery';
 import {
@@ -488,7 +490,7 @@ describe('the state-ref claim read and the entry point', () => {
     it('the workflow gives the protected pin to the exact recovery spec only, as a secret, and a missing pin holds', async () => {
         const wf = readFileSync(resolve(__dirname, '../../.github/workflows/rc-gates.yml'), 'utf8');
         const RECOVERY_SPEC = 'tests/live/nightly-leg-recovery.live.spec.ts';
-        const PIN_LINE = `          NIGHTLY_LEG_ACCOUNT_DIGEST: \${{ github.event.inputs.diagnostic_dast_spec == '${RECOVERY_SPEC}' && secrets.NIGHTLY_LEG_ACCOUNT_DIGEST || '' }}`;
+        const PIN_LINE = "          NIGHTLY_LEG_ACCOUNT_DIGEST: ${{ steps.recovery_authority.outputs.leg_recovery_spec == 'true' && secrets.NIGHTLY_LEG_ACCOUNT_DIGEST || '' }}";
         // One non-comment mention in the whole workflow: this exact gated secret reference. No other step or job, no input, no literal.
         expect(wf.split('\n').filter((line) => line.includes('NIGHTLY_LEG_ACCOUNT_DIGEST') && !line.trim().startsWith('#'))).toEqual([PIN_LINE]);
         expect(wf.match(/secrets\.NIGHTLY_LEG_ACCOUNT_DIGEST/g)?.length).toBe(1);
@@ -497,22 +499,57 @@ describe('the state-ref claim read and the entry point', () => {
         const stepAt = wf.lastIndexOf('\n      - name: ', pinAt) + 1;
         expect(wf.slice(stepAt, wf.indexOf('\n', stepAt))).toBe('      - name: Run DAST Live Gate (DIAGNOSTIC single spec — NOT a Gate 3 pass)');
         expect(wf.indexOf('\n      - name: ', pinAt)).toBeGreaterThan(wf.indexOf('        run: |', pinAt));
-        // The gate, evaluated as Actions does: a string == ignores case, && and || return operands, an unset secret is ''.
-        const gate = PIN_LINE.match(/^ +NIGHTLY_LEG_ACCOUNT_DIGEST: \$\{\{ github\.event\.inputs\.diagnostic_dast_spec == '([^']+)' && secrets\.NIGHTLY_LEG_ACCOUNT_DIGEST \|\| '' \}\}$/);
-        expect(gate?.[1]).toBe(RECOVERY_SPEC);
-        const given = (spec: string, secret: string) => (spec.toLowerCase() === String(gate?.[1]).toLowerCase() && secret) || '';
-        expect(given(RECOVERY_SPEC, PIN)).toBe(PIN);
-        for (const other of ['', 'tests/live/interrupted-run-recovery.live.spec.ts', 'tests/live/rwt-open-mic-first-session.live.spec.ts', 'tests/live/auth.live.spec.ts',
-            `${RECOVERY_SPEC} `, ` ${RECOVERY_SPEC}`, RECOVERY_SPEC.slice(0, -3), `x/${RECOVERY_SPEC}`, `${RECOVERY_SPEC},tests/live/auth.live.spec.ts`, 'tests/live/*.live.spec.ts']) {
-            expect({ other, got: given(other, PIN) }).toEqual({ other, got: '' });
+
+        // Review (Sam): an expression's == ignores case, so the gate is a boolean the credential-free step emits from a
+        // literal, case-sensitive shell comparison. That step is the one directly before the diagnostic step and holds no secret.
+        const guardAt = wf.indexOf('      - name: Interrupted-run recovery authority (default branch, exact SHA; credential-free)');
+        const guard = wf.slice(guardAt, stepAt);
+        expect(guardAt).toBeGreaterThan(-1);
+        expect(guard.match(/\n {6}- name: /g)).toBeNull();
+        expect(guard).toContain('\n        id: recovery_authority\n');
+        expect(wf.match(/id: recovery_authority\n/g)?.length).toBe(1);
+        expect(guard).toContain('          DIAGNOSTIC_SPEC: ${{ github.event.inputs.diagnostic_dast_spec }}\n');
+        expect(guard).not.toMatch(/secrets\.|SERVICE_ROLE|SUPABASE_URL/);
+        expect(wf.split('\n').filter((line) => line.includes('leg_recovery_spec') && !line.trim().startsWith('#')).map((line) => line.trim())).toEqual([
+            'echo "leg_recovery_spec=true" >> "$GITHUB_OUTPUT"', 'echo "leg_recovery_spec=false" >> "$GITHUB_OUTPUT"', PIN_LINE.trim(),
+        ]);
+        expect(wf).not.toMatch(/diagnostic_dast_spec == '[^']*' && secrets\./);
+
+        // The step's own script, executed: only the exact path, in its exact case, yields true.
+        const script = guard.slice(guard.indexOf('        run: |\n') + '        run: |\n'.length).split('\n').map((line) => line.replace(/^ {10}/, '')).join('\n');
+        const dir = mkdtempSync(join(tmpdir(), 'leg-recovery-authority-'));
+        writeFileSync(join(dir, 'git'), '#!/bin/sh\nprintf "%s\\n" "$FAKE_HEAD"\n', { mode: 0o755 });
+        let n = 0;
+        const decide = (spec: string, over: Record<string, string> = {}) => {
+            const out = join(dir, `out-${n += 1}`);
+            writeFileSync(out, '');
+            const run = spawnSync('bash', ['-c', script], { encoding: 'utf8', env: { PATH: `${dir}:${process.env.PATH ?? ''}`, GITHUB_OUTPUT: out, GITHUB_RUN_ATTEMPT: '1',
+                GITHUB_REF: 'refs/heads/main', GITHUB_SHA: SHA, FAKE_HEAD: SHA, RECOVERY_ACK: '', DIAGNOSTIC_SPEC: spec, ...over } });
+            return { status: run.status, output: readFileSync(out, 'utf8') };
+        };
+        expect(decide(RECOVERY_SPEC)).toEqual({ status: 0, output: 'leg_recovery_spec=true\n' });
+        expect(decide(RECOVERY_SPEC, { RECOVERY_ACK: ACK })).toEqual({ status: 0, output: 'leg_recovery_spec=true\n' });
+        for (const other of [RECOVERY_SPEC.toUpperCase(), 'tests/live/Nightly-Leg-Recovery.live.spec.ts', 'Tests/live/nightly-leg-recovery.live.spec.ts', 'tests/live/nightly-leg-recovery.live.spec.TS',
+            '', 'tests/live/interrupted-run-recovery.live.spec.ts', 'tests/live/rwt-open-mic-first-session.live.spec.ts', `${RECOVERY_SPEC} `, ` ${RECOVERY_SPEC}`,
+            RECOVERY_SPEC.slice(0, -3), `x/${RECOVERY_SPEC}`, `${RECOVERY_SPEC},tests/live/auth.live.spec.ts`, 'tests/live/*.live.spec.ts']) {
+            expect({ other, ...decide(other) }).toEqual({ other, status: 0, output: 'leg_recovery_spec=false\n' });
         }
-        // A missing pin: the secret is unset, the spec turns '' into null, the route holds before any delete and the run fails.
-        expect(given(RECOVERY_SPEC, '')).toBe('');
+        // A failed authority check stops the job and emits no boolean at all.
+        for (const over of [{ GITHUB_RUN_ATTEMPT: '2' }, { GITHUB_REF: 'refs/heads/feature' }, { FAKE_HEAD: 'b'.repeat(40) }, { RECOVERY_ACK: recoveryDeleteAck('b'.repeat(40)) }]) {
+            expect({ over, ...decide(RECOVERY_SPEC, over) }).toEqual({ over, status: 1, output: '' });
+        }
+        rmSync(dir, { recursive: true, force: true });
+
+        // The gate itself: the secret only for the literal 'true'; a skipped step (no output), 'false' or an unset secret give ''.
+        const given = (flag: string, secret: string) => (flag.toLowerCase() === 'true' && secret) || '';
+        expect(given('true', PIN)).toBe(PIN);
+        expect([given('false', PIN), given('', PIN), given('true', '')]).toEqual(['', '', '']);
+        // A missing pin: the spec turns '' into null, the route holds before any delete and the run fails.
         const spec = readFileSync(resolve(__dirname, '../live/nightly-leg-recovery.live.spec.ts'), 'utf8');
         expect(spec).toContain("const ACCOUNT_DIGEST = process.env.NIGHTLY_LEG_ACCOUNT_DIGEST ?? '';");
         expect(spec).toContain('accountDigest: ACCOUNT_DIGEST || null,');
         const f = fakeAdmin([TARGET_ACCOUNT]);
-        const report = await recover({ admin: f.admin, cleanup: f.cleanup as never, accountDigest: given(RECOVERY_SPEC, '') || null });
+        const report = await recover({ admin: f.admin, cleanup: f.cleanup as never, accountDigest: given('true', '') || null });
         expect(report).toMatchObject({ status: 'HOLD_IDENTITY_UNPINNED', mode: 'delete', deleted: 0 });
         expect(f.cleanup).not.toHaveBeenCalled();
         expect(f.users).toEqual([TARGET_ACCOUNT]);
