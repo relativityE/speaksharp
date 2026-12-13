@@ -128,14 +128,15 @@ export interface LegRecoveryReport {
  * returned. Run 49170302021 held on this check without saying which, and no outside query could prove it afterwards. Every
  * value is a literal chosen here; none is ever built from a database answer, an error message or a row.
  *   fences_error       the fence list could not be called, threw, or answered with an error
- *   fences_absent      the fence list function does not exist in this database
+ *   fences_absent      the fence list function is not available to this caller (PGRST202)
  *   fence_shape        the fence answer is not a list of rows
  *   fence_binding      an unresolved fence is not bound to a complete run
- *   journal_absent     the save-journal inventory function does not exist in this database
+ *   journal_absent     the save-journal inventory function is not available to this caller (PGRST202)
  *   journal_incomplete the save-journal inventory was refused as too large, or does not prove it is complete
  *   journal_error      the save-journal inventory failed any other way
  *   journal_binding    the inventory lists a run that is not a complete run binding
  *   live_claims        before the delete, an open save claim sits on a live account, which the inventory cannot attribute
+ * An `_absent` reason means the API did not expose the function to this caller. It is not proof that a migration is missing.
  */
 export const RESIDUE_REASONS = Object.freeze(['fences_error', 'fences_absent', 'fence_shape', 'fence_binding',
     'journal_absent', 'journal_incomplete', 'journal_error', 'journal_binding', 'live_claims'] as const);
