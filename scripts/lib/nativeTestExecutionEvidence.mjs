@@ -783,7 +783,16 @@ const coachingArchiveAndRetiredSttProfiles = coachingAppInstanceProfiles.map(ite
 const coachingR8PrivacyBoundaryProfiles = coachingArchiveAndRetiredSttProfiles.map(item => ({
   ...item, files: {...item.files, [coachingTest]: 'e599364d22a530ead5b2abeec86166e99396467c86e687b9b74b394206c42820'},
 }));
-const ALL_COACHING_PROFILES=()=>[...coachingProfiles,...coachingEfficacyProfiles,...coachingBackoffProfiles,...coachingNeverBlocksProfiles,...coachingTimeoutFallbackProfiles,...coachingFocusOmissionGuardProfiles,...coachingOneRequestProofProfiles,...coachingRecheckProfiles,...coachingAdapterProfiles,...coachingEvidenceProfiles,...coachingClaudeProfiles,...coachingTurnkeyProfiles,...coachingFallbackProfiles,...coachingPretimerProfiles,...coachingAnswerPartsProfiles,...coachingPretimerAnswerPartsProfiles,...coachingAppInstanceProfiles,...coachingWorkflowArchiveProfiles,...coachingRetiredSttScriptsProfiles,...coachingArchiveAndRetiredSttProfiles,...coachingR8PrivacyBoundaryProfiles];
+// R9 #2173 adds one handler-test case (an Auto move to Claude answers and saves the same take). Only the test bytes move: the
+// handler, closure, approved selections, manifest, lockfile and synthetic-only permissions are the exact current layer's.
+const coachingSameTakeFallbackProfiles = coachingArchiveAndRetiredSttProfiles.map(item => ({
+  ...item, files: {...item.files, [coachingTest]: 'd6daf61cca06e9ef30d74dc55566260ac3d373b0c857dcb7926312b8fffcac60'},
+}));
+// Combined R8 privacy and R9 same-take fallback cases. Admit only the integrated test bytes; keep reviewed permissions unchanged.
+const coachingPrivacyAndFallbackProfiles = coachingArchiveAndRetiredSttProfiles.map(item => ({
+  ...item, files: {...item.files, [coachingTest]: '835156fe2c44160786b643e75e17210f9f3644476b703034f9b18ec311ac3ea7'},
+}));
+const ALL_COACHING_PROFILES=()=>[...coachingProfiles,...coachingEfficacyProfiles,...coachingBackoffProfiles,...coachingNeverBlocksProfiles,...coachingTimeoutFallbackProfiles,...coachingFocusOmissionGuardProfiles,...coachingOneRequestProofProfiles,...coachingRecheckProfiles,...coachingAdapterProfiles,...coachingEvidenceProfiles,...coachingClaudeProfiles,...coachingTurnkeyProfiles,...coachingFallbackProfiles,...coachingPretimerProfiles,...coachingAnswerPartsProfiles,...coachingPretimerAnswerPartsProfiles,...coachingAppInstanceProfiles,...coachingWorkflowArchiveProfiles,...coachingRetiredSttScriptsProfiles,...coachingArchiveAndRetiredSttProfiles,...coachingR8PrivacyBoundaryProfiles,...coachingSameTakeFallbackProfiles,...coachingPrivacyAndFallbackProfiles];
 /**
  * The trusted qualification registry for the coaching selection line: the pair these exact selection-file bytes were
  * approved for at qualification, or null. Release-evidence checkers bind their expected model to this (turn-key).
