@@ -108,10 +108,209 @@ function freezeSuite(rows) {
     return map;
 }
 
+// J3 and the ordinary journeys (J4–J7): every suite proves ONE leg, so that leg owns every row. The steps are the reviewed
+// required and product rows of tests/live/helpers/rwtAcceptance.ts requiredAutomatedRows(suite); J6 strict
+// (rwtOneInstance.ts ONE_INSTANCE_SUITE) has no entry there, so its rows are the ones its own writer records. The two-way
+// drift guard is tests/unit/nightlyRowAllowlistDrift.test.ts. The same step keeps the same id in every suite.
+const FOCUS_COMMON = Object.freeze([
+    ['telemetry decodable', 'telemetry-decodable'],
+    ['signup-stage telemetry (user class)', 'signup-telemetry-user-class'],
+    ['signup-stage telemetry received', 'signup-telemetry-received'],
+    ['receipt content-free', 'receipt-content-free'],
+    ['journey telemetry (canary class)', 'journey-telemetry-canary-class'],
+    ['journey telemetry received', 'journey-telemetry-received'],
+    ['sign-in', 'sign-in'],
+    ['Focus presentation contract', 'focus-presentation-contract'],
+    ['Practice again keeps the saved target', 'practice-again-keeps-the-saved-target'],
+    ['repeat result names the measured metric', 'repeat-names-metric'],
+    ['coaching request budget', 'coaching-request-budget'],
+    ['base_q4 primary', 'model-primary'],
+    ['session bears canary claim', 'canary-claim'],
+    ['Products → Focus Points', 'products-focus-points'],
+    ['no mic on navigation', 'no-mic-on-navigation'],
+    ['new-account entitlement', 'new-account-entitlement'],
+    ['pace guide', 'pace-guide'],
+    ['Head to session', 'head-to-session'],
+    ['rail legend', 'rail-legend'],
+    ['pending points labelled', 'pending-points-labelled'],
+    ['rail before speaking', 'rail-before-speaking'],
+    ['model identity', 'model-identity'],
+    ['live marker changes', 'live-marker-changes'],
+    ['next point marked', 'next-point-marked'],
+    ['marker timing vs audio', 'marker-timing-vs-audio'],
+    ['no red before Stop', 'no-red-before-stop'],
+    ['session saved', 'session-saved'],
+    ['saved exactly once', 'saved-once'],
+    ['final point verdicts', 'final-point-verdicts'],
+    ['not-detected explained', 'not-detected-explained'],
+    ['coverage count', 'coverage-count'],
+    ['average per point', 'average-per-point'],
+    ['final rail colours and words', 'final-rail-colours-and-words'],
+    ['persisted verdicts', 'persisted-verdicts'],
+    ['Focus coaching rendered', 'focus-coaching-rendered'],
+    ['Focus coaching request marked focus_points', 'focus-coaching-request-marked-focus-points'],
+    ['Focus coaching request bound to this take', 'focus-coaching-request-bound-to-this-take'],
+    ['Focus coaching length', 'focus-coaching-length'],
+    ['Focus coaching distinct', 'focus-coaching-distinct'],
+    ['Focus coaching makes no omission claim', 'focus-coaching-makes-no-omission-claim'],
+    ['Focus coaching provenance', 'focus-coaching-provenance'],
+    ['Focus coaching within the character ceiling', 'focus-coaching-within-the-character-ceiling'],
+    ['Focus coaching refers to an open point', 'focus-coaching-refers-to-an-open-point'],
+    ['Focus coaching visible = saved', 'focus-coaching-visible-saved'],
+    ['Focus coaching server receipt', 'focus-coaching-server-receipt'],
+    ['Products menu opened in the session', 'products-menu-in-session'],
+    ['Focus coaching differs between takes', 'focus-coaching-differs-between-takes'],
+    ['Focus Back from Progress and reload keep the saved session', 'focus-back-and-reload-keep-session'],
+    ['Analytics action', 'analytics-action'],
+    ['analytics session detail', 'analytics-session-detail'],
+    ['reopen after reload', 'reopen-after-reload'],
+    ['analytics detail shows both AI suggestions', 'analytics-both-suggestions'],
+    ['saved review is the first block', 'saved-review-first-block'],
+    ['"From this session" evidence', 'from-this-session-evidence'],
+    ['one practice action', 'one-practice-action'],
+    ['Analytics generates no coaching', 'analytics-no-coaching'],
+    ['analytics point detail', 'analytics-point-detail'],
+    ['Analytics Practice again opens the product', 'analytics-practice-again'],
+    ['review Practice again starts after the gate clears', 'review-practice-again-gate'],
+    ['repeated take stopped, microphone off', 'repeat-take-stopped'],
+    ['saved product marker', 'saved-product-marker'],
+    ['next Start', 'next-start'],
+    ['next take stopped, microphone off', 'next-take-stopped'],
+    ['coverage_evaluation sent', 'coverage-evaluation-sent'],
+    ['Focus coaching telemetry sent', 'focus-coaching-telemetry-sent'],
+    ['revisit is not a generation', 'revisit-is-not-a-generation'],
+    ['inventory events sent', 'inventory-events-sent'],
+    ['model download vs setup timing', 'model-download-timing'],
+    ['Practice again press → arrival (sent)', 'practice-again-arrival-sent'],
+    ['coaching prompt binding', 'coaching-prompt-binding'],
+    ['practice privacy choice', 'privacy-choice'],
+    ['saved timing matches the take', 'saved-timing-matches-the-take'],
+]);
+const FOCUS_FULL_ONLY = Object.freeze([
+    ['feedback', 'feedback'],
+    ['feedback retention', 'feedback-retention'],
+    ['feedback outcome (sent)', 'feedback-outcome-sent'],
+    ['Focus New Set', 'focus-new-set'],
+    ['Focus Edit', 'focus-edit'],
+    ['take after switching products is clean', 'take-after-switching-products-is-clean'],
+    ['feedback diagnostic chain', 'feedback-diagnostic-chain'],
+    ['Focus Edit cancel keeps the set', 'focus-edit-cancel-keeps-the-set'],
+    ['Open Mic take kept out of Focus', 'open-mic-take-kept-out-of-focus'],
+]);
+const FOCUS_PARTIAL_ONLY = Object.freeze([
+    ['run-owned cleanup', 'run-owned-cleanup'],
+    ['J3.b: repeat take saved and reopened against the fixture', 'repeat-take-saved-and-reopened'],
+    ['Focus coaching helps cover the chosen points', 'focus-coaching-helps-cover-the-chosen-points'],
+]);
+const ORDINARY_BASE = Object.freeze([
+    ['telemetry decodable', 'telemetry-decodable'],
+    ['signup-stage telemetry (user class)', 'signup-telemetry-user-class'],
+    ['signup-stage telemetry received', 'signup-telemetry-received'],
+    ['receipt content-free', 'receipt-content-free'],
+    ['run-owned cleanup', 'run-owned-cleanup'],
+    ['run-owned signup', 'run-owned-signup'],
+    ['canary claim in fresh login', 'canary-claim-in-fresh-login'],
+    ['coaching request budget', 'coaching-request-budget'],
+    ['practice privacy choice', 'privacy-choice'],
+]);
+const SAVE_RETRY_COMMON = Object.freeze([
+    ['completion request altered once', 'completion-request-altered-once'],
+    ['recovery banner is truthful', 'recovery-banner-is-truthful'],
+    ['no Discard after the save resolves', 'no-discard-after-the-save-resolves'],
+    ['Retry Save leaves one saved session', 'retry-save-leaves-one-saved-session'],
+    ['Retry Save saved the exact payload once', 'retry-save-saved-the-exact-payload-once'],
+    ['completion attempts are the fault and one Retry', 'completion-attempts-are-the-fault-and-one-retry'],
+]);
+const SAVE_RETRY_REQUEST_LOST_ONLY = Object.freeze([
+    ['J4.a: the first save request never reached the server', 'first-save-request-never-reached-server'],
+    ['J4.a: Retry Save saved one take for this account only', 'retry-saved-one-take-this-account-only'],
+    ['J4.a: one take, nothing after Retry', 'one-take-nothing-after-retry'],
+    ['J4.a: cleanup removed the privacy choice', 'cleanup-removed-privacy-choice'],
+    ['J4.a: no coaching request left the browser', 'no-coaching-request-left-browser'],
+]);
+const SAVE_RETRY_RESPONSE_LOST_ONLY = Object.freeze([
+    ['next take saves only itself', 'next-take-saves-only-itself'],
+    ['review reopens the saved take', 'review-reopens-the-saved-take'],
+    ['J4.b: cleanup removed the privacy choice', 'cleanup-removed-privacy-choice'],
+]);
+const PENDING_START = Object.freeze([
+    ['cold Start is pending', 'cold-start-is-pending'],
+    ['Start transition observed', 'start-transition-observed'],
+    ['abandoned Start settles after leaving', 'abandoned-start-settles-after-leaving'],
+    ['leaving pending Start releases microphone', 'leaving-pending-start-releases-microphone'],
+    ['leaving pending Start creates no session', 'leaving-pending-start-creates-no-session'],
+    ['return to Open Mic exposes truthful Start state', 'return-to-open-mic-exposes-truthful-start-state'],
+    ['return does not resume abandoned recording', 'return-does-not-resume-abandoned-recording'],
+    ['deliberate recovery take saved', 'deliberate-recovery-take-saved'],
+]);
+const ABANDON_COMMON = Object.freeze([
+    ['take is recording before leaving', 'take-is-recording-before-leaving'],
+    ['leaving mid-recording releases the microphone', 'leaving-mid-recording-releases-the-microphone'],
+    ['return does not resume the abandoned take', 'return-does-not-resume-the-abandoned-take'],
+    ['recovery notice is truthful', 'recovery-notice-is-truthful'],
+    ['return Start is truthful', 'return-start-is-truthful'],
+    ['next take saves only itself', 'next-take-saves-only-itself'],
+    ['no Cloud STT request', 'no-cloud-stt-request'],
+]);
+const ABANDON_NAVIGATE_ONLY = Object.freeze([
+    ['leave prompt answered Leave', 'leave-prompt-answered-leave'],
+    ['leaving saved the left take', 'leaving-saved-the-left-take'],
+]);
+const ABANDON_CLOSE_TAB_ONLY = Object.freeze([
+    ['left take recovered once, as interrupted, after the tab closed', 'left-take-recovered-once-as-interrupted'],
+    ['late Retry Save after the keep saves its take once', 'late-retry-save-saves-once'],
+    ['never-return take keeps nothing past its keep', 'never-return-take-keeps-nothing-past-its-keep'],
+]);
+const ADVERSE_MIC_DENIED = Object.freeze([
+    ['blocked microphone is stated truthfully', 'blocked-microphone-is-stated-truthfully'],
+    ['no take is saved after the blocked Start', 'no-take-is-saved-after-the-blocked-start'],
+    ['no Cloud STT request', 'no-cloud-stt-request'],
+    ['after allowing the microphone a take saves', 'after-allowing-the-microphone-a-take-saves'],
+    ['the recovered take reopens from Analytics', 'the-recovered-take-reopens-from-analytics'],
+]);
+const ADVERSE_DOWNLOAD = Object.freeze([
+    ['model download failure is stated truthfully', 'model-download-failure-is-stated-truthfully'],
+    ['Retry downloads the model and a take saves', 'retry-downloads-the-model-and-a-take-saves'],
+    ['no Cloud STT request', 'no-cloud-stt-request'],
+    ['the recovered take reopens from Analytics', 'the-recovered-take-reopens-from-analytics'],
+]);
+const ONE_INSTANCE = Object.freeze([
+    ['one-instance enforcement is on for this run', 'enforcement-on-for-this-run'],
+    ['a second tab of the same browser is refused at the app boundary', 'second-tab-refused'],
+    ['another device is refused at the app boundary', 'other-device-refused'],
+    ['Try again while the first browser records is still refused', 'try-again-still-refused'],
+    ["the first browser's take saved once", 'first-browser-take-saved-once'],
+    ["the first browser's take reopens by id", 'first-browser-take-reopens'],
+    ["the other device enters only after the first browser's close is confirmed", 'other-device-enters-after-confirmed-close'],
+    ["the first browser's login is revoked on the server, and only that login", 'first-browser-login-revoked-only'],
+    ['the other device stays signed in through a normal refresh', 'other-device-survives-refresh'],
+    ['scenario execution', 'scenario-execution'],
+    ['no Cloud STT request', 'no-cloud-stt-request'],
+]);
+
+const owned = (leg, ...groups) => freezeSuite(groups.flat().map(([step, id]) => [step, id, leg]));
+
 /** suite -> Map(exact receipt step -> { id, leg }). Only these suites get diagnostics or mapped execution. */
 const ROW_ALLOWLIST = new Map([
     ['open-mic-first-session', freezeSuite(OPEN_MIC)],
     ['returning-signout-j1d', freezeSuite(J1D)],
+    ['focus-points-session', owned('J3.a', FOCUS_COMMON, FOCUS_FULL_ONLY)],
+    ['focus-points-partial', owned('J3.b', FOCUS_COMMON, FOCUS_PARTIAL_ONLY)],
+]);
+/**
+ * The ordinary (zero-coaching) dispatches, kept apart from the coaching map: hosted-ordinary-cli.cjs reads only this one.
+ * J6 maps only the strict writer's suite; a legacy `abandon-and-two-tabs-take-over` receipt is not a J6 result and gets no ids.
+ */
+const ORDINARY_ROW_ALLOWLIST = new Map([
+    ['save-retry-recovery-request-lost', owned('J4.a', ORDINARY_BASE, SAVE_RETRY_COMMON, SAVE_RETRY_REQUEST_LOST_ONLY)],
+    ['save-retry-recovery-response-lost', owned('J4.b', ORDINARY_BASE, SAVE_RETRY_COMMON, SAVE_RETRY_RESPONSE_LOST_ONLY)],
+    ['pending-start-navigation', owned('J5.a', ORDINARY_BASE, PENDING_START)],
+    ['abandon-and-two-tabs-navigate-away', owned('J5.b', ORDINARY_BASE, ABANDON_COMMON, ABANDON_NAVIGATE_ONLY)],
+    ['abandon-and-two-tabs-close-tab', owned('J5.c', ORDINARY_BASE, ABANDON_COMMON, ABANDON_CLOSE_TAB_ONLY)],
+    ['one-instance-strict', owned('J6', ORDINARY_BASE, ONE_INSTANCE)],
+    ['adverse-mic-model-mic-denied', owned('J7.a', ORDINARY_BASE, ADVERSE_MIC_DENIED)],
+    ['adverse-mic-model-download-fails', owned('J7.b', ORDINARY_BASE, ADVERSE_DOWNLOAD)],
+    ['adverse-mic-model-offline-mid-download', owned('J7.c', ORDINARY_BASE, ADVERSE_DOWNLOAD)],
 ]);
 const VERDICTS = new Set(['FAIL', 'HOLD', 'HUMAN', 'NOT RUN', 'NOT_RUN', 'EXTERNAL']);
 const MAX_IDS = 20;
@@ -120,18 +319,26 @@ const MAX_IDS = 20;
  * Content-free diagnostics for mapped suites: per owner (leg or `shared`), the fixed ids of non-passing rows with a fixed
  * verdict word (at most 20, the rest counted as `truncated`), plus one count of non-passing rows the map does not list.
  * Reads only `assertion` and `verdict`; never `reason`, `detail`, `evidence` or any other row field.
+ *
+ * `dispatchSuites` is the publishing dispatch's own `suites` (regression-sequence.cjs: suite -> legs). A suite outside it is
+ * skipped, and a mapped row whose owner is neither `shared` nor one of that suite's legs in this dispatch is counted as
+ * unlisted, so a receipt can never put another dispatch's ids, or another leg's name, into this disposition.
  */
-function rowDiagnostics(suites) {
+function rowDiagnostics(suites, { allowlist = ROW_ALLOWLIST, dispatchSuites } = {}) {
     const out = { byOwner: {}, unlisted: 0 };
+    const bound = dispatchSuites !== null && typeof dispatchSuites === 'object' ? dispatchSuites : null;
+    if (!bound || !(allowlist instanceof Map)) return out;
     const bucket = (owner) => (out.byOwner[owner] ??= { notPassing: [], truncated: 0 });
     for (const suite of Array.isArray(suites) ? suites : []) {
-        const map = ROW_ALLOWLIST.get(suite?.suite);
+        const name = suite?.suite;
+        const legs = typeof name === 'string' && Object.hasOwn(bound, name) && Array.isArray(bound[name]) ? bound[name] : null;
+        const map = legs ? allowlist.get(name) : undefined;
         if (!map) continue;
         for (const row of Array.isArray(suite.assertions) ? suite.assertions : []) {
             if (row?.verdict === 'PASS') continue;
             const verdict = VERDICTS.has(row?.verdict) ? row.verdict : 'FAIL';
             const hit = typeof row?.assertion === 'string' ? map.get(row.assertion) : undefined;
-            if (!hit) { out.unlisted += 1; continue; }
+            if (!hit || (hit.leg !== SHARED && !legs.includes(hit.leg))) { out.unlisted += 1; continue; }
             const b = bucket(hit.leg);
             if (b.notPassing.length < MAX_IDS) b.notPassing.push({ id: hit.id, verdict });
             else b.truncated += 1;
@@ -140,4 +347,7 @@ function rowDiagnostics(suites) {
     return out;
 }
 
-module.exports = { ROW_ALLOWLIST, SHARED, rowDiagnostics };
+/** True when there is anything to publish; an empty diagnosis adds no key to a disposition. */
+const hasDiagnostics = (d) => Object.keys(d.byOwner).length > 0 || d.unlisted > 0;
+
+module.exports = { ROW_ALLOWLIST, ORDINARY_ROW_ALLOWLIST, SHARED, rowDiagnostics, hasDiagnostics };

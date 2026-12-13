@@ -1,0 +1,181 @@
+"use strict";
+// 12-12 shakeout 49002004878: J4.b, J5.a, J5.b, J5.c and J6 published FAIL and J4.a HOLD with no way to tell which check
+// failed, and the run's artifacts expired a day later. The ordinary disposition now names a non-passing row of the
+// dispatch's own suite by a fixed reviewed id (coaching-row-allowlist.cjs ORDINARY_ROW_ALLOWLIST), never by receipt text.
+// Diagnostics only: legs, cleanup, reason, the exit code and the next-leg decision are identical with and without them.
+const test=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs/promises');
+const path=require('node:path');
+const os=require('node:os');
+const {runHostedOrdinary}=require('../hosted-ordinary-entry.cjs');
+const {publishOrdinary}=require('../hosted-ordinary-cli.cjs');
+const {legProof}=require('../leg-proof.cjs');
+const {readbackContract}=require('../../harness/draft-adapters/durable-save-oracle.cjs');
+const {DISPATCHES}=require('../regression-sequence.cjs');
+const {coachingPlan}=require('../hosted-coaching-plan.cjs');
+const {ROW_ALLOWLIST,ORDINARY_ROW_ALLOWLIST,SHARED,rowDiagnostics}=require('../coaching-row-allowlist.cjs');
+
+const REPO='relativityE/speaksharp',WORKFLOW='.github/workflows/nightly-node.yml';
+const sha='a'.repeat(40),servedSha='b'.repeat(40),domain='nightly.example.test';
+const hostedEnv={GITHUB_ACTIONS:'true',GITHUB_REPOSITORY:REPO,GITHUB_WORKFLOW_REF:`${REPO}/${WORKFLOW}@refs/heads/main`,
+    GITHUB_EVENT_NAME:'schedule',GITHUB_REF:'refs/heads/main',GITHUB_REF_PROTECTED:'true',GITHUB_RUN_ATTEMPT:'1',
+    GITHUB_RUN_ID:'501',GITHUB_SHA:sha,PATH:'/usr/bin',LIVE_TEST_EMAIL_DOMAIN:domain,
+    SUPABASE_URL:'https://'+readbackContract.host,SUPABASE_SERVICE_ROLE_KEY:'fixture-key-not-a-secret'};
+// Planted in the receipt's own rows; none of it may reach the published disposition.
+const PLANTED=Object.freeze(['PLANTED-DETAIL-7f3a','planted.person@nightly.example.test','PLANTED-QUOTE "say this"','PLANTED-STEP-91c2']);
+const ORDINARY=DISPATCHES.filter(d=>d.id!=='J8'&&coachingPlan(d.id)===null);
+const suiteOf=id=>Object.keys(DISPATCHES.find(d=>d.id===id).suites)[0];
+const base=rows=>[{step:'receipt content-free',verdict:'PASS'},...rows,{step:'run-owned cleanup',verdict:'PASS'}];
+
+/** One executed ordinary leg whose browser wrote `rows` (plus the content-free and cleanup rows) for the dispatch's suite. */
+async function executed(t,id,rows,{suite=suiteOf(id),meta={}}={}){
+    const cwd=await fs.mkdtemp(path.join(os.tmpdir(),'ordinary-row-diagnostics-'));
+    t.after(()=>fs.rm(cwd,{recursive:true,force:true}));
+    return runHostedOrdinary({env:hostedEnv,cwd,checkoutSha:sha,servedSha,dispatchId:id,ports:{
+        readGithub:async()=>({id:501,run_attempt:1,repository:{full_name:REPO},head_repository:{full_name:REPO},event:'schedule',
+            head_branch:'main',head_sha:sha,path:WORKFLOW,status:'in_progress',created_at:'2026-12-12T18:00:00Z'}),
+        discoverServed:async()=>({allowed:true,state:'SERVED',releaseSha:servedSha}),
+        isAncestor:async(r,c)=>r===servedSha&&c===sha,readServedSha:async()=>servedSha,
+        readAdmission:async identity=>({...identity,domain,allowedWrites:'run-owned-account-only',coachProvider:'none',maxCreates:1}),
+        reserve:async()=>true,settle:async args=>args,
+        launch:async({cwd:dir})=>{
+            const out=path.join(dir,'test-results','rwt');
+            await fs.mkdir(out,{recursive:true});
+            const all=base(rows);
+            await fs.writeFile(path.join(out,suite+'.receipt.json'),JSON.stringify({suite,release:servedSha,meta,
+                testStatus:all.some(r=>r.verdict==='FAIL')?'failed':'passed',rows:all}));
+            return {code:all.some(r=>r.verdict==='FAIL')?1:0,drained:true,spawned:true,timedOut:false,outputClass:'test-passed'};
+        },
+    }});
+}
+const exitCode=out=>out.executed&&out.cleanup==='verified'?0:78;
+const proofOf=(out,id)=>legProof({kind:'ordinary',binding:{runId:'501',attempt:1,orchestrationSha:sha,servedSha,dispatchId:id},
+    testStep:'failure',bytes:Buffer.from(JSON.stringify(out))});
+
+test('a failing ordinary row is named by its fixed id and verdict, never by its step text or detail', async t=>{
+    const r=await executed(t,'J4.b',[
+        {step:'run-owned signup',verdict:'PASS'},
+        {step:'Retry Save leaves one saved session',verdict:'FAIL',detail:PLANTED[0],evidence:{who:PLANTED[1]}},
+        {step:'next take saves only itself',verdict:'HOLD',detail:`not reached: ${PLANTED[2]}`},
+        {step:PLANTED[3],verdict:'FAIL',detail:PLANTED[0]},
+    ]);
+    const out=publishOrdinary(r,'J4.b');
+    assert.deepEqual(out.diagnostics,{byOwner:{'J4.b':{notPassing:[
+        {id:'retry-save-leaves-one-saved-session',verdict:'FAIL'},{id:'next-take-saves-only-itself',verdict:'HOLD'}],truncated:0}},unlisted:1});
+    assert.deepEqual([out.executed,out.cleanup,out.legs],[true,'verified',{'J4.b':'FAIL'}]);
+    const text=JSON.stringify(out);
+    for(const p of PLANTED)assert.ok(!text.includes(p),'planted content leaked: '+p.slice(0,8));
+    // Control: the planted content really was in what the browser wrote, and the unmapped step is counted, not named.
+    assert.ok(JSON.stringify(r.suites).includes(PLANTED[3]),'the scored suites still carry the receipt step text');
+    assert.equal(out.diagnostics.unlisted,1);
+});
+
+test('diagnostics change nothing else: legs, cleanup, reason, exit code and the next-leg decision are identical', async t=>{
+    for(const d of ORDINARY){
+        const [suite]=Object.keys(d.suites),[step]=[...ORDINARY_ROW_ALLOWLIST.get(suite).keys()].filter(s=>s!=='receipt content-free'&&s!=='run-owned cleanup');
+        for(const verdict of ['PASS','FAIL','HOLD']){
+            const r=await executed(t,d.id,[{step,verdict,detail:PLANTED[0]}],{meta:d.id==='J6'?{oneInstance:'STRICT_ENFORCED'}:d.id==='J7.a'?{samePageRecovery:'EXERCISED'}:{}});
+            const without=publishOrdinary(r),withIds=publishOrdinary(r,d.id);
+            const {diagnostics,...rest}=withIds;
+            assert.deepEqual(rest,without,`${d.id} ${verdict}: every other field is unchanged`);
+            assert.equal('diagnostics' in without,false,'no dispatch id, no diagnosis');
+            assert.equal(diagnostics!==undefined,verdict!=='PASS',`${d.id} ${verdict}: a diagnosis exists only for a non-passing row`);
+            assert.equal(exitCode(withIds),exitCode(without));
+            assert.deepEqual(proofOf(withIds,d.id),proofOf(without,d.id),`${d.id} ${verdict}: the same next-leg proof`);
+        }
+    }
+});
+
+test('negative control: a mapped row cannot move a leg between HOLD and FAIL', ()=>{
+    const suite=suiteOf('J4.a'),step='completion request altered once';
+    const held={admitted:true,executed:true,stop:null,legs:{'J4.a':{outcome:'PASS'}},
+        suites:[{suite,assertions:[{assertion:step,verdict:'FAIL'}]}]};
+    assert.deepEqual(publishOrdinary(held,'J4.a').legs,{'J4.a':'HOLD'},'a failing diagnostic row does not fail a leg the scorer did not fail');
+    const failed={...held,legs:{'J4.a':{outcome:'FAIL'}},suites:[{suite,assertions:[{assertion:step,verdict:'PASS'}]}]};
+    const out=publishOrdinary(failed,'J4.a');
+    assert.deepEqual(out.legs,{'J4.a':'FAIL'});
+    assert.equal('diagnostics' in out,false,'and a passing row cannot clear a leg the scorer failed');
+});
+
+test('a hostile result is reduced to the fixed shape: only map ids and fixed verdict words survive', ()=>{
+    const suite=suiteOf('J5.a');
+    const hostile={admitted:true,executed:true,stop:null,legs:{'J5.a':{outcome:'FAIL'}},
+        diagnostics:{byOwner:{[PLANTED[0]]:{notPassing:[{id:PLANTED[3],verdict:PLANTED[2]}]}},unlisted:PLANTED[1]},
+        suites:[PLANTED[0],null,{suite:PLANTED[3],assertions:[{assertion:'cold Start is pending',verdict:'FAIL'}]},
+            {suite,extra:PLANTED[0],assertions:PLANTED[1]},
+            {suite,assertions:[null,PLANTED[2],{assertion:{toString:()=>'cold Start is pending'},verdict:'FAIL'},
+                {assertion:'cold Start is pending',verdict:PLANTED[2],detail:PLANTED[0],id:PLANTED[3],leg:PLANTED[1]},
+                {assertion:'Start transition observed',verdict:'HUMAN',reason:PLANTED[0]}]}]};
+    const out=publishOrdinary(hostile,'J5.a');
+    assert.deepEqual(out.diagnostics,{byOwner:{'J5.a':{notPassing:[
+        {id:'cold-start-is-pending',verdict:'FAIL'},{id:'start-transition-observed',verdict:'HUMAN'}],truncated:0}},unlisted:3});
+    for(const p of PLANTED)assert.ok(!JSON.stringify(out).includes(p));
+    // Control: an upstream `diagnostics` value is never passed through; without suites there is no key at all.
+    assert.equal('diagnostics' in publishOrdinary({...hostile,suites:undefined},'J5.a'),false);
+    // Nothing is diagnosed for a leg that did not execute.
+    assert.equal('diagnostics' in publishOrdinary({...hostile,executed:false},'J5.a'),false);
+});
+
+test('ids are bound to the publishing dispatch: a foreign, unknown or coaching dispatch gets none', ()=>{
+    const row=[{assertion:'run-owned signup',verdict:'FAIL'}];
+    const result=suite=>({admitted:true,executed:true,stop:null,legs:{},suites:[{suite,assertions:row}]});
+    assert.deepEqual(publishOrdinary(result(suiteOf('J5.a')),'J5.a').diagnostics.byOwner['J5.a'].notPassing,[{id:'run-owned-signup',verdict:'FAIL'}]);
+    for(const [suite,id] of [[suiteOf('J5.a'),'J4.a'],[suiteOf('J5.a'),'J1'],[suiteOf('J5.a'),'no-such-dispatch'],[suiteOf('J5.a'),undefined],
+        ['open-mic-first-session','J1'],['focus-points-session','J3.a'],['__proto__','J5.a'],['constructor','J5.a']]){
+        assert.equal('diagnostics' in publishOrdinary(result(suite),id),false,`${suite} under ${id}`);
+    }
+    // A row whose owner is not a leg of that suite in this dispatch is counted, never named under a foreign leg.
+    const foreign=new Map([[suiteOf('J5.a'),new Map([['run-owned signup',Object.freeze({id:'run-owned-signup',leg:'J4.a'})]])]]);
+    assert.deepEqual(rowDiagnostics(result(suiteOf('J5.a')).suites,{allowlist:foreign,dispatchSuites:DISPATCHES.find(d=>d.id==='J5.a').suites}),
+        {byOwner:{},unlisted:1});
+    // No binding, no diagnosis (the reader must say which dispatch it is publishing).
+    assert.deepEqual(rowDiagnostics(result(suiteOf('J5.a')).suites,{allowlist:ORDINARY_ROW_ALLOWLIST}),{byOwner:{},unlisted:0});
+});
+
+test('J6 maps only the strict writer: a legacy take-over receipt is not a J6 result and gets no ids', ()=>{
+    const strict={admitted:true,executed:true,stop:null,legs:{J6:{outcome:'FAIL'}},
+        suites:[{suite:'one-instance-strict',assertions:[{assertion:'another device is refused at the app boundary',verdict:'FAIL'}]}]};
+    assert.deepEqual(publishOrdinary(strict,'J6').diagnostics,{byOwner:{J6:{notPassing:[{id:'other-device-refused',verdict:'FAIL'}],truncated:0}},unlisted:0});
+    const legacy={...strict,suites:[{suite:'abandon-and-two-tabs-take-over',assertions:[
+        {assertion:'another device is refused at the app boundary',verdict:'FAIL'},{assertion:'same-browser tab is refused',verdict:'FAIL'}]}]};
+    assert.equal('diagnostics' in publishOrdinary(legacy,'J6'),false);
+    assert.equal(ORDINARY_ROW_ALLOWLIST.has('abandon-and-two-tabs-take-over'),false);
+    assert.deepEqual(Object.keys(DISPATCHES.find(d=>d.id==='J6').suites),['one-instance-strict']);
+});
+
+test('the maps are well formed and cover every ordinary dispatch', ()=>{
+    const stepIds=new Map();
+    for(const [which,allowlist] of [['coaching',ROW_ALLOWLIST],['ordinary',ORDINARY_ROW_ALLOWLIST]]){
+        for(const [suite,map] of allowlist){
+            const owners=DISPATCHES.filter(d=>Object.hasOwn(d.suites,suite));
+            assert.equal(owners.length,1,`${suite} belongs to exactly one dispatch`);
+            assert.equal(coachingPlan(owners[0].id)===null,which==='ordinary',`${suite} sits in the ${which} map`);
+            const ids=[...map.values()].map(r=>r.id);
+            assert.equal(new Set(ids).size,ids.length,`${suite}: ids are unique`);
+            for(const [step,{id,leg}] of map){
+                assert.match(id,/^[a-z0-9][a-z0-9-]{0,47}$/);
+                assert.ok(leg===SHARED||owners[0].suites[suite].includes(leg),`${suite}: ${id} owner ${leg} is a leg of that suite`);
+                if(which==='ordinary')assert.deepEqual(owners[0].suites[suite],[leg],`${suite}: one leg owns every row`);
+                assert.equal(stepIds.get(step)??id,id,`"${step}" keeps one id in every suite`);
+                stepIds.set(step,id);
+            }
+        }
+    }
+    assert.deepEqual(ORDINARY.flatMap(d=>Object.keys(d.suites)).sort(),[...ORDINARY_ROW_ALLOWLIST.keys()].sort(),'every ordinary suite is mapped, and nothing else');
+    assert.deepEqual(ORDINARY.map(d=>d.id),['J4.a','J4.b','J5.a','J5.b','J5.c','J6','J7.a','J7.b','J7.c']);
+});
+
+test('worst case stays bounded: at most 20 ids, the rest counted, and the disposition fits the next-leg read', ()=>{
+    for(const d of ORDINARY){
+        const [suite]=Object.keys(d.suites),steps=[...ORDINARY_ROW_ALLOWLIST.get(suite).keys()];
+        const assertions=[...steps,...steps,...Array.from({length:40},(_,i)=>`unmapped ${i}`)].map(assertion=>({assertion,verdict:'NOT RUN'}));
+        const out=publishOrdinary({admitted:true,executed:true,stop:null,identity:{runId:'501',attempt:1,orchestrationSha:sha,servedSha,dispatchId:d.id},
+            legs:{[d.id]:{outcome:'FAIL'}},suites:[{suite,assertions}]},d.id);
+        const b=out.diagnostics.byOwner[d.id];
+        assert.equal(b.notPassing.length,20);
+        assert.equal(b.truncated,steps.length*2-20);
+        assert.equal(out.diagnostics.unlisted,40);
+        assert.ok(Buffer.byteLength(JSON.stringify(out))<=8192,`${d.id}: ${Buffer.byteLength(JSON.stringify(out))} bytes`);
+    }
+});

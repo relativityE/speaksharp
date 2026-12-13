@@ -8,6 +8,8 @@ const {ordinaryBrowserCommand}=require('./ordinary-browser-command.cjs');
 const {inspectTestSource}=require('./same-run-ordinary-child.cjs');
 const {runHostedOrdinary}=require('./hosted-ordinary-entry.cjs');
 const {launchDiagnosis}=require('./launch-diagnosis.cjs');
+const {DISPATCHES}=require('./regression-sequence.cjs');
+const {ORDINARY_ROW_ALLOWLIST,rowDiagnostics,hasDiagnostics}=require('./coaching-row-allowlist.cjs');
 
 const HEX=/^[a-f0-9]{64}$/;
 const digest=raw=>createHash('sha256').update(raw).digest('hex');
@@ -81,19 +83,30 @@ async function runCli(env=process.env,cwd=process.cwd()) {
             return {identity,files};
         },
     };
-    return publishOrdinary(await runHostedOrdinary({env,cwd,checkoutSha,servedSha,dispatchId:id,ports}));
+    return publishOrdinary(await runHostedOrdinary({env,cwd,checkoutSha,servedSha,dispatchId:id,ports}),id);
 }
 
-/** The uploaded disposition. Never publish raw rows (including arbitrary text) from this executable. */
-function publishOrdinary(result) {
+/**
+ * The uploaded disposition. Never publish raw rows (including arbitrary text) from this executable.
+ *
+ * `dispatchId` is the leg this job was admitted for. With it, non-passing rows of that dispatch's own suites are named by
+ * their fixed reviewed ids (coaching-row-allowlist.cjs ORDINARY_ROW_ALLOWLIST). The diagnosis is rebuilt here from
+ * `assertion` and `verdict` alone, so nothing a receipt or an upstream result carries can reach the upload. It is
+ * diagnostics only: `legs`, `cleanup`, `reason`, the exit code and the next-leg decision never read it.
+ */
+function publishOrdinary(result,dispatchId) {
     const legs=Object.fromEntries(Object.entries(result.legs??{}).map(([leg,value])=>[
         leg, value.outcome==='FAIL'?'FAIL':'HOLD',
     ]));
     const cleanup = !result.executed ? 'not-run'
         : result.stop === null && Object.keys(legs).length > 0 ? 'verified' : 'unverified';
+    const dispatch = typeof dispatchId === 'string' ? DISPATCHES.find(d => d.id === dispatchId) : undefined;
+    const diagnostics = rowDiagnostics(result.executed === true ? result.suites : null,
+        {allowlist:ORDINARY_ROW_ALLOWLIST, dispatchSuites:dispatch?.suites});
     return {admitted:result.admitted,executed:result.executed,identity:result.identity??null,
         qualification:'nightly-only',cleanup,
         reason:result.reason??(cleanup !== 'verified'?'cleanup-or-receipt-unverified':'provider-side-readback-not-installed'),legs,
+        ...(hasDiagnostics(diagnostics) ? {diagnostics} : {}),
         // Re-reduced at the upload boundary to the fixed content-free shape.
         ...('launchReason' in result ? launchDiagnosis({reason:result.launchReason,launch:result.launch}) : {})};
 }
