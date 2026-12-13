@@ -176,6 +176,16 @@ describe('R7: the filler lower-bound label and rule the Edge sends are the ones 
         expect(rule).toContain('never make filler words the next step or a target, numeric or otherwise');
         expect(rule).toContain('do not recommend "pause instead of um"');
     });
+    it('both copies prohibit filler claims and coaching when measurement is unavailable', () => {
+        const unavailable = "const FILLER_UNAVAILABLE_SIGNAL = '- Filler measurements are unavailable for this take. Do not make filler claims or suggest a filler-based next step.';";
+        const predicate = (source: string) => /function hasObservedFillers\(evidence: unknown, legacy: boolean\): boolean \{([\s\S]*?)\n\}/.exec(source)?.[1] ?? null;
+        expect(predicate(edge)).not.toBeNull();
+        expect(predicate(helper)).toBe(predicate(edge));
+        for (const source of [edge, helper]) {
+            expect(source).toContain(unavailable);
+            expect(source).toMatch(/!hasObservedFillers\(fillerEvidence, (?:session|metrics)\.filler_counts == null\)\s*\? FILLER_UNAVAILABLE_SIGNAL/);
+        }
+    });
     it('the filler label is identical in both', () => {
         const label = '- Detected filler words (lower bound; some may be missed): ';
         expect({ edge: edge.includes(label), helper: helper.includes(label) }).toEqual({ edge: true, helper: true });

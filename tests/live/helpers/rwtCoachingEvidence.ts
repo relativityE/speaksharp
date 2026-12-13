@@ -236,6 +236,18 @@ const PROMPT_INPUT_MAX_CHARS = 8000;
 const PROMPT_FOCUS_LABEL_MAX_CHARS = 200;
 /** R7: byte-for-byte the Edge's `FILLER_LOWER_BOUND_RULE` (get-ai-suggestions/index.ts); change both together. */
 const FILLER_LOWER_BOUND_RULE = 'Detected filler words are a lower bound, not an exact count. You may mention filler words neutrally, but never state an exact filler count, never praise a low filler count, and never make filler words the next step or a target, numeric or otherwise (for example, do not recommend "pause instead of um").';
+const FILLER_UNAVAILABLE_SIGNAL = '- Filler measurements are unavailable for this take. Do not make filler claims or suggest a filler-based next step.';
+
+// A zero detector result cannot distinguish clean speech from missed disfluencies (#1472).
+// Keep this rule identical in the Edge prompt and independent prompt reconstruction.
+function hasObservedFillers(evidence: unknown, legacy: boolean): boolean {
+  if (evidence === null || typeof evidence !== 'object' || Array.isArray(evidence)) return false;
+  const counts = Object.values(evidence).map((value: unknown) =>
+    legacy && value !== null && typeof value === 'object' && !Array.isArray(value)
+      ? (value as Record<string, unknown>).count : value);
+  return counts.every((count) => typeof count === 'number' && Number.isInteger(count) && count >= 0 && count <= 1_000_000)
+    && counts.some((count) => typeof count === 'number' && count > 0);
+}
 
 /** Recompute the Edge's response-only selected-session binding from the authenticated DB readback identity. */
 export function coachingSessionBindingSha256(userId: string, sessionId: string): string {
@@ -294,7 +306,9 @@ export function recomputeCoachingPromptSha256(
   if (!['wpm', 'filler_counts', 'filler_words', 'next_action_signal'].every((key) => Object.prototype.hasOwnProperty.call(metrics, key))) return null;
   if (metrics.wpm !== null && (typeof metrics.wpm !== 'number' || !Number.isFinite(metrics.wpm))) return null;
   const fillerEvidence = metrics.filler_counts ?? metrics.filler_words;
-  const fillers = `- Detected filler words (lower bound; some may be missed): ${fillerEvidence == null ? 'N/A' : JSON.stringify(fillerEvidence)}\n      ${FILLER_LOWER_BOUND_RULE}`;
+  const fillers = !hasObservedFillers(fillerEvidence, metrics.filler_counts == null)
+    ? FILLER_UNAVAILABLE_SIGNAL
+    : `- Detected filler words (lower bound; some may be missed): ${JSON.stringify(fillerEvidence)}\n      ${FILLER_LOWER_BOUND_RULE}`;
   const pace = `- Words Per Minute (WPM): ${metrics.wpm ?? 'N/A'}`;
   let metricsText: string;
   let focusText = '';

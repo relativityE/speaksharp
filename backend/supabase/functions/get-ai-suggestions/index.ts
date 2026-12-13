@@ -527,12 +527,25 @@ const quoteLabel = (text: string): string => `"${text.replace(/[\r\n"]+/g, ' ').
  * `tests/live/helpers/rwtCoachingEvidence.ts` reconstructs it byte for byte; change both together.
  */
 export const FILLER_LOWER_BOUND_RULE = 'Detected filler words are a lower bound, not an exact count. You may mention filler words neutrally, but never state an exact filler count, never praise a low filler count, and never make filler words the next step or a target, numeric or otherwise (for example, do not recommend "pause instead of um").';
+const FILLER_UNAVAILABLE_SIGNAL = '- Filler measurements are unavailable for this take. Do not make filler claims or suggest a filler-based next step.';
+
+// A zero detector result cannot distinguish clean speech from missed disfluencies (#1472).
+// Keep this rule identical in the Edge prompt and independent prompt reconstruction.
+function hasObservedFillers(evidence: unknown, legacy: boolean): boolean {
+  if (evidence === null || typeof evidence !== 'object' || Array.isArray(evidence)) return false;
+  const counts = Object.values(evidence).map((value: unknown) =>
+    legacy && value !== null && typeof value === 'object' && !Array.isArray(value)
+      ? (value as Record<string, unknown>).count : value);
+  return counts.every((count) => typeof count === 'number' && Number.isInteger(count) && count >= 0 && count <= 1_000_000)
+    && counts.some((count) => typeof count === 'number' && count > 0);
+}
 
 export function buildDeliverySignals(session: SessionEvidence, focusContext: FocusContext): string {
   // #1258: saves write `filler_counts` and strip `filler_words`; the legacy field is only a fallback for older rows.
   const fillerEvidence = session.filler_counts ?? session.filler_words;
-  // R7 (PO 2026-12-11): the app can miss fillers, so the count is a lower bound. Sent with a rule, never as an exact count.
-  const fillers = `- Detected filler words (lower bound; some may be missed): ${fillerEvidence == null ? 'N/A' : JSON.stringify(fillerEvidence)}
+  const fillers = !hasObservedFillers(fillerEvidence, session.filler_counts == null)
+    ? FILLER_UNAVAILABLE_SIGNAL
+    : `- Detected filler words (lower bound; some may be missed): ${JSON.stringify(fillerEvidence)}
       ${FILLER_LOWER_BOUND_RULE}`;
   const pace = `- Words Per Minute (WPM): ${session.wpm ?? 'N/A'}`;
   if (focusContext.kind !== 'focus') {
