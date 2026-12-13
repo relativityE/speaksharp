@@ -481,10 +481,42 @@ describe('the state-ref claim read and the entry point', () => {
         expect(spec.match(/console\.log\(/g)?.length).toBe(1);
         expect(spec).toContain('console.log(legRecoveryReportLine(report));');
         expect(spec).not.toMatch(/[a-f0-9]{64}/);
-        expect(readFileSync(resolve(__dirname, '../../.github/workflows/rc-gates.yml'), 'utf8')).not.toContain('NIGHTLY_LEG_ACCOUNT_DIGEST');
         expect(spec).not.toMatch(/writeRecoveryRecord|GITHUB_TOKEN|method: 'P(OST|ATCH|UT)'/);
         const helper = readFileSync(resolve(__dirname, '../live/helpers/rwtNightlyLegRecovery.ts'), 'utf8');
         expect(helper).not.toMatch(/writeRecoveryRecord|GITHUB_TOKEN|process\.env|closeFeedbackFence|cleanAndVerifyFeedbackFence|finishRunSaveJournalCleanups/);
+    });
+    it('the workflow gives the protected pin to the exact recovery spec only, as a secret, and a missing pin holds', async () => {
+        const wf = readFileSync(resolve(__dirname, '../../.github/workflows/rc-gates.yml'), 'utf8');
+        const RECOVERY_SPEC = 'tests/live/nightly-leg-recovery.live.spec.ts';
+        const PIN_LINE = `          NIGHTLY_LEG_ACCOUNT_DIGEST: \${{ github.event.inputs.diagnostic_dast_spec == '${RECOVERY_SPEC}' && secrets.NIGHTLY_LEG_ACCOUNT_DIGEST || '' }}`;
+        // One non-comment mention in the whole workflow: this exact gated secret reference. No other step or job, no input, no literal.
+        expect(wf.split('\n').filter((line) => line.includes('NIGHTLY_LEG_ACCOUNT_DIGEST') && !line.trim().startsWith('#'))).toEqual([PIN_LINE]);
+        expect(wf.match(/secrets\.NIGHTLY_LEG_ACCOUNT_DIGEST/g)?.length).toBe(1);
+        expect(wf).not.toMatch(/inputs\.[a-z_]*(digest|account_pin)/i);
+        const pinAt = wf.indexOf(PIN_LINE);
+        const stepAt = wf.lastIndexOf('\n      - name: ', pinAt) + 1;
+        expect(wf.slice(stepAt, wf.indexOf('\n', stepAt))).toBe('      - name: Run DAST Live Gate (DIAGNOSTIC single spec — NOT a Gate 3 pass)');
+        expect(wf.indexOf('\n      - name: ', pinAt)).toBeGreaterThan(wf.indexOf('        run: |', pinAt));
+        // The gate, evaluated as Actions does: a string == ignores case, && and || return operands, an unset secret is ''.
+        const gate = PIN_LINE.match(/^ +NIGHTLY_LEG_ACCOUNT_DIGEST: \$\{\{ github\.event\.inputs\.diagnostic_dast_spec == '([^']+)' && secrets\.NIGHTLY_LEG_ACCOUNT_DIGEST \|\| '' \}\}$/);
+        expect(gate?.[1]).toBe(RECOVERY_SPEC);
+        const given = (spec: string, secret: string) => (spec.toLowerCase() === String(gate?.[1]).toLowerCase() && secret) || '';
+        expect(given(RECOVERY_SPEC, PIN)).toBe(PIN);
+        for (const other of ['', 'tests/live/interrupted-run-recovery.live.spec.ts', 'tests/live/rwt-open-mic-first-session.live.spec.ts', 'tests/live/auth.live.spec.ts',
+            `${RECOVERY_SPEC} `, ` ${RECOVERY_SPEC}`, RECOVERY_SPEC.slice(0, -3), `x/${RECOVERY_SPEC}`, `${RECOVERY_SPEC},tests/live/auth.live.spec.ts`, 'tests/live/*.live.spec.ts']) {
+            expect({ other, got: given(other, PIN) }).toEqual({ other, got: '' });
+        }
+        // A missing pin: the secret is unset, the spec turns '' into null, the route holds before any delete and the run fails.
+        expect(given(RECOVERY_SPEC, '')).toBe('');
+        const spec = readFileSync(resolve(__dirname, '../live/nightly-leg-recovery.live.spec.ts'), 'utf8');
+        expect(spec).toContain("const ACCOUNT_DIGEST = process.env.NIGHTLY_LEG_ACCOUNT_DIGEST ?? '';");
+        expect(spec).toContain('accountDigest: ACCOUNT_DIGEST || null,');
+        const f = fakeAdmin([TARGET_ACCOUNT]);
+        const report = await recover({ admin: f.admin, cleanup: f.cleanup as never, accountDigest: given(RECOVERY_SPEC, '') || null });
+        expect(report).toMatchObject({ status: 'HOLD_IDENTITY_UNPINNED', mode: 'delete', deleted: 0 });
+        expect(f.cleanup).not.toHaveBeenCalled();
+        expect(f.users).toEqual([TARGET_ACCOUNT]);
+        expect(legRecoveryVerdict(report)).toEqual({ ok: false, message: 'NOT RECOVERED (status=HOLD_IDENTITY_UNPINNED): nothing was proven cleared; no recovery record may be written' });
     });
     it('the workflow guard covers the new spec in its credential-free step and grants it no write permission', () => {
         const wf = readFileSync(resolve(__dirname, '../../.github/workflows/rc-gates.yml'), 'utf8');

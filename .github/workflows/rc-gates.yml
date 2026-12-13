@@ -421,6 +421,10 @@ jobs:
           RWT_PRACTICE_CONSENT: ${{ github.event.inputs.rwt_practice_consent }}
           RWT_CLAUDE_GRANT: ${{ github.event.inputs.rwt_claude_grant }}
           LIVE_TEST_EMAIL_DOMAIN: ${{ vars.LIVE_TEST_EMAIL_DOMAIN }}
+          # Single-target nightly leg recovery: the protected account pin, a secret of this job's environment and never a
+          # dispatch input (inputs are recorded with the run). Only the exact recovery spec receives it; every other
+          # diagnostic spec gets an empty value. Unset = the route holds before any delete.
+          NIGHTLY_LEG_ACCOUNT_DIGEST: ${{ github.event.inputs.diagnostic_dast_spec == 'tests/live/nightly-leg-recovery.live.spec.ts' && secrets.NIGHTLY_LEG_ACCOUNT_DIGEST || '' }}
           RWT_J1D_LEG: ${{ github.event.inputs.rwt_j1d_leg }}
         run: |
           echo "DIAGNOSTIC_SINGLE_SPEC=true"
