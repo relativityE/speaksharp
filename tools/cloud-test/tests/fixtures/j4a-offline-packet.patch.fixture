@@ -1,13 +1,13 @@
 diff --git a/tools/cloud-test/config/test-config.v1.json b/tools/cloud-test/config/test-config.v1.json
-index d23f94d62707b763ae177a38a6e69c1e60fc1979..e1a8d5642ca11bd22f84ce3d4831f8be7497a111 100644
+index 30888a07f6813cc498a262365a94e73f8cf0afdb..efd43badb767e65ffa9606c11932f51e1e24a583 100644
 --- a/tools/cloud-test/config/test-config.v1.json
 +++ b/tools/cloud-test/config/test-config.v1.json
 @@ -6,7 +6,7 @@
    "note": "Active fail-closed receiver for the reviewed retained four-file aggregate. Current request, served-release identity, journal head and reconciliation remain occurrence-bound runtime evidence and are never admitted from this retained bundle."
   },
    "schema": "speaksharp.cloud-test.config.v1",
--  "configVersion": "1.4.4",
-+  "configVersion": "1.4.5",
+-  "configVersion": "1.4.5",
++  "configVersion": "1.4.6",
    "workflowVersion": "1.5.0",
    "target": {
      "url": "https://speaksharp-public.vercel.app",
@@ -15,23 +15,23 @@ index d23f94d62707b763ae177a38a6e69c1e60fc1979..e1a8d5642ca11bd22f84ce3d4831f8be
    ],
    "harness": {
      "packetDir": "tools/cloud-test/harness",
--    "expectedCodeManifestSha256": "1ed9ed1535baf6702925abd84cf2c0b863e99a5f08b2cc40623ee41a7c4ec54f",
+-    "expectedCodeManifestSha256": "22f63c734216e0503425767b967f9f666725c89d9178b167eaf435c587a0c99b",
 -    "note": "r15 candidate hash, pending Product Owner approval. Vendor the packet (README section 3); the execute job recomputes CODE.sha256 and refuses to run on any difference. Changing this value is a versioned config change.",
-+    "expectedCodeManifestSha256": "db4f85185075439a0b6a5e825e6ebf52527c51fe69fbc0a71db524e8b1f36832",
++    "expectedCodeManifestSha256": "86dda54ed31cff0b7a8ea0c506dc13c6e71910645b46d8f2a3c4063403f9cab1",
 +    "note": "r15 J4.a candidate hashes for offline CI; no live execution, package approval, or compatibility grant follows. Vendor the packet (README section 3); the execute job recomputes CODE.sha256 and refuses to run on any difference. Changing this value is a versioned config change.",
      "planBuilder": "tools/cloud-test/harness-adapter/build_plan.py",
--    "expectedPacketManifestSha256": "04e5a26fe765f369bafc278b7bbca318a6e0de66b424eb6bd8630cb557ed6157"
-+    "expectedPacketManifestSha256": "288149c0be54064648b7232604210dbed9ac8d77bd8fed84c66a28912a38ccfe"
+-    "expectedPacketManifestSha256": "4c6169af52a51c0629651d15908225f6bbeca56073bba765e14b2ba48bdaa0a7"
++    "expectedPacketManifestSha256": "78b993aa8ed1477f8cee7ffd6a83e345b97dd4d4a3fdf8bc40e5b7a5c95b2621"
    },
    "credentials": {
      "note": "Names only. The GitHub control plane (preflight and report) uses NO credentials and its workflow references none. The credentials below exist only in the run environment (the Claude task environment where the harness admission accepts the runtime attestation), and each stage receives only what it needs. Values are never written to this package.",
 diff --git a/tools/cloud-test/harness/PACKET-MANIFEST.sha256 b/tools/cloud-test/harness/PACKET-MANIFEST.sha256
-index d3d29202f46d572e590224efc242efb310a7d905..f71bce8623dbd03e6b5d8ff16bf24f903e7a799a 100644
+index 0681ddc550ef3d07a40178e467d8d71dfdb0f0f4..3496b903c9d14b69f898570d09018e9faef9c1e2 100644
 --- a/tools/cloud-test/harness/PACKET-MANIFEST.sha256
 +++ b/tools/cloud-test/harness/PACKET-MANIFEST.sha256
 @@ -1,4 +1,4 @@
--1ed9ed1535baf6702925abd84cf2c0b863e99a5f08b2cc40623ee41a7c4ec54f  bundle/CODE.sha256
-+db4f85185075439a0b6a5e825e6ebf52527c51fe69fbc0a71db524e8b1f36832  bundle/CODE.sha256
+-22f63c734216e0503425767b967f9f666725c89d9178b167eaf435c587a0c99b  bundle/CODE.sha256
++86dda54ed31cff0b7a8ea0c506dc13c6e71910645b46d8f2a3c4063403f9cab1  bundle/CODE.sha256
  61e4f0d2868a2a7ee77cdaa4d13a4a27cb7e60cdf0fa0c23c25353e090b798ff  bundle/config/admission.TEMPLATE.json
  373a1d00e902f6224dec9f841448f58fe16fd8fc68de782c778c30d7a735351b  bundle/config/campaign-plan.TEMPLATE.json
  17d6a2b1220aa08ea86ede35a4198a4dbedd61f63926b9c738f7478bd61ee347  bundle/config/cases/AHT-01.TEMPLATE.json
@@ -39,8 +39,8 @@ index d3d29202f46d572e590224efc242efb310a7d905..f71bce8623dbd03e6b5d8ff16bf24f90
  f52a00ba546cd6e87afde55efce389e70633294824ab734f44acff77f02f5793  bundle/config/policy.production.TEMPLATE.json
  74bb80906973dee5933c3d47c73f658a591a9aeff1fc7ca280cac0f29072923e  bundle/config/producer-receiver.TEMPLATE.json
  8c48c59655a31a0fbc9c972f8b55091edb1757477422472b54b4317648f7e2cf  bundle/config/provider-contract-evidence.TEMPLATE.json
--afeee7afb943b76d5d23e0a08c822c504fd90d6a2c0d4d65c2bfcb6b7ac6367d  bundle/config/reviewed-steps.EXAMPLE.json
-+806811cda9d832f0e2c3036938a8212a85bb6f7840e12f73a057fcb3e5eecd0d  bundle/config/reviewed-steps.EXAMPLE.json
+-24f9f872cfa74eec2d51645ef415fe2841059382158019ce8be9f204f8a2b158  bundle/config/reviewed-steps.EXAMPLE.json
++dc900338514d379fa5686299579081f7791240242f0dd1fe577f1b9eefdfe6bd  bundle/config/reviewed-steps.EXAMPLE.json
  68cbcbb474a0ce2307e2a00a209f5ac9429e9f947ab1bf0bca600a8da065debc  bundle/config/reviewed-steps.TEMPLATE.json
  b96f5f984a5bc58834d39a30fdaea76609f4774b1cdd13cc3490697a3afdb511  bundle/config/runtime-attestation.TEMPLATE.json
  cf12bb5d77aa43818cfecbf1076646b09dc1da06a8e7699e36afed7ab58dff84  bundle/config/save-oracle.TEMPLATE.json
@@ -89,7 +89,7 @@ index d3d29202f46d572e590224efc242efb310a7d905..f71bce8623dbd03e6b5d8ff16bf24f90
  15dde05bf0b5ecf2aa43599151f8a9a61ca43d0b41d3d6bcd42f5b99a7ecebce  bundle/harness/runtime-selection.cjs
  1b05b5822bb8a7c6454ff39da0b89491678cdc9e68b0252c1a673f8cec980b34  bundle/harness/stimulus-receipt.cjs
 @@ -131,7 +131,7 @@ b86f09e7bb6e607141495998497cd01ee8e4efbacfed61718fdf25fbe9e3459c  draft-adapters
- 808b7244154bba42922eaffd4af65f702bddbeec88f283d558f4afc254ea0309  draft-adapters/SOURCE.sha256.json
+ cfc00a58f16efadf7fecc577f2acf38af9befdef91de2e1e4e1181dec4fd7af7  draft-adapters/SOURCE.sha256.json
  75c38e4483044aac94b84030b9a695c9a579741541139923311aadfb75c80130  draft-adapters/audio-timing.cjs
  d683db10146c3539a1fb4c9d2489a694ff85b53ecc80686668fe090d4b595cc6  draft-adapters/auth-controls.cjs
 -d19c91fa14afbb2f53946e42fad148e8a3434f96eefa29dbdf99b3e177bad676  draft-adapters/browser-actions.cjs
@@ -109,15 +109,15 @@ index d3d29202f46d572e590224efc242efb310a7d905..f71bce8623dbd03e6b5d8ff16bf24f90
  6b011922e95eefd52316138362438b83c44dc03b30c779eb5dcf2a1ef03cbbdc  draft-adapters/source/AnalyticsDashboard.tsx
  869c21919bd18b804d45945589f69e6b9efcb275dab3b4db814ebb76c1e2f80d  draft-adapters/source/AnalyticsPage.tsx
 diff --git a/tools/cloud-test/harness/bundle/CODE.sha256 b/tools/cloud-test/harness/bundle/CODE.sha256
-index 39bf61f98a75e8b2e3ea03f8a56f6cda07f8cefc..1c0f084217bf812d19a907aa018604487306cbe4 100644
+index 893a3039b88753ff16073c12ddd8c0cb28567414..77475f51274ceb7175122959b3a5858c5e8dd7b9 100644
 --- a/tools/cloud-test/harness/bundle/CODE.sha256
 +++ b/tools/cloud-test/harness/bundle/CODE.sha256
 @@ -19,14 +19,14 @@ ce5873a401dcbde1c2c076379c9a75bef6ac74cd4d71b7963f7288b179fa9461  config/cases/A
  f52a00ba546cd6e87afde55efce389e70633294824ab734f44acff77f02f5793  config/policy.production.TEMPLATE.json
  74bb80906973dee5933c3d47c73f658a591a9aeff1fc7ca280cac0f29072923e  config/producer-receiver.TEMPLATE.json
  8c48c59655a31a0fbc9c972f8b55091edb1757477422472b54b4317648f7e2cf  config/provider-contract-evidence.TEMPLATE.json
--afeee7afb943b76d5d23e0a08c822c504fd90d6a2c0d4d65c2bfcb6b7ac6367d  config/reviewed-steps.EXAMPLE.json
-+806811cda9d832f0e2c3036938a8212a85bb6f7840e12f73a057fcb3e5eecd0d  config/reviewed-steps.EXAMPLE.json
+-24f9f872cfa74eec2d51645ef415fe2841059382158019ce8be9f204f8a2b158  config/reviewed-steps.EXAMPLE.json
++dc900338514d379fa5686299579081f7791240242f0dd1fe577f1b9eefdfe6bd  config/reviewed-steps.EXAMPLE.json
  68cbcbb474a0ce2307e2a00a209f5ac9429e9f947ab1bf0bca600a8da065debc  config/reviewed-steps.TEMPLATE.json
  b96f5f984a5bc58834d39a30fdaea76609f4774b1cdd13cc3490697a3afdb511  config/runtime-attestation.TEMPLATE.json
  cf12bb5d77aa43818cfecbf1076646b09dc1da06a8e7699e36afed7ab58dff84  config/save-oracle.TEMPLATE.json
@@ -166,7 +166,7 @@ index 39bf61f98a75e8b2e3ea03f8a56f6cda07f8cefc..1c0f084217bf812d19a907aa01860448
  15dde05bf0b5ecf2aa43599151f8a9a61ca43d0b41d3d6bcd42f5b99a7ecebce  harness/runtime-selection.cjs
  1b05b5822bb8a7c6454ff39da0b89491678cdc9e68b0252c1a673f8cec980b34  harness/stimulus-receipt.cjs
 diff --git a/tools/cloud-test/harness/bundle/config/reviewed-steps.EXAMPLE.json b/tools/cloud-test/harness/bundle/config/reviewed-steps.EXAMPLE.json
-index 32047061f3fe45299550bf1b9b592678476be44c..0729b264bd1862417bd20950d26d23d01c1f594d 100644
+index ba2c942deed05c605d5009330d0cc66a455d1819..c42b93647d5c195ce6a1acce4e679b059df40ca3 100644
 --- a/tools/cloud-test/harness/bundle/config/reviewed-steps.EXAMPLE.json
 +++ b/tools/cloud-test/harness/bundle/config/reviewed-steps.EXAMPLE.json
 @@ -20,7 +20,7 @@

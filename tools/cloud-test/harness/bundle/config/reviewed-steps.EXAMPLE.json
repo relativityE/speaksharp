@@ -96,7 +96,7 @@
         },
         {
           "path": "draft-adapters/oracles/index.cjs",
-          "sha256": "78097644f08adbf1a2772047e793a5dc3ebfc5987530743504e44b3e0beb6669"
+          "sha256": "118abdbd8f0056552de88265bb8ca9ae48d2d6286256c43bc2b1a8cb40b7c23c"
         },
         {
           "path": "draft-adapters/oracles/owner-query.cjs",
@@ -180,7 +180,7 @@
         },
         {
           "path": "draft-adapters/oracles/repeat-target-retention.cjs",
-          "sha256": "510d6651da8c8d842ce9b89d80f128915e45fbfbf3861fd87efcea368a6664a3"
+          "sha256": "278ef8caaf05d1e35c212029c196f9e9a7dc201bedf6fef78441cb84617a42ed"
         },
         {
           "path": "draft-adapters/presentation-controls.cjs",
@@ -302,7 +302,7 @@
         },
         {
           "path": "draft-adapters/oracles/index.cjs",
-          "sha256": "78097644f08adbf1a2772047e793a5dc3ebfc5987530743504e44b3e0beb6669"
+          "sha256": "118abdbd8f0056552de88265bb8ca9ae48d2d6286256c43bc2b1a8cb40b7c23c"
         },
         {
           "path": "draft-adapters/oracles/owner-query.cjs",
@@ -386,7 +386,7 @@
         },
         {
           "path": "draft-adapters/oracles/repeat-target-retention.cjs",
-          "sha256": "510d6651da8c8d842ce9b89d80f128915e45fbfbf3861fd87efcea368a6664a3"
+          "sha256": "278ef8caaf05d1e35c212029c196f9e9a7dc201bedf6fef78441cb84617a42ed"
         },
         {
           "path": "draft-adapters/presentation-controls.cjs",
@@ -508,7 +508,7 @@
         },
         {
           "path": "draft-adapters/oracles/index.cjs",
-          "sha256": "78097644f08adbf1a2772047e793a5dc3ebfc5987530743504e44b3e0beb6669"
+          "sha256": "118abdbd8f0056552de88265bb8ca9ae48d2d6286256c43bc2b1a8cb40b7c23c"
         },
         {
           "path": "draft-adapters/oracles/owner-query.cjs",
@@ -592,7 +592,7 @@
         },
         {
           "path": "draft-adapters/oracles/repeat-target-retention.cjs",
-          "sha256": "510d6651da8c8d842ce9b89d80f128915e45fbfbf3861fd87efcea368a6664a3"
+          "sha256": "278ef8caaf05d1e35c212029c196f9e9a7dc201bedf6fef78441cb84617a42ed"
         },
         {
           "path": "draft-adapters/presentation-controls.cjs",
@@ -714,7 +714,7 @@
         },
         {
           "path": "draft-adapters/oracles/index.cjs",
-          "sha256": "78097644f08adbf1a2772047e793a5dc3ebfc5987530743504e44b3e0beb6669"
+          "sha256": "118abdbd8f0056552de88265bb8ca9ae48d2d6286256c43bc2b1a8cb40b7c23c"
         },
         {
           "path": "draft-adapters/oracles/owner-query.cjs",
@@ -798,7 +798,7 @@
         },
         {
           "path": "draft-adapters/oracles/repeat-target-retention.cjs",
-          "sha256": "510d6651da8c8d842ce9b89d80f128915e45fbfbf3861fd87efcea368a6664a3"
+          "sha256": "278ef8caaf05d1e35c212029c196f9e9a7dc201bedf6fef78441cb84617a42ed"
         },
         {
           "path": "draft-adapters/presentation-controls.cjs",
@@ -920,7 +920,7 @@
         },
         {
           "path": "draft-adapters/oracles/index.cjs",
-          "sha256": "78097644f08adbf1a2772047e793a5dc3ebfc5987530743504e44b3e0beb6669"
+          "sha256": "118abdbd8f0056552de88265bb8ca9ae48d2d6286256c43bc2b1a8cb40b7c23c"
         },
         {
           "path": "draft-adapters/oracles/owner-query.cjs",
@@ -1004,7 +1004,7 @@
         },
         {
           "path": "draft-adapters/oracles/repeat-target-retention.cjs",
-          "sha256": "510d6651da8c8d842ce9b89d80f128915e45fbfbf3861fd87efcea368a6664a3"
+          "sha256": "278ef8caaf05d1e35c212029c196f9e9a7dc201bedf6fef78441cb84617a42ed"
         },
         {
           "path": "draft-adapters/presentation-controls.cjs",
@@ -1126,7 +1126,7 @@
         },
         {
           "path": "draft-adapters/oracles/index.cjs",
-          "sha256": "78097644f08adbf1a2772047e793a5dc3ebfc5987530743504e44b3e0beb6669"
+          "sha256": "118abdbd8f0056552de88265bb8ca9ae48d2d6286256c43bc2b1a8cb40b7c23c"
         },
         {
           "path": "draft-adapters/oracles/owner-query.cjs",
@@ -1210,7 +1210,7 @@
         },
         {
           "path": "draft-adapters/oracles/repeat-target-retention.cjs",
-          "sha256": "510d6651da8c8d842ce9b89d80f128915e45fbfbf3861fd87efcea368a6664a3"
+          "sha256": "278ef8caaf05d1e35c212029c196f9e9a7dc201bedf6fef78441cb84617a42ed"
         },
         {
           "path": "draft-adapters/presentation-controls.cjs",
@@ -1332,7 +1332,7 @@
         },
         {
           "path": "draft-adapters/oracles/index.cjs",
-          "sha256": "78097644f08adbf1a2772047e793a5dc3ebfc5987530743504e44b3e0beb6669"
+          "sha256": "118abdbd8f0056552de88265bb8ca9ae48d2d6286256c43bc2b1a8cb40b7c23c"
         },
         {
           "path": "draft-adapters/oracles/owner-query.cjs",
@@ -1416,7 +1416,7 @@
         },
         {
           "path": "draft-adapters/oracles/repeat-target-retention.cjs",
-          "sha256": "510d6651da8c8d842ce9b89d80f128915e45fbfbf3861fd87efcea368a6664a3"
+          "sha256": "278ef8caaf05d1e35c212029c196f9e9a7dc201bedf6fef78441cb84617a42ed"
         },
         {
           "path": "draft-adapters/presentation-controls.cjs",
@@ -1538,7 +1538,7 @@
         },
         {
           "path": "draft-adapters/oracles/index.cjs",
-          "sha256": "78097644f08adbf1a2772047e793a5dc3ebfc5987530743504e44b3e0beb6669"
+          "sha256": "118abdbd8f0056552de88265bb8ca9ae48d2d6286256c43bc2b1a8cb40b7c23c"
         },
         {
           "path": "draft-adapters/oracles/owner-query.cjs",
@@ -1622,7 +1622,7 @@
         },
         {
           "path": "draft-adapters/oracles/repeat-target-retention.cjs",
-          "sha256": "510d6651da8c8d842ce9b89d80f128915e45fbfbf3861fd87efcea368a6664a3"
+          "sha256": "278ef8caaf05d1e35c212029c196f9e9a7dc201bedf6fef78441cb84617a42ed"
         },
         {
           "path": "draft-adapters/presentation-controls.cjs",
@@ -1744,7 +1744,7 @@
         },
         {
           "path": "draft-adapters/oracles/index.cjs",
-          "sha256": "78097644f08adbf1a2772047e793a5dc3ebfc5987530743504e44b3e0beb6669"
+          "sha256": "118abdbd8f0056552de88265bb8ca9ae48d2d6286256c43bc2b1a8cb40b7c23c"
         },
         {
           "path": "draft-adapters/oracles/owner-query.cjs",
@@ -1828,7 +1828,7 @@
         },
         {
           "path": "draft-adapters/oracles/repeat-target-retention.cjs",
-          "sha256": "510d6651da8c8d842ce9b89d80f128915e45fbfbf3861fd87efcea368a6664a3"
+          "sha256": "278ef8caaf05d1e35c212029c196f9e9a7dc201bedf6fef78441cb84617a42ed"
         },
         {
           "path": "draft-adapters/presentation-controls.cjs",
@@ -1950,7 +1950,7 @@
         },
         {
           "path": "draft-adapters/oracles/index.cjs",
-          "sha256": "78097644f08adbf1a2772047e793a5dc3ebfc5987530743504e44b3e0beb6669"
+          "sha256": "118abdbd8f0056552de88265bb8ca9ae48d2d6286256c43bc2b1a8cb40b7c23c"
         },
         {
           "path": "draft-adapters/oracles/owner-query.cjs",
@@ -2034,7 +2034,7 @@
         },
         {
           "path": "draft-adapters/oracles/repeat-target-retention.cjs",
-          "sha256": "510d6651da8c8d842ce9b89d80f128915e45fbfbf3861fd87efcea368a6664a3"
+          "sha256": "278ef8caaf05d1e35c212029c196f9e9a7dc201bedf6fef78441cb84617a42ed"
         },
         {
           "path": "draft-adapters/presentation-controls.cjs",
@@ -2156,7 +2156,7 @@
         },
         {
           "path": "draft-adapters/oracles/index.cjs",
-          "sha256": "78097644f08adbf1a2772047e793a5dc3ebfc5987530743504e44b3e0beb6669"
+          "sha256": "118abdbd8f0056552de88265bb8ca9ae48d2d6286256c43bc2b1a8cb40b7c23c"
         },
         {
           "path": "draft-adapters/oracles/owner-query.cjs",
@@ -2240,7 +2240,7 @@
         },
         {
           "path": "draft-adapters/oracles/repeat-target-retention.cjs",
-          "sha256": "510d6651da8c8d842ce9b89d80f128915e45fbfbf3861fd87efcea368a6664a3"
+          "sha256": "278ef8caaf05d1e35c212029c196f9e9a7dc201bedf6fef78441cb84617a42ed"
         },
         {
           "path": "draft-adapters/presentation-controls.cjs",
@@ -2362,7 +2362,7 @@
         },
         {
           "path": "draft-adapters/oracles/index.cjs",
-          "sha256": "78097644f08adbf1a2772047e793a5dc3ebfc5987530743504e44b3e0beb6669"
+          "sha256": "118abdbd8f0056552de88265bb8ca9ae48d2d6286256c43bc2b1a8cb40b7c23c"
         },
         {
           "path": "draft-adapters/oracles/owner-query.cjs",
@@ -2446,7 +2446,7 @@
         },
         {
           "path": "draft-adapters/oracles/repeat-target-retention.cjs",
-          "sha256": "510d6651da8c8d842ce9b89d80f128915e45fbfbf3861fd87efcea368a6664a3"
+          "sha256": "278ef8caaf05d1e35c212029c196f9e9a7dc201bedf6fef78441cb84617a42ed"
         },
         {
           "path": "draft-adapters/presentation-controls.cjs",
@@ -2568,7 +2568,7 @@
         },
         {
           "path": "draft-adapters/oracles/index.cjs",
-          "sha256": "78097644f08adbf1a2772047e793a5dc3ebfc5987530743504e44b3e0beb6669"
+          "sha256": "118abdbd8f0056552de88265bb8ca9ae48d2d6286256c43bc2b1a8cb40b7c23c"
         },
         {
           "path": "draft-adapters/oracles/owner-query.cjs",
@@ -2652,7 +2652,7 @@
         },
         {
           "path": "draft-adapters/oracles/repeat-target-retention.cjs",
-          "sha256": "510d6651da8c8d842ce9b89d80f128915e45fbfbf3861fd87efcea368a6664a3"
+          "sha256": "278ef8caaf05d1e35c212029c196f9e9a7dc201bedf6fef78441cb84617a42ed"
         },
         {
           "path": "draft-adapters/presentation-controls.cjs",
@@ -2774,7 +2774,7 @@
         },
         {
           "path": "draft-adapters/oracles/index.cjs",
-          "sha256": "78097644f08adbf1a2772047e793a5dc3ebfc5987530743504e44b3e0beb6669"
+          "sha256": "118abdbd8f0056552de88265bb8ca9ae48d2d6286256c43bc2b1a8cb40b7c23c"
         },
         {
           "path": "draft-adapters/oracles/owner-query.cjs",
@@ -2858,7 +2858,7 @@
         },
         {
           "path": "draft-adapters/oracles/repeat-target-retention.cjs",
-          "sha256": "510d6651da8c8d842ce9b89d80f128915e45fbfbf3861fd87efcea368a6664a3"
+          "sha256": "278ef8caaf05d1e35c212029c196f9e9a7dc201bedf6fef78441cb84617a42ed"
         },
         {
           "path": "draft-adapters/presentation-controls.cjs",
@@ -2980,7 +2980,7 @@
         },
         {
           "path": "draft-adapters/oracles/index.cjs",
-          "sha256": "78097644f08adbf1a2772047e793a5dc3ebfc5987530743504e44b3e0beb6669"
+          "sha256": "118abdbd8f0056552de88265bb8ca9ae48d2d6286256c43bc2b1a8cb40b7c23c"
         },
         {
           "path": "draft-adapters/oracles/owner-query.cjs",
@@ -3064,7 +3064,7 @@
         },
         {
           "path": "draft-adapters/oracles/repeat-target-retention.cjs",
-          "sha256": "510d6651da8c8d842ce9b89d80f128915e45fbfbf3861fd87efcea368a6664a3"
+          "sha256": "278ef8caaf05d1e35c212029c196f9e9a7dc201bedf6fef78441cb84617a42ed"
         },
         {
           "path": "draft-adapters/presentation-controls.cjs",
@@ -3098,7 +3098,7 @@
     },
     {
       "path": "draft-adapters/oracles/index.cjs",
-      "sha256": "78097644f08adbf1a2772047e793a5dc3ebfc5987530743504e44b3e0beb6669",
+      "sha256": "118abdbd8f0056552de88265bb8ca9ae48d2d6286256c43bc2b1a8cb40b7c23c",
       "dependencies": [
         {
           "path": "draft-adapters/browser-observers.cjs",
@@ -3190,7 +3190,7 @@
         },
         {
           "path": "draft-adapters/oracles/repeat-target-retention.cjs",
-          "sha256": "510d6651da8c8d842ce9b89d80f128915e45fbfbf3861fd87efcea368a6664a3"
+          "sha256": "278ef8caaf05d1e35c212029c196f9e9a7dc201bedf6fef78441cb84617a42ed"
         },
         {
           "path": "draft-adapters/progress-numeric.cjs",

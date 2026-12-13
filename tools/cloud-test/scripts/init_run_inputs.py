@@ -2016,7 +2016,7 @@ DRIVER_STAGES = frozenset({
     "stop-release-wait", "save-wait", "save-readback", "save-complete", "focus-dialog-wait", "focus-dialog-focus-wait", "focus-dialog-close",
     "focus-dialog-hidden-wait", "focus-intent-clear-wait"})
 DRIVER_TEST_IDS = frozenset({
-    "ai-suggestions-card", "ai-suggestions-pair", "email-input", "feedback-session-select", "feedback-type-broke", "focus-points-edit",
+    "ai-suggestions-card", "ai-suggestions-pair", "coaching-eyebrow", "email-input", "feedback-session-select", "feedback-type-broke", "focus-points-edit",
     "focus-points-legend", "focus-points-new-set", "focus-points-rail", "focus-points-rail-list", "issue-report-description",
     "issue-report-dialog", "issue-report-submit", "live-transcript", "mic-card", "mic-download", "mic-retry", "mic-start", "mic-status",
     "nav-account-avatar", "nav-analytics-link", "nav-mobile-products-button", "nav-products-button", "nav-report-issue-button",

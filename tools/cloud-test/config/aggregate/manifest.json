@@ -1,7 +1,7 @@
 {
   "schema": "speaksharp.cloud-test.aggregate-receiver.v2-occurrence",
   "workflowVersion": "1.5.0",
-  "codeManifestSha256": "1ed9ed1535baf6702925abd84cf2c0b863e99a5f08b2cc40623ee41a7c4ec54f",
+  "codeManifestSha256": "22f63c734216e0503425767b967f9f666725c89d9178b167eaf435c587a0c99b",
   "components": {
     "case-costs": {
       "file": "case-costs.json",
