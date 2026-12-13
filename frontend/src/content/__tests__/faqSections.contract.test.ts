@@ -25,15 +25,13 @@ describe('FAQ claims match the shipped contracts', () => {
         expect(text).not.toMatch(/“Covered”|evidence you covered/);
     });
 
-    it('CASUALTY: never describes Progress as four combined signals or as using pause rhythm', () => {
-        expect(text).not.toMatch(/four signals|pause rhythm|pause-rhythm/i);
-    });
-
-    it('Progress is a clarity score, lowered by fillers, unclear stretches and an out-of-range pace', () => {
+    it('explains the rolling delivery assessment from saved evidence and relative change', () => {
         const a = answerOf('how-progress-measured');
-        expect(a).toMatch(/clarity/i);
-        expect(a).toMatch(/filler/i);
-        expect(a).toMatch(/90–170 words per minute/);
+        expect(a).toMatch(/delivery assessment/i);
+        expect(a).toMatch(/filler.*transcript clarity.*pace.*pauses/i);
+        expect(a).toMatch(/up to four comparable takes/i);
+        expect(a).toMatch(/4-point gain or a 5% improvement/);
+        expect(a).not.toMatch(/clarity score|AI grade that/i);
     });
 
     it('compares against the previous qualifying session, with the first as the baseline', () => {
