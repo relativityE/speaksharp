@@ -7,6 +7,7 @@ const {isDeepStrictEqual}=require('node:util');
 const {ordinaryBrowserCommand}=require('./ordinary-browser-command.cjs');
 const {inspectTestSource}=require('./same-run-ordinary-child.cjs');
 const {runHostedOrdinary}=require('./hosted-ordinary-entry.cjs');
+const {launchDiagnosis}=require('./launch-diagnosis.cjs');
 
 const HEX=/^[a-f0-9]{64}$/;
 const digest=raw=>createHash('sha256').update(raw).digest('hex');
@@ -80,8 +81,11 @@ async function runCli(env=process.env,cwd=process.cwd()) {
             return {identity,files};
         },
     };
-    const result=await runHostedOrdinary({env,cwd,checkoutSha,servedSha,dispatchId:id,ports});
-    // Never publish raw rows (including arbitrary text) from this executable.
+    return publishOrdinary(await runHostedOrdinary({env,cwd,checkoutSha,servedSha,dispatchId:id,ports}));
+}
+
+/** The uploaded disposition. Never publish raw rows (including arbitrary text) from this executable. */
+function publishOrdinary(result) {
     const legs=Object.fromEntries(Object.entries(result.legs??{}).map(([leg,value])=>[
         leg, value.outcome==='FAIL'?'FAIL':'HOLD',
     ]));
@@ -89,7 +93,9 @@ async function runCli(env=process.env,cwd=process.cwd()) {
         : result.stop === null && Object.keys(legs).length > 0 ? 'verified' : 'unverified';
     return {admitted:result.admitted,executed:result.executed,identity:result.identity??null,
         qualification:'nightly-only',cleanup,
-        reason:result.reason??(cleanup !== 'verified'?'cleanup-or-receipt-unverified':'provider-side-readback-not-installed'),legs};
+        reason:result.reason??(cleanup !== 'verified'?'cleanup-or-receipt-unverified':'provider-side-readback-not-installed'),legs,
+        // Re-reduced at the upload boundary to the fixed content-free shape.
+        ...('launchReason' in result ? launchDiagnosis({reason:result.launchReason,launch:result.launch}) : {})};
 }
 
 if (require.main===module) runCli().then(r=>{
@@ -100,4 +106,4 @@ if (require.main===module) runCli().then(r=>{
     process.exitCode=78;
 });
 
-module.exports={runCli};
+module.exports={runCli,publishOrdinary};
