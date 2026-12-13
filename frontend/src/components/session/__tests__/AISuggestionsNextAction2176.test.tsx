@@ -124,3 +124,26 @@ describe('R3 #2176: with AI coaching off, the Session page still shows the take\
         expect(invoke).not.toHaveBeenCalled();
     });
 });
+
+/**
+ * #2187 Codex P2: a completed take whose transcript was not saved (transcript saving off) still saves its pace or Focus action,
+ * so the saved read follows the completed save, not the AI review's transcript eligibility (`canReview`).
+ */
+describe('R3 #2176: a saved take without a saved transcript still shows its one saved action', () => {
+    it('transcript not saved: the action shows bound to the take, and no coaching call is made', async () => {
+        render(<AISuggestions sessionId={A} canReview={false} savedSessionReady product="open_mic" />);
+        await waitFor(() => expect(screen.getByTestId('review-next-action')).toHaveAttribute('data-next-action-session', A));
+        expect(screen.getAllByTestId('review-next-action')).toHaveLength(1);
+        expect(screen.getByTestId('review-next-action')).toHaveTextContent(/Lift pace toward 130 words per minute[\s\S]*This take: 112 words per minute/);
+        expect(screen.queryByTestId('review-try-next')).not.toBeInTheDocument();
+        expect(invoke).not.toHaveBeenCalled();
+    });
+
+    it('CONTROL: before the save completes nothing is read and no action shows', async () => {
+        render(<AISuggestions sessionId={A} canReview={false} savedSessionReady={false} product="open_mic" />);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(loadSavedSessionReview).not.toHaveBeenCalledWith(A);
+        expect(screen.queryByTestId('review-next-action')).not.toBeInTheDocument();
+        expect(invoke).not.toHaveBeenCalled();
+    });
+});

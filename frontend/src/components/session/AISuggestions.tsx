@@ -49,6 +49,11 @@ interface AISuggestionsProps {
   transcript?: string;
   /** Completed-session authority from SessionPage: persistence is terminal and the final snapshot had words. */
   canReview?: boolean;
+  /**
+   * #2187 (Codex P2): the take is SAVED (and, for Focus Points, its point results are written), whatever happened to its
+   * transcript. The saved next action follows this, not `canReview`: a take saved with transcript saving off still has one.
+   */
+  savedSessionReady?: boolean;
   sessionId?: string;
   initialSuggestions?: AISuggestionsData;
   /** #1473 — delay before the single automatic retry of a recoverable failure. Product uses the default. */
@@ -355,7 +360,7 @@ const endLifecycle = (lc: CoachingLifecycle | null, reason: CoachingLifecycleEnd
 };
 
 const AISuggestions: React.FC<AISuggestionsProps> = ({
-  transcript = '', canReview, sessionId, initialSuggestions, retryBackoffMs = AI_REVIEW_AUTO_RETRY_BACKOFF_MS,
+  transcript = '', canReview, savedSessionReady, sessionId, initialSuggestions, retryBackoffMs = AI_REVIEW_AUTO_RETRY_BACKOFF_MS,
   sessionLabel, product, blockedReason,
 }) => {
   const activeSessionRef = useRef(sessionId);
@@ -410,8 +415,9 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
   const [evidenceFor, setEvidenceFor] = useState<{ sessionId: string; lines: string[]; nextAction: SavedNextAction | null } | null>(null);
   const hasSuggestions = Boolean(suggestions);
   // R3 #2176 (#2187 review): the saved read also carries the take's one saved next action, which never depends on an AI
-  // answer, so it runs once the saved session is reviewable (coaching off included), not only after a review arrives.
-  const savedReadable = Boolean(sessionId && (hasSuggestions || reviewReady));
+  // answer, so it runs once the saved session is reviewable (coaching off included), not only after a review arrives, and
+  // once the take is saved even when its transcript was not (#2187 Codex P2: the action never needed the transcript).
+  const savedReadable = Boolean(sessionId && (hasSuggestions || reviewReady || savedSessionReady));
   useEffect(() => {
     if (!sessionId || !savedReadable) return;
     let active = true;

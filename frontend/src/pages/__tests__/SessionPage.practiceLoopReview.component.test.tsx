@@ -287,6 +287,24 @@ describe('F-07 completed-session Practice Loop review', () => {
         expect(invoke).not.toHaveBeenCalled();
     });
 
+    it('#2187 Codex P2: a saved take whose transcript was not saved still shows its one saved action, with no coaching request', async () => {
+        publishCompletedSession(4);
+        getSessionById.mockResolvedValue(savedRow('not_captured', null));
+        vi.mocked(getSupabaseClient).mockReturnValue({ functions: { invoke }, from: (table: string) => ({ select: () => {
+            const query = { eq: () => query, maybeSingle: async () => ({ data: table === 'sessions' ? { id: 'session-complete-1', product: 'open_mic',
+                next_action_signal: SLOW_SIGNAL, ai_suggestions: null, transcript_state: 'not_captured', duration: 60 } : null, error: null }) };
+            return query;
+        } }) } as unknown as ReturnType<typeof getSupabaseClient>);
+
+        render(<SessionPage />);
+
+        expect(await screen.findByTestId('practice-loop-review-not-ready')).toBeInTheDocument();
+        await waitFor(() => expect(screen.getByTestId('review-next-action')).toHaveAttribute('data-next-action-session', 'session-complete-1'));
+        expect(screen.getAllByTestId('review-next-action')).toHaveLength(1);
+        expect(screen.getByTestId('review-next-action')).toHaveTextContent(SAVED_ACTION.replace(/\.$/, ''));
+        expect(invoke).not.toHaveBeenCalledWith('get-ai-suggestions', expect.anything());
+    });
+
     it('CASUALTY: a STALLED read settles as unavailable WITH Retry, not a permanent spinner', async () => {
         // The read that never answers. `reviewFetching` stays true forever, so the notice reported
         // "Loading your transcript…" indefinitely — and Retry belongs to the FAILED reading, not the
