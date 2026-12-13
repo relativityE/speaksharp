@@ -777,7 +777,12 @@ const coachingRetiredSttScriptsProfiles = coachingAppInstanceProfiles.map(item =
 const coachingArchiveAndRetiredSttProfiles = coachingAppInstanceProfiles.map(item => ({
   ...item, files: {...item.files, 'package.json': '1fb5e31b46548299319dfa5e869c25a82ce1f4cf7cc3b8d1bd00501ed24291e3'},
 }));
-const ALL_COACHING_PROFILES=()=>[...coachingProfiles,...coachingEfficacyProfiles,...coachingBackoffProfiles,...coachingNeverBlocksProfiles,...coachingTimeoutFallbackProfiles,...coachingFocusOmissionGuardProfiles,...coachingOneRequestProofProfiles,...coachingRecheckProfiles,...coachingAdapterProfiles,...coachingEvidenceProfiles,...coachingClaudeProfiles,...coachingTurnkeyProfiles,...coachingFallbackProfiles,...coachingPretimerProfiles,...coachingAnswerPartsProfiles,...coachingPretimerAnswerPartsProfiles,...coachingAppInstanceProfiles,...coachingWorkflowArchiveProfiles,...coachingRetiredSttScriptsProfiles,...coachingArchiveAndRetiredSttProfiles];
+// R9 #2173 adds one handler-test case (an Auto move to Claude answers and saves the same take). Only the test bytes move: the
+// handler, closure, approved selections, manifest, lockfile and synthetic-only permissions are the exact current layer's.
+const coachingSameTakeFallbackProfiles = coachingArchiveAndRetiredSttProfiles.map(item => ({
+  ...item, files: {...item.files, [coachingTest]: 'd6daf61cca06e9ef30d74dc55566260ac3d373b0c857dcb7926312b8fffcac60'},
+}));
+const ALL_COACHING_PROFILES=()=>[...coachingProfiles,...coachingEfficacyProfiles,...coachingBackoffProfiles,...coachingNeverBlocksProfiles,...coachingTimeoutFallbackProfiles,...coachingFocusOmissionGuardProfiles,...coachingOneRequestProofProfiles,...coachingRecheckProfiles,...coachingAdapterProfiles,...coachingEvidenceProfiles,...coachingClaudeProfiles,...coachingTurnkeyProfiles,...coachingFallbackProfiles,...coachingPretimerProfiles,...coachingAnswerPartsProfiles,...coachingPretimerAnswerPartsProfiles,...coachingAppInstanceProfiles,...coachingWorkflowArchiveProfiles,...coachingRetiredSttScriptsProfiles,...coachingArchiveAndRetiredSttProfiles,...coachingSameTakeFallbackProfiles];
 /**
  * The trusted qualification registry for the coaching selection line: the pair these exact selection-file bytes were
  * approved for at qualification, or null. Release-evidence checkers bind their expected model to this (turn-key).
