@@ -111,7 +111,7 @@ const AuthenticatedAnalyticsView: React.FC = () => {
     const { sessionId } = useParams<{ sessionId: string }>();
     const queryClient = useQueryClient();
     const { sessionHistory, allTime, firstSessionAt, loading, error } = useAnalytics();
-    const interruptedTakes = useInterruptedTakes(!sessionId);
+    const interruptedRead = useInterruptedTakes(!sessionId);
     const { data: profile, isLoading: isProfileLoading, error: profileError } = useUserProfile();
     const { data: usageLimit } = useUsageLimit();
     const [upgradeLoading, setUpgradeLoading] = useState(false);
@@ -256,7 +256,10 @@ const AuthenticatedAnalyticsView: React.FC = () => {
                     error={error || null}
                     onUpgrade={() => { void handleUpgrade('analytics_empty_state'); }}
                     sessionId={sessionId}
-                    interruptedTakes={sessionId ? undefined : interruptedTakes}
+                    interruptedTakes={sessionId ? undefined : interruptedRead.takes}
+                    interruptedTakesReadFailed={!sessionId && interruptedRead.failed
+                        ? { checking: interruptedRead.checking, onRetry: interruptedRead.retry }
+                        : null}
                 />
             </LocalErrorBoundary>
         </div>

@@ -52,7 +52,7 @@ const renders: Lists[] = [];
 
 /** What History renders: the saved list and the Interrupted list, both through the app's own hooks. */
 function useHistoryLists(): Lists {
-    const interrupted = useInterruptedTakes();
+    const interrupted = useInterruptedTakes().takes;
     const { data: completed } = usePracticeHistory();
     const lists = { interrupted: interrupted.map((take) => take.id), completed: completed?.map((take) => take.id) };
     renders.push(lists);

@@ -5,11 +5,21 @@ import { useClosedTabSettlement } from './useClosedTabSettlement';
 
 const NONE: InterruptedTake[] = [];
 
+export interface InterruptedTakesRead {
+    /** The takes to list. Empty while the newest read failed: an older list may be out of date. */
+    takes: InterruptedTake[];
+    /** The newest read failed, after the app's own retries. History says so; never an empty list that reads as "none". */
+    failed: boolean;
+    /** A read is in flight: the first one, a Retry, or a refresh after a recovery. */
+    checking: boolean;
+    retry: () => void;
+}
+
 /**
  * J5.c (PO, Dec 7 22:59Z): the two newest takes recovered, as interrupted, after their tab closed mid-recording. History
  * shows them labelled; Progress, comparisons and coaching never read them.
  */
-export const useInterruptedTakes = (recover = true): InterruptedTake[] => {
+export const useInterruptedTakes = (recover = true): InterruptedTakesRead => {
     const { user } = useAuthProvider();
     const queryClient = useQueryClient();
     useClosedTabSettlement(recover ? user?.id ?? null : null, (owner) => {
@@ -18,7 +28,7 @@ export const useInterruptedTakes = (recover = true): InterruptedTake[] => {
         // snapshotted the list before settlement, so discard it before fetching again.
         void queryClient.cancelQueries(scope).then(() => queryClient.invalidateQueries(scope));
     });
-    const { data = NONE } = useQuery({
+    const { data = NONE, isFetching, refetch, errorUpdateCount, errorUpdatedAt, dataUpdatedAt } = useQuery({
         queryKey: ['interruptedTakes', user?.id],
         queryFn: () => getInterruptedTakes(user!.id),
         enabled: !!user,
@@ -28,5 +38,8 @@ export const useInterruptedTakes = (recover = true): InterruptedTake[] => {
         // beside its saved row. Dropping the entry when History closes means the list is never older than this visit.
         gcTime: 0,
     });
-    return data;
+    // The newest finished read failed. Not `isError`: a Retry with no list yet resets the query to pending, which would
+    // hide the failure while it checks and read as "no interrupted takes". It stays failed until a read succeeds.
+    const failed = errorUpdateCount > 0 && errorUpdatedAt >= dataUpdatedAt;
+    return { takes: failed ? NONE : data, failed, checking: isFetching, retry: () => { void refetch(); } };
 };
