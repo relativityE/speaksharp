@@ -148,7 +148,7 @@ Every displayed and persisted delivery metric has **one** definition, shared acr
 
 ## 5b. Planned session-over-session rollup
 
-**Requirement, not current shipped behavior.** On the saved review, show one signed percentage change against the user's previous comparable saved session. The first eligible session establishes their personal baseline and shows no change. Keep the baseline available for longer-term context; don’t substitute it for the previous comparable session in the headline.
+**Requirement, not current shipped behavior.** In the Practice Loop’s saved review, show one signed percentage change against the user's previous comparable saved session, alongside the evidence and the one measurable next action. The first eligible session establishes their personal baseline and shows no change. Keep the baseline available for longer-term context; don’t substitute it for the previous comparable session in the headline.
 
 - Use the final transcript assessment and the app’s measured filler rate, clarity score, WPM and pause analysis. Use measured evidence, not an AI-generated grade. Keep the score breakdown inspectable and don’t double-count evidence shared by the transcript assessment and a delivery metric.
 - Smooth each analytic measure with a rolling average of that user’s comparable sessions before combining the measures. Compare the current smoothed rollup with the prior comparable session’s smoothed rollup, using the same scoring rules and set of valid inputs. Do not use future sessions in either comparison.
