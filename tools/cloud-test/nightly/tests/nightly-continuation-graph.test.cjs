@@ -220,7 +220,7 @@ function simulate(j1Disposition, { cancelled = false } = {}) {
     const legs = chainedLegs(jobs);
     const order = ['coaching-j1'];
     for (let n = legs.find(l => l.prev === order.at(-1)); n; n = legs.find(l => l.prev === order.at(-1))) order.push(n.name);
-    const outputs = { [ISSUER]: { admitted: 'true' } };
+    const outputs = { [ISSUER]: { admitted: 'true', run_mode: 'full-once' } };
     const ran = [];
     for (const name of order) {
         if (!evaluate(jobs[name].if, { cancelled, inputs: { mode: 'full-once' }, outputs })) continue;

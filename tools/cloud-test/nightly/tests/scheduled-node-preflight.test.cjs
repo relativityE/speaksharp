@@ -76,13 +76,17 @@ test('invalid binding makes no service read; exact stale binding reports old ser
 });
 test('workflow has only manual read-only preflight and no secret, protected job, runtime action or schedule', () => {
     const y = fs.readFileSync(require('node:path').resolve(__dirname,'../../../..',PLANNED_PARENT),'utf8');
-    assert.match(y,/^on:\n  workflow_dispatch:\n/m);
+    // Triggers: the default-off daily schedule and manual dispatch only (the schedule's gate is pinned in
+    // same-run-ordinary-child.test.cjs). Everything below about the preflight job itself is unchanged.
+    const header = y.slice(0, y.indexOf('\njobs:\n'));
+    assert.deepEqual([...header.matchAll(/^  ([a-z_]+):$/gm)].map(m => m[1]), ['schedule', 'workflow_dispatch']);
+    assert.deepEqual([...header.matchAll(/^\s*- cron: '([^']+)'$/gm)].map(m => m[1]), ['0 3 * * *']);
     assert.match(y,/^permissions:\n  contents: read\n/m);
     assert.match(y,/persist-credentials: false/);
     assert.match(y,/github\.ref_protected/);
     assert.match(y,/scheduled-node-parent\.cjs preflight/);
     assert.match(y,/path: nightly-node-preflight\.json/);
-    const [preflight, weekly] = y.split('\n  weekly-billing-single-account:');
+    const [preflight, weekly] = y.slice(y.indexOf('\njobs:\n')).split('\n  weekly-billing-single-account:');
     assert.ok(weekly);
     assert.match(weekly,/^    if: \u0024\{\{ false \}\}$/m);
     assert.doesNotMatch(preflight,/^  (schedule|push|pull_request|workflow_call):|secrets\.|permissions: write|\benvironment:|gh workflow run|\b(cron|id-token):/m);

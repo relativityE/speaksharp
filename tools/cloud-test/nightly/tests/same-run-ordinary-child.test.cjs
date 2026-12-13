@@ -110,17 +110,24 @@ test('default CLI refuses and the child requires full-once admission with no dir
     assert.deepEqual(calls.map(m=>m[2]),sequence.map((_,i)=>
         i ? 'reviewed-browser-issuer, '+sequence[i-1] : 'reviewed-browser-issuer, coaching-j3-b'));
     // Each leg starts only after its predecessor's shared next_safe proof (nightly-continuation-graph.test.cjs).
-    assert.deepEqual(calls.map(m=>m[3]),sequence.map((_,i)=>"!cancelled() && inputs.mode == 'full-once' && "+
+    // The issuer sets run_mode only after admission (manual full-once or the enabled schedule), so no leg needs an OR.
+    assert.deepEqual(calls.map(m=>m[3]),sequence.map((_,i)=>"!cancelled() && needs.reviewed-browser-issuer.outputs.run_mode == 'full-once' && "+
         "needs.reviewed-browser-issuer.outputs.admitted == 'true' && needs."+(i?sequence[i-1]:'coaching-j3-b')+
         ".outputs.next_safe == 'true'"));
     assert.match(p,/^        default: preflight$/m);
-    assert.doesNotMatch(p,/^  schedule:|^    - cron:/m);
+    // The only schedule is the daily 03:00 UTC cron, and the issuer admits it only when NIGHTLY_SCHEDULE_RUN is enabled.
+    assert.deepEqual([...p.matchAll(/^\s*- cron: '([^']+)'$/gm)].map(m => m[1]), ['0 3 * * *']);
+    assert.match(p, /^  reviewed-browser-issuer:\n(?:    #[^\n]*\n)*    if: \$\{\{ \(inputs\.mode == 'full-once' \|\| \(github\.event_name == 'schedule' && vars\.NIGHTLY_SCHEDULE_RUN == 'enabled'\)\) && /m);
     assert.match(y,/vars\.NIGHTLY_RUN_OWNED_BROWSER == 'enabled'/);
     assert.match(y,/environment: trusted-main-credentials/);
     assert.match(y,/hosted-ordinary-cli\.cjs/);
     assert.match(y,/path: \$\{\{ runner\.temp \}\}\/nightly-disposition\.json/);
     assert.doesNotMatch(y,/\b(actions|contents): write|workflow_dispatch:|schedule:|cron:/);
-    const [ordinary,coaching]=y.split('\n  coaching:');
+    const [head,coaching]=y.split('\n  coaching:');
+    // The workflow_call header declares every secret any caller may pass (the coaching grants included); the
+    // ordinary job's own body must still never read a provider or billing secret.
+    const ordinary=head.slice(head.indexOf('\n  ordinary:'));
+    assert.ok(ordinary.startsWith('\n  ordinary:'));
     assert.doesNotMatch(ordinary,/CLAUDE|GEMINI|STRIPE/);
     assert.match(coaching,/hosted-j8-cli[.]cjs --preflight/);
     assert.ok(coaching.indexOf('--preflight')<coaching.indexOf('SUPABASE_SERVICE_ROLE_KEY:'));

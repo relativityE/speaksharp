@@ -42,7 +42,11 @@ test('paired workflow_call is same-run TEST-only, hard-disabled at caller and cl
     assert.match(caller,/^    if: \$\{\{ false \}\}$/m);
     assert.match(caller,/uses: \.\/\.github\/workflows\/nightly-stripe-test-qualification\.yml/);
     assert.match(caller,/reviewed_occurrence_sha256: 'unconfigured'/);
-    assert.doesNotMatch(parent+child,/^  schedule:|cron:|secrets: inherit/m);
+    // The parent's only schedule is the default-off daily cron (pinned in same-run-ordinary-child.test.cjs); the
+    // called child still has none, and neither inherits secrets.
+    assert.doesNotMatch(child,/^  schedule:|cron:|secrets: inherit/m);
+    assert.doesNotMatch(parent,/secrets: inherit/m);
+    assert.deepEqual([...parent.matchAll(/cron: '([^']+)'/g)].map(m => m[1]), ['0 3 * * *']);
     assert.match(child,/^on:\n  workflow_call:/m);
     assert.match(child,/github\.workflow_ref == 'relativityE\/speaksharp\/\.github\/workflows\/nightly-node\.yml@refs\/heads\/main'/);
     assert.match(child,/github\.event_name == 'schedule'/);
