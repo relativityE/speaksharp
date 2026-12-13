@@ -8,6 +8,7 @@ const {isDeepStrictEqual} = require('node:util');
 const {approvedAdminOrigin} = require('./j4a-nightly-entry.cjs');
 const {BASE_URL, CANARY_ACK, DISPATCHES, WRITES_ACK} = require('./regression-sequence.cjs');
 const {ordinaryBrowserCommand} = require('./ordinary-browser-command.cjs');
+const {ordinaryBrowserBudgetMs} = require('./ordinary-browser-budget.cjs');
 const {admittedCoachingPlan}=require('./hosted-coaching-plan.cjs');
 
 const REPOSITORY = 'relativityE/speaksharp';
@@ -98,7 +99,10 @@ async function executeRunOwnedBrowser({ occurrence, servedSha, dispatchId, cwd, 
             '--project=deployed-live-chromium','--reporter=line','--workers=1','--retries=0','--forbid-only']
         : ordinaryBrowserCommand(dispatchId);
     const dispatch = DISPATCHES.find(d => d.id === dispatchId);
-    if (!args || !dispatch || !SHA.test(servedSha ?? '') || !SHA.test(occurrence?.sha ?? '') ||
+    // The coaching path keeps its reviewed 28-minute budget; an ordinary leg launches only with its own reviewed budget,
+    // which outlasts the spec's test.setTimeout so Playwright's timeout and the spec's cleanup fire first (12-12 J7.a).
+    const timeout = exactCoaching ? 28*60_000 : ordinaryBrowserBudgetMs(dispatchId);
+    if (!args || !dispatch || !Number.isInteger(timeout) || !SHA.test(servedSha ?? '') || !SHA.test(occurrence?.sha ?? '') ||
         occurrence?.repo !== REPOSITORY || occurrence?.workflow !== '.github/workflows/nightly-node.yml' ||
         (occurrence?.name !== 'schedule'&&!isVerifiedManualRuntime(occurrence,servedSha)) || occurrence?.ref !== 'refs/heads/main' || occurrence.refProtected !== true ||
         occurrence.attempt !== 1 || !/^[1-9]\d{0,15}$/.test(occurrence.runId ?? '') ||
@@ -147,7 +151,7 @@ async function executeRunOwnedBrowser({ occurrence, servedSha, dispatchId, cwd, 
     const after = (reason) => ({ ...failure(reason), admitted:true, ...(launchInfo ? {launch:launchInfo} : {}) });
     try {
         const started = Date.now();
-        const result = await launch({args,cwd,env,...(exactCoaching?{timeout:28*60_000}:{})});
+        const result = await launch({args,cwd,env,timeout});
         launchInfo = launchFacts(result, Date.now() - started);
         if (await readServedSha() !== servedSha) return after('run-owned-browser-serving-drift');
         if (result?.drained !== true) return after('run-owned-browser-process-tree-unverified');

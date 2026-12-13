@@ -67,7 +67,10 @@ jobs:
       test_step: ${{ steps.test.outcome }}
     environment: trusted-main-credentials
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    # Holds the largest ordinary launcher budget (J5.b/J5.c/J6: spec timeout + declared finalization + Playwright worker cleanup
+    # + start-up slack = 4,006.5 s) plus setup, receipt read and upload. Pinned by
+    # tools/cloud-test/nightly/tests/ordinary-browser-budget.test.cjs.
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v6
         with:
