@@ -339,11 +339,15 @@ jobs:
       # #1580 P1 4237980480 — interrupted-run recovery may run ONLY from protected default-branch bytes. This step holds no
       # credential and runs before the credential-bearing step below: a feature-ref dispatch, a checkout that is not the
       # dispatched commit, or a recovery delete acknowledgement bound to any other commit fails HERE, before listing or cleanup.
+      # The single-target nightly leg recovery (nightly-leg-recovery.live.spec.ts) deletes under the same acknowledgement, so it
+      # passes the same guard. Neither spec gets any GitHub write permission from this workflow.
       - name: Interrupted-run recovery authority (default branch, exact SHA; credential-free)
+        id: recovery_authority
         timeout-minutes: 3
-        if: ${{ github.event.inputs.diagnostic_dast_spec == 'tests/live/interrupted-run-recovery.live.spec.ts' }}
+        if: ${{ github.event.inputs.diagnostic_dast_spec == 'tests/live/interrupted-run-recovery.live.spec.ts' || github.event.inputs.diagnostic_dast_spec == 'tests/live/nightly-leg-recovery.live.spec.ts' }}
         env:
           RECOVERY_ACK: ${{ github.event.inputs.rwt_writes_ack }}
+          DIAGNOSTIC_SPEC: ${{ github.event.inputs.diagnostic_dast_spec }}
         run: |
           set -euo pipefail
           # #1580 Code P1 4238920090: a re-run reuses this run's SHA and ref, so a SHA-bound acknowledgement would replay.
@@ -365,6 +369,13 @@ jobs:
               fi ;;
           esac
           echo "interrupted-run recovery authority: default branch, HEAD = dispatched commit"
+          # An expression's == ignores case, so it cannot name one spec exactly. This literal shell comparison is
+          # case-sensitive: only the exact single-target leg recovery path lets the next step receive the protected pin.
+          if [ "$DIAGNOSTIC_SPEC" = 'tests/live/nightly-leg-recovery.live.spec.ts' ]; then
+            echo "leg_recovery_spec=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "leg_recovery_spec=false" >> "$GITHUB_OUTPUT"
+          fi
       - name: Run DAST Live Gate (DIAGNOSTIC single spec — NOT a Gate 3 pass)
         timeout-minutes: 45
         if: ${{ github.event.inputs.diagnostic_dast_spec != '' }}
@@ -419,6 +430,11 @@ jobs:
           RWT_PRACTICE_CONSENT: ${{ github.event.inputs.rwt_practice_consent }}
           RWT_CLAUDE_GRANT: ${{ github.event.inputs.rwt_claude_grant }}
           LIVE_TEST_EMAIL_DOMAIN: ${{ vars.LIVE_TEST_EMAIL_DOMAIN }}
+          # Single-target nightly leg recovery: the protected account pin, a secret of this job's environment and never a
+          # dispatch input (inputs are recorded with the run). Only the exact recovery spec receives it, as decided
+          # case-sensitively by the credential-free authority step above; every other diagnostic spec gets an empty
+          # value. Unset = the route holds before any delete.
+          NIGHTLY_LEG_ACCOUNT_DIGEST: ${{ steps.recovery_authority.outputs.leg_recovery_spec == 'true' && secrets.NIGHTLY_LEG_ACCOUNT_DIGEST || '' }}
           RWT_J1D_LEG: ${{ github.event.inputs.rwt_j1d_leg }}
         run: |
           echo "DIAGNOSTIC_SINGLE_SPEC=true"
