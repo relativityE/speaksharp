@@ -15,6 +15,7 @@ import logger from '@/lib/logger';
 import { useSessionStore } from '@/stores/useSessionStore';
 import { hasCompleteEligibleProgressEvidence, PROGRESS_FORMULA_VERSION, type ProgressEvaluation } from './buildProgressEvaluation';
 import { buildTakeaways } from './progressPresentation';
+import { validateNextActionSignal } from '@/contracts/nextActionSignal';
 import {
     enqueueProgressReconcile,
     clearProgressReconcileEntry,
@@ -313,7 +314,9 @@ export async function reconcileProgressRecommendationDetailed(sessionId: string)
 
         const { data, error } = await supabase
             .from('session_progress_evaluations')
-            .select('eligible, word_count, filler_count, error_marker_count, wpm, clarity_raw, cohort_key, engine, engine_version, model_name, attribution_status')
+            // #1265 / #1458: the take's saved cue rides on this one read (a many-to-one embed hinted by `session_id`, since the
+            // evaluation has three keys to `sessions`), so settling a recommendation costs no extra request.
+            .select('eligible, word_count, filler_count, error_marker_count, wpm, clarity_raw, cohort_key, engine, engine_version, model_name, attribution_status, sessions!session_id(next_action_signal)')
             .eq('session_id', sessionId)
             .eq('formula_version', PROGRESS_FORMULA_VERSION)
             .maybeSingle();
@@ -345,7 +348,11 @@ export async function reconcileProgressRecommendationDetailed(sessionId: string)
         // Decided from the authoritative row alone, so it is as terminal as `eligible: false`.
         if (!hasCompleteEligibleProgressEvidence(current)) return { kind: 'not_eligible' };
 
-        const { target, practiceThisNext } = buildTakeaways(current, null);
+        // #1265 / #1458: the repeat's pace goal is the one the person was shown, so use the take's saved cue rather than
+        // re-deriving it from the evaluation's own pace. A take with no valid saved cue keeps the existing rule.
+        const savedSession = (data as { sessions?: { next_action_signal?: unknown } | null }).sessions;
+        const storedCue = validateNextActionSignal(savedSession?.next_action_signal);
+        const { target, practiceThisNext } = buildTakeaways(current, null, storedCue.ok ? { cue: storedCue.value } : {});
         await recordProgressRecommendation({
             sourceSessionId: sessionId,
             targetMetric: target.metric,
