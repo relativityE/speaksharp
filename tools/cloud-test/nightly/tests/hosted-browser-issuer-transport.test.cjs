@@ -127,3 +127,26 @@ test('a disabled run-owned browser runner is refused before any GitHub read or s
         t.mock.restoreAll();
     }
 });
+
+test('a scheduled run refuses before any read or claim unless NIGHTLY_SCHEDULE_RUN is exactly "enabled"', async t => {
+    // GitHub expression equality ignores case, so the workflow gate lets ENABLED through; this check does not.
+    const scheduled = { ...env, GITHUB_EVENT_NAME: 'schedule', NIGHTLY_KICKOFF_MODE: '' };
+    for (const value of [undefined, '', 'ENABLED', 'Enabled', 'enabled ', 'true']) {
+        const calls = [];
+        t.mock.method(globalThis, 'fetch', async (url) => { calls.push(url); throw Error('no request expected'); });
+        const result = await run({ ...scheduled, NIGHTLY_SCHEDULE_RUN: value });
+        assert.deepEqual(result, { admitted: false, reason: 'nightly-schedule-disabled' }, String(value));
+        assert.deepEqual(calls, []);
+        t.mock.restoreAll();
+    }
+    // Negative control: the exact value passes this check (the run then stops later, at its first GitHub read).
+    const calls = [];
+    t.mock.method(globalThis, 'fetch', async (url) => { calls.push(url); throw Error('stop at first read'); });
+    const r = await run({ ...scheduled, NIGHTLY_SCHEDULE_RUN: 'enabled' });
+    assert.notEqual(r.reason, 'nightly-schedule-disabled');
+    assert.ok(calls.length > 0);
+    t.mock.restoreAll();
+    // A manual dispatch is governed by its own approval, not by the schedule switch.
+    const manual = await exerciseReadPath(t, { status: 'identical', ahead_by: 0, behind_by: 0 });
+    assert.notEqual(manual.result.reason, 'nightly-schedule-disabled');
+});

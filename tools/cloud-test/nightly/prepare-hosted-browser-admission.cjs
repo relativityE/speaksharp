@@ -68,6 +68,14 @@ function additionalScopeRefusal(eventName,reviewDigest){
     return eventName==='workflow_dispatch'?'nightly-parent-manual-additional-scope-required':'nightly-parent-additional-scope-required';
 }
 
+/**
+ * GitHub expression equality ignores case, so the workflow's `vars.NIGHTLY_SCHEDULE_RUN == 'enabled'` also admits
+ * 'ENABLED'. A scheduled run proceeds only on the exact value; this runs before any read or claim.
+ */
+function scheduleRefusal(env){
+    return env.GITHUB_EVENT_NAME==='schedule'&&env.NIGHTLY_SCHEDULE_RUN!=='enabled'?'nightly-schedule-disabled':null;
+}
+
 /** Protected parent entry point. Do not activate before all required adapters have a reviewed hosted binding. */
 async function run(env=process.env,cwd=process.cwd()) {
     if(!env.GH_TOKEN||!HASH.test(env.NIGHTLY_REVIEWED_POLICY_SHA256??'')||
@@ -77,6 +85,8 @@ async function run(env=process.env,cwd=process.cwd()) {
     // Every browser child skips itself unless this is enabled, and a skipped inner job leaves a blank, unproven leg that
     // blocks the next night. Refuse here, before any read or claim, instead of starting a run that cannot prove cleanup.
     if(env.NIGHTLY_RUN_OWNED_BROWSER!=='enabled')return out('nightly-run-owned-browser-disabled');
+    const disabled=scheduleRefusal(env);
+    if(disabled)return out(disabled);
     try {
         const api=makeGh(env.GH_TOKEN);
         const readGithub=p=>api('GET',p);
@@ -142,4 +152,4 @@ async function run(env=process.env,cwd=process.cwd()) {
     } catch {return out('nightly-parent-authority-or-state-unavailable');}
 }
 if(require.main===module)run().then(r=>{process.stdout.write(JSON.stringify(r)+'\n');process.exitCode=r.admitted?0:78;});
-module.exports={run,makeGh,additionalScopeRefusal};
+module.exports={run,makeGh,additionalScopeRefusal,scheduleRefusal};

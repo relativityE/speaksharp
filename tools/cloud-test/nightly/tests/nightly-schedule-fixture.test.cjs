@@ -9,7 +9,9 @@ const path = require('node:path');
 const { test } = require('node:test');
 const { WRITER_JOBS } = require('../nightly-cleanup-writer-cli.cjs');
 const { REQUIRED } = require('../schedule-node-contract.cjs');
-const { additionalScopeRefusal } = require('../prepare-hosted-browser-admission.cjs');
+const { additionalScopeRefusal, scheduleRefusal } = require('../prepare-hosted-browser-admission.cjs');
+const { execFileSync } = require('node:child_process');
+const os = require('node:os');
 
 const YML = fs.readFileSync(path.resolve(__dirname, '../../../../.github/workflows/nightly-node.yml'), 'utf8');
 const ISSUER = 'reviewed-browser-issuer';
@@ -56,8 +58,9 @@ function evaluate(expr, ctx) {
     if (s === '!cancelled()') return true;
     if (s === 'false') return false;
     if (s === 'github.ref_protected') return true;
+    // GitHub expression string equality ignores case ('ENABLED' == 'enabled' is true).
     let m = /^([\w.-]+) == '([^']*)'$/.exec(s);
-    if (m) return lookup(m[1], ctx) === m[2];
+    if (m) return String(lookup(m[1], ctx)).toLowerCase() === m[2].toLowerCase();
     throw new Error(`unsupported term: ${s}`);
 }
 function lookup(ref, ctx) {
@@ -75,8 +78,9 @@ function lookup(ref, ctx) {
     throw new Error(`unsupported reference: ${ref}`);
 }
 
-/** Simulate one run: the issuer admits or refuses; every child that runs proves next_safe. */
+/** Simulate one run: the issuer admits or refuses (its real exact-case schedule check first); every child proves next_safe. */
 function simulate({ event, inputs = {}, vars = {}, issuerAdmits = true }) {
+    issuerAdmits = issuerAdmits && !scheduleRefusal({ GITHUB_EVENT_NAME: event, NIGHTLY_SCHEDULE_RUN: vars.NIGHTLY_SCHEDULE_RUN });
     const jobs = jobsOf(YML);
     const ctx = { event, inputs, vars, outputs: {}, results: {} };
     const ran = [];
@@ -111,10 +115,21 @@ test('enabled schedule with blank manual inputs: issuer, all 17 children, report
 });
 
 test('schedule while disabled (unset, empty or any other value): nothing runs at all', () => {
-    for (const value of [undefined, '', 'disabled', 'ENABLED', 'true']) {
+    for (const value of [undefined, '', 'disabled', 'true']) {
         const { ran } = simulate({ event: 'schedule', vars: value === undefined ? {} : { NIGHTLY_SCHEDULE_RUN: value } });
         assert.deepEqual(ran, [], String(value));
     }
+});
+
+test('mixed case passes GitHub\'s case-insensitive gate, but the issuer refuses it: no child, report or writer', () => {
+    for (const value of ['ENABLED', 'Enabled', 'eNaBlEd']) {
+        const { ran } = simulate({ event: 'schedule', vars: { NIGHTLY_SCHEDULE_RUN: value } });
+        assert.deepEqual(ran, [ISSUER], value);
+        assert.equal(scheduleRefusal({ GITHUB_EVENT_NAME: 'schedule', NIGHTLY_SCHEDULE_RUN: value }), 'nightly-schedule-disabled');
+    }
+    assert.equal(scheduleRefusal({ GITHUB_EVENT_NAME: 'schedule', NIGHTLY_SCHEDULE_RUN: 'enabled' }), null);
+    assert.equal(scheduleRefusal({ GITHUB_EVENT_NAME: 'workflow_dispatch' }), null);
+    assert.match(YML, /^          NIGHTLY_SCHEDULE_RUN: \$\{\{ vars\.NIGHTLY_SCHEDULE_RUN \}\}$/m);
 });
 
 test('schedule enabled but the issuer refuses: no child, no report and no cleanup writer', () => {
@@ -150,4 +165,40 @@ test('a scheduled run without a reviewed standing scope digest is refused before
     const src = fs.readFileSync(path.resolve(__dirname, '../prepare-hosted-browser-admission.cjs'), 'utf8');
     assert.ok(src.indexOf('additionalScopeRefusal(seen.occurrence.name') < src.indexOf('admitAfterPriorCleanup({api,env})'));
     assert.ok(src.indexOf('admitAfterPriorCleanup({api,env})') < src.indexOf('await prepareBrowserAuthority('));
+});
+
+/** The issuer step's real shell, with only the issuer command replaced by a stub that prints `stdout` and exits `rc`. */
+function runIssuerStep({ stdout, rc }) {
+    const start = YML.indexOf('        id: issue\n');
+    const block = YML.slice(YML.indexOf('        run: |\n', start) + '        run: |\n'.length,
+        YML.indexOf('      - uses: actions/upload-artifact@v6', start));
+    const script = block.split('\n').map(l => l.slice(10)).join('\n');
+    const cmd = 'node tools/cloud-test/nightly/prepare-hosted-browser-admission.cjs';
+    assert.equal(script.split(cmd).length, 2, 'the step runs the issuer exactly once');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'issuer-step-'));
+    try {
+        const stub = path.join(dir, 'stub.sh');
+        fs.writeFileSync(stub, `#!/bin/bash\nprintf '%s' '${stdout}'\nexit ${rc}\n`, { mode: 0o755 });
+        const env = { PATH: process.env.PATH, RUNNER_TEMP: dir, GITHUB_STEP_SUMMARY: path.join(dir, 'summary.md'),
+            GITHUB_OUTPUT: path.join(dir, 'output') };
+        fs.writeFileSync(env.GITHUB_STEP_SUMMARY, ''); fs.writeFileSync(env.GITHUB_OUTPUT, '');
+        let status = 0, stdoutText = '';
+        try { stdoutText = execFileSync('bash', ['-c', script.replace(cmd, JSON.stringify(stub))], { env, encoding: 'utf8' }); }
+        catch (e) { status = e.status; stdoutText = e.stdout; }
+        return { status, stdout: stdoutText, summary: fs.readFileSync(env.GITHUB_STEP_SUMMARY, 'utf8'),
+            output: fs.readFileSync(env.GITHUB_OUTPUT, 'utf8') };
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
+
+test('a refused issuer writes its reason to the step summary, fails the step, and emits no run_mode', () => {
+    const r = runIssuerStep({ stdout: '{"admitted":false,"reason":"nightly-prior-cleanup-unproven"}', rc: 78 });
+    assert.equal(r.status, 78);
+    assert.match(r.summary, /^### Nightly admission refused: nightly-prior-cleanup-unproven$/m);
+    assert.match(r.summary, /No journey ran in this run\./);
+    assert.match(r.stdout, /::error::Nightly admission refused: nightly-prior-cleanup-unproven/);
+    assert.doesNotMatch(r.output, /run_mode|admitted/);
+    // An unsafe or missing reason is never echoed into the summary; the exit code stands in.
+    const odd = runIssuerStep({ stdout: '{"reason":"<b>x</b>"}', rc: 78 });
+    assert.match(odd.summary, /^### Nightly admission refused: issuer-exit-78$/m);
+    assert.doesNotMatch(odd.summary, /<b>/);
 });

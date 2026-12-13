@@ -110,6 +110,7 @@ jobs:
           NIGHTLY_MANUAL_APPROVAL_SHA256: ${{ vars.NIGHTLY_MANUAL_APPROVAL_SHA256 }}
           NIGHTLY_PARENT_ADMISSION: ${{ vars.NIGHTLY_PARENT_ADMISSION }}
           NIGHTLY_RUN_OWNED_BROWSER: ${{ vars.NIGHTLY_RUN_OWNED_BROWSER }}
+          NIGHTLY_SCHEDULE_RUN: ${{ vars.NIGHTLY_SCHEDULE_RUN }}
           NIGHTLY_CLEANUP_BASELINE_COMMIT: ${{ vars.NIGHTLY_CLEANUP_BASELINE_COMMIT }}
           NIGHTLY_CLEANUP_BASELINE_DATE: ${{ vars.NIGHTLY_CLEANUP_BASELINE_DATE }}
           NIGHTLY_AUTHORITY_COMMIT: ${{ vars.NIGHTLY_AUTHORITY_COMMIT }}
@@ -125,6 +126,11 @@ jobs:
             rc=$?
             reason="$(jq -er '.reason | select(type == "string") | select(test("^[a-z][a-z0-9-]{0,95}$"))' "$out" 2>/dev/null || true)"
             echo "::error::Nightly admission refused: ${reason:-issuer-exit-$rc}"
+            # Refused before any child: say so on the run page. No child, report or cleanup writer runs after this.
+            {
+              echo "### Nightly admission refused: ${reason:-issuer-exit-$rc}"
+              echo "No journey ran in this run."
+            } >> "$GITHUB_STEP_SUMMARY"
             exit "$rc"
           fi
           jq -e '.admitted == true and (.dispositions | length == 9) and (.additionalDigest | test("^[a-f0-9]{64}$"))' "$out" >/dev/null
