@@ -1,0 +1,204 @@
+"use strict";
+// Full schedule fixture (Sam, 12-13). Evaluates the real nightly-node.yml job conditions for a scheduled event with
+// blank manual inputs: nothing runs unless NIGHTLY_SCHEDULE_RUN is enabled and the issuer admits; when it does, all 17
+// children, the report and the cleanup writer run and all 23 rows are owned; a disabled or refused run starts no child
+// and no writer. The issuer refuses a scheduled run without a reviewed standing scope before any claim.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { test } = require('node:test');
+const { WRITER_JOBS } = require('../nightly-cleanup-writer-cli.cjs');
+const { REQUIRED } = require('../schedule-node-contract.cjs');
+const { additionalScopeRefusal, scheduleRefusal } = require('../prepare-hosted-browser-admission.cjs');
+const { execFileSync } = require('node:child_process');
+const os = require('node:os');
+
+const YML = fs.readFileSync(path.resolve(__dirname, '../../../../.github/workflows/nightly-node.yml'), 'utf8');
+const ISSUER = 'reviewed-browser-issuer';
+
+function jobsOf(text) {
+    const lines = text.split('\n');
+    const jobs = {};
+    let cur = null, inNeeds = false;
+    for (const line of lines.slice(lines.indexOf('jobs:') + 1)) {
+        const j = /^  ([a-z0-9][\w-]*):\s*$/.exec(line);
+        if (j) { cur = jobs[j[1]] = { needs: [], if: null }; inNeeds = false; continue; }
+        if (!cur) continue;
+        let m = /^    needs: \[([^\]]*)\]\s*$/.exec(line);
+        if (m) { cur.needs = m[1].split(',').map(s => s.trim()).filter(Boolean); continue; }
+        if (/^    needs:\s*$/.test(line)) { inNeeds = true; continue; }
+        m = inNeeds && /^      - ([\w-]+)\s*$/.exec(line);
+        if (m) { cur.needs.push(m[1]); continue; }
+        if (/^    \S/.test(line)) inNeeds = false;
+        m = /^    if: \$\{\{ (.+) \}\}\s*$/.exec(line);
+        if (m) cur.if = m[1];
+    }
+    return jobs;
+}
+
+/** Evaluates exactly the terms nightly-node.yml uses; an unknown term throws rather than guessing. */
+function evaluate(expr, ctx) {
+    const s = expr.trim();
+    const split = (str, op) => {
+        const parts = []; let depth = 0, start = 0;
+        for (let i = 0; i < str.length; i++) {
+            if (str[i] === '(') depth++;
+            else if (str[i] === ')') depth--;
+            else if (depth === 0 && str.startsWith(op, i)) { parts.push(str.slice(start, i)); start = i + op.length; i += op.length - 1; }
+        }
+        parts.push(str.slice(start));
+        return parts.map(p => p.trim());
+    };
+    const ors = split(s, ' || ');
+    if (ors.length > 1) return ors.some(p => evaluate(p, ctx));
+    const ands = split(s, ' && ');
+    if (ands.length > 1) return ands.every(p => evaluate(p, ctx));
+    if (s.startsWith('(') && s.endsWith(')')) return evaluate(s.slice(1, -1), ctx);
+    if (s === 'always()') return true;
+    if (s === '!cancelled()') return true;
+    if (s === 'false') return false;
+    if (s === 'github.ref_protected') return true;
+    // GitHub expression string equality ignores case ('ENABLED' == 'enabled' is true).
+    let m = /^([\w.-]+) == '([^']*)'$/.exec(s);
+    if (m) return String(lookup(m[1], ctx)).toLowerCase() === m[2].toLowerCase();
+    throw new Error(`unsupported term: ${s}`);
+}
+function lookup(ref, ctx) {
+    const fixed = { 'github.repository': 'relativityE/speaksharp', 'github.ref': 'refs/heads/main', 'github.run_attempt': '1' };
+    if (ref in fixed) return fixed[ref];
+    if (ref === 'github.event_name') return ctx.event;
+    let m = /^inputs\.([\w-]+)$/.exec(ref);
+    if (m) return ctx.inputs[m[1]] ?? '';
+    m = /^vars\.([\w-]+)$/.exec(ref);
+    if (m) return ctx.vars[m[1]] ?? '';
+    m = /^needs\.([\w-]+)\.outputs\.([\w-]+)$/.exec(ref);
+    if (m) return ctx.outputs[m[1]]?.[m[2]] ?? '';
+    m = /^needs\.([\w-]+)\.result$/.exec(ref);
+    if (m) return ctx.results[m[1]] ?? '';
+    throw new Error(`unsupported reference: ${ref}`);
+}
+
+/** Simulate one run: the issuer admits or refuses (its real exact-case schedule check first); every child proves next_safe. */
+function simulate({ event, inputs = {}, vars = {}, issuerAdmits = true }) {
+    issuerAdmits = issuerAdmits && !scheduleRefusal({ GITHUB_EVENT_NAME: event, NIGHTLY_SCHEDULE_RUN: vars.NIGHTLY_SCHEDULE_RUN });
+    const jobs = jobsOf(YML);
+    const ctx = { event, inputs, vars, outputs: {}, results: {} };
+    const ran = [];
+    const pending = Object.keys(jobs);
+    for (let guard = 0; pending.length && guard < 100; guard++) {
+        const name = pending.find(n => jobs[n].needs.every(d => d in ctx.results));
+        if (!name) break;
+        pending.splice(pending.indexOf(name), 1);
+        if (!jobs[name].if || !evaluate(jobs[name].if, ctx)) { ctx.results[name] = 'skipped'; continue; }
+        ran.push(name);
+        if (name === ISSUER) {
+            ctx.results[name] = issuerAdmits ? 'success' : 'failure';
+            ctx.outputs[name] = issuerAdmits ? { admitted: 'true', run_mode: 'full-once' } : {};
+        } else {
+            ctx.results[name] = 'success';
+            ctx.outputs[name] = { next_safe: 'true', test_step: 'success' };
+        }
+    }
+    return { ran, jobs };
+}
+const CHILDREN = WRITER_JOBS.map(j => j.job);
+const AFTER = ['nightly-journey-report', 'nightly-cleanup-writer'];
+
+test('enabled schedule with blank manual inputs: issuer, all 17 children, report and writer run; 23 rows owned', () => {
+    const { ran, jobs } = simulate({ event: 'schedule', inputs: {}, vars: { NIGHTLY_SCHEDULE_RUN: 'enabled' } });
+    assert.deepEqual(ran.filter(n => n !== ISSUER && !AFTER.includes(n)).sort(), [...CHILDREN].sort());
+    assert.ok(ran.includes(ISSUER) && AFTER.every(n => ran.includes(n)), ran.join(','));
+    assert.ok(!ran.includes('preflight') && !ran.includes('weekly-billing-single-account'));
+    // The report and the writer each wait for every child, and the children own exactly the 23 required rows.
+    for (const n of AFTER) assert.deepEqual([...jobs[n].needs].sort(), [ISSUER, ...CHILDREN].sort(), n);
+    assert.deepEqual(WRITER_JOBS.flatMap(j => j.legs).sort(), [...REQUIRED].sort());
+});
+
+test('schedule while disabled (unset, empty or any other value): nothing runs at all', () => {
+    for (const value of [undefined, '', 'disabled', 'true']) {
+        const { ran } = simulate({ event: 'schedule', vars: value === undefined ? {} : { NIGHTLY_SCHEDULE_RUN: value } });
+        assert.deepEqual(ran, [], String(value));
+    }
+});
+
+test('mixed case passes GitHub\'s case-insensitive gate, but the issuer refuses it: no child, report or writer', () => {
+    for (const value of ['ENABLED', 'Enabled', 'eNaBlEd']) {
+        const { ran } = simulate({ event: 'schedule', vars: { NIGHTLY_SCHEDULE_RUN: value } });
+        assert.deepEqual(ran, [ISSUER], value);
+        assert.equal(scheduleRefusal({ GITHUB_EVENT_NAME: 'schedule', NIGHTLY_SCHEDULE_RUN: value }), 'nightly-schedule-disabled');
+    }
+    assert.equal(scheduleRefusal({ GITHUB_EVENT_NAME: 'schedule', NIGHTLY_SCHEDULE_RUN: 'enabled' }), null);
+    assert.equal(scheduleRefusal({ GITHUB_EVENT_NAME: 'workflow_dispatch' }), null);
+    assert.match(YML, /^          NIGHTLY_SCHEDULE_RUN: \$\{\{ vars\.NIGHTLY_SCHEDULE_RUN \}\}$/m);
+});
+
+test('schedule enabled but the issuer refuses: no child, no report and no cleanup writer', () => {
+    const { ran } = simulate({ event: 'schedule', vars: { NIGHTLY_SCHEDULE_RUN: 'enabled' }, issuerAdmits: false });
+    assert.deepEqual(ran, [ISSUER]);
+});
+
+test('manual dispatch is unchanged: preflight runs only preflight; full-once runs the chain whatever the schedule var', () => {
+    assert.deepEqual(simulate({ event: 'workflow_dispatch', inputs: { mode: 'preflight' } }).ran, ['preflight']);
+    const full = simulate({ event: 'workflow_dispatch', inputs: { mode: 'full-once' }, vars: {} }).ran;
+    assert.ok(full.includes(ISSUER) && CHILDREN.every(c => full.includes(c)) && AFTER.every(n => full.includes(n)));
+    // Negative control: the schedule var alone never starts a manual run that did not ask for full-once.
+    assert.deepEqual(simulate({ event: 'workflow_dispatch', inputs: { mode: 'preflight' },
+        vars: { NIGHTLY_SCHEDULE_RUN: 'enabled' } }).ran, ['preflight']);
+});
+
+test('children run only on the issuer run_mode, which is emitted last, after the confirmed claim', () => {
+    const { jobs } = simulate({ event: 'schedule', vars: { NIGHTLY_SCHEDULE_RUN: 'enabled' } });
+    for (const n of [...CHILDREN, ...AFTER])
+        assert.match(jobs[n].if, /needs\.reviewed-browser-issuer\.outputs\.run_mode == 'full-once'/, n);
+    const step = YML.slice(YML.indexOf('        id: issue\n'), YML.indexOf('      - uses: actions/upload-artifact@v6', YML.indexOf('        id: issue\n')));
+    const outputs = [...step.matchAll(/echo "([a-z_]+)=/g)].map(m => m[1]);
+    assert.equal(outputs.at(-1), 'run_mode');
+    assert.ok(outputs.indexOf('state_commit') < outputs.indexOf('run_mode'));
+    assert.ok(step.indexOf('prepare-hosted-browser-admission.cjs') < step.indexOf('run_mode='));
+});
+
+test('a scheduled run without a reviewed standing scope digest is refused before any claim', () => {
+    assert.equal(additionalScopeRefusal('schedule', undefined), 'nightly-parent-additional-scope-required');
+    assert.equal(additionalScopeRefusal('schedule', ''), 'nightly-parent-additional-scope-required');
+    assert.equal(additionalScopeRefusal('workflow_dispatch', ''), 'nightly-parent-manual-additional-scope-required');
+    assert.equal(additionalScopeRefusal('schedule', 'e'.repeat(64)), null);
+    const src = fs.readFileSync(path.resolve(__dirname, '../prepare-hosted-browser-admission.cjs'), 'utf8');
+    assert.ok(src.indexOf('additionalScopeRefusal(seen.occurrence.name') < src.indexOf('admitAfterPriorCleanup({api,env})'));
+    assert.ok(src.indexOf('admitAfterPriorCleanup({api,env})') < src.indexOf('await prepareBrowserAuthority('));
+});
+
+/** The issuer step's real shell, with only the issuer command replaced by a stub that prints `stdout` and exits `rc`. */
+function runIssuerStep({ stdout, rc }) {
+    const start = YML.indexOf('        id: issue\n');
+    const block = YML.slice(YML.indexOf('        run: |\n', start) + '        run: |\n'.length,
+        YML.indexOf('      - uses: actions/upload-artifact@v6', start));
+    const script = block.split('\n').map(l => l.slice(10)).join('\n');
+    const cmd = 'node tools/cloud-test/nightly/prepare-hosted-browser-admission.cjs';
+    assert.equal(script.split(cmd).length, 2, 'the step runs the issuer exactly once');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'issuer-step-'));
+    try {
+        const stub = path.join(dir, 'stub.sh');
+        fs.writeFileSync(stub, `#!/bin/bash\nprintf '%s' '${stdout}'\nexit ${rc}\n`, { mode: 0o755 });
+        const env = { PATH: process.env.PATH, RUNNER_TEMP: dir, GITHUB_STEP_SUMMARY: path.join(dir, 'summary.md'),
+            GITHUB_OUTPUT: path.join(dir, 'output') };
+        fs.writeFileSync(env.GITHUB_STEP_SUMMARY, ''); fs.writeFileSync(env.GITHUB_OUTPUT, '');
+        let status = 0, stdoutText = '';
+        try { stdoutText = execFileSync('bash', ['-c', script.replace(cmd, JSON.stringify(stub))], { env, encoding: 'utf8' }); }
+        catch (e) { status = e.status; stdoutText = e.stdout; }
+        return { status, stdout: stdoutText, summary: fs.readFileSync(env.GITHUB_STEP_SUMMARY, 'utf8'),
+            output: fs.readFileSync(env.GITHUB_OUTPUT, 'utf8') };
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
+
+test('a refused issuer writes its reason to the step summary, fails the step, and emits no run_mode', () => {
+    const r = runIssuerStep({ stdout: '{"admitted":false,"reason":"nightly-prior-cleanup-unproven"}', rc: 78 });
+    assert.equal(r.status, 78);
+    assert.match(r.summary, /^### Nightly admission refused: nightly-prior-cleanup-unproven$/m);
+    assert.match(r.summary, /No journey ran in this run\./);
+    assert.match(r.stdout, /::error::Nightly admission refused: nightly-prior-cleanup-unproven/);
+    assert.doesNotMatch(r.output, /run_mode|admitted/);
+    // An unsafe or missing reason is never echoed into the summary; the exit code stands in.
+    const odd = runIssuerStep({ stdout: '{"reason":"<b>x</b>"}', rc: 78 });
+    assert.match(odd.summary, /^### Nightly admission refused: issuer-exit-78$/m);
+    assert.doesNotMatch(odd.summary, /<b>/);
+});

@@ -4,8 +4,9 @@ const {bindCoachingAdmission}=require('./hosted-coaching-plan.cjs');
 const {readHostedOccurrence}=require('./hosted-occurrence.cjs');
 const {DISPATCHES}=require('./regression-sequence.cjs');
 const {scoreDispatch}=require('./regression-run.cjs');
+const {launchDiagnosis}=require('./launch-diagnosis.cjs');
+const {rowDiagnostics,hasDiagnostics}=require('./coaching-row-allowlist.cjs');
 const deny=reason=>({admitted:false,executed:false,reason,qualification:'nightly-only'});
-
 /** Binds a protected launch and scores settled receipts; there is intentionally no credential or provider default. */
 async function runHostedCoaching({env,checkoutSha,servedSha,dispatch,ports}={}) {
     const required=['readGithub','discoverServed','isAncestor','readAuthorization','reserve','launchBrowser','launchJ8','readServedSha','settle'];
@@ -28,7 +29,7 @@ async function runHostedCoaching({env,checkoutSha,servedSha,dispatch,ports}={}) 
         const launched=await action({plan,reservation});
         const bound=launched?.drained===true && launched.executed===true &&
             isDeepStrictEqual(launched.reservation,reservation) && launched.files instanceof Map;
-        if(!bound)return {...deny('coaching-launched-without-exact-proof'),admitted:true,stop:true};
+        if(!bound)return {...deny('coaching-launched-without-exact-proof'),admitted:true,stop:true,...launchDiagnosis(launched)};
         if(await ports.readServedSha()!==servedSha)
             return {...deny('coaching-release-drift'),admitted:true,executed:true,stop:true};
         const expected=DISPATCHES.find(d=>d.id===dispatch);
@@ -55,7 +56,12 @@ async function runHostedCoaching({env,checkoutSha,servedSha,dispatch,ports}={}) 
                 (row.leg===id||(covered.length===1&&row.assertion!=='receipt content-free'))&&
                 ['PASS','FAIL'].includes(row.verdict));
         }));
+        // Diagnostics only: fixed reviewed ids for non-passing rows of this dispatch's own mapped suites
+        // (coaching-row-allowlist.cjs). They never change executedLegs, legs, stop or reason; one mapped row is not evidence
+        // that a whole leg ran.
+        const diagnostics=rowDiagnostics(score.suites,{dispatchSuites:expected.suites});
         return {admitted:true,executed:true,qualification:'nightly-only',stop:score.stop!==null,executedLegs,
+            ...(hasDiagnostics(diagnostics)?{diagnostics}:{}),
             legs:Object.fromEntries([...score.legs].map(([id,row])=>[id,row.outcome==='PASS'&&!telemetryVerified?'HOLD':row.outcome])),
             reason:score.stop!==null?'cleanup-or-settled-receipts-unverified':
                 telemetryVerified?'scored-settled-receipts':'independent-telemetry-readback-not-proven'};

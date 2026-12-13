@@ -2,6 +2,7 @@
 const {isDeepStrictEqual} = require('node:util');
 const {ordinaryBrowserCommand} = require('./ordinary-browser-command.cjs');
 const {DISPATCHES} = require('./regression-sequence.cjs');
+const {cleanupProven} = require('./leg-proof.cjs');
 
 const sha = /^[a-f0-9]{40}$/;
 const run = /^[1-9]\d{0,15}$/;
@@ -37,7 +38,7 @@ function collectHostedBrowserDispositions({runId, attempt, orchestrationSha, ser
             rows.push(notRun('same-run-browser-identity-mismatch'));
             continue;
         }
-        const cleanup = parsed.cleanup === 'verified' ? 'verified' : 'unverified';
+        const cleanup = cleanupProven.ordinary(parsed) ? 'verified' : 'unverified';
         const fail = cleanup === 'verified' && isDeepStrictEqual(parsed.legs, {[id]:'FAIL'});
         rows.push({id, executed:true, cleanup, outcome:fail?'FAIL':'HOLD',
             reason: fail ? 'browser-assertion-failed'

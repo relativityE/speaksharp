@@ -1,0 +1,236 @@
+"use strict";
+// The coaching disposition names a failing row only by a fixed reviewed id, never by receipt text. Diagnostics only: which
+// legs ran and every leg outcome are decided exactly as before, and J8 reporting is unchanged (shakeout 49002004878). J1 was
+// mapped first; J3.a and J3.b follow the same rule because their FAILs in that run named no row either.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { createHash } = require('node:crypto');
+const { test } = require('node:test');
+const { runHostedCoaching } = require('../hosted-coaching-entry.cjs');
+const { coachingPlan } = require('../hosted-coaching-plan.cjs');
+const { DISPATCHES } = require('../regression-sequence.cjs');
+const { scoreDispatch } = require('../regression-run.cjs');
+const { ROW_ALLOWLIST, ORDINARY_ROW_ALLOWLIST, SHARED, rowDiagnostics } = require('../coaching-row-allowlist.cjs');
+
+const repo = 'relativityE/speaksharp', workflow = '.github/workflows/nightly-node.yml';
+const checkoutSha = 'a'.repeat(40), servedSha = 'b'.repeat(40);
+const env = {
+    GITHUB_ACTIONS: 'true', GITHUB_REPOSITORY: repo, GITHUB_WORKFLOW_REF: repo + '/' + workflow + '@refs/heads/main',
+    GITHUB_EVENT_NAME: 'schedule', GITHUB_REF: 'refs/heads/main', GITHUB_REF_PROTECTED: 'true', GITHUB_RUN_ATTEMPT: '1',
+    GITHUB_RUN_ID: '129', GITHUB_SHA: checkoutSha,
+};
+const PLANTED = Object.freeze(['PLANTED-DETAIL-7f3a', 'planted.person@example.test', 'PLANTED-QUOTE "say this"', 'PLANTED-STEP-91c2']);
+const base = (extra) => [
+    { step: 'receipt content-free', verdict: 'PASS' },
+    ...extra,
+    { step: 'run-owned cleanup', verdict: 'PASS' },
+];
+
+/** `rows` maps a suite of the dispatch to its product rows; suites not given get one shared PASS row. */
+function fixture(dispatch, rows = {}, { telemetryVerified = true } = {}) {
+    const plan = coachingPlan(dispatch);
+    const suites = Object.keys(DISPATCHES.find((d) => d.id === dispatch).suites);
+    const files = new Map(suites.map((suite) => [suite + '.receipt.json', JSON.stringify({
+        suite, release: servedSha,
+        testStatus: (rows[suite] ?? []).some((r) => r.verdict === 'FAIL') ? 'failed' : 'passed',
+        rows: base(rows[suite] ?? [{ step: 'telemetry sent', verdict: 'PASS' }]),
+    })]));
+    const ports = {
+        readGithub: async () => ({ id: 129, run_attempt: 1, repository: { full_name: repo }, head_repository: { full_name: repo }, event: 'schedule',
+            head_branch: 'main', head_sha: checkoutSha, path: workflow, status: 'in_progress', created_at: '2026-12-11T03:00:01Z' }),
+        discoverServed: async () => ({ allowed: true, state: 'SERVED', releaseSha: servedSha }),
+        isAncestor: async () => true, readServedSha: async () => servedSha,
+        readAuthorization: async () => {
+            const bytes = Buffer.from(JSON.stringify({ schema: 'nightly-coaching-reservation/v1', runId: '129', attempt: 1, orchestrationSha: checkoutSha,
+                servedSha, slot: '2026-12-11T03:00:00Z', dispatch, provider: plan.provider,
+                providerGrant: plan.claudeLeg ? 'c88c231e-9362-46c3-bb30-5715005eb71a' : null,
+                claudeLeg: plan.claudeLeg, requests: plan.requests, maxOwnedAccounts: 1 }));
+            return { bytes, pinnedDigest: createHash('sha256').update(bytes).digest('hex') };
+        },
+        reserve: async () => true,
+        launchBrowser: async ({ reservation }) => ({ drained: true, executed: true, reservation, files }),
+        launchJ8: async ({ reservation }) => ({ drained: true, executed: true, reservation, files }),
+        settle: async ({ reservation, files: f }) => ({ reservation, files: f, telemetryVerified }),
+    };
+    return { args: { env, checkoutSha, servedSha, dispatch, ports }, files, expected: DISPATCHES.find((d) => d.id === dispatch) };
+}
+
+test('a failing mapped row is named by its fixed id and verdict, never by its step text or detail', async () => {
+    const x = fixture('J1', { 'open-mic-first-session': [
+        { step: 'signup', verdict: 'PASS' },
+        { step: 'filler "uh" vs corpus', verdict: 'FAIL', detail: PLANTED[0] },
+        { step: 'feedback diagnostic chain', verdict: 'FAIL', detail: PLANTED[1] },
+    ] });
+    const v = await runHostedCoaching(x.args);
+    assert.equal(v.stop, false);
+    assert.deepEqual(v.diagnostics.byOwner['J1.a'].notPassing, [{ id: 'filler-uh-corpus', verdict: 'FAIL' }]);
+    assert.deepEqual(v.diagnostics.byOwner[SHARED].notPassing, [{ id: 'feedback-diagnostic-chain', verdict: 'FAIL' }]);
+    const out = JSON.stringify(v);
+    assert.ok(!out.includes('vs corpus') && !out.includes('diagnostic chain'), 'step text must not appear in the disposition');
+});
+
+test('planted detail, quotes and an unlisted step never reach the disposition; the unlisted row is only counted', async () => {
+    const x = fixture('J1', { 'open-mic-first-session': [
+        { step: 'signup', verdict: 'FAIL', detail: PLANTED[0], evidence: { email: PLANTED[1] } },
+        { step: 'coaching rendered', verdict: 'FAIL', detail: PLANTED[2] },
+        { step: PLANTED[3], verdict: 'FAIL', detail: PLANTED[0] },
+    ] });
+    // Negative control: the scorer's own output DOES carry the planted bytes, so a leak would be visible to this test.
+    // Markers are matched by their unique quote-free prefix, so JSON escaping cannot hide a leak or fake the control.
+    const marks = PLANTED.map((p) => p.split(/[ "@]/)[0]);
+    const scored = JSON.stringify(scoreDispatch(x.expected, x.files, servedSha).suites);
+    for (const p of [marks[0], marks[2], marks[3]]) assert.ok(scored.includes(p), `control: the scorer carries ${p}`);
+    const v = await runHostedCoaching(x.args);
+    const out = JSON.stringify(v);
+    for (const p of marks) assert.ok(!out.includes(p), `leaked ${p}`);
+    assert.equal(v.diagnostics.unlisted, 1);
+    assert.deepEqual(v.diagnostics.byOwner['J1.a'].notPassing.map((r) => r.id), ['signup', 'coaching-rendered']);
+});
+
+test('diagnostics never change which legs ran: J1.a, J1.b and J1.c keep the existing explicit-binding rule', async () => {
+    for (const rows of [
+        [{ step: 'telemetry sent', verdict: 'PASS' }, { step: 'coaching request budget', verdict: 'FAIL' }],
+        [{ step: 'telemetry sent', verdict: 'PASS' }, { step: 'next Start', verdict: 'PASS' }],
+        [{ step: 'signup', verdict: 'FAIL' }, { step: PLANTED[3], verdict: 'PASS' }],
+    ]) {
+        const v = await runHostedCoaching(fixture('J1', { 'open-mic-first-session': rows }).args);
+        assert.deepEqual(v.executedLegs.filter((l) => l !== 'J1.d'), [], 'only a receipt-bound row (the J1.c short Stop) proves a J1 leg');
+    }
+    // Control: the receipt's own J1.c binding still proves J1.c, exactly as before.
+    const bound = fixture('J1', { 'open-mic-first-session': [{ step: 'short-stop-no-save', verdict: 'PASS',
+        evidence: { leg: 'J1.c', stopPressedWhileRecording: true } }] });
+    assert.deepEqual((await runHostedCoaching(bound.args)).executedLegs.filter((l) => l !== 'J1.d'), ['J1.c']);
+});
+
+test('diagnostics never change a leg outcome', async () => {
+    const x = fixture('J1', { 'open-mic-first-session': [
+        { step: 'next Start', verdict: 'PASS' }, { step: 'signup', verdict: 'FAIL' },
+    ] });
+    const v = await runHostedCoaching(x.args);
+    assert.equal(v.legs['J1.b'], 'FAIL', 'the suite verdict still governs the leg outcome');
+    const held = fixture('J1', { 'open-mic-first-session': [{ step: 'next Start', verdict: 'PASS' }] }, { telemetryVerified: false });
+    assert.equal((await runHostedCoaching(held.args)).legs['J1.b'], 'HOLD');
+});
+
+test('J8 reporting is unchanged: no diagnostics key', async () => {
+    const suites = Object.keys(DISPATCHES.find((d) => d.id === 'J8').suites);
+    assert.ok(suites.every((s) => !ROW_ALLOWLIST.has(s) && !ORDINARY_ROW_ALLOWLIST.has(s)), 'J8 has no mapped suite');
+    const x = fixture('J8', Object.fromEntries(suites.map((s) => [s, [{ step: 'product assertion', verdict: 'FAIL', detail: PLANTED[0] }]])));
+    const v = await runHostedCoaching(x.args);
+    assert.equal('diagnostics' in v, false, 'J8 gains no diagnostics');
+    assert.ok(!JSON.stringify(v).includes(PLANTED[0]));
+});
+
+test('J3.a and J3.b name a failing row by its fixed id, never by text, and nothing else in the disposition changes', async () => {
+    for (const [dispatch, suite, extra] of [
+        ['J3.a', 'focus-points-session', { step: 'Focus Edit cancel keeps the set', id: 'focus-edit-cancel-keeps-the-set' }],
+        ['J3.b', 'focus-points-partial', { step: 'J3.b: repeat take saved and reopened against the fixture', id: 'repeat-take-saved-and-reopened' }],
+    ]) {
+        const rows = [
+            { step: 'sign-in', verdict: 'PASS' },
+            { step: 'marker timing vs audio', verdict: 'FAIL', detail: PLANTED[0], evidence: { who: PLANTED[1] } },
+            { step: extra.step, verdict: 'HOLD', detail: `not reached: ${PLANTED[2]}` },
+            { step: PLANTED[3], verdict: 'FAIL', detail: PLANTED[0] },
+        ];
+        const v = await runHostedCoaching(fixture(dispatch, { [suite]: rows }).args);
+        assert.deepEqual(v.diagnostics, { byOwner: { [dispatch]: { notPassing: [
+            { id: 'marker-timing-vs-audio', verdict: 'FAIL' }, { id: extra.id, verdict: 'HOLD' }], truncated: 0 } }, unlisted: 1 });
+        for (const p of PLANTED) assert.ok(!JSON.stringify(v).includes(p), `${dispatch}: planted content leaked`);
+        // Control: the same run with every listed row passing has the same legs rule and no diagnosis for those rows.
+        const clean = await runHostedCoaching(fixture(dispatch, { [suite]: rows.slice(0, 1) }).args);
+        assert.equal('diagnostics' in clean, false);
+        assert.deepEqual(v.executedLegs, [dispatch], 'a single-leg suite still counts its own rows');
+        assert.equal(v.legs[dispatch], 'FAIL');
+        const { diagnostics, ...rest } = v;
+        const mapped = rows.filter((r) => r.step !== PLANTED[3]);
+        const unnamed = await runHostedCoaching(fixture(dispatch, { [suite]: mapped.map((r) => ({ ...r, step: r.verdict === 'PASS' ? r.step : `unmapped ${r.step.length}` })) }).args);
+        const { diagnostics: counted, ...restUnnamed } = unnamed;
+        assert.deepEqual(rest, restUnnamed, `${dispatch}: naming a row changes no other field`);
+        assert.deepEqual(counted, { byOwner: {}, unlisted: 2 });
+        assert.ok(diagnostics);
+    }
+    // A named row that is not a FAIL leaves the leg exactly where the scorer put it (negative control for a diagnosis that
+    // fails, clears or holds a leg): the published outcome is the scorer's own, with and without a diagnosis.
+    for (const dispatch of ['J1', 'J3.a', 'J3.b']) {
+        const [suite] = Object.keys(DISPATCHES.find((d) => d.id === dispatch).suites);
+        for (const verdict of ['HOLD', 'HUMAN', 'NOT RUN', 'FAIL', 'PASS']) {
+            const x = fixture(dispatch, { [suite]: [{ step: 'sign-in', verdict: 'PASS' }, { step: 'next Start', verdict }] });
+            const scored = scoreDispatch(x.expected, x.files, servedSha);
+            const v = await runHostedCoaching(x.args);
+            assert.deepEqual(v.legs, Object.fromEntries([...scored.legs].map(([id, row]) => [id, row.outcome])), `${dispatch} ${verdict}`);
+            assert.equal('diagnostics' in v, verdict !== 'PASS', `${dispatch} ${verdict}: a diagnosis exists only for a non-passing row`);
+        }
+    }
+    // The other Focus suite's exclusive rows are not ids of this dispatch's suite.
+    const cross = await runHostedCoaching(fixture('J3.b', { 'focus-points-partial': [{ step: 'Focus Edit cancel keeps the set', verdict: 'FAIL' }] }).args);
+    assert.deepEqual(cross.diagnostics, { byOwner: {}, unlisted: 1 });
+});
+
+test('the map is well formed: unique ids per suite, owners are the dispatch legs or shared, at most 20 ids per owner', () => {
+    const j1 = DISPATCHES.find((d) => d.id === 'J1');
+    for (const [suite, map] of ROW_ALLOWLIST) {
+        const owner = DISPATCHES.find((d) => Object.hasOwn(d.suites, suite));
+        assert.ok(owner && ['J1', 'J3.a', 'J3.b'].includes(owner.id), `${suite} is a J1 or J3 suite`);
+        const ids = [...map.values()].map((r) => r.id);
+        assert.equal(new Set(ids).size, ids.length, `${suite}: ids are unique`);
+        for (const { id, leg } of map.values()) {
+            assert.match(id, /^[a-z0-9][a-z0-9-]{0,63}$/);
+            assert.ok(leg === SHARED || owner.suites[suite].includes(leg), `${suite}: ${id} owner ${leg} is a leg of that suite`);
+        }
+    }
+    const many = Array.from({ length: 25 }, () => ({ assertion: 'signup', verdict: 'FAIL' }));
+    const bound = { dispatchSuites: j1.suites };
+    const d = rowDiagnostics([{ suite: 'open-mic-first-session', assertions: many }], bound);
+    assert.equal(d.byOwner['J1.a'].notPassing.length, 20);
+    assert.equal(d.byOwner['J1.a'].truncated, 5);
+    assert.deepEqual(rowDiagnostics([{ suite: 'not-mapped', assertions: [{ assertion: 'signup', verdict: 'FAIL' }] }], bound), { byOwner: {}, unlisted: 0 });
+    // Bound to the publishing dispatch: J1's ids are not published under J3.a, and an unbound call publishes nothing.
+    const j3 = { dispatchSuites: DISPATCHES.find((x) => x.id === 'J3.a').suites };
+    assert.deepEqual(rowDiagnostics([{ suite: 'open-mic-first-session', assertions: many }], j3), { byOwner: {}, unlisted: 0 });
+    assert.deepEqual(rowDiagnostics([{ suite: 'open-mic-first-session', assertions: many }]), { byOwner: {}, unlisted: 0 });
+});
+
+// Drift guard (one direction): every mapped step is still authored by the live journeys, so the map holds no invented or
+// stale step. New steps the map does not list are surfaced at runtime as the `unlisted` count.
+const LIVE = path.resolve(__dirname, '../../../../tests/live');
+const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) =>
+    e.isDirectory() ? walk(path.join(d, e.name)) : e.name.endsWith('.ts') ? [path.join(d, e.name)] : []);
+const SOURCE = walk(LIVE).map((f) => fs.readFileSync(f, 'utf8')).join('\n');
+/** The text the live source must contain for one mapped step (templated and derived steps by their authored form). */
+function authoredForm(step) {
+    let m;
+    if ((m = /^human: (.+)$/.exec(step))) return [`'${m[1]}'`];
+    if ((m = /^filler "(um|uh|ah|you know)": transcript \/ display \/ saved$/.exec(step))) return ['": transcript / display / saved`'];
+    if ((m = /^filler "(um|uh|ah|you know)" vs corpus$/.exec(step))) return ['" vs corpus`'];
+    if ((m = /^filler count reference vs product \((um|uh|ah|you_know)\)$/.exec(step))) return ['filler count reference vs product (${'];
+    if ((m = /^J1\.d:(.+)$/.exec(step))) return [`'${m[1]}'`];
+    return [step];
+}
+/** A step with an apostrophe is authored either as written (double-quoted) or with the apostrophe escaped (single-quoted). */
+const authored = (src, form) => src.includes(form) || (form.includes("'") && src.includes(form.replaceAll("'", "\\'")));
+const missingFromSource = (src) => [...ROW_ALLOWLIST, ...ORDINARY_ROW_ALLOWLIST].flatMap(([suite, map]) =>
+    [...map.keys()].filter((step) => !authoredForm(step).every((form) => authored(src, form))).map((step) => `${suite}: ${step}`));
+
+test('drift guard: every mapped step is authored by the live journeys', () => {
+    assert.deepEqual(missingFromSource(SOURCE), []);
+});
+
+test('drift guard negative control: a step the live source no longer authors is reported', () => {
+    const without = SOURCE.split('next take stopped, microphone off').join('');
+    assert.deepEqual(missingFromSource(without), ['open-mic-first-session', 'focus-points-session', 'focus-points-partial']
+        .map((suite) => `${suite}: next take stopped, microphone off`));
+    // An ordinary step too: J6's strict rows live only in its own writer.
+    const noStrict = SOURCE.split('another device is refused at the app boundary').join('');
+    assert.deepEqual(missingFromSource(noStrict), ['one-instance-strict: another device is refused at the app boundary']);
+    // And a step authored with an escaped apostrophe is still tied to its source text.
+    const noSaved = SOURCE.split("the first browser\\'s take saved once").join('');
+    assert.deepEqual(missingFromSource(noSaved), ["one-instance-strict: the first browser's take saved once"]);
+});
+
+test('a lone mapped PASS row with verified telemetry never reports a leg as an executed PASS (review finding)', async () => {
+    const x = fixture('J1', { 'open-mic-first-session': [{ step: 'next Start', verdict: 'PASS' }] });
+    const v = await runHostedCoaching(x.args);
+    assert.equal(v.legs['J1.b'], 'PASS', 'precondition: the suite verdict is PASS');
+    assert.ok(!v.executedLegs.includes('J1.b'), 'one row must not make J1.b an executed PASS');
+});

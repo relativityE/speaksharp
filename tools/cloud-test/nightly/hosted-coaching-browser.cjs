@@ -10,17 +10,20 @@ const validDomain=/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,16}$/;
 /** Bound to the existing single-spec browser, with J1.d on J1.a's account. Never uploads private evidence. */
 function makeCoachingBrowserPort({cwd,jobEnv,occurrence,readServedSha,verifyGrant,clock=Date.now,launch}={}){
     return async({plan,reservation}={})=>{
-        const denied={executed:false,drained:false};
-        if(plan?.launcher!=='protected-browser'||!isDeepStrictEqual(plan,admittedCoachingPlan(plan.dispatch,occurrence,reservation?.servedSha,plan.provider))||
-            typeof verifyGrant!=='function'||await verifyGrant(plan,reservation)!==true||
-            !path.isAbsolute(jobEnv?.RUNNER_TEMP??'')||
-            !validDomain.test(jobEnv?.LIVE_TEST_EMAIL_DOMAIN??'')||jobEnv.LIVE_TEST_EMAIL_DOMAIN==='example.com')return denied;
+        // Every refusal is named (a fixed slug), so the hosted disposition can say which check failed.
+        const denied=reason=>({executed:false,drained:false,reason});
+        if(plan?.launcher!=='protected-browser'||!isDeepStrictEqual(plan,admittedCoachingPlan(plan.dispatch,occurrence,reservation?.servedSha,plan.provider)))
+            return denied('coaching-port-plan-unverified');
+        if(typeof verifyGrant!=='function'||await verifyGrant(plan,reservation)!==true)return denied('coaching-port-grant-unverified');
+        if(!path.isAbsolute(jobEnv?.RUNNER_TEMP??''))return denied('coaching-port-runner-temp-invalid');
+        if(!validDomain.test(jobEnv?.LIVE_TEST_EMAIL_DOMAIN??'')||jobEnv.LIVE_TEST_EMAIL_DOMAIN==='example.com')
+            return denied('coaching-port-email-domain-invalid');
         const temp=await fs.mkdtemp(path.join(jobEnv.RUNNER_TEMP,'nightly-coaching-private-'));
         await fs.chmod(temp,0o700);
         const extra={RWT_PRIVATE_EVIDENCE_DIR:temp};
         if(plan.dispatch==='J1'){
             const ms=String(clock());
-            if(!/^\d{13}$/.test(ms))return denied;
+            if(!/^\d{13}$/.test(ms))return denied('coaching-port-clock-invalid');
             const file=path.join(temp,'j1d-admission.json');
             await fs.writeFile(file,JSON.stringify({suite:'returning-signout-j1d',runId:reservation.runId,runAttempt:'1',
                 reusesLeg:'J1.a',lookupRef:'rwt-journey-open-mic-'+ms+'-'+reservation.runId+'@'+jobEnv.LIVE_TEST_EMAIL_DOMAIN}),
@@ -34,7 +37,8 @@ function makeCoachingBrowserPort({cwd,jobEnv,occurrence,readServedSha,verifyGran
                 allowedWrites:'run-owned-account-only',coachProvider:plan.provider,maxCreates:1}),
             readServedSha,reserve:async()=>true,coaching:{plan,reservation,extra},...(launch?{launch}:{}),
         });
-        return out.files?{executed:true,drained:true,files:out.files,reservation}:denied;
+        return out.files?{executed:true,drained:true,files:out.files,reservation}:
+            {...denied(out.reason),...(out.launch?{launch:out.launch}:{})};
     };
 }
 module.exports={makeCoachingBrowserPort};

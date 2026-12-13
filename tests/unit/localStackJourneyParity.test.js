@@ -18,10 +18,27 @@ function manualView(job, archived) {
         NIGHTLY_MANUAL_STATE_COMMIT: '${{ inputs.nightly_manual_state_commit }}',
         NIGHTLY_KICKOFF_MODE: '${{ inputs.nightly_kickoff_mode }}',
     });
+    // Fifth nightly-only step: the route's Stripe TEST credentials must have arrived non-empty (names only).
+    expect(job.steps[4].if).toBe(exactNightly);
+    expect(job.steps[4].run).toBe('node tools/cloud-test/nightly/require-credentials-cli.cjs sandbox');
+    expect(job.steps[4].env).toEqual({
+        STRIPE_TEST_SECRET_KEY: '${{ secrets.STRIPE_TEST_SECRET_KEY }}',
+        STRIPE_TEST_PRO_PRICE_ID: '${{ secrets.STRIPE_TEST_PRO_PRICE_ID }}',
+    });
     const view = structuredClone(job);
     view.environment = 'billing-local-stack';
     delete view.permissions;
-    view.steps = view.steps.slice(4);
+    view.steps = view.steps.slice(5);
+    // Nightly-only continuation proof: next_safe, plus the credentialed step's own outcome so the parent's cleanup
+    // writer can rerun legProof on the same receipt, and a final step that runs only in the nightly scope.
+    expect(view.outputs).toEqual({ next_safe: '${{ steps.next-safe.outputs.next_safe }}',
+        test_step: '${{ steps.stack_start.outcome }}' });
+    delete view.outputs;
+    const nextSafe = view.steps.at(-1);
+    expect(nextSafe.id).toBe('next-safe');
+    expect(nextSafe.if).toBe("${{ !cancelled() && inputs.nightly_sandbox_scope != '' }}");
+    expect(nextSafe.run).toMatch(/^node tools\/cloud-test\/nightly\/next-safe-cli\.cjs sandbox-(billing|deletion) "\$GITHUB_WORKSPACE\/[a-z-]+-combined\.json" "\$\{\{ steps\.stack_start\.outcome \}\}"$/);
+    view.steps = view.steps.slice(0, -1);
     for (const [index, step] of view.steps.entries()) {
         const previous = archived.steps[index];
         if ('continue-on-error' in step) {

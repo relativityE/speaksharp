@@ -44,7 +44,8 @@ let providerCalls = 0;
 const countingFetch = ((_url: string | URL | Request) => { providerCalls += 1; return Promise.reject(new TypeError('no provider in this check')); }) as typeof fetch;
 
 /** `crossWired`: the injected fault, a store that ignores the requested id and returns the newest saved take. */
-function keyedStore({ crossWired = false } = {}) {
+/** `authority`: the server's immutable receipt rows for `read_ai_suggestion_authority_v1` (default: none, as before). */
+function keyedStore({ crossWired = false, authority = [] as Array<Record<string, unknown>> } = {}) {
   const sessionReads: Array<Record<string, unknown>> = [];
   const quotaOrPersist: string[] = [];
   const client = {
@@ -55,7 +56,7 @@ function keyedStore({ crossWired = false } = {}) {
         if (name === 'check_app_instance') return Promise.resolve({ data: true, error: null });
         if (name === 'check_usage_limit') return Promise.resolve({ data: { can_start: true, is_pro: true }, error: null });
         if (name === 'record_ai_suggestion_cache_read_v1') return Promise.resolve({ data: true, error: null });
-        if (name === 'read_ai_suggestion_authority_v1') return Promise.resolve({ data: [], error: null });
+        if (name === 'read_ai_suggestion_authority_v1') return Promise.resolve({ data: authority, error: null });
         quotaOrPersist.push(name);
         return Promise.resolve({ data: null, error: { code: 'not_in_this_check' } });
       })();
@@ -165,4 +166,23 @@ Deno.test('#1816 C6 FAULT: an Open Mic take swapped for another Open Mic take is
   } finally {
     ROWS.push(...saved);
   }
+});
+
+Deno.test('R9 #2173: a take Claude answered after an Auto move reopens with THAT saved pair, named as Claude, with no provider call or fallback claim', async () => {
+  // The saved pair's receipt says Claude answered it (the Auto move saved provider and model with the pair).
+  const sha = 'c'.repeat(64);
+  const claudeReceipt = (sessionId: string) => ({ session_id: sessionId, user_id: OWNER, provider: 'anthropic_claude', provider_request_made: true,
+    receipt_suggestion_sha256: sha, current_suggestion_sha256: sha, model: 'claude-sonnet-5-5' });
+  for (const [id, product] of [[Y, 'open_mic'], [F, 'focus_points']] as const) {
+    const r = await reopen(id, product, keyedStore({ authority: [claudeReceipt(id)] }));
+    const v = await ownPairOnReopen(id, r);
+    assertEquals(v, { verdict: 'PASS', why: [] }, id);
+    assertEquals([r.body.diagnostics?.provider, r.body.diagnostics?.observed_model, r.body.diagnostics?.provider_attempts],
+      ['anthropic_claude', 'claude-sonnet-5-5', 0], id);
+    // A replay is never a fallback: it carries no fallback path, so it can never be credited as a fresh move to Claude.
+    assertEquals(Object.keys(r.body.diagnostics ?? {}).filter((k) => k.startsWith('fallback_')), [], id);
+  }
+  // Control: a receipt for ANOTHER take is not this take's provenance, so no model is named for it.
+  const other = await reopen(Y, 'open_mic', keyedStore({ authority: [claudeReceipt(X)] }));
+  assertEquals([other.body.diagnostics?.provider, other.body.diagnostics?.observed_model], ['none', null]);
 });
