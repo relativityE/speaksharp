@@ -2,8 +2,10 @@
 /**
  * Single-target nightly leg recovery (Sam, 12-13): at most ONE account, the pinned leg's, is ever handed to the cleanup, and
  * only when its id, address and server-written run binding all agree. Other legs, other runs and near misses are never
- * touched. `CLEARED` needs found-one, deleted and the same identity proven gone; an empty lookup or an incomplete readback
- * never clears. The entry point checks authority and the state ref's claim before any credential exists.
+ * touched. The account must also be the one the owner audited: its id must hash to the target's pinned digest, so a unique,
+ * well-bound account with any other id holds. `CLEARED` needs found-one, deleted and the same identity proven gone; an empty
+ * lookup or an incomplete or unreadable readback never clears. With the delete acknowledgement, only `CLEARED` passes the run.
+ * The entry point checks authority and the state ref's claim before any credential exists.
  */
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -11,12 +13,13 @@ import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { MIN_AGE_MS, RWT_JOURNEY_LABELS, recoveryDeleteAck, selectInterruptedRunAccounts, type AuthUserLike } from '../live/helpers/rwtInterruptedRunRecovery';
 import {
-    legAccountPrefix, legAgeFloorMs, legRecoveryReportLine, nightlyLegBinding, readNightlyClaim, recoverNightlyLeg, selectNightlyLegTarget,
+    legAccountPrefix, legAgeFloorMs, legRecoveryReportLine, legRecoveryVerdict, nightlyLegBinding, readNightlyClaim, recoverNightlyLeg, selectNightlyLegTarget,
     type LegRecoveryAdmin, type LegRecoveryReport,
 } from '../live/helpers/rwtNightlyLegRecovery';
 
 const nightly = createRequire(import.meta.url)(resolve(__dirname, '../../tools/cloud-test/nightly/nightly-recovery-record.cjs')) as {
     NIGHTLY_LEG_RECOVERY_TARGET: { slot: string; runId: string; attempt: number; leg: string; sourceSha: string; servedSha: string; accountLabel: string };
+    legAccountDigest: (accountId: unknown, target?: unknown) => string | null;
     buildRecoveryRecord: (i: { claim: unknown; report: unknown; recovery: { runId: string; attempt: number; sha: string } }) => Record<string, unknown> | null;
 };
 const TARGET = nightly.NIGHTLY_LEG_RECOVERY_TARGET;
@@ -34,8 +37,9 @@ const address = (label: string, run = RUN, domain = D, ms = 1797000000000) => `r
 const bound = (run = RUN, over: Record<string, unknown> = {}) => ({ ct_run: { ...BINDING, runId: run, ...over } });
 const acct = (n: number, email: string, app_metadata: unknown = bound(), created_at = old): AuthUserLike =>
     ({ id: uuid(n), email, created_at, app_metadata: app_metadata as AuthUserLike['app_metadata'] });
-/** The leg's one real account. */
+/** The leg's one account, and the pin of it the owner would supply as a protected input (a synthetic id here). */
 const TARGET_ACCOUNT = acct(1, address('adverse-mic-denied'));
+const PIN = nightly.legAccountDigest(uuid(1), TARGET) as string;
 /** Everything that must never be touched: other legs of the same run, the same leg of other runs, and people. */
 const BYSTANDERS: AuthUserLike[] = [
     acct(2, address('adverse-download-fails')),                               // J7.b, same run
@@ -46,7 +50,8 @@ const BYSTANDERS: AuthUserLike[] = [
     acct(7, address('one-instance')),                                         // J6, same run
 ];
 
-const fakeAdmin = (initial: AuthUserLike[], opts: { fences?: unknown; fenceError?: string; journal?: unknown[]; perPageLimit?: number; getUserById?: LegRecoveryAdmin['auth']['admin']['getUserById'] } = {}) => {
+const fakeAdmin = (initial: AuthUserLike[], opts: { fences?: unknown; fencesAfter?: unknown; fenceError?: string; fenceErrorWithList?: boolean; fenceThrows?: boolean; noRpc?: boolean; journal?: unknown[];
+    perPageLimit?: number; getUserById?: LegRecoveryAdmin['auth']['admin']['getUserById'] } = {}) => {
     const users = [...initial];
     const journal = [...(opts.journal ?? [])];
     const listUsers = vi.fn(async ({ page, perPage }: { page: number; perPage: number }) => {
@@ -57,14 +62,21 @@ const fakeAdmin = (initial: AuthUserLike[], opts: { fences?: unknown; fenceError
         const user = users.find((u) => u.id === id);
         return user ? { data: { user }, error: null } : { data: { user: null }, error: { status: 404, code: 'user_not_found', message: 'User not found' } };
     }));
-    const rpc = vi.fn(async (fn: string) => {
-        if (fn === 'list_unresolved_rwt_feedback_fences_v1' && opts.fenceError) return { data: null, error: { code: opts.fenceError } };
-        if (fn === 'list_unresolved_rwt_feedback_fences_v1') return opts.fences === undefined ? { data: null, error: { code: 'PGRST202' } } : { data: opts.fences, error: null };
-        // Each read takes the next scripted inventory answer; the last one repeats. None scripted = a database before the migration.
+    let fenceReads = 0;
+    // Production has both listing functions: by default each answers a complete, empty list.
+    const rpc = vi.fn<(fn: string, args?: unknown) => Promise<unknown>>(async (fn) => {
+        if (fn === 'list_unresolved_rwt_feedback_fences_v1') {
+            fenceReads += 1;
+            if (opts.fenceThrows) throw new Error('network');
+            if (opts.fenceError) return { data: null, error: { code: opts.fenceError } };
+            if (opts.fenceErrorWithList) return { data: [], error: { code: 'XX000' } };
+            return { data: fenceReads > 1 && 'fencesAfter' in opts ? opts.fencesAfter : 'fences' in opts ? opts.fences : [], error: null };
+        }
+        // Each read takes the next scripted inventory answer; the last one repeats.
         const next = journal.length > 1 ? journal.shift() : journal[0];
-        return next === undefined ? { data: null, error: { code: 'PGRST202' } } : next;
+        return next ?? { data: { claims: 0, live: 0, unbound: 0, runs: [] }, error: null };
     });
-    const admin = { auth: { admin: { listUsers, getUserById } }, rpc } as unknown as LegRecoveryAdmin;
+    const admin = { auth: { admin: { listUsers, getUserById } }, ...(opts.noRpc ? {} : { rpc }) } as unknown as LegRecoveryAdmin;
     const cleanup = vi.fn(async ({ capturedUid }: { capturedUid: string }) => {
         users.splice(users.findIndex((u) => u.id === capturedUid), 1);
         return capturedUid;
@@ -73,7 +85,9 @@ const fakeAdmin = (initial: AuthUserLike[], opts: { fences?: unknown; fenceError
 };
 const terminal = async () => 'terminal' as const;
 const recover = (p: Partial<Parameters<typeof recoverNightlyLeg>[0]> & { admin: LegRecoveryAdmin }) =>
-    recoverNightlyLeg({ nowMs: NOW, ack: ACK, sha: SHA, domain: D, claim: CLAIM, runState: terminal, ...p });
+    recoverNightlyLeg({ nowMs: NOW, ack: ACK, sha: SHA, domain: D, claim: CLAIM, runState: terminal, accountDigest: PIN, ...p });
+const RECOVERY_RUN = { runId: '49200000001', attempt: 1, sha: SHA };
+const missing = { data: null, error: { code: 'PGRST202' } };
 const inventory = (runs: Array<{ binding: unknown; claims: number; recent: number }>, live = 0) =>
     ({ data: { claims: live + runs.reduce((n, r) => n + r.claims, 0), live, unbound: 0, runs }, error: null });
 
@@ -94,7 +108,7 @@ describe('the target binding and prefix', () => {
 
 describe('selection: identity, not an address pattern', () => {
     const select = (users: AuthUserLike[], over: Partial<Parameters<typeof selectNightlyLegTarget>[1]> = {}) =>
-        selectNightlyLegTarget(users, { domain: D, nowMs: NOW, ...over });
+        selectNightlyLegTarget(users, { domain: D, nowMs: NOW, accountDigest: PIN, ...over });
     it('picks exactly the pinned leg account among other legs, other runs and people', () => {
         expect(select([...BYSTANDERS, TARGET_ACCOUNT])).toEqual({ status: 'ONE', account: { id: uuid(1), email: address('adverse-mic-denied') }, otherLegs: 4, nearMiss: 0 });
     });
@@ -107,7 +121,7 @@ describe('selection: identity, not an address pattern', () => {
             bound(RUN, { workflow: 'relativityE/speaksharp/.github/workflows/rc-gates.yml@refs/heads/main' }),
             bound(RUN, { workflow: 'relativityE/speaksharp/.github/workflows/nightly-node.yml@refs/heads/feature' }),
             bound(RUN, { repository: 'someone/fork' }), bound(RUN, { role: 'other' }), bound(RUN, { extra: 'key' })]) {
-            const miss = acct(8, address('adverse-mic-denied'), meta);
+            const miss = acct(1, address('adverse-mic-denied'), meta);
             expect({ meta, got: select([miss]) }).toEqual({ meta, got: { status: 'HOLD_IDENTITY_UNPROVEN', otherLegs: 0, nearMiss: 1 } });
             expect(select([TARGET_ACCOUNT, { ...miss, email: address('adverse-mic-denied', RUN, D, 1797000000001) }]).status).toBe('HOLD_IDENTITY_UNPROVEN');
         }
@@ -132,10 +146,34 @@ describe('selection: identity, not an address pattern', () => {
         expect(select([TARGET_ACCOUNT, { ...acct(9, 'x@y.io'), email: address('adverse-mic-denied').toUpperCase() }]).status).toBe('HOLD_AMBIGUOUS');
         expect(select([TARGET_ACCOUNT, { ...acct(9, 'x@y.io', {}), email: address('adverse-mic-denied').toUpperCase() }]).status).toBe('HOLD_IDENTITY_UNPROVEN');
     });
-    it('a fresh, future-dated or malformed account is not eligible', () => {
-        for (const over of [{ created_at: fresh }, { created_at: new Date(NOW + 60_000).toISOString() }, { created_at: 'yesterday' }, { created_at: undefined }, { id: 'not-a-uuid' }, { id: 7 }]) {
+    it('a fresh, future-dated or undated account is not eligible', () => {
+        for (const over of [{ created_at: fresh }, { created_at: new Date(NOW + 60_000).toISOString() }, { created_at: 'yesterday' }, { created_at: undefined }]) {
             expect({ over, got: select([{ ...TARGET_ACCOUNT, ...over } as AuthUserLike]).status }).toEqual({ over, got: 'HOLD_NOT_ELIGIBLE' });
         }
+    });
+    it('CASUALTY (Sam): a wrong-but-unique id is not the audited account, however well it fits', () => {
+        // Same leg address shape, same run binding, old enough, the only such row: every check but the protected one passes.
+        const impostor = acct(8, address('adverse-mic-denied'));
+        expect(select([impostor, ...BYSTANDERS])).toEqual({ status: 'HOLD_IDENTITY_MISMATCH', otherLegs: 4, nearMiss: 0 });
+        // Control: the identical row with the audited id is the one.
+        expect(select([{ ...impostor, id: uuid(1) }, ...BYSTANDERS]).status).toBe('ONE');
+        // A malformed id has no digest, so it can never match.
+        for (const id of ['not-a-uuid', 7, '', null, uuid(1) + '0']) expect(select([{ ...TARGET_ACCOUNT, id } as AuthUserLike]).status).toBe('HOLD_IDENTITY_MISMATCH');
+        // The digest is bound to the run and leg as well as the id.
+        expect(select([TARGET_ACCOUNT], { accountDigest: nightly.legAccountDigest(uuid(1), { ...TARGET, leg: 'J7.b' }) }).status).toBe('HOLD_IDENTITY_MISMATCH');
+        expect(select([{ ...TARGET_ACCOUNT, id: uuid(1).toUpperCase() }]).status).toBe('ONE');
+    });
+    it('Sam: the pin is a protected input, not source; without a well-formed one the route is unpinned and can only hold', () => {
+        // Nothing about which account it is lives in the reviewed constant or the module's source.
+        expect(Object.keys(TARGET).sort()).toEqual(['accountLabel', 'attempt', 'leg', 'runId', 'servedSha', 'slot', 'sourceSha']);
+        const source = readFileSync(resolve(__dirname, '../../tools/cloud-test/nightly/nightly-recovery-record.cjs'), 'utf8');
+        expect(source).not.toMatch(/[a-f0-9]{64}/);
+        expect(select([TARGET_ACCOUNT], { accountDigest: null })).toEqual({ status: 'HOLD_IDENTITY_UNPINNED', otherLegs: 0, nearMiss: 0 });
+        for (const accountDigest of ['', 'abc', PIN.toUpperCase(), 'g'.repeat(64), PIN.slice(1), PIN + 'a', ` ${PIN}`, 7, undefined, {}]) {
+            expect({ accountDigest, got: select([TARGET_ACCOUNT], { accountDigest: accountDigest as never }).status }).toEqual({ accountDigest, got: 'HOLD_IDENTITY_UNPINNED' });
+        }
+        // An unpinned route still tells an empty lookup from a held one.
+        expect(select(BYSTANDERS, { accountDigest: null }).status).toBe('NOTHING_FOUND');
     });
     it('the age floor can be raised, never lowered', () => {
         expect([0, -1, 60_000, Number.NaN, Number.POSITIVE_INFINITY, undefined].map((ms) => legAgeFloorMs(ms))).toEqual(Array(6).fill(MIN_AGE_MS));
@@ -158,7 +196,7 @@ describe('recovery: one delete at most, and only a proven one clears', () => {
     it('deletes exactly the pinned account through the cleanup recovery path, then proves the same identity gone', async () => {
         const f = fakeAdmin([...BYSTANDERS, TARGET_ACCOUNT]);
         const report = await recover({ admin: f.admin, cleanup: f.cleanup as never });
-        expect(report).toEqual({ status: 'CLEARED', runId: RUN, attempt: 1, leg: 'J7.a', scanned: 7, found: 1, deleted: 1, remaining: 0, otherLegs: 4, nearMiss: 0 });
+        expect(report).toEqual({ status: 'CLEARED', mode: 'delete', runId: RUN, attempt: 1, leg: 'J7.a', scanned: 7, found: 1, deleted: 1, remaining: 0, otherLegs: 4, nearMiss: 0 });
         expect(f.cleanup.mock.calls).toEqual([[{ admin: f.admin, capturedUid: uuid(1), createdEmail: address('adverse-mic-denied'), runOwnedPrefix: 'rwt-journey-adverse-mic-denied-',
             recovery: { originalBinding: BINDING, dispatchSha: SHA, deleteAck: ACK, minAgeMs: MIN_AGE_MS } }]]);
         // A caller cannot lower the floor the cleanup is given.
@@ -169,13 +207,13 @@ describe('recovery: one delete at most, and only a proven one clears', () => {
         expect(f.users).toEqual(BYSTANDERS);
         expect(f.getUserById).toHaveBeenCalledWith(uuid(1));
         // The record builder accepts exactly this report.
-        expect(nightly.buildRecoveryRecord({ claim: CLAIM, report, recovery: { runId: '49200000001', attempt: 1, sha: SHA } })?.outcome).toBe('cleared');
+        expect(nightly.buildRecoveryRecord({ claim: CLAIM, report, recovery: RECOVERY_RUN })?.outcome).toBe('cleared');
     });
     it('NO FALSE CLEAR: an empty first lookup is NOTHING_FOUND, deletes nothing and can build no record', async () => {
         const f = fakeAdmin(BYSTANDERS);
         const report = await recover({ admin: f.admin, cleanup: f.cleanup as never });
         expect([report.status, report.found, report.deleted, report.remaining, f.cleanup.mock.calls.length]).toEqual(['NOTHING_FOUND', 0, 0, null, 0]);
-        expect(nightly.buildRecoveryRecord({ claim: CLAIM, report, recovery: { runId: '49200000001', attempt: 1, sha: SHA } })).toBeNull();
+        expect(nightly.buildRecoveryRecord({ claim: CLAIM, report, recovery: RECOVERY_RUN })).toBeNull();
         expect(f.users).toEqual(BYSTANDERS);
     });
     it('every hold deletes nothing', async () => {
@@ -186,6 +224,11 @@ describe('recovery: one delete at most, and only a proven one clears', () => {
             ['HOLD_CLAIM_MISMATCH', { claim: null }, [TARGET_ACCOUNT]],
             ['HOLD_NO_DOMAIN', { domain: null }, [TARGET_ACCOUNT]],
             ['HOLD_NO_ACK', { ack: '' }, [TARGET_ACCOUNT]],
+            // Sam: a unique, well-bound account that is not the audited one, an unpinned target and a malformed pin never delete.
+            ['HOLD_IDENTITY_MISMATCH', {}, [acct(8, address('adverse-mic-denied'))]],
+            ['HOLD_IDENTITY_UNPINNED', { accountDigest: null }, [TARGET_ACCOUNT]],
+            ['HOLD_IDENTITY_UNPINNED', { accountDigest: 'abc' }, [TARGET_ACCOUNT]],
+            ['HOLD_IDENTITY_MISMATCH', { accountDigest: nightly.legAccountDigest(uuid(8), TARGET) }, [TARGET_ACCOUNT]],
             ['HOLD_NO_ACK', { ack: recoveryDeleteAck('b'.repeat(40)) }, [TARGET_ACCOUNT]],
             ['HOLD_NO_ACK', { ack: 'RWT-DISPOSABLE-ACCOUNT-WRITES' }, [TARGET_ACCOUNT]],
             ['HOLD_ACTIVE_RUN', { runState: async () => 'active' }, [TARGET_ACCOUNT]],
@@ -197,19 +240,45 @@ describe('recovery: one delete at most, and only a proven one clears', () => {
             // A fence or an open claim bound to this run cannot be attributed to one leg: held for the governed recovery.
             ['HOLD_RUN_RESIDUE', {}, [TARGET_ACCOUNT], { fences: [{ run_key: 'k', binding: BINDING }] }],
             ['HOLD_RUN_RESIDUE', {}, [TARGET_ACCOUNT], { journal: [inventory([{ binding: BINDING, claims: 1, recent: 0 }])] }],
-            ['HOLD_INCOMPLETE_LISTING', {}, [TARGET_ACCOUNT], { journal: [{ data: null, error: { code: '54000' } }] }],
-            ['HOLD_INCOMPLETE_LISTING', {}, [TARGET_ACCOUNT], { journal: [{ data: { claims: 3, live: 0, unbound: 0, runs: [] }, error: null }] }],
-            ['FAILED', {}, [TARGET_ACCOUNT], { journal: [{ data: null, error: { code: '42501' } }] }],
-            ['FAILED', {}, [TARGET_ACCOUNT], { fences: 'not-a-list' }],
-            ['FAILED', {}, [TARGET_ACCOUNT], { fenceError: '42501' }],
+            // Sam: the fence and journal readback must be complete. A missing function, an error, a malformed answer or row, or
+            // a claim that cannot be attributed is unreadable, never zero.
+            ['HOLD_RESIDUE_UNREADABLE', {}, [TARGET_ACCOUNT], { journal: [{ data: null, error: { code: '54000' } }] }],
+            ['HOLD_RESIDUE_UNREADABLE', {}, [TARGET_ACCOUNT], { journal: [{ data: { claims: 3, live: 0, unbound: 0, runs: [] }, error: null }] }],
+            ['HOLD_RESIDUE_UNREADABLE', {}, [TARGET_ACCOUNT], { journal: [{ data: null, error: { code: '42501' } }] }],
+            ['HOLD_RESIDUE_UNREADABLE', {}, [TARGET_ACCOUNT], { journal: [missing] }],
+            ['HOLD_RESIDUE_UNREADABLE', {}, [TARGET_ACCOUNT], { journal: [inventory([], 1)] }],
+            ['HOLD_RESIDUE_UNREADABLE', {}, [TARGET_ACCOUNT], { fences: 'not-a-list' }],
+            ['HOLD_RESIDUE_UNREADABLE', {}, [TARGET_ACCOUNT], { fences: null }],
+            ['HOLD_RESIDUE_UNREADABLE', {}, [TARGET_ACCOUNT], { fences: [null] }],
+            ['HOLD_RESIDUE_UNREADABLE', {}, [TARGET_ACCOUNT], { fences: ['x'] }],
+            ['HOLD_RESIDUE_UNREADABLE', {}, [TARGET_ACCOUNT], { fences: [{ run_key: 'k' }] }],
+            ['HOLD_RESIDUE_UNREADABLE', {}, [TARGET_ACCOUNT], { fences: [{ run_key: 'k', binding: 'x' }] }],
+            ['HOLD_RESIDUE_UNREADABLE', {}, [TARGET_ACCOUNT], { fences: [{ run_key: 'k', binding: [BINDING] }] }],
+            ['HOLD_RESIDUE_UNREADABLE', {}, [TARGET_ACCOUNT], { fences: [{ run_key: 'k', binding: { ...BINDING, runId: '1' } }, { run_key: 'j', binding: null }] }],
+            ['HOLD_RESIDUE_UNREADABLE', {}, [TARGET_ACCOUNT], { fenceError: '42501' }],
+            ['HOLD_RESIDUE_UNREADABLE', {}, [TARGET_ACCOUNT], { fenceError: 'PGRST202' }],
+            ['HOLD_RESIDUE_UNREADABLE', {}, [TARGET_ACCOUNT], { fenceErrorWithList: true }],
+            ['HOLD_RESIDUE_UNREADABLE', {}, [TARGET_ACCOUNT], { fenceThrows: true }],
+            ['HOLD_RESIDUE_UNREADABLE', {}, [TARGET_ACCOUNT], { noRpc: true }],
         ];
         for (const [status, over, users, opts] of cases) {
             const f = fakeAdmin(users, opts);
             const report = await recover({ admin: f.admin, cleanup: f.cleanup as never, ...over });
             expect({ status, got: report.status, deleted: report.deleted, cleanups: f.cleanup.mock.calls.length, left: f.users.length })
                 .toEqual({ status, got: status, deleted: 0, cleanups: 0, left: users.length });
-            expect(nightly.buildRecoveryRecord({ claim: CLAIM, report, recovery: { runId: '49200000001', attempt: 1, sha: SHA } })).toBeNull();
+            expect(nightly.buildRecoveryRecord({ claim: CLAIM, report, recovery: RECOVERY_RUN })).toBeNull();
+            // Sam: in delete mode a hold must not look like a successful recovery.
+            expect(legRecoveryVerdict({ ...report, mode: 'delete' }).ok).toBe(false);
         }
+    });
+    it('the fence and journal lists are read with no age filter, so none can hide a claim of this run', async () => {
+        const f = fakeAdmin([TARGET_ACCOUNT]);
+        await recover({ admin: f.admin, cleanup: f.cleanup as never });
+        expect(f.rpc.mock.calls.length).toBe(4);
+        for (const [, args] of f.rpc.mock.calls) expect(args).toEqual({ p_min_age_seconds: 0 });
+        // A fence opened a moment ago by this run holds: nothing about its age excuses it.
+        const young = fakeAdmin([TARGET_ACCOUNT], { fences: [{ run_key: 'k', state: 'open', binding: BINDING, opened_at: new Date(NOW).toISOString() }] });
+        expect((await recover({ admin: young.admin, cleanup: young.cleanup as never })).status).toBe('HOLD_RUN_RESIDUE');
     });
     it('a claim mismatch is refused before the listing is even read', async () => {
         const f = fakeAdmin([TARGET_ACCOUNT]);
@@ -219,8 +288,12 @@ describe('recovery: one delete at most, and only a proven one clears', () => {
     });
     it('residue of OTHER runs does not hold this leg and is never finished here', async () => {
         const other = { ...BINDING, runId: '49100000000' };
-        const f = fakeAdmin([TARGET_ACCOUNT], { fences: [{ run_key: 'k', binding: other }], journal: [inventory([{ binding: other, claims: 2, recent: 0 }], 1)] });
+        const f = fakeAdmin([TARGET_ACCOUNT], { fences: [{ run_key: 'k', binding: other }], journal: [inventory([{ binding: other, claims: 2, recent: 0 }])] });
         expect((await recover({ admin: f.admin, cleanup: f.cleanup as never })).status).toBe('CLEARED');
+        // After the delete the target is no longer live, so a claim of its own would be listed under its run: another live
+        // account's claim appearing then is not this identity's residue.
+        const later = fakeAdmin([TARGET_ACCOUNT], { journal: [inventory([]), inventory([], 1)] });
+        expect((await recover({ admin: later.admin, cleanup: later.cleanup as never })).status).toBe('CLEARED');
         // Read only: the two listing functions, nothing that closes, cleans or resumes.
         expect([...new Set(f.rpc.mock.calls.map((c) => c[0]))].sort()).toEqual(['list_unfinished_account_save_journal_cleanup_runs_v1', 'list_unresolved_rwt_feedback_fences_v1']);
     });
@@ -243,13 +316,18 @@ describe('recovery: one delete at most, and only a proven one clears', () => {
             ['the id is gone but the address is still listed under another id', 'FAILED', 2, (f) => ({ cleanup: (async () => { f.users[0] = { ...f.users[0], id: uuid(8) }; return 'x'; }) as never }), { getUserById: async () => notFound }],
             ['an open claim bound to the run appears after the delete', 'FAILED', 1, (f) => ({ cleanup: f.cleanup as never }), { journal: [inventory([]), inventory([{ binding: BINDING, claims: 1, recent: 1 }])] }],
             ['the claim inventory cannot be read after the delete', 'DELETED_READBACK_UNPROVEN', null, (f) => ({ cleanup: f.cleanup as never }), { journal: [inventory([]), { data: null, error: { code: '54000' } }] }],
-            ['the claim inventory was readable and now answers no such function', 'DELETED_READBACK_UNPROVEN', null, (f) => ({ cleanup: f.cleanup as never }), { journal: [inventory([]), { data: null, error: { code: 'PGRST202' } }] }],
+            ['the claim inventory answers no such function after the delete', 'DELETED_READBACK_UNPROVEN', null, (f) => ({ cleanup: f.cleanup as never }), { journal: [inventory([]), missing] }],
+            ['the claim inventory does not add up after the delete', 'DELETED_READBACK_UNPROVEN', null, (f) => ({ cleanup: f.cleanup as never }), { journal: [inventory([]), { data: { claims: 2, live: 0, unbound: 0, runs: [] }, error: null }] }],
+            ['a fence bound to the run appears after the delete', 'FAILED', 1, (f) => ({ cleanup: f.cleanup as never }), { fencesAfter: [{ run_key: 'k', binding: BINDING }] }],
+            ['the fence list is malformed after the delete', 'DELETED_READBACK_UNPROVEN', null, (f) => ({ cleanup: f.cleanup as never }), { fencesAfter: [{ run_key: 'k' }] }],
+            ['the fence list is not a list after the delete', 'DELETED_READBACK_UNPROVEN', null, (f) => ({ cleanup: f.cleanup as never }), { fencesAfter: null }],
         ];
         for (const [name, status, remaining, over, opts] of variants) {
             const f = fakeAdmin([TARGET_ACCOUNT], opts);
             const report = await recover({ admin: f.admin, ...over(f) });
             expect({ name, status: report.status, deleted: report.deleted, remaining: report.remaining }).toEqual({ name, status, deleted: 1, remaining });
-            expect(nightly.buildRecoveryRecord({ claim: CLAIM, report, recovery: { runId: '49200000001', attempt: 1, sha: SHA } })).toBeNull();
+            expect(nightly.buildRecoveryRecord({ claim: CLAIM, report, recovery: RECOVERY_RUN })).toBeNull();
+            expect(legRecoveryVerdict(report).ok).toBe(false);
         }
     });
     it('NO FALSE CLEAR: an incomplete listing after the delete is unproven', async () => {
@@ -271,9 +349,49 @@ describe('recovery: one delete at most, and only a proven one clears', () => {
         const f = fakeAdmin([...BYSTANDERS, TARGET_ACCOUNT]);
         const report = await recover({ admin: f.admin, cleanup: f.cleanup as never });
         const line = legRecoveryReportLine(report);
-        expect(line).toBe('NIGHTLY_LEG_RECOVERY status=CLEARED run=49002004878 attempt=1 leg=J7.a scanned=7 found=1 deleted=1 remaining=0 other_legs=4 near_miss=0');
-        for (const secret of [uuid(1), '@', D, 'rwt-journey', '1797000000000']) expect(`${line} ${JSON.stringify(report)}`).not.toContain(secret);
+        expect(line).toBe('NIGHTLY_LEG_RECOVERY mode=delete status=CLEARED run=49002004878 attempt=1 leg=J7.a scanned=7 found=1 deleted=1 remaining=0 other_legs=4 near_miss=0');
+        for (const secret of [uuid(1), '@', D, 'rwt-journey', '1797000000000', PIN]) {
+            expect(`${line} ${JSON.stringify(report)} ${legRecoveryVerdict(report).message}`).not.toContain(secret);
+        }
+        // A held, mismatched pin is not echoed either.
+        const held = await recover({ admin: fakeAdmin([acct(8, address('adverse-mic-denied'))]).admin, cleanup: f.cleanup as never });
+        expect(`${legRecoveryReportLine(held)} ${JSON.stringify(held)} ${legRecoveryVerdict(held).message}`).not.toContain(PIN);
         expect(legRecoveryReportLine({ ...report, status: 'NOTHING_FOUND', remaining: null })).toContain('remaining=unmeasured');
+    });
+});
+
+describe('what the operator sees (Sam: in delete mode a HOLD must not look like a successful recovery)', () => {
+    const base: LegRecoveryReport = { status: 'CLEARED', mode: 'delete', runId: RUN, attempt: 1, leg: 'J7.a', scanned: 7, found: 1, deleted: 1, remaining: 0, otherLegs: 4, nearMiss: 0 };
+    const holds: Array<LegRecoveryReport['status']> = ['NOTHING_FOUND', 'HOLD_NO_DOMAIN', 'HOLD_TARGET_INVALID', 'HOLD_IDENTITY_UNPROVEN', 'HOLD_AMBIGUOUS',
+        'HOLD_IDENTITY_UNPINNED', 'HOLD_IDENTITY_MISMATCH', 'HOLD_NOT_ELIGIBLE', 'HOLD_CLAIM_MISMATCH', 'HOLD_INCOMPLETE_LISTING', 'HOLD_RUN_RESIDUE',
+        'HOLD_RESIDUE_UNREADABLE', 'HOLD_NO_ACK', 'HOLD_ACTIVE_RUN', 'HOLD_RECOVERY_ELIGIBILITY'];
+    it('with the delete acknowledgement only a proven clear passes', () => {
+        expect(legRecoveryVerdict(base)).toEqual({ ok: true, message: 'recovered: one account deleted and proven gone' });
+        for (const status of [...holds, 'FAILED', 'DELETED_READBACK_UNPROVEN'] as const) {
+            const verdict = legRecoveryVerdict({ ...base, status, found: 0, deleted: 0, remaining: null });
+            expect({ status, ok: verdict.ok }).toEqual({ status, ok: false });
+            expect(verdict.message).toBe(`NOT RECOVERED (status=${status}): nothing was proven cleared; no recovery record may be written`);
+        }
+        // "CLEARED" without the three proofs is not a clear either.
+        for (const over of [{ found: 0 }, { deleted: 0 }, { remaining: null }, { remaining: 1 }]) expect(legRecoveryVerdict({ ...base, ...over }).ok).toBe(false);
+    });
+    it('without it the run only detects: a hold is an outcome, a deletion is a failure', () => {
+        for (const status of holds) expect({ status, ok: legRecoveryVerdict({ ...base, mode: 'detect', status, found: 0, deleted: 0, remaining: null }).ok }).toEqual({ status, ok: true });
+        // Each of these statuses fails on its own, whatever the counts say.
+        for (const status of ['FAILED', 'DELETED_READBACK_UNPROVEN', 'CLEARED'] as const) {
+            expect({ status, ok: legRecoveryVerdict({ ...base, mode: 'detect', status, found: 0, deleted: 0, remaining: null }).ok }).toEqual({ status, ok: false });
+        }
+        expect(legRecoveryVerdict({ ...base, mode: 'detect', status: 'HOLD_NO_ACK', deleted: 1 }).ok).toBe(false);
+    });
+    it('the mode comes from the acknowledgement presented, accepted or not', async () => {
+        for (const [ack, mode, status] of [['', 'detect', 'HOLD_NO_ACK'], [recoveryDeleteAck('b'.repeat(40)), 'delete', 'HOLD_NO_ACK'], [ACK, 'delete', 'CLEARED']] as const) {
+            const f = fakeAdmin([TARGET_ACCOUNT]);
+            const report = await recover({ admin: f.admin, cleanup: f.cleanup as never, ack });
+            expect([report.mode, report.status]).toEqual([mode, status]);
+            expect(legRecoveryReportLine(report)).toContain(`NIGHTLY_LEG_RECOVERY mode=${mode} status=${status} `);
+            // A wrongly bound acknowledgement is an attempted delete that held: the run fails.
+            expect(legRecoveryVerdict(report).ok).toBe(status === 'CLEARED' || mode === 'detect');
+        }
     });
 });
 
@@ -310,9 +428,19 @@ describe('the state-ref claim read and the entry point', () => {
             expect(spec.indexOf(before)).toBeLessThan(client);
         }
         expect(spec).toContain("ack: authority.deleteAuthorized ? ACK : ''");
+        // The run's result is the verdict, so a hold in delete mode fails it.
+        expect(spec).toContain('const verdict = legRecoveryVerdict(report);\n        expect(verdict.ok, verdict.message).toBe(true);');
+        expect(spec.match(/expect\(/g)?.length).toBe(1);
         // The only environment it reads: the Supabase pair, the acknowledgement, and GitHub's own run facts.
         expect([...new Set([...spec.matchAll(/process\.env\.([A-Z_]+)/g)].map((m) => m[1]))].sort())
-            .toEqual(['GITHUB_REF', 'GITHUB_RUN_ATTEMPT', 'GITHUB_SHA', 'RWT_WRITES_ACK', 'SUPABASE_SERVICE_ROLE_KEY', 'SUPABASE_URL']);
+            .toEqual(['GITHUB_REF', 'GITHUB_RUN_ATTEMPT', 'GITHUB_SHA', 'NIGHTLY_LEG_ACCOUNT_DIGEST', 'RWT_WRITES_ACK', 'SUPABASE_SERVICE_ROLE_KEY', 'SUPABASE_URL']);
+        // The pin is passed to the route and nowhere else: never printed, and no pin in the workflow or the spec's source.
+        expect(spec.match(/ACCOUNT_DIGEST/g)?.length).toBe(3);
+        expect(spec).toContain('accountDigest: ACCOUNT_DIGEST || null,');
+        expect(spec.match(/console\.log\(/g)?.length).toBe(1);
+        expect(spec).toContain('console.log(legRecoveryReportLine(report));');
+        expect(spec).not.toMatch(/[a-f0-9]{64}/);
+        expect(readFileSync(resolve(__dirname, '../../.github/workflows/rc-gates.yml'), 'utf8')).not.toContain('NIGHTLY_LEG_ACCOUNT_DIGEST');
         expect(spec).not.toMatch(/writeRecoveryRecord|GITHUB_TOKEN|method: 'P(OST|ATCH|UT)'/);
         const helper = readFileSync(resolve(__dirname, '../live/helpers/rwtNightlyLegRecovery.ts'), 'utf8');
         expect(helper).not.toMatch(/writeRecoveryRecord|GITHUB_TOKEN|process\.env|closeFeedbackFence|cleanAndVerifyFeedbackFence|finishRunSaveJournalCleanups/);

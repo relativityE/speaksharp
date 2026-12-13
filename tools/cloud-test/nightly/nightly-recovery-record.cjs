@@ -6,13 +6,18 @@
  * The target is a reviewed constant, not a dispatch input (Sam, 12-13: "pin the exact run/attempt/leg/source/served tuple;
  * no dispatch selectors"). It names the one leg of the one run whose run-owned account a recovery may remove: J7.a of the
  * 12-12 shakeout, which launched and was ended by the launcher's deadline with cleanup not run. A later recovery changes
- * this constant in a reviewed commit.
+ * this constant in a reviewed commit. Which account of that leg is NOT here: the route is bound to the one account the
+ * owner audited by legAccountDigest(), whose pinned value is a protected input ("match the already-audited account
+ * identity using a protected binding, not just a unique address pattern and run binding").
  *
  * A record exists only for a recovery that FOUND exactly one account, deleted it and proved the same identity gone. An
  * empty first lookup, an incomplete listing or an incomplete readback builds nothing: the leg stays unproven.
  * Pure builder; the writer mirrors nightly-cleanup-record.cjs and is wired to no workflow here.
  */
+const { createHash } = require('node:crypto');
+
 const SHA = /^[a-f0-9]{40}$/;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const RUN = /^[1-9]\d{0,15}$/;
 const REPO = 'relativityE/speaksharp';
 
@@ -26,6 +31,19 @@ const NIGHTLY_LEG_RECOVERY_TARGET = Object.freeze({
     /** The label the leg's journey gives its one disposable account (rwtAdverseJourney.ts: `adverse-${variant}`). */
     accountLabel: 'adverse-mic-denied',
 });
+
+/**
+ * The protected binding to the ONE account the owner audited for this leg: SHA-256 over a fixed label, the run, attempt
+ * and leg, and the account id. The pinned value is never in source, logs or artifacts: the owner supplies it as a
+ * protected input at the execution step, and the route compares it with this digest of the one candidate's id.
+ * Null for anything that is not a UUID. The same id under another run or leg gives another digest.
+ */
+function legAccountDigest(accountId, target = NIGHTLY_LEG_RECOVERY_TARGET) {
+    if (typeof accountId !== 'string' || !UUID.test(accountId.toLowerCase())) return null;
+    return createHash('sha256')
+        .update(`speaksharp-nightly-leg-account/v1\n${target.runId}\n${target.attempt}\n${target.leg}\n${accountId.toLowerCase()}`, 'utf8')
+        .digest('hex');
+}
 
 /** The slot claim on the state ref is exactly the pinned occurrence: same run, attempt, source and served release. */
 function claimIsTarget(claim, target = NIGHTLY_LEG_RECOVERY_TARGET) {
@@ -109,4 +127,4 @@ async function writeRecoveryRecord({ claim, record, api, target = NIGHTLY_LEG_RE
     }
 }
 
-module.exports = { NIGHTLY_LEG_RECOVERY_TARGET, claimIsTarget, buildRecoveryRecord, writeRecoveryRecord };
+module.exports = { NIGHTLY_LEG_RECOVERY_TARGET, claimIsTarget, legAccountDigest, buildRecoveryRecord, writeRecoveryRecord };

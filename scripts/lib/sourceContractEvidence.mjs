@@ -147,6 +147,8 @@ export const SOURCE_CONTRACTS=Object.freeze([
   'tests/live/helpers/rwtFocusPointsJourney.ts',
   'tests/live/helpers/rwtAdverseJourney.ts',
   'tests/live/auth.live.spec.ts',
+  // Single-target nightly leg recovery: entry-point wiring only. Never executed here; no account is read or removed.
+  'tests/live/nightly-leg-recovery.live.spec.ts',
   // Protected J1.e browser wiring only. No deployed-path or verdict credit.
   TRIAL_EXPIRY_SPEC,
   TRIAL_REFUSAL_BROWSER,
@@ -275,6 +277,7 @@ const REQUIRED_IMPORTS=Object.freeze({
   'tests/live/helpers/rwtFocusPointsJourney.ts':{module:'./rwtHarnessParity',names:['probeSaveIsolationRow','numericComparisonRow','readRepeatEligibility']},
   'tests/live/helpers/rwtAdverseJourney.ts':{module:'./rwtAdverseRecovery',names:['recoverySavedVerdict','reviewReopenVerdict']},
   "tests/live/auth.live.spec.ts":{module:"./helpers/servedReleaseBinding",names:["requiresReleaseBinding","servedReleaseVerdict"]},
+  'tests/live/nightly-leg-recovery.live.spec.ts':{module:'./helpers/rwtNightlyLegRecovery',names:['legRecoveryReportLine','legRecoveryVerdict','readNightlyClaim','recoverNightlyLeg']},
   [TRIAL_EXPIRY_SPEC]:{module:'./helpers/rwtTrialRefusalBrowser',names:['observeOwnedExpiryRefusals']},
   [SOURCE_CONTRACTS[0]]:{module:'./canaryStopSaveOracle',names:['collectCanaryStopSave','isOwnedStopSettledInPage','startOwnerId']},
   [SOURCE_CONTRACTS[1]]:{module:'./helpers/rwtFillerReference',names:['corpusRows','crossCheckCounts','fillerAnnotationsOf','hesitationTotals']},
@@ -522,6 +525,21 @@ const wiring={
     "await expect(page.getByTestId('nav-account-avatar')).toBeVisible({ timeout: 15000 });",
     "const observedRelease = await page.evaluate(() => (window as unknown as { __APP_RELEASE__?: string }).__APP_RELEASE__ ?? null);",
     "if (bindRelease) { expect(servedReleaseVerdict(expectRelease, observedRelease), 'the signed-in page must serve the release under test').toEqual({ ok: true, release: expectRelease }); }",
+  ],
+  // Offline entry-point wiring only: the authority and claim checks, the protected account pin passed to the route and
+  // never printed, and the verdict that fails a delete-mode run short of a proven clear. Nothing is dispatched or deleted.
+  'tests/live/nightly-leg-recovery.live.spec.ts':[
+    "const ACK = process.env.RWT_WRITES_ACK ?? '';",
+    "const ACCOUNT_DIGEST = process.env.NIGHTLY_LEG_ACCOUNT_DIGEST ?? '';",
+    "const authority = recoveryAuthority({ ref: process.env.GITHUB_REF ?? '', sha, head: checkoutHead(), defaultBranch: PROTECTED_DEFAULT_BRANCH, ack: ACK, attempt: process.env.GITHUB_RUN_ATTEMPT ?? '', });",
+    "if (!authority.ok) throw new Error(`HOLD: nightly leg recovery authority refused (${authority.reason}); no credential was used`);",
+    "const claim = await readNightlyClaim();",
+    "if (!claimIsTarget(claim)) throw new Error('HOLD: the nightly state claim is not the pinned occurrence; no credential was used');",
+    "const admin = createClient(SUPABASE_URL, SERVICE_ROLE, { auth: { autoRefreshToken: false, persistSession: false } });",
+    "const report = await recoverNightlyLeg({ admin: admin as never, nowMs: Date.now(), ack: authority.deleteAuthorized ? ACK : '', sha, domain: runOwnedDomain(process.env), claim, accountDigest: ACCOUNT_DIGEST || null, });",
+    "console.log(legRecoveryReportLine(report));",
+    "const verdict = legRecoveryVerdict(report);",
+    "expect(verdict.ok, verdict.message).toBe(true);",
   ],
   ...MODEL_WIRING,
   'tests/live/rwt-abandon-and-two-tabs.live.spec.ts':[

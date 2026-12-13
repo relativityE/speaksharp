@@ -8,9 +8,11 @@
  * (tools/cloud-test/nightly/nightly-recovery-record.cjs NIGHTLY_LEG_RECOVERY_TARGET; no dispatch selector).
  *
  * Identity, not an address pattern. A delete needs exactly one listed account whose address is the leg's full synthetic address
- * for that run at the run-owned domain AND whose server-written `ct_run` binding is exactly that nightly run and attempt, with a
- * well-formed id and an age past the floor. Any address that names this leg without that binding (or the reverse at another
- * domain) is a near miss: HOLD, nothing touched. Other legs' accounts of the same run are counted and never touched.
+ * for that run at the run-owned domain AND whose server-written `ct_run` binding is exactly that nightly run and attempt AND whose
+ * id hashes to the pinned digest of the one account the owner audited, with an age past the floor. That digest is a protected
+ * input (never source, logs or artifacts); without a well-formed one the route is unpinned and can only hold. Any address that
+ * names this leg without that binding (or at another domain) is a near miss: HOLD, nothing touched. A unique, well-bound
+ * account with any other id is not the audited one: HOLD. Other legs' accounts of the same run are counted and never touched.
  *
  * The deletion itself is the existing fail-closed `cleanupRunOwnedAccount` recovery path (authority bound to this dispatch's
  * SHA, the original run proven terminal, identity re-read immediately before the delete, Auth deletion and every residue
@@ -19,10 +21,12 @@
  * No false clear: `CLEARED` is returned only after one account was found, that account was deleted and the same identity was
  * proven gone. An empty first lookup is `NOTHING_FOUND`, never cleared; an incomplete listing or readback never clears.
  * Feedback fences and save-journal claims are READ only: any bound to this run cannot be attributed to one leg, so they HOLD.
+ * That read must be complete: a missing function, an error, a malformed row or a claim it cannot attribute is unreadable, never
+ * zero. When the delete acknowledgement was presented, only `CLEARED` passes the run (legRecoveryVerdict).
  * The report is content-safe: the public run id, attempt and leg, counts and a status. Never an account id or address.
  */
 import { isNightlyRecoveryBinding } from '../../../tools/cloud-test/nightly/nightly-recovery-readback.cjs';
-import { NIGHTLY_LEG_RECOVERY_TARGET, claimIsTarget, type NightlyLegRecoveryTarget } from '../../../tools/cloud-test/nightly/nightly-recovery-record.cjs';
+import { NIGHTLY_LEG_RECOVERY_TARGET, claimIsTarget, legAccountDigest, type NightlyLegRecoveryTarget } from '../../../tools/cloud-test/nightly/nightly-recovery-record.cjs';
 import { isNotFoundError } from './proofAuthority';
 import { sameRunBinding, type RunBinding } from './runBinding';
 import { cleanupRunOwnedAccount, readSaveJournalInventory, runAttemptsTerminal } from './runOwnedCleanup';
@@ -32,7 +36,6 @@ import {
 
 const REPOSITORY = 'relativityE/speaksharp';
 const NIGHTLY_WORKFLOW = `${REPOSITORY}/.github/workflows/nightly-node.yml@refs/heads/main`;
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SHA_RE = /^[0-9a-f]{40}$/;
 const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -50,17 +53,24 @@ export const legAgeFloorMs = (ms?: number): number => (typeof ms === 'number' &&
 
 export type LegSelection =
     | { status: 'ONE'; account: { id: string; email: string }; otherLegs: number; nearMiss: number }
-    | { status: 'NOTHING_FOUND' | 'HOLD_NO_DOMAIN' | 'HOLD_TARGET_INVALID' | 'HOLD_IDENTITY_UNPROVEN' | 'HOLD_AMBIGUOUS' | 'HOLD_NOT_ELIGIBLE'; otherLegs: number; nearMiss: number };
+    | { status: 'NOTHING_FOUND' | 'HOLD_NO_DOMAIN' | 'HOLD_TARGET_INVALID' | 'HOLD_IDENTITY_UNPROVEN' | 'HOLD_AMBIGUOUS' | 'HOLD_IDENTITY_UNPINNED'
+        | 'HOLD_IDENTITY_MISMATCH' | 'HOLD_NOT_ELIGIBLE'; otherLegs: number; nearMiss: number };
 
 /**
  * Pure: the one account of the target leg in a COMPLETE listing, or why none may be touched. Ambiguity and near misses are
  * judged over the whole listing before any eligibility filter.
  */
-export function selectNightlyLegTarget(users: readonly AuthUserLike[], p: { domain: string | null; nowMs: number; minAgeMs?: number; target?: NightlyLegRecoveryTarget }): LegSelection {
+export function selectNightlyLegTarget(users: readonly AuthUserLike[], p: {
+    domain: string | null; nowMs: number;
+    /** The protected pin: legAccountDigest() of the audited account's id. Anything but 64 lower-case hex characters is no pin. */
+    accountDigest: string | null;
+    minAgeMs?: number; target?: NightlyLegRecoveryTarget;
+}): LegSelection {
     const target = p.target ?? NIGHTLY_LEG_RECOVERY_TARGET;
     const minAgeMs = legAgeFloorMs(p.minAgeMs);
     const binding = nightlyLegBinding(target);
     if (!binding || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(target.accountLabel)) return { status: 'HOLD_TARGET_INVALID', otherLegs: 0, nearMiss: 0 };
+    const pin = typeof p.accountDigest === 'string' && /^[a-f0-9]{64}$/.test(p.accountDigest) ? p.accountDigest : null;
     const domain = deletionDomain(p.domain);
     if (!domain) return { status: 'HOLD_NO_DOMAIN', otherLegs: 0, nearMiss: 0 };
     const local = `rwt-journey-${escapeRe(target.accountLabel)}-\\d{13}-${escapeRe(target.runId)}`;
@@ -87,20 +97,27 @@ export function selectNightlyLegTarget(users: readonly AuthUserLike[], p: { doma
     // The same id on any other row is ambiguous: refuse rather than guess. (A second row with this address is already a
     // second candidate or a near miss above.)
     if (users.filter((u) => lower(u.id) === id.toLowerCase()).length !== 1) return { status: 'HOLD_AMBIGUOUS', otherLegs, nearMiss };
+    // The protected binding: this must be the one account the owner audited, not merely the only one that fits. A malformed id
+    // has no digest, so it can never match.
+    if (pin === null) return { status: 'HOLD_IDENTITY_UNPINNED', otherLegs, nearMiss };
+    if (legAccountDigest(id, target) !== pin) return { status: 'HOLD_IDENTITY_MISMATCH', otherLegs, nearMiss };
     const created = typeof user.created_at === 'string' ? Date.parse(user.created_at) : Number.NaN;
     // A creation time in the future has a negative age, so the floor refuses it too.
-    if (!UUID_RE.test(id) || !Number.isFinite(created) || p.nowMs - created < minAgeMs) {
+    if (!Number.isFinite(created) || p.nowMs - created < minAgeMs) {
         return { status: 'HOLD_NOT_ELIGIBLE', otherLegs, nearMiss };
     }
     return { status: 'ONE', account: { id, email }, otherLegs, nearMiss };
 }
 
 export type LegRecoveryStatus = Exclude<LegSelection['status'], 'ONE'> | 'HOLD_CLAIM_MISMATCH' | 'HOLD_INCOMPLETE_LISTING'
-    | 'HOLD_RUN_RESIDUE' | 'HOLD_NO_ACK' | 'HOLD_ACTIVE_RUN' | 'HOLD_RECOVERY_ELIGIBILITY' | 'FAILED' | 'DELETED_READBACK_UNPROVEN' | 'CLEARED';
+    | 'HOLD_RUN_RESIDUE' | 'HOLD_RESIDUE_UNREADABLE' | 'HOLD_NO_ACK' | 'HOLD_ACTIVE_RUN' | 'HOLD_RECOVERY_ELIGIBILITY' | 'FAILED' | 'DELETED_READBACK_UNPROVEN' | 'CLEARED';
 
-/** Counts and a status only. `remaining` is null until the post-delete readback has actually measured it. */
+/**
+ * Counts and a status only. `remaining` is null until the post-delete readback has actually measured it. `mode` is `delete`
+ * whenever an acknowledgement was presented, whether or not it was accepted.
+ */
 export interface LegRecoveryReport {
-    status: LegRecoveryStatus; runId: string; attempt: number; leg: string;
+    status: LegRecoveryStatus; mode: 'delete' | 'detect'; runId: string; attempt: number; leg: string;
     scanned: number; found: number; deleted: number; remaining: number | null; otherLegs: number; nearMiss: number;
 }
 
@@ -111,28 +128,31 @@ export interface LegRecoveryAdmin extends AdminLike {
 }
 
 type Cleanup = typeof cleanupRunOwnedAccount;
-type RunResidue = 'none' | 'present' | 'unknown' | 'error';
+type RunResidue = 'none' | 'present' | 'unreadable';
+const FENCES_FN = 'list_unresolved_rwt_feedback_fences_v1';
+const isRow = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
-/** READ only: is any unresolved feedback fence or open save-journal claim bound to exactly this run? */
-async function readRunResidue(admin: LegRecoveryAdmin, binding: RunBinding, minAgeSeconds: number, journalWasReadable: boolean | null):
-    Promise<{ residue: RunResidue; journalReadable: boolean }> {
-    let present = false;
-    if (admin.rpc) {
-        const { data, error } = await admin.rpc('list_unresolved_rwt_feedback_fences_v1', { p_min_age_seconds: minAgeSeconds });
-        // Only "no such function" (a database before the fence migration, where no fence can exist) reads as none.
-        if (error && error.code !== 'PGRST202') return { residue: 'error', journalReadable: false };
-        if (!error) {
-            if (!Array.isArray(data)) return { residue: 'error', journalReadable: false };
-            present = (data as Array<{ binding?: unknown }>).some((f) => sameRunBinding({ ct_run: f?.binding }, binding));
-        }
+/**
+ * READ only, and complete or nothing: is any unresolved feedback fence or open save-journal claim bound to exactly this run?
+ * Fences are listed with no age filter. A missing function, any error, an answer that is not a list, or a row without an object
+ * binding is `unreadable`, never zero; so is a journal inventory that is absent, incomplete or malformed. The inventory names the
+ * run only for claims of deleted accounts, so before the delete any claim on a live account is unattributable: unreadable too.
+ * After the delete the target is no longer live, so a claim of its own would be listed under its run.
+ */
+async function readRunResidue(admin: LegRecoveryAdmin, binding: RunBinding, phase: 'before' | 'after'): Promise<RunResidue> {
+    if (typeof admin.rpc !== 'function') return 'unreadable';
+    let fences: { data: unknown; error: unknown };
+    try {
+        fences = await admin.rpc(FENCES_FN, { p_min_age_seconds: 0 }) as typeof fences;
+    } catch {
+        return 'unreadable';
     }
-    const journal = await readSaveJournalInventory(admin as never, minAgeSeconds);
-    if (journal.status === 'error') return { residue: 'error', journalReadable: false };
-    if (journal.status === 'incomplete') return { residue: 'unknown', journalReadable: false };
-    // An inventory that was readable before and now answers "no such function" is a lost check, not zero.
-    if (journal.status === 'absent') return { residue: journalWasReadable ? 'unknown' : present ? 'present' : 'none', journalReadable: false };
-    if (journal.inventory.runs.some((r) => sameRunBinding({ ct_run: r.binding }, binding))) present = true;
-    return { residue: present ? 'present' : 'none', journalReadable: true };
+    if (!fences || fences.error || !Array.isArray(fences.data) || !fences.data.every((row) => isRow(row) && isRow(row.binding))) return 'unreadable';
+    const journal = await readSaveJournalInventory(admin as never, 0);
+    if (journal.status !== 'ok') return 'unreadable';
+    if ((fences.data as Array<{ binding: unknown }>).some((row) => sameRunBinding({ ct_run: row.binding }, binding))
+        || journal.inventory.runs.some((run) => sameRunBinding({ ct_run: run.binding }, binding))) return 'present';
+    return phase === 'before' && journal.inventory.live !== 0 ? 'unreadable' : 'none';
 }
 
 /**
@@ -143,13 +163,15 @@ export async function recoverNightlyLeg(params: {
     admin: LegRecoveryAdmin; nowMs: number; ack: string; sha: string; domain: string | null;
     /** The slot claim as read from the nightly state ref; it must be exactly the pinned target's occurrence. */
     claim: unknown;
+    /** The protected pin of the audited account (see selectNightlyLegTarget). Never logged or reported. */
+    accountDigest: string | null;
     target?: NightlyLegRecoveryTarget; cleanup?: Cleanup; runState?: RunAttemptStateReader; minAgeMs?: number; perPage?: number; maxPages?: number;
 }): Promise<LegRecoveryReport> {
     const target = params.target ?? NIGHTLY_LEG_RECOVERY_TARGET;
     const minAgeMs = legAgeFloorMs(params.minAgeMs);
-    const minAgeSeconds = Math.ceil(minAgeMs / 1000);
+    const mode = params.ack === '' ? 'detect' : 'delete';
     const counts = { scanned: 0, found: 0, deleted: 0, remaining: null as number | null, otherLegs: 0, nearMiss: 0 };
-    const report = (status: LegRecoveryStatus): LegRecoveryReport => ({ status, runId: target.runId, attempt: target.attempt, leg: target.leg, ...counts });
+    const report = (status: LegRecoveryStatus): LegRecoveryReport => ({ status, mode, runId: target.runId, attempt: target.attempt, leg: target.leg, ...counts });
 
     if (!claimIsTarget(params.claim, target)) return report('HOLD_CLAIM_MISMATCH');
     const binding = nightlyLegBinding(target);
@@ -158,16 +180,15 @@ export async function recoverNightlyLeg(params: {
     const first = await listAuthUsersBounded(params.admin, params.perPage, params.maxPages);
     counts.scanned = first.users.length;
     if (!first.complete) return report('HOLD_INCOMPLETE_LISTING');
-    const selected = selectNightlyLegTarget(first.users, { domain: params.domain, nowMs: params.nowMs, minAgeMs, target });
+    const selected = selectNightlyLegTarget(first.users, { domain: params.domain, nowMs: params.nowMs, accountDigest: params.accountDigest, minAgeMs, target });
     counts.otherLegs = selected.otherLegs; counts.nearMiss = selected.nearMiss;
     if (selected.status !== 'ONE') return report(selected.status);
     counts.found = 1;
 
     // Nothing of this run that cannot be attributed to this one leg is finished here: it holds for the governed recovery.
-    const before = await readRunResidue(params.admin, binding, minAgeSeconds, null);
-    if (before.residue === 'error') return report('FAILED');
-    if (before.residue === 'unknown') return report('HOLD_INCOMPLETE_LISTING');
-    if (before.residue === 'present') return report('HOLD_RUN_RESIDUE');
+    const before = await readRunResidue(params.admin, binding, 'before');
+    if (before === 'unreadable') return report('HOLD_RESIDUE_UNREADABLE');
+    if (before === 'present') return report('HOLD_RUN_RESIDUE');
 
     if (!SHA_RE.test(params.sha) || params.ack !== recoveryDeleteAck(params.sha)) return report('HOLD_NO_ACK');
     const runState: RunAttemptStateReader = params.runState ?? (async (b) => (await runAttemptsTerminal(b) ? 'terminal' : 'unverifiable'));
@@ -191,14 +212,14 @@ export async function recoverNightlyLeg(params: {
         if (!error || !isNotFoundError(error)) return report('DELETED_READBACK_UNPROVEN');
         const after = await listAuthUsersBounded(params.admin, params.perPage, params.maxPages);
         if (!after.complete) return report('DELETED_READBACK_UNPROVEN');
-        const again = selectNightlyLegTarget(after.users, { domain: params.domain, nowMs: params.nowMs, minAgeMs, target });
+        const again = selectNightlyLegTarget(after.users, { domain: params.domain, nowMs: params.nowMs, accountDigest: params.accountDigest, minAgeMs, target });
         const sameIdentity = after.users.filter((u) => (typeof u.id === 'string' && u.id.toLowerCase() === id.toLowerCase())
             || (typeof u.email === 'string' && u.email.toLowerCase() === email)).length;
         const remaining = sameIdentity + (again.status === 'NOTHING_FOUND' ? 0 : 1) + again.nearMiss;
         if (remaining !== 0) { counts.remaining = remaining; return report('FAILED'); }
-        const residue = await readRunResidue(params.admin, binding, minAgeSeconds, before.journalReadable);
-        if (residue.residue === 'present') { counts.remaining = 1; return report('FAILED'); }
-        if (residue.residue !== 'none') return report('DELETED_READBACK_UNPROVEN');
+        const residue = await readRunResidue(params.admin, binding, 'after');
+        if (residue === 'present') { counts.remaining = 1; return report('FAILED'); }
+        if (residue !== 'none') return report('DELETED_READBACK_UNPROVEN');
         counts.remaining = 0;
     } catch {
         return report('DELETED_READBACK_UNPROVEN');
@@ -206,9 +227,23 @@ export async function recoverNightlyLeg(params: {
     return report('CLEARED');
 }
 
+/**
+ * What the operator's run shows. With the delete acknowledgement presented, only a proven clear passes: a hold, an empty lookup
+ * or an unproven readback is NOT a recovery and must not look like one. Without it the run only detects, so a hold is an outcome.
+ */
+export function legRecoveryVerdict(r: LegRecoveryReport): { ok: boolean; message: string } {
+    const cleared = r.status === 'CLEARED' && r.found === 1 && r.deleted === 1 && r.remaining === 0;
+    if (r.mode === 'delete') {
+        return cleared ? { ok: true, message: 'recovered: one account deleted and proven gone' }
+            : { ok: false, message: `NOT RECOVERED (status=${r.status}): nothing was proven cleared; no recovery record may be written` };
+    }
+    const failed = r.status === 'FAILED' || r.status === 'DELETED_READBACK_UNPROVEN' || r.status === 'CLEARED' || r.deleted !== 0;
+    return failed ? { ok: false, message: `detect-only run reported ${r.status}` } : { ok: true, message: `detect only (status=${r.status}): nothing was deleted` };
+}
+
 /** The one content-safe line a run prints. */
 export function legRecoveryReportLine(r: LegRecoveryReport): string {
-    return `NIGHTLY_LEG_RECOVERY status=${r.status} run=${r.runId} attempt=${r.attempt} leg=${r.leg} scanned=${r.scanned} found=${r.found} `
+    return `NIGHTLY_LEG_RECOVERY mode=${r.mode} status=${r.status} run=${r.runId} attempt=${r.attempt} leg=${r.leg} scanned=${r.scanned} found=${r.found} `
         + `deleted=${r.deleted} remaining=${r.remaining ?? 'unmeasured'} other_legs=${r.otherLegs} near_miss=${r.nearMiss}`;
 }
 

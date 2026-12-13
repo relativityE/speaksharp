@@ -4,6 +4,7 @@ export interface NightlyLegRecoveryTarget {
 }
 export const NIGHTLY_LEG_RECOVERY_TARGET: NightlyLegRecoveryTarget;
 export function claimIsTarget(claim: unknown, target?: NightlyLegRecoveryTarget): boolean;
+export function legAccountDigest(accountId: unknown, target?: NightlyLegRecoveryTarget): string | null;
 export function buildRecoveryRecord(input: {
     claim: unknown; report: unknown; recovery: { runId: string; attempt: number; sha: string }; target?: NightlyLegRecoveryTarget;
 }): Record<string, unknown> | null;

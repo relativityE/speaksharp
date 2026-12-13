@@ -555,6 +555,46 @@ test(SOURCE_ASSERTION,()=>{
   fs.writeFileSync(binding.sourceContract.witnessFile,JSON.stringify(witness));
 });
 
+// Single-target nightly leg recovery: qualification is the entry point's exact wiring, never a recovery that ran.
+test('nightly leg recovery wiring rejects a disconnected authority, claim, account pin or verdict',()=>{
+  const file='tests/live/nightly-leg-recovery.live.spec.ts';
+  const source=fs.readFileSync(path.join(root,file),'utf8');
+  const proof=inspectSourceContract(root,file,source);
+  assert.equal(proof.kind,'wiring-contract');
+  assert.equal(proof.liveExecution,'NOT RUN');
+  assert.equal(proof.checks,11);assert.equal(proof.detectedFaults,11);
+  for(const [from,to] of [
+    ['process.env.RWT_WRITES_ACK','process.env.OTHER_ACK'],
+    ['process.env.NIGHTLY_LEG_ACCOUNT_DIGEST','process.env.OTHER_DIGEST'],
+    ["process.env.NIGHTLY_LEG_ACCOUNT_DIGEST ?? ''","'0'.repeat(64)"],
+    ['head: checkoutHead()','head: sha'],
+    ['defaultBranch: PROTECTED_DEFAULT_BRANCH','defaultBranch: process.env.GITHUB_REF_NAME'],
+    ["attempt: process.env.GITHUB_RUN_ATTEMPT ?? ''","attempt: '1'"],
+    ['if (!authority.ok) throw','if (false) throw'],
+    ['await readNightlyClaim()','await readNightlyClaim(fetch, other)'],
+    ['if (!claimIsTarget(claim)) throw','if (false) throw'],
+    ["ack: authority.deleteAuthorized ? ACK : ''",'ack: ACK'],
+    ['domain: runOwnedDomain(process.env)',"domain: 'example.com'"],
+    ['accountDigest: ACCOUNT_DIGEST || null','accountDigest: null'],
+    ['console.log(legRecoveryReportLine(report))','console.log(JSON.stringify(report))'],
+    ['console.log(legRecoveryReportLine(report))','console.log(legRecoveryReportLine(report), ACCOUNT_DIGEST)'],
+    ['legRecoveryVerdict(report)','{ ok: true, message: \'\' }'],
+    ['expect(verdict.ok, verdict.message).toBe(true)','expect(verdict.ok, verdict.message).toBeDefined()'],
+    ['persistSession: false','persistSession: true'],
+  ]) {
+    assert.notEqual(source.replace(from,to),source,from);
+    assert.throws(()=>inspectSourceContract(root,file,source.replace(from,to)),/Source wiring contract failed/,from);
+  }
+  // The route's real imports are required: a type-only or renamed import is not the wiring.
+  for(const [from,to] of [
+    ['import { legRecoveryReportLine, legRecoveryVerdict, readNightlyClaim, recoverNightlyLeg }','import type { legRecoveryReportLine, legRecoveryVerdict, readNightlyClaim, recoverNightlyLeg }'],
+    ['legRecoveryVerdict, readNightlyClaim, recoverNightlyLeg }','readNightlyClaim, recoverNightlyLeg }'],
+  ]) {
+    assert.notEqual(source.replace(from,to),source,from);
+    assert.throws(()=>inspectSourceContract(root,file,source.replace(from,to)),/missing real imports or invalid syntax/,from);
+  }
+});
+
 // #1815: qualification is exact source wiring, never a successful deployed sign-in claim.
 test('sign-in release wiring rejects disconnected release, landing and artifact controls',()=>{
   const file='tests/live/auth.live.spec.ts';

@@ -7,7 +7,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { NIGHTLY_LEG_RECOVERY_TARGET: TARGET, claimIsTarget, buildRecoveryRecord, writeRecoveryRecord } = require('../nightly-recovery-record.cjs');
+const { createHash } = require('node:crypto');
+const { NIGHTLY_LEG_RECOVERY_TARGET: TARGET, claimIsTarget, legAccountDigest, buildRecoveryRecord, writeRecoveryRecord } = require('../nightly-recovery-record.cjs');
 const { priorCleanupAdmission, UNREADABLE } = require('../prior-cleanup-gate.cjs');
 const { REQUIRED } = require('../schedule-node-contract.cjs');
 const { DISPATCHES } = require('../regression-sequence.cjs');
@@ -31,9 +32,24 @@ test('the target is one pinned leg of one run: no selector, and it is a leg the 
     assert.equal(`adverse-${suite.replace('adverse-mic-model-', '')}`, TARGET.accountLabel);
     const journey = fs.readFileSync(path.join(__dirname, '../../../../tests/live/helpers/rwtAdverseJourney.ts'), 'utf8');
     assert.ok(journey.includes('`adverse-${variant}`'), 'the adverse journey still labels its account adverse-<variant>');
-    // No environment variable or input can choose the target.
+    // No environment variable or input can choose the target, and the audited account's pin is not in source.
     const source = fs.readFileSync(path.join(__dirname, '../nightly-recovery-record.cjs'), 'utf8');
     assert.ok(!/process\.env|argv/.test(source));
+    assert.ok(!/[a-f0-9]{64}/.test(source));
+});
+
+test('the audited-account digest commits to one id under this run, attempt and leg, and reveals none of them', () => {
+    const id = '0f0e0d0c-aaaa-4bbb-8ccc-0123456789ab';   // synthetic
+    const expected = createHash('sha256').update(`speaksharp-nightly-leg-account/v1\n49002004878\n1\nJ7.a\n${id}`, 'utf8').digest('hex');
+    assert.equal(legAccountDigest(id), expected);
+    assert.equal(legAccountDigest(id.toUpperCase()), expected);
+    assert.ok(!expected.includes(id.slice(0, 8)));
+    // Another id, run, attempt or leg gives another digest.
+    const others = [legAccountDigest('0f0e0d0c-aaaa-4bbb-8ccc-0123456789ac'), legAccountDigest(id, { ...TARGET, runId: '49002004879' }),
+        legAccountDigest(id, { ...TARGET, attempt: 2 }), legAccountDigest(id, { ...TARGET, leg: 'J7.b' })];
+    assert.equal(new Set([expected, ...others]).size, 5);
+    // Only a UUID has a digest.
+    for (const bad of [null, undefined, 7, '', 'not-a-uuid', id + '0', ' ' + id, id.replace(/-/g, ''), {}]) assert.equal(legAccountDigest(bad), null);
 });
 
 test('the claim must be exactly the pinned occurrence', () => {

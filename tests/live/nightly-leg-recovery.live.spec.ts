@@ -8,7 +8,8 @@
  * that commit) and reads the slot claim from the public nightly state ref, which must be exactly the pinned occurrence.
  * WITHOUT the delete acknowledgement it detects and HOLDs. WITH `RWT-INTERRUPTED-RUN-RECOVERY-DELETE@<sha>` naming this exact
  * commit, and only under separate PO Production authority for that dispatch, it deletes that one account through the
- * existing fail-closed `cleanupRunOwnedAccount` and proves the same identity gone. Prints counts and a status only.
+ * existing fail-closed `cleanupRunOwnedAccount` and proves the same identity gone; in that mode anything short of a proven
+ * clear FAILS the run. Prints the mode, counts and a status only.
  * It writes nothing to GitHub: the bound recovery record is written by a protected writer, not by this run.
  */
 import { execFileSync } from 'node:child_process';
@@ -16,12 +17,15 @@ import { test, expect } from '@playwright/test';
 import { createClient } from '@supabase/supabase-js';
 import { claimIsTarget } from '../../tools/cloud-test/nightly/nightly-recovery-record.cjs';
 import { PROTECTED_DEFAULT_BRANCH, recoveryAuthority, runOwnedDomain } from './helpers/rwtInterruptedRunRecovery';
-import { legRecoveryReportLine, readNightlyClaim, recoverNightlyLeg } from './helpers/rwtNightlyLegRecovery';
+import { legRecoveryReportLine, legRecoveryVerdict, readNightlyClaim, recoverNightlyLeg } from './helpers/rwtNightlyLegRecovery';
 
 const SUPABASE_URL = process.env.SUPABASE_URL ?? '';
 const SERVICE_ROLE = process.env.SUPABASE_SERVICE_ROLE_KEY ?? '';
 // rc-gates carries this on the existing `rwt_writes_ack` input; only the distinct, SHA-bound recovery value deletes.
 const ACK = process.env.RWT_WRITES_ACK ?? '';
+// The owner's protected pin of the one audited account (a digest, never the id). Supplied only at the protected execution
+// step; absent here, so the route is unpinned and can only hold. Never printed.
+const ACCOUNT_DIGEST = process.env.NIGHTLY_LEG_ACCOUNT_DIGEST ?? '';
 
 const checkoutHead = (): string => {
     try {
@@ -48,10 +52,12 @@ test.describe('Nightly leg recovery (single target, governed)', () => {
         const admin = createClient(SUPABASE_URL, SERVICE_ROLE, { auth: { autoRefreshToken: false, persistSession: false } });
         const report = await recoverNightlyLeg({
             admin: admin as never, nowMs: Date.now(), ack: authority.deleteAuthorized ? ACK : '', sha, domain: runOwnedDomain(process.env), claim,
+            accountDigest: ACCOUNT_DIGEST || null,
         });
         console.log(legRecoveryReportLine(report));
-        // HOLD states and an empty lookup are outcomes, not errors. A deletion that could not be proven, or anything left
-        // behind, fails the run; neither can ever be recorded as cleared.
-        expect(['FAILED', 'DELETED_READBACK_UNPROVEN']).not.toContain(report.status);
+        // With the delete acknowledgement, only a proven clear passes: a hold, an empty lookup or an unproven readback fails the
+        // run so it can never look like a recovery. Without it the run only detects and a hold is an outcome.
+        const verdict = legRecoveryVerdict(report);
+        expect(verdict.ok, verdict.message).toBe(true);
     });
 });
