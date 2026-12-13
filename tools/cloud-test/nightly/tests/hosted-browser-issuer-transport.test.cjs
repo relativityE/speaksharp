@@ -12,7 +12,7 @@ const approval = github + '/contents/tools/cloud-test/config/nightly/reviewed-ni
 const attempt = github + '/actions/runs/400/attempts/1';
 const env = { GH_TOKEN:'fake-test-token', NIGHTLY_REVIEWED_POLICY_SHA256:'e'.repeat(64),
     NIGHTLY_REVIEWED_TEST_PAIRS_SHA256:'f'.repeat(64), NIGHTLY_AUTHORITY_COMMIT:pin,
-    NIGHTLY_PARENT_ADMISSION:'reviewed', NIGHTLY_KICKOFF_MODE:'full-once',
+    NIGHTLY_PARENT_ADMISSION:'reviewed', NIGHTLY_KICKOFF_MODE:'full-once', NIGHTLY_RUN_OWNED_BROWSER:'enabled',
     NIGHTLY_EXPECTED_RELEASE_SHA:release, NIGHTLY_APPROVAL_NONCE:'c'.repeat(64),
     NIGHTLY_MANUAL_APPROVAL_SHA256:'e'.repeat(64), RUNNER_TEMP:'/test-fixture-never-used',
     GITHUB_ACTIONS:'true', GITHUB_REPOSITORY:repo,
@@ -115,4 +115,15 @@ test('only literal same-repo, bodyless GET comparisons can use triple dots', asy
     assert.deepEqual(await api('GET',exact),{status:'ahead'});
     assert.deepEqual(await api('GET',state),{status:'ahead'});
     assert.equal(remote.mock.callCount(),2);
+});
+
+test('a disabled run-owned browser runner is refused before any GitHub read or slot claim', async t => {
+    for (const value of [undefined, '', 'disabled', 'ENABLED']) {
+        const calls = [];
+        t.mock.method(globalThis, 'fetch', async (url) => { calls.push(url); throw Error('no request expected'); });
+        const result = await run({ ...env, NIGHTLY_RUN_OWNED_BROWSER: value });
+        assert.deepEqual(result, { admitted: false, reason: 'nightly-run-owned-browser-disabled' });
+        assert.deepEqual(calls, []);
+        t.mock.restoreAll();
+    }
 });

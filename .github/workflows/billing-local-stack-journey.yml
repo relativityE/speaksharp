@@ -39,6 +39,9 @@ on:
       next_safe:
         description: "'true' only when this nightly sandbox leg proved teardown (or never started its stack)"
         value: ${{ format('{0}{1}', jobs.journey.outputs.next_safe, jobs.deletion.outputs.next_safe) }}
+      test_step:
+        description: "The credentialed stack step's own outcome, so the parent's cleanup writer can rerun legProof on the same receipt"
+        value: ${{ format('{0}{1}', jobs.journey.outputs.test_step, jobs.deletion.outputs.test_step) }}
     # A called workflow receives no caller secret unless passed: nightly-node.yml maps each leg exactly what it reads.
     secrets:
       STRIPE_TEST_SECRET_KEY:
@@ -97,6 +100,7 @@ jobs:
       actions: read
     outputs:
       next_safe: ${{ steps.next-safe.outputs.next_safe }}
+      test_step: ${{ steps.stack_start.outcome }}
     # The paid loop records audio and waits on coaching; the billing journeys keep their 60 minutes.
     timeout-minutes: ${{ inputs.journey == 'paid_value_loop' && 90 || 60 }}
     env:
@@ -624,6 +628,7 @@ jobs:
       actions: read
     outputs:
       next_safe: ${{ steps.next-safe.outputs.next_safe }}
+      test_step: ${{ steps.stack_start.outcome }}
     timeout-minutes: 45
     env:
       SUPABASE_WORKDIR: backend
