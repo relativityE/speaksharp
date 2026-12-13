@@ -51,6 +51,8 @@ export const TEST_IDS = {
     SESSION_HISTORY_ITEM: 'session-history-item', // Base for dynamic IDs: session-history-item-${id}
     INTERRUPTED_TAKE_LIST: 'interrupted-take-list', // J5.c: takes recovered, as interrupted, after their tab closed
     INTERRUPTED_TAKE_ITEM: 'interrupted-take-item', // Base for dynamic IDs: interrupted-take-item-${id}
+    INTERRUPTED_TAKE_READ_FAILED: 'interrupted-take-read-failed', // J5.c: the interrupted list could not be read
+    INTERRUPTED_TAKE_RETRY: 'interrupted-take-retry', // J5.c: Retry reading the interrupted list
     COMPARE_CHECKBOX: 'compare-checkbox',
     STAT_CARD_TOTAL_SESSIONS: 'stat-card-total_sessions',
     PRO_BADGE: 'pro-badge',

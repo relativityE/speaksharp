@@ -393,10 +393,11 @@ describe.each(MODES)('J5.c fast repeat: every saved take is in History exactly o
     });
 
     /**
-     * 4. Two places (OFF; ON admits one page only): A still records when B takes over (force). A is displaced and
-     * recovered in that write; then A's own page, revoked, saves A itself. Its exact save replaces the recovery.
+     * 4. Two places (OFF): A still records when B takes over (force). A is displaced and recovered in that write; then A's
+     * own page, revoked, saves A itself. Its exact save replaces the recovery. Registered only when OFF: ON has its own
+     * check (4b), because ON never admits the second page this one needs.
      */
-    it.skipIf(enforced)('takeover: B forces the lease while A records; A\'s own late save replaces its recovery; both in History once, neither Interrupted', async () => {
+    if (!enforced) it('takeover: B forces the lease while A records; A\'s own late save replaces its recovery; both in History once, neither Interrupted', async () => {
         const run = async () => {
             const { uid, tab } = await account('takeover');
             const h = watch(uid);
@@ -419,6 +420,45 @@ describe.each(MODES)('J5.c fast repeat: every saved take is in History exactly o
         // NEGATIVE CONTROL: if A's own save kept its recovery, A could not be saved (it would be lost from History).
         const broken = await underMutant(M.exactSaveKeepsRecovery(), run);
         expect(broken).not.toEqual({ aSaved: true, completed: 2, interrupted: [], violations: [] });
+    });
+
+    /**
+     * 4b. Two places (ON): one-instance enforcement admits one page per account, so a second page can neither open nor
+     * force the lease while A records. A keeps recording, saves once, and nothing is ever Interrupted.
+     */
+    if (enforced) it('takeover refused: a second page cannot force the lease while A records; A saves once, nothing Interrupted', async () => {
+        const prepare = async (tag: string) => {
+            const { uid, tab } = await account(tag);
+            const a = await starts(uid, tab);
+            await speaks(a);
+            return a;
+        };
+        const run = async (a: Take) => {
+            const h = watch(a.uid);
+            const other: Tab = { session: a.tab.session, instance: randomUUID() };
+            const opened = await attempt(a.uid, other, 'SELECT public.open_app_instance($1::uuid) AS r', [other.instance]);
+            const takeover = await attempt(a.uid, other, "SELECT public.acquire_recording_lease($1::uuid,'this browser on Linux x86_64',true) AS r", [randomUUID()]);
+            await h.look('second page tried to take over');
+            const aBeat = await attempt(a.uid, a.tab, 'SELECT public.heartbeat_recording_lease($1::uuid) AS r', [a.lease]);
+            const aSave = await stopSave(a);
+            if (aSave.success) h.saved.add(a.take);
+            await release(a);
+            await h.look('History');
+            return {
+                opened, takeover, aStillRecording: aBeat, aSaved: aSave.success === true,
+                completed: (await completed(a.uid)).length, interrupted: await interrupted(a.uid), violations: h.violations,
+            };
+        };
+        expect(await run(await prepare('takeover-refused'))).toEqual({
+            opened: false,
+            takeover: { acquired: false, reason: 'app_instance_not_admitted' },
+            aStillRecording: { valid: true },
+            aSaved: true, completed: 1, interrupted: [], violations: [],
+        });
+        // NEGATIVE CONTROL: with enforcement switched off (rolled back), the same second page takes over and A is displaced.
+        const control = await prepare('takeover-refused-control');
+        const broken = await underMutant('SELECT public.set_app_instance_enforcement(false);', () => run(control));
+        expect(broken).toMatchObject({ takeover: { acquired: true, took_over: true }, aStillRecording: { valid: false } });
     });
 
     /**
