@@ -42,6 +42,27 @@ describe('R3 #2176: the Session page shows the take\'s one saved next action thr
         expect(screen.getByTestId('review-what-went-well')).toHaveTextContent('Synthetic worked.');
     });
 
+    it('never shows the AI\'s own next step while this take\'s saved action is still being read (#2187)', async () => {
+        let release!: () => void;
+        loadSavedSessionReview.mockImplementationOnce((id: string) => new Promise((resolve) => {
+            release = () => resolve({ evidence: [], ...reads[id] } as SavedSessionReview);
+        }));
+        render(<AISuggestions sessionId={A} canReview product="open_mic" initialSuggestions={PAIR} />);
+        await waitFor(() => expect(screen.getByTestId('review-what-went-well')).toHaveTextContent('Synthetic worked.'));
+        await waitFor(() => expect(loadSavedSessionReview).toHaveBeenCalledWith(A));
+        expect(screen.queryByTestId('review-try-next')).not.toBeInTheDocument();
+        expect(screen.queryByText('Synthetic try-next.')).not.toBeInTheDocument();
+        release();
+        await waitFor(() => expect(screen.getByTestId('review-next-action')).toHaveAttribute('data-next-action-session', A));
+        expect(screen.queryByTestId('review-try-next')).not.toBeInTheDocument();
+    });
+
+    it('CONTROL: with no saved action, the AI\'s own step shows once the read settles', async () => {
+        render(<AISuggestions sessionId={B} canReview product="open_mic" initialSuggestions={PAIR} />);
+        await waitFor(() => expect(screen.getByTestId('review-try-next')).toHaveTextContent('Synthetic try-next.'));
+        expect(screen.queryByTestId('review-next-action')).not.toBeInTheDocument();
+    });
+
     it('a later take with no saved action never inherits the earlier take\'s action', async () => {
         const { rerender } = render(<AISuggestions sessionId={A} canReview product="open_mic" initialSuggestions={PAIR} />);
         await waitFor(() => expect(screen.getByTestId('review-next-action')).toBeInTheDocument());

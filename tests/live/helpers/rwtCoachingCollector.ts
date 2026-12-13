@@ -18,7 +18,8 @@ import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, type Page } from '@playwright/test';
 import type { CoachingExchange, CoachingSentRequest, CoachingSuggestionPair } from './coachingGenerationTap';
-import { EDGE_MAX_PROVIDER_ATTEMPTS, buildRwtCoachingEvidenceArtifact, isApprovedCoachingSelection, writeRwtCoachingEvidenceArtifact, type RwtCoachingTakeEvidence } from './rwtCoachingEvidence';
+import { EDGE_MAX_PROVIDER_ATTEMPTS, buildRwtCoachingEvidenceArtifact, isApprovedCoachingSelection, writeRwtCoachingEvidenceArtifact, type RenderedCoaching, type RwtCoachingTakeEvidence } from './rwtCoachingEvidence';
+import { classifyShownNext, readShownNext, renderedCoachingOf } from './rwtShownNext';
 import { takesDifferVerdict } from './rwtCoachingConsistency';
 
 type Verdict = 'PASS' | 'FAIL' | 'HOLD';
@@ -113,7 +114,7 @@ export function assembleTake(input: {
     exchanges: readonly CoachingExchange[];
     saved: SavedPromptInputs | null;
     authority: AuthorityReadback | null;
-    rendered: CoachingSuggestionPair | null;
+    rendered: RenderedCoaching | null;
 }): { take: RwtCoachingTakeEvidence } | { hold: string } {
     const { identity, saved, authority, rendered } = input;
     const ok = successes(input.exchanges, identity.sessionId);
@@ -286,7 +287,7 @@ export function captureCoachingTake(input: {
     exchanges: readonly CoachingExchange[];
     observed: SavedPromptObservation;
     authority: AuthorityReadback | null;
-    rendered: CoachingSuggestionPair | null;
+    rendered: RenderedCoaching | null;
 }): CapturedCoachingTake {
     if (input.observed.state === 'identity_mismatch') return { fail: 'saved_identity_mismatch' };
     if (input.observed.state !== 'available') return { hold: `saved_inputs_${input.observed.state}` };
@@ -311,22 +312,31 @@ export function capturedTakesDifferVerdict(first: CapturedCoachingTake, second: 
         first.totalWords === null || second.totalWords === null ? null : first.totalWords !== second.totalWords);
 }
 
-/** Read identity and visible content in ONE browser turn. A B/C transition cannot splice two different DOM states. */
-export async function readLiveCoachingPair(page: Pick<Page, 'evaluate'>, product: Product): Promise<{ sessionId: string; pair: CoachingSuggestionPair } | null> {
-    return page.evaluate((kind) => {
+/**
+ * Read identity and visible content in ONE browser turn. A B/C transition cannot splice two different DOM states.
+ * #2187: the next step is the AI's own, or this take's saved action in its place (never both); see `renderedCoachingOf`.
+ */
+export async function readLiveCoachingPair(page: Pick<Page, 'evaluate'>, product: Product): Promise<{ sessionId: string; pair: RenderedCoaching } | null> {
+    const raw = await page.evaluate(() => {
         const root = document.documentElement;
         const sessionId = root.getAttribute('data-session-persisted-id');
         const card = document.querySelector('[data-testid="ai-suggestions-card"][data-review-state="ready"]');
         const block = card?.querySelector('[data-testid="ai-suggestions-pair"]');
         if (!sessionId || root.getAttribute('data-session-persisted') !== 'true' || !block || block.getClientRects().length === 0) return null;
-        const text = (id: string) => {
-            const el = block.querySelector<HTMLElement>(`[data-testid="${id}"]`);
-            return el && el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden' ? el.innerText.trim() : '';
-        };
-        const well = text('review-what-went-well');
-        const next = text('review-try-next');
-        return well && next ? { sessionId, pair: { version: kind === 'focus_points' ? 'gemini_coaching_focus_v1' as const : 'gemini_coaching_v1' as const, what_worked: well, what_to_try_next: next } } : null;
-    }, product);
+        const shown = (el: HTMLElement) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
+        const el = block.querySelector<HTMLElement>('[data-testid="review-what-went-well"]');
+        const well = el && shown(el) ? el.innerText.trim() : '';
+        const aiSteps = [...block.querySelectorAll<HTMLElement>('[data-testid="review-try-next"]')].filter(shown).map((n) => n.innerText);
+        const actions = [...block.querySelectorAll<HTMLElement>('[data-testid="review-next-action"]')].filter(shown).map((n) => ({
+            sessionId: n.getAttribute('data-next-action-session'),
+            title: n.querySelector<HTMLElement>('[data-testid="review-next-action-title"]')?.innerText ?? '',
+        }));
+        return { sessionId, well, aiSteps, actions };
+    });
+    if (!raw) return null;
+    const pair = renderedCoachingOf(product === 'focus_points' ? 'gemini_coaching_focus_v1' : 'gemini_coaching_v1', raw.well,
+        classifyShownNext(raw), raw.sessionId);
+    return pair ? { sessionId: raw.sessionId, pair } : null;
 }
 
 /**
@@ -349,7 +359,7 @@ export function createCoachingTakeCapture(input: {
     product: Product;
     userId: string;
     /** Injectable only for offline tests; production reads the page atomically above. */
-    readRendered?: () => Promise<{ sessionId: string; pair: CoachingSuggestionPair } | null>;
+    readRendered?: () => Promise<{ sessionId: string; pair: RenderedCoaching } | null>;
 }) {
     const captures = new Map<string, CapturedCoachingTake>();
     const witnesses = new Map<string, Extract<CapturedCoachingTake, { take: RwtCoachingTakeEvidence }>>();
@@ -374,7 +384,7 @@ export function createCoachingTakeCapture(input: {
      * started. A read that starts before `closesAt` but resolves at or after it publishes no NEW positive witness (Sam on #1961);
      * a prior timely witness, a HOLD or a FAIL publishes as usual, and the passive poll (no window) is unchanged.
      */
-    const sample = async (sessionId: string, rendered?: CoachingSuggestionPair | null, holdWindow?: HoldWindow): Promise<void> => {
+    const sample = async (sessionId: string, rendered?: RenderedCoaching | null, holdWindow?: HoldWindow): Promise<void> => {
         if (disposed || !synthetic || reading.has(sessionId) || ('fail' in get(sessionId))) return;
         reading.add(sessionId);
         let active = true;
@@ -463,9 +473,9 @@ export function createCoachingTakeCapture(input: {
  */
 export const SHOWN_WITNESS_RETRY_MS = 250;
 export async function witnessShownTake(
-    capture: { sample(sessionId: string, rendered?: CoachingSuggestionPair | null, holdWindow?: HoldWindow): Promise<void>; get(sessionId: string | null): CapturedCoachingTake },
+    capture: { sample(sessionId: string, rendered?: RenderedCoaching | null, holdWindow?: HoldWindow): Promise<void>; get(sessionId: string | null): CapturedCoachingTake },
     sessionId: string,
-    shown: CoachingSuggestionPair,
+    shown: RenderedCoaching,
     closesAt: number,
     clock: { now?: () => number; sleep?: (ms: number) => Promise<void> } = {},
 ): Promise<void> {
@@ -536,20 +546,24 @@ export function coachingEvidenceOutcome(input: {
  * The pair a saved take's Analytics detail RENDERS (its own `saved-review` block), read in memory only. Null when the
  * block or either phrase is not shown — the caller HOLDs; it never substitutes the server's copy for what was rendered.
  */
-export async function readSavedReviewPair(page: Page, sessionId: string, version: CoachingSuggestionPair['version']): Promise<CoachingSuggestionPair | null> {
+export async function readSavedReviewPair(page: Page, sessionId: string, version: CoachingSuggestionPair['version']): Promise<RenderedCoaching | null> {
     await page.goto(`/analytics/${sessionId}`);
     const block = page.getByTestId('saved-review');
     if (!(await block.waitFor({ state: 'visible', timeout: 45_000 }).then(() => true).catch(() => false))) return null;
     await expect.poll(async () => block.getAttribute('data-review-state'), { timeout: 30_000 }).not.toBe('loading').catch(() => undefined);
     const text = async (id: string) => (await block.getByTestId(id).innerText({ timeout: 10_000 }).catch(() => '')).trim();
     const well = await text('review-what-went-well');
-    const next = await text('review-try-next');
-    return well && next ? { version, what_worked: well, what_to_try_next: next } : null;
+    // #2187: the AI's step, or this take's saved action in its place (never both).
+    return renderedCoachingOf(version, well, await readShownNext(block), sessionId);
 }
 
 
-/** One DOM snapshot from the exact saved review. Never fall back to live C or the server's copy. */
-export function readBoundFocusReviewPairInPage(sessionId: string): CoachingSuggestionPair | null {
+/**
+ * One DOM snapshot from the exact saved review. Never fall back to live C or the server's copy. #2187: the next step is the
+ * AI's own, or this take's saved action in its place; both, neither, or another take's action reads as nothing.
+ * Serialised into the page, so it repeats `renderedCoachingOf` inline.
+ */
+export function readBoundFocusReviewPairInPage(sessionId: string): RenderedCoaching | null {
     if (location.pathname !== '/progress/' + sessionId) return null;
     const shown = (el: HTMLElement): boolean => {
         const style = getComputedStyle(el);
@@ -566,14 +580,23 @@ export function readBoundFocusReviewPairInPage(sessionId: string): CoachingSugge
         return matches.length === 1 && shown(matches[0]) ? matches[0].innerText.trim() : '';
     };
     const worked = phrase('review-what-went-well');
-    const next = phrase('review-try-next');
-    return worked && next ? { version: 'gemini_coaching_focus_v1', what_worked: worked, what_to_try_next: next } : null;
+    const aiSteps = [...pairs[0].querySelectorAll<HTMLElement>('[data-testid="review-try-next"]')].filter(shown);
+    const actions = [...pairs[0].querySelectorAll<HTMLElement>('[data-testid="review-next-action"]')].filter(shown);
+    if (!worked) return null;
+    if (actions.length === 0) {
+        const next = aiSteps.length === 1 ? aiSteps[0].innerText.trim() : '';
+        return next ? { version: 'gemini_coaching_focus_v1', what_worked: worked, what_to_try_next: next } : null;
+    }
+    const title = actions.length === 1 ? actions[0].querySelector<HTMLElement>('[data-testid="review-next-action-title"]') : null;
+    return aiSteps.length === 0 && actions.length === 1 && actions[0].getAttribute('data-next-action-session') === sessionId
+        && title !== null && shown(title) && title.innerText.trim() !== ''
+        ? { version: 'gemini_coaching_focus_v1', what_worked: worked, next_action_session_id: sessionId } : null;
 }
 
 /** Bounded visual witness for an interrupted repeat whose settled saved review can still be reopened. */
-export async function reopenBoundFocusReviewPair(page: Page, sessionId: string): Promise<CoachingSuggestionPair | null> {
+export async function reopenBoundFocusReviewPair(page: Page, sessionId: string): Promise<RenderedCoaching | null> {
     if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(sessionId)) return null;
-    let pair: CoachingSuggestionPair | null = null;
+    let pair: RenderedCoaching | null = null;
     try {
         await page.goto('/progress/' + sessionId, { timeout: 15_000 });
         await expect.poll(async () => {
@@ -610,7 +633,7 @@ export async function coachingPromptBindingRow(input: {
     userId: string;
     firstSessionId: string | null;
     repeatSessionId: string | null;
-    firstRendered: CoachingSuggestionPair | null;
+    firstRendered: RenderedCoaching | null;
     releaseSha: string;
     outputDirs: readonly string[];
     /** Prior positive witnesses; when supplied, NEVER fall back to late DB reads or another session. */
@@ -643,7 +666,7 @@ export async function coachingPromptBindingRow(input: {
         const tab = await page.context().newPage();
         try { return await readSavedReviewPair(tab, sessionId, version); } finally { await tab.close(); }
     };
-    const takeFor = async (sessionId: string | null, rendered: CoachingSuggestionPair | null, missing: string,
+    const takeFor = async (sessionId: string | null, rendered: RenderedCoaching | null, missing: string,
         fixture: { key: string; sha256?: string }): Promise<ReturnType<typeof assembleTake>> => {
         if (!sessionId) return { hold: missing };
         return assembleTake({

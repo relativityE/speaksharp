@@ -53,8 +53,13 @@ export const PracticeLoopReviewPair: React.FC<{
     action?: React.ReactNode;
     /** R3: the take's saved next action, with the take it was read from. Absent or null: no next action is shown. */
     nextAction?: { sessionId: string; action: SavedNextAction } | null;
+    /**
+     * #2187: the take's saved read has not settled yet, so whether it has a saved action is unknown. Neither the AI's own step
+     * nor an action is shown until it settles, so the AI's step never flashes up beside (then under) the take's action.
+     */
+    nextActionPending?: boolean;
     testId?: string;
-}> = ({ whatWorked, whatToTryNext, evidence = [], action, nextAction, testId }) => {
+}> = ({ whatWorked, whatToTryNext, evidence = [], action, nextAction, nextActionPending = false, testId }) => {
     const note = (first: boolean) => (
         <div className={first ? '' : 'mt-4 border-t border-ink/15 pt-3'}>
             <h4 className="text-[11px] font-extrabold uppercase tracking-[0.1em] text-signature-text">Coach’s note</h4>
@@ -79,6 +84,8 @@ export const PracticeLoopReviewPair: React.FC<{
                     {evidenceBlock}
                     {action && <div className="mt-4">{action}</div>}
                 </SavedNextActionBlock>
+            ) : nextActionPending ? (
+                action ? <div>{action}</div> : null
             ) : (
                 <div className="rounded-xl bg-signature px-5 py-[18px]" data-testid="review-no-next-action">
                     {note(true)}

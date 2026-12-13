@@ -83,10 +83,15 @@ describe('claim 1 — timing: the account\'s own reads inside the repeat window,
 });
 
 // ── claim 2: a stand-in admitted page (jsdom) whose router renders the detail for a route; goto/reload/second page refused ──
-type Detail = { card?: string | null; pair?: typeof PAIR | null; transcript?: 'available' | 'expired' | 'none'; text?: string };
+type Detail = { card?: string | null; pair?: typeof PAIR | null; transcript?: 'available' | 'expired' | 'none'; text?: string;
+    /** #2187: the take's saved action, bound to this session (or another); `withAiStep` also shows the AI's step beside it. */
+    action?: { for: string; withAiStep?: boolean } };
 function render(d: Detail): void {
-    const pair = d.pair ? `<div data-testid="saved-review-pair"><p data-testid="review-what-went-well">${d.pair.what_worked}</p>
-        <p data-testid="review-try-next">${d.pair.what_to_try_next}</p></div>` : '';
+    const action = d.action ? `<div data-testid="review-next-action" data-next-action-session="${d.action.for}">
+        <p data-testid="review-next-action-title">Lift pace toward 130 words per minute.</p></div>` : '';
+    const step = d.pair && (!d.action || d.action.withAiStep) ? `<p data-testid="review-try-next">${d.pair.what_to_try_next}</p>` : '';
+    const pair = d.pair ? `<div data-testid="saved-review-pair">${action}<p data-testid="review-what-went-well">${d.pair.what_worked}</p>
+        ${step}</div>` : '';
     const card = d.card === null ? '' : `<section data-testid="saved-review" data-session-id="${d.card ?? ID}" data-review-state="review">${pair}</section>`;
     const tr = d.transcript === 'expired'
         ? '<div data-testid="session-detail-transcript-expired">This transcript is no longer available; session metrics are unaffected.</div>'
@@ -165,6 +170,21 @@ describe('claim 2 — visible: the exact card in the admitted document after the
         const h = admittedPage({ pair: PAIR });
         await expect(visible(h, row(), { requirePairShown: true, timingPair: PAIR })).resolves
             .toEqual({ claim: { verdict: 'PASS', reason: 'saved-and-shown' }, shownPair: PAIR });
+    });
+    it('#2187 (Sam): the take\'s own saved action stands in for the AI\'s step → PASS, the witness names the bound take', async () => {
+        const h = admittedPage({ pair: PAIR, action: { for: ID } });
+        await expect(visible(h, row(), { requirePairShown: true, timingPair: PAIR })).resolves.toEqual({
+            claim: { verdict: 'PASS', reason: 'saved-and-shown' },
+            shownPair: { what_worked: PAIR.what_worked, next_action_session_id: ID },
+        });
+    });
+    it.each([
+        ['another take\'s saved action', { for: OTHER }],
+        ['the AI\'s step beside the saved action', { for: ID, withAiStep: true }],
+    ] as const)('#2187 control: %s is never the shown pair → FAIL not-shown', async (_label, action) => {
+        const h = admittedPage({ pair: PAIR, action });
+        await expect(visible(h, row(), { requirePairShown: true, timingPair: PAIR })).resolves
+            .toEqual({ claim: { verdict: 'FAIL', reason: 'not-shown' }, shownPair: null });
     });
     it('app-only, retained take: digest equal, no pair needed → PASS', async () => {
         const h = admittedPage({ pair: null });

@@ -898,11 +898,12 @@ describe('AISuggestions Integration', () => {
 
     // #1538 (Codex P1 r4117321439, PM RETURN 5860537369): the Session reader accepts exactly the two coaching versions.
     describe('#1538 coaching version provenance', () => {
-        it('renders a Focus-provenance (gemini_coaching_focus_v1) pair from the saved value', () => {
+        it('renders a Focus-provenance (gemini_coaching_focus_v1) pair from the saved value', async () => {
             render(<AISuggestions transcript="Hello world" sessionId="session-focus-v1"
                 initialSuggestions={{ version: 'gemini_coaching_focus_v1', what_worked: 'Point two landed.', what_to_try_next: 'State point three earlier.' } as never} />);
             expect(screen.getByText('Point two landed.')).toBeInTheDocument();
-            expect(screen.getByText('State point three earlier.')).toBeInTheDocument();
+            // #2187: the AI's step waits for the take's saved read (it has no saved action here).
+            expect(await screen.findByText('State point three earlier.')).toBeInTheDocument();
         });
         it('does not render an unknown version as coaching', () => {
             render(<AISuggestions transcript="Hello world" sessionId="session-v2"
@@ -912,7 +913,7 @@ describe('AISuggestions Integration', () => {
     });
 
     describe('Initial Suggestions', () => {
-        it('renders with initial suggestions if provided', () => {
+        it('renders with initial suggestions if provided', async () => {
             const initialSuggestions = {
                 version: 'gemini_coaching_v1' as const,
                 what_worked: 'Initial session-specific strength.',
@@ -921,11 +922,12 @@ describe('AISuggestions Integration', () => {
             render(<AISuggestions transcript="Hello world" sessionId="session-test" initialSuggestions={initialSuggestions} />);
 
             expect(screen.getByText('Initial session-specific strength.')).toBeInTheDocument();
-            expect(screen.getByText('Initial session-specific next step.')).toBeInTheDocument();
+            // #2187: the AI's step waits for the take's saved read (it has no saved action here).
+            expect(await screen.findByText('Initial session-specific next step.')).toBeInTheDocument();
             expect(screen.queryByText(/one session-specific strength and one improvement/i)).not.toBeInTheDocument();
         });
 
-        it('replaces session A coaching immediately when navigation switches to session B', () => {
+        it('replaces session A coaching immediately when navigation switches to session B', async () => {
             const sessionA = {
                 version: 'gemini_coaching_v1' as const,
                 what_worked: 'Session A strength.',
@@ -945,8 +947,10 @@ describe('AISuggestions Integration', () => {
             );
 
             expect(screen.getByText('Session B strength.')).toBeInTheDocument();
-            expect(screen.getByText('Session B next step.')).toBeInTheDocument();
             expect(screen.queryByText('Session A strength.')).not.toBeInTheDocument();
+            expect(screen.queryByText('Session A next step.')).not.toBeInTheDocument();
+            // #2187: B's own step shows once B's saved read settles; A's never comes back.
+            expect(await screen.findByText('Session B next step.')).toBeInTheDocument();
             expect(screen.queryByText('Session A next step.')).not.toBeInTheDocument();
         });
 

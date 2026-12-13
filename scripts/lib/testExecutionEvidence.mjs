@@ -143,7 +143,7 @@ const deployedCoachingFixture = Object.freeze({
   fixtureFile:'tests/live/helpers/deployedCoachingContract.json', testFile:'tests/unit/deployedCoachingContractExecution1812.test.ts', protocol:'deployed-coaching',
   assertion:'deployed coaching fixture drives both actual readers and rejects changed input',
   sha256:'70c3099769cf24ac4faf3b4c191e322e50a0f1b34228a3aa72199a8f06adbe1b', consumerSha256:'9ff70aa89df82c44ec1069c249d775c578a2a93b96859af336991bb1db143caa',
-  readers:[{file:'tests/live/helpers/rwtCoachingConsistency.ts',sha256:'8d88af5d8991abb0ff8637bc566ae5d45e763fa90f9f9effeb98e8bd51d15a2e'},{file:'tests/live/helpers/rwtCoachingEvidence.ts',sha256:'0961115ab7ef23f4d8836dd7eee44790d55ea1df602117776a17dcdca7d90656'}],
+  readers:[{file:'tests/live/helpers/rwtCoachingConsistency.ts',sha256:'8d88af5d8991abb0ff8637bc566ae5d45e763fa90f9f9effeb98e8bd51d15a2e'},{file:'tests/live/helpers/rwtCoachingEvidence.ts',sha256:'b02f452325daa4777e9d63869441d483d0a8b89892fb20d001fc3f2b79e7a45f'}],
 });
 // J3.b (#2039): the Practice-again repeat recording. Binary audio, so its consumer drives the checksum-verified
 // loader and the page audio swap (the two actual readers) and binds the manifest that pins its sha256.
@@ -151,7 +151,7 @@ const rwtRepeatAudioFixture = Object.freeze({
   fixtureFile:'tests/fixtures/rwt/focus_points_partial_repeat_tts.wav', testFile:'tests/unit/rwtRepeatAudioFixtureExecution2039.test.ts', protocol:'rwt-repeat-audio',
   assertion:'repeat recording drives both actual readers, serves its pinned bytes and rejects changed audio',
   sha256:'fe99dd260e5e36b8f936d6a1bf61777c259773d4a54d71563cdd102c32a14d2f', consumerSha256:'db886f51ddf44f5ed9f2d6a495fb86779332e8fedfa16008b393df6205bf50e9',
-  readers:[{file:'tests/live/helpers/rwtJourney.ts',sha256:'90e527ea059469d08f7bba3d00e22640ce3a7dfd0606513a30cce342e2ab6e35'},{file:'tests/live/helpers/fixtureAudioStream.ts',sha256:'bdb43507f9761baa07d6b0447df4113a5bd3f5f57eaf6be0076ee8a228b39948'},{file:'tests/fixtures/rwt/rwt-fixtures.manifest.json',sha256:'adb90fe21f0c7d6e7f011f6709f09e5e1b426a3b6f666668b198c764276f1149'}],
+  readers:[{file:'tests/live/helpers/rwtJourney.ts',sha256:'11c248e51dab14489391809728ba8f1bb679049f9a408024fde1878251c150b2'},{file:'tests/live/helpers/fixtureAudioStream.ts',sha256:'bdb43507f9761baa07d6b0447df4113a5bd3f5f57eaf6be0076ee8a228b39948'},{file:'tests/fixtures/rwt/rwt-fixtures.manifest.json',sha256:'adb90fe21f0c7d6e7f011f6709f09e5e1b426a3b6f666668b198c764276f1149'}],
 });
 export const registeredFixture = file => file === workflowFixture.fixtureFile ? workflowFixture
   : file === retentionPinsFixture.fixtureFile ? retentionPinsFixture

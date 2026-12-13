@@ -424,6 +424,8 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
   const evidence = evidenceFor && evidenceFor.sessionId === sessionId ? evidenceFor.lines : [];
   const savedNextAction = evidenceFor && evidenceFor.sessionId === sessionId && evidenceFor.nextAction
     ? { sessionId, action: evidenceFor.nextAction } : null;
+  // #2187: until THIS take's saved read settles, whether it has a saved action is unknown, so the AI's own step waits too.
+  const nextActionPending = Boolean(sessionId) && !(evidenceFor && evidenceFor.sessionId === sessionId);
 
   useEffect(() => {
     setView({
@@ -1067,6 +1069,7 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
           whatToTryNext={suggestions.what_to_try_next}
           evidence={evidence}
           nextAction={savedNextAction}
+          nextActionPending={nextActionPending}
         />
       )}
 
