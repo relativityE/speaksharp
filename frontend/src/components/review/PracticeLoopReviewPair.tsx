@@ -17,6 +17,31 @@ import { savedNextActionCopy, type SavedNextAction } from '@/services/review/sav
  * sentence is shown as the coach's note beneath it, never under its own next-run heading. With no saved action there is no
  * next-run block at all: the coach's note, the evidence and the surface's normal action stay, under neutral labels.
  */
+/**
+ * R3 #2176 — the take's ONE saved next action as its own block, so a surface can show it with or without an AI review
+ * (coaching off, no saved coaching, a failed request). Bound to the take it was read from; anything passed as children
+ * (the coach's note, evidence, the surface's one action) sits inside it, after the measured fact.
+ */
+export const SavedNextActionBlock: React.FC<{
+    nextAction: { sessionId: string; action: SavedNextAction };
+    children?: React.ReactNode;
+}> = ({ nextAction, children }) => {
+    const copy = savedNextActionCopy(nextAction.action);
+    return (
+        <div
+            className="rounded-xl bg-signature px-5 py-[18px]"
+            data-testid="review-next-action"
+            data-next-action-session={nextAction.sessionId}
+            data-next-action-kind={nextAction.action.kind}
+        >
+            <h4 className="text-[11px] font-extrabold uppercase tracking-[0.1em] text-signature-text">Try this next run</h4>
+            <p className="mt-1.5 text-[16px] font-extrabold leading-[1.48] text-ink" data-testid="review-next-action-title">{copy.title}</p>
+            <p className="mt-1 text-[14px] font-bold leading-snug text-ink" data-testid="review-next-action-measure">{copy.measure}</p>
+            {children}
+        </div>
+    );
+};
+
 export const PracticeLoopReviewPair: React.FC<{
     whatWorked: string;
     whatToTryNext: string;
@@ -28,7 +53,6 @@ export const PracticeLoopReviewPair: React.FC<{
     nextAction?: { sessionId: string; action: SavedNextAction } | null;
     testId?: string;
 }> = ({ whatWorked, whatToTryNext, evidence = [], action, nextAction, testId }) => {
-    const copy = nextAction ? savedNextActionCopy(nextAction.action) : null;
     const note = (first: boolean) => (
         <div className={first ? '' : 'mt-4 border-t border-ink/15 pt-3'}>
             <h4 className="text-[11px] font-extrabold uppercase tracking-[0.1em] text-signature-text">Coach’s note</h4>
@@ -48,20 +72,12 @@ export const PracticeLoopReviewPair: React.FC<{
             {/* #1474 (Sam 6242062148): the next action FIRST, in DOM order (reading and focus order match what is seen), with
                 its evidence and its one action. On a phone it is the only way the full prescription reaches eye level on every
                 font; "What went well" follows it. */}
-            {nextAction && copy ? (
-                <div
-                    className="rounded-xl bg-signature px-5 py-[18px]"
-                    data-testid="review-next-action"
-                    data-next-action-session={nextAction.sessionId}
-                    data-next-action-kind={nextAction.action.kind}
-                >
-                    <h4 className="text-[11px] font-extrabold uppercase tracking-[0.1em] text-signature-text">Try this next run</h4>
-                    <p className="mt-1.5 text-[16px] font-extrabold leading-[1.48] text-ink" data-testid="review-next-action-title">{copy.title}</p>
-                    <p className="mt-1 text-[14px] font-bold leading-snug text-ink" data-testid="review-next-action-measure">{copy.measure}</p>
+            {nextAction ? (
+                <SavedNextActionBlock nextAction={nextAction}>
                     {note(false)}
                     {evidenceBlock}
                     {action && <div className="mt-4">{action}</div>}
-                </div>
+                </SavedNextActionBlock>
             ) : (
                 <div className="rounded-xl bg-signature px-5 py-[18px]" data-testid="review-no-next-action">
                     {note(true)}

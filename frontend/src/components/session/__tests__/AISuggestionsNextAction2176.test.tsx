@@ -12,13 +12,13 @@ import { grantPracticePrivacy } from '../../../../tests/test-utils/practicePriva
 
 const A = 'session-a';
 const B = 'session-b';
+const F = 'session-f';
 const PAIR = { version: 'gemini_coaching_v1' as const, what_worked: 'Synthetic worked.', what_to_try_next: 'Synthetic try-next.' };
 const reads: Record<string, Partial<SavedSessionReview>> = {};
 const loadSavedSessionReview = vi.fn((id: string) => Promise.resolve({ evidence: [], ...reads[id] } as SavedSessionReview));
 vi.mock('@/services/review/savedSessionReview', () => ({ loadSavedSessionReview: (id: string) => loadSavedSessionReview(id) }));
-vi.mock('@/lib/supabaseClient', () => ({
-    getSupabaseClient: () => ({ functions: { invoke: vi.fn(() => Promise.reject(new Error('no coaching call'))) } }),
-}));
+const invoke = vi.fn(() => Promise.reject(new Error('no coaching call')));
+vi.mock('@/lib/supabaseClient', () => ({ getSupabaseClient: () => ({ functions: { invoke } }) }));
 
 const { default: AISuggestions } = await import('../AISuggestions');
 
@@ -28,6 +28,8 @@ beforeEach(() => {
     for (const k of Object.keys(reads)) delete reads[k];
     reads[A] = { loadedSessionId: A, nextAction: { kind: 'pace', reasonCode: 'PACE_TOO_SLOW', measuredWpm: 112, targetWpm: 130, copy: 'Lift pace toward 130 words per minute' } };
     reads[B] = { loadedSessionId: B };
+    reads[F] = { loadedSessionId: F, nextAction: { kind: 'focus_coverage', missedPoints: [2], detected: 1, total: 2 } };
+    invoke.mockClear();
 });
 
 describe('R3 #2176: the Session page shows the take\'s one saved next action through the shared component', () => {
@@ -56,5 +58,48 @@ describe('R3 #2176: the Session page shows the take\'s one saved next action thr
         await waitFor(() => expect(loadSavedSessionReview).toHaveBeenCalledWith(A));
         await waitFor(() => expect(screen.getByTestId('review-no-next-action')).toBeInTheDocument());
         expect(screen.queryByTestId('review-next-action')).not.toBeInTheDocument();
+    });
+});
+
+/**
+ * #2187 review (Sam): the saved action must not depend on an AI answer. With AI coaching OFF the Session page after Stop
+ * still shows the take's one saved action, makes zero coaching calls, and shows none for a take with no signal or a read
+ * that is not provably this take's.
+ */
+describe('R3 #2176: with AI coaching off, the Session page still shows the take\'s one saved action', () => {
+    beforeEach(() => { grantPracticePrivacy({ aiCoaching: false }); });
+
+    it('Open Mic out-of-range pace: one action bound to the take, the coaching-off band, zero coaching calls', async () => {
+        render(<AISuggestions sessionId={A} canReview product="open_mic" />);
+        await waitFor(() => expect(screen.getByTestId('review-next-action')).toHaveAttribute('data-next-action-session', A));
+        expect(screen.getAllByTestId('review-next-action')).toHaveLength(1);
+        expect(screen.getByTestId('review-next-action')).toHaveTextContent(/Lift pace toward 130 words per minute[\s\S]*This take: 112 words per minute/);
+        expect(screen.getByTestId('ai-suggestions-coaching-off')).toBeInTheDocument();
+        expect(screen.queryByTestId('review-try-next')).not.toBeInTheDocument();
+        expect(invoke).not.toHaveBeenCalled();
+    });
+
+    it('Focus Points missed point: one action naming it against the set, never pace, zero coaching calls', async () => {
+        render(<AISuggestions sessionId={F} canReview product="focus_points" />);
+        await waitFor(() => expect(screen.getByTestId('review-next-action')).toHaveAttribute('data-next-action-session', F));
+        expect(screen.getByTestId('review-next-action')).toHaveTextContent(/point 2[\s\S]*1 of 2 points/);
+        expect(screen.getByTestId('review-next-action')).not.toHaveTextContent(/words per minute/);
+        expect(invoke).not.toHaveBeenCalled();
+    });
+
+    it('CONTROL: a take with no saved signal shows no action', async () => {
+        render(<AISuggestions sessionId={B} canReview product="open_mic" />);
+        await waitFor(() => expect(loadSavedSessionReview).toHaveBeenCalledWith(B));
+        await waitFor(() => expect(screen.getByTestId('ai-suggestions-coaching-off')).toBeInTheDocument());
+        expect(screen.queryByTestId('review-next-action')).not.toBeInTheDocument();
+        expect(invoke).not.toHaveBeenCalled();
+    });
+
+    it('FAULT: a read that is not provably this take\'s shows no action', async () => {
+        reads[A] = { ...reads[A], loadedSessionId: undefined };
+        render(<AISuggestions sessionId={A} canReview product="open_mic" />);
+        await waitFor(() => expect(loadSavedSessionReview).toHaveBeenCalledWith(A));
+        expect(screen.queryByTestId('review-next-action')).not.toBeInTheDocument();
+        expect(invoke).not.toHaveBeenCalled();
     });
 });

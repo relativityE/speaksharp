@@ -12,7 +12,7 @@ import {
   trackPracticeLoopReviewRequested,
   type PracticeLoopReviewFailureReason,
 } from '@/services/practiceLoopTelemetry';
-import { PracticeLoopReviewPair } from '@/components/review/PracticeLoopReviewPair';
+import { PracticeLoopReviewPair, SavedNextActionBlock } from '@/components/review/PracticeLoopReviewPair';
 import { loadSavedSessionReview } from '@/services/review/savedSessionReview';
 import type { SavedNextAction } from '@/services/review/savedNextAction';
 import { deriveReviewState } from './reviewState';
@@ -409,15 +409,18 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
    */
   const [evidenceFor, setEvidenceFor] = useState<{ sessionId: string; lines: string[]; nextAction: SavedNextAction | null } | null>(null);
   const hasSuggestions = Boolean(suggestions);
+  // R3 #2176 (#2187 review): the saved read also carries the take's one saved next action, which never depends on an AI
+  // answer, so it runs once the saved session is reviewable (coaching off included), not only after a review arrives.
+  const savedReadable = Boolean(sessionId && (hasSuggestions || reviewReady));
   useEffect(() => {
-    if (!sessionId || !hasSuggestions) return;
+    if (!sessionId || !savedReadable) return;
     let active = true;
     void loadSavedSessionReview(sessionId).then((saved) => {
       // R3 #2176: the take's ONE saved next action, carried only when the loader proved the row is this take's.
       if (active) setEvidenceFor({ sessionId, lines: saved.evidence, nextAction: saved.loadedSessionId === sessionId ? saved.nextAction ?? null : null });
     });
     return () => { active = false; };
-  }, [sessionId, hasSuggestions]);
+  }, [sessionId, savedReadable]);
   const evidence = evidenceFor && evidenceFor.sessionId === sessionId ? evidenceFor.lines : [];
   const savedNextAction = evidenceFor && evidenceFor.sessionId === sessionId && evidenceFor.nextAction
     ? { sessionId, action: evidenceFor.nextAction } : null;
@@ -986,6 +989,12 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
       {/* #1258 punch list D3 (PM disposition 6045315752): the in-flight band uses existing approved copy and no counts
           panel — the THIS RUN card already shows them. "Session saved." is stated only once the saved session is
           reviewable; nothing here promises that a result will necessarily arrive. */}
+      {/* R3 #2176 (#2187 review): the take's one saved action when no AI review is shown (coaching off, a failed or pending
+          request). With a review it sits inside the shared pair instead, so it is never shown twice. */}
+      {savedNextAction && !(suggestions && !stillComing) && (
+        <div className="mb-4"><SavedNextActionBlock nextAction={savedNextAction} /></div>
+      )}
+
       {offBand && (
         <div data-testid="ai-suggestions-coaching-off" data-coaching-off={revoked ? 'stopped' : saveOn ? 'ai_off' : 'save_off'}>
           <p className="max-w-[560px] text-[17px] font-bold leading-snug text-ink-text" data-testid="ai-suggestions-headline">

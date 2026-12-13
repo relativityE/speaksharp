@@ -20,6 +20,10 @@ const F = '20000000-0000-4000-8000-00000000000f'; // Focus Points: one point mis
 const B = '20000000-0000-4000-8000-0000000000b0'; // Open Mic, too little speech
 const T = '20000000-0000-4000-8000-0000000000c0'; // Open Mic, on track
 const N = '20000000-0000-4000-8000-0000000000e0'; // Open Mic, no valid saved cue
+// #2187 review: takes saved with AI coaching OFF (no saved AI review at all).
+const XO = '20000000-0000-4000-8000-0000000001a0'; // Open Mic, too fast, no AI review
+const FO = '20000000-0000-4000-8000-0000000001f0'; // Focus Points, one point missed, no AI review
+const NO = '20000000-0000-4000-8000-0000000001e0'; // Open Mic, on track, no AI review
 
 const PAIR = { version: 'gemini_coaching_v1', what_worked: 'Synthetic worked line.', what_to_try_next: 'Synthetic try-next line.' };
 const FOCUS_PAIR = { ...PAIR, version: 'gemini_coaching_focus_v1' };
@@ -30,12 +34,13 @@ const SLOW = cue('PACE_TOO_SLOW', 'SPEED_UP', 'wpm', 112, 'below_target');
 const BASELINE = cue('ESTABLISH_BASELINE', 'RECORD_BASELINE', 'none', 0, 'no_baseline');
 const ON_TRACK = cue('ON_TRACK', 'MAINTAIN', 'none', 0, 'within_target');
 
-const row = (id: string, product: 'open_mic' | 'focus_points', signal: unknown) => ({
-    id, ai_suggestions: product === 'focus_points' ? FOCUS_PAIR : PAIR, transcript_state: 'available', next_action_signal: signal, duration: 75, product,
+const row = (id: string, product: 'open_mic' | 'focus_points', signal: unknown, ai = true) => ({
+    id, ai_suggestions: ai ? (product === 'focus_points' ? FOCUS_PAIR : PAIR) : null, transcript_state: 'available', next_action_signal: signal, duration: 75, product,
 });
 /** Saved in this order; F is the newest. */
 const ROWS = [row(X, 'open_mic', FAST), row(Y, 'open_mic', SLOW), row(B, 'open_mic', BASELINE), row(T, 'open_mic', ON_TRACK),
-    row(N, 'open_mic', { reasonCode: 'PACE_TOO_FAST', note: 'not a contract cue' }), row(F, 'focus_points', FAST)];
+    row(N, 'open_mic', { reasonCode: 'PACE_TOO_FAST', note: 'not a contract cue' }),
+    row(XO, 'open_mic', FAST, false), row(FO, 'focus_points', FAST, false), row(NO, 'open_mic', ON_TRACK, false), row(F, 'focus_points', FAST)];
 const F_COVERAGE: SavedFocusPointsCoverage = {
     kind: 'coverage', detected: 1, total: 2, evidenceRows: 2, brief: { briefId: 'brief-f', projectId: 'proj-f', topic: 'Synthetic topic' },
     points: [{ label: 'One', status: 'detected', detectedAtSeconds: 4 }, { label: 'Two', status: 'not_detected', detectedAtSeconds: null }],
@@ -64,7 +69,7 @@ vi.mock('@/lib/supabaseClient', () => ({
 }));
 vi.mock('@/services/objective/savedFocusPointsCoverage', () => ({
     loadSavedFocusPointsCoverage: (id: string) => Promise.resolve(
-        (store.crossWired ? ROWS[ROWS.length - 1]?.id : id) === F ? F_COVERAGE : { kind: 'none' },
+        [F, FO].includes((store.crossWired ? ROWS[ROWS.length - 1]?.id : id) ?? '') ? F_COVERAGE : { kind: 'none' },
     ),
 }));
 vi.mock('react-router-dom', () => ({ useNavigate: () => vi.fn(), Link: ({ children }: { children: React.ReactNode }) => <a>{children}</a> }));
@@ -158,4 +163,53 @@ describe('R3 #2176: one measurable next action that belongs to the saved take', 
         expect(screen.getByTestId('saved-review').getAttribute('data-session-id')).toBeNull();
         expect(actions()).toHaveLength(0);
     });
+
+    /**
+     * #2187 review (Sam): with AI coaching off there is no saved AI review, and the reopened take must still show its one
+     * saved action, with zero coaching calls, on both reopen screens: the Analytics detail (the band) and the reopened
+     * session (`noneFallback`, which carries its own Try again).
+     */
+    for (const [screenName, withFallback] of [['Analytics detail', false], ['reopened session', true]] as const) {
+        const view = (id: string) => (
+            <SavedPracticeLoopReview sessionId={id} noneFallback={withFallback ? ({ action }) => <div data-testid="fallback">{action}</div> : undefined} />
+        );
+        const settledNone = () => waitFor(() => expect(
+            withFallback ? screen.getByTestId('fallback') : screen.getByTestId('saved-review-none'),
+        ).toBeInTheDocument());
+
+        it(`coaching off, ${screenName}: Open Mic out-of-range pace shows one action bound to the take, zero coaching calls`, async () => {
+            render(view(XO));
+            await settledNone();
+            await waitFor(() => expect(actions()).toHaveLength(1));
+            expect(actions()[0]).toHaveAttribute('data-next-action-session', XO);
+            expect(actions()[0]?.textContent ?? '').toMatch(/150 words per minute[\s\S]*This take: 172 words per minute/);
+            expect(screen.queryAllByRole('heading', { name: /next run/i })).toHaveLength(1);
+            expect(invoke).not.toHaveBeenCalled();
+        });
+
+        it(`coaching off, ${screenName}: Focus Points missed point shows one action naming it, never pace, zero coaching calls`, async () => {
+            render(view(FO));
+            await settledNone();
+            await waitFor(() => expect(actions()).toHaveLength(1));
+            expect(actions()[0]).toHaveAttribute('data-next-action-session', FO);
+            expect(actions()[0]?.textContent ?? '').toMatch(/point 2[\s\S]*1 of 2 points/);
+            expect(actions()[0]?.textContent ?? '').not.toMatch(/words per minute/);
+            expect(invoke).not.toHaveBeenCalled();
+        });
+
+        it(`coaching off, ${screenName}: CONTROL, a take with no measurable action shows none`, async () => {
+            render(view(NO));
+            await settledNone();
+            expect(actions()).toHaveLength(0);
+            expect(invoke).not.toHaveBeenCalled();
+        });
+
+        it(`coaching off, ${screenName}: FAULT, a cross-wired store shows no action on the requested take`, async () => {
+            store.crossWired = true;
+            render(view(XO));
+            await waitFor(() => expect(screen.getByTestId('saved-review').getAttribute('data-review-state')).not.toBe('loading'));
+            expect(actions()).toHaveLength(0);
+            expect(invoke).not.toHaveBeenCalled();
+        });
+    }
 });
