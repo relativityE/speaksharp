@@ -2,6 +2,14 @@
  * #1835 — the words of the Practice privacy prompt (S1/S2) and Account → Privacy & data (S6/S7), kept apart from the
  * components so the components export only components and the tests can assert the exact copy.
  */
+/**
+ * #2172 (R8), Product Owner launch payload decision 1A (12 Dec 2026): what opted-in coaching sends, in the PO's exact
+ * words, shown at opt-in and in Account → Privacy & data. It names the Focus Points data and no AI provider (the
+ * "Who provides it" link carries that). Do not edit without PO approval; consentWording1A.r8.test.tsx pins it.
+ */
+export const AI_COACHING_CONSENT =
+  'If you turn on AI coaching, we send your transcript and speaking measurements to a third-party AI service. For Focus Points, we also send your topic, point labels, and the results and timing for each point. Your audio is never sent.';
+
 export const PRIVACY_PROMPT_COPY = {
   newTitle: 'Two choices before you start',
   newIntro: 'Your audio is transcribed here and never uploaded. You decide what happens to the transcript.',
@@ -12,7 +20,7 @@ export const PRIVACY_PROMPT_COPY = {
   saveLegend: 'Save transcripts to your account?',
   saveHelp: 'Your measurements (pace, filler words, clarity) are saved either way.',
   aiLegend: 'Get AI coaching?',
-  aiHelp: 'After each saved session, your transcript and speaking measurements are sent to an AI service, which writes your review. Audio is never sent.',
+  aiHelp: AI_COACHING_CONSENT,
   aiNeedsSave: 'AI coaching needs a saved transcript. Choose Save transcripts to use it.',
   continueReason: 'Choose both options to continue.',
   saveFailed: 'We couldn’t confirm your choices. Review the current settings before trying again.',
@@ -23,7 +31,7 @@ export const PRIVACY_SETTINGS_COPY = {
   lead: 'Audio is transcribed on this device and never uploaded.',
   saveOn: 'New sessions keep their transcript in your account.',
   saveOff: 'New transcripts stay on the session page and aren’t saved.',
-  ai: 'After each saved session, your transcript and speaking measurements are sent to an AI service to write your review. Audio is never sent.',
+  ai: AI_COACHING_CONSENT,
   aiNeedsSave: 'Needs Save transcripts to be on.',
   note: 'Turning a setting off stops future use. It doesn’t delete anything already saved.',
   loading: 'Loading your privacy choices…',
