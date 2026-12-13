@@ -157,6 +157,13 @@ Every displayed and persisted delivery metric has **one** definition, shared acr
 
 ---
 
+Use the saved review’s general Progress panel and its existing evidence disclosure. Do not require an explicit Practice Again link: an ordinary comparable saved take must also show its improvement when reopened. Leave the linked-repeat detail and the single next action separate.
+
+Implementation checks:
+- Convert each take’s raw pace and pause values to their delivery measures before smoothing. For example, 110 and 170 WPM must not average into an apparently ideal 140 WPM; both takes were outside the target range.
+- Combine the smoothed measures before calculating the relative change. In an equal-weight example, measures changing from 20 and 80 to 40 and 80 produce a combined assessment of 50 → 60, or **+20%**. Averaging the measures’ individual percentage changes would incorrectly give +50%.
+- Label the headline as a comparison of recent smoothed assessments, not a claim that the latest take alone was better. Keep the latest take’s own measurements available separately.
+
 ### FAQ copy for the release that ships Session improvement
 
 **What is Session improvement, and how is it calculated?**
@@ -165,7 +172,7 @@ Session improvement shows how your delivery changed since your last comparable s
 
 Your first comparable take sets your starting point, so it shows no percentage change. If there isn’t enough comparable information, we won’t show a number. This is a comparison with your own practice, not a grade or a ranking.
 
-Publish this entry in the product FAQ only when the rollup ships.
+Publish this entry in the product FAQ only when the rollup ships. Reconcile the existing progress and first-session answers so they distinguish clear delivery from the rollup and don’t promise a second-take percentage before enough evidence exists.
 
 ---
 
