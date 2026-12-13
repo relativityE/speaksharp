@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { Sparkles } from 'lucide-react';
 import { PracticeLoopReviewPair, SavedNextActionBlock } from '@/components/review/PracticeLoopReviewPair';
 import { loadSavedSessionReview, type SavedSessionReview } from '@/services/review/savedSessionReview';
+import { savedNextActionCopy } from '@/services/review/savedNextAction';
 import { useLinkedRepeat } from '@/hooks/useLinkedRepeat';
 import { chooseFocusPoints, chooseOpenMic } from '@/services/practiceProductSelection';
 import { PRODUCT_NAMES } from '@/constants/productNames';
@@ -166,10 +167,14 @@ export const SavedPracticeLoopReview: React.FC<SavedPracticeLoopReviewProps> = (
             // A Focus review opts into target validation only with an exact saved point set; without one (results not
             // saved) the press keeps the linked-then-Focus-setup flow rather than failing verification.
             const exactFocusSet = source.product === 'focus_points' && source.focusBrief && source.focusPoints.length > 0;
-            const target: DisplayedRepeatTarget | undefined = source.coaching.kind === 'review'
+            // R3 #2176 (Sam, #2187): the repeat practises the take-bound action this review displays (its saved pace cue or
+            // missed points), never the AI sentence, so contrary advice or coaching off cannot change it. No valid saved
+            // action, no target: the linked repeat still runs (with the Focus brief bound) but nothing is invented.
+            const shownAction = source.nextAction && source.loadedSessionId === sessionId ? source.nextAction : null;
+            const target: DisplayedRepeatTarget | undefined = shownAction
                 && repeat.userId && (source.product === 'open_mic' || (source.product === 'focus_points' && exactFocusSet)) ? {
                     ownerId: repeat.userId, epoch, sessionId, product: source.product,
-                    instruction: source.coaching.review.whatToTryNext,
+                    instruction: savedNextActionCopy(shownAction).title,
                     focus: exactFocusSet && source.focusBrief ? {
                         ...source.focusBrief, points: [...source.focusPoints],
                     } : null,

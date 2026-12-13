@@ -146,6 +146,10 @@ beforeEach(() => {
     getSessionById.mockResolvedValue(savedRow('available'));
 });
 
+// R3 #2176 (Sam, #2187): the accepted target is the source take's saved pace cue ("Slow toward 150 words per minute."), never
+// its cached AI sentence, which the row still holds and which must never reach the Session page.
+const SLOW_SIGNAL = { reasonCode: 'PACE_TOO_FAST', actionCode: 'SLOW_DOWN', metric: 'wpm', value: 172, comparator: 'above_target', templateVersion: 'rec_v1' };
+const SAVED_ACTION = 'Slow toward 150 words per minute.';
 describe('#1548 accepted instruction reaches the actual Session parent', () => {
     it.each(['delayed', 'failed'] as const)('save B through the normal progress caller then start C with %s advancement: no inherited A advice', async advancement => {
         localStorage.clear();
@@ -158,12 +162,12 @@ describe('#1548 accepted instruction reaches the actual Session parent', () => {
             return { data: null, error: { code: 'downstream-unavailable' } };
         });
         vi.mocked(getSupabaseClient).mockReturnValue({ functions: { invoke }, rpc, from: (table: string) => ({ select: () => {
-            const query = { eq: () => query, maybeSingle: async () => ({ data: table === 'sessions' ? { product: 'open_mic', ai_suggestions: {
+            const query = { eq: () => query, maybeSingle: async () => ({ data: table === 'sessions' ? { product: 'open_mic', next_action_signal: SLOW_SIGNAL, ai_suggestions: {
                 version: 'gemini_coaching_v1', what_worked: 'Clear opening.', what_to_try_next: 'Name the price first.',
             } } : null, error: null }) }; return query;
         } }) } as unknown as ReturnType<typeof getSupabaseClient>);
         const reference = await validateDisplayedTarget({ ownerId: 'owner-1', epoch: authEpoch(), sessionId: 'source-A',
-            product: 'open_mic', instruction: 'Name the price first.', focus: null, isCurrent: () => true });
+            product: 'open_mic', instruction: SAVED_ACTION, focus: null, isCurrent: () => true });
         setOpenAttempt({ userId: 'owner-1', attemptId: 'repeat-B', sourceSessionId: 'source-A',
             acceptedAtIso: '2026-10-19T10:00:00.000Z', repeatTarget: reference });
         const start = vi.fn();
@@ -171,7 +175,8 @@ describe('#1548 accepted instruction reaches the actual Session parent', () => {
         useSessionStore.setState({ progressGate: null, progressGateResolvedFor: 'owner-1' });
         const page = render(<SessionPage />);
         try {
-            expect(await screen.findByText('Name the price first.')).toBeInTheDocument();
+            expect(await screen.findByText(SAVED_ACTION)).toBeInTheDocument();
+            expect(document.body).not.toHaveTextContent('Name the price first.');
             let outcome: Awaited<ReturnType<typeof wireProgressEvaluationOnSave>> | undefined;
             await act(async () => { outcome = await wireProgressEvaluationOnSave({ sessionId: 'saved-repeat-B', status: 'completed',
                 attributionStatus: 'verified', metricsPersisted: true, userId: 'owner-1', takeStartedAtIso: '2026-10-19T10:01:00.000Z' }); });
@@ -188,7 +193,7 @@ describe('#1548 accepted instruction reaches the actual Session parent', () => {
                 handleStartStop: start, sttStatus: { type: 'recording', message: 'Recording active' } } as unknown as ReturnType<typeof SessionLifecycleHook.useSessionLifecycle>);
             act(() => { useSessionStore.getState().setCaptureLive(true); page.rerender(<SessionPage />); });
             expect(screen.getByTestId('coaching-card')).toHaveAttribute('data-coaching-state', 'during');
-            expect(screen.queryByText('Name the price first.')).not.toBeInTheDocument();
+            expect(screen.queryByText(SAVED_ACTION)).not.toBeInTheDocument();
             expect(getOpenAttemptForUser('owner-1')?.resolutionSessionId).toBe('saved-repeat-B');
         } finally {
             await act(async () => { releaseAdvance({ data: null, error: { code: 'offline' } }); for (let i = 0; i < 25; i++) await Promise.resolve(); });
@@ -197,26 +202,27 @@ describe('#1548 accepted instruction reaches the actual Session parent', () => {
     });
     it('renders the same instruction before/during, then immediately removes it after account invalidation', async () => {
         Object.defineProperty(globalThis.crypto, 'subtle', { configurable: true, value: webcrypto.subtle });
-        const sourceRead = vi.fn().mockResolvedValue({ data: { product: 'open_mic', ai_suggestions: {
+        const sourceRead = vi.fn().mockResolvedValue({ data: { product: 'open_mic', next_action_signal: SLOW_SIGNAL, ai_suggestions: {
             version: 'gemini_coaching_v1', what_worked: 'Clear opening.', what_to_try_next: 'Name the price first.',
         } }, error: null });
         vi.mocked(getSupabaseClient).mockReturnValue({ functions: { invoke }, from: () => ({ select: () => {
             const query = { eq: () => query, maybeSingle: sourceRead }; return query;
         } }) } as unknown as ReturnType<typeof getSupabaseClient>);
         const reference = await validateDisplayedTarget({ ownerId: 'owner-1', epoch: authEpoch(), sessionId: 'source-1',
-            product: 'open_mic', instruction: 'Name the price first.', focus: null, isCurrent: () => true });
+            product: 'open_mic', instruction: SAVED_ACTION, focus: null, isCurrent: () => true });
         setOpenAttempt({ userId: 'owner-1', attemptId: 'repeat-1', sourceSessionId: 'source-1', repeatTarget: reference });
         mockLifecycle.mockReturnValue({ ...lifecycle(), showAnalyticsPrompt: false } as unknown as ReturnType<typeof SessionLifecycleHook.useSessionLifecycle>);
         const page = render(<SessionPage />);
-        expect(await screen.findByText('Name the price first.')).toBeInTheDocument();
+        expect(await screen.findByText(SAVED_ACTION)).toBeInTheDocument();
+        expect(document.body).not.toHaveTextContent('Name the price first.');
         expect(screen.getByTestId('coaching-card')).toHaveAttribute('data-coaching-state', 'before');
         mockLifecycle.mockReturnValue({ ...lifecycle(), isListening: true, showAnalyticsPrompt: false,
             sttStatus: { type: 'recording', message: 'Recording active' } } as unknown as ReturnType<typeof SessionLifecycleHook.useSessionLifecycle>);
         act(() => { useSessionStore.getState().setCaptureLive(true); page.rerender(<SessionPage />); });
         expect(screen.getByTestId('coaching-card')).toHaveAttribute('data-coaching-state', 'during');
-        expect(screen.getByTestId('repeat-practice-target')).toHaveTextContent('Name the price first.');
+        expect(screen.getByTestId('repeat-practice-target')).toHaveTextContent(SAVED_ACTION);
         act(() => { setCurrentLogin('owner-2', 200); page.rerender(<SessionPage />); });
-        expect(screen.queryByText('Name the price first.')).not.toBeInTheDocument();
+        expect(screen.queryByText(SAVED_ACTION)).not.toBeInTheDocument();
         clearOpenAttempt();
     });
 });
