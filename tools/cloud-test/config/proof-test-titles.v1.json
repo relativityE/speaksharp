@@ -1600,6 +1600,7 @@
    "page-side observation bound rejects rather than hanging or manufacturing zero",
    "legitimate sixty-second average is not rejected merely for matching guide",
    "Open Mic browser helper accepts exact alternate next heading without leaking phrases",
+   "Open Mic browser helper reads the coach note, never the saved action under Try this next run",
    "Open Mic browser read failure retains unknown instead of false-ready PASS",
    "actual visual-read callback maps page CSS roles and visible source legend/labels",
    "actual after helper reads selectors and rendered marker roles, not expected config echo",

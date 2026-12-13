@@ -22,13 +22,14 @@ NIGHTLY = ROOT / "nightly"
 EXPECTED_TESTS = 690  # on Linux; macOS skips 5 /proc-only process-runner tests
 REPO = ROOT.parents[1]
 OFFLINE_PATCH = ROOT / "tests" / "fixtures" / "j4a-offline-packet.patch.fixture"
-OFFLINE_PATCH_SHA256 = "46e131f1680a24de69a59c19f3b6fefeb7861bb797da1400fd4c098ce5b8eaf2"
+OFFLINE_PATCH_SHA256 = "9145e967045f928b19c13dc7d56ecefe08be610441c9bce8354598a61a34cd3b"
 # The code manifest the retained aggregate is bound to. #1996 resealed the packet without re-pinning the aggregate; the four
 # historical components and their root are unchanged (manifest-only re-pin, offline regeneration report reviewed by the PM).
-HISTORICAL_CODE_SHA256 = "023819883f1e4f262db00c2d96f74b00bab36243df3f6e56e190e6cad131bb81"
+# R3 (#2176) resealed the packet for the Coach’s note heading; the same manifest-only re-pin follows it.
+HISTORICAL_CODE_SHA256 = "1ed9ed1535baf6702925abd84cf2c0b863e99a5f08b2cc40623ee41a7c4ec54f"
 # The active packet the candidate patch is rebased on (config harness.expectedCodeManifestSha256).
-ACTIVE_CODE_SHA256 = "023819883f1e4f262db00c2d96f74b00bab36243df3f6e56e190e6cad131bb81"
-CANDIDATE_CODE_SHA256 = "47ceba3a9b34d3c0984cc50d94a7a0dc14d81881a833b3033f5080adf16b4466"
+ACTIVE_CODE_SHA256 = "1ed9ed1535baf6702925abd84cf2c0b863e99a5f08b2cc40623ee41a7c4ec54f"
+CANDIDATE_CODE_SHA256 = "db4f85185075439a0b6a5e825e6ebf52527c51fe69fbc0a71db524e8b1f36832"
 
 
 def code_hash(cloud_test):
