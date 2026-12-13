@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { renderHook, waitFor } from '@testing-library/react';
+import { act, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
 let currentUser: { id: string } | null = { id: 'A' };
@@ -12,6 +12,7 @@ vi.mock('@/services/domainServices', () => ({
 }));
 
 import { useRecentPracticeSummary } from '../useRecentPracticeSummary';
+import { AuthenticatedHome } from '@/components/practice/AuthenticatedHome';
 
 const wrapper = (client: QueryClient) =>
     ({ children }: { children: React.ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>;
@@ -23,6 +24,7 @@ describe('useRecentPracticeSummary (#1042 PR4)', () => {
         getRecentReviewable.mockReset();
         currentUser = { id: 'A' };
         document.documentElement.removeAttribute('data-session-persisted');
+        document.documentElement.removeAttribute('data-session-persisted-id');
     });
 
     it('keys by user id and calls the narrow service with that id', async () => {
@@ -71,5 +73,94 @@ describe('useRecentPracticeSummary (#1042 PR4)', () => {
         // The "session just persisted" flag forces a refetch on mount even though a cached value exists.
         await waitFor(() => expect(getRecentReviewable).toHaveBeenCalledWith('A'));
         await waitFor(() => expect((result.current.data as Array<{ id: string }> | undefined)?.[0]?.id).toBe('s-new'));
+    });
+
+    /**
+     * PO (Dec 13): both coaching providers failed for take B, so B saved with NO lesson. The person goes Home. The cache still
+     * holds the row read before B saved, with that older take's lesson. Showing it while B's row loads tells them an older
+     * take's advice is their last session's lesson: stale advice, and a Review that opens the wrong take.
+     */
+    const lesson = (id: string, fix: string | null) => ({ ...row(id), fix });
+    const markSaved = (id: string) => {
+        document.documentElement.setAttribute('data-session-persisted', 'true');
+        document.documentElement.setAttribute('data-session-persisted-id', id);
+    };
+    const deferred = <T,>() => { let resolve!: (v: T) => void; const promise = new Promise<T>((r) => { resolve = r; }); return { promise, resolve }; };
+
+    it('after take B saves, the row read BEFORE the save is not reported as the last session while B is read', async () => {
+        const qc = newClient();
+        qc.setQueryData(['recentPracticeSummary', 'A'], [lesson('take-A', 'Take A: pause before the ask.')]);
+        markSaved('take-B');
+        const read = deferred<unknown>();
+        getRecentReviewable.mockReturnValue(read.promise);
+        const { result } = renderHook(() => useRecentPracticeSummary(), { wrapper: wrapper(qc) });
+        expect(result.current.data, 'the pre-save row is not the last session any more').toBeUndefined();
+        expect(result.current.isLoading, 'Home says it is checking, not what an older take taught').toBe(true);
+        await act(async () => { read.resolve([lesson('take-B', null)]); await read.promise; });
+        await waitFor(() => expect((result.current.data as Array<{ id: string; fix: string | null }> | undefined)?.[0]).toMatchObject({ id: 'take-B', fix: null }));
+        expect(result.current.isLoading).toBe(false);
+    });
+
+    it('Home after take B saved with failed coaching: never shows take A\'s lesson, then shows B with no lesson', async () => {
+        const qc = newClient();
+        qc.setQueryData(['recentPracticeSummary', 'A'], [lesson('take-A', 'Take A: pause before the ask.')]);
+        markSaved('take-B');
+        const read = deferred<unknown>();
+        getRecentReviewable.mockReturnValue(read.promise);
+        const Home = () => {
+            const { data, isLoading, error } = useRecentPracticeSummary();
+            return (
+                <AuthenticatedHome lastSession={data && data.length > 0 ? data[0] : null} recentLoading={isLoading} recentFailed={Boolean(error)}
+                    streak={null} streakLoading={false} onStartFreeform={() => {}} onStartObjective={() => {}}
+                    onReviewLastSession={() => {}} onViewAnalytics={() => {}} />
+            );
+        };
+        render(<QueryClientProvider client={qc}><Home /></QueryClientProvider>);
+        expect(screen.queryByText('Take A: pause before the ask.'), 'take A\'s lesson is not B\'s').not.toBeInTheDocument();
+        expect(screen.queryByTestId('home-resume-band'), 'no resume band until B is read').not.toBeInTheDocument();
+
+        await act(async () => { read.resolve([lesson('take-B', null)]); await read.promise; });
+        await waitFor(() => expect(screen.getByTestId('home-resume-band')).toBeInTheDocument());
+        expect(screen.queryByText('Take A: pause before the ask.')).not.toBeInTheDocument();
+        expect(screen.getByTestId('home-resume-headline'), 'B has no lesson to quote').toHaveTextContent('Your last run is ready to pick up.');
+    });
+
+    it('CONTROL: with no new save, the cached row is still shown at once (no needless loading flash on an ordinary return)', async () => {
+        const qc = newClient();
+        qc.setQueryData(['recentPracticeSummary', 'A'], [lesson('take-A', 'Take A: pause before the ask.')]);
+        getRecentReviewable.mockResolvedValue([lesson('take-A', 'Take A: pause before the ask.')]);
+        const { result } = renderHook(() => useRecentPracticeSummary(), { wrapper: wrapper(qc) });
+        expect((result.current.data as Array<{ id: string }> | undefined)?.[0]?.id).toBe('take-A');
+        expect(result.current.isLoading).toBe(false);
+    });
+
+    it('CONTROL: the save marker names the cached row itself (B was already read after it saved): B is shown at once', async () => {
+        const qc = newClient();
+        qc.setQueryData(['recentPracticeSummary', 'A'], [lesson('take-B', null)]);
+        markSaved('take-B');
+        const read = deferred<unknown>();
+        getRecentReviewable.mockReturnValue(read.promise);
+        const { result } = renderHook(() => useRecentPracticeSummary(), { wrapper: wrapper(qc) });
+        expect((result.current.data as Array<{ id: string }> | undefined)?.[0]?.id).toBe('take-B');
+        await act(async () => { read.resolve([lesson('take-B', null)]); await read.promise; });
+    });
+
+    it('after take B saves, a read that FAILS leaves Home in its failed state: still none of take A\'s lesson', async () => {
+        const qc = newClient();
+        qc.setQueryData(['recentPracticeSummary', 'A'], [lesson('take-A', 'Take A: pause before the ask.')]);
+        markSaved('take-B');
+        getRecentReviewable.mockRejectedValue(new Error('offline'));
+        const Home = () => {
+            const { data, isLoading, error } = useRecentPracticeSummary();
+            return (
+                <AuthenticatedHome lastSession={data && data.length > 0 ? data[0] : null} recentLoading={isLoading} recentFailed={Boolean(error)}
+                    streak={null} streakLoading={false} onStartFreeform={() => {}} onStartObjective={() => {}}
+                    onReviewLastSession={() => {}} onViewAnalytics={() => {}} />
+            );
+        };
+        render(<QueryClientProvider client={qc}><Home /></QueryClientProvider>);
+        expect(await screen.findByTestId('home-history-error')).toBeInTheDocument();
+        expect(screen.queryByText('Take A: pause before the ask.')).not.toBeInTheDocument();
+        expect(screen.queryByTestId('home-resume-band')).not.toBeInTheDocument();
     });
 });

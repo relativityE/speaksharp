@@ -1068,3 +1068,73 @@ describe('PO 2026-11-30 — the review keeps the product its take was RECORDED a
         expect(briefAtStart).toBeNull();
     });
 });
+
+/**
+ * PO (Dec 13): BOTH coaching providers fail after a take saves. The Edge answers 502 once the whole Auto order failed
+ * (selected Gemini, Claude, the other Gemini). On the real page, in the journey a person runs without leaving it, the
+ * failure must not hide the save, must not show the previous take's advice, and must not repeat the take or the request.
+ */
+describe('PO Dec 13 — both coaching providers fail after take B saves', () => {
+    const ADVICE_A = { version: 'gemini_coaching_v1', what_worked: 'Take A opened clearly.', what_to_try_next: 'Take A: lead with the recommendation.' };
+    const bothProvidersFailed = () => {
+        const body = {
+            error: 'AI coaching could not be generated. Please try again.', reason: 'provider_http_5xx',
+            diagnostics: { request_id: '0f8fad5b-d9cb-469f-a165-70867728950e', attempt_id: '7c9e6679-7425-40de-944b-e07fc1f90ae7',
+                phase: 'provider', reason: 'provider_http_5xx', status: 502, provider_status: 503, provider: 'google_gemini',
+                configured_model: 'gemini-3.6-flash', observed_model: null, source: 'fresh', provider_attempts: 3, fallback_mode: 'auto',
+                fallback_path: 'selected_gemini>claude>other_gemini', fallback_moved: true, fallback_claude: 'reserved', fallback_override: 'none' },
+        };
+        const err = Object.assign(new Error('Edge Function returned a non-2xx status code'), {
+            name: 'FunctionsHttpError', context: new Response(JSON.stringify(body), { status: 502 }) });
+        return { data: null, error: err };
+    };
+
+    it('JOURNEY A→B: A coached, Practice again, B saved and every provider fails — B says saved, keeps its take, shows none of A, asks once', async () => {
+        const start = vi.fn();
+        mockLifecycle.mockReturnValue({ ...lifecycle(), handleStartStop: start } as unknown as ReturnType<typeof SessionLifecycleHook.useSessionLifecycle>);
+        publishCompletedSession(4, 'session-take-A');
+        getSessionById.mockResolvedValue(savedRow('available', 'take A transcript', 'session-take-A'));
+        invoke.mockResolvedValue({ data: { suggestions: ADVICE_A }, error: null });
+
+        render(<SessionPage />);
+        expect(await screen.findByText(ADVICE_A.what_to_try_next)).toBeInTheDocument();
+
+        // Practice again: B starts (A's completed identity is superseded), then B stops and SAVES.
+        await act(async () => {
+            const store = useSessionStore.getState();
+            store.setFinalizedAnalysis(null);
+            store.setCompletedSessionId(null);
+        });
+        invoke.mockReset();
+        invoke.mockResolvedValue(bothProvidersFailed());
+        getSessionById.mockClear();
+        getSessionById.mockResolvedValue(savedRow('available', 'take B transcript', 'session-take-B'));
+        await act(async () => {
+            publishCompletedSession(7, 'session-take-B');
+            // B's save resolved the Progress gate for this owner with nothing owed (as the save caller does), so the
+            // only thing left that could hold Practice again is the coaching failure itself.
+            useSessionStore.setState({ progressGate: null, progressGateResolvedFor: 'owner-1' });
+        });
+
+        await waitFor(() => expect(screen.getByTestId('ai-suggestions-card')).toHaveAttribute('data-lifecycle', 'terminal'));
+        // Longer than the card's automatic-retry backoff: a retry that WOULD happen has happened by now.
+        await act(async () => { await new Promise((resolve) => setTimeout(resolve, 2_800)); });
+
+        // The save is not hidden: the failed review states it, and the take's own saved words are still on the page.
+        expect(screen.getByTestId('ai-suggestions-headline')).toHaveTextContent(/Your session is saved\./);
+        expect(screen.getByTestId('ai-suggestions-card')).toHaveAttribute('data-lifecycle', 'terminal');
+        expect((document.body.textContent ?? '').replace(/\s+/g, ' '), 'take B\'s saved words are still on the page').toContain('take B transcript');
+        // No stale advice: nothing of A's review is anywhere on B's page.
+        expect(screen.queryByText(ADVICE_A.what_worked)).not.toBeInTheDocument();
+        expect(screen.queryByText(ADVICE_A.what_to_try_next)).not.toBeInTheDocument();
+        expect(screen.queryByTestId('ai-suggestions-pair')).not.toBeInTheDocument();
+        // No duplicate request: B is asked exactly once, and A is never asked again.
+        expect(invoke.mock.calls.map((call) => (call[1] as { body: CoachingBody }).body.sessionId)).toEqual(['session-take-B']);
+        // No duplicate take: the failure starts nothing and reads B's saved row a bounded number of times, never A's.
+        expect(start, 'a coaching failure never starts or saves another take').not.toHaveBeenCalled();
+        expect(getSessionById.mock.calls.every(([id]) => id === 'session-take-B'), 'only B\'s saved row is read').toBe(true);
+        expect(getSessionById.mock.calls.length, 'B\'s row is not re-read because coaching failed').toBeLessThanOrEqual(1);
+        // The loop goes on without the review: Practice again stays available.
+        expect(screen.getByTestId('verdict-practice-again')).toBeEnabled();
+    }, 15_000);
+});
