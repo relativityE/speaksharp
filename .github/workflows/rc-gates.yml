@@ -339,9 +339,11 @@ jobs:
       # #1580 P1 4237980480 — interrupted-run recovery may run ONLY from protected default-branch bytes. This step holds no
       # credential and runs before the credential-bearing step below: a feature-ref dispatch, a checkout that is not the
       # dispatched commit, or a recovery delete acknowledgement bound to any other commit fails HERE, before listing or cleanup.
+      # The single-target nightly leg recovery (nightly-leg-recovery.live.spec.ts) deletes under the same acknowledgement, so it
+      # passes the same guard. Neither spec gets any GitHub write permission from this workflow.
       - name: Interrupted-run recovery authority (default branch, exact SHA; credential-free)
         timeout-minutes: 3
-        if: ${{ github.event.inputs.diagnostic_dast_spec == 'tests/live/interrupted-run-recovery.live.spec.ts' }}
+        if: ${{ github.event.inputs.diagnostic_dast_spec == 'tests/live/interrupted-run-recovery.live.spec.ts' || github.event.inputs.diagnostic_dast_spec == 'tests/live/nightly-leg-recovery.live.spec.ts' }}
         env:
           RECOVERY_ACK: ${{ github.event.inputs.rwt_writes_ack }}
         run: |
