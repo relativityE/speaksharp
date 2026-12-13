@@ -1,10 +1,12 @@
 import { useQuery } from '@tanstack/react-query';
-import { loadSessionImprovement } from '@/services/progress/sessionImprovement';
+import { loadSessionImprovement, SESSION_IMPROVEMENT_WINDOW } from '@/services/progress/sessionImprovement';
 
 const labels = { filler: 'Detected fillers', clarity: 'Transcript clarity', pace: 'Pace', pause: 'Pauses' } as const;
 const format = (n: number) => n.toFixed(1);
 
-export function SessionImprovement({ sessionId, ownerId }: { sessionId: string; ownerId: string | null }) {
+export function SessionImprovement({ sessionId, ownerId, history, historyPending }: {
+    sessionId: string; ownerId: string | null; history: 'baseline' | 'previous' | 'restarted' | null; historyPending: boolean;
+}) {
     const query = useQuery({
         queryKey: ['sessionImprovementV1', ownerId, sessionId],
         queryFn: () => loadSessionImprovement(sessionId, ownerId ?? ''),
@@ -13,7 +15,7 @@ export function SessionImprovement({ sessionId, ownerId }: { sessionId: string; 
         retry: false,
     });
     if (!ownerId || !sessionId) return null;
-    const result = query.data;
+    const result = historyPending || history === 'restarted' ? undefined : query.data;
     return (
         <div className="space-y-1 border-b border-primary/20 pb-3" data-testid="session-improvement" aria-live="polite">
             <h3 className="text-sm font-semibold text-foreground">Session improvement</h3>
@@ -23,14 +25,15 @@ export function SessionImprovement({ sessionId, ownerId }: { sessionId: string; 
                 </p>
                 <details className="text-xs text-foreground/80">
                     <summary>How this was measured</summary>
-                    <p>Delivery assessment: {format(result.before)} → {format(result.after)} out of 100, averaged over up to three comparable takes.</p>
+                    <p>Delivery assessment: {format(result.before)} → {format(result.after)} out of 100, averaged over up to {SESSION_IMPROVEMENT_WINDOW} comparable takes.</p>
                     <dl>{(Object.keys(labels) as (keyof typeof labels)[]).map(key => (
                         <div key={key}><dt className="inline">{labels[key]}: </dt><dd className="inline">{format(result.reference[key])} → {format(result.current[key])}</dd></div>
                     ))}</dl>
                 </details>
             </> : <p className="text-sm text-foreground/80">{
-                result?.status === 'baseline' ? 'Baseline established'
-                    : query.isPending ? 'Checking comparable takes…' : 'Not enough comparable delivery evidence yet.'
+                result?.status === 'baseline' && history === 'baseline' ? 'Baseline established'
+                    : history === 'restarted' ? 'Comparison restarted for this recording setup.'
+                    : historyPending || query.isPending ? 'Checking comparable takes…' : 'Not enough comparable delivery evidence yet.'
             }</p>}
         </div>
     );

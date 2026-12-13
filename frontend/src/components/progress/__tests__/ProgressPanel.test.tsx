@@ -9,7 +9,8 @@ vi.mock('react-router-dom', async (orig) => ({ ...(await orig()), useNavigate: (
 let authUserId = 'user-1';
 vi.mock('@/contexts/AuthProvider', () => ({ useAuthProvider: () => ({ user: { id: authUserId } }) }));
 const loadSessionImprovement = vi.fn();
-vi.mock('@/services/progress/sessionImprovement', () => ({
+vi.mock('@/services/progress/sessionImprovement', async (original) => ({
+    ...(await original<typeof import('@/services/progress/sessionImprovement')>()),
     loadSessionImprovement: (...args: unknown[]) => loadSessionImprovement(...args),
 }));
 const loadSessionProgress = vi.fn();
@@ -77,11 +78,20 @@ describe('Session improvement on the normal saved review', () => {
     });
 
     it('shows a baseline without a fabricated percentage', async () => {
-        loadSessionProgress.mockResolvedValue({ status: 'insufficient', sessionId: 's1' });
+        loadSessionProgress.mockResolvedValue({ ...VIEW, comparison: 'baseline' });
         loadSessionImprovement.mockResolvedValue({ status: 'baseline' });
         renderPanel(true);
         expect(await screen.findByText('Baseline established')).toBeInTheDocument();
         expect(screen.getByTestId('session-improvement')).not.toHaveTextContent('%');
+    });
+
+    it('does not call a new recording setup the first baseline', async () => {
+        loadSessionProgress.mockResolvedValue({ ...VIEW, comparison: 'restarted' });
+        loadSessionImprovement.mockResolvedValue({ status: 'baseline' });
+        renderPanel(true);
+        const panel = screen.getByTestId('session-improvement');
+        await waitFor(() => expect(panel).toHaveTextContent('Comparison restarted for this recording setup.'));
+        expect(panel).not.toHaveTextContent('Baseline established');
     });
 });
 

@@ -5,7 +5,7 @@ import { computeClarityRaw } from '@/utils/sessionAnalysis';
 import { PROGRESS_ELIGIBILITY, PROGRESS_FORMULA_VERSION } from './buildProgressEvaluation';
 
 /** Delivery assessment v1. The persisted Progress formula and linked-repeat behavior are unchanged. */
-export const SESSION_IMPROVEMENT_WINDOW = 3;
+export const SESSION_IMPROVEMENT_WINDOW = 4;
 const METRICS = ['filler', 'clarity', 'pace', 'pause'] as const;
 type DeliveryEvidence = Record<typeof METRICS[number], number>;
 export type SessionImprovement =

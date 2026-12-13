@@ -29,7 +29,7 @@ describe('FAQ claims match the shipped contracts', () => {
         const a = answerOf('how-progress-measured');
         expect(a).toMatch(/delivery assessment/i);
         expect(a).toMatch(/filler.*transcript clarity.*pace.*pauses/i);
-        expect(a).toMatch(/up to three comparable takes/i);
+        expect(a).toMatch(/up to four comparable takes/i);
         expect(a).toMatch(/4-point gain or a 5% improvement/);
         expect(a).not.toMatch(/clarity score|AI grade that/i);
     });

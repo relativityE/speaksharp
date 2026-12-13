@@ -71,7 +71,7 @@ export const FAQ_SECTIONS: readonly FaqSection[] = [
                 question: 'What is Session improvement, and how is it calculated?',
                 answer: [
                     'Session improvement compares your delivery assessment with your previous qualifying session in the same practice mode and transcription setup.',
-                    'SpeakSharp uses measured evidence from your final transcript and delivery: detected filler words, transcript clarity, how close your pace is to the target range, and your pauses. Each measure is averaged over up to three comparable takes, then the four measures are combined equally. It is not an AI grade or a comparison with other people.',
+                    'SpeakSharp uses measured evidence from your final transcript and delivery: detected filler words, transcript clarity, how close your pace is to the target range, and your pauses. Each measure is averaged over up to four comparable takes, then the four measures are combined equally. It is not an AI grade or a comparison with other people.',
                     'If your delivery assessment goes from 80 to 84, that is a 4-point gain or a 5% improvement, because 4 ÷ 80 = 5%. The percentage describes the recent trend, not the latest take by itself. The clear-delivery and linked-repeat details are separate comparisons.',
                 ],
             },

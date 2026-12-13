@@ -21,8 +21,8 @@ describe('Session improvement, v1', () => {
         const result = calculateSessionImprovement([vector(20, 80, 80, 80), vector(60, 80, 80, 80)]);
         expect(result).toMatchObject({ status: 'comparison', before: 65, after: 70, percent: 7.7 });
     });
-    it('uses trailing windows of three and not the first take as the later comparison', () => {
-        const result = calculateSessionImprovement([80, 80, 80, 68].map(v => vector(v, v, v, v)));
+    it('uses trailing windows of four with a one-take shift and ignores older takes', () => {
+        const result = calculateSessionImprovement([0, 80, 80, 80, 80, 64].map(v => vector(v, v, v, v)));
         expect(result).toMatchObject({ status: 'comparison', before: 80, after: 76, percent: -5 });
     });
     it('does not report a percentage against zero or treat missing pause data as perfect', () => {
