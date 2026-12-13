@@ -4,6 +4,7 @@ const {readHostedOccurrence} = require('./hosted-occurrence.cjs');
 const {executeRunOwnedBrowser} = require('./run-owned-browser.cjs');
 const {DISPATCHES} = require('./regression-sequence.cjs');
 const {scoreDispatch} = require('./regression-run.cjs');
+const {launchDiagnosis} = require('./launch-diagnosis.cjs');
 
 const hold = (reason) => ({admitted:false, executed:false, reason, qualification:'nightly-only'});
 
@@ -26,7 +27,9 @@ async function runHostedOrdinary({ env, cwd, checkoutSha, servedSha, dispatchId,
             readAdmission:ports.readAdmission, readServedSha:ports.readServedSha,
             reserve:ports.reserve, launch:ports.launch,
         });
-        if (!browser.files) return {...hold(browser.reason), admitted:browser.admitted};
+        // No receipts: carry the launcher's content-free facts (as the coaching path does) so a wrapper timeout can be
+        // told apart from a product failure. They never change the refusal, cleanup or next-safe decision.
+        if (!browser.files) return {...hold(browser.reason), admitted:browser.admitted, ...launchDiagnosis(browser)};
         const settled = await ports.settle({identity:browser.identity, files:new Map(browser.files)});
         if (!isDeepStrictEqual(settled?.identity,browser.identity) || !(settled?.files instanceof Map) ||
             [...browser.files].some(([name,bytes])=>settled.files.get(name)!==bytes)) {
