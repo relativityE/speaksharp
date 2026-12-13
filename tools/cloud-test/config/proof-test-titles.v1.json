@@ -1599,8 +1599,10 @@
    "new exact-source rows are mandatory in affected contracts and implementation groups not silently waived",
    "page-side observation bound rejects rather than hanging or manufacturing zero",
    "legitimate sixty-second average is not rejected merely for matching guide",
-   "Open Mic browser helper accepts exact alternate next heading without leaking phrases",
-   "Open Mic browser helper reads the coach note, never the saved action under Try this next run",
+   "Open Mic browser helper reads the AI step by test id, never a heading, without leaking phrases",
+   "saved action shown: with the take's own saved action shown, the rows judge the model's saved step, never the action title",
+   "saved action controls: an unreadable saved step, another take's action, or the AI step beside the action is never PASS",
+   "saved action: the driver gives the Open Mic presentation the owner's saved step for the first take only",
    "Open Mic browser read failure retains unknown instead of false-ready PASS",
    "actual visual-read callback maps page CSS roles and visible source legend/labels",
    "actual after helper reads selectors and rendered marker roles, not expected config echo",
@@ -1769,6 +1771,14 @@
    "before-Stop binding rejects not-recording",
    "before-Stop binding rejects row-mismatch",
    "capture cannot be cloned, reused, moved between pages or retargeted"
+  ],
+  "packet:draft-adapters/tests/shown-next.offline.test.cjs": [
+   "shownNext port: classification, agreement and the rendered record match the TS helper",
+   "readShownNext: an unreadable scope is a conflict, never a pass",
+   "live pair read: the AI pair without an action, or \"What went well\" bound to this take's saved action",
+   "live pair read controls: another take's action, the AI step beside the action, an empty title or no \"What went well\" → null",
+   "readiness: a bound saved action is ready; one bound to another take never is",
+   "wiring: the restored review, the detail-page read and the ceiling verdict use the ported helper and the model's own pair"
   ],
   "packet:draft-adapters/tests/smoke-timing.offline.test.cjs": [
    "smoke windows preserve AHT-01 eligibility and AHT-03 fixture truth while bounding the other cases",

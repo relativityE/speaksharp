@@ -1,12 +1,12 @@
 {
  "aggregateReceiver": {
   "activated": true,
-    "manifestSha256": "d8e294c6d259b912a567ab09c04c33b35a735c56b39c96af57d7f2a80cf50d9f",
+    "manifestSha256": "87f31990553bc20d22291e99a22702da374121b038ac57aeae9aa320a3e04a7f",
   "bundleRootSha256": "f6b59edbfcc20593cd13a87f362a6c68f5a37cfe424da87c0671881584afed19",
   "note": "Active fail-closed receiver for the reviewed retained four-file aggregate. Current request, served-release identity, journal head and reconciliation remain occurrence-bound runtime evidence and are never admitted from this retained bundle."
  },
   "schema": "speaksharp.cloud-test.config.v1",
-  "configVersion": "1.4.5",
+  "configVersion": "1.4.6",
   "workflowVersion": "1.5.0",
   "target": {
     "url": "https://speaksharp-public.vercel.app",
@@ -32,10 +32,10 @@
   ],
   "harness": {
     "packetDir": "tools/cloud-test/harness",
-    "expectedCodeManifestSha256": "22f63c734216e0503425767b967f9f666725c89d9178b167eaf435c587a0c99b",
+    "expectedCodeManifestSha256": "675185919a59955e2251a4706368c6132bf19b0a08be21d0a345f00ece432179",
     "note": "r15 candidate hash, pending Product Owner approval. Vendor the packet (README section 3); the execute job recomputes CODE.sha256 and refuses to run on any difference. Changing this value is a versioned config change.",
     "planBuilder": "tools/cloud-test/harness-adapter/build_plan.py",
-    "expectedPacketManifestSha256": "4c6169af52a51c0629651d15908225f6bbeca56073bba765e14b2ba48bdaa0a7"
+    "expectedPacketManifestSha256": "d52b57bd535864b9de0c72362d32f985553f883d45df96e866002229def42261"
   },
   "credentials": {
     "note": "Names only. The GitHub control plane (preflight and report) uses NO credentials and its workflow references none. The credentials below exist only in the run environment (the Claude task environment where the harness admission accepts the runtime attestation), and each stage receives only what it needs. Values are never written to this package.",

@@ -393,7 +393,7 @@ class LiveWorkflowPolicy(unittest.TestCase):
             receiver = json.load(f)["aggregateReceiver"]
         self.assertEqual(receiver, {
             "activated": True,
-            "manifestSha256": "d8e294c6d259b912a567ab09c04c33b35a735c56b39c96af57d7f2a80cf50d9f",
+            "manifestSha256": "87f31990553bc20d22291e99a22702da374121b038ac57aeae9aa320a3e04a7f",
             "bundleRootSha256": "f6b59edbfcc20593cd13a87f362a6c68f5a37cfe424da87c0671881584afed19",
             "note": receiver["note"],
         })

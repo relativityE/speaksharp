@@ -2023,7 +2023,8 @@ DRIVER_TEST_IDS = frozenset({
     "nav-sign-out-button", "objective-add-point", "objective-goal-input", "objective-goal-select", "objective-pace-value",
     "objective-point-label-2", "objective-setup-dialog", "objective-setup-submit", "password-input", "practice-root",
     "progress-attempt-values", "progress-direction", "progress-loading", "progress-panel", "recorder-bar", "recorder-stop",
-    "repeat-practice-target", "restored-review-retry", "review-evidence", "review-transcript", "review-try-next", "review-what-went-well",
+    "repeat-practice-target", "restored-review-retry", "review-evidence", "review-next-action", "review-next-action-title", "review-transcript",
+    "review-try-next", "review-what-went-well",
     "saved-review", "saved-review-practice", "saved-session-return", "session-recovery-actions", "session-recovery-dismiss",
     "session-recovery-message", "session-retry-save", "session-unresolved-message", "session-unresolved-recovery", "sign-in-submit",
     "sign-out-button", "stt-mode-private", "stt-mode-select", "transcript-container"})
