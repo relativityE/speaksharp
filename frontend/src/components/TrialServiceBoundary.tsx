@@ -7,6 +7,8 @@ import { useSessionStore } from '@/stores/useSessionStore';
 import { Button } from '@/components/ui/button';
 import { arePaymentsEnabled } from '@/config/appRuntimeConfig';
 import { ENV } from '@/config/TestFlags';
+import { currentAttemptId } from '@/services/telemetry/journeyIdentity';
+import { savedTakeAttempt } from '@/services/telemetry/savedTakeTarget';
 
 /**
  * Account surfaces an expired, unpaid account can still reach from the payment wall. Each route listed here
@@ -32,8 +34,9 @@ const RECHECK_MS = 60_000;
  *   on a monotonic clock from the answer that set it, so a failed or blocked revalidation cannot extend it.
  * - A failed or in-flight revalidation alone never tears down a page that was already confirmed; it is retried.
  * - With `allowTakeToFinish` (the recording route only), a recording that was already live while access was
- *   confirmed is left to finish after expiry; the wall shows as soon as it ends, and the server refuses its save.
- *   The wall then says that recording was not saved, unless the take wrote its row (J1.e).
+ *   confirmed is left to finish after expiry. If that exact take saved (same recording attempt, same account) on a
+ *   trial expiry, a static notice says coaching requires a subscription, and Continue leads to the wall (J1.e,
+ *   PO option A). Otherwise the wall shows as soon as the take ends and says that recording was not saved.
  */
 export function TrialServiceBoundary({ children, allowTakeToFinish = false }: { children: ReactNode; allowTakeToFinish?: boolean }) {
     const { user } = useAuthProvider();
@@ -43,10 +46,13 @@ export function TrialServiceBoundary({ children, allowTakeToFinish = false }: { 
     const deadline = useRef<{ answer: number; at: number | null } | null>(null);
     const confirmedFor = useRef<string | null>(null);
     const takeStartedConfirmed = useRef(false);
-    // J1.e: a take this page kept open past a refusal. Once it ends, the wall replaces the page and its save status
-    // with it, so the wall itself says whether that take was saved (a written row sets completedSessionId).
+    // J1.e: a take this page kept open past a refusal, bound to its own recording attempt and account. Once it ends,
+    // the page is replaced, so the notice or the wall says whether THAT take saved. Any completed session id is not
+    // enough: an earlier take's id, or another take saving later, must not stand in for the held one.
     const takeHeldPastRefusal = useRef(false);
-    const takeSaved = useSessionStore(s => s.completedSessionId !== null);
+    const heldTake = useRef<{ attemptId: string | null; ownerId: string | null } | null>(null);
+    const completedSessionId = useSessionStore(s => s.completedSessionId);
+    const [continuedPastNotice, setContinuedPastNotice] = useState<string | null>(null);
     // A take is live from RECORDING through STOPPING, so its stop and save outcome stays visible on the page.
     const takeLive = useSessionStore(s => s.runtimeState === 'RECORDING' || s.runtimeState === 'STOPPING');
     const expiryRefetchedFor = useRef<number | null>(null);
@@ -100,6 +106,7 @@ export function TrialServiceBoundary({ children, allowTakeToFinish = false }: { 
         confirmedFor.current = null;
         takeStartedConfirmed.current = false;
         takeHeldPastRefusal.current = false;
+        heldTake.current = null;
     }
     if (freshPermit) confirmedFor.current = userId;
     const confirmed = confirmedFor.current !== null && confirmedFor.current === userId;
@@ -109,14 +116,23 @@ export function TrialServiceBoundary({ children, allowTakeToFinish = false }: { 
 
     if (freshPermit || (confirmed && !refused)) {
         takeHeldPastRefusal.current = false;
+        heldTake.current = null;
         return <Admitted>{children}</Admitted>;
     }
     if (allowTakeToFinish && confirmed && takeLive && takeStartedConfirmed.current) {
+        if (!takeHeldPastRefusal.current) heldTake.current = { attemptId: currentAttemptId(), ownerId: userId };
         takeHeldPastRefusal.current = true;
         return <Admitted>{children}</Admitted>;
     }
 
     const expired = deadlinePassed || (refused && access.data?.error === 'trial_expired');
+    const held = takeHeldPastRefusal.current ? heldTake.current : null;
+    const heldTakeSaved = held !== null && held.attemptId !== null && held.ownerId === userId
+        && savedTakeAttempt(completedSessionId) === held.attemptId;
+    if (expired && heldTakeSaved && continuedPastNotice !== held.attemptId) {
+        const attemptId = held.attemptId;
+        return <CoachingSubscriptionNotice onContinue={() => setContinuedPastNotice(attemptId)} />;
+    }
     const checking = access.isPending || access.isFetching;
     if (!refused && checking) {
         return <AccessChecking />;
@@ -131,7 +147,7 @@ export function TrialServiceBoundary({ children, allowTakeToFinish = false }: { 
                     ? 'Payment is required to use SpeakSharp or view your saved work. Your account stays inactive until payment is confirmed. You can still delete your account.'
                     : 'Try again, or manage or delete your account below. Your saved work is not loaded until access is confirmed.'}
             </p>
-            {takeHeldPastRefusal.current && !takeSaved && (
+            {takeHeldPastRefusal.current && !heldTakeSaved && (
                 <p className="mt-4" role="status" data-testid="trial-take-not-saved">
                     {expired ? 'The recording in progress when your free trial ended was not saved.' : 'The recording in progress was not saved.'}
                 </p>
@@ -149,6 +165,22 @@ export function TrialServiceBoundary({ children, allowTakeToFinish = false }: { 
                         <Link to={link.to}>{link.label}</Link>
                     </Button>
                 ))}
+            </div>
+        </main>
+    );
+}
+
+/**
+ * J1.e (PO option A): the take that crossed trial expiry saved; coaching it needs a subscription. Static by design:
+ * no review, transcript, coaching request or checkout route is reachable from here, and Continue shows the wall.
+ */
+function CoachingSubscriptionNotice({ onContinue }: { onContinue: () => void }) {
+    return (
+        <main className="mx-auto max-w-xl px-6 pb-16 pt-28" data-testid="trial-coaching-subscribe-notice">
+            <h1 className="text-2xl font-bold">Your recording is saved</h1>
+            <p className="mt-4">Coaching requires a subscription. Checkout isn’t open during the free pilot.</p>
+            <div className="mt-6">
+                <Button onClick={onContinue}>Continue</Button>
             </div>
         </main>
     );
