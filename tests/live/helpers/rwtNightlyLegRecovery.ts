@@ -114,12 +114,33 @@ export type LegRecoveryStatus = Exclude<LegSelection['status'], 'ONE'> | 'HOLD_C
 
 /**
  * Counts and a status only. `remaining` is null until the post-delete readback has actually measured it. `mode` is `delete`
- * whenever an acknowledgement was presented, whether or not it was accepted.
+ * whenever an acknowledgement was presented, whether or not it was accepted. `residueReason` is set only when the cleanup
+ * check itself could not be read (see RESIDUE_REASONS); it is null for every other outcome.
  */
 export interface LegRecoveryReport {
     status: LegRecoveryStatus; mode: 'delete' | 'detect'; runId: string; attempt: number; leg: string;
     scanned: number; found: number; deleted: number; remaining: number | null; otherLegs: number; nearMiss: number;
+    residueReason: ResidueReason | null;
 }
+
+/**
+ * Why the cleanup check was unreadable: WHICH read failed, in the order the reads are made, and nothing about what it
+ * returned. Run 49170302021 held on this check without saying which, and no outside query could prove it afterwards. Every
+ * value is a literal chosen here; none is ever built from a database answer, an error message or a row.
+ *   fences_error       the fence list could not be called, threw, or answered with an error
+ *   fences_absent      the fence list function is not available to this caller (PGRST202)
+ *   fence_shape        the fence answer is not a list of rows
+ *   fence_binding      an unresolved fence is not bound to a complete run
+ *   journal_absent     the save-journal inventory function is not available to this caller (PGRST202)
+ *   journal_incomplete the save-journal inventory was refused as too large, or does not prove it is complete
+ *   journal_error      the save-journal inventory failed any other way
+ *   journal_binding    the inventory lists a run that is not a complete run binding
+ *   live_claims        before the delete, an open save claim sits on a live account, which the inventory cannot attribute
+ * An `_absent` reason means the API did not expose the function to this caller. It is not proof that a migration is missing.
+ */
+export const RESIDUE_REASONS = Object.freeze(['fences_error', 'fences_absent', 'fence_shape', 'fence_binding',
+    'journal_absent', 'journal_incomplete', 'journal_error', 'journal_binding', 'live_claims'] as const);
+export type ResidueReason = typeof RESIDUE_REASONS[number];
 
 export interface LegRecoveryAdmin extends AdminLike {
     auth: AdminLike['auth'] & { admin: AdminLike['auth']['admin'] & {
@@ -128,7 +149,8 @@ export interface LegRecoveryAdmin extends AdminLike {
 }
 
 type Cleanup = typeof cleanupRunOwnedAccount;
-type RunResidue = 'none' | 'present' | 'unreadable';
+type RunResidue = { state: 'none' | 'present' } | { state: 'unreadable'; reason: ResidueReason };
+const unreadable = (reason: ResidueReason): RunResidue => ({ state: 'unreadable', reason });
 const FENCES_FN = 'list_unresolved_rwt_feedback_fences_v1';
 const isRow = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const BINDING_KEYS = ['repository', 'workflow', 'runId', 'runAttempt', 'role'] as const;
@@ -145,19 +167,23 @@ const isCompleteBinding = (v: unknown): boolean => isRow(v) && Object.keys(v).le
  * After the delete the target is no longer live, so a claim of its own would be listed under its run.
  */
 async function readRunResidue(admin: LegRecoveryAdmin, binding: RunBinding, phase: 'before' | 'after'): Promise<RunResidue> {
-    if (typeof admin.rpc !== 'function') return 'unreadable';
+    if (typeof admin.rpc !== 'function') return unreadable('fences_error');
     let fences: { data: unknown; error: unknown };
     try {
         fences = await admin.rpc(FENCES_FN, { p_min_age_seconds: 0 }) as typeof fences;
     } catch {
-        return 'unreadable';
+        return unreadable('fences_error');
     }
-    if (!fences || fences.error || !Array.isArray(fences.data) || !fences.data.every((row) => isRow(row) && isCompleteBinding(row.binding))) return 'unreadable';
+    if (!isRow(fences)) return unreadable('fence_shape');
+    if (fences.error) return unreadable(isRow(fences.error) && fences.error.code === 'PGRST202' ? 'fences_absent' : 'fences_error');
+    if (!Array.isArray(fences.data) || !fences.data.every(isRow)) return unreadable('fence_shape');
+    if (!fences.data.every((row) => isCompleteBinding(row.binding))) return unreadable('fence_binding');
     const journal = await readSaveJournalInventory(admin as never, 0);
-    if (journal.status !== 'ok' || !journal.inventory.runs.every((run) => isCompleteBinding(run.binding))) return 'unreadable';
+    if (journal.status !== 'ok') return unreadable(journal.status === 'absent' ? 'journal_absent' : journal.status === 'incomplete' ? 'journal_incomplete' : 'journal_error');
+    if (!journal.inventory.runs.every((run) => isCompleteBinding(run.binding))) return unreadable('journal_binding');
     if ((fences.data as Array<{ binding: unknown }>).some((row) => sameRunBinding({ ct_run: row.binding }, binding))
-        || journal.inventory.runs.some((run) => sameRunBinding({ ct_run: run.binding }, binding))) return 'present';
-    return phase === 'before' && journal.inventory.live !== 0 ? 'unreadable' : 'none';
+        || journal.inventory.runs.some((run) => sameRunBinding({ ct_run: run.binding }, binding))) return { state: 'present' };
+    return phase === 'before' && journal.inventory.live !== 0 ? unreadable('live_claims') : { state: 'none' };
 }
 
 /**
@@ -176,7 +202,8 @@ export async function recoverNightlyLeg(params: {
     const minAgeMs = legAgeFloorMs(params.minAgeMs);
     const mode = params.ack === '' ? 'detect' : 'delete';
     const counts = { scanned: 0, found: 0, deleted: 0, remaining: null as number | null, otherLegs: 0, nearMiss: 0 };
-    const report = (status: LegRecoveryStatus): LegRecoveryReport => ({ status, mode, runId: target.runId, attempt: target.attempt, leg: target.leg, ...counts });
+    const report = (status: LegRecoveryStatus, residueReason: ResidueReason | null = null): LegRecoveryReport =>
+        ({ status, mode, runId: target.runId, attempt: target.attempt, leg: target.leg, ...counts, residueReason });
 
     if (!claimIsTarget(params.claim, target)) return report('HOLD_CLAIM_MISMATCH');
     const binding = nightlyLegBinding(target);
@@ -192,8 +219,8 @@ export async function recoverNightlyLeg(params: {
 
     // Nothing of this run that cannot be attributed to this one leg is finished here: it holds for the governed recovery.
     const before = await readRunResidue(params.admin, binding, 'before');
-    if (before === 'unreadable') return report('HOLD_RESIDUE_UNREADABLE');
-    if (before === 'present') return report('HOLD_RUN_RESIDUE');
+    if (before.state === 'unreadable') return report('HOLD_RESIDUE_UNREADABLE', before.reason);
+    if (before.state === 'present') return report('HOLD_RUN_RESIDUE');
 
     if (!SHA_RE.test(params.sha) || params.ack !== recoveryDeleteAck(params.sha)) return report('HOLD_NO_ACK');
     const runState: RunAttemptStateReader = params.runState ?? (async (b) => (await runAttemptsTerminal(b) ? 'terminal' : 'unverifiable'));
@@ -223,8 +250,8 @@ export async function recoverNightlyLeg(params: {
         const remaining = sameIdentity + (again.status === 'NOTHING_FOUND' ? 0 : 1) + again.nearMiss;
         if (remaining !== 0) { counts.remaining = remaining; return report('FAILED'); }
         const residue = await readRunResidue(params.admin, binding, 'after');
-        if (residue === 'present') { counts.remaining = 1; return report('FAILED'); }
-        if (residue !== 'none') return report('DELETED_READBACK_UNPROVEN');
+        if (residue.state === 'present') { counts.remaining = 1; return report('FAILED'); }
+        if (residue.state === 'unreadable') return report('DELETED_READBACK_UNPROVEN', residue.reason);
         counts.remaining = 0;
     } catch {
         return report('DELETED_READBACK_UNPROVEN');
@@ -258,10 +285,14 @@ export function legCredentialVerdict(p: { deleteAuthorized: boolean; hasUrl: boo
         : { action: 'fail', message: 'NOT RECOVERED: the delete was acknowledged but SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY are not configured; nothing was read or removed' };
 }
 
-/** The one content-safe line a run prints. */
+/**
+ * The one content-safe line a run prints. `residue_reason` is one of RESIDUE_REASONS, `not_applicable` when the cleanup check
+ * was readable or never reached, and `invalid` for anything else: a value outside the fixed list is never echoed.
+ */
 export function legRecoveryReportLine(r: LegRecoveryReport): string {
+    const reason = r.residueReason === null ? 'not_applicable' : (RESIDUE_REASONS as readonly unknown[]).includes(r.residueReason) ? r.residueReason : 'invalid';
     return `NIGHTLY_LEG_RECOVERY mode=${r.mode} status=${r.status} run=${r.runId} attempt=${r.attempt} leg=${r.leg} scanned=${r.scanned} found=${r.found} `
-        + `deleted=${r.deleted} remaining=${r.remaining ?? 'unmeasured'} other_legs=${r.otherLegs} near_miss=${r.nearMiss}`;
+        + `deleted=${r.deleted} remaining=${r.remaining ?? 'unmeasured'} other_legs=${r.otherLegs} near_miss=${r.nearMiss} residue_reason=${reason}`;
 }
 
 const STATE_REF = 'nightly-regression-state';

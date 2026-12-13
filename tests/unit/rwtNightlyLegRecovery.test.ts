@@ -15,8 +15,8 @@ import { join, resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { MIN_AGE_MS, RWT_JOURNEY_LABELS, recoveryDeleteAck, selectInterruptedRunAccounts, type AuthUserLike } from '../live/helpers/rwtInterruptedRunRecovery';
 import {
-    legAccountPrefix, legAgeFloorMs, legCredentialVerdict, legRecoveryReportLine, legRecoveryVerdict, nightlyLegBinding, readNightlyClaim, recoverNightlyLeg, selectNightlyLegTarget,
-    type LegRecoveryAdmin, type LegRecoveryReport,
+    RESIDUE_REASONS, legAccountPrefix, legAgeFloorMs, legCredentialVerdict, legRecoveryReportLine, legRecoveryVerdict, nightlyLegBinding, readNightlyClaim, recoverNightlyLeg, selectNightlyLegTarget,
+    type LegRecoveryAdmin, type LegRecoveryReport, type ResidueReason,
 } from '../live/helpers/rwtNightlyLegRecovery';
 
 const nightly = createRequire(import.meta.url)(resolve(__dirname, '../../tools/cloud-test/nightly/nightly-recovery-record.cjs')) as {
@@ -198,7 +198,7 @@ describe('recovery: one delete at most, and only a proven one clears', () => {
     it('deletes exactly the pinned account through the cleanup recovery path, then proves the same identity gone', async () => {
         const f = fakeAdmin([...BYSTANDERS, TARGET_ACCOUNT]);
         const report = await recover({ admin: f.admin, cleanup: f.cleanup as never });
-        expect(report).toEqual({ status: 'CLEARED', mode: 'delete', runId: RUN, attempt: 1, leg: 'J7.a', scanned: 7, found: 1, deleted: 1, remaining: 0, otherLegs: 4, nearMiss: 0 });
+        expect(report).toEqual({ status: 'CLEARED', mode: 'delete', runId: RUN, attempt: 1, leg: 'J7.a', scanned: 7, found: 1, deleted: 1, remaining: 0, otherLegs: 4, nearMiss: 0, residueReason: null });
         expect(f.cleanup.mock.calls).toEqual([[{ admin: f.admin, capturedUid: uuid(1), createdEmail: address('adverse-mic-denied'), runOwnedPrefix: 'rwt-journey-adverse-mic-denied-',
             recovery: { originalBinding: BINDING, dispatchSha: SHA, deleteAck: ACK, minAgeMs: MIN_AGE_MS } }]]);
         // A caller cannot lower the floor the cleanup is given.
@@ -364,7 +364,7 @@ describe('recovery: one delete at most, and only a proven one clears', () => {
         const f = fakeAdmin([...BYSTANDERS, TARGET_ACCOUNT]);
         const report = await recover({ admin: f.admin, cleanup: f.cleanup as never });
         const line = legRecoveryReportLine(report);
-        expect(line).toBe('NIGHTLY_LEG_RECOVERY mode=delete status=CLEARED run=49002004878 attempt=1 leg=J7.a scanned=7 found=1 deleted=1 remaining=0 other_legs=4 near_miss=0');
+        expect(line).toBe('NIGHTLY_LEG_RECOVERY mode=delete status=CLEARED run=49002004878 attempt=1 leg=J7.a scanned=7 found=1 deleted=1 remaining=0 other_legs=4 near_miss=0 residue_reason=not_applicable');
         for (const secret of [uuid(1), '@', D, 'rwt-journey', '1797000000000', PIN]) {
             expect(`${line} ${JSON.stringify(report)} ${legRecoveryVerdict(report).message}`).not.toContain(secret);
         }
@@ -375,8 +375,111 @@ describe('recovery: one delete at most, and only a proven one clears', () => {
     });
 });
 
+describe('why the cleanup check was unreadable (run 49170302021 held without saying which read failed)', () => {
+    const SECRET = 'leak-7f3a9c';
+    const OTHER = { ...BINDING, runId: '49100000000' };
+    const causes: Array<[ResidueReason, Parameters<typeof fakeAdmin>[1]]> = [
+        ['fences_error', { noRpc: true }],
+        ['fences_error', { fenceThrows: true }],
+        ['fences_error', { fenceError: '42501' }],
+        ['fences_error', { fenceErrorWithList: true }],
+        ['fences_absent', { fenceError: 'PGRST202' }],
+        ['fence_shape', { fences: 'not-a-list' }],
+        ['fence_shape', { fences: null }],
+        ['fence_shape', { fences: [null] }],
+        ['fence_shape', { fences: [SECRET] }],
+        ['fence_binding', { fences: [{ run_key: SECRET }] }],
+        ['fence_binding', { fences: [{ run_key: SECRET, binding: {} }] }],
+        ['fence_binding', { fences: [{ run_key: SECRET, binding: { ...BINDING, extra: SECRET } }] }],
+        ['fence_binding', { fences: [{ run_key: 'k', binding: OTHER }, { run_key: 'j', binding: { runId: SECRET } }] }],
+        ['journal_absent', { journal: [missing] }],
+        ['journal_incomplete', { journal: [{ data: null, error: { code: '54000' } }] }],
+        ['journal_incomplete', { journal: [{ data: { claims: 3, live: 0, unbound: 0, runs: [] }, error: null }] }],
+        ['journal_error', { journal: [{ data: null, error: { code: '42501', message: SECRET } }] }],
+        ['journal_binding', { journal: [inventory([{ binding: {}, claims: 1, recent: 0 }])] }],
+        ['journal_binding', { journal: [inventory([{ binding: { ...BINDING, extra: SECRET }, claims: 1, recent: 0 }])] }],
+        ['live_claims', { journal: [inventory([], 1)] }],
+        ['live_claims', { journal: [inventory([{ binding: OTHER, claims: 2, recent: 0 }], 3)] }],
+    ];
+    const LINE = /^NIGHTLY_LEG_RECOVERY mode=(delete|detect) status=[A-Z_]+ run=\d+ attempt=\d+ leg=J7\.a scanned=\d+ found=\d+ deleted=\d+ remaining=(\d+|unmeasured) other_legs=\d+ near_miss=\d+ residue_reason=([a-z_]+)$/;
+
+    it('names the one read that failed, in detect and in delete mode, and deletes nothing', async () => {
+        expect(new Set(causes.map(([reason]) => reason))).toEqual(new Set(RESIDUE_REASONS));
+        for (const ack of ['', ACK]) {
+            for (const [reason, opts] of causes) {
+                const f = fakeAdmin([...BYSTANDERS, TARGET_ACCOUNT], opts);
+                const report = await recover({ admin: f.admin, cleanup: f.cleanup as never, ack });
+                expect({ reason, opts, status: report.status, got: report.residueReason, found: report.found, deleted: report.deleted, cleanups: f.cleanup.mock.calls.length })
+                    .toEqual({ reason, opts, status: 'HOLD_RESIDUE_UNREADABLE', got: reason, found: 1, deleted: 0, cleanups: 0 });
+                const line = legRecoveryReportLine(report);
+                expect(LINE.exec(line)?.[3]).toBe(reason);
+                expect(`${line} ${JSON.stringify(report)} ${legRecoveryVerdict(report).message}`).not.toContain(SECRET);
+            }
+        }
+    });
+    it('the reasons are a closed, fixed list: nothing read from the database can become one', () => {
+        expect([...RESIDUE_REASONS]).toEqual(['fences_error', 'fences_absent', 'fence_shape', 'fence_binding',
+            'journal_absent', 'journal_incomplete', 'journal_error', 'journal_binding', 'live_claims']);
+        expect(Object.isFrozen(RESIDUE_REASONS)).toBe(true);
+        for (const reason of RESIDUE_REASONS) expect(reason).toMatch(/^[a-z_]{1,24}$/);
+        // A report carrying anything else (a forged or future value) is printed as `invalid`, never echoed.
+        const forged = { status: 'HOLD_RESIDUE_UNREADABLE', mode: 'detect', runId: RUN, attempt: 1, leg: 'J7.a', scanned: 1, found: 1, deleted: 0, remaining: null,
+            otherLegs: 0, nearMiss: 0, residueReason: `${SECRET} status=CLEARED` } as unknown as LegRecoveryReport;
+        expect(legRecoveryReportLine(forged)).toMatch(/ residue_reason=invalid$/);
+        expect(legRecoveryReportLine(forged)).not.toContain(SECRET);
+    });
+    it('the first failing read wins, in the order the reads are made', async () => {
+        const order: Array<[ResidueReason, Parameters<typeof fakeAdmin>[1]]> = [
+            ['fences_error', { fenceError: '42501', journal: [inventory([], 1)] }],
+            ['fence_shape', { fences: [null, { run_key: 'k', binding: {} }], journal: [missing] }],
+            ['fence_binding', { fences: [{ run_key: 'k', binding: {} }], journal: [missing] }],
+            ['journal_binding', { journal: [inventory([{ binding: {}, claims: 1, recent: 0 }], 2)] }],
+        ];
+        for (const [reason, opts] of order) {
+            const f = fakeAdmin([TARGET_ACCOUNT], opts);
+            expect((await recover({ admin: f.admin, cleanup: f.cleanup as never, ack: '' })).residueReason).toBe(reason);
+        }
+    });
+    it('NEGATIVE CONTROL: a readable check carries no reason, whatever the outcome', async () => {
+        const readable: Array<[LegRecoveryReport['status'], Partial<Parameters<typeof recoverNightlyLeg>[0]>, AuthUserLike[], Parameters<typeof fakeAdmin>[1]?]> = [
+            ['CLEARED', {}, [TARGET_ACCOUNT]],
+            ['HOLD_NO_ACK', { ack: '' }, [TARGET_ACCOUNT]],
+            ['HOLD_ACTIVE_RUN', { runState: async () => 'active' }, [TARGET_ACCOUNT]],
+            ['HOLD_RUN_RESIDUE', {}, [TARGET_ACCOUNT], { fences: [{ run_key: 'k', binding: BINDING }] }],
+            ['HOLD_RUN_RESIDUE', {}, [TARGET_ACCOUNT], { journal: [inventory([{ binding: BINDING, claims: 1, recent: 0 }], 4)] }],
+            ['NOTHING_FOUND', {}, []],
+            ['HOLD_CLAIM_MISMATCH', { claim: null }, [TARGET_ACCOUNT], { fenceThrows: true }],
+            ['HOLD_IDENTITY_UNPINNED', { accountDigest: null }, [TARGET_ACCOUNT], { journal: [missing] }],
+            ['HOLD_INCOMPLETE_LISTING', { perPage: 2, maxPages: 1 }, [...BYSTANDERS, TARGET_ACCOUNT], { noRpc: true }],
+        ];
+        for (const [status, over, users, opts] of readable) {
+            const f = fakeAdmin(users, opts);
+            const report = await recover({ admin: f.admin, cleanup: f.cleanup as never, ...over });
+            expect({ status, got: report.status, reason: report.residueReason }).toEqual({ status, got: status, reason: null });
+            expect(legRecoveryReportLine(report)).toMatch(/ residue_reason=not_applicable$/);
+        }
+    });
+    it('after a delete, an unreadable readback says why; an unproven listing or a found residue does not invent a reason', async () => {
+        const after: Array<[LegRecoveryReport['status'], ResidueReason | null, Parameters<typeof fakeAdmin>[1]]> = [
+            ['DELETED_READBACK_UNPROVEN', 'journal_error', { journal: [inventory([]), { data: null, error: { code: '42501' } }] }],
+            ['DELETED_READBACK_UNPROVEN', 'journal_absent', { journal: [inventory([]), missing] }],
+            ['DELETED_READBACK_UNPROVEN', 'fence_binding', { fencesAfter: [{ run_key: 'k', binding: {} }] }],
+            ['DELETED_READBACK_UNPROVEN', 'fence_shape', { fencesAfter: 'not-a-list' }],
+            // After the delete the target is no longer live, so claims on live accounts are other people's: not a reason to hold.
+            ['CLEARED', null, { journal: [inventory([]), inventory([], 5)] }],
+            ['FAILED', null, { fencesAfter: [{ run_key: 'k', binding: BINDING }] }],
+        ];
+        for (const [status, reason, opts] of after) {
+            const f = fakeAdmin([TARGET_ACCOUNT], opts);
+            const report = await recover({ admin: f.admin, cleanup: f.cleanup as never });
+            expect({ status, got: report.status, reason: report.residueReason, cleanups: f.cleanup.mock.calls.length }).toEqual({ status, got: status, reason, cleanups: 1 });
+            expect(legRecoveryVerdict(report).ok).toBe(status === 'CLEARED');
+        }
+    });
+});
+
 describe('what the operator sees (Sam: in delete mode a HOLD must not look like a successful recovery)', () => {
-    const base: LegRecoveryReport = { status: 'CLEARED', mode: 'delete', runId: RUN, attempt: 1, leg: 'J7.a', scanned: 7, found: 1, deleted: 1, remaining: 0, otherLegs: 4, nearMiss: 0 };
+    const base: LegRecoveryReport = { status: 'CLEARED', mode: 'delete', runId: RUN, attempt: 1, leg: 'J7.a', scanned: 7, found: 1, deleted: 1, remaining: 0, otherLegs: 4, nearMiss: 0, residueReason: null };
     const holds: Array<LegRecoveryReport['status']> = ['NOTHING_FOUND', 'HOLD_NO_DOMAIN', 'HOLD_TARGET_INVALID', 'HOLD_IDENTITY_UNPROVEN', 'HOLD_AMBIGUOUS',
         'HOLD_IDENTITY_UNPINNED', 'HOLD_IDENTITY_MISMATCH', 'HOLD_NOT_ELIGIBLE', 'HOLD_CLAIM_MISMATCH', 'HOLD_INCOMPLETE_LISTING', 'HOLD_RUN_RESIDUE',
         'HOLD_RESIDUE_UNREADABLE', 'HOLD_NO_ACK', 'HOLD_ACTIVE_RUN', 'HOLD_RECOVERY_ELIGIBILITY'];
