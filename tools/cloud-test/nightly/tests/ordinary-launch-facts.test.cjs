@@ -48,10 +48,11 @@ function killedAtDeadline(seen){
 }
 const published=r=>JSON.stringify(publishOrdinary(r));
 
-test('FAIL-FIRST (J7.a reproduction): the ordinary path is killed at the 450 s default and now says so', async t=>{
+test('J7.a reproduction: an ordinary leg killed at its deadline says so (budget: ordinary-browser-budget.test.cjs)', async t=>{
     const seen={};
     const r=await runHostedOrdinary(await input(t,'J7.a',killedAtDeadline(seen)));
-    assert.equal(seen.timeout,450_000,'the ordinary path passes no budget, so the launcher default applies');
+    // 12-12 ran this leg at the 450 s launcher default; it now launches with its own budget (ordinary-browser-budget.cjs).
+    assert.equal(seen.timeout,3_135_000,'J7.a launches with its own budget, not the 450 s default');
     const out=publishOrdinary(r);
     // Unchanged: the same refusal, nothing executed, cleanup not run, no leg bound, so next-safe still stops.
     assert.deepEqual([out.executed,out.cleanup,out.reason,out.legs],[false,'not-run','run-owned-browser-ended-without-proof',{}]);
