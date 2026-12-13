@@ -131,11 +131,16 @@ type Cleanup = typeof cleanupRunOwnedAccount;
 type RunResidue = 'none' | 'present' | 'unreadable';
 const FENCES_FN = 'list_unresolved_rwt_feedback_fences_v1';
 const isRow = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+const BINDING_KEYS = ['repository', 'workflow', 'runId', 'runAttempt', 'role'] as const;
+/** Exactly a run binding: those five keys and no other, each a non-empty string. `{}`, a partial or an extended object is not one. */
+const isCompleteBinding = (v: unknown): boolean => isRow(v) && Object.keys(v).length === BINDING_KEYS.length
+    && BINDING_KEYS.every((key) => typeof v[key] === 'string' && v[key] !== '');
 
 /**
  * READ only, and complete or nothing: is any unresolved feedback fence or open save-journal claim bound to exactly this run?
- * Fences are listed with no age filter. A missing function, any error, an answer that is not a list, or a row without an object
- * binding is `unreadable`, never zero; so is a journal inventory that is absent, incomplete or malformed. The inventory names the
+ * Fences are listed with no age filter. A missing function, any error, an answer that is not a list, or a row whose binding is
+ * not a complete run binding (`{}` could never equal this run and would read as zero) is `unreadable`, never zero; so is a
+ * journal inventory that is absent, incomplete or malformed, or that lists a run under an incomplete binding. The inventory names the
  * run only for claims of deleted accounts, so before the delete any claim on a live account is unattributable: unreadable too.
  * After the delete the target is no longer live, so a claim of its own would be listed under its run.
  */
@@ -147,9 +152,9 @@ async function readRunResidue(admin: LegRecoveryAdmin, binding: RunBinding, phas
     } catch {
         return 'unreadable';
     }
-    if (!fences || fences.error || !Array.isArray(fences.data) || !fences.data.every((row) => isRow(row) && isRow(row.binding))) return 'unreadable';
+    if (!fences || fences.error || !Array.isArray(fences.data) || !fences.data.every((row) => isRow(row) && isCompleteBinding(row.binding))) return 'unreadable';
     const journal = await readSaveJournalInventory(admin as never, 0);
-    if (journal.status !== 'ok') return 'unreadable';
+    if (journal.status !== 'ok' || !journal.inventory.runs.every((run) => isCompleteBinding(run.binding))) return 'unreadable';
     if ((fences.data as Array<{ binding: unknown }>).some((row) => sameRunBinding({ ct_run: row.binding }, binding))
         || journal.inventory.runs.some((run) => sameRunBinding({ ct_run: run.binding }, binding))) return 'present';
     return phase === 'before' && journal.inventory.live !== 0 ? 'unreadable' : 'none';
@@ -239,6 +244,18 @@ export function legRecoveryVerdict(r: LegRecoveryReport): { ok: boolean; message
     }
     const failed = r.status === 'FAILED' || r.status === 'DELETED_READBACK_UNPROVEN' || r.status === 'CLEARED' || r.deleted !== 0;
     return failed ? { ok: false, message: `detect-only run reported ${r.status}` } : { ok: true, message: `detect only (status=${r.status}): nothing was deleted` };
+}
+
+/**
+ * Whether the entry point may go on once its authority and claim checks have passed. Without both credentials a detect-only
+ * run has nothing to read and is skipped; a run that presented the accepted delete acknowledgement FAILS, so an acknowledged
+ * recovery that removed nothing can never end as a skipped (non-failing) run. Takes presence only, never a value.
+ */
+export function legCredentialVerdict(p: { deleteAuthorized: boolean; hasUrl: boolean; hasServiceRole: boolean }): { action: 'run' | 'skip' | 'fail'; message: string } {
+    if (p.hasUrl === true && p.hasServiceRole === true) return { action: 'run', message: 'credentials configured' };
+    return p.deleteAuthorized === false
+        ? { action: 'skip', message: 'HOLD: SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY not configured for this detect-only run' }
+        : { action: 'fail', message: 'NOT RECOVERED: the delete was acknowledged but SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY are not configured; nothing was read or removed' };
 }
 
 /** The one content-safe line a run prints. */

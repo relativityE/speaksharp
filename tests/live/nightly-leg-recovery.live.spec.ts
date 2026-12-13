@@ -9,7 +9,7 @@
  * WITHOUT the delete acknowledgement it detects and HOLDs. WITH `RWT-INTERRUPTED-RUN-RECOVERY-DELETE@<sha>` naming this exact
  * commit, and only under separate PO Production authority for that dispatch, it deletes that one account through the
  * existing fail-closed `cleanupRunOwnedAccount` and proves the same identity gone; in that mode anything short of a proven
- * clear FAILS the run. Prints the mode, counts and a status only.
+ * clear FAILS the run, missing credentials included. Prints the mode, counts and a status only.
  * It writes nothing to GitHub: the bound recovery record is written by a protected writer, not by this run.
  */
 import { execFileSync } from 'node:child_process';
@@ -17,7 +17,7 @@ import { test, expect } from '@playwright/test';
 import { createClient } from '@supabase/supabase-js';
 import { claimIsTarget } from '../../tools/cloud-test/nightly/nightly-recovery-record.cjs';
 import { PROTECTED_DEFAULT_BRANCH, recoveryAuthority, runOwnedDomain } from './helpers/rwtInterruptedRunRecovery';
-import { legRecoveryReportLine, legRecoveryVerdict, readNightlyClaim, recoverNightlyLeg } from './helpers/rwtNightlyLegRecovery';
+import { legCredentialVerdict, legRecoveryReportLine, legRecoveryVerdict, readNightlyClaim, recoverNightlyLeg } from './helpers/rwtNightlyLegRecovery';
 
 const SUPABASE_URL = process.env.SUPABASE_URL ?? '';
 const SERVICE_ROLE = process.env.SUPABASE_SERVICE_ROLE_KEY ?? '';
@@ -48,7 +48,10 @@ test.describe('Nightly leg recovery (single target, governed)', () => {
         if (!authority.ok) throw new Error(`HOLD: nightly leg recovery authority refused (${authority.reason}); no credential was used`);
         const claim = await readNightlyClaim();
         if (!claimIsTarget(claim)) throw new Error('HOLD: the nightly state claim is not the pinned occurrence; no credential was used');
-        test.skip(!SUPABASE_URL || !SERVICE_ROLE, 'HOLD: SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY not configured for this run');
+        // Missing credentials skip a detect-only run, and FAIL an acknowledged delete run: it must never end as a skip.
+        const credentials = legCredentialVerdict({ deleteAuthorized: authority.deleteAuthorized, hasUrl: SUPABASE_URL !== '', hasServiceRole: SERVICE_ROLE !== '' });
+        if (credentials.action === 'fail') throw new Error(credentials.message);
+        test.skip(credentials.action !== 'run', credentials.message);
         const admin = createClient(SUPABASE_URL, SERVICE_ROLE, { auth: { autoRefreshToken: false, persistSession: false } });
         const report = await recoverNightlyLeg({
             admin: admin as never, nowMs: Date.now(), ack: authority.deleteAuthorized ? ACK : '', sha, domain: runOwnedDomain(process.env), claim,

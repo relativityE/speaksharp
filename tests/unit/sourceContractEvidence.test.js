@@ -562,8 +562,13 @@ test('nightly leg recovery wiring rejects a disconnected authority, claim, accou
   const proof=inspectSourceContract(root,file,source);
   assert.equal(proof.kind,'wiring-contract');
   assert.equal(proof.liveExecution,'NOT RUN');
-  assert.equal(proof.checks,11);assert.equal(proof.detectedFaults,11);
+  assert.equal(proof.checks,14);assert.equal(proof.detectedFaults,14);
   for(const [from,to] of [
+    ['deleteAuthorized: authority.deleteAuthorized, hasUrl','deleteAuthorized: false, hasUrl'],
+    ["hasUrl: SUPABASE_URL !== ''",'hasUrl: true'],
+    ["hasServiceRole: SERVICE_ROLE !== ''",'hasServiceRole: true'],
+    ["if (credentials.action === 'fail') throw new Error(credentials.message);","if (credentials.action === 'fail') test.skip(true, credentials.message);"],
+    ["test.skip(credentials.action !== 'run', credentials.message);","test.skip(!SUPABASE_URL || !SERVICE_ROLE, 'HOLD');"],
     ['process.env.RWT_WRITES_ACK','process.env.OTHER_ACK'],
     ['process.env.NIGHTLY_LEG_ACCOUNT_DIGEST','process.env.OTHER_DIGEST'],
     ["process.env.NIGHTLY_LEG_ACCOUNT_DIGEST ?? ''","'0'.repeat(64)"],
@@ -587,8 +592,9 @@ test('nightly leg recovery wiring rejects a disconnected authority, claim, accou
   }
   // The route's real imports are required: a type-only or renamed import is not the wiring.
   for(const [from,to] of [
-    ['import { legRecoveryReportLine, legRecoveryVerdict, readNightlyClaim, recoverNightlyLeg }','import type { legRecoveryReportLine, legRecoveryVerdict, readNightlyClaim, recoverNightlyLeg }'],
+    ['import { legCredentialVerdict, legRecoveryReportLine, legRecoveryVerdict, readNightlyClaim, recoverNightlyLeg }','import type { legCredentialVerdict, legRecoveryReportLine, legRecoveryVerdict, readNightlyClaim, recoverNightlyLeg }'],
     ['legRecoveryVerdict, readNightlyClaim, recoverNightlyLeg }','readNightlyClaim, recoverNightlyLeg }'],
+    ['import { legCredentialVerdict, legRecoveryReportLine','import { legRecoveryReportLine'],
   ]) {
     assert.notEqual(source.replace(from,to),source,from);
     assert.throws(()=>inspectSourceContract(root,file,source.replace(from,to)),/missing real imports or invalid syntax/,from);

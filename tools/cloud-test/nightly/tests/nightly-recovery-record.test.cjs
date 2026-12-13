@@ -15,7 +15,7 @@ const { DISPATCHES } = require('../regression-sequence.cjs');
 
 const claim = Object.freeze({ schema: 'speaksharp-nightly-claim/v1', slot: TARGET.slot, runId: TARGET.runId, attempt: 1,
     sourceSha: TARGET.sourceSha, servedSha: TARGET.servedSha, policyDigest: 'd'.repeat(64) });
-const cleared = Object.freeze({ status: 'CLEARED', runId: TARGET.runId, attempt: 1, leg: TARGET.leg, scanned: 40, found: 1,
+const cleared = Object.freeze({ mode: 'delete', status: 'CLEARED', runId: TARGET.runId, attempt: 1, leg: TARGET.leg, scanned: 40, found: 1,
     deleted: 1, remaining: 0, otherLegs: 0, nearMiss: 0 });
 const recovery = Object.freeze({ runId: '49200000001', attempt: 1, sha: 'c'.repeat(40) });
 const build = (over = {}) => buildRecoveryRecord({ claim, report: cleared, recovery, ...over });
@@ -90,6 +90,9 @@ test('no false clear: an empty lookup, a HOLD, an unproven readback or anything 
         { ...cleared, remaining: null }, { ...cleared, remaining: 1 }, { ...cleared, status: 'FAILED', remaining: 1 },
         { ...cleared, deleted: 0 }, { ...cleared, found: 2, deleted: 2 }, { ...cleared, found: '1' },
         { ...cleared, runId: '49002004879' }, { ...cleared, attempt: 2 }, { ...cleared, leg: 'J7.b' },
+        // Review: only a delete-mode report can clear. A detect-only report, or one without a mode, builds nothing.
+        { ...cleared, mode: 'detect' }, { ...cleared, mode: undefined }, { ...cleared, mode: 'DELETE' }, { ...cleared, mode: true },
+        Object.fromEntries(Object.entries(cleared).filter(([key]) => key !== 'mode')),
         null, undefined, 'CLEARED',
     ]) assert.equal(build({ report }), null, JSON.stringify(report));
     // The claim and the recovery run are bound too.

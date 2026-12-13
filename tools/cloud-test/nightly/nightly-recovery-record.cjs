@@ -59,7 +59,7 @@ function claimIsTarget(claim, target = NIGHTLY_LEG_RECOVERY_TARGET) {
  */
 function buildRecoveryRecord({ claim, report, recovery, target = NIGHTLY_LEG_RECOVERY_TARGET } = {}) {
     if (!claimIsTarget(claim, target)) return null;
-    if (report === null || typeof report !== 'object' || report.status !== 'CLEARED' || report.found !== 1 ||
+    if (report === null || typeof report !== 'object' || report.mode !== 'delete' || report.status !== 'CLEARED' || report.found !== 1 ||
         report.deleted !== 1 || report.remaining !== 0 || report.runId !== target.runId ||
         report.attempt !== target.attempt || report.leg !== target.leg) return null;
     if (!RUN.test(recovery?.runId ?? '') || recovery.runId === target.runId || recovery.attempt !== 1 ||

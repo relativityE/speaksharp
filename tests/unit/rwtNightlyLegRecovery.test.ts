@@ -13,7 +13,7 @@ import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { MIN_AGE_MS, RWT_JOURNEY_LABELS, recoveryDeleteAck, selectInterruptedRunAccounts, type AuthUserLike } from '../live/helpers/rwtInterruptedRunRecovery';
 import {
-    legAccountPrefix, legAgeFloorMs, legRecoveryReportLine, legRecoveryVerdict, nightlyLegBinding, readNightlyClaim, recoverNightlyLeg, selectNightlyLegTarget,
+    legAccountPrefix, legAgeFloorMs, legCredentialVerdict, legRecoveryReportLine, legRecoveryVerdict, nightlyLegBinding, readNightlyClaim, recoverNightlyLeg, selectNightlyLegTarget,
     type LegRecoveryAdmin, type LegRecoveryReport,
 } from '../live/helpers/rwtNightlyLegRecovery';
 
@@ -254,6 +254,17 @@ describe('recovery: one delete at most, and only a proven one clears', () => {
             ['HOLD_RESIDUE_UNREADABLE', {}, [TARGET_ACCOUNT], { fences: [{ run_key: 'k' }] }],
             ['HOLD_RESIDUE_UNREADABLE', {}, [TARGET_ACCOUNT], { fences: [{ run_key: 'k', binding: 'x' }] }],
             ['HOLD_RESIDUE_UNREADABLE', {}, [TARGET_ACCOUNT], { fences: [{ run_key: 'k', binding: [BINDING] }] }],
+            // Review: a binding that is not a complete run binding can never equal this run, so it would read as zero.
+            ['HOLD_RESIDUE_UNREADABLE', {}, [TARGET_ACCOUNT], { fences: [{ run_key: 'k', binding: {} }] }],
+            ['HOLD_RESIDUE_UNREADABLE', {}, [TARGET_ACCOUNT], { fences: [{ run_key: 'k', binding: { runId: BINDING.runId } }] }],
+            ['HOLD_RESIDUE_UNREADABLE', {}, [TARGET_ACCOUNT], { fences: [{ run_key: 'k', binding: { ...BINDING, role: undefined } }] }],
+            ['HOLD_RESIDUE_UNREADABLE', {}, [TARGET_ACCOUNT], { fences: [{ run_key: 'k', binding: { ...BINDING, runAttempt: 1 } }] }],
+            ['HOLD_RESIDUE_UNREADABLE', {}, [TARGET_ACCOUNT], { fences: [{ run_key: 'k', binding: { ...BINDING, runId: '' } }] }],
+            ['HOLD_RESIDUE_UNREADABLE', {}, [TARGET_ACCOUNT], { fences: [{ run_key: 'k', binding: { ...BINDING, extra: 'x' } }] }],
+            ['HOLD_RESIDUE_UNREADABLE', {}, [TARGET_ACCOUNT], { fences: [{ run_key: 'k', binding: { ...BINDING, runId: '49100000000' } }, { run_key: 'j', binding: {} }] }],
+            ['HOLD_RESIDUE_UNREADABLE', {}, [TARGET_ACCOUNT], { journal: [inventory([{ binding: {}, claims: 1, recent: 0 }])] }],
+            ['HOLD_RESIDUE_UNREADABLE', {}, [TARGET_ACCOUNT], { journal: [inventory([{ binding: { runId: BINDING.runId }, claims: 1, recent: 0 }])] }],
+            ['HOLD_RESIDUE_UNREADABLE', {}, [TARGET_ACCOUNT], { journal: [inventory([{ binding: { ...BINDING, extra: 'x' }, claims: 1, recent: 0 }])] }],
             ['HOLD_RESIDUE_UNREADABLE', {}, [TARGET_ACCOUNT], { fences: [{ run_key: 'k', binding: { ...BINDING, runId: '1' } }, { run_key: 'j', binding: null }] }],
             ['HOLD_RESIDUE_UNREADABLE', {}, [TARGET_ACCOUNT], { fenceError: '42501' }],
             ['HOLD_RESIDUE_UNREADABLE', {}, [TARGET_ACCOUNT], { fenceError: 'PGRST202' }],
@@ -315,6 +326,8 @@ describe('recovery: one delete at most, and only a proven one clears', () => {
             ['a 404 that is not the not-found answer', 'DELETED_READBACK_UNPROVEN', null, (f) => ({ cleanup: f.cleanup as never }), { getUserById: async () => ({ data: null, error: { status: 404, message: 'route missing: gateway' } }) }],
             ['the id is gone but the address is still listed under another id', 'FAILED', 2, (f) => ({ cleanup: (async () => { f.users[0] = { ...f.users[0], id: uuid(8) }; return 'x'; }) as never }), { getUserById: async () => notFound }],
             ['an open claim bound to the run appears after the delete', 'FAILED', 1, (f) => ({ cleanup: f.cleanup as never }), { journal: [inventory([]), inventory([{ binding: BINDING, claims: 1, recent: 1 }])] }],
+            ['a fence with an empty binding appears after the delete', 'DELETED_READBACK_UNPROVEN', null, (f) => ({ cleanup: f.cleanup as never }), { fencesAfter: [{ run_key: 'k', binding: {} }] }],
+            ['a claim under an empty binding appears after the delete', 'DELETED_READBACK_UNPROVEN', null, (f) => ({ cleanup: f.cleanup as never }), { journal: [inventory([]), inventory([{ binding: {}, claims: 1, recent: 1 }])] }],
             ['the claim inventory cannot be read after the delete', 'DELETED_READBACK_UNPROVEN', null, (f) => ({ cleanup: f.cleanup as never }), { journal: [inventory([]), { data: null, error: { code: '54000' } }] }],
             ['the claim inventory answers no such function after the delete', 'DELETED_READBACK_UNPROVEN', null, (f) => ({ cleanup: f.cleanup as never }), { journal: [inventory([]), missing] }],
             ['the claim inventory does not add up after the delete', 'DELETED_READBACK_UNPROVEN', null, (f) => ({ cleanup: f.cleanup as never }), { journal: [inventory([]), { data: { claims: 2, live: 0, unbound: 0, runs: [] }, error: null }] }],
@@ -395,6 +408,26 @@ describe('what the operator sees (Sam: in delete mode a HOLD must not look like 
     });
 });
 
+describe('credentials (review: an acknowledged delete run with missing credentials must fail, not skip)', () => {
+    const all = [true, false].flatMap((deleteAuthorized) => [true, false].flatMap((hasUrl) => [true, false].map((hasServiceRole) => ({ deleteAuthorized, hasUrl, hasServiceRole }))));
+    it('runs only with both credentials; without them a detect-only run skips and a delete run fails', () => {
+        expect(all.map((p) => legCredentialVerdict(p).action)).toEqual(['run', 'fail', 'fail', 'fail', 'run', 'skip', 'skip', 'skip']);
+        const messages = (action: string) => [...new Set(all.map((p) => legCredentialVerdict(p)).filter((v) => v.action === action).map((v) => v.message))];
+        expect(messages('fail')).toEqual(['NOT RECOVERED: the delete was acknowledged but SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY are not configured; nothing was read or removed']);
+        expect(messages('skip')).toEqual(['HOLD: SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY not configured for this detect-only run']);
+        expect(messages('run')).toEqual(['credentials configured']);
+    });
+    it('anything but an explicit detect-only run fails closed, and presence is a strict true', () => {
+        for (const deleteAuthorized of [undefined, null, 'false', 0, 1, 'true']) {
+            expect(legCredentialVerdict({ deleteAuthorized: deleteAuthorized as never, hasUrl: false, hasServiceRole: true }).action).toBe('fail');
+        }
+        for (const present of [undefined, null, 'x', 1]) {
+            expect(legCredentialVerdict({ deleteAuthorized: true, hasUrl: present as never, hasServiceRole: true }).action).toBe('fail');
+            expect(legCredentialVerdict({ deleteAuthorized: false, hasUrl: true, hasServiceRole: present as never }).action).toBe('skip');
+        }
+    });
+});
+
 describe('the state-ref claim read and the entry point', () => {
     const file = (value: unknown, over: Record<string, unknown> = {}) => {
         const bytes = Buffer.from(JSON.stringify(value));
@@ -428,6 +461,14 @@ describe('the state-ref claim read and the entry point', () => {
             expect(spec.indexOf(before)).toBeLessThan(client);
         }
         expect(spec).toContain("ack: authority.deleteAuthorized ? ACK : ''");
+        // Missing credentials: decided by the verdict (fail in delete mode), before the client, and the only skip there is.
+        const credentialCheck = "const credentials = legCredentialVerdict({ deleteAuthorized: authority.deleteAuthorized, hasUrl: SUPABASE_URL !== '', hasServiceRole: SERVICE_ROLE !== '' });\n"
+            + "        if (credentials.action === 'fail') throw new Error(credentials.message);\n"
+            + "        test.skip(credentials.action !== 'run', credentials.message);";
+        expect(spec).toContain(credentialCheck);
+        expect(spec.indexOf(credentialCheck)).toBeLessThan(client);
+        expect(spec.indexOf(credentialCheck)).toBeGreaterThan(spec.indexOf('if (!claimIsTarget(claim)) throw new Error('));
+        expect(spec.match(/test\.skip\(/g)?.length).toBe(1);
         // The run's result is the verdict, so a hold in delete mode fails it.
         expect(spec).toContain('const verdict = legRecoveryVerdict(report);\n        expect(verdict.ok, verdict.message).toBe(true);');
         expect(spec.match(/expect\(/g)?.length).toBe(1);

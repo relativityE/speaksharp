@@ -78,7 +78,7 @@ export const HELPER_CONTRACTS = Object.freeze([{
   // Single-target nightly leg recovery: one pinned account, deleted only through the fail-closed cleanup and read back.
   helperFile:'tests/live/helpers/rwtNightlyLegRecovery.ts', testFile:'tests/unit/rwtNightlyLegRecovery.test.ts',
   callables:['nightlyLegBinding','legAccountPrefix','legAgeFloorMs','selectNightlyLegTarget','recoverNightlyLeg','legRecoveryReportLine',
-    'legRecoveryVerdict','readNightlyClaim'],
+    'legRecoveryVerdict','legCredentialVerdict','readNightlyClaim'],
 }, {
   helperFile:'tests/live/helpers/rwtFillerReference.ts', testFile:'tests/unit/rwtFillerReference1258.test.ts',
   callables:['fillerAnnotationsOf','referenceKeyFor','referenceCount','alignFillers','corpusWordVerdict',
