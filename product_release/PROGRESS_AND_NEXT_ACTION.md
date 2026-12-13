@@ -148,20 +148,20 @@ Every displayed and persisted delivery metric has **one** definition, shared acr
 
 ## 5b. Planned session-over-session rollup
 
-**Requirement, not current shipped behavior.** In the Practice Loop’s saved review, show one signed percentage change against the user's previous comparable saved session, alongside the evidence and the one measurable next action. The first eligible session establishes their personal baseline and shows no change. Keep the baseline available for longer-term context; don’t substitute it for the previous comparable session in the headline.
+**Requirement, not current shipped behavior.** In the Practice Loop’s saved review, show one signed percentage change labeled **Session improvement** against the user's previous comparable saved session, alongside the evidence and the one measurable next action. The first eligible session establishes their personal baseline and shows no change. Keep the baseline available for longer-term context; don’t substitute it for the previous comparable session in the headline.
 
-- Use the final transcript assessment and the app’s measured filler rate, clarity score, WPM and pause analysis. Use measured evidence, not an AI-generated grade. Keep the score breakdown inspectable and don’t double-count evidence shared by the transcript assessment and a delivery metric.
+- Use the final transcript assessment and the app’s measured filler rate, clarity score, WPM and pause analysis. Use measured evidence, not an AI-generated grade. Call the combined measure a **delivery assessment** in user-facing copy. Keep the assessment breakdown inspectable and don’t double-count evidence shared by the transcript assessment and a delivery metric.
 - Smooth each analytic measure with a rolling average of that user’s comparable sessions before combining the measures. Compare the current smoothed rollup with the prior comparable session’s smoothed rollup, using the same scoring rules and set of valid inputs. Do not use future sessions in either comparison.
 - The headline is relative change: `100 × (current rollup − prior rollup) / prior rollup`. For example, a rollup moving from 80 to 84 is **5% higher**, not a five-point claim about overall speaking ability. Show increases and decreases. If there is no valid comparison, or the prior rollup is zero, say so rather than showing 0% or implying improvement.
 - The rolling window, minimum usable evidence, and aggregation weights are implementation decisions still to be specified. The existing comparisons in §5 do not implement or prove this rollup.
 
 ---
 
-### FAQ copy for the release that ships the score
+### FAQ copy for the release that ships Session improvement
 
 **What is Session improvement, and how is it calculated?**
 
-Session improvement shows how your delivery changed since your last comparable saved practice session. SpeakSharp uses its analysis of your final transcript and delivery: filler words, clarity, how closely your pace matches the target range, and your pauses. It averages each measure across recent comparable takes so one unusual recording doesn’t swing the result. Then it combines the smoothed measures and compares that score with the previous session’s score. For example, a combined score of 80 rising to 84 is **5% higher**.
+Session improvement shows how your delivery changed since your last comparable saved practice session. SpeakSharp uses its analysis of your final transcript and delivery: filler words, clarity, how closely your pace matches the target range, and your pauses. It averages each measure across recent comparable takes so one unusual recording doesn’t swing the result. Then it combines the smoothed measures and compares that delivery assessment with the previous one. For example, going from 80 to 84 is a **4-point gain**, or **5% higher** because 4 ÷ 80 = 5%.
 
 Your first comparable take sets your starting point, so it shows no percentage change. If there isn’t enough comparable information, we won’t show a number. This is a comparison with your own practice, not a grade or a ranking.
 
