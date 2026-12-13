@@ -52,6 +52,7 @@ const { analyticsBuffer } = await import('@/services/AnalyticsBuffer');
 const lease = await import('@/services/recordingLease');
 const { enqueueProgressReconcile, releaseProgressReconcileEntry } = await import('@/services/progress/progressReconcileQueue');
 const { setOpenAttempt } = await import('@/services/progress/openAttempt');
+const { deriveNextActionSignal } = await import('@/utils/nextAction');
 const {
     attemptProgressDebtRound, reconcileProgressEvaluations, wireProgressEvaluationOnSave, PROGRESS_RPC_ATTEMPT_TIMEOUT_MS,
 } = await import('@/services/progress/recordProgress');
@@ -246,6 +247,30 @@ describe('Case 10 observed: Progress evaluation and debt (recordProgress.ts, pro
         const bound = declared({ saveEvaluationInvocations: 1, recommendationSettlementInvocations: 1 });
         expect(settlement.length).toBe(bound.recommendation);
         expect(evaluations()).toBeLessThanOrEqual(bound.evaluation);
+    });
+
+    it('a take with a saved pace cue settles in the same four requests: the cue rides on the evaluation read', async () => {
+        // #2157: the recommendation is recorded on the pace goal the person was shown (the session's saved cue, here
+        // "slow down" from 151 wpm) while the evaluation reads 149. That cue costs no request of its own.
+        const cue = deriveNextActionSignal({ durationSeconds: 120, wordCount: 302, wpm: 151, countedFillerTotal: 0 });
+        expect(cue.actionCode).toBe('SLOW_DOWN');
+        handlers.set('rpc:record_progress_evaluation', () => ok('eval-1'));
+        handlers.set('from:progress_recommendations', (i) => ok(i === 0 ? null : { id: 'rec-1' }));
+        handlers.set('from:session_progress_evaluations', () => ok({
+            eligible: true, word_count: 298, filler_count: 0, error_marker_count: 0, wpm: 149, clarity_raw: 0.9,
+            cohort_key: 'freeform', engine: 'native', engine_version: '1', model_name: 'unit', attribution_status: 'verified',
+            sessions: { next_action_signal: cue },
+        }));
+        handlers.set('rpc:record_progress_recommendation', () => ok('rec-1'));
+
+        expect(await save('sess-cued')).toEqual({ kind: 'recorded' });
+        await vi.advanceTimersByTimeAsync(0);
+        const settlement = sent.filter((s) => s !== 'rpc:record_progress_evaluation');
+        expect(settlement).toEqual([
+            'from:progress_recommendations', 'from:session_progress_evaluations',
+            'rpc:record_progress_recommendation', 'from:progress_recommendations',
+        ]);
+        expect(settlement.length).toBe(declared({ saveEvaluationInvocations: 1, recommendationSettlementInvocations: 1 }).recommendation);
     });
 
     it('advancing a bound open attempt costs up to three requests on its worst path', async () => {
