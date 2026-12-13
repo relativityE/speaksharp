@@ -1,6 +1,7 @@
 "use strict";
 // The coaching disposition names a failing row only by a fixed reviewed id, never by receipt text. Diagnostics only: which
-// legs ran and every leg outcome are decided exactly as before, and J3 and J8 reporting is unchanged (shakeout 49002004878).
+// legs ran and every leg outcome are decided exactly as before, and J8 reporting is unchanged (shakeout 49002004878). J1 was
+// mapped first; J3.a and J3.b follow the same rule because their FAILs in that run named no row either.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -10,7 +11,7 @@ const { runHostedCoaching } = require('../hosted-coaching-entry.cjs');
 const { coachingPlan } = require('../hosted-coaching-plan.cjs');
 const { DISPATCHES } = require('../regression-sequence.cjs');
 const { scoreDispatch } = require('../regression-run.cjs');
-const { ROW_ALLOWLIST, SHARED, rowDiagnostics } = require('../coaching-row-allowlist.cjs');
+const { ROW_ALLOWLIST, ORDINARY_ROW_ALLOWLIST, SHARED, rowDiagnostics } = require('../coaching-row-allowlist.cjs');
 
 const repo = 'relativityE/speaksharp', workflow = '.github/workflows/nightly-node.yml';
 const checkoutSha = 'a'.repeat(40), servedSha = 'b'.repeat(40);
@@ -112,35 +113,82 @@ test('diagnostics never change a leg outcome', async () => {
     assert.equal((await runHostedCoaching(held.args)).legs['J1.b'], 'HOLD');
 });
 
-test('J3 and J8 reporting is unchanged: no diagnostics key and the same execution rule', async () => {
-    for (const dispatch of ['J3.a', 'J3.b', 'J8']) {
-        const suites = Object.keys(DISPATCHES.find((d) => d.id === dispatch).suites);
-        assert.ok(suites.every((s) => !ROW_ALLOWLIST.has(s)), `${dispatch} has no mapped suite`);
-        const x = fixture(dispatch, Object.fromEntries(suites.map((s) => [s, [{ step: 'product assertion', verdict: 'FAIL', detail: PLANTED[0] }]])));
-        const v = await runHostedCoaching(x.args);
-        assert.equal('diagnostics' in v, false, `${dispatch} gains no diagnostics`);
-        assert.ok(!JSON.stringify(v).includes(PLANTED[0]));
+test('J8 reporting is unchanged: no diagnostics key', async () => {
+    const suites = Object.keys(DISPATCHES.find((d) => d.id === 'J8').suites);
+    assert.ok(suites.every((s) => !ROW_ALLOWLIST.has(s) && !ORDINARY_ROW_ALLOWLIST.has(s)), 'J8 has no mapped suite');
+    const x = fixture('J8', Object.fromEntries(suites.map((s) => [s, [{ step: 'product assertion', verdict: 'FAIL', detail: PLANTED[0] }]])));
+    const v = await runHostedCoaching(x.args);
+    assert.equal('diagnostics' in v, false, 'J8 gains no diagnostics');
+    assert.ok(!JSON.stringify(v).includes(PLANTED[0]));
+});
+
+test('J3.a and J3.b name a failing row by its fixed id, never by text, and nothing else in the disposition changes', async () => {
+    for (const [dispatch, suite, extra] of [
+        ['J3.a', 'focus-points-session', { step: 'Focus Edit cancel keeps the set', id: 'focus-edit-cancel-keeps-the-set' }],
+        ['J3.b', 'focus-points-partial', { step: 'J3.b: repeat take saved and reopened against the fixture', id: 'repeat-take-saved-and-reopened' }],
+    ]) {
+        const rows = [
+            { step: 'sign-in', verdict: 'PASS' },
+            { step: 'marker timing vs audio', verdict: 'FAIL', detail: PLANTED[0], evidence: { who: PLANTED[1] } },
+            { step: extra.step, verdict: 'HOLD', detail: `not reached: ${PLANTED[2]}` },
+            { step: PLANTED[3], verdict: 'FAIL', detail: PLANTED[0] },
+        ];
+        const v = await runHostedCoaching(fixture(dispatch, { [suite]: rows }).args);
+        assert.deepEqual(v.diagnostics, { byOwner: { [dispatch]: { notPassing: [
+            { id: 'marker-timing-vs-audio', verdict: 'FAIL' }, { id: extra.id, verdict: 'HOLD' }], truncated: 0 } }, unlisted: 1 });
+        for (const p of PLANTED) assert.ok(!JSON.stringify(v).includes(p), `${dispatch}: planted content leaked`);
+        // Control: the same run with every listed row passing has the same legs rule and no diagnosis for those rows.
+        const clean = await runHostedCoaching(fixture(dispatch, { [suite]: rows.slice(0, 1) }).args);
+        assert.equal('diagnostics' in clean, false);
+        assert.deepEqual(v.executedLegs, [dispatch], 'a single-leg suite still counts its own rows');
+        assert.equal(v.legs[dispatch], 'FAIL');
+        const { diagnostics, ...rest } = v;
+        const mapped = rows.filter((r) => r.step !== PLANTED[3]);
+        const unnamed = await runHostedCoaching(fixture(dispatch, { [suite]: mapped.map((r) => ({ ...r, step: r.verdict === 'PASS' ? r.step : `unmapped ${r.step.length}` })) }).args);
+        const { diagnostics: counted, ...restUnnamed } = unnamed;
+        assert.deepEqual(rest, restUnnamed, `${dispatch}: naming a row changes no other field`);
+        assert.deepEqual(counted, { byOwner: {}, unlisted: 2 });
+        assert.ok(diagnostics);
     }
-    const j3 = await runHostedCoaching(fixture('J3.a', { 'focus-points-first-session': [{ step: 'product assertion', verdict: 'PASS' }] }).args);
-    assert.deepEqual(j3.executedLegs, ['J3.a'], 'a single-leg suite still counts its own rows');
+    // A named row that is not a FAIL leaves the leg exactly where the scorer put it (negative control for a diagnosis that
+    // fails, clears or holds a leg): the published outcome is the scorer's own, with and without a diagnosis.
+    for (const dispatch of ['J1', 'J3.a', 'J3.b']) {
+        const [suite] = Object.keys(DISPATCHES.find((d) => d.id === dispatch).suites);
+        for (const verdict of ['HOLD', 'HUMAN', 'NOT RUN', 'FAIL', 'PASS']) {
+            const x = fixture(dispatch, { [suite]: [{ step: 'sign-in', verdict: 'PASS' }, { step: 'next Start', verdict }] });
+            const scored = scoreDispatch(x.expected, x.files, servedSha);
+            const v = await runHostedCoaching(x.args);
+            assert.deepEqual(v.legs, Object.fromEntries([...scored.legs].map(([id, row]) => [id, row.outcome])), `${dispatch} ${verdict}`);
+            assert.equal('diagnostics' in v, verdict !== 'PASS', `${dispatch} ${verdict}: a diagnosis exists only for a non-passing row`);
+        }
+    }
+    // The other Focus suite's exclusive rows are not ids of this dispatch's suite.
+    const cross = await runHostedCoaching(fixture('J3.b', { 'focus-points-partial': [{ step: 'Focus Edit cancel keeps the set', verdict: 'FAIL' }] }).args);
+    assert.deepEqual(cross.diagnostics, { byOwner: {}, unlisted: 1 });
 });
 
 test('the map is well formed: unique ids per suite, owners are the dispatch legs or shared, at most 20 ids per owner', () => {
     const j1 = DISPATCHES.find((d) => d.id === 'J1');
     for (const [suite, map] of ROW_ALLOWLIST) {
-        assert.ok(Object.keys(j1.suites).includes(suite), `${suite} is a J1 suite`);
+        const owner = DISPATCHES.find((d) => Object.hasOwn(d.suites, suite));
+        assert.ok(owner && ['J1', 'J3.a', 'J3.b'].includes(owner.id), `${suite} is a J1 or J3 suite`);
         const ids = [...map.values()].map((r) => r.id);
         assert.equal(new Set(ids).size, ids.length, `${suite}: ids are unique`);
         for (const { id, leg } of map.values()) {
             assert.match(id, /^[a-z0-9][a-z0-9-]{0,63}$/);
-            assert.ok(leg === SHARED || j1.suites[suite].includes(leg), `${suite}: ${id} owner ${leg} is a leg of that suite`);
+            assert.ok(leg === SHARED || owner.suites[suite].includes(leg), `${suite}: ${id} owner ${leg} is a leg of that suite`);
         }
     }
     const many = Array.from({ length: 25 }, () => ({ assertion: 'signup', verdict: 'FAIL' }));
-    const d = rowDiagnostics([{ suite: 'open-mic-first-session', assertions: many }]);
+    const bound = { dispatchSuites: j1.suites };
+    const d = rowDiagnostics([{ suite: 'open-mic-first-session', assertions: many }], bound);
     assert.equal(d.byOwner['J1.a'].notPassing.length, 20);
     assert.equal(d.byOwner['J1.a'].truncated, 5);
-    assert.deepEqual(rowDiagnostics([{ suite: 'not-mapped', assertions: [{ assertion: 'signup', verdict: 'FAIL' }] }]), { byOwner: {}, unlisted: 0 });
+    assert.deepEqual(rowDiagnostics([{ suite: 'not-mapped', assertions: [{ assertion: 'signup', verdict: 'FAIL' }] }], bound), { byOwner: {}, unlisted: 0 });
+    // Bound to the publishing dispatch: J1's ids are not published under J3.a, and an unbound call publishes nothing.
+    const j3 = { dispatchSuites: DISPATCHES.find((x) => x.id === 'J3.a').suites };
+    assert.deepEqual(rowDiagnostics([{ suite: 'open-mic-first-session', assertions: many }], j3), { byOwner: {}, unlisted: 0 });
+    assert.deepEqual(rowDiagnostics([{ suite: 'open-mic-first-session', assertions: many }]), { byOwner: {}, unlisted: 0 });
 });
 
 // Drift guard (one direction): every mapped step is still authored by the live journeys, so the map holds no invented or
@@ -159,8 +207,10 @@ function authoredForm(step) {
     if ((m = /^J1\.d:(.+)$/.exec(step))) return [`'${m[1]}'`];
     return [step];
 }
-const missingFromSource = (src) => [...ROW_ALLOWLIST].flatMap(([suite, map]) =>
-    [...map.keys()].filter((step) => !authoredForm(step).every((form) => src.includes(form))).map((step) => `${suite}: ${step}`));
+/** A step with an apostrophe is authored either as written (double-quoted) or with the apostrophe escaped (single-quoted). */
+const authored = (src, form) => src.includes(form) || (form.includes("'") && src.includes(form.replaceAll("'", "\\'")));
+const missingFromSource = (src) => [...ROW_ALLOWLIST, ...ORDINARY_ROW_ALLOWLIST].flatMap(([suite, map]) =>
+    [...map.keys()].filter((step) => !authoredForm(step).every((form) => authored(src, form))).map((step) => `${suite}: ${step}`));
 
 test('drift guard: every mapped step is authored by the live journeys', () => {
     assert.deepEqual(missingFromSource(SOURCE), []);
@@ -168,7 +218,14 @@ test('drift guard: every mapped step is authored by the live journeys', () => {
 
 test('drift guard negative control: a step the live source no longer authors is reported', () => {
     const without = SOURCE.split('next take stopped, microphone off').join('');
-    assert.deepEqual(missingFromSource(without), ['open-mic-first-session: next take stopped, microphone off']);
+    assert.deepEqual(missingFromSource(without), ['open-mic-first-session', 'focus-points-session', 'focus-points-partial']
+        .map((suite) => `${suite}: next take stopped, microphone off`));
+    // An ordinary step too: J6's strict rows live only in its own writer.
+    const noStrict = SOURCE.split('another device is refused at the app boundary').join('');
+    assert.deepEqual(missingFromSource(noStrict), ['one-instance-strict: another device is refused at the app boundary']);
+    // And a step authored with an escaped apostrophe is still tied to its source text.
+    const noSaved = SOURCE.split("the first browser\\'s take saved once").join('');
+    assert.deepEqual(missingFromSource(noSaved), ["one-instance-strict: the first browser's take saved once"]);
 });
 
 test('a lone mapped PASS row with verified telemetry never reports a leg as an executed PASS (review finding)', async () => {
