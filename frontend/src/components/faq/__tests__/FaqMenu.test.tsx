@@ -19,7 +19,7 @@ describe('FaqMenu', () => {
         expect(panel).toBeInTheDocument();
         // A known question is present (progress explanation).
         expect(within(panel).getByText(/why doesn.t my first session show a comparison/i)).toBeInTheDocument();
-        expect(within(panel).getByText(/how is my progress measured/i)).toBeInTheDocument();
+        expect(within(panel).getByText(/what is session improvement, and how is it calculated/i)).toBeInTheDocument();
     });
 
     it('expands a question to reveal its answer when clicked', () => {
