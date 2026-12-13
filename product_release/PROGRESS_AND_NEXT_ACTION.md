@@ -157,6 +157,18 @@ Every displayed and persisted delivery metric has **one** definition, shared acr
 
 ---
 
+### FAQ copy for the release that ships the score
+
+**What is Session improvement, and how is it calculated?**
+
+Session improvement shows how your delivery changed since your last comparable saved practice session. SpeakSharp uses its analysis of your final transcript and delivery: filler words, clarity, how closely your pace matches the target range, and your pauses. It averages each measure across recent comparable takes so one unusual recording doesn’t swing the result. Then it combines the smoothed measures and compares that score with the previous session’s score. For example, a combined score of 80 rising to 84 is **5% higher**.
+
+Your first comparable take sets your starting point, so it shows no percentage change. If there isn’t enough comparable information, we won’t show a number. This is a comparison with your own practice, not a grade or a ranking.
+
+Publish this entry in the product FAQ only when the rollup ships.
+
+---
+
 ## 6. Direction language (neutral, non-evaluative)
 
 | State | Wording |
