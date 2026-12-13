@@ -34,7 +34,8 @@ export const SavedNextActionBlock: React.FC<{
             data-next-action-session={nextAction.sessionId}
             data-next-action-kind={nextAction.action.kind}
         >
-            <h4 className="text-[11px] font-extrabold uppercase tracking-[0.1em] text-signature-text">Try this next run</h4>
+            {/* #1480 theme matrix: signature-text on the signature fill is 3.53:1, below AA for 11px; ink is the tile's text colour. */}
+            <h4 className="text-[11px] font-extrabold uppercase tracking-[0.1em] text-ink">Try this next run</h4>
             <p className="mt-1.5 text-[16px] font-extrabold leading-[1.48] text-ink" data-testid="review-next-action-title">{copy.title}</p>
             <p className="mt-1 text-[14px] font-bold leading-snug text-ink" data-testid="review-next-action-measure">{copy.measure}</p>
             {children}
