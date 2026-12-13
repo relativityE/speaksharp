@@ -100,7 +100,8 @@ const ORACLE_COLUMNS = {
     identity: ['distinct_id'],
     coaching: ['event', 'diagnostic_request_id', 'diagnostic_attempt_id', 'outcome', 'product', 'configured_model',
         'observed_model', 'status', 'provider_status', 'client_release_id', 'coaching_diagnostic_id', 'source',
-        'journey_id', 'feedback_trace_ref', 'provider_attempts', 'uuid', 'client_attempt'],
+        'journey_id', 'feedback_trace_ref', 'provider', 'fallback_mode', 'fallback_path', 'fallback_moved', 'fallback_claude',
+        'fallback_override', 'provider_attempts', 'uuid', 'client_attempt'],
     readback: ['event', 'timestamp', 'journey_id', 'boot_id', 'outcome', 'to_state', 'acquired_candidate_id',
         'expected_candidate_id', 'candidate_id', 'engine', 'runtime_version', 'attempt_id', 'attempt_seq',
         'subject_boot_id', 'subject_journey_id', 'subject_attempt_id', 'subject_attempt_seq', 'attribution_status',
@@ -129,14 +130,17 @@ const diagnosticAttempt = '22222222-2222-4222-8222-222222222222';
 const digest = (s: string) => createHash('sha256').update(s).digest('hex');
 const coachingExpectation = { requestSha256: digest(requestId), attemptSha256: digest(diagnosticAttempt),
     product: 'open_mic', configuredModel: 'fixture-model', outcome: 'success' };
+/** R9 #2173: extra received diagnostic properties (e.g. a fallback record) for one case; reset before each. */
+let coachingDiagnosticExtra: Record<string, unknown> = {};
 const coachingRows = (): Record<string, unknown>[] => [
     { event: 'ai_coaching_diagnostic', diagnostic_request_id: requestId, diagnostic_attempt_id: diagnosticAttempt,
         outcome: 'success', product: 'open_mic', configured_model: 'fixture-model', observed_model: 'fixture-model',
         status: 200, provider_status: 200, client_release_id: RELEASE, source: 'fresh', provider_attempts: 1,
-        uuid: '33333333-3333-4333-8333-333333333333', client_attempt: 1 },
+        uuid: '33333333-3333-4333-8333-333333333333', client_attempt: 1, ...coachingDiagnosticExtra },
     { event: 'feedback_submit', outcome: 'storage_ok', coaching_diagnostic_id: requestId },
 ];
 beforeEach(() => {
+    coachingDiagnosticExtra = {};
     responseMutation = null; queryDerivedResponse = false; responseStatus = 200; malformedJson = false;
     stalledResponse = null;
     seenQueries.length = 0;
@@ -558,6 +562,19 @@ describe('existing transport, identity and observed failure boundaries', () => {
         const r = await qualify('share_feedback');
         expect(r.status).toBe(3);
         expect(r.evidence?.verdict).toBe('FAIL');
+    });
+    it('R9 #2173: a received move from Gemini to Claude is classified through the actual query, decoder and CLI', async () => {
+        coachingDiagnosticExtra = { provider: 'anthropic_claude', observed_model: 'fixture-claude', provider_attempts: 2,
+            fallback_mode: 'auto', fallback_path: 'selected_gemini>claude', fallback_moved: 'true', fallback_claude: 'reserved', fallback_override: 'set' };
+        const moved = await runShape('coaching');
+        expectSuccess('coaching', moved);
+        expect(moved.out).toContain('"fallback":{"classification":"moved_to_claude","path":"selected_gemini>claude","claude":"reserved","override":"set","proves_claude_fallback":true}');
+        // Control: the same answer with no fallback record (a pin, Fixed, or an older page) is never credited as a move.
+        coachingDiagnosticExtra = { provider: 'anthropic_claude', observed_model: 'fixture-claude' };
+        const pinned = await runShape('coaching');
+        expectSuccess('coaching', pinned);
+        expect(pinned.out).toContain('"classification":"not_reported"');
+        expect(pinned.out).toContain('"proves_claude_fallback":false');
     });
     it('private identity and fake credential values never appear in output', async () => {
         const r = await runShape('coaching');

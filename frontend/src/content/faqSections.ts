@@ -8,11 +8,8 @@
  *
  * Every answer is a product claim, so each one is checked against the contract it describes
  * (2026-09-18 currentization). If a contract changes, change the answer in the same PR:
- *   - Progress: the headline is the change in CLARITY versus the previous comparable session
- *     (`loadSessionProgress` deltaPoints = clarityRaw − previous), the first eligible session is
- *     the baseline, and clarity = 100 − filler rate × 1.5 − 3 per [inaudible]-style marker − a pace
- *     penalty outside ~90–170 wpm (`20260812030000_progress_cohort_mode_separation_1265.sql`).
- *     Pause rhythm is NOT an input.
+ *   - Session improvement compares the rolling delivery assessment with the previous qualifying session.
+ *     The separate clear-delivery evidence and linked-repeat result keep their existing definitions.
  *   - Eligibility: ≥30 s AND ≥75 words, a saved transcript, clarity evidence, verified engine
  *     attribution and a complete engine identity; a changed setup restarts the comparison.
  *   - Recording length: capped at 10 minutes (`MAX_PRIVATE_RECORDING_SECONDS: 600`). NOT
@@ -71,18 +68,18 @@ export const FAQ_SECTIONS: readonly FaqSection[] = [
         items: [
             {
                 id: 'how-progress-measured',
-                question: 'How is my progress measured?',
+                question: 'What is Session improvement, and how is it calculated?',
                 answer: [
-                    'Progress follows one clarity score from your own session. Filler words lower it, so do stretches the transcript marks as unclear, such as [inaudible], and so does a pace far outside roughly 90–170 words per minute.',
-                    'Each session is compared with your previous qualifying session recorded the same way — same practice mode and transcription setup. You see both scores and the direction between them, for example 82% → 88%, so the size of the move is visible rather than described. It is a personal read, never a grade or a comparison with other people.',
-                    'A move smaller than 3 points is shown but not called an improvement — both scores still appear, and the wording says you held steady.',
+                    'Session improvement compares your delivery assessment with your previous qualifying session in the same practice mode and transcription setup.',
+                    'SpeakSharp uses measured evidence from your final transcript and delivery: detected filler words, transcript clarity, how close your pace is to the target range, and your pauses. Each measure is averaged over up to four comparable takes, then the four measures are combined equally. It is not an AI grade or a comparison with other people.',
+                    'If your delivery assessment goes from 80 to 84, that is a 4-point gain or a 5% improvement, because 4 ÷ 80 = 5%. The percentage describes the recent trend, not the latest take by itself. The clear-delivery and linked-repeat details are separate comparisons.',
                 ],
             },
             {
                 id: 'first-session-no-percent',
                 question: 'Why doesn’t my first session show a comparison?',
                 answer: [
-                    'A comparison needs two sessions, and your first qualifying session has nothing before it — so it shows “Baseline established” instead. From your second qualifying session on, you see both scores, such as 82% → 88%.',
+                    'Your first eligible take establishes your starting point and shows “Baseline established” instead of a percentage. Later takes show a percentage only when both assessments have enough comparable evidence.',
                 ],
             },
             {
@@ -90,7 +87,7 @@ export const FAQ_SECTIONS: readonly FaqSection[] = [
                 question: 'Why wasn’t my session counted toward progress?',
                 answer: [
                     'A session counts only when there is enough to measure fairly: at least 30 seconds and 75 words, a saved transcript, clear filler and clarity evidence, and a verified record of which transcription model produced it. Anything less is left out rather than given an invented number.',
-                    'If your transcription setup changed since your last qualifying session, the comparison restarts rather than comparing unlike recordings.',
+                    'Session improvement also needs measured pauses and comparable saved evidence. If the evidence is missing, or your practice mode or transcription setup changed, we leave the percentage out rather than guess.',
                 ],
             },
             {
