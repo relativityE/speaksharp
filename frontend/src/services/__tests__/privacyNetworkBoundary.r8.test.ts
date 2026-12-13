@@ -251,13 +251,16 @@ const coachingRequests = () => sent.filter((r) => new URL(r.url).pathname.endsWi
 // ---------------------------------------------------------------------------------------------------------------------
 // The session page, as SessionPage wires it.
 // ---------------------------------------------------------------------------------------------------------------------
+// The suite clock is fake and advances with real time in 20 ms ticks (tests/setup.ts). Drive it in the same 20 ms steps
+// instead of sleeping, so the app sees the same clock and timers while the file does not spend real minutes waiting.
+const TICK_MS = 20;
 const settle = async (turns = 12) => {
     for (let i = 0; i < turns; i += 1) {
         await Promise.resolve();
-        await new Promise((r) => setTimeout(r, 0));
+        await vi.advanceTimersByTimeAsync(TICK_MS);
     }
 };
-const wait = async (ms: number) => { await act(async () => { await new Promise((resolve) => setTimeout(resolve, ms)); }); };
+const wait = async (ms: number) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); };
 
 async function mountSessionPage() {
     const { useSessionLifecycle } = await import('@/hooks/useSessionLifecycle');
