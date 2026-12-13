@@ -6,6 +6,9 @@ on:
       next_safe:
         description: "'true' only when this leg's own run-owned cleanup proof (or a never-started credentialed step) makes the next leg safe"
         value: ${{ format('{0}{1}', jobs.ordinary.outputs.next_safe, jobs.coaching.outputs.next_safe) }}
+      test_step:
+        description: "The credentialed test step's own outcome, so the parent's cleanup writer can rerun legProof on the same receipt"
+        value: ${{ format('{0}{1}', jobs.ordinary.outputs.test_step, jobs.coaching.outputs.test_step) }}
     # A called workflow receives no caller secret unless passed: nightly-node.yml maps each leg exactly what it reads.
     secrets:
       SUPABASE_ANON_KEY:
@@ -61,6 +64,7 @@ jobs:
       actions: read
     outputs:
       next_safe: ${{ steps.next-safe.outputs.next_safe }}
+      test_step: ${{ steps.test.outcome }}
     environment: trusted-main-credentials
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -127,6 +131,7 @@ jobs:
       actions: read
     outputs:
       next_safe: ${{ steps.next-safe.outputs.next_safe }}
+      test_step: ${{ steps.test.outcome }}
     environment: trusted-main-credentials
     runs-on: ubuntu-24.04
     timeout-minutes: 65

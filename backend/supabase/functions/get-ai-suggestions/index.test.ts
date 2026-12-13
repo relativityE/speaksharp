@@ -4249,6 +4249,28 @@ Deno.test('PO 2026-12-04 fallback: in Auto a selected-Gemini 503, 429 or 15 s ha
   }
 });
 
+Deno.test('R9 #2173: an Auto move to Claude answers the SAME take it was asked about, saves there once, and the response says so', async (t) => {
+  for (const product of ['open_mic', 'focus_points'] as const) {
+    await t.step(product, async () => {
+      const r = await fallbackRun({ gemini: [{ status: 429 }], product });
+      assertEquals(r.status, 200);
+      assertEquals(r.calls, [`gemini:${INCUMBENT}:429`, 'reserve', `claude:${SONNET}:200`, 'settle', 'set:override']);
+      // The one admission, the one save and the response all name the take that was asked about.
+      const admission = r.mock.state.admissionArgs as Record<string, unknown> | null;
+      assertEquals([admission?.p_session_id, admission?.p_user_id], ['session-a', 'pro-user']);
+      assertEquals([r.saved?.p_session_id, r.saved?.p_user_id, r.saved?.p_operation_id], ['session-a', 'pro-user', admission?.p_operation_id]);
+      assertEquals([r.saved?.p_provider, r.saved?.p_model], ['anthropic_claude', SONNET]);
+      assertEquals(r.d.session_binding_sha256, await sessionBindingDigest('pro-user', 'session-a'));
+      // Exactly one coaching slot and exactly one save, whatever answered.
+      assertEquals([r.mock.state.quotaCount, r.mock.state.authorityRpcCount], [1, 1]);
+      // The saved pair is the one the client is shown.
+      assertEquals(r.body.suggestions.what_to_try_next, suggestionB.what_to_try_next);
+      assertEquals(r.body.suggestions.what_to_try_next, (r.saved?.p_suggestions as Record<string, unknown>)?.what_to_try_next);
+      assertEquals([r.d.product, r.d.source, r.d.fallback_path, r.d.fallback_moved], [product, 'fresh', 'selected_gemini>claude', true]);
+    });
+  }
+});
+
 Deno.test('PO 2026-12-04 fallback: a Claude failure, a refused cap or no Claude key moves on to another approved Gemini; Claude is never re-asked', async (t) => {
   const ranked = { data: { override: null, ranking: [INCUMBENT, HYDROGEN, 'gemini-4-neon'], month_used_nano_usd: 0 }, error: null };
   await t.step('Claude 529 → the next ranked Gemini answers and is saved as that model', async () => {

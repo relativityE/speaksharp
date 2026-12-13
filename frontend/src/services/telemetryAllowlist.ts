@@ -41,6 +41,7 @@ import {
     PROVIDER_ATTEMPT_REASONS, PROVIDER_BLOCK_REASONS, PROVIDER_ERROR_INFO_REASONS, PROVIDER_ERROR_STATUSES, PROVIDER_FINISH_REASONS,
     PROVIDER_TOKEN_MAX, PROVIDER_WAIT_MS_MAX, RETRY_AFTER_S_MAX,
 } from './telemetry/providerCodes';
+import { FALLBACK_CLAUDE_OUTCOMES, FALLBACK_OVERRIDE_OUTCOMES, FALLBACK_PATHS } from './telemetry/coachingFallbackCodes';
 import { RECORDING_FAILURE_CODES } from './recordingFailureCode';
 
 /** The checked-in Report Issue vocabularies — the same slugs the database stores. */
@@ -761,6 +762,12 @@ export const EVENT_SCHEMAS = Object.freeze({
         retry_after_malformed: { kind: 'bool' } as FieldRule,
         retry_after_s: { kind: 'int', min: 0, max: RETRY_AFTER_S_MAX } as FieldRule,
         stopped_over_budget: { kind: 'bool' } as FieldRule,
+        // R9 #2173: the Auto fallback facts — closed codes only (coachingFallbackCodes.ts), never provider text.
+        fallback_mode: enumOf(['auto']),
+        fallback_path: enumOf(FALLBACK_PATHS),
+        fallback_moved: { kind: 'bool' } as FieldRule,
+        fallback_claude: enumOf(FALLBACK_CLAUDE_OUTCOMES),
+        fallback_override: enumOf(FALLBACK_OVERRIDE_OUTCOMES),
     },
 
     // ── live-coaching experiment ────────────────────────────────────────────

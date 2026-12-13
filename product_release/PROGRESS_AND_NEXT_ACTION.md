@@ -146,14 +146,16 @@ Every displayed and persisted delivery metric has **one** definition, shared acr
 
 ---
 
-## 5b. Planned session-over-session rollup
+## 5b. Session improvement: rolling delivery assessment v1
 
-**Requirement, not current shipped behavior.** In the Practice Loop’s saved review, show one signed percentage change labeled **Session improvement** against the user's previous comparable saved session, alongside the evidence and the one measurable next action. The first eligible session establishes their personal baseline and shows no change. Keep the baseline available for longer-term context; don’t substitute it for the previous comparable session in the headline.
+In the Practice Loop’s saved review, show one signed percentage change labeled **Session improvement** against the user's previous comparable saved session, alongside the evidence and the one measurable next action. The first eligible session establishes their personal baseline and shows no change. Keep the baseline available for longer-term context; don’t substitute it for the previous comparable session in the headline.
 
 - Use the final transcript assessment and the app’s measured filler rate, clarity score, WPM and pause analysis. Use measured evidence, not an AI-generated grade. Call the combined measure a **delivery assessment** in user-facing copy. Keep the assessment breakdown inspectable and don’t double-count evidence shared by the transcript assessment and a delivery metric.
 - Smooth each analytic measure with a rolling average of that user’s comparable sessions before combining the measures. Compare the current smoothed rollup with the prior comparable session’s smoothed rollup, using the same scoring rules and set of valid inputs. Do not use future sessions in either comparison.
 - The headline is relative change: `100 × (current rollup − prior rollup) / prior rollup`. For example, a rollup moving from 80 to 84 is **5% higher**, not a five-point claim about overall speaking ability. Show increases and decreases. If there is no valid comparison, or the prior rollup is zero, say so rather than showing 0% or implying improvement.
-- The rolling window, minimum usable evidence, and aggregation weights are implementation decisions still to be specified. The existing comparisons in §5 do not implement or prove this rollup.
+- Delivery assessment v1 uses four equally weighted 0–100 measures and a trailing window of up to three eligible takes, including the take being assessed. The previous assessment ends at the previous comparable take. The first eligible take has one sample and no percentage; initial windows grow until they contain three. Both windows must have all four measurements for every included take. Keep the existing 30-second, 75-word and verified-attribution rules; require a measured pause snapshot. Follow the stored predecessor chain within the same owner, practice product, engine/model and evaluation formula. Missing, duplicate, misordered or mismatched evidence produces no percentage. Read only aggregate evidence, never the transcript text.
+- Filler uses detected fillers per minute (zero quality at 10/min); pace uses the 130–150 WPM target with a 60 WPM falloff; pause rhythm uses measured silence (5–20% band with a 20-point falloff). Use the existing range constants. Transcript clarity uses the recorded unclear markers, applying the clarity measure's marker penalty without the existing filler and pace penalties, which already have their own components. This is a delivery assessment, not a content or language grade. The relative change is rounded only for display.
+- The existing clear-delivery and linked-repeat comparisons are supporting evidence, not the headline rollup.
 
 ---
 
@@ -168,7 +170,7 @@ Implementation checks:
 
 **What is Session improvement, and how is it calculated?**
 
-Session improvement shows how your delivery changed since your last comparable saved practice session. SpeakSharp uses its analysis of your final transcript and delivery: filler words, clarity, how closely your pace matches the target range, and your pauses. It averages each measure across recent comparable takes so one unusual recording doesn’t swing the result. Then it combines the smoothed measures and compares that delivery assessment with the previous one. For example, going from 80 to 84 is a **4-point gain**, or **5% higher** because 4 ÷ 80 = 5%.
+Session improvement shows how your delivery changed since your last comparable saved practice session. SpeakSharp uses its analysis of your final transcript and delivery: filler words, clarity, how closely your pace matches the target range, and your pauses. It averages each measure across up to three comparable takes so one unusual recording doesn’t swing the result. Then it combines the smoothed measures and compares that delivery assessment with the previous one. For example, going from 80 to 84 is a **4-point gain**, or **5% higher** because 4 ÷ 80 = 5%.
 
 Your first comparable take sets your starting point, so it shows no percentage change. If there isn’t enough comparable information, we won’t show a number. This is a comparison with your own practice, not a grade or a ranking.
 
