@@ -2,7 +2,7 @@
  * #1265 / #1458 (Sam's plan): the next comparable take is scored on the SAME pace goal the person was given, and says
  * "achieved", "not yet", or nothing when there is no valid comparison.
  *
- * The cue's pace goal is 130–150 words a minute (the shared `pacePractice` band: above it "slow down", below it "speed up"). The
+ * The cue's pace goal is 130–150 words per minute (the shared `pacePractice` band: above it "slow down", below it "speed up"). The
  * repeat's own page (`RepeatOriginSection`) shows the stored repeat; it must judge that take against the band. On main it
  * states only the direction, so the achieved / not-yet cases fail. Controls (pass on main too): no goal line when the
  * comparison is not valid (incomparable, values unavailable or for another metric), when the original's saved cue gave
@@ -53,7 +53,7 @@ describe('the repeat is scored on the pace goal the person was given', () => {
     ] as const)('%s', async (_label, target, before, after, verdict) => {
         await show(repeatOf(target, before, after));
         expect(screen.getByTestId('repeat-origin-goal'))
-            .toHaveTextContent(`Pace goal of 130–150 words a minute: ${verdict} on this repeat.`);
+            .toHaveTextContent(`Pace goal of 130–150 words per minute: ${verdict} on this repeat.`);
     });
 });
 

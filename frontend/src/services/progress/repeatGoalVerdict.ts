@@ -47,6 +47,7 @@ export function repeatGoalVerdict({ target, lifecycle, outcome, repeatResult, or
 /** What the repeat's page says. Nothing at all for `no_claim`. */
 export function repeatGoalCopy(verdict: RepeatGoalVerdict): string | null {
     if (verdict.kind === 'no_claim') return null;
-    const goal = `Pace goal of ${verdict.min}–${verdict.max} words a minute`;
+    // Same units as the cue the take showed (`PACE_PRACTICE` copy: "Slow toward 150 words per minute").
+    const goal = `Pace goal of ${verdict.min}–${verdict.max} words per minute`;
     return verdict.kind === 'achieved' ? `${goal}: achieved on this repeat.` : `${goal}: not yet on this repeat.`;
 }
