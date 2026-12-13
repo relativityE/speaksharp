@@ -146,6 +146,17 @@ Every displayed and persisted delivery metric has **one** definition, shared acr
 
 ---
 
+## 5b. Planned session-over-session rollup
+
+**Requirement, not current shipped behavior.** On the saved review, show one signed percentage change against the user's previous comparable saved session. The first eligible session establishes their personal baseline and shows no change. Keep the baseline available for longer-term context; don’t substitute it for the previous comparable session in the headline.
+
+- Use the final transcript assessment and the app’s measured filler rate, clarity score, WPM and pause analysis. Use measured evidence, not an AI-generated grade. Keep the score breakdown inspectable and don’t double-count evidence shared by the transcript assessment and a delivery metric.
+- Smooth each analytic measure with a rolling average of that user’s comparable sessions before combining the measures. Compare the current smoothed rollup with the prior comparable session’s smoothed rollup, using the same scoring rules and set of valid inputs. Do not use future sessions in either comparison.
+- The headline is relative change: `100 × (current rollup − prior rollup) / prior rollup`. For example, a rollup moving from 80 to 84 is **5% higher**, not a five-point claim about overall speaking ability. Show increases and decreases. If there is no valid comparison, or the prior rollup is zero, say so rather than showing 0% or implying improvement.
+- The rolling window, minimum usable evidence, and aggregation weights are implementation decisions still to be specified. The existing comparisons in §5 do not implement or prove this rollup.
+
+---
+
 ## 6. Direction language (neutral, non-evaluative)
 
 | State | Wording |
