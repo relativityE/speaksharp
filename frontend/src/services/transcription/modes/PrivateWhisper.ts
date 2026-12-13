@@ -234,6 +234,8 @@ const SPEECH_START_MIN_SAMPLES = PRIV_STT_DERIVED.SPEECH_START_MIN_SAMPLES;
 const SPEECH_START_PREROLL_SAMPLES = PRIV_STT_DERIVED.SPEECH_START_PREROLL_SAMPLES;
 const SPEECH_START_RESET_TOLERANCE_SAMPLES = PRIV_STT_DERIVED.SPEECH_START_RESET_TOLERANCE_SAMPLES;
 const FORCE_FINAL_MIN_SAMPLES = PRIV_STT_DERIVED.FORCE_FINAL_MIN_SAMPLES;
+// A decode before the first commit needs at least this much audio to commit (hasFirstTranscriptEmissionSubstance).
+const FIRST_TRANSCRIPT_MIN_SAMPLES = secondsToSamples(PRIV_STT.FIRST_TRANSCRIPT_MIN_DURATION_SECONDS, PRIVATE_STT_SAMPLE_RATE);
 
 const isPrivateTranscriptTraceEnabled = () =>
   typeof window !== 'undefined' && Boolean(window.__PRIVATE_TRANSCRIPT_TRACE__);
@@ -397,6 +399,11 @@ function hasUnsafePrivateCandidateMarker(text: string): boolean {
 
 function hasUnsupportedNumericTail(text: string): boolean {
   return TRAILING_NUMERIC_JUNK_PATTERN.test(text);
+}
+
+/** The words before a numeric loop ("pilot the board with 1,2,3,3,3" -> "pilot the board with"). */
+function stripUnsupportedNumericTail(text: string): string {
+  return text.replace(TRAILING_NUMERIC_JUNK_PATTERN, '').trim();
 }
 
 function sanitizePrivateTranscriptCandidate(text: string): string {
@@ -799,6 +806,11 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
    * 0 when the buffer holds no carry.
    */
   private wordSafeCarrySamples: number = 0;
+  /**
+   * #2174: the retry buffer holds a carry-led live piece whose decode ended in a numeric loop ("with 1,2,3,3,3"). It is
+   * decoded once more at the front of the next piece. Cleared with the retry buffer.
+   */
+  private retryingUnsafeCarryDecode: boolean = false;
   private focusDetectStats: FocusDetectionStats = emptyFocusDetectionStats();
   // Circuit breaker: set for the rest of the take once a pass overruns its budget (an overrun delays the next live decode).
   private focusDetectTripped: boolean = false;
@@ -1514,6 +1526,7 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
       // A live decode led by a carry holds words already spoken. The live silence and tiny-fragment gates judged them as
       // part of a voiced piece on the uncut path, so they don't drop them here; the hallucination guard still applies.
       const liveCarrySamples = !force && !this.retryAudioBuffer && this.currentTranscript.trim() ? this.wordSafeCarrySamples : 0;
+      const retriesUnsafeCarryDecode = !force && this.retryingUnsafeCarryDecode && this.retryAudioBuffer !== null;
       const carrySamples = force && !this.retryAudioBuffer && this.currentTranscript.trim() ? this.wordSafeCarrySamples : 0;
       if (carrySamples > 0 && carrySamples <= liveAudio.length) {
         const freshSamples = liveAudio.length - carrySamples;
@@ -1726,13 +1739,20 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
 
       const coldStartWindow = this.isColdStartBacklogActive();
       let processedAudio = force ? concatenated : this.capLiveDecodeWindow(concatenated);
-      // J3.b word-safe cut (Focus Points takes only): a warm live piece that ends on voiced audio is cut at the gap between
+      // J3.b word-safe cut (Focus Points takes only): a live piece that ends on voiced audio is cut at the gap between
       // words near its end, and the rest is kept for the next live decode (see utils/wordSafeCut.ts). Open Mic and Stop's
       // final decode are never cut.
+      // #2174: this includes the decodes before the first commit. On a slow device the first commit is a long held window
+      // (retried audio plus new audio), and an uncut one ends inside a word of Focus point 1 ("Updates" read as "update
+      // the" + "StatesGet"), so point 1 marked only at Stop. The cut keeps the order whole: the decoded head is what a held
+      // decode retains for its retry, and the carry leads the live buffer right after it. A head shorter than the first
+      // commit's minimum is never cut. After the first commit, a piece led by retried audio is still decoded whole.
       // Both slices carry the existing 'live-cap' PCM lineage label: like the other live caps, they trim the live decode window.
       let wordSafeCarry: Float32Array | null = null;
-      if (this.focusDetectEnabled && !force && !coldStartWindow && this.currentTranscript.trim() && !this.retryAudioBuffer && processedAudio.length === concatenated.length) {
-        const cut = wordSafeCutIndex(processedAudio, MIN_TRANSCRIPTION_SAMPLES);
+      const firstCommitPiece = !this.currentTranscript.trim();
+      const warmPiece = !firstCommitPiece && !this.retryAudioBuffer;
+      if (this.focusDetectEnabled && !force && !coldStartWindow && (firstCommitPiece || warmPiece) && processedAudio.length === concatenated.length) {
+        const cut = wordSafeCutIndex(processedAudio, firstCommitPiece ? Math.max(MIN_TRANSCRIPTION_SAMPLES, FIRST_TRANSCRIPT_MIN_SAMPLES) : MIN_TRANSCRIPTION_SAMPLES);
         if (cut !== null) {
           wordSafeCarry = inheritPcmSlice(processedAudio, processedAudio.slice(cut), cut, 'live-cap');
           processedAudio = inheritPcmSlice(processedAudio, processedAudio.slice(0, cut), 0, 'live-cap');
@@ -2089,13 +2109,43 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
         return;
       }
 
-      if (!force && liveCarrySamples > 0 && isUnsafePrivateTranscriptCandidate(newText)) {
-        pushPrivateTimeline('unsafe_word_safe_carry_drop', {
+      if (!force && (liveCarrySamples > 0 || retriesUnsafeCarryDecode) && isUnsafePrivateTranscriptCandidate(newText)) {
+        // #2174: a carry-led piece that decodes to a numeric loop ("pilot the board with 1,2,3,3,3") is speech Whisper
+        // misread at the piece's end, not a silence hallucination. Dropping it lost real words (Focus point 3's "one team"
+        // on a slow device), so its audio is decoded once more at the front of the next piece, as a held first transcript
+        // is. If that decode loops too, only the words before the loop are kept. Any other unsafe text is dropped as before.
+        const numericLoopOnly = hasUnsupportedNumericTail(newText)
+          && !hasUnsafePrivateCandidateMarker(newText)
+          && !isKnownHallucinationTranscript(newText);
+        const wordsBeforeLoop = numericLoopOnly && retriesUnsafeCarryDecode ? stripUnsupportedNumericTail(newText) : '';
+        const keepWordsBeforeLoop = wordsBeforeLoop !== '' && !isUnsafePrivateTranscriptCandidate(wordsBeforeLoop);
+        if (numericLoopOnly && !retriesUnsafeCarryDecode) {
+          pushPrivateTimeline('unsafe_word_safe_carry_retry', {
+            serviceId: this.serviceId,
+            runId: this.instanceId,
+            preview: redactTranscript(newText),
+            samples: processedAudio.length,
+          });
+          this.retainSpeechLikeAudioForRetry(processedAudio, energy, 'unsafe_word_safe_carry_numeric_loop');
+          this.retryingUnsafeCarryDecode = this.retryAudioBuffer !== null;
+          return;
+        }
+        if (!keepWordsBeforeLoop) {
+          pushPrivateTimeline('unsafe_word_safe_carry_drop', {
+            serviceId: this.serviceId,
+            runId: this.instanceId,
+            preview: redactTranscript(newText),
+          });
+          if (retriesUnsafeCarryDecode) this.clearRetryAudioBuffer();
+          return;
+        }
+        pushPrivateTimeline('unsafe_word_safe_carry_retry_trimmed', {
           serviceId: this.serviceId,
           runId: this.instanceId,
           preview: redactTranscript(newText),
+          keptPreview: redactTranscript(wordsBeforeLoop),
         });
-        return;
+        textToEmit = wordsBeforeLoop;
       }
 
       if (!force && liveCarrySamples === 0 && this.currentTranscript.trim() && isTinyTranscriptFragment(newText)) {
@@ -2419,6 +2469,7 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
 
   private clearRetryAudioBuffer(): void {
     this.retryAudioBuffer = null;
+    this.retryingUnsafeCarryDecode = false;
   }
 
   /** True while this take's cold-start backlog may still reach a live decode (see coldStartBacklog). */
