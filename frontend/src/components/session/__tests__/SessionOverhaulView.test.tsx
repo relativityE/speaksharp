@@ -185,6 +185,20 @@ describe('SessionOverhaulView (#1222 S11)', () => {
         expect(words).toEqual(['um']);
         expect(screen.getByTestId('after-stats')).toHaveTextContent('3 fillers · 14 words');
     });
+
+    // First-visit probe 2026-12-14: a short first take printed "1 fillers". One of a thing is singular; two is plural.
+    it('the stats line is singular for exactly one filler and one word, plural otherwise', () => {
+        const view = (fillers: number, words: number) => render(
+            <SessionOverhaulView {...base} showAnalyticsPrompt transcriptContent="" metricsFillerCount={0}
+                fillerData={{} as unknown as FillerCounts} finalizedWordCount={words}
+                finalizedFillerData={{ um: { count: fillers }, total: { count: fillers } } as unknown as FillerCounts} />,
+        );
+        const one = view(1, 1);
+        expect(screen.getByTestId('after-stats').textContent).toBe('1 filler · 1 word');
+        one.unmount();
+        view(2, 11);
+        expect(screen.getByTestId('after-stats').textContent).toBe('2 fillers · 11 words');
+    });
 });
 
 // #1314 C3 — the filler total and the per-word chips must never contradict: both derive from ONE
