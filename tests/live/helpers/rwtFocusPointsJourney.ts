@@ -107,7 +107,7 @@ import { FOCUS_EDIT_CANCEL_ROW, editCancelVerdict, type BriefSnapshot, type Edit
 import { OPEN_MIC_ISOLATION_ROW, openMicIsolationVerdict, type FocusEvidenceSnapshot } from './rwtFocusOpenMicIsolation';
 import { observeActive } from './rwtNumericActive';
 import { FOCUS_PRESENTATION_ROW, FOCUS_SIGN_IN_ROW, focusPresentationRow, focusSignInRow } from './rwtFocusPresentation';
-import { FOCUS_COACHING_HELPS_ROW, JUDGE_STEP_MS, coachingReviewRecord, coachingRubricFor, focusCoachingJudgeRows, judgeFocusCoaching, scoreWithServedMeaningModel, writeCoachingReview, type FocusCoachingJudgeInput } from './rwtCoachingJudge';
+import { FOCUS_COACHING_HELPS_ROW, JUDGE_STEP_MS, REVIEW_ONLY_RUBRIC, coachingReviewMode, coachingReviewRecord, coachingRubricFor, focusCoachingJudgeRows, judgeFocusCoaching, scoreWithServedMeaningModel, writeCoachingReview, type FocusCoachingJudgeInput } from './rwtCoachingJudge';
 import { FOCUS_SAME_TARGET_ROW, focusSameTargetVerdict, readTargetInPage, type FocusSet, type SessionRow, type TargetRead } from './rwtFocusSameTarget';
 import {
     LEGACY_PHRASE, PROGRESS_FORMULA, REPEAT_METRIC_ROW, pressLinkage, repeatMetricPrerequisites, repeatMetricWordingVerdict,
@@ -278,6 +278,7 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
         generations: CoachingGenerationTap;
         openPoints?: { labels: readonly string[]; statuses: readonly (string | null)[] };
         coachingJudge?: { record(input: FocusCoachingJudgeInput): void };
+        coachingReview?: { record(input: FocusCoachingJudgeInput): void };
     } = { product: null, status: null, requests: 0, acceptedVersions: null, reason: null, reasonRead: null, generations };
     // J3.b (PO 2026-11-29): a fixture with a versioned rubric is judged by the bot from the served meaning model.
     // Exact-text review packets only for a checksum-verified SYNTHETIC fixture (review of #2015).
@@ -290,6 +291,15 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
             writeCoachingReview(process.env.RWT_COACHING_REVIEW_DIR, coachingReviewRecord({
                 suite, release: expectedReleaseSha() || 'unknown', fixture: fixtureKey, rubric: coachingRubric, input,
                 questions: { hold: 'advisory_pending' }, scores: null, rows: [], stage: 'base',
+            }), (file, text) => writeFileSync(file, text, { mode: 0o600 }));
+        } };
+    }
+    if (coachingReviewMode({ key: fixture.key, kind: fixture.entry.kind, sha256: fixture.entry.sha256 }, coachingRubric) === 'review_only') {
+        // No rubric, synthetic fixture (the full Focus take): the real input and output still go to the 1-day review artifact.
+        coaching.coachingReview = { record: (input) => {
+            writeCoachingReview(process.env.RWT_COACHING_REVIEW_DIR, coachingReviewRecord({
+                suite, release: expectedReleaseSha() || 'unknown', fixture: fixtureKey, rubric: REVIEW_ONLY_RUBRIC, input,
+                questions: { none: true }, scores: null, rows: [], stage: 'base',
             }), (file, text) => writeFileSync(file, text, { mode: 0o600 }));
         } };
     }

@@ -28,7 +28,7 @@ import {
     isCoachingUnavailableHeadline, successDependentRow, type CoachingParentVerdict,
 } from './coachingExternal';
 import { type SaveHold, SAVE_HOLD_BUFFER_MS, SAVE_MINIMUM_MS, holdThenStop } from './rwtSaveHold';
-import { FOCUS_COACHING_HELPS_ROW, evidenceRunId, exchangeProvenance, readReviewEvidence, readTakeTranscript, type FocusCoachingJudgeInput } from './rwtCoachingJudge';
+import { FOCUS_COACHING_HELPS_ROW, evidenceRunId, exchangeProvenance, readReviewEvidence, readTakeTranscript, recordNoAnswerPacket, type FocusCoachingJudgeInput } from './rwtCoachingJudge';
 import type { CoachingGenerationTap } from './coachingGenerationTap';
 import type { ActionCaptureAttempt, ActionCaptureOutcome } from './rwtOracles';
 import {
@@ -2703,6 +2703,11 @@ export async function focusCoachingRows(
          * is handed over in memory and the judged rows are written after the timing-sensitive steps.
          */
         coachingJudge?: { record(input: FocusCoachingJudgeInput): void };
+        /**
+         * A synthetic fixture with NO rubric: the same in-memory hand-over, for the review packet only. It adds no row,
+         * changes no verdict and leaves the human row below exactly as it is; a failed read or write is swallowed.
+         */
+        coachingReview?: { record(input: FocusCoachingJudgeInput): void };
     },
 ): Promise<SavedCoaching | null> {
     const card = page.getByTestId('ai-suggestions-card');
@@ -2757,7 +2762,8 @@ export async function focusCoachingRows(
         ? coachingRequestBindingRow(request.generations, sessionId)
         : { verdict: 'HOLD' as const, detail: 'no coaching request record was attached', bound: null };
     receipt.row('Focus coaching request bound to this take', binding.verdict, binding.detail, { requestBoundToSession: binding.bound });
-    if (!two && request.coachingJudge) {
+    const packet = request.coachingJudge ?? request.coachingReview;
+    if (!two && packet) {
         // PR 2 (PO 2026-11-29 / Sam): a take with no answer still leaves its review packet — inputs, attempts, timing and an
         // explicit "no output" with why — so it can be worked offline. Never a receipt row.
         const failedProvenance = exchangeProvenance(takeExchanges, take);
@@ -2765,10 +2771,10 @@ export async function focusCoachingRows(
         const failedInput = { well: '', next: '', labels: request.openPoints?.labels ?? [], statuses: request.openPoints?.statuses ?? [],
             omission: 'HOLD' as const, transcript: failedTranscript, transcriptStatus: failedTranscriptStatus, provenance: failedProvenance,
             noOutputReason: take.unique ? (take.evidence.reason ?? `http_${take.evidence.httpStatus ?? 'unknown'}`) : `review_state_${state}` };
-        // Review of #2015: the base packet first; optional enrichment (one shared deadline) can only add to it.
-        request.coachingJudge.record(failedInput);
-        request.coachingJudge.record({ ...failedInput,
-            review: await readReviewEvidence(admin as never, { userId: uid, sessionId, product: 'focus_points', runId: evidenceRunId(), provenance: failedProvenance }) });
+        // Review of #2015: the base packet first; optional enrichment (one shared deadline) can only add to it. Review of #2205:
+        // a packet write or evidence read that throws never aborts the no-answer rows below.
+        await recordNoAnswerPacket(packet, failedInput, () => readReviewEvidence(admin as never,
+            { userId: uid, sessionId, product: 'focus_points', runId: evidenceRunId(), provenance: failedProvenance }));
     }
     if (!two) {
         if (parent.verdict === 'EXTERNAL') {
@@ -2834,6 +2840,18 @@ export async function focusCoachingRows(
         receipt.row('Focus coaching refers to an open point', openPoint.status, openPoint.detail);
         humanObservation(receipt, 'focus_coaching_covers_points', 'Product 2 row 5', 'Focus coaching helps cover the chosen points',
             'both phrases address covering THESE points (placement, signposting or pace) supported by this speech; no invented miss');
+        if (request.coachingReview) {
+            // Review packet only (synthetic fixture, no rubric): the real input and output for offline review. Never a row.
+            try {
+                const { transcript, status: transcriptStatus } = await readTakeTranscript(admin as never, sessionId, uid);
+                const reviewProvenance = exchangeProvenance(takeExchanges, take);
+                const reviewInput = { well, next, labels: request.openPoints?.labels ?? [], statuses: request.openPoints?.statuses ?? [],
+                    omission: omission.status, transcript, transcriptStatus, provenance: reviewProvenance };
+                request.coachingReview.record(reviewInput);
+                request.coachingReview.record({ ...reviewInput, review: await readReviewEvidence(admin as never,
+                    { userId: uid, sessionId, product: 'focus_points', runId: evidenceRunId(), provenance: reviewProvenance }) });
+            } catch { /* the packet never changes the journey */ }
+        }
     }
 
     // #1538 (PROPOSAL): the saved pair's provenance and the request's declared capability. Closed-set values only.

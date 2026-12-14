@@ -621,8 +621,37 @@ export interface CoachingReviewRecord {
     verdicts: Array<{ step: string; verdict: Verdict; detail: string; evidence: JudgeRow['evidence'] }>;
 }
 
+/** The packet of a synthetic fixture that has NO rubric: its real input and output only. Never judged, never a receipt row. */
+export const REVIEW_ONLY_RUBRIC = Object.freeze({ version: 'review-only' });
+/** The ONLY fixture that may leave a review-only packet: the full synthetic Focus take, by key AND by its pinned audio checksum. */
+export const REVIEW_ONLY_FIXTURES: Readonly<Record<string, string>> = Object.freeze({
+    focus_points_tts: '528cac3c11ca5cd18df119636212e654d4fcc6643f0e4b0bf943d581c1b42ccc',
+});
+/**
+ * Which review packet a Focus fixture leaves. `judged`: it has a versioned rubric (the bot judges it, as before).
+ * `review_only`: the one named synthetic fixture whose loaded checksum equals the pin here (the loader has already
+ * matched the file to the manifest) leaves its input and output for offline review; nothing else about the run changes.
+ * `none`: everything else, including a synthetic-labelled fixture that is not that exact audio. Its text is never written.
+ */
+/**
+ * Review of #2205 (Sam): the NO-ANSWER review packet. The base record first; the evidence enrichment can only add to it. A packet
+ * write or an evidence read that throws — synchronously or not — is swallowed: the packet is offline review material and never
+ * decides whether the journey's remaining no-answer rows are written. Never throws.
+ */
+export async function recordNoAnswerPacket(packet: { record(input: FocusCoachingJudgeInput): void }, input: FocusCoachingJudgeInput,
+    readReview: () => Promise<ReviewEvidence>): Promise<'recorded' | 'base_only' | 'not_recorded'> {
+    try { packet.record(input); } catch { return 'not_recorded'; }
+    try { const review = await readReview(); packet.record({ ...input, review }); return 'recorded'; } catch { return 'base_only'; }
+}
+
+export function coachingReviewMode(fixture: { key: string; kind: string; sha256: string }, rubric: CoachingRubric | null): 'judged' | 'review_only' | 'none' {
+    if (fixture.kind !== 'synthetic') return 'none';
+    if (rubric) return 'judged';
+    return REVIEW_ONLY_FIXTURES[fixture.key] === fixture.sha256 ? 'review_only' : 'none';
+}
+
 export function coachingReviewRecord(args: {
-    suite: string; release: string; fixture: string; rubric: CoachingRubric; input: FocusCoachingJudgeInput;
+    suite: string; release: string; fixture: string; rubric: Pick<CoachingRubric, 'version'>; input: FocusCoachingJudgeInput;
     questions: NliQuestion[] | { hold: string } | { none: true }; scores: readonly NliScore[] | null; rows: JudgeRow[];
     stage?: 'base' | 'judged';
 }): CoachingReviewRecord {
