@@ -327,23 +327,22 @@ export async function proveSuiteRead({ fetchImpl = globalThis.fetch, sleep = (ms
   async function compareSuite() {
     const read = await readSuiteJobs({ fetchImpl, apiUrl, repository, runId, runAttempt, token, headSha });
     if (!read.ok) return transient(read.reason) ? { state: 'retry', reason: read.reason } : { state: 'failed', reason: read.reason };
-    // A record the listing has and the suite lacks is a difference, not lag: it fails before any verdict.
+    // Differences are checked before any lag is accepted, so lag on one record never hides a difference on another:
+    // a record the listing has and the suite lacks, or a record completed in both that differs, fails on this read.
     const byId = new Map(read.jobs.map((j) => [String(j.id), j]));
-    for (const job of listingJobs) {
-      if (!byId.has(String(job.id))) return { state: 'failed', reason: `job ${job.name} is not in the check suite` };
-    }
-    const verdict = evaluateUpstream(read.jobs, { runId, runAttempt, headSha, smokeRequired }, policy);
-    if (verdict.state === 'wait') return { state: 'retry', lag: true, reason: `verdict wait: ${verdict.reasons.join('; ')}` };
-    if (verdict.state !== 'ready') return { state: 'failed', reason: `check suite verdict ${verdict.state}: ${verdict.reasons.join('; ')}` };
     const behind = [];
     for (const job of listingJobs) {
       const c = byId.get(String(job.id));
+      if (!c) return { state: 'failed', reason: `job ${job.name} is not in the check suite` };
       if (job.status !== 'completed') continue;
       if (c.status !== 'completed') { behind.push(`${job.name}: ${c.status}`); continue; }
       for (const key of ['name', 'status', 'conclusion', 'head_sha']) {
         if (c[key] !== job[key]) return { state: 'failed', reason: `job ${job.name}: ${key} differs` };
       }
     }
+    const verdict = evaluateUpstream(read.jobs, { runId, runAttempt, headSha, smokeRequired }, policy);
+    if (verdict.state === 'wait') return { state: 'retry', lag: true, reason: `verdict wait: ${verdict.reasons.join('; ')}` };
+    if (verdict.state !== 'ready') return { state: 'failed', reason: `check suite verdict ${verdict.state}: ${verdict.reasons.join('; ')}` };
     if (behind.length > 0) return { state: 'retry', lag: true, reason: `not yet completed in the suite: ${behind.join('; ')}` };
     return { state: 'proven', reason: `${read.jobs.length} check-suite records, same verdict and records as the job listing` };
   }

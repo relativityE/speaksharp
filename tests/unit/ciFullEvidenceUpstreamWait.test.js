@@ -669,6 +669,15 @@ describe('fallback to the run\'s own check suite when the job listing errors', (
       expect(reads).toBe(2);
     });
 
+    it('negative control: a lagging build never hides a completed record that differs (fails on the first read)', async () => {
+      let reads = 0;
+      const mixed = api({ patchRun: (c) => (c.name === 'build' ? lagging(['build'])(c)
+        : c.name === 'quality' ? { ...c, conclusion: 'failure' } : c) });
+      const out = await prove(async (url) => { if (url.includes('/check-suites/')) reads += 1; return mixed(url); });
+      expect(out).toEqual({ state: 'failed', reason: 'job quality: conclusion differs' });
+      expect(reads).toBe(1);
+    });
+
     it('negative controls: a failed build or a differing completed record still fails at once, without re-reading', async () => {
       let reads = 0;
       const count = (f) => async (url) => { if (url.includes('/check-suites/')) reads += 1; return f(url); };
