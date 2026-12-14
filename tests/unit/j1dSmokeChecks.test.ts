@@ -125,7 +125,10 @@ describe('j1dSmokeChecks: the smokes use the shared visible-readiness helper (AG
         for (const [file, text] of sources) expect({ file, own: /data-app(-visible)?-ready/.test(text) }).toEqual({ file, own: false });
     });
     it('every browser smoke spec waits through waitForAppVisibleReady from tests/e2e/helpers', () => {
-        const specs = sources.filter(([file]) => file.endsWith('.smoke.spec.ts'));
+        // The one API-and-database rehearsal opens no page at all, so it has nothing to wait for; it must stay browser-free.
+        const browserFree = sources.filter(([file]) => file.endsWith('archived-fixture-recovery.smoke.spec.ts'));
+        for (const [file, text] of browserFree) expect({ file, browser: /\b(page|browser|context)\b|newPage\(|goto\(/.test(text.replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '')) }).toEqual({ file, browser: false });
+        const specs = sources.filter(([file]) => file.endsWith('.smoke.spec.ts') && !browserFree.some(([free]) => free === file));
         expect(specs.length).toBeGreaterThan(0);
         for (const [file, text] of specs) {
             expect({ file, imported: /import \{[^}]*\bwaitForAppVisibleReady\b[^}]*\} from '\.\.\/e2e\/helpers'/.test(text),
