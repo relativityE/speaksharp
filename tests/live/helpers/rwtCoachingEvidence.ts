@@ -73,6 +73,19 @@ export interface CoachingPair {
   what_to_try_next: string;
 }
 
+/**
+ * #2187 (Sam's call on review P2: "Keep What went well; omit the independent AI action when a saved action exists").
+ * What a review RENDERED. With no saved next action it is the AI's pair, word for word. When the take's own saved next
+ * action is shown, the AI's step is not shown at all, so the record is "What went well" plus the take that action is bound
+ * to: the server's step is never passed off as rendered.
+ */
+export interface RenderedWithSavedAction {
+  version: CoachingPair['version'];
+  what_worked: string;
+  next_action_session_id: string;
+}
+export type RenderedCoaching = CoachingPair | RenderedWithSavedAction;
+
 export interface CoachingAuthorityReceipt {
   session_id: string;
   user_id: string;
@@ -172,7 +185,7 @@ export interface RwtCoachingTakeEvidence {
   promptSha256: string | null;
   promptGenerationReceipt?: PromptGenerationReceipt;
   authorityReceipt: CoachingAuthorityReceipt;
-  renderedSuggestions: CoachingPair;
+  renderedSuggestions: RenderedCoaching;
 }
 
 export interface RwtCoachingEvidenceInput {
@@ -222,6 +235,15 @@ export function canonicalSuggestionSha256(value: unknown): string {
   if (!exactPair(value)) throw new Error('suggestion pair is invalid');
   return createHash('sha256').update(jsonbText(value), 'utf8').digest('hex');
 }
+
+const exactRenderedAction = (value: unknown): value is RenderedWithSavedAction => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const item = value as Record<string, unknown>;
+  return JSON.stringify(Object.keys(item).sort()) === JSON.stringify(['next_action_session_id', 'version', 'what_worked'])
+    && (item.version === 'gemini_coaching_v1' || item.version === 'gemini_coaching_focus_v1')
+    && typeof item.what_worked === 'string' && item.what_worked.trim().length > 0
+    && typeof item.next_action_session_id === 'string' && item.next_action_session_id.length > 0;
+};
 
 const exactPair = (value: unknown): value is CoachingPair => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
@@ -479,10 +501,14 @@ function validateTake(take: RwtCoachingTakeEvidence, releaseSha: string, label: 
   if (take.source === 'cache' && (take.providerAttempts !== 0 || take.retryCount !== 0 || take.providerDurationMs !== 0)) {
     throw new Error(`${label}: cache replay must not claim a provider attempt or provider latency`);
   }
-  if (!exactPair(take.renderedSuggestions)
-    || take.renderedSuggestions.version !== receipt.ai_suggestions.version
-    || take.renderedSuggestions.what_worked !== receipt.ai_suggestions.what_worked
-    || take.renderedSuggestions.what_to_try_next !== receipt.ai_suggestions.what_to_try_next) {
+  const rendered = take.renderedSuggestions;
+  const renderedAgrees = exactPair(rendered)
+    ? rendered.version === receipt.ai_suggestions.version && rendered.what_worked === receipt.ai_suggestions.what_worked
+      && rendered.what_to_try_next === receipt.ai_suggestions.what_to_try_next
+    // #2187: the AI's step was withheld for this take's own saved action; "What went well" must still be the saved one.
+    : exactRenderedAction(rendered) && rendered.version === receipt.ai_suggestions.version
+      && rendered.what_worked === receipt.ai_suggestions.what_worked && rendered.next_action_session_id === take.sessionId;
+  if (!renderedAgrees) {
     throw new Error(`${label}: rendered suggestions differ from the server-authorized saved pair`);
   }
   if (take.product === 'open_mic' && receipt.ai_suggestions.version !== 'gemini_coaching_v1') {

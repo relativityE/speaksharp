@@ -392,7 +392,7 @@ describe('J1.b evaluation packet (PO 2026-11-29: "i need the same data for j1.b"
     });
     it('wiring: J1.b captures the first take\'s packet at the coaching row and judges it in finalization; no receipt row is written', () => {
         const spec = readFileSync(path.resolve(__dirname, '../live/rwt-open-mic-first-session.live.spec.ts'), 'utf8');
-        const capture = spec.indexOf("openMicReview = { well: rendered ? shownWell : '', next: rendered ? shownNext : '', transcript, transcriptStatus, provenance, review: null,");
+        const capture = spec.indexOf("openMicReview = { well: rendered ? shownWell : '', next: rendered ? modelNext : '', transcript, transcriptStatus, provenance, review: null,");
         expect(capture).toBeGreaterThan(spec.indexOf('openMicCoachingRenderedRow(receipt, {'));
         // Bounded read before; the base packet (input and output) written right after, before any advisory evaluation.
         expect(spec.lastIndexOf('await readTakeTranscript(admin as never, persistedId, capturedUid);', capture)).toBeGreaterThan(spec.indexOf('openMicCoachingRenderedRow(receipt, {'));

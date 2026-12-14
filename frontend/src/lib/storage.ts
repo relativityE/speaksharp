@@ -365,30 +365,27 @@ export interface InterruptedTake {
  * page closed mid-recording by moving its last checkpoint into `interrupted_metrics` and changing nothing else: the take
  * stays as it was (still open, or later ended by its expiry), so its own page may still save it, and that exact save then
  * replaces the recovery. Never a completed row, so never in Progress, comparisons or coaching (those read completed takes,
- * and the numbers are never in the row's own metric columns). Numbers only: no transcript is read. Empty when
- * unavailable: History then simply shows no interrupted takes.
+ * and the numbers are never in the row's own metric columns). Numbers only: no transcript is read. A failed read throws
+ * (Sam, Dec 13): an empty list would read as "no interrupted takes" and hide a left take, so History must be able to say
+ * that it couldn't check and offer Retry.
  */
 export const getInterruptedTakes = async (userId: string): Promise<InterruptedTake[]> => {
   if (!userId) return [];
-  try {
-    const { data, error } = await getSupabaseClient()
-      .from('sessions')
-      .select('id, created_at, interrupted_metrics')
-      .eq('user_id', userId)
-      .in('status', ['active', 'failed'])
-      .not('interrupted_metrics', 'is', null)
-      .order('created_at', { ascending: false })
-      .limit(2);
-    if (error) {
-      logger.warn({ code: error.code }, '[Supabase DB] Interrupted takes not read');
-      return [];
-    }
-    return ((data ?? []) as { id: string; created_at: string; interrupted_metrics: TakeCheckpoint | null }[])
-      .filter((r) => r.interrupted_metrics !== null && typeof r.interrupted_metrics === 'object')
-      .map((r) => ({ id: r.id, created_at: r.created_at, metrics: r.interrupted_metrics as TakeCheckpoint }));
-  } catch {
-    return [];
+  const { data, error } = await getSupabaseClient()
+    .from('sessions')
+    .select('id, created_at, interrupted_metrics')
+    .eq('user_id', userId)
+    .in('status', ['active', 'failed'])
+    .not('interrupted_metrics', 'is', null)
+    .order('created_at', { ascending: false })
+    .limit(2);
+  if (error) {
+    logger.warn({ code: error.code }, '[Supabase DB] Interrupted takes not read');
+    throw new Error('Interrupted takes could not be read');
   }
+  return ((data ?? []) as { id: string; created_at: string; interrupted_metrics: TakeCheckpoint | null }[])
+    .filter((r) => r.interrupted_metrics !== null && typeof r.interrupted_metrics === 'object')
+    .map((r) => ({ id: r.id, created_at: r.created_at, metrics: r.interrupted_metrics as TakeCheckpoint }));
 };
 
 /** Content-free FINAL metrics written atomically at completion. Numbers only — never transcript/prose. */

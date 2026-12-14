@@ -19,16 +19,18 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 NIGHTLY = ROOT / "nightly"
-EXPECTED_TESTS = 690  # on Linux; macOS skips 5 /proc-only process-runner tests
+EXPECTED_TESTS = 1042  # Linux: the full offline packet, including the three direct module contracts.
 REPO = ROOT.parents[1]
 OFFLINE_PATCH = ROOT / "tests" / "fixtures" / "j4a-offline-packet.patch.fixture"
-OFFLINE_PATCH_SHA256 = "46e131f1680a24de69a59c19f3b6fefeb7861bb797da1400fd4c098ce5b8eaf2"
+OFFLINE_PATCH_SHA256 = "1f784959c54c9ada92a41ff6ed9e27d5f53f43ad81a09140cb2aba9b7a87d7e1"
 # The code manifest the retained aggregate is bound to. #1996 resealed the packet without re-pinning the aggregate; the four
 # historical components and their root are unchanged (manifest-only re-pin, offline regeneration report reviewed by the PM).
-HISTORICAL_CODE_SHA256 = "023819883f1e4f262db00c2d96f74b00bab36243df3f6e56e190e6cad131bb81"
+# R3 (#2176) resealed the packet for the Coach’s note heading, then (#2187) for the saved-action repeat target; the same
+# manifest-only re-pin follows each.
+HISTORICAL_CODE_SHA256 = "675185919a59955e2251a4706368c6132bf19b0a08be21d0a345f00ece432179"
 # The active packet the candidate patch is rebased on (config harness.expectedCodeManifestSha256).
-ACTIVE_CODE_SHA256 = "023819883f1e4f262db00c2d96f74b00bab36243df3f6e56e190e6cad131bb81"
-CANDIDATE_CODE_SHA256 = "47ceba3a9b34d3c0984cc50d94a7a0dc14d81881a833b3033f5080adf16b4466"
+ACTIVE_CODE_SHA256 = "675185919a59955e2251a4706368c6132bf19b0a08be21d0a345f00ece432179"
+CANDIDATE_CODE_SHA256 = "ea48ab25c8ec1da54ce7da79dbf6cbd1b3c7542df71c2e10e5ed1e2c4d863bc4"
 
 
 def code_hash(cloud_test):
@@ -90,14 +92,32 @@ class NightlySuite(unittest.TestCase):
             shutil.copytree(ROOT, candidate, ignore=shutil.ignore_patterns("__pycache__", "node_modules"))
             shutil.copytree(REPO / "tests" / "live", top / "tests" / "live",
                             ignore=shutil.ignore_patterns("__pycache__", "node_modules"))
-            for name in ("scripts/production-release-policy.mjs", "scripts/lib/releaseEvidenceEligibility.mjs"):
+            # Copy real source dependencies of the offline tests, not canned workflow or billing answers.
+            for name in (
+                "scripts/production-release-policy.mjs",
+                "scripts/billing-qualification/qualify.ts",
+                "scripts/lib/releaseEvidenceEligibility.mjs",
+                ".github/workflows/nightly-node.yml",
+                ".github/workflows/canary.yml",
+                ".github/workflows/nightly-ordinary-journey.yml",
+                ".github/workflows/nightly-stripe-test-qualification.yml",
+                ".github/workflows/billing-local-stack-journey.yml",
+                "playwright.nightly-deployed.config.ts",
+                "backend/supabase/functions/get-ai-suggestions/providerRetry.ts",
+                "tests/billing/user-journey/localStackReceipt.mjs",
+                "tests/billing/user-journey/deletionReceipt.mjs",
+                "tests/billing/user-journey/localStackResources.mjs",
+                "tests/billing/user-journey/journeySteps.mjs",
+                "tests/billing/user-journey/paidLoopSteps.mjs",
+            ):
                 target = top / name
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(REPO / name, target)
-            # Reuse only the checkout's installed compiler for the TypeScript drift test.
-            dependency = (REPO / "node_modules" / "typescript").resolve(strict=True)
+            # Reuse only the installed compiler and YAML parser for the static source-drift tests.
             (top / "node_modules").mkdir()
-            (top / "node_modules" / "typescript").symlink_to(dependency, target_is_directory=True)
+            for package in ("typescript", "js-yaml"):
+                dependency = (REPO / "node_modules" / package).resolve(strict=True)
+                (top / "node_modules" / package).symlink_to(dependency, target_is_directory=True)
             applied = subprocess.run(["git", "apply", "--whitespace=nowarn", "-"], input=patch,
                                      capture_output=True, cwd=top, env=env, timeout=30)
             self.assertEqual(applied.returncode, 0, applied.stderr.decode(errors="replace"))

@@ -212,6 +212,26 @@ describe('RWT restricted synthetic coaching evidence', () => {
       .toThrow(/authority receipt/);
   });
 
+  it('#2187 (Sam): accepts "What went well" with the take\'s own saved action in place of the AI step', () => {
+    const withAction = take('1');
+    withAction.renderedSuggestions = { version: phrase.version, what_worked: phrase.what_worked, next_action_session_id: withAction.sessionId };
+    const artifact = buildRwtCoachingEvidenceArtifact({ releaseSha: 'a'.repeat(40), firstTake: withAction, repeatTake: take('2') });
+    expect(artifact.firstTake.renderedSuggestions).toEqual({ version: phrase.version, what_worked: phrase.what_worked, next_action_session_id: withAction.sessionId });
+  });
+
+  it.each([
+    ['another take\'s action', () => ({ version: phrase.version, what_worked: phrase.what_worked, next_action_session_id: '40000000-0000-4000-8000-0000000000ff' })],
+    ['a different "What went well"', (t: RwtCoachingTakeEvidence) => ({ version: phrase.version, what_worked: 'Different text.', next_action_session_id: t.sessionId })],
+    ['the wrong version', (t: RwtCoachingTakeEvidence) => ({ version: 'gemini_coaching_focus_v1' as const, what_worked: phrase.what_worked, next_action_session_id: t.sessionId })],
+    ['the AI step beside the action', (t: RwtCoachingTakeEvidence) => ({ ...phrase, next_action_session_id: t.sessionId })],
+    ['an empty bound take', () => ({ version: phrase.version, what_worked: phrase.what_worked, next_action_session_id: '' })],
+  ])('#2187 control: %s is refused', (_label, rendered) => {
+    const value = take('1');
+    value.renderedSuggestions = rendered(value) as RwtCoachingTakeEvidence['renderedSuggestions'];
+    expect(() => buildRwtCoachingEvidenceArtifact({ releaseSha: 'a'.repeat(40), firstTake: value, repeatTake: take('2') }))
+      .toThrow(/rendered suggestions differ/);
+  });
+
   it('rejects runtime source/product unions, unknown serialized fields, and the wrong configured model', () => {
     const wrongProduct = take('1') as unknown as Record<string, unknown>;
     wrongProduct.product = 'other';

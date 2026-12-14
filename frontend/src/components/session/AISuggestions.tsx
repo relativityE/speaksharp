@@ -12,8 +12,9 @@ import {
   trackPracticeLoopReviewRequested,
   type PracticeLoopReviewFailureReason,
 } from '@/services/practiceLoopTelemetry';
-import { PracticeLoopReviewPair } from '@/components/review/PracticeLoopReviewPair';
+import { PracticeLoopReviewPair, SavedNextActionBlock } from '@/components/review/PracticeLoopReviewPair';
 import { loadSavedSessionReview } from '@/services/review/savedSessionReview';
+import type { SavedNextAction } from '@/services/review/savedNextAction';
 import { deriveReviewState } from './reviewState';
 import { COACHING_ERROR_SESSION_ASSURANCE, UNAVAILABLE_MESSAGE } from './reviewCopy';
 import { CoachingDisclosure } from './CoachingDisclosure';
@@ -48,6 +49,11 @@ interface AISuggestionsProps {
   transcript?: string;
   /** Completed-session authority from SessionPage: persistence is terminal and the final snapshot had words. */
   canReview?: boolean;
+  /**
+   * #2187 (Codex P2): the take is SAVED (and, for Focus Points, its point results are written), whatever happened to its
+   * transcript. The saved next action follows this, not `canReview`: a take saved with transcript saving off still has one.
+   */
+  savedSessionReady?: boolean;
   sessionId?: string;
   initialSuggestions?: AISuggestionsData;
   /** #1473 — delay before the single automatic retry of a recoverable failure. Product uses the default. */
@@ -354,7 +360,7 @@ const endLifecycle = (lc: CoachingLifecycle | null, reason: CoachingLifecycleEnd
 };
 
 const AISuggestions: React.FC<AISuggestionsProps> = ({
-  transcript = '', canReview, sessionId, initialSuggestions, retryBackoffMs = AI_REVIEW_AUTO_RETRY_BACKOFF_MS,
+  transcript = '', canReview, savedSessionReady, sessionId, initialSuggestions, retryBackoffMs = AI_REVIEW_AUTO_RETRY_BACKOFF_MS,
   sessionLabel, product, blockedReason,
 }) => {
   const activeSessionRef = useRef(sessionId);
@@ -406,17 +412,26 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
    * review is showing. A read only: it never requests coaching. Keyed on the session so a superseded session's
    * evidence can never appear under the current one.
    */
-  const [evidenceFor, setEvidenceFor] = useState<{ sessionId: string; lines: string[] } | null>(null);
+  const [evidenceFor, setEvidenceFor] = useState<{ sessionId: string; lines: string[]; nextAction: SavedNextAction | null } | null>(null);
   const hasSuggestions = Boolean(suggestions);
+  // R3 #2176 (#2187 review): the saved read also carries the take's one saved next action, which never depends on an AI
+  // answer, so it runs once the saved session is reviewable (coaching off included), not only after a review arrives, and
+  // once the take is saved even when its transcript was not (#2187 Codex P2: the action never needed the transcript).
+  const savedReadable = Boolean(sessionId && (hasSuggestions || reviewReady || savedSessionReady));
   useEffect(() => {
-    if (!sessionId || !hasSuggestions) return;
+    if (!sessionId || !savedReadable) return;
     let active = true;
     void loadSavedSessionReview(sessionId).then((saved) => {
-      if (active) setEvidenceFor({ sessionId, lines: saved.evidence });
+      // R3 #2176: the take's ONE saved next action, carried only when the loader proved the row is this take's.
+      if (active) setEvidenceFor({ sessionId, lines: saved.evidence, nextAction: saved.loadedSessionId === sessionId ? saved.nextAction ?? null : null });
     });
     return () => { active = false; };
-  }, [sessionId, hasSuggestions]);
+  }, [sessionId, savedReadable]);
   const evidence = evidenceFor && evidenceFor.sessionId === sessionId ? evidenceFor.lines : [];
+  const savedNextAction = evidenceFor && evidenceFor.sessionId === sessionId && evidenceFor.nextAction
+    ? { sessionId, action: evidenceFor.nextAction } : null;
+  // #2187: until THIS take's saved read settles, whether it has a saved action is unknown, so the AI's own step waits too.
+  const nextActionPending = Boolean(sessionId) && !(evidenceFor && evidenceFor.sessionId === sessionId);
 
   useEffect(() => {
     setView({
@@ -982,6 +997,12 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
       {/* #1258 punch list D3 (PM disposition 6045315752): the in-flight band uses existing approved copy and no counts
           panel — the THIS RUN card already shows them. "Session saved." is stated only once the saved session is
           reviewable; nothing here promises that a result will necessarily arrive. */}
+      {/* R3 #2176 (#2187 review): the take's one saved action when no AI review is shown (coaching off, a failed or pending
+          request). With a review it sits inside the shared pair instead, so it is never shown twice. */}
+      {savedNextAction && !(suggestions && !stillComing) && (
+        <div className="mb-4"><SavedNextActionBlock nextAction={savedNextAction} /></div>
+      )}
+
       {offBand && (
         <div data-testid="ai-suggestions-coaching-off" data-coaching-off={revoked ? 'stopped' : saveOn ? 'ai_off' : 'save_off'}>
           <p className="max-w-[560px] text-[17px] font-bold leading-snug text-ink-text" data-testid="ai-suggestions-headline">
@@ -1053,6 +1074,8 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
           whatWorked={suggestions.what_worked}
           whatToTryNext={suggestions.what_to_try_next}
           evidence={evidence}
+          nextAction={savedNextAction}
+          nextActionPending={nextActionPending}
         />
       )}
 

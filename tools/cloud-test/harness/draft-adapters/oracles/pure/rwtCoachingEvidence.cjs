@@ -82,6 +82,17 @@ function canonicalSuggestionSha256(value) {
         throw new Error('suggestion pair is invalid');
     return (0, node_crypto_1.createHash)('sha256').update(jsonbText(value), 'utf8').digest('hex');
 }
+// #2187 (Sam's call on review P2): with the take's own saved action shown, the AI's step is not rendered at all, so the
+// rendered record is "What went well" plus the take the action is bound to. Ported from rwtCoachingEvidence.ts.
+const exactRenderedAction = (value) => {
+    if (!value || typeof value !== 'object' || Array.isArray(value))
+        return false;
+    const item = value;
+    return JSON.stringify(Object.keys(item).sort()) === JSON.stringify(['next_action_session_id', 'version', 'what_worked'])
+        && (item.version === 'gemini_coaching_v1' || item.version === 'gemini_coaching_focus_v1')
+        && typeof item.what_worked === 'string' && item.what_worked.trim().length > 0
+        && typeof item.next_action_session_id === 'string' && item.next_action_session_id.length > 0;
+};
 const exactPair = (value) => {
     if (!value || typeof value !== 'object' || Array.isArray(value))
         return false;
@@ -292,10 +303,14 @@ function validateTake(take, releaseSha, label) {
     if (take.source === 'cache' && (take.providerAttempts !== 0 || take.retryCount !== 0 || take.providerDurationMs !== 0)) {
         throw new Error(`${label}: cache replay must not claim a provider attempt or provider latency`);
     }
-    if (!exactPair(take.renderedSuggestions)
-        || take.renderedSuggestions.version !== receipt.ai_suggestions.version
-        || take.renderedSuggestions.what_worked !== receipt.ai_suggestions.what_worked
-        || take.renderedSuggestions.what_to_try_next !== receipt.ai_suggestions.what_to_try_next) {
+    const rendered = take.renderedSuggestions;
+    const renderedAgrees = exactPair(rendered)
+        ? rendered.version === receipt.ai_suggestions.version && rendered.what_worked === receipt.ai_suggestions.what_worked
+            && rendered.what_to_try_next === receipt.ai_suggestions.what_to_try_next
+        // #2187: the AI's step was withheld for this take's own saved action; "What went well" must still be the saved one.
+        : exactRenderedAction(rendered) && rendered.version === receipt.ai_suggestions.version
+            && rendered.what_worked === receipt.ai_suggestions.what_worked && rendered.next_action_session_id === take.sessionId;
+    if (!renderedAgrees) {
         throw new Error(`${label}: rendered suggestions differ from the server-authorized saved pair`);
     }
     if (take.product === 'open_mic' && receipt.ai_suggestions.version !== 'gemini_coaching_v1') {

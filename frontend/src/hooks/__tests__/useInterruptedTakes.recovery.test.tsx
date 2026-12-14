@@ -18,7 +18,7 @@ const take = { id: 'take-left' } as InterruptedTake;
 
 function openHistory() {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    return renderHook(() => useInterruptedTakes(), {
+    return renderHook(() => useInterruptedTakes().takes, {
         wrapper: ({ children }: { children: ReactNode }) => (
             <StrictMode><QueryClientProvider client={client}>{children}</QueryClientProvider></StrictMode>
         ),

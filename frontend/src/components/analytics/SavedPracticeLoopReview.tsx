@@ -1,8 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Sparkles } from 'lucide-react';
-import { PracticeLoopReviewPair } from '@/components/review/PracticeLoopReviewPair';
+import { PracticeLoopReviewPair, SavedNextActionBlock } from '@/components/review/PracticeLoopReviewPair';
 import { loadSavedSessionReview, type SavedSessionReview } from '@/services/review/savedSessionReview';
+import { savedNextActionCopy } from '@/services/review/savedNextAction';
 import { useLinkedRepeat } from '@/hooks/useLinkedRepeat';
 import { chooseFocusPoints, chooseOpenMic } from '@/services/practiceProductSelection';
 import { PRODUCT_NAMES } from '@/constants/productNames';
@@ -166,10 +167,14 @@ export const SavedPracticeLoopReview: React.FC<SavedPracticeLoopReviewProps> = (
             // A Focus review opts into target validation only with an exact saved point set; without one (results not
             // saved) the press keeps the linked-then-Focus-setup flow rather than failing verification.
             const exactFocusSet = source.product === 'focus_points' && source.focusBrief && source.focusPoints.length > 0;
-            const target: DisplayedRepeatTarget | undefined = source.coaching.kind === 'review'
+            // R3 #2176 (Sam, #2187): the repeat practises the take-bound action this review displays (its saved pace cue or
+            // missed points), never the AI sentence, so contrary advice or coaching off cannot change it. No valid saved
+            // action, no target: the linked repeat still runs (with the Focus brief bound) but nothing is invented.
+            const shownAction = source.nextAction && source.loadedSessionId === sessionId ? source.nextAction : null;
+            const target: DisplayedRepeatTarget | undefined = shownAction
                 && repeat.userId && (source.product === 'open_mic' || (source.product === 'focus_points' && exactFocusSet)) ? {
                     ownerId: repeat.userId, epoch, sessionId, product: source.product,
-                    instruction: source.coaching.review.whatToTryNext,
+                    instruction: savedNextActionCopy(shownAction).title,
                     focus: exactFocusSet && source.focusBrief ? {
                         ...source.focusBrief, points: [...source.focusPoints],
                     } : null,
@@ -242,6 +247,9 @@ export const SavedPracticeLoopReview: React.FC<SavedPracticeLoopReviewProps> = (
     );
 
     const coaching = review?.coaching;
+    // R3 #2176: the take's one saved action, present only when the loader proved the row is this take's (`loadedSessionId`).
+    // It never depends on a saved AI review (#2187 review: coaching off, no saved coaching), so every state shows it.
+    const boundAction = review?.nextAction && review.loadedSessionId === sessionId ? { sessionId, action: review.nextAction } : null;
     const STATE_COPY: Record<'none' | 'expired' | 'error' | 'unverified', string> = {
         unverified: 'This session’s coaching was saved before Focus Points coaching was available, so it isn’t shown here.',
         none: 'No coaching was saved for this session.',
@@ -251,7 +259,7 @@ export const SavedPracticeLoopReview: React.FC<SavedPracticeLoopReviewProps> = (
 
     if (onlyWhenSaved && coaching?.kind !== 'review') return null;
     if (noneFallback && coaching?.kind === 'none') {
-        return <>{noneFallback({
+        return <>{boundAction && <div className="mb-4"><SavedNextActionBlock nextAction={boundAction} /></div>}{noneFallback({
             action: <div className="mt-4 [&_button]:bg-signature [&_button]:text-ink">{action}</div>,
             product: review?.product === 'open_mic' || review?.product === 'focus_points' ? review.product : null,
             // #1577 Codex P2 4236200867 / 4236239714: the coaching function refuses a Focus take (425) until it has points AND
@@ -289,11 +297,14 @@ export const SavedPracticeLoopReview: React.FC<SavedPracticeLoopReviewProps> = (
                     whatToTryNext={coaching.review.whatToTryNext}
                     evidence={review?.evidence}
                     action={action}
+                    // R3 #2176: present only when the loader proved the row is this take's (`loadedSessionId`).
+                    nextAction={boundAction}
                 />
             )}
 
             {coaching && coaching.kind !== 'review' && (
                 <div>
+                    {boundAction && <div className="mb-4"><SavedNextActionBlock nextAction={boundAction} /></div>}
                     <p className="text-[20px] font-extrabold leading-snug text-ink-text" data-testid={`saved-review-${coaching.kind}`} role="status">
                         {STATE_COPY[coaching.kind]}
                     </p>

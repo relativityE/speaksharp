@@ -1,13 +1,13 @@
 diff --git a/tools/cloud-test/config/test-config.v1.json b/tools/cloud-test/config/test-config.v1.json
-index 416361e1a19a8d88e6b4bc6206ed85ce51dc0ac0..036bdcb60265054cde48603bd27f20dae6aa1ce2 100644
+index c54797b2f26ac45821e4e3e9ff134e37357a399d..ba33f4bd3cb7932e174dcdc9465771a5d508fdd8 100644
 --- a/tools/cloud-test/config/test-config.v1.json
 +++ b/tools/cloud-test/config/test-config.v1.json
 @@ -6,7 +6,7 @@
    "note": "Active fail-closed receiver for the reviewed retained four-file aggregate. Current request, served-release identity, journal head and reconciliation remain occurrence-bound runtime evidence and are never admitted from this retained bundle."
   },
    "schema": "speaksharp.cloud-test.config.v1",
--  "configVersion": "1.4.3",
-+  "configVersion": "1.4.4",
+-  "configVersion": "1.4.6",
++  "configVersion": "1.4.7",
    "workflowVersion": "1.5.0",
    "target": {
      "url": "https://speaksharp-public.vercel.app",
@@ -15,23 +15,23 @@ index 416361e1a19a8d88e6b4bc6206ed85ce51dc0ac0..036bdcb60265054cde48603bd27f20da
    ],
    "harness": {
      "packetDir": "tools/cloud-test/harness",
--    "expectedCodeManifestSha256": "023819883f1e4f262db00c2d96f74b00bab36243df3f6e56e190e6cad131bb81",
+-    "expectedCodeManifestSha256": "675185919a59955e2251a4706368c6132bf19b0a08be21d0a345f00ece432179",
 -    "note": "r15 candidate hash, pending Product Owner approval. Vendor the packet (README section 3); the execute job recomputes CODE.sha256 and refuses to run on any difference. Changing this value is a versioned config change.",
-+    "expectedCodeManifestSha256": "47ceba3a9b34d3c0984cc50d94a7a0dc14d81881a833b3033f5080adf16b4466",
++    "expectedCodeManifestSha256": "ea48ab25c8ec1da54ce7da79dbf6cbd1b3c7542df71c2e10e5ed1e2c4d863bc4",
 +    "note": "r15 J4.a candidate hashes for offline CI; no live execution, package approval, or compatibility grant follows. Vendor the packet (README section 3); the execute job recomputes CODE.sha256 and refuses to run on any difference. Changing this value is a versioned config change.",
      "planBuilder": "tools/cloud-test/harness-adapter/build_plan.py",
--    "expectedPacketManifestSha256": "c666aad6614966443447596bf475841369a2403790cbe5f1d95cbf6e06c077b7"
-+    "expectedPacketManifestSha256": "ecc42283d909f33c5353832da9e74c16b6bfff0a833dcc022452c4d0e4589ec5"
+-    "expectedPacketManifestSha256": "d52b57bd535864b9de0c72362d32f985553f883d45df96e866002229def42261"
++    "expectedPacketManifestSha256": "ab70a89caef3518ae2cc883581c073bcb44a6ff30c03703a79e4d33a1c279388"
    },
    "credentials": {
      "note": "Names only. The GitHub control plane (preflight and report) uses NO credentials and its workflow references none. The credentials below exist only in the run environment (the Claude task environment where the harness admission accepts the runtime attestation), and each stage receives only what it needs. Values are never written to this package.",
 diff --git a/tools/cloud-test/harness/PACKET-MANIFEST.sha256 b/tools/cloud-test/harness/PACKET-MANIFEST.sha256
-index 9337b2bda215d2d63a2bc4bbea16e30d8d0abc14..51df7e6675b6138b44e8596920e14c06046ee48b 100644
+index d03cf42349f64c206d8df4b32a6e1f6f84d8bc6b..190884a6c1f26e7cbd7ca9ccb105f6304cb9d91d 100644
 --- a/tools/cloud-test/harness/PACKET-MANIFEST.sha256
 +++ b/tools/cloud-test/harness/PACKET-MANIFEST.sha256
 @@ -1,4 +1,4 @@
--023819883f1e4f262db00c2d96f74b00bab36243df3f6e56e190e6cad131bb81  bundle/CODE.sha256
-+47ceba3a9b34d3c0984cc50d94a7a0dc14d81881a833b3033f5080adf16b4466  bundle/CODE.sha256
+-675185919a59955e2251a4706368c6132bf19b0a08be21d0a345f00ece432179  bundle/CODE.sha256
++ea48ab25c8ec1da54ce7da79dbf6cbd1b3c7542df71c2e10e5ed1e2c4d863bc4  bundle/CODE.sha256
  61e4f0d2868a2a7ee77cdaa4d13a4a27cb7e60cdf0fa0c23c25353e090b798ff  bundle/config/admission.TEMPLATE.json
  373a1d00e902f6224dec9f841448f58fe16fd8fc68de782c778c30d7a735351b  bundle/config/campaign-plan.TEMPLATE.json
  17d6a2b1220aa08ea86ede35a4198a4dbedd61f63926b9c738f7478bd61ee347  bundle/config/cases/AHT-01.TEMPLATE.json
@@ -39,8 +39,8 @@ index 9337b2bda215d2d63a2bc4bbea16e30d8d0abc14..51df7e6675b6138b44e8596920e14c06
  f52a00ba546cd6e87afde55efce389e70633294824ab734f44acff77f02f5793  bundle/config/policy.production.TEMPLATE.json
  74bb80906973dee5933c3d47c73f658a591a9aeff1fc7ca280cac0f29072923e  bundle/config/producer-receiver.TEMPLATE.json
  8c48c59655a31a0fbc9c972f8b55091edb1757477422472b54b4317648f7e2cf  bundle/config/provider-contract-evidence.TEMPLATE.json
--e25c0dcdbecc4639743df492e3080d85fa007341ba86b9a8563f09edabe09c48  bundle/config/reviewed-steps.EXAMPLE.json
-+c3a1f3d33f81585045e7a8dc378a9a0024788e1d9751f2d57802113296e88a0b  bundle/config/reviewed-steps.EXAMPLE.json
+-a06c5bfc0ca9880a40e79d9b08b8cff2ca911bf6b72d88e54012f44339200dc3  bundle/config/reviewed-steps.EXAMPLE.json
++8a4e12ac87fd19a535f8c1cae19d10f158c19b027eb550a325a7c6e840a5c797  bundle/config/reviewed-steps.EXAMPLE.json
  68cbcbb474a0ce2307e2a00a209f5ac9429e9f947ab1bf0bca600a8da065debc  bundle/config/reviewed-steps.TEMPLATE.json
  b96f5f984a5bc58834d39a30fdaea76609f4774b1cdd13cc3490697a3afdb511  bundle/config/runtime-attestation.TEMPLATE.json
  cf12bb5d77aa43818cfecbf1076646b09dc1da06a8e7699e36afed7ab58dff84  bundle/config/save-oracle.TEMPLATE.json
@@ -89,7 +89,7 @@ index 9337b2bda215d2d63a2bc4bbea16e30d8d0abc14..51df7e6675b6138b44e8596920e14c06
  15dde05bf0b5ecf2aa43599151f8a9a61ca43d0b41d3d6bcd42f5b99a7ecebce  bundle/harness/runtime-selection.cjs
  1b05b5822bb8a7c6454ff39da0b89491678cdc9e68b0252c1a673f8cec980b34  bundle/harness/stimulus-receipt.cjs
 @@ -131,7 +131,7 @@ b86f09e7bb6e607141495998497cd01ee8e4efbacfed61718fdf25fbe9e3459c  draft-adapters
- 659ff615c0d5d29f1f4e46320c2189e3779daeee2e287d471d830c98bdbf1b8b  draft-adapters/SOURCE.sha256.json
+ e2580528465c9e8fe92742be6cae02ab52f50f0a948d84ee9d18383d9daf5f1f  draft-adapters/SOURCE.sha256.json
  75c38e4483044aac94b84030b9a695c9a579741541139923311aadfb75c80130  draft-adapters/audio-timing.cjs
  d683db10146c3539a1fb4c9d2489a694ff85b53ecc80686668fe090d4b595cc6  draft-adapters/auth-controls.cjs
 -d19c91fa14afbb2f53946e42fad148e8a3434f96eefa29dbdf99b3e177bad676  draft-adapters/browser-actions.cjs
@@ -97,27 +97,27 @@ index 9337b2bda215d2d63a2bc4bbea16e30d8d0abc14..51df7e6675b6138b44e8596920e14c06
  878edc05f610c3eb46df39c682cb2da3d1a9c3427f08760c551855a37bd4eb6b  draft-adapters/browser-observers.cjs
  18730e6f6535f2905ebf213107fb0c9603cd82b6c6c450ff5dff60a41406e782  draft-adapters/browser-readback.cjs
  fed1bfbdfbf1e65c9def7d9c282d17a9bb72e8cea3c6685cd0a61373524f6a0e  draft-adapters/coaching-failure-policy.cjs
-@@ -184,8 +184,8 @@ b5b998de4a339a822323b19887e07882039b133a4d9f4a01c1b45ccea28b0790  draft-adapters
+@@ -185,8 +185,8 @@ f4956af8f284d6d36ee2e56356f90f375b77a17bcfc82b51a05ebef5d84fb3a7  draft-adapters
  921fbef84724474320504fb35c2b89ffa7611e1f1311deedf1e7ba9acb981d9e  draft-adapters/receivers/github-job-evidence-reader.cjs
  0fca9f58dfde2b7d1ed4e12b6b3f28c5dee7d08ffedc63c5ce51ef112545ef9b  draft-adapters/receivers/unavailable-evidence-reader.cjs
  b486fbc59dc2ff3b92fc9584d018f87435b91e568445954bc17897c5e76b684b  draft-adapters/repeat-probes.cjs
 -a81cf11c88453d147e357c181dd57891279bc1fd58d85714c2334f3a34f32a8d  draft-adapters/save-fault-binding.cjs
--549a472c77f38b57d15e05ba7a1f19e0853d2207ae8597698f4b8c4cf30adb5c  draft-adapters/source-adapters.cjs
+-bb20d1eba94cbe6bcd494435968407bc7e1c1185d6276987286426fe41cbebc2  draft-adapters/source-adapters.cjs
 +8e344514b9dd3e73f2aabbdaf1a679389fc3627d48125ea722983fac4a778a78  draft-adapters/save-fault-binding.cjs
-+8342923c4c01b9920784dec667417dbde592ba03976678ab7896d629ed8f976a  draft-adapters/source-adapters.cjs
++17ac34672f45d6fa087712f6f45ebd9959d27ee3f468649e308fbd54b0ecd231  draft-adapters/source-adapters.cjs
  e820d7a19a6c86fba4592f12f70ebb28c64f2ebb2eb1b5cbeb0cc082edbe361a  draft-adapters/source-control-crosswalk.json
  6b011922e95eefd52316138362438b83c44dc03b30c779eb5dcf2a1ef03cbbdc  draft-adapters/source/AnalyticsDashboard.tsx
  869c21919bd18b804d45945589f69e6b9efcb275dab3b4db814ebb76c1e2f80d  draft-adapters/source/AnalyticsPage.tsx
 diff --git a/tools/cloud-test/harness/bundle/CODE.sha256 b/tools/cloud-test/harness/bundle/CODE.sha256
-index 6e4177b32144c0aa10df28c755e23196fc3e84bc..4657c098c588bce1a6d4b2923cd411cf5169703a 100644
+index 4c0fa45337ba6fa88740a7a50b38cf01622513fe..2f78f47198d1d0b9c7d29d7791f985ba761e9d26 100644
 --- a/tools/cloud-test/harness/bundle/CODE.sha256
 +++ b/tools/cloud-test/harness/bundle/CODE.sha256
 @@ -19,14 +19,14 @@ ce5873a401dcbde1c2c076379c9a75bef6ac74cd4d71b7963f7288b179fa9461  config/cases/A
  f52a00ba546cd6e87afde55efce389e70633294824ab734f44acff77f02f5793  config/policy.production.TEMPLATE.json
  74bb80906973dee5933c3d47c73f658a591a9aeff1fc7ca280cac0f29072923e  config/producer-receiver.TEMPLATE.json
  8c48c59655a31a0fbc9c972f8b55091edb1757477422472b54b4317648f7e2cf  config/provider-contract-evidence.TEMPLATE.json
--e25c0dcdbecc4639743df492e3080d85fa007341ba86b9a8563f09edabe09c48  config/reviewed-steps.EXAMPLE.json
-+c3a1f3d33f81585045e7a8dc378a9a0024788e1d9751f2d57802113296e88a0b  config/reviewed-steps.EXAMPLE.json
+-a06c5bfc0ca9880a40e79d9b08b8cff2ca911bf6b72d88e54012f44339200dc3  config/reviewed-steps.EXAMPLE.json
++8a4e12ac87fd19a535f8c1cae19d10f158c19b027eb550a325a7c6e840a5c797  config/reviewed-steps.EXAMPLE.json
  68cbcbb474a0ce2307e2a00a209f5ac9429e9f947ab1bf0bca600a8da065debc  config/reviewed-steps.TEMPLATE.json
  b96f5f984a5bc58834d39a30fdaea76609f4774b1cdd13cc3490697a3afdb511  config/runtime-attestation.TEMPLATE.json
  cf12bb5d77aa43818cfecbf1076646b09dc1da06a8e7699e36afed7ab58dff84  config/save-oracle.TEMPLATE.json
@@ -166,7 +166,7 @@ index 6e4177b32144c0aa10df28c755e23196fc3e84bc..4657c098c588bce1a6d4b2923cd411cf
  15dde05bf0b5ecf2aa43599151f8a9a61ca43d0b41d3d6bcd42f5b99a7ecebce  harness/runtime-selection.cjs
  1b05b5822bb8a7c6454ff39da0b89491678cdc9e68b0252c1a673f8cec980b34  harness/stimulus-receipt.cjs
 diff --git a/tools/cloud-test/harness/bundle/config/reviewed-steps.EXAMPLE.json b/tools/cloud-test/harness/bundle/config/reviewed-steps.EXAMPLE.json
-index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8fc16eb24d 100644
+index 7384c91941704d9ab712ca202f6a5f52d58376ce..bf4abb47915aacc56cbdf47cd0f13723a7db8a72 100644
 --- a/tools/cloud-test/harness/bundle/config/reviewed-steps.EXAMPLE.json
 +++ b/tools/cloud-test/harness/bundle/config/reviewed-steps.EXAMPLE.json
 @@ -20,7 +20,7 @@
@@ -187,7 +187,7 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "draft-adapters/browser-observers.cjs",
-@@ -196,11 +196,11 @@
+@@ -200,11 +200,11 @@
          },
          {
            "path": "draft-adapters/save-fault-binding.cjs",
@@ -196,12 +196,12 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "draft-adapters/source-adapters.cjs",
--          "sha256": "549a472c77f38b57d15e05ba7a1f19e0853d2207ae8597698f4b8c4cf30adb5c"
-+          "sha256": "8342923c4c01b9920784dec667417dbde592ba03976678ab7896d629ed8f976a"
+-          "sha256": "bb20d1eba94cbe6bcd494435968407bc7e1c1185d6276987286426fe41cbebc2"
++          "sha256": "17ac34672f45d6fa087712f6f45ebd9959d27ee3f468649e308fbd54b0ecd231"
          },
          {
            "path": "draft-adapters/source-control-crosswalk.json",
-@@ -226,7 +226,7 @@
+@@ -230,7 +230,7 @@
          },
          {
            "path": "bundle/harness/reviewed-oracle-loader.cjs",
@@ -210,7 +210,7 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "bundle/harness/reviewed-step.cjs",
-@@ -242,7 +242,7 @@
+@@ -246,7 +246,7 @@
          },
          {
            "path": "draft-adapters/browser-actions.cjs",
@@ -219,7 +219,7 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "draft-adapters/browser-observers.cjs",
-@@ -402,11 +402,11 @@
+@@ -410,11 +410,11 @@
          },
          {
            "path": "draft-adapters/save-fault-binding.cjs",
@@ -228,12 +228,12 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "draft-adapters/source-adapters.cjs",
--          "sha256": "549a472c77f38b57d15e05ba7a1f19e0853d2207ae8597698f4b8c4cf30adb5c"
-+          "sha256": "8342923c4c01b9920784dec667417dbde592ba03976678ab7896d629ed8f976a"
+-          "sha256": "bb20d1eba94cbe6bcd494435968407bc7e1c1185d6276987286426fe41cbebc2"
++          "sha256": "17ac34672f45d6fa087712f6f45ebd9959d27ee3f468649e308fbd54b0ecd231"
          },
          {
            "path": "draft-adapters/source-control-crosswalk.json",
-@@ -432,7 +432,7 @@
+@@ -440,7 +440,7 @@
          },
          {
            "path": "bundle/harness/reviewed-oracle-loader.cjs",
@@ -242,7 +242,7 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "bundle/harness/reviewed-step.cjs",
-@@ -448,7 +448,7 @@
+@@ -456,7 +456,7 @@
          },
          {
            "path": "draft-adapters/browser-actions.cjs",
@@ -251,7 +251,7 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "draft-adapters/browser-observers.cjs",
-@@ -608,11 +608,11 @@
+@@ -620,11 +620,11 @@
          },
          {
            "path": "draft-adapters/save-fault-binding.cjs",
@@ -260,12 +260,12 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "draft-adapters/source-adapters.cjs",
--          "sha256": "549a472c77f38b57d15e05ba7a1f19e0853d2207ae8597698f4b8c4cf30adb5c"
-+          "sha256": "8342923c4c01b9920784dec667417dbde592ba03976678ab7896d629ed8f976a"
+-          "sha256": "bb20d1eba94cbe6bcd494435968407bc7e1c1185d6276987286426fe41cbebc2"
++          "sha256": "17ac34672f45d6fa087712f6f45ebd9959d27ee3f468649e308fbd54b0ecd231"
          },
          {
            "path": "draft-adapters/source-control-crosswalk.json",
-@@ -638,7 +638,7 @@
+@@ -650,7 +650,7 @@
          },
          {
            "path": "bundle/harness/reviewed-oracle-loader.cjs",
@@ -274,7 +274,7 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "bundle/harness/reviewed-step.cjs",
-@@ -654,7 +654,7 @@
+@@ -666,7 +666,7 @@
          },
          {
            "path": "draft-adapters/browser-actions.cjs",
@@ -283,7 +283,7 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "draft-adapters/browser-observers.cjs",
-@@ -814,11 +814,11 @@
+@@ -830,11 +830,11 @@
          },
          {
            "path": "draft-adapters/save-fault-binding.cjs",
@@ -292,30 +292,30 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "draft-adapters/source-adapters.cjs",
--          "sha256": "549a472c77f38b57d15e05ba7a1f19e0853d2207ae8597698f4b8c4cf30adb5c"
-+          "sha256": "8342923c4c01b9920784dec667417dbde592ba03976678ab7896d629ed8f976a"
+-          "sha256": "bb20d1eba94cbe6bcd494435968407bc7e1c1185d6276987286426fe41cbebc2"
++          "sha256": "17ac34672f45d6fa087712f6f45ebd9959d27ee3f468649e308fbd54b0ecd231"
          },
          {
            "path": "draft-adapters/source-control-crosswalk.json",
-@@ -844,7 +844,7 @@
-         },
-         {
-           "path": "bundle/harness/reviewed-oracle-loader.cjs",
--          "sha256": "fb236d87e24f6418c5fa1e1652bd5bde601d95b8b27cc217cf5cbe889b997272"
-+          "sha256": "a701e50c9733631ada6efb11a43231758c8c3adbb33596821a646f824b5f57d4"
-         },
-         {
-           "path": "bundle/harness/reviewed-step.cjs",
 @@ -860,7 +860,7 @@
          },
          {
+           "path": "bundle/harness/reviewed-oracle-loader.cjs",
+-          "sha256": "fb236d87e24f6418c5fa1e1652bd5bde601d95b8b27cc217cf5cbe889b997272"
++          "sha256": "a701e50c9733631ada6efb11a43231758c8c3adbb33596821a646f824b5f57d4"
+         },
+         {
+           "path": "bundle/harness/reviewed-step.cjs",
+@@ -876,7 +876,7 @@
+         },
+         {
            "path": "draft-adapters/browser-actions.cjs",
 -          "sha256": "d19c91fa14afbb2f53946e42fad148e8a3434f96eefa29dbdf99b3e177bad676"
 +          "sha256": "72da66ddd6fae71cfa56d5a54ee865691cd4f3c3290f6396217037480e3d1961"
          },
          {
            "path": "draft-adapters/browser-observers.cjs",
-@@ -1020,11 +1020,11 @@
+@@ -1040,11 +1040,11 @@
          },
          {
            "path": "draft-adapters/save-fault-binding.cjs",
@@ -324,12 +324,12 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "draft-adapters/source-adapters.cjs",
--          "sha256": "549a472c77f38b57d15e05ba7a1f19e0853d2207ae8597698f4b8c4cf30adb5c"
-+          "sha256": "8342923c4c01b9920784dec667417dbde592ba03976678ab7896d629ed8f976a"
+-          "sha256": "bb20d1eba94cbe6bcd494435968407bc7e1c1185d6276987286426fe41cbebc2"
++          "sha256": "17ac34672f45d6fa087712f6f45ebd9959d27ee3f468649e308fbd54b0ecd231"
          },
          {
            "path": "draft-adapters/source-control-crosswalk.json",
-@@ -1050,7 +1050,7 @@
+@@ -1070,7 +1070,7 @@
          },
          {
            "path": "bundle/harness/reviewed-oracle-loader.cjs",
@@ -338,7 +338,7 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "bundle/harness/reviewed-step.cjs",
-@@ -1066,7 +1066,7 @@
+@@ -1086,7 +1086,7 @@
          },
          {
            "path": "draft-adapters/browser-actions.cjs",
@@ -347,7 +347,7 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "draft-adapters/browser-observers.cjs",
-@@ -1226,11 +1226,11 @@
+@@ -1250,11 +1250,11 @@
          },
          {
            "path": "draft-adapters/save-fault-binding.cjs",
@@ -356,12 +356,12 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "draft-adapters/source-adapters.cjs",
--          "sha256": "549a472c77f38b57d15e05ba7a1f19e0853d2207ae8597698f4b8c4cf30adb5c"
-+          "sha256": "8342923c4c01b9920784dec667417dbde592ba03976678ab7896d629ed8f976a"
+-          "sha256": "bb20d1eba94cbe6bcd494435968407bc7e1c1185d6276987286426fe41cbebc2"
++          "sha256": "17ac34672f45d6fa087712f6f45ebd9959d27ee3f468649e308fbd54b0ecd231"
          },
          {
            "path": "draft-adapters/source-control-crosswalk.json",
-@@ -1256,7 +1256,7 @@
+@@ -1280,7 +1280,7 @@
          },
          {
            "path": "bundle/harness/reviewed-oracle-loader.cjs",
@@ -370,7 +370,7 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "bundle/harness/reviewed-step.cjs",
-@@ -1272,7 +1272,7 @@
+@@ -1296,7 +1296,7 @@
          },
          {
            "path": "draft-adapters/browser-actions.cjs",
@@ -379,7 +379,7 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "draft-adapters/browser-observers.cjs",
-@@ -1432,11 +1432,11 @@
+@@ -1460,11 +1460,11 @@
          },
          {
            "path": "draft-adapters/save-fault-binding.cjs",
@@ -388,12 +388,12 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "draft-adapters/source-adapters.cjs",
--          "sha256": "549a472c77f38b57d15e05ba7a1f19e0853d2207ae8597698f4b8c4cf30adb5c"
-+          "sha256": "8342923c4c01b9920784dec667417dbde592ba03976678ab7896d629ed8f976a"
+-          "sha256": "bb20d1eba94cbe6bcd494435968407bc7e1c1185d6276987286426fe41cbebc2"
++          "sha256": "17ac34672f45d6fa087712f6f45ebd9959d27ee3f468649e308fbd54b0ecd231"
          },
          {
            "path": "draft-adapters/source-control-crosswalk.json",
-@@ -1462,7 +1462,7 @@
+@@ -1490,7 +1490,7 @@
          },
          {
            "path": "bundle/harness/reviewed-oracle-loader.cjs",
@@ -402,7 +402,7 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "bundle/harness/reviewed-step.cjs",
-@@ -1478,7 +1478,7 @@
+@@ -1506,7 +1506,7 @@
          },
          {
            "path": "draft-adapters/browser-actions.cjs",
@@ -411,7 +411,7 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "draft-adapters/browser-observers.cjs",
-@@ -1638,11 +1638,11 @@
+@@ -1670,11 +1670,11 @@
          },
          {
            "path": "draft-adapters/save-fault-binding.cjs",
@@ -420,12 +420,12 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "draft-adapters/source-adapters.cjs",
--          "sha256": "549a472c77f38b57d15e05ba7a1f19e0853d2207ae8597698f4b8c4cf30adb5c"
-+          "sha256": "8342923c4c01b9920784dec667417dbde592ba03976678ab7896d629ed8f976a"
+-          "sha256": "bb20d1eba94cbe6bcd494435968407bc7e1c1185d6276987286426fe41cbebc2"
++          "sha256": "17ac34672f45d6fa087712f6f45ebd9959d27ee3f468649e308fbd54b0ecd231"
          },
          {
            "path": "draft-adapters/source-control-crosswalk.json",
-@@ -1668,7 +1668,7 @@
+@@ -1700,7 +1700,7 @@
          },
          {
            "path": "bundle/harness/reviewed-oracle-loader.cjs",
@@ -434,7 +434,7 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "bundle/harness/reviewed-step.cjs",
-@@ -1684,7 +1684,7 @@
+@@ -1716,7 +1716,7 @@
          },
          {
            "path": "draft-adapters/browser-actions.cjs",
@@ -443,7 +443,7 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "draft-adapters/browser-observers.cjs",
-@@ -1844,11 +1844,11 @@
+@@ -1880,11 +1880,11 @@
          },
          {
            "path": "draft-adapters/save-fault-binding.cjs",
@@ -452,12 +452,12 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "draft-adapters/source-adapters.cjs",
--          "sha256": "549a472c77f38b57d15e05ba7a1f19e0853d2207ae8597698f4b8c4cf30adb5c"
-+          "sha256": "8342923c4c01b9920784dec667417dbde592ba03976678ab7896d629ed8f976a"
+-          "sha256": "bb20d1eba94cbe6bcd494435968407bc7e1c1185d6276987286426fe41cbebc2"
++          "sha256": "17ac34672f45d6fa087712f6f45ebd9959d27ee3f468649e308fbd54b0ecd231"
          },
          {
            "path": "draft-adapters/source-control-crosswalk.json",
-@@ -1874,7 +1874,7 @@
+@@ -1910,7 +1910,7 @@
          },
          {
            "path": "bundle/harness/reviewed-oracle-loader.cjs",
@@ -466,7 +466,7 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "bundle/harness/reviewed-step.cjs",
-@@ -1890,7 +1890,7 @@
+@@ -1926,7 +1926,7 @@
          },
          {
            "path": "draft-adapters/browser-actions.cjs",
@@ -475,7 +475,7 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "draft-adapters/browser-observers.cjs",
-@@ -2050,11 +2050,11 @@
+@@ -2090,11 +2090,11 @@
          },
          {
            "path": "draft-adapters/save-fault-binding.cjs",
@@ -484,12 +484,12 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "draft-adapters/source-adapters.cjs",
--          "sha256": "549a472c77f38b57d15e05ba7a1f19e0853d2207ae8597698f4b8c4cf30adb5c"
-+          "sha256": "8342923c4c01b9920784dec667417dbde592ba03976678ab7896d629ed8f976a"
+-          "sha256": "bb20d1eba94cbe6bcd494435968407bc7e1c1185d6276987286426fe41cbebc2"
++          "sha256": "17ac34672f45d6fa087712f6f45ebd9959d27ee3f468649e308fbd54b0ecd231"
          },
          {
            "path": "draft-adapters/source-control-crosswalk.json",
-@@ -2080,7 +2080,7 @@
+@@ -2120,7 +2120,7 @@
          },
          {
            "path": "bundle/harness/reviewed-oracle-loader.cjs",
@@ -498,7 +498,7 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "bundle/harness/reviewed-step.cjs",
-@@ -2096,7 +2096,7 @@
+@@ -2136,7 +2136,7 @@
          },
          {
            "path": "draft-adapters/browser-actions.cjs",
@@ -507,7 +507,7 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "draft-adapters/browser-observers.cjs",
-@@ -2256,11 +2256,11 @@
+@@ -2300,11 +2300,11 @@
          },
          {
            "path": "draft-adapters/save-fault-binding.cjs",
@@ -516,12 +516,12 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "draft-adapters/source-adapters.cjs",
--          "sha256": "549a472c77f38b57d15e05ba7a1f19e0853d2207ae8597698f4b8c4cf30adb5c"
-+          "sha256": "8342923c4c01b9920784dec667417dbde592ba03976678ab7896d629ed8f976a"
+-          "sha256": "bb20d1eba94cbe6bcd494435968407bc7e1c1185d6276987286426fe41cbebc2"
++          "sha256": "17ac34672f45d6fa087712f6f45ebd9959d27ee3f468649e308fbd54b0ecd231"
          },
          {
            "path": "draft-adapters/source-control-crosswalk.json",
-@@ -2286,7 +2286,7 @@
+@@ -2330,7 +2330,7 @@
          },
          {
            "path": "bundle/harness/reviewed-oracle-loader.cjs",
@@ -530,7 +530,7 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "bundle/harness/reviewed-step.cjs",
-@@ -2302,7 +2302,7 @@
+@@ -2346,7 +2346,7 @@
          },
          {
            "path": "draft-adapters/browser-actions.cjs",
@@ -539,7 +539,7 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "draft-adapters/browser-observers.cjs",
-@@ -2462,11 +2462,11 @@
+@@ -2510,11 +2510,11 @@
          },
          {
            "path": "draft-adapters/save-fault-binding.cjs",
@@ -548,12 +548,12 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "draft-adapters/source-adapters.cjs",
--          "sha256": "549a472c77f38b57d15e05ba7a1f19e0853d2207ae8597698f4b8c4cf30adb5c"
-+          "sha256": "8342923c4c01b9920784dec667417dbde592ba03976678ab7896d629ed8f976a"
+-          "sha256": "bb20d1eba94cbe6bcd494435968407bc7e1c1185d6276987286426fe41cbebc2"
++          "sha256": "17ac34672f45d6fa087712f6f45ebd9959d27ee3f468649e308fbd54b0ecd231"
          },
          {
            "path": "draft-adapters/source-control-crosswalk.json",
-@@ -2492,7 +2492,7 @@
+@@ -2540,7 +2540,7 @@
          },
          {
            "path": "bundle/harness/reviewed-oracle-loader.cjs",
@@ -562,7 +562,7 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "bundle/harness/reviewed-step.cjs",
-@@ -2508,7 +2508,7 @@
+@@ -2556,7 +2556,7 @@
          },
          {
            "path": "draft-adapters/browser-actions.cjs",
@@ -571,7 +571,7 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "draft-adapters/browser-observers.cjs",
-@@ -2668,11 +2668,11 @@
+@@ -2720,11 +2720,11 @@
          },
          {
            "path": "draft-adapters/save-fault-binding.cjs",
@@ -580,12 +580,12 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "draft-adapters/source-adapters.cjs",
--          "sha256": "549a472c77f38b57d15e05ba7a1f19e0853d2207ae8597698f4b8c4cf30adb5c"
-+          "sha256": "8342923c4c01b9920784dec667417dbde592ba03976678ab7896d629ed8f976a"
+-          "sha256": "bb20d1eba94cbe6bcd494435968407bc7e1c1185d6276987286426fe41cbebc2"
++          "sha256": "17ac34672f45d6fa087712f6f45ebd9959d27ee3f468649e308fbd54b0ecd231"
          },
          {
            "path": "draft-adapters/source-control-crosswalk.json",
-@@ -2698,7 +2698,7 @@
+@@ -2750,7 +2750,7 @@
          },
          {
            "path": "bundle/harness/reviewed-oracle-loader.cjs",
@@ -594,7 +594,7 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "bundle/harness/reviewed-step.cjs",
-@@ -2714,7 +2714,7 @@
+@@ -2766,7 +2766,7 @@
          },
          {
            "path": "draft-adapters/browser-actions.cjs",
@@ -603,7 +603,7 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "draft-adapters/browser-observers.cjs",
-@@ -2874,11 +2874,11 @@
+@@ -2930,11 +2930,11 @@
          },
          {
            "path": "draft-adapters/save-fault-binding.cjs",
@@ -612,12 +612,12 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "draft-adapters/source-adapters.cjs",
--          "sha256": "549a472c77f38b57d15e05ba7a1f19e0853d2207ae8597698f4b8c4cf30adb5c"
-+          "sha256": "8342923c4c01b9920784dec667417dbde592ba03976678ab7896d629ed8f976a"
+-          "sha256": "bb20d1eba94cbe6bcd494435968407bc7e1c1185d6276987286426fe41cbebc2"
++          "sha256": "17ac34672f45d6fa087712f6f45ebd9959d27ee3f468649e308fbd54b0ecd231"
          },
          {
            "path": "draft-adapters/source-control-crosswalk.json",
-@@ -2904,7 +2904,7 @@
+@@ -2960,7 +2960,7 @@
          },
          {
            "path": "bundle/harness/reviewed-oracle-loader.cjs",
@@ -626,7 +626,7 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "bundle/harness/reviewed-step.cjs",
-@@ -2920,7 +2920,7 @@
+@@ -2976,7 +2976,7 @@
          },
          {
            "path": "draft-adapters/browser-actions.cjs",
@@ -635,7 +635,7 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "draft-adapters/browser-observers.cjs",
-@@ -3080,11 +3080,11 @@
+@@ -3140,11 +3140,11 @@
          },
          {
            "path": "draft-adapters/save-fault-binding.cjs",
@@ -644,8 +644,8 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "draft-adapters/source-adapters.cjs",
--          "sha256": "549a472c77f38b57d15e05ba7a1f19e0853d2207ae8597698f4b8c4cf30adb5c"
-+          "sha256": "8342923c4c01b9920784dec667417dbde592ba03976678ab7896d629ed8f976a"
+-          "sha256": "bb20d1eba94cbe6bcd494435968407bc7e1c1185d6276987286426fe41cbebc2"
++          "sha256": "17ac34672f45d6fa087712f6f45ebd9959d27ee3f468649e308fbd54b0ecd231"
          },
          {
            "path": "draft-adapters/source-control-crosswalk.json",
@@ -1105,7 +1105,7 @@ index d6bd099a5c41c5e059937b683a2509e3e261768f..bd15337250fc3a122c9bedc9d216645d
    return true;
  }
 diff --git a/tools/cloud-test/harness/draft-adapters/source-adapters.cjs b/tools/cloud-test/harness/draft-adapters/source-adapters.cjs
-index 210281a0c8d5fcc5e8f0b56328fc1aa55722ee39..b04c2122c7e2e3cf87fd064b201b840394646218 100644
+index d95f68e989ba46421a0e244274ad9da646cd8a75..793a7b1686dfa332196a2dfac3e930055c1f98ea 100644
 --- a/tools/cloud-test/harness/draft-adapters/source-adapters.cjs
 +++ b/tools/cloud-test/harness/draft-adapters/source-adapters.cjs
 @@ -22,6 +22,7 @@ const finiteDenominator=require('./finite-aht-denominator.json');

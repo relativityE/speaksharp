@@ -23,6 +23,7 @@ import type { Locator, Page } from '@playwright/test';
 import { test, expect } from './fixtures';
 import { mockLiveTranscript, navigateToRoute, programmaticLoginWithRoutes, simulateTranscription, startRecording, stopRecording } from './helpers';
 import { TEST_IDS } from '../constants';
+import { expectShownNextStep, nextStepLocator, persistedSessionId } from './helpers/shownNextStep';
 
 test.use({ viewport: { width: 1280, height: 800 } });
 
@@ -221,9 +222,17 @@ async function assertReviewStateInvariants(page: Page, state: string): Promise<L
     // review is pending or has failed, the band also states no measurement at all; a COMPLETED pair may quote one saved
     // measurement inside its coaching sentence as "From this session" evidence (#1258 G20), which is allowed.
     if (!(await card.getAttribute('data-lifecycle') === 'complete')) {
-        // Either order: "3 fillers" / "120 wpm" and "Fillers: 3" / "Pace (wpm) 120" / "Words 24" (Codex P2 r4303136275).
-        await expect(card, `${state}: no filler/pace/word count in the review band`)
-            .not.toContainText(/\d[\d.,]*\s*(fillers?|filler words?|wpm|words?)\b|\b(fillers?|pace|wpm|words?)\b(\s*\(wpm\))?\s*[:=]?\s*\d/i);
+        // R3 #2176 (PO, Dec 12): the take's ONE saved, measurable next action shows in every review state with its own
+        // measure ("This take: N words per minute."), because it is read from the saved take, not from the AI review. That
+        // block is the only measurement the band may state while the review is pending or failed; the rest of the band
+        // still states none. Either order: "3 fillers" / "120 wpm" and "Fillers: 3" / "Pace (wpm) 120" / "Words 24".
+        const COUNT = /\d[\d.,]*\s*(fillers?|filler words?|wpm|words?)\b|\b(fillers?|pace|wpm|words?)\b(\s*\(wpm\))?\s*[:=]?\s*\d/i;
+        expect(await card.getByTestId('review-next-action').count(), `${state}: at most one saved next action`).toBeLessThanOrEqual(1);
+        await expect.poll(() => card.evaluate((el) => {
+            const copy = el.cloneNode(true) as HTMLElement;
+            copy.querySelectorAll('[data-testid="review-next-action"]').forEach((n) => n.remove());
+            return copy.textContent ?? '';
+        }), { message: `${state}: no filler/pace/word count in the review band outside the saved next action`, timeout: 15_000 }).not.toMatch(COUNT);
     }
 
     const again = page.getByTestId('verdict-practice-again');
@@ -501,7 +510,8 @@ async function measureViewport(page: Page, product: Product, state: GammaState, 
     await page.evaluate(() => window.scrollTo(0, 0));
     await page.waitForTimeout(250);
     await settleScroll(page);
-    const prescription = page.getByTestId('review-try-next');
+    // #2187: the prescription is the take's saved action when it has one (the AI's own step is then not shown).
+    const prescription = nextStepLocator(page);
     const headline = page.getByTestId('ai-suggestions-headline');
     const coachingLocator = state === 'full' || state === 'partial' ? prescription : headline;
     let coaching: ViewportResult['coaching'] = null;
@@ -571,7 +581,7 @@ async function gammaCase(page: Page, product: Product, state: GammaState) {
     // truthful message, and the saved fixture evidence — or a shortened or wrong paragraph could flatter the layout.
     if (lifecycle === 'complete') {
         await expect(page.getByTestId('review-what-went-well'), 'the exact saved "What went well" rendered').toHaveText(pair.what_worked, { timeout: 10_000 });
-        await expect(page.getByTestId('review-try-next'), 'the exact saved prescription rendered').toHaveText(pair.what_to_try_next);
+        await expectShownNextStep(page, page, pair.what_to_try_next, await persistedSessionId(page), 'the exact saved prescription rendered');
         const evidence = page.getByTestId('review-evidence');
         await expect(evidence, 'the saved "From this session" evidence rendered').toBeVisible({ timeout: 15_000 });
         await expect(evidence, 'the evidence is this product\'s real saved evidence').toContainText(
@@ -594,7 +604,7 @@ async function gammaCase(page: Page, product: Product, state: GammaState) {
                     await expect(page.getByTestId('ai-suggestions-card')).toHaveAttribute('data-lifecycle', lifecycle);
                     if (lifecycle === 'complete') {
                         await expect(page.getByTestId('review-what-went-well')).toHaveText(pair.what_worked);
-                        await expect(page.getByTestId('review-try-next')).toHaveText(pair.what_to_try_next);
+                        await expectShownNextStep(page, page, pair.what_to_try_next, await persistedSessionId(page), `${vp.name}: the prescription`);
                     }
                     expect.soft(await requests(), `${vp.name}: resizing reuses the saved review without another request`).toBe(1);
                     expectGamma([result]);

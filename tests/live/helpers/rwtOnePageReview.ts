@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import type { CoachingSuggestionPair } from './coachingGenerationTap';
+import type { RenderedCoaching } from './rwtCoachingEvidence';
 import { readBoundFocusReviewPairInPage } from './rwtCoachingCollector';
 import { loadedReviewSessionId } from './rwtJ1dJourney';
 
@@ -138,14 +138,14 @@ export function journeyDocumentFence(page: Page, token: string | null, onChanged
  * or at any point during the read, discards the read (null: the caller HOLDs).
  */
 export async function readBoundReviewPairOnPage(page: Page, sessionId: string, token: string | null,
-    o: { loadMs?: number; pairMs?: number; pollMs?: number; now?: () => number } = {}): Promise<CoachingSuggestionPair | null> {
+    o: { loadMs?: number; pairMs?: number; pollMs?: number; now?: () => number } = {}): Promise<RenderedCoaching | null> {
     if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(sessionId)) return null;
     const route = `/progress/${sessionId}`;
     const now = o.now ?? Date.now;
     const pollMs = o.pollMs ?? 250;
     const doc = token;
     if (!(await unchangedDocument(page, doc))) return null;
-    const read = async (): Promise<CoachingSuggestionPair | null> => {
+    const read = async (): Promise<RenderedCoaching | null> => {
         const pair = await page.evaluate(readBoundFocusReviewPairInPage, sessionId).catch(() => null);
         return pair && await unchangedDocument(page, doc) ? pair : null;
     };

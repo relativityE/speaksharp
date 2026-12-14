@@ -1054,6 +1054,9 @@ export const SessionPage: React.FC = () => {
                                 && reviewTranscript?.kind === 'available'
                                 && focusResultsReady
                             )}
+                            // #2187 (Codex P2): the take's saved next action needs only the completed save (and, for Focus
+                            // Points, its written point results), never a saved transcript.
+                            savedSessionReady={reviewReadyForRequest && focusResultsReady}
                             product={reviewIsFocusPoints ? 'focus_points' : 'open_mic'}
                             blockedReason={focusCoachingBlocked
                                 ? 'Coaching uses your Focus Points results, and we couldn\u2019t check them for this take. Your session is saved.'
