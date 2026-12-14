@@ -1,6 +1,7 @@
 import React from 'react';
 import type { InterruptedTake } from '@/lib/storage';
 import { TEST_IDS } from '@/constants/testIds';
+import { Button } from '@/components/ui/button';
 import { mmss, plural, shortDate, shortTime } from '@/lib/displayFormat';
 
 /**
@@ -25,7 +26,26 @@ export const InterruptedTakeItem: React.FC<{ take: InterruptedTake }> = ({ take 
     );
 };
 
-export const InterruptedTakesSection: React.FC<{ takes: InterruptedTake[] }> = ({ takes }) => {
+/** J5.c (Sam, Dec 13): the interrupted list could not be read; History says so and offers Retry. */
+export interface InterruptedTakesReadFailed {
+    checking: boolean;
+    onRetry: () => void;
+}
+
+export const InterruptedTakesSection: React.FC<{ takes: InterruptedTake[]; readFailed?: InterruptedTakesReadFailed | null }> = ({ takes, readFailed = null }) => {
+    if (readFailed) {
+        return (
+            <div className="mt-6">
+                <h3 className="mb-3 text-[16px] font-extrabold text-neutral-heading">Interrupted takes</h3>
+                <div role="status" className="flex flex-wrap items-center gap-3 rounded-[14px] border border-neutral-border-strong bg-white px-5 py-4" data-testid={TEST_IDS.INTERRUPTED_TAKE_READ_FAILED}>
+                    <p className="text-[14px] text-neutral-secondary">Interrupted takes can&rsquo;t load right now. Retry to check for a take that ended before it was saved.</p>
+                    <Button variant="outline" size="sm" className="ml-auto" onClick={readFailed.onRetry} disabled={readFailed.checking} data-testid={TEST_IDS.INTERRUPTED_TAKE_RETRY}>
+                        {readFailed.checking ? 'Checking…' : 'Retry'}
+                    </Button>
+                </div>
+            </div>
+        );
+    }
     if (takes.length === 0) return null;
     return (
         <div className="mt-6">

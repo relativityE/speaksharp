@@ -16,7 +16,7 @@ import { ErrorDisplay } from './ErrorDisplay';
 import { generateSessionPdf } from '../lib/pdfGenerator';
 import { authEpoch, currentOwnerId } from '@/services/loginSessionLog';
 import { GoalsSection } from './analytics/GoalsSection';
-import { InterruptedTakesSection } from './analytics/InterruptedTakes';
+import { InterruptedTakesSection, type InterruptedTakesReadFailed } from './analytics/InterruptedTakes';
 import { SessionComparisonDialog } from './analytics/SessionComparisonDialog';
 import { TrendsCard } from './analytics/TrendsCard';
 import type { TrendDataPoint } from './analytics/trendMetrics';
@@ -112,6 +112,8 @@ interface AnalyticsDashboardProps {
     sessionId?: string;
     /** J5.c: takes recovered, as interrupted, after their tab closed mid-recording. History only, never Progress. */
     interruptedTakes?: InterruptedTake[];
+    /** J5.c (Sam, Dec 13): set only when the interrupted list could not be read. History says so and offers Retry. */
+    interruptedTakesReadFailed?: InterruptedTakesReadFailed | null;
 }
 
 interface StatCardProps {
@@ -563,6 +565,7 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
     onUpgrade,
     sessionId,
     interruptedTakes = NO_INTERRUPTED_TAKES,
+    interruptedTakesReadFailed = null,
 }) => {
     const [selectedSessions, setSelectedSessions] = useState<string[]>([]);
     // Readability/future-proofing only (selectedSessions is capped at 2): O(1) membership lookup in
@@ -1040,7 +1043,7 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
                     } : undefined}
                 />
                 {/* J5.c: an interrupted take is in History but is not a saved session, so trends still wait. */}
-                <InterruptedTakesSection takes={interruptedTakes} />
+                <InterruptedTakesSection takes={interruptedTakes} readFailed={interruptedTakesReadFailed} />
                 </>
             ) : (
                 <>
@@ -1193,7 +1196,7 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
                                     </div>
                                 )}
                             </div>
-                            <InterruptedTakesSection takes={interruptedTakes} />
+                            <InterruptedTakesSection takes={interruptedTakes} readFailed={interruptedTakesReadFailed} />
                         </div>
 
                         {/* #1258 D5 (Rev 2 §5.3): goals follow Recent sessions, unchanged. */}

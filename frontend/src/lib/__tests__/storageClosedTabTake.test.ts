@@ -95,12 +95,12 @@ describe('J5.c client calls', () => {
         ]);
     });
 
-    it('History: unavailable or no owner reads as none, never a throw', async () => {
+    it('History: no owner reads as none; a failed read throws, never an empty list that reads as "no interrupted takes"', async () => {
         await expect(getInterruptedTakes('')).resolves.toEqual([]);
         expect(supabase.from).not.toHaveBeenCalled();
         supabase.from.mockReturnValueOnce(query({ data: null, error: { code: '42703', message: 'column does not exist' } }).builder);
-        await expect(getInterruptedTakes('owner-A')).resolves.toEqual([]);
+        await expect(getInterruptedTakes('owner-A')).rejects.toThrow('Interrupted takes could not be read');
         supabase.from.mockImplementationOnce(() => { throw new TypeError('Failed to fetch'); });
-        await expect(getInterruptedTakes('owner-A')).resolves.toEqual([]);
+        await expect(getInterruptedTakes('owner-A')).rejects.toThrow('Failed to fetch');
     });
 });
