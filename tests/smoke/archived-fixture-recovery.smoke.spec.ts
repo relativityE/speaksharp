@@ -20,6 +20,8 @@
  *              readback is clean. No guard covers non-take writes. The contrast with the take race is the point.
  *   storage    an object under the account's folder makes step 1 HOLD with no delete attempted. Auth does not own Storage: the
  *              object is removed through the Storage API, and what an Auth delete does to an object left behind is recorded.
+ *   trial      the address-keyed trial record after the Auth delete: still there, unowned, with the stamp it had. Removed through
+ *              the real data API only by exact address + that stamp + no owner; a wrong stamp or a re-signup removes nothing.
  *   ban        an Auth ban refuses a new sign-in and a token refresh; what a token issued BEFORE the ban can still do is recorded.
  *
  * Every account is created here, on loopback, and dies with the stack. Nothing is read from or written to a hosted project; no
@@ -93,8 +95,8 @@ function stackAdmin(): SupabaseClient {
     return createClient(API, SERVICE_ROLE, { auth: { persistSession: false, autoRefreshToken: false } });
 }
 type Account = { uid: string; email: string; password: string };
-async function account(admin: SupabaseClient, label: string): Promise<Account> {
-    const email = smokeIdentity(Date.now(), RUN, label);
+async function account(admin: SupabaseClient, label: string, reuse?: string): Promise<Account> {
+    const email = reuse ?? smokeIdentity(Date.now(), RUN, label);
     const password = randomBytes(18).toString('base64url');
     const { data, error } = await admin.auth.admin.createUser({ email, password, email_confirm: true });
     if (error || !data.user || !UUID.test(data.user.id)) throw new Error('rehearsal account not created');
@@ -267,6 +269,50 @@ test('storage: an object under the account folder holds the check; it leaves onl
     note('storage', { held_on: heldRun.held.join('+'), after_storage_api: 'deleted_zero_residue', auth_delete_with_object: error ? 'refused' : 'deleted', objects_left_by_auth_delete: left });
     expect((await admin.storage.emptyBucket(bucket)).error).toBeNull();
     expect((await admin.storage.deleteBucket(bucket)).error, 'the scratch bucket is removed').toBeNull();
+});
+
+test('trial: the record outlives the Auth delete unowned, and leaves only by exact address, stamp and no owner', async () => {
+    const admin = stackAdmin();
+    type Row = { email: string; user_id: string | null; updated_at: string };
+    const read = async (a: Account): Promise<Row[]> => {
+        const { data, error } = await admin.from('trial_entitlements').select('email,user_id,updated_at').eq('email', a.email.toLowerCase());
+        if (error || !Array.isArray(data)) throw new Error('trial record read failed');
+        return data as Row[];
+    };
+    /** The exact conditional delete a recovery makes AFTER the Auth delete, through the real data API. Rows removed. */
+    const removeUnowned = async (a: Account, stamp: string): Promise<number> => {
+        const { data, error } = await admin.from('trial_entitlements').delete().eq('email', a.email.toLowerCase()).eq('updated_at', stamp).is('user_id', null).select('email');
+        if (error || !Array.isArray(data)) throw new Error('trial record delete failed');
+        return data.length;
+    };
+
+    // The intended order: read the owned record and its stamp, Auth delete, then the conditional delete, then the readback.
+    const a = await account(admin, 'recovery-trial');
+    const owned = await read(a);
+    expect(owned.map((r) => r.user_id), 'before: exactly one record, owned by the account').toEqual([a.uid]);
+    const stamp = owned[0].updated_at;
+    expect((await splitRecovery(admin, a)).verdict).toBe('deleted_zero_residue');
+    const orphan = await read(a);
+    expect(orphan.map((r) => [r.user_id, r.updated_at === stamp]), 'after the Auth delete: still there, unowned, stamp unchanged').toEqual([[null, true]]);
+    // Negative controls: a stamp that is not the one read removes nothing, and the record is still there afterwards.
+    expect(await removeUnowned(a, new Date(Date.parse(stamp) + 1000).toISOString()), 'a different stamp removes nothing').toBe(0);
+    expect((await read(a)).length).toBe(1);
+    expect(await removeUnowned(a, stamp), 'the stamp exactly as read removes exactly this record').toBe(1);
+    expect((await read(a)).length, 'independent read by address: gone').toBe(0);
+    expect(await removeUnowned(a, stamp), 'a repeat removes nothing').toBe(0);
+
+    // A person signs up again with the same address between the Auth delete and the conditional delete: nothing of theirs goes.
+    const b = await account(admin, 'recovery-trial-resignup');
+    const first = (await read(b))[0];
+    expect((await splitRecovery(admin, b)).verdict).toBe('deleted_zero_residue');
+    const again = await account(admin, 'recovery-trial-resignup', b.email);
+    const rebound = await read(b);
+    expect(rebound.map((r) => r.user_id), 'the record now belongs to the new account').toEqual([again.uid]);
+    expect(await removeUnowned(b, first.updated_at), 'the earlier stamp removes nothing from the new owner').toBe(0);
+    expect(await removeUnowned(b, rebound[0].updated_at), 'nor does the current stamp, while it has an owner').toBe(0);
+    expect((await read(b)).map((r) => r.user_id)).toEqual([again.uid]);
+    note('trial', { after_auth_delete: 'unowned_same_stamp', wrong_stamp_removed: 0, exact_removed: 1, resignup_restamped: rebound[0].updated_at !== first.updated_at, resignup_removed: 0 });
+    expect((await admin.auth.admin.deleteUser(again.uid)).error, 'the re-signup account is removed').toBeNull();
 });
 
 test('ban: an Auth ban refuses a new sign-in and a token refresh; an earlier token is recorded for what it can still do', async () => {
