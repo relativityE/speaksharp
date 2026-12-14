@@ -2180,6 +2180,53 @@ async function coachingShownOnPage(page: Page, saved: SavedCoaching, sessionId: 
  * the detail — that would skip the button the PO clicks. Digests only; the text is never returned.
  */
 /**
+ * J1.a run 49299045098: "reopen after reload" FAILED while the post-reload PDF still held the saved transcript. What the
+ * reloaded page showed, as closed codes only: where it landed, Session Not Found, how many transcript elements, which
+ * transcript state rendered and whether the digest matched. The best-effort probe runs after the existing checks.
+ * No text and no ids leave. The row's verdict is unchanged.
+ */
+export interface ReloadDiagnostic {
+    route: 'detail' | 'list' | 'signin' | 'other';
+    notFound: boolean;
+    admission: 'none' | 'checking' | 'occupied' | 'unavailable_or_reconnecting' | 'unknown';
+    transcriptCount: number;
+    stateKind: 'available' | 'expired' | 'unavailable' | 'not_captured' | 'none' | 'several';
+    digestEqual: boolean | null;
+}
+
+const TRANSCRIPT_STATES = ['expired', 'unavailable', 'not_captured'] as const;
+
+async function reloadState(page: Page, sessionId: string, savedDigest: string): Promise<ReloadDiagnostic> {
+    const pathname = (() => { try { return new URL(page.url()).pathname.replace(/\/$/, ''); } catch { return ''; } })();
+    const route: ReloadDiagnostic['route'] = pathname === `/progress/${sessionId}` || pathname === `/analytics/${sessionId}` ? 'detail'
+        : pathname === '/progress' || pathname === '/analytics' ? 'list'
+            : pathname.startsWith('/auth') ? 'signin' : 'other';
+    // One snapshot, no locator wait. Raw text stays in the test process, never in a receipt.
+    const sample = await page.evaluate((states) => {
+        const byId = (id: string) => Array.from(document.querySelectorAll<HTMLElement>(`[data-testid="${id}"]`));
+        const transcript = byId('session-detail-transcript');
+        const [admission] = byId('app-instance-admission');
+        return {
+            admissionNotice: admission ? admission.querySelector('p')?.innerText ?? '' : null,
+            notFound: byId('session-not-found-heading').length > 0,
+            transcriptCount: transcript.length,
+            alternativeStates: states.filter(kind => byId(`session-detail-transcript-${kind}`).length > 0),
+            transcriptText: transcript.length === 1 ? transcript[0].innerText : null,
+        };
+    }, TRANSCRIPT_STATES);
+    const { notFound, transcriptCount, alternativeStates, transcriptText, admissionNotice } = sample;
+    const admission: ReloadDiagnostic['admission'] = admissionNotice === null ? 'none'
+        : admissionNotice.startsWith('Checking if SpeakSharp is already open') ? 'checking'
+            : admissionNotice.startsWith('SpeakSharp is open elsewhere on your account') ? 'occupied'
+                : admissionNotice.startsWith('SpeakSharp couldn’t confirm this is your only open instance') ? 'unavailable_or_reconnecting'
+                    : 'unknown';
+    const kinds: ReloadDiagnostic['stateKind'][] = transcriptCount > 0 ? ['available', ...alternativeStates] : alternativeStates;
+    const stateKind = transcriptCount > 1 || kinds.length > 1 ? 'several' : kinds[0] ?? 'none';
+    const digestEqual = transcriptText === null ? null : sha256Hex(transcriptText) === savedDigest;
+    return { route, notFound, admission, transcriptCount, stateKind, digestEqual };
+}
+
+/**
  * `afterReload` (PM RETURN 5870036039: the PO's manual v12 order) runs AFTER the detail's reload checks — the Open Mic
  * PDF is downloaded there, as the person does it. The reload minted a new journey, so its receipt is qualified in that
  * journey (`bindReadbackJourneys` … `pdfExport`), never claimed for the recording journey.
@@ -2187,11 +2234,12 @@ async function coachingShownOnPage(page: Page, saved: SavedCoaching, sessionId: 
 export async function analyticsThroughActions(page: Page, sessionId: string, savedDigest: string, savedCoaching?: SavedCoaching, evidencePattern?: RegExp,
     afterReload?: () => Promise<void>): Promise<{
     actionClicked: boolean; listed: boolean; detailOpened: boolean; detailMatches: boolean; reloadMatches: boolean;
-    coachingBefore: CoachingShown | null; coachingAfter: CoachingShown | null;
+    coachingBefore: CoachingShown | null; coachingAfter: CoachingShown | null; reloadDiagnostic: ReloadDiagnostic | null;
 }> {
     const result = {
         actionClicked: false, listed: false, detailOpened: false, detailMatches: false, reloadMatches: false,
         coachingBefore: null as CoachingShown | null, coachingAfter: null as CoachingShown | null,
+        reloadDiagnostic: null as ReloadDiagnostic | null,
     };
     // The live after state's review link, or — after Back restored the session (#1258 D1) — its "See all sessions".
     const action = page.getByTestId('post-save-review-session-link').or(page.getByTestId('saved-session-return-see-all')).first();
@@ -2217,6 +2265,16 @@ export async function analyticsThroughActions(page: Page, sessionId: string, sav
     const again = await page.getByTestId('session-detail-transcript').waitFor({ state: 'visible', timeout: 45_000 }).then(() => true).catch(() => false);
     result.reloadMatches = again && sha256Hex(await page.getByTestId('session-detail-transcript').innerText()) === savedDigest;
     if (savedCoaching) result.coachingAfter = await coachingShownOnPage(page, savedCoaching, sessionId, evidencePattern);
+    // Snapshot the detail before the PDF callback navigates away. Never wait for a transcript here.
+    let diagnosticTimer: ReturnType<typeof setTimeout> | undefined;
+    try {
+        result.reloadDiagnostic = await Promise.race([
+            reloadState(page, sessionId, savedDigest).catch(() => null),
+            new Promise<null>(resolve => { diagnosticTimer = setTimeout(() => resolve(null), 1_000); }),
+        ]);
+    } finally {
+        clearTimeout(diagnosticTimer);
+    }
     if (afterReload) await afterReload();
     return result;
 }
@@ -2350,7 +2408,8 @@ export function analyticsRows(receipt: RwtReceipt, a: Awaited<ReturnType<typeof 
         a.detailMatches ? 'the session opened from its own control with the saved transcript (digest equal)'
             : a.detailOpened ? 'the opened transcript differs from the saved one' : 'the session detail did not open from its control');
     receipt.row('reopen after reload', a.reloadMatches ? 'PASS' : 'FAIL',
-        a.reloadMatches ? 'after a hard reload the detail still shows the saved transcript' : 'after reload the detail was missing or differed');
+        a.reloadMatches ? 'after a hard reload the detail still shows the saved transcript' : 'after reload the detail was missing or differed',
+        a.reloadDiagnostic ? { ...a.reloadDiagnostic } : undefined);
     // Runbook (3) row 6 (PM 2026-09-25): the reopened session's Analytics detail shows BOTH saved AI suggestions,
     // before and after a reload. Home may show only the next-action teaser; it is not checked here.
     if (a.coachingBefore && a.coachingAfter) {
