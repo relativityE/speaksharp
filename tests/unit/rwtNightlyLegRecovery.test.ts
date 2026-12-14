@@ -200,7 +200,7 @@ describe('recovery: one delete at most, and only a proven one clears', () => {
         const report = await recover({ admin: f.admin, cleanup: f.cleanup as never });
         expect(report).toEqual({ status: 'CLEARED', mode: 'delete', runId: RUN, attempt: 1, leg: 'J7.a', scanned: 7, found: 1, deleted: 1, remaining: 0, otherLegs: 4, nearMiss: 0, residueReason: null });
         expect(f.cleanup.mock.calls).toEqual([[{ admin: f.admin, capturedUid: uuid(1), createdEmail: address('adverse-mic-denied'), runOwnedPrefix: 'rwt-journey-adverse-mic-denied-',
-            recovery: { originalBinding: BINDING, dispatchSha: SHA, deleteAck: ACK, minAgeMs: MIN_AGE_MS } }]]);
+            recovery: { originalBinding: BINDING, dispatchSha: SHA, deleteAck: ACK, minAgeMs: MIN_AGE_MS, refuseBeforeWrite: true } }]]);
         // A caller cannot lower the floor the cleanup is given.
         const low = fakeAdmin([TARGET_ACCOUNT]);
         await recover({ admin: low.admin, cleanup: low.cleanup as never, minAgeMs: 0 });
