@@ -59,6 +59,22 @@ describe('test-integrity review scope', () => {
     ]) expect({ path, test: isTestIntegrityFile(path) }).toEqual({ path, test: true });
   });
 
+  it('recognizes only the existing enrolled nightly Python unittest as test integrity', () => {
+    const python = 'tools/cloud-test/tests/test_nightly_suite.py';
+    const files = [python, 'tools/cloud-test/nightly/tests/nightly-offline-module-contracts.test.cjs'];
+    expect(isSubstantiveImplementationFile(python)).toBe(false);
+    expect(receipt(files)).toMatchObject({ qualified: true, reviewScope: 'test_integrity', substantiveFiles: [] });
+    for (const path of ['tools/cloud-test/tests/test_other.py', 'tools/cloud-test/tests/fixtures/test_nightly_suite.py',
+      './tools/cloud-test/tests/test_nightly_suite.py', python + ' ', 'scripts/test_nightly_suite.py']) {
+      expect({ path, test: isTestIntegrityFile(path) }).toEqual({ path, test: false });
+    }
+    expect(receipt([python, 'tests/fixtures/note.json']).reasons).toEqual(['no_substantive_implementation']);
+    expect(receipt(files, { findingCount: 1 }).reasons).toEqual(['open_findings:1']);
+    expect(receipt(files, { reviewedSha: OTHER }).reasons).toEqual(['reviewed_sha_is_not_current_head']);
+    expect(receipt(files, { reviewStatus: undefined }).reasons).toEqual(['review_not_completed:missing']);
+    expect(receipt(files, { generatedAt: new Date(Date.now() - 31 * 60 * 1000).toISOString() }).reasons[0]).toMatch(/^receipt_stale:/);
+  });
+
   it('CASUALTY: an empty change set has no scope', () => {
     expect(receipt([]).reasons).toEqual(['no_substantive_implementation']);
   });
