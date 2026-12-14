@@ -633,6 +633,17 @@ export const REVIEW_ONLY_FIXTURES: Readonly<Record<string, string>> = Object.fre
  * matched the file to the manifest) leaves its input and output for offline review; nothing else about the run changes.
  * `none`: everything else, including a synthetic-labelled fixture that is not that exact audio. Its text is never written.
  */
+/**
+ * Review of #2205 (Sam): the NO-ANSWER review packet. The base record first; the evidence enrichment can only add to it. A packet
+ * write or an evidence read that throws — synchronously or not — is swallowed: the packet is offline review material and never
+ * decides whether the journey's remaining no-answer rows are written. Never throws.
+ */
+export async function recordNoAnswerPacket(packet: { record(input: FocusCoachingJudgeInput): void }, input: FocusCoachingJudgeInput,
+    readReview: () => Promise<ReviewEvidence>): Promise<'recorded' | 'base_only' | 'not_recorded'> {
+    try { packet.record(input); } catch { return 'not_recorded'; }
+    try { const review = await readReview(); packet.record({ ...input, review }); return 'recorded'; } catch { return 'base_only'; }
+}
+
 export function coachingReviewMode(fixture: { key: string; kind: string; sha256: string }, rubric: CoachingRubric | null): 'judged' | 'review_only' | 'none' {
     if (fixture.kind !== 'synthetic') return 'none';
     if (rubric) return 'judged';

@@ -28,7 +28,7 @@ import {
     isCoachingUnavailableHeadline, successDependentRow, type CoachingParentVerdict,
 } from './coachingExternal';
 import { type SaveHold, SAVE_HOLD_BUFFER_MS, SAVE_MINIMUM_MS, holdThenStop } from './rwtSaveHold';
-import { FOCUS_COACHING_HELPS_ROW, evidenceRunId, exchangeProvenance, readReviewEvidence, readTakeTranscript, type FocusCoachingJudgeInput } from './rwtCoachingJudge';
+import { FOCUS_COACHING_HELPS_ROW, evidenceRunId, exchangeProvenance, readReviewEvidence, readTakeTranscript, recordNoAnswerPacket, type FocusCoachingJudgeInput } from './rwtCoachingJudge';
 import type { CoachingGenerationTap } from './coachingGenerationTap';
 import type { ActionCaptureAttempt, ActionCaptureOutcome } from './rwtOracles';
 import {
@@ -2712,10 +2712,10 @@ export async function focusCoachingRows(
         const failedInput = { well: '', next: '', labels: request.openPoints?.labels ?? [], statuses: request.openPoints?.statuses ?? [],
             omission: 'HOLD' as const, transcript: failedTranscript, transcriptStatus: failedTranscriptStatus, provenance: failedProvenance,
             noOutputReason: take.unique ? (take.evidence.reason ?? `http_${take.evidence.httpStatus ?? 'unknown'}`) : `review_state_${state}` };
-        // Review of #2015: the base packet first; optional enrichment (one shared deadline) can only add to it.
-        packet.record(failedInput);
-        packet.record({ ...failedInput,
-            review: await readReviewEvidence(admin as never, { userId: uid, sessionId, product: 'focus_points', runId: evidenceRunId(), provenance: failedProvenance }) });
+        // Review of #2015: the base packet first; optional enrichment (one shared deadline) can only add to it. Review of #2205:
+        // a packet write or evidence read that throws never aborts the no-answer rows below.
+        await recordNoAnswerPacket(packet, failedInput, () => readReviewEvidence(admin as never,
+            { userId: uid, sessionId, product: 'focus_points', runId: evidenceRunId(), provenance: failedProvenance }));
     }
     if (!two) {
         if (parent.verdict === 'EXTERNAL') {
