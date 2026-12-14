@@ -792,7 +792,16 @@ const coachingSameTakeFallbackProfiles = coachingArchiveAndRetiredSttProfiles.ma
 const coachingPrivacyAndFallbackProfiles = coachingArchiveAndRetiredSttProfiles.map(item => ({
   ...item, files: {...item.files, [coachingTest]: '835156fe2c44160786b643e75e17210f9f3644476b703034f9b18ec311ac3ea7'},
 }));
-const ALL_COACHING_PROFILES=()=>[...coachingProfiles,...coachingEfficacyProfiles,...coachingBackoffProfiles,...coachingNeverBlocksProfiles,...coachingTimeoutFallbackProfiles,...coachingFocusOmissionGuardProfiles,...coachingOneRequestProofProfiles,...coachingRecheckProfiles,...coachingAdapterProfiles,...coachingEvidenceProfiles,...coachingClaudeProfiles,...coachingTurnkeyProfiles,...coachingFallbackProfiles,...coachingPretimerProfiles,...coachingAnswerPartsProfiles,...coachingPretimerAnswerPartsProfiles,...coachingAppInstanceProfiles,...coachingWorkflowArchiveProfiles,...coachingRetiredSttScriptsProfiles,...coachingArchiveAndRetiredSttProfiles,...coachingR8PrivacyBoundaryProfiles,...coachingSameTakeFallbackProfiles,...coachingPrivacyAndFallbackProfiles];
+// #2169 adds exact lower-bound and unavailable-filler handling. Only the reviewed handler, tests and wire fixture
+// changed. Inherit the existing selection, closure, lockfile and synthetic-only permission policy without alteration.
+const coachingFillerEvidenceProfiles = coachingPrivacyAndFallbackProfiles.map(item => ({
+  ...item, files: {...item.files,
+    'backend/supabase/functions/get-ai-suggestions/index.ts': '12ac9df73286b75585d7ad2abb692d94e27dd1ec398465860fcebe023a39428e',
+    [coachingTest]: '4504c19fa5d02bd88501f8152b1e0dafa8c27ad75d178a2690188eb30ffe3488',
+    'backend/supabase/functions/get-ai-suggestions/__golden__/coaching-wire.json': '362c2d19809892a464a269cc0008e2432016a33909afd35845b12530897eab06',
+  },
+}));
+const ALL_COACHING_PROFILES=()=>[...coachingProfiles,...coachingEfficacyProfiles,...coachingBackoffProfiles,...coachingNeverBlocksProfiles,...coachingTimeoutFallbackProfiles,...coachingFocusOmissionGuardProfiles,...coachingOneRequestProofProfiles,...coachingRecheckProfiles,...coachingAdapterProfiles,...coachingEvidenceProfiles,...coachingClaudeProfiles,...coachingTurnkeyProfiles,...coachingFallbackProfiles,...coachingPretimerProfiles,...coachingAnswerPartsProfiles,...coachingPretimerAnswerPartsProfiles,...coachingAppInstanceProfiles,...coachingWorkflowArchiveProfiles,...coachingRetiredSttScriptsProfiles,...coachingArchiveAndRetiredSttProfiles,...coachingR8PrivacyBoundaryProfiles,...coachingSameTakeFallbackProfiles,...coachingPrivacyAndFallbackProfiles,...coachingFillerEvidenceProfiles];
 /**
  * The trusted qualification registry for the coaching selection line: the pair these exact selection-file bytes were
  * approved for at qualification, or null. Release-evidence checkers bind their expected model to this (turn-key).

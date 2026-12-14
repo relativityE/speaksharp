@@ -1122,12 +1122,13 @@ Deno.test('get-ai-suggestions saved-session contract', async (t) => {
     assertEquals(fetchCount, 0);
   });
 
-  await t.step('preserves legitimate zero metrics in the grounded prompt', async () => {
+  await t.step('preserves zero pace without treating zero filler detections as clean speech', async () => {
     resetProvider();
     const mock = mockSupabase();
     assertEquals((await handler(request(), mock.create)).status, 200);
     assertStringIncludes(lastPrompt, 'Words Per Minute (WPM): 0');
-    assertStringIncludes(lastPrompt, '"count":0');
+    assertStringIncludes(lastPrompt, 'Filler measurements are unavailable for this take.');
+    assertEquals(lastPrompt.includes('"count":0'), false);
   });
 
   await t.step('returns cached strict coaching without quota or provider calls', async () => {
@@ -2232,7 +2233,7 @@ Deno.test('get-ai-suggestions saved-session contract', async (t) => {
     assertEquals((await handler(request(), mockSupabase({ session: savedSession(saved) }).create)).status, 200);
     assertStringIncludes(lastPrompt, saved.transcript);
     assertStringIncludes(lastPrompt, `Words Per Minute (WPM): ${saved.wpm}`);
-    assertStringIncludes(lastPrompt, `Filler Words: ${JSON.stringify(saved.filler_counts)}`);
+    assertStringIncludes(lastPrompt, `Detected filler words (lower bound; some may be missed): ${JSON.stringify(saved.filler_counts)}`);
     for (const excluded of ['Clarity Score', 'Pause Metrics', 'Total Words', 'Duration:', '"totalPauses"', '82%']) {
       assertEquals(lastPrompt.includes(excluded), false, `${excluded} must not be a coaching input`);
     }
@@ -2247,14 +2248,14 @@ Deno.test('get-ai-suggestions saved-session contract', async (t) => {
     const base = { transcript: 't', transcript_state: 'available', duration: 48, total_words: 118, filler_words: null,
       filler_counts: { um: 6 }, clarity_score: 82, wpm: 171, pause_metrics: { totalPauses: 7 }, ai_suggestions: null };
     const fillersChosen = buildDeliverySignals({ ...base, next_action_signal: { metric: 'filler_rate' } }, focus);
-    assertStringIncludes(fillersChosen, 'Filler Words: {"um":6}');
+    assertStringIncludes(fillersChosen, 'Detected filler words (lower bound; some may be missed): {"um":6}');
     assertEquals(fillersChosen.includes('Words Per Minute'), false);
     const paceChosen = buildDeliverySignals({ ...base, next_action_signal: { metric: 'wpm' } }, focus);
     assertStringIncludes(paceChosen, 'Words Per Minute (WPM): 171');
-    assertEquals(paceChosen.includes('Filler Words'), false);
+    assertEquals(paceChosen.includes('Detected filler words'), false);
     for (const metric of ['none', 'clarity_score', 'extended_pauses', undefined]) {
       const none = buildDeliverySignals({ ...base, next_action_signal: metric === undefined ? undefined : { metric } }, focus);
-      assertEquals(none.includes('Filler Words') || none.includes('Words Per Minute'), false, `metric ${metric} → no delivery signal`);
+      assertEquals(none.includes('Detected filler words') || none.includes('Words Per Minute'), false, `metric ${metric} → no delivery signal`);
       assertStringIncludes(none, 'coach from the Focus Points results');
     }
     for (const text of [fillersChosen, paceChosen]) {
@@ -2263,7 +2264,54 @@ Deno.test('get-ai-suggestions saved-session contract', async (t) => {
     // Open Mic, for contrast: both direct delivery signals, nothing else.
     const openMic = buildDeliverySignals({ ...base, next_action_signal: { metric: 'filler_rate' } }, { kind: 'none' });
     assertStringIncludes(openMic, 'Words Per Minute (WPM): 171');
-    assertStringIncludes(openMic, 'Filler Words: {"um":6}');
+    assertStringIncludes(openMic, 'Detected filler words (lower bound; some may be missed): {"um":6}');
+  });
+
+  await t.step('R7: filler counts reach the coach as a lower bound, never as an exact count or a next-step target', () => {
+    const focus = { kind: 'focus' as const, topic: 'Weekly handoff', points: [] };
+    const base = { transcript: 't', transcript_state: 'available', duration: 48, total_words: 118, filler_words: null,
+      filler_counts: { um: 6 }, clarity_score: 82, wpm: 171, pause_metrics: { totalPauses: 7 }, ai_suggestions: null };
+    const label = 'Detected filler words (lower bound; some may be missed): {"um":6}';
+    const rule = [
+      'Detected filler words are a lower bound, not an exact count.',
+      'never state an exact filler count',
+      'never praise a low filler count',
+      'never make filler words the next step or a target, numeric or otherwise',
+      'do not recommend "pause instead of um"',
+    ];
+    // Open Mic sends fillers: labelled a lower bound, with the rule.
+    const openMic = buildDeliverySignals({ ...base, next_action_signal: { metric: 'filler_rate' } }, { kind: 'none' });
+    assertStringIncludes(openMic, label);
+    for (const line of rule) assertStringIncludes(openMic, line);
+    // The legacy Focus `filler_rate` cue still sends fillers, so it carries the same prohibition, drill example included.
+    const legacyCue = buildDeliverySignals({ ...base, next_action_signal: { metric: 'filler_rate' } }, focus);
+    assertStringIncludes(legacyCue, label);
+    for (const line of rule) assertStringIncludes(legacyCue, line);
+    // A take whose signal is pace, or no signal, sends no filler evidence and so no filler rule.
+    for (const metric of ['wpm', 'none', undefined]) {
+      const other = buildDeliverySignals({ ...base, next_action_signal: metric === undefined ? undefined : { metric } }, focus);
+      assertEquals(/filler/i.test(other), false, `metric ${metric} → no filler label or rule`);
+    }
+    // Missing evidence is not a measured lower bound. Neither surface may use it to coach about fillers.
+    const unavailable = 'Filler measurements are unavailable for this take. Do not make filler claims or suggest a filler-based next step.';
+    for (const context of [{ kind: 'none' as const }, focus]) {
+      for (const counts of [null, {}, { um: 0, uh: 0 }, { um: '2' }, { um: 2, uh: -1 }]) {
+        const noCounts = buildDeliverySignals({ ...base, filler_counts: counts, next_action_signal: { metric: 'filler_rate' } }, context);
+        assertStringIncludes(noCounts, unavailable);
+        assertEquals(noCounts.includes('Detected filler words (lower bound'), false);
+        assertEquals(noCounts.includes('You may mention filler words neutrally'), false);
+      }
+    }
+    // An empty current map is authoritative; don't fill it with detections from an older field.
+    const emptyWithLegacy = buildDeliverySignals({ ...base, filler_counts: {}, filler_words: { um: 2 } }, { kind: 'none' });
+    assertStringIncludes(emptyWithLegacy, unavailable);
+    assertEquals(emptyWithLegacy.includes('{"um":2}'), false);
+    const legacy = buildDeliverySignals({ ...base, filler_counts: null, filler_words: { um: 2 } }, { kind: 'none' });
+    assertStringIncludes(legacy, 'Detected filler words (lower bound; some may be missed): {"um":2}');
+    const nestedLegacy = buildDeliverySignals({ ...base, filler_counts: null, filler_words: { um: { count: 2 } } }, { kind: 'none' });
+    assertStringIncludes(nestedLegacy, 'Detected filler words (lower bound; some may be missed): {"um":{"count":2}}');
+    const legacyZero = buildDeliverySignals({ ...base, filler_counts: null, filler_words: { um: { count: 0 } } }, { kind: 'none' });
+    assertStringIncludes(legacyZero, unavailable);
   });
 
   await t.step('coaching a user ALREADY received stays readable after the budget lands', async () => {
@@ -2367,7 +2415,8 @@ Deno.test('get-ai-suggestions saved-session contract', async (t) => {
     const expectedMetrics = `
       Delivery signals:
       - Words Per Minute (WPM): ${fabricated.wpm}
-      - Filler Words: ${JSON.stringify(fabricated.filler_words)}
+      - Detected filler words (lower bound; some may be missed): ${JSON.stringify(fabricated.filler_words)}
+      Detected filler words are a lower bound, not an exact count. You may mention filler words neutrally, but never state an exact filler count, never praise a low filler count, and never make filler words the next step or a target, numeric or otherwise (for example, do not recommend "pause instead of um").
     `;
     const expectedPrompt = coachingContract.promptTemplate.replace(
       /\{\{(TRANSCRIPT|METRICS)\}\}/g,
@@ -2490,8 +2539,8 @@ Deno.test('get-ai-suggestions saved-session contract', async (t) => {
     resetProvider();
     const mock = mockSupabase({ session: savedSession({ filler_words: null, filler_counts: { um: 4, uh: 3, you_know: 1 } }) });
     assertEquals((await handler(request(), mock.create)).status, 200);
-    assertStringIncludes(lastPrompt, '- Filler Words: {"um":4,"uh":3,"you_know":1}');
-    assertEquals(lastPrompt.includes('- Filler Words: N/A'), false);
+    assertStringIncludes(lastPrompt, '- Detected filler words (lower bound; some may be missed): {"um":4,"uh":3,"you_know":1}');
+    assertEquals(lastPrompt.includes('- Detected filler words (lower bound; some may be missed): N/A'), false);
   });
 
   await t.step('Nat F1: a PARTLY made point reaches the coach as partly made, never as detected (coverage = partial)', async () => {

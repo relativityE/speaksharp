@@ -258,6 +258,8 @@ const TEST_SOURCE_EXTENSION = /\.[cm]?[jt]sx?$/;
 
 export function isTestIntegrityFile(file) {
   if (typeof file !== 'string' || file.trim() === '' || file !== file.trim()) return false;
+  // This exact, already-enrolled offline unittest is executable test source. Do not admit arbitrary Python paths.
+  if (file === 'tools/cloud-test/tests/test_nightly_suite.py') return true;
   if (file.startsWith('docs/') || !TEST_SOURCE_EXTENSION.test(file)) return false;
   return file.startsWith('tests/')
     || /(^|\/)__tests__\//.test(file)
