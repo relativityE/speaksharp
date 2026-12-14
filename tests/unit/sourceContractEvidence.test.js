@@ -555,6 +555,34 @@ test(SOURCE_ASSERTION,()=>{
   fs.writeFileSync(binding.sourceContract.witnessFile,JSON.stringify(witness));
 });
 
+// #2187 (R3): the Practice Loop 1+1 count reads the AI step under "Coach’s note" first; qualification is the wiring only.
+test('practice loop wiring rejects a fix counted from the saved action alone, or counts that never reach the verdict',()=>{
+  const file='tests/live/practice-loop-journey.live.spec.ts';
+  const source=fs.readFileSync(path.join(root,file),'utf8');
+  const proof=inspectSourceContract(root,file,source);
+  assert.equal(proof.kind,'wiring-contract');
+  assert.equal(proof.liveExecution,'NOT RUN');
+  assert.equal(proof.checks,4);assert.equal(proof.detectedFaults,4);
+  for(const [from,to] of [
+    ["(await visibleNonEmptyPhrase('Coach’s note')) || (await visibleNonEmptyPhrase('Try this next run'))","await visibleNonEmptyPhrase('Try this next run')"],
+    ["(await visibleNonEmptyPhrase('Coach’s note')) || ","(await visibleNonEmptyPhrase('Try this next run')) || "],
+    ["(await visibleNonEmptyPhrase('Coach’s note')) || (await visibleNonEmptyPhrase('Try this next run'))","1"],
+    ["await visibleNonEmptyPhrase('What went well')","1"],
+    ['renderedPhraseCounts: { whatWentWell, whatToImprove }','renderedPhraseCounts: { whatWentWell: 1, whatToImprove: 1 }'],
+    ['const failures = practiceLoopJourneyFailures(evidence);','const failures: string[] = [];'],
+  ]) {
+    assert.notEqual(source.replace(from,to),source,from);
+    assert.throws(()=>inspectSourceContract(root,file,source.replace(from,to)),/Source wiring contract failed/,from);
+  }
+  for(const [from,to] of [
+    ['    practiceLoopJourneyFailures,\n','    type practiceLoopJourneyFailures,\n'],
+    ['    practiceLoopJourneyFailures,\n',''],
+  ]) {
+    assert.notEqual(source.replace(from,to),source,from);
+    assert.throws(()=>inspectSourceContract(root,file,source.replace(from,to)),/missing real imports or invalid syntax/,from);
+  }
+});
+
 // Single-target nightly leg recovery: qualification is the entry point's exact wiring, never a recovery that ran.
 test('nightly leg recovery wiring rejects a disconnected authority, claim, account pin or verdict',()=>{
   const file='tests/live/nightly-leg-recovery.live.spec.ts';

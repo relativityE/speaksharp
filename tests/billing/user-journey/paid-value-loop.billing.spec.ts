@@ -1,4 +1,4 @@
-import { test as base, expect, type Page } from '@playwright/test';
+import { test as base, expect, type Locator, type Page } from '@playwright/test';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { randomUUID } from 'node:crypto';
 import sandboxTarget from './sandbox-target.json' with { type: 'json' };
@@ -53,6 +53,20 @@ const id = (value: unknown): string => typeof value === 'string' ? value
 /** Progress eligibility needs at least 30 s and 75 words; the fixture is 65.8 s of unique speech, so 45 s never wraps. */
 const ELIGIBLE_TAKE_MS = 45_000;
 const UUID = /^[0-9a-f-]{36}$/i;
+/**
+ * #2187 (Sam's call on review P2): what a saved review shows — "What went well" and ONE next step, the AI's own or the take's
+ * saved action in its place (with the take it is bound to). Waits for the next step first.
+ */
+async function shownCoaching(review: Locator): Promise<{ well: string | null; next: string | null; nextActionSession: string | null }> {
+  const ai = review.getByTestId('review-try-next');
+  const action = review.getByTestId('review-next-action');
+  await expect(ai.or(action).first()).toBeVisible({ timeout: 60_000 });
+  return {
+    well: await review.getByTestId('review-what-went-well').textContent(),
+    next: (await ai.count()) > 0 ? await ai.textContent() : null,
+    nextActionSession: (await action.count()) > 0 ? await action.getAttribute('data-next-action-session') : null,
+  };
+}
 
 class PaidValueLoop {
   readonly steps = new Set<string>();
@@ -337,11 +351,7 @@ class PaidValueLoop {
     this.steps.add('coaching_saved');
     await this.page.goto(`${this.targets.app}/analytics/${this.firstTake}`);
     const review = this.page.getByTestId('saved-review');
-    await expect(review.getByTestId('review-try-next')).toBeVisible({ timeout: 60_000 });
-    requireFact(coachingShownAsSaved(saved, {
-      well: await review.getByTestId('review-what-went-well').textContent(),
-      next: await review.getByTestId('review-try-next').textContent(),
-    }), 'coaching_rendered_differs');
+    requireFact(coachingShownAsSaved(saved, await shownCoaching(review), this.firstTake), 'coaching_rendered_differs');
     this.steps.add('coaching_rendered');
 
     this.stage = 'recommendation';
@@ -447,11 +457,8 @@ class PaidValueLoop {
       const stored = await this.admin.from('sessions').select('ai_suggestions').eq('id', this.firstTake).maybeSingle();
       requireFact(!stored.error, 'coaching_read_failed');
       const review = other.getByTestId('saved-review');
-      await expect(review.getByTestId('review-try-next')).toBeVisible({ timeout: 60_000 });
-      requireFact(coachingShownAsSaved(savedCoaching(stored.data?.ai_suggestions), {
-        well: await review.getByTestId('review-what-went-well').textContent(),
-        next: await review.getByTestId('review-try-next').textContent(),
-      }), 'readback_coaching_differs');
+      requireFact(coachingShownAsSaved(savedCoaching(stored.data?.ai_suggestions), await shownCoaching(review), this.firstTake),
+        'readback_coaching_differs');
       await other.goto(`${this.targets.app}/analytics/${this.repeatTake}`);
       await expect(other.getByTestId('session-detail-transcript')).toBeVisible({ timeout: 60_000 });
     } finally { await fresh.close(); }

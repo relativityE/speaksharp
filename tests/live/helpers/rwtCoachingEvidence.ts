@@ -73,6 +73,19 @@ export interface CoachingPair {
   what_to_try_next: string;
 }
 
+/**
+ * #2187 (Sam's call on review P2: "Keep What went well; omit the independent AI action when a saved action exists").
+ * What a review RENDERED. With no saved next action it is the AI's pair, word for word. When the take's own saved next
+ * action is shown, the AI's step is not shown at all, so the record is "What went well" plus the take that action is bound
+ * to: the server's step is never passed off as rendered.
+ */
+export interface RenderedWithSavedAction {
+  version: CoachingPair['version'];
+  what_worked: string;
+  next_action_session_id: string;
+}
+export type RenderedCoaching = CoachingPair | RenderedWithSavedAction;
+
 export interface CoachingAuthorityReceipt {
   session_id: string;
   user_id: string;
@@ -172,7 +185,7 @@ export interface RwtCoachingTakeEvidence {
   promptSha256: string | null;
   promptGenerationReceipt?: PromptGenerationReceipt;
   authorityReceipt: CoachingAuthorityReceipt;
-  renderedSuggestions: CoachingPair;
+  renderedSuggestions: RenderedCoaching;
 }
 
 export interface RwtCoachingEvidenceInput {
@@ -223,6 +236,15 @@ export function canonicalSuggestionSha256(value: unknown): string {
   return createHash('sha256').update(jsonbText(value), 'utf8').digest('hex');
 }
 
+const exactRenderedAction = (value: unknown): value is RenderedWithSavedAction => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const item = value as Record<string, unknown>;
+  return JSON.stringify(Object.keys(item).sort()) === JSON.stringify(['next_action_session_id', 'version', 'what_worked'])
+    && (item.version === 'gemini_coaching_v1' || item.version === 'gemini_coaching_focus_v1')
+    && typeof item.what_worked === 'string' && item.what_worked.trim().length > 0
+    && typeof item.next_action_session_id === 'string' && item.next_action_session_id.length > 0;
+};
+
 const exactPair = (value: unknown): value is CoachingPair => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const item = value as Record<string, unknown>;
@@ -234,6 +256,20 @@ const exactPair = (value: unknown): value is CoachingPair => {
 
 const PROMPT_INPUT_MAX_CHARS = 8000;
 const PROMPT_FOCUS_LABEL_MAX_CHARS = 200;
+/** R7: byte-for-byte the Edge's `FILLER_LOWER_BOUND_RULE` (get-ai-suggestions/index.ts); change both together. */
+const FILLER_LOWER_BOUND_RULE = 'Detected filler words are a lower bound, not an exact count. You may mention filler words neutrally, but never state an exact filler count, never praise a low filler count, and never make filler words the next step or a target, numeric or otherwise (for example, do not recommend "pause instead of um").';
+const FILLER_UNAVAILABLE_SIGNAL = '- Filler measurements are unavailable for this take. Do not make filler claims or suggest a filler-based next step.';
+
+// A zero detector result cannot distinguish clean speech from missed disfluencies (#1472).
+// Keep this rule identical in the Edge prompt and independent prompt reconstruction.
+function hasObservedFillers(evidence: unknown, legacy: boolean): boolean {
+  if (evidence === null || typeof evidence !== 'object' || Array.isArray(evidence)) return false;
+  const counts = Object.values(evidence).map((value: unknown) =>
+    legacy && value !== null && typeof value === 'object' && !Array.isArray(value)
+      ? (value as Record<string, unknown>).count : value);
+  return counts.every((count) => typeof count === 'number' && Number.isInteger(count) && count >= 0 && count <= 1_000_000)
+    && counts.some((count) => typeof count === 'number' && count > 0);
+}
 
 /** Recompute the Edge's response-only selected-session binding from the authenticated DB readback identity. */
 export function coachingSessionBindingSha256(userId: string, sessionId: string): string {
@@ -292,7 +328,9 @@ export function recomputeCoachingPromptSha256(
   if (!['wpm', 'filler_counts', 'filler_words', 'next_action_signal'].every((key) => Object.prototype.hasOwnProperty.call(metrics, key))) return null;
   if (metrics.wpm !== null && (typeof metrics.wpm !== 'number' || !Number.isFinite(metrics.wpm))) return null;
   const fillerEvidence = metrics.filler_counts ?? metrics.filler_words;
-  const fillers = `- Filler Words: ${fillerEvidence == null ? 'N/A' : JSON.stringify(fillerEvidence)}`;
+  const fillers = !hasObservedFillers(fillerEvidence, metrics.filler_counts == null)
+    ? FILLER_UNAVAILABLE_SIGNAL
+    : `- Detected filler words (lower bound; some may be missed): ${JSON.stringify(fillerEvidence)}\n      ${FILLER_LOWER_BOUND_RULE}`;
   const pace = `- Words Per Minute (WPM): ${metrics.wpm ?? 'N/A'}`;
   let metricsText: string;
   let focusText = '';
@@ -463,10 +501,14 @@ function validateTake(take: RwtCoachingTakeEvidence, releaseSha: string, label: 
   if (take.source === 'cache' && (take.providerAttempts !== 0 || take.retryCount !== 0 || take.providerDurationMs !== 0)) {
     throw new Error(`${label}: cache replay must not claim a provider attempt or provider latency`);
   }
-  if (!exactPair(take.renderedSuggestions)
-    || take.renderedSuggestions.version !== receipt.ai_suggestions.version
-    || take.renderedSuggestions.what_worked !== receipt.ai_suggestions.what_worked
-    || take.renderedSuggestions.what_to_try_next !== receipt.ai_suggestions.what_to_try_next) {
+  const rendered = take.renderedSuggestions;
+  const renderedAgrees = exactPair(rendered)
+    ? rendered.version === receipt.ai_suggestions.version && rendered.what_worked === receipt.ai_suggestions.what_worked
+      && rendered.what_to_try_next === receipt.ai_suggestions.what_to_try_next
+    // #2187: the AI's step was withheld for this take's own saved action; "What went well" must still be the saved one.
+    : exactRenderedAction(rendered) && rendered.version === receipt.ai_suggestions.version
+      && rendered.what_worked === receipt.ai_suggestions.what_worked && rendered.next_action_session_id === take.sessionId;
+  if (!renderedAgrees) {
     throw new Error(`${label}: rendered suggestions differ from the server-authorized saved pair`);
   }
   if (take.product === 'open_mic' && receipt.ai_suggestions.version !== 'gemini_coaching_v1') {

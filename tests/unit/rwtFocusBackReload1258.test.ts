@@ -57,7 +57,7 @@ describe('Focus Back from Progress, then reload', () => {
         expect(step).toMatch(/reviewAfterReload: reload\.review/);
         const journey = readFileSync(resolve(__dirname, '../live/helpers/rwtJourney.ts'), 'utf8');
         const reloadHelper = journey.slice(journey.indexOf('export async function reloadRestoredSession'), journey.indexOf('export function backFromProgressRows'));
-        expect(reloadHelper).toMatch(/readRestoredReview\(page, savedCoaching\)/);
+        expect(reloadHelper).toMatch(/readRestoredReview\(page, sessionId, savedCoaching\)/);
         const reads = step.match(/admin!\.from\(/g)?.length ?? 0;
         expect([reads > 0, step.match(/\(fail closed\)/g)?.length ?? 0]).toEqual([true, reads]);
     });

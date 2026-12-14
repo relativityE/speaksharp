@@ -126,6 +126,7 @@ import { CoachingGenerationTap } from './helpers/coachingGenerationTap';
 import { armOneCoachingProviderBoundary, singleCoachingProof } from './helpers/rwtSingleCoachingProof';
 import { feedbackDiagnosticChainRow } from './helpers/coachingFeedbackAdapter';
 import { capturedTakesDifferVerdict, coachingPromptBindingRow, coachingRequestBudgetRow, createCoachingTakeCapture } from './helpers/rwtCoachingCollector';
+import { readShownNext, renderedCoachingOf, savedActionShownFor, shownAiStep, shownNextAgrees, type ShownNext } from './helpers/rwtShownNext';
 import { LATE_COACHING_ROW, answerOrder, deferredLateCoachingSink, latestAnsweredAt, ownerSessionReader } from './helpers/rwtLateCoaching';
 import { combineInterruptedClaims, interruptedTimingClaim, interruptedVisibleClaim, type Claim, type TimingObservation } from './helpers/rwtInterruptedTakeClaims';
 import { journeyDocument, journeyDocumentFence, openFreshSessionInJourneyDocument, routeInJourneyDocument, stillInJourneyDocumentOn, unchangedDocument } from './helpers/rwtOnePageReview';
@@ -171,9 +172,12 @@ const JOURNEY = 'open_mic';
 const COACHING_WORD_TARGET = 10;
 /** #1258 (Codex r4188372867): ABOUT 8-10 words — a shorter phrase is not within the target. */
 const COACHING_WORD_TARGET_MIN = 8;
-/** Accepted headings (runbook (3) row 5: Akin also accepts "What to try next"). */
+/**
+ * The strength's heading. #2187: the next step is read by test id (`readShownNext`), not by heading: it is the AI's own step
+ * (under "Coach’s note", or "Try this next run" / "What to try next" on a build served before R3), or this take's saved
+ * action under "Try this next run" in its place.
+ */
 const WELL_HEADINGS = ['What went well'] as const;
-const NEXT_HEADINGS = ['Try this next run', 'What to try next'] as const;
 /** Same phrase, ignoring case, spacing and trailing punctuation. */
 const samePhrase = (a: string, b: string): boolean =>
     normalisePhraseText(a) !== '' && normalisePhraseText(a) === normalisePhraseText(b);
@@ -355,6 +359,7 @@ test.describe('RWT — Open Mic first session @live', () => {
         // Coaching text, in memory only for the visible/saved/after-reload comparisons; never written anywhere.
         let shownWell = '';
         let shownNext = '';
+        let shownNextState: ShownNext = { kind: 'none' };
         // J1.b evaluation packet (synthetic fixture only; advisory; to the 1-day review artifact, never the receipt).
         const openMicReviewRubric = openMicReviewRubricFor(OPEN_MIC_FIXTURE_KEY);
         let openMicReview: OpenMicReview | null = null;
@@ -766,11 +771,27 @@ test.describe('RWT — Open Mic first session @live', () => {
                     return '';
                 };
                 shownWell = await phrase(WELL_HEADINGS);
-                shownNext = await phrase(NEXT_HEADINGS);
+                // #2187 (Sam's call on review P2): the next step shown is the AI's own, or this take's saved pace action in
+                // its place (never both). Read by test id, so a build served before R3 (AI step under "Try this next run")
+                // reads the same way.
+                shownNextState = await readShownNext(card);
+                const actionShown = savedActionShownFor(shownNextState, persistedId);
+                shownNext = shownAiStep(shownNextState);
                 receipt.forbid(shownWell, shownNext);
+                // The model's own next step: the one shown, or, when the saved action stands in its place, the saved one (read
+                // here, fail closed), so the quality rows below judge what the model wrote at full strength.
+                let modelNext = shownNext;
+                if (actionShown) {
+                    const { data: early, error: earlyErr } = await admin!.from('sessions').select('ai_suggestions')
+                        .eq('id', persistedId).eq('user_id', capturedUid).single();
+                    if (earlyErr) throw new Error(`saved coaching read failed (fail closed): ${earlyErr.code ?? 'unknown'}`);
+                    const step = (early?.ai_suggestions as { what_to_try_next?: unknown } | null)?.what_to_try_next;
+                    modelNext = typeof step === 'string' ? step.trim() : '';
+                    receipt.forbid(modelNext);
+                }
                 const well = shownWell ? countWords(shownWell) : null;
-                const next = shownNext ? countWords(shownNext) : null;
-                const twoPhrases = state === 'ready' && well !== null && next !== null;
+                const next = modelNext ? countWords(modelNext) : null;
+                const twoPhrases = state === 'ready' && well !== null && (shownNext !== '' || (actionShown && next !== null));
                 const inTarget = (n: number) => n >= COACHING_WORD_TARGET_MIN && n <= COACHING_WORD_TARGET;
                 const withinTarget = twoPhrases && inTarget(well!) && inTarget(next!);
                 // The reason is read before its row is written; a read still pending at the bound is UNKNOWN, never `null`.
@@ -804,7 +825,7 @@ test.describe('RWT — Open Mic first session @live', () => {
                     // PR 2: a take with NO answer still leaves its packet (inputs, attempts, timing, "no output" with why).
                     const { transcript, status: transcriptStatus } = await readTakeTranscript(admin as never, persistedId, capturedUid);
                     const provenance = exchangeProvenance(takeExchanges, take);
-                    openMicReview = { well: rendered ? shownWell : '', next: rendered ? shownNext : '', transcript, transcriptStatus, provenance, review: null,
+                    openMicReview = { well: rendered ? shownWell : '', next: rendered ? modelNext : '', transcript, transcriptStatus, provenance, review: null,
                         noOutputReason: rendered ? null : take.unique ? (take.evidence.reason ?? `http_${take.evidence.httpStatus ?? 'unknown'}`) : `review_state_${state}` };
                     // Base packet first (review of #2015); the enrichment below can only add to it.
                     writeOpenMicReview(openMicReviewRubric, openMicReview, 'base');
@@ -822,19 +843,20 @@ test.describe('RWT — Open Mic first session @live', () => {
                             : `served whole; a phrase is outside the ${COACHING_WORD_TARGET_MIN}-${COACHING_WORD_TARGET}-word band (${bandSide(well!, next!, COACHING_WORD_TARGET_MIN, COACHING_WORD_TARGET)}; a quality measure, not a failure)`,
                 });
                 receipt.row('coaching length', lengthRow.verdict, lengthRow.detail, { wellWords: well, nextWords: next, withinTarget });
-                const distinct = twoPhrases && samePhrase(shownWell, shownNext) === false;
+                const distinct = twoPhrases && samePhrase(shownWell, modelNext) === false;
                 const distinctRow = successDependentRow(coachingParent, {
                     verdict: distinct ? 'PASS' : twoPhrases ? 'FAIL' : 'HOLD',
                     detail: distinct ? 'the two phrases are different suggestions' : twoPhrases ? 'both headings show the same phrase' : 'no phrases to compare',
                 });
                 receipt.row('coaching phrases distinct', distinctRow.verdict, distinctRow.detail);
                 // #1258 R4: the provider schema's own ceiling (240 characters per phrase), on what the person sees.
-                const ceiling = characterCeilingVerdict(shownWell ?? '', shownNext ?? '');
+                const ceiling = characterCeilingVerdict(shownWell ?? '', modelNext ?? '');
                 const ceilingRow = successDependentRow(coachingParent, { verdict: ceiling.status, detail: ceiling.detail });
                 receipt.row('coaching within the character ceiling', ceilingRow.verdict, ceilingRow.detail,
-                    { wellChars: (shownWell ?? '').length, nextChars: (shownNext ?? '').length });
+                    { wellChars: (shownWell ?? '').length, nextChars: (modelNext ?? '').length });
 
-                // The visible text must BE the saved coaching response, field for field (compared in Node only).
+                // The visible text must BE the saved coaching response, field for field (compared in Node only). #2187: with
+                // this take's saved action shown in its place, the AI's step must not be shown at all.
                 const { data: savedRow, error: savedAiErr } = await admin!.from('sessions').select('ai_suggestions')
                     .eq('id', persistedId).eq('user_id', capturedUid).single();
                 if (savedAiErr) throw new Error(`saved coaching read failed (fail closed): ${savedAiErr.code ?? 'unknown'}`);
@@ -843,7 +865,7 @@ test.describe('RWT — Open Mic first session @live', () => {
                 savedNext = typeof savedAi?.what_to_try_next === 'string' ? savedAi.what_to_try_next.trim() : '';
                 receipt.forbid(savedWell, savedNext);
                 const wellMatches = savedWell !== '' && samePhrase(shownWell, savedWell);
-                const nextMatches = savedNext !== '' && samePhrase(shownNext, savedNext);
+                const nextMatches = savedNext !== '' && shownNextAgrees(shownNextState, persistedId, savedNext, normalisePhraseText);
                 // Under EXTERNAL a saved coaching response must still be ABSENT: a pair saved for a failed request is ours, not
                 // the provider's, so it is never waived (successDependentRow only replaces a row with no answer to compare).
                 // Codex P1 r4276817126: only a NULL column is a confirmed absence; a malformed value is present (an app defect).
@@ -1120,8 +1142,7 @@ test.describe('RWT — Open Mic first session @live', () => {
                 });
                 // Witness A while its saved inputs still exist. B is observed passively during the unchanged rapid
                 // Repeat flow; the observer never waits for coaching ahead of that press and never substitutes C.
-                await coachingCapture.sample(persistedId, shownWell && shownNext
-                    ? { version: 'gemini_coaching_v1', what_worked: shownWell, what_to_try_next: shownNext } : null);
+                await coachingCapture.sample(persistedId, renderedCoachingOf('gemini_coaching_v1', shownWell, shownNextState, persistedId));
                 coachingCapture.start();
                 // A candidate comparable save take (run 43065574631: the 7 s take was below progress eligibility by construction).
                 // Its time budget is not proven here (see OPEN_MIC_COMPARABLE_SAVE_TAKE_MS).
@@ -1232,7 +1253,7 @@ test.describe('RWT — Open Mic first session @live', () => {
                     receipt, page, admin: admin as never, exchanges: generations.exchanges,
                     fixture: { key: fixture.key, kind: fixture.entry.kind, sha256: fixture.entry.kind === 'synthetic' ? fixture.entry.sha256 : undefined },
                     suiteId: SUITE, product: 'open_mic', userId: capturedUid, firstSessionId: persistedId, repeatSessionId,
-                    firstRendered: shownWell && shownNext ? { version: 'gemini_coaching_v1', what_worked: shownWell, what_to_try_next: shownNext } : null,
+                    firstRendered: persistedId ? renderedCoachingOf('gemini_coaching_v1', shownWell, shownNextState, persistedId) : null,
                     releaseSha: expectedReleaseSha(), outputDirs: [testInfo.outputDir, testInfo.project.outputDir],
                     captured: coachingCapture ?? undefined,
                 });

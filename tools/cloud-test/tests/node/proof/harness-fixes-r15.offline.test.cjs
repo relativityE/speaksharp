@@ -194,7 +194,7 @@ test('E2 static: the live window is recorded exactly once, before Stop, and open
   assert.ok(start>=0&&end>start,'the AHT-01/02/03 branch and the AHT-04 boundary are both present');const body=s.slice(start,end);
   const at=(anchor,from)=>{const i=body.indexOf(anchor,from);assert.ok(i>=0,'missing in the AHT-01/02/03 branch: '+anchor);return i;};
   const live=at('await emitPresentation(livePresentation,',0),stop=at('await ui.stop(page);',live),saved=at('const first=await ui.saved(page);',stop),
-        once=at("await check('saved-once',ownSaved(firstSavedRows,first)",saved),review=at('await presentationRows(await presentation.openMicReview(page))',once);
+        once=at("await check('saved-once',ownSaved(firstSavedRows,first)",saved),review=at('await presentationRows(await presentation.openMicReview(page,',once);
   assert.ok(live<stop&&stop<saved&&saved<once&&once<review&&review<body.length,'live emit < Stop < awaited ui.saved < saved-once < review < next case');
   assert.equal((s.match(/emitPresentation\(livePresentation,/g)||[]).length,1,'the live window is emitted exactly once in the adapter');
   assert.equal((s.match(/presentation\.openMicReview\(/g)||[]).length,1,'the review rows are recorded once in the adapter, in this branch');

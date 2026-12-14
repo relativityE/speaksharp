@@ -70,9 +70,18 @@ export function savedCoaching(raw: unknown): SavedReview {
 const normalize = (text: string | null) => (text ?? '').replace(/\s+/g, ' ').trim();
 
 /** The rendered pair must be exactly the saved pair, not merely present. */
-export function coachingShownAsSaved(saved: SavedReview, shown: { well: string | null; next: string | null }): boolean {
-  return normalize(shown.well) === normalize(saved.whatWorked) && normalize(shown.next) === normalize(saved.whatToTryNext)
-    && normalize(shown.next).length > 0;
+/**
+ * The saved review shows the saved coaching. #2187 (Sam's call on review P2): when the take's saved next action is shown
+ * (`nextActionSession`), the AI's own step must NOT be shown and the action must be this take's (`sessionId`); otherwise the
+ * AI's step must equal the saved one.
+ */
+export function coachingShownAsSaved(saved: SavedReview,
+  shown: { well: string | null; next: string | null; nextActionSession?: string | null }, sessionId?: string): boolean {
+  const wellShown = normalize(shown.well).length > 0 && normalize(shown.well) === normalize(saved.whatWorked);
+  if (shown.nextActionSession !== undefined && shown.nextActionSession !== null) {
+    return wellShown && shown.next === null && sessionId !== undefined && shown.nextActionSession === sessionId;
+  }
+  return wellShown && normalize(shown.next) === normalize(saved.whatToTryNext) && normalize(shown.next).length > 0;
 }
 
 export interface RecommendationRecord {

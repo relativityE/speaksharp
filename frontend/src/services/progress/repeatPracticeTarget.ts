@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { getSupabaseClient } from '@/lib/supabaseClient';
-import { readSavedReview, savedReviewVersion } from '@/components/practice/lastSessionFix';
+import { focusNextAction, openMicNextAction, savedNextActionCopy, type SavedNextAction } from '@/services/review/savedNextAction';
 import { loadSavedFocusPointsCoverage } from '@/services/objective/savedFocusPointsCoverage';
 import { authEpoch, currentOwnerId } from '@/services/loginSessionLog';
-import { getOpenAttemptForUser, openAttemptSnapshot, subscribeOpenAttempt, type RepeatTargetReference } from './openAttempt';
+import { getOpenAttemptForUser, openAttemptSnapshot, REPEAT_TARGET_CRITERION, subscribeOpenAttempt, type RepeatTargetReference } from './openAttempt';
 
 export interface FocusTargetSelection {
     projectId: string; briefId: string; topic?: string; points?: string[];
@@ -33,34 +33,45 @@ export function sameFocus(a: FocusTargetSelection | null, b: FocusTargetSelectio
         === JSON.stringify([b.projectId, b.briefId, b.topic, b.points]);
 }
 
-/** Read-only, never generate coaching. Every await is followed by the caller's identity/generation check. */
+/**
+ * The repeat's target is the take's ONE saved, measurable action (R3 #2176, `savedNextAction.ts`), never the AI sentence:
+ * its saved pace cue on Open Mic, its missed points on Focus Points. It is read from the saved row, so it is the same with
+ * AI coaching on or off, and a contrary AI sentence can never become the target. With no valid saved action there is no
+ * target. Read-only, never generate coaching. Every await is followed by the caller's identity/generation check.
+ */
+export async function savedActionInstruction(action: SavedNextAction): Promise<{ instruction: string; instructionHash: string }> {
+    const instruction = savedNextActionCopy(action).title;
+    return { instruction, instructionHash: await hash([REPEAT_TARGET_CRITERION, action.kind, instruction]) };
+}
+
 async function source(ownerId: string, sessionId: string, current: () => boolean) {
     const check = () => { if (!current()) throw unavailable(); };
     check();
-    const { data, error } = await getSupabaseClient().from('sessions').select('ai_suggestions,product')
+    const { data, error } = await getSupabaseClient().from('sessions').select('product,next_action_signal')
         .eq('id', sessionId).eq('user_id', ownerId).maybeSingle();
     check();
     if (error || !data) throw unavailable();
-    const row = data as { ai_suggestions?: unknown; product?: unknown };
-    const review = readSavedReview(row.ai_suggestions);
-    const version = savedReviewVersion(row.ai_suggestions);
+    const row = data as { product?: unknown; next_action_signal?: unknown };
     const marker = row.product === 'open_mic' || row.product === 'focus_points' ? row.product : null;
-    if (!review || !version || (marker === null && row.product != null)) throw unavailable();
-    // A Focus repeat needs Focus-specific cached coaching and the complete durable point set. A legacy row saved before
-    // sessions.product existed carries no marker; like the saved review, it is Focus only when that durable record
-    // exists, and it is never guessed as Open Mic.
+    if (marker === null && row.product != null) throw unavailable();
+    // A Focus repeat needs the complete durable point set and its saved results. A legacy row saved before sessions.product
+    // existed carries no marker; like the saved review, it is Focus only when that durable record exists, never guessed.
     let coverage: Awaited<ReturnType<typeof loadSavedFocusPointsCoverage>> | null = null;
-    if (marker !== 'open_mic') {
-        if (version !== 'gemini_coaching_focus_v1') throw unavailable();
+    let action: SavedNextAction | null;
+    if (marker === 'open_mic') {
+        action = openMicNextAction(row.next_action_signal);
+    } else {
         coverage = await loadSavedFocusPointsCoverage(sessionId);
         check();
         if (coverage.kind !== 'coverage' || coverage.briefReadFailed || !coverage.brief) throw unavailable();
+        action = focusNextAction(coverage.points);
     }
+    if (!action) throw unavailable();
     const product = marker ?? 'focus_points';
-    const instructionHash = await hash(['repeat_cached_instruction_v1', version, review.whatToTryNext]);
+    const { instruction, instructionHash } = await savedActionInstruction(action);
     check();
     let focus: Required<FocusTargetSelection> | null = null;
-    const reference: RepeatTargetReference = { version: 1, criterion: 'repeat_cached_instruction_v1', product, instructionHash };
+    const reference: RepeatTargetReference = { version: 1, criterion: REPEAT_TARGET_CRITERION, product, instructionHash };
     if (product === 'focus_points' && coverage?.kind === 'coverage' && coverage.brief) {
         const brief = coverage.brief;
         focus = { projectId: brief.projectId, briefId: brief.briefId, topic: brief.topic, points: coverage.points.map(p => p.label) };
@@ -69,7 +80,7 @@ async function source(ownerId: string, sessionId: string, current: () => boolean
         check();
         reference.focus = { projectId: focus.projectId, briefId: focus.briefId, setHash };
     }
-    return { instruction: review.whatToTryNext, focus, reference };
+    return { instruction, focus, reference };
 }
 
 export async function validateDisplayedTarget(snapshot: DisplayedRepeatTarget): Promise<RepeatTargetReference> {
