@@ -4,11 +4,12 @@
  * 918f676c). Offline: the served-model scores below are the calibration measured on production e17647b1 with the pinned
  * nli-deberta-v3-xsmall bytes; the transcript is the partial fixture's own script.
  */
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
-    FOCUS_COACHING_HELPS_ROW, FOCUS_COACHING_OPEN_POINT_ROW, coachingReviewRecord, coachingRubricFor, discoverMeaningWorkerUrl,
+    FOCUS_COACHING_HELPS_ROW, FOCUS_COACHING_OPEN_POINT_ROW, REVIEW_ONLY_FIXTURES, REVIEW_ONLY_RUBRIC, coachingReviewMode, coachingReviewRecord, coachingRubricFor, discoverMeaningWorkerUrl,
     focusCoachingJudgeRows, judgeFocusCoaching, judgeQuestions, meaningModelPins, phraseGrounding, scoreWithServedMeaningModel, unsupportedDetailCount, orderedSignpostPraise, writeCoachingReview,
     OPEN_MIC_REVIEW_ROW, OPEN_MIC_REVIEW_RUBRICS, TRANSCRIPT_READ_MS, canonicalPairSha256, evidenceRunId, exchangeProvenance, readReviewEvidence, groundingQuestions, openMicAdvisoryRows, openMicReviewRubricFor, readTakeTranscript,
     type FocusCoachingJudgeInput, type NliQuestion, type NliScore,
@@ -248,12 +249,52 @@ describe('wiring: the journey records the pair and judges it after the timing-se
         expect(fn).toContain('request.coachingJudge.record({ ...judgeInput, review });');
         expect(fn).toContain("const review = await readReviewEvidence(admin as never, { userId: uid, sessionId, product: 'focus_points', runId: evidenceRunId(), provenance });");
         // PR 2: a take with no answer still records its failure packet, before any no-answer return.
-        const failure = fn.indexOf('if (!two && request.coachingJudge) {');
+        expect(fn).toContain('const packet = request.coachingJudge ?? request.coachingReview;');
+        const failure = fn.indexOf('if (!two && packet) {');
         expect(failure).toBeGreaterThan(-1);
         expect(failure).toBeLessThan(fn.indexOf('    if (!two) {'));
         expect(fn.slice(failure, fn.indexOf('    if (!two) {'))).toContain('noOutputReason:');
         expect(fn).toContain('const provenance = exchangeProvenance(takeExchanges, take);');
         expect(fn).toContain('receipt.row(FOCUS_COACHING_HELPS_ROW, judged.verdict, judged.detail);');
+    });
+    it('a synthetic fixture WITHOUT a rubric (the full Focus take) leaves a review-only packet and nothing else changes', () => {
+        // The mode: only a synthetic fixture ever leaves text; a rubric means judged; no rubric means the packet alone.
+        expect(coachingRubricFor('focus_points_tts')).toBeNull();
+        const pin = '528cac3c11ca5cd18df119636212e654d4fcc6643f0e4b0bf943d581c1b42ccc';
+        const manifest = JSON.parse(readFileSync(path.join(root, 'tests/fixtures/rwt/rwt-fixtures.manifest.json'), 'utf8')).fixtures;
+        // The pin is the manifest's, and the committed audio really hashes to it (the loader refuses anything else).
+        expect(REVIEW_ONLY_FIXTURES).toEqual({ focus_points_tts: pin });
+        expect([manifest.focus_points_tts.kind, manifest.focus_points_tts.sha256]).toEqual(['synthetic', pin]);
+        expect(createHash('sha256').update(readFileSync(path.join(root, 'tests/fixtures/rwt', manifest.focus_points_tts.file))).digest('hex')).toBe(pin);
+        expect(journey).toContain("if (actual !== entry.sha256) throw new Error(`FIXTURE GATE:");
+        const full = { key: 'focus_points_tts', kind: 'synthetic', sha256: pin };
+        expect(coachingReviewMode(full, null)).toBe('review_only');
+        expect(coachingReviewMode(full, rubric)).toBe('judged');
+        // Negative controls: a kind label alone is never enough.
+        expect(coachingReviewMode({ ...full, sha256: 'a'.repeat(64) }, null)).toBe('none');
+        expect(coachingReviewMode({ ...full, key: 'open_mic_tts' }, null)).toBe('none');
+        expect(coachingReviewMode({ ...full, key: 'focus_points_partial_repeat_tts', sha256: manifest.focus_points_partial_repeat_tts.sha256 }, null)).toBe('none');
+        expect(coachingReviewMode({ ...full, kind: 'human' }, null)).toBe('none');
+        expect(coachingReviewMode({ ...full, kind: 'human' }, rubric)).toBe('none');
+        // The packet: the real input and output, no question scored, no verdict.
+        const rec = coachingReviewRecord({ suite: 'focus-points-session', release: 'r', fixture: 'focus_points_tts', rubric: REVIEW_ONLY_RUBRIC,
+            input: input('You named the shared board early.', 'Slow down before the pilot.', { transcript: 'the take' }), questions: { none: true }, scores: null, rows: [], stage: 'base' });
+        expect([rec.rubricVersion, rec.judgement, rec.scored, rec.verdicts, rec.phrases, rec.transcript])
+            .toEqual(['review-only', 'pending', [], [], { well: 'You named the shared board early.', next: 'Slow down before the pilot.' }, 'the take']);
+        // The wiring: the recorder exists only in review-only mode, and the human row is written exactly as before, first.
+        expect(focus).toContain("if (coachingReviewMode({ key: fixture.key, kind: fixture.entry.kind, sha256: fixture.entry.sha256 }, coachingRubric) === 'review_only') {");
+        expect(focus).toContain('rubric: REVIEW_ONLY_RUBRIC, input,');
+        const fn = journey.slice(journey.indexOf('export async function focusCoachingRows('));
+        const human = fn.indexOf("humanObservation(receipt, 'focus_coaching_covers_points'");
+        const review = fn.indexOf('if (request.coachingReview) {');
+        expect(human).toBeGreaterThan(-1);
+        expect(review).toBeGreaterThan(human);
+        const block = fn.slice(review, fn.indexOf('// #1538 (PROPOSAL)'));
+        expect(block).toContain('request.coachingReview.record(reviewInput);');
+        expect(block).toContain('} catch { /* the packet never changes the journey */ }');
+        expect(block).not.toMatch(/receipt\.row|humanObservation|throw /);
+        // The judged branch is untouched: it is still chosen only by the judge recorder.
+        expect(fn).toContain('if (request.coachingJudge && request.openPoints) {');
     });
     it('the judge step runs after the harness parity counts, passes the cancel signal, and HOLDs if it never wrote', () => {
         const parity = focus.indexOf("await steps.step('harness parity counts'");
@@ -579,7 +620,7 @@ describe('review of #2015 (privacy): exact-text evidence only for a checksum-ver
         // Base packet before enrichment, on both paths.
         const journey = live('live/helpers/rwtJourney.ts');
         expect(journey.indexOf('request.coachingJudge.record(judgeInput);')).toBeLessThan(journey.indexOf("const review = await readReviewEvidence(admin as never, { userId: uid, sessionId, product: 'focus_points'"));
-        expect(journey.indexOf('request.coachingJudge.record(failedInput);')).toBeGreaterThan(-1);
+        expect(journey.indexOf('packet.record(failedInput);')).toBeGreaterThan(-1);
         expect(spec.indexOf("writeOpenMicReview(openMicReviewRubric, openMicReview, 'base');")).toBeLessThan(spec.indexOf("review: await readReviewEvidence(admin as never, { userId: capturedUid"));
     });
 });
