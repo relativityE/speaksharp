@@ -48,9 +48,10 @@ beforeEach(() => {
     vi.spyOn(Date, 'now').mockImplementation(() => now);
 });
 afterEach(() => {
+    // Dispose on the clock that created the heartbeat, before restoring the real timers.
+    for (const t of ['mo-1', 'mo-2', 'mo-9']) disposeMarkerObserverInPage(t);
     vi.useRealTimers();
     vi.restoreAllMocks();
-    for (const t of ['mo-1', 'mo-2', 'mo-9']) disposeMarkerObserverInPage(t);
     delete w.__rwtMarkerObserver__;
     delete w.__rwtMicAcquisitionLog__;
     delete w.__rwtMicAcquisitions__;
@@ -321,7 +322,11 @@ describe('Sam 7:34 #3: the acquisition copy is sealed with the window, in one to
     it('a replaced document (the token\'s state gone, another observer present) seals nothing: null, so the journey HOLDs', () => {
         rail(['pending', 'pending']);
         arm('mo-1');
-        delete w.__rwtMarkerObserver__; // a navigation drops the old document's window state
+        // Browser navigation releases the old document and its timers. Dropping just the jsdom
+        // property would lose the only handle to the heartbeat while leaving its interval alive.
+        const clearHeartbeat = vi.spyOn(globalThis, 'clearInterval');
+        expect(disposeMarkerObserverInPage('mo-1')).toBe(true);
+        expect(clearHeartbeat).toHaveBeenCalledTimes(1);
         arm('mo-9');
         expect(freezeMarkerObserverInPage('mo-1')).toBeNull();
     });
