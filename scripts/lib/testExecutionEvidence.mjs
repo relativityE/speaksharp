@@ -143,7 +143,7 @@ const deployedCoachingFixture = Object.freeze({
   fixtureFile:'tests/live/helpers/deployedCoachingContract.json', testFile:'tests/unit/deployedCoachingContractExecution1812.test.ts', protocol:'deployed-coaching',
   assertion:'deployed coaching fixture drives both actual readers and rejects changed input',
   sha256:'70c3099769cf24ac4faf3b4c191e322e50a0f1b34228a3aa72199a8f06adbe1b', consumerSha256:'9ff70aa89df82c44ec1069c249d775c578a2a93b96859af336991bb1db143caa',
-  readers:[{file:'tests/live/helpers/rwtCoachingConsistency.ts',sha256:'8d88af5d8991abb0ff8637bc566ae5d45e763fa90f9f9effeb98e8bd51d15a2e'},{file:'tests/live/helpers/rwtCoachingEvidence.ts',sha256:'0961115ab7ef23f4d8836dd7eee44790d55ea1df602117776a17dcdca7d90656'}],
+  readers:[{file:'tests/live/helpers/rwtCoachingConsistency.ts',sha256:'8d88af5d8991abb0ff8637bc566ae5d45e763fa90f9f9effeb98e8bd51d15a2e'},{file:'tests/live/helpers/rwtCoachingEvidence.ts',sha256:'ccd0bd850db010f7a832234fab6528c47cf4418d8e3bf28bd6226cd4bac70b21'}],
 });
 // J3.b (#2039): the Practice-again repeat recording. Binary audio, so its consumer drives the checksum-verified
 // loader and the page audio swap (the two actual readers) and binds the manifest that pins its sha256.
