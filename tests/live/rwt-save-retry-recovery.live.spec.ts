@@ -16,6 +16,7 @@ import { createClient } from '@supabase/supabase-js';
 import type { Page, Request, Route, TestInfo } from '@playwright/test';
 import { test, expect } from './helpers/rwtProductionTest';
 import { cleanupRunOwnedAccount } from './helpers/runOwnedCleanup';
+import { awaitParentTakeWitness } from './helpers/rwtParentWitness';
 import {
     AnalyticsTap, RWT_ACCOUNT_PREFIX, RwtReceipt, loadRwtFixture, rwtLaunchArgs, suppressPageSnapshot, telemetryClassRows,
 } from './helpers/rwtJourney';
@@ -143,6 +144,8 @@ const SAVE_RETRY_START_PRESS_BUDGET: StartPressBudget = { total: 2, perControl: 
 /** The page-close step's own bound: each page close is itself bounded at 15 s inside it. */
 const PARITY_CLOSE_STEP_MS = 60_000;
 
+/** The J4.a parent-witness step's bound: the helper's 40 s wait plus slack. Counted in the launcher's budget table. */
+const PARENT_WITNESS_STEP_MS = 45_000;
 /** #1593 (live case 12): the journey's finalization must survive a test timeout — see `JourneyFinalizer`. */
 const finalizer = new JourneyFinalizer();
 
@@ -227,6 +230,9 @@ async function runVariant(page: Page, testInfo: TestInfo, variant: SaveRetryVari
                     { reason: one.reason, ownerRows: ownerRows?.length ?? null, completionPosts: attempts.length });
             });
         }
+        // J4.a nightly take witness: every owned page is closed and the account still exists, so the parent job may look at the
+        // saved take for itself. One bounded step that writes no row; whatever it returns, the owned cleanup below is unchanged.
+        if (j4a) await steps.step('J4.a parent witness', (alive) => awaitParentTakeWitness({ alive }), PARENT_WITNESS_STEP_MS);
         // A signup that died before its uid was read is still found by its created email.
         if ((owner.uid || owner.email) && !accountDeleted) {
             // Sam, #1662 RETURN on f527a033 (item 1): ONE owned deletion; its own settlement decides the row.

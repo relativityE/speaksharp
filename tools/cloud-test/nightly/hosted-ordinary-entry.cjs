@@ -26,6 +26,7 @@ async function runHostedOrdinary({ env, cwd, checkoutSha, servedSha, dispatchId,
             occurrence:result.occurrence, dispatchId, servedSha, cwd, jobEnv:env,
             readAdmission:ports.readAdmission, readServedSha:ports.readServedSha,
             reserve:ports.reserve, launch:ports.launch,
+            ...(ports.takeWitness !== undefined ? {takeWitness:ports.takeWitness} : {}),
         });
         // No receipts: carry the launcher's content-free facts (as the coaching path does) so a wrapper timeout can be
         // told apart from a product failure. They never change the refusal, cleanup or next-safe decision.
@@ -41,6 +42,8 @@ async function runHostedOrdinary({ env, cwd, checkoutSha, servedSha, dispatchId,
         return {
             admitted:true, executed:true, qualification:'nightly-only', identity:browser.identity,
             stop:score.stop, legs:Object.fromEntries(score.legs), suites:score.suites,
+            // Evidence only: carried beside the score, never read by it (ordinary-take-witness.cjs).
+            ...('takeWitness' in browser ? {takeWitness:browser.takeWitness} : {}),
         };
     } catch {
         return hold('hosted-ordinary-runtime-unreadable');

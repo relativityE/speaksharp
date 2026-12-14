@@ -1,0 +1,320 @@
+"use strict";
+// J4.a (Retry Save after a lost request) claims "exactly one take saved". The browser test checks that itself; nothing
+// outside the test did. These tests pin the parent's own witness of that one claim, read before the test deletes its
+// account: the owner is found from the parent's reservation (never from anything the child wrote), the take state must be
+// at rest (no lease, every take terminal, identical on two reads), and only then is "one saved take" verified.
+// Every way it can fall short is `refused` with a fixed reason; it never deletes, closes or changes anything.
+const test=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs/promises');
+const os=require('node:os');
+const path=require('node:path');
+const {
+    CEILING_MS, HANDOFF_POLL_MS, REQUEST_DEADLINE_MS, SETTLE_PAUSE_MS, READY_FILE, WITNESSED_FILE, WITNESS_LABELS, WITNESS_REASONS, WITNESS_SCHEMA, reservedOwner, sealTakeWitness, takeWitnessQualifies, watchTakeHandoff,
+    witnessOneSavedTake,
+}=require('../ordinary-take-witness.cjs');
+
+const RUN='49300000001';
+const DOMAIN='rwt.example.org';
+const BINDING=Object.freeze({repository:'relativityE/speaksharp',
+    workflow:'relativityE/speaksharp/.github/workflows/nightly-node.yml@refs/heads/main',runId:RUN,runAttempt:'1',role:'rwt-journey'});
+const STAMP='1797300000000';
+const EMAIL=`rwt-journey-save-retry-request-lost-${STAMP}-${RUN}@${DOMAIN}`;
+const UID='11111111-aaaa-4bbb-8ccc-000000000001';
+const SECRET='leak-5c1e77';
+const RESERVED=Object.freeze({email:EMAIL,prefix:'rwt-journey-',binding:BINDING});
+const account=(over={})=>({id:UID,email:EMAIL,app_metadata:{ct_run:{...BINDING}},...over});
+const take=(n,status='completed')=>({id:`22222222-aaaa-4bbb-8ccc-00000000000${n}`,status});
+
+/** A scripted admin client. `takes`/`leases` may be arrays of answers, one per read; the last repeats. */
+function fakeAdmin({users=[account()],reread,takes=[[take(1)]],leases=[[]],listError=false,takesError=null,leasesError=null,hang=null}={}) {
+    const calls=[];
+    const next=(list)=>list.length>1?list.shift():list[0];
+    const takeAnswers=[...takes], leaseAnswers=[...leases];
+    const table=(name)=>({select:(cols)=>({eq:async(col,val)=>{
+        calls.push(`${name}.select(${cols}).eq(${col})`);
+        if (hang===name) return new Promise(()=>{});
+        if (name==='sessions') { if (takesError) return {data:null,error:{code:takesError,message:SECRET}}; return {data:next(takeAnswers),error:null}; }
+        if (leasesError) return {data:null,error:{code:leasesError,message:SECRET}};
+        return {data:next(leaseAnswers),error:null};
+    }})});
+    const admin={
+        auth:{admin:{
+            listUsers:async({page,perPage})=>{
+                calls.push('listUsers');
+                if (hang==='listUsers') return new Promise(()=>{});
+                if (listError) return {data:null,error:{message:SECRET}};
+                return {data:{users:page===1?users:[]},error:null};
+            },
+            getUserById:async(id)=>{
+                calls.push('getUserById');
+                if (hang==='getUserById') return new Promise(()=>{});
+                if (reread!==undefined) return reread;
+                const user=users.find(u=>u.id===id);
+                return user?{data:{user},error:null}:{data:{user:null},error:{status:404,message:SECRET}};
+            },
+            deleteUser:async()=>{ calls.push('deleteUser'); return {data:null,error:null}; },
+        }},
+        from:(name)=>{
+            const t=table(name);
+            return {...t,update:()=>{calls.push(`${name}.update`);return t;},delete:()=>{calls.push(`${name}.delete`);return t;},insert:()=>{calls.push(`${name}.insert`);return t;}};
+        },
+    };
+    return {admin,calls};
+}
+const witness=(opts,over={})=>{
+    const f=fakeAdmin(opts);
+    return witnessOneSavedTake({admin:f.admin,reserved:RESERVED,pause:async()=>{},requestDeadlineMs:50,...over}).then(result=>({result,calls:f.calls}));
+};
+const writes=(calls)=>calls.filter(c=>/update|delete|insert|deleteUser/.test(c));
+
+test('one saved take at rest is verified, with reads only and nothing the child wrote', async()=>{
+    const {result,calls}=await witness();
+    assert.deepEqual(result,{witness:'verified',reason:'one_saved_take',takes:1,leases:0});
+    assert.deepEqual(writes(calls),[]);
+    // Listing, the re-read by id, then takes and leases twice.
+    assert.deepEqual(calls,['listUsers','getUserById',
+        'sessions.select(id,status).eq(user_id)','active_recording_lease.select(lease_id).eq(user_id)',
+        'sessions.select(id,status).eq(user_id)','active_recording_lease.select(lease_id).eq(user_id)']);
+});
+
+test('the reasons are a closed, frozen list and every refusal uses one of them', ()=>{
+    assert.ok(Object.isFrozen(WITNESS_REASONS));
+    assert.deepEqual([...WITNESS_REASONS],['one_saved_take','reservation_invalid','owner_unreadable','owner_missing','owner_ambiguous',
+        'owner_not_run_owned','owner_reread_failed','owner_mismatch','owner_unbound','takes_unreadable','leases_unreadable',
+        'writer_active','state_moved','no_take','several_takes','take_not_saved','deadline','handoff_invalid']);
+    for (const reason of WITNESS_REASONS) assert.match(reason,/^[a-z_]{1,24}$/);
+});
+
+test('NEGATIVE CONTROL: every shortfall is refused by name, and nothing is ever written or deleted', async()=>{
+    const other={...BINDING,runId:'49300000002'};
+    const cases=[
+        // The owner comes from the parent's reservation and must be exactly one bound account.
+        ['owner_unreadable',{listError:true}],
+        ['owner_missing',{users:[]}],
+        ['owner_missing',{users:[account({email:EMAIL.replace(STAMP,'1797300000001')})]}],
+        ['owner_ambiguous',{users:[account(),account({id:'11111111-aaaa-4bbb-8ccc-000000000002'})]}],
+        ['owner_unreadable',{users:[account({id:''})]}],
+        ['owner_reread_failed',{reread:{data:{user:null},error:{status:500,message:SECRET}}}],
+        ['owner_reread_failed',{reread:{data:{user:null},error:null}}],
+        ['owner_mismatch',{reread:{data:{user:account({email:`rwt-journey-other-${STAMP}-${RUN}@${DOMAIN}`})},error:null}}],
+        ['owner_mismatch',{reread:{data:{user:account({id:'11111111-aaaa-4bbb-8ccc-000000000009'})},error:null}}],
+        ['owner_unbound',{users:[account({app_metadata:{}})]}],
+        ['owner_unbound',{users:[account({app_metadata:{ct_run:other}})]}],
+        ['owner_unbound',{users:[account({app_metadata:{ct_run:{...BINDING,runAttempt:'2'}}})]}],
+        ['owner_unbound',{users:[account({app_metadata:{ct_run:{...BINDING,extra:SECRET}}})]}],
+        ['owner_unbound',{users:[account({app_metadata:{ct_run:{runId:RUN}}})]}],
+        // Each read must answer with a list.
+        ['takes_unreadable',{takesError:'42501'}],
+        ['takes_unreadable',{takes:[null]}],
+        ['takes_unreadable',{takes:[[{id:SECRET}]]}],
+        ['takes_unreadable',{takes:[[take(1)],null]}],
+        ['leases_unreadable',{leasesError:'42501'}],
+        ['leases_unreadable',{leases:['x']}],
+        // The finalization boundary is proven from the database, not from a marker: no writer may be left.
+        ['writer_active',{leases:[[{lease_id:SECRET}]]}],
+        ['writer_active',{takes:[[take(1,'active')]]}],
+        ['writer_active',{takes:[[take(1),take(2,'active')]]}],
+        ['writer_active',{takes:[[take(1,'paused')]]}],
+        ['state_moved',{takes:[[take(1)],[take(1),take(2)]]}],
+        ['state_moved',{takes:[[take(1,'failed')],[take(1,'completed')]]}],
+        ['state_moved',{takes:[[],[take(1)]]}],
+        ['writer_active',{leases:[[],[{lease_id:'x'}]]}],
+        // The claim itself: exactly one take, saved.
+        ['no_take',{takes:[[]]}],
+        ['several_takes',{takes:[[take(1),take(2)]]}],
+        ['take_not_saved',{takes:[[take(1,'failed')]]}],
+    ];
+    for (const [reason,opts] of cases) {
+        const {result,calls}=await witness(opts);
+        assert.deepEqual({reason,witness:result.witness,got:result.reason},{reason,witness:'refused',got:reason},JSON.stringify(opts));
+        assert.deepEqual(writes(calls),[],reason);
+        assert.ok(!JSON.stringify(result).includes(SECRET),reason);
+        assert.ok(WITNESS_REASONS.includes(result.reason));
+    }
+});
+
+test('a read that never answers is refused at its deadline; the witness cannot outlast its own ceiling', async()=>{
+    for (const hang of ['listUsers','getUserById','sessions','active_recording_lease']) {
+        const started=Date.now();
+        const {result}=await witness({hang},{requestDeadlineMs:20});
+        assert.deepEqual({hang,...result},{hang,witness:'refused',reason:'deadline',takes:null,leases:null});
+        assert.ok(Date.now()-started<1000);
+    }
+    // The overall ceiling refuses before another request is started.
+    let clock=0;
+    const {result,calls}=await witness({}, {now:()=>(clock+=400),ceilingMs:1000});
+    assert.equal(result.reason,'deadline');
+    assert.ok(calls.length<6);
+});
+
+test('the second look happens after the pause, and a pause that throws refuses', async()=>{
+    const order=[];
+    const f=fakeAdmin();
+    const result=await witnessOneSavedTake({admin:f.admin,reserved:RESERVED,requestDeadlineMs:50,
+        pause:async(ms)=>{order.push(`pause:${ms}:${f.calls.length}`);}});
+    assert.equal(result.witness,'verified');
+    assert.deepEqual(order,['pause:3000:4']);
+    const broken=await witnessOneSavedTake({admin:fakeAdmin().admin,reserved:RESERVED,requestDeadlineMs:50,pause:async()=>{throw new Error(SECRET);}});
+    assert.deepEqual(broken,{witness:'refused',reason:'deadline',takes:null,leases:null});
+});
+
+test('the reservation fixes the owner before the child runs: leg label, parent stamp, run and domain', ()=>{
+    const owner=reservedOwner({label:'save-retry-request-lost',stamp:STAMP,runId:RUN,attempt:'1',domain:DOMAIN,
+        repository:BINDING.repository,workflow:BINDING.workflow});
+    assert.deepEqual(owner,{email:EMAIL,prefix:'rwt-journey-',binding:BINDING});
+    assert.ok(Object.isFrozen(owner)&&Object.isFrozen(owner.binding));
+    for (const bad of [{label:''},{label:'Save Retry'},{label:'a@b'},{stamp:'17973'},{stamp:'x'.repeat(13)},{runId:'0'},{runId:'abc'},
+        {attempt:'0'},{attempt:'x'},{domain:'example'},{domain:'a b.org'},{repository:'x'},{workflow:'nightly-node.yml'}]) {
+        assert.equal(reservedOwner({label:'save-retry-request-lost',stamp:STAMP,runId:RUN,attempt:'1',domain:DOMAIN,
+            repository:BINDING.repository,workflow:BINDING.workflow,...bad}),null,JSON.stringify(bad));
+    }
+});
+
+test('an invalid reservation is refused before any request', async()=>{
+    for (const reserved of [null,{},{...RESERVED,email:'x'},{...RESERVED,prefix:''},{...RESERVED,binding:{runId:RUN}},
+        {...RESERVED,email:`someone-${STAMP}-${RUN}@${DOMAIN}`}]) {
+        const f=fakeAdmin();
+        const result=await witnessOneSavedTake({admin:f.admin,reserved,pause:async()=>{},requestDeadlineMs:50});
+        assert.deepEqual(result,{witness:'refused',reason:'reservation_invalid',takes:null,leases:null});
+        assert.deepEqual(f.calls,[]);
+    }
+});
+
+test('the sealed witness is bound to the run, attempt, leg and build, and carries nothing else', ()=>{
+    const identity={dispatchId:'J4.a',runId:RUN,attempt:1,servedSha:'a'.repeat(40),sourceSha:'b'.repeat(40)};
+    const sealed=sealTakeWitness(identity,{witness:'verified',reason:'one_saved_take',takes:1,leases:0});
+    assert.deepEqual(sealed,{schema:WITNESS_SCHEMA,...identity,scope:'evidence-only',witness:'verified',reason:'one_saved_take'});
+    assert.ok(Object.isFrozen(sealed));
+    // No handoff, or a parent that never produced a result: absent, never verified.
+    assert.deepEqual(sealTakeWitness(identity,null),{schema:WITNESS_SCHEMA,...identity,scope:'evidence-only',witness:'absent',reason:'no_handoff'});
+    // A forged or malformed result cannot become verified, and cannot smuggle text.
+    for (const forged of [{witness:'verified',reason:SECRET},{witness:'verified',reason:'no_take'},{witness:'verified'},
+        {witness:'passed',reason:'one_saved_take'},{witness:'refused',reason:'one_saved_take'},{witness:'refused',reason:SECRET},'verified',7]) {
+        const out=sealTakeWitness(identity,forged);
+        assert.equal(out.witness,'refused');
+        assert.equal(out.reason,'reservation_invalid');
+        assert.ok(!JSON.stringify(out).includes(SECRET));
+    }
+    for (const bad of [{dispatchId:'J9'},{runId:'x'},{attempt:0},{servedSha:'abc'},{sourceSha:''}]) {
+        assert.equal(sealTakeWitness({...identity,...bad},{witness:'verified',reason:'one_saved_take',takes:1,leases:0}),null);
+    }
+});
+
+test('NEGATIVE CONTROL (review): an early signal sees one saved take, then a later write lands, so a verified witness never qualifies a leg', async()=>{
+    // Two stable looks prove the state at those looks, not that the browser has finished writing. Here both looks see the one
+    // completed take and no lease, and a second take is written afterwards: the witness had already said `verified`.
+    const answers=[[take(1)],[take(1)],[take(1),take(2)]];
+    const f=fakeAdmin({takes:answers});
+    const early=await witnessOneSavedTake({admin:f.admin,reserved:RESERVED,pause:async()=>{},requestDeadlineMs:50});
+    assert.deepEqual(early,{witness:'verified',reason:'one_saved_take',takes:1,leases:0});
+    const later=await f.admin.from('sessions').select('id,status').eq('user_id',UID);
+    assert.equal(later.data.length,2);
+    // So the witness is evidence only: nothing built from it may count a leg as passed, whatever it says.
+    const identity={dispatchId:'J4.a',runId:RUN,attempt:1,servedSha:'a'.repeat(40),sourceSha:'b'.repeat(40)};
+    const sealed=sealTakeWitness(identity,early);
+    assert.equal(sealed.scope,'evidence-only');
+    for (const candidate of [sealed,early,{...sealed,scope:'qualifying'},{...sealed,qualifies:true},{witness:'verified'},null,undefined,'verified']) {
+        assert.equal(takeWitnessQualifies(candidate),false);
+    }
+});
+
+const VERIFIED=Object.freeze({witness:'verified',reason:'one_saved_take',takes:1,leases:0});
+const tmp=()=>fs.mkdtemp(path.join(os.tmpdir(),'take-witness-'));
+const exists=async(file)=>fs.lstat(file).then(()=>true,()=>false);
+
+test('the handoff: the parent looks once on `ready`, then releases the test with `witnessed`', async()=>{
+    const dir=await tmp();
+    let looks=0, polls=0;
+    const result=await watchTakeHandoff({dir,done:()=>false,witness:async()=>{looks+=1;return VERIFIED;},
+        wait:async()=>{polls+=1;if(polls===3)await fs.writeFile(path.join(dir,READY_FILE),'');}});
+    assert.deepEqual(result,VERIFIED);
+    assert.equal(looks,1);
+    assert.equal((await fs.lstat(path.join(dir,WITNESSED_FILE))).size,0);
+    assert.deepEqual(Object.keys(WITNESS_LABELS),['J4.a']);
+});
+
+test('NEGATIVE CONTROL: no handoff, a bad `ready`, a failing parent, each is named and none holds the test', async()=>{
+    // The browser ends with no `ready`: no handoff, the parent never looks, and nothing is written.
+    let dir=await tmp(), looks=0, over=false;
+    let result=await watchTakeHandoff({dir,done:()=>over,witness:async()=>{looks+=1;return VERIFIED;},wait:async()=>{over=true;}});
+    assert.equal(result,null); assert.equal(looks,0); assert.equal(await exists(path.join(dir,WITNESSED_FILE)),false);
+    // `ready` with content, as a link, or as a directory is not a request: refused, never looked at, and the test is released.
+    for (const plant of [
+        async d=>fs.writeFile(path.join(d,READY_FILE),'verified'),
+        async d=>{await fs.writeFile(path.join(d,'x'),'');await fs.symlink(path.join(d,'x'),path.join(d,READY_FILE));},
+        async d=>fs.mkdir(path.join(d,READY_FILE)),
+    ]) {
+        dir=await tmp(); looks=0; await plant(dir);
+        result=await watchTakeHandoff({dir,done:()=>false,witness:async()=>{looks+=1;return VERIFIED;},wait:async()=>{}});
+        assert.deepEqual(result,{witness:'refused',reason:'handoff_invalid',takes:null,leases:null});
+        assert.equal(looks,0); assert.equal(await exists(path.join(dir,WITNESSED_FILE)),true);
+    }
+    // A parent whose look throws still releases the test.
+    dir=await tmp(); await fs.writeFile(path.join(dir,READY_FILE),'');
+    result=await watchTakeHandoff({dir,done:()=>false,witness:async()=>{throw new Error(SECRET);},wait:async()=>{}});
+    assert.deepEqual(result,{witness:'refused',reason:'deadline',takes:null,leases:null});
+    assert.equal(await exists(path.join(dir,WITNESSED_FILE)),true);
+    // A `witnessed` the test planted itself does nothing: the result is still the parent's own.
+    dir=await tmp(); await fs.writeFile(path.join(dir,READY_FILE),''); await fs.writeFile(path.join(dir,WITNESSED_FILE),'');
+    result=await watchTakeHandoff({dir,done:()=>false,witness:async()=>({witness:'refused',reason:'no_take',takes:0,leases:0}),wait:async()=>{}});
+    assert.equal(result.reason,'no_take');
+    // Unusable inputs are refused before anything is read.
+    for (const bad of [{dir:'relative'},{witness:null},{done:null},{wait:null}]) {
+        assert.equal((await watchTakeHandoff({dir:await tmp(),witness:async()=>VERIFIED,done:()=>true,wait:async()=>{},...bad})).reason,'handoff_invalid');
+    }
+});
+
+test('the parent stops before the test stops waiting, even on a slow listing (review)', async()=>{
+    // Real timers, scaled down: a 300 ms ceiling over reads that each take 80 ms. A listing of full pages never ends, so only
+    // the ceiling can stop it; a request already in flight at the ceiling is cut there, not at its own 250 ms deadline.
+    const slow=(ms,answer)=>()=>new Promise(resolve=>setTimeout(()=>resolve(answer()),ms));
+    const fullPage=()=>({data:{users:Array.from({length:200},(_,i)=>({id:`u${i}`,email:`other-${i}@${DOMAIN}`}))},error:null});
+    for (const [name,admin] of [
+        ['a listing that never ends',{from(){},auth:{admin:{listUsers:slow(80,fullPage),getUserById:async()=>null}}}],
+        ['one request that outlives the ceiling',{from(){},auth:{admin:{listUsers:slow(5000,fullPage),getUserById:async()=>null}}}],
+    ]) {
+        const started=Date.now();
+        const result=await witnessOneSavedTake({admin,reserved:RESERVED,pause:async()=>{},requestDeadlineMs:250,ceilingMs:300});
+        const elapsed=Date.now()-started;
+        assert.deepEqual(result,{witness:'refused',reason:name.startsWith('a listing')?'deadline':'deadline',takes:null,leases:null},name);
+        assert.ok(elapsed>=250&&elapsed<300+120,`${name}: ended at ${elapsed} ms, within the 300 ms ceiling plus timer slack`);
+    }
+    // A request already in flight at the ceiling is cut AT the ceiling, not at its own later deadline: the first page takes
+    // 150 ms, the second never answers, each request may take 600 ms and the ceiling is 300 ms. Cut at the ceiling it ends near
+    // 300 ms; left to its own deadline it would end near 750 ms.
+    {
+        let page=0;
+        const admin={from(){},auth:{admin:{getUserById:async()=>null,
+            listUsers:()=>(page++===0?slow(150,fullPage)():new Promise(()=>{}))}}};
+        const started=Date.now();
+        const result=await witnessOneSavedTake({admin,reserved:RESERVED,pause:async()=>{},requestDeadlineMs:600,ceilingMs:300});
+        const elapsed=Date.now()-started;
+        assert.deepEqual([result.reason,page],['deadline',2]);
+        assert.ok(elapsed>=280&&elapsed<520,`in-flight request: ended at ${elapsed} ms, at the 300 ms ceiling and well before 750 ms`);
+    }
+    // The settle pause is started only when it fits. The clock is set by the listing: with 2 s left of a 10 s ceiling the 3 s
+    // pause is refused and never started; with 4 s left it runs once and the witness completes.
+    for (const [at,reason,pauses] of [[8_000,'deadline',0],[6_000,'one_saved_take',1]]) {
+        let paused=0, clock=0;
+        const f=fakeAdmin();
+        const list=f.admin.auth.admin.listUsers;
+        f.admin.auth.admin.listUsers=async(paging)=>{ clock=at; return list(paging); };
+        const r=await witnessOneSavedTake({admin:f.admin,reserved:RESERVED,requestDeadlineMs:50,ceilingMs:10_000,
+            now:()=>clock,pause:async()=>{paused+=1;}});
+        assert.deepEqual([r.reason,paused],[reason,pauses],`listing ends at ${at} ms`);
+    }
+    // The shipped numbers: the parent's ceiling, plus one poll before it notices `ready`, ends inside the test's wait; the
+    // test's wait ends inside its step bound; and the step bound is what the launcher budget counts.
+    const fs2=require('node:fs'),root=path.resolve(__dirname,'../../../..');
+    const num=(file,re)=>Number(re.exec(fs2.readFileSync(path.join(root,file),'utf8'))[1].replace(/_/g,''));
+    const testWait=num('tests/live/helpers/rwtParentWitness.ts',/export const PARENT_WITNESS_POLL_MS = ([\d_]+);/);
+    const stepBound=num('tests/live/rwt-save-retry-recovery.live.spec.ts',/const PARENT_WITNESS_STEP_MS = ([\d_]+);/);
+    assert.deepEqual([CEILING_MS,HANDOFF_POLL_MS,testWait,stepBound],[35_000,250,40_000,45_000]);
+    assert.ok(CEILING_MS+2*HANDOFF_POLL_MS<testWait&&testWait<stepBound);
+    assert.ok(REQUEST_DEADLINE_MS<CEILING_MS&&SETTLE_PAUSE_MS<CEILING_MS);
+    const spec=fs2.readFileSync(path.join(root,'tests/live/rwt-save-retry-recovery.live.spec.ts'),'utf8');
+    assert.equal(spec.split("if (j4a) await steps.step('J4.a parent witness', (alive) => awaitParentTakeWitness({ alive }), PARENT_WITNESS_STEP_MS);").length,2,'one step, J4.a only');
+    assert.ok(spec.indexOf("steps.step('owned pages closed'")<spec.indexOf("'J4.a parent witness'")&&spec.indexOf("'J4.a parent witness'")<spec.indexOf('finalizeOwnedCleanup(steps,'),
+        'after every owned page is closed, before the owned cleanup');
+});

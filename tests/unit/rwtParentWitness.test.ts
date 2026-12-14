@@ -1,0 +1,87 @@
+// @vitest-environment node
+/**
+ * Nightly take witness, the test's side: the bounded handoff (tests/live/helpers/rwtParentWitness.ts) and the parent-stamped
+ * address (newDisposableEmail). Offline; nothing here touches a browser or the network.
+ */
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { PARENT_WITNESS_POLL_MS, awaitParentTakeWitness, parentReservedEmail } from '../live/helpers/rwtParentWitness';
+import { newDisposableEmail } from '../live/helpers/rwtJourney';
+
+const made: string[] = [];
+const dirOf = async (): Promise<string> => { const d = await mkdtemp(join(tmpdir(), 'parent-witness-')); made.push(d); return d; };
+afterEach(async () => {
+    delete process.env.RWT_NIGHTLY_HANDOFF_DIR; delete process.env.RWT_NIGHTLY_ACCOUNT_STAMP;
+    await Promise.all(made.splice(0).map((d) => rm(d, { recursive: true, force: true })));
+});
+/** A clock the fake sleep advances, so the wait is exact and instant. */
+const clock = (onSleep?: (elapsed: number) => Promise<void> | void) => {
+    let t = 0;
+    return { now: () => t, sleep: async (ms: number) => { t += ms; await onSleep?.(t); }, elapsed: () => t };
+};
+
+describe('awaitParentTakeWitness', () => {
+    it('asks once with an empty `ready` and returns as soon as the parent answers', async () => {
+        const dir = await dirOf();
+        const c = clock(async (elapsed) => { if (elapsed === 750) await writeFile(join(dir, 'witnessed'), ''); });
+        expect(await awaitParentTakeWitness({ dir, now: c.now, sleep: c.sleep })).toBe('witnessed');
+        expect(c.elapsed()).toBe(750);
+        expect(await readFile(join(dir, 'ready'), 'utf8')).toBe('');
+        expect((await readdir(dir)).sort()).toEqual(['ready', 'witnessed']);
+    });
+
+    it('NEGATIVE CONTROL: with no parent it gives up at its bound, and never throws or waits longer', async () => {
+        const dir = await dirOf();
+        const c = clock();
+        expect(await awaitParentTakeWitness({ dir, now: c.now, sleep: c.sleep })).toBe('timeout');
+        expect(c.elapsed()).toBe(PARENT_WITNESS_POLL_MS);
+        // The bound is below the 45 s step the spec gives it and above the parent's 35 s ceiling.
+        expect(PARENT_WITNESS_POLL_MS).toBe(40_000);
+    });
+
+    it('NEGATIVE CONTROL: not requested, unusable, repeated or abandoned, it returns at once and writes nothing more', async () => {
+        // No directory named: every run except the nightly leg with a reviewed witness.
+        expect(await awaitParentTakeWitness()).toBe('not_requested');
+        expect(await awaitParentTakeWitness({ dir: '' })).toBe('not_requested');
+        expect(await awaitParentTakeWitness({ dir: 'relative/dir' })).toBe('unavailable');
+        expect(await awaitParentTakeWitness({ dir: join(await dirOf(), 'missing') })).toBe('unavailable');
+        // A second request in the same run is not a new request.
+        const dir = await dirOf();
+        const c = clock(async () => { await writeFile(join(dir, 'witnessed'), '').catch(() => undefined); });
+        expect(await awaitParentTakeWitness({ dir, now: c.now, sleep: c.sleep })).toBe('witnessed');
+        expect(await awaitParentTakeWitness({ dir, now: c.now, sleep: c.sleep })).toBe('unavailable');
+        // A step that has already timed out stops waiting.
+        const late = await dirOf();
+        const d = clock();
+        expect(await awaitParentTakeWitness({ dir: late, alive: () => false, now: d.now, sleep: d.sleep })).toBe('timeout');
+        expect(d.elapsed()).toBe(0);
+        // The directory comes from the environment the parent set.
+        const fromEnv = await dirOf();
+        process.env.RWT_NIGHTLY_HANDOFF_DIR = fromEnv;
+        const e = clock(async () => { await writeFile(join(fromEnv, 'witnessed'), '').catch(() => undefined); });
+        expect(await awaitParentTakeWitness({ now: e.now, sleep: e.sleep })).toBe('witnessed');
+    });
+});
+
+describe('parentReservedEmail', () => {
+    const env = { GITHUB_RUN_ID: '501', LIVE_TEST_EMAIL_DOMAIN: 'nightly.example.test' };
+
+    it('is the usual run-owned address with the parent\'s stamp, so the parent knows it before the browser starts', () => {
+        const reserved = parentReservedEmail('save-retry-request-lost', { ...env, RWT_NIGHTLY_ACCOUNT_STAMP: '1797300000000' });
+        expect(reserved).toBe('rwt-journey-save-retry-request-lost-1797300000000-501@nightly.example.test');
+        // The same shape the unreserved address has: only the stamp's source differs.
+        process.env.GITHUB_RUN_ID = '501'; process.env.LIVE_TEST_EMAIL_DOMAIN = 'nightly.example.test';
+        const minted = newDisposableEmail('save-retry-request-lost');
+        delete process.env.GITHUB_RUN_ID; delete process.env.LIVE_TEST_EMAIL_DOMAIN;
+        expect(minted.replace(/-\d{13}-/, '-1797300000000-')).toBe(reserved);
+    });
+
+    it('NEGATIVE CONTROL: anything that is not exactly 13 digits is no reservation', () => {
+        for (const bad of [undefined, '', '17973', '17973000000001', '179730000000x', ' 1797300000000', '1797300000000\n', 'x@evil.example']) {
+            expect(parentReservedEmail('save-retry-request-lost', { ...env, RWT_NIGHTLY_ACCOUNT_STAMP: bad })).toBeNull();
+        }
+        expect(parentReservedEmail('save-retry-request-lost', {})).toBeNull();
+    });
+});

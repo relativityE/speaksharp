@@ -10,6 +10,9 @@ const {runHostedOrdinary}=require('./hosted-ordinary-entry.cjs');
 const {launchDiagnosis}=require('./launch-diagnosis.cjs');
 const {DISPATCHES}=require('./regression-sequence.cjs');
 const {ORDINARY_ROW_ALLOWLIST,rowDiagnostics,hasDiagnostics}=require('./coaching-row-allowlist.cjs');
+const {boundedAdminTransport}=require('./admin-transport.cjs');
+const {approvedAdminOrigin}=require('./j4a-nightly-entry.cjs');
+const {WITNESS_LABELS,WITNESS_REASONS,REQUEST_DEADLINE_MS}=require('./ordinary-take-witness.cjs');
 
 const HEX=/^[a-f0-9]{64}$/;
 const digest=raw=>createHash('sha256').update(raw).digest('hex');
@@ -35,6 +38,29 @@ async function readAuthority(env) {
         if (!claim||!pair) return null;
         return {home,claim,pair};
     } catch { return null; }
+}
+
+// The witness reads at most a 50-page listing, one re-read by id and two looks of two reads each; nothing past this is sent.
+const WITNESS_SENDS=60;
+
+/**
+ * The parent's read-only port for a leg with a reviewed take witness (ordinary-take-witness.cjs), or undefined for any other
+ * leg. It uses the service-role key this step already holds, through the bounded admin transport: a per-request deadline and a
+ * fixed number of sends. The handoff directory is new, private to this job and empty. Building it never throws: a parent that
+ * cannot build it runs the leg exactly as before, with no witness.
+ */
+async function takeWitnessPort(id,env,{createClient,now=Date.now,fetchImpl=globalThis.fetch}={}) {
+    if (!Object.hasOwn(WITNESS_LABELS,id)) return undefined;
+    try {
+        const create=createClient??require('@supabase/supabase-js').createClient;
+        const transport=boundedAdminTransport({fetchImpl,deadlineMs:REQUEST_DEADLINE_MS,allowances:{bind:WITNESS_SENDS,teardown:0}});
+        transport.setPhase('bind');
+        const admin=create(approvedAdminOrigin(env.SUPABASE_URL),env.SUPABASE_SERVICE_ROLE_KEY,
+            {auth:{persistSession:false,autoRefreshToken:false},global:{fetch:transport.fetch}});
+        const dir=await fs.mkdtemp(path.join(env.RUNNER_TEMP,'nightly-take-witness-'));
+        await fs.chmod(dir,0o700);
+        return {stamp:String(now()),dir,admin,pause:ms=>new Promise(resolve=>setTimeout(resolve,ms))};
+    } catch { return undefined; }
 }
 
 async function runCli(env=process.env,cwd=process.cwd()) {
@@ -83,7 +109,24 @@ async function runCli(env=process.env,cwd=process.cwd()) {
             return {identity,files};
         },
     };
+    const takeWitness=await takeWitnessPort(id,env);
+    if (takeWitness) ports.takeWitness=takeWitness;
     return publishOrdinary(await runHostedOrdinary({env,cwd,checkoutSha,servedSha,dispatchId:id,ports}),id);
+}
+
+/**
+ * The take witness as uploaded: the fixed scope, one of three states and one reason from the closed list, rebuilt here so
+ * nothing else an upstream result carries can reach the upload. Evidence only: `legs`, `cleanup`, `reason`, the exit code and
+ * the next-leg decision never read it, and a `verified` witness leaves the leg at HOLD.
+ */
+function publishedTakeWitness(result) {
+    const w=result?.takeWitness;
+    if (result?.executed!==true||w===undefined) return {};
+    const state=w?.witness==='verified'&&w.reason==='one_saved_take'&&w.scope==='evidence-only'?'verified'
+        :w?.witness==='absent'&&w.reason==='no_handoff'?'absent':'refused';
+    const reason=state==='absent'?'no_handoff':state==='verified'?'one_saved_take'
+        :WITNESS_REASONS.includes(w?.reason)&&w.reason!=='one_saved_take'?w.reason:'reservation_invalid';
+    return {takeWitness:{scope:'evidence-only',witness:state,reason}};
 }
 
 /**
@@ -107,6 +150,7 @@ function publishOrdinary(result,dispatchId) {
         qualification:'nightly-only',cleanup,
         reason:result.reason??(cleanup !== 'verified'?'cleanup-or-receipt-unverified':'provider-side-readback-not-installed'),legs,
         ...(hasDiagnostics(diagnostics) ? {diagnostics} : {}),
+        ...publishedTakeWitness(result),
         // Re-reduced at the upload boundary to the fixed content-free shape.
         ...('launchReason' in result ? launchDiagnosis({reason:result.launchReason,launch:result.launch}) : {})};
 }
@@ -119,4 +163,4 @@ if (require.main===module) runCli().then(r=>{
     process.exitCode=78;
 });
 
-module.exports={runCli,publishOrdinary};
+module.exports={runCli,publishOrdinary,takeWitnessPort};
