@@ -79,4 +79,24 @@ describe('MobileActionBar (#1474 focus clearance)', () => {
             vi.unstubAllGlobals();
         }
     });
+
+    // First-visit probe 2026-12-14: the service holds progress at 100 for 5 s after the Private model is ready
+    // (TranscriptionService.markPrivateModelReady). The phone's only Start/Stop control read "Downloading 100%" with a
+    // spinner for that window, including over the first seconds of the first recording.
+    it('a finished download (100) never labels the control "Downloading": it is Stop while recording, Start when idle', () => {
+        const recording = render(<MobileActionBar isListening isButtonDisabled={false} modelLoadingProgress={100} onStartStop={vi.fn()} mode="private" />);
+        expect(screen.getByTestId(MOBILE_BTN)).toHaveTextContent('Stop Recording');
+        expect(screen.getByTestId(MOBILE_BTN)).not.toHaveTextContent(/Downloading/);
+        expect(screen.getByTestId(MOBILE_BTN)).toBeEnabled();
+        recording.unmount();
+        render(<MobileActionBar isListening={false} isButtonDisabled={false} modelLoadingProgress={100} onStartStop={vi.fn()} mode="private" />);
+        expect(screen.getByTestId(MOBILE_BTN)).toHaveTextContent('Start Recording');
+        expect(screen.getByTestId(MOBILE_BTN)).not.toHaveTextContent(/Downloading/);
+    });
+
+    it('negative control: a download still in flight (40) keeps the disabled "Downloading 40%" control', () => {
+        render(<MobileActionBar isListening={false} isButtonDisabled={false} modelLoadingProgress={40} onStartStop={vi.fn()} mode="private" />);
+        expect(screen.getByTestId(MOBILE_BTN)).toHaveTextContent('Downloading 40%');
+        expect(screen.getByTestId(MOBILE_BTN)).toBeDisabled();
+    });
 });
