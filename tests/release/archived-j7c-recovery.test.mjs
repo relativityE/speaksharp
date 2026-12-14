@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  ARCHIVED_J7C, archivedFixtureAck, archivedFixturePin, recoverArchivedJ7c,
+  ARCHIVED_J7C, archivedFixtureAck, archivedFixturePin, recoverArchivedJ7c, runArchivedJ7cProtected,
 } from '../../scripts/archived-j7c-recovery.mjs';
 
 const fixture = 'c0000000-0000-4000-8000-000000000001';
@@ -107,4 +107,64 @@ test('one pinned fixture is applied only after zero readback, otherwise rollback
       ['begin', 'locked-read', 'fixture-only-mutation', 'readback', committed ? 'commit' : 'rollback']);
     assert.equal(port.committed, committed);
   }
+});
+
+const runtime = { GITHUB_REPOSITORY: ARCHIVED_J7C.repository, GITHUB_EVENT_NAME: 'workflow_dispatch',
+  GITHUB_REF: 'refs/heads/main', GITHUB_RUN_ATTEMPT: '1', GITHUB_SHA: dispatchSha, GITHUB_RUN_ID: '99999' };
+
+function splitPort({ initial = clean, fresh = clean, auth = 'deleted', after = zero } = {}) {
+  const events = [];
+  let reads = 0;
+  let claimPresent = true;
+  return {
+    events,
+    async readFixture() { events.push('read'); return reads++ === 0 ? initial : fresh; },
+    async withFixtureWriterFence(target, run) {
+      assert.equal(target.id, fixture);
+      events.push('fence');
+      return run();
+    },
+    trial: {
+      async captureOwned() { events.push('capture'); return 'captured'; },
+      async removeAfterAuth(t) { assert.equal(t, 'captured'); events.push('trial'); return 'verified_trial_removed'; },
+    },
+    async deleteAuth(id) { assert.equal(id, fixture); events.push('auth'); return auth; },
+    async clearBoundClaim() { events.push('claim'); claimPresent = false; return 'one_bound_claim_removed'; },
+    async readCommittedResidue() { events.push('verify'); return claimPresent ? { ...after, journalClaims: 1 } : after; },
+  };
+}
+
+test('protected recovery refuses non-main, reruns and a missing writer fence', async () => {
+  for (const env of [{ ...runtime, GITHUB_REF: 'refs/heads/another' },
+    { ...runtime, GITHUB_RUN_ATTEMPT: '2' }, { ...runtime, GITHUB_EVENT_NAME: 'schedule' },
+    { ...runtime, GITHUB_SHA: 'b'.repeat(40) }]) {
+    const port = splitPort();
+    assert.equal(await runArchivedJ7cProtected(config, port, env), 'hold_authority');
+    assert.deepEqual(port.events, []);
+  }
+  const port = splitPort();
+  delete port.withFixtureWriterFence;
+  assert.equal(await runArchivedJ7cProtected(config, port, runtime), 'hold_writer_unverified');
+  assert.deepEqual(port.events, ['read']);
+});
+
+test('protected recovery rechecks writers after acquiring the fence', async () => {
+  const port = splitPort({ fresh: { ...clean, openSaveObligations: 1 } });
+  assert.equal(await runArchivedJ7cProtected(config, port, runtime), 'hold_writer_or_data');
+  assert.deepEqual(port.events, ['read', 'fence', 'read']);
+});
+
+test('protected recovery preserves the claim on Auth refusal or nonzero residue', async () => {
+  const refused = splitPort({ auth: 'refused' });
+  assert.equal(await runArchivedJ7cProtected(config, refused, runtime), 'hold_auth_outcome_unverified');
+  assert.deepEqual(refused.events, ['read', 'fence', 'read', 'capture', 'auth']);
+  const residue = splitPort({ after: { ...zero, storageObjects: 1 } });
+  assert.equal(await runArchivedJ7cProtected(config, residue, runtime), 'hold_postcommit_unverified');
+  assert.deepEqual(residue.events, ['read', 'fence', 'read', 'capture', 'auth', 'trial', 'verify']);
+});
+
+test('protected recovery verifies before releasing the exact claim and verifies again', async () => {
+  const port = splitPort();
+  assert.equal(await runArchivedJ7cProtected(config, port, runtime), 'cleanup_verified');
+  assert.deepEqual(port.events, ['read', 'fence', 'read', 'capture', 'auth', 'trial', 'verify', 'claim', 'verify']);
 });

@@ -62,6 +62,9 @@ function checkFixture(snapshot, config) {
 }
 
 const sealedZeroFields = ['authAccounts', 'journalClaims', 'saveObligations', 'userResidue', 'trialRecords', 'storageObjects'];
+function residueIsZero(residue) {
+  return residue?.complete === true && sealedZeroFields.every(key => residue[key] === 0);
+}
 
 // Port contract: all callbacks share one locked, rollback-capable transaction.
 // The port must take the same admission locks as the actual writers, never
@@ -82,12 +85,61 @@ export async function recoverArchivedJ7c(config, port) {
       const result = await tx.cleanLockedFixture(snapshot.account.id, snapshot.account.binding);
       if (result !== 'one_fixture_removed') throw new Error('mutation_unverified');
       const residue = await tx.readLockedResidue(snapshot.account.id);
-      if (residue?.complete !== true || sealedZeroFields.some(key => residue[key] !== 0)) {
+      if (!residueIsZero(residue)) {
         throw new Error('residue_unverified');
       }
       return 'cleanup_verified';
     });
   } catch {
     return 'hold_transaction_unverified';
+  }
+}
+
+// The Auth API commits separately. Never describe a refusal after that call
+// as a rollback, or release the archival claim on a partial/unreadable result.
+export async function runArchivedJ7cProtected(config, port, env = process.env) {
+  if (!hex.test(config?.pin ?? '') || !domainRe.test(config?.domain ?? '')) return 'hold_identity_unverified';
+  if (config.mode !== 'detect' && config.mode !== 'cleanup') return 'hold_authority';
+  if (env.GITHUB_REPOSITORY !== ARCHIVED_J7C.repository || env.GITHUB_EVENT_NAME !== 'workflow_dispatch'
+      || env.GITHUB_REF !== 'refs/heads/main' || env.GITHUB_RUN_ATTEMPT !== '1'
+      || !sha.test(config.dispatchSha ?? '') || env.GITHUB_SHA !== config.dispatchSha
+      || !/^[1-9][0-9]*$/.test(env.GITHUB_RUN_ID ?? '') || env.GITHUB_RUN_ID === ARCHIVED_J7C.runId) {
+    return 'hold_authority';
+  }
+  if (config.mode === 'cleanup' && config.ack !== archivedFixtureAck(config.dispatchSha)) return 'hold_authority';
+  let account;
+  try {
+    const snapshot = await port.readFixture(ARCHIVED_J7C);
+    const eligibility = checkFixture(snapshot, config);
+    if (eligibility !== 'verified_fixture') return eligibility;
+    if (config.mode === 'detect') return 'verified_fixture_no_write';
+    // The concrete port must refuse missing, stale, or foreign proof of
+    // writer exclusion. A read-only snapshot (including a ban) is not proof.
+    if (typeof port.withFixtureWriterFence !== 'function') return 'hold_writer_unverified';
+    account = Object.freeze({ id: snapshot.account.id, address: snapshot.account.address,
+      binding: Object.freeze({ ...snapshot.account.binding }) });
+  } catch {
+    return 'hold_preflight_unverified';
+  }
+  let authAttempted = false;
+  try {
+    return await port.withFixtureWriterFence(account, async () => {
+      const fresh = await port.readFixture(ARCHIVED_J7C);
+      const eligibility = checkFixture(fresh, config);
+      if (eligibility !== 'verified_fixture') return eligibility;
+      if (fresh.account.id !== account.id || fresh.account.address !== account.address
+          || fresh.account.binding.workflow !== account.binding.workflow) return 'hold_identity_unverified';
+      const captured = await port.trial.captureOwned(account, config.pin);
+      authAttempted = true;
+      if (await port.deleteAuth(account.id) !== 'deleted') return 'hold_auth_outcome_unverified';
+      if (await port.trial.removeAfterAuth(captured) !== 'verified_trial_removed') return 'hold_postcommit_unverified';
+      const beforeRelease = await port.readCommittedResidue(account);
+      if (beforeRelease?.complete !== true || beforeRelease.journalClaims !== 1
+          || !residueIsZero({ ...beforeRelease, journalClaims: 0 })) return 'hold_postcommit_unverified';
+      if (await port.clearBoundClaim(account) !== 'one_bound_claim_removed') return 'hold_claim_cleanup_unverified';
+      return residueIsZero(await port.readCommittedResidue(account)) ? 'cleanup_verified' : 'hold_postcommit_unverified';
+    });
+  } catch {
+    return authAttempted ? 'hold_postcommit_unverified' : 'hold_preflight_unverified';
   }
 }
