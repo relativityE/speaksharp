@@ -8,15 +8,15 @@ on:
   schedule:
     # Avoid GitHub's documented top-of-hour scheduling contention. The two lanes remain separate.
     # DAILY — the genuine active-trial product canary (complete Pro product path).
-    - cron: '17 5 * * *'
+    - cron: '5 5 * * *'
     # WEEKLY (Mondays) — active-trial PLUS the automated Stripe test-mode/test-clock billing qualification.
-    - cron: '37 6 * * 1'
+    - cron: '10 6 * * 1'
 
 # Partition concurrency so the DAILY active-trial cadence and the WEEKLY billing-qualification cadence NEVER
 # cancel or replace each other: they live in separate groups. Within a group a newer run supersedes an older
 # one of the SAME kind. Only the WEEKLY schedule is the `billing` group; every other trigger is `active-trial`.
 concurrency:
-  group: canary-${{ github.ref }}-${{ github.event.schedule == '37 6 * * 1' && 'billing' || 'active-trial' }}
+  group: canary-${{ github.ref }}-${{ github.event.schedule == '10 6 * * 1' && 'billing' || 'active-trial' }}
   cancel-in-progress: true
 
 jobs:
@@ -74,7 +74,7 @@ jobs:
       # WEEKLY (Mondays, or an optional opt-in dispatch): ALSO run the automated Stripe test-mode/test-clock
       # billing-qualification lane. It never charges a real card and is never implied by a daily green canary.
       matrix:
-        lane: ${{ fromJSON(github.event.schedule == '37 6 * * 1' && '["active-trial","billing-qualification"]' || '["active-trial"]') }}
+        lane: ${{ fromJSON(github.event.schedule == '10 6 * * 1' && '["active-trial","billing-qualification"]' || '["active-trial"]') }}
     # Pinned with ci.yml, rc-gates and U3 (#1839, #1841): pinned Playwright 1.57 has no Chromium build for ubuntu-26.04, so
     # Setup Environment failed before any lane ran (canary run 43428299133). Remove with the Playwright upgrade (#1840).
     runs-on: ubuntu-24.04
@@ -305,7 +305,7 @@ jobs:
           MIGRATION_READINESS_STATE: ${{ needs.migration-readiness.outputs.state }}
           # This run INCLUDED the billing-qualification lane iff it is the weekly schedule or an opt-in dispatch.
           # The billing-qualification lane runs ONLY on the weekly schedule — there is no manual route.
-          BILLING_QUALIFICATION_RAN: ${{ github.event.schedule == '37 6 * * 1' }}
+          BILLING_QUALIFICATION_RAN: ${{ github.event.schedule == '10 6 * * 1' }}
         run: |
           set -euo pipefail
           if [ "$BINDING_RESULT" != 'success' ] || [[ ! "$BOUND_RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
