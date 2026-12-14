@@ -303,32 +303,50 @@ export async function readSuiteJobs({ fetchImpl, apiUrl, repository, runId, runA
  * record (name, status, conclusion, head). A refusal (401/403/404, a bound, a different verdict or record) fails the step:
  * a fallback that would not work must not sit unnoticed until the next outage. A 5xx or failed request on all three tries
  * is GitHub being down, not the fallback being wrong: it is reported as unavailable, never as proven, and never fails.
+ * LAG. Check runs trail the job listing by seconds (main CI 49372336501: the suite still said build in_progress 6 s after
+ * the listing said it succeeded). A suite that is only behind (verdict wait, or a record the listing has completed but the
+ * suite has not yet) is re-read on the same three tries, and still behind after the last one is unavailable, never a
+ * failure. A failed or blocked verdict, or a completed record that differs, is not lag: it fails at once.
  */
 export async function proveSuiteRead({ fetchImpl = globalThis.fetch, sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
   apiUrl, repository, runId, runAttempt, token, headSha, smokeRequired, policy, listingJobs, tries = 3, pauseMs = 5_000 }) {
   if (String(runAttempt) !== '1') return { state: 'skipped', reason: 'check-suite read is only for attempt 1' };
   if (!Array.isArray(listingJobs) || listingJobs.length === 0) return { state: 'failed', reason: 'no job listing to compare' };
-  let read;
+  const transient = (reason) => /(HTTP 5\d\d|request failed: .*)$/.test(reason);
+  let outcome;
   for (let i = 1; i <= tries; i += 1) {
-    read = await readSuiteJobs({ fetchImpl, apiUrl, repository, runId, runAttempt, token, headSha });
-    if (read.ok || !/(HTTP 5\d\d|request failed: .*)$/.test(read.reason)) break;
+    outcome = await compareSuite();
+    if (outcome.state !== 'retry') break;
     if (i < tries) await sleep(pauseMs);
   }
-  if (!read.ok) {
-    return /(HTTP 5\d\d|request failed: .*)$/.test(read.reason)
-      ? { state: 'unavailable', reason: read.reason } : { state: 'failed', reason: read.reason };
-  }
-  const verdict = evaluateUpstream(read.jobs, { runId, runAttempt, headSha, smokeRequired }, policy);
-  if (verdict.state !== 'ready') return { state: 'failed', reason: `check suite verdict ${verdict.state}: ${verdict.reasons.join('; ')}` };
-  const byId = new Map(read.jobs.map((j) => [String(j.id), j]));
-  for (const job of listingJobs) {
-    const c = byId.get(String(job.id));
-    if (!c) return { state: 'failed', reason: `job ${job.name} is not in the check suite` };
-    for (const key of ['name', 'status', 'conclusion', 'head_sha']) {
-      if (job.status === 'completed' && c[key] !== job[key]) return { state: 'failed', reason: `job ${job.name}: ${key} differs` };
+  if (outcome.state !== 'retry') return outcome;
+  return outcome.lag
+    ? { state: 'unavailable', reason: `check suite behind the job listing after ${tries} reads: ${outcome.reason}` }
+    : { state: 'unavailable', reason: outcome.reason };
+
+  async function compareSuite() {
+    const read = await readSuiteJobs({ fetchImpl, apiUrl, repository, runId, runAttempt, token, headSha });
+    if (!read.ok) return transient(read.reason) ? { state: 'retry', reason: read.reason } : { state: 'failed', reason: read.reason };
+    // A record the listing has and the suite lacks is a difference, not lag: it fails before any verdict.
+    const byId = new Map(read.jobs.map((j) => [String(j.id), j]));
+    for (const job of listingJobs) {
+      if (!byId.has(String(job.id))) return { state: 'failed', reason: `job ${job.name} is not in the check suite` };
     }
+    const verdict = evaluateUpstream(read.jobs, { runId, runAttempt, headSha, smokeRequired }, policy);
+    if (verdict.state === 'wait') return { state: 'retry', lag: true, reason: `verdict wait: ${verdict.reasons.join('; ')}` };
+    if (verdict.state !== 'ready') return { state: 'failed', reason: `check suite verdict ${verdict.state}: ${verdict.reasons.join('; ')}` };
+    const behind = [];
+    for (const job of listingJobs) {
+      const c = byId.get(String(job.id));
+      if (job.status !== 'completed') continue;
+      if (c.status !== 'completed') { behind.push(`${job.name}: ${c.status}`); continue; }
+      for (const key of ['name', 'status', 'conclusion', 'head_sha']) {
+        if (c[key] !== job[key]) return { state: 'failed', reason: `job ${job.name}: ${key} differs` };
+      }
+    }
+    if (behind.length > 0) return { state: 'retry', lag: true, reason: `not yet completed in the suite: ${behind.join('; ')}` };
+    return { state: 'proven', reason: `${read.jobs.length} check-suite records, same verdict and records as the job listing` };
   }
-  return { state: 'proven', reason: `${read.jobs.length} check-suite records, same verdict and records as the job listing` };
 }
 
 /** Poll until ready, blocked, or the deadline. Clock, sleep and fetch are injected for tests. */

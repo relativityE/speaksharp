@@ -633,6 +633,59 @@ describe('fallback to the run\'s own check suite when the job listing errors', (
       expect((await prove(async (url) => (url.includes('/actions/runs/') && (m += 1) === 1 ? json({}, 503) : ok(url)))).state).toBe('proven');
     });
 
+    // Main CI 49372336501 (attempt 1): e2e-shard-1 read the suite 6 s after build completed and saw build in_progress.
+    // Check runs trail the job listing by seconds; that lag is re-read, never a shard failure.
+    const lagging = (names) => (c) => (names.includes(c.name) ? { ...c, status: 'in_progress', conclusion: null, completed_at: null } : c);
+    it('a suite still catching up with the listing is re-read, and proven once it catches up', async () => {
+      let reads = 0;
+      const sleeps = [];
+      const caughtUp = api();
+      const behind = api({ patchRun: lagging(['build']) });
+      const fetchImpl = async (url) => {
+        if (url.includes('/check-suites/')) reads += 1;
+        return (reads <= 1 ? behind : caughtUp)(url);
+      };
+      const out = await prove(fetchImpl, { sleep: async (ms) => { sleeps.push(ms); } });
+      expect(out.state).toBe('proven');
+      expect(reads).toBe(2);
+      expect(sleeps).toEqual([5_000]);
+    });
+
+    it('a suite still behind after three reads is unavailable, never a failure and never proven', async () => {
+      let reads = 0;
+      const behind = api({ patchRun: lagging(['build']) });
+      const out = await prove(async (url) => { if (url.includes('/check-suites/')) reads += 1; return behind(url); });
+      expect(out.state).toBe('unavailable');
+      expect(out.reason).toMatch(/^check suite behind the job listing after 3 reads: /);
+      expect(reads).toBe(3);
+    });
+
+    it('a record the listing has completed but the suite has not yet is lag, not a difference', async () => {
+      let reads = 0;
+      const caughtUp = api();
+      const behind = api({ patchRun: lagging(['lighthouse-advisory']) });
+      const out = await prove(async (url) => { if (url.includes('/check-suites/')) reads += 1; return (reads <= 1 ? behind : caughtUp)(url); });
+      expect(out.state).toBe('proven');
+      expect(reads).toBe(2);
+    });
+
+    it('negative controls: a failed build or a differing completed record still fails at once, without re-reading', async () => {
+      let reads = 0;
+      const count = (f) => async (url) => { if (url.includes('/check-suites/')) reads += 1; return f(url); };
+      const failed = set(green.jobs, 'build', { conclusion: 'failure' });
+      expect((await prove(count(api({ jobs: failed })))).state).toBe('failed');
+      expect(reads).toBe(1);
+      reads = 0;
+      expect(await prove(count(api({ patchRun: (c) => (c.name === 'quality' ? { ...c, conclusion: 'failure' } : c) }))))
+        .toEqual(expect.objectContaining({ state: 'failed' }));
+      expect(reads).toBe(1);
+      reads = 0;
+      const missing = green.jobs.filter((j) => j.name !== 'lighthouse-advisory');
+      expect(await prove(count(api({ jobs: missing }))))
+        .toEqual({ state: 'failed', reason: 'job lighthouse-advisory is not in the check suite' });
+      expect(reads).toBe(1);
+    });
+
     it('skipped on a rerun attempt, and refuses to call an empty listing proven', async () => {
       expect((await prove(api(), { runAttempt: 2 })).state).toBe('skipped');
       expect(await prove(api(), { listingJobs: [] })).toEqual({ state: 'failed', reason: 'no job listing to compare' });
