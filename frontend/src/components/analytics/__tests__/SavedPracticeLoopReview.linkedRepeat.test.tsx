@@ -789,3 +789,54 @@ describe('#2187 (Sam) — Practice Again repeats the take-bound action the revie
         expect(brief?.briefId ?? null).toBe(review.product === 'focus_points' ? 'b1' : null);
     });
 });
+
+/**
+ * #2187 (Sam, Dec 14): both Practice Again buttons (the saved review card and the Session return card) repeat the EXACT saved
+ * take's action with AI coaching off and with transcript saving off. Here the REAL saved-review reader reads the saved row (no
+ * stored AI pair; transcript `available` with coaching off, `not_captured` with transcript saving off), so what the button repeats
+ * comes from the row itself, not from a hand-built review.
+ */
+describe('#2187 (Sam) — Practice Again with coaching off or transcript saving off repeats the exact saved take', () => {
+    const FOCUS_ACTION = { kind: 'focus_coverage' as const, missedPoints: [2], detected: 1, total: 2 };
+    // A Focus repeat is also bound to the take's own point set; the Focus row's pace cue must never become its action.
+    const FOCUS_BINDING = { focus: { projectId: 'p1', briefId: 'b1', setHash: expect.stringMatching(/^[a-f0-9]{64}$/) } };
+    const CASES = [
+        ['coaching off', 'available'],
+        ['transcript saving off', 'not_captured'],
+    ] as const;
+    const BUTTONS = [
+        ['the saved review card', undefined],
+        ['the Session return card', ({ action: node }: { action: React.ReactNode }) => <div data-testid="session-none">{node}</div>],
+    ] as const;
+    const PRODUCTS = [
+        ['Open Mic', 'open_mic', SLOW_ACTION, 'Slow toward 150 words per minute.', {}],
+        ['Focus Points', 'focus_points', FOCUS_ACTION, SAVED_ACTION, FOCUS_BINDING],
+    ] as const;
+    const rows = CASES.flatMap(([mode, transcriptState]) => BUTTONS.flatMap(([button, fallback]) =>
+        PRODUCTS.map(([name, product, saved, text, binding]) => [mode, button, name, transcriptState, fallback, product, saved, text, binding] as const)));
+
+    it.each(rows)('%s, %s, %s: the repeat practises the take\'s saved action', async (_mode, _button, _name, transcriptState, fallback, product, saved, text, binding) => {
+        const actual = await vi.importActual<typeof import('@/services/review/savedSessionReview')>('@/services/review/savedSessionReview');
+        loadProgress.mockResolvedValue(ELIGIBLE);
+        // The saved row: no AI pair (coaching off, or no transcript to coach), the take's own pace cue (also present on the
+        // Focus row, which must never use it), and the transcript state of the case.
+        sourceRead.mockResolvedValue({ data: { id: 's1', product, ai_suggestions: null, transcript_state: transcriptState,
+            next_action_signal: OPEN_MIC_SIGNAL, duration: 60 }, error: null });
+        loadReview.mockImplementation((id: string) => actual.loadSavedSessionReview(id));
+        client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+        render(<QueryClientProvider client={client}><SavedPracticeLoopReview sessionId="s1" noneFallback={fallback} /></QueryClientProvider>);
+        await waitFor(() => expect(document.body).toHaveTextContent(text));
+        expect(displayedSource?.loadedSessionId, 'the reader proved the row is this take').toBe('s1');
+        expect(displayedSource?.coaching.kind, 'no AI pair on this take').toBe('none');
+
+        await waitFor(() => expect(action()).toHaveAttribute('data-link-state', 'linked'));
+        fireEvent.click(action());
+        await waitFor(() => expect(navigate).toHaveBeenCalledWith('/session', PRACTICE_NAV));
+        expect(recordAttempt).toHaveBeenCalledExactlyOnceWith('rec-1');
+        const stored = setOpenAttempt.mock.calls[0][0] as { repeatTarget?: Parameters<typeof resolveRepeatTarget>[2] };
+        expect(stored.repeatTarget).toMatchObject({ version: 1, criterion: 'repeat_saved_action_v1', product, ...binding,
+            instructionHash: (await savedActionInstruction(saved)).instructionHash });
+        const target = await resolveRepeatTarget('user-1', 's1', stored.repeatTarget!, () => true);
+        expect(target.instruction, 'the next take coaches exactly the saved action').toBe(text);
+    });
+});
