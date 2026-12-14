@@ -25,6 +25,9 @@ vi.mock('@/components/analytics/SavedPracticeLoopReview', () => ({
     </section>,
 }));
 vi.mock('@/components/analytics/SavedFocusPointsCoverage', () => ({ SavedFocusPointsCoverage: () => null }));
+// R3 #2176: the Session page now reads the take's saved review once it is reviewable (its saved next action never waits on
+// an AI answer). That read is not under test here, and stubbing it keeps `client.from` meaning the privacy re-read only.
+vi.mock('@/services/review/savedSessionReview', () => ({ loadSavedSessionReview: () => Promise.resolve({ evidence: [] }) }));
 
 const { default: AISuggestions, COACHING_OFF_SAVE_OFF, COACHING_OFF_SAVE_ON, COACHING_STOPPED, CONSENT_REQUIRED_MESSAGE,
     CONSENT_UNAVAILABLE_MESSAGE } = await import('../AISuggestions');

@@ -101,7 +101,10 @@ export function coachingOffVerdict(mode: OffMode, o: CoachingOffObservation): Of
 
 /** In off modes these rows replace "coaching prompt binding" and the takes-differ row, which need coaching to exist. */
 export const FOCUS_OFF_NO_COACHING_ROW = 'Focus coaching off: neither take requested or saved coaching';
-/** In off modes this row replaces the same-target row, which needs the first take's saved coaching target. */
+/**
+ * With saving off this row replaces the same-target row: there is no saved take, so no saved action to practise.
+ * R3 #2176 (#2187): with only AI coaching off, the first take still has its saved action, so the same-target row applies.
+ */
 export const FOCUS_OFF_REPEAT_ROW = 'Focus coaching off: the repeat shows no practice target and keeps the set';
 
 type SavedSuggestions = CoachingOffObservation['savedSuggestions'];

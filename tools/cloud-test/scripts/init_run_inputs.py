@@ -2016,14 +2016,15 @@ DRIVER_STAGES = frozenset({
     "stop-release-wait", "save-wait", "save-readback", "save-complete", "focus-dialog-wait", "focus-dialog-focus-wait", "focus-dialog-close",
     "focus-dialog-hidden-wait", "focus-intent-clear-wait"})
 DRIVER_TEST_IDS = frozenset({
-    "ai-suggestions-card", "ai-suggestions-pair", "email-input", "feedback-session-select", "feedback-type-broke", "focus-points-edit",
+    "ai-suggestions-card", "ai-suggestions-pair", "coaching-eyebrow", "email-input", "feedback-session-select", "feedback-type-broke", "focus-points-edit",
     "focus-points-legend", "focus-points-new-set", "focus-points-rail", "focus-points-rail-list", "issue-report-description",
     "issue-report-dialog", "issue-report-submit", "live-transcript", "mic-card", "mic-download", "mic-retry", "mic-start", "mic-status",
     "nav-account-avatar", "nav-analytics-link", "nav-mobile-products-button", "nav-products-button", "nav-report-issue-button",
     "nav-sign-out-button", "objective-add-point", "objective-goal-input", "objective-goal-select", "objective-pace-value",
     "objective-point-label-2", "objective-setup-dialog", "objective-setup-submit", "password-input", "practice-root",
     "progress-attempt-values", "progress-direction", "progress-loading", "progress-panel", "recorder-bar", "recorder-stop",
-    "repeat-practice-target", "restored-review-retry", "review-evidence", "review-transcript", "review-try-next", "review-what-went-well",
+    "repeat-practice-target", "restored-review-retry", "review-evidence", "review-next-action", "review-next-action-title", "review-transcript",
+    "review-try-next", "review-what-went-well",
     "saved-review", "saved-review-practice", "saved-session-return", "session-recovery-actions", "session-recovery-dismiss",
     "session-recovery-message", "session-retry-save", "session-unresolved-message", "session-unresolved-recovery", "sign-in-submit",
     "sign-out-button", "stt-mode-private", "stt-mode-select", "transcript-container"})

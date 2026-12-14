@@ -92,7 +92,13 @@ function ownPairOnPage(id: TakeId): { verdict: Verdict; why: string[] } {
     if (card.getAttribute('data-review-state') !== 'review') why.push(`no saved pair shown (${card.getAttribute('data-review-state')})`);
     const worked = screen.queryByTestId('review-what-went-well')?.textContent ?? null;
     const next = screen.queryByTestId('review-try-next')?.textContent ?? null;
-    if (worked !== PAIR[id].what_worked || next !== PAIR[id].what_to_try_next) why.push('another take\'s coaching was shown');
+    // #2187 (Sam): a take with a saved next action (F misses point 2) shows that action, not the AI's own next step.
+    const ownAction = id === F ? 'Cover point 2 next run.' : null;
+    const shownAction = screen.queryByTestId('review-next-action');
+    const expectedNext = ownAction ? null : PAIR[id].what_to_try_next;
+    if (worked !== PAIR[id].what_worked || next !== expectedNext) why.push('another take\'s coaching was shown');
+    if ((shownAction?.getAttribute('data-next-action-session') ?? null) !== (ownAction ? id : null)
+        || (screen.queryByTestId('review-next-action-title')?.textContent ?? null) !== ownAction) why.push('another take\'s next action was shown');
     if (card.getAttribute('data-session-id') !== id) why.push('the card does not name the reopened take');
     if (invoke.mock.calls.length !== 0) why.push('the coaching function was called on a reopen');
     return { verdict: why.length ? 'FAIL' : 'PASS', why };

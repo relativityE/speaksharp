@@ -10,7 +10,8 @@ async function waitCurrentCoaching({readPair,readState,sessionId,isActive=()=>tr
  const started=now();let samples=0;
  while(isActive()&&now()-started<=timeoutMs){
   const read=await boundedRead(readPair,timeoutMs-(now()-started),isActive);if(read.halt)return{status:read.halt,samples};const pair=read.value;samples++;if(!isActive())return{status:'CANCELLED',samples};
-  if(pair?.sessionId===sessionId&&pair.pair?.what_worked?.trim()&&pair.pair?.what_to_try_next?.trim())return{status:'READY',pair,samples,elapsedMs:now()-started};
+  // #2187: ready when "What went well" and exactly one next step are shown: the AI's, or this take's saved action.
+  if(pair?.sessionId===sessionId&&pair.pair?.what_worked?.trim()&&(pair.pair?.what_to_try_next?.trim()||pair.pair?.next_action_session_id===sessionId))return{status:'READY',pair,samples,elapsedMs:now()-started};
   const terminal=await boundedRead(readState,timeoutMs-(now()-started),isActive);if(terminal.halt)return{status:terminal.halt,samples};const state=terminal.value;if(!isActive())return{status:'CANCELLED',samples};
   if(['error','blocked'].includes(state))return{status:'TERMINAL',state,samples,elapsedMs:now()-started};
   if(now()-started>=timeoutMs)break;await sleep(Math.min(200,timeoutMs-(now()-started)));

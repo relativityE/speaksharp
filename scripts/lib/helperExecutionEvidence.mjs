@@ -315,6 +315,14 @@ export const HELPER_CONTRACTS = Object.freeze([{
   helperFile:'tests/live/helpers/rwtFocusPresentation.ts',testFile:'tests/unit/rwtFocusPresentation.test.ts',
   callables:["focusPresentationRow","focusSignInRow"],
 }, {
+  // #2187: the one shown next step (the AI's step or the take's saved action), classified once for every live reader.
+  helperFile:'tests/live/helpers/rwtShownNext.ts',testFile:'tests/unit/rwtShownNext.test.ts',
+  callables:["classifyShownNext","shownNextAgrees","shownAiStep","savedActionShownFor","renderedCoachingOf","collectShownNextInPage"],
+}, {
+  // #2187: the e2e reader of that one next step, driven on a stand-in page with strict matchers.
+  helperFile:'tests/e2e/helpers/shownNextStep.ts',testFile:'tests/unit/shownNextStep2187.test.ts',
+  callables:["expectShownNextStep","nextStepLocator","persistedSessionId"],
+}, {
   helperFile:'tests/live/helpers/rwtFocusSameTarget.ts',testFile:'tests/unit/rwtFocusSameTarget.test.ts',
   callables:["instructionHash","focusSetHash","pointHash","decidingRead","displayedTargetMatches","focusSameTargetVerdict","readTargetInPage"],
 }, {

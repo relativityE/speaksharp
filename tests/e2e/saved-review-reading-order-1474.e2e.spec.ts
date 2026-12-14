@@ -21,6 +21,7 @@ import type { Locator, Page } from '@playwright/test';
 import { test, expect } from './fixtures';
 import { mockLiveTranscript, navigateToRoute, programmaticLoginWithRoutes, startRecording, stopRecording } from './helpers';
 import { TEST_IDS } from '../constants';
+import { expectShownNextStep, nextStepLocator, persistedSessionId } from './helpers/shownNextStep';
 
 const SPEECH = ['So um I think we should start with the main point.', 'Uh and then we close on the next step, um, today.'];
 /** Pace is stated only from 15 s of speech, so the take runs past it. */
@@ -113,7 +114,8 @@ async function recordSavedTake(page: Page): Promise<void> {
     await expect(page.locator('html')).toHaveAttribute('data-session-persisted', 'true', { timeout: 20_000 });
     await expect(page.locator('[data-testid="session-shell"][data-session-state="after"]')).toBeVisible({ timeout: 15_000 });
     await expect(page.getByTestId('ai-suggestions-card')).toHaveAttribute('data-lifecycle', 'complete', { timeout: 20_000 });
-    await expect(page.getByTestId('review-try-next')).toBeVisible();
+    // #2187: the one next step — the take's saved action when it has one, else the AI's own step (never both).
+    await expectShownNextStep(page, page, MAX_PAIR.what_to_try_next, await persistedSessionId(page), 'saved take');
 }
 
 /** True when `a` comes before `b` in document order. */
@@ -156,7 +158,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 375, height: 812 
             }
 
             // A2. The prescription precedes the transcript slot and the THIS RUN card.
-            const prescription = page.getByTestId('review-try-next');
+            const prescription = nextStepLocator(page);
             expect(await precedes(prescription, page.getByTestId('session-slot-c')), 'prescription before the transcript').toBe(true);
             expect(await precedes(prescription, page.getByTestId('this-run-card')), 'prescription before THIS RUN').toBe(true);
 
@@ -234,8 +236,7 @@ test.describe('#1474 A2.3 saved review at 320×800, prefers-reduced-motion: redu
         const scrollWidth = await page.evaluate(() => document.documentElement.scrollWidth);
         expect(scrollWidth, 'no horizontal scroll at 320 CSS px (narrow reflow, not 400% zoom)').toBeLessThanOrEqual(320);
 
-        for (const testid of ['review-try-next', 'verdict-practice-again']) {
-            const target = page.getByTestId(testid);
+        for (const [testid, target] of [['next step', nextStepLocator(page)], ['verdict-practice-again', page.getByTestId('verdict-practice-again')]] as const) {
             // Named and bounded before any action on it: acting on a hidden element only waits out the test timeout.
             await expect(target, `${testid} is rendered visible under reduced motion`).toBeVisible({ timeout: 5_000 });
             await target.scrollIntoViewIfNeeded();

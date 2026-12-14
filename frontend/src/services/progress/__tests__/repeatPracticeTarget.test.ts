@@ -11,12 +11,27 @@ vi.mock('@/lib/supabaseClient', () => ({ getSupabaseClient: () => ({ from: () =>
     return query;
 } }) }) }));
 vi.mock('@/services/objective/savedFocusPointsCoverage', () => ({ loadSavedFocusPointsCoverage: () => focusRead() }));
-const raw = (instruction = 'Name the price first.', version = 'gemini_coaching_v1') => ({ version, what_worked: 'Clear opening.', what_to_try_next: instruction });
+/**
+ * R3 #2176 (Sam, #2187): the repeat target is the take's saved action (its saved pace cue, or its missed Focus points), never
+ * the AI sentence. The row read is `product,next_action_signal`; `ai_suggestions` is never read for the target.
+ */
+const cue = (reasonCode: 'PACE_TOO_FAST' | 'PACE_TOO_SLOW', value: number) => ({
+    reasonCode, actionCode: reasonCode === 'PACE_TOO_FAST' ? 'SLOW_DOWN' : 'SPEED_UP', metric: 'wpm', value,
+    comparator: reasonCode === 'PACE_TOO_FAST' ? 'above_target' : 'below_target', templateVersion: 'rec_v1',
+});
+const SLOW_DOWN = cue('PACE_TOO_FAST', 172);
+const SLOW_TEXT = 'Slow toward 150 words per minute.';
+const SPEED_UP = cue('PACE_TOO_SLOW', 112);
+const SPEED_TEXT = 'Lift pace toward 130 words per minute.';
+const ON_TRACK = { reasonCode: 'ON_TRACK', actionCode: 'MAINTAIN', metric: 'none', value: 0, comparator: 'within_target', templateVersion: 'rec_v1' };
+const FOCUS_TEXT = 'Cover point 2 next run.';
+const row = (product: unknown, signal: unknown = SLOW_DOWN, extra: Record<string, unknown> = {}) => ({ data: { product, next_action_signal: signal, ...extra }, error: null });
 const focus = { projectId: 'p1', briefId: 'b1', topic: 'Pitch', points: ['One', 'Two'] };
-const coverage = () => ({ kind: 'coverage', brief: { projectId: 'p1', briefId: 'b1', topic: 'Pitch' }, points: [{ label: 'One' }, { label: 'Two' }] });
+const coverage = () => ({ kind: 'coverage', brief: { projectId: 'p1', briefId: 'b1', topic: 'Pitch' },
+    points: [{ label: 'One', status: 'detected' }, { label: 'Two', status: 'not_detected' }] });
 const snapshot = (overrides: Partial<DisplayedRepeatTarget> = {}): DisplayedRepeatTarget => ({
     ownerId: 'owner-1', epoch: authEpoch(), sessionId: 'source-1', product: 'open_mic',
-    instruction: 'Name the price first.', focus: null, isCurrent: () => true, ...overrides,
+    instruction: overrides.product === 'focus_points' ? FOCUS_TEXT : SLOW_TEXT, focus: null, isCurrent: () => true, ...overrides,
 });
 const handoff = async (target = snapshot()) => {
     const reference = await validateDisplayedTarget(target);
@@ -26,23 +41,22 @@ const handoff = async (target = snapshot()) => {
 beforeEach(() => {
     vi.clearAllMocks(); localStorage.clear(); setCurrentLogin('owner-1', 100);
     vi.stubGlobal('crypto', webcrypto);
-    rowRead.mockResolvedValue({ data: { product: 'open_mic', ai_suggestions: raw() }, error: null });
+    rowRead.mockResolvedValue(row('open_mic'));
     focusRead.mockResolvedValue(coverage());
 });
 afterEach(() => { vi.unstubAllGlobals(); clearOpenAttempt(); setCurrentLogin(null, null); });
 
 describe('#1548 legacy Focus sessions without a product marker (Codex P1 r4340455532)', () => {
     // Focus sessions saved before sessions.product existed: the saved review already resolves them as Focus from durable
-    // coverage, so Practice again must too, and only from complete durable Focus identity with Focus-specific coaching.
-    const legacy = (aiSuggestions: unknown = raw('Name the price first.', 'gemini_coaching_focus_v1')) =>
-        rowRead.mockResolvedValue({ data: { product: null, ai_suggestions: aiSuggestions }, error: null });
+    // coverage, so Practice again must too, and only from complete durable Focus identity with a saved missed point.
+    const legacy = () => rowRead.mockResolvedValue(row(null, null));
 
-    it('CASUALTY: markerless row + complete durable Focus set + Focus coaching validates and resolves as Focus', async () => {
+    it('CASUALTY: markerless row + complete durable Focus set + a missed point validates and resolves as Focus', async () => {
         legacy();
         const reference = await validateDisplayedTarget(snapshot({ product: 'focus_points', focus }));
         expect(reference).toMatchObject({ product: 'focus_points', focus: { projectId: 'p1', briefId: 'b1' } });
         await expect(resolveRepeatTarget('owner-1', 'source-1', reference, () => true))
-            .resolves.toEqual({ instruction: 'Name the price first.', focus });
+            .resolves.toEqual({ instruction: FOCUS_TEXT, focus });
     });
     it.each([
         ['no durable coverage', () => focusRead.mockResolvedValue({ kind: 'none' })],
@@ -54,50 +68,51 @@ describe('#1548 legacy Focus sessions without a product marker (Codex P1 r434045
         legacy(); arrange();
         await expect(validateDisplayedTarget(snapshot({ product: 'focus_points', focus }))).rejects.toThrow('repeat-target-unavailable');
     });
-    it('CONTROL: markerless row with generic (non-Focus) coaching is never qualified as a Focus repeat', async () => {
-        legacy(raw());
+    it('CONTROL: markerless row whose points were all detected has no saved action, so no target is invented', async () => {
+        legacy(); focusRead.mockResolvedValue({ ...coverage(), points: [{ label: 'One', status: 'detected' }, { label: 'Two', status: 'detected' }] });
         await expect(validateDisplayedTarget(snapshot({ product: 'focus_points', focus }))).rejects.toThrow('repeat-target-unavailable');
     });
-    it('CONTROL: a markerless row is never guessed as Open Mic', async () => {
-        legacy(raw());
-        await expect(validateDisplayedTarget(snapshot())).rejects.toThrow('repeat-target-unavailable');
+    it('CONTROL: a markerless row is never guessed as Open Mic, even with a saved pace cue', async () => {
         legacy();
+        await expect(validateDisplayedTarget(snapshot())).rejects.toThrow('repeat-target-unavailable');
+        rowRead.mockResolvedValue(row(null, SLOW_DOWN));
         await expect(validateDisplayedTarget(snapshot())).rejects.toThrow('repeat-target-unavailable');
     });
 });
 
 describe('#1548 displayed source, canonicalization and exact retry reference', () => {
-    it('rejects hidden newer advice before acceptance; server query explicitly binds owner and source', async () => {
-        rowRead.mockResolvedValue({ data: { product: 'open_mic', ai_suggestions: raw('Different advice.') }, error: null });
+    it('rejects a saved action other than the one displayed; server query explicitly binds owner and source', async () => {
+        rowRead.mockResolvedValue(row('open_mic', SPEED_UP));
         await expect(validateDisplayedTarget(snapshot())).rejects.toThrow('repeat-target-unavailable');
         expect(eq).toHaveBeenCalledWith('user_id', 'owner-1'); expect(eq).toHaveBeenCalledWith('id', 'source-1');
         expect(localStorage.length).toBe(0);
     });
-    it('object/JSON string and surrounding trim canonicalize together; interior whitespace and version do not', async () => {
+    it('the AI sentence never decides the target: contrary or absent coaching on the row leaves the same reference', async () => {
         const reference = await validateDisplayedTarget(snapshot());
-        rowRead.mockResolvedValue({ data: { product: 'open_mic', ai_suggestions: JSON.stringify(raw('  Name the price first.\n')) }, error: null });
-        await expect(validateDisplayedTarget(snapshot())).resolves.toEqual(reference);
-        for (const changed of [raw('Name  the price first.'), raw('Name the price first.', 'gemini_coaching_focus_v1')]) {
-            rowRead.mockResolvedValue({ data: { product: 'open_mic', ai_suggestions: changed }, error: null });
-            await expect(resolveRepeatTarget('owner-1', 'source-1', reference, () => true)).rejects.toThrow();
+        expect(reference).toMatchObject({ version: 1, criterion: 'repeat_saved_action_v1', product: 'open_mic' });
+        for (const ai of [null, { version: 'gemini_coaching_v1', what_worked: 'A', what_to_try_next: 'Speed up and add energy.' }]) {
+            rowRead.mockResolvedValue(row('open_mic', SLOW_DOWN, { ai_suggestions: ai }));
+            await expect(resolveRepeatTarget('owner-1', 'source-1', reference, () => true)).resolves.toEqual({ instruction: SLOW_TEXT, focus: null });
         }
+        // The AI sentence is never offered as the target, whatever the row holds.
+        await expect(validateDisplayedTarget(snapshot({ instruction: 'Speed up and add energy.' }))).rejects.toThrow('repeat-target-unavailable');
     });
-    it('the first raw read establishes version; same-text version-only changes before it are not detectable', async () => {
-        rowRead.mockResolvedValue({ data: { product: 'open_mic', ai_suggestions: raw('Name the price first.', 'gemini_coaching_focus_v1') }, error: null });
+    it('a changed saved cue after acceptance never resolves the accepted reference', async () => {
         const reference = await validateDisplayedTarget(snapshot());
-        rowRead.mockResolvedValue({ data: { product: 'open_mic', ai_suggestions: raw() }, error: null });
+        rowRead.mockResolvedValue(row('open_mic', SPEED_UP));
         await expect(resolveRepeatTarget('owner-1', 'source-1', reference, () => true)).rejects.toThrow();
+        await expect(validateDisplayedTarget(snapshot({ instruction: SPEED_TEXT }))).resolves.toMatchObject({ product: 'open_mic' });
     });
-    it.each([null, { version: 'future', what_worked: 'A', what_to_try_next: 'Name the price first.' }, { version: 'gemini_coaching_v1', what_to_try_next: 'Name the price first.' }])('missing or invalid cache fails closed: %j', async bad => {
-        rowRead.mockResolvedValue({ data: { product: 'open_mic', ai_suggestions: bad }, error: null });
-        await expect(validateDisplayedTarget(snapshot())).rejects.toThrow();
+    it.each([null, ON_TRACK, { ...SLOW_DOWN, value: 0 }, { ...SLOW_DOWN, comparator: 'below_target' }, 'not-a-cue'])('no valid saved action fails closed, never an invented target: %j', async bad => {
+        rowRead.mockResolvedValue(row('open_mic', bad));
+        await expect(validateDisplayedTarget(snapshot())).rejects.toThrow('repeat-target-unavailable');
     });
     it('product mutation cannot turn the displayed Open Mic instruction into a Focus repeat', async () => {
-        rowRead.mockResolvedValue({ data: { product: 'focus_points', ai_suggestions: raw('Name the price first.', 'gemini_coaching_focus_v1') }, error: null });
+        rowRead.mockResolvedValue(row('focus_points', SLOW_DOWN));
         await expect(validateDisplayedTarget(snapshot())).rejects.toThrow();
     });
     it.each(['topic', 'order', 'label', 'brief'] as const)('Focus %s change rejects the displayed snapshot', async change => {
-        rowRead.mockResolvedValue({ data: { product: 'focus_points', ai_suggestions: raw('Name the price first.', 'gemini_coaching_focus_v1') }, error: null });
+        rowRead.mockResolvedValue(row('focus_points', null));
         const saved = coverage();
         if (change === 'topic') saved.brief.topic = 'Other';
         if (change === 'brief') saved.brief.briefId = 'b2';
@@ -107,7 +122,7 @@ describe('#1548 displayed source, canonicalization and exact retry reference', (
         await expect(validateDisplayedTarget(snapshot({ product: 'focus_points', focus }))).rejects.toThrow();
     });
     it('a legitimate empty optional Focus topic stays empty and does not become a new readiness requirement', async () => {
-        rowRead.mockResolvedValue({ data: { product: 'focus_points', ai_suggestions: raw('Name the price first.', 'gemini_coaching_focus_v1') }, error: null });
+        rowRead.mockResolvedValue(row('focus_points', null));
         const saved = coverage(); saved.brief.topic = ''; focusRead.mockResolvedValue(saved);
         const reference = await validateDisplayedTarget(snapshot({ product: 'focus_points', focus: { ...focus, topic: '' } }));
         await expect(resolveRepeatTarget('owner-1', 'source-1', reference, () => true)).resolves.toMatchObject({ focus: { topic: '' } });
@@ -120,7 +135,7 @@ describe('#1548 displayed source, canonicalization and exact retry reference', (
         if (change === 'owner') setCurrentLogin('owner-2', 200);
         if (change === 'ABA') { setCurrentLogin('owner-2', 200); setCurrentLogin('owner-1', 100); }
         if (change === 'generation') active = false;
-        complete({ data: { product: 'open_mic', ai_suggestions: raw() }, error: null });
+        complete(row('open_mic'));
         await expect(pending).rejects.toThrow();
     });
     it('auth change while SHA-256 is pending cannot publish the derived reference', async () => {
@@ -135,7 +150,7 @@ describe('#1548 displayed source, canonicalization and exact retry reference', (
     });
     it('auth change while saved Focus read is pending cannot publish its labels or reference', async () => {
         let complete!: (value: ReturnType<typeof coverage>) => void;
-        rowRead.mockResolvedValue({ data: { product: 'focus_points', ai_suggestions: raw('Name the price first.', 'gemini_coaching_focus_v1') }, error: null });
+        rowRead.mockResolvedValue(row('focus_points', null));
         focusRead.mockReturnValue(new Promise(resolve => { complete = resolve; }));
         const pending = validateDisplayedTarget(snapshot({ product: 'focus_points', focus }));
         await waitFor(() => expect(focusRead).toHaveBeenCalledOnce());
@@ -165,7 +180,7 @@ describe('#1548 persistence, reload, replacement and first-render masking', () =
         const open = getOpenAttemptForUser('owner-1')!;
         act(() => { setOpenAttempt({ ...open, resolutionSessionId: 'saved-repeat-B' }); });
         expect(view.result.current).toEqual({ kind: 'none' });
-        await act(async () => complete({ data: { product: 'open_mic', ai_suggestions: raw() }, error: null }));
+        await act(async () => complete(row('open_mic')));
         expect(view.result.current).toEqual({ kind: 'none' });
         expect(getOpenAttemptForUser('owner-1')?.resolutionSessionId).toBe('saved-repeat-B');
     });
@@ -187,28 +202,28 @@ describe('#1548 persistence, reload, replacement and first-render masking', () =
     it('a reloaded Open Mic reference resolves the same instruction, then replacement immediately clears it', async () => {
         await handoff();
         const view = renderHook(() => useRepeatPracticeTarget('owner-1', null));
-        await waitFor(() => expect(view.result.current).toEqual({ kind: 'ready', instruction: 'Name the price first.' }));
+        await waitFor(() => expect(view.result.current).toEqual({ kind: 'ready', instruction: SLOW_TEXT }));
         act(() => { setOpenAttempt({ userId: 'owner-1', attemptId: 'a2', sourceSessionId: 'source-2' }); });
         expect(view.result.current).toEqual({ kind: 'none' });
         expect(getOpenAttemptForUser('owner-1')?.attemptId).toBe('a2');
     });
     it('late source A cannot overwrite a same-attempt replacement that already rendered source B', async () => {
         const oldReference = await validateDisplayedTarget(snapshot());
-        rowRead.mockResolvedValue({ data: { product: 'open_mic', ai_suggestions: raw('Different target B.') }, error: null });
-        const newReference = await validateDisplayedTarget(snapshot({ sessionId: 'source-2', instruction: 'Different target B.' }));
+        rowRead.mockResolvedValue(row('open_mic', SPEED_UP));
+        const newReference = await validateDisplayedTarget(snapshot({ sessionId: 'source-2', instruction: SPEED_TEXT }));
         setOpenAttempt({ userId: 'owner-1', attemptId: 'a1', sourceSessionId: 'source-1', repeatTarget: oldReference });
         let complete!: (value: unknown) => void;
         rowRead.mockReturnValueOnce(new Promise(resolve => { complete = resolve; }));
         const view = renderHook(() => useRepeatPracticeTarget('owner-1', null));
         expect(view.result.current.kind).toBe('pending');
         act(() => { setOpenAttempt({ userId: 'owner-1', attemptId: 'a1', sourceSessionId: 'source-2', repeatTarget: newReference }); });
-        await waitFor(() => expect(view.result.current).toEqual({ kind: 'ready', instruction: 'Different target B.' }));
-        await act(async () => complete({ data: { product: 'open_mic', ai_suggestions: raw() }, error: null }));
-        expect(view.result.current).toEqual({ kind: 'ready', instruction: 'Different target B.' });
+        await waitFor(() => expect(view.result.current).toEqual({ kind: 'ready', instruction: SPEED_TEXT }));
+        await act(async () => complete(row('open_mic')));
+        expect(view.result.current).toEqual({ kind: 'ready', instruction: SPEED_TEXT });
         expect(getOpenAttemptForUser('owner-1')?.sourceSessionId).toBe('source-2');
     });
     it('Focus null after reload stays unmatched; selecting the exact saved set enables the same reference', async () => {
-        rowRead.mockResolvedValue({ data: { product: 'focus_points', ai_suggestions: raw('Name the price first.', 'gemini_coaching_focus_v1') }, error: null });
+        rowRead.mockResolvedValue(row('focus_points', null));
         await handoff(snapshot({ product: 'focus_points', focus }));
         const view = renderHook(({ selected }) => useRepeatPracticeTarget('owner-1', selected), { initialProps: { selected: null as typeof focus | null } });
         expect(view.result.current.kind).toBe('unavailable');
@@ -218,16 +233,16 @@ describe('#1548 persistence, reload, replacement and first-render masking', () =
         expect(view.result.current.kind).not.toBe('ready');
         expect(focus.topic).toBe('Pitch');
     });
-    it('retry never adopts changed advice and account ABA hides an already rendered target immediately', async () => {
+    it('retry never adopts a changed saved action and account ABA hides an already rendered target immediately', async () => {
         await handoff();
         const view = renderHook(() => useRepeatPracticeTarget('owner-1', null));
         await waitFor(() => expect(view.result.current.kind).toBe('ready'));
-        rowRead.mockResolvedValue({ data: { product: 'open_mic', ai_suggestions: raw('New hidden advice.') }, error: null });
+        rowRead.mockResolvedValue(row('open_mic', SPEED_UP));
         act(() => { setCurrentLogin('owner-2', 200); setCurrentLogin('owner-1', 100); view.rerender(); });
         expect(view.result.current.kind).not.toBe('ready');
         await waitFor(() => expect(view.result.current.kind).toBe('unavailable'));
         act(() => { if (view.result.current.kind === 'unavailable') view.result.current.retry(); });
         await waitFor(() => expect(view.result.current.kind).toBe('unavailable'));
-        expect(JSON.stringify(view.result.current)).not.toContain('New hidden advice.');
+        expect(JSON.stringify(view.result.current)).not.toContain(SPEED_TEXT);
     });
 });
