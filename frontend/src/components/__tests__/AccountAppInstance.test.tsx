@@ -58,6 +58,130 @@ describe('account-wide app admission', () => {
         }
     });
 
+    // Reload/reopen (12-14): a full document load in the same tab must not wait out the old document's 90 s slot when
+    // its keepalive close never lands. The server model below has the real rules: one holder, close only the exact holder.
+    const serverModel = () => {
+        let holder: string | null = null;
+        return {
+            holder: () => holder,
+            rpc: (lost: () => boolean) => vi.fn(async (operation: string, args: { p_instance_id: string }) => {
+                const id = args.p_instance_id;
+                if (operation === 'close_app_instance' && lost()) return new Promise<never>(() => undefined);
+                if (operation === 'open_app_instance') {
+                    if (holder === null || holder === id) { holder = id; return { data: true, error: null }; }
+                    return { data: false, error: null };
+                }
+                if (operation === 'renew_app_instance') return { data: holder === id, error: null };
+                if (holder === id) { holder = null; return { data: true, error: null }; }
+                return { data: false, error: null };
+            }),
+        };
+    };
+    const documentClient = (rpc: ReturnType<typeof vi.fn>, userId = 'test-user') => ({
+        rpc,
+        auth: {
+            getSession: vi.fn().mockResolvedValue({ data: { session: { access_token: 'test-access-token', user: { id: userId } } }, error: null }),
+            onAuthStateChange: vi.fn().mockReturnValue({ data: { subscription: { unsubscribe: vi.fn() } } }),
+        },
+    }) as unknown as ReturnType<typeof getSupabaseClient>;
+    const ids = (rpc: ReturnType<typeof vi.fn>) => (rpc.mock.calls as unknown as [string, { p_instance_id: string }][])
+        .map(([operation, args]) => [operation, args.p_instance_id] as const);
+
+    it('reopens a reloaded document at once when the old document\'s close never lands', async () => {
+        const key = 'speaksharp:abandoned-signin-open';
+        const server = serverModel();
+        let oldDocumentGone = false;
+        const oldRpc = server.rpc(() => oldDocumentGone);
+        const fetchStub = vi.fn(() => new Promise<Response>(() => undefined));
+        vi.stubGlobal('fetch', fetchStub);
+        try {
+            vi.mocked(getSupabaseClient).mockReturnValue(documentClient(oldRpc));
+            const before = render(<AccountAppInstance><button type="button">Start recording</button></AccountAppInstance>);
+            await screen.findByText('Start recording');
+            const oldId = ids(oldRpc)[0][1];
+            expect(server.holder()).toBe(oldId);
+            // The browser unloads the old document; none of its closes reach the server.
+            oldDocumentGone = true;
+            const e = new Event('pagehide');
+            Object.defineProperty(e, 'persisted', { value: false });
+            window.dispatchEvent(e);
+            before.unmount();
+            expect(server.holder()).toBe(oldId);
+            const note = JSON.parse(sessionStorage.getItem(key) ?? 'null');
+            expect(note).toEqual({ owner: 'test-user', instance: oldId, expires: expect.any(Number) });
+            expect(JSON.stringify(note)).not.toContain('test-access-token');
+
+            const newRpc = server.rpc(() => false);
+            vi.mocked(getSupabaseClient).mockReturnValue(documentClient(newRpc));
+            render(<AccountAppInstance><button type="button">Start recording</button></AccountAppInstance>);
+            await screen.findByText('Start recording');
+            const calls = ids(newRpc);
+            const newId = calls[0][1];
+            expect(newId).not.toBe(oldId);
+            expect(calls).toEqual([['open_app_instance', newId], ['close_app_instance', oldId], ['open_app_instance', newId]]);
+            expect(server.holder()).toBe(newId);
+            expect(sessionStorage.getItem(key)).toBeNull();
+        } finally {
+            vi.unstubAllGlobals();
+            sessionStorage.removeItem(key);
+        }
+    });
+
+    it.each(['copied note while another document holds', 'expired note', 'refused close (fresh recording)'] as const)(
+        'leaves the current holder untouched with a %s',
+        async (kind) => {
+            const key = 'speaksharp:abandoned-signin-open';
+            const departed = '80b0c134-491b-4c65-af77-bce4668a4bae';
+            const liveHolder = 'a1b2c3d4-0000-4000-8000-000000000001';
+            const server = serverModel();
+            // Seed the holder through the model's own rules.
+            await server.rpc(() => false)('open_app_instance', { p_instance_id: kind === 'refused close (fresh recording)' ? departed : liveHolder });
+            const holderBefore = server.holder();
+            sessionStorage.setItem(key, JSON.stringify({
+                owner: 'test-user', instance: departed, expires: Date.now() + (kind === 'expired note' ? -1 : 5_000),
+            }));
+            const refuseClose = kind === 'refused close (fresh recording)';
+            const base = server.rpc(() => false);
+            const rpc = vi.fn(async (operation: string, args: { p_instance_id: string }) =>
+                operation === 'close_app_instance' && refuseClose ? { data: false, error: null } : base(operation, args));
+            try {
+                vi.mocked(getSupabaseClient).mockReturnValue(documentClient(rpc));
+                render(<AccountAppInstance><span>reloaded document</span></AccountAppInstance>);
+                await screen.findByText(APP_INSTANCE_OCCUPIED_MESSAGE);
+                expect(screen.queryByText('reloaded document')).toBeNull();
+                expect(server.holder()).toBe(holderBefore);
+                const closes = ids(rpc).filter(([operation]) => operation === 'close_app_instance');
+                expect(closes).toEqual(kind === 'expired note' ? [] : [['close_app_instance', departed]]);
+                expect(sessionStorage.getItem(key)).toBeNull();
+            } finally {
+                sessionStorage.removeItem(key);
+            }
+        },
+    );
+
+    it('keeps a second document refused while the first is still open, even with a copied tab session', async () => {
+        const key = 'speaksharp:abandoned-signin-open';
+        const server = serverModel();
+        const firstRpc = server.rpc(() => false);
+        try {
+            vi.mocked(getSupabaseClient).mockReturnValue(documentClient(firstRpc));
+            render(<AccountAppInstance><button type="button">Start recording</button></AccountAppInstance>);
+            await screen.findByText('Start recording');
+            const firstId = ids(firstRpc)[0][1];
+            // A duplicated tab inherits sessionStorage, but the first document has not left, so there is no note to use.
+            expect(sessionStorage.getItem(key)).toBeNull();
+            const secondRpc = server.rpc(() => false);
+            vi.mocked(getSupabaseClient).mockReturnValue(documentClient(secondRpc));
+            render(<AccountAppInstance><span>second document</span></AccountAppInstance>);
+            await screen.findByText(APP_INSTANCE_OCCUPIED_MESSAGE);
+            expect(screen.queryByText('second document')).toBeNull();
+            expect(ids(secondRpc).filter(([operation]) => operation === 'close_app_instance')).toEqual([]);
+            expect(server.holder()).toBe(firstId);
+        } finally {
+            sessionStorage.removeItem(key);
+        }
+    });
+
     it.each(['missing', 'expired', 'different user', 'unrelated live holder'] as const)(
         'keeps strict refusal when the departure note is %s',
         async (kind) => {

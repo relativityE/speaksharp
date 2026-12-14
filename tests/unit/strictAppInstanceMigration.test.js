@@ -192,4 +192,37 @@ describe('strict app-instance migration, disposable in-memory schema', () => {
         await identity(U, A, X);
         expect(await call('check_app_instance', X)).toBe(true);
     });
+
+    it('lets a same-session reload hand off from its own old document, and a late old close never revokes the successor', async () => {
+        const W = '30000000-0000-4000-8000-000000000004';
+        await ownerSql("UPDATE public.active_recording_lease SET state='released' WHERE user_id=$1", [U]);
+        await identity(U, A, X);
+        expect(await call('check_app_instance', X)).toBe(true);
+        // The reloaded document (same login session, new instance) is refused while the old one holds.
+        await identity(U, A, W);
+        expect(await call('open_app_instance', W)).toBe(false);
+        // Handoff: it closes exactly the old instance with its own session, then opens.
+        expect(await call('close_app_instance', X)).toBe(true);
+        expect(await call('open_app_instance', W)).toBe(true);
+        // Negative control: the old document's delayed keepalive close lands afterwards and changes nothing.
+        await identity(U, A, X);
+        expect(await call('close_app_instance', X)).toBe(false);
+        await identity(U, A, W);
+        expect(await call('check_app_instance', W)).toBe(true);
+        // Negative control: an interrupted recording keeps its document's slot; the reload's close is refused.
+        await ownerSql("UPDATE public.active_recording_lease SET state='recording', heartbeat_at=clock_timestamp() WHERE user_id=$1", [U]);
+        const R = '30000000-0000-4000-8000-000000000005';
+        await identity(U, A, R);
+        expect(await call('open_app_instance', R)).toBe(false);
+        expect(await call('close_app_instance', W)).toBe(false);
+        expect(await call('open_app_instance', R)).toBe(false);
+        await identity(U, A, W);
+        expect(await call('check_app_instance', W)).toBe(true);
+        await ownerSql("UPDATE public.active_recording_lease SET state='released' WHERE user_id=$1", [U]);
+        // Negative control: another login session of the same user can never close the successor.
+        await identity(U, B, Y);
+        expect(await call('close_app_instance', W)).toBe(false);
+        await identity(U, A, W);
+        expect(await call('check_app_instance', W)).toBe(true);
+    });
 });

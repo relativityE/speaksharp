@@ -55,12 +55,19 @@ export function AccountAppInstance({ children }: { children: ReactNode }) {
             let admitted: Session | null = null;
             let firstOpen = true;
             let pendingSignInOwner: string | undefined;
+            // Reload/reopen (12-14): the owner this document was last admitted for. A full document load in the same tab
+            // (reload, typed URL) must not wait out this document's 90 s slot when its keepalive close never lands, so an
+            // admitted document leaves the same tab-scoped departure note as a pending sign-in. The note names only this
+            // document's instance; the successor closes exactly that instance with its own login session, and the server
+            // still refuses a live holder elsewhere, a different login session, and a fresh recording.
+            let heldOwner: string | undefined;
             const signInDocument = enteredThroughSignIn();
             leavePendingSignInOpen = () => {
-                if (!pendingSignInOwner || pendingSignInOwner !== current?.user.id) return;
+                const owner = pendingSignInOwner ?? heldOwner;
+                if (!owner || owner !== current?.user.id) return;
                 try {
                     sessionStorage.setItem(ABANDONED_SIGN_IN_OPEN, JSON.stringify({
-                        owner: pendingSignInOwner, instance: instanceId, expires: Date.now() + ABANDONED_SIGN_IN_TTL_MS,
+                        owner, instance: instanceId, expires: Date.now() + ABANDONED_SIGN_IN_TTL_MS,
                     }));
                 } catch { /* storage unavailable: preserve normal strict refusal */ }
             };
@@ -114,6 +121,10 @@ export function AccountAppInstance({ children }: { children: ReactNode }) {
                 if (operation !== 'close_app_instance' && !error && data === true && requestAuth
                     && requestAuth.user.id === current?.user.id && requestAuth.access_token === current?.access_token) {
                     admitted = requestAuth;
+                }
+                if (operation !== 'close_app_instance' && !error && typeof data === 'boolean') {
+                    // Refusal or displacement means this document no longer holds the slot: it leaves no note.
+                    heldOwner = data && requestAuth ? requestAuth.user.id : undefined;
                 }
                 return { data, error };
             }, instanceId, update, () => {
