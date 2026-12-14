@@ -149,6 +149,8 @@ export const SOURCE_CONTRACTS=Object.freeze([
   'tests/live/auth.live.spec.ts',
   // Single-target nightly leg recovery: entry-point wiring only. Never executed here; no account is read or removed.
   'tests/live/nightly-leg-recovery.live.spec.ts',
+  // #2187 (R3): the Practice Loop journey's 1+1 count reads the AI step under "Coach’s note" first. Wiring only; never run here.
+  'tests/live/practice-loop-journey.live.spec.ts',
   // Protected J1.e browser wiring only. No deployed-path or verdict credit.
   TRIAL_EXPIRY_SPEC,
   TRIAL_REFUSAL_BROWSER,
@@ -278,6 +280,7 @@ const REQUIRED_IMPORTS=Object.freeze({
   'tests/live/helpers/rwtAdverseJourney.ts':{module:'./rwtAdverseRecovery',names:['recoverySavedVerdict','reviewReopenVerdict']},
   "tests/live/auth.live.spec.ts":{module:"./helpers/servedReleaseBinding",names:["requiresReleaseBinding","servedReleaseVerdict"]},
   'tests/live/nightly-leg-recovery.live.spec.ts':{module:'./helpers/rwtNightlyLegRecovery',names:['legCredentialVerdict','legRecoveryReportLine','legRecoveryVerdict','readNightlyClaim','recoverNightlyLeg']},
+  'tests/live/practice-loop-journey.live.spec.ts':{module:'./helpers/practiceLoopJourney',names:['practiceLoopJourneyFailures']},
   [TRIAL_EXPIRY_SPEC]:{module:'./helpers/rwtTrialRefusalBrowser',names:['observeOwnedExpiryRefusals']},
   [SOURCE_CONTRACTS[0]]:{module:'./canaryStopSaveOracle',names:['collectCanaryStopSave','isOwnedStopSettledInPage','startOwnerId']},
   [SOURCE_CONTRACTS[1]]:{module:'./helpers/rwtFillerReference',names:['corpusRows','crossCheckCounts','fillerAnnotationsOf','hesitationTotals']},
@@ -544,6 +547,14 @@ const wiring={
     "console.log(legRecoveryReportLine(report));",
     "const verdict = legRecoveryVerdict(report);",
     "expect(verdict.ok, verdict.message).toBe(true);",
+  ],
+  // #2187 (R3): the one fix counted for the 1+1 contract is the AI step under "Coach’s note" when the take also shows its saved
+  // action under "Try this next run", and the heading it had before R3 otherwise; both counts reach the verdict.
+  'tests/live/practice-loop-journey.live.spec.ts':[
+    "const whatWentWell = await visibleNonEmptyPhrase('What went well');",
+    "const whatToImprove = (await visibleNonEmptyPhrase('Coach’s note')) || (await visibleNonEmptyPhrase('Try this next run'));",
+    'renderedPhraseCounts: { whatWentWell, whatToImprove },',
+    'const failures = practiceLoopJourneyFailures(evidence);',
   ],
   ...MODEL_WIRING,
   'tests/live/rwt-abandon-and-two-tabs.live.spec.ts':[
