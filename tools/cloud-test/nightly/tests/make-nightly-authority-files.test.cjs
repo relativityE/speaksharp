@@ -166,6 +166,15 @@ test('CLI: the nonce never reaches stdout or stderr; it is written once, 0600, o
         const r = spawnSync(process.execPath, [script, ...argv()], { cwd: repoDir, encoding: 'utf8' });
         assert.equal(r.status, 0, r.stderr);
         const dispatch = JSON.parse(fs.readFileSync(dispatchOut, 'utf8'));
+        // The private file is fed straight to `gh workflow run nightly-node.yml --json`, which rejects any key the
+        // workflow does not declare; so its keys are exactly the workflow_dispatch inputs, and the slot stays public.
+        const workflow = fs.readFileSync(path.resolve(__dirname, '../../../../.github/workflows/nightly-node.yml'), 'utf8');
+        const inputsBlock = /workflow_dispatch:\n {4}inputs:\n((?: {6}.*\n)+)/.exec(workflow)[1];
+        const declared = [...inputsBlock.matchAll(/^ {6}([a-z_]+):$/gm)].map((m) => m[1]).sort();
+        assert.deepEqual(declared, ['approval_nonce', 'expected_release_sha', 'mode']);
+        assert.deepEqual(Object.keys(dispatch).sort(), declared);
+        assert.equal(dispatch.mode, 'full-once');
+        assert.equal(dispatch.expected_release_sha, served);
         assert.match(dispatch.approval_nonce, /^[a-f0-9]{64}$/);
         assert.equal(r.stdout.includes(dispatch.approval_nonce), false);
         assert.equal(r.stderr.includes(dispatch.approval_nonce), false);
@@ -173,6 +182,7 @@ test('CLI: the nonce never reaches stdout or stderr; it is written once, 0600, o
         const summary = JSON.parse(r.stdout);
         assert.equal(summary.dispatch.approval_nonce, undefined);
         assert.equal(summary.dispatch.approval_nonce_file, dispatchOut);
+        assert.equal(summary.slot, '2026-12-15T03:00:00Z');
         assert.deepEqual(fs.readdirSync(out).sort(), Object.values(FILES).sort()); // only the four reviewed files
         // The manual file binds that same nonce (its reader compares it), so it is the one committed copy.
         assert.equal(JSON.parse(fs.readFileSync(path.join(out, FILES.manual), 'utf8')).nonce, dispatch.approval_nonce);

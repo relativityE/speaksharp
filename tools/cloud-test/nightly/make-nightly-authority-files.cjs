@@ -69,7 +69,9 @@ function buildNightlyAuthorityFiles({ reviewedSource, orchestrationSha, stateRoo
             NIGHTLY_REVIEWED_POLICY_SHA256: sha256(policy), NIGHTLY_REVIEWED_TEST_PAIRS_SHA256: sha256(pairs),
             NIGHTLY_ADDITIONAL_SCOPE_SHA256: sha256(scope), NIGHTLY_MANUAL_APPROVAL_SHA256: sha256(manual),
         },
-        dispatch: { mode: 'full-once', approval_nonce: nonce, expected_release_sha: servedSha, slot },
+        // Exactly the nightly-node.yml workflow_dispatch inputs (GitHub rejects undeclared ones); the slot is metadata.
+        dispatch: { mode: 'full-once', approval_nonce: nonce, expected_release_sha: servedSha },
+        slot,
     };
 }
 
@@ -109,9 +111,9 @@ const isLink = (p) => { try { return fs.lstatSync(p).isSymbolicLink(); } catch {
 
 /** What the CLI prints: everything needed to review and install, except the nonce. */
 function publicSummary(built, dispatchPath) {
-    const { mode, expected_release_sha, slot } = built.dispatch;
+    const { mode, expected_release_sha } = built.dispatch;
     return { files: [...built.files.keys()], environment: built.environment,
-        dispatch: { mode, expected_release_sha, slot, approval_nonce_file: dispatchPath } };
+        slot: built.slot, dispatch: { mode, expected_release_sha, approval_nonce_file: dispatchPath } };
 }
 
 if (require.main === module) {
