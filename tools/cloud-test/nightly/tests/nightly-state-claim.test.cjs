@@ -79,33 +79,70 @@ function approvedManual(runId='501',createdAt='2026-12-10T13:15:00Z'){
     assert.equal(result.admitted,true);return result.occurrence;
 }
 // PO, 12-15: "we can run manual nightly as many times as we want at any time we want"; the schedule is left alone.
+// A ledger fake with the real ref rule: a commit lands only as a non-forced fast-forward of the current head.
 function ledgerHost(){
-    const paths=[];let head=pinnedRoot,n=0;const calls=[];
-    const commitSha=()=>String(n%10).repeat(40),treeSha=()=>head===pinnedRoot?sha('d'):String((n+5)%10).repeat(40);
+    const trees=new Map([[sha('d'),[]]]),commits=new Map([[pinnedRoot,{tree:sha('d'),parent:null}]]),calls=[];
+    let head=pinnedRoot,n=0;
+    const id=()=>(n+=1).toString(16).padStart(40,'0');
     async function api(m,p,body){
         calls.push([m,p,body]);
+        await new Promise(r=>setImmediate(r));
+        let x;
         if(m==='GET'&&p.includes('/ref/heads/'))return {ref:'refs/heads/nightly-regression-state',object:{type:'commit',sha:head}};
-        if(m==='GET'&&p.includes('/compare/'))return {status:head===pinnedRoot?'identical':'ahead',behind_by:0,base_commit:{sha:pinnedRoot}};
-        if(m==='GET'&&p.includes('/commits/'))return {sha:head,tree:{sha:treeSha()}};
-        if(m==='GET'&&p.includes('/trees/'))return {sha:treeSha(),tree:paths.map(path=>({path,type:'blob'})),truncated:false};
-        if(m==='POST'&&p.endsWith('/trees')){n+=1;paths.push(body.tree[0].path);return {sha:String((n+5)%10).repeat(40)};}
-        if(m==='POST'&&p.endsWith('/commits'))return {sha:commitSha(),parents:[{sha:head}],tree:{sha:String((n+5)%10).repeat(40)}};
-        if(m==='PATCH'){head=body.sha;return {};}
+        if(m==='GET'&&p.includes('/compare/'))return {status:p.endsWith(`...${pinnedRoot}`)?'identical':'ahead',behind_by:0,base_commit:{sha:pinnedRoot}};
+        if(m==='GET'&&(x=/\/commits\/([0-9a-f]{40})$/.exec(p)))return {sha:x[1],tree:{sha:commits.get(x[1]).tree}};
+        if(m==='GET'&&(x=/\/trees\/([0-9a-f]{40})\?recursive=1$/.exec(p)))
+            return {sha:x[1],tree:trees.get(x[1]).map(path=>({path,type:'blob'})),truncated:false};
+        if(m==='POST'&&p.endsWith('/trees')){const t=id();trees.set(t,[...trees.get(body.base_tree),...body.tree.map(e=>e.path)]);return {sha:t};}
+        if(m==='POST'&&p.endsWith('/commits')){const c=id();commits.set(c,{tree:body.tree,parent:body.parents[0]});
+            return {sha:c,parents:[{sha:body.parents[0]}],tree:{sha:body.tree}};}
+        if(m==='PATCH'){assert.equal(body.force,false);if(commits.get(body.sha)?.parent!==head)throw Error('non-fast-forward');head=body.sha;return {};}
         assert.fail(`unexpected endpoint ${m} ${p}`);
     }
-    return {api,calls,paths};
+    const paths=()=>trees.get(commits.get(head).tree);
+    return {api,calls,paths,occurrences:()=>paths().filter(path=>path.startsWith('occurrence/'))};
 }
+const claimOn=h=>o=>claimHostedNight({occurrence:o,servedSha,policyDigest,pinnedRoot,api:h.api});
 test('a manual run is its own occurrence: same-date manual runs and the scheduled night each claim once',async()=>{
-    const h=ledgerHost();
-    const claim=o=>claimHostedNight({occurrence:o,servedSha,policyDigest,pinnedRoot,api:h.api});
+    const h=ledgerHost(),claim=claimOn(h);
     assert.equal((await claim(occurrence)).admitted,true);
     assert.equal((await claim(approvedManual('601'))).admitted,true);
     assert.equal((await claim(approvedManual('602','2026-12-10T01:15:00Z'))).admitted,true,'before 03:00 UTC is any time too');
-    assert.deepEqual(h.paths,['occurrence/2026-12-10.json','occurrence/2026-12-10-run-601.json','occurrence/2026-12-10-run-602.json']);
+    assert.deepEqual(h.occurrences(),['occurrence/2026-12-10.json','occurrence/2026-12-10-run-601.json','occurrence/2026-12-10-run-602.json']);
+    // The scheduled night consumes no approval; each manual run consumes exactly its own.
+    assert.equal(h.paths().filter(path=>path.startsWith('approval/')).length,2);
     // Each run still claims once, and the schedule still claims once per date.
     assert.equal((await claim(approvedManual('601'))).reason,'nightly-slot-already-claimed');
     assert.equal((await claim({...occurrence,runId:'502'})).reason,'nightly-slot-already-claimed');
     assert.equal(h.calls.filter(([method])=>method==='PATCH').length,3);
+});
+test('one approval is one run: the same approval replayed under another run id is refused before any write',async()=>{
+    const h=ledgerHost(),claim=claimOn(h);
+    assert.equal((await claim(approvedManual('601'))).admitted,true);
+    const replay=await claim(approvedManual('603'));
+    assert.equal(replay.reason,'nightly-approval-already-used');
+    assert.deepEqual(h.occurrences(),['occurrence/2026-12-10-run-601.json']);
+    assert.equal(h.calls.filter(([method])=>method==='PATCH').length,1);
+    // CONTROL: a fresh approval (another window, so other bytes) for run 603 is admitted.
+    assert.equal((await claim(approvedManual('603','2026-12-10T15:15:00Z'))).admitted,true);
+});
+test('two simultaneous claims: exactly one lands; the loser never runs and never retries',async()=>{
+    for(const [a,b] of [[approvedManual('601'),approvedManual('602','2026-12-10T15:15:00Z')],
+        [approvedManual('601'),approvedManual('603')]]){ // different approvals, then one approval raced under two run ids
+        const h=ledgerHost(),claim=claimOn(h);
+        const results=await Promise.all([claim(a),claim(b)]);
+        assert.equal(results.filter(r=>r.admitted===true).length,1,JSON.stringify(results));
+        assert.deepEqual(results.filter(r=>r.admitted!==true).map(r=>r.reason),['nightly-state-claim-not-confirmed']);
+        assert.equal(h.occurrences().length,1);
+        assert.equal(h.paths().filter(path=>path.startsWith('approval/')).length,1);
+        assert.equal(h.calls.filter(([method])=>method==='PATCH').length,2);
+    }
+});
+test('a manual occurrence without its verified approval digest cannot claim',async()=>{
+    const manual=approvedManual('601');
+    const result=await claimHostedNight({occurrence:Object.freeze({...manual}),servedSha,policyDigest,pinnedRoot,
+        api:async()=>assert.fail('an unverified manual occurrence reached GitHub')});
+    assert.equal(result.reason,'nightly-state-scope-unverified');
 });
 test('manually shaped input without a local verifier result cannot reach state',async()=>{
     const manual=approvedManual();

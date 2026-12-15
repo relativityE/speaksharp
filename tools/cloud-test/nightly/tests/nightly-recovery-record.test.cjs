@@ -186,3 +186,15 @@ test('offline only: no workflow or script runs the recovery writer', () => {
         .filter(f => /writeRecoveryRecord|nightly-recovery-record/.test(fs.readFileSync(f, 'utf8')));
     assert.deepEqual(wired.map(f => path.relative(root, f)), []);
 });
+
+test('a manual run\'s recovery is written beside its own run-keyed claim, never onto the date record of another run', async () => {
+    const date = claim.slot.slice(0, 10);
+    // The date key holds another run's claim; its blob is never read because this run's own key is found first.
+    const s = stateApi({ treeEntries: [{ path: `occurrence/${date}.json`, type: 'blob', sha: '6'.repeat(40) },
+        { path: `occurrence/${date}-run-${claim.runId}.json`, type: 'blob', sha: '5'.repeat(40) }] });
+    assert.deepEqual(await writeRecoveryRecord({ claim, record: build(), api: s.api }), { written: true, stateCommit: s.NEW });
+    assert.deepEqual(s.calls.filter(c => c.method === 'POST')[0].body.tree.map(t => t.path), [`recovery/${date}-run-${claim.runId}/J7.a.json`]);
+    // Another run's run-keyed claim is not this claim.
+    const other = stateApi({ treeEntries: [{ path: `occurrence/${date}-run-1.json`, type: 'blob', sha: '5'.repeat(40) }] });
+    assert.equal((await writeRecoveryRecord({ claim, record: build(), api: other.api })).reason, 'nightly-recovery-claim-missing');
+});

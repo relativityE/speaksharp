@@ -13,6 +13,7 @@
  * Prints one fixed reason code. Never the token, a header or the response body.
  */
 const { NIGHTLY_RUN_INVENTORY_TARGET, claimIsInventoryTarget } = require('./nightly-run-inventory-record.cjs');
+const { occurrenceKey } = require('./occurrence-key.cjs');
 
 const REPO = 'relativityE/speaksharp';
 const STATE_REF = 'nightly-regression-state';
@@ -35,11 +36,13 @@ function claimReadReason(status, remaining) {
 /** Read the pinned slot's claim with the read-only token. Returns the claim only when it is exactly the pinned occurrence. */
 async function readInventoryClaim({ fetchImpl = fetch, token, target = NIGHTLY_RUN_INVENTORY_TARGET } = {}) {
     if (typeof token !== 'string' || token === '') return no('claim_token_missing');
-    const date = String(target?.slot ?? '').slice(0, 10);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return no('claim_shape');
+    // Exactly the pinned claim, read once: a target pinned to a manual run names it (manual: true) and is read under its
+    // own run key; the pinned scheduled or pre-change target keeps its date key (occurrence-key.cjs).
+    const key = occurrenceKey({ slot: target?.slot, runId: target?.runId, manual: target?.manual === true });
+    if (key === null) return no('claim_shape');
     let response;
     try {
-        response = await fetchImpl(`https://api.github.com/repos/${REPO}/contents/occurrence/${date}.json?ref=${STATE_REF}`,
+        response = await fetchImpl(`https://api.github.com/repos/${REPO}/contents/occurrence/${key}.json?ref=${STATE_REF}`,
             { redirect: 'error', signal: AbortSignal.timeout(10_000), headers: { accept: 'application/vnd.github+json', authorization: `Bearer ${token}` } });
     } catch {
         return no('claim_read_network');

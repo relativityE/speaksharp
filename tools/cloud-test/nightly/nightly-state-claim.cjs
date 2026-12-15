@@ -1,5 +1,5 @@
 "use strict";
-const {isAuthorizedManualOccurrence}=require('./manual-occurrence.cjs');
+const {isAuthorizedManualOccurrence,manualApprovalDigest}=require('./manual-occurrence.cjs');
 const {occurrenceKey}=require('./occurrence-key.cjs');
 
 const REPO='relativityE/speaksharp';
@@ -26,7 +26,13 @@ async function claimHostedNight({ occurrence, servedSha, policyDigest, pinnedRoo
         !Number.isFinite(Date.parse(slot))||new Date(slot).toISOString().replace('.000Z','Z')!==slot||
         ![occurrence.sha,servedSha,pinnedRoot].every(s=>SHA.test(s??''))||!DIGEST.test(policyDigest??'')||typeof api!=='function')
         return refused('nightly-state-scope-unverified');
-    const file=`occurrence/${occurrenceKey({slot,runId,manual:occurrence.name!=='schedule'})}.json`;
+    const manual=occurrence.name!=='schedule';
+    const file=`occurrence/${occurrenceKey({slot,runId,manual})}.json`;
+    // A manual approval is one use. Its digest is consumed in the same commit as the claim, so the same approval
+    // replayed under another run id finds it already used; a lost race writes neither.
+    const approvalSha256=manual?manualApprovalDigest(occurrence):null;
+    if(manual&&approvalSha256===null)return refused('nightly-state-scope-unverified');
+    const used=manual?`approval/${approvalSha256}.json`:null;
     try {
         const before=await api('GET',`${API}/ref/heads/nightly-regression-state`);
         const old=before?.object?.sha;
@@ -41,10 +47,12 @@ async function claimHostedNight({ occurrence, servedSha, policyDigest, pinnedRoo
         if (listed?.sha!==oldTree||listed.truncated!==false||!Array.isArray(listed.tree))
             return refused('nightly-state-tree-unverified');
         if (listed.tree.some(item=>item.path===file)) return refused('nightly-slot-already-claimed');
+        if (used!==null&&listed.tree.some(item=>item.path===used)) return refused('nightly-approval-already-used');
         const claim={schema:'speaksharp-nightly-claim/v1',slot,runId,attempt:1,sourceSha:occurrence.sha,servedSha,policyDigest};
-        const tree=await api('POST',`${API}/trees`,{base_tree:oldTree,tree:[
-            {path:file,mode:'100644',type:'blob',content:`${JSON.stringify(claim)}\n`},
-        ]});
+        const entries=[{path:file,mode:'100644',type:'blob',content:`${JSON.stringify(claim)}\n`}];
+        if (used!==null) entries.push({path:used,mode:'100644',type:'blob',content:`${JSON.stringify({
+            schema:'speaksharp-nightly-approval-use/v1',approvalSha256,runId,slot})}\n`});
+        const tree=await api('POST',`${API}/trees`,{base_tree:oldTree,tree:entries});
         if (!SHA.test(tree?.sha??'')||tree.sha===oldTree) return refused('nightly-state-new-tree-unverified');
         const commit=await api('POST',`${API}/commits`,{message:`Reserve nightly occurrence ${slot}`,tree:tree.sha,parents:[old]});
         if (!SHA.test(commit?.sha??'')||commit.tree?.sha!==tree.sha||
