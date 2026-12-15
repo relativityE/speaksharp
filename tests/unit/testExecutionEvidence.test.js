@@ -1106,6 +1106,18 @@ test('execution-only consumer binds actual source, runtime, command and controll
       [r=>{delete r.tests[0].phase.envelope;},/raw phase evidence/],
       [r=>{r.tests.push(r.tests[0]);},/duplicate execution route/],
     ]) {const candidate=structuredClone(receipt);change(candidate);assert.throws(()=>validateVitestExecution(candidate,expected,dir),reason);}
+    // A changed helper whose consumer is also a test-efficacy contract keeps its exact registered helper route
+    // (later phase checks still apply); a plain or mismatched receipt for that consumer stays refused.
+    const efficacyConsumer='tests/unit/rwtSaveRetryAttempts.test.ts';
+    for(const [entry,reason] of [
+      [{helperFile:'tests/live/helpers/rwtSaveRetryAttempts.ts'},/phase\/source\/runtime/],
+      [{},/duplicate execution route/],
+      [{helperFile:'tests/live/helpers/rwtJ4aEvidence.ts'},/duplicate execution route/],
+      [{fixtureFile:'tests/live/helpers/rwtSaveRetryAttempts.ts'},/duplicate execution route/],
+    ]) {
+      const candidate=structuredClone(receipt);Object.assign(candidate.tests[0],{testFile:efficacyConsumer},entry);
+      assert.throws(()=>validateVitestExecution(candidate,expected,dir),reason);
+    }
     const paths=[file,'tests/e2e/other.spec.ts','backend/supabase/functions/other/index_test.ts','tests/db/account-closure-full-chain.sql'];
     assert.deepEqual(executionCoverage(paths,{root:dir,base,expected,execution:receipt}).rows.map(row=>row.status),['EXECUTED','NOT RUN','NOT RUN','NOT RUN']);
   } finally {fs.rmSync(dir,{recursive:true,force:true});}

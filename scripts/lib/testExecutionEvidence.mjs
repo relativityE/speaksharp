@@ -641,7 +641,9 @@ export function validateVitestExecution(receipt, expected, root) {
     if ((result.helperFile && (!helper || helper.testFile !== testFile))
       || (result.fixtureFile && (!fixture || fixture.testFile!==testFile || result.helperFile))
       || executionRoute(testFile,root)?.runner!=='vitest' || files.has(creditedFile)
-      || TEST_EFFICACY_CONTRACTS.some(c=>c.testFile===testFile)) throw new Error('Wrong/duplicate execution route');
+      // An efficacy-contract consumer is refused unless this entry is the exact registered helper the contract
+      // names as its source; that helper keeps its own callable proof and semantic validation still runs separately.
+      || TEST_EFFICACY_CONTRACTS.some(c=>c.testFile===testFile && !(helper && c.sourceFile===result.helperFile))) throw new Error('Wrong/duplicate execution route');
     if(sourceFiles && (helper || fixture || testFile!==SOURCE_CONSUMER || !Array.isArray(sourceFiles)
       || !sourceFiles.length || new Set(sourceFiles).size!==sourceFiles.length
       || sourceFiles.some(file=>!registeredSourceContract(file) || files.has(file)))) throw new Error('Wrong source contract route');
