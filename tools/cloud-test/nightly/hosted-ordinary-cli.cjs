@@ -13,6 +13,7 @@ const {ORDINARY_ROW_ALLOWLIST,rowDiagnostics,hasDiagnostics}=require('./coaching
 const {boundedAdminTransport}=require('./admin-transport.cjs');
 const {approvedAdminOrigin}=require('./j4a-nightly-entry.cjs');
 const {WITNESS_LABELS,WITNESS_REASONS,REQUEST_DEADLINE_MS}=require('./ordinary-take-witness.cjs');
+const {ordinaryReadback}=require('./ordinary-readback.cjs');
 
 const HEX=/^[a-f0-9]{64}$/;
 const digest=raw=>createHash('sha256').update(raw).digest('hex');
@@ -103,11 +104,10 @@ async function runCli(env=process.env,cwd=process.cwd()) {
                 return true;
             } catch { return false; }
         },
-        async settle({identity,files}) {
-            // Owned setup/cleanup and in-browser assertions are in the raw receipt. Hosted provider-side
-            // telemetry verification is a separate port, so this path must not declare full acceptance.
-            return {identity,files};
-        },
+        // Owned setup/cleanup and in-browser assertions are in the raw receipt. The independent PostHog readback runs here, in
+        // the protected parent, bound to this dispatch's own suite receipts and the served release (ordinary-readback.cjs). The
+        // browser child never receives the PostHog read credentials (run-owned-browser.cjs builds its environment by name).
+        settle:ordinaryReadback({cwd,env,suites:Object.keys(DISPATCHES.find(d=>d.id===id)?.suites??{})}),
     };
     const takeWitness=await takeWitnessPort(id,env);
     if (takeWitness) ports.takeWitness=takeWitness;
@@ -138,17 +138,21 @@ function publishedTakeWitness(result) {
  * diagnostics only: `legs`, `cleanup`, `reason`, the exit code and the next-leg decision never read it.
  */
 function publishOrdinary(result,dispatchId) {
-    const legs=Object.fromEntries(Object.entries(result.legs??{}).map(([leg,value])=>[
-        leg, value.outcome==='FAIL'?'FAIL':'HOLD',
-    ]));
     const cleanup = !result.executed ? 'not-run'
-        : result.stop === null && Object.keys(legs).length > 0 ? 'verified' : 'unverified';
+        : result.stop === null && Object.keys(result.legs??{}).length > 0 ? 'verified' : 'unverified';
+    // A leg PASSES only on a scored PASS with verified cleanup AND a verified independent readback of its own bound journeys.
+    // An observed FAIL stays FAIL; everything else is HOLD.
+    const readbackVerified = cleanup === 'verified' && result.telemetryVerified === true;
+    const legs=Object.fromEntries(Object.entries(result.legs??{}).map(([leg,value])=>[
+        leg, value.outcome==='FAIL'?'FAIL':value.outcome==='PASS'&&readbackVerified?'PASS':'HOLD',
+    ]));
     const dispatch = typeof dispatchId === 'string' ? DISPATCHES.find(d => d.id === dispatchId) : undefined;
     const diagnostics = rowDiagnostics(result.executed === true ? result.suites : null,
         {allowlist:ORDINARY_ROW_ALLOWLIST, dispatchSuites:dispatch?.suites});
     return {admitted:result.admitted,executed:result.executed,identity:result.identity??null,
         qualification:'nightly-only',cleanup,
-        reason:result.reason??(cleanup !== 'verified'?'cleanup-or-receipt-unverified':'provider-side-readback-not-installed'),legs,
+        reason:result.reason??(cleanup !== 'verified'?'cleanup-or-receipt-unverified'
+            :readbackVerified?'scored-settled-receipts':'independent-telemetry-readback-not-proven'),legs,
         ...(hasDiagnostics(diagnostics) ? {diagnostics} : {}),
         ...publishedTakeWitness(result),
         // Re-reduced at the upload boundary to the fixed content-free shape.
