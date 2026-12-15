@@ -22,7 +22,7 @@ async function fixture(t,status=0,bad=false){
             stages_declared:['record_start'],attempts_declared:['attempt-a']}};}},
         evaluate:async (receipt,readback,{baseEnv})=>{
             assert.equal(baseEnv.SUPABASE_SERVICE_ROLE_KEY,undefined);
-            return {suite:receipt.suite,release:servedSha,errors:[],rows:[{step:'product',verdict:readback.journeys[0].verdict==='FAIL'?'FAIL':'PASS'}]};
+            return {suite:receipt.suite,release:servedSha,errors:[],rows:[{step:'product',verdict:readback.journeys[0]?.verdict==='FAIL'?'FAIL':'PASS'}]};
         },
     };
     return {port:coachingReadback({cwd:temp,env,inject}),ask};
@@ -36,4 +36,17 @@ test('exact independent observer binds the raw and read-back bytes and preserves
     assert.equal(JSON.parse(r.files.get(suite+'.automated.json')).rows[0].verdict,'FAIL');
     const bad=await fixture(t,0,true);
     assert.equal((await bad.port({reservation,files})).telemetryVerified,false);
+});
+
+test('missing or empty independent journey evidence cannot verify telemetry',async t=>{
+    const f=await fixture(t);
+    const noJourneys=JSON.stringify({...JSON.parse(raw),readback:{journeys:[],missingBindings:[]}});
+    for (const input of [new Map(),new Map([[suite+'.receipt.json',noJourneys]]),new Map([
+        ['returning-signout-j1d.receipt.json',JSON.stringify({suite:'returning-signout-j1d',release:servedSha})],
+    ])]){
+        const r=await f.port({reservation,files:input});
+        assert.equal(r.telemetryVerified,false);
+        assert.deepEqual(r.files,input);
+    }
+    assert.deepEqual(f.ask,[]);
 });
