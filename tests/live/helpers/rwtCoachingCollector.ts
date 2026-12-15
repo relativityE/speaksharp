@@ -18,7 +18,7 @@ import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, type Page } from '@playwright/test';
 import type { CoachingExchange, CoachingSentRequest, CoachingSuggestionPair } from './coachingGenerationTap';
-import { EDGE_MAX_PROVIDER_ATTEMPTS, buildRwtCoachingEvidenceArtifact, isApprovedCoachingSelection, writeRwtCoachingEvidenceArtifact, type RenderedCoaching, type RwtCoachingTakeEvidence } from './rwtCoachingEvidence';
+import { AUTO_FALLBACK_RESPONSE_KEYS, EDGE_MAX_PROVIDER_ATTEMPTS, buildRwtCoachingEvidenceArtifact, isApprovedCoachingSelection, writeRwtCoachingEvidenceArtifact, type RenderedCoaching, type RwtCoachingTakeEvidence } from './rwtCoachingEvidence';
 import { classifyShownNext, readShownNext, renderedCoachingOf } from './rwtShownNext';
 import { takesDifferVerdict } from './rwtCoachingConsistency';
 
@@ -135,7 +135,10 @@ export function assembleTake(input: {
                 requestId: fresh.sent.requestId ?? '', attemptId: fresh.sent.attemptId ?? '',
                 clientAttempt: fresh.sent.clientAttempt ?? 0, clientReleaseId: fresh.sent.clientReleaseId ?? '',
             },
-            response: Object.fromEntries(PROOF_RESPONSE_KEYS.map((k) => [k, fresh.diagnostics![k]])) as NonNullable<RwtCoachingTakeEvidence['promptGenerationReceipt']>['response'],
+            // PO 2026-12-04 Auto fallback: its fields ride in the SAME bound receipt, only when the Edge emitted them.
+            response: Object.fromEntries([...PROOF_RESPONSE_KEYS, ...AUTO_FALLBACK_RESPONSE_KEYS]
+                .filter((k) => Object.prototype.hasOwnProperty.call(fresh.diagnostics, k))
+                .map((k) => [k, fresh.diagnostics![k]])) as NonNullable<RwtCoachingTakeEvidence['promptGenerationReceipt']>['response'],
         }
         : undefined;
     const source = d.source === 'cache' ? 'cache' : 'fresh';

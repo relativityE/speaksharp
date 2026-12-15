@@ -18,7 +18,7 @@ import { MODES, PHASES, PREREQUISITES, STRIPE_WRITE_ALLOWLIST, planRun, finalise
 import { PAID_LOOP_STEPS, PAID_LOOP_PAID_STEPS } from './paidLoopSteps.mjs';
 
 const SPEC = readFileSync('tests/billing/user-journey/journey.billing.spec.ts', 'utf8');
-const WORKFLOW = 'product_release/archive/workflows/billing-local-stack-journey.yml';
+const WORKFLOW = 'product_release/evidence/retained/workflow-contracts/billing-local-stack-journey.yml';
 let fetchCalls = 0;
 const realFetch = globalThis.fetch;
 beforeAll(() => { globalThis.fetch = (async () => { fetchCalls += 1; throw new Error('network is not allowed here'); }) as typeof fetch; });

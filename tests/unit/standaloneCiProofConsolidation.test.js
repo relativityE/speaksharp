@@ -25,13 +25,13 @@ describe('formerly standalone PR/push evidence jobs', () => {
         }
         for (const filename of files) {
             expect(existsSync('.github/workflows/' + filename)).toBe(false);
-            expect(existsSync('product_release/archive/workflows/' + filename)).toBe(true);
+            expect(existsSync('product_release/evidence/retained/workflow-contracts/' + filename)).toBe(true);
         }
     });
 
     it('keeps the SCA and domain proof steps and least privileges', () => {
-        const sca = source('product_release/archive/workflows/sca.yml');
-        const domain = source('product_release/archive/workflows/no-unaffiliated-domain.yml');
+        const sca = source('product_release/evidence/retained/workflow-contracts/sca.yml');
+        const domain = source('product_release/evidence/retained/workflow-contracts/no-unaffiliated-domain.yml');
         const { jobs } = ci;
         expect(jobs['sca-osv'].steps).toEqual(sca.jobs['sca-osv'].steps);
         expect(jobs['domain-zero-reference'].steps).toEqual(domain.jobs.scan.steps);
