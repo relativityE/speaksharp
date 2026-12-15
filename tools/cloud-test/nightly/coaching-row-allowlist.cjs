@@ -258,6 +258,7 @@ const ABANDON_NAVIGATE_ONLY = Object.freeze([
 ]);
 const ABANDON_CLOSE_TAB_ONLY = Object.freeze([
     ['left take recovered once, as interrupted, after the tab closed', 'left-take-recovered-once-as-interrupted'],
+    ['replacement take appears once as completed in History', 'exact-replacement-completed-history-once'],
     ['late Retry Save after the keep saves its take once', 'late-retry-save-saves-once'],
     ['never-return take keeps nothing past its keep', 'never-return-take-keeps-nothing-past-its-keep'],
 ]);
