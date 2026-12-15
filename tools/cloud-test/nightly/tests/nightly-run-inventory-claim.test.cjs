@@ -114,7 +114,7 @@ test('negative: a persisted git credential in the checkout, or an unreadable git
     assert.deepEqual(seen[0][1].slice(0, 3), ['config', '--name-only', '--get-regexp']);
     assert.ok(!seen[0][1].includes('--local'));
     const pattern = new RegExp(seen[0][1][3]);
-    for (const key of ['http.https://github.com/.extraheader', 'includeif.gitdir:/home/runner/work/x/.git.path', 'credential.helper', 'credential.https://github.com.username'])
+    for (const key of ['http.https://github.com/.extraheader', 'includeif.gitdir:/w/.git.path', 'credential.helper', 'credential.https://github.com.username'])
         assert.ok(pattern.test(key), key);
     for (const key of ['core.bare', 'remote.origin.url', 'safe.directory', 'http.sslverify', 'user.name']) assert.ok(!pattern.test(key), key);
     const cases = [
