@@ -19,6 +19,10 @@ export const SQL_INPUTS=Object.freeze([
   'tests/db/account-completion-billing-full-chain-invariants.sql',
 ]);
 export const SQL_CONTRACTS=Object.freeze([
+  // J6: execute the exact migration and the read-only catalog postflight in PGlite, not a live database.
+  Object.freeze({consumer:'tests/unit/appInstanceReloadGraceMigration.test.js',
+    files:Object.freeze(['backend/supabase/migrations/20261215170000_app_instance_reload_grace_j6.sql',
+      'scripts/app-instance-reload-handoff-db-postflight.sql'])}),
   Object.freeze({consumer:SQL_CONSUMER,files:SQL_INPUTS}),
   Object.freeze({consumer:'tests/db/account-coaching-expiry-proposal.integration.test.ts',
     files:Object.freeze(['backend/supabase/migrations/20261110173548_account_coaching_local_retirement.sql'])}),

@@ -1,13 +1,16 @@
 // @vitest-environment node
 import { strict as assert } from 'node:assert';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { PGlite } from '@electric-sql/pglite';
 
 // J6 (nightly 49570277411): a reload of the admitted tab must not hand the account to a device that is waiting.
 const strictFile = 'backend/supabase/migrations/20261203180000_strict_app_instance.sql';
 const graceFile = 'backend/supabase/migrations/20261215170000_app_instance_reload_grace_j6.sql';
+const postflightFile = 'scripts/app-instance-reload-handoff-db-postflight.sql';
+const consumer = 'tests/unit/appInstanceReloadGraceMigration.test.js';
+const consumedSql = new Map();
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const U = '10000000-0000-4000-8000-000000000001';
 const A = '20000000-0000-4000-8000-000000000001'; // the tab's login session
@@ -39,6 +42,14 @@ async function remainingSeconds() {
     return rows[0]?.s ?? null;
 }
 
+async function executeReviewedSql(file) {
+    const bytes = readFileSync(file);
+    const beforeSha256 = sha256(bytes);
+    await db.exec(bytes.toString('utf8'));
+    assert.equal(sha256(readFileSync(file)), beforeSha256, 'SQL bytes remain unchanged across execution');
+    consumedSql.set(file, beforeSha256);
+}
+
 beforeAll(async () => {
     db = new PGlite();
     await db.waitReady;
@@ -63,13 +74,23 @@ beforeAll(async () => {
     await db.query('INSERT INTO auth.users VALUES ($1)', [U]);
     await db.query('INSERT INTO auth.sessions VALUES ($1,$3), ($2,$3)', [A, B, U]);
     await db.exec(readFileSync(strictFile, 'utf8'));
-    const bytes = readFileSync(graceFile);
-    const before = sha256(bytes);
-    await db.exec(bytes.toString('utf8'));
-    assert.equal(sha256(readFileSync(graceFile)), before, 'SQL bytes remain unchanged across execution');
+    await executeReviewedSql(graceFile);
     await ownerSql('SELECT public.set_app_instance_enforcement(true)');
 }, 20_000);
-afterAll(async () => { if (db) await db.close(); });
+afterAll(async () => {
+    if (db) await db.close();
+    const binding = JSON.parse(process.env.TEST_EFFICACY_BINDING ?? 'null');
+    const files = [graceFile, postflightFile];
+    if (!binding?.sql || !files.every(file => consumedSql.has(file))) return;
+    const consumed = files.map(file => {
+        const beforeSha256 = consumedSql.get(file);
+        const afterSha256 = sha256(readFileSync(file));
+        assert.equal(afterSha256, beforeSha256, 'SQL bytes remain unchanged after the suite');
+        return { file, sha256: beforeSha256, beforeSha256, afterSha256 };
+    });
+    writeFileSync(binding.sql.witnessFile, JSON.stringify({ schemaVersion: 1, phaseId: binding.phaseId,
+        bindingSha256: sha256(JSON.stringify(binding)), consumer, consumed }));
+});
 beforeEach(async () => {
     await ownerSql('DELETE FROM public.active_app_instance');
     await ownerSql('DELETE FROM public.active_recording_lease');
@@ -83,6 +104,11 @@ beforeEach(async () => {
 async function handoff(from, to) {
     return (await db.query('SELECT public.handoff_app_instance($1::uuid, $2::uuid) AS v', [from, to])).rows[0].v;
 }
+
+it('runs the unchanged read-only postflight on the installed reload-handoff contract', async () => {
+    await ownerSql('RESET ROLE');
+    await executeReviewedSql(postflightFile);
+});
 
 describe('J6: a reload of the admitted tab keeps its slot from a waiting device', () => {
     it('reproduces the defect with the old pagehide close: the waiting device takes the slot and the reloaded tab is refused', async () => {
