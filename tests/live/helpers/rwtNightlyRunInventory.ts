@@ -63,7 +63,7 @@ export type RunInventorySurface = { table: string; class: RunInventorySurfaceCla
 const CLOSURE_CHAIN = 'written only by service-role functions called from the account-closure, stripe-checkout and stripe-webhook Edge functions; no authenticated writer and no trigger; the served frontend reaches them only from an Upgrade/Pricing click or /account/delete, which no Production leg of the pinned source performs (its deletion and billing legs run on the disposable local stack)';
 const many = (tables: readonly string[], cls: RunInventorySurfaceClass, why: string): RunInventorySurface[] => tables.map((table) => ({ table, class: cls, why }));
 /**
- * The coverage manifest (review, 12-15): EVERY public table, plus telemetry, with its class and the evidence for it. Nothing is
+ * The coverage manifest (review, 12-15): EVERY public table, plus file storage and telemetry, with its class and the evidence for it. Nothing is
  * left out of coverage by omission: RUN_INVENTORY_REQUIRED names what must be here, a unit test pins that list to the tables
  * the migrations create, and a manifest that misses one, repeats one or leaves one unverified holds the result UNREADABLE.
  *   cascade        deleted with the account (foreign key ON DELETE CASCADE): the `accounts` source accounts for it
@@ -121,10 +121,11 @@ export const RUN_INVENTORY_SURFACES: readonly RunInventorySurface[] = Object.fre
     ], 'not-reachable', 'written only by the stripe-webhook Edge function on a Stripe event; no Production leg of the pinned source makes a Stripe call (its billing legs run on the disposable local stack with test keys)'),
     { table: 'transcript_retention_expiry_grants', class: 'not-reachable', why: 'its only writer, expire_transcripts_newest_one, inserts and deletes the row in the same transaction; no role holds INSERT and no trigger writes it' },
     { table: 'guided_waitlist', class: 'not-reachable', why: 'written only by the guided-waitlist Edge function behind the public waitlist form, which no Production leg of the pinned source submits' },
+    { table: 'storage.objects', class: 'not-reachable', why: 'no frontend, Edge function or live journey of the pinned source uploads an object, and no migration creates a bucket or a storage policy; the only uploader is the ops-health publisher script, which writes one fixed summary object from its own workflow; closure code only removes objects' },
     { table: 'posthog', class: 'out-of-scope', why: 'telemetry has its own retention scope: this inventory neither queries nor deletes it and makes no claim that telemetry was cleared' },
 ]);
 
-/** Every surface the manifest must classify: each public table the migrations create, plus telemetry. Pinned by a unit test. */
+/** Every surface the manifest must classify: each public table the migrations create, plus file storage and telemetry. Pinned by a unit test. */
 export const RUN_INVENTORY_REQUIRED: readonly string[] = Object.freeze(RUN_INVENTORY_SURFACES.map((s) => s.table));
 const SURFACE_CLASSES: readonly string[] = ['cascade', 'source', 'covered', 'global', 'intentional', 'not-reachable', 'out-of-scope'];
 

@@ -171,7 +171,9 @@ describe('run-wide nightly inventory', () => {
         expect(byClass('covered')).toEqual(['account_save_obligations']);
         // No role can read account_closure_attempts and no counted source does: it stands on its writer chain, never as covered.
         expect(byClass('not-reachable')).toContain('account_closure_attempts');
-        expect(byClass('not-reachable')).toHaveLength(16);
+        expect(byClass('not-reachable')).toHaveLength(17);
+        // File storage sits outside the public schema: it is classified on its write path, not skipped.
+        expect(byClass('not-reachable')).toContain('storage.objects');
         expect([byClass('cascade').length, byClass('global').length]).toEqual([35, 14]);
         expect(byClass('out-of-scope')).toEqual(['posthog']);
         expect(byClass('unreadable')).toEqual([]);
@@ -276,6 +278,7 @@ describe('run-wide nightly inventory', () => {
         const cases: Array<[unknown, string[]]> = [
             [without('account_closure_attempts'), ['account_closure_attempts']],                     // omitted from the list
             [without('posthog'), ['posthog']],
+            [without('storage.objects'), ['storage.objects']],                                       // outside the public schema
             [swap('account_closure_attempts', { class: 'unreadable' }), ['account_closure_attempts']],
             [swap('guided_waitlist', { class: 'zero' }), ['guided_waitlist']],                       // a class that is not one
             [swap('sessions', { why: 'trust me' }), ['sessions']],                                   // no evidence
@@ -298,7 +301,7 @@ describe('run-wide nightly inventory', () => {
         }
     });
 
-    it('the required surfaces are exactly the tables the migrations create (renames and drops applied), plus telemetry', () => {
+    it('the required surfaces are exactly the tables the migrations create (renames and drops applied), plus file storage and telemetry', () => {
         const dir = path.join(process.cwd(), 'backend/supabase/migrations');
         const name = String.raw`(?:if\s+(?:not\s+)?exists\s+)?(?:only\s+)?(?:public\.)?"?([a-z_0-9]+)"?`;
         const tables = new Set<string>();
@@ -312,6 +315,6 @@ describe('run-wide nightly inventory', () => {
             for (const [, apply] of events.sort((a, b) => a[0] - b[0])) apply();
         }
         expect(tables.size).toBeGreaterThan(70);
-        expect([...RUN_INVENTORY_REQUIRED].sort()).toEqual([...tables, 'posthog'].sort());
+        expect([...RUN_INVENTORY_REQUIRED].sort()).toEqual([...tables, 'posthog', 'storage.objects'].sort());
     });
 });
