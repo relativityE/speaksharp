@@ -684,8 +684,10 @@ async function readDocumentationPostimages({ repository, number, pullRequest, to
       || pullRequest.baseRefName !== 'main' || !/^[0-9a-f]{40}$/.test(head ?? '') || !/^[0-9a-f]{40}$/.test(base ?? '')
       || pullRequest.files?.pageInfo?.hasNextPage !== false || !Array.isArray(pullRequest.files.nodes)) return null;
   const changedFiles = new Map(pullRequest.files.nodes.map(row => [row.path, row.changeType]));
-  if (admission.modifiedOnly && [...changedFiles.values()].some(type => type !== 'MODIFIED')) return null;
   const removed = admission.removed ?? [];
+  // Modification-only applies to pinned postimages; separately pinned base paths must be actual deletions.
+  if (admission.modifiedOnly && (admission.files.some(({ path }) => changedFiles.get(path) !== 'MODIFIED')
+      || removed.some(({ path }) => changedFiles.get(path) !== 'DELETED'))) return null;
   // A removal profile is compared against the full review scope, including each renamed-away old path.
   const paths = removed.length ? reviewScopePaths(pullRequest.files) : pullRequest.files.nodes.map(row => row.path);
   const expected = new Set([...admission.files, ...removed].map(row => row.path));
