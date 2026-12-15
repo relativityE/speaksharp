@@ -10,6 +10,7 @@ import {
   canonicalSuggestionSha256,
   coachingContract,
   coachingSessionBindingSha256,
+  evaluateCoachingPromptBinding,
   recomputeCoachingPromptSha256,
   writeRwtCoachingEvidenceArtifact,
   type RwtCoachingTakeEvidence,
@@ -392,6 +393,126 @@ describe('RWT restricted synthetic coaching evidence', () => {
       mutate(wrong.promptGenerationReceipt!);
       expect(buildRwtCoachingEvidenceArtifact({ releaseSha: 'a'.repeat(40), firstTake: wrong, repeatTake: claude('54') }).firstTake.promptBinding.verdict).toBe('FAIL');
     }
+  });
+
+  it('PO 2026-12-04 Auto fallback (Sam 2026-12-14): a selected Gemini that timed out, then a fresh approved Claude answer, passes BOTH validators only from the bound generation receipt', () => {
+    const releaseSha = 'a'.repeat(40);
+    type Proof = NonNullable<RwtCoachingTakeEvidence['promptGenerationReceipt']>;
+    // The shape run 49378790947 recorded: configured gemini-4-hydrogen, attempt 1 provider_timeout, attempt 2 Claude 200.
+    const moved = (suffix: string): RwtCoachingTakeEvidence => {
+      const value = take(suffix);
+      value.configuredModel = 'gemini-4-hydrogen';
+      value.providerAttempts = 2;
+      value.retryCount = 1;
+      value.authorityReceipt.provider = 'anthropic_claude';
+      value.authorityReceipt.model = 'claude-sonnet-5-5';
+      const bound = attachPromptGenerationReceipt(value);
+      Object.assign(bound.promptGenerationReceipt!.response, {
+        provider: 'anthropic_claude', configured_model: 'gemini-4-hydrogen', observed_model: 'claude-sonnet-5-5',
+        provider_attempts: 2, retry_count: 1,
+        fallback_mode: 'auto', fallback_path: 'selected_gemini>claude', fallback_moved: true,
+        fallback_claude: 'reserved', fallback_override: 'set',
+        attempt_1_reason: 'provider_timeout', attempt_1_status: null, attempt_2_reason: 'none', attempt_2_status: 200,
+      });
+      return bound;
+    };
+    const build = (firstTake: RwtCoachingTakeEvidence) => buildRwtCoachingEvidenceArtifact({ releaseSha, firstTake, repeatTake: take('99') });
+
+    // POSITIVE: both validators accept it (no throw; prompt binding PASS), as do a 429 and a 503 and the other override outcomes.
+    expect(build(moved('61')).firstTake.promptBinding).toMatchObject({ verdict: 'PASS', reason: 'recomputed_from_bound_saved_prompt_inputs' });
+    for (const edit of [
+      (r: Proof['response']) => { Object.assign(r, { attempt_1_reason: 'provider_http_4xx', attempt_1_status: 429 }); },
+      (r: Proof['response']) => { Object.assign(r, { attempt_1_reason: 'provider_http_5xx', attempt_1_status: 503 }); },
+      (r: Proof['response']) => { Object.assign(r, { fallback_override: 'none' }); },
+      (r: Proof['response']) => { Object.assign(r, { fallback_override: 'not_set', observed_model: 'claude-haiku-5-5' }); },
+    ]) {
+      const ok = moved('62');
+      edit(ok.promptGenerationReceipt!.response);
+      ok.authorityReceipt.model = String(ok.promptGenerationReceipt!.response.observed_model);
+      expect(build(ok).firstTake.promptBinding.verdict).toBe('PASS');
+    }
+
+    // NEGATIVE: no fallback evidence at all — the Claude answer for a Gemini selection is refused, as before.
+    const bare = moved('63');
+    for (const k of ['fallback_mode', 'fallback_path', 'fallback_moved', 'fallback_claude', 'fallback_override',
+      'attempt_1_reason', 'attempt_1_status', 'attempt_2_reason', 'attempt_2_status'] as const) delete bare.promptGenerationReceipt!.response[k];
+    expect(() => build(bare)).toThrow(/server authority receipt does not prove this saved provider result/);
+    const noReceipt = moved('64');
+    delete noReceipt.promptGenerationReceipt;
+    expect(() => build(noReceipt)).toThrow(/server authority receipt does not prove this saved provider result/);
+
+    // NEGATIVE: every element of the fallback contract is required, and each refuses in BOTH validators.
+    const refusals: Array<[string, (t: RwtCoachingTakeEvidence) => void]> = [
+      ['missing Claude reservation', (t) => { t.promptGenerationReceipt!.response.fallback_claude = 'cap_reached'; }],
+      ['not moved', (t) => { t.promptGenerationReceipt!.response.fallback_moved = false; }],
+      ['not Auto mode', (t) => { delete t.promptGenerationReceipt!.response.fallback_mode; }],
+      ['Claude-first override', (t) => { Object.assign(t.promptGenerationReceipt!.response, { fallback_override: 'applied', fallback_path: 'claude' }); }],
+      ['override applied on the selected path', (t) => { t.promptGenerationReceipt!.response.fallback_override = 'applied'; }],
+      ['other Gemini path', (t) => { t.promptGenerationReceipt!.response.fallback_path = 'selected_gemini>claude>other_gemini'; }],
+      ['nonqualifying 500', (t) => { Object.assign(t.promptGenerationReceipt!.response, { attempt_1_reason: 'provider_http_5xx', attempt_1_status: 500 }); }],
+      ['nonqualifying 400', (t) => { Object.assign(t.promptGenerationReceipt!.response, { attempt_1_reason: 'provider_http_4xx', attempt_1_status: 400 }); }],
+      ['nonqualifying transport', (t) => { t.promptGenerationReceipt!.response.attempt_1_reason = 'provider_transport'; }],
+      ['Claude did not answer', (t) => { t.promptGenerationReceipt!.response.attempt_2_reason = 'invalid_shape'; }],
+      ['unapproved Claude model', (t) => { t.promptGenerationReceipt!.response.observed_model = t.authorityReceipt.model = 'claude-opus-5-5'; }],
+      ['a Claude pin (configured Claude)', (t) => { t.configuredModel = 'claude-sonnet-5-5'; t.promptGenerationReceipt!.response.configured_model = 'claude-sonnet-5-5'; }],
+      ['attempts disagree', (t) => { Object.assign(t.promptGenerationReceipt!.response, { provider_attempts: 3, retry_count: 2 }); }],
+      ['receipt model differs from observed', (t) => { t.authorityReceipt.model = 'claude-haiku-5-5'; }],
+      ['swapped request', (t) => { t.promptGenerationReceipt!.request.requestId = t.promptGenerationReceipt!.response.request_id = '70000000-0000-4000-8000-000000000061'; }],
+      ['swapped session', (t) => { t.promptGenerationReceipt!.request.sessionId = '10000000-0000-4000-8000-000000000098'; }],
+      ['swapped release', (t) => { t.promptGenerationReceipt!.request.clientReleaseId = t.promptGenerationReceipt!.response.client_release_id = 'b'.repeat(40); }],
+      ['swapped session binding', (t) => { t.promptGenerationReceipt!.response.session_binding_sha256 = 'c'.repeat(64); }],
+    ];
+    for (const [name, mutate] of refusals) {
+      const wrong = moved('65');
+      mutate(wrong);
+      expect(() => build(wrong)).toThrow(/server authority receipt does not prove this saved provider result|configured model/);
+      // The binding validator refuses the same receipt on its own, not only because validateTake threw first.
+      const bindingOnly = moved('66');
+      mutate(bindingOnly);
+      bindingOnly.authorityReceipt.provider = 'anthropic_claude';
+      expect({ name, verdict: evaluateCoachingPromptBinding(bindingOnly, releaseSha).verdict }).not.toEqual({ name, verdict: 'PASS' });
+    }
+
+    // NEGATIVE: a cache replay cannot claim the fallback.
+    const cached = moved('67');
+    Object.assign(cached, { source: 'cache', providerAttempts: 0, retryCount: 0, providerDurationMs: 0, promptSha256: null });
+    cached.authorityReceipt.cache_read_count = 1;
+    expect(() => build(cached)).toThrow(/server authority receipt does not prove this saved provider result/);
+
+    // CONTROL: a plain Gemini answer and a pinned Claude answer are unchanged.
+    expect(build(take('68')).firstTake.promptBinding.verdict).toBe('PASS');
+  });
+
+  it('Sam 2026-12-14 #2210: Auto mode with a first-attempt Gemini success is ordinary Gemini proof, not a fallback', () => {
+    const releaseSha = 'a'.repeat(40);
+    // Edge emits fallback_mode:'auto' on EVERY Auto request, including one Gemini answered first time.
+    const geminiFirst = (suffix: string): RwtCoachingTakeEvidence => {
+      const value = take(suffix);
+      Object.assign(value.promptGenerationReceipt!.response, {
+        fallback_mode: 'auto', fallback_path: 'selected_gemini', fallback_moved: false,
+        fallback_claude: 'not_needed', fallback_override: 'none',
+        attempt_1_reason: 'none', attempt_1_status: 200,
+      });
+      return value;
+    };
+    const build = (firstTake: RwtCoachingTakeEvidence) => buildRwtCoachingEvidenceArtifact({ releaseSha, firstTake, repeatTake: take('99') });
+
+    // POSITIVE: both validators accept it, exactly as they accept a plain Gemini answer.
+    const ok = geminiFirst('71');
+    expect(ok.promptGenerationReceipt!.response.provider).toBe('google_gemini');
+    expect(build(ok).firstTake.promptBinding).toMatchObject({ verdict: 'PASS', reason: 'recomputed_from_bound_saved_prompt_inputs' });
+    expect(evaluateCoachingPromptBinding(ok, releaseSha).verdict).toBe('PASS');
+
+    // NEGATIVE: the same Auto receipt claiming a move, or naming Claude as the provider, is still refused.
+    const claimsMove = geminiFirst('72');
+    Object.assign(claimsMove.promptGenerationReceipt!.response, { fallback_moved: true });
+    expect(evaluateCoachingPromptBinding(claimsMove, releaseSha).verdict).not.toBe('PASS');
+    expect(() => build(claimsMove)).toThrow();
+    const claudeProvider = geminiFirst('73');
+    Object.assign(claudeProvider.promptGenerationReceipt!.response, { provider: 'anthropic_claude', observed_model: 'claude-sonnet-5-5' });
+    expect(evaluateCoachingPromptBinding(claudeProvider, releaseSha).verdict).not.toBe('PASS');
+    // The server authority receipt still says Gemini, so the build records the mismatch as a non-PASS binding.
+    expect(build(claudeProvider).firstTake.promptBinding.verdict).toBe('FAIL');
   });
 
   it('keeps HOLD when exact authoritative prompt inputs or the original generation response are unavailable', () => {
