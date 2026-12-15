@@ -37,6 +37,7 @@ import {
     type RecoveryAcquisition, micRecoveryPlan, micRecoverySavedVerdict, recoveryAcquisition, samePageRecoveryState, sameDocument,
 } from './rwtMicRecovery';
 import type { SessionRowFacts } from './rwtSaveRetry';
+import { awaitParentTakeWitness, recoveryMayStart } from './rwtParentWitness';
 import {
     type ModelBytesRead, type RecoveryAttempt, type RecoveryControl, type ReopenObservation, RECOVERY_CONTROLS, isRecoveryControl,
     type AttemptPhase, type BetweenFilesSnapshot, type ShownFailure, attemptPhase, coldTakeSettledVerdict, betweenFilesFailureVerdict,
@@ -446,17 +447,17 @@ async function reopenRow(receipt: RwtReceipt, page: Page, recovered: { savedId: 
  * the recovery (`pressRecovery`) then presses only its variant's designed control (`RECOVERY_CONTROLS`), never in a loop, and
  * presses nothing when the page offers anything else. Each press, by its line:
  *  AHT-12 mic denied (J7.a; same-page recovery PO 2026-12-05) — at most 2, on the same page:
- *   1. the denied press, `mic-download` or `mic-start` (whichever is offered) (rwtAdverseJourney.ts:580);
- *   2. after the allow, ONE press of the control the page offers, `mic-start` or `mic-download` (rwtAdverseJourney.ts:633). No
+ *   1. the denied press, `mic-download` or `mic-start` (whichever is offered) (rwtAdverseJourney.ts:586);
+ *   2. after the allow, ONE press of the control the page offers, `mic-start` or `mic-download` (rwtAdverseJourney.ts:639). No
  *   third press, reload or new tab; a recovery that is not attempted (`micRecoveryPlan`) presses nothing. `mic-retry`
  *   none. So `mic-start` may take both presses and `mic-download` at most one (the model is downloaded once). The catalog's
  *   minimumStarts 3 (denial → grant → Retry) is unchanged.
  *  AHT-13 download fails — exactly 3:
- *   1. `mic-download` with the model route aborted (rwtAdverseJourney.ts:688);
- *   2. `mic-retry` once the cause is removed (rwtAdverseJourney.ts:330);
- *   3. `mic-start` only after Retry's setup published `ready` (rwtAdverseJourney.ts:336).
- *  AHT-14 offline between model files — exactly 3: `mic-download` (rwtAdverseJourney.ts:710), then the same `mic-retry` and
- *   `mic-start` as AHT-13 (rwtAdverseJourney.ts:330, :336).
+ *   1. `mic-download` with the model route aborted (rwtAdverseJourney.ts:694);
+ *   2. `mic-retry` once the cause is removed (rwtAdverseJourney.ts:331);
+ *   3. `mic-start` only after Retry's setup published `ready` (rwtAdverseJourney.ts:337).
+ *  AHT-14 offline between model files — exactly 3: `mic-download` (rwtAdverseJourney.ts:716), then the same `mic-retry` and
+ *   `mic-start` as AHT-13 (rwtAdverseJourney.ts:331, :337).
  * #1835 (Sam, Nov 20; #1916): every press above runs `gate.confirm()` inside the press, immediately before its click
  * (`pressCaptureControl`), which reads this run's own saved privacy choice back from the server and stops the journey with
  * nothing pressed unless it is exactly the variant's fixed choice (`adverseConsentMode`: J7.a Save No; J7.b/c Save Yes, Coaching No).
@@ -469,6 +470,8 @@ const START_PRESS_BUDGET: Record<AdverseVariant, StartPressBudget> = {
 };
 /** The page-close step's own bound: each page close is itself bounded at 15 s inside it. */
 const PARITY_CLOSE_STEP_MS = 60_000;
+/** J7.b/c final parent witness step: above the helper's 40 s wait (rwtParentWitness.ts PARENT_WITNESS_POLL_MS). */
+const PARENT_WITNESS_STEP_MS = 45_000;
 
 /** #1593 (live case 12): the journey's finalization must survive a test timeout — see `JourneyFinalizer`. */
 export const finalizer = new JourneyFinalizer();
@@ -518,6 +521,9 @@ export async function runVariant(page: Page, browser: Browser, testInfo: TestInf
             parity.startPressRow(aliveReceipt(receipt, alive), START_PRESS_BUDGET[variant]);
         });
         await steps.step('owned pages closed', (alive) => parity.ownedPagesClosedRow(aliveReceipt(receipt, alive)), PARITY_CLOSE_STEP_MS);
+        // J7.b/c nightly take witness (Sam, 15 Dec: exactly one take after recovery): every owned page is closed and the account
+        // still exists, so the parent may look at it for itself. Bounded, writes no row; the owned cleanup below is unchanged.
+        if (variant !== 'mic-denied') await steps.step('J7 parent witness', (alive) => awaitParentTakeWitness({ alive }), PARENT_WITNESS_STEP_MS);
         // A signup that died before its uid was read is still found by its created email.
         if (owner.uid || owner.email) {
             // Sam, #1662 RETURN on f527a033 (item 1): ONE owned deletion; its own settlement decides the row. Writers: the journey's pages.
@@ -785,6 +791,16 @@ export async function runVariant(page: Page, browser: Browser, testInfo: TestInf
             receipt.row('model download failure is stated truthfully', failure.status, failure.detail,
                 { faultInjected: injected, modelWeightFailuresAfterFault: fault.failures, statusesObserved: history.observed, statusChanges: history.statuses.length,
                     finalStatus: await modelStatus(page), mode: await sttMode(page), ...midDownload, ...(await tabState(page)) });
+            // J7.b/c (Sam, 15 Dec): a server-side, run-owned zero before recovery may start. While the download is still blocked, the
+            // parent reads this run's account for itself: no take, no lease. Outside the nightly leg nothing is asked. If the nightly
+            // asked and the parent did not answer, recovery is not started, so no recovered take is claimed without that zero.
+            const blockedLook = await awaitParentTakeWitness({ phase: 'blocked' });
+            if (!recoveryMayStart(blockedLook)) {
+                receipt.row('Retry downloads the model and a take saves', 'HOLD', 'the parent\'s zero-take look while the download was blocked was not answered, so recovery was not started',
+                    { parentBlockedLook: blockedLook });
+                await reopenRow(receipt, page, { savedId: null, savedDigest: null });
+                return;
+            }
             // Remove the cause the way it ends for a person: the asset host answers again, or the network comes back.
             if (variant === 'download-fails') await context.unroute(MODEL_ASSETS);
             else await context.setOffline(false);

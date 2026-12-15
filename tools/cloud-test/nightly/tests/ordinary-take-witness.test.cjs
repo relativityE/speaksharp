@@ -11,7 +11,7 @@ const os=require('node:os');
 const path=require('node:path');
 const {
     CEILING_MS, HANDOFF_POLL_MS, REQUEST_DEADLINE_MS, SETTLE_PAUSE_MS, READY_FILE, WITNESSED_FILE, WITNESS_LABELS, WITNESS_REASONS, WITNESS_SCHEMA, reservedOwner, sealTakeWitness, takeWitnessQualifies, watchTakeHandoff,
-    witnessOneSavedTake,
+    witnessOneSavedTake, witnessNoTakeWhileBlocked, BLOCKED_FILE, BLOCKED_WITNESSED_FILE, BLOCKED_PHASE_LEGS,
 }=require('../ordinary-take-witness.cjs');
 
 const RUN='49300000001';
@@ -82,7 +82,8 @@ test('the reasons are a closed, frozen list and every refusal uses one of them',
     assert.ok(Object.isFrozen(WITNESS_REASONS));
     assert.deepEqual([...WITNESS_REASONS],['one_saved_take','reservation_invalid','owner_unreadable','owner_missing','owner_ambiguous',
         'owner_not_run_owned','owner_reread_failed','owner_mismatch','owner_unbound','takes_unreadable','leases_unreadable',
-        'writer_active','state_moved','no_take','several_takes','take_not_saved','deadline','handoff_invalid']);
+        'writer_active','state_moved','no_take','several_takes','take_not_saved','deadline','handoff_invalid',
+        'no_take_while_blocked','take_while_blocked']);
     for (const reason of WITNESS_REASONS) assert.match(reason,/^[a-z_]{1,24}$/);
 });
 
@@ -231,7 +232,8 @@ test('the handoff: the parent looks once on `ready`, then releases the test with
     assert.deepEqual(result,VERIFIED);
     assert.equal(looks,1);
     assert.equal((await fs.lstat(path.join(dir,WITNESSED_FILE))).size,0);
-    assert.deepEqual(Object.keys(WITNESS_LABELS),['J4.a']);
+    assert.deepEqual(WITNESS_LABELS,{'J4.a':'save-retry-request-lost','J7.b':'adverse-download-fails','J7.c':'adverse-offline-mid-download'});
+    assert.deepEqual([...BLOCKED_PHASE_LEGS],['J7.b','J7.c']);
 });
 
 test('NEGATIVE CONTROL: no handoff, a bad `ready`, a failing parent, each is named and none holds the test', async()=>{
@@ -317,4 +319,71 @@ test('the parent stops before the test stops waiting, even on a slow listing (re
     assert.equal(spec.split("if (j4a) await steps.step('J4.a parent witness', (alive) => awaitParentTakeWitness({ alive }), PARENT_WITNESS_STEP_MS);").length,2,'one step, J4.a only');
     assert.ok(spec.indexOf("steps.step('owned pages closed'")<spec.indexOf("'J4.a parent witness'")&&spec.indexOf("'J4.a parent witness'")<spec.indexOf('finalizeOwnedCleanup(steps,'),
         'after every owned page is closed, before the owned cleanup');
+});
+
+// J7.b/c (Sam, 15 Dec): a server-side, run-owned zero before recovery may start. Telemetry only corroborates.
+const blockedWitness=(opts,over={})=>{
+    const f=fakeAdmin(opts);
+    return witnessNoTakeWhileBlocked({admin:f.admin,reserved:RESERVED,pause:async()=>{},requestDeadlineMs:50,...over}).then(result=>({result,calls:f.calls}));
+};
+test('J7.b/c blocked phase: no take and no lease on both looks is verified, with reads only', async()=>{
+    const {result,calls}=await blockedWitness({takes:[[]]});
+    assert.deepEqual(result,{witness:'verified',reason:'no_take_while_blocked',takes:0,leases:0});
+    assert.deepEqual(writes(calls),[]);
+    assert.equal(calls.filter(c=>c.startsWith('sessions')).length,2);
+});
+test('NEGATIVE CONTROL: J7.b/c blocked phase refuses any take, any lease and every owner shortfall', async()=>{
+    for (const [name,opts,reason] of [
+        ['a saved take already', {takes:[[take(1)]]}, 'take_while_blocked'],
+        ['a failed take already', {takes:[[take(1,'failed')]]}, 'take_while_blocked'],
+        ['an open take already', {takes:[[take(1,'active')]]}, 'take_while_blocked'],
+        ['a take lands between the looks', {takes:[[],[take(1,'active')]]}, 'take_while_blocked'],
+        ['a take seen on the first look and gone by the second', {takes:[[take(1,'active')],[]]}, 'take_while_blocked'],
+        ['a recording lease', {takes:[[]],leases:[[{lease_id:'x'}]]}, 'writer_active'],
+        ['a lease appears between the looks', {takes:[[]],leases:[[],[{lease_id:'x'}]]}, 'writer_active'],
+        ['the owner is missing', {users:[],takes:[[]]}, 'owner_missing'],
+        ['the owner is unbound', {users:[account({app_metadata:{}})],takes:[[]]}, 'owner_unbound'],
+        ['takes unreadable', {takes:[[]],takesError:'42501'}, 'takes_unreadable'],
+    ]) {
+        const {result,calls}=await blockedWitness(opts);
+        assert.equal(result.witness,'refused',name);
+        assert.equal(result.reason,reason,name);
+        assert.deepEqual(writes(calls),[],name);
+        assert.equal(JSON.stringify(result).includes(SECRET),false,name);
+    }
+});
+test('the blocked-phase handoff uses its own file pair, and an unknown pair is refused before anything is read', async()=>{
+    const dir=await tmp();
+    let looks=0, polls=0;
+    const verified={witness:'verified',reason:'no_take_while_blocked',takes:0,leases:0};
+    const result=await watchTakeHandoff({dir,done:()=>false,files:{ready:BLOCKED_FILE,witnessed:BLOCKED_WITNESSED_FILE},
+        witness:async()=>{looks+=1;return verified;},
+        wait:async()=>{polls+=1;if(polls===2)await fs.writeFile(path.join(dir,BLOCKED_FILE),'');}});
+    assert.deepEqual(result,verified); assert.equal(looks,1);
+    assert.equal(await exists(path.join(dir,BLOCKED_WITNESSED_FILE)),true);
+    assert.equal(await exists(path.join(dir,WITNESSED_FILE)),false,'the final handoff is untouched');
+    // A final `ready` is not a blocked-phase request, and a mismatched or unknown pair is refused.
+    const other=await tmp(); await fs.writeFile(path.join(other,READY_FILE),'');
+    let over=false;
+    assert.equal(await watchTakeHandoff({dir:other,done:()=>over,files:{ready:BLOCKED_FILE,witnessed:BLOCKED_WITNESSED_FILE},
+        witness:async()=>{looks+=1;return verified;},wait:async()=>{over=true;}}),null);
+    for (const files of [{ready:READY_FILE,witnessed:BLOCKED_WITNESSED_FILE},{ready:'../x',witnessed:'y'},null]) {
+        assert.deepEqual(await watchTakeHandoff({dir,done:()=>false,files,witness:async()=>{looks+=1;return verified;},wait:async()=>{}}),
+            {witness:'refused',reason:'handoff_invalid',takes:null,leases:null});
+    }
+    assert.equal(looks,1);
+});
+test('sealing the blocked-phase claim: only J7.b/c, only its own verified shape', ()=>{
+    const id={dispatchId:'J7.b',runId:RUN,attempt:1,servedSha:'a'.repeat(40),sourceSha:'b'.repeat(40)};
+    const ok={witness:'verified',reason:'no_take_while_blocked',takes:0,leases:0};
+    assert.equal(sealTakeWitness(id,ok,'no_take_while_blocked').witness,'verified');
+    assert.equal(sealTakeWitness(id,ok,'no_take_while_blocked').reason,'no_take_while_blocked');
+    assert.equal(sealTakeWitness({...id,dispatchId:'J4.a'},ok,'no_take_while_blocked'),null,'J4.a has no blocked phase');
+    assert.equal(sealTakeWitness(id,ok,'something_else'),null);
+    // The final claim's verified shape never seals the blocked claim, and the other way round.
+    assert.equal(sealTakeWitness(id,{witness:'verified',reason:'one_saved_take',takes:1,leases:0},'no_take_while_blocked').witness,'refused');
+    assert.equal(sealTakeWitness(id,ok).witness,'refused');
+    assert.equal(sealTakeWitness(id,{...ok,takes:1},'no_take_while_blocked').witness,'refused');
+    assert.equal(sealTakeWitness(id,{witness:'refused',reason:'no_take_while_blocked'},'no_take_while_blocked').reason,'reservation_invalid');
+    assert.equal(sealTakeWitness(id,null,'no_take_while_blocked').witness,'absent');
 });

@@ -183,7 +183,7 @@ test('the full timeout stack holds for every launchable ordinary leg, re-derived
     assert.deepEqual(budgetGaps(m),[]);
     // The values the PR description states.
     assert.deepEqual(Object.fromEntries(m.legs.map(l=>[l.id,m.budget(l.id)])),{'J4.a':3_120_000,'J4.b':3_120_000,
-        'J5.a':3_435_000,'J5.b':4_006_500,'J5.c':4_006_500,'J6':4_006_500,'J7.a':3_135_000,'J7.b':3_135_000,'J7.c':3_135_000});
+        'J5.a':3_435_000,'J5.b':4_006_500,'J5.c':4_006_500,'J6':4_006_500,'J7.a':3_180_000,'J7.b':3_180_000,'J7.c':3_180_000});
     assert.equal(m.jobTimeoutMs,75*60_000);
 });
 

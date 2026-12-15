@@ -20,9 +20,19 @@ const POLL_EVERY_MS = 250;
 
 export type ParentWitnessWait = 'not_requested' | 'witnessed' | 'timeout' | 'unavailable';
 
+/**
+ * The two handoffs. `final`: every owned page closed, before the account is deleted (the parent looks for the one saved take).
+ * `blocked` (J7.b/c, Sam 15 Dec): while the model download is still blocked and BEFORE recovery may start (the parent looks
+ * for no take and no lease on the run's account). The parent's names are fixed in ordinary-take-witness.cjs.
+ */
+const HANDOFF_FILES = { final: { request: 'ready', answer: 'witnessed' }, blocked: { request: 'blocked', answer: 'blocked-witnessed' } } as const;
+export type ParentWitnessPhase = keyof typeof HANDOFF_FILES;
+
 export async function awaitParentTakeWitness(o: {
-    dir?: string; alive?: () => boolean; now?: () => number; sleep?: (ms: number) => Promise<void>; waitMs?: number;
+    dir?: string; alive?: () => boolean; now?: () => number; sleep?: (ms: number) => Promise<void>; waitMs?: number; phase?: ParentWitnessPhase;
 } = {}): Promise<ParentWitnessWait> {
+    const files = HANDOFF_FILES[o.phase ?? 'final'];
+    if (!files) return 'unavailable';
     const dir = o.dir ?? process.env.RWT_NIGHTLY_HANDOFF_DIR ?? '';
     if (!dir) return 'not_requested';
     if (!isAbsolute(dir)) return 'unavailable';
@@ -30,16 +40,25 @@ export async function awaitParentTakeWitness(o: {
     const sleep = o.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
     try {
         // `wx`: one request per run. A second call, or a file already there, is not a new request.
-        await writeFile(join(dir, 'ready'), '', { flag: 'wx', mode: 0o600 });
+        await writeFile(join(dir, files.request), '', { flag: 'wx', mode: 0o600 });
         const deadline = now() + (o.waitMs ?? PARENT_WITNESS_POLL_MS);
         while (now() < deadline && (o.alive?.() ?? true)) {
-            if (await lstat(join(dir, 'witnessed')).then(() => true, () => false)) return 'witnessed';
+            if (await lstat(join(dir, files.answer)).then(() => true, () => false)) return 'witnessed';
             await sleep(POLL_EVERY_MS);
         }
         return 'timeout';
     } catch {
         return 'unavailable';
     }
+}
+
+/**
+ * J7.b/c: whether recovery may start after the blocked-phase handoff. Outside the nightly leg nothing was asked, and recovery runs
+ * as before. When the nightly asked, recovery starts only after the parent answered: a recovered take is never claimed without the
+ * parent's zero before it (a timeout or an unusable handoff holds the recovery row instead).
+ */
+export function recoveryMayStart(wait: ParentWitnessWait): boolean {
+    return wait === 'not_requested' || wait === 'witnessed';
 }
 
 /**

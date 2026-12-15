@@ -12,7 +12,7 @@ const {DISPATCHES}=require('./regression-sequence.cjs');
 const {ORDINARY_ROW_ALLOWLIST,rowDiagnostics,hasDiagnostics}=require('./coaching-row-allowlist.cjs');
 const {boundedAdminTransport}=require('./admin-transport.cjs');
 const {approvedAdminOrigin}=require('./j4a-nightly-entry.cjs');
-const {WITNESS_LABELS,WITNESS_REASONS,REQUEST_DEADLINE_MS}=require('./ordinary-take-witness.cjs');
+const {BLOCKED_PHASE_LEGS,WITNESS_LABELS,WITNESS_REASONS,REQUEST_DEADLINE_MS}=require('./ordinary-take-witness.cjs');
 const {ordinaryReadback}=require('./ordinary-readback.cjs');
 
 const HEX=/^[a-f0-9]{64}$/;
@@ -119,14 +119,18 @@ async function runCli(env=process.env,cwd=process.cwd()) {
  * nothing else an upstream result carries can reach the upload. It is necessary, never sufficient: a witnessed leg PASSES only
  * when it is `verified` AND the scored, cleanup and readback conditions hold; `verified` alone leaves the leg at HOLD.
  */
-function publishedTakeWitness(result) {
-    const w=result?.takeWitness;
-    if (result?.executed!==true||w===undefined) return {};
-    const state=w?.witness==='verified'&&w.reason==='one_saved_take'&&w.scope==='evidence-only'?'verified'
+/** One sealed witness reduced to its fixed, content-free published shape; `claim` is the reason only a verified one carries. */
+function publishedWitness(w,claim) {
+    const state=w?.witness==='verified'&&w.reason===claim&&w.scope==='evidence-only'?'verified'
         :w?.witness==='absent'&&w.reason==='no_handoff'?'absent':'refused';
-    const reason=state==='absent'?'no_handoff':state==='verified'?'one_saved_take'
-        :WITNESS_REASONS.includes(w?.reason)&&w.reason!=='one_saved_take'?w.reason:'reservation_invalid';
-    return {takeWitness:{scope:'evidence-only',witness:state,reason}};
+    const reason=state==='absent'?'no_handoff':state==='verified'?claim
+        :WITNESS_REASONS.includes(w?.reason)&&!['one_saved_take','no_take_while_blocked'].includes(w.reason)?w.reason:'reservation_invalid';
+    return {scope:'evidence-only',witness:state,reason};
+}
+function publishedTakeWitness(result) {
+    if (result?.executed!==true) return {};
+    return {...(result.takeWitness!==undefined?{takeWitness:publishedWitness(result.takeWitness,'one_saved_take')}:{}),
+        ...(result.blockedWitness!==undefined?{blockedWitness:publishedWitness(result.blockedWitness,'no_take_while_blocked')}:{})};
 }
 
 /**
@@ -145,8 +149,10 @@ function publishOrdinary(result,dispatchId) {
     const readbackVerified = cleanup === 'verified' && result.telemetryVerified === true;
     // A leg with a reviewed saved-take witness (WITNESS_LABELS) also needs that witness verified. A missing, refused or
     // mismatched witness keeps it at HOLD; the witness alone never makes a PASS.
-    const witness = publishedTakeWitness(result).takeWitness?.witness;
-    const witnessHolds = leg => Object.hasOwn(WITNESS_LABELS,leg) && witness !== 'verified';
+    // J7.b/c also need the blocked-phase zero verified: no take and no lease before recovery started.
+    const published = publishedTakeWitness(result);
+    const witnessHolds = leg => (Object.hasOwn(WITNESS_LABELS,leg) && published.takeWitness?.witness !== 'verified')
+        || (BLOCKED_PHASE_LEGS.includes(leg) && published.blockedWitness?.witness !== 'verified');
     const legs=Object.fromEntries(Object.entries(result.legs??{}).map(([leg,value])=>[
         leg, value.outcome==='FAIL'?'FAIL':value.outcome==='PASS'&&readbackVerified&&!witnessHolds(leg)?'PASS':'HOLD',
     ]));

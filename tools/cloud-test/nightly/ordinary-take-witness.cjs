@@ -29,13 +29,25 @@ const { enumerateUsers, exactEmailLookup } = require('./account-lookup.cjs');
 const WITNESS_SCHEMA = 'nightly-ordinary-take-witness/v1';
 const WITNESS_REASONS = Object.freeze(['one_saved_take', 'reservation_invalid', 'owner_unreadable', 'owner_missing', 'owner_ambiguous',
     'owner_not_run_owned', 'owner_reread_failed', 'owner_mismatch', 'owner_unbound', 'takes_unreadable', 'leases_unreadable',
-    'writer_active', 'state_moved', 'no_take', 'several_takes', 'take_not_saved', 'deadline', 'handoff_invalid']);
+    'writer_active', 'state_moved', 'no_take', 'several_takes', 'take_not_saved', 'deadline', 'handoff_invalid',
+    'no_take_while_blocked', 'take_while_blocked']);
+/** The reasons only a verified witness carries: a refusal naming one of them is malformed. */
+const VERIFIED_REASONS = Object.freeze(['one_saved_take', 'no_take_while_blocked']);
 const RUN_OWNED_PREFIX = 'rwt-journey-';
 /** The legs with a reviewed witness, and the address label each leg's spec signs up with (prepareRunOwnedAccount). */
-const WITNESS_LABELS = Object.freeze({ 'J4.a': 'save-retry-request-lost' });
+const WITNESS_LABELS = Object.freeze({ 'J4.a': 'save-retry-request-lost',
+    'J7.b': 'adverse-download-fails', 'J7.c': 'adverse-offline-mid-download' });
+/**
+ * J7.b/c (Sam, 15 Dec): the legs whose spec also asks for the parent's look while the model download is still blocked, before
+ * recovery may start: a server-side, run-owned zero (no take, no lease). Telemetry may corroborate the order; it cannot prove it.
+ */
+const BLOCKED_PHASE_LEGS = Object.freeze(['J7.b', 'J7.c']);
 /** The handoff files in the parent's private directory. Both are empty: a name is the whole message. */
 const READY_FILE = 'ready';
 const WITNESSED_FILE = 'witnessed';
+/** The blocked-phase handoff (BLOCKED_PHASE_LEGS): the same protocol as `ready`/`witnessed`, under its own names. */
+const BLOCKED_FILE = 'blocked';
+const BLOCKED_WITNESSED_FILE = 'blocked-witnessed';
 const HANDOFF_POLL_MS = 250;
 const BINDING_KEYS = Object.freeze(['repository', 'workflow', 'runId', 'runAttempt', 'role']);
 const TERMINAL = new Set(['completed', 'failed']);
@@ -106,7 +118,39 @@ async function bounded(fn, ms) {
  * bound account, at rest, holding exactly one saved take; otherwise `{ witness: 'refused', reason, takes, leases }`.
  * `pause(ms)` waits between the two looks; `now()` and `ceilingMs` bound the whole witness.
  */
-async function witnessOneSavedTake({ admin, reserved, pause, now = Date.now, requestDeadlineMs = REQUEST_DEADLINE_MS, ceilingMs = CEILING_MS } = {}) {
+async function witnessOneSavedTake(o = {}) {
+    const at = await readOwnerAtRest(o);
+    if (at.witness === 'refused') return at;
+    const { first, second, counts } = at;
+    // The boundary: nothing may still be writing, and nothing may have moved.
+    if (first.leases !== 0 || second.leases !== 0) return refused('writer_active', ...counts);
+    if (first.takes.length !== second.takes.length || first.takes.some((t, i) => t !== second.takes[i])) return refused('state_moved', ...counts);
+    if (!second.statuses.every((s) => TERMINAL.has(s))) return refused('writer_active', ...counts);
+
+    // The claim.
+    if (second.takes.length === 0) return refused('no_take', ...counts);
+    if (second.takes.length > 1) return refused('several_takes', ...counts);
+    if (second.statuses[0] !== 'completed') return refused('take_not_saved', ...counts);
+    return { witness: 'verified', reason: 'one_saved_take', takes: 1, leases: 0 };
+}
+
+/**
+ * J7.b/c blocked phase. Read only. `{ witness: 'verified', reason: 'no_take_while_blocked', takes: 0, leases: 0 }` when the
+ * reserved owner is exactly one bound account holding no take and no recording lease on both looks, a pause apart; otherwise
+ * refused. Pages are open by necessity here, so this proves only that nothing landed BEFORE recovery; a take that lands later
+ * meets the final one-take look, which counts every row the owner has (several_takes → refused).
+ */
+async function witnessNoTakeWhileBlocked(o = {}) {
+    const at = await readOwnerAtRest(o);
+    if (at.witness === 'refused') return at;
+    const { first, second, counts } = at;
+    if (first.takes.length !== 0 || second.takes.length !== 0) return refused('take_while_blocked', ...counts);
+    if (first.leases !== 0 || second.leases !== 0) return refused('writer_active', ...counts);
+    return { witness: 'verified', reason: 'no_take_while_blocked', takes: 0, leases: 0 };
+}
+
+/** The reserved owner, found and re-read from the reservation alone, and two looks at its takes and leases a pause apart. */
+async function readOwnerAtRest({ admin, reserved, pause, now = Date.now, requestDeadlineMs = REQUEST_DEADLINE_MS, ceilingMs = CEILING_MS } = {}) {
     if (!validReservation(reserved) || typeof pause !== 'function' || typeof admin?.from !== 'function'
         || typeof admin?.auth?.admin?.listUsers !== 'function' || typeof admin?.auth?.admin?.getUserById !== 'function') {
         return refused('reservation_invalid');
@@ -156,18 +200,7 @@ async function witnessOneSavedTake({ admin, reserved, pause, now = Date.now, req
     try { await pause(SETTLE_PAUSE_MS); } catch { return refused('deadline'); }
     const second = await look();
     if (second.reason) return refused(second.reason);
-
-    // 3. The boundary: nothing may still be writing, and nothing may have moved.
-    const counts = [second.takes.length, second.leases];
-    if (first.leases !== 0 || second.leases !== 0) return refused('writer_active', ...counts);
-    if (first.takes.length !== second.takes.length || first.takes.some((t, i) => t !== second.takes[i])) return refused('state_moved', ...counts);
-    if (!second.statuses.every((s) => TERMINAL.has(s))) return refused('writer_active', ...counts);
-
-    // 4. The claim.
-    if (second.takes.length === 0) return refused('no_take', ...counts);
-    if (second.takes.length > 1) return refused('several_takes', ...counts);
-    if (second.statuses[0] !== 'completed') return refused('take_not_saved', ...counts);
-    return { witness: 'verified', reason: 'one_saved_take', takes: 1, leases: 0 };
+    return { witness: 'read', first, second, counts: [second.takes.length, second.leases] };
 }
 
 /**
@@ -175,15 +208,17 @@ async function witnessOneSavedTake({ admin, reserved, pause, now = Date.now, req
  * nothing else. No result at all is `absent` (no handoff). A result that is not exactly a well-formed one is `refused`, so a
  * forged or malformed value can never read as verified or carry text. Null when the identity itself is unusable.
  */
-function sealTakeWitness(identity, result) {
+function sealTakeWitness(identity, result, claim = 'one_saved_take') {
+    const takes = { one_saved_take: 1, no_take_while_blocked: 0 }[claim];
+    if (takes === undefined || (claim === 'no_take_while_blocked' && !BLOCKED_PHASE_LEGS.includes(identity?.dispatchId))) return null;
     if (!isRow(identity) || !Object.hasOwn(WITNESS_LABELS, identity.dispatchId ?? '') || typeof identity.runId !== 'string' || !RUN_ID.test(identity.runId)
         || !Number.isInteger(identity.attempt) || identity.attempt < 1 || !SHA.test(identity.servedSha ?? '') || !SHA.test(identity.sourceSha ?? '')) return null;
     const base = { schema: WITNESS_SCHEMA, dispatchId: identity.dispatchId, runId: identity.runId, attempt: identity.attempt,
         servedSha: identity.servedSha, sourceSha: identity.sourceSha, scope: 'evidence-only' };
     if (result === null || result === undefined) return Object.freeze({ ...base, witness: 'absent', reason: 'no_handoff' });
-    const verified = isRow(result) && result.witness === 'verified' && result.reason === 'one_saved_take' && result.takes === 1 && result.leases === 0;
-    const refusal = isRow(result) && result.witness === 'refused' && result.reason !== 'one_saved_take' && WITNESS_REASONS.includes(result.reason);
-    if (verified) return Object.freeze({ ...base, witness: 'verified', reason: 'one_saved_take' });
+    const verified = isRow(result) && result.witness === 'verified' && result.reason === claim && result.takes === takes && result.leases === 0;
+    const refusal = isRow(result) && result.witness === 'refused' && !VERIFIED_REASONS.includes(result.reason) && WITNESS_REASONS.includes(result.reason);
+    if (verified) return Object.freeze({ ...base, witness: 'verified', reason: claim });
     if (refusal) return Object.freeze({ ...base, witness: 'refused', reason: result.reason });
     return Object.freeze({ ...base, witness: 'refused', reason: 'reservation_invalid' });
 }
@@ -198,16 +233,18 @@ function sealTakeWitness(identity, result) {
  * comes early is exactly the case the evidence-only scope exists for. Nothing here can delay or change the test's cleanup:
  * the test's wait is its own bounded step, and this never signals anything but "the parent has looked".
  */
-async function watchTakeHandoff({ dir, witness, done, wait, pollMs = HANDOFF_POLL_MS } = {}) {
+async function watchTakeHandoff({ dir, witness, done, wait, pollMs = HANDOFF_POLL_MS, files = { ready: READY_FILE, witnessed: WITNESSED_FILE } } = {}) {
+    const known = [[READY_FILE, WITNESSED_FILE], [BLOCKED_FILE, BLOCKED_WITNESSED_FILE]];
+    if (!known.some(([r, w]) => files?.ready === r && files?.witnessed === w)) return refused('handoff_invalid');
     if (typeof dir !== 'string' || !path.isAbsolute(dir) || typeof witness !== 'function' || typeof done !== 'function' || typeof wait !== 'function') {
         return refused('handoff_invalid');
     }
     const release = async () => {
-        try { await fs.writeFile(path.join(dir, WITNESSED_FILE), '', { flag: 'wx', mode: 0o600 }); } catch { /* the test's wait is bounded */ }
+        try { await fs.writeFile(path.join(dir, files.witnessed), '', { flag: 'wx', mode: 0o600 }); } catch { /* the test's wait is bounded */ }
     };
     for (;;) {
         let stat = null;
-        try { stat = await fs.lstat(path.join(dir, READY_FILE)); } catch (e) { if (e?.code !== 'ENOENT') { await release(); return refused('handoff_invalid'); } }
+        try { stat = await fs.lstat(path.join(dir, files.ready)); } catch (e) { if (e?.code !== 'ENOENT') { await release(); return refused('handoff_invalid'); } }
         if (stat) {
             if (!stat.isFile() || stat.nlink !== 1 || stat.size !== 0) { await release(); return refused('handoff_invalid'); }
             let result;
@@ -228,5 +265,6 @@ function takeWitnessQualifies(_witness) {
     return false;
 }
 
-module.exports = { CEILING_MS, HANDOFF_POLL_MS, READY_FILE, REQUEST_DEADLINE_MS, SETTLE_PAUSE_MS, WITNESSED_FILE, WITNESS_LABELS, WITNESS_REASONS, WITNESS_SCHEMA,
-    reservedOwner, sealTakeWitness, takeWitnessQualifies, watchTakeHandoff, witnessOneSavedTake };
+module.exports = { BLOCKED_FILE, BLOCKED_PHASE_LEGS, BLOCKED_WITNESSED_FILE, CEILING_MS, HANDOFF_POLL_MS, READY_FILE, REQUEST_DEADLINE_MS,
+    SETTLE_PAUSE_MS, WITNESSED_FILE, WITNESS_LABELS, WITNESS_REASONS, WITNESS_SCHEMA,
+    reservedOwner, sealTakeWitness, takeWitnessQualifies, watchTakeHandoff, witnessNoTakeWhileBlocked, witnessOneSavedTake };

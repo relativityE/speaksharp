@@ -222,14 +222,17 @@ test('NEGATIVE CONTROL: nothing an upstream result carries can publish a pass, t
     assert.equal('takeWitness' in publishOrdinary(ran,'J4.a'),false);
 });
 
-test('the CLI builds the read-only port for J4.a alone, through the bounded transport, and never throws', async t=>{
+test('the CLI builds the read-only port for the witnessed legs alone, through the bounded transport, and never throws', async t=>{
     const temp=await fs.mkdtemp(path.join(os.tmpdir(),'take-witness-port-'));
     t.after(()=>fs.rm(temp,{recursive:true,force:true}));
     const env={...hostedEnv,RUNNER_TEMP:temp};
     const made=[];
     const createClient=(url,key,options)=>{made.push({url,key,options});return {from(){},auth:{admin:{}}};};
-    for (const id of ['J4.b','J5.a','J5.b','J5.c','J6','J7.a','J7.b','J7.c','J8','J1']) assert.equal(await takeWitnessPort(id,env,{createClient}),undefined,id);
+    for (const id of ['J4.b','J5.a','J5.b','J5.c','J6','J7.a','J8','J1']) assert.equal(await takeWitnessPort(id,env,{createClient}),undefined,id);
     assert.equal(made.length,0);
+    // J7.b/c carry the witness too (the blocked-phase zero and the final one take).
+    for (const id of ['J7.b','J7.c']) assert.notEqual(await takeWitnessPort(id,env,{createClient}),undefined,id);
+    made.length=0;
     let sends=0;
     const p=await takeWitnessPort('J4.a',env,{createClient,now:()=>Number(STAMP),fetchImpl:async()=>{sends+=1;return {ok:true};}});
     assert.equal(p.stamp,STAMP);
@@ -245,4 +248,31 @@ test('the CLI builds the read-only port for J4.a alone, through the bounded tran
     assert.equal(await takeWitnessPort('J4.a',{...env,SUPABASE_URL:'https://outside.example'},{createClient}),undefined);
     assert.equal(await takeWitnessPort('J4.a',env,{createClient:()=>{throw new Error('x');}}),undefined);
     assert.equal(await takeWitnessPort('J4.a',{...env,RUNNER_TEMP:path.join(temp,'missing')},{createClient}),undefined);
+});
+
+// J7.b/c (Sam, 15 Dec): zero takes while the download is blocked, exactly one after recovery. Both phases stay in the contract.
+test('J7.b/c publish PASS only with BOTH the blocked-phase zero and the final one take verified', ()=>{
+    const seal=(id,witness,reason)=>({schema:WITNESS_SCHEMA,dispatchId:id,runId:RUN,attempt:1,servedSha,sourceSha:sha,scope:'evidence-only',witness,reason});
+    for (const id of ['J7.b','J7.c']) {
+        const base={admitted:true,executed:true,stop:null,telemetryVerified:true,legs:{[id]:{outcome:'PASS'}},suites:null};
+        const final=seal(id,'verified','one_saved_take'), zero=seal(id,'verified','no_take_while_blocked');
+        const both=publishOrdinary({...base,takeWitness:final,blockedWitness:zero},id);
+        assert.deepEqual([both.legs,both.reason],[{[id]:'PASS'},'scored-settled-receipts'],id);
+        assert.deepEqual(both.blockedWitness,{scope:'evidence-only',witness:'verified',reason:'no_take_while_blocked'});
+        for (const [name,over] of [
+            ['no blocked-phase look', {takeWitness:final}],
+            ['the blocked phase saw a take', {takeWitness:final,blockedWitness:seal(id,'refused','take_while_blocked')}],
+            ['the blocked phase was never asked', {takeWitness:final,blockedWitness:seal(id,'absent','no_handoff')}],
+            ['the final look in the blocked slot', {takeWitness:final,blockedWitness:final}],
+            ['the blocked zero in the final slot', {takeWitness:zero,blockedWitness:zero}],
+            ['no final look', {blockedWitness:zero}],
+        ]) {
+            const out=publishOrdinary({...base,...over},id);
+            assert.deepEqual([out.legs,out.reason],[{[id]:'HOLD'},'saved-take-witness-not-verified'],`${id}: ${name}`);
+        }
+    }
+    // J4.a has no blocked phase: its final witness alone decides, as before.
+    const j4={admitted:true,executed:true,stop:null,telemetryVerified:true,legs:{'J4.a':{outcome:'PASS'}},suites:null,
+        takeWitness:{...SEALED,witness:'verified',reason:'one_saved_take'}};
+    assert.deepEqual(publishOrdinary(j4,'J4.a').legs,{'J4.a':'PASS'});
 });

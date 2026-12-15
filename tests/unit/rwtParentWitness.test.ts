@@ -7,7 +7,7 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { PARENT_WITNESS_POLL_MS, awaitParentTakeWitness, parentReservedEmail } from '../live/helpers/rwtParentWitness';
+import { PARENT_WITNESS_POLL_MS, awaitParentTakeWitness, parentReservedEmail, recoveryMayStart } from '../live/helpers/rwtParentWitness';
 import { newDisposableEmail } from '../live/helpers/rwtJourney';
 
 const made: string[] = [];
@@ -83,5 +83,42 @@ describe('parentReservedEmail', () => {
             expect(parentReservedEmail('save-retry-request-lost', { ...env, RWT_NIGHTLY_ACCOUNT_STAMP: bad })).toBeNull();
         }
         expect(parentReservedEmail('save-retry-request-lost', {})).toBeNull();
+    });
+});
+
+// J7.b/c (Sam, 15 Dec): a server-side, run-owned zero before recovery may start.
+describe('J7.b/c blocked-phase handoff', () => {
+    it('asks with its own empty `blocked` and waits for `blocked-witnessed`, never the final pair', async () => {
+        const dir = await dirOf();
+        const c = clock(async (elapsed) => {
+            if (elapsed === 250) await writeFile(join(dir, 'witnessed'), ''); // the final answer is not this phase's answer
+            if (elapsed === 1000) await writeFile(join(dir, 'blocked-witnessed'), '');
+        });
+        expect(await awaitParentTakeWitness({ dir, now: c.now, sleep: c.sleep, phase: 'blocked' })).toBe('witnessed');
+        expect(c.elapsed()).toBe(1000);
+        expect(await readFile(join(dir, 'blocked'), 'utf8')).toBe('');
+        expect((await readdir(dir)).sort()).toEqual(['blocked', 'blocked-witnessed', 'witnessed']);
+    });
+
+    it('the blocked request leaves the final request free, so both phases happen once each', async () => {
+        const dir = await dirOf();
+        await writeFile(join(dir, 'blocked-witnessed'), '');
+        await writeFile(join(dir, 'witnessed'), '');
+        const c = clock();
+        expect(await awaitParentTakeWitness({ dir, now: c.now, sleep: c.sleep, phase: 'blocked' })).toBe('witnessed');
+        expect(await awaitParentTakeWitness({ dir, now: c.now, sleep: c.sleep })).toBe('witnessed');
+        // A second blocked request is not a new request.
+        expect(await awaitParentTakeWitness({ dir, now: c.now, sleep: c.sleep, phase: 'blocked' })).toBe('unavailable');
+    });
+
+    it('NEGATIVE CONTROL: recovery starts only when nothing was asked or the parent answered', async () => {
+        expect(recoveryMayStart('not_requested')).toBe(true);
+        expect(recoveryMayStart('witnessed')).toBe(true);
+        expect(recoveryMayStart('timeout')).toBe(false);
+        expect(recoveryMayStart('unavailable')).toBe(false);
+        const dir = await dirOf();
+        const c = clock();
+        expect(recoveryMayStart(await awaitParentTakeWitness({ dir, now: c.now, sleep: c.sleep, phase: 'blocked' }))).toBe(false);
+        expect(await awaitParentTakeWitness({ dir, now: c.now, sleep: c.sleep, phase: 'bogus' as never })).toBe('unavailable');
     });
 });

@@ -46,6 +46,7 @@ async function runHostedOrdinary({ env, cwd, checkoutSha, servedSha, dispatchId,
             telemetryVerified:settled.telemetryVerified===true,
             // Evidence only: carried beside the score, never read by it (ordinary-take-witness.cjs).
             ...('takeWitness' in browser ? {takeWitness:browser.takeWitness} : {}),
+            ...('blockedWitness' in browser ? {blockedWitness:browser.blockedWitness} : {}),
         };
     } catch {
         return hold('hosted-ordinary-runtime-unreadable');
