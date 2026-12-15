@@ -86,35 +86,57 @@ test('no PostHog read credentials, or a provider HOLD, leaves the leg unverified
     assert.equal((await held.port({identity,files:filesOf()})).telemetryVerified,false);
 });
 
-const entry=(legs,{stop=null,telemetryVerified}={})=>({admitted:true,executed:true,qualification:'nightly-only',identity,stop,legs,suites:[],
-    ...(telemetryVerified===undefined?{}:{telemetryVerified})});
+const entry=(legs,{stop=null,telemetryVerified,takeWitness}={})=>({admitted:true,executed:true,qualification:'nightly-only',identity,stop,legs,suites:[],
+    ...(telemetryVerified===undefined?{}:{telemetryVerified}),...(takeWitness===undefined?{}:{takeWitness})});
+function pick(out){return [out.legs,out.cleanup,out.reason];}
+const verifiedWitness={scope:'evidence-only',witness:'verified',reason:'one_saved_take'};
 
 test('publish: PASS only for a scored PASS with verified cleanup and a verified readback; FAIL is never upgraded or hidden',()=>{
-    const pass={'J4.a':{outcome:'PASS'}};
-    assert.deepEqual(pick(publishOrdinary(entry(pass,{telemetryVerified:true}),'J4.a')),[{'J4.a':'PASS'},'verified','scored-settled-receipts']);
+    // J4.b has no reviewed saved-take witness, so the readback is the last condition.
+    const pass={'J4.b':{outcome:'PASS'}};
+    assert.deepEqual(pick(publishOrdinary(entry(pass,{telemetryVerified:true}),'J4.b')),[{'J4.b':'PASS'},'verified','scored-settled-receipts']);
     // Negative controls: each missing condition keeps the same scored PASS at HOLD.
-    assert.deepEqual(pick(publishOrdinary(entry(pass),'J4.a')),[{'J4.a':'HOLD'},'verified','independent-telemetry-readback-not-proven']);
-    assert.deepEqual(pick(publishOrdinary(entry(pass,{telemetryVerified:false}),'J4.a')),[{'J4.a':'HOLD'},'verified','independent-telemetry-readback-not-proven']);
-    assert.deepEqual(pick(publishOrdinary(entry(pass,{telemetryVerified:'true'}),'J4.a')),[{'J4.a':'HOLD'},'verified','independent-telemetry-readback-not-proven']);
-    assert.deepEqual(pick(publishOrdinary(entry(pass,{stop:'cleanup not proven',telemetryVerified:true}),'J4.a')),
-        [{'J4.a':'HOLD'},'unverified','cleanup-or-receipt-unverified']);
-    assert.deepEqual(pick(publishOrdinary(entry({'J4.a':{outcome:'HOLD'}},{telemetryVerified:true}),'J4.a')),
-        [{'J4.a':'HOLD'},'verified','scored-settled-receipts']);
-    assert.deepEqual(pick(publishOrdinary(entry({'J4.a':{outcome:'FAIL'}},{telemetryVerified:true}),'J4.a')).slice(0,1),[{'J4.a':'FAIL'}]);
-    assert.deepEqual(pick(publishOrdinary(entry({'J4.a':{outcome:'FAIL'}}),'J4.a')).slice(0,1),[{'J4.a':'FAIL'}]);
+    assert.deepEqual(pick(publishOrdinary(entry(pass),'J4.b')),[{'J4.b':'HOLD'},'verified','independent-telemetry-readback-not-proven']);
+    assert.deepEqual(pick(publishOrdinary(entry(pass,{telemetryVerified:false}),'J4.b')),[{'J4.b':'HOLD'},'verified','independent-telemetry-readback-not-proven']);
+    assert.deepEqual(pick(publishOrdinary(entry(pass,{telemetryVerified:'true'}),'J4.b')),[{'J4.b':'HOLD'},'verified','independent-telemetry-readback-not-proven']);
+    assert.deepEqual(pick(publishOrdinary(entry(pass,{stop:'cleanup not proven',telemetryVerified:true}),'J4.b')),
+        [{'J4.b':'HOLD'},'unverified','cleanup-or-receipt-unverified']);
+    assert.deepEqual(pick(publishOrdinary(entry({'J4.b':{outcome:'HOLD'}},{telemetryVerified:true}),'J4.b')).slice(0,1),[{'J4.b':'HOLD'}]);
+    assert.deepEqual(pick(publishOrdinary(entry({'J4.b':{outcome:'FAIL'}},{telemetryVerified:true}),'J4.b')).slice(0,1),[{'J4.b':'FAIL'}]);
+    assert.deepEqual(pick(publishOrdinary(entry({'J4.b':{outcome:'FAIL'}}),'J4.b')).slice(0,1),[{'J4.b':'FAIL'}]);
 });
-function pick(out){return [out.legs,out.cleanup,out.reason];}
 
-test('collector: PASS only when the job published PASS for exactly this leg on its verified readback',()=>{
+test('publish: J4.a, otherwise green, PASSES only with its verified saved-take witness',()=>{
+    const green={telemetryVerified:true}, pass={'J4.a':{outcome:'PASS'}};
+    assert.deepEqual(pick(publishOrdinary(entry(pass,{...green,takeWitness:verifiedWitness}),'J4.a')),
+        [{'J4.a':'PASS'},'verified','scored-settled-receipts']);
+    // Missing, absent, refused and mismatched witnesses with the same green score, cleanup and readback all HOLD.
+    for(const takeWitness of [undefined,{scope:'evidence-only',witness:'absent',reason:'no_handoff'},
+        {scope:'evidence-only',witness:'refused',reason:'several_takes'},{scope:'evidence-only',witness:'verified',reason:'several_takes'},
+        {scope:'other',witness:'verified',reason:'one_saved_take'},{witness:'verified'}]){
+        assert.deepEqual(pick(publishOrdinary(entry(pass,{...green,takeWitness}),'J4.a')),
+            [{'J4.a':'HOLD'},'verified','saved-take-witness-not-verified'],JSON.stringify(takeWitness));
+    }
+    // A verified witness alone never makes a PASS, and never hides a FAIL.
+    assert.deepEqual(pick(publishOrdinary(entry(pass,{takeWitness:verifiedWitness}),'J4.a')).slice(0,1),[{'J4.a':'HOLD'}]);
+    assert.deepEqual(pick(publishOrdinary(entry({'J4.a':{outcome:'FAIL'}},{...green,takeWitness:verifiedWitness}),'J4.a')).slice(0,1),[{'J4.a':'FAIL'}]);
+});
+
+test('collector: PASS only when the job published PASS for exactly this leg on its verified readback (and J4.a its witness)',()=>{
     const runId='1',attempt=1,orchestrationSha='b'.repeat(40);
     const binding={runId,attempt,orchestrationSha,servedSha};
-    const disposition=(legs,reason)=>Buffer.from(JSON.stringify({qualification:'nightly-only',admitted:true,executed:true,
-        identity:{runId,attempt,orchestrationSha,servedSha,dispatchId:'J4.a'},cleanup:'verified',reason,legs}));
-    const row=bytes=>collectHostedBrowserDispositions({...binding,artifacts:new Map([[`nightly-disposition-J4.a-${runId}-1`,bytes]])}).rows.find(r=>r.id==='J4.a');
-    const pass=row(disposition({'J4.a':'PASS'},'scored-settled-receipts'));
+    const disposition=(id,legs,reason,extra={})=>Buffer.from(JSON.stringify({qualification:'nightly-only',admitted:true,executed:true,
+        identity:{runId,attempt,orchestrationSha,servedSha,dispatchId:id},cleanup:'verified',reason,legs,...extra}));
+    const row=(id,bytes)=>collectHostedBrowserDispositions({...binding,artifacts:new Map([[`nightly-disposition-${id}-${runId}-1`,bytes]])}).rows.find(r=>r.id===id);
+    const pass=row('J4.b',disposition('J4.b',{'J4.b':'PASS'},'scored-settled-receipts'));
     assert.deepEqual([pass.outcome,pass.reason],['PASS','scored-settled-receipts']);
     // Negative controls: the same PASS without the readback reason, or for another leg, stays HOLD.
-    assert.equal(row(disposition({'J4.a':'PASS'},'independent-telemetry-readback-not-proven')).outcome,'HOLD');
-    assert.equal(row(disposition({'J4.a':'PASS','J4.b':'PASS'},'scored-settled-receipts')).outcome,'HOLD');
-    assert.equal(row(disposition({'J4.a':'FAIL'},'scored-settled-receipts')).outcome,'FAIL');
+    assert.equal(row('J4.b',disposition('J4.b',{'J4.b':'PASS'},'independent-telemetry-readback-not-proven')).outcome,'HOLD');
+    assert.equal(row('J4.b',disposition('J4.b',{'J4.b':'PASS','J4.a':'PASS'},'scored-settled-receipts')).outcome,'HOLD');
+    assert.equal(row('J4.b',disposition('J4.b',{'J4.b':'FAIL'},'scored-settled-receipts')).outcome,'FAIL');
+    // J4.a: the published PASS also needs the exact verified witness in the same disposition.
+    assert.equal(row('J4.a',disposition('J4.a',{'J4.a':'PASS'},'scored-settled-receipts',{takeWitness:verifiedWitness})).outcome,'PASS');
+    assert.equal(row('J4.a',disposition('J4.a',{'J4.a':'PASS'},'scored-settled-receipts')).outcome,'HOLD');
+    assert.equal(row('J4.a',disposition('J4.a',{'J4.a':'PASS'},'scored-settled-receipts',
+        {takeWitness:{scope:'evidence-only',witness:'refused',reason:'several_takes'}})).outcome,'HOLD');
 });
