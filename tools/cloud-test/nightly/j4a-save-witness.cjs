@@ -278,7 +278,7 @@ function j4aSaveWitness({ dir, now = Date.now, fault: saveFault } = {}) {
         const held = SAVE_ROWS.map((id) => ({ id, result: 'HOLD', detail: { parentSaveWitness: v.reason } }));
         return { ...result, assertions: [...(Array.isArray(result.assertions) ? result.assertions : []), ...held], j4aSaveWitness: witness };
     }
-    return Object.freeze({ commandRunner, verifier, observeTakes, gate, verdict });
+    return Object.freeze({ fault: saveFault, commandRunner, verifier, observeTakes, gate, verdict });
 }
 
 module.exports = { SAVE_FAULTS, SAVE_ROWS, SCHEMA, decideSavePath, decideTakes, j4aSaveWitness, parseJournal, supervisorClose };

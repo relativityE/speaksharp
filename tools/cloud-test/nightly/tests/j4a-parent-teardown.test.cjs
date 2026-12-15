@@ -343,3 +343,19 @@ test('journal failures: settle fails -> HOLD before any delete; remove fails -> 
     assert.ok(unprovenCleanup({ ...r3.nightlyCleanup, created: [{ kind: 'account', ref: REF }] }, { requiredStores: STORES.map((x) => x.id), confirmedScope: REF })
         .includes('no residue query for store account_save_obligations:user_id with observed zero on the confirmed account scope'));
 });
+
+// Sam, 15 Dec: AHT-06 (J4.b). Ownership is checked against the bound case's leg: a J4.b record binds only under leg J4.b, a J4.a
+// record never binds under J4.b, and a leg outside the supervised J4 cases binds nothing. The default stays J4.a (a J4.b record
+// checked without its leg holds).
+test('bind: the durable record must be the bound case\'s own leg (J4.b binds as J4.b only)', async () => {
+    const j4bRecord = () => ({ ...record(), sent: { ...record().sent, leg: 'J4.b' } });
+    const ok = fakeAdmin();
+    const r = await confirmJ4aOwner({ admin: ok.admin, transport: bindTransport(), createRecord: j4bRecord(), runId: RUN, configuredDomain: 'example.com', confirmedAccount: REF, leg: 'J4.b' });
+    assert.equal(r.hold, undefined, r.hold);
+    for (const over of [{ createRecord: j4bRecord() }, { leg: 'J4.b' }, { createRecord: j4bRecord(), leg: 'J6' }, { leg: 'J6' }]) {
+        const a = fakeAdmin();
+        const held = await confirmJ4aOwner({ admin: a.admin, transport: bindTransport(), createRecord: record(), runId: RUN, configuredDomain: 'example.com', confirmedAccount: REF, ...over });
+        assert.match(held.hold ?? '', /not this leg/, JSON.stringify(Object.keys(over)));
+        assert.equal(a.st.calls.length, 0);
+    }
+});

@@ -328,3 +328,18 @@ test('a Retry logged after the loss was reserved but before its result is NOT af
     assert.equal(v.verdict, 'HOLD');
     assert.match(v.reason, /came before it was lost/);
 });
+
+// Sam, 15 Dec: one supervised J4 leg per composition, and the save witness armed for exactly that case's planned fault.
+test('composition: the leg is one supervised J4 leg and the witness fault is that case\'s (AHT-05 request-lost, AHT-06 response-lost)', () => {
+    const { composeJ4aNightly } = require('../j4a-nightly-entry.cjs');
+    const base = { plan: {}, bundle: '/x', admin: {}, transport: {}, saveJournal: { reviewed: 'x', bind() {} }, configuredDomain: 'example.com' };
+    const nightly = (leg) => ({ evidenceDir: '/x', runId: 'r', selected: leg });
+    const armed = (fault) => j4aSaveWitness({ dir: os.tmpdir(), fault });
+    for (const [legs, fault] of [[['J4.a'], 'response-lost'], [['J4.b'], 'request-lost']])
+        assert.throws(() => composeJ4aNightly({ ...base, nightly: nightly(legs), saveWitness: armed(fault) }), /other planned save fault/, legs[0]);
+    for (const legs of [['J6'], ['J4.a', 'J4.b'], [], undefined])
+        assert.throws(() => composeJ4aNightly({ ...base, nightly: nightly(legs), saveWitness: armed('request-lost') }), /exactly one supervised J4 leg/, String(legs));
+    // Control: the matching pairs pass both checks and stop later, at the parent hooks' own admin check.
+    for (const [legs, fault] of [[['J4.a'], 'request-lost'], [['J4.b'], 'response-lost']])
+        assert.throws(() => composeJ4aNightly({ ...base, nightly: nightly(legs), saveWitness: armed(fault) }), (e) => !/other planned save fault|exactly one supervised J4 leg/.test(e.message), legs[0]);
+});
