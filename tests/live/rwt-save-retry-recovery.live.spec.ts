@@ -37,7 +37,7 @@ import {
 } from './helpers/rwtSaveRetry';
 import {
     type CompletionAttempt, SAVED_ROW_COLUMNS, type SavedRow, attemptEvidence, completionAttemptsVerdict, exactRetrySaveVerdict,
-    parseCompletionAttempt, retrySaveReopenVerdict, reviewReopenVerdict, transcriptDigest,
+    parseCompletionAttempt, NOT_REOPENED, type ReopenRead, detailRouteSessionId, retrySaveReopenVerdict, reviewReopenVerdict, routeBoundReopenVerdict, transcriptDigest,
 } from './helpers/rwtSaveRetryAttempts';
 import {
     J4A_COACHING_MAXIMUM, J4A_COACHING_ROUTE, J4A_START_PRESS_BUDGET, j4aCoachingBlockedRow, j4aCoachingGuard, j4aNoSecondTakeVerdict,
@@ -113,7 +113,7 @@ async function readTakeRowsAnyAccount(sessionId: string, idempotencyKey: unknown
  * Harness `reopen` (browser-actions.cjs:155-158): open the saved take from Analytics, fingerprint the detail transcript
  * (sha256 of innerText.trim()), reload, fingerprint again. Digests only leave the page.
  */
-async function reopenFromAnalytics(page: Page, id: string): Promise<{ opened: boolean; before: string | null; after: string | null }> {
+async function reopenFromAnalytics(page: Page, id: string): Promise<ReopenRead> {
     const fingerprint = async () => {
         const detail = page.getByTestId('session-detail-transcript');
         if (!(await detail.waitFor({ state: 'visible', timeout: 45_000 }).then(() => true).catch(() => false))) return null;
@@ -122,10 +122,14 @@ async function reopenFromAnalytics(page: Page, id: string): Promise<{ opened: bo
     await page.goto('/analytics', { waitUntil: 'domcontentloaded', timeout: 45_000 });
     const open = page.getByTestId(`open-session-detail-${id}`).or(page.getByTestId(`open-session-detail-mobile-${id}`)).first();
     const opened = await open.click({ timeout: 45_000 }).then(() => true).catch(() => false);
-    if (!opened) return { opened, before: null, after: null };
+    if (!opened) return { ...NOT_REOPENED, opened };
+    // Sam, Dec 15: both takes speak the same fixture, so the transcript cannot tell them apart. The detail route's own session id
+    // (read from the page URL after the transcript shows) must be the take opened, before and after the reload.
     const before = await fingerprint();
+    const routeBefore = detailRouteSessionId(page.url());
     await page.reload({ waitUntil: 'domcontentloaded', timeout: 45_000 });
-    return { opened, before, after: await fingerprint() };
+    const after = await fingerprint();
+    return { opened, before, after, routeBefore, routeAfter: detailRouteSessionId(page.url()) };
 }
 
 const persistedId = (page: Page) => page.evaluate(() => document.documentElement.getAttribute('data-session-persisted-id'));
@@ -409,18 +413,20 @@ async function runVariant(page: Page, testInfo: TestInfo, variant: SaveRetryVari
         const nextRows = nextId ? await readSavedRows(owner.uid) : null;
         const nextTranscript = nextRows?.find((r) => r.id === nextId)?.transcript;
         const savedDigest = typeof nextTranscript === 'string' ? transcriptDigest(nextTranscript) : null;
-        const reopened = nextId && savedDigest ? await reopenFromAnalytics(page, nextId) : { opened: false, before: null, after: null };
-        const reopen = reviewReopenVerdict(savedDigest, reopened.opened, reopened.before, reopened.after);
+        const reopened = nextId && savedDigest ? await reopenFromAnalytics(page, nextId) : NOT_REOPENED;
+        const reopen = routeBoundReopenVerdict(nextId, reopened, reviewReopenVerdict(savedDigest, reopened.opened, reopened.before, reopened.after));
         receipt.row('review reopens the saved take', reopen.status, reopen.detail,
-            { opened: reopened.opened, beforeMatches: reopened.before === savedDigest, afterMatches: reopened.after === savedDigest });
+            { opened: reopened.opened, beforeMatches: reopened.before === savedDigest, afterMatches: reopened.after === savedDigest,
+                routeMatches: nextId !== null && reopened.routeBefore === nextId && reopened.routeAfter === nextId });
         // Sam, Dec 15: the ORIGINAL Retry Save take reopens too, by its own saved id, on its own row.
         const retryTranscript = savedId ? nextRows?.find((r) => r.id === savedId)?.transcript : undefined;
         const retryDigest = typeof retryTranscript === 'string' ? transcriptDigest(retryTranscript) : null;
         const retryReopened = savedId && retryDigest && savedId !== nextId
-            ? await reopenFromAnalytics(page, savedId) : { opened: false, before: null, after: null };
+            ? await reopenFromAnalytics(page, savedId) : NOT_REOPENED;
         const retryReopen = retrySaveReopenVerdict({ savedId, nextId, savedDigest: retryDigest, ...retryReopened });
         receipt.row('review reopens the Retry Save take', retryReopen.status, retryReopen.detail,
-            { opened: retryReopened.opened, beforeMatches: retryReopened.before === retryDigest, afterMatches: retryReopened.after === retryDigest });
+            { opened: retryReopened.opened, beforeMatches: retryReopened.before === retryDigest, afterMatches: retryReopened.after === retryDigest,
+                routeMatches: savedId !== null && retryReopened.routeBefore === savedId && retryReopened.routeAfter === savedId });
 
     } catch (error) {
         receipt.row('scenario execution', 'FAIL', error instanceof Error ? error.name : 'scenario_error');
