@@ -146,16 +146,24 @@ describe.each(MODES)('J5.c: a take whose tab closed mid-recording is recovered, 
     const requireFix = () => { if (!fixInstalled) throw new Error('the fix is not installed: checkpoint_session and settle_closed_tab_takes are missing'); };
     /** The schema just before and just after the candidate migration (null on today's chain). */
     let beforeFix: Snapshot | null = null;
+    /** Functions added by reviewed migrations allowlisted after J5.c (J6's app-instance release and handoff), not by the fix. */
+    let laterFunctions: string[] = [];
     const snapshot = async () => (await db.query<{ r: Snapshot }>(SCHEMA_SNAPSHOT)).rows[0].r;
     const ready = (async () => {
         db = new PGlite();
         await db.exec(BOOTSTRAP);
         await db.exec(SIGN_IN);
         let mine = 0;
+        let afterFix: Snapshot | null = null;
         for (const file of readdirSync(DIR).filter(isProductReplayMigration).sort()) {
             if (file === CANDIDATE_FILE) beforeFix = await snapshot();
             await db.exec(readFileSync(resolve(DIR, file), 'utf8'));
-            if (file === CANDIDATE_FILE) mine += 1;
+            if (file === CANDIDATE_FILE) { mine += 1; afterFix = await snapshot(); }
+        }
+        if (afterFix) {
+            const fixed = afterFix as Snapshot;
+            const final = await snapshot();
+            laterFunctions = Object.keys(final.functions).filter((k) => !(k in fixed.functions)).sort();
         }
         // Setup guard: the candidate, when present, was applied exactly once.
         if (mine !== (CANDIDATE_PRESENT ? 1 : 0)) throw new Error(`candidate migration consumed ${mine} times`);
@@ -1514,13 +1522,16 @@ describe.each(MODES)('J5.c: a take whose tab closed mid-recording is recovered, 
                 const now = await snapshot();
                 return {
                     changedFunctions: keys(before.functions).filter((k) => before.functions[k] !== now.functions[k]),
-                    addedFunctions: keys(now.functions).filter((k) => !(k in before.functions)),
+                    addedFunctions: keys(now.functions).filter((k) => !(k in before.functions) && !laterFunctions.includes(k)),
                     changedTriggers: keys(before.triggers).filter((k) => before.triggers[k] !== now.triggers[k]),
                     addedTriggers: keys(now.triggers).filter((k) => !(k in before.triggers)),
                     policiesSame: JSON.stringify(now.policies) === JSON.stringify(before.policies),
                     sessionGrantsSame: JSON.stringify(now.sessionGrants) === JSON.stringify(before.sessionGrants),
                 };
             };
+            // Only J6's two app-instance RPCs follow J5.c on the chain; they are set aside here, and named so nothing else hides.
+            expect(laterFunctions).toEqual(['handoff_app_instance(p_from_instance_id uuid, p_to_instance_id uuid)',
+                'release_app_instance(p_instance_id uuid)']);
             // The #1306 save and retention functions are among those checked unchanged.
             expect(keys(before.functions).filter((k) => /^complete_session_v2\(|retention|retained|transcript/.test(k)).length).toBeGreaterThan(2);
             // Mutant: a candidate that also re-creates the #1306 save (any change to its definition).
