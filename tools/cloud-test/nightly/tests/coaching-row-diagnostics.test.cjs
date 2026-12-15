@@ -136,6 +136,32 @@ test('diagnostics never change a leg outcome', async () => {
     assert.equal((await runHostedCoaching(held.args)).legs['J1.b'], 'HOLD');
 });
 
+test('publishes only fixed telemetry and marker failure kinds from observed rows', async () => {
+    const bind = ['focus-points-session', 'J3.a'];
+    const run = rows => runHostedCoaching(fixture(bind[1], { [bind[0]]: rows }).args);
+    for (const [events, undecodable, blindBeacons, kind] of [
+        [1, 2, 0, 'telemetry-undecodable-body'], [0, 0, 2, 'telemetry-no-readable-bodies'], [0, 0, 0, 'telemetry-no-events'],
+    ]) {
+        const v = await run([{ step: 'telemetry decodable', verdict: 'FAIL', detail: PLANTED[0], evidence: { events, undecodable, blindBeacons, private: PLANTED[1] } }]);
+        assert.deepEqual(v.diagnostics.byOwner['J3.a'].notPassing, [{ id: 'telemetry-decodable', verdict: 'FAIL', kind }]);
+        assert.equal(v.legs['J3.a'], 'FAIL');
+        assert.doesNotMatch(JSON.stringify(v), /PLANTED|"events":|"blindBeacons":/);
+    }
+    const bounds = 'ok@12.345..12.678,late@23.450..24.000';
+    const one = await run([{ step: 'marker timing vs audio', verdict: 'FAIL', evidence: { perPoint: bounds } }]);
+    assert.deepEqual(one.diagnostics.byOwner['J3.a'].notPassing, [{ id: 'marker-timing-vs-audio', verdict: 'FAIL', kind: 'marker-late' }]);
+    assert.ok(!JSON.stringify(one).includes('23.450'));
+    const many = await run([{ step: 'marker timing vs audio', verdict: 'FAIL', evidence: { perPoint: bounds + ',no-live-change' } }]);
+    assert.equal(many.diagnostics.byOwner['J3.a'].notPassing[0].kind, 'marker-multiple-violations');
+    const forged = rowDiagnostics([{ suite: bind[0], assertions: [
+        { assertion: 'marker timing vs audio', verdict: 'FAIL', failureKind: 'telemetry-no-events' },
+        { assertion: 'telemetry decodable', verdict: 'FAIL', failureKind: PLANTED[0] },
+    ] }], { dispatchSuites: { [bind[0]]: [bind[1]] } });
+    assert.deepEqual(forged.byOwner[bind[1]].notPassing, [
+        { id: 'marker-timing-vs-audio', verdict: 'FAIL' }, { id: 'telemetry-decodable', verdict: 'FAIL' },
+    ]);
+});
+
 test('J8 reporting is unchanged: no diagnostics key', async () => {
     const suites = Object.keys(DISPATCHES.find((d) => d.id === 'J8').suites);
     assert.ok(suites.every((s) => !ROW_ALLOWLIST.has(s) && !ORDINARY_ROW_ALLOWLIST.has(s)), 'J8 has no mapped suite');

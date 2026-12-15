@@ -316,11 +316,16 @@ const ORDINARY_ROW_ALLOWLIST = new Map([
 ]);
 const VERDICTS = new Set(['FAIL', 'HOLD', 'HUMAN', 'NOT RUN', 'NOT_RUN', 'EXTERNAL']);
 const MAX_IDS = 20;
+const PUBLISHED_FAILURE_KINDS = new Map([
+    ['telemetry-decodable', new Set(['telemetry-undecodable-body', 'telemetry-no-readable-bodies', 'telemetry-no-events'])],
+    ['marker-timing-vs-audio', new Set(['marker-early', 'marker-late', 'marker-out-of-order', 'marker-unspoken',
+        'marker-no-live-change', 'marker-multiple-violations'])],
+]);
 
 /**
  * Content-free diagnostics for mapped suites: per owner (leg or `shared`), the fixed ids of non-passing rows with a fixed
  * verdict word (at most 20, the rest counted as `truncated`), plus one count of non-passing rows the map does not list.
- * Reads only `assertion` and `verdict`; never `reason`, `detail`, `evidence` or any other row field.
+ * Reads `assertion`, `verdict` and a doubly allowlisted failure kind for two checks. Never copies reason, detail or evidence.
  *
  * `dispatchSuites` is the publishing dispatch's own `suites` (regression-sequence.cjs: suite -> legs). A suite outside it is
  * skipped, and a mapped row whose owner is neither `shared` nor one of that suite's legs in this dispatch is counted as
@@ -342,7 +347,9 @@ function rowDiagnostics(suites, { allowlist = ROW_ALLOWLIST, dispatchSuites } = 
             const hit = typeof row?.assertion === 'string' ? map.get(row.assertion) : undefined;
             if (!hit || (hit.leg !== SHARED && !legs.includes(hit.leg))) { out.unlisted += 1; continue; }
             const b = bucket(hit.leg);
-            if (b.notPassing.length < MAX_IDS) b.notPassing.push({ id: hit.id, verdict });
+            const kind = row?.failureKind;
+            const publishKind = verdict === 'FAIL' && PUBLISHED_FAILURE_KINDS.get(hit.id)?.has(kind);
+            if (b.notPassing.length < MAX_IDS) b.notPassing.push({ id: hit.id, verdict, ...(publishKind ? { kind } : {}) });
             else b.truncated += 1;
         }
     }

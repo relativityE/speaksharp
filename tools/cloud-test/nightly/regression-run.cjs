@@ -94,6 +94,31 @@ function diagnosticScopeOnly(final, receipt) {
         && Array.isArray(final.humanObservations) && final.humanObservations.every((h) => h && h.result === 'PASS');
 }
 
+// Reduced diagnostic classes only. In particular, never copy receipt text, counts or marker timing into a disposition.
+function observedFailureKind(row, raw) {
+    if (row.verdict !== 'FAIL' || !['telemetry decodable', 'marker timing vs audio'].includes(row.step)) return null;
+    const matches = raw.filter(x => x?.step === row.step);
+    if (matches.length !== 1 || matches[0].verdict !== row.verdict) return null;
+    const e = matches[0].evidence;
+    if (row.step === 'telemetry decodable') {
+        const counts = [e?.events, e?.undecodable, e?.blindBeacons];
+        if (!counts.every(n => Number.isSafeInteger(n) && n >= 0)) return null;
+        if (e.undecodable > 0) return 'telemetry-undecodable-body';
+        if (e.events === 0) return e.blindBeacons > 0 ? 'telemetry-no-readable-bodies' : 'telemetry-no-events';
+        return null;
+    }
+    if (typeof e?.perPoint !== 'string' || e.perPoint.length > 512) return null;
+    const kinds = new Set(e.perPoint.split(',').flatMap(value => {
+        if (/^early@-?\d+\.\d{3}\.\.-?\d+\.\d{3}$/.test(value)) return ['marker-early'];
+        if (/^late@-?\d+\.\d{3}\.\.-?\d+\.\d{3}$/.test(value)) return ['marker-late'];
+        if (/^out-of-order@-?\d+\.\d{3}\.\.-?\d+\.\d{3}$/.test(value)) return ['marker-out-of-order'];
+        if (value === 'marked-though-never-spoken') return ['marker-unspoken'];
+        if (value === 'no-live-change') return ['marker-no-live-change'];
+        return [];
+    }));
+    return kinds.size > 1 ? 'marker-multiple-violations' : kinds.values().next().value ?? null;
+}
+
 /** Count receipt-backed assertions, not manifest entries or unobserved verdicts.
  * Cleanup and the receipt's own privacy check do not witness product execution.
  * A suite spanning several legs contributes its assertions once;
@@ -121,7 +146,9 @@ function observedAssertions(rows, nonGating = [], { suite = '', raw = rows } = {
             const ownProduct = sameStep.length === 1 && sameStep[0].verdict === r.verdict
                 && sameStep[0].evidence?.leg === j1ProductLeg;
             const leg = j8 ? j8[1] : ownShortStop ? 'J1.c' : ownProduct ? j1ProductLeg : null;
+            const failureKind = observedFailureKind(r, raw);
             return { assertion: short(r.step, 180), verdict: r.verdict, ...(leg ? { leg } : {}),
+                ...(failureKind ? { failureKind } : {}),
                 ...(r.verdict === 'PASS' ? {} : { reason: short(r.detail, 240) || 'no reason in the receipt' }) };
         });
 }

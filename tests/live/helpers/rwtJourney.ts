@@ -379,9 +379,12 @@ export function telemetryClassRows(receipt: RwtReceipt, tap: AnalyticsTap, claim
     const canaryJourneys = tap.journeyIds('canary');
     const userJourneys = tap.journeyIds('user');
     // Codex r4199883459: the claim is limited to bodies the browser EXPOSES; Blob beacons are counted, never claimed decoded.
-    receipt.row('telemetry decodable', tap.undecodable === 0 && tap.events.length > 0 ? 'PASS' : 'FAIL',
-        tap.blindBeacons === 0 ? 'every analytics body decoded'
-            : `every exposed analytics body decoded; ${tap.blindBeacons} beacon body(ies) not exposed by the browser (not claimed — the received readback decides)`,
+    const decoded = tap.undecodable === 0 && tap.events.length > 0;
+    const decodeDetail = tap.undecodable > 0 ? 'at least one exposed analytics body could not be decoded'
+        : tap.events.length === 0 ? (tap.blindBeacons > 0 ? 'no event was decoded; some beacon bodies were not exposed' : 'no analytics event was observed')
+            : tap.blindBeacons === 0 ? 'every analytics body decoded'
+                : `every exposed analytics body decoded; ${tap.blindBeacons} beacon body(ies) not exposed by the browser (not claimed — the received readback decides)`;
+    receipt.row('telemetry decodable', decoded ? 'PASS' : 'FAIL', decodeDetail,
         { events: tap.events.length, undecodable: tap.undecodable, blindBeacons: tap.blindBeacons });
     receipt.row('signup-stage telemetry (user class)', userJourneys.length > 0 ? 'PASS' : 'HOLD',
         'pre-claim signup events were sent as ordinary user traffic (sent, not yet received)',
