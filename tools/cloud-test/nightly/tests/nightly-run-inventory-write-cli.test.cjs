@@ -22,8 +22,13 @@ const logOf = (report, { spec = SPEC, grep = '<none>', times = 1 } = {}) => [
     ...Array.from({ length: times }, () => `2026-12-15T02:00:09.0000000Z \u001b[1A\u001b[2KNIGHTLY_RUN_INVENTORY ${JSON.stringify(report)}`),
     '2026-12-15T02:00:10.0000000Z   1 passed (9.0s)', ''].join('\r\n');
 const runMeta = (over = {}) => ({ id: Number(RUN_ID), repository: { full_name: REPO }, head_repository: { full_name: REPO }, path: '.github/workflows/rc-gates.yml',
-    event: 'workflow_dispatch', head_branch: 'main', status: 'completed', conclusion: 'success', run_attempt: 1, head_sha: HEAD, ...over });
-const job = (over = {}) => ({ id: 777, name: 'Gate 3 - DAST / Running App', conclusion: 'success', run_attempt: 1, head_sha: HEAD, ...over });
+    event: 'workflow_dispatch', head_branch: 'main', status: 'completed', conclusion: 'failure', run_attempt: 1, head_sha: HEAD, ...over });
+const SPEC_STEP = 'Run DAST Live Gate (DIAGNOSTIC single spec — NOT a Gate 3 pass)';
+const REJECT_STEP = 'Reject diagnostic run as release qualification';
+const step = (name, conclusion) => ({ name, status: 'completed', conclusion });
+const steps = (over = {}) => [step('Set up job', 'success'), step('Run DAST Local Gate', 'skipped'), step(SPEC_STEP, over.spec ?? 'success'),
+    step('Diagnostic single-spec notice (NOT a Gate 3 pass)', over.notice ?? 'success'), step(REJECT_STEP, over.reject ?? 'failure'), step('Complete job', 'success')];
+const job = (over = {}) => ({ id: 777, name: 'Gate 3 - DAST / Running App', conclusion: 'failure', steps: steps(), run_attempt: 1, head_sha: HEAD, ...over });
 
 function world(o = {}) {
     const calls = [];
@@ -84,12 +89,19 @@ test('--check reads everything and writes nothing', async () => {
 test('a run that is not exactly a successful first-attempt rc-gates dispatch on main is refused before its log is read', async () => {
     for (const o of [
         { run: runMeta({ path: '.github/workflows/ci.yml' }) }, { run: runMeta({ event: 'push' }) }, { run: runMeta({ head_branch: 'feature' }) },
-        { run: runMeta({ conclusion: 'failure' }) }, { run: runMeta({ status: 'in_progress', conclusion: null }) }, { run: runMeta({ run_attempt: 2 }) },
+        { run: runMeta({ conclusion: 'success' }) }, { run: runMeta({ conclusion: 'cancelled' }) }, { run: runMeta({ status: 'in_progress', conclusion: null }) }, { run: runMeta({ run_attempt: 2 }) },
         { run: runMeta({ head_repository: { full_name: 'fork/speaksharp' } }) }, { run: runMeta({ id: 1 }) }, { run: runMeta({ head_sha: 'short' }) }, { run: null },
         { sha: OLD },                                                      // a successful run of any other commit, ancestor or not
         { cmp: { status: 'diverged', behind_by: 1, base_commit: { sha: HEAD } } }, { cmp: { status: 'behind', behind_by: 3, base_commit: { sha: HEAD } } },
         { cmp: { status: 'ahead', behind_by: 0, base_commit: { sha: OLD } } },
-        { jobs: { total_count: 1, jobs: [job({ conclusion: 'failure' })] } }, { jobs: { total_count: 2, jobs: [job(), job({ id: 778 })] } },
+        { jobs: { total_count: 1, jobs: [job({ conclusion: 'success' })] } }, { jobs: { total_count: 1, jobs: [job({ conclusion: 'cancelled' })] } },
+        // The job fails by design, so only its steps say whether the spec passed: a failed, skipped or missing spec step, another
+        // failed step, a rejection that did not fire, or no step list at all is no result.
+        { jobs: { total_count: 1, jobs: [job({ steps: steps({ spec: 'failure' }) })] } }, { jobs: { total_count: 1, jobs: [job({ steps: steps({ spec: 'skipped' }) })] } },
+        { jobs: { total_count: 1, jobs: [job({ steps: steps({ notice: 'failure' }) })] } }, { jobs: { total_count: 1, jobs: [job({ steps: steps({ notice: 'cancelled' }) })] } },
+        { jobs: { total_count: 1, jobs: [job({ steps: steps({ reject: 'success' }) })] } }, { jobs: { total_count: 1, jobs: [job({ steps: steps().filter(s => s.name !== SPEC_STEP) })] } },
+        { jobs: { total_count: 1, jobs: [job({ steps: [...steps(), step(SPEC_STEP, 'success')] })] } }, { jobs: { total_count: 1, jobs: [job({ steps: undefined })] } },
+        { jobs: { total_count: 1, jobs: [job({ steps: [] })] } }, { jobs: { total_count: 1, jobs: [job({ steps: steps().map(s => ({ ...s, status: 'in_progress' })) })] } }, { jobs: { total_count: 2, jobs: [job(), job({ id: 778 })] } },
         { jobs: { total_count: 1, jobs: [job({ name: 'Gate 2' })] } }, { jobs: { total_count: 101, jobs: [job()] } },
         { jobs: { total_count: 1, jobs: [job({ run_attempt: 2 })] } }, { jobs: { total_count: 1, jobs: [job({ head_sha: OLD })] } },
     ]) {
@@ -159,4 +171,14 @@ test('bad input, or a failing API, writes nothing', async () => {
     assert.deepEqual(w.calls, []);
     assert.deepEqual(await run({ runId: RUN_ID, sha: HEAD, api: async () => { throw Error('down'); }, fetchImpl: w.fetchImpl, token: 't' }),
         { written: false, reason: 'nightly-run-inventory-writer-failed' });
+});
+
+test('the step names the writer trusts are the ones rc-gates.yml runs, and a diagnostic dispatch always ends in the rejection', () => {
+    const yml = require('node:fs').readFileSync(require('node:path').join(__dirname, '../../../../.github/workflows/rc-gates.yml'), 'utf8');
+    assert.equal(yml.split(`      - name: ${SPEC_STEP}\n`).length, 2);
+    const reject = yml.split(`      - name: ${REJECT_STEP}\n`);
+    assert.equal(reject.length, 2);
+    const body = reject[1].split('      - name: ')[0];
+    assert.match(body, /if: \$\{\{ always\(\) && github\.event\.inputs\.diagnostic_dast_spec != '' \}\}/);
+    assert.match(body, /\n\s+exit 1\n/);
 });

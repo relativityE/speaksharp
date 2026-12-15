@@ -5,7 +5,7 @@
  *
  * Inputs: the id of the rc-gates run that executed tests/live/nightly-run-inventory.live.spec.ts, and the exact reviewed
  * commit it must have run. Nothing else is trusted: the run is re-read through the API (this repository, rc-gates.yml, a
- * manual dispatch on main, first attempt, completed successfully, at exactly that commit, which is on main), the result
+ * manual dispatch on main, first attempt, completed, with the spec step succeeding and only the diagnostic rejection failing, at exactly that commit, which is on main), the result
  * is the one receipt in that run's own Gate 3 job log (exactly that spec with no grep; the receipt names this run, attempt
  * and commit), and the slot claim and destination are re-read from the state ref. Only a CLEARED
  * report with every source read as zero builds a record (nightly-run-inventory-record.cjs); the write is the existing
@@ -20,25 +20,39 @@ const REPO = 'relativityE/speaksharp';
 const GIT = `/repos/${REPO}/git`;
 const SPEC = 'tests/live/nightly-run-inventory.live.spec.ts';
 const JOB = 'Gate 3 - DAST / Running App';
+// A diagnostic single-spec dispatch is never release evidence: rc-gates.yml always ends its Gate 3 job with this failing step,
+// so the job and the run conclude `failure` by design. The inventory succeeded when the spec step did and nothing else failed.
+const SPEC_STEP = 'Run DAST Live Gate (DIAGNOSTIC single spec — NOT a Gate 3 pass)';
+const REJECT_STEP = 'Reject diagnostic run as release qualification';
 const RECEIPT = 'speaksharp-nightly-run-inventory-receipt/v1';
 const SHA = /^[a-f0-9]{40}$/;
 const RUN = /^[1-9]\d{0,15}$/;
 const MAX_LOG = 32 * 1024 * 1024;
 const no = (reason) => ({ written: false, reason });
 
-/** The run that produced the result, proved from the API: returns its commit and the one successful Gate 3 job. */
+/** Pure: the Gate 3 job ran the spec step to success and its only unsuccessful step is the workflow's own diagnostic rejection. */
+function diagnosticSpecSucceeded(job) {
+    if (job?.conclusion !== 'failure' || !Array.isArray(job.steps) || job.steps.length === 0) return false;
+    const named = (name) => job.steps.filter(s => s?.name === name);
+    const [spec, reject] = [named(SPEC_STEP), named(REJECT_STEP)];
+    if (spec.length !== 1 || reject.length !== 1) return false;
+    if (spec[0].status !== 'completed' || spec[0].conclusion !== 'success' || reject[0].status !== 'completed' || reject[0].conclusion !== 'failure') return false;
+    return job.steps.every(s => s === reject[0] || (s?.status === 'completed' && (s.conclusion === 'success' || s.conclusion === 'skipped')));
+}
+
+/** The run that produced the result, proved from the API: returns its commit and the one Gate 3 job whose spec step succeeded. */
 async function verifyInventoryRun({ api, runId, sha }) {
     const run = await api('GET', `/repos/${REPO}/actions/runs/${runId}`);
     if (String(run?.id) !== runId || run.repository?.full_name !== REPO || run.head_repository?.full_name !== REPO ||
         run.path !== '.github/workflows/rc-gates.yml' || run.event !== 'workflow_dispatch' || run.head_branch !== 'main' ||
-        run.status !== 'completed' || run.conclusion !== 'success' || run.run_attempt !== 1 || !SHA.test(run.head_sha ?? '') || run.head_sha !== sha)
+        run.status !== 'completed' || run.conclusion !== 'failure' || run.run_attempt !== 1 || !SHA.test(run.head_sha ?? '') || run.head_sha !== sha)
         return null;
     const cmp = await api('GET', `/repos/${REPO}/compare/${run.head_sha}...main`);
     if (!['ahead', 'identical'].includes(cmp?.status) || cmp.behind_by !== 0 || cmp.base_commit?.sha !== run.head_sha) return null;
     const listed = await api('GET', `/repos/${REPO}/actions/runs/${runId}/jobs?per_page=100`);
     if (!Array.isArray(listed?.jobs) || !Number.isSafeInteger(listed.total_count) || listed.total_count !== listed.jobs.length) return null;
     const jobs = listed.jobs.filter(j => j?.name === JOB);
-    if (jobs.length !== 1 || jobs[0].conclusion !== 'success' || jobs[0].run_attempt !== 1 || jobs[0].head_sha !== run.head_sha ||
+    if (jobs.length !== 1 || !diagnosticSpecSucceeded(jobs[0]) || jobs[0].run_attempt !== 1 || jobs[0].head_sha !== run.head_sha ||
         !Number.isSafeInteger(jobs[0].id) || jobs[0].id < 1) return null;
     return { sha: run.head_sha, jobId: jobs[0].id };
 }

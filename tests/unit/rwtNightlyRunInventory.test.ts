@@ -1,12 +1,12 @@
 // @vitest-environment node
 // The read-only, run-wide inventory of the pinned 12-12 nightly occurrence (PO 12-15): CLEARED only when every source was read
 // completely and counted zero and no surface is left unreadable. Residue is counted, never touched; unknown is never zero.
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import fs, { readFileSync } from 'node:fs';
+import path, { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { NIGHTLY_RUN_INVENTORY_TARGET as T, buildRunInventoryRecord } from '../../tools/cloud-test/nightly/nightly-run-inventory-record.cjs';
 import {
-    RUN_INVENTORY_SOURCES, RUN_INVENTORY_SURFACES, countRunAccounts, inventoryNightlyRun, readRunInventoryClaim, runInventoryCredentialVerdict,
+    RUN_INVENTORY_REQUIRED, RUN_INVENTORY_SOURCES, RUN_INVENTORY_SURFACES, countRunAccounts, runInventoryCoverageGaps, inventoryNightlyRun, readRunInventoryClaim, runInventoryCredentialVerdict,
     runInventoryReportLine, runInventoryStatus, runInventoryVerdict, spendRunKey, type CountQuery, type RunInventoryAdmin,
 } from '../live/helpers/rwtNightlyRunInventory';
 
@@ -56,7 +56,7 @@ function fake(o: Fake = {}): RunInventoryAdmin & { calls: string[] } {
         } }),
     };
 }
-const run = (o: Fake = {}, extra: Record<string, unknown> = {}) => inventoryNightlyRun({ admin: fake(o), claim, surfaces: [], ...extra });
+const run = (o: Fake = {}, extra: Record<string, unknown> = {}) => inventoryNightlyRun({ admin: fake(o), claim, ...extra });
 
 describe('run-wide nightly inventory', () => {
     it('CLEARED only when every source is read and zero; the report builds the bound record', async () => {
@@ -88,7 +88,7 @@ describe('run-wide nightly inventory', () => {
 
     it('RESIDUE names counts and labels only; nothing is written or deleted', async () => {
         const admin = fake({ users: [[user('adverse-mic-model-mic-denied'), user('open-mic', OTHER)]] });
-        const r = await inventoryNightlyRun({ admin, claim, surfaces: [] });
+        const r = await inventoryNightlyRun({ admin, claim });
         expect(r.status).toBe('RESIDUE');
         expect(r.sources.accounts).toEqual({ state: 'read', count: 1 });
         expect(r.accountsByLabel).toEqual({ 'adverse-mic-model-mic-denied': 1 });
@@ -150,34 +150,32 @@ describe('run-wide nightly inventory', () => {
         ];
         for (const [o, source, reason] of cases) {
             const admin = fake(o);
-            const r = await inventoryNightlyRun({ admin, claim, surfaces: [] });
+            const r = await inventoryNightlyRun({ admin, claim });
             expect(r.status).toBe('UNREADABLE');
             expect(r.sources[source as 'fences']).toEqual({ state: 'unreadable', reason });
             expect(admin.calls.some((c) => c.startsWith('count:trial_entitlements'))).toBe(true);
             expect(buildRunInventoryRecord({ claim, report: r, inventory: { runId: '49300000001', attempt: 1, sha: 'c'.repeat(40) } })).toBeNull();
         }
         const noRpc = fake(); delete (noRpc as { rpc?: unknown }).rpc;
-        expect((await inventoryNightlyRun({ admin: noRpc, claim, surfaces: [] })).status).toBe('UNREADABLE');
+        expect((await inventoryNightlyRun({ admin: noRpc, claim })).status).toBe('UNREADABLE');
     });
 
     it('a surface with no read path that a leg could have written holds the result UNREADABLE; not-reachable does not', async () => {
-        const held = await run({}, { surfaces: [{ table: 'x_fences', class: 'unreadable', why: 'w' }] });
+        const held = await run({}, { surfaces: [...RUN_INVENTORY_SURFACES, { table: 'x_fences', class: 'unreadable', why: 'a leg could write it and nothing can count it' }] });
         expect(held.status).toBe('UNREADABLE');
         expect(held.unreadableSurfaces).toEqual(['x_fences']);
-        expect(buildRunInventoryRecord({ claim, report: { ...held, status: 'CLEARED' }, inventory: { runId: '49300000001', attempt: 1, sha: 'c'.repeat(40) } })).toBeNull();
-        expect((await run({}, { surfaces: [{ table: 'y', class: 'not-reachable', why: 'w' }] })).status).toBe('CLEARED');
-        // The reviewed default (review, 12-15, in writing): the three coaching fence tables are retained on purpose, each with its
-        // reason, so they neither count as residue nor hold the result.
         const byClass = (c: string) => RUN_INVENTORY_SURFACES.filter((s) => s.class === c).map((s) => s.table);
         expect(byClass('intentional')).toEqual(['account_coaching_local_fences', 'account_coaching_fences', 'account_coaching_expiry_fences']);
-        expect(byClass('covered')).toEqual(['account_save_obligations', 'account_closure_attempts']);
-        expect(byClass('not-reachable')).toHaveLength(12);
+        expect(byClass('source')).toEqual(['rwt_feedback_fences', 'account_save_journal_cleanup_claims', 'trial_entitlements', 'provider_spend_attempts',
+            'provider_spend_grant_runs', 'coaching_fallback_attempts', 'user_issue_reports']);
+        expect(byClass('covered')).toEqual(['account_save_obligations']);
+        // No role can read account_closure_attempts and no counted source does: it stands on its writer chain, never as covered.
+        expect(byClass('not-reachable')).toContain('account_closure_attempts');
+        expect(byClass('not-reachable')).toHaveLength(16);
+        expect([byClass('cascade').length, byClass('global').length]).toEqual([35, 14]);
         expect(byClass('out-of-scope')).toEqual(['posthog']);
         expect(byClass('unreadable')).toEqual([]);
-        // Every surface is named once and carries its evidence; none is a counted source, so none can read as a zero count.
-        expect(new Set(RUN_INVENTORY_SURFACES.map((s) => s.table)).size).toBe(RUN_INVENTORY_SURFACES.length);
-        expect(RUN_INVENTORY_SURFACES.every((s) => s.why.length > 40)).toBe(true);
-        expect(RUN_INVENTORY_SURFACES.some((s) => (RUN_INVENTORY_SOURCES as readonly string[]).includes(s.table))).toBe(false);
+        expect(runInventoryCoverageGaps(RUN_INVENTORY_SURFACES)).toEqual([]);
         const r = await inventoryNightlyRun({ admin: fake(), claim });
         expect(r.status).toBe('CLEARED');
         expect(r.unreadableSurfaces).toEqual([]);
@@ -187,7 +185,7 @@ describe('run-wide nightly inventory', () => {
         for (const c of [null, { ...claim, runId: OTHER }, { ...claim, attempt: 2 }, { ...claim, sourceSha: 'a'.repeat(40) }, { ...claim, servedSha: 'b'.repeat(40) },
             { ...claim, slot: '2026-12-13T03:00:00Z' }]) {
             const admin = fake();
-            const r = await inventoryNightlyRun({ admin, claim: c, surfaces: [] });
+            const r = await inventoryNightlyRun({ admin, claim: c });
             expect(r.status).toBe('HOLD_CLAIM_MISMATCH');
             expect(admin.calls).toEqual([]);
         }
@@ -209,7 +207,7 @@ describe('run-wide nightly inventory', () => {
         const residue = await run({ counts: { trial_entitlements: 1 } });
         expect(runInventoryVerdict(residue)).toEqual({ ok: false, message: expect.stringContaining('NOT CLEARED (RESIDUE)') });
         expect(runInventoryVerdict(await run({ listError: true })).message).toContain('NOT CLEARED (UNREADABLE)');
-        expect(runInventoryVerdict(await inventoryNightlyRun({ admin: fake(), claim: null, surfaces: [] })).message).toContain('HOLD_CLAIM_MISMATCH');
+        expect(runInventoryVerdict(await inventoryNightlyRun({ admin: fake(), claim: null })).message).toContain('HOLD_CLAIM_MISMATCH');
         // A report that says CLEARED over non-zero or unreadable evidence is not cleared.
         expect(runInventoryVerdict({ ...residue, status: 'CLEARED' }).ok).toBe(false);
         expect(runInventoryVerdict({ ...(await run()), unreadableSurfaces: ['x'] }).ok).toBe(false);
@@ -254,7 +252,7 @@ describe('run-wide nightly inventory', () => {
     it('spend is read under the stored <run id>-<attempt> key; settled history is reported, never residue', async () => {
         expect(spendRunKey(T.runId, 1)).toBe(`${T.runId}-1`);
         const admin = fake({ counts: { [`${ATTEMPTS}&state=settled`]: 3, [ATTEMPTS]: 3, [`provider_spend_grant_runs|run_id=${T.runId}-1`]: 1 } });
-        const r = await inventoryNightlyRun({ admin, claim, surfaces: [] });
+        const r = await inventoryNightlyRun({ admin, claim });
         expect(r.status).toBe('CLEARED');
         expect(r.sources.spend).toEqual({ state: 'read', count: 0 });
         expect(r.history).toEqual({ spendSettled: 3, spendBindings: 1 });
@@ -268,7 +266,52 @@ describe('run-wide nightly inventory', () => {
 
     it('feedback counts only ownerless reports with a synthetic journey text; a real user\'s retained report is never read as residue', async () => {
         const admin = fake();
-        expect((await inventoryNightlyRun({ admin, claim, surfaces: [] })).sources.feedback).toEqual({ state: 'read', count: 0 });
+        expect((await inventoryNightlyRun({ admin, claim })).sources.feedback).toEqual({ state: 'read', count: 0 });
         expect(admin.calls).toContain('count:user_issue_reports|user_id is null&or(description.like.Automated RWT feedback*,description.like.RWT automated journey check*,description.like.Synthetic J8 review:*)');
+    });
+
+    it('negative: with every counted source at zero, a missing, repeated or unverified surface still holds the result UNREADABLE', async () => {
+        const without = (t: string) => RUN_INVENTORY_SURFACES.filter((s) => s.table !== t);
+        const swap = (t: string, patch: Record<string, unknown>) => RUN_INVENTORY_SURFACES.map((s) => (s.table === t ? { ...s, ...patch } : s));
+        const cases: Array<[unknown, string[]]> = [
+            [without('account_closure_attempts'), ['account_closure_attempts']],                     // omitted from the list
+            [without('posthog'), ['posthog']],
+            [swap('account_closure_attempts', { class: 'unreadable' }), ['account_closure_attempts']],
+            [swap('guided_waitlist', { class: 'zero' }), ['guided_waitlist']],                       // a class that is not one
+            [swap('sessions', { why: 'trust me' }), ['sessions']],                                   // no evidence
+            [swap('sessions', { why: undefined }), ['sessions']],
+            [[...RUN_INVENTORY_SURFACES, RUN_INVENTORY_SURFACES[0]], [RUN_INVENTORY_SURFACES[0].table]], // listed twice
+            [[...RUN_INVENTORY_SURFACES, null], ['invalid']],
+        ];
+        for (const [surfaces, gaps] of cases) {
+            const r = await inventoryNightlyRun({ admin: fake(), claim, surfaces });
+            expect(Object.values(r.sources).every((x) => x.state === 'read' && x.count === 0)).toBe(true);
+            expect(r.status).toBe('UNREADABLE');
+            expect(r.unreadableSurfaces).toEqual(gaps);
+            expect(runInventoryVerdict(r).ok).toBe(false);
+        }
+        // No manifest at all, an empty one or a non-list is every required surface unverified, never CLEARED.
+        for (const surfaces of [[], undefined, null, 'all', {}]) {
+            const r = await inventoryNightlyRun({ admin: fake(), claim, surfaces });
+            expect(r.status).toBe('UNREADABLE');
+            expect(r.unreadableSurfaces).toHaveLength(RUN_INVENTORY_REQUIRED.length);
+        }
+    });
+
+    it('the required surfaces are exactly the tables the migrations create (renames and drops applied), plus telemetry', () => {
+        const dir = path.join(process.cwd(), 'backend/supabase/migrations');
+        const name = String.raw`(?:if\s+(?:not\s+)?exists\s+)?(?:only\s+)?(?:public\.)?"?([a-z_0-9]+)"?`;
+        const tables = new Set<string>();
+        for (const file of fs.readdirSync(dir).filter((f) => f.endsWith('.sql')).sort()) {
+            const sql = fs.readFileSync(path.join(dir, file), 'utf8').replace(/--[^\n]*/g, '');
+            const events: Array<[number, () => void]> = [];
+            for (const m of sql.matchAll(new RegExp(String.raw`create\s+table\s+${name}`, 'gi'))) events.push([m.index, () => tables.add(m[1])]);
+            for (const m of sql.matchAll(new RegExp(String.raw`drop\s+table\s+${name}`, 'gi'))) events.push([m.index, () => tables.delete(m[1])]);
+            for (const m of sql.matchAll(new RegExp(String.raw`alter\s+table\s+${name}\s+rename\s+to\s+"?([a-z_0-9]+)"?`, 'gi')))
+                events.push([m.index, () => { if (tables.delete(m[1])) tables.add(m[2]); }]);
+            for (const [, apply] of events.sort((a, b) => a[0] - b[0])) apply();
+        }
+        expect(tables.size).toBeGreaterThan(70);
+        expect([...RUN_INVENTORY_REQUIRED].sort()).toEqual([...tables, 'posthog'].sort());
     });
 });

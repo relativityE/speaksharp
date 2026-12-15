@@ -58,34 +58,94 @@ export type RunInventorySource = typeof RUN_INVENTORY_SOURCES[number];
  * read function exists). `not-reachable`: the reviewed chain shows no Dec 12 Production leg could write it. `unreadable`: a
  * leg could have written it and nothing can count it, so the inventory cannot clear.
  */
-export type RunInventorySurfaceClass = 'covered' | 'intentional' | 'not-reachable' | 'out-of-scope' | 'unreadable';
-const CLOSURE_CHAIN = 'written only by service-role functions called from the account-closure, stripe-checkout and stripe-webhook Edge functions; no authenticated writer and no trigger; the served frontend reaches them only from an Upgrade/Pricing click or /account/delete, which no Production leg of the pinned source performs';
+export type RunInventorySurfaceClass = 'cascade' | 'source' | 'covered' | 'global' | 'intentional' | 'not-reachable' | 'out-of-scope' | 'unreadable';
+export type RunInventorySurface = { table: string; class: RunInventorySurfaceClass; why: string };
+const CLOSURE_CHAIN = 'written only by service-role functions called from the account-closure, stripe-checkout and stripe-webhook Edge functions; no authenticated writer and no trigger; the served frontend reaches them only from an Upgrade/Pricing click or /account/delete, which no Production leg of the pinned source performs (its deletion and billing legs run on the disposable local stack)';
+const many = (tables: readonly string[], cls: RunInventorySurfaceClass, why: string): RunInventorySurface[] => tables.map((table) => ({ table, class: cls, why }));
 /**
- * The coverage manifest (review, 12-15): every surface that outlives an account and is not itself a counted source, with its
- * class and the evidence for it. Nothing is left out of coverage by omission.
- *   covered        a counted source accounts for it (named in `why`)
+ * The coverage manifest (review, 12-15): EVERY public table, plus telemetry, with its class and the evidence for it. Nothing is
+ * left out of coverage by omission: RUN_INVENTORY_REQUIRED names what must be here, a unit test pins that list to the tables
+ * the migrations create, and a manifest that misses one, repeats one or leaves one unverified holds the result UNREADABLE.
+ *   cascade        deleted with the account (foreign key ON DELETE CASCADE): the `accounts` source accounts for it
+ *   source         read by a counted source (named in `why`)
+ *   covered        accounted for by a counted source through the evidence in `why`
+ *   global         configuration or a singleton: holds no account or run row
  *   intentional    retained on purpose; not residue (review, in writing)
  *   not-reachable  the historical writer chain shows no Production leg of the pinned source could write it. Source evidence
  *                  only: it is NOT a zero count and is never reported as one.
  *   out-of-scope   a separate retention scope this inventory neither reads nor clears
  *   unreadable     a leg could have written it and nothing can count it: holds the whole result UNREADABLE
  */
-export const RUN_INVENTORY_SURFACES: ReadonlyArray<{ table: string; class: RunInventorySurfaceClass; why: string }> = Object.freeze([
-    { table: 'account_save_obligations', class: 'covered', why: 'journal: run-owned cleanup claims the journal with its run binding before it deletes the account, so a surviving row keeps a run-bound claim' },
-    { table: 'account_closure_attempts', class: 'covered', why: 'accounts and trial: keyed by the claimed address, which carries the run mark; also not reachable by the closure chain below' },
-    // review, 12-15 (written): retained local tombstones. No foreign key to the account, sha256 digests and fixed enums only (no
+export const RUN_INVENTORY_SURFACES: readonly RunInventorySurface[] = Object.freeze([
+    ...many([
+        'account_closure_tokens', 'account_coaching_operations', 'active_app_instance', 'active_recording_lease',
+        'ai_suggestion_authority_receipts', 'ai_suggestion_usage_daily', 'coaching_review_evidence',
+        'formatter_usage_daily', 'objective_account_capability', 'objective_action', 'objective_action_dispute',
+        'objective_brief', 'objective_brief_point', 'objective_evidence', 'objective_project', 'objective_session',
+        'objective_source_recording', 'practice_privacy_choices', 'progress_recommendation_attempts',
+        'progress_recommendations', 'recording_start_abandonments', 'session_attribution_authority',
+        'session_attribution_challenge', 'session_attribution_unattributed', 'session_progress_content_evidence',
+        'session_progress_evaluations', 'sessions', 'transcript_retention_arming',
+        'transcript_retention_legacy_classifications', 'transcript_retention_replacement_context',
+        'transcript_retention_tombstones', 'usage_checkpoints', 'user_filler_words', 'user_goals', 'user_profiles'
+    ], 'cascade', 'foreign key to the account (or to a row that has one) with ON DELETE CASCADE: gone when the account is, which the accounts source counts'),
+    { table: 'rwt_feedback_fences', class: 'source', why: 'fences: unresolved fences bound to the run' },
+    { table: 'account_save_journal_cleanup_claims', class: 'source', why: 'journal: open claims by run binding; an unbound claim is unreadable' },
+    { table: 'trial_entitlements', class: 'source', why: 'trial: rows whose address carries the run mark' },
+    { table: 'provider_spend_attempts', class: 'source', why: 'spend: attempts under the stored run-and-attempt key' },
+    { table: 'provider_spend_grant_runs', class: 'source', why: 'spend: the grant binding under the stored run-and-attempt key, reported as history' },
+    { table: 'coaching_fallback_attempts', class: 'source', why: 'spend: names no run, so any open row makes spend unreadable' },
+    { table: 'user_issue_reports', class: 'source', why: 'feedback: ownerless reports with a synthetic journey text are unreadable; run-owned ones are named by the fences source' },
+    { table: 'account_save_obligations', class: 'covered', why: 'journal: the only account-delete path of the pinned source (run-owned cleanup) claims the save journal with its run binding before it deletes the account, so a surviving row keeps a run-bound claim that the journal source counts' },
+    ...many([
+        'account_billing_coordination', 'account_closure_attestation_state', 'account_closure_drain_attestations',
+        'account_completion_configuration', 'app_instance_rollout', 'coaching_fallback_months',
+        'coaching_fallback_override', 'coaching_fallback_state', 'coaching_model_pin', 'coaching_model_selection',
+        'provider_spend_grants', 'tier_configs', 'transcript_retention_activation',
+        'transcript_retention_function_pins'
+    ], 'global', 'configuration, a singleton or an operator record: it has no account, address or run column, so no leg leaves a row of its own there'),
+    // Review, 12-15 (written): retained local tombstones. No foreign key to the account, sha256 digests and fixed enums only (no
     // transcript, suggestion, address or id), every privilege revoked from every role, and nothing settles or acts on a row.
     { table: 'account_coaching_local_fences', class: 'intentional', why: 'terminal digest-only record of an unknown coaching outcome; read only by finish_account_coaching_local_v1 to answer a replay' },
     { table: 'account_coaching_fences', class: 'intentional', why: 'digest-only coaching fence; no caller writes it' },
     { table: 'account_coaching_expiry_fences', class: 'intentional', why: 'digest-only coaching expiry fence; no caller writes it' },
-    ...['account_billing_fences', 'account_checkout_operations', 'account_checkout_rejections', 'account_checkout_snapshot_permits',
-        'account_closure_billing_permits', 'account_completion_coverage', 'account_completion_executions', 'account_completion_stages',
-        'account_completion_qualification_grants', 'account_completion_status_capabilities']
-        .map((table) => ({ table, class: 'not-reachable' as const, why: CLOSURE_CHAIN })),
+    // account_closure_attempts is here on its writer chain alone: no role can read it, and no counted source does.
+    ...many([
+        'account_billing_fences', 'account_checkout_operations', 'account_checkout_rejections',
+        'account_checkout_snapshot_permits', 'account_closure_attempts', 'account_closure_billing_permits',
+        'account_completion_coverage', 'account_completion_executions', 'account_completion_stages',
+        'account_completion_qualification_grants', 'account_completion_status_capabilities'
+    ], 'not-reachable', CLOSURE_CHAIN),
+    ...many([
+        'processed_webhook_events', 'stripe_refund_followups', 'stripe_subscription_tombstones'
+    ], 'not-reachable', 'written only by the stripe-webhook Edge function on a Stripe event; no Production leg of the pinned source makes a Stripe call (its billing legs run on the disposable local stack with test keys)'),
     { table: 'transcript_retention_expiry_grants', class: 'not-reachable', why: 'its only writer, expire_transcripts_newest_one, inserts and deletes the row in the same transaction; no role holds INSERT and no trigger writes it' },
-    { table: 'guided_waitlist', class: 'not-reachable', why: 'written only by the public waitlist form, which no Production leg of the pinned source submits' },
+    { table: 'guided_waitlist', class: 'not-reachable', why: 'written only by the guided-waitlist Edge function behind the public waitlist form, which no Production leg of the pinned source submits' },
     { table: 'posthog', class: 'out-of-scope', why: 'telemetry has its own retention scope: this inventory neither queries nor deletes it and makes no claim that telemetry was cleared' },
 ]);
+
+/** Every surface the manifest must classify: each public table the migrations create, plus telemetry. Pinned by a unit test. */
+export const RUN_INVENTORY_REQUIRED: readonly string[] = Object.freeze(RUN_INVENTORY_SURFACES.map((s) => s.table));
+const SURFACE_CLASSES: readonly string[] = ['cascade', 'source', 'covered', 'global', 'intentional', 'not-reachable', 'out-of-scope'];
+
+/**
+ * Pure: the required surfaces a manifest does not verifiably classify — missing, listed twice, marked unreadable, of an
+ * unknown class or without evidence — plus anything it marks unreadable. Any entry holds the result UNREADABLE.
+ */
+export function runInventoryCoverageGaps(manifest: unknown, required: readonly string[] = RUN_INVENTORY_REQUIRED): string[] {
+    if (!Array.isArray(manifest)) return [...required];
+    const ok = new Map<string, number>();
+    const gaps = new Set<string>();
+    for (const s of manifest as Array<Partial<RunInventorySurface> | null>) {
+        const table = typeof s?.table === 'string' && s.table !== '' ? s.table : null;
+        if (table === null) { gaps.add('invalid'); continue; }
+        ok.set(table, (ok.get(table) ?? 0) + 1);
+        if (!SURFACE_CLASSES.includes(String(s?.class)) || typeof s?.why !== 'string' || s.why.trim().length < 20) gaps.add(table);
+    }
+    for (const table of required) if (ok.get(table) !== 1) gaps.add(table);
+    for (const [table, n] of ok) if (n !== 1) gaps.add(table);
+    return [...gaps].sort();
+}
 
 export type SourceRead = { state: 'read'; count: number } | { state: 'unreadable'; reason: RunInventoryReason };
 export type RunInventoryStatus = 'CLEARED' | 'RESIDUE' | 'UNREADABLE' | 'HOLD_CLAIM_MISMATCH';
@@ -229,7 +289,8 @@ export function runInventoryStatus(sources: Record<RunInventorySource, SourceRea
  */
 export async function inventoryNightlyRun(params: {
     admin: RunInventoryAdmin; claim: unknown; target?: RunInventoryTarget; perPage?: number; maxPages?: number;
-    surfaces?: typeof RUN_INVENTORY_SURFACES;
+    /** The coverage manifest to verify; the reviewed one unless a test supplies another. */
+    surfaces?: unknown;
 }): Promise<RunInventoryReport> {
     const target = params.target ?? NIGHTLY_RUN_INVENTORY_TARGET;
     const none = unreadable('listing_error');
@@ -259,7 +320,7 @@ export async function inventoryNightlyRun(params: {
     const spend = await readSpend(params.admin, spendRunKey(target.runId, target.attempt));
     const feedback = await readFeedback(params.admin);
     const sources: Record<RunInventorySource, SourceRead> = { accounts, fences, journal, trial, spend: spend.source, feedback };
-    const unreadableSurfaces = (params.surfaces ?? RUN_INVENTORY_SURFACES).filter((s) => s.class === 'unreadable').map((s) => s.table);
+    const unreadableSurfaces = runInventoryCoverageGaps('surfaces' in params ? params.surfaces : RUN_INVENTORY_SURFACES);
     return { ...base, scanned, accountsByLabel: byLabel, status: runInventoryStatus(sources, unreadableSurfaces), sources, unreadableSurfaces,
         history: { spendSettled: spend.settled, spendBindings: spend.bindings } };
 }
