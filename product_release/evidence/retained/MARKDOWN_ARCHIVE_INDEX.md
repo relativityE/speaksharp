@@ -8,8 +8,7 @@
 
 Use this crosswalk to find current guidance without treating the archived pages
 as instructions. The linked destinations are current authorities for the named
-topic, not a claim that they reproduce every historical detail. Historical pages
-stay in place, unchanged.
+topic, not a claim that they reproduce every historical detail. The 27 byte-identical archive copies removed in [#2151](https://github.com/relativityE/speaksharp/issues/2151) remain available in the retained evidence tree and immutable snapshot. Other archived pages stay in place.
 
 | Historical source | Current home or retention reason |
 | --- | --- |
