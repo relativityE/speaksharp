@@ -36,7 +36,8 @@ function j4aParentHooks({ admin, transport, saveJournal, evidenceDir, recordRunI
         throw new Error('the J4.a parent hooks need the parent admin client');
     if (!transport || typeof transport.setPhase !== 'function' || typeof transport.remaining !== 'function' || typeof transport.fetch !== 'function')
         throw new Error('the J4.a parent hooks need the admin client\'s bounded transport');
-    const createRecord = () => journeyCreateRecord(evidenceDir, recordRunId, 'J4');
+    // Sam, 15 Dec: each supervised J4 leg has its own run-bound create record (cleanup-evidence.cjs createScopeOf).
+    const createRecord = () => journeyCreateRecord(evidenceDir, recordRunId, leg);
     const common = () => ({ admin, transport, createRecord: createRecord(), runId: emailRunId, configuredDomain, leg });
     return Object.freeze({
         // BIND: the transport's own `bind` allowance; never the journey's cleanup reserve.
