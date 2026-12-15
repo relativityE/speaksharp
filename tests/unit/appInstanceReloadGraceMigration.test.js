@@ -108,6 +108,7 @@ async function handoff(from, to) {
 it('runs the unchanged read-only postflight on the installed reload-handoff contract', async () => {
     await ownerSql('RESET ROLE');
     await executeReviewedSql(postflightFile);
+    expect(consumedSql.get(postflightFile)).toBe(sha256(readFileSync(postflightFile)));
 });
 
 describe('J6: a reload of the admitted tab keeps its slot from a waiting device', () => {
