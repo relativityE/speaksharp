@@ -95,6 +95,18 @@ test('#10: each J8 leg\'s fixed reason labels travel parent -> launcher -> dispo
     assert.match(stopped.stop,/cleanup not proven/);
     assert.match(stopped.legs.get('J8.a').reason,/^J8 parent runner: FAIL \(receipt-step-failed\); cleanup not proven/);
     assert.match(stopped.legs.get('J8.b').reason,/^stopped: cleanup not proven.*; J8 parent runner: HOLD \(readback-not-final-submit\)$/);
+    // The scorer also reads the standalone RC artifact, which never passed the launcher: a free-text verdict beside a valid label
+    // under unproven cleanup is shown only as a normalized HOLD, never as its text; unknown labels are dropped.
+    const rcFiles=new Map((await launchJ8((await fixture(t,{failedCleanup:true})).input)).files);
+    const {J8_RUNNER_LOG}=require('../artifact-files.cjs');
+    rcFiles.set(J8_RUNNER_LOG,'J8_RUNNER_RESULT '+JSON.stringify({exitCode:78,cleanup:'incomplete',createJournal:'resolved',stepDeadline:'clear',
+        legs:{'J8.a':'HOLD','J8.b':'see a@b.example for details','J8.c':'HOLD'},
+        reasons:{'J8.a':['not-a-label'],'J8.b':['readback-missing','free text here'],'J8.c':[]}})+'\n');
+    const rc=scoreDispatch(J8,rcFiles,servedSha);
+    assert.match(rc.stop,/cleanup not proven/);
+    assert.equal(rc.legs.get('J8.b').reason,'stopped: cleanup not proven: the parent runner reported cleanup incomplete; J8 parent runner: HOLD (readback-missing)');
+    assert.equal(rc.legs.get('J8.a').reason,'stopped: cleanup not proven: the parent runner reported cleanup incomplete');
+    assert.ok(![...rc.legs.values()].some(v=>/example|free text|not-a-label/.test(v.reason)));
     // The launcher refuses any reasons that are not exactly the closed labels, in order, none on a PASS leg and some on every other.
     for(const [name,edit] of Object.entries({
         'missing':s=>{const {reasons,...rest}=s;return rest;},

@@ -265,9 +265,12 @@ function scoreSuite(d, suite, files, expectedSha) {
  * #10: the leg's fixed reason labels from the runner summary, as ` (label, label)`. Only J8_REASON_CODES labels are shown, in their
  * order; anything else in the summary is ignored, so no free text reaches the report. Empty when the leg names none.
  */
-function j8ReasonSuffix(sum, leg) {
+function j8Labels(sum, leg) {
     const named = Array.isArray(sum?.reasons?.[leg]) ? sum.reasons[leg] : [];
-    const labels = J8_REASON_CODES.filter((c) => named.includes(c));
+    return J8_REASON_CODES.filter((c) => named.includes(c));
+}
+function j8ReasonSuffix(sum, leg) {
+    const labels = j8Labels(sum, leg);
     return labels.length ? ` (${labels.join(', ')})` : '';
 }
 
@@ -301,7 +304,7 @@ function scoreJ8Runner(d, files, expectedSha) {
     if (blocker) {
         const res = stop(blocker);
         for (const leg of d.suites[suite]) {
-            res.legs.set(leg, sum.legs?.[leg] === 'FAIL' ? { outcome: 'FAIL', reason: `J8 parent runner: FAIL${j8ReasonSuffix(sum, leg)}; ${blocker}` } : { outcome: 'HOLD', reason: `stopped: ${blocker}${j8ReasonSuffix(sum, leg) && `; J8 parent runner: ${sum.legs?.[leg]}${j8ReasonSuffix(sum, leg)}`}` });
+            res.legs.set(leg, sum.legs?.[leg] === 'FAIL' ? { outcome: 'FAIL', labels: j8Labels(sum, leg), reason: `J8 parent runner: FAIL${j8ReasonSuffix(sum, leg)}; ${blocker}` } : { outcome: 'HOLD', labels: j8Labels(sum, leg), reason: `stopped: ${blocker}${j8ReasonSuffix(sum, leg) && `; J8 parent runner: ${['PASS', 'HOLD'].includes(sum.legs?.[leg]) ? sum.legs[leg] : 'HOLD'}${j8ReasonSuffix(sum, leg)}`}` });
         }
         const failed = [...res.legs].filter(([, v]) => v.outcome === 'FAIL').map(([l]) => l);
         res.suites = [{ suite, outcome: failed.length ? 'FAIL' : 'HOLD', reason: `J8 parent runner (exit ${sum.exitCode}); ${blocker}`, legs: res.legs,
@@ -313,7 +316,7 @@ function scoreJ8Runner(d, files, expectedSha) {
     for (const leg of d.suites[suite]) {
         const v = sum.legs?.[leg];
         const o = v === 'PASS' || v === 'FAIL' || v === 'HOLD' ? v : 'HOLD';
-        legs.set(leg, { outcome: o, reason: v === o ? `J8 parent runner: ${o}${j8ReasonSuffix(sum, leg)}` : 'the J8 parent runner reported no verdict for this leg' });
+        legs.set(leg, { outcome: o, labels: v === o && o !== 'PASS' ? j8Labels(sum, leg) : [], reason: v === o ? `J8 parent runner: ${o}${j8ReasonSuffix(sum, leg)}` : 'the J8 parent runner reported no verdict for this leg' });
         outcome = worse(outcome, o);
     }
     const reason = `J8 parent runner (exit ${sum.exitCode}): ${[...legs].map(([l, v]) => `${l} ${v.outcome}`).join(', ')}`;
