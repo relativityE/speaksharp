@@ -2,11 +2,13 @@
 // The read-only, run-wide inventory of the pinned 12-12 nightly occurrence (PO 12-15): CLEARED only when every source was read
 // completely and counted zero and no surface is left unreadable. Residue is counted, never touched; unknown is never zero.
 import fs, { readFileSync } from 'node:fs';
+import os from 'node:os';
 import path, { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { buildClaimReceipt } from '../../tools/cloud-test/nightly/nightly-run-inventory-claim.cjs';
 import { NIGHTLY_RUN_INVENTORY_TARGET as T, buildRunInventoryRecord } from '../../tools/cloud-test/nightly/nightly-run-inventory-record.cjs';
 import {
-    RUN_INVENTORY_REQUIRED, RUN_INVENTORY_SOURCES, RUN_INVENTORY_SURFACES, countRunAccounts, runInventoryCoverageGaps, inventoryNightlyRun, readRunInventoryClaim, runInventoryCredentialVerdict,
+    RUN_INVENTORY_REQUIRED, RUN_INVENTORY_SOURCES, RUN_INVENTORY_SURFACES, countRunAccounts, runInventoryCoverageGaps, inventoryNightlyRun, readRunInventoryClaim, runInventoryTokenVerdict, runInventoryCredentialVerdict,
     runInventoryReportLine, runInventoryStatus, runInventoryVerdict, spendRunKey, type CountQuery, type RunInventoryAdmin,
 } from '../live/helpers/rwtNightlyRunInventory';
 
@@ -224,18 +226,30 @@ describe('run-wide nightly inventory', () => {
         }
     });
 
-    it('reads the pinned occurrence claim from the public state ref, with no credential, and returns null on any doubt', async () => {
-        const body = Buffer.from(JSON.stringify(claim));
-        const seen: Array<{ url: string; init: RequestInit }> = [];
-        const ok = (async (url: string, init: RequestInit) => {
-            seen.push({ url, init });
-            return { ok: true, json: async () => ({ type: 'file', encoding: 'base64', size: body.length, content: body.toString('base64') }) };
-        }) as unknown as typeof fetch;
-        expect(await readRunInventoryClaim(ok)).toEqual(claim);
-        expect(seen[0].url).toBe('https://api.github.com/repos/relativityE/speaksharp/contents/occurrence/2026-12-12.json?ref=nightly-regression-state');
-        expect(JSON.stringify(seen[0].init.headers ?? {})).not.toMatch(/authorization/i);
-        expect(await readRunInventoryClaim((async () => ({ ok: false })) as unknown as typeof fetch)).toBeNull();
-        expect(await readRunInventoryClaim((async () => { throw new Error('down'); }) as unknown as typeof fetch)).toBeNull();
+    it('the inventory process must hold no GitHub token: any of the four names set is a refusal, by name only', () => {
+        expect(runInventoryTokenVerdict({ SUPABASE_URL: 'u', SUPABASE_SERVICE_ROLE_KEY: 'k', GITHUB_SHA: 'c'.repeat(40), GITHUB_TOKEN: '' })).toEqual({ ok: true });
+        for (const name of ['GITHUB_TOKEN', 'GH_TOKEN', 'MODEL_COMPARISON_GITHUB_TOKEN', 'INVENTORY_CLAIM_GITHUB_TOKEN']) {
+            const verdict = runInventoryTokenVerdict({ [name]: 'value-never-shown' });
+            expect(verdict).toEqual({ ok: false, reason: 'github_token_present' });
+            expect(JSON.stringify(verdict)).not.toContain('value-never-shown');
+        }
+    });
+
+    it('the claim comes only from this run\'s own preflight receipt: another run, attempt or commit, a missing file or another occurrence is no claim', () => {
+        const run = { runId: '49500000001', attempt: '1', sha: 'c'.repeat(40) };
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'inv-claim-'));
+        const file = path.join(dir, 'claim.json');
+        fs.writeFileSync(file, JSON.stringify(buildClaimReceipt({ claim, run })));
+        expect(readRunInventoryClaim(file, run)).toEqual({ ok: true, claim });
+        expect(readRunInventoryClaim(file, { ...run, runId: '49500000002' })).toEqual({ ok: false, reason: 'claim_receipt_unbound' });
+        expect(readRunInventoryClaim(file, { ...run, attempt: '2' })).toEqual({ ok: false, reason: 'claim_receipt_unbound' });
+        expect(readRunInventoryClaim(file, { ...run, sha: 'd'.repeat(40) })).toEqual({ ok: false, reason: 'claim_receipt_unbound' });
+        // No file, an unset path or a directory reads as missing, never as a claim and never a throw.
+        for (const missing of ['', path.join(dir, 'absent.json'), dir]) expect(readRunInventoryClaim(missing, run)).toEqual({ ok: false, reason: 'claim_receipt_missing' });
+        fs.writeFileSync(file, JSON.stringify({ schema: 'speaksharp-nightly-run-inventory-claim/v1', run, claim: { ...claim, runId: '1' } }));
+        expect(readRunInventoryClaim(file, run)).toEqual({ ok: false, reason: 'claim_mismatch' });
+        fs.writeFileSync(file, '{');
+        expect(readRunInventoryClaim(file, run)).toEqual({ ok: false, reason: 'claim_receipt_shape' });
     });
 
     it('the entry point and helper can only read: no delete, repair, GitHub write or acknowledgement', () => {

@@ -590,14 +590,18 @@ test('nightly run inventory wiring rejects a disconnected authority, claim, cred
   const proof=inspectSourceContract(root,file,source);
   assert.equal(proof.kind,'wiring-contract');
   assert.equal(proof.liveExecution,'NOT RUN');
-  assert.equal(proof.checks,11);assert.equal(proof.detectedFaults,11);
+  assert.equal(proof.checks,16);assert.equal(proof.detectedFaults,16);
   for(const [from,to] of [
     ["ack: '',","ack: process.env.RWT_WRITES_ACK ?? '',"],
     ['head: checkoutHead()','head: sha'],
     ['defaultBranch: PROTECTED_DEFAULT_BRANCH','defaultBranch: process.env.GITHUB_REF_NAME'],
     ["attempt: process.env.GITHUB_RUN_ATTEMPT ?? ''","attempt: '1'"],
     ['if (!authority.ok) throw','if (false) throw'],
-    ['await readRunInventoryClaim()','await readRunInventoryClaim(fetch, other)'],
+    ["readRunInventoryClaim(process.env.NIGHTLY_RUN_INVENTORY_CLAIM_FILE ?? '', run)","readRunInventoryClaim(process.env.OTHER_FILE ?? '', run)"],
+    ['if (!verified.ok) throw','if (false) throw'],
+    ['runInventoryTokenVerdict(process.env)','runInventoryTokenVerdict({})'],
+    ['if (!tokens.ok) throw','if (false) throw'],
+    ['const claim = verified.claim;','const claim = other;'],
     ['if (!claimIsInventoryTarget(claim)) throw','if (false) throw'],
     ["hasUrl: SUPABASE_URL !== ''",'hasUrl: true'],
     ["hasServiceRole: SERVICE_ROLE !== ''",'hasServiceRole: true'],
@@ -606,8 +610,9 @@ test('nightly run inventory wiring rejects a disconnected authority, claim, cred
     ['inventoryNightlyRun({ admin: admin as never, claim })','inventoryNightlyRun({ admin: admin as never, claim, target: other })'],
     ['console.log(runInventoryReportLine(report,','console.log(JSON.stringify(report),'],
     ["runId: process.env.GITHUB_RUN_ID ?? ''","runId: '1'"],
-    ["attempt: process.env.GITHUB_RUN_ATTEMPT ?? '', sha }));","attempt: '1', sha }));"],
-    ["attempt: process.env.GITHUB_RUN_ATTEMPT ?? '', sha }));","attempt: process.env.GITHUB_RUN_ATTEMPT ?? '', sha: 'x' }));"],
+    ["attempt: process.env.GITHUB_RUN_ATTEMPT ?? '', sha };","attempt: '1', sha };"],
+    ["attempt: process.env.GITHUB_RUN_ATTEMPT ?? '', sha };","attempt: process.env.GITHUB_RUN_ATTEMPT ?? '', sha: 'x' };"],
+    ['console.log(runInventoryReportLine(report, run));','console.log(runInventoryReportLine(report, other));'],
     ['runInventoryVerdict(report)','{ ok: true, message: \'\' }'],
     ['expect(verdict.ok, verdict.message).toBe(true)','expect(verdict.ok, verdict.message).toBeDefined()'],
     ['persistSession: false','persistSession: true'],
@@ -618,7 +623,8 @@ test('nightly run inventory wiring rejects a disconnected authority, claim, cred
   // The route's real imports are required: a type-only or dropped import is not the wiring.
   for(const [from,to] of [
     ['import { inventoryNightlyRun, readRunInventoryClaim,','import type { inventoryNightlyRun, readRunInventoryClaim,'],
-    ['runInventoryReportLine, runInventoryVerdict }','runInventoryReportLine }'],
+    ['runInventoryTokenVerdict, runInventoryVerdict }','runInventoryTokenVerdict }'],
+    ['runInventoryReportLine, runInventoryTokenVerdict,','runInventoryReportLine,'],
   ]) {
     assert.notEqual(source.replace(from,to),source,from);
     assert.throws(()=>inspectSourceContract(root,file,source.replace(from,to)),/missing real imports or invalid syntax/,from);

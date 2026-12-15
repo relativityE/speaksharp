@@ -83,7 +83,7 @@ export const HELPER_CONTRACTS = Object.freeze([{
   // Read-only run-wide nightly inventory of the pinned occurrence: counts only, three outcomes, nothing written or deleted.
   helperFile:'tests/live/helpers/rwtNightlyRunInventory.ts', testFile:'tests/unit/rwtNightlyRunInventory.test.ts',
   callables:['countRunAccounts','runInventoryStatus','inventoryNightlyRun','readRunInventoryClaim','runInventoryCredentialVerdict',
-    'runInventoryVerdict','runInventoryReportLine','spendRunKey'],
+    'runInventoryVerdict','runInventoryReportLine','runInventoryTokenVerdict','spendRunKey'],
 }, {
   helperFile:'tests/live/helpers/rwtFillerReference.ts', testFile:'tests/unit/rwtFillerReference1258.test.ts',
   callables:['fillerAnnotationsOf','referenceKeyFor','referenceCount','alignFillers','corpusWordVerdict',
