@@ -18,11 +18,18 @@
 
 # SpeakSharp Documentation Portal
 
-**Tracked-file snapshot (8 December 2026, main):** 186 files, of which 128 are Markdown.
+**Historical tracked-file snapshot (8 December 2026, main):** 186 files, of which 128 are Markdown.
 By area: 14 canonical root Markdown files, 56 `archive/` files (52 Markdown), 94 `evidence/` files
 (48 Markdown), five historical `v4_work/` Markdown files, 13 `work_items/` files (nine Markdown),
 and four JSON files in `release-records/`. These are inventory counts, not a freshness or cleanup verdict.
 Any archive move from `v4_work/` or `work_items/` waits for an explicit Product Owner decision.
+
+**Placement check (14 December 2026, source `9c4e52be`):** 124 Markdown files under
+`product_release/`: 14 canonical root documents, 60 archive documents, 48 evidence
+documents, and two work-item documents. The [archive crosswalk](./archive/README.md#current-homes-for-older-topics)
+routes older topics to current guidance without rewriting historical evidence.
+[Issue #2151](https://github.com/relativityE/speaksharp/issues/2151) separately
+tracks the verification and approval required for physical archive removal.
 
 **Reconciliation boundary.** September census figures below describe that dated
 review. The current nonarchive inventory must be regenerated from the selected
