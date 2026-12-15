@@ -9,7 +9,7 @@ import { Window } from 'happy-dom';
 import { assertTakeReadable, assertMemberIsRunAccount, assertHistoryWalled, assertHistoryRestored, assertSingleCharge, firstInvoiceCharge,
   portalShowsPlan, portalPlanMiss, portalPlanSplit, portalPlanSplitCheckpoint, visiblePlanChains, PLAN_LINE_MAX, PLAN_BLOCK_MAX,
   visiblePlanSample, planSampleChains, portalPlanObserver, portalPlanVerdict, assertPortalSubscription, PLAN_PROBE_HEADINGS, PLAN_PROBE_ARGS,
-  currentSubscriptionSection, sectionArgs,
+  currentSubscriptionSection, sectionArgs, portalCaptionDiagnostic,
   type PlanSample, type PlanCardRead } from './restoreAccess';
 import { REQUIRED_STEPS, FULL_MODE_JOURNEYS, fixtureCustomerFields, progressLine, receipt, safeFailureReason, selectRunnerJourneys } from './contract';
 import { PHASES, STRIPE_WRITE_ALLOWLIST, workflowDispatch, readRepoFile } from './runnerPlan.mjs';
@@ -845,14 +845,34 @@ describe('the J9 observer reads the heading of the price card from the same samp
     for (const w of portalPlanObserver(s)) expect(names).toContain(w);
   });
 
+  it('discriminates fixed captions and verified product presence without leaking page content or changing the section verdict', () => {
+    const window = new Window();
+    const doc = window.document as unknown as Document;
+    const check = (caption: string) => {
+      doc.body.innerHTML = `<main>${caption}<p>Fixture product</p><span>$10.00 per month</span><p>never-log-this</p></main>`;
+      const prices = Array.from(doc.querySelectorAll('main > span'));
+      expect(currentSubscriptionSection(prices, sectionArgs('Fixture product')).pass).toBe(false);
+      return portalCaptionDiagnostic(doc.body, 'Fixture product');
+    };
+    expect(check('<h2>Your subscription</h2>')).toEqual({ caption: 'alternate', product: 'visible' });
+    expect(check('<h2 hidden>Current subscription</h2>')).toEqual({ caption: 'hidden', product: 'visible' });
+    expect(check('<button>Current subscription</button>')).toEqual({ caption: 'control', product: 'visible' });
+    expect(check('<h2><span>Current</span><span aria-hidden="true">•</span><span>subscription</span></h2>')).toEqual({ caption: 'split', product: 'visible' });
+    expect(check('<h2>never-log-this</h2>')).toEqual({ caption: 'absent', product: 'visible' });
+    expect(portalCaptionDiagnostic(null, 'Fixture product')).toEqual({ caption: 'unreadable', product: 'unreadable' });
+    doc.body.innerHTML = '<main><span>$10.00 per month</span><p>never-log-this</p></main>';
+    expect(portalCaptionDiagnostic(doc.body, 'Fixture product')).toEqual({ caption: 'absent', product: 'absent' });
+    void window.happyDOM.close();
+  });
+
   it('the spec reads the sample and the section each poll, and runs the observer on that same sample after the miss', () => {
     const spec = readFileSync(new URL('./journey.billing.spec.ts', import.meta.url), 'utf8');
     const body = spec.slice(spec.indexOf('async awaitPortalPlan('), spec.indexOf('async planProduct('));
-    expect(body).toContain('const product = await this.planProduct();');
+    expect(body).toContain('const { product, subscription } = await this.planProduct();');
     expect(body).toContain('sample = await this.planSample(page).catch(() => null);');
     expect(body).toContain('section = await page.getByText(/\\$\\s?10\\.00/).evaluateAll(currentSubscriptionSection, sectionArgs(product)).catch(() => null);');
     expect(body).toContain('return (miss = portalPlanVerdict(sample, section));');
-    expect(body).toMatch(/\(m\) => m === null, 'portal_plan_not_shown'\)\.catch\(\(\) => \{/);
+    expect(body).toMatch(/\(m\) => m === null, 'portal_plan_not_shown'\)\.catch\(async \(\) => \{/);
     expect(body).toContain("if (miss === 'no_plan_block') this.checkpoint(portalPlanSplitCheckpoint(portalPlanSplit(planSampleChains(sample))));");
     expect(body).toContain("if (miss === 'no_plan_block') this.portalPlanProbe(sample);");
     expect(body).toContain("if (miss === 'no_plan_block') this.checkpoint(`portal_plan_section_${(section as SectionRead | null)?.miss ?? 'unreadable'}`);");
@@ -902,7 +922,12 @@ describe('option 1: at the portal step, Stripe\'s own test-mode record must stil
     const check = body.indexOf('assertPortalSubscription(await this.stripe(`subscriptions/${this.subscription}`),');
     expect(check).toBeGreaterThan(body.indexOf("'portal_plan_not_shown').catch("));
     expect(body.slice(check)).toContain('{ subscription: this.subscription, customer: this.customer, price: env.BILLING_SANDBOX_PRICE_ID });');
-    expect(body.match(/assertPortalSubscription\(/g)).toHaveLength(1);
+    expect(body.match(/assertPortalSubscription\(/g)).toHaveLength(2);
+    const failure = body.slice(0, body.indexOf('throw new Error(`BILLING_JOURNEY:portal_plan_not_shown_'));
+    expect(failure).toContain("this.journey === 'paid_account_kept' && miss === 'no_plan_block'");
+    expect(failure).toContain('assertPortalSubscription(subscription,');
+    expect(failure).not.toContain('this.stripe(');
+    expect(failure).toContain('evaluate(portalCaptionDiagnostic, product, { timeout: 2000 })');
     expect(spec.match(/await this\.awaitPortalPlan\(/g)).toHaveLength(2);
     // The checkout-time subscription assertions are untouched.
     expect(spec).toContain("requireFact(sub.items?.data?.length === 1 && sub.items.data[0].price.id === env.BILLING_SANDBOX_PRICE_ID, 'subscription_price_identity');");

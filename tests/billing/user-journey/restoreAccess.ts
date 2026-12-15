@@ -596,6 +596,44 @@ export function currentSubscriptionSection(elements: Element[], args: SectionArg
   return { pass: false, miss: furthest, text: null };
 }
 
+/** Observer only. No page text, attributes or identifiers leave the browser. */
+export function portalCaptionDiagnostic(body: Element | null, product: string) {
+  if (!body || !product) return { caption: 'unreadable', product: 'unreadable' } as const;
+  const all = body.querySelectorAll('*');
+  if (all.length > 3000) return { caption: 'unreadable', product: 'unreadable' } as const;
+  const norm = (s: string | null) => (s ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const shown = (el: Element): boolean => {
+    for (let e: Element | null = el; e; e = e.parentElement) {
+      const css = e.ownerDocument.defaultView?.getComputedStyle(e);
+      if (!css || e.hasAttribute('hidden') || css.display === 'none' || css.visibility === 'hidden'
+          || css.visibility === 'collapse' || css.opacity === '0') return false;
+    }
+    return true;
+  };
+  const controls = 'a,button,input,select,textarea,label,[role=button],[role=link]';
+  let caption = 'absent';
+  const priority = ['absent', 'hidden', 'control', 'alternate', 'split', 'canonical'];
+  const found = (kind: string) => { if (priority.indexOf(kind) > priority.indexOf(caption)) caption = kind; };
+  let productVisible = false;
+  for (const el of Array.from(all)) {
+    // Examine small candidates only; never serialize DOM text or use it as a checkpoint label.
+    if (el.children.length > 3 || ['SCRIPT', 'STYLE', 'TEMPLATE', 'NOSCRIPT'].includes(el.tagName)) continue;
+    const raw = el.textContent;
+    if (!raw || raw.length > 120) continue;
+    const exact = norm(raw);
+    const control = el.closest(controls) !== null;
+    if (el.children.length === 0) {
+      if (exact === 'current subscription') found(!shown(el) ? 'hidden' : control ? 'control' : 'canonical');
+      if (['subscription', 'your subscription', 'current plan', 'your plan'].includes(exact) && !control && shown(el)) found('alternate');
+      if (exact === norm(product) && !control && shown(el)) productVisible = true;
+    } else if (!control && shown(el)) {
+      const words = Array.from(el.children).filter(ch => ch.getAttribute('aria-hidden') !== 'true' && shown(ch)).map(ch => norm(ch.textContent));
+      if (words.length === 2 && words[0] === 'current' && words[1] === 'subscription') found('split');
+    }
+  }
+  return { caption, product: productVisible ? 'visible' : 'absent' };
+}
+
 /** The other Stripe portal section captions seen on the real page (Akin's screenshot, 2026-11-25). */
 export const PORTAL_OTHER_CAPTIONS = ['payment method', 'payment methods', 'billing information', 'invoice history'];
 /** Words that mean the subscription shown is ending or behind; "Cancel subscription" (the link) does not match. */
