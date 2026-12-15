@@ -70,14 +70,15 @@ function parseJournal(bytes, token) {
             const open = byAttempt.get(e.attempt);
             if (!open || open.closed) return { hold: 'a save journal result has no open reservation' };
             open.closed = true;
-            Object.assign(open.entry, { decision: e.decision, upstreamStarted: e.upstreamStarted, terminal: e.terminal });
+            // The result keeps its own position in the journal: ordering against a loss is judged at the loss's result line.
+            Object.assign(open.entry, { decision: e.decision, upstreamStarted: e.upstreamStarted, terminal: e.terminal, endLine: i });
             continue;
         }
         if (byAttempt.has(e.attempt)) return { hold: 'a save journal attempt is repeated' };
         if ((e.phase === 'intent') !== (e.kind === 'retry-intent')) return { hold: 'a save journal Retry line is malformed' };
         const entry = { attempt: e.attempt, binding: e.binding, decision: e.phase === 'intent' ? 'intent' : 'unresolved', kind: e.kind,
             prev: e.prev, runId: e.runId, seq: folded.length + 1, session: e.session, terminal: null, token: e.token,
-            upstreamStarted: e.phase === 'intent' ? false : null };
+            upstreamStarted: e.phase === 'intent' ? false : null, line: i, endLine: e.phase === 'intent' ? i : null };
         byAttempt.set(e.attempt, { entry, closed: e.phase === 'intent' });
         folded.push(entry);
     }
@@ -130,11 +131,15 @@ function decideSavePath(entries, { binding, runId, fault }) {
     const retries = entries.filter((e) => e.kind === 'retry-intent');
     if (retries.length !== 1) return hold(`expected exactly one explicit Retry, saw ${retries.length}`);
     const [retry] = retries;
-    if (retry.session !== drop.session || retry.seq < drop.seq) return hold('the Retry is not for the lost take, or came before it was lost');
+    if (retry.session !== drop.session) return hold('the Retry is not for the lost take, or came before it was lost');
+    // Sam, 15 Dec: the Retry counts only after the loss's own result line, never merely after its reservation.
+    if (!Number.isInteger(drop.endLine) || !Number.isInteger(retry.line) || retry.line <= drop.endLine)
+        return hold('the Retry is not for the lost take, or came before it was lost');
     const bound = entries.filter((e) => e.kind === 'save' && e.session === drop.session);
     if (bound.length !== 2 || bound[0] !== drop) return hold(`the lost take has ${bound.length} completion attempt(s), not the lost one and one Retry`);
     const retried = bound[1];
-    if (retried.seq < retry.seq) return hold('the second completion was sent before the explicit Retry');
+    if (retried.seq < retry.seq || !Number.isInteger(retried.line) || retried.line <= retry.line)
+        return hold('the second completion was sent before the explicit Retry');
     if (!confirmed(retried)) return hold('the retried completion did not end with a 2xx answer');
     const savedSessions = new Set([drop.session]);
     for (const e of entries) {
@@ -143,6 +148,8 @@ function decideSavePath(entries, { binding, runId, fault }) {
         if (!confirmed(e)) return hold('another take\'s completion did not end with a 2xx answer');
         savedSessions.add(e.session);
     }
+    // J4.b (Sam, 15 Dec): the original take plus exactly one DISTINCT repeat. Original and Retry settling alone is not J4.b.
+    if (fault === 'response-lost' && savedSessions.size !== 2) return hold('J4.b needs the original take and exactly one distinct repeat');
     for (const e of entries) {
         if (e.kind === 'save' || e.kind === 'retry-intent') continue;
         if (e.decision !== 'forwarded' || e.upstreamStarted !== true || e.terminal?.attempt !== e.attempt || e.terminal.backendConfirmed !== true)

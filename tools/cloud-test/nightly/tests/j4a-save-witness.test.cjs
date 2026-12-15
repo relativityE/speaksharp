@@ -29,14 +29,25 @@ function entries(edit = (e) => e) {
             ? { attempt, status: 200, settledBy: 'durable-oracle', backendConfirmed: false } : { attempt, backendConfirmed: true };
         return { attempt, binding: BINDING, decision, kind, prev: null, runId: RUN, seq: (seq += 1), session: o.session ?? null, terminal, token: 't', upstreamStarted: o.upstreamStarted ?? decision === 'forwarded' };
     };
-    return edit([e('signup'), e('start'), e('save', { session: sha(T1), decision: 'planned-request-lost', upstreamStarted: false }),
-        e('retry-intent', { session: sha(T1), decision: 'intent', upstreamStarted: false }), e('save', { session: sha(T1) }), e('start'), e('save', { session: sha(T2) })]);
+    return lined(edit([e('signup'), e('start'), e('save', { session: sha(T1), decision: 'planned-request-lost', upstreamStarted: false }),
+        e('retry-intent', { session: sha(T1), decision: 'intent', upstreamStarted: false }), e('save', { session: sha(T1) }), e('start'), e('save', { session: sha(T2) })]));
+}
+/** Journal positions as the guard writes them, in list order: a reservation then its result; a Retry or an unresolved one line. */
+function lined(list) {
+    let line = 1;
+    return list.map((e) => {
+        if (!e || typeof e !== 'object') return e;
+        const one = e.decision === 'intent' || e.decision === 'unresolved';
+        const placed = { ...e, line, endLine: e.decision === 'intent' ? line : one ? null : line + 1 };
+        line += one ? 1 : 2;
+        return placed;
+    });
 }
 const expected = { binding: BINDING, runId: RUN, fault: 'request-lost' };
 const renumber = (x) => x.map((e, i) => ({ ...e, seq: i + 1 }));
 /** The guard's journal lines for folded entries: a reservation and (unless unresolved) its result; a Retry is one intent line. */
 function journalLines(list) {
-    return list.flatMap(({ attempt, binding, kind, runId, session, decision, upstreamStarted, terminal, seq: _s, prev: _p, token: _t, ...extra }) => {
+    return list.flatMap(({ attempt, binding, kind, runId, session, decision, upstreamStarted, terminal, seq: _s, prev: _p, token: _t, line: _l, endLine: _e, ...extra }) => {
         if (kind === 'retry-intent') return [{ phase: 'intent', attempt, binding, kind, runId, session, ...extra }];
         const reserved = { phase: 'reserved', attempt, binding, kind, runId, session, ...extra };
         return decision === 'unresolved' ? [reserved] : [reserved, { phase: 'terminal', attempt, decision, upstreamStarted, terminal }];
@@ -274,4 +285,46 @@ test('an ended 2xx save is never a saved take: the parent\'s takes read alone se
         assert.equal(v.verdict, 'HOLD', name);
         assert.match(v.reason, why, name);
     }
+});
+
+// Sam, 15 Dec review of 44b6be29.
+test('J4.b needs the original take plus exactly one distinct repeat: original and Retry alone HOLD', () => {
+    const noRepeat = decideSavePath(entries((x) => responseLost(x).slice(0, 5)), j4b);
+    assert.equal(noRepeat.verdict, 'HOLD');
+    assert.match(noRepeat.reason, /distinct repeat/);
+    const twoRepeats = decideSavePath(entries((x) => [...responseLost(x), { ...x[5], attempt: sha('r1'), seq: 8 },
+        { ...x[6], attempt: sha('r2'), seq: 9, session: sha('third') }]), j4b);
+    assert.equal(twoRepeats.verdict, 'HOLD');
+    // Control: the full J4.b path with its one repeat is CONFIRMED (and J4.a's contract is unchanged).
+    assert.equal(decideSavePath(entries(responseLost), j4b).verdict, 'CONFIRMED');
+    assert.equal(decideSavePath(entries(), expected).verdict, 'CONFIRMED');
+});
+
+test('a Retry logged after the loss was reserved but before its result is NOT after the loss (fold keeps the result line)', () => {
+    // Directly: the lost save's result line comes after the Retry intent.
+    for (const [fault, edit] of [[expected, (x) => x], [j4b, responseLost]]) {
+        const v = decideSavePath(entries((x) => { edit(x); return x; }).map((e, i, all) => (i === 2 ? { ...e, endLine: all[3].line + 1 } : e)), fault);
+        assert.equal(v.verdict, 'HOLD', fault.fault);
+        assert.match(v.reason, /came before it was lost/, fault.fault);
+    }
+    // Through the real fold: reserve the lost save, log the Retry, THEN the lost save's result.
+    const token = 't'.repeat(64);
+    const header = JSON.stringify({ schema: SCHEMA, token });
+    const list = entries();
+    const raw = journalLines(list);
+    const dropAt = raw.findIndex((l) => l.phase === 'terminal' && l.attempt === list[2].attempt);
+    const dropResult = raw[dropAt];
+    const chain = (rows) => { let prev = sha(header); return rows.map((l, i) => { const line = JSON.stringify({ ...l, seq: i + 1, token, prev }); prev = sha(line); return line; }); };
+    // Control: the guard's own order, the result right after its reservation.
+    const ok = parseJournal(Buffer.from([header, ...chain(raw)].join('\n') + '\n'), token);
+    assert.equal(decideSavePath(ok.entries, expected).verdict, 'CONFIRMED');
+    // The intent between the lost save's reservation and its result.
+    const bad = raw.slice();
+    bad.splice(dropAt, 1);
+    bad.splice(bad.findIndex((l) => l.phase === 'intent') + 1, 0, dropResult);
+    const parsed = parseJournal(Buffer.from([header, ...chain(bad)].join('\n') + '\n'), token);
+    assert.equal(parsed.hold, undefined);
+    const v = decideSavePath(parsed.entries, expected);
+    assert.equal(v.verdict, 'HOLD');
+    assert.match(v.reason, /came before it was lost/);
 });
