@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import yaml from 'js-yaml';
 import { evaluateEngineeringEvidence, ENGINEERING_HOLD } from '../../scripts/ci-engineering-evidence.mjs';
-import { DOCUMENTATION_EVIDENCE_ADMISSION, DOCUMENTATION_REMOVAL_ADMISSION, isPinnedDocumentationEvidence } from '../../scripts/review-qualification.mjs';
+import { ARCHIVE_DUPLICATE_REMOVAL_ADMISSION, DOCUMENTATION_EVIDENCE_ADMISSION, DOCUMENTATION_REMOVAL_ADMISSION, isPinnedDocumentationEvidence } from '../../scripts/review-qualification.mjs';
 
 describe('#1674 documentation metadata reaches the actual collection CLI', () => {
     it.each(['accepted', 'wrong blob', 'truncated tree', 'base drift'])('collects and refuses from the same shared reader: %s', scenario => {
@@ -807,5 +807,36 @@ describe('#1599 documentation metadata reaches the actual collection CLI', () =>
             expect(calls).toContain('/repos/' + repo + '/git/commits/' + head);
             expect(calls).toContain('/repos/' + repo + '/git/trees/' + tree + '?recursive=1');
         } finally { rmSync(root, { recursive: true, force: true }); }
+    });
+});
+
+
+describe('#2213 verified archive duplicate scope', () => {
+    it('pins both file lists and refuses any changed path, blob, or PR identity', () => {
+        const { repository, number, sourceHead, files, removed } = ARCHIVE_DUPLICATE_REMOVAL_ADMISSION;
+        expect(removed.filter(row => row.path.endsWith('.yml'))).toHaveLength(45);
+        expect(removed.filter(row => row.path.endsWith('.md'))).toHaveLength(27);
+        expect(files).toHaveLength(7);
+        expect(removed.every(row => row.path.startsWith('product_release/archive/'))).toBe(true);
+        const baseSha = 'a'.repeat(40);
+        const evidence = {
+            complete: true, repository, number, headSha: sourceHead, baseSha,
+            headRepository: repository, baseRef: 'main', treeSha: 'b'.repeat(40),
+            entries: files.map(row => ({ ...row, type: 'blob', changeType: 'MODIFIED' })),
+            removedEntries: removed.map(row => ({ ...row, type: 'blob', absentAtHead: true })),
+        };
+        const request = {
+            repository, pullRequestNumber: number, currentSha: sourceHead, baseSha,
+            changedFiles: [...files, ...removed].map(row => row.path), documentationEvidence: evidence,
+        };
+        expect(isPinnedDocumentationEvidence(request)).toBe(true);
+        expect(isPinnedDocumentationEvidence({ ...request, pullRequestNumber: number + 1 })).toBe(false);
+        expect(isPinnedDocumentationEvidence({ ...request, changedFiles: [...request.changedFiles, 'README.md'] })).toBe(false);
+        const mismatch = (key, value) => ({ ...request, documentationEvidence: {
+            ...evidence, [key]: [{ ...evidence[key][0], ...value }, ...evidence[key].slice(1)],
+        } });
+        expect(isPinnedDocumentationEvidence(mismatch('entries', { oid: 'e'.repeat(40) }))).toBe(false);
+        expect(isPinnedDocumentationEvidence(mismatch('removedEntries', { oid: 'e'.repeat(40) }))).toBe(false);
+        expect(isPinnedDocumentationEvidence(mismatch('removedEntries', { absentAtHead: false }))).toBe(false);
     });
 });
