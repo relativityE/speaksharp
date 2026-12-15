@@ -481,7 +481,7 @@ describe('exact migration gate', () => {
         const migration = readFileSync(resolve(root, 'backend/supabase/migrations', TARGET_FILE));
         expect(createHash('sha256').update(migration).digest('hex')).toBe(TARGET_SHA256);
 
-        const workflow = readFileSync(resolve(root, 'product_release/archive/workflows/apply-webhook-db-prerequisite.yml'), 'utf8');
+        const workflow = readFileSync(resolve(root, 'product_release/evidence/retained/workflow-contracts/apply-webhook-db-prerequisite.yml'), 'utf8');
         expect(workflow).toContain(TARGET_SHA256);
         expect(workflow).toMatch(/permissions:\s*\n\s+actions: read\s*\n\s+contents: read/);
         expect(workflow).toContain('environment: production-db');

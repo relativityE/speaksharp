@@ -12,7 +12,7 @@ const REF = 'refs/heads/nightly-regression-state';
 const SHA = /^[a-f0-9]{40}$/;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const MAX = 16 * 1024;
-const RECORD = /^(?:occurrence\/(\d{4}-\d{2}-\d{2})\.json|cleanup\/(\d{4}-\d{2}-\d{2})\.json|recovery\/(\d{4}-\d{2}-\d{2})\/[A-Z][A-Za-z0-9.]{0,7}\.json)$/;
+const RECORD = /^(?:occurrence\/(\d{4}-\d{2}-\d{2})\.json|cleanup\/(\d{4}-\d{2}-\d{2})\.json|recovery\/(\d{4}-\d{2}-\d{2})\/(?:[A-Z][A-Za-z0-9.]{0,7}|run)\.json)$/;
 
 async function readPriorCleanupFiles({ api, baselineCommit, baselineDate } = {}) {
     if (typeof api !== 'function' || !SHA.test(baselineCommit ?? '') || !DATE.test(baselineDate ?? ''))

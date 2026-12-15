@@ -126,7 +126,7 @@ describe('#1472 — unverifiable filler evidence is never shown as a clean resul
         const words = screen.getAllByTestId('filler-breakdown-word').map((w) => w.getAttribute('data-word'));
         expect(words).toEqual(['um']);
         expect(screen.getByTestId('filler-breakdown-count')).toHaveTextContent('×1');
-        expect(screen.getByTestId('after-stats')).toHaveTextContent('1 fillers');
+        expect(screen.getByTestId('after-stats')).toHaveTextContent(/^1 filler\b(?!s)/);
     });
 
     it('CONTROL: observed nonzero counts in Focus Points keep the existing count line', () => {

@@ -23,7 +23,7 @@ export const recoveryDeleteAck = (sha: string): string => `${RECOVERY_DELETE_ACK
  * rc-gates.yml `jobs.gate-3-dast.timeout-minutes` (tests/unit/rcGatesTimeBudget.test.ts asserts equality), so raising the job
  * limit can never silently spend the safety margin.
  */
-export const GATE3_JOB_TIMEOUT_MS = 105 * 60_000;
+export const GATE3_JOB_TIMEOUT_MS = 106 * 60_000;
 export const SAFETY_MARGIN_MS = 30 * 60_000;
 export const MIN_AGE_MS = GATE3_JOB_TIMEOUT_MS + SAFETY_MARGIN_MS;
 

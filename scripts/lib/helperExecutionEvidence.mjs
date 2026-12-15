@@ -80,6 +80,11 @@ export const HELPER_CONTRACTS = Object.freeze([{
   callables:['nightlyLegBinding','legAccountPrefix','legAgeFloorMs','selectNightlyLegTarget','recoverNightlyLeg','legRecoveryReportLine',
     'legRecoveryVerdict','legCredentialVerdict','readNightlyClaim'],
 }, {
+  // Read-only run-wide nightly inventory of the pinned occurrence: counts only, three outcomes, nothing written or deleted.
+  helperFile:'tests/live/helpers/rwtNightlyRunInventory.ts', testFile:'tests/unit/rwtNightlyRunInventory.test.ts',
+  callables:['countRunAccounts','runInventoryStatus','inventoryNightlyRun','readRunInventoryClaim','runInventoryCredentialVerdict',
+    'runInventoryVerdict','runInventoryReportLine','runInventoryTokenVerdict','spendRunKey'],
+}, {
   helperFile:'tests/live/helpers/rwtFillerReference.ts', testFile:'tests/unit/rwtFillerReference1258.test.ts',
   callables:['fillerAnnotationsOf','referenceKeyFor','referenceCount','alignFillers','corpusWordVerdict',
     'corpusVerdicts','corpusRows','hesitationTotals','integrityVerdict','crossCheckCounts'],
@@ -170,7 +175,7 @@ export const HELPER_CONTRACTS = Object.freeze([{
 }, {
   // J3.b (PO 2026-11-29): the bot's coaching judge — rubric verdicts, open-point questions, worker discovery, review record.
   helperFile:'tests/live/helpers/rwtCoachingJudge.ts',testFile:'tests/unit/rwtCoachingJudge.test.ts',
-  callables:['coachingRubricFor','judgeQuestions','phraseGrounding','unsupportedDetailCount','scoreWithServedMeaningModel','judgeFocusCoaching','focusCoachingJudgeRows','discoverMeaningWorkerUrl','meaningModelPins','coachingReviewRecord','writeCoachingReview','exchangeProvenance','groundingQuestions','openMicAdvisoryRows','openMicReviewRubricFor','readTakeTranscript','readReviewEvidence','evidenceRunId','canonicalPairSha256'],
+  callables:['coachingRubricFor','judgeQuestions','phraseGrounding','unsupportedDetailCount','scoreWithServedMeaningModel','judgeFocusCoaching','focusCoachingJudgeRows','discoverMeaningWorkerUrl','meaningModelPins','coachingReviewRecord','coachingReviewMode','recordNoAnswerPacket','writeCoachingReview','exchangeProvenance','groundingQuestions','openMicAdvisoryRows','openMicReviewRubricFor','readTakeTranscript','readReviewEvidence','evidenceRunId','canonicalPairSha256'],
 }, {
   helperFile:'tests/live/helpers/coachingExternal.ts',testFile:'tests/unit/rwtCoachingExternal1258.test.ts',
   callables:['provenExternalOutcome','isCoachingUnavailableHeadline','gracefulFailures','coachingParentVerdict','providerAttemptsFrom','providerAttemptsSummary','coachingAttemptsEvidence'],

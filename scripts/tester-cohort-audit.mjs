@@ -193,7 +193,7 @@ const counts = all.reduce((m, a) => ({ ...m, [a.cohort]: (m[a.cohort] ?? 0) + 1 
 const sanitized = {
     generated_at: new Date().toISOString(),
     invite_cutoff_utc: INVITE_CUTOFF,
-    invite_cutoff_source: 'product_release/archive/superseded-docs-2026-08-29/SOFT_RELEASE_TESTER_INSTRUCTIONS.md (finalized #993/#994)',
+    invite_cutoff_source: 'https://github.com/relativityE/speaksharp/blob/9c4e52be8f5b0e7a5ded7037495fdce13aaddf23/product_release/archive/superseded-docs-2026-08-29/SOFT_RELEASE_TESTER_INSTRUCTIONS.md (finalized #993/#994)',
     totals: {
         auth_accounts: all.length,
         by_cohort: counts,

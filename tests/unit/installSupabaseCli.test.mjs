@@ -134,7 +134,7 @@ test('a binary reporting another version is refused', async () => {
 });
 
 const matrixJobs = () => parse(readFileSync('.github/workflows/db-contract-matrix.yml', 'utf8')).jobs;
-const archivedJobs = (file) => parse(readFileSync(`product_release/archive/workflows/${file}.yml`, 'utf8')).jobs;
+const archivedJobs = (file) => parse(readFileSync(`product_release/evidence/retained/workflow-contracts/${file}.yml`, 'utf8')).jobs;
 
 function assertAccountClosureInstallerPolicy(job) {
     assert.ok(Array.isArray(job?.steps), 'the exact account_closure_proof job must still exist');

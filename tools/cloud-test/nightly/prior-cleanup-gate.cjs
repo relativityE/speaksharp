@@ -15,6 +15,7 @@
  *   recovery/<date>/<leg>.json    a bound recovery that clears one leg
  */
 const { REQUIRED } = require('./schedule-node-contract.cjs');
+const { runInventoryClears } = require('./nightly-run-inventory-record.cjs');
 
 const UNREADABLE = Symbol('unreadable');
 const EXPECTED = [...REQUIRED].sort().join('\n');
@@ -45,7 +46,18 @@ function priorCleanupAdmission({ baselineDate, files } = {}) {
             !RUN.test(claim.runId ?? '') || claim.attempt !== 1 || !SHA.test(claim.sourceSha ?? '') || !SHA.test(claim.servedSha ?? ''))
             return deny('nightly-prior-claim-unreadable', { slot: date });
         const record = files[`cleanup/${date}.json`];
-        if (record === undefined) return deny('nightly-prior-cleanup-record-missing', { slot: date });
+        if (record === undefined) {
+            // PO, 12-15: a night with no cleanup record (it died before its writer) clears only by ONE bound run-wide
+            // inventory proving nothing of that run remains today: its own outcome, never a leg's complete/no-effects.
+            const inventory = files[`recovery/${date}/run.json`];
+            if (inventory === undefined) return deny('nightly-prior-cleanup-record-missing', { slot: date });
+            if (inventory === UNREADABLE) return deny('nightly-prior-recovery-unreadable', { slot: date });
+            if (!runInventoryClears(inventory, claim, date)) return deny('nightly-prior-run-inventory-unproven', { slot: date });
+            for (const p of Object.keys(files))
+                if (p.startsWith(`recovery/${date}/`) && files[p] === UNREADABLE)
+                    return deny('nightly-prior-recovery-unreadable', { slot: date });
+            continue;
+        }
         if (record?.schema !== 'speaksharp-nightly-cleanup/v1' || !bindsTo(record, claim, date) || !plain(record.legs) ||
             Object.keys(record.legs).sort().join('\n') !== EXPECTED)
             return deny('nightly-prior-cleanup-record-unverified', { slot: date });

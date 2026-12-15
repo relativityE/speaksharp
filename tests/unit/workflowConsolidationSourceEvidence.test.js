@@ -22,10 +22,10 @@ test('proves consolidated workflow input source routes while awarding no runtime
     const bound = sourceContractBinding(root, WORKFLOW_CONSOLIDATION_INPUTS).map(({ file }) => file);
     for (const file of [
         'scripts/lib/workflowConsolidationSourceEvidence.mjs',
-        'product_release/archive/workflows/posthog-gate-b.yml',
+        'product_release/evidence/retained/workflow-contracts/posthog-gate-b.yml',
         '.github/workflows/db-contract-matrix.yml',
         'tests/http/vitest.http.config.mjs',
-        'product_release/archive/workflows/stress-endurance.yml',
+        'product_release/evidence/retained/workflow-contracts/stress-endurance.yml',
         'package.json',
     ]) assert(bound.includes(file));
 });

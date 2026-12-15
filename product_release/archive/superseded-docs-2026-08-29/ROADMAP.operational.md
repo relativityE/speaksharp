@@ -46,7 +46,7 @@ This document tracks identified risks and their impact on the 12-hour launch win
 1. **Validate Fail-Closed Quota**: Verify the deployed `check-usage-limit` function returns fail-closed responses on RPC/internal uncertainty.
 2. **Validate AI Suggestions**: Verify the deployed Gemini suggestion path returns safe fallback output on malformed responses and does not 500 the analytics page.
 3. **Stripe Verification**: Not required for the controlled **no-billing beta** — paid checkout is intentionally closed by the payment switches (`VITE_PAYMENTS_ENABLED` / `PAYMENTS_ENABLED` both OFF), NOT by the key class; `stripeKeyClass="test"` + the Beta-50 billing freeze are co-facts. The billing journey is proven in Stripe **test** mode (accepted proof). A live-money transaction is **not** a required proof; an optional controlled live smoke may occur only after separately authorized activation (`PAID_OPS_HARDENING_RUNBOOK.md`) — do **not** run a live charge during this beta.
-4. **Env Verification**: Complete the [LAUNCH_ENV_CHECKLIST.md](./LAUNCH_ENV_CHECKLIST.md).
+4. **Env Verification**: Complete the [LAUNCH_ENV_CHECKLIST.md](https://github.com/relativityE/speaksharp/blob/9c4e52be8f5b0e7a5ded7037495fdce13aaddf23/product_release/archive/superseded-docs-2026-08-29/LAUNCH_ENV_CHECKLIST.md).
 5. **Canary Maintenance**: Keep GitHub canary and soak green after deploys; record changing run IDs only in `RELEASE_STATUS.md`.
 6. **Benchmark Workflow Boundary**: Keep user-facing benchmark claims limited to engines with current benchmark evidence. Native Browser STT is not a corpus/WER release benchmark.
 7. **Usage Edge CORS**: Verify `check-usage-limit` returns request-aware CORS headers for allowed production origins after Edge deploys.

@@ -141,8 +141,24 @@ interface PromptGenerationReceipt {
     has_session: boolean;
     client_release_id: string | null;
     session_binding_sha256: string | null;
+    /** PO 2026-12-04 Auto fallback: present only when the Edge ran Auto (see AUTO_FALLBACK_RESPONSE_KEYS). */
+    fallback_mode?: string;
+    fallback_path?: string | null;
+    fallback_moved?: boolean;
+    fallback_claude?: string;
+    fallback_override?: string;
+    attempt_1_reason?: string | null;
+    attempt_1_status?: number | null;
+    attempt_2_reason?: string | null;
+    attempt_2_status?: number | null;
   };
 }
+
+/** The Edge diagnostic's Auto-fallback fields, copied into the generation receipt only when the Edge emitted them. */
+export const AUTO_FALLBACK_RESPONSE_KEYS = Object.freeze([
+  'fallback_mode', 'fallback_path', 'fallback_moved', 'fallback_claude', 'fallback_override',
+  'attempt_1_reason', 'attempt_1_status', 'attempt_2_reason', 'attempt_2_status',
+] as const);
 
 export interface RwtCoachingTakeEvidence {
   runId: string;
@@ -367,7 +383,7 @@ export function recomputeCoachingPromptSha256(
   return createHash('sha256').update(prompt, 'utf8').digest('hex');
 }
 
-function evaluatePromptBinding(take: RwtCoachingTakeEvidence, releaseSha: string) {
+export function evaluateCoachingPromptBinding(take: RwtCoachingTakeEvidence, releaseSha: string) {
   const hold = (reason: string) => ({ verdict: 'HOLD' as const, reason });
   const proof = take.promptGenerationReceipt;
   const computed = recomputeCoachingPromptSha256(take.savedInputReadback);
@@ -380,11 +396,16 @@ function evaluatePromptBinding(take: RwtCoachingTakeEvidence, releaseSha: string
     response = exactKeys(proof.response,
       ['request_id', 'attempt_id', 'client_attempt', 'status', 'outcome', 'reason', 'provider', 'configured_model',
         'observed_model', 'source', 'provider_attempts', 'retry_count', 'prompt_sha256', 'product', 'has_session',
-        'client_release_id', 'session_binding_sha256'], [], 'promptGenerationReceipt.response');
+        'client_release_id', 'session_binding_sha256'], AUTO_FALLBACK_RESPONSE_KEYS, 'promptGenerationReceipt.response');
   } catch {
     return hold('generation_receipt_shape_unavailable');
   }
   const expectedSessionBinding = coachingSessionBindingSha256(take.savedInputReadback.userId, take.savedInputReadback.sessionId);
+  // A receipt that claims the Auto fallback must prove all of it; one that does not claim it keeps today's exact rules.
+  // Edge sends fallback_mode:'auto' on every Auto request, so the claim is a move or a Claude answer for a Gemini
+  // selection, never the mode alone (a first-attempt Gemini success is ordinary Gemini proof).
+  const fallback = response.fallback_moved === true || response.provider === 'anthropic_claude'
+    && approvedCoachingProvider(String(response.configured_model)) === 'google_gemini';
   const requestMatches = request.sessionId === take.savedInputReadback.sessionId
     && request.product === take.savedInputReadback.product
     && request.requestId === response.request_id && request.attemptId === response.attempt_id
@@ -394,13 +415,15 @@ function evaluatePromptBinding(take: RwtCoachingTakeEvidence, releaseSha: string
         && take.diagnosticAttemptId === request.attemptId
         && take.diagnosticClientAttempt === request.clientAttempt));
   const responseMatches = response.status === 200 && response.outcome === 'success' && response.reason === 'none'
-    && response.provider === approvedCoachingProvider(String(response.configured_model)) && response.source === 'fresh' && response.has_session === true
+    && response.provider === (fallback ? 'anthropic_claude' : approvedCoachingProvider(String(response.configured_model)))
+    && response.source === 'fresh' && response.has_session === true
     && response.provider === take.authorityReceipt.provider
     && response.product === take.savedInputReadback.product && response.client_release_id === releaseSha
     && isApprovedCoachingSelection(String(response.configured_model))
     && (take.source !== 'fresh' || response.configured_model === take.configuredModel)
     && response.observed_model === take.authorityReceipt.model
-    && (response.configured_model === coachingContract.model
+    && (fallback ? APPROVED_CLAUDE_MODELS.includes(String(response.observed_model))
+      : response.configured_model === coachingContract.model
       ? (response.observed_model === coachingContract.model
         || /^-\d{3}$/.test(String(response.observed_model).slice(coachingContract.model.length))
           && String(response.observed_model).startsWith(coachingContract.model))
@@ -408,7 +431,7 @@ function evaluatePromptBinding(take: RwtCoachingTakeEvidence, releaseSha: string
     && Number.isInteger(response.provider_attempts) && Number(response.provider_attempts) >= 1
     && response.retry_count === Number(response.provider_attempts) - 1
     && response.session_binding_sha256 === expectedSessionBinding;
-  if (!requestMatches || !responseMatches) {
+  if (!requestMatches || !responseMatches || (fallback && !provenAutoFallback(take, releaseSha))) {
     return { verdict: 'FAIL' as const, reason: 'generation_request_or_session_binding_mismatch', recomputedSha256: computed };
   }
   if (!SHA64.test(String(response.prompt_sha256)) || response.prompt_sha256 !== computed
@@ -434,6 +457,37 @@ export function approvedCoachingProvider(id: string): 'google_gemini' | 'anthrop
 }
 export function isApprovedCoachingSelection(id: string): boolean {
     return approvedCoachingProvider(id) !== null;
+}
+
+/**
+ * PO 2026-12-04 coaching fallback (Sam 2026-12-14): Auto may answer a selected Gemini's request with an approved Claude. That
+ * Claude answer counts ONLY when the take's own bound generation receipt (same request, attempt, session binding and release)
+ * proves the whole path: Auto mode, exactly `selected_gemini>claude`, moved, Claude reserved inside the cap, no Claude-first
+ * override, an eligible first failure (the Gemini's own timeout, a 429 or a 503), and a fresh approved Claude answer on the
+ * second attempt. A cache replay, a pin, an override start or any other path keeps today's rule: the model's own provider.
+ */
+export function provenAutoFallback(take: RwtCoachingTakeEvidence, releaseSha: string): boolean {
+  const proof = take.promptGenerationReceipt;
+  if (!proof || take.source !== 'fresh') return false;
+  const r = proof.response;
+  const q = proof.request;
+  const eligibleFailure = r.attempt_1_reason === 'provider_timeout'
+    || (r.attempt_1_reason === 'provider_http_4xx' && r.attempt_1_status === 429)
+    || (r.attempt_1_reason === 'provider_http_5xx' && r.attempt_1_status === 503);
+  return r.fallback_mode === 'auto' && r.fallback_path === 'selected_gemini>claude' && r.fallback_moved === true
+    && r.fallback_claude === 'reserved' && ['none', 'set', 'not_set'].includes(String(r.fallback_override))
+    && eligibleFailure && r.attempt_2_reason === 'none' && r.attempt_2_status === 200
+    && r.status === 200 && r.outcome === 'success' && r.reason === 'none' && r.source === 'fresh'
+    && approvedCoachingProvider(String(r.configured_model)) === 'google_gemini' && r.configured_model === take.configuredModel
+    && r.provider === 'anthropic_claude' && APPROVED_CLAUDE_MODELS.includes(String(r.observed_model))
+    && r.provider_attempts === 2 && r.retry_count === 1 && take.providerAttempts === 2 && take.retryCount === 1
+    && q.sessionId === take.sessionId && q.product === take.product
+    && q.requestId === take.diagnosticRequestId && q.attemptId === take.diagnosticAttemptId
+    && q.clientAttempt === take.diagnosticClientAttempt
+    && r.request_id === q.requestId && r.attempt_id === q.attemptId && r.client_attempt === q.clientAttempt
+    && q.clientReleaseId === releaseSha && r.client_release_id === releaseSha
+    && r.session_binding_sha256 === coachingSessionBindingSha256(take.userId, take.sessionId)
+    && take.authorityReceipt.provider === 'anthropic_claude' && take.authorityReceipt.model === r.observed_model;
 }
 
 function validateTake(take: RwtCoachingTakeEvidence, releaseSha: string, label: string): void {
@@ -480,7 +534,10 @@ function validateTake(take: RwtCoachingTakeEvidence, releaseSha: string, label: 
   const receipt = take.authorityReceipt;
   const computedSuggestionSha256 = canonicalSuggestionSha256(receipt.ai_suggestions);
   if (receipt.session_id !== take.sessionId || receipt.user_id !== take.userId
-    || receipt.provider !== approvedCoachingProvider(take.configuredModel) || receipt.provider_request_made !== true
+    || receipt.provider !== (provenAutoFallback(take, releaseSha) ? 'anthropic_claude' : approvedCoachingProvider(take.configuredModel))
+    // A receipt that claims an Auto move must prove all of it, even when the configured model alone would pass (a pin).
+    || (take.promptGenerationReceipt?.response.fallback_moved === true && !provenAutoFallback(take, releaseSha))
+    || receipt.provider_request_made !== true
     || !MODEL_ID.test(receipt.model) || !SHA64.test(receipt.receipt_suggestion_sha256)
     || !SHA64.test(receipt.current_suggestion_sha256)
     || receipt.current_suggestion_sha256 !== receipt.receipt_suggestion_sha256) {
@@ -546,8 +603,8 @@ export function buildRwtCoachingEvidenceArtifact(rawInput: RwtCoachingEvidenceIn
     product: input.firstTake.product,
     fixture: { name: input.firstTake.fixtureName, sha256: input.firstTake.fixtureSha256 },
     ...(distinctRepeat ? { repeatFixture: { name: input.repeatTake.fixtureName, sha256: input.repeatTake.fixtureSha256 } } : {}),
-    firstTake: { ...input.firstTake, promptBinding: evaluatePromptBinding(input.firstTake, input.releaseSha) },
-    repeatTake: { ...input.repeatTake, promptBinding: evaluatePromptBinding(input.repeatTake, input.releaseSha) },
+    firstTake: { ...input.firstTake, promptBinding: evaluateCoachingPromptBinding(input.firstTake, input.releaseSha) },
+    repeatTake: { ...input.repeatTake, promptBinding: evaluateCoachingPromptBinding(input.repeatTake, input.releaseSha) },
   };
 }
 
