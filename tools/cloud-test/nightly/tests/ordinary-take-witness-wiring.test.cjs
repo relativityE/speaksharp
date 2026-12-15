@@ -185,7 +185,7 @@ test('through the entry and the publisher: a verified witness is published as ev
     assert.equal(r.takeWitness.witness,'verified');
     const out=publishOrdinary(r,'J4.a');
     assert.deepEqual(out.takeWitness,{scope:'evidence-only',witness:'verified',reason:'one_saved_take'});
-    assert.deepEqual([out.legs,out.cleanup,out.reason],[{'J4.a':'HOLD'},'verified','provider-side-readback-not-installed']);
+    assert.deepEqual([out.legs,out.cleanup,out.reason],[{'J4.a':'HOLD'},'verified','independent-telemetry-readback-not-proven']);
     // Control: the same leg with no witness port. Everything but the one evidence field is identical.
     const b=await dirs(t), plain=world();
     const without=publishOrdinary(await runHostedOrdinary({env:hostedEnv,cwd:b.cwd,checkoutSha:sha,servedSha,dispatchId:'J4.a',ports:ports(plain)}),'J4.a');

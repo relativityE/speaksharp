@@ -42,6 +42,8 @@ async function runHostedOrdinary({ env, cwd, checkoutSha, servedSha, dispatchId,
         return {
             admitted:true, executed:true, qualification:'nightly-only', identity:browser.identity,
             stop:score.stop, legs:Object.fromEntries(score.legs), suites:score.suites,
+            // Verified only by the settle port's own bound readback (ordinary-readback.cjs); never inferred here.
+            telemetryVerified:settled.telemetryVerified===true,
             // Evidence only: carried beside the score, never read by it (ordinary-take-witness.cjs).
             ...('takeWitness' in browser ? {takeWitness:browser.takeWitness} : {}),
         };

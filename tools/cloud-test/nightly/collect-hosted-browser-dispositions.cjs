@@ -40,8 +40,10 @@ function collectHostedBrowserDispositions({runId, attempt, orchestrationSha, ser
         }
         const cleanup = cleanupProven.ordinary(parsed) ? 'verified' : 'unverified';
         const fail = cleanup === 'verified' && isDeepStrictEqual(parsed.legs, {[id]:'FAIL'});
-        rows.push({id, executed:true, cleanup, outcome:fail?'FAIL':'HOLD',
-            reason: fail ? 'browser-assertion-failed'
+        // PASS only when the job itself published PASS for exactly this leg on its verified independent readback.
+        const pass = cleanup === 'verified' && isDeepStrictEqual(parsed.legs, {[id]:'PASS'}) && parsed.reason === 'scored-settled-receipts';
+        rows.push({id, executed:true, cleanup, outcome:fail?'FAIL':pass?'PASS':'HOLD',
+            reason: fail ? 'browser-assertion-failed' : pass ? 'scored-settled-receipts'
                 : cleanup==='unverified' ? 'run-owned-cleanup-unverified' : 'independent-telemetry-readback-not-proven'});
     }
     return {qualification:'nightly-browser-subset-only', required:rows.length, executed:rows.filter(r=>r.executed).length,
