@@ -381,11 +381,12 @@ export function telemetryClassRows(receipt: RwtReceipt, tap: AnalyticsTap, claim
     // Codex r4199883459: the claim is limited to bodies the browser EXPOSES; Blob beacons are counted, never claimed decoded.
     const decoded = tap.undecodable === 0 && tap.events.length > 0;
     const decodeDetail = tap.undecodable > 0 ? 'at least one exposed analytics body could not be decoded'
-        : tap.events.length === 0 ? (tap.blindBeacons > 0 ? 'no event was decoded; some beacon bodies were not exposed' : 'no analytics event was observed')
+        : tap.events.length === 0 ? (tap.eventlessBodies > 0 ? 'analytics bodies decoded but none held an event record'
+            : tap.blindBeacons > 0 ? 'no event was decoded; some beacon bodies were not exposed' : 'no analytics event was observed')
             : tap.blindBeacons === 0 ? 'every analytics body decoded'
                 : `every exposed analytics body decoded; ${tap.blindBeacons} beacon body(ies) not exposed by the browser (not claimed — the received readback decides)`;
     receipt.row('telemetry decodable', decoded ? 'PASS' : 'FAIL', decodeDetail,
-        { events: tap.events.length, undecodable: tap.undecodable, blindBeacons: tap.blindBeacons });
+        { events: tap.events.length, undecodable: tap.undecodable, blindBeacons: tap.blindBeacons, eventlessBodies: tap.eventlessBodies });
     receipt.row('signup-stage telemetry (user class)', userJourneys.length > 0 ? 'PASS' : 'HOLD',
         'pre-claim signup events were sent as ordinary user traffic (sent, not yet received)',
         { userEvents: tap.events.filter((e) => e.trafficType === 'user').length, userJourneys: userJourneys.length });
@@ -778,10 +779,16 @@ export function analyticsRoute(path: string | null | undefined): boolean {
  * reported that request failed; `pending` while no outcome is known; `unobservable` when capture ended first.
  */
 export type TransportOutcome = '2xx' | '3xx' | '4xx' | '5xx' | 'other_status' | 'failed' | 'aborted' | 'pending' | 'unobservable';
-/** One PostHog request the tap saw carry events (decoded) or an opaque body (blind), and its outcome. Names only. */
+/**
+ * What one recognized capture request's body turned out to hold (Sam, 15 Dec, #9): `events` (at least one named event
+ * decoded), `eventless` (decoded, but no named event: an empty array or an unrecognized envelope), `undecodable` (bytes no
+ * known encoding reads) or `opaque` (the browser exposed no body). Recorded per request, beside that request's outcome.
+ */
+export type TransportBody = 'events' | 'eventless' | 'undecodable' | 'opaque';
+/** One recognized PostHog capture request, its body state and its outcome. Names only. */
 export interface BatchTransport {
     /** Every decoded batch number taken from this request (a repeated attach decodes the same request again). */
-    batches: number[]; names: string[]; blind: boolean; outcome: TransportOutcome;
+    batches: number[]; names: string[]; blind: boolean; body: TransportBody; outcome: TransportOutcome;
 }
 export function statusClass(status: number | null | undefined): TransportOutcome {
     if (typeof status !== 'number' || !Number.isInteger(status)) return 'other_status';
@@ -822,6 +829,12 @@ export class AnalyticsTap {
     /** #1258 F3: every capture attempt's closed outcome, so a missing binding says WHY in the receipt (content-free). */
     readonly actionCaptures: ActionCaptureAttempt[] = [];
     undecodable = 0;
+    /**
+     * Sam, 15 Dec (#9): exposed analytics bodies that DID decode but held no record with an event name (an opaque or
+     * wrapped batch). Counted per request, never per event: nothing inside such a body is claimed. Before this, such a
+     * request left no trace, so a run with only opaque bodies read the same as one that sent nothing.
+     */
+    eventlessBodies = 0;
     /** #1258 R11: sequence number of decoded event payloads, so each event keeps its batch (see `SentEvent.batch`). */
     private batchSeq = 0;
     /** PostHog POSTs whose body the browser does not expose (a Blob `sendBeacon` on page-hide). See `sentVerdict`. */
@@ -885,10 +898,14 @@ export class AnalyticsTap {
             const body = request.postDataBuffer();
             if (!body || body.length === 0) {
                 this.blindBeacons += 1; this.blindAt.push(Date.now()); this.blindSent.push({ at: Date.now(), page }); this.notePosthogRequest(Date.now(), page);
-                this.track(request, { batches: [], names: [], blind: true, outcome: 'pending' });
+                this.track(request, { batches: [], names: [], blind: true, body: 'opaque', outcome: 'pending' });
                 return;
             }
+            // Sam, 15 Dec (#9): track the recognized request BEFORE decoding, so a malformed, empty or unrecognized body
+            // still gets its own same-request outcome; its body state is filled in once decoding has run.
+            const tracked = this.track(request, { batches: [], names: [], blind: false, body: 'eventless', outcome: 'pending' });
             const before = this.events.length;
+            const undecodableBefore = this.undecodable;
             const batch = ++this.batchSeq;
             let batchIndex = 0;
             for (const entry of this.decode(body)) {
@@ -947,21 +964,31 @@ export class AnalyticsTap {
                 Object.defineProperty(this.events[i], 'sourceDocument', { get: () => (ref.resolved ? ref.generation : undefined), enumerable: false });
                 Object.defineProperty(this.events[i], 'sourceDocumentAt', { get: () => (ref.resolved ? ref.committedAt : undefined), enumerable: false });
             }
-            if (this.events.length > before) {
-                this.notePosthogRequest(Date.now(), page);
-                this.track(request, { batches: [batch], names: this.events.slice(before).map((e) => e.event), blind: false, outcome: 'pending' });
+            const decodedEvents = this.events.length > before;
+            const state: TransportBody = decodedEvents ? 'events' : this.undecodable > undecodableBefore ? 'undecodable' : 'eventless';
+            if (state === 'eventless') this.eventlessBodies += 1;
+            if (tracked) {
+                // A request that ever decoded events stays `events` (a repeated attach can't downgrade it).
+                if (tracked.record.body !== 'events') tracked.record.body = state;
+                if (decodedEvents) {
+                    tracked.record.batches.push(batch);
+                    if (tracked.fresh) tracked.record.names.push(...this.events.slice(before).map((e) => e.event));
+                }
             }
+            if (decodedEvents) this.notePosthogRequest(Date.now(), page);
         });
     }
 
-    private track(request: Request, transport: BatchTransport): void {
+    /** The request's transport record (`fresh` when this call created it), or null once capture has closed. */
+    private track(request: Request, transport: BatchTransport): { record: BatchTransport; fresh: boolean } | null {
         // After capture closed no new transport record is made; the sent-event capture itself is unchanged.
-        if (!this.transportOpen) return;
+        if (!this.transportOpen) return null;
         // The SAME request decoded again (a repeated attach) joins its existing record — one request, one outcome.
         const existing = this.transportByRequest.get(request);
-        if (existing) { existing.batches.push(...transport.batches); return; }
+        if (existing) { existing.batches.push(...transport.batches); return { record: existing, fresh: false }; }
         this.transports.push(transport);
         this.transportByRequest.set(request, transport);
+        return { record: transport, fresh: true };
     }
 
     private removeTransportListeners(): void {
@@ -1016,6 +1043,12 @@ export class AnalyticsTap {
         out.transport_blind_requests = blind.length;
         out.transport_blind_outcomes = blind.length === 0 ? 'none'
             : [...blind.reduce((m, t) => m.set(t.outcome, (m.get(t.outcome) ?? 0) + 1), new Map<TransportOutcome, number>())].map(([o, n]) => `${o}:${n}`).sort().join(',');
+        // Sam, 15 Dec (#9): requests whose exposed body held no readable event, each with its OWN outcome, as
+        // `state/outcome:count`. Request-level only: nothing in such a body is claimed or attributed to a take.
+        const unread = this.transports.filter((t) => t.body === 'eventless' || t.body === 'undecodable');
+        out.transport_unread_requests = unread.length;
+        out.transport_unread_outcomes = unread.length === 0 ? 'none'
+            : [...unread.reduce((m, t) => m.set(`${t.body}/${t.outcome}`, (m.get(`${t.body}/${t.outcome}`) ?? 0) + 1), new Map<string, number>())].map(([o, n]) => `${o}:${n}`).sort().join(',');
         return out;
     }
 

@@ -139,13 +139,15 @@ test('diagnostics never change a leg outcome', async () => {
 test('publishes only fixed telemetry and marker failure kinds from observed rows', async () => {
     const bind = ['focus-points-session', 'J3.a'];
     const run = rows => runHostedCoaching(fixture(bind[1], { [bind[0]]: rows }).args);
-    for (const [events, undecodable, blindBeacons, kind] of [
+    for (const [events, undecodable, blindBeacons, kind, eventlessBodies] of [
         [1, 2, 0, 'telemetry-undecodable-body'], [0, 0, 2, 'telemetry-no-readable-bodies'], [0, 0, 0, 'telemetry-no-events'],
+        // Sam, 15 Dec (#9): request-level eventless count; undecodable still wins, and an eventless body beats a blind beacon.
+        [0, 0, 2, 'telemetry-eventless-body', 1], [0, 0, 0, 'telemetry-eventless-body', 3], [0, 1, 0, 'telemetry-undecodable-body', 3],
     ]) {
-        const v = await run([{ step: 'telemetry decodable', verdict: 'FAIL', detail: PLANTED[0], evidence: { events, undecodable, blindBeacons, private: PLANTED[1] } }]);
+        const v = await run([{ step: 'telemetry decodable', verdict: 'FAIL', detail: PLANTED[0], evidence: { events, undecodable, blindBeacons, private: PLANTED[1], ...(eventlessBodies === undefined ? {} : { eventlessBodies }) } }]);
         assert.deepEqual(v.diagnostics.byOwner['J3.a'].notPassing, [{ id: 'telemetry-decodable', verdict: 'FAIL', kind }]);
         assert.equal(v.legs['J3.a'], 'FAIL');
-        assert.doesNotMatch(JSON.stringify(v), /PLANTED|"events":|"blindBeacons":/);
+        assert.doesNotMatch(JSON.stringify(v), /PLANTED|"events":|"blindBeacons":|"eventlessBodies":/);
     }
     const bounds = 'ok@12.345..12.678,late@23.450..24.000';
     const one = await run([{ step: 'marker timing vs audio', verdict: 'FAIL', evidence: { perPoint: bounds } }]);
@@ -282,4 +284,12 @@ test('a lone mapped PASS row with verified telemetry never reports a leg as an e
     const v = await runHostedCoaching(x.args);
     assert.equal(v.legs['J1.b'], 'PASS', 'precondition: the suite verdict is PASS');
     assert.ok(!v.executedLegs.includes('J1.b'), 'one row must not make J1.b an executed PASS');
+});
+
+// Sam, 15 Dec (#9): a malformed request-level count is never classified (no kind is published).
+test('a malformed eventless count publishes no telemetry kind', async () => {
+    for (const eventlessBodies of [-1, 1.5, '2', null]) {
+        const v = await runHostedCoaching(fixture('J3.a', { 'focus-points-session': [{ step: 'telemetry decodable', verdict: 'FAIL', evidence: { events: 0, undecodable: 0, blindBeacons: 0, eventlessBodies } }] }).args);
+        assert.deepEqual(v.diagnostics.byOwner['J3.a'].notPassing, [{ id: 'telemetry-decodable', verdict: 'FAIL' }], String(eventlessBodies));
+    }
 });

@@ -317,7 +317,7 @@ const ORDINARY_ROW_ALLOWLIST = new Map([
 const VERDICTS = new Set(['FAIL', 'HOLD', 'HUMAN', 'NOT RUN', 'NOT_RUN', 'EXTERNAL']);
 const MAX_IDS = 20;
 const PUBLISHED_FAILURE_KINDS = new Map([
-    ['telemetry-decodable', new Set(['telemetry-undecodable-body', 'telemetry-no-readable-bodies', 'telemetry-no-events'])],
+    ['telemetry-decodable', new Set(['telemetry-undecodable-body', 'telemetry-eventless-body', 'telemetry-no-readable-bodies', 'telemetry-no-events'])],
     ['marker-timing-vs-audio', new Set(['marker-early', 'marker-late', 'marker-out-of-order', 'marker-unspoken',
         'marker-no-live-change', 'marker-multiple-violations'])],
 ]);

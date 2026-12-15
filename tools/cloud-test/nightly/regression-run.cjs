@@ -103,8 +103,12 @@ function observedFailureKind(row, raw) {
     if (row.step === 'telemetry decodable') {
         const counts = [e?.events, e?.undecodable, e?.blindBeacons];
         if (!counts.every(n => Number.isSafeInteger(n) && n >= 0)) return null;
+        // Request-level only (Sam, 15 Dec): absent in receipts written before the count existed, which then classify as before.
+        const eventless = e.eventlessBodies === undefined ? 0 : e.eventlessBodies;
+        if (!Number.isSafeInteger(eventless) || eventless < 0) return null;
         if (e.undecodable > 0) return 'telemetry-undecodable-body';
-        if (e.events === 0) return e.blindBeacons > 0 ? 'telemetry-no-readable-bodies' : 'telemetry-no-events';
+        if (e.events === 0) return eventless > 0 ? 'telemetry-eventless-body'
+            : e.blindBeacons > 0 ? 'telemetry-no-readable-bodies' : 'telemetry-no-events';
         return null;
     }
     if (typeof e?.perPoint !== 'string' || e.perPoint.length > 512) return null;
