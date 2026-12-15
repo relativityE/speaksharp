@@ -110,16 +110,24 @@ export function AccountAppInstance({ children }: { children: ReactNode }) {
                 if (firstAdmission && sameRequestSession(requestAuth, current) && !retired && !signal?.aborted) {
                     const abandoned = consumeAbandonedSignInOpen(requestAuth.user.id, instance);
                     if (!error && data === false && abandoned) {
-                        // J6: first ONE atomic server step from this tab's own released predecessor to this document, so the
-                        // slot is never free and a waiting device cannot enter in between. The server requires the same
-                        // login session, the exact predecessor, its pagehide release and no live recording.
-                        const moved = await send('handoff_app_instance', { p_from_instance_id: abandoned, p_to_instance_id: instance });
-                        if (!moved.error && moved.data === true) {
+                        // J6: the slot is never freed. This document first releases exactly its own tab's predecessor (the
+                        // same checks close used: same login session, exact instance, no live recording; an already landed
+                        // pagehide release is simply repeated), then ONE atomic server step moves the slot to it. A waiting
+                        // device is refused throughout. A refusal (stale or wrong predecessor, live recording, another
+                        // holder) leaves everything as it was: this document stays refused and nothing is deleted.
+                        const missing = (result: { error: unknown }) => (result.error as { code?: unknown } | null)?.code === 'PGRST202';
+                        const released = await send('release_app_instance', { p_instance_id: abandoned });
+                        const moved = !released.error && released.data === true && sameRequestSession(requestAuth, current)
+                            && !retired && !signal?.aborted
+                            ? await send('handoff_app_instance', { p_from_instance_id: abandoned, p_to_instance_id: instance })
+                            : null;
+                        if (moved && !moved.error && moved.data === true) {
                             ({ data, error } = moved);
-                        } else if (sameRequestSession(requestAuth, current) && !retired && !signal?.aborted) {
-                            // #2207 path for a predecessor whose pagehide release never landed. The server checks the old
-                            // instance AND Auth session. Never replace a live holder, even if that holder happens to share
-                            // this login. Retry this new instance once.
+                        } else if (missing(released)
+                            && sameRequestSession(requestAuth, current) && !retired && !signal?.aborted) {
+                            // Old schema only (the release RPC itself does not exist): the #2207 close-then-open handoff. A
+                            // successful release proves the new schema, so nothing after it ever closes. The server checks
+                            // the old instance AND Auth session; never replace a live holder. Retry this new instance once.
                             const closed = await call('close_app_instance', abandoned);
                             if (!closed.error && typeof closed.data === 'boolean'
                                 && sameRequestSession(requestAuth, current) && !retired && !signal?.aborted) {
