@@ -40,7 +40,7 @@ function buildNightlyAuthorityFiles({ reviewedSource, orchestrationSha, stateRoo
     if (!DIGEST.test(nonce ?? '')) throw Error('nonce-invalid');
     const start = utcMs(notBefore), end = utcMs(notAfter);
     if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start || end - start > 3_600_000
-        || new Date(start).getUTCHours() < 3 || notBefore.slice(0, 10) !== notAfter.slice(0, 10)) throw Error('approval-window-invalid');
+        || notBefore.slice(0, 10) !== notAfter.slice(0, 10)) throw Error('approval-window-invalid');
     const grants = { 'J1.b': claudeGrantDigests['J1.b'] ?? null, 'J3.b': claudeGrantDigests['J3.b'] ?? null };
     const geminiFirst = grants['J1.b'] === null && grants['J3.b'] === null;
     if (!geminiFirst && !(DIGEST.test(grants['J1.b'] ?? '') && DIGEST.test(grants['J3.b'] ?? ''))) throw Error('claude-grants-incomplete');

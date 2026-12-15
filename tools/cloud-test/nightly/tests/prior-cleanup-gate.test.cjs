@@ -120,3 +120,26 @@ test('an invalid baseline or file map refuses', () => {
         { baselineDate: '2026-12-10', files: [] }, {}])
         assert.equal(priorCleanupAdmission(args).admitted, false);
 });
+
+// PO, 12-15: manual runs start whenever the PO says, so one date can hold several; each keeps its own claim and cleanup.
+test('same-date manual runs are each checked on their own record; one unproven run blocks, naming its own key', () => {
+    const d = '2026-12-15';
+    const files = {
+        'occurrence/2026-12-15.json': claim(d, '99'), 'cleanup/2026-12-15.json': cleanup(d, clean, '99'),
+        'occurrence/2026-12-15-run-601.json': claim(d, '601'), 'cleanup/2026-12-15-run-601.json': cleanup(d, clean, '601'),
+        'occurrence/2026-12-15-run-602.json': claim(d, '602'),
+        'cleanup/2026-12-15-run-602.json': cleanup(d, { ...clean, 'J4.a': unproven }, '602'),
+    };
+    assert.deepEqual(decide(files), { admitted: false, reason: 'nightly-prior-cleanup-unproven', slot: '2026-12-15-run-602', leg: 'J4.a' });
+    // CONTROL: once 602 proves cleanup too, all three records on the date are checked and admitted.
+    assert.deepEqual(decide({ ...files, 'cleanup/2026-12-15-run-602.json': cleanup(d, clean, '602') }), { admitted: true, checked: 3 });
+    // Another run's cleanup never clears a manual run: 602 with no record of its own is missing, not borrowed from 601.
+    const { 'cleanup/2026-12-15-run-602.json': _gone, ...without } = files;
+    assert.deepEqual(decide(without), { admitted: false, reason: 'nightly-prior-cleanup-record-missing', slot: '2026-12-15-run-602' });
+});
+
+test('a manual claim stored under another run id is unreadable, never trusted', () => {
+    const d = '2026-12-15';
+    assert.deepEqual(decide({ 'occurrence/2026-12-15-run-601.json': claim(d, '602'), 'cleanup/2026-12-15-run-601.json': cleanup(d, clean, '602') }),
+        { admitted: false, reason: 'nightly-prior-claim-unreadable', slot: '2026-12-15-run-601' });
+});

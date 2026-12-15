@@ -1,5 +1,6 @@
 "use strict";
 const {isAuthorizedManualOccurrence}=require('./manual-occurrence.cjs');
+const {occurrenceKey}=require('./occurrence-key.cjs');
 
 const REPO='relativityE/speaksharp';
 const WORKFLOW='.github/workflows/nightly-node.yml';
@@ -10,7 +11,8 @@ const API=`/repos/${REPO}/git`;
 const refused=reason=>({admitted:false,reason});
 
 /**
- * A durable once-per-UTC-slot claim on the separately reviewed nightly state ref.
+ * A durable claim on the separately reviewed nightly state ref: once per UTC date for the schedule, once per Actions
+ * run for a manual run (occurrence-key.cjs), so a manual run can start whenever the PO asks.
  * The existing AHT state ref has an incompatible single-ledger tree and must never be written here.
  * This module cannot create a branch, force a ref, retry a failed write, or choose an authority URL.
  * Only a dedicated audited parent job may supply api() with contents:write.
@@ -24,7 +26,7 @@ async function claimHostedNight({ occurrence, servedSha, policyDigest, pinnedRoo
         !Number.isFinite(Date.parse(slot))||new Date(slot).toISOString().replace('.000Z','Z')!==slot||
         ![occurrence.sha,servedSha,pinnedRoot].every(s=>SHA.test(s??''))||!DIGEST.test(policyDigest??'')||typeof api!=='function')
         return refused('nightly-state-scope-unverified');
-    const file=`occurrence/${slot.slice(0,10)}.json`;
+    const file=`occurrence/${occurrenceKey({slot,runId,manual:occurrence.name!=='schedule'})}.json`;
     try {
         const before=await api('GET',`${API}/ref/heads/nightly-regression-state`);
         const old=before?.object?.sha;

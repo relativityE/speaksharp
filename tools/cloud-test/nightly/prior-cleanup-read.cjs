@@ -12,7 +12,10 @@ const REF = 'refs/heads/nightly-regression-state';
 const SHA = /^[a-f0-9]{40}$/;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const MAX = 16 * 1024;
-const RECORD = /^(?:occurrence\/(\d{4}-\d{2}-\d{2})\.json|cleanup\/(\d{4}-\d{2}-\d{2})\.json|recovery\/(\d{4}-\d{2}-\d{2})\/(?:[A-Z][A-Za-z0-9.]{0,7}|run)\.json)$/;
+// <key> is the UTC date (scheduled night) or <date>-run-<runId> (a manual run, occurrence-key.cjs). Both are read: a
+// manual run's records skipped here would never reach the gate, and its unproven cleanup would pass unseen.
+const KEY = String.raw`(\d{4}-\d{2}-\d{2})(?:-run-[1-9]\d{0,15})?`;
+const RECORD = new RegExp(String.raw`^(?:occurrence\/${KEY}\.json|cleanup\/${KEY}\.json|recovery\/${KEY}\/(?:[A-Z][A-Za-z0-9.]{0,7}|run)\.json)$`);
 
 async function readPriorCleanupFiles({ api, baselineCommit, baselineDate } = {}) {
     if (typeof api !== 'function' || !SHA.test(baselineCommit ?? '') || !DATE.test(baselineDate ?? ''))

@@ -33,8 +33,10 @@ function verifyManualOccurrence({run,inputs,binding,bytes,digest,now}={}){
     ||run.triggering_actor?.id!==approval.actorId||approval.nonce!==inputs.approval_nonce
     ||approval.checkoutSha!==binding.checkoutSha||approval.servedSha!==binding.servedSha)return denied('approval-binding-mismatch');
  const start=utc(approval.notBefore),end=utc(approval.notAfter),arrived=utc(run.created_at);
- if(![start,end,arrived,now].every(Number.isFinite)||end-start>3600000||arrived<start||now<arrived||now>=end
-    ||new Date(arrived).getUTCHours()<3)return denied('approval-window-unverified');
+ if(![start,end,arrived,now].every(Number.isFinite)||end-start>3600000||arrived<start||now<arrived||now>=end)
+    return denied('approval-window-unverified');
+ // No time-of-day limit (PO, 12-15): a manual run is its own occurrence (occurrence-key.cjs), so it never competes
+ // with the 03:00Z scheduled night for a claim; `slot` only names the UTC date it arrived on.
  const slot=`${run.created_at.slice(0,10)}T03:00:00Z`;
  const occurrence=Object.freeze({
      repo:REPO,workflow:WORKFLOW,ref:REF,refProtected:true,name:'workflow_dispatch',

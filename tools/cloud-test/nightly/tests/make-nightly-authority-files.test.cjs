@@ -101,7 +101,6 @@ test('NEGATIVE: each reader refuses a changed element of the generated files', a
 test('NEGATIVE: the generator refuses inputs its readers would reject, instead of emitting them', () => {
     for (const [name, change] of [
         ['window over one hour', { notAfter: '2026-12-15T04:11:00Z' }],
-        ['window before 03:00 UTC', { notBefore: '2026-12-15T02:30:00Z', notAfter: '2026-12-15T03:20:00Z' }],
         ['window across two dates', { notBefore: '2026-12-15T23:30:00Z', notAfter: '2026-12-16T00:10:00Z' }],
         ['bad state root', { stateRoot: 'nightly-regression-state' }],
         ['bad domain', { domain: 'Not A Domain' }],

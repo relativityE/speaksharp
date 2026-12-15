@@ -15,6 +15,7 @@
  * Pure builder; the writer mirrors nightly-cleanup-record.cjs and is wired to no workflow here.
  */
 const { createHash } = require('node:crypto');
+const { claimKeyIn } = require('./occurrence-key.cjs');
 
 const SHA = /^[a-f0-9]{40}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -85,9 +86,6 @@ async function writeRecoveryRecord({ claim, record, api, target = NIGHTLY_LEG_RE
         record.slot !== claim.slot || record.runId !== claim.runId || record.attempt !== claim.attempt ||
         record.sourceSha !== claim.sourceSha || record.servedSha !== claim.servedSha || record.leg !== target.leg ||
         record.outcome !== 'cleared') return no('nightly-recovery-record-unbound');
-    const date = claim.slot.slice(0, 10);
-    const claimPath = `occurrence/${date}.json`;
-    const file = `recovery/${date}/${target.leg}.json`;
     let refUpdateSent = false;
     const unconfirmed = { written: 'unconfirmed', reason: 'nightly-recovery-write-unconfirmed' };
     try {
@@ -101,8 +99,11 @@ async function writeRecoveryRecord({ claim, record, api, target = NIGHTLY_LEG_RE
         const listed = await api('GET', `${GIT}/trees/${oldTree}?recursive=1`);
         if (listed?.sha !== oldTree || listed.truncated !== false || !Array.isArray(listed.tree))
             return no('nightly-state-tree-unverified');
+        const key = claimKeyIn(listed.tree, claim);
+        if (key === null) return no('nightly-recovery-claim-missing');
+        const file = `recovery/${key}/${target.leg}.json`;
         if (listed.tree.some(item => item.path === file)) return no('nightly-recovery-record-already-written');
-        const claimItem = listed.tree.find(item => item.path === claimPath && item.type === 'blob');
+        const claimItem = listed.tree.find(item => item.path === `occurrence/${key}.json` && item.type === 'blob');
         if (!SHA.test(claimItem?.sha ?? '')) return no('nightly-recovery-claim-missing');
         const blob = await api('GET', `${GIT}/blobs/${claimItem.sha}`);
         const stored = blob?.encoding === 'base64' && typeof blob.content === 'string'

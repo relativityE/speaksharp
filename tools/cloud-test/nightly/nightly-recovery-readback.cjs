@@ -51,7 +51,7 @@ async function nightlyAttemptIsTerminal(binding,fetchImpl=globalThis.fetch){
         if(head?.ref!=='refs/heads/nightly-regression-state'||head.object?.type!=='commit'||!SHA.test(head.object.sha??''))
             return false;
         const date=manualRun.created_at.slice(0,10);
-        const path=base+'/contents/occurrence/'+date+'.json?ref='+head.object.sha;
+        const path=base+'/contents/occurrence/'+date+'-run-'+runId+'.json?ref='+head.object.sha;
         const file=await read(path);
         if(file?.type!=='file'||file.encoding!=='base64'||!Number.isSafeInteger(file.size)||file.size<1||file.size>8192||
             typeof file.content!=='string'||file.content.length>16384)return false;

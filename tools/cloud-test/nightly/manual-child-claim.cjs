@@ -15,7 +15,8 @@ async function verifyManualChildClaim({runId,slot,sourceSha,servedSha,stateCommi
         const base=`/repos/${REPO}`;
         const head=await read(`${base}/git/ref/heads/nightly-regression-state`);
         if(head?.ref!==REF||head.object?.type!=='commit'||head.object.sha!==stateCommit)return false;
-        const file=await read(`${base}/contents/occurrence/${slot.slice(0,10)}.json?ref=${stateCommit}`);
+        // A manual run's claim is keyed by its own run id (occurrence-key.cjs), never by the date it shares.
+        const file=await read(`${base}/contents/occurrence/${slot.slice(0,10)}-run-${runId}.json?ref=${stateCommit}`);
         if(file?.type!=='file'||file.encoding!=='base64'||!Number.isSafeInteger(file.size)||file.size<1||
             file.size>MAX||typeof file.content!=='string'||file.content.length>2*MAX)return false;
         const bytes=Buffer.from(file.content,'base64');

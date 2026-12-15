@@ -37,7 +37,7 @@ test('an ended manual attempt is recoverable only with its exact authoritative s
         if(url.includes('/actions/runs/'))return {ok:true,json:async()=>row};
         if(url.endsWith('/git/ref/heads/nightly-regression-state'))return {ok:true,
             json:async()=>({ref:'refs/heads/nightly-regression-state',object:{type:'commit',sha:stateCommit}})};
-        if(url.endsWith('/contents/occurrence/'+date+'.json?ref='+stateCommit)){
+        if(url.endsWith('/contents/occurrence/'+date+'-run-'+binding.runId+'.json?ref='+stateCommit)){
             const bytes=Buffer.from(JSON.stringify(grant));
             return {ok:true,json:async()=>({type:'file',encoding:'base64',size:bytes.length,content:bytes.toString('base64')})};
         }

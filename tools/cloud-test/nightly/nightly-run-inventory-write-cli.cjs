@@ -15,6 +15,7 @@
  */
 const { NIGHTLY_RUN_INVENTORY_TARGET, buildRunInventoryRecord, claimIsInventoryTarget, writeRunInventoryRecord } =
     require('./nightly-run-inventory-record.cjs');
+const { claimKeyIn } = require('./occurrence-key.cjs');
 
 const REPO = 'relativityE/speaksharp';
 const GIT = `/repos/${REPO}/git`;
@@ -101,7 +102,8 @@ async function readTargetClaim({ api, target = NIGHTLY_RUN_INVENTORY_TARGET }) {
     if (commit?.sha !== tip || !SHA.test(commit.tree?.sha ?? '')) return null;
     const listed = await api('GET', `${GIT}/trees/${commit.tree.sha}?recursive=1`);
     if (listed?.sha !== commit.tree.sha || listed.truncated !== false || !Array.isArray(listed.tree)) return null;
-    const item = listed.tree.find(i => i?.path === `occurrence/${target.slot.slice(0, 10)}.json` && i.type === 'blob');
+    const key = claimKeyIn(listed.tree, target);
+    const item = key === null ? null : listed.tree.find(i => i?.path === `occurrence/${key}.json` && i.type === 'blob');
     if (!SHA.test(item?.sha ?? '')) return null;
     const blob = await api('GET', `${GIT}/blobs/${item.sha}`);
     if (blob?.sha !== item.sha || blob.encoding !== 'base64' || typeof blob.content !== 'string') return null;

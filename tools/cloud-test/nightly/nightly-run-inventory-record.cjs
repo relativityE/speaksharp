@@ -11,6 +11,7 @@
  * spend rows under its run id, with no surface left unreadable. Any unreadable source or surface, any residue, or a report
  * for another run builds nothing. Unknown is never zero.
  */
+const { claimKeyIn } = require('./occurrence-key.cjs');
 const SHA = /^[a-f0-9]{40}$/;
 const RUN = /^[1-9]\d{0,15}$/;
 const REPO = 'relativityE/speaksharp';
@@ -79,8 +80,6 @@ async function writeRunInventoryRecord({ claim, record, api, target = NIGHTLY_RU
     const date = typeof claim?.slot === 'string' ? claim.slot.slice(0, 10) : '';
     if (typeof api !== 'function' || !claimIsInventoryTarget(claim, target) || !runInventoryClears(record, claim, date))
         return no('nightly-run-inventory-record-unbound');
-    const claimPath = `occurrence/${date}.json`;
-    const file = `recovery/${date}/run.json`;
     let refUpdateSent = false;
     const unconfirmed = { written: 'unconfirmed', reason: 'nightly-run-inventory-write-unconfirmed' };
     try {
@@ -94,9 +93,12 @@ async function writeRunInventoryRecord({ claim, record, api, target = NIGHTLY_RU
         const listed = await api('GET', `${GIT}/trees/${oldTree}?recursive=1`);
         if (listed?.sha !== oldTree || listed.truncated !== false || !Array.isArray(listed.tree))
             return no('nightly-state-tree-unverified');
+        const key = claimKeyIn(listed.tree, claim);
+        if (key === null) return no('nightly-run-inventory-claim-missing');
+        const file = `recovery/${key}/run.json`;
         if (listed.tree.some(item => item.path === file)) return no('nightly-run-inventory-record-already-written');
-        if (listed.tree.some(item => item.path === `cleanup/${date}.json`)) return no('nightly-run-inventory-cleanup-record-exists');
-        const claimItem = listed.tree.find(item => item.path === claimPath && item.type === 'blob');
+        if (listed.tree.some(item => item.path === `cleanup/${key}.json`)) return no('nightly-run-inventory-cleanup-record-exists');
+        const claimItem = listed.tree.find(item => item.path === `occurrence/${key}.json` && item.type === 'blob');
         if (!SHA.test(claimItem?.sha ?? '')) return no('nightly-run-inventory-claim-missing');
         const blob = await api('GET', `${GIT}/blobs/${claimItem.sha}`);
         const stored = blob?.encoding === 'base64' && typeof blob.content === 'string'
