@@ -27,6 +27,8 @@ describe('account-wide app admission', () => {
                 access_token: sessionRefresh === "changed-login" ? "different-test-token" : session.access_token,
                 user: { ...session.user },
             });
+            // J6: this abandoned sign-in's pagehide release did not land, so the atomic handoff is refused (#2207 path below).
+            if (operation === "handoff_app_instance") return { data: false, error: null };
             return { data: operation === "close_app_instance" || ++opens === 2, error: null };
         });
         vi.mocked(getSupabaseClient).mockReturnValue({
@@ -43,15 +45,15 @@ describe('account-wide app admission', () => {
             render(<AccountAppInstance><button type="button">Start recording</button></AccountAppInstance>);
             const shouldRecover = sessionRefresh !== "changed-login";
             await screen.findByText(shouldRecover ? "Start recording" : APP_INSTANCE_OCCUPIED_MESSAGE);
-            const calls = rpc.mock.calls as unknown as [string, { p_instance_id: string }][];
+            const calls = rpc.mock.calls as unknown as [string, { p_instance_id?: string; p_from_instance_id?: string }][];
             const expectedOps = shouldRecover
-                ? ["open_app_instance", "close_app_instance", "open_app_instance"]
+                ? ["open_app_instance", "handoff_app_instance", "close_app_instance", "open_app_instance"]
                 : ["open_app_instance"];
             expect(calls.map(([operation]) => operation)).toEqual(expectedOps);
             const beginningId = calls[0][1].p_instance_id;
             expect(beginningId).not.toBe(abandoned);
-            expect(calls.map(([, params]) => params.p_instance_id))
-                .toEqual(shouldRecover ? [beginningId, abandoned, beginningId] : [beginningId]);
+            expect(calls.map(([, params]) => params.p_instance_id ?? params.p_from_instance_id))
+                .toEqual(shouldRecover ? [beginningId, abandoned, abandoned, beginningId] : [beginningId]);
             expect(sessionStorage.getItem("speaksharp:abandoned-signin-open") === null).toBe(shouldRecover);
         } finally {
             sessionStorage.removeItem("speaksharp:abandoned-signin-open");
@@ -62,17 +64,29 @@ describe('account-wide app admission', () => {
     // its keepalive close never lands. The server model below has the real rules: one holder, close only the exact holder.
     const serverModel = () => {
         let holder: string | null = null;
+        // J6: the predecessor whose pagehide release landed; only it can be handed off, in one step, and never freed between.
+        let released: string | null = null;
+        type Args = { p_instance_id?: string; p_from_instance_id?: string; p_to_instance_id?: string };
         return {
             holder: () => holder,
-            rpc: (lost: () => boolean) => vi.fn(async (operation: string, args: { p_instance_id: string }) => {
+            release: (id: string) => { if (holder === id) released = id; },
+            rpc: (lost: () => boolean) => vi.fn(async (operation: string, args: Args) => {
+                if (operation === 'handoff_app_instance') {
+                    if (holder !== null && holder === args.p_from_instance_id && released === holder && args.p_to_instance_id) {
+                        holder = args.p_to_instance_id;
+                        released = null;
+                        return { data: true, error: null };
+                    }
+                    return { data: false, error: null };
+                }
                 const id = args.p_instance_id;
                 if (operation === 'close_app_instance' && lost()) return new Promise<never>(() => undefined);
                 if (operation === 'open_app_instance') {
-                    if (holder === null || holder === id) { holder = id; return { data: true, error: null }; }
+                    if (holder === null || holder === id) { holder = id ?? null; released = null; return { data: true, error: null }; }
                     return { data: false, error: null };
                 }
                 if (operation === 'renew_app_instance') return { data: holder === id, error: null };
-                if (holder === id) { holder = null; return { data: true, error: null }; }
+                if (holder === id) { holder = null; released = null; return { data: true, error: null }; }
                 return { data: false, error: null };
             }),
         };
@@ -84,8 +98,8 @@ describe('account-wide app admission', () => {
             onAuthStateChange: vi.fn().mockReturnValue({ data: { subscription: { unsubscribe: vi.fn() } } }),
         },
     }) as unknown as ReturnType<typeof getSupabaseClient>;
-    const ids = (rpc: ReturnType<typeof vi.fn>) => (rpc.mock.calls as unknown as [string, { p_instance_id: string }][])
-        .map(([operation, args]) => [operation, args.p_instance_id] as const);
+    const ids = (rpc: ReturnType<typeof vi.fn>) => (rpc.mock.calls as unknown as [string, { p_instance_id?: string; p_from_instance_id?: string }][])
+        .map(([operation, args]) => [operation, args.p_instance_id ?? args.p_from_instance_id] as const);
 
     it('reopens a reloaded document at once when the old document\'s close never lands', async () => {
         const key = 'speaksharp:abandoned-signin-open';
@@ -118,8 +132,50 @@ describe('account-wide app admission', () => {
             const calls = ids(newRpc);
             const newId = calls[0][1];
             expect(newId).not.toBe(oldId);
-            expect(calls).toEqual([['open_app_instance', newId], ['close_app_instance', oldId], ['open_app_instance', newId]]);
+            // The release never landed, so the atomic handoff is refused and the #2207 close-then-open path runs.
+            expect(calls).toEqual([['open_app_instance', newId], ['handoff_app_instance', oldId], ['close_app_instance', oldId], ['open_app_instance', newId]]);
             expect(server.holder()).toBe(newId);
+            expect(sessionStorage.getItem(key)).toBeNull();
+        } finally {
+            vi.unstubAllGlobals();
+            sessionStorage.removeItem(key);
+        }
+    });
+
+    // J6 (nightly 49570277411): with the pagehide release landed, the reloaded document takes the slot in ONE server step.
+    // A device left waiting asks before, during and after the reload and is refused every time; nothing is ever closed.
+    it('hands a released predecessor\'s slot to the reloaded document in one step while a waiting device stays refused', async () => {
+        const key = 'speaksharp:abandoned-signin-open';
+        const server = serverModel();
+        const oldRpc = server.rpc(() => false);
+        const device = server.rpc(() => false);
+        const deviceId = '70000000-0000-4000-8000-000000000001';
+        vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(() => undefined)));
+        try {
+            vi.mocked(getSupabaseClient).mockReturnValue(documentClient(oldRpc));
+            const before = render(<AccountAppInstance><button type="button">Start recording</button></AccountAppInstance>);
+            await screen.findByText('Start recording');
+            const oldId = ids(oldRpc)[0][1]!;
+            expect(await device('open_app_instance', { p_instance_id: deviceId })).toEqual({ data: false, error: null });
+            const e = new Event('pagehide');
+            Object.defineProperty(e, 'persisted', { value: false });
+            window.dispatchEvent(e);
+            before.unmount();
+            server.release(oldId); // the keepalive release lands: same slot, marked released, short deadline
+            expect(await device('open_app_instance', { p_instance_id: deviceId })).toEqual({ data: false, error: null });
+            expect(server.holder()).toBe(oldId);
+
+            const newRpc = server.rpc(() => false);
+            vi.mocked(getSupabaseClient).mockReturnValue(documentClient(newRpc));
+            render(<AccountAppInstance><button type="button">Start recording</button></AccountAppInstance>);
+            await screen.findByText('Start recording');
+            const calls = ids(newRpc);
+            const newId = calls[0][1];
+            expect(calls).toEqual([['open_app_instance', newId], ['handoff_app_instance', oldId]]);
+            expect(newRpc.mock.calls[1]?.[1]).toEqual({ p_from_instance_id: oldId, p_to_instance_id: newId });
+            expect(calls.some(([operation]) => operation === 'close_app_instance')).toBe(false);
+            expect(server.holder()).toBe(newId);
+            expect(await device('open_app_instance', { p_instance_id: deviceId })).toEqual({ data: false, error: null });
             expect(sessionStorage.getItem(key)).toBeNull();
         } finally {
             vi.unstubAllGlobals();
@@ -210,7 +266,11 @@ describe('account-wide app admission', () => {
                     .map(([, args]) => args.p_instance_id);
                 const expectedCloseIds = kind === 'unrelated live holder' ? [abandoned] : [];
                 expect(closeIds).toEqual(expectedCloseIds);
-                expect(calls).toHaveLength(kind === 'unrelated live holder' ? 3 : 1);
+                // An unrelated live holder was never released: the handoff is refused, the #2207 close is refused, and the
+                // one retry of this instance's open is refused too.
+                expect(calls.map(([operation]) => operation)).toEqual(kind === 'unrelated live holder'
+                    ? ['open_app_instance', 'handoff_app_instance', 'close_app_instance', 'open_app_instance']
+                    : ['open_app_instance']);
                 expect(sessionStorage.getItem(key)).toBeNull();
             } finally {
                 sessionStorage.removeItem(key);
@@ -291,7 +351,9 @@ describe('account-wide app admission', () => {
         expect(send.mock.calls[2]?.[1]).toEqual({ method: 'POST' });
     });
 
-    it('sends a keepalive close synchronously on pagehide even when the client RPC would stall', async () => {
+    // J6 (nightly 49570277411): pagehide sends the short-grace release, never the immediate close, so a waiting device
+    // cannot take the slot between this document's leaving and the same tab's reloaded document opening.
+    it('sends a keepalive release synchronously on pagehide even when the client RPC would stall', async () => {
         const endpoint = 'http://127.0.0.1:54321';
         const send = vi.fn<typeof fetch>().mockResolvedValue(new Response('true'));
         const rpc = vi.fn((operation: string) => operation === 'close_app_instance'
@@ -315,7 +377,9 @@ describe('account-wide app admission', () => {
             window.dispatchEvent(new Event('pagehide'));
             expect(send).toHaveBeenCalledTimes(1);
             const [url, init] = send.mock.calls[0]!;
-            expect(String(url)).toBe(endpoint + '/rest/v1/rpc/close_app_instance');
+            expect(String(url)).toBe(endpoint + '/rest/v1/rpc/release_app_instance');
+            expect(send.mock.calls.some(([sent]) => String(sent).endsWith('/rpc/close_app_instance'))).toBe(false);
+            expect(rpc.mock.calls.some(([operation]) => operation === 'close_app_instance')).toBe(false);
             expect(init?.keepalive).toBe(true);
             expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer test-access-token');
             expect(JSON.parse(String(init?.body))).toEqual({ p_instance_id: first[1].p_instance_id });
