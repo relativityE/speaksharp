@@ -20,7 +20,7 @@ const { JOURNEYS } = require('./journey-plan.cjs');
 const { NIGHTLY, STRICT, preflightMatches, trustedNightlyKickoff } = require('./release-binding-policy.cjs');
 const { VerdictLedger, runVerdict } = require('./leg-verdicts.cjs');
 const { outcomeOf } = require('./case-results.cjs');
-const { J8_SUITE, mapJ8Receipt } = require('./j8-receipt-mapping.cjs');
+const { J8_REASON_CODES, J8_SUITE, mapJ8Receipt } = require('./j8-receipt-mapping.cjs');
 const { buildPlan, dispatchArgv, quotaEstimate } = require('./regression-sequence.cjs');
 const { J8_RUNNER_LOG, UNFINALIZED_NOTE, UNFINALIZED_SUITES, readArtifactDir } = require('./artifact-files.cjs');
 
@@ -262,6 +262,16 @@ function scoreSuite(d, suite, files, expectedSha) {
 }
 
 /**
+ * #10: the leg's fixed reason labels from the runner summary, as ` (label, label)`. Only J8_REASON_CODES labels are shown, in their
+ * order; anything else in the summary is ignored, so no free text reaches the report. Empty when the leg names none.
+ */
+function j8ReasonSuffix(sum, leg) {
+    const named = Array.isArray(sum?.reasons?.[leg]) ? sum.reasons[leg] : [];
+    const labels = J8_REASON_CODES.filter((c) => named.includes(c));
+    return labels.length ? ` (${labels.join(', ')})` : '';
+}
+
+/**
  * J8 runs in rc-gates' own j8-runner job (Codex P2 on c85ff7fe). Its artifact holds the spec's receipt and the parent runner's
  * one summary line (`J8_RUNNER_RESULT {...}`, j8RunSummary): per-leg verdicts already settled by the runner's own readback and
  * evaluation, the cleanup result and the create journal. The legs count only with positive zero-residue cleanup (`complete`,
@@ -291,7 +301,7 @@ function scoreJ8Runner(d, files, expectedSha) {
     if (blocker) {
         const res = stop(blocker);
         for (const leg of d.suites[suite]) {
-            res.legs.set(leg, sum.legs?.[leg] === 'FAIL' ? { outcome: 'FAIL', reason: `J8 parent runner: FAIL; ${blocker}` } : { outcome: 'HOLD', reason: `stopped: ${blocker}` });
+            res.legs.set(leg, sum.legs?.[leg] === 'FAIL' ? { outcome: 'FAIL', reason: `J8 parent runner: FAIL${j8ReasonSuffix(sum, leg)}; ${blocker}` } : { outcome: 'HOLD', reason: `stopped: ${blocker}${j8ReasonSuffix(sum, leg) && `; J8 parent runner: ${sum.legs?.[leg]}${j8ReasonSuffix(sum, leg)}`}` });
         }
         const failed = [...res.legs].filter(([, v]) => v.outcome === 'FAIL').map(([l]) => l);
         res.suites = [{ suite, outcome: failed.length ? 'FAIL' : 'HOLD', reason: `J8 parent runner (exit ${sum.exitCode}); ${blocker}`, legs: res.legs,
@@ -303,7 +313,7 @@ function scoreJ8Runner(d, files, expectedSha) {
     for (const leg of d.suites[suite]) {
         const v = sum.legs?.[leg];
         const o = v === 'PASS' || v === 'FAIL' || v === 'HOLD' ? v : 'HOLD';
-        legs.set(leg, { outcome: o, reason: v === o ? `J8 parent runner: ${o}` : 'the J8 parent runner reported no verdict for this leg' });
+        legs.set(leg, { outcome: o, reason: v === o ? `J8 parent runner: ${o}${j8ReasonSuffix(sum, leg)}` : 'the J8 parent runner reported no verdict for this leg' });
         outcome = worse(outcome, o);
     }
     const reason = `J8 parent runner (exit ${sum.exitCode}): ${[...legs].map(([l, v]) => `${l} ${v.outcome}`).join(', ')}`;

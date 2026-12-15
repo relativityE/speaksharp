@@ -39,7 +39,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { AdmissionRefused, admitRun, beginRun, journeyCreateRecord, recordCreateAttempt, writeCleanupEvidence } = require('./cleanup-evidence.cjs');
-const { J8_RECEIPT_MAP, J8_SUITE, mapJ8Receipt } = require('./j8-receipt-mapping.cjs');
+const { J8_REASON_CODES, J8_RECEIPT_MAP, J8_SUITE, mapJ8Receipt } = require('./j8-receipt-mapping.cjs');
 const { j8ParentRecovery } = require('./j8-parent-recovery.cjs');
 
 const JOURNEY = 'J8';
@@ -331,11 +331,41 @@ function finalizerEvaluate(receipt, readback, { workDir, repoRoot = path.join(__
     try { return JSON.parse(String(r.stdout).trim().split('\n').pop()); } catch { return null; }
 }
 
+/**
+ * #10: the fixed label for each reason the whole case is left unsettled (J8_REASON_CODES). A reason not listed here is reported as
+ * the generic `case-unsettled`, never as its text.
+ */
+const HOLD_ALL_CODES = Object.freeze({
+    'the spec did not run': 'spec-did-not-run',
+    'the spec did not finish within its deadline': 'spec-not-stopped',
+    'the spec reported no outcome': 'spec-not-stopped',
+    'the spec was killed at its deadline': 'spec-not-stopped',
+    'the spec\'s process tree was not confirmed stopped, so its browser may still write': 'spec-not-stopped',
+    'the spec has no terminal exit code': 'spec-not-stopped',
+    'the spec outcome is not bound to this admission, run and attempt': 'spec-unbound',
+    'a parent operation did not settle after the spec ended': 'parent-operation-unsettled',
+    'a parent operation ended with an unknown outcome': 'parent-operation-unsettled',
+    'the J8 receipt is missing or unreadable': 'receipt-unreadable',
+    'the parent named no expected release': 'receipt-unbound',
+    'the receipt was not written by this spec run': 'receipt-unbound',
+    'the receipt is not the J8 suite\'s': 'receipt-unbound',
+    'the receipt is not for the parent\'s expected release': 'receipt-unbound',
+    'the receipt is not bound to this run\'s create attempt': 'receipt-unbound',
+    'the receipt has no rows or readback bindings': 'receipt-unbound',
+    'the spec failed but its receipt shows no failing row': 'spec-failed-without-failing-row',
+    'a readback or coaching process was not confirmed stopped, so the receipt was not settled': 'readback-process-unconfirmed',
+    'the runner step\'s end is too close to settle the receipt': 'step-deadline',
+    'the receipt could not be settled': 'receipt-unsettled',
+    'the receipt or its readback failed validation': 'receipt-unsettled',
+    'the settled rows are not this receipt\'s': 'receipt-unsettled',
+});
+
 /** Every J8 plan row HOLD, with the reason: the receipt, its readback or its settlement cannot be trusted, so nothing is mapped. */
 function holdAll(reason) {
     const assertions = [];
+    const causes = [Object.hasOwn(HOLD_ALL_CODES, reason) ? HOLD_ALL_CODES[reason] : 'case-unsettled'];
     for (const leg of Object.keys(J8_RECEIPT_MAP)) for (const row of Object.keys(J8_RECEIPT_MAP[leg])) {
-        assertions.push({ id: row.startsWith('invariant:') || row.startsWith('new:') ? row.slice(row.indexOf(':') + 1) : row, leg, result: 'HOLD', sources: [reason] });
+        assertions.push({ id: row.startsWith('invariant:') || row.startsWith('new:') ? row.slice(row.indexOf(':') + 1) : row, leg, result: 'HOLD', sources: [reason], causes: [...causes] });
     }
     return { caseId: 'J8', assertions, unmapped: [] };
 }
@@ -594,19 +624,26 @@ function j8OpsTransport(fetchImpl = globalThis.fetch) {
 
 /**
  * The run's content-free summary line (the job log and its upload): each J8 leg's result (FAIL if any row FAILed, PASS only if every row
- * PASSed, else HOLD), the cleanup result, the create journal and the exit code. A refusal names no leg. No email, id, row or reason.
+ * PASSed, else HOLD), the cleanup result, the create journal and the exit code. A refusal names no leg. No email, id, row or free text.
+ * #10: each leg also carries `reasons`, the fixed J8_REASON_CODES labels of its non-PASS rows: empty for a PASS leg, and
+ * `case-unsettled` for a non-PASS leg whose rows name no known label.
  */
 function j8RunSummary(r) {
     if (!r?.caseResult) return { exitCode: r?.exitCode ?? 78, refused: true };
     const legs = {};
+    const reasons = {};
     for (const leg of Object.keys(J8_RECEIPT_MAP)) {
-        const rows = r.caseResult.assertions.filter((a) => a.leg === leg).map((a) => a.result);
+        const mine = r.caseResult.assertions.filter((a) => a.leg === leg);
+        const rows = mine.map((a) => a.result);
         legs[leg] = rows.includes('FAIL') ? 'FAIL' : rows.length > 0 && rows.every((x) => x === 'PASS') ? 'PASS' : 'HOLD';
+        const named = new Set(mine.filter((a) => a.result !== 'PASS').flatMap((a) => (Array.isArray(a.causes) ? a.causes : [])));
+        const labels = J8_REASON_CODES.filter((c) => named.has(c));
+        reasons[leg] = legs[leg] === 'PASS' ? [] : labels.length > 0 ? labels : ['case-unsettled'];
     }
-    return { exitCode: r.exitCode, legs, cleanup: r.cleanup?.result ?? null, createJournal: r.createJournal ?? null, stepDeadline: r.stepDeadline ?? null };
+    return { exitCode: r.exitCode, legs, reasons, cleanup: r.cleanup?.result ?? null, createJournal: r.createJournal ?? null, stepDeadline: r.stepDeadline ?? null };
 }
 
 module.exports = {
-    DEADLINES, EVALUATION_ENV, J8_STEP_MS, STEP_MARGIN_MS, STEP_CUT_OFF, ParentOperationRefused, parentOperations, LOCAL_PREFIX, TIMED_OUT, withinSettled, RECOVERY_DEPS, READBACK_STAGES, RECEIPT_FILE, SIGNUP_DEADLINE_MS, SIGNUP_LEG, admitJ8, finalizerEvaluate, holdAll, j8CaseResult, j8ReadbackVerdicts, j8Reservation,
+    DEADLINES, EVALUATION_ENV, HOLD_ALL_CODES, J8_STEP_MS, STEP_MARGIN_MS, STEP_CUT_OFF, ParentOperationRefused, parentOperations, LOCAL_PREFIX, TIMED_OUT, withinSettled, RECOVERY_DEPS, READBACK_STAGES, RECEIPT_FILE, SIGNUP_DEADLINE_MS, SIGNUP_LEG, admitJ8, finalizerEvaluate, holdAll, j8CaseResult, j8ReadbackVerdicts, j8Reservation,
     J8_LOOKUP_PAGES, J8_PARENT_OP_REQUESTS, boundReadback, cliArgs, j8AdminTransport, j8OpsTransport, j8RunSummary, main, ownBlocks, readBoundReceipt, recordRunIdFor, runJ8Nightly, sameDirectory, specOutcomeFault, teardownJ8,
 };

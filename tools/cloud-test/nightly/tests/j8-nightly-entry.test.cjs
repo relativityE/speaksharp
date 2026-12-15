@@ -1286,13 +1286,40 @@ describe('J8 run summary and admin transport (the protected runner scripts/rwt-j
     it('the summary line names each leg\'s result, cleanup, the create journal and the step deadline, and nothing else', async () => {
         const d = dirs();
         const ok = entry.j8RunSummary(await run(d, fixtures(d.runDir).deps));
-        expect(ok).toEqual({ exitCode: 0, legs: { 'J8.a': 'PASS', 'J8.b': 'PASS', 'J8.c': 'PASS' }, cleanup: 'complete', createJournal: 'resolved', stepDeadline: 'clear' });
+        const none = { 'J8.a': [], 'J8.b': [], 'J8.c': [] };
+        expect(ok).toEqual({ exitCode: 0, legs: { 'J8.a': 'PASS', 'J8.b': 'PASS', 'J8.c': 'PASS' }, reasons: none, cleanup: 'complete', createJournal: 'resolved', stepDeadline: 'clear' });
         const held = entry.j8RunSummary({ exitCode: 78, caseResult: entry.holdAll('x'), cleanup: { result: 'incomplete' }, createJournal: 'unresolved', stepDeadline: 'held' });
-        expect(held).toEqual({ exitCode: 78, legs: { 'J8.a': 'HOLD', 'J8.b': 'HOLD', 'J8.c': 'HOLD' }, cleanup: 'incomplete', createJournal: 'unresolved', stepDeadline: 'held' });
+        const unsettled = { 'J8.a': ['case-unsettled'], 'J8.b': ['case-unsettled'], 'J8.c': ['case-unsettled'] };
+        expect(held).toEqual({ exitCode: 78, legs: { 'J8.a': 'HOLD', 'J8.b': 'HOLD', 'J8.c': 'HOLD' }, reasons: unsettled, cleanup: 'incomplete', createJournal: 'unresolved', stepDeadline: 'held' });
+        // An unknown reason travels only as the generic label, never as its text.
+        expect(JSON.stringify(held)).not.toContain('"x"');
         const failed = entry.holdAll('x');
         failed.assertions = failed.assertions.map((a, i) => ({ ...a, result: a.leg === 'J8.b' && i % 2 ? 'FAIL' : 'PASS' }));
         expect(entry.j8RunSummary({ exitCode: 1, caseResult: failed, cleanup: { result: 'complete' }, createJournal: 'resolved' }).legs['J8.b']).toBe('FAIL');
         expect(entry.j8RunSummary({ exitCode: 78, reason: 'BLOCKED_SETUP: anything' })).toEqual({ exitCode: 78, refused: true });
+    });
+
+    it('#10: each leg names the fixed labels of its non-PASS rows, and every whole-case HOLD reason in the entry has its own label', () => {
+        const { J8_REASON_CODES } = require('../j8-receipt-mapping.cjs');
+        const budget = entry.j8RunSummary({ exitCode: 78, caseResult: entry.holdAll('the runner step\'s end is too close to settle the receipt'), cleanup: { result: 'complete' }, createJournal: 'resolved', stepDeadline: 'held' });
+        expect(budget.reasons).toEqual({ 'J8.a': ['step-deadline'], 'J8.b': ['step-deadline'], 'J8.c': ['step-deadline'] });
+        // One leg failed on its receipt, one held on its readback, one passed: each keeps only its own labels, in the closed order.
+        const mixed = entry.holdAll('x');
+        mixed.assertions = mixed.assertions.map((a) => (a.leg === 'J8.a' ? { ...a, result: 'FAIL', causes: ['readback-missing', 'receipt-step-failed'] }
+            : a.leg === 'J8.b' ? { ...a, result: 'HOLD', causes: ['readback-not-final-submit', 'not-a-label'] } : { ...a, result: 'PASS', causes: [] }));
+        const sum = entry.j8RunSummary({ exitCode: 1, caseResult: mixed, cleanup: { result: 'complete' }, createJournal: 'resolved', stepDeadline: 'clear' });
+        expect(sum.legs).toEqual({ 'J8.a': 'FAIL', 'J8.b': 'HOLD', 'J8.c': 'PASS' });
+        expect(sum.reasons).toEqual({ 'J8.a': ['receipt-step-failed', 'readback-missing'], 'J8.b': ['readback-not-final-submit'], 'J8.c': [] });
+        // A non-PASS leg whose rows name no known label still names one.
+        mixed.assertions = mixed.assertions.map((a) => ({ ...a, causes: undefined }));
+        expect(entry.j8RunSummary({ exitCode: 1, caseResult: mixed }).reasons['J8.b']).toEqual(['case-unsettled']);
+        // Every reason the entry can hand holdAll (its literals and the receipt/spec faults) maps to a specific label.
+        const src = fs.readFileSync(path.join(__dirname, '..', 'j8-nightly-entry.cjs'), 'utf8');
+        const literals = [...src.matchAll(/holdAll\('((?:[^'\\]|\\.)*)'\)|\{ fault: '((?:[^'\\]|\\.)*)' \}|return '((?:[^'\\]|\\.)*)';/g)]
+            .map((m) => (m[1] ?? m[2] ?? m[3]).replace(/\\'/g, "'"));
+        expect(literals.length).toBeGreaterThan(15);
+        for (const reason of literals) expect({ reason, known: Object.hasOwn(entry.HOLD_ALL_CODES, reason) }).toEqual({ reason, known: true });
+        for (const code of Object.values(entry.HOLD_ALL_CODES)) expect({ code, closed: J8_REASON_CODES.includes(code) && code !== 'case-unsettled' }).toEqual({ code, closed: true });
     });
 
     it('the admin transport is teardown-only, sized to two full lookups, the account read and J8\'s cleanup reserve', async () => {
