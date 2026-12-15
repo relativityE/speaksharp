@@ -97,24 +97,34 @@ export function AccountAppInstance({ children }: { children: ReactNode }) {
                     firstOpen = false;
                     if (signInDocument) pendingSignInOwner = requestAuth?.user.id;
                 }
-                const call = async (op: typeof operation, id: string) => {
-                    const request = client.rpc(op, { p_instance_id: id });
+                const send = async (op: string, args: Record<string, string>) => {
+                    const request = client.rpc(op, args);
                     const bound = requestAuth && typeof request.setHeader === 'function'
                         ? request.setHeader('Authorization', 'Bearer ' + requestAuth.access_token)
                         : request;
                     return await (signal && typeof bound.abortSignal === 'function' ? bound.abortSignal(signal) : bound);
                 };
+                const call = (op: typeof operation, id: string) => send(op, { p_instance_id: id });
                 let { data, error } = await call(operation, instance);
                 if (firstAdmission) pendingSignInOwner = undefined;
                 if (firstAdmission && sameRequestSession(requestAuth, current) && !retired && !signal?.aborted) {
                     const abandoned = consumeAbandonedSignInOpen(requestAuth.user.id, instance);
                     if (!error && data === false && abandoned) {
-                        // The server checks the old instance AND Auth session. Never replace a live holder,
-                        // even if that holder happens to share this login. Retry this new instance once.
-                        const closed = await call('close_app_instance', abandoned);
-                        if (!closed.error && typeof closed.data === 'boolean'
-                            && sameRequestSession(requestAuth, current) && !retired && !signal?.aborted) {
-                            ({ data, error } = await call(operation, instance));
+                        // J6: first ONE atomic server step from this tab's own released predecessor to this document, so the
+                        // slot is never free and a waiting device cannot enter in between. The server requires the same
+                        // login session, the exact predecessor, its pagehide release and no live recording.
+                        const moved = await send('handoff_app_instance', { p_from_instance_id: abandoned, p_to_instance_id: instance });
+                        if (!moved.error && moved.data === true) {
+                            ({ data, error } = moved);
+                        } else if (sameRequestSession(requestAuth, current) && !retired && !signal?.aborted) {
+                            // #2207 path for a predecessor whose pagehide release never landed. The server checks the old
+                            // instance AND Auth session. Never replace a live holder, even if that holder happens to share
+                            // this login. Retry this new instance once.
+                            const closed = await call('close_app_instance', abandoned);
+                            if (!closed.error && typeof closed.data === 'boolean'
+                                && sameRequestSession(requestAuth, current) && !retired && !signal?.aborted) {
+                                ({ data, error } = await call(operation, instance));
+                            }
                         }
                     }
                 }
@@ -135,7 +145,11 @@ export function AccountAppInstance({ children }: { children: ReactNode }) {
                 const apiKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
                 if (!token || !base || !apiKey || token !== current?.access_token || admitted?.user.id !== current?.user.id) return false;
                 try {
-                    const url = base.replace(/\/$/, '') + '/rest/v1/rpc/close_app_instance';
+                    // J6 (nightly 49570277411): pagehide RELEASES rather than closes. A close freed the slot at once, so a
+                    // device left waiting could take it before this same tab's reloaded document opened. Release keeps the
+                    // slot for at most 10 s: this tab's successor hands off through the departure note above, and a real
+                    // close still frees the account within about 10 s. Sign-out keeps the immediate close.
+                    const url = base.replace(/\/$/, '') + '/rest/v1/rpc/release_app_instance';
                     void fetch(url, {
                         method: 'POST',
                         keepalive: true,
