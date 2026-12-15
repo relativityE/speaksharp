@@ -3,7 +3,7 @@
 // Inputs must come from the verified parent/supervisor and the reviewed guard,
 // not a child step result or a caller-supplied attestation.
 const SHA = /^[a-f0-9]{64}$/;
-const KINDS = new Set(['signup', 'start', 'save', 'coaching', 'lease']);
+const KINDS = new Set(['signup', 'start', 'save', 'coaching', 'lease', 'account']);
 const FAULTS = new Set(['request-lost', 'response-lost']);
 const hold = (reason) => ({ verdict: 'HOLD', reason });
 

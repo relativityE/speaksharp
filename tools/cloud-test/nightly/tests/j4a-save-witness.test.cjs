@@ -32,6 +32,20 @@ function entries(edit = (e) => e) {
 }
 const expected = { binding: BINDING, runId: RUN, fault: 'request-lost' };
 const renumber = (x) => x.map((e, i) => ({ ...e, seq: i + 1 }));
+/** The guard's journal lines for folded entries: a reservation and (unless unresolved) its result; a Retry is one intent line. */
+function journalLines(list) {
+    return list.flatMap(({ attempt, binding, kind, runId, session, decision, upstreamStarted, terminal, seq: _s, prev: _p, token: _t, ...extra }) => {
+        if (kind === 'retry-intent') return [{ phase: 'intent', attempt, binding, kind, runId, session, ...extra }];
+        const reserved = { phase: 'reserved', attempt, binding, kind, runId, session, ...extra };
+        return decision === 'unresolved' ? [reserved] : [reserved, { phase: 'terminal', attempt, decision, upstreamStarted, terminal }];
+    });
+}
+/** Appends the guard's hash-chained lines after the header already in `prevLine`. */
+function chainLines(list, token, prevLine) {
+    let prev = sha(prevLine); const out = [];
+    journalLines(list).forEach((l, i) => { const line = JSON.stringify({ ...l, seq: i + 1, token, prev }); out.push(line); prev = sha(line); });
+    return out;
+}
 
 test('save path: one lost save, one explicit Retry, one confirmed completion for that take, the next take saved once: CONFIRMED', () => {
     const v = decideSavePath(entries(), expected);
@@ -131,8 +145,7 @@ test('takes: the retried take reads back exactly once and the saved takes are ex
 test('journal: armed header, token and chain are required; any break is HOLD', () => {
     const header = JSON.stringify({ schema: SCHEMA, token: 'tok' });
     const chain = (list) => {
-        let prev = sha(header); const lines = [header];
-        for (const e of list) { const line = JSON.stringify({ ...e, token: 'tok', prev }); lines.push(line); prev = sha(line); }
+        const lines = [header, ...chainLines(list, 'tok', header)];
         return Buffer.from(`${lines.join('\n')}\n`);
     };
     assert.equal(parseJournal(chain(entries()), 'tok').entries.length, 7);
@@ -165,8 +178,7 @@ async function witnessRun(t, { list = entries(), close = { status: 0, signal: nu
     const inner = async (_node, args, _options, deps) => {
         if (!args[0].endsWith('run-guarded.cjs')) return { status: 0, signal: null, reason: null, cleanupIncomplete: false, passedThrough: deps.env.J4A_SAVE_JOURNAL === undefined };
         const file = deps.env.J4A_SAVE_JOURNAL;
-        let prev = sha(fs.readFileSync(file, 'utf8').split('\n')[0]);
-        for (const e of list) { const line = JSON.stringify({ ...e, token: deps.env.J4A_SAVE_JOURNAL_TOKEN, prev }); fs.appendFileSync(file, `${line}\n`); prev = sha(line); }
+        for (const line of chainLines(list, deps.env.J4A_SAVE_JOURNAL_TOKEN, fs.readFileSync(file, 'utf8').split('\n')[0])) fs.appendFileSync(file, `${line}\n`);
         fs.writeFileSync(path.join(runDir, 'summary.json'), JSON.stringify({ ownedProcessesRemaining: [], cleanupEvidence: { schema: 'speaksharp.cloud-test.case-cleanup-evidence.v1',
             ownedProcessesRemaining: 0, launchCleanupFailure: false, mediaCleanupFailure: false, stopError: false, browserCloseError: false, guardClosed: true } }));
         return close;

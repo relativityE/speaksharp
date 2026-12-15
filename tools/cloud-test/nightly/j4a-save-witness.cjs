@@ -25,17 +25,27 @@ const { verifyJ4aStoppedWriters } = require('./j4a-writer-evidence.cjs');
 
 const SCHEMA = 'speaksharp.nightly.j4a-save-journal.v1';
 const SHA = /^[a-f0-9]{64}$/;
-const WRITER_KINDS = Object.freeze(['signup', 'start', 'save', 'coaching', 'lease']);
+const WRITER_KINDS = Object.freeze(['signup', 'start', 'save', 'coaching', 'lease', 'account']);
 const SAVE_ROWS = Object.freeze(['fault-exercised', 'retry-saved-once', 'completion-attempts']);
 const RUN_GUARDED = path.join('harness', 'run-guarded.cjs');
-const ENTRY_KEYS = Object.freeze(['attempt', 'binding', 'decision', 'kind', 'prev', 'runId', 'seq', 'session', 'terminal', 'token', 'upstreamStarted']);
 const sha = (v) => crypto.createHash('sha256').update(v).digest('hex');
 const hold = (reason) => Object.freeze({ verdict: 'HOLD', reason });
 
 /**
- * Reads the sealed journal bytes. Returns { entries } or { hold }: the header must carry this witness's token, and every entry the
- * closed shape, the same token, contiguous sequence numbers and the digest of the line before it.
+ * Reads the sealed journal bytes the guard wrote (harness/bundle/harness/save-journal.cjs). Returns { entries } or { hold }.
+ * The header must carry this witness's token; every line the closed shape of its phase, the same token, contiguous sequence numbers
+ * and the digest of the line before it. Lines fold into one entry per attempt, in reservation order:
+ *   - `reserved` (before the request could be forwarded or dropped) opens an attempt;
+ *   - `terminal` closes it, at most once, after its reservation;
+ *   - `intent` is the explicit Retry, an entry of its own.
+ * A reservation the journal never closed (the guard died, or the parent sealed early) folds to `unresolved` with no terminal, so
+ * every later rule holds on it.
  */
+const PHASE_KEYS = Object.freeze({
+    reserved: ['attempt', 'binding', 'kind', 'phase', 'prev', 'runId', 'seq', 'session', 'token'].join(),
+    intent: ['attempt', 'binding', 'kind', 'phase', 'prev', 'runId', 'seq', 'session', 'token'].join(),
+    terminal: ['attempt', 'decision', 'phase', 'prev', 'seq', 'terminal', 'token', 'upstreamStarted'].join(),
+});
 function parseJournal(bytes, token) {
     if (!Buffer.isBuffer(bytes) || bytes.length === 0 || bytes[bytes.length - 1] !== 0x0a) return { hold: 'the save journal is empty or torn' };
     const lines = bytes.toString('utf8').slice(0, -1).split('\n');
@@ -43,18 +53,33 @@ function parseJournal(bytes, token) {
     try { header = JSON.parse(lines[0]); } catch { return { hold: 'the save journal header is unreadable' }; }
     if (!header || header.schema !== SCHEMA || header.token !== token || Object.keys(header).sort().join() !== 'schema,token')
         return { hold: 'the save journal was not armed by this witness' };
-    const entries = [];
+    const folded = [];
+    const byAttempt = new Map();
     let prev = sha(lines[0]);
     for (let i = 1; i < lines.length; i += 1) {
         let e;
         try { e = JSON.parse(lines[i]); } catch { return { hold: 'a save journal line is unreadable' }; }
-        if (!e || typeof e !== 'object' || Array.isArray(e) || Object.keys(e).sort().join() !== ENTRY_KEYS.join())
+        if (!e || typeof e !== 'object' || Array.isArray(e) || !Object.hasOwn(PHASE_KEYS, e.phase) || Object.keys(e).sort().join() !== PHASE_KEYS[e.phase])
             return { hold: 'a save journal line has the wrong shape' };
         if (e.token !== token || e.seq !== i || e.prev !== prev) return { hold: 'the save journal chain is broken' };
         prev = sha(lines[i]);
-        entries.push(e);
+        if (!SHA.test(e.attempt ?? '')) return { hold: 'a save journal attempt is malformed' };
+        if (e.phase === 'terminal') {
+            const open = byAttempt.get(e.attempt);
+            if (!open || open.closed) return { hold: 'a save journal result has no open reservation' };
+            open.closed = true;
+            Object.assign(open.entry, { decision: e.decision, upstreamStarted: e.upstreamStarted, terminal: e.terminal });
+            continue;
+        }
+        if (byAttempt.has(e.attempt)) return { hold: 'a save journal attempt is repeated' };
+        if ((e.phase === 'intent') !== (e.kind === 'retry-intent')) return { hold: 'a save journal Retry line is malformed' };
+        const entry = { attempt: e.attempt, binding: e.binding, decision: e.phase === 'intent' ? 'intent' : 'unresolved', kind: e.kind,
+            prev: e.prev, runId: e.runId, seq: folded.length + 1, session: e.session, terminal: null, token: e.token,
+            upstreamStarted: e.phase === 'intent' ? false : null };
+        byAttempt.set(e.attempt, { entry, closed: e.phase === 'intent' });
+        folded.push(entry);
     }
-    return { entries };
+    return { entries: folded, unresolved: folded.filter((x) => x.decision === 'unresolved').length };
 }
 
 /**
