@@ -24,7 +24,7 @@ function bundleCopy(root) {
     const ct = path.join(root, 'ct');
     fs.cpSync(path.join(CT, 'harness', 'bundle'), path.join(ct, 'harness', 'bundle'), { recursive: true });
     fs.mkdirSync(path.join(ct, 'nightly'));
-    for (const f of ['j4a-supervised-channel.cjs', 'j4a-supervised-binding.cjs']) fs.copyFileSync(path.join(CT, 'nightly', f), path.join(ct, 'nightly', f));
+    for (const f of ['j4a-supervised-channel.cjs', 'j4a-supervised-binding.cjs', 'j4-cases.cjs']) fs.copyFileSync(path.join(CT, 'nightly', f), path.join(ct, 'nightly', f));
     const b = path.join(ct, 'harness', 'bundle');
     const lines = fs.readFileSync(path.join(b, 'CODE.sha256'), 'utf8').trim().split('\n')
         .map((l) => { const rel = l.slice(66); return `${hash(fs.readFileSync(path.join(b, rel)))}  ${rel}`; });

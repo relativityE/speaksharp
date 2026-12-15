@@ -157,7 +157,7 @@ const REFUSALS = [
     ['no-retry-intent', 'the second completion had no explicit Retry', /expected exactly one explicit Retry, saw 0/, false],
     ['retry-before-intent', 'the second completion went before the Retry', /sent before the explicit Retry/, false],
     ['second-retry', 'the lost take was completed twice after the Retry', /3 completion attempt/, false],
-    ['retry-unconfirmed', 'the retried completion has no confirmed readback', /no backend-confirmed single saved row/, false],
+    ['retry-unconfirmed', 'the retried completion did not end with a 2xx answer', /the retried completion did not end with a 2xx answer/, false],
     ['saved-twice', 'the parent reads the retried take back twice', /reads back 2 time/, true],
 ];
 for (const [scenario, what, why, deleted] of REFUSALS) {

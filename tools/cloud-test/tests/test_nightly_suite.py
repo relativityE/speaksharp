@@ -19,7 +19,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 NIGHTLY = ROOT / "nightly"
-EXPECTED_TESTS = 1051  # Linux: the full offline packet, including the three direct module contracts.
+EXPECTED_TESTS = 1114  # Linux: the full offline packet, including the three direct module contracts.
 REPO = ROOT.parents[1]
 OFFLINE_PATCH = ROOT / "tests" / "fixtures" / "j4a-offline-packet.patch.fixture"
 OFFLINE_PATCH_SHA256 = "c303fd09075e7241d5eba1ee5388bc458db2c87647d66a82df57b0e1a80df006"
@@ -53,9 +53,9 @@ REVIEWED_OFFLINE_TEST_SHA256 = {
     "j4a-guarded-owner.test.cjs.fixture": "d4d4c73eeff7b9a2e1e43195ecdf71f27ff933c1235cd3be56d709709847f131",
     "j4a-nightly-entry.test.cjs.fixture": "6c8e893a84c923c72fd7057178e3996abd3e971f0106c2225e2429ea67ec3c44",
     "j4a-save-journal-guard.test.cjs.fixture": "67dfc92ef2674b01ee2a58604671de5b6fbc5be30d2182bd3f0237dd11288c02",
-    "j4a-save-retry.test.cjs.fixture": "60c0c5b2f1e762a3a354db68f2e80c3b9ddc9af5452abd362cf75f2e63991029",
+    "j4a-save-retry.test.cjs.fixture": "1beeaf9a8a3b1ee8bd6df9d683843066c3009eef51568f357a59d47ce8016759",
     "j4a-supervised-adapter.test.cjs.fixture": "6009e95031e30fc9d6f434e05074e4dd94d7cebb4cb55dff3fff5d8751151d0e",
-    "j4a-supervised-entrypoint.test.cjs.fixture": "7e7a22a5a9914e963e945075084b01061fee3a87f19b4c6886161eca58eae696",
+    "j4a-supervised-entrypoint.test.cjs.fixture": "64a018b508377be9faa4843134d23dc42935c5b66b42a3c2c003a13780627ef8",
     "j4a-supervisor-termination.test.cjs.fixture": "4e96f432f4a5a1c217851b693df89456a5c8f8faba31be0a71d197b1cdc597c7",
 }
 
