@@ -19,7 +19,7 @@ a file with no declared owner and no banner reads as current no matter how old i
 
 > **This ledger does not create a fifteenth canonical document.** It is a procedure record, like
 > `DOC_MIGRATION_LEDGER.md`. Canonical authority stays with the set enumerated in
-> [`README.md`](../../README.md) §2 and the then-current precedence hierarchy retained at [`PRECEDENCE.md`](../../archive/superseded-docs-2026-08-29/PRECEDENCE.md).
+> [`README.md`](../../README.md) §2 and the then-current precedence hierarchy retained at [`PRECEDENCE.md`](https://github.com/relativityE/speaksharp/blob/9c4e52be8f5b0e7a5ded7037495fdce13aaddf23/product_release/archive/superseded-docs-2026-08-29/PRECEDENCE.md).
 >
 > **Historical documents are not rewritten to look current.** Where a file's content is a frozen snapshot, the
 > correction is a banner plus a pointer to current authority — never an edit that silently updates its findings.

@@ -7,5 +7,4 @@ They were copied byte-for-byte from the workflow archive at
 This relocation does not alter any hosted workflow, trigger, entitlement, or release gate.
 
 `SHA256SUMS` pins each retained recipe. From this directory, verify with
-`shasum -a 256 -c SHA256SUMS`. The original archive is preserved pending
-the separate removal review in [#2151](https://github.com/relativityE/speaksharp/issues/2151).
+`shasum -a 256 -c SHA256SUMS`. The 45 byte-identical archive copies were removed in [#2151](https://github.com/relativityE/speaksharp/issues/2151); the immutable snapshot above preserves the original paths.
