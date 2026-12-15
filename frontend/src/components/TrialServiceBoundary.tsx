@@ -51,6 +51,12 @@ export function TrialServiceBoundary({ children, allowTakeToFinish = false }: { 
     // enough: an earlier take's id, or another take saving later, must not stand in for the held one.
     const takeHeldPastRefusal = useRef(false);
     const heldTake = useRef<{ attemptId: string | null; ownerId: string | null } | null>(null);
+    // The server may shorten a trial between polls. Remember only an actual trial recording this page admitted,
+    // and keep its exact newly saved take long enough to settle one access read at Stop.
+    const finishingTrial = useRef<{
+        attemptId: string; ownerId: string; previousSessionId: string | null;
+        recheckFrom: number | null; recheckError: number | null; requested: boolean;
+    } | null>(null);
     const completedSessionId = useSessionStore(s => s.completedSessionId);
     const [continuedPastNotice, setContinuedPastNotice] = useState<string | null>(null);
     // A take is live from RECORDING through STOPPING, so its stop and save outcome stays visible on the page.
@@ -92,6 +98,15 @@ export function TrialServiceBoundary({ children, allowTakeToFinish = false }: { 
         return () => window.clearTimeout(timer);
     }, [data, dataUpdatedAt, errorUpdatedAt, refetch, tick]);
 
+    useEffect(() => {
+        const trial = finishingTrial.current;
+        if (!trial || trial.recheckFrom === null || trial.requested || takeLive || trial.ownerId !== user?.id
+            || !data?.can_start || dataUpdatedAt !== trial.recheckFrom || expiredAnswer === dataUpdatedAt
+            || completedSessionId === trial.previousSessionId || savedTakeAttempt(completedSessionId) !== trial.attemptId) return;
+        trial.requested = true;
+        void refetch();
+    }, [completedSessionId, data, dataUpdatedAt, expiredAnswer, refetch, takeLive, user?.id]);
+
     // Mirrors ProtectedRoute's E2E-only no-session probe path (ENV.isE2E is false in production builds).
     // With no session there is no entitlement question to ask; the server still refuses every product call.
     if (!user && ENV.isE2E) return <Admitted>{children}</Admitted>;
@@ -107,12 +122,33 @@ export function TrialServiceBoundary({ children, allowTakeToFinish = false }: { 
         takeStartedConfirmed.current = false;
         takeHeldPastRefusal.current = false;
         heldTake.current = null;
+        finishingTrial.current = null;
     }
     if (freshPermit) confirmedFor.current = userId;
     const confirmed = confirmedFor.current !== null && confirmedFor.current === userId;
 
     if (!takeLive) takeStartedConfirmed.current = false;
     else if (confirmed && !refused) takeStartedConfirmed.current = true;
+
+    if (allowTakeToFinish && confirmed && takeLive && !refused && access.data?.trial_active === true && userId) {
+        const attemptId = currentAttemptId();
+        if (attemptId && finishingTrial.current?.attemptId !== attemptId) {
+            finishingTrial.current = { attemptId, ownerId: userId, previousSessionId: completedSessionId,
+                recheckFrom: null, recheckError: null, requested: false };
+        }
+    }
+    let recentlySavedTrial = finishingTrial.current;
+    if (!takeLive && recentlySavedTrial) {
+        const newlySaved = completedSessionId !== recentlySavedTrial.previousSessionId
+            && savedTakeAttempt(completedSessionId) === recentlySavedTrial.attemptId;
+        if (!newlySaved || (!refused && recentlySavedTrial.recheckFrom !== null
+            && (access.dataUpdatedAt !== recentlySavedTrial.recheckFrom || errorUpdatedAt !== recentlySavedTrial.recheckError))) {
+            finishingTrial.current = recentlySavedTrial = null;
+        } else if (!refused && recentlySavedTrial.recheckFrom === null) {
+            recentlySavedTrial.recheckFrom = access.dataUpdatedAt;
+            recentlySavedTrial.recheckError = errorUpdatedAt;
+        }
+    }
 
     if (freshPermit || (confirmed && !refused)) {
         takeHeldPastRefusal.current = false;
@@ -126,7 +162,7 @@ export function TrialServiceBoundary({ children, allowTakeToFinish = false }: { 
     }
 
     const expired = deadlinePassed || (refused && access.data?.error === 'trial_expired');
-    const held = takeHeldPastRefusal.current ? heldTake.current : null;
+    const held = takeHeldPastRefusal.current ? heldTake.current : recentlySavedTrial;
     const heldTakeSaved = held !== null && held.attemptId !== null && held.ownerId === userId
         && savedTakeAttempt(completedSessionId) === held.attemptId;
     if (expired && heldTakeSaved && continuedPastNotice !== held.attemptId) {
