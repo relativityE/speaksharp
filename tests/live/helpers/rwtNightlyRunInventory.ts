@@ -36,11 +36,11 @@
  * The report is content-safe: the public run id and attempt, counts, journey labels (code literals) and literal reasons. Never
  * an account id, an address or a row.
  */
+import fs from 'node:fs';
 import { NIGHTLY_RUN_INVENTORY_TARGET, claimIsInventoryTarget } from '../../../tools/cloud-test/nightly/nightly-run-inventory-record.cjs';
 import { readSaveJournalInventory } from './runOwnedCleanup';
 import { listAuthUsersBounded, type AdminLike, type AuthUserLike } from './rwtInterruptedRunRecovery';
-import { readNightlyClaim } from './rwtNightlyLegRecovery';
-import { NIGHTLY_LEG_RECOVERY_TARGET } from '../../../tools/cloud-test/nightly/nightly-recovery-record.cjs';
+import { inventoryTokenVerdict, verifyClaimReceipt, type ClaimVerdict } from '../../../tools/cloud-test/nightly/nightly-run-inventory-claim.cjs';
 
 export type RunInventoryTarget = typeof NIGHTLY_RUN_INVENTORY_TARGET;
 
@@ -326,12 +326,24 @@ export async function inventoryNightlyRun(params: {
         history: { spendSettled: spend.settled, spendBindings: spend.bindings } };
 }
 
+/** The inventory process holds no GitHub token (names only). Checked before the claim and before any credential is used. */
+export const runInventoryTokenVerdict = (env: Record<string, string | undefined>): { ok: true } | { ok: false; reason: string } =>
+    inventoryTokenVerdict({ ...env });
+
 /**
- * Read-only, credential-free: the pinned occurrence's slot claim from the public nightly state ref, through the same bounded
- * reader the single-leg recovery uses (it reads only the slot's date).
+ * The slot claim this run's own preflight step verified (rc-gates.yml reads it with the workflow's read-only token, so no
+ * GitHub token reaches the step that holds the Production credential). The receipt must be exactly this run's — same run,
+ * first attempt, same commit — and its claim exactly the pinned occurrence. Never throws: anything else is a fixed reason.
  */
-export const readRunInventoryClaim = (fetchImpl: typeof fetch = fetch, target: RunInventoryTarget = NIGHTLY_RUN_INVENTORY_TARGET): Promise<unknown> =>
-    readNightlyClaim(fetchImpl, { ...NIGHTLY_LEG_RECOVERY_TARGET, slot: target.slot });
+export function readRunInventoryClaim(file: string, run: { runId: string; attempt: string; sha: string }): ClaimVerdict {
+    let text = '';
+    try {
+        if (file !== '') text = fs.readFileSync(file, 'utf8');
+    } catch {
+        text = '';
+    }
+    return verifyClaimReceipt(text, run);
+}
 
 /** An inventory with no credentials read nothing, so it FAILS: a skip could be mistaken for a run that found nothing. */
 export function runInventoryCredentialVerdict(p: { hasUrl: boolean; hasServiceRole: boolean }): { ok: boolean; message: string } {

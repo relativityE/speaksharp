@@ -1,0 +1,191 @@
+"use strict";
+// The run-wide inventory's claim preflight: an authenticated, read-only read of the pinned slot claim, written as one receipt
+// bound to the run, first attempt and commit. A failed read, a wrong shape or another occurrence writes nothing, each with
+// its own fixed reason, so the spec that holds the Production credential stops before it uses it.
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+const { NIGHTLY_RUN_INVENTORY_TARGET: T } = require('../nightly-run-inventory-record.cjs');
+const { INVENTORY_FORBIDDEN_TOKEN_ENV, RUN_INVENTORY_CLAIM_RECEIPT_SCHEMA, gitCredentialVerdict, inventoryTokenVerdict, buildClaimReceipt, claimReadReason, readInventoryClaim, runClaimPreflight, verifyClaimReceipt } = require('../nightly-run-inventory-claim.cjs');
+
+const SHA = 'c'.repeat(40);
+const RUN = Object.freeze({ runId: '49500000001', attempt: '1', sha: SHA });
+const CLAIM = Object.freeze({ schema: 'speaksharp-nightly-claim/v1', slot: T.slot, runId: T.runId, attempt: T.attempt, sourceSha: T.sourceSha, servedSha: T.servedSha, policyDigest: 'p' });
+const fileOf = (claim, over = {}) => {
+    const bytes = Buffer.from(typeof claim === 'string' ? claim : JSON.stringify(claim), 'utf8');
+    return { type: 'file', encoding: 'base64', size: bytes.length, content: bytes.toString('base64').replace(/(.{60})/g, '$1\n'), ...over };
+};
+const answer = (status, body, headers = {}) => ({ status, ok: status === 200, headers: { get: (k) => headers[k] ?? null }, json: async () => body });
+const fetchOf = (response, calls = []) => async (url, init) => { calls.push({ url, init }); if (response instanceof Error) throw response; return response; };
+const ENV = Object.freeze({ GITHUB_RUN_ID: RUN.runId, GITHUB_RUN_ATTEMPT: '1', GITHUB_SHA: SHA, INVENTORY_CLAIM_GITHUB_TOKEN: 'read-only-token' });
+const cleanGit = () => { const e = new Error('no match'); e.status = 1; e.stdout = ''; throw e; };
+const disk = (existing = false) => {
+    const files = new Map(); if (existing) files.set('/t/claim.json', 'old');
+    return { files, writeFileSync: (f, text, opts) => { assert.deepEqual(opts, { flag: 'wx', mode: 0o600 }); if (files.has(f)) throw new Error('EEXIST'); files.set(f, text); } };
+};
+
+test('the pinned claim is read once, authenticated, from the state ref, and becomes one receipt bound to this run', async () => {
+    const calls = [], fs = disk();
+    const result = await runClaimPreflight({ execFileSync: cleanGit, env: ENV, argv: ['/t/claim.json'], fetchImpl: fetchOf(answer(200, fileOf(CLAIM)), calls), fs });
+    assert.deepEqual(result, { ok: true, reason: 'claim_verified' });
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, 'https://api.github.com/repos/relativityE/speaksharp/contents/occurrence/2026-12-12.json?ref=nightly-regression-state');
+    assert.equal(calls[0].init.headers.authorization, 'Bearer read-only-token');
+    assert.equal(calls[0].init.redirect, 'error');
+    const receipt = JSON.parse(fs.files.get('/t/claim.json'));
+    assert.deepEqual(receipt, { schema: RUN_INVENTORY_CLAIM_RECEIPT_SCHEMA, run: RUN, claim: CLAIM });
+    assert.ok(!fs.files.get('/t/claim.json').includes('read-only-token'));
+    assert.deepEqual(verifyClaimReceipt(fs.files.get('/t/claim.json'), RUN), { ok: true, claim: CLAIM });
+});
+
+test('negative: every failed read has its own fixed reason and writes no receipt', async () => {
+    const cases = [
+        [new Error('socket'), 'claim_read_network'], [answer(401, {}), 'claim_read_denied'], [answer(403, {}, { 'x-ratelimit-remaining': '12' }), 'claim_read_denied'],
+        [answer(403, {}, { 'x-ratelimit-remaining': '0' }), 'claim_read_rate_limited'], [answer(429, {}), 'claim_read_rate_limited'],
+        [answer(404, {}), 'claim_read_missing'], [answer(500, {}), 'claim_read_server'], [answer(503, {}), 'claim_read_server'],
+        [answer(302, {}), 'claim_read_status'], [answer(204, {}), 'claim_read_status'], [undefined, 'claim_read_status'],
+    ];
+    for (const [response, reason] of cases) {
+        const fs = disk();
+        assert.deepEqual(await runClaimPreflight({ execFileSync: cleanGit, env: ENV, argv: ['/t/claim.json'], fetchImpl: fetchOf(response), fs }), { ok: false, reason });
+        assert.equal(fs.files.size, 0);
+    }
+    assert.equal(claimReadReason(403, null), 'claim_read_denied');
+});
+
+test('negative: a wrong shape and another occurrence are told apart, and neither writes a receipt', async () => {
+    const shape = [
+        [], null, 'text', fileOf(CLAIM, { type: 'dir' }), fileOf(CLAIM, { encoding: 'utf-8' }), fileOf(CLAIM, { size: 0 }), fileOf(CLAIM, { size: 5 }),
+        fileOf(CLAIM, { size: 5000 }), fileOf(CLAIM, { content: 7 }), fileOf('not json'), fileOf('[1]'), fileOf('null'),
+    ];
+    const mismatch = [
+        { ...CLAIM, runId: '49002004879' }, { ...CLAIM, attempt: 2 }, { ...CLAIM, attempt: '1' }, { ...CLAIM, slot: '2026-12-13T03:00:00Z' },
+        { ...CLAIM, sourceSha: 'a'.repeat(40) }, { ...CLAIM, servedSha: 'b'.repeat(40) }, { ...CLAIM, schema: 'other' }, {},
+    ];
+    for (const [bodies, reason] of [[shape, 'claim_shape'], [mismatch.map((c) => fileOf(c)), 'claim_mismatch']]) {
+        for (const body of bodies) {
+            const fs = disk();
+            assert.deepEqual(await runClaimPreflight({ execFileSync: cleanGit, env: ENV, argv: ['/t/claim.json'], fetchImpl: fetchOf(answer(200, body)), fs }), { ok: false, reason }, JSON.stringify(body));
+            assert.equal(fs.files.size, 0);
+        }
+    }
+    const threw = { status: 200, headers: { get: () => null }, json: async () => { throw new Error('bad json'); } };
+    assert.deepEqual(await readInventoryClaim({ fetchImpl: fetchOf(threw), token: 't' }), { ok: false, reason: 'claim_shape' });
+});
+
+test('negative: no token, a re-run, an unbound run, a bad path or an existing receipt stops before or without a write', async () => {
+    const good = fetchOf(answer(200, fileOf(CLAIM)));
+    const calls = [];
+    for (const env of [{ ...ENV, INVENTORY_CLAIM_GITHUB_TOKEN: '' }, { ...ENV, INVENTORY_CLAIM_GITHUB_TOKEN: undefined }])
+        assert.deepEqual(await runClaimPreflight({ execFileSync: cleanGit, env, argv: ['/t/claim.json'], fetchImpl: fetchOf(answer(200, fileOf(CLAIM)), calls), fs: disk() }), { ok: false, reason: 'claim_token_missing' });
+    for (const env of [{ ...ENV, GITHUB_RUN_ATTEMPT: '2' }, { ...ENV, GITHUB_RUN_ID: '' }, { ...ENV, GITHUB_SHA: 'main' }, { ...ENV, GITHUB_SHA: SHA.toUpperCase() }])
+        assert.deepEqual(await runClaimPreflight({ execFileSync: cleanGit, env, argv: ['/t/claim.json'], fetchImpl: fetchOf(answer(200, fileOf(CLAIM)), calls), fs: disk() }), { ok: false, reason: 'claim_run_unbound' });
+    for (const argv of [[], [''], ['/t/claim.json', 'extra']])
+        assert.deepEqual(await runClaimPreflight({ execFileSync: cleanGit, env: ENV, argv, fetchImpl: fetchOf(answer(200, fileOf(CLAIM)), calls), fs: disk() }), { ok: false, reason: 'claim_usage' });
+    assert.equal(calls.length, 0);   // none of those reached GitHub
+    const taken = disk(true);
+    assert.deepEqual(await runClaimPreflight({ execFileSync: cleanGit, env: ENV, argv: ['/t/claim.json'], fetchImpl: good, fs: taken }), { ok: false, reason: 'claim_receipt_write' });
+    assert.equal(taken.files.get('/t/claim.json'), 'old');
+});
+
+test('negative: a receipt from another run, attempt or commit, a changed claim or a malformed file yields no claim', () => {
+    const text = JSON.stringify(buildClaimReceipt({ claim: CLAIM, run: RUN }));
+    assert.deepEqual(verifyClaimReceipt(text, RUN), { ok: true, claim: CLAIM });
+    for (const run of [{ ...RUN, runId: '49500000002' }, { ...RUN, sha: 'd'.repeat(40) }, { ...RUN, attempt: '2' }, {}, null, undefined])
+        assert.deepEqual(verifyClaimReceipt(text, run), { ok: false, reason: 'claim_receipt_unbound' });
+    for (const missing of ['', undefined, null, 7]) assert.deepEqual(verifyClaimReceipt(missing, RUN), { ok: false, reason: 'claim_receipt_missing' });
+    const edit = (patch) => JSON.stringify({ ...JSON.parse(text), ...patch });
+    for (const bad of ['{', '[]', 'null', edit({ schema: 'other' }), edit({ extra: 1 }), edit({ run: { ...RUN, extra: 1 } }), edit({ run: 'r' }), edit({ claim: [] }), 'x'.repeat(20000)])
+        assert.deepEqual(verifyClaimReceipt(bad, RUN), { ok: false, reason: 'claim_receipt_shape' });
+    for (const claim of [{ ...CLAIM, runId: '1' }, { ...CLAIM, servedSha: 'b'.repeat(40) }, {}])
+        assert.deepEqual(verifyClaimReceipt(edit({ claim }), RUN), { ok: false, reason: 'claim_mismatch' });
+    // A receipt is never built for another occurrence or an unbound run.
+    assert.equal(buildClaimReceipt({ claim: { ...CLAIM, runId: '1' }, run: RUN }), null);
+    assert.equal(buildClaimReceipt({ claim: CLAIM, run: { ...RUN, attempt: '2' } }), null);
+});
+
+test('negative: a persisted git credential in the checkout, or an unreadable git config, stops before the token is used', async () => {
+    const calls = [];
+    const found = (names) => () => names;
+    const failing = (status, stdout = '') => () => { const e = new Error('git'); e.status = status; e.stdout = stdout; throw e; };
+    const seen = [];
+    assert.deepEqual(gitCredentialVerdict((cmd, args, opts) => { seen.push([cmd, args, opts]); return cleanGit(); }), { ok: true });
+    // Key names only, across every scope (no --local), and stderr discarded.
+    assert.equal(seen[0][0], 'git');
+    assert.deepEqual(seen[0][1].slice(0, 3), ['config', '--name-only', '--get-regexp']);
+    assert.ok(!seen[0][1].includes('--local'));
+    const pattern = new RegExp(seen[0][1][3]);
+    for (const key of ['http.https://github.com/.extraheader', 'includeif.gitdir:/home/runner/work/x/.git.path', 'credential.helper', 'credential.https://github.com.username'])
+        assert.ok(pattern.test(key), key);
+    for (const key of ['core.bare', 'remote.origin.url', 'safe.directory', 'http.sslverify', 'user.name']) assert.ok(!pattern.test(key), key);
+    const cases = [
+        [found('http.https://github.com/.extraheader\n'), 'git_credentials_present'], [found('includeif.gitdir:/w/.git.path\n'), 'git_credentials_present'],
+        [found(''), 'git_config_unreadable'], [failing(1, 'http.x.extraheader\n'), 'git_config_unreadable'], [failing(128), 'git_config_unreadable'],
+        [failing(undefined), 'git_config_unreadable'], [() => { throw null; }, 'git_config_unreadable'],
+    ];
+    for (const [execFileSync, reason] of cases) {
+        assert.deepEqual(gitCredentialVerdict(execFileSync), { ok: false, reason });
+        const fs = disk();
+        assert.deepEqual(await runClaimPreflight({ env: ENV, argv: ['/t/claim.json'], fetchImpl: fetchOf(answer(200, fileOf(CLAIM)), calls), fs, execFileSync }), { ok: false, reason });
+        assert.equal(fs.files.size, 0);
+    }
+    assert.equal(calls.length, 0);   // the token was never sent
+});
+
+test('negative: any GitHub token name set in the inventory process is refused, and the value is never returned', () => {
+    assert.deepEqual([...INVENTORY_FORBIDDEN_TOKEN_ENV], ['GITHUB_TOKEN', 'GH_TOKEN', 'MODEL_COMPARISON_GITHUB_TOKEN', 'INVENTORY_CLAIM_GITHUB_TOKEN']);
+    assert.deepEqual(inventoryTokenVerdict({}), { ok: true });
+    assert.deepEqual(inventoryTokenVerdict({ GITHUB_TOKEN: '', GH_TOKEN: undefined, SUPABASE_SERVICE_ROLE_KEY: 'k' }), { ok: true });
+    for (const name of INVENTORY_FORBIDDEN_TOKEN_ENV) {
+        const verdict = inventoryTokenVerdict({ [name]: 'value-never-shown' });
+        assert.deepEqual(verdict, { ok: false, reason: 'github_token_present' });
+        assert.ok(!JSON.stringify(verdict).includes('value-never-shown'));
+    }
+    for (const bad of [null, undefined, 'env', []]) assert.deepEqual(inventoryTokenVerdict(bad), { ok: false, reason: 'github_token_env_unreadable' });
+});
+
+test('the workflow reads the claim in its own step: the token never reaches the spec step, and the spec gets only the receipt path', () => {
+    const wf = require('node:fs').readFileSync(require('node:path').join(__dirname, '../../../../.github/workflows/rc-gates.yml'), 'utf8');
+    const NAME = '      - name: Nightly run inventory claim (read-only token; exact spec, first attempt, default branch)\n';
+    const at = wf.indexOf(NAME);
+    assert.ok(at > -1 && wf.indexOf(NAME, at + 1) === -1);
+    const step = wf.slice(at, wf.indexOf('\n      - name: ', at + 1));
+    assert.ok(step.includes("        if: ${{ github.event.inputs.diagnostic_dast_spec == 'tests/live/nightly-run-inventory.live.spec.ts' }}\n"));
+    assert.ok(step.includes("if [ \"$DIAGNOSTIC_SPEC\" != 'tests/live/nightly-run-inventory.live.spec.ts' ] || [ -n \"$DIAGNOSTIC_GREP\" ]; then"));
+    assert.ok(step.includes('[ "${GITHUB_RUN_ATTEMPT:-}" != "1" ] || [ "$GITHUB_REF" != "refs/heads/main" ] || [ "$(git rev-parse HEAD)" != "$GITHUB_SHA" ]'));
+    assert.ok(step.includes('          node tools/cloud-test/nightly/nightly-run-inventory-claim.cjs "$INVENTORY_CLAIM_FILE"\n'));
+    assert.doesNotMatch(step, /secrets\.|SERVICE_ROLE|SUPABASE/);
+    // No workflow expression inside the script body, and the only token is the workflow's own read-only one.
+    assert.doesNotMatch(step.slice(step.indexOf('        run: |')), /\$\{\{/);
+    const TOKEN = '          INVENTORY_CLAIM_GITHUB_TOKEN: ${{ github.token }}';
+    assert.deepEqual(wf.split('\n').filter((line) => line.includes('INVENTORY_CLAIM_GITHUB_TOKEN:')), [TOKEN]);
+    assert.match(wf, /^permissions:\n  contents: read\n/m);
+    // Same path on both sides; the spec step holds the path and no claim token.
+    const PATH = '${{ runner.temp }}/nightly-run-inventory-claim-${{ github.run_id }}-${{ github.run_attempt }}.json';
+    assert.ok(step.includes(`          INVENTORY_CLAIM_FILE: ${PATH}\n`));
+    const specAt = wf.indexOf('      - name: Run DAST Live Gate (DIAGNOSTIC single spec — NOT a Gate 3 pass)\n');
+    assert.ok(specAt > at);
+    const spec = wf.slice(specAt, wf.indexOf('\n      - name: ', specAt + 1));
+    assert.ok(spec.includes(`          NIGHTLY_RUN_INVENTORY_CLAIM_FILE: ${PATH}\n`));
+    // The workflow env gives the inventory selector an empty read token, so its shell never receives one; every other spec
+    // receives it as before. The unset is a second line of defence and runs before the first node or Playwright call.
+    const READ_TOKEN = "          MODEL_COMPARISON_GITHUB_TOKEN: ${{ github.event.inputs.diagnostic_dast_spec != 'tests/live/nightly-run-inventory.live.spec.ts' && github.token || '' }}\n";
+    assert.ok(spec.includes(READ_TOKEN));
+    assert.deepEqual(wf.split('\n').filter((line) => line.includes('MODEL_COMPARISON_GITHUB_TOKEN:')), [READ_TOKEN.slice(0, -1)]);
+    // No other env line in the spec step carries a GitHub token expression.
+    assert.equal(spec.match(/github\.token|secrets\.GITHUB_TOKEN/g).length, 1);
+    const UNSET = "          if [ \"$DIAGNOSTIC_DAST_SPEC\" = 'tests/live/nightly-run-inventory.live.spec.ts' ]; then\n" +
+        '            unset MODEL_COMPARISON_GITHUB_TOKEN GITHUB_TOKEN GH_TOKEN INVENTORY_CLAIM_GITHUB_TOKEN\n          fi\n';
+    const unsetAt = spec.indexOf(UNSET);
+    assert.ok(unsetAt > -1 && spec.indexOf(UNSET, unsetAt + 1) === -1);
+    for (const name of INVENTORY_FORBIDDEN_TOKEN_ENV) assert.ok(UNSET.includes(name), name);
+    const script = spec.slice(spec.indexOf('        run: |'));
+    const lines = script.slice(script.indexOf(UNSET) + UNSET.length).split('\n').filter((line) => /^\s*(node|VITE_USE_LIVE_DB=true pnpm exec playwright) /.test(line));
+    const before = script.slice(0, script.indexOf(UNSET)).split('\n').filter((line) => /^ {10}(node|VITE_USE_LIVE_DB=true pnpm exec playwright) /.test(line));
+    assert.deepEqual(before, []);                      // nothing at the script's top level runs before the unset
+    assert.ok(lines.some((line) => line.includes('playwright test "$DIAGNOSTIC_DAST_SPEC"')));
+    // The Gate 3 checkout persists no git credential for the inventory, and keeps the default for every other path.
+    const jobAt = wf.indexOf('    name: Gate 3 - DAST / Running App\n');
+    const checkout = wf.slice(wf.indexOf('      - uses: actions/checkout@v6\n', jobAt), wf.indexOf('\n      - ', wf.indexOf('      - uses: actions/checkout@v6\n', jobAt) + 1));
+    assert.ok(checkout.includes("          persist-credentials: ${{ github.event.inputs.diagnostic_dast_spec != 'tests/live/nightly-run-inventory.live.spec.ts' }}"));
+    assert.ok(jobAt > -1 && jobAt < at);
+});
