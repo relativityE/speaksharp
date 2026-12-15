@@ -25,6 +25,9 @@ export const useRecentPracticeSummary = () => {
     queryKey: ["recentPracticeSummary", user?.id],
     queryFn: () => sessionService.getRecentReviewable(user!.id),
     enabled: !!user,
+    // The saved review can add coaching after Home first read this take. Refresh on
+    // return without hiding the cached row when it already names the confirmed take.
+    refetchOnMount: confirmedSave ? 'always' : undefined,
     staleTime: ({ state }) => confirmedSave && state.data?.[0]?.id !== confirmedSave.sessionId
       && state.dataUpdatedAt <= confirmedSave.savedAt ? 0 : 5 * 60 * 1000,
   });

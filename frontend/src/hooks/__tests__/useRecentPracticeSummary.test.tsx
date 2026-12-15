@@ -193,6 +193,26 @@ describe('useRecentPracticeSummary (#1042 PR4)', () => {
         await act(async () => { read.resolve([lesson('take-B', null)]); await read.promise; });
     });
 
+    it('reads recovered coaching on return to Home while the saved take’s no-lesson cache is still fresh', async () => {
+        const qc = newClient();
+        markSaved('take-B');
+        getRecentReviewable.mockResolvedValueOnce([lesson('take-B', null)]);
+        const firstHome = renderHook(() => useRecentPracticeSummary(), { wrapper: wrapper(qc) });
+        await waitFor(() => expect(firstHome.result.current.data?.[0]).toMatchObject({ id: 'take-B', fix: null }));
+        firstHome.unmount();
+
+        // A successful coaching retry on the saved review updated take B, not Home's warm cache.
+        const read = deferred<unknown>();
+        getRecentReviewable.mockReturnValueOnce(read.promise);
+        const returnedHome = renderHook(() => useRecentPracticeSummary(), { wrapper: wrapper(qc) });
+        expect(returnedHome.result.current.data?.[0]).toMatchObject({ id: 'take-B', fix: null });
+        expect(returnedHome.result.current.isLoading).toBe(false);
+        expect(returnedHome.result.current.isFetching).toBe(true);
+        await act(async () => { read.resolve([lesson('take-B', 'Pause before the ask.')]); await read.promise; });
+        await waitFor(() => expect(returnedHome.result.current.data?.[0]).toMatchObject({ id: 'take-B', fix: 'Pause before the ask.' }));
+        expect(getRecentReviewable).toHaveBeenCalledTimes(2);
+    });
+
     it('after take B saves, a read that FAILS leaves Home in its failed state: still none of take A\'s lesson', async () => {
         const qc = newClient();
         qc.setQueryData(['recentPracticeSummary', 'A'], [lesson('take-A', 'Take A: pause before the ask.')]);
