@@ -22,7 +22,7 @@ NIGHTLY = ROOT / "nightly"
 EXPECTED_TESTS = 1051  # Linux: the full offline packet, including the three direct module contracts.
 REPO = ROOT.parents[1]
 OFFLINE_PATCH = ROOT / "tests" / "fixtures" / "j4a-offline-packet.patch.fixture"
-OFFLINE_PATCH_SHA256 = "1f784959c54c9ada92a41ff6ed9e27d5f53f43ad81a09140cb2aba9b7a87d7e1"
+OFFLINE_PATCH_SHA256 = "c303fd09075e7241d5eba1ee5388bc458db2c87647d66a82df57b0e1a80df006"
 # The code manifest the retained aggregate is bound to. #1996 resealed the packet without re-pinning the aggregate; the four
 # historical components and their root are unchanged (manifest-only re-pin, offline regeneration report reviewed by the PM).
 # R3 (#2176) resealed the packet for the Coach’s note heading, then (#2187) for the saved-action repeat target; the same
@@ -30,7 +30,7 @@ OFFLINE_PATCH_SHA256 = "1f784959c54c9ada92a41ff6ed9e27d5f53f43ad81a09140cb2aba9b
 HISTORICAL_CODE_SHA256 = "675185919a59955e2251a4706368c6132bf19b0a08be21d0a345f00ece432179"
 # The active packet the candidate patch is rebased on (config harness.expectedCodeManifestSha256).
 ACTIVE_CODE_SHA256 = "675185919a59955e2251a4706368c6132bf19b0a08be21d0a345f00ece432179"
-CANDIDATE_CODE_SHA256 = "ea48ab25c8ec1da54ce7da79dbf6cbd1b3c7542df71c2e10e5ed1e2c4d863bc4"
+CANDIDATE_CODE_SHA256 = "2d3773c8dfc6426b12b4a649f61b191a64974ddc0ca5daa8937f71634669fec6"
 
 
 def code_hash(cloud_test):
@@ -41,7 +41,8 @@ def code_hash(cloud_test):
 REVIEWED_J4A_FIXTURE_SHA256 = {
     "j4a-entry-child.cjs": "d20d7880c299434df21aefc00c32969616e2e1465a1b9df3bc31099e81aef5b0",
     "j4a-guarded-child.cjs": "01d77d88a08c77a7e7050edc0ac09684acb3d1c63250aad631f024f6d79da903",
-    "j4a-retry-child.cjs": "dc5e82a84a2ff35828af4b15b42b4c7d5a1850bcd282a191df5727ec48b72170",
+    "j4a-retry-child.cjs": "86d9db8b28dc8eca151cb2bc4741ac1858f61f4bb2b0faa61217a90c618bb3a0",
+    "j4a-save-journal-guard.test.cjs.fixture": "67dfc92ef2674b01ee2a58604671de5b6fbc5be30d2182bd3f0237dd11288c02",
     "j4a-supervised-child.cjs": "c4a23e8fe983ac06955eab8d8f81e05ba1f3759c554b5215459f6b936b756199",
     "j4a-writer-proof.cjs": "4828c7adfcb1dc017ef8b18366715aaca130261f24607c6db85ddec8995419b4",
     "no-proc-shim.cjs": "333e0f5b99ab4472a3cc95d54a73a9a20099dddc168a7b8e255b9b856166accf",
