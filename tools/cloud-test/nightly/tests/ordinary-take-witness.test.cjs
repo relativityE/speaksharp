@@ -11,7 +11,7 @@ const os=require('node:os');
 const path=require('node:path');
 const {
     CEILING_MS, HANDOFF_POLL_MS, REQUEST_DEADLINE_MS, SETTLE_PAUSE_MS, READY_FILE, WITNESSED_FILE, WITNESS_LABELS, WITNESS_REASONS, WITNESS_SCHEMA, reservedOwner, sealTakeWitness, takeWitnessQualifies, watchTakeHandoff,
-    witnessOneSavedTake, witnessNoTakeWhileBlocked, BLOCKED_FILE, BLOCKED_WITNESSED_FILE, BLOCKED_PHASE_LEGS,
+    witnessOneSavedTake, witnessNoTakeWhileBlocked, BLOCKED_FILE, BLOCKED_REFUSED_FILE, BLOCKED_WITNESSED_FILE, BLOCKED_PHASE_LEGS,
 }=require('../ordinary-take-witness.cjs');
 
 const RUN='49300000001';
@@ -386,4 +386,27 @@ test('sealing the blocked-phase claim: only J7.b/c, only its own verified shape'
     assert.equal(sealTakeWitness(id,{...ok,takes:1},'no_take_while_blocked').witness,'refused');
     assert.equal(sealTakeWitness(id,{witness:'refused',reason:'no_take_while_blocked'},'no_take_while_blocked').reason,'reservation_invalid');
     assert.equal(sealTakeWitness(id,null,'no_take_while_blocked').witness,'absent');
+});
+
+// Sam, 15 Dec: the test must not start recovery when the parent's zero is refused. The blocked answer says which.
+test('blocked phase: a refused or failing look answers `blocked-refused`, never `blocked-witnessed`; the final pair is unchanged', async()=>{
+    for (const [name,look] of [
+        ['a take already', async()=>({witness:'refused',reason:'take_while_blocked',takes:1,leases:0})],
+        ['a lease', async()=>({witness:'refused',reason:'writer_active',takes:0,leases:1})],
+        ['the look throws', async()=>{throw new Error('x');}],
+        ['a forged verified with the wrong shape', async()=>({witness:'Verified'})],
+    ]) {
+        const dir=await tmp(); await fs.writeFile(path.join(dir,BLOCKED_FILE),'');
+        await watchTakeHandoff({dir,done:()=>false,files:{ready:BLOCKED_FILE,witnessed:BLOCKED_WITNESSED_FILE},witness:look,wait:async()=>{}});
+        assert.equal(await exists(path.join(dir,BLOCKED_REFUSED_FILE)),true,name);
+        assert.equal(await exists(path.join(dir,BLOCKED_WITNESSED_FILE)),false,name);
+    }
+    // A bad `blocked` request is refused too.
+    const bad=await tmp(); await fs.writeFile(path.join(bad,BLOCKED_FILE),'x');
+    await watchTakeHandoff({dir:bad,done:()=>false,files:{ready:BLOCKED_FILE,witnessed:BLOCKED_WITNESSED_FILE},witness:async()=>({witness:'verified'}),wait:async()=>{}});
+    assert.deepEqual((await fs.readdir(bad)).sort(),[BLOCKED_FILE,BLOCKED_REFUSED_FILE]);
+    // The final handoff still answers `witnessed` whatever the result (it only says the parent looked).
+    const fin=await tmp(); await fs.writeFile(path.join(fin,READY_FILE),'');
+    await watchTakeHandoff({dir:fin,done:()=>false,witness:async()=>({witness:'refused',reason:'no_take'}),wait:async()=>{}});
+    assert.deepEqual((await fs.readdir(fin)).sort(),[READY_FILE,WITNESSED_FILE]);
 });

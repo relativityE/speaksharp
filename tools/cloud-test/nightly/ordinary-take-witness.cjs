@@ -45,9 +45,14 @@ const BLOCKED_PHASE_LEGS = Object.freeze(['J7.b', 'J7.c']);
 /** The handoff files in the parent's private directory. Both are empty: a name is the whole message. */
 const READY_FILE = 'ready';
 const WITNESSED_FILE = 'witnessed';
-/** The blocked-phase handoff (BLOCKED_PHASE_LEGS): the same protocol as `ready`/`witnessed`, under its own names. */
+/**
+ * The blocked-phase handoff (BLOCKED_PHASE_LEGS): the same protocol as `ready`/`witnessed`, under its own names, with one difference
+ * (Sam, 15 Dec): the test may start recovery only on the parent's VERIFIED zero, so the parent answers `blocked-witnessed` only when
+ * its look verified no take and no lease, and `blocked-refused` on every other result. Both answers are empty; neither carries a reason.
+ */
 const BLOCKED_FILE = 'blocked';
 const BLOCKED_WITNESSED_FILE = 'blocked-witnessed';
+const BLOCKED_REFUSED_FILE = 'blocked-refused';
 const HANDOFF_POLL_MS = 250;
 const BINDING_KEYS = Object.freeze(['repository', 'workflow', 'runId', 'runAttempt', 'role']);
 const TERMINAL = new Set(['completed', 'failed']);
@@ -239,17 +244,20 @@ async function watchTakeHandoff({ dir, witness, done, wait, pollMs = HANDOFF_POL
     if (typeof dir !== 'string' || !path.isAbsolute(dir) || typeof witness !== 'function' || typeof done !== 'function' || typeof wait !== 'function') {
         return refused('handoff_invalid');
     }
-    const release = async () => {
-        try { await fs.writeFile(path.join(dir, files.witnessed), '', { flag: 'wx', mode: 0o600 }); } catch { /* the test's wait is bounded */ }
+    // The final handoff only ever says "the parent has looked". The blocked one also says whether the zero was verified.
+    const gated = files.ready === BLOCKED_FILE;
+    const release = async (result) => {
+        const answer = gated && result?.witness !== 'verified' ? BLOCKED_REFUSED_FILE : files.witnessed;
+        try { await fs.writeFile(path.join(dir, answer), '', { flag: 'wx', mode: 0o600 }); } catch { /* the test's wait is bounded */ }
     };
     for (;;) {
         let stat = null;
-        try { stat = await fs.lstat(path.join(dir, files.ready)); } catch (e) { if (e?.code !== 'ENOENT') { await release(); return refused('handoff_invalid'); } }
+        try { stat = await fs.lstat(path.join(dir, files.ready)); } catch (e) { if (e?.code !== 'ENOENT') { await release(null); return refused('handoff_invalid'); } }
         if (stat) {
-            if (!stat.isFile() || stat.nlink !== 1 || stat.size !== 0) { await release(); return refused('handoff_invalid'); }
+            if (!stat.isFile() || stat.nlink !== 1 || stat.size !== 0) { await release(null); return refused('handoff_invalid'); }
             let result;
             try { result = await witness(); } catch { result = refused('deadline'); }
-            await release();
+            await release(result);
             return result;
         }
         if (done()) return null;
@@ -265,6 +273,6 @@ function takeWitnessQualifies(_witness) {
     return false;
 }
 
-module.exports = { BLOCKED_FILE, BLOCKED_PHASE_LEGS, BLOCKED_WITNESSED_FILE, CEILING_MS, HANDOFF_POLL_MS, READY_FILE, REQUEST_DEADLINE_MS,
+module.exports = { BLOCKED_FILE, BLOCKED_PHASE_LEGS, BLOCKED_REFUSED_FILE, BLOCKED_WITNESSED_FILE, CEILING_MS, HANDOFF_POLL_MS, READY_FILE, REQUEST_DEADLINE_MS,
     SETTLE_PAUSE_MS, WITNESSED_FILE, WITNESS_LABELS, WITNESS_REASONS, WITNESS_SCHEMA,
     reservedOwner, sealTakeWitness, takeWitnessQualifies, watchTakeHandoff, witnessNoTakeWhileBlocked, witnessOneSavedTake };

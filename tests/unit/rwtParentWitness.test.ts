@@ -115,10 +115,31 @@ describe('J7.b/c blocked-phase handoff', () => {
         expect(recoveryMayStart('not_requested')).toBe(true);
         expect(recoveryMayStart('witnessed')).toBe(true);
         expect(recoveryMayStart('timeout')).toBe(false);
+        expect(recoveryMayStart('refused')).toBe(false);
         expect(recoveryMayStart('unavailable')).toBe(false);
         const dir = await dirOf();
         const c = clock();
         expect(recoveryMayStart(await awaitParentTakeWitness({ dir, now: c.now, sleep: c.sleep, phase: 'blocked' }))).toBe(false);
         expect(await awaitParentTakeWitness({ dir, now: c.now, sleep: c.sleep, phase: 'bogus' as never })).toBe('unavailable');
+    });
+});
+
+describe('J7.b/c blocked-phase refusal (Sam, 15 Dec)', () => {
+    it('a parent refusal returns `refused` at once, even if a stale answer file also exists, and recovery does not start', async () => {
+        const dir = await dirOf();
+        const c = clock(async (elapsed) => { if (elapsed === 500) await writeFile(join(dir, 'blocked-refused'), ''); });
+        const wait = await awaitParentTakeWitness({ dir, now: c.now, sleep: c.sleep, phase: 'blocked' });
+        expect(wait).toBe('refused');
+        expect(c.elapsed()).toBe(500);
+        expect(recoveryMayStart(wait)).toBe(false);
+        const both = await dirOf();
+        await writeFile(join(both, 'blocked-refused'), ''); await writeFile(join(both, 'blocked-witnessed'), '');
+        expect(await awaitParentTakeWitness({ dir: both, now: c.now, sleep: c.sleep, phase: 'blocked' })).toBe('refused');
+    });
+    it('the final phase has no refusal answer: a `blocked-refused` file never ends its wait', async () => {
+        const dir = await dirOf();
+        await writeFile(join(dir, 'blocked-refused'), '');
+        const c = clock(async (elapsed) => { if (elapsed === 250) await writeFile(join(dir, 'witnessed'), ''); });
+        expect(await awaitParentTakeWitness({ dir, now: c.now, sleep: c.sleep })).toBe('witnessed');
     });
 });

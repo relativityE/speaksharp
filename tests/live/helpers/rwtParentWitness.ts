@@ -18,14 +18,18 @@ import { RWT_ACCOUNT_PREFIX } from './rwtJourney';
 export const PARENT_WITNESS_POLL_MS = 40_000;
 const POLL_EVERY_MS = 250;
 
-export type ParentWitnessWait = 'not_requested' | 'witnessed' | 'timeout' | 'unavailable';
+export type ParentWitnessWait = 'not_requested' | 'witnessed' | 'refused' | 'timeout' | 'unavailable';
 
 /**
  * The two handoffs. `final`: every owned page closed, before the account is deleted (the parent looks for the one saved take).
  * `blocked` (J7.b/c, Sam 15 Dec): while the model download is still blocked and BEFORE recovery may start (the parent looks
  * for no take and no lease on the run's account). The parent's names are fixed in ordinary-take-witness.cjs.
  */
-const HANDOFF_FILES = { final: { request: 'ready', answer: 'witnessed' }, blocked: { request: 'blocked', answer: 'blocked-witnessed' } } as const;
+// `refusal` (blocked only, Sam 15 Dec): the parent's look did NOT verify the zero, so recovery must not start.
+const HANDOFF_FILES = {
+    final: { request: 'ready', answer: 'witnessed', refusal: null },
+    blocked: { request: 'blocked', answer: 'blocked-witnessed', refusal: 'blocked-refused' },
+} as const;
 export type ParentWitnessPhase = keyof typeof HANDOFF_FILES;
 
 export async function awaitParentTakeWitness(o: {
@@ -43,6 +47,7 @@ export async function awaitParentTakeWitness(o: {
         await writeFile(join(dir, files.request), '', { flag: 'wx', mode: 0o600 });
         const deadline = now() + (o.waitMs ?? PARENT_WITNESS_POLL_MS);
         while (now() < deadline && (o.alive?.() ?? true)) {
+            if (files.refusal && await lstat(join(dir, files.refusal)).then(() => true, () => false)) return 'refused';
             if (await lstat(join(dir, files.answer)).then(() => true, () => false)) return 'witnessed';
             await sleep(POLL_EVERY_MS);
         }
@@ -57,6 +62,7 @@ export async function awaitParentTakeWitness(o: {
  * as before. When the nightly asked, recovery starts only after the parent answered: a recovered take is never claimed without the
  * parent's zero before it (a timeout or an unusable handoff holds the recovery row instead).
  */
+// A refused zero (`refused`) is never a start: only a verified zero or no request at all.
 export function recoveryMayStart(wait: ParentWitnessWait): boolean {
     return wait === 'not_requested' || wait === 'witnessed';
 }

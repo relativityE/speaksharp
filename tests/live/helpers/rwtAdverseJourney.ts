@@ -796,7 +796,9 @@ export async function runVariant(page: Page, browser: Browser, testInfo: TestInf
             // asked and the parent did not answer, recovery is not started, so no recovered take is claimed without that zero.
             const blockedLook = await awaitParentTakeWitness({ phase: 'blocked' });
             if (!recoveryMayStart(blockedLook)) {
-                receipt.row('Retry downloads the model and a take saves', 'HOLD', 'the parent\'s zero-take look while the download was blocked was not answered, so recovery was not started',
+                receipt.row('Retry downloads the model and a take saves', 'HOLD', blockedLook === 'refused'
+                    ? 'the parent\'s look while the download was blocked did not verify zero takes and leases, so recovery was not started'
+                    : 'the parent\'s zero-take look while the download was blocked was not answered, so recovery was not started',
                     { parentBlockedLook: blockedLook });
                 await reopenRow(receipt, page, { savedId: null, savedDigest: null });
                 return;
