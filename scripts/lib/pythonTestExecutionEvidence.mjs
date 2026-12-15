@@ -58,6 +58,7 @@ export const PYTHON_INPUT_CONTRACTS=Object.freeze([
   {inputFile:'tools/cloud-test/tests/fixtures/unexecuted/run-42406851270.json',testFile:'tools/cloud-test/tests/test_rejected_before_any_step.py'},
   {inputFile:'tools/cloud-test/tests/fixtures/nightly/j4a-guarded-owner.test.cjs.fixture',testFile:'tools/cloud-test/tests/test_nightly_suite.py'},
   {inputFile:'tools/cloud-test/tests/fixtures/nightly/j4a-nightly-entry.test.cjs.fixture',testFile:'tools/cloud-test/tests/test_nightly_suite.py'},
+  {inputFile:'tools/cloud-test/tests/fixtures/nightly/j4a-save-journal-guard.test.cjs.fixture',testFile:'tools/cloud-test/tests/test_nightly_suite.py'},
   {inputFile:'tools/cloud-test/tests/fixtures/nightly/j4a-save-retry.test.cjs.fixture',testFile:'tools/cloud-test/tests/test_nightly_suite.py'},
   {inputFile:'tools/cloud-test/tests/fixtures/nightly/j4a-supervised-adapter.test.cjs.fixture',testFile:'tools/cloud-test/tests/test_nightly_suite.py'},
   {inputFile:'tools/cloud-test/tests/fixtures/nightly/j4a-supervised-entrypoint.test.cjs.fixture',testFile:'tools/cloud-test/tests/test_nightly_suite.py'},

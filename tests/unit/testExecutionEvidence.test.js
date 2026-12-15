@@ -100,6 +100,22 @@ test('routes the selected cloud package inputs only through their bounded Python
   assert.equal(document.consumer,'tests/unit/rwtWatchdog1593.test.ts');
   assert.equal(document.applicable,true);
 });
+test('every offline J4 test fixture the nightly suite pins and reads is credited only through that suite',()=>{
+  // test_nightly_suite.py pins each candidate test source by hash and reads it at its repo path in
+  // test_every_nightly_module_is_covered_by_a_test_file; an unregistered one is reported UNCOVERED by the audit.
+  const suite='tools/cloud-test/tests/test_nightly_suite.py';
+  const source=fs.readFileSync(path.join(root,suite),'utf8');
+  const block=source.match(/REVIEWED_OFFLINE_TEST_SHA256 = \{([^}]*)\}/);
+  assert.ok(block,'pinned offline test sources not found');
+  const pinned=[...block[1].matchAll(/"([^"]+\.test\.cjs\.fixture)"/g)].map(m=>`tools/cloud-test/tests/fixtures/nightly/${m[1]}`);
+  assert.ok(pinned.length>=7);
+  assert.ok(source.includes('sources += [ROOT / "tests" / "fixtures" / "nightly" / name for name in REVIEWED_OFFLINE_TEST_SHA256]'),
+    'the suite no longer reads the pinned sources at their repo path');
+  for(const file of pinned) {
+    assert.ok(fs.existsSync(path.join(root,file)),file);
+    assert.deepEqual({file,route:executionRoute(file,root)},{file,route:{runner:'python-unittest-input',consumer:suite,applicable:true}});
+  }
+});
 test('deduplicates bound helper consumers within eight phases and batches a ninth instead of dropping it',()=>{
   // A planner fixture represents the receiving shape, not a claim that future
   // callables/consumers already exist on the main-branch baseline.
