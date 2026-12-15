@@ -402,7 +402,9 @@ export function evaluateCoachingPromptBinding(take: RwtCoachingTakeEvidence, rel
   }
   const expectedSessionBinding = coachingSessionBindingSha256(take.savedInputReadback.userId, take.savedInputReadback.sessionId);
   // A receipt that claims the Auto fallback must prove all of it; one that does not claim it keeps today's exact rules.
-  const fallback = response.fallback_mode !== undefined || response.provider === 'anthropic_claude'
+  // Edge sends fallback_mode:'auto' on every Auto request, so the claim is a move or a Claude answer for a Gemini
+  // selection, never the mode alone (a first-attempt Gemini success is ordinary Gemini proof).
+  const fallback = response.fallback_moved === true || response.provider === 'anthropic_claude'
     && approvedCoachingProvider(String(response.configured_model)) === 'google_gemini';
   const requestMatches = request.sessionId === take.savedInputReadback.sessionId
     && request.product === take.savedInputReadback.product

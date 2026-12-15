@@ -483,6 +483,38 @@ describe('RWT restricted synthetic coaching evidence', () => {
     expect(build(take('68')).firstTake.promptBinding.verdict).toBe('PASS');
   });
 
+  it('Sam 2026-12-14 #2210: Auto mode with a first-attempt Gemini success is ordinary Gemini proof, not a fallback', () => {
+    const releaseSha = 'a'.repeat(40);
+    // Edge emits fallback_mode:'auto' on EVERY Auto request, including one Gemini answered first time.
+    const geminiFirst = (suffix: string): RwtCoachingTakeEvidence => {
+      const value = take(suffix);
+      Object.assign(value.promptGenerationReceipt!.response, {
+        fallback_mode: 'auto', fallback_path: 'selected_gemini', fallback_moved: false,
+        fallback_claude: 'not_needed', fallback_override: 'none',
+        attempt_1_reason: 'none', attempt_1_status: 200,
+      });
+      return value;
+    };
+    const build = (firstTake: RwtCoachingTakeEvidence) => buildRwtCoachingEvidenceArtifact({ releaseSha, firstTake, repeatTake: take('99') });
+
+    // POSITIVE: both validators accept it, exactly as they accept a plain Gemini answer.
+    const ok = geminiFirst('71');
+    expect(ok.promptGenerationReceipt!.response.provider).toBe('google_gemini');
+    expect(build(ok).firstTake.promptBinding).toMatchObject({ verdict: 'PASS', reason: 'recomputed_from_bound_saved_prompt_inputs' });
+    expect(evaluateCoachingPromptBinding(ok, releaseSha).verdict).toBe('PASS');
+
+    // NEGATIVE: the same Auto receipt claiming a move, or naming Claude as the provider, is still refused.
+    const claimsMove = geminiFirst('72');
+    Object.assign(claimsMove.promptGenerationReceipt!.response, { fallback_moved: true });
+    expect(evaluateCoachingPromptBinding(claimsMove, releaseSha).verdict).not.toBe('PASS');
+    expect(() => build(claimsMove)).toThrow();
+    const claudeProvider = geminiFirst('73');
+    Object.assign(claudeProvider.promptGenerationReceipt!.response, { provider: 'anthropic_claude', observed_model: 'claude-sonnet-5-5' });
+    expect(evaluateCoachingPromptBinding(claudeProvider, releaseSha).verdict).not.toBe('PASS');
+    // The server authority receipt still says Gemini, so the build records the mismatch as a non-PASS binding.
+    expect(build(claudeProvider).firstTake.promptBinding.verdict).toBe('FAIL');
+  });
+
   it('keeps HOLD when exact authoritative prompt inputs or the original generation response are unavailable', () => {
     const missingPromptInputs = take('1');
     delete missingPromptInputs.savedInputReadback.promptContext;
