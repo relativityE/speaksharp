@@ -121,7 +121,8 @@ describe('J6 reload-handoff migration in the apply workflow', () => {
         expect(sql).not.toMatch(/\b(insert|update|delete|truncate|alter|create|drop|grant|revoke)\b/i);
         expect(sql).not.toMatch(/public\.(open|renew|close|release|handoff|check)_app_instance\(\s*'/);
         for (const needle of ['released_instance_id', "to_regprocedure('public.release_app_instance(uuid)')",
-            "to_regprocedure('public.handoff_app_instance(uuid,uuid)')"]) {
+            "to_regprocedure('public.handoff_app_instance(uuid,uuid)')",
+            "to_regprocedure('public.renew_app_instance(uuid)')", "a.released_instance_id IS DISTINCT FROM a.instance_id"]) {
             expect(sql).toContain(needle);
         }
     });

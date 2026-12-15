@@ -148,6 +148,8 @@ describe.each(MODES)('J5.c: a take whose tab closed mid-recording is recovered, 
     let beforeFix: Snapshot | null = null;
     /** Functions added by reviewed migrations allowlisted after J5.c (J6's app-instance release and handoff), not by the fix. */
     let laterFunctions: string[] = [];
+    let laterChangedFunctions: string[] = [];
+    let j5cInstalled: Snapshot | null = null;
     const snapshot = async () => (await db.query<{ r: Snapshot }>(SCHEMA_SNAPSHOT)).rows[0].r;
     const ready = (async () => {
         db = new PGlite();
@@ -162,8 +164,10 @@ describe.each(MODES)('J5.c: a take whose tab closed mid-recording is recovered, 
         }
         if (afterFix) {
             const fixed = afterFix as Snapshot;
+            j5cInstalled = fixed;
             const final = await snapshot();
             laterFunctions = Object.keys(final.functions).filter((k) => !(k in fixed.functions)).sort();
+            laterChangedFunctions = Object.keys(fixed.functions).filter((k) => k in final.functions && final.functions[k] !== fixed.functions[k]).sort();
         }
         // Setup guard: the candidate, when present, was applied exactly once.
         if (mine !== (CANDIDATE_PRESENT ? 1 : 0)) throw new Error(`candidate migration consumed ${mine} times`);
@@ -1521,7 +1525,8 @@ describe.each(MODES)('J5.c: a take whose tab closed mid-recording is recovered, 
             const scenario = async () => {
                 const now = await snapshot();
                 return {
-                    changedFunctions: keys(before.functions).filter((k) => before.functions[k] !== now.functions[k]),
+                    changedFunctions: keys(before.functions).filter((k) => before.functions[k] !==
+                        (laterChangedFunctions.includes(k) ? (j5cInstalled as Snapshot).functions[k] : now.functions[k])),
                     addedFunctions: keys(now.functions).filter((k) => !(k in before.functions) && !laterFunctions.includes(k)),
                     changedTriggers: keys(before.triggers).filter((k) => before.triggers[k] !== now.triggers[k]),
                     addedTriggers: keys(now.triggers).filter((k) => !(k in before.triggers)),
@@ -1529,9 +1534,10 @@ describe.each(MODES)('J5.c: a take whose tab closed mid-recording is recovered, 
                     sessionGrantsSame: JSON.stringify(now.sessionGrants) === JSON.stringify(before.sessionGrants),
                 };
             };
-            // Only J6's two app-instance RPCs follow J5.c on the chain; they are set aside here, and named so nothing else hides.
+            // Only these J6 RPC changes follow J5.c. For renewal, compare the immediate post-J5.c snapshot to prove J5.c did not change it.
             expect(laterFunctions).toEqual(['handoff_app_instance(p_from_instance_id uuid, p_to_instance_id uuid)',
                 'release_app_instance(p_instance_id uuid)']);
+            expect(laterChangedFunctions).toEqual(['renew_app_instance(p_instance_id uuid)']);
             // The #1306 save and retention functions are among those checked unchanged.
             expect(keys(before.functions).filter((k) => /^complete_session_v2\(|retention|retained|transcript/.test(k)).length).toBeGreaterThan(2);
             // Mutant: a candidate that also re-creates the #1306 save (any change to its definition).

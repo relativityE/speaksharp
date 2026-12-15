@@ -138,6 +138,21 @@ describe('J6: a reload of the admitted tab keeps its slot from a waiting device'
         expect(await handoff(OLD, NEW)).toBe(false); // too late: the slot moved on
     });
 
+    it('a heartbeat arriving after release cannot extend the closed tab grace', async () => {
+        await identity(U, A);
+        expect(await call('renew_app_instance', OLD)).toBe(true); // while the tab is active
+        expect(await call('release_app_instance', OLD)).toBe(true);
+        await identity(U, A);
+        expect(await call('renew_app_instance', OLD)).toBe(false); // late in-flight heartbeat
+        expect(await remainingSeconds()).toBeLessThanOrEqual(10);
+        await identity(U, B);
+        expect(await call('open_app_instance', DEV)).toBe(false);
+        await lapse();
+        await identity(U, B);
+        expect(await call('open_app_instance', DEV)).toBe(true);
+        expect(await call('renew_app_instance', DEV)).toBe(true);
+    });
+
     it('never hands off a predecessor that did not release (the #2207 lost-keepalive case keeps its own path)', async () => {
         await identity(U, A);
         expect(await handoff(OLD, NEW)).toBe(false);

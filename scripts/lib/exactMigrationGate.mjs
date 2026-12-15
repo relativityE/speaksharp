@@ -155,7 +155,7 @@ export const CANARY_READINESS_OBSERVER_MIGRATION = Object.freeze({
 export const APP_INSTANCE_RELOAD_HANDOFF_MIGRATION = Object.freeze({
     version: '20261215170000',
     file: '20261215170000_app_instance_reload_grace_j6.sql',
-    sha256: '28434e885539018c072fbd14d9a19ea6589a4bd021d4bd978d766737806d8b05',
+    sha256: '7e92565cf58bd57195e2edfb932b0749c3d7bb05f22e5828c2c9425989b123a9',
     classification: 'staged',
     afterRuntimeReadinessContract: true,
 });

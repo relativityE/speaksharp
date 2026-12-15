@@ -10,8 +10,8 @@
 --    exact released predecessor to the successor, for the same user and the same login session only. There is no moment
 --    in which the slot is free, so a waiting device cannot be admitted in between.
 -- A live recording keeps its full slot and cannot be released or handed off, exactly as close_app_instance refuses it.
--- Explicit sign-out keeps the immediate close. Additive: one nullable column and two functions; open, renew and close are
--- unchanged, and a stale release can only name its own instance, never shorten a successor's slot.
+-- Explicit sign-out keeps the immediate close. Open and close are unchanged. Renew still applies only to its
+-- exact, live login session and generation, and cannot extend a generation marked released by pagehide.
 BEGIN;
 
 ALTER TABLE public.active_app_instance ADD COLUMN released_instance_id uuid;
@@ -53,6 +53,20 @@ BEGIN
           WHERE r.user_id = a.user_id AND r.state = 'recording'
             AND r.heartbeat_at > clock_timestamp() - interval '15 seconds'
       );
+    RETURN FOUND;
+END;
+$$;
+
+-- Row-level serialization makes this check authoritative even for a heartbeat already in flight at release.
+CREATE OR REPLACE FUNCTION public.renew_app_instance(p_instance_id uuid)
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+BEGIN
+    IF NOT public._ss_app_instance_enforced() THEN RETURN NULL; END IF;
+    UPDATE public.active_app_instance AS a SET deadline = clock_timestamp() + interval '90 seconds'
+    WHERE a.user_id = auth.uid() AND a.auth_session_id = public._ss_app_auth_session()
+      AND a.instance_id = p_instance_id
+      AND a.released_instance_id IS DISTINCT FROM a.instance_id
+      AND EXISTS (SELECT 1 FROM auth.sessions AS s WHERE s.id = a.auth_session_id AND s.user_id = a.user_id);
     RETURN FOUND;
 END;
 $$;
