@@ -116,8 +116,8 @@ async function runCli(env=process.env,cwd=process.cwd()) {
 
 /**
  * The take witness as uploaded: the fixed scope, one of three states and one reason from the closed list, rebuilt here so
- * nothing else an upstream result carries can reach the upload. Evidence only: `legs`, `cleanup`, `reason`, the exit code and
- * the next-leg decision never read it, and a `verified` witness leaves the leg at HOLD.
+ * nothing else an upstream result carries can reach the upload. It is necessary, never sufficient: a witnessed leg PASSES only
+ * when it is `verified` AND the scored, cleanup and readback conditions hold; `verified` alone leaves the leg at HOLD.
  */
 function publishedTakeWitness(result) {
     const w=result?.takeWitness;
@@ -143,15 +143,21 @@ function publishOrdinary(result,dispatchId) {
     // A leg PASSES only on a scored PASS with verified cleanup AND a verified independent readback of its own bound journeys.
     // An observed FAIL stays FAIL; everything else is HOLD.
     const readbackVerified = cleanup === 'verified' && result.telemetryVerified === true;
+    // A leg with a reviewed saved-take witness (WITNESS_LABELS) also needs that witness verified. A missing, refused or
+    // mismatched witness keeps it at HOLD; the witness alone never makes a PASS.
+    const witness = publishedTakeWitness(result).takeWitness?.witness;
+    const witnessHolds = leg => Object.hasOwn(WITNESS_LABELS,leg) && witness !== 'verified';
     const legs=Object.fromEntries(Object.entries(result.legs??{}).map(([leg,value])=>[
-        leg, value.outcome==='FAIL'?'FAIL':value.outcome==='PASS'&&readbackVerified?'PASS':'HOLD',
+        leg, value.outcome==='FAIL'?'FAIL':value.outcome==='PASS'&&readbackVerified&&!witnessHolds(leg)?'PASS':'HOLD',
     ]));
+    const witnessBlocked = readbackVerified && Object.keys(legs).some(witnessHolds);
     const dispatch = typeof dispatchId === 'string' ? DISPATCHES.find(d => d.id === dispatchId) : undefined;
     const diagnostics = rowDiagnostics(result.executed === true ? result.suites : null,
         {allowlist:ORDINARY_ROW_ALLOWLIST, dispatchSuites:dispatch?.suites});
     return {admitted:result.admitted,executed:result.executed,identity:result.identity??null,
         qualification:'nightly-only',cleanup,
         reason:result.reason??(cleanup !== 'verified'?'cleanup-or-receipt-unverified'
+            :witnessBlocked?'saved-take-witness-not-verified'
             :readbackVerified?'scored-settled-receipts':'independent-telemetry-readback-not-proven'),legs,
         ...(hasDiagnostics(diagnostics) ? {diagnostics} : {}),
         ...publishedTakeWitness(result),
