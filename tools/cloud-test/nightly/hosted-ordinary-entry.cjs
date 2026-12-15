@@ -5,6 +5,7 @@ const {executeRunOwnedBrowser} = require('./run-owned-browser.cjs');
 const {DISPATCHES} = require('./regression-sequence.cjs');
 const {scoreDispatch} = require('./regression-run.cjs');
 const {launchDiagnosis} = require('./launch-diagnosis.cjs');
+const {BLOCKED_PHASE_LEGS} = require('./ordinary-take-witness.cjs');
 
 const hold = (reason) => ({admitted:false, executed:false, reason, qualification:'nightly-only'});
 
@@ -16,6 +17,10 @@ const hold = (reason) => ({admitted:false, executed:false, reason, qualification
 async function runHostedOrdinary({ env, cwd, checkoutSha, servedSha, dispatchId, ports } = {}) {
     if (!['readGithub','discoverServed','isAncestor','readServedSha','readAdmission','reserve','settle']
         .every(name => typeof ports?.[name] === 'function')) return hold('hosted-nightly-ports-not-installed');
+    // Sam, 15 Dec: hosted J7.b/c start recovery only on the parent's verified zero. Without a take-witness port the launch would
+    // carry no handoff directory, the spec would read `not_requested` and start recovery unwitnessed. So hosted J7.b/c never
+    // launch without the port (the standalone diagnostic is not this entry and keeps its behavior).
+    if (BLOCKED_PHASE_LEGS.includes(dispatchId) && ports.takeWitness === undefined) return hold('hosted-take-witness-port-missing');
     const result = await readHostedOccurrence({env,checkoutSha,readGithub:ports.readGithub});
     if (!result.admitted) return hold(result.reason);
     try {

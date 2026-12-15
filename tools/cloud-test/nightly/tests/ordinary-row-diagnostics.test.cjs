@@ -28,6 +28,16 @@ const ORDINARY=DISPATCHES.filter(d=>d.id!=='J8'&&coachingPlan(d.id)===null);
 const suiteOf=id=>Object.keys(DISPATCHES.find(d=>d.id===id).suites)[0];
 const base=rows=>[{step:'receipt content-free',verdict:'PASS'},...rows,{step:'run-owned cleanup',verdict:'PASS'}];
 
+// Hosted J7.b/c launch only with a take-witness port (hosted-ordinary-entry.cjs, Sam 15 Dec). This fake browser never asks the
+// parent to look, so the port's admin is never read.
+const {BLOCKED_PHASE_LEGS:WITNESS_PORT_LEGS}=require('../ordinary-take-witness.cjs');
+async function witnessPortFor(t,id){
+    if(!WITNESS_PORT_LEGS.includes(id))return {};
+    const dir=await require('node:fs/promises').mkdtemp(require('node:path').join(require('node:os').tmpdir(),'witness-port-'));
+    t.after(()=>require('node:fs/promises').rm(dir,{recursive:true,force:true}));
+    return {takeWitness:{stamp:'1765800000000',dir,admin:{from(){throw new Error('the fake browser never asks for a look');}},
+        pause:()=>new Promise(r=>setImmediate(r))}};
+}
 /** One executed ordinary leg whose browser wrote `rows` (plus the content-free and cleanup rows) for the dispatch's suite. */
 async function executed(t,id,rows,{suite=suiteOf(id),meta={}}={}){
     const cwd=await fs.mkdtemp(path.join(os.tmpdir(),'ordinary-row-diagnostics-'));
@@ -38,7 +48,7 @@ async function executed(t,id,rows,{suite=suiteOf(id),meta={}}={}){
         discoverServed:async()=>({allowed:true,state:'SERVED',releaseSha:servedSha}),
         isAncestor:async(r,c)=>r===servedSha&&c===sha,readServedSha:async()=>servedSha,
         readAdmission:async identity=>({...identity,domain,allowedWrites:'run-owned-account-only',coachProvider:'none',maxCreates:1}),
-        reserve:async()=>true,settle:async args=>args,
+        reserve:async()=>true,settle:async args=>args,...await witnessPortFor(t,id),
         launch:async({cwd:dir})=>{
             const out=path.join(dir,'test-results','rwt');
             await fs.mkdir(out,{recursive:true});
