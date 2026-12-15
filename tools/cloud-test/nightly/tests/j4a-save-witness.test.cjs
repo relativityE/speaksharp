@@ -24,7 +24,9 @@ function entries(edit = (e) => e) {
     const e = (kind, o = {}) => {
         const attempt = sha(`${kind}-${seq}`);
         const decision = o.decision ?? 'forwarded';
-        const terminal = o.terminal !== undefined ? o.terminal : decision === 'forwarded' ? { attempt, backendConfirmed: true, ...(kind === 'save' ? { savedRowCount: 1 } : {}) } : null;
+        // The guard's real terminals: a save's complete 2xx answer awaits the takes read; other writers carry their contract's confirmation.
+        const terminal = o.terminal !== undefined ? o.terminal : decision !== 'forwarded' ? null : kind === 'save'
+            ? { attempt, status: 200, settledBy: 'durable-oracle', backendConfirmed: false } : { attempt, backendConfirmed: true };
         return { attempt, binding: BINDING, decision, kind, prev: null, runId: RUN, seq: (seq += 1), session: o.session ?? null, terminal, token: 't', upstreamStarted: o.upstreamStarted ?? decision === 'forwarded' };
     };
     return edit([e('signup'), e('start'), e('save', { session: sha(T1), decision: 'planned-request-lost', upstreamStarted: false }),
@@ -65,8 +67,10 @@ test('save path refuses every missing or contradicted fact (HOLD, content-free r
         ['the completion before the Retry', (x) => { [x[3], x[4]] = [x[4], x[3]]; [x[3].seq, x[4].seq] = [4, 5]; return x; }, /before the explicit Retry/],
         ['entries out of order', (x) => { [x[3], x[4]] = [x[4], x[3]]; return x; }, /out of order/],
         ['a third completion of the lost take', (x) => [...x, { ...x[4], attempt: sha('y'), seq: 8 }], /3 completion attempt/],
-        ['the retried completion unconfirmed', (x) => { x[4].terminal = null; return x; }, /no backend-confirmed single saved row/],
-        ['the retried completion saw two rows', (x) => { x[4].terminal.savedRowCount = 2; return x; }, /no backend-confirmed single saved row/],
+        ['the retried completion never answered', (x) => { x[4].terminal = null; return x; }, /did not end with a 2xx answer/],
+        ['the retried completion answered non-2xx', (x) => { x[4].terminal.status = 500; return x; }, /did not end with a 2xx answer/],
+        ['the retried completion claims its own confirmation', (x) => { x[4].terminal.backendConfirmed = true; return x; }, /did not end with a 2xx answer/],
+        ['the next take never answered', (x) => { x[6].terminal = null; return x; }, /another take's completion did not end/],
         ['the next take completed twice', (x) => [...x, { ...x[6], attempt: sha('z'), seq: 8 }], /completed more than once/],
         ['an unresolved Start', (x) => { x[1].terminal = null; return x; }, /start attempt is unresolved/],
         ['another binding', (x) => { x[0].binding = 'c'.repeat(64); return x; }, /another binding or run/],
@@ -106,7 +110,7 @@ test('J4.b save path refuses the other fault, a request that never left, a seen 
         ['the page saw the answer', (x) => { responseLost(x); x[2].terminal.pageAnswered = true; return x; }, /lost answer was not proven/],
         ['the answer is another attempt\'s', (x) => { responseLost(x); x[2].terminal.attempt = x[4].attempt; return x; }, /lost answer was not proven/],
         ['the server saved two rows first', (x) => { responseLost(x); x[2].terminal.savedRowCount = 2; return x; }, /lost answer was not proven/],
-        ['the Retry saved a second row', (x) => { responseLost(x); x[4].terminal.savedRowCount = 2; return x; }, /no backend-confirmed single saved row/],
+        ['the Retry never answered', (x) => { responseLost(x); x[4].terminal = null; return x; }, /did not end with a 2xx answer/],
         ['no Retry', (x) => renumber(responseLost(x).filter((e) => e.kind !== 'retry-intent')), /explicit Retry, saw 0/],
         ['a second completion after the Retry', (x) => [...responseLost(x), { ...x[4], attempt: sha('w'), seq: 8 }], /3 completion attempt/],
         ['both faults in one journal', (x) => [...responseLost(x), { ...x[6], attempt: sha('v'), seq: 8, decision: 'planned-request-lost', upstreamStarted: false, terminal: null }],
@@ -249,4 +253,23 @@ test('composition: the witness is the only writer proof and must be whole', () =
     const base = { plan: {}, bundle: '/x', admin: {}, transport: {}, saveJournal: { reviewed: 'x', bind() {} }, configuredDomain: 'example.com', nightly: { evidenceDir: '/x', runId: 'r' } };
     assert.throws(() => composeJ4aNightly({ ...base, saveWitness: w, offlineStoppedWritersVerifier: () => null }), /only writer proof/);
     assert.throws(() => composeJ4aNightly({ ...base, saveWitness: { commandRunner() {}, verifier() {} } }), /only writer proof/);
+});
+
+// Sam, 15 Dec: "a drained response proves the request ended, not necessarily that the backend write settled... saves still need the
+// durable oracle." Every save's own 2xx answer leaves it ENDED; only the parent's takes read settles it.
+test('an ended 2xx save is never a saved take: the parent\'s takes read alone settles it', () => {
+    const path = decideSavePath(entries(), expected);
+    assert.equal(path.verdict, 'CONFIRMED');
+    const T1row = { id: T1, status: 'completed' }, T2row = { id: T2, status: 'completed' };
+    assert.deepEqual(decideTakes([T1row, T2row], path), { verdict: 'CONFIRMED', reason: null });
+    for (const [name, rows, why] of [
+        ['the next take answered 2xx but did not persist', [T1row], /do not match the confirmed saves/],
+        ['the next take answered 2xx but was left open', [T1row, { id: T2, status: 'active' }], /not saved/],
+        ['the retried take answered 2xx but did not persist', [T2row], /reads back 0 time/],
+        ['no takes read at all', null, /not read by the parent/],
+    ]) {
+        const v = decideTakes(rows, path);
+        assert.equal(v.verdict, 'HOLD', name);
+        assert.match(v.reason, why, name);
+    }
 });

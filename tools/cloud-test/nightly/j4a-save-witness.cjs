@@ -9,10 +9,12 @@
 //   - the takes: the parent's own read of the bound owner's sessions during teardown, before anything is deleted.
 // From those it decides, fail closed:
 //   1. the save path: exactly one completion dropped before it left (planned-request-lost, upstream never started), then exactly one
-//      explicit Retry for that same take, then exactly one forwarded completion for it with a backend-confirmed terminal readback of
-//      exactly one saved row; every other take saved by exactly one confirmed completion; nothing else dropped, retried or unresolved;
+//      explicit Retry for that same take, then exactly one forwarded completion for it whose own answer ended with a 2xx; every other
+//      take completed by exactly one such ended completion; nothing else dropped, retried or unresolved. An ended answer is not a
+//      saved take: step 3 is the durable settlement of every one of them;
 //   2. the stopped writer: j4a-writer-evidence's verifyJ4aStoppedWriters over these records (never a canned or child-supplied proof);
-//   3. the takes: the bound take is exactly one completed row, and the completed rows are exactly the confirmed saves (no duplicate,
+//   3. the takes (the durable oracle for saves): the bound take is exactly one completed row, and the completed rows are exactly the
+//      ended saves (no duplicate,
 //      no extra, nothing missing, nothing left open).
 // Anything missing, malformed, out of order or unobserved is HOLD. The row gate then holds the case's save rows unless all three agree,
 // so a child-reported PASS alone never passes J4.a. Offline only: the production guard does not write this journal yet (the sealed
@@ -21,7 +23,7 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { verifyJ4aStoppedWriters } = require('./j4a-writer-evidence.cjs');
+const { saveEnded, verifyJ4aStoppedWriters } = require('./j4a-writer-evidence.cjs');
 
 const SCHEMA = 'speaksharp.nightly.j4a-save-journal.v1';
 const SHA = /^[a-f0-9]{64}$/;
@@ -119,8 +121,10 @@ function decideSavePath(entries, { binding, runId, fault }) {
     if (drops.length !== 1) return hold(`expected exactly one lost save, saw ${drops.length}`);
     const [drop] = drops;
     if (!planned.dropped(drop)) return hold(planned.refusal);
-    const confirmed = (e) => e.decision === 'forwarded' && e.upstreamStarted === true && e.terminal?.attempt === e.attempt
-        && e.terminal.backendConfirmed === true && e.terminal.savedRowCount === 1;
+    // A save completion is never confirmed by its own answer (Sam, 15 Dec). Here it must have ENDED: forwarded, and its own
+    // response complete with a 2xx. Whether its take was saved is settled only by the parent's takes read (decideTakes), which
+    // verdict() always applies before PASS: each ended save's take completed exactly once, and nothing else.
+    const confirmed = (e) => e.decision === 'forwarded' && e.upstreamStarted === true && saveEnded(e);
     const retries = entries.filter((e) => e.kind === 'retry-intent');
     if (retries.length !== 1) return hold(`expected exactly one explicit Retry, saw ${retries.length}`);
     const [retry] = retries;
@@ -129,12 +133,12 @@ function decideSavePath(entries, { binding, runId, fault }) {
     if (bound.length !== 2 || bound[0] !== drop) return hold(`the lost take has ${bound.length} completion attempt(s), not the lost one and one Retry`);
     const retried = bound[1];
     if (retried.seq < retry.seq) return hold('the second completion was sent before the explicit Retry');
-    if (!confirmed(retried)) return hold('the retried completion has no backend-confirmed single saved row');
+    if (!confirmed(retried)) return hold('the retried completion did not end with a 2xx answer');
     const savedSessions = new Set([drop.session]);
     for (const e of entries) {
         if (e.kind !== 'save' || e.session === drop.session) continue;
         if (savedSessions.has(e.session)) return hold('another take was completed more than once');
-        if (!confirmed(e)) return hold('another take\'s completion has no backend-confirmed single saved row');
+        if (!confirmed(e)) return hold('another take\'s completion did not end with a 2xx answer');
         savedSessions.add(e.session);
     }
     for (const e of entries) {

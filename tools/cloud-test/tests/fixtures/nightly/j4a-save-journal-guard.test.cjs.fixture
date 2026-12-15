@@ -17,7 +17,7 @@ const crypto = require('node:crypto');
 const { PassThrough } = require('node:stream');
 const { execFileSync, spawnSync } = require('node:child_process');
 const { Guard } = require('../../harness/bundle/harness/guard-proxy.cjs');
-const { openSaveJournal, classify, asksRollback } = require('../../harness/bundle/harness/save-journal.cjs');
+const { openSaveJournal, classify, asksRollback, terminalFor } = require('../../harness/bundle/harness/save-journal.cjs');
 const { SCHEMA, parseJournal, decideSavePath } = require('../j4a-save-witness.cjs');
 
 const HOST = 'backend.test';
@@ -164,6 +164,19 @@ test('real guard: a complete PostgREST 2xx is confirmed; a rollback-shaped 4xx, 
         assert.ok(at >= 0 && at < lines.indexOf(r));
     }
     assert.equal(parsed.unresolved, 0, 'every reservation got a result line, even the unconfirmed ones');
+    // The save's complete 2xx ended the request and nothing more: the parent's takes read settles it (Sam, 15 Dec).
+    const save = parsed.entries.find((e) => e.kind === 'save');
+    assert.deepEqual(save.terminal, { attempt: save.attempt, backendConfirmed: false, settledBy: 'durable-oracle', status: 200 });
+});
+
+test('a save answer ends the request only when complete, 2xx and not rollback-shaped; it is never backend-confirmed', () => {
+    const a = 'a'.repeat(64), base = { outcome: 'completed', status: 200, complete: true, forwarded: true, rollback: false };
+    assert.deepEqual(terminalFor(a, 'durable-oracle', base).terminal, { attempt: a, backendConfirmed: false, settledBy: 'durable-oracle', status: 200 });
+    for (const [name, over] of [['non-2xx', { status: 500 }], ['incomplete', { complete: false }], ['rollback-shaped', { rollback: true }],
+        ['upstream error', { outcome: 'upstream-error' }]]) {
+        assert.deepEqual(terminalFor(a, 'durable-oracle', { ...base, ...over }), { decision: 'forwarded', upstreamStarted: true, terminal: null }, name);
+    }
+    assert.equal(terminalFor(a, 'untraced-edge', base).terminal, null, 'an untraced Edge answer is never an ended writer');
 });
 
 test('real guard: a request cancelled while upstream is pending gets an unconfirmed result, and the parent holds', async (t) => {
