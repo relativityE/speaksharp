@@ -872,12 +872,15 @@ export class AnalyticsTap {
         this.listeners.push(['requestfinished', onFinished as never], ['requestfailed', onFailed as never]);
         page.on('request', (request) => {
             if (mainNavigation(request)) { this.noteDocument(request.url()); return; }
-            let host = '';
-            try { host = new URL(request.url()).host; } catch { host = ''; }
-            if (!/posthog\.com$/i.test(host)) return;
+            if (request.method() !== 'POST') return;
+            let url: URL;
+            try { url = new URL(request.url()); } catch { return; }
+            if (!/(^|\.)posthog\.com$/i.test(url.hostname)) return;
+            // The SDK POSTs to /flags/ on the analytics host too. A control response is never a telemetry flush,
+            // even when the browser hides the body. Keep all actual event payloads subject to decoding.
+            if (/^\/(flags|decide)\/?$/i.test(url.pathname)) return;
             const body = request.postDataBuffer();
-            // A blind POST is an event beacon too, so it also marks a flush; non-event requests (flags, recorder) never do.
-            if (request.method() === 'POST' && (!body || body.length === 0)) {
+            if (!body || body.length === 0) {
                 this.blindBeacons += 1; this.blindAt.push(Date.now()); this.blindSent.push({ at: Date.now(), page }); this.notePosthogRequest(Date.now(), page);
                 this.track(request, { batches: [], names: [], blind: true, outcome: 'pending' });
                 return;
