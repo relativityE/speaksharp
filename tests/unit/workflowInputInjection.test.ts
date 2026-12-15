@@ -14,7 +14,7 @@ import { parse } from 'yaml';
 type Step = { name?: string; run?: string; env?: Record<string, string>; if?: string; uses?: string; with?: Record<string, unknown> };
 type Workflow = { on: { workflow_dispatch: { inputs: Record<string, { required?: boolean; default?: string }> } }; jobs: Record<string, { steps?: Step[] }> };
 const ROOT = resolve(__dirname, '../..');
-const archivedScreenshotWorkflow = 'product_release/archive/workflows/review-evidence.yml';
+const archivedScreenshotWorkflow = 'product_release/evidence/retained/workflow-contracts/review-evidence.yml';
 const load = (file: string) => parse(readFileSync(resolve(ROOT, file), 'utf8')) as Workflow;
 const INTERPOLATED_INPUT = /\$\{\{\s*(github\.event\.)?inputs\./;
 const scriptsWithInputs = (wf: Workflow) =>

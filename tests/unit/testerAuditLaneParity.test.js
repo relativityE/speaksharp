@@ -11,7 +11,7 @@ describe('protected two-mode tester audit', () => {
         expect(active.on.workflow_dispatch.inputs.check.options).toEqual(expect.arrayContaining(['tester-evidence-audit', 'tester-cohort-audit']));
         expect(existsSync('.github/workflows/tester-cohort-audit.yml')).toBe(false);
         for (const id of ['tester-evidence-audit', 'tester-cohort-audit']) {
-            const old = read('product_release/archive/workflows/' + id + '.yml');
+            const old = read('product_release/evidence/retained/workflow-contracts/' + id + '.yml');
             const { if: guard, needs, ...job } = active.jobs[id];
             expect(needs).toBe('verify-selection');
             expect(guard).toBe("${{ inputs.check == '" + id + "' && github.ref == 'refs/heads/main' }}");

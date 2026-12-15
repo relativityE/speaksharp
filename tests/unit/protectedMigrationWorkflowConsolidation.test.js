@@ -6,7 +6,7 @@ import {parse} from 'yaml';
 import {describe, expect, it} from 'vitest';
 
 const active = '.github/workflows/';
-const archive = 'product_release/archive/workflows/';
+const archive = 'product_release/evidence/retained/workflow-contracts/';
 const read = file => parse(readFileSync(file, 'utf8'));
 const carrier = read(active + 'apply-exact-allowlisted-migration.yml');
 const oldWebhook = read(archive + 'apply-webhook-db-prerequisite.yml');

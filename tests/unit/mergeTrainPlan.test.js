@@ -275,7 +275,7 @@ describe('merge-train pilot: read-only by construction', () => {
 
   it('the workflow is dispatch-only with read scopes only and no secrets', () => {
     const workflow = read('.github/workflows/diagnostics.yml');
-    const archive = read('product_release/archive/workflows/merge-train-dry-run.yml');
+    const archive = read('product_release/evidence/retained/workflow-contracts/merge-train-dry-run.yml');
     const [, job] = workflow.split(/^ {2}merge-train-plan:\s*$/m);
     const original = archive.split(/^ {2}plan:\s*$/m)[1].trim();
     expect(workflow).toMatch(/^on:\n {2}workflow_dispatch:/m);
