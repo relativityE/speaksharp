@@ -528,7 +528,7 @@ export type SectionMiss = 'no_price' | 'no_caption' | 'caption_not_unique' | 'no
   | 'not_current';
 export interface SectionArgs {
   price: [string, string]; cadence: [string, string]; money: [string, string]; ending: [string, string]; caption: string;
-  product: string; otherCaptions: string[]; lineMax: number; sectionMax: number; showText: boolean;
+  product: string; otherCaptions: string[]; lineMax: number; sectionMax: number; showText: boolean; testSubscription?: string;
 }
 export interface SectionRead { pass: boolean; miss: SectionMiss | null; text: { caption: string; product: string; line: string } | null }
 
@@ -571,16 +571,40 @@ export function currentSubscriptionSection(elements: Element[], args: SectionArg
   for (const el of elements.filter(shown).slice(0, 10)) {
     if (!body || !price.test(text(el))) continue;
     const captions = exactly(body, norm(args.caption));
-    if (captions.length === 0) { reach('no_caption'); continue; }
+    // TEST only: a Stripe-owned control pointing to this exact subscription can identify its own section
+    // when the caption is absent. Do not borrow an invoice price or accept a generic subscription heading.
+    const anchor = (() => {
+      if (captions.length !== 0 || body.ownerDocument.location?.origin !== 'https://billing.stripe.com'
+        || !/^sub_[a-zA-Z0-9]+$/.test(args.testSubscription ?? '')) return null;
+      const expected = `/p/session/subscriptions/${args.testSubscription}/cancel`;
+      const inCard = el.closest('[data-testid="content-section"]');
+      if (!inCard) return null;
+      const matching = Array.from(body.querySelectorAll('a[data-test="cancel-subscription"][href]')).filter((a) => {
+        if (!shown(a)) return false;
+        try {
+          const url = new URL(a.getAttribute('href') ?? '', 'https://billing.stripe.com');
+          return url.origin === 'https://billing.stripe.com' && url.pathname === expected;
+        } catch { return false; }
+      });
+      return matching.length === 1 && matching[0].closest('[data-testid="content-section"]') === inCard
+        ? { control: matching[0], card: inCard } : null;
+    })();
+    if (captions.length === 0 && !anchor) { reach('no_caption'); continue; }
     if (captions.length > 1) { reach('caption_not_unique'); continue; }
     const caption = captions[0];
     let line: Element | null = el;
     while (line && !cadence.test(text(line))) line = line.parentElement;
     if (!line) { reach('no_line'); continue; }
     if (text(line).length > args.lineMax) { reach('line_too_long'); continue; }
-    if (!before(caption, line) || line.contains(caption)) { reach('line_before_caption'); continue; }
+    if (anchor ? !before(line, anchor.control) || line.contains(anchor.control)
+      : !before(caption, line) || line.contains(caption)) { reach('line_before_caption'); continue; }
     let section: Element | null = line;
-    while (section && !section.contains(caption)) section = section.parentElement;
+    if (anchor) {
+      if (!anchor.card.contains(line)) { reach('no_line'); continue; }
+      section = anchor.card;
+    } else {
+      while (section && !section.contains(caption)) section = section.parentElement;
+    }
     const own = section ? text(section) : '';
     if (!section || own.length > args.sectionMax) { reach('section_too_long'); continue; }
     if (args.otherCaptions.some((c) => exactly(section!, norm(c)).length > 0)) { reach('other_section_inside'); continue; }
@@ -589,9 +613,9 @@ export function currentSubscriptionSection(elements: Element[], args: SectionArg
     if (amounts.length === 0 || !amounts.every((a) => /^\$\s?10\.00$/.test(a))) { reach('other_amount'); continue; }
     const products = exactly(section, norm(args.product));
     if (products.length !== 1) { reach('product_not_unique'); continue; }
-    if (!before(caption, products[0]) || !before(products[0], line)) { reach('product_out_of_order'); continue; }
+    if ((!anchor && !before(caption, products[0])) || !before(products[0], line)) { reach('product_out_of_order'); continue; }
     if (re(args.ending).test(own)) { reach('not_current'); continue; }
-    return { pass: true, miss: null, text: args.showText ? { caption: text(caption), product: text(products[0]), line: text(line) } : null };
+    return { pass: true, miss: null, text: args.showText ? { caption: anchor ? '' : text(caption), product: text(products[0]), line: text(line) } : null };
   }
   return { pass: false, miss: furthest, text: null };
 }
@@ -639,8 +663,8 @@ export const PORTAL_OTHER_CAPTIONS = ['payment method', 'payment methods', 'bill
 /** Words that mean the subscription shown is ending or behind; "Cancel subscription" (the link) does not match. */
 export const PLAN_ENDING = /\bcancel(?:s|ed|led|ing|ling)\b|\bends on\b|\brenew subscription\b|\bpast due\b|\bunpaid\b/i;
 /** The section rule's arguments: the verdict's own price, cadence and money patterns and limits; `product` is the run's own. */
-export const sectionArgs = (product: string, showText = false): SectionArgs => ({
+export const sectionArgs = (product: string, showText = false, testSubscription?: string): SectionArgs => ({
   price: [PLAN_PRICE.source, PLAN_PRICE.flags], cadence: [PLAN_CADENCE.source, PLAN_CADENCE.flags], money: [MONEY.source, MONEY.flags],
   ending: [PLAN_ENDING.source, PLAN_ENDING.flags], caption: PLAN_SUBSCRIPTION_LABEL, product, otherCaptions: PORTAL_OTHER_CAPTIONS,
-  lineMax: PLAN_LINE_MAX, sectionMax: PLAN_BLOCK_MAX, showText,
+  lineMax: PLAN_LINE_MAX, sectionMax: PLAN_BLOCK_MAX, showText, testSubscription,
 });

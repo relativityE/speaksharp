@@ -248,7 +248,8 @@ class SandboxJourney {
     let section: SectionRead | null = null;
     await this.poll(async () => {
       sample = await this.planSample(page).catch(() => null);
-      section = await page.getByText(/\$\s?10\.00/).evaluateAll(currentSubscriptionSection, sectionArgs(product)).catch(() => null);
+      section = await page.getByText(/\$\s?10\.00/).evaluateAll(currentSubscriptionSection, sectionArgs(product, false,
+        useLocalStack && this.journey === 'paid_account_kept' ? this.subscription : undefined)).catch(() => null);
       return (miss = portalPlanVerdict(sample, section));
     }, (m) => m === null, 'portal_plan_not_shown').catch(async () => {
       // Diagnostic only, after the verdict is already a miss: which of no_plan_block's two causes the last read shows (fixed words).

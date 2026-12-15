@@ -369,7 +369,7 @@ describe('the spec runs the checks in the order that proves the story', () => {
     expect(spec).toMatch(/return page\.getByText\(\/\\\$\\s\?10\\\.00\/\)\.evaluateAll\(visiblePlanSample, PLAN_PROBE_ARGS\);/);
     // Two reads of the same locator: the sample, and the section rule (Stripe's real "Current subscription" layout).
     expect(spec.match(/evaluateAll\(/g)).toHaveLength(2);
-    expect(spec).toContain('section = await page.getByText(/\\$\\s?10\\.00/).evaluateAll(currentSubscriptionSection, sectionArgs(product)).catch(() => null);');
+    expect(spec).toContain('section = await page.getByText(/\\$\\s?10\\.00/).evaluateAll(currentSubscriptionSection, sectionArgs(product, false,');
     const ancestries = spec.slice(spec.indexOf('  async planSample(page: Page): Promise<PlanSample> {'));
     expect(ancestries.slice(0, ancestries.indexOf('\n  }\n'))).not.toMatch(/innerText|textContent/);
     expect(spec).not.toMatch(/portalShowsPlan\(await this\.page\.locator\('body'\)/);
@@ -692,6 +692,33 @@ describe('the J9 observer reads the heading of the price card from the same samp
   const nextBilling = (doc: Document) => planSection(doc).querySelector('p')!;
   const cancelLink = (doc: Document) => doc.querySelector('[data-test="cancel-subscription"]')!;
 
+  it('can identify the visible TEST plan by its exact subscription route when the caption is absent', () => {
+    const read = (mutate?: (doc: Document) => void, subscription: string | null = 'sub_REDACTED', url = 'https://billing.stripe.com/') => {
+      const window = new Window({ url });
+      try {
+        const doc = window.document as unknown as Document;
+        doc.body.innerHTML = realPortal;
+        leaf(doc, 'Current subscription').remove();
+        mutate?.(doc);
+        const prices = Array.from(doc.querySelectorAll('body *'))
+          .filter((e) => Array.from(e.childNodes).some((n) => n.nodeType === 3 && /[$]10[.]00/.test(n.nodeValue ?? '')));
+        return currentSubscriptionSection(prices, sectionArgs('SpeakSharp Pro', false, subscription ?? undefined));
+      } finally { void window.happyDOM.close(); }
+    };
+    expect(read()).toEqual({pass: true, miss: null, text: null});
+    expect(read(undefined, null).pass).toBe(false);
+    expect(read(undefined, 'sub_other').pass).toBe(false);
+    expect(read(undefined, 'sub_REDACTED', 'https://example.com/').pass).toBe(false);
+    expect(read((doc) => cancelLink(doc).remove()).pass).toBe(false);
+    expect(read((doc) => cancelLink(doc).setAttribute('hidden', '')).pass).toBe(false);
+    expect(read((doc) => cancelLink(doc).after(cancelLink(doc).cloneNode(true))).pass).toBe(false);
+    expect(read((doc) => cancelLink(doc).setAttribute('href', 'https://example.com/p/session/subscriptions/sub_REDACTED/cancel')).pass).toBe(false);
+    expect(read((doc) => planLine(doc).remove()).pass).toBe(false); // Invoice history still contains $10.00.
+    expect(read((doc) => doc.querySelectorAll('[data-testid="content-section"]')[1].append(cancelLink(doc))).pass).toBe(false);
+    expect(read((doc) => { nextBilling(doc).textContent = 'Past due'; }).pass).toBe(false);
+    expect(read((doc) => { leaf(doc, 'SpeakSharp Pro').textContent = 'Another product'; }).pass).toBe(false);
+  });
+
   it('passes on Stripe\'s real saved portal page, with the same texts Chrome printed, and fails each real-page variant', () => {
     expect(realPortal).not.toMatch(/secret=test_(?!REDACTED)|sub_(?!REDACTED)[A-Za-z0-9]|acct_(?!REDACTED)[A-Za-z0-9]|cus_[A-Za-z0-9]|@(?!example\.com)|Itera|Oyster/);
     // #1976's rule alone misses this page exactly as run 45652762097 did; the section rule is what passes it.
@@ -870,7 +897,7 @@ describe('the J9 observer reads the heading of the price card from the same samp
     const body = spec.slice(spec.indexOf('async awaitPortalPlan('), spec.indexOf('async planProduct('));
     expect(body).toContain('const { product, subscription } = await this.planProduct();');
     expect(body).toContain('sample = await this.planSample(page).catch(() => null);');
-    expect(body).toContain('section = await page.getByText(/\\$\\s?10\\.00/).evaluateAll(currentSubscriptionSection, sectionArgs(product)).catch(() => null);');
+    expect(body).toContain('section = await page.getByText(/\\$\\s?10\\.00/).evaluateAll(currentSubscriptionSection, sectionArgs(product, false,');
     expect(body).toContain('return (miss = portalPlanVerdict(sample, section));');
     expect(body).toMatch(/\(m\) => m === null, 'portal_plan_not_shown'\)\.catch\(async \(\) => \{/);
     expect(body).toContain("if (miss === 'no_plan_block') this.checkpoint(portalPlanSplitCheckpoint(portalPlanSplit(planSampleChains(sample))));");
@@ -922,6 +949,7 @@ describe('option 1: at the portal step, Stripe\'s own test-mode record must stil
     const check = body.indexOf('assertPortalSubscription(await this.stripe(`subscriptions/${this.subscription}`),');
     expect(check).toBeGreaterThan(body.indexOf("'portal_plan_not_shown').catch("));
     expect(body.slice(check)).toContain('{ subscription: this.subscription, customer: this.customer, price: env.BILLING_SANDBOX_PRICE_ID });');
+    expect(body).toContain("useLocalStack && this.journey === 'paid_account_kept' ? this.subscription : undefined");
     expect(body.match(/assertPortalSubscription\(/g)).toHaveLength(2);
     const failure = body.slice(0, body.indexOf('throw new Error(`BILLING_JOURNEY:portal_plan_not_shown_'));
     expect(failure).toContain("this.journey === 'paid_account_kept' && miss === 'no_plan_block'");
