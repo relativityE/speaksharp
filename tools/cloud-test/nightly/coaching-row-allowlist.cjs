@@ -231,6 +231,7 @@ const SAVE_RETRY_REQUEST_LOST_ONLY = Object.freeze([
 const SAVE_RETRY_RESPONSE_LOST_ONLY = Object.freeze([
     ['next take saves only itself', 'next-take-saves-only-itself'],
     ['review reopens the saved take', 'review-reopens-the-saved-take'],
+    ['review reopens the Retry Save take', 'review-reopens-the-retry-save-take'],
     ['J4.b: cleanup removed the privacy choice', 'cleanup-removed-privacy-choice'],
 ]);
 const PENDING_START = Object.freeze([

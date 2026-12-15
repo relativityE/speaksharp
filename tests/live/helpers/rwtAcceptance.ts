@@ -647,9 +647,11 @@ const SAVE_RETRY_PRODUCT_ROWS = Object.freeze([
     'Retry Save leaves one saved session', 'next take saves only itself', 'coaching request budget',
     // AHT-05/06 (#1811): exact payload, the take reopened from Analytics, and exactly the fault plus one Retry attempt.
     'Retry Save saved the exact payload once', 'review reopens the saved take', 'completion attempts are the fault and one Retry',
+    // J4.b (Sam, Dec 15): the original Retry Save take reopens too, on its own row.
+    'review reopens the Retry Save take',
 ]);
 /** The rows only J4.b's second take writes. J4.a stops right after the Retry readback, so it must never carry them. */
-const SAVE_RETRY_NEXT_TAKE_ROWS = Object.freeze(['next take saves only itself', 'review reopens the saved take']);
+const SAVE_RETRY_NEXT_TAKE_ROWS = Object.freeze(['next take saves only itself', 'review reopens the saved take', 'review reopens the Retry Save take']);
 /**
  * J4.a (request lost), bounded (Sam, Nov 18-19; PO's approved run: one take, coaching off): Save: Yes / Coaching: No proven on
  * the post-#1835 build before Start; the save request never reached the server; Retry Save saved one take for the run-owned

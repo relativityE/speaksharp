@@ -37,7 +37,7 @@ import {
 } from './helpers/rwtSaveRetry';
 import {
     type CompletionAttempt, SAVED_ROW_COLUMNS, type SavedRow, attemptEvidence, completionAttemptsVerdict, exactRetrySaveVerdict,
-    parseCompletionAttempt, reviewReopenVerdict, transcriptDigest,
+    parseCompletionAttempt, retrySaveReopenVerdict, reviewReopenVerdict, transcriptDigest,
 } from './helpers/rwtSaveRetryAttempts';
 import {
     J4A_COACHING_MAXIMUM, J4A_COACHING_ROUTE, J4A_START_PRESS_BUDGET, j4aCoachingBlockedRow, j4aCoachingGuard, j4aNoSecondTakeVerdict,
@@ -413,6 +413,14 @@ async function runVariant(page: Page, testInfo: TestInfo, variant: SaveRetryVari
         const reopen = reviewReopenVerdict(savedDigest, reopened.opened, reopened.before, reopened.after);
         receipt.row('review reopens the saved take', reopen.status, reopen.detail,
             { opened: reopened.opened, beforeMatches: reopened.before === savedDigest, afterMatches: reopened.after === savedDigest });
+        // Sam, Dec 15: the ORIGINAL Retry Save take reopens too, by its own saved id, on its own row.
+        const retryTranscript = savedId ? nextRows?.find((r) => r.id === savedId)?.transcript : undefined;
+        const retryDigest = typeof retryTranscript === 'string' ? transcriptDigest(retryTranscript) : null;
+        const retryReopened = savedId && retryDigest && savedId !== nextId
+            ? await reopenFromAnalytics(page, savedId) : { opened: false, before: null, after: null };
+        const retryReopen = retrySaveReopenVerdict({ savedId, nextId, savedDigest: retryDigest, ...retryReopened });
+        receipt.row('review reopens the Retry Save take', retryReopen.status, retryReopen.detail,
+            { opened: retryReopened.opened, beforeMatches: retryReopened.before === retryDigest, afterMatches: retryReopened.after === retryDigest });
 
     } catch (error) {
         receipt.row('scenario execution', 'FAIL', error instanceof Error ? error.name : 'scenario_error');

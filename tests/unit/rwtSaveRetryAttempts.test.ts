@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
     type CompletionAttempt, type SavedRow, attemptEvidence, completionAttemptsVerdict, exactRetrySaveVerdict, parseCompletionAttempt,
-    reviewReopenVerdict, transcriptDigest,
+    retrySaveReopenVerdict, reviewReopenVerdict, transcriptDigest,
 } from '../live/helpers/rwtSaveRetryAttempts';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -127,6 +127,35 @@ describe('reviewReopenVerdict', () => {
         expect(reviewReopenVerdict(d, true, transcriptDigest('other'), d).status).toBe('FAIL');
         expect(reviewReopenVerdict(d, true, d, null).status).toBe('FAIL');
         expect(reviewReopenVerdict(null, true, d, d).status).toBe('HOLD');
+    });
+});
+
+describe('retrySaveReopenVerdict (J4.b, Sam Dec 15: the original Retry Save take reopens too)', () => {
+    const saved = '11111111-1111-4111-8111-111111111111';
+    const next = '22222222-2222-4222-8222-222222222222';
+    const d = transcriptDigest('the retry take');
+    const e = transcriptDigest('the repeat take');
+    const spec = readFileSync(path.resolve(here, '../live/rwt-save-retry-recovery.live.spec.ts'), 'utf8');
+    it('the Retry Save take reopened by its own id with its own transcript → PASS', () => {
+        expect(retrySaveReopenVerdict({ savedId: saved, nextId: next, savedDigest: d, opened: true, before: d, after: d }).status).toBe('PASS');
+    });
+    it('negative control: only the repeat take opens — the Retry Save row is not PASS while the repeat row is', () => {
+        expect(reviewReopenVerdict(e, true, e, e).status).toBe('PASS');
+        expect(retrySaveReopenVerdict({ savedId: saved, nextId: next, savedDigest: d, opened: false, before: null, after: null }).status).toBe('FAIL');
+        // The repeat take's transcript shown in place of the Retry Save take's is not a reopen of it either.
+        expect(retrySaveReopenVerdict({ savedId: saved, nextId: next, savedDigest: d, opened: true, before: e, after: e }).status).toBe('FAIL');
+    });
+    it('the same id for both takes FAILs; no bound Retry Save id or no saved transcript HOLDs', () => {
+        expect(retrySaveReopenVerdict({ savedId: saved, nextId: saved, savedDigest: d, opened: true, before: d, after: d }).status).toBe('FAIL');
+        expect(retrySaveReopenVerdict({ savedId: null, nextId: next, savedDigest: d, opened: true, before: d, after: d }).status).toBe('HOLD');
+        expect(retrySaveReopenVerdict({ savedId: saved, nextId: next, savedDigest: null, opened: true, before: d, after: d }).status).toBe('HOLD');
+    });
+    it('the spec writes the Retry Save reopen row after the repeat reopen row, for J4.b only', () => {
+        const repeat = spec.indexOf("receipt.row('review reopens the saved take'");
+        const retry = spec.indexOf("receipt.row('review reopens the Retry Save take'");
+        expect(repeat).toBeGreaterThan(0);
+        expect(retry).toBeGreaterThan(repeat);
+        expect(spec.indexOf("// J4.a stops here")).toBeLessThan(retry);
     });
 });
 
