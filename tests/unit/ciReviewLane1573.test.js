@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import yaml from 'js-yaml';
 import { evaluateEngineeringEvidence, ENGINEERING_HOLD } from '../../scripts/ci-engineering-evidence.mjs';
-import { DOCUMENTATION_EVIDENCE_ADMISSION, DOCUMENTATION_REMOVAL_ADMISSION, isPinnedDocumentationEvidence } from '../../scripts/review-qualification.mjs';
+import { ARCHIVE_DUPLICATE_REMOVAL_ADMISSION, DOCUMENTATION_EVIDENCE_ADMISSION, DOCUMENTATION_REMOVAL_ADMISSION, isPinnedDocumentationEvidence } from '../../scripts/review-qualification.mjs';
 
 describe('#1674 documentation metadata reaches the actual collection CLI', () => {
     it.each(['accepted', 'wrong blob', 'truncated tree', 'base drift'])('collects and refuses from the same shared reader: %s', scenario => {
@@ -68,20 +68,21 @@ describe('#1674 documentation metadata reaches the actual collection CLI', () =>
         } finally { rmSync(root, { recursive: true, force: true }); }
     });
 });
-describe('#2163 exact pinned documentation removals (deletions and archive moves)', () => {
+describe('Exact pinned documentation removals (#2163 archive moves and #2213 duplicate removal)', () => {
     const repo = 'relativityE/speaksharp';
     const head = '8a6e567dddf5132cced8b2d093357f8cf7f0bb0b';
     const base = '47ee4dc25479727c3401e503a9211b03746c874e';
     const tree = 'c'.repeat(40), baseTree = 'd'.repeat(40);
     const ARCHIVE = 'product_release/archive/superseded-work-2026-12-11/';
-    const { files, removed } = DOCUMENTATION_REMOVAL_ADMISSION;
-    const renamed = files.filter(f => f.path.startsWith(ARCHIVE)).map(f => ({ to: f.path, from: f.path.slice(ARCHIVE.length) }));
-    const deleted = removed.filter(r => !renamed.some(m => m.from === r.path)).map(r => r.path);
-    const fixture = (scenario) => {
+    const fixture = (scenario, { files, removed }) => {
+        const renamed = files.filter(f => f.path.startsWith(ARCHIVE)).map(f => ({ to: f.path, from: f.path.slice(ARCHIVE.length) }));
+        const deleted = removed.filter(r => !renamed.some(m => m.from === r.path)).map(r => r.path);
         const nodes = [
             ...files.map(f => ({ path: f.path, changeType: renamed.some(m => m.to === f.path) ? 'RENAMED' : 'MODIFIED' })),
             ...deleted.map(path => ({ path, changeType: 'DELETED' })),
         ];
+        if (scenario === 'wrong modification kind') nodes[0].changeType = 'ADDED';
+        if (scenario === 'wrong removal kind') nodes.at(-1).changeType = 'MODIFIED';
         const compareFiles = nodes.map(n => n.changeType === 'RENAMED'
             ? { filename: n.path, status: 'renamed', previous_filename: renamed.find(m => m.to === n.path).from }
             : { filename: n.path, status: n.changeType === 'DELETED' ? 'removed' : 'modified' });
@@ -100,11 +101,15 @@ describe('#2163 exact pinned documentation removals (deletions and archive moves
         if (scenario === 'unpinned old path') compareFiles.find(c => c.status === 'renamed').previous_filename = 'docs/other.md';
         return { nodes, compareFiles, headEntries, baseEntries, baseTruncated: scenario === 'truncated base tree' };
     };
-    it.each(['accepted', 'changed base blob', 'renamed old path still at head', 'deleted path still at head', 'extra path', 'missing removal',
-        'unpinned old path', 'truncated base tree'])('collects and qualifies only the exact reviewed removals: %s', scenario => {
+    const sharedCases = ['accepted', 'changed base blob', 'deleted path still at head', 'extra path', 'missing removal', 'truncated base tree'];
+    const cases = [
+        ...[...sharedCases, 'renamed old path still at head', 'unpinned old path'].map(scenario => [2163, scenario, DOCUMENTATION_REMOVAL_ADMISSION]),
+        ...[...sharedCases, 'wrong modification kind', 'wrong removal kind'].map(scenario => [2213, scenario, ARCHIVE_DUPLICATE_REMOVAL_ADMISSION]),
+    ];
+    it.each(cases)('collects and qualifies only the exact reviewed removals: #%s %s', (number, scenario, admission) => {
         const root = mkdtempSync(resolve(tmpdir(), 'documentation-removal-'));
-        const f = fixture(scenario);
-        const pull = { number: 2163, headRefOid: head, baseRefOid: base, baseRefName: 'main', headRefName: 'docs',
+        const f = fixture(scenario, admission);
+        const pull = { number, headRefOid: head, baseRefOid: base, baseRefName: 'main', headRefName: 'docs',
             baseRepository: { nameWithOwner: repo }, headRepository: { nameWithOwner: repo },
             files: { nodes: f.nodes, pageInfo: { hasNextPage: false } },
             reviews: { nodes: [{ author: { login: 'chatgpt-codex-connector' }, state: 'COMMENTED', commit: { oid: head },
@@ -136,7 +141,7 @@ describe('#2163 exact pinned documentation removals (deletions and archive moves
             const child = spawnSync(process.execPath, ['--import', resolve(root, 'fetch.mjs'),
                 resolve(process.cwd(), 'scripts/collect-review-qualification.mjs')], {
                 cwd: process.cwd(), encoding: 'utf8', timeout: 10000,
-                env: { GITHUB_REPOSITORY: repo, GITHUB_TOKEN: 'synthetic', PR_NUMBER: '2163',
+                env: { GITHUB_REPOSITORY: repo, GITHUB_TOKEN: 'synthetic', PR_NUMBER: String(number),
                     EXPECTED_HEAD_SHA: head, REVIEW_QUALIFICATION_FILE: output },
             });
             expect(child.error).toBeUndefined();
@@ -807,5 +812,36 @@ describe('#1599 documentation metadata reaches the actual collection CLI', () =>
             expect(calls).toContain('/repos/' + repo + '/git/commits/' + head);
             expect(calls).toContain('/repos/' + repo + '/git/trees/' + tree + '?recursive=1');
         } finally { rmSync(root, { recursive: true, force: true }); }
+    });
+});
+
+
+describe('#2213 verified archive duplicate scope', () => {
+    it('pins both file lists and refuses any changed path, blob, or PR identity', () => {
+        const { repository, number, sourceHead, files, removed } = ARCHIVE_DUPLICATE_REMOVAL_ADMISSION;
+        expect(removed.filter(row => row.path.endsWith('.yml'))).toHaveLength(45);
+        expect(removed.filter(row => row.path.endsWith('.md'))).toHaveLength(27);
+        expect(files).toHaveLength(7);
+        expect(removed.every(row => row.path.startsWith('product_release/archive/'))).toBe(true);
+        const baseSha = 'a'.repeat(40);
+        const evidence = {
+            complete: true, repository, number, headSha: sourceHead, baseSha,
+            headRepository: repository, baseRef: 'main', treeSha: 'b'.repeat(40),
+            entries: files.map(row => ({ ...row, type: 'blob', changeType: 'MODIFIED' })),
+            removedEntries: removed.map(row => ({ ...row, type: 'blob', absentAtHead: true })),
+        };
+        const request = {
+            repository, pullRequestNumber: number, currentSha: sourceHead, baseSha,
+            changedFiles: [...files, ...removed].map(row => row.path), documentationEvidence: evidence,
+        };
+        expect(isPinnedDocumentationEvidence(request)).toBe(true);
+        expect(isPinnedDocumentationEvidence({ ...request, pullRequestNumber: number + 1 })).toBe(false);
+        expect(isPinnedDocumentationEvidence({ ...request, changedFiles: [...request.changedFiles, 'README.md'] })).toBe(false);
+        const mismatch = (key, value) => ({ ...request, documentationEvidence: {
+            ...evidence, [key]: [{ ...evidence[key][0], ...value }, ...evidence[key].slice(1)],
+        } });
+        expect(isPinnedDocumentationEvidence(mismatch('entries', { oid: 'e'.repeat(40) }))).toBe(false);
+        expect(isPinnedDocumentationEvidence(mismatch('removedEntries', { oid: 'e'.repeat(40) }))).toBe(false);
+        expect(isPinnedDocumentationEvidence(mismatch('removedEntries', { absentAtHead: false }))).toBe(false);
     });
 });
