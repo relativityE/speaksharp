@@ -1,6 +1,6 @@
 import { LEASE_NOT_HELD_MESSAGE, LEASE_UNCONFIRMED_MESSAGE } from './recordingLeasePolicy';
 import { engineFailureCode, recordingFailureCode, withFailureCode } from './recordingFailureCode';
-import { currentLogin, recordSavedSessionFor, type LoginIdentity } from './loginSessionLog';
+import { currentLogin, publishConfirmedSave, recordSavedSessionFor, type LoginIdentity } from './loginSessionLog';
 import { confirmTakeLease } from './recordingLease';
 import { analyticsBuffer } from './AnalyticsBuffer';
 import { captureRecordingSubject, sanitizeRecordingSubject, type RecordingSubject } from './telemetry/recordingSubject';
@@ -2770,9 +2770,10 @@ export class SpeechRuntimeController {
         // A rehydrated Retry Save has no live mode; it uses the product its draft carried (#1541 r4126402525). A legacy
         // draft without one is not listed rather than guessed.
         const product = this.recordingProgressMode.mode !== 'unknown' ? this.recordingProgressMode.mode : this.rehydratedSelectorProduct;
-        if (persisted && details?.sessionId && product) {
+        if (persisted && details?.sessionId) {
             // Against the recording's own login, and only while it is still current (#1541 Codex P1 r4127289522).
-            recordSavedSessionFor(this.recordingLogin, { key: details.sessionId, product, savedAt: Date.now() });
+            if (product) recordSavedSessionFor(this.recordingLogin, { key: details.sessionId, product, savedAt: Date.now() });
+            publishConfirmedSave(this.recordingLogin, details.sessionId);
         }
         if (persisted) this.rehydratedSelectorProduct = null;
         if (useSessionStore.getState().sessionSaved !== persisted) {

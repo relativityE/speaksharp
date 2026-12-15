@@ -13,6 +13,7 @@ vi.mock('@/services/domainServices', () => ({
 
 import { useRecentPracticeSummary } from '../useRecentPracticeSummary';
 import { AuthenticatedHome } from '@/components/practice/AuthenticatedHome';
+import { currentLogin, publishConfirmedSave, setCurrentLogin } from '@/services/loginSessionLog';
 
 const wrapper = (client: QueryClient) =>
     ({ children }: { children: React.ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>;
@@ -23,6 +24,8 @@ describe('useRecentPracticeSummary (#1042 PR4)', () => {
     beforeEach(() => {
         getRecentReviewable.mockReset();
         currentUser = { id: 'A' };
+        setCurrentLogin(null, null);
+        setCurrentLogin('A', 1);
         document.documentElement.removeAttribute('data-session-persisted');
         document.documentElement.removeAttribute('data-session-persisted-id');
     });
@@ -67,7 +70,7 @@ describe('useRecentPracticeSummary (#1042 PR4)', () => {
         const qc = newClient();
         // Pre-seed a prior result, as if cached from an earlier visit.
         qc.setQueryData(['recentPracticeSummary', 'A'], [row('s-old')]);
-        document.documentElement.setAttribute('data-session-persisted', 'true');
+        publishConfirmedSave(currentLogin(), 's-new');
         getRecentReviewable.mockResolvedValue([row('s-new')]);
         const { result } = renderHook(() => useRecentPracticeSummary(), { wrapper: wrapper(qc) });
         // The "session just persisted" flag forces a refetch on mount even though a cached value exists.
@@ -81,10 +84,7 @@ describe('useRecentPracticeSummary (#1042 PR4)', () => {
      * take's advice is their last session's lesson: stale advice, and a Review that opens the wrong take.
      */
     const lesson = (id: string, fix: string | null) => ({ ...row(id), fix });
-    const markSaved = (id: string) => {
-        document.documentElement.setAttribute('data-session-persisted', 'true');
-        document.documentElement.setAttribute('data-session-persisted-id', id);
-    };
+    const markSaved = (id: string) => publishConfirmedSave(currentLogin(), id);
     const deferred = <T,>() => { let resolve!: (v: T) => void; const promise = new Promise<T>((r) => { resolve = r; }); return { promise, resolve }; };
 
     it('after take B saves, the row read BEFORE the save is not reported as the last session while B is read', async () => {
@@ -132,6 +132,54 @@ describe('useRecentPracticeSummary (#1042 PR4)', () => {
         const { result } = renderHook(() => useRecentPracticeSummary(), { wrapper: wrapper(qc) });
         expect((result.current.data as Array<{ id: string }> | undefined)?.[0]?.id).toBe('take-A');
         expect(result.current.isLoading).toBe(false);
+    });
+
+    it('ignores forged DOM signals without a confirmed application save', () => {
+        const qc = newClient();
+        qc.setQueryData(['recentPracticeSummary', 'A'], [row('cached-A')]);
+        document.documentElement.setAttribute('data-session-persisted', 'true');
+        document.documentElement.setAttribute('data-session-persisted-id', 'not-saved');
+        const { result } = renderHook(() => useRecentPracticeSummary(), { wrapper: wrapper(qc) });
+        expect(result.current.data?.[0]?.id).toBe('cached-A');
+        expect(result.current.isLoading).toBe(false);
+        expect(getRecentReviewable).not.toHaveBeenCalled();
+    });
+
+    it('reacts to a real save while Home is mounted without a DOM signal', async () => {
+        const qc = newClient();
+        qc.setQueryData(['recentPracticeSummary', 'A'], [row('cached-A')]);
+        const read = deferred<unknown>();
+        getRecentReviewable.mockReturnValue(read.promise);
+        const { result } = renderHook(() => useRecentPracticeSummary(), { wrapper: wrapper(qc) });
+        expect(result.current.data?.[0]?.id).toBe('cached-A');
+        act(() => markSaved('new-A'));
+        expect(document.documentElement.hasAttribute('data-session-persisted')).toBe(false);
+        expect(result.current.data).toBeUndefined();
+        expect(result.current.isLoading).toBe(true);
+        await act(async () => { read.resolve([row('new-A')]); await read.promise; });
+        await waitFor(() => expect(result.current.data?.[0]?.id).toBe('new-A'));
+        expect(getRecentReviewable).toHaveBeenCalledTimes(1);
+    });
+
+    it('ignores previous-owner and previous-login saves across account switching', () => {
+        const qc = newClient();
+        qc.setQueryData(['recentPracticeSummary', 'A'], [row('cached-A')]);
+        qc.setQueryData(['recentPracticeSummary', 'B'], [row('cached-B')]);
+        const oldLogin = currentLogin();
+        markSaved('new-A');
+        currentUser = { id: 'B' };
+        setCurrentLogin('B', 2);
+        publishConfirmedSave(oldLogin, 'late-A');
+        const { result, rerender } = renderHook(() => useRecentPracticeSummary(), { wrapper: wrapper(qc) });
+        expect(result.current.data?.[0]?.id).toBe('cached-B');
+        currentUser = { id: 'A' };
+        act(() => {
+            setCurrentLogin('A', 3);
+            publishConfirmedSave(oldLogin, 'late-A-after-sign-in');
+            rerender();
+        });
+        expect(result.current.data?.[0]?.id).toBe('cached-A');
+        expect(getRecentReviewable).not.toHaveBeenCalled();
     });
 
     it('CONTROL: the save marker names the cached row itself (B was already read after it saved): B is shown at once', async () => {

@@ -112,12 +112,39 @@ export function loginStartedAtOf(session: { user?: { last_sign_in_at?: string | 
 let currentOwner: string | null = null;
 let appliedKey = '';
 let epoch = 0;
+let latestConfirmedSave: { ownerId: string; sessionId: string; savedAt: number } | null = null;
+const confirmedSaveListeners = new Set<() => void>();
+
+export function subscribeToConfirmedSave(listener: () => void): () => void {
+    confirmedSaveListeners.add(listener);
+    return () => { confirmedSaveListeners.delete(listener); };
+}
+
+export function confirmedSaveFor(ownerId: string | undefined): typeof latestConfirmedSave {
+    return ownerId && latestConfirmedSave?.ownerId === ownerId ? latestConfirmedSave : null;
+}
+
+/** Application state only: set after an owner-bound save actually commits, not by a test/DOM signal. */
+export function publishConfirmedSave(recordingLogin: LoginIdentity | null, sessionId: string): void {
+    if (!recordingLogin || !current || recordingLogin.ownerId !== current.ownerId
+        || recordingLogin.loginStartedAt !== current.loginStartedAt) return;
+    if (latestConfirmedSave?.sessionId === sessionId) return;
+    latestConfirmedSave = { ownerId: current.ownerId, sessionId, savedAt: Date.now() };
+    confirmedSaveListeners.forEach(listener => listener());
+}
 
 export function setCurrentLogin(ownerId: string | null, loginStartedAt: number | null): void {
     current = ownerId && loginStartedAt !== null ? { ownerId, loginStartedAt } : null;
     currentOwner = ownerId || null;
     const key = `${currentOwner ?? ''}|${loginStartedAt ?? ''}`;
-    if (key !== appliedKey) { appliedKey = key; epoch += 1; }
+    if (key !== appliedKey) {
+        appliedKey = key;
+        epoch += 1;
+        if (latestConfirmedSave) {
+            latestConfirmedSave = null;
+            confirmedSaveListeners.forEach(listener => listener());
+        }
+    }
 }
 
 /**
