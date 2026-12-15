@@ -103,6 +103,29 @@ test('diagnostics never change which legs ran: J1.a, J1.b and J1.c keep the exis
     assert.deepEqual((await runHostedCoaching(bound.args)).executedLegs.filter((l) => l !== 'J1.d'), ['J1.c']);
 });
 
+test('explicit J1 product observations credit execution without converting failures to passes', async () => {
+    const x = fixture('J1', { 'open-mic-first-session': [
+        { step: 'filler "uh" vs corpus', verdict: 'FAIL', evidence: { leg: 'J1.a' } },
+        { step: 'coaching differs between takes', verdict: 'FAIL', evidence: { leg: 'J1.b' } },
+        { step: 'short-stop-no-save', verdict: 'HOLD', evidence: { leg: 'J1.c' } },
+    ] });
+    const v = await runHostedCoaching(x.args);
+    assert.deepEqual(v.executedLegs.filter(leg => leg !== 'J1.d'), ['J1.a', 'J1.b']);
+    assert.equal(v.legs['J1.a'], 'FAIL');
+    assert.equal(v.legs['J1.b'], 'FAIL');
+});
+
+test('shared, misbound or duplicate assertions cannot grant J1 execution credit', async () => {
+    const x = fixture('J1', { 'open-mic-first-session': [
+        { step: 'telemetry sent', verdict: 'PASS', evidence: { leg: 'J1.a' } },
+        { step: 'filler "um" vs corpus', verdict: 'PASS', evidence: { leg: 'J1.b' } },
+        { step: 'coaching differs between takes', verdict: 'FAIL', evidence: { leg: 'J1.b' } },
+        { step: 'coaching differs between takes', verdict: 'PASS', evidence: { leg: 'J1.b' } },
+    ] });
+    const v = await runHostedCoaching(x.args);
+    assert.deepEqual(v.executedLegs.filter(leg => leg !== 'J1.d'), []);
+});
+
 test('diagnostics never change a leg outcome', async () => {
     const x = fixture('J1', { 'open-mic-first-session': [
         { step: 'next Start', verdict: 'PASS' }, { step: 'signup', verdict: 'FAIL' },

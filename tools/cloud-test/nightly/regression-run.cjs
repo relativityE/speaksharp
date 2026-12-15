@@ -111,7 +111,16 @@ function observedAssertions(rows, nonGating = [], { suite = '', raw = rows } = {
             const ownShortStop = suite === 'open-mic-first-session' && r.step === 'short-stop-no-save'
                 && raw.filter((x) => x?.step === r.step && x.verdict === r.verdict && x.evidence?.leg === 'J1.c'
                     && x.evidence?.stopPressedWhileRecording === true).length === 1;
-            const leg = j8 ? j8[1] : ownShortStop ? 'J1.c' : null;
+            // Only the authored J1 product observations can attest execution of these legs. The separate diagnostic
+            // allowlist is not authority: a shared row, a duplicate, or a claimed label on another row is insufficient.
+            const j1ProductLeg = suite === 'open-mic-first-session'
+                ? /^filler "(?:um|uh|ah)" vs corpus$/.test(r.step) ? 'J1.a'
+                    : r.step === 'coaching differs between takes' ? 'J1.b' : null
+                : null;
+            const sameStep = j1ProductLeg ? raw.filter(x => x?.step === r.step) : [];
+            const ownProduct = sameStep.length === 1 && sameStep[0].verdict === r.verdict
+                && sameStep[0].evidence?.leg === j1ProductLeg;
+            const leg = j8 ? j8[1] : ownShortStop ? 'J1.c' : ownProduct ? j1ProductLeg : null;
             return { assertion: short(r.step, 180), verdict: r.verdict, ...(leg ? { leg } : {}),
                 ...(r.verdict === 'PASS' ? {} : { reason: short(r.detail, 240) || 'no reason in the receipt' }) };
         });
