@@ -77,6 +77,8 @@ test('save path refuses every missing or contradicted fact (HOLD, content-free r
         ['another run', (x) => { x[5].runId = 'other'; return x; }, /another binding or run/],
         ['a repeated attempt', (x) => { x[5].attempt = x[1].attempt; return x; }, /malformed or repeated/],
         ['an unknown kind', (x) => { x[0].kind = 'payment'; return x; }, /unknown kind/],
+        ['a coaching call in a coaching-off case', (x) => [...x, { ...x[5], attempt: sha('c'), seq: 8, kind: 'coaching', session: null }], /coaching request/],
+        ['an unanswered coaching call', (x) => [...x, { ...x[5], attempt: sha('c'), seq: 8, kind: 'coaching', session: null, terminal: null }], /coaching request/],
     ];
     for (const [name, edit, why] of cases) {
         const v = decideSavePath(entries(edit), expected);

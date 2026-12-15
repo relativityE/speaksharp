@@ -115,6 +115,8 @@ function decideSavePath(entries, { binding, runId, fault }) {
         if (![...WRITER_KINDS, 'retry-intent'].includes(e.kind)) return hold('a save journal entry has an unknown kind');
         if ((e.kind === 'save' || e.kind === 'retry-intent') && !SHA.test(e.session ?? '')) return hold('a save or Retry names no take');
     }
+    // J4.a and J4.b run with coaching off (regression-sequence.cjs: coaching 0). Any coaching request, answered or not, is HOLD.
+    if (entries.some((e) => e.kind === 'coaching')) return hold('a coaching request was made in a coaching-off save case');
     const other = Object.values(SAVE_FAULTS).find((f) => f !== planned).decision;
     if (entries.some((e) => e.decision === other)) return hold('the journal names the other planned save fault');
     const drops = entries.filter((e) => e.kind === 'save' && e.decision === planned.decision);
