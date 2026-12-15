@@ -1136,7 +1136,7 @@ const FROM_PAYMENT_WALL=[PAYMENT_WALL_PROFILE,...FROM_PRACTICE_PRIVACY];
 const FROM_FEEDBACK_FENCE=[FEEDBACK_FENCE_PROFILE,...FROM_PAYMENT_WALL];
 const FROM_ABANDONMENT=[ABANDONMENT_PROFILE,...FROM_FEEDBACK_FENCE];
 const FROM_RETIREMENT=[RETIREMENT_PROFILE,...FROM_ABANDONMENT];
-const MAIN_PROFILES=['main-120','main-u1-121','main-analytics-u1-122','main-t2-account-126','main-t2-fence-127','main-t2-retention-128',BILLING_PROFILE,...FROM_RETIREMENT];
+export const MAIN_PROFILES=Object.freeze(['main-120','main-u1-121','main-analytics-u1-122','main-t2-account-126','main-t2-fence-127','main-t2-retention-128',BILLING_PROFILE,...FROM_RETIREMENT]);
 const T2_PROFILES=['main-t2-account-126','main-t2-fence-127','main-t2-retention-128',BILLING_PROFILE,...FROM_RETIREMENT];
 function selectedAdditions(profile) {
   const rows=[...(profile!=='main-120'?[{...MAIN_U1_MIGRATION,stage:'heartbeat-u1'}]:[]),
@@ -1238,6 +1238,9 @@ export const CLOSED_TAB_CHECKPOINT_MIGRATION=Object.freeze({name:'20261208010000
 // Operations-only observer: historical account profiles do not provision a Supabase ledger.
 export const CANARY_READINESS_OBSERVER=Object.freeze({name:'20261209023000_canary_runtime_readiness_v1.sql',
   version:'20261209023000',sha256:'95454759b7533d81f58eb0eee38e280b0d193996d8b75a4b0536450910f84965'});
+// J6 is digest-pinned inventory only. Its exact migration guard and product replay are separate from these historical profiles.
+const J6_RELOAD_GRACE=Object.freeze({name:'20261215170000_app_instance_reload_grace_j6.sql',
+  version:'20261215170000',sha256:'7e92565cf58bd57195e2edfb932b0749c3d7bb05f22e5828c2c9425989b123a9'});
 const COMMON_WITHHELD_MIGRATIONS=Object.freeze([
   PAYMENT_WALL_MIGRATION,
   ...REVIEWED_UNRELATED_MIGRATIONS,
@@ -1295,7 +1298,7 @@ export function buildMainU1ReplayPlan(rows, profile = 'main-120') {
     :profile===AT_CAP_FIRST_COMPLETION_PROFILE?[MAIN_COMPLETION_BILLING_MIGRATION,...REVIEWED_UNRELATED_MIGRATIONS,COMPLETION_QUALIFICATION_MIGRATION,TERMINAL_EMAIL_MINIMIZATION]
     :FROM_SAVE_JOURNAL.includes(profile)?[MAIN_COMPLETION_BILLING_MIGRATION,...REVIEWED_UNRELATED_MIGRATIONS,COMPLETION_QUALIFICATION_MIGRATION,TERMINAL_EMAIL_MINIMIZATION,TAKE_CROSSES_EXPIRY_MIGRATION,AT_CAP_LEASE_MIGRATION,AT_CAP_FIRST_COMPLETION_MIGRATION]
     :REVIEWED_WITHHELD_MIGRATIONS;
-  const withheldPins=[...historicalWithheldPins,STRICT_APP_INSTANCE,CLOSED_TAB_CHECKPOINT_MIGRATION,CANARY_READINESS_OBSERVER];
+  const withheldPins=[...historicalWithheldPins,STRICT_APP_INSTANCE,CLOSED_TAB_CHECKPOINT_MIGRATION,CANARY_READINESS_OBSERVER,J6_RELOAD_GRACE];
   const withheld=actual.filter(row=>withheldPins.some(pin=>pin.name===row.name));
   for(const row of withheld) assert.equal(row.sha256,withheldPins.find(pin=>pin.name===row.name).sha256,
     'reviewed withheld migration digest changed: '+row.name);
