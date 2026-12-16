@@ -1281,10 +1281,13 @@ describe('failed-J7.c reconnect settlement', () => {
             const readZero = vi.fn(() => new Promise<boolean>((resolve) => { allow = resolve; }));
             const cleanup = vi.fn(async () => 'deleted');
             const guarded = guardColdStartCleanup({ expectedOwner: ID, cleanupOwner: ID, observedZero: true, readZero, cleanup });
-            const refused = expect(guarded).rejects.toThrow('cold-start-settlement-not-proven');
-            await vi.advanceTimersByTimeAsync(5_000);
-            allow(true);
-            await refused;
+            await Promise.all([
+                expect(guarded).rejects.toThrow('cold-start-settlement-not-proven'),
+                (async () => {
+                    await vi.advanceTimersByTimeAsync(5_000);
+                    allow(true);
+                })(),
+            ]);
             expect(cleanup).not.toHaveBeenCalled();
         } finally {
             vi.useRealTimers();
