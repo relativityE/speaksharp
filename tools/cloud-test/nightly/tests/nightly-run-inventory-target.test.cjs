@@ -94,3 +94,54 @@ test('manual key, writer itself: a state tree holding the claim only under the d
         { written: false, reason: 'nightly-run-inventory-claim-key-mismatch' });
     assert.equal(calls.some((c) => !c.startsWith('GET ') || c.includes('/git/blobs/')), false);
 });
+
+test('reverse (Sam, 12-16): the 12-16 all-zero record never clears a scheduled claim or another manual run on that date', () => {
+    const record = buildRunInventoryRecord({ claim, report: report(), inventory });
+    const scheduled = { ...claim, runId: '49800000001', policyDigest: 'e'.repeat(64) };
+    const otherManual = { ...claim, runId: '49809044925' };
+    // Directly: neither claim is the target, under any key.
+    for (const [c, key] of [[scheduled, '2026-12-16'], [scheduled, KEY], [otherManual, '2026-12-16-run-49809044925'], [otherManual, KEY]])
+        assert.equal(runInventoryClears(record, c, '2026-12-16', undefined, key), false, `${c.runId} @ ${key}`);
+    // Through the gate, with the record copied beside each claim: both refuse, and so does the night as a whole.
+    const scheduledNight = priorCleanupAdmission({ baselineDate: '2026-12-13',
+        files: { 'occurrence/2026-12-16.json': scheduled, 'recovery/2026-12-16/run.json': record } });
+    assert.deepEqual(scheduledNight, { admitted: false, reason: 'nightly-prior-run-inventory-unproven', slot: '2026-12-16' });
+    const otherManualNight = priorCleanupAdmission({ baselineDate: '2026-12-13',
+        files: { 'occurrence/2026-12-16-run-49809044925.json': otherManual, 'recovery/2026-12-16-run-49809044925/run.json': record } });
+    assert.deepEqual(otherManualNight, { admitted: false, reason: 'nightly-prior-run-inventory-unproven', slot: '2026-12-16-run-49809044925' });
+    const both = priorCleanupAdmission({ baselineDate: '2026-12-13', files: {
+        [`occurrence/${KEY}.json`]: claim, [`recovery/${KEY}/run.json`]: record,
+        'occurrence/2026-12-16-run-49809044925.json': otherManual, 'recovery/2026-12-16-run-49809044925/run.json': record } });
+    assert.equal(both.admitted, false, 'clearing this run never clears its neighbour');
+});
+
+test('one active target: the reviewed Dec 12 occurrence no longer clears by default (its record stays history)', () => {
+    const DEC12 = require('./historical-dec12-inventory-target.cjs');
+    const dec12Claim = { schema: 'speaksharp-nightly-claim/v1', ...DEC12 };
+    const dec12Record = buildRunInventoryRecord({ claim: dec12Claim, report: report({ runId: DEC12.runId }), inventory, target: DEC12 });
+    assert.ok(dec12Record, 'the historical record is still well formed against its own target');
+    assert.equal(claimIsInventoryTarget(dec12Claim), false);
+    assert.equal(runInventoryClears(dec12Record, dec12Claim, '2026-12-12', undefined, '2026-12-12'), false);
+    assert.equal(targetKey(DEC12), '2026-12-12');
+});
+
+test('manual key, reader itself: the write CLI never reads a date-key copy of the manual claim', async () => {
+    const { readTargetClaim } = require('../nightly-run-inventory-write-cli.cjs');
+    const OLD = '1'.repeat(40);
+    const TREE = '2'.repeat(40);
+    const BLOB = '3'.repeat(40);
+    const read = async (path) => {
+        const calls = [];
+        const api = async (method, endpoint) => {
+            calls.push(endpoint);
+            if (endpoint.endsWith('/git/ref/heads/nightly-regression-state')) return { ref: 'refs/heads/nightly-regression-state', object: { type: 'commit', sha: OLD } };
+            if (endpoint.endsWith(`/git/commits/${OLD}`)) return { sha: OLD, tree: { sha: TREE } };
+            if (endpoint.endsWith(`/git/trees/${TREE}?recursive=1`)) return { sha: TREE, truncated: false, tree: [{ path, type: 'blob', sha: BLOB }] };
+            if (endpoint.endsWith(`/git/blobs/${BLOB}`)) return { sha: BLOB, encoding: 'base64', content: Buffer.from(JSON.stringify(claim)).toString('base64') };
+            throw new Error(`unexpected ${endpoint}`);
+        };
+        return { claim: await readTargetClaim({ api }), blobRead: calls.some((c) => c.includes('/git/blobs/')) };
+    };
+    assert.deepEqual(await read(`occurrence/${KEY}.json`), { claim, blobRead: true });
+    assert.deepEqual(await read('occurrence/2026-12-16.json'), { claim: null, blobRead: false });
+});

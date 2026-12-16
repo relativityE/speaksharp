@@ -4,8 +4,14 @@
 // its own fixed reason, so the spec that holds the Production credential stops before it uses it.
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { NIGHTLY_RUN_INVENTORY_TARGET: T } = require('../nightly-run-inventory-record.cjs');
-const { INVENTORY_FORBIDDEN_TOKEN_ENV, RUN_INVENTORY_CLAIM_RECEIPT_SCHEMA, gitCredentialVerdict, inventoryTokenVerdict, buildClaimReceipt, claimReadReason, readInventoryClaim, runClaimPreflight, verifyClaimReceipt } = require('../nightly-run-inventory-claim.cjs');
+// Historical Dec 12 assertions, unchanged (Sam, 12-16): bound explicitly to the reviewed Dec 12 target, which is no longer active.
+const T = require('./historical-dec12-inventory-target.cjs');
+const claimModule = require('../nightly-run-inventory-claim.cjs');
+const { INVENTORY_FORBIDDEN_TOKEN_ENV, RUN_INVENTORY_CLAIM_RECEIPT_SCHEMA, gitCredentialVerdict, inventoryTokenVerdict, claimReadReason } = claimModule;
+const readInventoryClaim = (o) => claimModule.readInventoryClaim({ target: T, ...o });
+const buildClaimReceipt = (o) => claimModule.buildClaimReceipt({ target: T, ...o });
+const verifyClaimReceipt = (text, run, target = T) => claimModule.verifyClaimReceipt(text, run, target);
+const runClaimPreflight = (o) => claimModule.runClaimPreflight({ target: T, ...o });
 
 const SHA = 'c'.repeat(40);
 const RUN = Object.freeze({ runId: '49500000001', attempt: '1', sha: SHA });
@@ -28,7 +34,7 @@ test('the pinned claim is read once, authenticated, from the state ref, and beco
     const result = await runClaimPreflight({ execFileSync: cleanGit, env: ENV, argv: ['/t/claim.json'], fetchImpl: fetchOf(answer(200, fileOf(CLAIM)), calls), fs });
     assert.deepEqual(result, { ok: true, reason: 'claim_verified' });
     assert.equal(calls.length, 1);
-    assert.equal(calls[0].url, `https://api.github.com/repos/relativityE/speaksharp/contents/occurrence/${T.slot.slice(0, 10)}-run-${T.runId}.json?ref=nightly-regression-state`);
+    assert.equal(calls[0].url, 'https://api.github.com/repos/relativityE/speaksharp/contents/occurrence/2026-12-12.json?ref=nightly-regression-state');
     assert.equal(calls[0].init.headers.authorization, 'Bearer read-only-token');
     assert.equal(calls[0].init.redirect, 'error');
     const receipt = JSON.parse(fs.files.get('/t/claim.json'));

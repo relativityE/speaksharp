@@ -65,12 +65,12 @@ async function readBlob(api, sha) {
  * The issuer's pre-claim step: read the state since the baseline, then decide. Returns the state head the decision was
  * made on, so the claim can be pinned to it.
  */
-async function admitAfterPriorCleanup({ api, env } = {}) {
+async function admitAfterPriorCleanup({ api, env, inventoryTarget } = {}) {
     const baselineCommit = env?.NIGHTLY_CLEANUP_BASELINE_COMMIT;
     const baselineDate = env?.NIGHTLY_CLEANUP_BASELINE_DATE;
     const prior = await readPriorCleanupFiles({ api, baselineCommit, baselineDate });
     if (!prior.read) return { admitted: false, reason: prior.reason };
-    const decided = priorCleanupAdmission({ baselineDate, files: prior.files });
+    const decided = priorCleanupAdmission({ baselineDate, files: prior.files, inventoryTarget });
     if (!decided.admitted) return { admitted: false, reason: decided.reason };
     return { admitted: true, stateHead: prior.stateHead };
 }

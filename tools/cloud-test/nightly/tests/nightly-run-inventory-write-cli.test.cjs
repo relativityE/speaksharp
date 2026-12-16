@@ -4,9 +4,11 @@
 // CLEARED, all-zero result writes nothing.
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { NIGHTLY_RUN_INVENTORY_TARGET: T, targetKey } = require('../nightly-run-inventory-record.cjs');
-const KEY = targetKey(T);
-const { run, reportFromLog } = require('../nightly-run-inventory-write-cli.cjs');
+// Historical Dec 12 assertions, unchanged (Sam, 12-16): bound explicitly to the reviewed Dec 12 target, which is no longer active.
+const T = require('./historical-dec12-inventory-target.cjs');
+const writeCli = require('../nightly-run-inventory-write-cli.cjs');
+const { reportFromLog } = writeCli;
+const run = (o) => writeCli.run({ target: T, ...o });
 
 const REPO = 'relativityE/speaksharp';
 const RUN_ID = '49500000001';
@@ -35,7 +37,7 @@ function world(o = {}) {
     const calls = [];
     const fetched = [];
     let tip = OLD;
-    const tree = o.tree ?? [{ path: `occurrence/${KEY}.json`, type: 'blob', sha: CLAIM_BLOB }];
+    const tree = o.tree ?? [{ path: 'occurrence/2026-12-12.json', type: 'blob', sha: CLAIM_BLOB }];
     const api = async (method, endpoint, body) => {
         calls.push(`${method} ${endpoint}`);
         if (endpoint === `/repos/${REPO}/actions/runs/${RUN_ID}`) return 'run' in o ? o.run : runMeta();
@@ -66,7 +68,7 @@ test('a verified, cleared inventory run is recorded once, bound to that run and 
     assert.deepEqual(await w.go(), { written: true, stateCommit: NEW });
     assert.deepEqual(writes(w).map(c => c.split(' ')[0]), ['POST', 'POST', 'PATCH']);
     const [entry] = w.o.written.tree;
-    assert.equal(entry.path, `recovery/${KEY}/run.json`);
+    assert.equal(entry.path, 'recovery/2026-12-12/run.json');
     assert.deepEqual(JSON.parse(entry.content), { schema: 'speaksharp-nightly-run-inventory/v1', slot: T.slot, runId: T.runId, attempt: 1,
         sourceSha: T.sourceSha, servedSha: T.servedSha, outcome: 'cleared', evidence: { accounts: 0, fences: 0, journal: 0, trial: 0, spend: 0, feedback: 0 },
         inventory: { runId: RUN_ID, attempt: 1, sha: HEAD } });
@@ -157,10 +159,10 @@ test('the claim on the state ref must be the pinned occurrence, and an existing 
         assert.deepEqual(writes(w), []);
     }
     assert.equal((await world({ tree: [] }).go()).reason, 'nightly-run-inventory-claim-unverified');
-    const base = { path: `occurrence/${KEY}.json`, type: 'blob', sha: CLAIM_BLOB };
-    const again = world({ tree: [base, { path: `recovery/${KEY}/run.json`, type: 'blob', sha: '9'.repeat(40) }] });
+    const base = { path: 'occurrence/2026-12-12.json', type: 'blob', sha: CLAIM_BLOB };
+    const again = world({ tree: [base, { path: 'recovery/2026-12-12/run.json', type: 'blob', sha: '9'.repeat(40) }] });
     assert.deepEqual(await again.go(), { written: false, reason: 'nightly-run-inventory-record-already-written' });
-    const cleaned = world({ tree: [base, { path: `cleanup/${KEY}.json`, type: 'blob', sha: '9'.repeat(40) }] });
+    const cleaned = world({ tree: [base, { path: 'cleanup/2026-12-12.json', type: 'blob', sha: '9'.repeat(40) }] });
     assert.deepEqual(await cleaned.go(), { written: false, reason: 'nightly-run-inventory-cleanup-record-exists' });
     assert.deepEqual([...writes(again), ...writes(cleaned)], []);
 });
@@ -182,14 +184,4 @@ test('the step names the writer trusts are the ones rc-gates.yml runs, and a dia
     const body = reject[1].split('      - name: ')[0];
     assert.match(body, /if: \$\{\{ always\(\) && github\.event\.inputs\.diagnostic_dast_spec != '' \}\}/);
     assert.match(body, /\n\s+exit 1\n/);
-});
-
-test('manual-key control (Sam, 12-16): the manual target\'s claim under a date key is never read or written beside', async () => {
-    const dateKey = T.slot.slice(0, 10);
-    assert.notEqual(dateKey, KEY);
-    const w = world({ tree: [{ path: `occurrence/${dateKey}.json`, type: 'blob', sha: CLAIM_BLOB }] });
-    const r = await w.go();
-    assert.equal(r.written, false);
-    assert.deepEqual(writes(w), [], 'nothing is written beside a date-key copy');
-    assert.equal(w.calls.some(c => c.includes('/git/blobs/')), false, 'the date-key claim is not even read');
 });

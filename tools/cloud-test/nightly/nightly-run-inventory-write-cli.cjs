@@ -113,8 +113,9 @@ async function readTargetClaim({ api, target = NIGHTLY_RUN_INVENTORY_TARGET }) {
     return claimIsInventoryTarget(claim, target) ? claim : null;
 }
 
-async function run({ runId, sha, check = false, api, fetchImpl, token } = {}) {
-    if (!RUN.test(runId ?? '') || !SHA.test(sha ?? '') || runId === NIGHTLY_RUN_INVENTORY_TARGET.runId || typeof api !== 'function' ||
+// `target` exists for the historical Dec 12 assertions only; the CLI entry never passes it, so it is the reviewed constant.
+async function run({ runId, sha, check = false, api, fetchImpl, token, target = NIGHTLY_RUN_INVENTORY_TARGET } = {}) {
+    if (!RUN.test(runId ?? '') || !SHA.test(sha ?? '') || runId === target.runId || typeof api !== 'function' ||
         typeof fetchImpl !== 'function' || typeof token !== 'string' || token === '')
         return no('nightly-run-inventory-writer-input-invalid');
     try {
@@ -122,12 +123,12 @@ async function run({ runId, sha, check = false, api, fetchImpl, token } = {}) {
         if (!source) return no('nightly-run-inventory-run-unverified');
         const report = reportFromLog(await readJobLog({ fetchImpl, token, jobId: source.jobId }), { runId, sha: source.sha });
         if (!report) return no('nightly-run-inventory-result-unreadable');
-        const claim = await readTargetClaim({ api });
+        const claim = await readTargetClaim({ api, target });
         if (!claim) return no('nightly-run-inventory-claim-unverified');
-        const record = buildRunInventoryRecord({ claim, report, inventory: { runId, attempt: 1, sha: source.sha } });
+        const record = buildRunInventoryRecord({ claim, report, inventory: { runId, attempt: 1, sha: source.sha }, target });
         if (!record) return no('nightly-run-inventory-not-cleared');
         if (check) return { written: false, reason: 'nightly-run-inventory-check-only', record };
-        return await writeRunInventoryRecord({ claim, record, api });
+        return await writeRunInventoryRecord({ claim, record, api, target });
     } catch {
         return no('nightly-run-inventory-writer-failed');
     }
