@@ -203,10 +203,10 @@ const TERMINAL_TAKE = new Set(['completed', 'failed']);
  * reads the owner's leases and takes only to tell `active` apart; it never answers `settled`. A delete therefore holds
  * (HOLD_WRITER_UNSETTLED) until a reviewed proof source replaces this reader. Read only.
  */
-export function ownerWriterSettlement(admin: { from?: unknown }): WriterSettlementReader {
+export function ownerWriterSettlement(admin: object): WriterSettlementReader {
     return async ({ id }) => {
         try {
-            const from = admin.from as ((table: string) => { select: (c: string) => { eq: (k: string, v: string) => Promise<{ data: unknown; error: unknown }> } }) | undefined;
+            const from = (admin as { from?: unknown }).from as ((table: string) => { select: (c: string) => { eq: (k: string, v: string) => Promise<{ data: unknown; error: unknown }> } }) | undefined;
             if (typeof from !== 'function') return 'unverifiable';
             const leases = await from.call(admin, 'active_recording_lease').select('lease_id').eq('user_id', id);
             if (leases.error || !Array.isArray(leases.data)) return 'unverifiable';
