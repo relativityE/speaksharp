@@ -41,13 +41,15 @@ import { NIGHTLY_RUN_INVENTORY_TARGET, claimIsInventoryTarget } from '../../../t
 import { readSaveJournalInventory } from './runOwnedCleanup';
 import { listAuthUsersBounded, type AdminLike, type AuthUserLike } from './rwtInterruptedRunRecovery';
 import { inventoryTokenVerdict, verifyClaimReceipt, type ClaimVerdict } from '../../../tools/cloud-test/nightly/nightly-run-inventory-claim.cjs';
+import { PRESERVED_SNAPSHOT_BOUND, PRESERVED_UNATTRIBUTED_PIN, judgePreservedSnapshot, preservedPinMatchesTarget, preservedPinState } from '../../../tools/cloud-test/nightly/preserved-unattributed-feedback.cjs';
 
 export type RunInventoryTarget = typeof NIGHTLY_RUN_INVENTORY_TARGET;
 
 /** Why a source was unreadable: WHICH read failed, never what it returned. Every value is a literal chosen here. */
 export const RUN_INVENTORY_REASONS = Object.freeze(['listing_error', 'listing_incomplete', 'fences_error', 'fences_absent', 'fence_shape',
     'fence_binding', 'journal_absent', 'journal_incomplete', 'journal_error', 'journal_binding', 'journal_unbound', 'trial_error',
-    'spend_error', 'spend_unattributed_open', 'feedback_error', 'feedback_unattributed'] as const);
+    'spend_error', 'spend_unattributed_open', 'feedback_error', 'feedback_unattributed', 'feedback_malformed', 'feedback_read_drift',
+    'feedback_set_drift'] as const);
 export type RunInventoryReason = typeof RUN_INVENTORY_REASONS[number];
 
 export const RUN_INVENTORY_SOURCES = Object.freeze(['accounts', 'fences', 'journal', 'trial', 'spend', 'feedback'] as const);
@@ -148,8 +150,14 @@ export function runInventoryCoverageGaps(manifest: unknown, required: readonly s
     return [...gaps].sort();
 }
 
-export type SourceRead = { state: 'read'; count: number } | { state: 'unreadable'; reason: RunInventoryReason };
-export type RunInventoryStatus = 'CLEARED' | 'RESIDUE' | 'UNREADABLE' | 'HOLD_CLAIM_MISMATCH';
+/**
+ * `preserved`: the feedback source only, and only for the one pinned run (preserved-unattributed-feedback.cjs): the exact
+ * pinned set of ownerless synthetic reports, read in one bounded snapshot and left intact. It is never a count of zero.
+ */
+export type SourceRead = { state: 'read'; count: number } | { state: 'unreadable'; reason: RunInventoryReason }
+    | { state: 'preserved'; unresolved: number; digest: string };
+/** PRESERVED_UNATTRIBUTED: every other source read 0 and feedback is exactly the pinned preserved set. It never clears. */
+export type RunInventoryStatus = 'CLEARED' | 'RESIDUE' | 'UNREADABLE' | 'HOLD_CLAIM_MISMATCH' | 'PRESERVED_UNATTRIBUTED';
 
 export interface RunInventoryReport {
     status: RunInventoryStatus; runId: string; attempt: number; scanned: number;
@@ -193,8 +201,16 @@ export type CountQuery = PromiseLike<CountAnswer> & {
     eq: (column: string, value: string) => CountQuery; in: (column: string, values: readonly string[]) => CountQuery;
     like: (column: string, pattern: string) => CountQuery; is: (column: string, value: null) => CountQuery; or: (filters: string) => CountQuery;
 };
+type SnapshotAnswer = { data: unknown; count: number | null; error: unknown };
+export type SnapshotQuery = PromiseLike<SnapshotAnswer> & {
+    is: (column: string, value: null) => SnapshotQuery; or: (filters: string) => SnapshotQuery;
+    order: (column: string, options: { ascending: boolean }) => SnapshotQuery; range: (from: number, to: number) => SnapshotQuery;
+};
 export interface RunInventoryAdmin extends AdminLike {
-    from: (table: string) => { select: (columns: string, options: { count: 'exact'; head: true }) => CountQuery };
+    from: (table: string) => {
+        select: ((columns: string, options: { count: 'exact'; head: true }) => CountQuery)
+            & ((columns: string, options: { count: 'exact' }) => SnapshotQuery);
+    };
 }
 
 const FENCES_FN = 'list_unresolved_rwt_feedback_fences_v1';
@@ -242,9 +258,22 @@ async function readTrial(admin: RunInventoryAdmin, runId: string): Promise<Sourc
 /** Every description a live journey types into the feedback form starts with one of these (tests/live, pinned source). */
 export const SYNTHETIC_FEEDBACK_PREFIXES = Object.freeze(['Automated RWT feedback', 'RWT automated journey check', 'Synthetic J8 review:'] as const);
 
-async function readFeedback(admin: RunInventoryAdmin): Promise<SourceRead> {
+async function readFeedback(admin: RunInventoryAdmin, target: RunInventoryTarget, pin: unknown): Promise<SourceRead> {
+    const marked = SYNTHETIC_FEEDBACK_PREFIXES.map((prefix) => `description.like.${prefix.replace(/[,()]/g, '')}*`).join(',');
+    const pinState = preservedPinState(pin);
+    if (pinState === 'malformed') return unreadable('feedback_malformed');
+    if (pinState === 'active' && preservedPinMatchesTarget(pin, target)) {
+        // ONE bounded snapshot: the rows and the exact count in the same response, judged against the pinned count and digest.
+        try {
+            const answer = await admin.from('user_issue_reports').select('id', { count: 'exact' }).is('user_id', null).or(marked)
+                .order('id', { ascending: true }).range(0, PRESERVED_SNAPSHOT_BOUND - 1);
+            const judged = judgePreservedSnapshot(answer, pin);
+            return judged.ok ? { state: 'preserved', unresolved: judged.unresolved, digest: judged.digest } : unreadable(judged.reason);
+        } catch {
+            return unreadable('feedback_error');
+        }
+    }
     try {
-        const marked = SYNTHETIC_FEEDBACK_PREFIXES.map((prefix) => `description.like.${prefix.replace(/[,()]/g, '')}*`).join(',');
         const n = exactCount(await admin.from('user_issue_reports').select('id', { count: 'exact', head: true }).is('user_id', null).or(marked));
         if (n === null) return unreadable('feedback_error');
         return n === 0 ? read(0) : unreadable('feedback_unattributed');
@@ -277,7 +306,15 @@ async function readSpend(admin: RunInventoryAdmin, key: string): Promise<{ sourc
 }
 
 /** Pure: the one terminal outcome for a set of source reads and the surfaces that cannot be read at all. */
-export function runInventoryStatus(sources: Record<RunInventorySource, SourceRead>, unreadableSurfaces: readonly string[]): 'CLEARED' | 'RESIDUE' | 'UNREADABLE' {
+export function runInventoryStatus(sources: Record<RunInventorySource, SourceRead>, unreadableSurfaces: readonly string[]):
+    'CLEARED' | 'RESIDUE' | 'UNREADABLE' | 'PRESERVED_UNATTRIBUTED' {
+    const feedback = sources?.feedback;
+    if (feedback?.state === 'preserved') {
+        const others = RUN_INVENTORY_SOURCES.filter((key) => key !== 'feedback').map((key) => sources[key]);
+        const preservedOk = Number.isSafeInteger(feedback.unresolved) && feedback.unresolved > 0 && /^[a-f0-9]{64}$/.test(feedback.digest ?? '');
+        if (unreadableSurfaces.length > 0 || !preservedOk || others.some((s) => s?.state !== 'read' || !Number.isSafeInteger(s.count) || s.count < 0)) return 'UNREADABLE';
+        return others.every((s) => s.state === 'read' && s.count === 0) ? 'PRESERVED_UNATTRIBUTED' : 'RESIDUE';
+    }
     const reads = RUN_INVENTORY_SOURCES.map((key) => sources[key]);
     if (unreadableSurfaces.length > 0 || reads.some((s) => s?.state !== 'read' || !Number.isSafeInteger(s.count) || s.count < 0)) return 'UNREADABLE';
     return reads.every((s) => s.state === 'read' && s.count === 0) ? 'CLEARED' : 'RESIDUE';
@@ -289,7 +326,7 @@ export function runInventoryStatus(sources: Record<RunInventorySource, SourceRea
  * every read that failed.
  */
 export async function inventoryNightlyRun(params: {
-    admin: RunInventoryAdmin; claim: unknown; target?: RunInventoryTarget; perPage?: number; maxPages?: number;
+    admin: RunInventoryAdmin; claim: unknown; target?: RunInventoryTarget; perPage?: number; maxPages?: number; preservedPin?: unknown;
     /** The coverage manifest to verify; the reviewed one unless a test supplies another. */
     surfaces?: unknown;
 }): Promise<RunInventoryReport> {
@@ -319,7 +356,7 @@ export async function inventoryNightlyRun(params: {
     const journal = await readJournal(params.admin, target.runId);
     const trial = await readTrial(params.admin, target.runId);
     const spend = await readSpend(params.admin, spendRunKey(target.runId, target.attempt));
-    const feedback = await readFeedback(params.admin);
+    const feedback = await readFeedback(params.admin, target, 'preservedPin' in params ? params.preservedPin : PRESERVED_UNATTRIBUTED_PIN);
     const sources: Record<RunInventorySource, SourceRead> = { accounts, fences, journal, trial, spend: spend.source, feedback };
     const unreadableSurfaces = runInventoryCoverageGaps('surfaces' in params ? params.surfaces : RUN_INVENTORY_SURFACES);
     return { ...base, scanned, accountsByLabel: byLabel, status: runInventoryStatus(sources, unreadableSurfaces), sources, unreadableSurfaces,
@@ -357,7 +394,8 @@ export function runInventoryVerdict(report: RunInventoryReport): { ok: boolean; 
     if (report?.status === 'CLEARED' && runInventoryStatus(report.sources, report.unreadableSurfaces ?? ['invalid']) === 'CLEARED') {
         return { ok: true, message: 'CLEARED: every source was read completely and nothing of the pinned run remains' };
     }
-    const status = report?.status === 'RESIDUE' || report?.status === 'UNREADABLE' || report?.status === 'HOLD_CLAIM_MISMATCH' ? report.status : 'UNREADABLE';
+    const status = report?.status === 'RESIDUE' || report?.status === 'UNREADABLE' || report?.status === 'HOLD_CLAIM_MISMATCH'
+        || report?.status === 'PRESERVED_UNATTRIBUTED' ? report.status : 'UNREADABLE';
     return { ok: false, message: `NOT CLEARED (${status}): see the NIGHTLY_RUN_INVENTORY line for counts and reasons; nothing was changed` };
 }
 

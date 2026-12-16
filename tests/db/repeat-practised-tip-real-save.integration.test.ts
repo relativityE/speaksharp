@@ -55,6 +55,9 @@ const AFTER_D2 = [
     // J6: one nullable column on active_app_instance and two app-instance RPCs (release, atomic same-tab handoff). Nothing in
     // sessions, the save or retention, so the D2 oracles below run unchanged.
     '20261215170000_app_instance_reload_grace_j6.sql',
+    // #2223: open_rwt_feedback_fence_v1 locks its Auth owner row (FOR KEY SHARE); feedback fences only. Nothing in sessions,
+    // the save or retention, so the D2 oracles below run unchanged.
+    '20261216190000_feedback_fence_open_owner_lock.sql',
 ];
 
 /** Only what Supabase provides outside the migrations (verbatim from the trial current-chain suite). */
