@@ -75,6 +75,7 @@ export const SUITE_PATHS = {
         "tests/db/rwt-feedback-fence-realpg.test.mjs",
         "tests/db/feedback-fence-postflight-realpg.test.mjs",
         "tests/db/feedback-fence-open-owner-lock-realpg.test.mjs",
+        "tests/db/feedback-fence-teardown-realpg.test.mjs",
         "scripts/feedback-fence-open-lock-db-postflight.sql",
         "scripts/feedback-fence-open-lock-db-preflight.sql",
         "scripts/lib/feedbackFenceMigrationPostflight.mjs",
