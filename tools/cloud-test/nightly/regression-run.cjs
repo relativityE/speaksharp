@@ -109,9 +109,19 @@ const DIFFERS_SENTENCE_KINDS = new Map([
     ['two takes with different saved evidence received the identical coaching pair', 'differs-identical-coaching'],
 ]);
 const DIFFERS_ROWS = new Set(['Focus coaching differs between takes', 'coaching differs between takes']);
-function bindingFailureKind(e) {
-    if (typeof e?.reason === 'string') return SAVED_TAKE_FAILS.has(e.reason) ? 'binding-saved-take-changed' : null;
-    if (typeof e?.refusal === 'string' && e.refusal) return 'binding-artifact-refused';
+// Each binding FAIL path is keyed on the exact sentence its producer (rwtCoachingCollector.ts) authors for it, never on a
+// free value alone: a planted `refusal` or `reason` under any other sentence names no cause (Sam, 16 Dec).
+const BINDING_SENTENCES = Object.freeze({
+    savedTake: 'a saved take changed or does not match its run-owned identity',
+    refused: 'the run\'s coaching evidence did not satisfy the restricted artifact contract',
+    generation: 'a take\'s generation does not match its saved prompt inputs or binding',
+});
+function bindingFailureKind(e, detail) {
+    if (detail === BINDING_SENTENCES.savedTake) return SAVED_TAKE_FAILS.has(e?.reason) ? 'binding-saved-take-changed' : null;
+    // The producer's own refusal shapes only (coachingEvidenceOutcome): a helper sentence naming the take, or its fixed code.
+    if (detail === BINDING_SENTENCES.refused) return typeof e?.refusal === 'string' && e.refusal.length <= 160
+        && (e.refusal === 'artifact_write_refused' || /^(firstTake|repeatTake)[.:\w]*: [a-z][a-z ,/-]+$/i.test(e.refusal)) ? 'binding-artifact-refused' : null;
+    if (detail !== BINDING_SENTENCES.generation) return null;
     const kinds = new Set(['first', 'repeat'].filter(t => e?.[t + 'Binding'] === 'FAIL').map(t => BINDING_REASON_KINDS.get(e[t + 'Reason'])));
     if (kinds.has(undefined) || kinds.size === 0) return null;
     return kinds.size > 1 ? 'binding-multiple-violations' : kinds.values().next().value;
@@ -122,7 +132,7 @@ function observedFailureKind(row, raw) {
     const matches = raw.filter(x => x?.step === row.step);
     if (matches.length !== 1 || matches[0].verdict !== row.verdict) return null;
     const e = matches[0].evidence;
-    if (row.step === 'coaching prompt binding') return bindingFailureKind(e);
+    if (row.step === 'coaching prompt binding') return bindingFailureKind(e, matches[0].detail);
     if (DIFFERS_ROWS.has(row.step)) return DIFFERS_SENTENCE_KINDS.get(matches[0].detail) ?? null;
     if (row.step === 'telemetry decodable') {
         const counts = [e?.events, e?.undecodable, e?.blindBeacons];
