@@ -13,7 +13,7 @@
  *
  * Prints a reason code and, on success, the state commit. Never a row, an account or the log.
  */
-const { NIGHTLY_RUN_INVENTORY_TARGET, buildRunInventoryRecord, claimIsInventoryTarget, writeRunInventoryRecord } =
+const { NIGHTLY_RUN_INVENTORY_TARGET, buildRunInventoryRecord, claimIsInventoryTarget, targetKey, writeRunInventoryRecord } =
     require('./nightly-run-inventory-record.cjs');
 const { claimKeyIn } = require('./occurrence-key.cjs');
 
@@ -103,6 +103,8 @@ async function readTargetClaim({ api, target = NIGHTLY_RUN_INVENTORY_TARGET }) {
     const listed = await api('GET', `${GIT}/trees/${commit.tree.sha}?recursive=1`);
     if (listed?.sha !== commit.tree.sha || listed.truncated !== false || !Array.isArray(listed.tree)) return null;
     const key = claimKeyIn(listed.tree, target);
+    // Manual-key control (Sam, 12-16): only the target's own key; a date-key copy of a manual claim is never read.
+    if (key !== targetKey(target)) return null;
     const item = key === null ? null : listed.tree.find(i => i?.path === `occurrence/${key}.json` && i.type === 'blob');
     if (!SHA.test(item?.sha ?? '')) return null;
     const blob = await api('GET', `${GIT}/blobs/${item.sha}`);

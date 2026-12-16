@@ -28,7 +28,7 @@ test('the pinned claim is read once, authenticated, from the state ref, and beco
     const result = await runClaimPreflight({ execFileSync: cleanGit, env: ENV, argv: ['/t/claim.json'], fetchImpl: fetchOf(answer(200, fileOf(CLAIM)), calls), fs });
     assert.deepEqual(result, { ok: true, reason: 'claim_verified' });
     assert.equal(calls.length, 1);
-    assert.equal(calls[0].url, 'https://api.github.com/repos/relativityE/speaksharp/contents/occurrence/2026-12-12.json?ref=nightly-regression-state');
+    assert.equal(calls[0].url, `https://api.github.com/repos/relativityE/speaksharp/contents/occurrence/${T.slot.slice(0, 10)}-run-${T.runId}.json?ref=nightly-regression-state`);
     assert.equal(calls[0].init.headers.authorization, 'Bearer read-only-token');
     assert.equal(calls[0].init.redirect, 'error');
     const receipt = JSON.parse(fs.files.get('/t/claim.json'));

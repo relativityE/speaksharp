@@ -11,19 +11,22 @@
  * spend rows under its run id, with no surface left unreadable. Any unreadable source or surface, any residue, or a report
  * for another run builds nothing. Unknown is never zero.
  */
-const { claimKeyIn } = require('./occurrence-key.cjs');
+const { claimKeyIn, occurrenceKey } = require('./occurrence-key.cjs');
 const SHA = /^[a-f0-9]{40}$/;
 const RUN = /^[1-9]\d{0,15}$/;
 const REPO = 'relativityE/speaksharp';
 const SCHEMA = 'speaksharp-nightly-run-inventory/v1';
 const SOURCES = Object.freeze(['accounts', 'fences', 'journal', 'trial', 'spend', 'feedback']);
 
+// Sam, 12-16: manual occurrence 2026-12-16-run-49809044924 (J7.c ended run-owned-cleanup-unverified and the protected writer
+// recorded no cleanup). A manual target is read and bound only under its own run key, never a date key.
 const NIGHTLY_RUN_INVENTORY_TARGET = Object.freeze({
-    slot: '2026-12-12T03:00:00Z',
-    runId: '49002004878',
+    slot: '2026-12-16T03:00:00Z',
+    runId: '49809044924',
     attempt: 1,
-    sourceSha: '3310f665e7095f63b893414060b7a8f21842646d',
-    servedSha: '3d0680d0edba3153ff3d24445d17c4a492101381',
+    sourceSha: '1bfc0c4c5d794974c28d45bb3d009d4d33dbd7e0',
+    servedSha: '1bfc0c4c5d794974c28d45bb3d009d4d33dbd7e0',
+    manual: true,
 });
 
 const plain = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -34,6 +37,9 @@ function claimIsInventoryTarget(claim, target = NIGHTLY_RUN_INVENTORY_TARGET) {
         claim.runId === target.runId && claim.attempt === target.attempt && claim.sourceSha === target.sourceSha &&
         claim.servedSha === target.servedSha;
 }
+
+/** The one state-ref key the target may be bound under: a manual target's own run key, a scheduled target's date key. */
+const targetKey = (target) => occurrenceKey({ slot: target?.slot, runId: target?.runId, manual: target?.manual === true });
 
 const readZero = (s) => plain(s) && s.state === 'read' && s.count === 0;
 
@@ -58,8 +64,9 @@ function buildRunInventoryRecord({ claim, report, inventory, target = NIGHTLY_RU
  * The gate's check: a parsed `recovery/<date>/run.json` clears the occurrence only when the claim IS the pinned target (no
  * generic missing-record bypass for any other night, review 12-15) and the record is exactly a cleared, bound, all-zero record.
  */
-function runInventoryClears(record, claim, date, target = NIGHTLY_RUN_INVENTORY_TARGET) {
-    return claimIsInventoryTarget(claim, target) && plain(record) && record.schema === SCHEMA && record.slot === `${date}T03:00:00Z` &&
+function runInventoryClears(record, claim, date, target = NIGHTLY_RUN_INVENTORY_TARGET, key = undefined) {
+    // Manual-key control (Sam, 12-16): the record clears only the occurrence stored under the target's own key.
+    return key === targetKey(target) && claimIsInventoryTarget(claim, target) && plain(record) && record.schema === SCHEMA && record.slot === `${date}T03:00:00Z` &&
         claim.slot === record.slot && record.runId === claim.runId && record.attempt === 1 && claim.attempt === 1 &&
         record.sourceSha === claim.sourceSha && record.servedSha === claim.servedSha && record.outcome === 'cleared' &&
         plain(record.evidence) && Object.keys(record.evidence).sort().join() === [...SOURCES].sort().join() &&
@@ -78,7 +85,8 @@ const STATE_REF = 'refs/heads/nightly-regression-state';
 async function writeRunInventoryRecord({ claim, record, api, target = NIGHTLY_RUN_INVENTORY_TARGET } = {}) {
     const no = (reason) => ({ written: false, reason });
     const date = typeof claim?.slot === 'string' ? claim.slot.slice(0, 10) : '';
-    if (typeof api !== 'function' || !claimIsInventoryTarget(claim, target) || !runInventoryClears(record, claim, date))
+    if (typeof api !== 'function' || !claimIsInventoryTarget(claim, target) ||
+        !runInventoryClears(record, claim, date, target, targetKey(target)))
         return no('nightly-run-inventory-record-unbound');
     let refUpdateSent = false;
     const unconfirmed = { written: 'unconfirmed', reason: 'nightly-run-inventory-write-unconfirmed' };
@@ -95,6 +103,7 @@ async function writeRunInventoryRecord({ claim, record, api, target = NIGHTLY_RU
             return no('nightly-state-tree-unverified');
         const key = claimKeyIn(listed.tree, claim);
         if (key === null) return no('nightly-run-inventory-claim-missing');
+        if (key !== targetKey(target)) return no('nightly-run-inventory-claim-key-mismatch');
         const file = `recovery/${key}/run.json`;
         if (listed.tree.some(item => item.path === file)) return no('nightly-run-inventory-record-already-written');
         if (listed.tree.some(item => item.path === `cleanup/${key}.json`)) return no('nightly-run-inventory-cleanup-record-exists');
@@ -123,5 +132,5 @@ async function writeRunInventoryRecord({ claim, record, api, target = NIGHTLY_RU
     }
 }
 
-module.exports = { NIGHTLY_RUN_INVENTORY_TARGET, claimIsInventoryTarget, buildRunInventoryRecord, runInventoryClears,
+module.exports = { targetKey, NIGHTLY_RUN_INVENTORY_TARGET, claimIsInventoryTarget, buildRunInventoryRecord, runInventoryClears,
     writeRunInventoryRecord };

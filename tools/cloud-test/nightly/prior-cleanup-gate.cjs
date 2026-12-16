@@ -55,7 +55,7 @@ function priorCleanupAdmission({ baselineDate, files } = {}) {
             const inventory = files[`recovery/${key}/run.json`];
             if (inventory === undefined) return deny('nightly-prior-cleanup-record-missing', { slot: key });
             if (inventory === UNREADABLE) return deny('nightly-prior-recovery-unreadable', { slot: key });
-            if (!runInventoryClears(inventory, claim, date)) return deny('nightly-prior-run-inventory-unproven', { slot: key });
+            if (!runInventoryClears(inventory, claim, date, undefined, key)) return deny('nightly-prior-run-inventory-unproven', { slot: key });
             for (const p of Object.keys(files))
                 if (p.startsWith(`recovery/${key}/`) && files[p] === UNREADABLE)
                     return deny('nightly-prior-recovery-unreadable', { slot: key });
