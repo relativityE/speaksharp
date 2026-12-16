@@ -153,10 +153,37 @@ test('publishes only fixed telemetry and marker failure kinds from observed rows
     const one = await run([{ step: 'marker timing vs audio', verdict: 'FAIL', evidence: { perPoint: bounds } }]);
     assert.deepEqual(one.diagnostics.byOwner['J3.a'].notPassing, [{ id: 'marker-timing-vs-audio', verdict: 'FAIL', kind: 'marker-late' }]);
     assert.ok(!JSON.stringify(one).includes('23.450'));
+    // Exercise the real receipt-to-uploaded-disposition path. Keep only a named relationship, never timestamps, text or counts.
+    const focusEvidence = { perPoint: bounds, focusControllerArrivalSamples: 2, focusControllerArrivalFirstMs: 21979,
+        focusControllerArrivalLastMs: 23691, focusControllerArrivalTruncated: false, focusPoint3ObservedMs: 23027,
+        focusPoint3ControllerArrivalsBeforeObservation: 1, private: PLANTED[1] };
+    for (const verdict of ['FAIL', 'HOLD']) {
+        const evidence = { ...focusEvidence };
+        const d = await run([{ step: 'marker timing vs audio', verdict, detail: PLANTED[0], evidence }]);
+        assert.deepEqual(d.diagnostics.byOwner['J3.a'].notPassing, [{ id: 'marker-timing-vs-audio', verdict,
+            ...(verdict === 'FAIL' ? { kind: 'marker-late' } : {}), focusArrival: 'focus-controller-arrival-before-observation' }]);
+        assert.doesNotMatch(JSON.stringify(d), /PLANTED|21979|23691|23027|focusControllerArrivalSamples/);
+    }
+    for (const [extra, expected] of [
+        [{ focusControllerArrivalSamples: 0, focusControllerArrivalFirstMs: null, focusControllerArrivalLastMs: null,
+            focusPoint3ControllerArrivalsBeforeObservation: 0 }, 'focus-controller-no-arrival-samples'],
+        [{ focusPoint3ObservedMs: null, focusPoint3ControllerArrivalsBeforeObservation: null }, 'focus-controller-arrivals-marker-unobserved'],
+        [{ focusPoint3ObservedMs: 20000, focusPoint3ControllerArrivalsBeforeObservation: 0 }, 'focus-controller-arrivals-after-observation'],
+        [{ focusControllerArrivalSamples: 32, focusControllerArrivalTruncated: true }, 'focus-arrival-samples-truncated'],
+    ]) {
+        const d = await run([{ step: 'marker timing vs audio', verdict: 'FAIL', evidence: { ...focusEvidence, ...extra } }]);
+        assert.equal(d.diagnostics.byOwner['J3.a'].notPassing[0].focusArrival, expected);
+    }
+    const duplicated = await run([1, 2].map(() => ({ step: 'marker timing vs audio', verdict: 'FAIL', evidence: focusEvidence })));
+    assert.ok(duplicated.diagnostics.byOwner['J3.a'].notPassing.every(r => !('focusArrival' in r)));
+    const inconsistent = await run([{ step: 'marker timing vs audio', verdict: 'FAIL',
+        evidence: { ...focusEvidence, focusPoint3ControllerArrivalsBeforeObservation: 0 } }]);
+    assert.deepEqual(inconsistent.diagnostics.byOwner['J3.a'].notPassing,
+        [{ id: 'marker-timing-vs-audio', verdict: 'FAIL', kind: 'marker-late' }]);
     const many = await run([{ step: 'marker timing vs audio', verdict: 'FAIL', evidence: { perPoint: bounds + ',no-live-change' } }]);
     assert.equal(many.diagnostics.byOwner['J3.a'].notPassing[0].kind, 'marker-multiple-violations');
     const forged = rowDiagnostics([{ suite: bind[0], assertions: [
-        { assertion: 'marker timing vs audio', verdict: 'FAIL', failureKind: 'telemetry-no-events' },
+        { assertion: 'marker timing vs audio', verdict: 'FAIL', failureKind: 'telemetry-no-events', focusArrival: PLANTED[2] },
         { assertion: 'telemetry decodable', verdict: 'FAIL', failureKind: PLANTED[0] },
     ] }], { dispatchSuites: { [bind[0]]: [bind[1]] } });
     assert.deepEqual(forged.byOwner[bind[1]].notPassing, [

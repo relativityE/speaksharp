@@ -52,6 +52,8 @@ export interface MarkerObserverSnapshot {
      * at or after it: the change happened after it. Never backdated; null when never sampled.
      */
     pendingSeenAtMs: (number | null)[];
+    /** Optional diagnostic only. These are controller arrivals, not accepted store updates or point matches. */
+    focusArrivals?: { observedAtMs: number[]; truncated: boolean };
 }
 
 interface ObserverState {
@@ -61,10 +63,11 @@ interface ObserverState {
     last: (string | null)[];
     lastDeliveryAtMs: number;
     heartbeat: ReturnType<typeof setInterval> | null;
+    releaseFocusTrace?: () => void;
 }
 
 /** In-page: arm the observer on the current rail. Refuses a second live observer and a missing rail. */
-export function armMarkerObserverInPage(args: { token: string; count: number; railTestId: string; rowPrefix: string; sampleMs?: number }): { ok: boolean; reason?: string } {
+export function armMarkerObserverInPage(args: { token: string; count: number; railTestId: string; rowPrefix: string; sampleMs?: number; captureFocusArrivals?: boolean }): { ok: boolean; reason?: string } {
     const w = window as unknown as Record<string, unknown>;
     const existing = w['__rwtMarkerObserver__'] as ObserverState | undefined;
     if (existing && !existing.snapshot.frozen) return { ok: false, reason: existing.snapshot.token === args.token ? 'already-armed' : 'another-observer-active' };
@@ -181,6 +184,27 @@ export function armMarkerObserverInPage(args: { token: string; count: number; ra
     observer.observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-status'], attributeOldValue: true });
     state.observer = observer;
     (state as unknown as { drain: () => void }).drain = () => handle(observer.takeRecords(), Date.now());
+    if (args.captureFocusArrivals && !Object.prototype.hasOwnProperty.call(w, '__NATIVE_BROWSER_TRACE__')) {
+        const arrivals = { observedAtMs: [] as number[], truncated: false };
+        s.focusArrivals = arrivals;
+        // Keep no trace entries, transcript text, ids, or other payload fields. Do not replace another recorder.
+        const sink: unknown[] = [];
+        sink.push = (...entries: unknown[]) => {
+            if (s.frozen) return 0;
+            for (const item of entries) {
+                const e = item as { event?: unknown; detectionLength?: unknown } | null;
+                if (e?.event !== 'store_focus_detection' || typeof e.detectionLength !== 'number' || !Number.isFinite(e.detectionLength) || e.detectionLength <= 0) continue;
+                if (arrivals.observedAtMs.length >= 32) arrivals.truncated = true;
+                else arrivals.observedAtMs.push(Date.now());
+            }
+            return 0;
+        };
+        w['__NATIVE_BROWSER_TRACE__'] = sink;
+        state.releaseFocusTrace = () => {
+            if (w['__NATIVE_BROWSER_TRACE__'] === sink) delete w['__NATIVE_BROWSER_TRACE__'];
+            else delete s.focusArrivals;
+        };
+    }
     w['__rwtMarkerObserver__'] = state;
     return { ok: true };
 }
@@ -197,6 +221,8 @@ export function freezeMarkerObserverInPage(token: string): MarkerObserverSnapsho
         state.drain?.();
         if (state.heartbeat !== null) { clearInterval(state.heartbeat); state.heartbeat = null; }
         state.snapshot.frozen = true;
+        state.releaseFocusTrace?.();
+        state.releaseFocusTrace = undefined;
         state.snapshot.frozenAtMs = Date.now();
         state.observer?.disconnect();
         state.observer = null;
@@ -216,6 +242,7 @@ export function disposeMarkerObserverInPage(token: string): boolean {
     state.observer?.disconnect();
     state.observer = null;
     state.snapshot.frozen = true;
+    state.releaseFocusTrace?.();
     delete w['__rwtMarkerObserver__'];
     return true;
 }
@@ -226,9 +253,9 @@ export const MARKER_SAMPLE_MS = 100;
 export const MARKER_ROW_PREFIX = 'focus-point-';
 
 /** Node: arm before anything can start the take. A failure is recorded by the caller as a HOLD, never retried silently. */
-export async function armMarkerObserver(page: Page, count: number): Promise<{ token: string; ok: boolean; reason?: string }> {
+export async function armMarkerObserver(page: Page, count: number, captureFocusArrivals = false): Promise<{ token: string; ok: boolean; reason?: string }> {
     const token = `mo-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-    const result = await page.evaluate(armMarkerObserverInPage, { token, count, railTestId: MARKER_RAIL_TEST_ID, rowPrefix: MARKER_ROW_PREFIX, sampleMs: MARKER_SAMPLE_MS })
+    const result = await page.evaluate(armMarkerObserverInPage, { token, count, railTestId: MARKER_RAIL_TEST_ID, rowPrefix: MARKER_ROW_PREFIX, sampleMs: MARKER_SAMPLE_MS, captureFocusArrivals })
         .catch(() => ({ ok: false, reason: 'evaluate-failed' }));
     return { token, ...result };
 }
@@ -345,4 +372,23 @@ export function markerFallbackNote(counters: FocusDetectCounters | null, rowPass
     if (!counters || typeof counters.skipped !== 'number' || typeof counters.runs !== 'number') return 'marker pass counters unreadable';
     if (!rowPassed && counters.skipped > 0) return `marker fell back to Stop (${counters.skipped} marker decodes skipped to protect the live transcript)`;
     return 'none';
+}
+
+/** Diagnostic only. The trace is not point-specific and does not prove the store or view accepted an individual update. */
+export function focusDeliverySignal(snapshot: MarkerObserverSnapshot, originMs: number): Record<string, number | boolean | null> {
+    const { focusArrivals, frozenAtMs } = snapshot;
+    if (!snapshot.frozen || !focusArrivals || frozenAtMs === null || !Number.isFinite(originMs) ||
+        originMs < snapshot.armedAtMs || originMs > frozenAtMs) return {};
+    const samples = focusArrivals.observedAtMs.filter((t) => Number.isFinite(t) && t >= originMs && t <= frozenAtMs);
+    const point3 = snapshot.observations.find((o) => o.point === 2 && (o.status === 'partial' || o.status === 'covered') &&
+        o.observedAtMs >= originMs && o.observedAtMs <= frozenAtMs);
+    const last = samples[samples.length - 1];
+    return {
+        focusControllerArrivalSamples: samples.length,
+        focusControllerArrivalFirstMs: samples[0] === undefined ? null : samples[0] - originMs,
+        focusControllerArrivalLastMs: last === undefined ? null : last - originMs,
+        focusControllerArrivalTruncated: focusArrivals.truncated,
+        focusPoint3ObservedMs: point3 ? point3.observedAtMs - originMs : null,
+        focusPoint3ControllerArrivalsBeforeObservation: point3 ? samples.filter((t) => t <= point3.observedAtMs).length : null,
+    };
 }

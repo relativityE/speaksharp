@@ -123,6 +123,29 @@ function observedFailureKind(row, raw) {
     return kinds.size > 1 ? 'marker-multiple-violations' : kinds.values().next().value ?? null;
 }
 
+// Focus only: publish a closed observation class, not receipt times, counts or text. An arrival is not a point match.
+function observedFocusArrival(row, raw, suite) {
+    if (!['focus-points-session', 'focus-points-partial'].includes(suite) ||
+        row.step !== 'marker timing vs audio' || !['FAIL', 'HOLD'].includes(row.verdict)) return null;
+    const matches = raw.filter(x => x?.step === row.step);
+    if (matches.length !== 1 || matches[0].verdict !== row.verdict) return null;
+    const e = matches[0].evidence;
+    const n = e?.focusControllerArrivalSamples;
+    const first = e?.focusControllerArrivalFirstMs;
+    const last = e?.focusControllerArrivalLastMs;
+    const observed = e?.focusPoint3ObservedMs;
+    const before = e?.focusPoint3ControllerArrivalsBeforeObservation;
+    const ms = v => Number.isSafeInteger(v) && v >= 0 && v <= 300_000;
+    if (!Number.isSafeInteger(n) || n < 0 || n > 32 || typeof e?.focusControllerArrivalTruncated !== 'boolean' ||
+        (n === 0 ? first !== null || last !== null : !ms(first) || !ms(last) || first > last) ||
+        (observed === null ? before !== null : !ms(observed) || !Number.isSafeInteger(before) || before < 0 || before > n) ||
+        (n > 0 && observed !== null && ((first <= observed) !== (before > 0) || (last <= observed) !== (before === n)))) return null;
+    if (e.focusControllerArrivalTruncated) return n === 32 ? 'focus-arrival-samples-truncated' : null;
+    if (n === 0) return 'focus-controller-no-arrival-samples';
+    if (observed === null) return 'focus-controller-arrivals-marker-unobserved';
+    return before > 0 ? 'focus-controller-arrival-before-observation' : 'focus-controller-arrivals-after-observation';
+}
+
 /** Count receipt-backed assertions, not manifest entries or unobserved verdicts.
  * Cleanup and the receipt's own privacy check do not witness product execution.
  * A suite spanning several legs contributes its assertions once;
@@ -151,8 +174,9 @@ function observedAssertions(rows, nonGating = [], { suite = '', raw = rows } = {
                 && sameStep[0].evidence?.leg === j1ProductLeg;
             const leg = j8 ? j8[1] : ownShortStop ? 'J1.c' : ownProduct ? j1ProductLeg : null;
             const failureKind = observedFailureKind(r, raw);
+            const focusArrival = observedFocusArrival(r, raw, suite);
             return { assertion: short(r.step, 180), verdict: r.verdict, ...(leg ? { leg } : {}),
-                ...(failureKind ? { failureKind } : {}),
+                ...(failureKind ? { failureKind } : {}), ...(focusArrival ? { focusArrival } : {}),
                 ...(r.verdict === 'PASS' ? {} : { reason: short(r.detail, 240) || 'no reason in the receipt' }) };
         });
 }

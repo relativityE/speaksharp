@@ -321,11 +321,15 @@ const PUBLISHED_FAILURE_KINDS = new Map([
     ['marker-timing-vs-audio', new Set(['marker-early', 'marker-late', 'marker-out-of-order', 'marker-unspoken',
         'marker-no-live-change', 'marker-multiple-violations'])],
 ]);
+const PUBLISHED_FOCUS_ARRIVALS = new Set([
+    'focus-arrival-samples-truncated', 'focus-controller-no-arrival-samples', 'focus-controller-arrivals-marker-unobserved',
+    'focus-controller-arrival-before-observation', 'focus-controller-arrivals-after-observation',
+]);
 
 /**
  * Content-free diagnostics for mapped suites: per owner (leg or `shared`), the fixed ids of non-passing rows with a fixed
  * verdict word (at most 20, the rest counted as `truncated`), plus one count of non-passing rows the map does not list.
- * Reads `assertion`, `verdict` and a doubly allowlisted failure kind for two checks. Never copies reason, detail or evidence.
+ * Reads `assertion`, `verdict`, and doubly allowlisted diagnostic classes. Never copies reason, detail or evidence.
  *
  * `dispatchSuites` is the publishing dispatch's own `suites` (regression-sequence.cjs: suite -> legs). A suite outside it is
  * skipped, and a mapped row whose owner is neither `shared` nor one of that suite's legs in this dispatch is counted as
@@ -349,7 +353,12 @@ function rowDiagnostics(suites, { allowlist = ROW_ALLOWLIST, dispatchSuites } = 
             const b = bucket(hit.leg);
             const kind = row?.failureKind;
             const publishKind = verdict === 'FAIL' && PUBLISHED_FAILURE_KINDS.get(hit.id)?.has(kind);
-            if (b.notPassing.length < MAX_IDS) b.notPassing.push({ id: hit.id, verdict, ...(publishKind ? { kind } : {}) });
+            const focusArrival = row?.focusArrival;
+            const publishFocusArrival = hit.id === 'marker-timing-vs-audio' &&
+                (hit.leg === 'J3.a' || hit.leg === 'J3.b') && (verdict === 'FAIL' || verdict === 'HOLD') &&
+                PUBLISHED_FOCUS_ARRIVALS.has(focusArrival);
+            if (b.notPassing.length < MAX_IDS) b.notPassing.push({ id: hit.id, verdict, ...(publishKind ? { kind } : {}),
+                ...(publishFocusArrival ? { focusArrival } : {}) });
             else b.truncated += 1;
         }
     }
