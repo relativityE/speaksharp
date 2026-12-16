@@ -16,6 +16,18 @@ import { savePracticePrivacy, usePracticePrivacyStore } from '@/services/practic
 import { grantPracticePrivacy, resetPracticePrivacyForTests, TEST_PRIVACY_OWNER } from '../../../../tests/test-utils/practicePrivacy';
 
 vi.mock('@/lib/supabaseClient');
+// This suite does not load speech models. The efficacy runner deliberately symlinks dependencies
+// into a disposable checkout; do not make a consent assertion depend on serving external WASM.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => {
+    const prefix = '/test-wasm/';
+    return {
+        TRANSFORMERS_V2_WASM_PATH_PREFIX: prefix,
+        TRANSFORMERS_V2_WASM_ASSET_URLS: Object.fromEntries(
+            ['ort-wasm.wasm', 'ort-wasm-threaded.wasm', 'ort-wasm-simd.wasm', 'ort-wasm-simd-threaded.wasm']
+                .map(name => [name, prefix + name]),
+        ),
+    };
+});
 vi.mock('@/components/analytics/SavedPracticeLoopReview', () => ({
     SavedPracticeLoopReview: ({ sessionId, noneFallback }: {
         sessionId: string;
