@@ -34,7 +34,8 @@ function bindsTo(record, claim, date) {
         record.attempt === claim.attempt && record.sourceSha === claim.sourceSha && record.servedSha === claim.servedSha;
 }
 
-function priorCleanupAdmission({ baselineDate, files } = {}) {
+// `inventoryTarget` exists for the historical Dec 12 assertions only; production callers never pass it (the reviewed constant).
+function priorCleanupAdmission({ baselineDate, files, inventoryTarget } = {}) {
     if (!DATE.test(baselineDate ?? '') || !plain(files)) return deny('nightly-prior-cleanup-scope-invalid');
     const keys = [];
     for (const p of Object.keys(files)) {
@@ -55,7 +56,7 @@ function priorCleanupAdmission({ baselineDate, files } = {}) {
             const inventory = files[`recovery/${key}/run.json`];
             if (inventory === undefined) return deny('nightly-prior-cleanup-record-missing', { slot: key });
             if (inventory === UNREADABLE) return deny('nightly-prior-recovery-unreadable', { slot: key });
-            if (!runInventoryClears(inventory, claim, date)) return deny('nightly-prior-run-inventory-unproven', { slot: key });
+            if (!runInventoryClears(inventory, claim, date, inventoryTarget, key)) return deny('nightly-prior-run-inventory-unproven', { slot: key });
             for (const p of Object.keys(files))
                 if (p.startsWith(`recovery/${key}/`) && files[p] === UNREADABLE)
                     return deny('nightly-prior-recovery-unreadable', { slot: key });

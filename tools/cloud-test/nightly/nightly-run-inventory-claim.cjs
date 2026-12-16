@@ -111,7 +111,9 @@ function verifyClaimReceipt(text, run, target = NIGHTLY_RUN_INVENTORY_TARGET) {
 }
 
 /** Read, verify and write the receipt once. `wx`: an existing file is never replaced. Returns the fixed reason. */
-async function runClaimPreflight({ env = process.env, argv = process.argv.slice(2), fetchImpl = fetch, fs = require('node:fs'), execFileSync } = {}) {
+// `target` exists for the historical Dec 12 assertions only; the workflow step never passes it (the reviewed constant).
+async function runClaimPreflight({ env = process.env, argv = process.argv.slice(2), fetchImpl = fetch, fs = require('node:fs'), execFileSync,
+    target = NIGHTLY_RUN_INVENTORY_TARGET } = {}) {
     const [file, ...rest] = argv;
     if (typeof file !== 'string' || file === '' || rest.length !== 0) return no('claim_usage');
     const run = { runId: env.GITHUB_RUN_ID ?? '', attempt: env.GITHUB_RUN_ATTEMPT ?? '', sha: env.GITHUB_SHA ?? '' };
@@ -119,9 +121,9 @@ async function runClaimPreflight({ env = process.env, argv = process.argv.slice(
     // Before the token is used: the checkout the inventory will run in holds no persisted GitHub credential.
     const git = gitCredentialVerdict(execFileSync);
     if (!git.ok) return git;
-    const read = await readInventoryClaim({ fetchImpl, token: env.INVENTORY_CLAIM_GITHUB_TOKEN });
+    const read = await readInventoryClaim({ fetchImpl, token: env.INVENTORY_CLAIM_GITHUB_TOKEN, target });
     if (!read.ok) return read;
-    const receipt = buildClaimReceipt({ claim: read.claim, run });
+    const receipt = buildClaimReceipt({ claim: read.claim, run, target });
     if (!receipt) return no('claim_mismatch');
     try {
         fs.writeFileSync(file, `${JSON.stringify(receipt)}\n`, { flag: 'wx', mode: 0o600 });
