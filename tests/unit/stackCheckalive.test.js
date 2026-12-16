@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { collectStackStatus, COMPONENTS, NON_RECORDING_STAGES, writeStackStatus } from '../../scripts/human-test/stackCheckalive.mjs';
+import { ATTEMPTLESS_STAGES, collectStackStatus, COMPONENTS, NON_RECORDING_STAGES, writeStackStatus } from '../../scripts/human-test/stackCheckalive.mjs';
 import { declaresRecordingStage, QUALIFICATION_STAGES } from '../../frontend/src/services/telemetry/completenessGate';
 
 const NOW = '2026-10-29T23:00:00.000Z';
@@ -130,6 +130,9 @@ describe('per-run stack status from retained evidence, without probes', () => {
     ['an empty stage declaration', [], { stages_declared: [] }],
     ['no stage declaration', [], { stages_declared: undefined }],
     ['an unknown stage', [], { stages_declared: ['share_feedback', 'not_a_stage'] }],
+    // #2224 review: Retry Save needs no Stop-save spine, but it is bound to exactly one take, so it never omits attempts.
+    ['the Retry Save stage', [], { stages_declared: ['retry_full_save_receipt'] }],
+    ['the Retry Save stage beside attempt-less stages', [], { stages_declared: ['share_feedback', 'retry_full_save_receipt'] }],
     ['an expected attempt the receipt omits', ['attempt-1'], {}],
     ['a received attempt the binding did not declare', [], { attempts_declared: ['attempt-1'] }],
     ['a missing binding attempt set', undefined, {}],
@@ -143,6 +146,20 @@ describe('per-run stack status from retained evidence, without probes', () => {
   it('names exactly the known stages the completeness gate treats as non-recording', () => {
     const nonRecording = QUALIFICATION_STAGES.map((s) => s.stage).filter((stage) => !declaresRecordingStage([stage]));
     expect([...NON_RECORDING_STAGES].sort()).toEqual(nonRecording.sort());
+  });
+
+  // "Needs no Stop-save spine" is not "may omit attempt ids": only these non-recording stages may declare no attempt.
+  it('lets only the attempt-less subset of non-recording stages omit attempt ids; Retry Save keeps its one take', () => {
+    expect(ATTEMPTLESS_STAGES.every((stage) => NON_RECORDING_STAGES.includes(stage))).toBe(true);
+    expect(NON_RECORDING_STAGES.filter((stage) => !ATTEMPTLESS_STAGES.includes(stage))).toEqual(['retry_full_save_receipt']);
+  });
+
+  it('binds the Retry Save stage to its one declared attempt', async () => {
+    const f = await fixture();
+    const row = await f.receipt('posthog-ingestion', 'telemetry-readback',
+      noAttempt({ attempts_declared: ['attempt-1'], stages_declared: ['retry_full_save_receipt'] }));
+    row.binding = { ...binding, attemptIds: ['attempt-1'] };
+    expect(await f.component('posthog-ingestion')).toMatchObject({ status: 'PASS', operation: 'RECEIVED_EVENT' });
   });
 
   it('accepts two unique matching attempt sets in a different order', async () => {
