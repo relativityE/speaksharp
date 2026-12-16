@@ -160,6 +160,17 @@ export const APP_INSTANCE_RELOAD_HANDOFF_MIGRATION = Object.freeze({
     afterRuntimeReadinessContract: true,
 });
 
+// J7.c recovery (nightly 49809044924): open_rwt_feedback_fence_v1 takes FOR KEY SHARE on its exact Auth owner row before it
+// inserts, so a fence can no longer be committed for an account deleted concurrently (rwt_feedback_fences has no FK to Auth).
+// One CREATE OR REPLACE of an existing service-role-only function; grants unchanged. Placed and gated exactly like J6.
+export const FEEDBACK_FENCE_OPEN_LOCK_MIGRATION = Object.freeze({
+    version: '20261216190000',
+    file: '20261216190000_feedback_fence_open_owner_lock.sql',
+    sha256: 'f4f49cbc039a339cae5767b8169a5eb953eab2c1b2bf915be95b158a77ed7567',
+    classification: 'staged',
+    afterRuntimeReadinessContract: true,
+});
+
 export const EXACT_MIGRATION_ALLOWLIST = Object.freeze([
     Object.freeze({
         version: '20260811143000',
@@ -494,6 +505,8 @@ export const EXACT_MIGRATION_ALLOWLIST = Object.freeze([
     CANARY_READINESS_OBSERVER_MIGRATION,
     // J6: after J5.c and the observer; requires J5.c and everything J5.c requires (see resolveExactMigrationConfig).
     APP_INSTANCE_RELOAD_HANDOFF_MIGRATION,
+    // J7.c: after J6, on J6's terms (requires J6 and everything J6 requires).
+    FEEDBACK_FENCE_OPEN_LOCK_MIGRATION,
     Object.freeze({
         version: '20260812042000',
         file: '20260812042000_trial_activation_stamp_1282.sql',
@@ -579,7 +592,8 @@ export function resolveExactMigrationConfig(env = process.env) {
         const inAppInstanceRollout = target === STRICT_APP_INSTANCE_MIGRATION;
         // J5.c requires everything #2062 requires plus #2062 itself and the #1900/#2079/#2090 trio, and leaves billing 129
         // and the privacy entries as they are.
-        const afterAppInstance = target === CLOSED_TAB_CHECKPOINT_MIGRATION || target === APP_INSTANCE_RELOAD_HANDOFF_MIGRATION;
+        const afterAppInstance = target === CLOSED_TAB_CHECKPOINT_MIGRATION || target === APP_INSTANCE_RELOAD_HANDOFF_MIGRATION
+            || target === FEEDBACK_FENCE_OPEN_LOCK_MIGRATION;
         const chainBefore = new Set(COACHING_CHAIN.slice(0, Math.max(chainIndex, 0)).map(({ version }) => version));
         const chainVersions = new Set(COACHING_CHAIN.map(({ version }) => version));
         // The fallback is allowlisted after the privacy entries but independent of them: it neither requires them nor
@@ -621,7 +635,7 @@ export function resolveExactMigrationConfig(env = process.env) {
                             || (inAppInstanceRollout && chainVersions.has(version)))
                         && (!privacyVersions.has(version) || inPrivacyRollout)
                         && ((version !== STRICT_APP_INSTANCE_MIGRATION.version && version !== CLOSED_TAB_CHECKPOINT_MIGRATION.version
-                            && version !== APP_INSTANCE_RELOAD_HANDOFF_MIGRATION.version)
+                            && version !== APP_INSTANCE_RELOAD_HANDOFF_MIGRATION.version && version !== FEEDBACK_FENCE_OPEN_LOCK_MIGRATION.version)
                             || target.classification !== 'commercial-activation')),
             ],
             excludedMigrations: uniqueExclusions([
@@ -640,7 +654,7 @@ export function resolveExactMigrationConfig(env = process.env) {
                     : []), ABANDONMENT_WITHHELD_REFUND, ...((independentOfPrivacy || inAppInstanceRollout) ? [] : [COMPLETION_QUALIFICATION_WITHHELD])] : []),
                 ...(target.classification === 'commercial-activation'
                     ? [...COACHING_CHAIN, TAKE_CROSSES_EXPIRY_MIGRATION, AT_CAP_LEASE_MIGRATION, AT_CAP_FIRST_COMPLETION_MIGRATION, ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION, ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION, STRICT_APP_INSTANCE_MIGRATION, CLOSED_TAB_CHECKPOINT_MIGRATION, CANARY_READINESS_OBSERVER_MIGRATION,
-                        APP_INSTANCE_RELOAD_HANDOFF_MIGRATION]
+                        APP_INSTANCE_RELOAD_HANDOFF_MIGRATION, FEEDBACK_FENCE_OPEN_LOCK_MIGRATION]
                         .map(({ version, file }) => ({ version, file })) : []),
             ]),
             allowlisted: true,
@@ -1049,6 +1063,8 @@ export const TARGET_POSTFLIGHT_GATES = Object.freeze([
     Object.freeze({ id: 'postflight_20261208010000', targetFile: '20261208010000_closed_tab_take_checkpoint_j5c' }),
     // J6: the released-instance column and both functions' shape and signed-in-only EXECUTE (read-only).
     Object.freeze({ id: 'postflight_20261215170000', targetFile: '20261215170000_app_instance_reload_grace_j6' }),
+    // J7.c: open_rwt_feedback_fence_v1 holds the owner lock, its shape and service-role-only EXECUTE (read-only).
+    Object.freeze({ id: 'postflight_20261216190000', targetFile: '20261216190000_feedback_fence_open_owner_lock' }),
 ]);
 
 /**
