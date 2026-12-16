@@ -6,9 +6,11 @@
  * left intact), as its own outcome. All-zero CLEARED is unchanged; no other run, attempt or slot can use the pin.
  *
  * Fail-closed:
- *   - `digest: null` = disabled. The inventory behaves exactly as before. The digest needs one separately approved
- *     count-and-digest read (no ids), so it ships disabled.
- *   - A non-null pin that is not exactly well-formed is malformed: the feedback source is unreadable, never zero.
+ *   - The pin is EXACTLY the fixed tuple below (those five keys; that slot, run, attempt and count). Only the digest varies.
+ *     Anything else is malformed, whatever its digest: the feedback source is unreadable, never zero. A pin for another
+ *     run is malformed even when the target is changed to match it.
+ *   - `digest: null` on the exact tuple = disabled. The inventory behaves exactly as before. The digest needs one separately
+ *     approved count-and-digest read (no ids), so it ships disabled.
  *   - With the pin active, the set must be read in ONE bounded snapshot (rows and the exact count in the same response) and
  *     match the pinned count and digest exactly. Zero rows, one more, one less, or the same count with a different id is set
  *     drift, never zero and never cleared.
@@ -20,8 +22,6 @@ const crypto = require('node:crypto');
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const HEX64 = /^[a-f0-9]{64}$/;
-const RUN = /^[1-9]\d{0,15}$/;
-const SLOT = /^\d{4}-\d{2}-\d{2}T03:00:00Z$/;
 /** The snapshot asks for at most this many rows; a larger set is malformed, never truncated into a match. */
 const PRESERVED_SNAPSHOT_BOUND = 200;
 
@@ -35,13 +35,17 @@ const PRESERVED_UNATTRIBUTED_PIN = Object.freeze({
 
 const plain = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
-/** 'disabled' (digest null), 'active' (every field exact) or 'malformed' (anything else). */
+/**
+ * 'malformed' unless the pin is exactly the fixed tuple (review 12-16): those five keys, and the shipped slot, run, attempt
+ * and count. Checked BEFORE the digest, so a null digest cannot make another tuple read as disabled. Then 'disabled'
+ * (digest null) or 'active' (digest is 64 lowercase hex); any other digest is malformed.
+ */
 function preservedPinState(pin) {
-    if (!plain(pin)) return 'malformed';
-    if (pin.digest === null && Object.keys(pin).length === 5) return 'disabled';
-    const exact = Object.keys(pin).sort().join() === 'attempt,count,digest,runId,slot';
-    return exact && SLOT.test(pin.slot ?? '') && RUN.test(pin.runId ?? '') && pin.attempt === 1 && Number.isSafeInteger(pin.count) &&
-        pin.count > 0 && pin.count <= PRESERVED_SNAPSHOT_BOUND && HEX64.test(pin.digest ?? '') ? 'active' : 'malformed';
+    const fixed = PRESERVED_UNATTRIBUTED_PIN;
+    if (!plain(pin) || Object.keys(pin).sort().join() !== 'attempt,count,digest,runId,slot') return 'malformed';
+    if (pin.slot !== fixed.slot || pin.runId !== fixed.runId || pin.attempt !== fixed.attempt || pin.count !== fixed.count) return 'malformed';
+    if (pin.digest === null) return 'disabled';
+    return typeof pin.digest === 'string' && HEX64.test(pin.digest) ? 'active' : 'malformed';
 }
 
 /** The pin applies only to its own run, attempt and slot: never replayed under another target. */

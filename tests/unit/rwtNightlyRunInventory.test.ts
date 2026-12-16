@@ -376,6 +376,9 @@ describe('run-wide nightly inventory', () => {
                 ['count differs', { snapshot: snapshot(ids, 34) }, pin, 'feedback_read_drift'],
                 ['read error', { snapshot: { data: null, count: null, error: { code: '42501' } } }, pin, 'feedback_error'],
                 ['malformed pin', { snapshot: snapshot(ids) }, { ...pin, extra: 1 }, 'feedback_malformed'],
+                // Review 12-16: a null digest on any tuple but the fixed one is malformed, not disabled.
+                ['malformed null-digest pin', { ...unattributed, snapshot: snapshot(ids) }, { ...PRESERVED_UNATTRIBUTED_PIN, count: 34 }, 'feedback_malformed'],
+                ['pin for another run, this target', { ...unattributed, snapshot: snapshot(ids) }, { ...pin, runId: OTHER }, 'feedback_malformed'],
             ];
             for (const [name, o, p, reason] of cases) {
                 const r = await inventoryNightlyRun({ admin: fake(o), claim, preservedPin: p });
@@ -386,10 +389,26 @@ describe('run-wide nightly inventory', () => {
             expect(residue.status).toBe('RESIDUE');
         });
 
-        it('a pin for another run is ignored: the run-wide count applies', async () => {
-            const other = { ...pin, runId: OTHER };
-            const r = await inventoryNightlyRun({ admin: fake({ ...unattributed, snapshot: snapshot(ids) }), claim, preservedPin: other });
+        it('wrong-target replay: under another run the fixed active pin is not used, and the run-wide count applies', async () => {
+            const target = { ...T, runId: OTHER };
+            const admin = fake({ ...unattributed, snapshot: snapshot(ids) });
+            const r = await inventoryNightlyRun({ admin, claim: { ...claim, runId: OTHER }, target, preservedPin: pin });
             expect(r.sources.feedback).toEqual({ state: 'unreadable', reason: 'feedback_unattributed' });
+            expect(r.status).toBe('UNREADABLE');
+            expect(admin.calls.filter((c) => c.startsWith('snapshot:'))).toEqual([]);
+        });
+
+        it('coordinated wrong-pin and wrong-target replay: a pin and a target moved to another run together are still refused', async () => {
+            const target = { ...T, runId: OTHER };
+            const moved = { ...pin, runId: OTHER };
+            const admin = fake({ ...unattributed, snapshot: snapshot(ids) });
+            const r = await inventoryNightlyRun({ admin, claim: { ...claim, runId: OTHER }, target, preservedPin: moved });
+            expect(r.sources.feedback).toEqual({ state: 'unreadable', reason: 'feedback_malformed' });
+            expect(r.status).toBe('UNREADABLE');
+            expect(admin.calls.filter((c) => c.startsWith('snapshot:'))).toEqual([]);
+            expect(buildPreservedInventoryRecord({ claim: { ...claim, runId: OTHER }, report: { ...r, status: 'PRESERVED_UNATTRIBUTED',
+                sources: { ...r.sources, feedback: { state: 'preserved', unresolved: 33, digest: pin.digest } } },
+                inventory: { runId: '49300000001', attempt: 1, sha: 'c'.repeat(40) }, target, pin: moved })).toBeNull();
         });
     });
 });

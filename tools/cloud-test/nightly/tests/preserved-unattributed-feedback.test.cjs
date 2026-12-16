@@ -21,20 +21,56 @@ test('the shipped pin is the target run and DISABLED (digest null)', () => {
     assert.equal(P.PRESERVED_UNATTRIBUTED_PIN.count, 33);
 });
 
-test('a non-null pin that is not exact is malformed', () => {
+test('the pin is exactly the fixed tuple: only the digest varies, and anything else is malformed', () => {
     const good = pinFor();
     assert.equal(P.preservedPinState(good), 'active');
-    for (const bad of [{ ...good, extra: 1 }, { ...good, slot: '2026-12-16T04:00:00Z' }, { ...good, attempt: 2 }, { ...good, count: 0 },
-        { ...good, count: 201 }, { ...good, digest: 'x'.repeat(64) }, { ...good, runId: '0' }, null, [], { ...good, digest: undefined }]) {
+    // Well-shaped tuples for another slot, run, attempt or count are malformed too: the tuple is fixed, not merely shaped.
+    for (const bad of [{ ...good, extra: 1 }, { ...good, slot: '2026-12-17T03:00:00Z' }, { ...good, slot: '2026-12-16T04:00:00Z' },
+        { ...good, attempt: 2 }, { ...good, count: 0 }, { ...good, count: 32 }, { ...good, count: 34 }, { ...good, count: 201 },
+        { ...good, count: '33' }, { ...good, runId: '49809044925' }, { ...good, runId: '0' }, { ...good, runId: 49809044924 },
+        { ...good, digest: 'x'.repeat(64) }, { ...good, digest: good.digest.toUpperCase() }, { ...good, digest: undefined },
+        { ...good, digest: 0 }, null, [], 'pin', Object.fromEntries(Object.entries(good).filter(([k]) => k !== 'count'))]) {
         assert.equal(P.preservedPinState(bad), 'malformed', JSON.stringify(bad));
     }
 });
 
-test('cross-run replay: the pin never applies to another run, attempt or slot', () => {
+test('malformed null-digest control: a null digest never makes another tuple read as disabled', () => {
+    const off = P.PRESERVED_UNATTRIBUTED_PIN;
+    assert.equal(P.preservedPinState({ ...off }), 'disabled', 'the exact tuple with a null digest');
+    const five = { slot: off.slot, runId: off.runId, attempt: off.attempt, digest: null, other: 33 };
+    for (const bad of [{ ...off, count: 34 }, { ...off, count: 0 }, { ...off, runId: '49809044925' }, { ...off, attempt: 2 },
+        { ...off, slot: '2026-12-17T03:00:00Z' }, { ...off, extra: 1 }, five, { digest: null },
+        { a: 1, b: 2, c: 3, d: 4, digest: null }]) {
+        assert.equal(P.preservedPinState(bad), 'malformed', JSON.stringify(bad));
+        assert.deepEqual(P.judgePreservedSnapshot(answer(SET), bad), { ok: false, reason: 'feedback_malformed' });
+    }
+});
+
+test('wrong-target replay: the fixed pin never applies to another run, attempt or slot', () => {
     const pin = pinFor();
     assert.ok(P.preservedPinMatchesTarget(pin, TARGET));
     for (const other of [{ ...TARGET, runId: '49809044925' }, { ...TARGET, attempt: 2 }, { ...TARGET, slot: '2026-12-17T03:00:00Z' }]) {
         assert.equal(P.preservedPinMatchesTarget(pin, other), false);
+    }
+});
+
+test('coordinated wrong-pin and wrong-target replay: moving the pin AND the target to another run together is still refused', () => {
+    for (const move of [{ runId: '49809044925' }, { attempt: 2 }, { slot: '2026-12-17T03:00:00Z' }]) {
+        const target = { ...TARGET, ...move };
+        const pin = pinFor(SET, move);
+        const claim = { schema: 'speaksharp-nightly-claim/v1', slot: target.slot, runId: target.runId, attempt: target.attempt,
+            sourceSha: target.sourceSha, servedSha: target.servedSha };
+        // The two agree with each other, which is exactly the replay: the pin itself must still be the fixed tuple.
+        assert.ok(P.preservedPinMatchesTarget(pin, target), JSON.stringify(move));
+        assert.equal(P.preservedPinState(pin), 'malformed', JSON.stringify(move));
+        assert.deepEqual(P.judgePreservedSnapshot(answer(SET), pin), { ok: false, reason: 'feedback_malformed' });
+        const report = { status: 'PRESERVED_UNATTRIBUTED', runId: target.runId, attempt: target.attempt, scanned: 1,
+            sources: { accounts: { state: 'read', count: 0 }, fences: { state: 'read', count: 0 }, journal: { state: 'read', count: 0 },
+                trial: { state: 'read', count: 0 }, spend: { state: 'read', count: 0 },
+                feedback: { state: 'preserved', unresolved: pin.count, digest: pin.digest } },
+            accountsByLabel: {}, unreadableSurfaces: [], history: { spendSettled: 0, spendBindings: 0 } };
+        assert.equal(R.buildPreservedInventoryRecord({ claim, report, target, pin,
+            inventory: { runId: '49900000001', attempt: 1, sha: 'a'.repeat(40) } }), null, JSON.stringify(move));
     }
 });
 
@@ -99,4 +135,20 @@ test('record: refused when the pin is disabled, mismatched, or any other source 
     assert.equal(build(residue), null, 'an account left behind');
     const zeroFeedback = preservedReport(pin); zeroFeedback.sources.feedback = zero;
     assert.equal(build(zeroFeedback), null, 'feedback read as zero is not the preserved set');
+});
+
+test('record: a matching report with missing, null or non-object sources is refused, never thrown', () => {
+    const pin = pinFor();
+    for (const sources of [undefined, null, [], 'sources', 0]) {
+        const report = preservedReport(pin, { sources });
+        assert.doesNotThrow(() => R.buildPreservedInventoryRecord({ claim: CLAIM, report, inventory: INV, pin }), JSON.stringify(sources));
+        assert.equal(R.buildPreservedInventoryRecord({ claim: CLAIM, report, inventory: INV, pin }), null, JSON.stringify(sources));
+    }
+    const noSources = preservedReport(pin); delete noSources.sources;
+    assert.equal(R.buildPreservedInventoryRecord({ claim: CLAIM, report: noSources, inventory: INV, pin }), null);
+    for (const report of [null, undefined, [], 'report']) {
+        assert.equal(R.buildPreservedInventoryRecord({ claim: CLAIM, report, inventory: INV, pin }), null);
+    }
+    const partial = preservedReport(pin); delete partial.sources.spend;
+    assert.equal(R.buildPreservedInventoryRecord({ claim: CLAIM, report: partial, inventory: INV, pin }), null, 'a source is missing');
 });

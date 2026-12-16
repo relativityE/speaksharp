@@ -70,9 +70,11 @@ function buildPreservedInventoryRecord({ claim, report, inventory, target = NIGH
     pin = PRESERVED_UNATTRIBUTED_PIN } = {}) {
     if (!claimIsInventoryTarget(claim, target)) return null;
     if (preservedPinState(pin) !== 'active' || !preservedPinMatchesTarget(pin, target)) return null;
+    // Reject a report without a plain `sources` object before reading it (review 12-16): refused, never thrown.
+    if (!plain(report) || !plain(report.sources)) return null;
     const others = SOURCES.filter(k => k !== 'feedback');
-    const fb = plain(report) && plain(report.sources) ? report.sources.feedback : null;
-    if (!plain(report) || report.status !== 'PRESERVED_UNATTRIBUTED' || report.runId !== target.runId || report.attempt !== target.attempt ||
+    const fb = report.sources.feedback;
+    if (report.status !== 'PRESERVED_UNATTRIBUTED' || report.runId !== target.runId || report.attempt !== target.attempt ||
         Object.keys(report.sources).sort().join() !== [...SOURCES].sort().join() || !others.every(k => readZero(report.sources[k])) ||
         !plain(fb) || fb.state !== 'preserved' || fb.unresolved !== pin.count || fb.digest !== pin.digest ||
         !Array.isArray(report.unreadableSurfaces) || report.unreadableSurfaces.length !== 0) return null;
