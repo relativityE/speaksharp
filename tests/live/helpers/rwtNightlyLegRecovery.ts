@@ -26,7 +26,7 @@
  * The report is content-safe: the public run id, attempt and leg, counts and a status. Never an account id or address.
  */
 import { isNightlyRecoveryBinding } from '../../../tools/cloud-test/nightly/nightly-recovery-readback.cjs';
-import { NIGHTLY_LEG_RECOVERY_TARGET, claimIsTarget, legAccountDigest, type NightlyLegRecoveryTarget } from '../../../tools/cloud-test/nightly/nightly-recovery-record.cjs';
+import { NIGHTLY_LEG_RECOVERY_TARGET, claimIsTarget, legAccountDigest, targetKey, type NightlyLegRecoveryTarget } from '../../../tools/cloud-test/nightly/nightly-recovery-record.cjs';
 import { isNotFoundError } from './proofAuthority';
 import { sameRunBinding, type RunBinding } from './runBinding';
 import { cleanupRunOwnedAccount, readSaveJournalInventory, runAttemptsTerminal } from './runOwnedCleanup';
@@ -300,13 +300,14 @@ const MAX_CLAIM_BYTES = 8192;
 
 /**
  * Read-only, credential-free: the slot claim of the target's occurrence from the public nightly state ref (fixed API origin,
- * no redirects, bounded size). Null on any doubt, which the caller treats as a mismatch.
+ * no redirects, bounded size), under the target's own key only (a manual run's run key, never the date key). Null on any
+ * doubt, which the caller treats as a mismatch.
  */
 export async function readNightlyClaim(fetchImpl: typeof fetch = fetch, target: NightlyLegRecoveryTarget = NIGHTLY_LEG_RECOVERY_TARGET): Promise<unknown> {
     try {
-        const date = target.slot.slice(0, 10);
-        if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return null;
-        const response = await fetchImpl(`https://api.github.com/repos/${REPOSITORY}/contents/occurrence/${date}.json?ref=${STATE_REF}`,
+        const key = targetKey(target);
+        if (key === null) return null;
+        const response = await fetchImpl(`https://api.github.com/repos/${REPOSITORY}/contents/occurrence/${key}.json?ref=${STATE_REF}`,
             { headers: { Accept: 'application/vnd.github+json' }, redirect: 'error', signal: AbortSignal.timeout(10_000) });
         if (!response.ok) return null;
         const file = await response.json() as { type?: unknown; encoding?: unknown; size?: unknown; content?: unknown };
