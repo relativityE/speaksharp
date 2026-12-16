@@ -17,7 +17,7 @@ const journeyId='journey-fixture-j4a';
 // #9 (J4.a): the J4.a receipt names the nightly run, attempt and leg it was written for (`RwtReceipt.meta`).
 const runMeta={nightlyRunId:'1',nightlyRunAttempt:'1',nightlyLeg:'J4.a'};
 const receipt=(over={})=>JSON.stringify({suite,release:servedSha,meta:runMeta,rows:[{step:'product',verdict:'PASS'}],
-    readback:{journeys:[{journeyId,stages:['session_saved'],attemptIds:['attempt-a']}],missingBindings:[]},...over});
+    readback:{journeys:[{journeyId,stages:['retry_full_save_receipt'],attemptIds:['attempt-a']}],missingBindings:[]},...over});
 const filesOf=(raw=receipt(),extra=[])=>new Map([[suite+'.receipt.json',raw],...extra]);
 
 async function fixture(t,{status=0,evidence={},env:envOver={},suites=[suite]}={}){
@@ -180,4 +180,34 @@ test('UNCHANGED-LEG CONTROL: a non-J4.a ordinary receipt needs no run header and
     const r=await f.port({identity:{...identity,dispatchId:'J4.b'},files:new Map([[other+'.receipt.json',raw]])});
     assert.equal(r.telemetryVerified,true);
     assert.equal(f.asks.length,1);
+});
+
+// #9 (Sam's review on 49c66c7d): a correct J4.a run header with an UNRELATED binding reached the provider. J4.a's readback
+// must be exactly one journey binding, exactly the Retry Save stage, and exactly one non-empty attempt id, or it is
+// unverified with no provider call. Other legs' bindings are unchanged (the unchanged-leg control above).
+test('J4.a: only the one Retry Save binding is read back; a wrong, extra or unattempted binding never reaches the provider',async t=>{
+    const bound=(journeys)=>receipt({readback:{journeys,missingBindings:[]}});
+    const one=(over={})=>({journeyId,stages:['retry_full_save_receipt'],attemptIds:['attempt-a'],...over});
+    const refused=[
+        ['wrong stage',[one({stages:['share_feedback'],attemptIds:undefined})]],
+        ['wrong stage with an attempt',[one({stages:['session_saved']})]],
+        ['extra stage',[one({stages:['retry_full_save_receipt','share_feedback']})]],
+        ['missing attempt ids',[one({attemptIds:undefined})]],
+        ['empty attempt ids',[one({attemptIds:[]})]],
+        ['blank attempt id',[one({attemptIds:['']})]],
+        ['extra attempt id',[one({attemptIds:['attempt-a','attempt-b']})]],
+        ['extra journey',[one(),{journeyId:'journey-other',stages:['share_feedback']}]],
+        ['two Retry Save journeys',[one(),one({journeyId:'journey-other'})]],
+    ];
+    for(const [label,journeys] of refused){
+        const f=await fixture(t);
+        const r=await f.port({identity,files:filesOf(bound(journeys))});
+        assert.equal(r.telemetryVerified,false,label);
+        assert.equal(f.asks.length,0,label);
+    }
+    // Positive control: exactly the one Retry Save binding with its one attempt reaches the provider.
+    const f=await fixture(t);
+    const r=await f.port({identity,files:filesOf(bound([one()]))});
+    assert.equal(r.telemetryVerified,true);
+    assert.deepEqual(f.asks.map(a=>[a.journeyId,a.stages,a.attemptIds]),[[journeyId,['retry_full_save_receipt'],['attempt-a']]]);
 });

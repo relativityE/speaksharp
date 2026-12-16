@@ -18,14 +18,24 @@ const nonEmptyText=v=>typeof v==='string'&&v.length>0;
  * lookup. A different journey, boot or release does not test a replay from another GitHub run; this does. Only J4.a's suite is
  * listed: every other ordinary receipt reads exactly as before until its producer writes the header in a change of its own.
  */
-const RUN_BOUND_SUITES=Object.freeze({'save-retry-recovery-request-lost':'J4.a'});
-function runHeaderMatches(suite,receipt,identity){
-    const leg=RUN_BOUND_SUITES[suite];
-    if(leg===undefined)return true;
+const RUN_BOUND_SUITES=Object.freeze({'save-retry-recovery-request-lost':{leg:'J4.a',stage:'retry_full_save_receipt'}});
+/**
+ * Sam's review on 49c66c7d: a correct header is not enough. A run-bound receipt's readback must also be exactly its one
+ * declared binding: one journey, exactly the leg's stage, and exactly one non-empty attempt id. Anything else (a wrong or
+ * extra stage, a missing, blank or extra attempt id, an extra journey) is unverified before any provider lookup.
+ */
+function runBoundReceiptMatches(suite,receipt,identity){
+    const bound=RUN_BOUND_SUITES[suite];
+    if(bound===undefined)return true;
     const meta=receipt?.meta;
-    return identity?.dispatchId===leg&&typeof identity.runId==='string'&&Number.isInteger(identity.attempt)&&
+    const headerMatches=identity?.dispatchId===bound.leg&&typeof identity.runId==='string'&&Number.isInteger(identity.attempt)&&
         meta!==null&&typeof meta==='object'&&
         meta.nightlyRunId===identity.runId&&meta.nightlyRunAttempt===String(identity.attempt)&&meta.nightlyLeg===identity.dispatchId;
+    const journeys=receipt?.readback?.journeys;
+    const only=Array.isArray(journeys)&&journeys.length===1?journeys[0]:null;
+    const bindingMatches=only!==null&&Array.isArray(only.stages)&&only.stages.length===1&&only.stages[0]===bound.stage&&
+        Array.isArray(only.attemptIds)&&only.attemptIds.length===1&&nonEmptyText(only.attemptIds[0]);
+    return headerMatches&&bindingMatches;
 }
 function ordinaryReadback({cwd,env={},inject={},suites}={}){
     const expected=new Set(suites??[]);
@@ -42,7 +52,7 @@ function ordinaryReadback({cwd,env={},inject={},suites}={}){
             if(receipt?.release!==identity.servedSha||!Array.isArray(bindings)||bindings.length===0||bindings.length>16||
                 (receipt.readback.missingBindings??[]).length!==0||
                 bindings.some(j=>!nonEmptyText(j?.journeyId)||!Array.isArray(j.stages)||j.stages.length===0))return unverified;
-            if(!runHeaderMatches(name.slice(0,-'.receipt.json'.length),receipt,identity))return unverified;
+            if(!runBoundReceiptMatches(name.slice(0,-'.receipt.json'.length),receipt,identity))return unverified;
         }
         let settled;
         try{settled=await readback({reservation:{servedSha:identity.servedSha},files:new Map(files)});}catch{return unverified;}
