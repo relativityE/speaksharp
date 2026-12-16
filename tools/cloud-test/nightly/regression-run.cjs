@@ -95,11 +95,45 @@ function diagnosticScopeOnly(final, receipt) {
 }
 
 // Reduced diagnostic classes only. In particular, never copy receipt text, counts or marker timing into a disposition.
+// 16 Dec: the coaching binding and differs rows name only their enumerated cause. The binding's own fixed reasons and the
+// differs judge's fixed sentences map to fixed kinds; any other reason, sentence or extra text names no kind.
+const BINDING_REASON_KINDS = new Map([
+    ['generation_request_or_session_binding_mismatch', 'binding-generation-mismatch'],
+    ['server_prompt_digest_mismatch', 'binding-prompt-digest-mismatch'],
+]);
+const SAVED_TAKE_FAILS = new Set(['saved_identity_mismatch', 'saved_evidence_changed']);
+const DIFFERS_SENTENCE_KINDS = new Map([
+    ['a saved take changed or does not match its run-owned identity', 'differs-saved-take-changed'],
+    ['a captured take failed its saved-input generation binding', 'differs-binding-fail'],
+    ['captured coaching failed the saved-pair or take-identity contract', 'differs-artifact-refused'],
+    ['two takes with different saved evidence received the identical coaching pair', 'differs-identical-coaching'],
+]);
+const DIFFERS_ROWS = new Set(['Focus coaching differs between takes', 'coaching differs between takes']);
+// Each binding FAIL path is keyed on the exact sentence its producer (rwtCoachingCollector.ts) authors for it, never on a
+// free value alone: a planted `refusal` or `reason` under any other sentence names no cause (Sam, 16 Dec).
+const BINDING_SENTENCES = Object.freeze({
+    savedTake: 'a saved take changed or does not match its run-owned identity',
+    refused: 'the run\'s coaching evidence did not satisfy the restricted artifact contract',
+    generation: 'a take\'s generation does not match its saved prompt inputs or binding',
+});
+function bindingFailureKind(e, detail) {
+    if (detail === BINDING_SENTENCES.savedTake) return SAVED_TAKE_FAILS.has(e?.reason) ? 'binding-saved-take-changed' : null;
+    // The producer's fixed code only (coachingEvidenceOutcome emits `code: 'artifact_write_refused'` on its refusal branch); the
+    // restricted `refusal` text is never matched, so no well-shaped but unrelated sentence can name this cause.
+    if (detail === BINDING_SENTENCES.refused) return e?.code === 'artifact_write_refused' ? 'binding-artifact-refused' : null;
+    if (detail !== BINDING_SENTENCES.generation) return null;
+    const kinds = new Set(['first', 'repeat'].filter(t => e?.[t + 'Binding'] === 'FAIL').map(t => BINDING_REASON_KINDS.get(e[t + 'Reason'])));
+    if (kinds.has(undefined) || kinds.size === 0) return null;
+    return kinds.size > 1 ? 'binding-multiple-violations' : kinds.values().next().value;
+}
+
 function observedFailureKind(row, raw) {
-    if (row.verdict !== 'FAIL' || !['telemetry decodable', 'marker timing vs audio'].includes(row.step)) return null;
+    if (row.verdict !== 'FAIL' || !['telemetry decodable', 'marker timing vs audio', 'coaching prompt binding', ...DIFFERS_ROWS].includes(row.step)) return null;
     const matches = raw.filter(x => x?.step === row.step);
     if (matches.length !== 1 || matches[0].verdict !== row.verdict) return null;
     const e = matches[0].evidence;
+    if (row.step === 'coaching prompt binding') return bindingFailureKind(e, matches[0].detail);
+    if (DIFFERS_ROWS.has(row.step)) return DIFFERS_SENTENCE_KINDS.get(matches[0].detail) ?? null;
     if (row.step === 'telemetry decodable') {
         const counts = [e?.events, e?.undecodable, e?.blindBeacons];
         if (!counts.every(n => Number.isSafeInteger(n) && n >= 0)) return null;
