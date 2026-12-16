@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { AccountAppInstance } from './AccountAppInstance';
 import { useAuthProvider } from '@/contexts/AuthProvider';
 
-import { ownBrowserInstance, type BrowserInstanceStatus } from '@/services/browserInstance';
+import { ownBrowserInstance, TRY_AGAIN_WAIT_MS, type BrowserInstanceStatus } from '@/services/browserInstance';
 
 export function SingleBrowserInstance({ children }: { children: ReactNode }) {
     const { user } = useAuthProvider();
@@ -14,7 +14,8 @@ export function SingleBrowserInstance({ children }: { children: ReactNode }) {
     useEffect(() => {
         if (!owner || !locks) return;
         const update = (status: BrowserInstanceStatus) => setResult({ owner, attempt, status });
-        const stop = ownBrowserInstance(locks, owner, update);
+        // The first check answers at once; a retry (Try again, or a restored page) waits briefly for a just-closed tab's lock.
+        const stop = ownBrowserInstance(locks, owner, update, attempt > 0 ? TRY_AGAIN_WAIT_MS : 0);
         // A frozen back/forward-cache page must not keep the lock or reuse a stale grant.
         const hide = (event: PageTransitionEvent) => {
             if (event.persisted) { stop(); update('checking'); }
