@@ -4,8 +4,11 @@
 // CLEARED, all-zero result writes nothing.
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { NIGHTLY_RUN_INVENTORY_TARGET: T } = require('../nightly-run-inventory-record.cjs');
-const { run, reportFromLog } = require('../nightly-run-inventory-write-cli.cjs');
+// Historical Dec 12 assertions, unchanged (Sam, 12-16): bound explicitly to the reviewed Dec 12 target, which is no longer active.
+const T = require('./historical-dec12-inventory-target.cjs');
+const writeCli = require('../nightly-run-inventory-write-cli.cjs');
+const { reportFromLog } = writeCli;
+const run = (o) => writeCli.run({ target: T, ...o });
 
 const REPO = 'relativityE/speaksharp';
 const RUN_ID = '49500000001';

@@ -4,8 +4,14 @@
 // its own fixed reason, so the spec that holds the Production credential stops before it uses it.
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { NIGHTLY_RUN_INVENTORY_TARGET: T } = require('../nightly-run-inventory-record.cjs');
-const { INVENTORY_FORBIDDEN_TOKEN_ENV, RUN_INVENTORY_CLAIM_RECEIPT_SCHEMA, gitCredentialVerdict, inventoryTokenVerdict, buildClaimReceipt, claimReadReason, readInventoryClaim, runClaimPreflight, verifyClaimReceipt } = require('../nightly-run-inventory-claim.cjs');
+// Historical Dec 12 assertions, unchanged (Sam, 12-16): bound explicitly to the reviewed Dec 12 target, which is no longer active.
+const T = require('./historical-dec12-inventory-target.cjs');
+const claimModule = require('../nightly-run-inventory-claim.cjs');
+const { INVENTORY_FORBIDDEN_TOKEN_ENV, RUN_INVENTORY_CLAIM_RECEIPT_SCHEMA, gitCredentialVerdict, inventoryTokenVerdict, claimReadReason } = claimModule;
+const readInventoryClaim = (o) => claimModule.readInventoryClaim({ target: T, ...o });
+const buildClaimReceipt = (o) => claimModule.buildClaimReceipt({ target: T, ...o });
+const verifyClaimReceipt = (text, run, target = T) => claimModule.verifyClaimReceipt(text, run, target);
+const runClaimPreflight = (o) => claimModule.runClaimPreflight({ target: T, ...o });
 
 const SHA = 'c'.repeat(40);
 const RUN = Object.freeze({ runId: '49500000001', attempt: '1', sha: SHA });
