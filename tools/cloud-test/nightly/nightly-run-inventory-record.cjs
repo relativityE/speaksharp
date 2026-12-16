@@ -11,6 +11,7 @@
  * spend rows under its run id, with no surface left unreadable. Any unreadable source or surface, any residue, or a report
  * for another run builds nothing. Unknown is never zero.
  */
+const { PRESERVED_UNATTRIBUTED_PIN, preservedPinMatchesTarget, preservedPinState } = require('./preserved-unattributed-feedback.cjs');
 const { claimKeyIn, occurrenceKey } = require('./occurrence-key.cjs');
 const SHA = /^[a-f0-9]{40}$/;
 const RUN = /^[1-9]\d{0,15}$/;
@@ -57,6 +58,29 @@ function buildRunInventoryRecord({ claim, report, inventory, target = NIGHTLY_RU
         !SHA.test(inventory.sha ?? '')) return null;
     return { schema: SCHEMA, slot: claim.slot, runId: claim.runId, attempt: claim.attempt, sourceSha: claim.sourceSha,
         servedSha: claim.servedSha, outcome: 'cleared', evidence: { accounts: 0, fences: 0, journal: 0, trial: 0, spend: 0, feedback: 0 },
+        inventory: { runId: inventory.runId, attempt: 1, sha: inventory.sha } };
+}
+
+/**
+ * The pinned run's PRESERVED record (Sam, 12-16): every source but feedback read 0 and feedback is exactly the pinned preserved
+ * set (preserved-unattributed-feedback.cjs, active and for this target). Its outcome is `preserved_unattributed` with the
+ * pinned count and digest, never 0: `runInventoryClears` below accepts only `cleared`, so this record never clears by itself.
+ */
+function buildPreservedInventoryRecord({ claim, report, inventory, target = NIGHTLY_RUN_INVENTORY_TARGET,
+    pin = PRESERVED_UNATTRIBUTED_PIN } = {}) {
+    if (!claimIsInventoryTarget(claim, target)) return null;
+    if (preservedPinState(pin) !== 'active' || !preservedPinMatchesTarget(pin, target)) return null;
+    const others = SOURCES.filter(k => k !== 'feedback');
+    const fb = plain(report) && plain(report.sources) ? report.sources.feedback : null;
+    if (!plain(report) || report.status !== 'PRESERVED_UNATTRIBUTED' || report.runId !== target.runId || report.attempt !== target.attempt ||
+        Object.keys(report.sources).sort().join() !== [...SOURCES].sort().join() || !others.every(k => readZero(report.sources[k])) ||
+        !plain(fb) || fb.state !== 'preserved' || fb.unresolved !== pin.count || fb.digest !== pin.digest ||
+        !Array.isArray(report.unreadableSurfaces) || report.unreadableSurfaces.length !== 0) return null;
+    if (!RUN.test(inventory?.runId ?? '') || inventory.runId === target.runId || inventory.attempt !== 1 ||
+        !SHA.test(inventory.sha ?? '')) return null;
+    return { schema: SCHEMA, slot: claim.slot, runId: claim.runId, attempt: claim.attempt, sourceSha: claim.sourceSha,
+        servedSha: claim.servedSha, outcome: 'preserved_unattributed',
+        evidence: { accounts: 0, fences: 0, journal: 0, trial: 0, spend: 0, feedback: { preserved: pin.count, digest: pin.digest } },
         inventory: { runId: inventory.runId, attempt: 1, sha: inventory.sha } };
 }
 
@@ -132,5 +156,5 @@ async function writeRunInventoryRecord({ claim, record, api, target = NIGHTLY_RU
     }
 }
 
-module.exports = { targetKey, NIGHTLY_RUN_INVENTORY_TARGET, claimIsInventoryTarget, buildRunInventoryRecord, runInventoryClears,
+module.exports = { targetKey, NIGHTLY_RUN_INVENTORY_TARGET, claimIsInventoryTarget, buildRunInventoryRecord, buildPreservedInventoryRecord, runInventoryClears,
     writeRunInventoryRecord };
