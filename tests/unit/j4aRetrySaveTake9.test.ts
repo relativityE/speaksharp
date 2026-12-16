@@ -1,0 +1,99 @@
+/**
+ * #9 (J4.a, Sam 16 Dec) — THE TAKE THE READBACK BINDS IS THE ONE TAKE THE DATABASE SAVED.
+ *
+ * No telemetry field carries the database session id, so the binding is corroboration under a PROVEN constraint, not an id
+ * join: exactly one eligible Start press (`mic-download` on a cold model, whose one press downloads and starts, or `mic-start`),
+ * no other Start control pressed by the end, the parity tap's one take wrote only the dropped session, every completion post
+ * (the dropped one and the Retry) named it, the owner holds exactly that one row, and exactly one canary `session_started` was
+ * sent in the take's window. Anything else is a named miss, so the readback stays unverified and the leg HOLDs.
+ */
+import { describe, expect, it } from 'vitest';
+import { j4aRetrySaveTake, type J4aTakeEvidence } from '../live/helpers/rwtSaveRetryAttempts';
+import { bindReadbackJourneys } from '../live/helpers/rwtOracles';
+
+const S = '11111111-1111-4111-8111-111111111111';
+const S2 = '22222222-2222-4222-8222-222222222222';
+const start = (attemptId: string, journeyId = 'j-1', trafficType = 'canary') => ({ event: 'session_started', at: 1, journeyId, attemptId, trafficType });
+const presses = (over: Record<string, number> = {}) =>
+    ({ 'mic-start': 1, 'mic-download': 0, 'mic-retry': 0, 'verdict-practice-again': 0, 'focus-points-retry': 0, ...over });
+const evidence = (over: Partial<J4aTakeEvidence> = {}): J4aTakeEvidence => ({
+    events: [{ event: 'telemetry_positive_control', at: 0, trafficType: 'canary' }, start('att-1')],
+    fromIndex: 0, toIndex: 2,
+    presses: presses(),
+    takeBindings: { takes: [{ control: 'mic-start', ids: [S] }], stray: [] },
+    completionSessionIds: [S, S],
+    droppedSessionId: S,
+    ownerSessionIds: [S],
+    ...over,
+});
+
+describe('j4aRetrySaveTake: one eligible Start, one saved take, one sent Start', () => {
+    it('binds the take on the warm path (mic-start) and the cold path (one mic-download press that also starts)', () => {
+        expect(j4aRetrySaveTake(evidence())).toEqual({ take: { attemptId: 'att-1', journeyId: 'j-1' } });
+        expect(j4aRetrySaveTake(evidence({ presses: presses({ 'mic-start': 0, 'mic-download': 1 }),
+            takeBindings: { takes: [{ control: 'mic-download', ids: [S] }], stray: [] } }))).toEqual({ take: { attemptId: 'att-1', journeyId: 'j-1' } });
+    });
+
+    it('no eligible Start, or no sent Start in the window, is no_take', () => {
+        expect(j4aRetrySaveTake(evidence({ presses: presses({ 'mic-start': 0 }) }))).toEqual({ reason: 'no_take' });
+        expect(j4aRetrySaveTake(evidence({ events: [start('att-1')], fromIndex: 1, toIndex: 1 }))).toEqual({ reason: 'no_take' });
+        // A non-canary Start is not this run's.
+        expect(j4aRetrySaveTake(evidence({ events: [start('att-1', 'j-1', 'user')], fromIndex: 0, toIndex: 1 }))).toEqual({ reason: 'no_take' });
+    });
+
+    it('two eligible presses, a late extra Start of any control, or two sent Starts is ambiguous_take', () => {
+        expect(j4aRetrySaveTake(evidence({ presses: presses({ 'mic-download': 1 }) }))).toEqual({ reason: 'ambiguous_take' });
+        expect(j4aRetrySaveTake(evidence({ presses: presses({ 'mic-start': 2 }) }))).toEqual({ reason: 'ambiguous_take' });
+        // The final parity check: a later Start (e.g. the review's practice-again) rules the window out even though it is outside it.
+        expect(j4aRetrySaveTake(evidence({ presses: presses({ 'verdict-practice-again': 1 }) }))).toEqual({ reason: 'ambiguous_take' });
+        expect(j4aRetrySaveTake(evidence({ presses: presses({ 'mic-retry': 1 }) }))).toEqual({ reason: 'ambiguous_take' });
+        expect(j4aRetrySaveTake(evidence({ events: [start('att-1'), start('att-2')], fromIndex: 0, toIndex: 2 }))).toEqual({ reason: 'ambiguous_take' });
+        // A Start for the same attempt sent twice is still two observations, not one.
+        expect(j4aRetrySaveTake(evidence({ events: [start('att-1'), start('att-1')], fromIndex: 0, toIndex: 2 }))).toEqual({ reason: 'ambiguous_take' });
+    });
+
+    it('only the window counts: an unrelated Start before or after it does not bind', () => {
+        const events = [start('att-0'), start('att-1'), start('att-2')];
+        expect(j4aRetrySaveTake(evidence({ events, fromIndex: 1, toIndex: 2 }))).toEqual({ take: { attemptId: 'att-1', journeyId: 'j-1' } });
+    });
+
+    it('a swapped or unproven database take is db_take_mismatch, even when telemetry and the one-take count look valid', () => {
+        expect(j4aRetrySaveTake(evidence({ droppedSessionId: null }))).toEqual({ reason: 'db_take_mismatch' });
+        expect(j4aRetrySaveTake(evidence({ ownerSessionIds: [S2] }))).toEqual({ reason: 'db_take_mismatch' });
+        expect(j4aRetrySaveTake(evidence({ ownerSessionIds: [S, S2] }))).toEqual({ reason: 'db_take_mismatch' });
+        expect(j4aRetrySaveTake(evidence({ ownerSessionIds: null }))).toEqual({ reason: 'db_take_mismatch' });
+        // The Retry named another session.
+        expect(j4aRetrySaveTake(evidence({ completionSessionIds: [S, S2] }))).toEqual({ reason: 'db_take_mismatch' });
+        expect(j4aRetrySaveTake(evidence({ completionSessionIds: [S, null] }))).toEqual({ reason: 'db_take_mismatch' });
+        // The dropped post alone is not a Retry.
+        expect(j4aRetrySaveTake(evidence({ completionSessionIds: [S] }))).toEqual({ reason: 'db_take_mismatch' });
+        // The parity tap's one take wrote another id, a second id, or nothing; or a stray save happened.
+        expect(j4aRetrySaveTake(evidence({ takeBindings: { takes: [{ control: 'mic-start', ids: [S2] }], stray: [] } }))).toEqual({ reason: 'db_take_mismatch' });
+        expect(j4aRetrySaveTake(evidence({ takeBindings: { takes: [{ control: 'mic-start', ids: [S, S2] }], stray: [] } }))).toEqual({ reason: 'db_take_mismatch' });
+        expect(j4aRetrySaveTake(evidence({ takeBindings: { takes: [{ control: 'mic-start', ids: [] }], stray: [] } }))).toEqual({ reason: 'db_take_mismatch' });
+        expect(j4aRetrySaveTake(evidence({ takeBindings: { takes: [{ control: 'mic-start', ids: [S] }], stray: [S2] } }))).toEqual({ reason: 'db_take_mismatch' });
+        expect(j4aRetrySaveTake(evidence({ takeBindings: { takes: [], stray: [] } }))).toEqual({ reason: 'db_take_mismatch' });
+    });
+});
+
+describe('bindReadbackJourneys: the J4.a retrySave binding', () => {
+    const events = [start('att-1')];
+    it('binds the retry_full_save_receipt stage to the proven take, with its attempt', () => {
+        const plan = bindReadbackJourneys(events, { recording: [], feedback: false, retrySave: { take: { attemptId: 'att-1', journeyId: 'j-1' } } });
+        expect(plan.journeys).toEqual([{ journeyId: 'j-1', stages: ['retry_full_save_receipt'], attemptIds: ['att-1'] }]);
+        expect(plan.missingBindings).toEqual([]);
+    });
+
+    it('an unproven take is a named missing binding with its reason, never an empty or guessed one', () => {
+        for (const reason of ['no_take', 'ambiguous_take', 'db_take_mismatch'] as const) {
+            const plan = bindReadbackJourneys(events, { recording: [], feedback: false, retrySave: { reason } });
+            expect(plan.journeys).toEqual([]);
+            expect(plan.missingBindings).toEqual(['retry_save']);
+            expect(plan.bindingReasons).toEqual({ retry_save: reason });
+        }
+    });
+
+    it('UNCHANGED-LEG CONTROL: a plan without retrySave (J4.b, J5–J7) reads exactly as before', () => {
+        expect(bindReadbackJourneys(events, { recording: [], feedback: false })).toEqual({ journeys: [], reportedJourneyIds: ['j-1'], missingBindings: [] });
+    });
+});

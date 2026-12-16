@@ -191,3 +191,53 @@ export function retrySaveReopenVerdict(o: { savedId: string | null; nextId: stri
 }
 
 export const transcriptDigest = (text: string): string => sha256(text.trim());
+
+/**
+ * #9 (J4.a, Sam 16 Dec) — THE TAKE THE READBACK BINDS IS THE ONE TAKE THE DATABASE SAVED.
+ *
+ * No telemetry field carries the database session id, so this is corroboration under a PROVEN one-Start/one-saved-take
+ * constraint, never an id join. Every part is required:
+ *  - exactly one eligible Start press across `mic-download` (a cold model's one press downloads AND starts) and `mic-start`,
+ *    and, by the final parity count, no other Start control pressed at all (a late extra Start rules the take out);
+ *  - the parity tap's one take wrote only the dropped session, with no stray save;
+ *  - every completion post, the dropped one and at least one Retry, named the dropped session;
+ *  - the owner holds exactly that one session row;
+ *  - exactly one canary `session_started` was sent in the take's window (its Start to the Retry click).
+ * The result is the take, or a closed reason the readback plan records as a named missing binding (so the leg HOLDs).
+ */
+export type J4aTakeMiss = 'no_take' | 'ambiguous_take' | 'db_take_mismatch';
+export type J4aRetrySaveTake = { take: { attemptId: string; journeyId: string } } | { reason: J4aTakeMiss };
+export interface J4aTakeEvidence {
+    events: readonly { event: string; journeyId?: string; attemptId?: string; trafficType?: string }[];
+    fromIndex: number;
+    toIndex: number;
+    /** The parity tap's FINAL per-control Start press counts. */
+    presses: Readonly<Record<string, number>>;
+    /** The parity tap's per-press saved ids (`HarnessParityTap.takeBindings()`), read at the end. */
+    takeBindings: { takes: readonly { control: string; ids: readonly string[] }[]; stray: readonly string[] };
+    completionSessionIds: readonly (string | null)[];
+    droppedSessionId: string | null;
+    ownerSessionIds: readonly string[] | null;
+}
+const ELIGIBLE_TAKE_STARTS: readonly string[] = ['mic-download', 'mic-start'];
+
+export function j4aRetrySaveTake(e: J4aTakeEvidence): J4aRetrySaveTake {
+    const count = (control: string) => (Number.isInteger(e.presses[control]) ? e.presses[control] : 0);
+    const eligible = ELIGIBLE_TAKE_STARTS.reduce((n, c) => n + count(c), 0);
+    const others = Object.keys(e.presses).filter((c) => !ELIGIBLE_TAKE_STARTS.includes(c)).reduce((n, c) => n + count(c), 0);
+    if (eligible > 1 || others > 0) return { reason: 'ambiguous_take' };
+    if (eligible === 0) return { reason: 'no_take' };
+    const sent = e.events.slice(Math.max(0, e.fromIndex), Math.max(0, e.toIndex)).filter((x) => x.event === 'session_started'
+        && x.trafficType === 'canary' && typeof x.journeyId === 'string' && x.journeyId !== '' && typeof x.attemptId === 'string' && x.attemptId !== '');
+    if (sent.length > 1) return { reason: 'ambiguous_take' };
+    if (sent.length === 0) return { reason: 'no_take' };
+    const id = e.droppedSessionId;
+    const one = e.takeBindings.takes;
+    const dbProven = typeof id === 'string' && id !== ''
+        && one.length === 1 && ELIGIBLE_TAKE_STARTS.includes(one[0].control) && one[0].ids.length === 1 && one[0].ids[0] === id
+        && e.takeBindings.stray.length === 0
+        && e.completionSessionIds.length >= 2 && e.completionSessionIds.every((s) => s === id)
+        && e.ownerSessionIds !== null && e.ownerSessionIds.length === 1 && e.ownerSessionIds[0] === id;
+    if (!dbProven) return { reason: 'db_take_mismatch' };
+    return { take: { attemptId: sent[0].attemptId as string, journeyId: sent[0].journeyId as string } };
+}
