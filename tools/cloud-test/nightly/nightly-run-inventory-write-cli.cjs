@@ -13,7 +13,7 @@
  *
  * Prints a reason code and, on success, the state commit. Never a row, an account or the log.
  */
-const { NIGHTLY_RUN_INVENTORY_TARGET, buildRunInventoryRecord, claimIsInventoryTarget, writeRunInventoryRecord } =
+const { NIGHTLY_RUN_INVENTORY_TARGET, buildRunInventoryRecord, claimIsInventoryTarget, targetKey, writeRunInventoryRecord } =
     require('./nightly-run-inventory-record.cjs');
 const { claimKeyIn } = require('./occurrence-key.cjs');
 
@@ -103,6 +103,8 @@ async function readTargetClaim({ api, target = NIGHTLY_RUN_INVENTORY_TARGET }) {
     const listed = await api('GET', `${GIT}/trees/${commit.tree.sha}?recursive=1`);
     if (listed?.sha !== commit.tree.sha || listed.truncated !== false || !Array.isArray(listed.tree)) return null;
     const key = claimKeyIn(listed.tree, target);
+    // Manual-key control (Sam, 12-16): only the target's own key; a date-key copy of a manual claim is never read.
+    if (key !== targetKey(target)) return null;
     const item = key === null ? null : listed.tree.find(i => i?.path === `occurrence/${key}.json` && i.type === 'blob');
     if (!SHA.test(item?.sha ?? '')) return null;
     const blob = await api('GET', `${GIT}/blobs/${item.sha}`);
@@ -111,8 +113,9 @@ async function readTargetClaim({ api, target = NIGHTLY_RUN_INVENTORY_TARGET }) {
     return claimIsInventoryTarget(claim, target) ? claim : null;
 }
 
-async function run({ runId, sha, check = false, api, fetchImpl, token } = {}) {
-    if (!RUN.test(runId ?? '') || !SHA.test(sha ?? '') || runId === NIGHTLY_RUN_INVENTORY_TARGET.runId || typeof api !== 'function' ||
+// `target` exists for the historical Dec 12 assertions only; the CLI entry never passes it, so it is the reviewed constant.
+async function run({ runId, sha, check = false, api, fetchImpl, token, target = NIGHTLY_RUN_INVENTORY_TARGET } = {}) {
+    if (!RUN.test(runId ?? '') || !SHA.test(sha ?? '') || runId === target.runId || typeof api !== 'function' ||
         typeof fetchImpl !== 'function' || typeof token !== 'string' || token === '')
         return no('nightly-run-inventory-writer-input-invalid');
     try {
@@ -120,12 +123,12 @@ async function run({ runId, sha, check = false, api, fetchImpl, token } = {}) {
         if (!source) return no('nightly-run-inventory-run-unverified');
         const report = reportFromLog(await readJobLog({ fetchImpl, token, jobId: source.jobId }), { runId, sha: source.sha });
         if (!report) return no('nightly-run-inventory-result-unreadable');
-        const claim = await readTargetClaim({ api });
+        const claim = await readTargetClaim({ api, target });
         if (!claim) return no('nightly-run-inventory-claim-unverified');
-        const record = buildRunInventoryRecord({ claim, report, inventory: { runId, attempt: 1, sha: source.sha } });
+        const record = buildRunInventoryRecord({ claim, report, inventory: { runId, attempt: 1, sha: source.sha }, target });
         if (!record) return no('nightly-run-inventory-not-cleared');
         if (check) return { written: false, reason: 'nightly-run-inventory-check-only', record };
-        return await writeRunInventoryRecord({ claim, record, api });
+        return await writeRunInventoryRecord({ claim, record, api, target });
     } catch {
         return no('nightly-run-inventory-writer-failed');
     }
