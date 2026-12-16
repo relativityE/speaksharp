@@ -33,8 +33,10 @@ function runBoundReceiptMatches(suite,receipt,identity){
         meta.nightlyRunId===identity.runId&&meta.nightlyRunAttempt===String(identity.attempt)&&meta.nightlyLeg===identity.dispatchId;
     const journeys=receipt?.readback?.journeys;
     const only=Array.isArray(journeys)&&journeys.length===1?journeys[0]:null;
-    const bindingMatches=only!==null&&Array.isArray(only.stages)&&only.stages.length===1&&only.stages[0]===bound.stage&&
-        Array.isArray(only.attemptIds)&&only.attemptIds.length===1&&nonEmptyText(only.attemptIds[0]);
+    // Sam's review on 679baa72: nonblank AND unpadded, so a whitespace or padded id never reaches the provider either.
+    const exactId=v=>nonEmptyText(v)&&v.trim()===v;
+    const bindingMatches=only!==null&&exactId(only.journeyId)&&Array.isArray(only.stages)&&only.stages.length===1&&
+        only.stages[0]===bound.stage&&Array.isArray(only.attemptIds)&&only.attemptIds.length===1&&exactId(only.attemptIds[0]);
     return headerMatches&&bindingMatches;
 }
 function ordinaryReadback({cwd,env={},inject={},suites}={}){
