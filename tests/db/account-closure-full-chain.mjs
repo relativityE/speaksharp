@@ -1241,6 +1241,9 @@ export const CANARY_READINESS_OBSERVER=Object.freeze({name:'20261209023000_canar
 // J6 is digest-pinned inventory only. Its exact migration guard and product replay are separate from these historical profiles.
 const J6_RELOAD_GRACE=Object.freeze({name:'20261215170000_app_instance_reload_grace_j6.sql',
   version:'20261215170000',sha256:'7e92565cf58bd57195e2edfb932b0749c3d7bb05f22e5828c2c9425989b123a9'});
+// #2223 feedback fence open owner lock: digest-pinned inventory only, like J6. Its exact migration guard and real-PG proof are separate.
+const FEEDBACK_FENCE_OPEN_LOCK=Object.freeze({name:'20261216190000_feedback_fence_open_owner_lock.sql',
+  version:'20261216190000',sha256:'f4f49cbc039a339cae5767b8169a5eb953eab2c1b2bf915be95b158a77ed7567'});
 const COMMON_WITHHELD_MIGRATIONS=Object.freeze([
   PAYMENT_WALL_MIGRATION,
   ...REVIEWED_UNRELATED_MIGRATIONS,
@@ -1298,7 +1301,7 @@ export function buildMainU1ReplayPlan(rows, profile = 'main-120') {
     :profile===AT_CAP_FIRST_COMPLETION_PROFILE?[MAIN_COMPLETION_BILLING_MIGRATION,...REVIEWED_UNRELATED_MIGRATIONS,COMPLETION_QUALIFICATION_MIGRATION,TERMINAL_EMAIL_MINIMIZATION]
     :FROM_SAVE_JOURNAL.includes(profile)?[MAIN_COMPLETION_BILLING_MIGRATION,...REVIEWED_UNRELATED_MIGRATIONS,COMPLETION_QUALIFICATION_MIGRATION,TERMINAL_EMAIL_MINIMIZATION,TAKE_CROSSES_EXPIRY_MIGRATION,AT_CAP_LEASE_MIGRATION,AT_CAP_FIRST_COMPLETION_MIGRATION]
     :REVIEWED_WITHHELD_MIGRATIONS;
-  const withheldPins=[...historicalWithheldPins,STRICT_APP_INSTANCE,CLOSED_TAB_CHECKPOINT_MIGRATION,CANARY_READINESS_OBSERVER,J6_RELOAD_GRACE];
+  const withheldPins=[...historicalWithheldPins,STRICT_APP_INSTANCE,CLOSED_TAB_CHECKPOINT_MIGRATION,CANARY_READINESS_OBSERVER,J6_RELOAD_GRACE,FEEDBACK_FENCE_OPEN_LOCK];
   const withheld=actual.filter(row=>withheldPins.some(pin=>pin.name===row.name));
   for(const row of withheld) assert.equal(row.sha256,withheldPins.find(pin=>pin.name===row.name).sha256,
     'reviewed withheld migration digest changed: '+row.name);
