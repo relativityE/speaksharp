@@ -118,9 +118,9 @@ const BINDING_SENTENCES = Object.freeze({
 });
 function bindingFailureKind(e, detail) {
     if (detail === BINDING_SENTENCES.savedTake) return SAVED_TAKE_FAILS.has(e?.reason) ? 'binding-saved-take-changed' : null;
-    // The producer's own refusal shapes only (coachingEvidenceOutcome): a helper sentence naming the take, or its fixed code.
-    if (detail === BINDING_SENTENCES.refused) return typeof e?.refusal === 'string' && e.refusal.length <= 160
-        && (e.refusal === 'artifact_write_refused' || /^(firstTake|repeatTake)[.:\w]*: [a-z][a-z ,/-]+$/i.test(e.refusal)) ? 'binding-artifact-refused' : null;
+    // The producer's fixed code only (coachingEvidenceOutcome emits `code: 'artifact_write_refused'` on its refusal branch); the
+    // restricted `refusal` text is never matched, so no well-shaped but unrelated sentence can name this cause.
+    if (detail === BINDING_SENTENCES.refused) return e?.code === 'artifact_write_refused' ? 'binding-artifact-refused' : null;
     if (detail !== BINDING_SENTENCES.generation) return null;
     const kinds = new Set(['first', 'repeat'].filter(t => e?.[t + 'Binding'] === 'FAIL').map(t => BINDING_REASON_KINDS.get(e[t + 'Reason'])));
     if (kinds.has(undefined) || kinds.size === 0) return null;

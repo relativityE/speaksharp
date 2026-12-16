@@ -336,8 +336,8 @@ test('publishes only fixed coaching binding and differs failure kinds from obser
         [GEN, { firstBinding: 'FAIL', firstReason: 'server_prompt_digest_mismatch', repeatBinding: 'FAIL', repeatReason: 'server_prompt_digest_mismatch' }, 'binding-prompt-digest-mismatch'],
         [SAVED, { reason: 'saved_identity_mismatch' }, 'binding-saved-take-changed'],
         [SAVED, { reason: 'saved_evidence_changed' }, 'binding-saved-take-changed'],
-        [REFUSED, { refusal: 'firstTake.promptBinding: refused by the artifact contract' }, 'binding-artifact-refused'],
-        [REFUSED, { refusal: 'artifact_write_refused' }, 'binding-artifact-refused'],
+        [REFUSED, { refusal: 'firstTake.promptBinding: refused by the artifact contract', code: 'artifact_write_refused' }, 'binding-artifact-refused'],
+        [REFUSED, { refusal: 'artifact_write_refused', code: 'artifact_write_refused' }, 'binding-artifact-refused'],
     ];
     // The correct journeys: J3.a (Focus) and J1.b (Open Mic) both own this row.
     for (const [dispatch, suite, owner] of [['J3.a', 'focus-points-session', 'J3.a'], ['J1', 'open-mic-first-session', 'J1.b']]) {
@@ -351,7 +351,10 @@ test('publishes only fixed coaching binding and differs failure kinds from obser
     // sentence, a reason under the wrong sentence, a planted sentence, a non-string refusal, and no evidence at all.
     for (const [detail, evidence] of [
         [GEN, { firstBinding: 'FAIL', firstReason: 'some_new_reason' }],
-        [REFUSED, { refusal: PLANTED[0] }], [REFUSED, { refusal: PLANTED[2] }], [REFUSED, { refusal: 'x'.repeat(161) }], [REFUSED, { refusal: 42 }],
+        [REFUSED, { refusal: PLANTED[0] }], [REFUSED, { refusal: PLANTED[2] }], [REFUSED, { refusal: 42 }],
+        // Sam, 16 Dec: a well-shaped but unrelated refusal sentence, or the code value carried only as text, names no cause.
+        [REFUSED, { refusal: 'firstTake.promptBinding: an unrelated message' }], [REFUSED, { refusal: 'artifact_write_refused' }],
+        [REFUSED, { code: PLANTED[0] }], [REFUSED, { code: 'artifact_write_refused_x' }], [GEN, { code: 'artifact_write_refused' }],
         [SAVED, { reason: PLANTED[0] }], [SAVED, { reason: 'saved_identity_mismatch_extra' }],
         [REFUSED, { reason: 'saved_identity_mismatch' }], [GEN, { refusal: 'artifact_write_refused' }], [SAVED, { firstBinding: 'FAIL', firstReason: 'server_prompt_digest_mismatch' }],
         [PLANTED[0], { firstBinding: 'FAIL', firstReason: 'server_prompt_digest_mismatch' }], [GEN, {}],
@@ -425,7 +428,9 @@ test('drift guard: every mapped coaching sentence and reason is still authored v
         .map(f => fs.readFileSync(path.join(root, 'tests/live/helpers', f), 'utf8')).join('\n');
     for (const text of ['a saved take changed or does not match its run-owned identity', 'a captured take failed its saved-input generation binding',
         'captured coaching failed the saved-pair or take-identity contract', 'two takes with different saved evidence received the identical coaching pair',
-        "'generation_request_or_session_binding_mismatch'", "'server_prompt_digest_mismatch'", "'saved_identity_mismatch'", "'saved_evidence_changed'"])
+        "'generation_request_or_session_binding_mismatch'", "'server_prompt_digest_mismatch'", "'saved_identity_mismatch'", "'saved_evidence_changed'",
+        "the run\\'s coaching evidence did not satisfy the restricted artifact contract", "a take\\'s generation does not match its saved prompt inputs or binding",
+        "code: 'artifact_write_refused'"])
         assert.ok(live.includes(text), text);
     assert.ok(!live.includes('PLANTED-DETAIL-7f3a'), 'negative control: an unauthored text is absent');
 });
