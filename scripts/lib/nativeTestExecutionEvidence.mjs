@@ -23,6 +23,11 @@ export const SQL_CONTRACTS=Object.freeze([
   Object.freeze({consumer:'tests/unit/appInstanceReloadGraceMigration.test.js',
     files:Object.freeze(['backend/supabase/migrations/20261215170000_app_instance_reload_grace_j6.sql',
       'scripts/app-instance-reload-handoff-db-postflight.sql'])}),
+  // #2223 (J7.c): execute the exact owner-lock migration and its read-only pre/postflight in PGlite over the exact #1811 fence
+  // migration, each refusing the opposite state; the native lock races run in the full-chain proof workflow. No live database.
+  Object.freeze({consumer:'tests/unit/feedbackFenceOpenLockMigration.test.js',
+    files:Object.freeze(['backend/supabase/migrations/20261216190000_feedback_fence_open_owner_lock.sql',
+      'scripts/feedback-fence-open-lock-db-preflight.sql','scripts/feedback-fence-open-lock-db-postflight.sql'])}),
   Object.freeze({consumer:SQL_CONSUMER,files:SQL_INPUTS}),
   Object.freeze({consumer:'tests/db/account-coaching-expiry-proposal.integration.test.ts',
     files:Object.freeze(['backend/supabase/migrations/20261110173548_account_coaching_local_retirement.sql'])}),
