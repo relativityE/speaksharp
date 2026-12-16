@@ -78,12 +78,14 @@ describe('20261216190000 feedback-fence open owner lock (exact bytes, PGlite)', 
     it('before the apply: the preflight admits the exact #1811 body and the postflight refuses it', async () => {
         await executeReviewedSql(preflightFile);
         await refusedBy(postflightFile, 'open_rwt_feedback_fence_v1 body is not the exact owner-locked body');
+        expect(consumedSql.get(preflightFile)).toBe(sha256(readFileSync(preflightFile)));
     });
 
     it('applies the exact migration, then the postflight admits the owner-locked body and the preflight refuses it', async () => {
         await executeReviewedSql(lockFile);
         await executeReviewedSql(postflightFile);
         await refusedBy(preflightFile, 'open_rwt_feedback_fence_v1 body is not the exact #1811 body');
+        expect([lockFile, postflightFile].map(file => consumedSql.get(file))).toEqual([lockFile, postflightFile].map(file => sha256(readFileSync(file))));
     });
 
     it('keeps the open behaviour: the run-owned account opens, another binding and an invalid binding are refused', async () => {
@@ -105,7 +107,7 @@ describe('20261216190000 feedback-fence open owner lock (exact bytes, PGlite)', 
     it('stays service-role only after CREATE OR REPLACE: anon and authenticated cannot execute it', async () => {
         for (const role of ['anon', 'authenticated']) {
             const { rows } = await db.query("SELECT has_function_privilege($1, 'public.open_rwt_feedback_fence_v1(uuid,jsonb,text,integer)', 'EXECUTE') AS ok", [role]);
-            expect(rows[0].ok, role).toBe(false);
+            expect({ role, canExecute: rows[0].ok }).toEqual({ role, canExecute: false });
         }
     });
 });
