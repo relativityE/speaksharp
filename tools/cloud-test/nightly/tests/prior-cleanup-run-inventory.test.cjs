@@ -5,9 +5,12 @@
 // refuses, and every existing path (cleanup record, per-leg recovery) behaves exactly as before.
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { priorCleanupAdmission, UNREADABLE } = require('../prior-cleanup-gate.cjs');
+const gate = require('../prior-cleanup-gate.cjs');
+const { UNREADABLE } = gate;
 const { REQUIRED } = require('../schedule-node-contract.cjs');
-const { NIGHTLY_RUN_INVENTORY_TARGET: T } = require('../nightly-run-inventory-record.cjs');
+// Historical Dec 12 assertions, unchanged (Sam, 12-16): bound explicitly to the reviewed Dec 12 target, which is no longer active.
+const T = require('./historical-dec12-inventory-target.cjs');
+const priorCleanupAdmission = (o) => gate.priorCleanupAdmission({ inventoryTarget: T, ...o });
 
 const DATE = '2026-12-12';
 const ZERO = Object.freeze({ accounts: 0, fences: 0, journal: 0, trial: 0, spend: 0, feedback: 0 });
@@ -94,7 +97,9 @@ test('a cleared inventory for one night does not clear a later unproven night', 
 // The issuer's reader must actually hand the gate `recovery/<date>/run.json` from the state ref; otherwise a written record
 // could never clear anything. Only that exact lower-case name is added to what the reader loads.
 test('the state reader loads recovery/<date>/run.json, and an unreadable one refuses', async () => {
-    const { admitAfterPriorCleanup, readPriorCleanupFiles } = require('../prior-cleanup-read.cjs');
+    const reader = require('../prior-cleanup-read.cjs');
+    const { readPriorCleanupFiles } = reader;
+    const admitAfterPriorCleanup = (o) => reader.admitAfterPriorCleanup({ inventoryTarget: T, ...o });
     const BASE = '1'.repeat(40), TIP = '2'.repeat(40), TREE = '3'.repeat(40);
     const sha = (n) => String(n).padStart(40, '4');
     const enc = (o) => { const s = Buffer.from(JSON.stringify(o)); return { content: s.toString('base64'), size: s.length }; };
