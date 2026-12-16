@@ -250,6 +250,33 @@ test('the CLI builds the read-only port for the witnessed legs alone, through th
     assert.equal(await takeWitnessPort('J4.a',{...env,RUNNER_TEMP:path.join(temp,'missing')},{createClient}),undefined);
 });
 
+// Review finding (16 Dec): J7.b/c run TWO witnesses (the blocked-phase zero, then the final one take) through one port. Each can
+// need a full listing: at 5,000 users that is 26 pages, one re-read and four table reads = 31 sends, so 62 for both. The port must
+// allow both worst cases, and still refuse past that fixed number.
+test('J7.b/c ports allow both witness phases a full worst case; a single-witness leg keeps one', async t=>{
+    const temp=await fs.mkdtemp(path.join(os.tmpdir(),'take-witness-budget-'));
+    t.after(()=>fs.rm(temp,{recursive:true,force:true}));
+    const env={...hostedEnv,RUNNER_TEMP:temp};
+    const url='https://'+readbackContract.host+'/x';
+    const sendsAllowed=async id=>{
+        let fetchImpl;
+        const made=[];
+        const createClient=(u,k,options)=>{made.push(options);return {from(){},auth:{admin:{}}};};
+        await takeWitnessPort(id,env,{createClient,fetchImpl:async()=>({ok:true})});
+        fetchImpl=made[0].global.fetch;
+        let n=0;
+        for (;;) { try { await fetchImpl(url); n+=1; } catch (e) { assert.match(String(e?.message??e),/ADMIN_ALLOWANCE/); return n; } }
+    };
+    const worstOneWitness=50+1+4;                       // account-lookup maxPages, the re-read, two looks of two reads
+    for (const id of ['J7.b','J7.c']) {
+        const n=await sendsAllowed(id);
+        assert.ok(n>=2*31,`${id}: the 5,000-user case needs 62 sends, got ${n}`);
+        assert.ok(n>=2*worstOneWitness,`${id}: both witnesses' worst case is ${2*worstOneWitness}, got ${n}`);
+        assert.ok(Number.isSafeInteger(n)&&n<=2*60,`${id}: still a fixed, bounded number (${n})`);
+    }
+    assert.equal(await sendsAllowed('J4.a'),60,'J4.a has one witness and keeps one allowance');
+});
+
 // J7.b/c (Sam, 15 Dec): zero takes while the download is blocked, exactly one after recovery. Both phases stay in the contract.
 test('J7.b/c publish PASS only with BOTH the blocked-phase zero and the final one take verified', ()=>{
     const seal=(id,witness,reason)=>({schema:WITNESS_SCHEMA,dispatchId:id,runId:RUN,attempt:1,servedSha,sourceSha:sha,scope:'evidence-only',witness,reason});

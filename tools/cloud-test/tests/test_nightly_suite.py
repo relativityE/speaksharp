@@ -19,7 +19,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 NIGHTLY = ROOT / "nightly"
-EXPECTED_TESTS = 1158  # Linux: the full offline packet, including the three direct module contracts.
+EXPECTED_TESTS = 1159  # Linux: the full offline packet, including the three direct module contracts.
 REPO = ROOT.parents[1]
 OFFLINE_PATCH = ROOT / "tests" / "fixtures" / "j4a-offline-packet.patch.fixture"
 OFFLINE_PATCH_SHA256 = "c303fd09075e7241d5eba1ee5388bc458db2c87647d66a82df57b0e1a80df006"

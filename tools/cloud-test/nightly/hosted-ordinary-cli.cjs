@@ -41,8 +41,10 @@ async function readAuthority(env) {
     } catch { return null; }
 }
 
-// The witness reads at most a 50-page listing, one re-read by id and two looks of two reads each; nothing past this is sent.
+// One witness reads at most a 50-page listing, one re-read by id and two looks of two reads each (55); nothing past this is sent.
 const WITNESS_SENDS=60;
+// J7.b/c run two witnesses through the same port (the blocked-phase zero, then the final one take), so each gets a full allowance.
+const witnessSends=id=>WITNESS_SENDS*(BLOCKED_PHASE_LEGS.includes(id)?2:1);
 
 /**
  * The parent's read-only port for a leg with a reviewed take witness (ordinary-take-witness.cjs), or undefined for any other
@@ -54,7 +56,7 @@ async function takeWitnessPort(id,env,{createClient,now=Date.now,fetchImpl=globa
     if (!Object.hasOwn(WITNESS_LABELS,id)) return undefined;
     try {
         const create=createClient??require('@supabase/supabase-js').createClient;
-        const transport=boundedAdminTransport({fetchImpl,deadlineMs:REQUEST_DEADLINE_MS,allowances:{bind:WITNESS_SENDS,teardown:0}});
+        const transport=boundedAdminTransport({fetchImpl,deadlineMs:REQUEST_DEADLINE_MS,allowances:{bind:witnessSends(id),teardown:0}});
         transport.setPhase('bind');
         const admin=create(approvedAdminOrigin(env.SUPABASE_URL),env.SUPABASE_SERVICE_ROLE_KEY,
             {auth:{persistSession:false,autoRefreshToken:false},global:{fetch:transport.fetch}});
