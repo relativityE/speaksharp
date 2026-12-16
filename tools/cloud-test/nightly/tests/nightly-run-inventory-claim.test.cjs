@@ -189,3 +189,14 @@ test('the workflow reads the claim in its own step: the token never reaches the 
     assert.ok(checkout.includes("          persist-credentials: ${{ github.event.inputs.diagnostic_dast_spec != 'tests/live/nightly-run-inventory.live.spec.ts' }}"));
     assert.ok(jobAt > -1 && jobAt < at);
 });
+
+test('a target pinned to a manual run reads exactly that run\'s own claim, once; the pinned date target is unchanged', async () => {
+    const manualTarget = Object.freeze({ ...T, manual: true });
+    const calls = [];
+    const r = await readInventoryClaim({ fetchImpl: fetchOf(answer(200, fileOf(CLAIM)), calls), token: 't', target: manualTarget });
+    assert.deepEqual(r, { ok: true, claim: CLAIM });
+    assert.deepEqual(calls.map(c => c.url), [`https://api.github.com/repos/relativityE/speaksharp/contents/occurrence/${T.slot.slice(0, 10)}-run-${T.runId}.json?ref=nightly-regression-state`]);
+    // A run-keyed file holding another run's claim is a mismatch, never borrowed.
+    assert.deepEqual(await readInventoryClaim({ fetchImpl: fetchOf(answer(200, fileOf({ ...CLAIM, runId: '1' }))), token: 't', target: manualTarget }),
+        { ok: false, reason: 'claim_mismatch' });
+});

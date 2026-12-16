@@ -10,7 +10,7 @@ const {DISPATCHES}=require('../regression-sequence.cjs');
 const {scoreDispatch}=require('../regression-run.cjs');
 const {J8_SUITE}=require('../j8-receipt-mapping.cjs');
 const servedSha='a'.repeat(40), orchestrationSha='b'.repeat(40);
-async function fixture(t,{badDrain=false,badRelease=false,reused=false,failedCleanup=false,unsafeSummary=false}={}){
+async function fixture(t,{badDrain=false,badRelease=false,reused=false,failedCleanup=false,unsafeSummary=false,summaryEdit=x=>x}={}){
     const home=await fs.mkdtemp(path.join(os.tmpdir(),'nightly-j8-fixture-'));
     t.after(()=>fs.rm(home,{recursive:true,force:true}));
     const cwd=await fs.mkdtemp(path.join(home,'checkout-'));
@@ -33,9 +33,10 @@ async function fixture(t,{badDrain=false,badRelease=false,reused=false,failedCle
             suite:J8_SUITE,release:badRelease?orchestrationSha:servedSha,rows:[{step:'receipt content-free',verdict:'PASS'}],
         }));
         const status=1;
-        const summary={exitCode:status,legs:{'J8.a':'FAIL','J8.b':'PASS','J8.c':'PASS'},
+        const summary=summaryEdit({exitCode:status,legs:{'J8.a':'FAIL','J8.b':'PASS','J8.c':'PASS'},
+            reasons:{'J8.a':['receipt-step-failed'],'J8.b':[],'J8.c':[]},
             cleanup:failedCleanup?'incomplete':'complete',createJournal:'resolved',stepDeadline:'clear',
-            ...(unsafeSummary?{unapproved:'do-not-share'}:{})};
+            ...(unsafeSummary?{unapproved:'do-not-share'}:{})});
         return {status,drained:!badDrain,stdout:'private line MUST NOT travel\nJ8_RUNNER_RESULT '+JSON.stringify(summary)+'\n'};
     };
     return {input:{plan,reservation,cwd,jobEnv,run,clock:()=>1760000000000},observed};
@@ -75,6 +76,53 @@ test('wrong run or reused output never launches; wrong build, undrained browser 
     const scored=scoreDispatch(DISPATCHES.find(d=>d.id==='J8'),r.files,servedSha);
     assert.match(scored.stop,/cleanup not proven/);
     assert.deepEqual([...scored.legs.values()].map(x=>x.outcome),['FAIL','HOLD','HOLD']);
+});
+
+test('#10: each J8 leg\'s fixed reason labels travel parent -> launcher -> disposition, and nothing else does',async t=>{
+    const J8=DISPATCHES.find(d=>d.id==='J8');
+    const held=s=>({...s,exitCode:78,legs:{'J8.a':'FAIL','J8.b':'HOLD','J8.c':'HOLD'},
+        reasons:{'J8.a':['receipt-step-failed'],'J8.b':['readback-not-final-submit'],'J8.c':['readback-budget-cut-off']}});
+    const f=await fixture(t,{summaryEdit:held});
+    f.input.run=(orig=>async(...a)=>({...(await orig(...a)),status:78}))(f.input.run);
+    const r=await launchJ8(f.input);
+    const scored=scoreDispatch(J8,r.files,servedSha);
+    assert.deepEqual([...scored.legs.values()].map(x=>x.reason),['J8 parent runner: FAIL (receipt-step-failed)',
+        'J8 parent runner: HOLD (readback-not-final-submit)','J8 parent runner: HOLD (readback-budget-cut-off)']);
+    // Unproven cleanup still STOPS, and each leg keeps its labels beside the blocker.
+    const c=await fixture(t,{failedCleanup:true,summaryEdit:held});
+    c.input.run=(orig=>async(...a)=>({...(await orig(...a)),status:78}))(c.input.run);
+    const stopped=scoreDispatch(J8,(await launchJ8(c.input)).files,servedSha);
+    assert.match(stopped.stop,/cleanup not proven/);
+    assert.match(stopped.legs.get('J8.a').reason,/^J8 parent runner: FAIL \(receipt-step-failed\); cleanup not proven/);
+    assert.match(stopped.legs.get('J8.b').reason,/^stopped: cleanup not proven.*; J8 parent runner: HOLD \(readback-not-final-submit\)$/);
+    // The scorer also reads the standalone RC artifact, which never passed the launcher: a free-text verdict beside a valid label
+    // under unproven cleanup is shown only as a normalized HOLD, never as its text; unknown labels are dropped.
+    const rcFiles=new Map((await launchJ8((await fixture(t,{failedCleanup:true})).input)).files);
+    const {J8_RUNNER_LOG}=require('../artifact-files.cjs');
+    rcFiles.set(J8_RUNNER_LOG,'J8_RUNNER_RESULT '+JSON.stringify({exitCode:78,cleanup:'incomplete',createJournal:'resolved',stepDeadline:'clear',
+        legs:{'J8.a':'HOLD','J8.b':'see a@b.example for details','J8.c':'HOLD'},
+        reasons:{'J8.a':['not-a-label'],'J8.b':['readback-missing','free text here'],'J8.c':[]}})+'\n');
+    const rc=scoreDispatch(J8,rcFiles,servedSha);
+    assert.match(rc.stop,/cleanup not proven/);
+    assert.equal(rc.legs.get('J8.b').reason,'stopped: cleanup not proven: the parent runner reported cleanup incomplete; J8 parent runner: HOLD (readback-missing)');
+    assert.equal(rc.legs.get('J8.a').reason,'stopped: cleanup not proven: the parent runner reported cleanup incomplete');
+    assert.ok(![...rc.legs.values()].some(v=>/example|free text|not-a-label/.test(v.reason)));
+    // The launcher refuses any reasons that are not exactly the closed labels, in order, none on a PASS leg and some on every other.
+    for(const [name,edit] of Object.entries({
+        'missing':s=>{const {reasons,...rest}=s;return rest;},
+        'free text':s=>({...s,reasons:{...s.reasons,'J8.a':['the account a@b.example was not deleted']}}),
+        'unknown label':s=>({...s,reasons:{...s.reasons,'J8.a':['do-not-share']}}),
+        'label on a PASS leg':s=>({...s,reasons:{...s.reasons,'J8.b':['readback-missing']}}),
+        'no label on a FAIL leg':s=>({...s,reasons:{...s.reasons,'J8.a':[]}}),
+        'out of order':s=>({...s,reasons:{...s.reasons,'J8.a':['readback-missing','receipt-step-failed']}}),
+        'duplicated':s=>({...s,reasons:{...s.reasons,'J8.a':['receipt-step-failed','receipt-step-failed']}}),
+        'extra leg':s=>({...s,reasons:{...s.reasons,'J8.d':[]}}),
+        'not a list':s=>({...s,reasons:{...s.reasons,'J8.a':'receipt-step-failed'}}),
+    })){
+        const bad=await fixture(t,{summaryEdit:edit});
+        const out=await launchJ8(bad.input);
+        assert.deepEqual({name,files:out.files,reason:out.reason},{name,files:undefined,reason:'j8-parent-summary-unverified'});
+    }
 });
 
 test('the credentialed launch port refuses before any work when interrupted recovery cannot be verified',async t=>{

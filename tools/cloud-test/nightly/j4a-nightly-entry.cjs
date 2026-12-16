@@ -1,4 +1,5 @@
 'use strict';
+const { J4_CASES } = require('./j4-cases.cjs');
 // #1884 (Sam, seal review of f34804e1): the INTENDED entry point for a nightly J4.a run. It composes the sealed campaign adapter
 // (campaign-runner createAdapter) with the parent-owned J4.a hooks and wraps it in the nightly bridge (runner-bridge nightlyAdapter),
 // so the real path reaches the parent's own owner confirmation, teardown and zero-residue checks:
@@ -28,15 +29,16 @@ function saveJournalCapabilityFault(cap) {
 }
 
 /** The parent's J4.a hooks for createAdapter. `recordRunId`: the bridge's run id (durable records); `emailRunId`: the execution run id. */
-function j4aParentHooks({ admin, transport, saveJournal, evidenceDir, recordRunId, emailRunId, configuredDomain, observeTakes = null }) {
+function j4aParentHooks({ admin, transport, saveJournal, evidenceDir, recordRunId, emailRunId, configuredDomain, observeTakes = null, leg = 'J4.a' }) {
     const fault = saveJournalCapabilityFault(saveJournal);
     if (fault) throw new Error(fault);
     if (!admin || typeof admin.from !== 'function' || typeof admin.auth?.admin?.listUsers !== 'function')
         throw new Error('the J4.a parent hooks need the parent admin client');
     if (!transport || typeof transport.setPhase !== 'function' || typeof transport.remaining !== 'function' || typeof transport.fetch !== 'function')
         throw new Error('the J4.a parent hooks need the admin client\'s bounded transport');
-    const createRecord = () => journeyCreateRecord(evidenceDir, recordRunId, 'J4');
-    const common = () => ({ admin, transport, createRecord: createRecord(), runId: emailRunId, configuredDomain });
+    // Sam, 15 Dec: each supervised J4 leg has its own run-bound create record (cleanup-evidence.cjs createScopeOf).
+    const createRecord = () => journeyCreateRecord(evidenceDir, recordRunId, leg);
+    const common = () => ({ admin, transport, createRecord: createRecord(), runId: emailRunId, configuredDomain, leg });
     return Object.freeze({
         // BIND: the transport's own `bind` allowance; never the journey's cleanup reserve.
         j4aOwner: ({ confirmedAccount }) => confirmJ4aOwner({ confirmedAccount, ...common() }),
@@ -75,8 +77,14 @@ function composeJ4aNightly({ plan, bundle, admin, transport, saveJournal, config
     const { createAdapter } = require(path.join(HARNESS, 'campaign-runner.cjs'));
     if (saveWitness !== null && (offlineStoppedWritersVerifier !== null || ['commandRunner', 'verifier', 'observeTakes', 'gate'].some((k) => typeof saveWitness?.[k] !== 'function')))
         throw new Error('the J4.a save witness is the only writer proof: no second verifier, and all four of its parts');
+    // The one supervised J4 leg this composition runs, and its planned fault, come from the case table (j4-cases.cjs) alone.
+    const legs = Array.isArray(nightly?.selected) ? nightly.selected : [];
+    const j4 = Object.values(J4_CASES).find((c) => legs.length === 1 && c.leg === legs[0]);
+    if (!j4) throw new Error('the J4 composition runs exactly one supervised J4 leg');
+    if (saveWitness !== null && saveWitness.fault !== j4.fault)
+        throw new Error('the save witness is armed for the other planned save fault than this case');
     const hooks = j4aParentHooks({ admin, transport, saveJournal, evidenceDir: nightly.evidenceDir, recordRunId: nightly.runId,
-        emailRunId: plan?.executionIdentity?.runId, configuredDomain, observeTakes: saveWitness ? saveWitness.observeTakes : null });
+        emailRunId: plan?.executionIdentity?.runId, configuredDomain, observeTakes: saveWitness ? saveWitness.observeTakes : null, leg: j4.leg });
     const options = saveWitness
         ? { ...adapterOptions, commandRunner: saveWitness.commandRunner(adapterOptions.commandRunner ?? require(path.join(HARNESS, 'admission.cjs')).supervisedCommand) }
         : adapterOptions;
@@ -158,7 +166,8 @@ async function main(argv, env = process.env, deps = {}) {
         const { plan, bundle, root } = pinned;
         const { selectedOrder, runCampaign } = require(path.join(HARNESS, 'campaign-core.cjs'));
         const selected = selectedOrder(plan);
-        if (selected.length !== 1 || selected[0] !== 'AHT-05') return { exitCode: 78, reason: 'BLOCKED_SETUP: the J4.a entry runs exactly the AHT-05 case' };
+        if (selected.length !== 1 || !Object.hasOwn(J4_CASES, selected[0])) return { exitCode: 78, reason: 'BLOCKED_SETUP: the J4 entry runs exactly one supervised J4 case (AHT-05 or AHT-06)' };
+        const j4 = J4_CASES[selected[0]];
         let origin;
         try { origin = approvedAdminOrigin(env.SUPABASE_URL, deps.approvedHost); } catch (e) { return { exitCode: 78, reason: e.message }; }
         const releaseFault = await j4aProductionBinding(plan, deps);
@@ -167,7 +176,7 @@ async function main(argv, env = process.env, deps = {}) {
         const admin = deps.createClient(origin, { auth: { persistSession: false, autoRefreshToken: false }, global: { fetch: transport.fetch } });
         const { io, outcome, finish } = composeJ4aNightly({ plan: { ...plan, runRoot: root }, bundle, admin, transport, saveJournal: deps.saveJournal,
             adapterOptions: deps.adapterOptions ?? {}, configuredDomain: env.LIVE_TEST_EMAIL_DOMAIN, saveWitness: deps.saveWitness ?? null,
-            nightly: { runDir: a['--run-dir'], evidenceDir: a['--evidence-dir'], runId: a['--run-id'], selected: ['J4.a'], satisfiedGates: [] } });
+            nightly: { runDir: a['--run-dir'], evidenceDir: a['--evidence-dir'], runId: a['--run-id'], selected: [j4.leg], satisfiedGates: [] } });
         const r = await runCampaign(plan, io, { executeR0: true });
         return await finishJ4aNightly(r, { finish, outcome });
     } finally { pinned?.release(); }

@@ -221,3 +221,18 @@ test('first run after 49002004878: recovery alone never clears; one write-once r
     const shortLeg = { ...rebuilt, legs: Object.fromEntries(Object.entries(rebuilt.legs).filter(([id]) => id !== 'J9.a')) };
     assert.equal(decide(files({ 'cleanup/2026-12-12.json': shortLeg, 'recovery/2026-12-12/J7.a.json': recovery })).admitted, false);
 });
+
+test('a manual run writes its cleanup beside its own run-keyed claim, never onto the date record of another run', async () => {
+    const CLAIMBLOB = '5'.repeat(40), date = claim.slot.slice(0, 10);
+    const own = `occurrence/${date}-run-${claim.runId}.json`;
+    // The date key holds a different run's claim (the scheduled night): the writer must pick this run's own key.
+    const s = stateApi({ treeEntries: [{ path: `occurrence/${date}.json`, type: 'blob', sha: '6'.repeat(40) },
+        { path: own, type: 'blob', sha: CLAIMBLOB }] });
+    assert.deepEqual(await writeCleanupRecord({ claim, record: record(), api: s.api }), { written: true, stateCommit: s.NEW });
+    assert.deepEqual(s.calls.filter(c => c.method === 'POST')[0].body.tree.map(t => t.path), [`cleanup/${date}-run-${claim.runId}.json`]);
+    // An existing cleanup under this run's key is never overwritten.
+    const again = stateApi({ treeEntries: [{ path: own, type: 'blob', sha: CLAIMBLOB },
+        { path: `cleanup/${date}-run-${claim.runId}.json`, type: 'blob', sha: '7'.repeat(40) }] });
+    assert.deepEqual(await writeCleanupRecord({ claim, record: record(), api: again.api }),
+        { written: false, reason: 'nightly-cleanup-record-already-written' });
+});

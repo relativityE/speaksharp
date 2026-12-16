@@ -73,8 +73,10 @@ function signedUpAccounts(legs) {
     return cases.size + caseless.size;
 }
 
-// Only the J4.a pilot is being qualified in #1884. A missing resource record must not narrow its cleanup scope.
-const REQUIRED_CASE_RESIDUE_KINDS = Object.freeze({ 'J4.a': Object.freeze(['account', 'session', 'lease']) });
+// The supervised J4 legs (#1884; Sam, 15 Dec adds J4.b). A missing resource record must not narrow either leg's cleanup scope.
+const REQUIRED_CASE_RESIDUE_KINDS = Object.freeze({
+    'J4.a': Object.freeze(['account', 'session', 'lease']), 'J4.b': Object.freeze(['account', 'session', 'lease']),
+});
 const CLEANUP_REQUEST_DEADLINE_S = 10;
 /** Cases whose run writes feedback behind a fence (#1859, #1860): each needs its fence closed, cleaned and verified. */
 // J8 is one invocation with ONE AHT-07+AHT-08 fence (#1870), so it closes, cleans and verifies one fence, not two.

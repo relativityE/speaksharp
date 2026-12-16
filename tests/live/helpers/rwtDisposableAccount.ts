@@ -10,6 +10,7 @@ import {
     markRunOwnedAccountCanary, newDisposableEmail, requireApprovedSurface, rwtPreconditionFailures, runOwnedIdentityFailures,
     signUpDisposableAccount,
 } from './rwtJourney';
+import { parentReservedEmail } from './rwtParentWitness';
 
 export type RunOwner = {
     email: string; uid: string;
@@ -31,7 +32,8 @@ export async function prepareRunOwnedAccount(
     await installMicAcquisitionCounter(page);
     await page.goto('/auth/signup');
     await requireApprovedSurface(page, receipt);
-    owner.email = newDisposableEmail(label);
+    // Nightly take witness: the parent job's reserved address when it reserved one; otherwise minted here, as before.
+    owner.email = parentReservedEmail(label) ?? newDisposableEmail(label);
     receipt.forbid(owner.email, serviceRole);
     const account = await signUpDisposableAccount(page, owner.email);
     owner.uid = account.uid;

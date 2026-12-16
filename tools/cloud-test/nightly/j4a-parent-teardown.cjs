@@ -30,6 +30,7 @@ const { enumerateUsers, exactEmailLookup } = require('./account-lookup.cjs');
 const { reservationEmail } = require('./account-reservation.cjs');
 const { isCount } = require('./counts.cjs');
 const { LEG, RUN_OWNED_PREFIX } = require('./j4a-guarded-step.cjs');
+const { J4_LEGS } = require('./j4-cases.cjs');
 const { readJ4aStoppedWriters } = require('./j4a-writer-evidence.cjs');
 const { j4aRequiredStores } = require('./residue-inventory.cjs');
 
@@ -56,12 +57,13 @@ function leaseOnlyTakes(leaseIds, rows) {
 }
 
 /** The durable-record, reserved-email and confirmed-reference agreement both phases require. { email, ref } or { hold }. */
-function ownershipPreconditions({ createRecord, runId, configuredDomain, confirmedAccount }) {
+// `leg` (j4-cases.cjs): the bound case's leg. It defaults to J4.a, so a J4.b record checked without it fails closed (HOLD).
+function ownershipPreconditions({ createRecord, runId, configuredDomain, confirmedAccount, leg = LEG }) {
     const sent = createRecord?.sent;
     const ref = typeof sent?.lookupRef === 'string' ? sent.lookupRef : null;
     if (!sent) return { hold: 'no single durable create record for the journey', ref };
     if (createRecord.answered?.result?.outcome !== 'created') return { hold: 'the durable create record is not answered created', ref };
-    if (sent.leg !== LEG || typeof sent.emailDomain !== 'string' || typeof configuredDomain !== 'string' || sent.emailDomain !== configuredDomain.toLowerCase())
+    if (!J4_LEGS.includes(leg) || sent.leg !== leg || typeof sent.emailDomain !== 'string' || typeof configuredDomain !== 'string' || sent.emailDomain !== configuredDomain.toLowerCase())
         return { hold: 'the durable create record is not this leg under the run\'s fixed test domain', ref };
     let email;
     try { email = reservationEmail({ prefix: RUN_OWNED_PREFIX, journey: 'J4', runId, runAttempt: '1', domain: sent.emailDomain }); }
@@ -74,8 +76,8 @@ function ownershipPreconditions({ createRecord, runId, configuredDomain, confirm
  * BIND: the parent's independent owner confirmation. `transport` (admin-transport.cjs) is switched to its `bind` allowance; nothing here
  * touches the cleanup reserve. Resolves { owner, ref } or { hold, ref } (content-free).
  */
-async function confirmJ4aOwner({ admin, transport, createRecord, runId, configuredDomain, confirmedAccount }) {
-    const pre = ownershipPreconditions({ createRecord, runId, configuredDomain, confirmedAccount });
+async function confirmJ4aOwner({ admin, transport, createRecord, runId, configuredDomain, confirmedAccount, leg = LEG }) {
+    const pre = ownershipPreconditions({ createRecord, runId, configuredDomain, confirmedAccount, leg });
     if (pre.hold) return { hold: pre.hold, ref: pre.ref };
     if (!transport || typeof transport.setPhase !== 'function' || typeof transport.fetch !== 'function')
         return { hold: 'no bounded admin transport, so the lookup has no enforced allowance and nothing is sent', ref: pre.ref };
@@ -97,13 +99,13 @@ async function confirmJ4aOwner({ admin, transport, createRecord, runId, configur
  * before any delete; it changes nothing. Resolves { hold, nightlyCleanup }.
  */
 async function j4aParentTeardown({ nightly, admin, transport, createRecord, runId, configuredDomain, confirmedAccount, childClosed, preservedOwner,
-    stopped = null, binding = null, deadlineMs = transport?.deadlineMs ?? null, timeLeftMs = null, saveJournal = null, storesSource, observeTakes = null }) {
+    stopped = null, binding = null, deadlineMs = transport?.deadlineMs ?? null, timeLeftMs = null, saveJournal = null, storesSource, observeTakes = null, leg = LEG }) {
     const steps = [];
     const ref = typeof createRecord?.sent?.lookupRef === 'string' ? createRecord.sent.lookupRef : null;
     const hold = (reason, left = ref ? [{ kind: 'account', ref }] : []) => ({ hold: reason, nightlyCleanup: { steps: [...steps], left } });
     if (childClosed?.exited !== true || childClosed?.ownedPagesClosed !== true) return hold('the child has not exited with its owned pages verified closed');
     if (!createRecord?.sent) return hold('no single durable create record for the journey', []);
-    const pre = ownershipPreconditions({ createRecord, runId, configuredDomain, confirmedAccount });
+    const pre = ownershipPreconditions({ createRecord, runId, configuredDomain, confirmedAccount, leg });
     if (pre.hold) return hold(pre.hold);
     if (typeof preservedOwner !== 'string' || !UUID.test(preservedOwner)) return hold('no owner was preserved at binding, so teardown cannot know whom to delete (recovery required)');
     const owner = preservedOwner;
@@ -121,7 +123,7 @@ async function j4aParentTeardown({ nightly, admin, transport, createRecord, runI
         return hold('no reviewed, run-bound way to settle, remove and read back the save journal (account_save_obligations), so nothing is sent or deleted');
     transport.setPhase('teardown');
     const call = async (fn) => {
-        const r = await nightly.cleanup(LEG, fn);
+        const r = await nightly.cleanup(leg, fn);
         if (!r || r.sent !== true) { const e = new Error('cleanup reservation refused'); e.code = 'CLEANUP_REFUSED'; throw e; }
         return r.value;
     };
@@ -149,7 +151,7 @@ async function j4aParentTeardown({ nightly, admin, transport, createRecord, runI
 
     // 4. Before the FIRST delete: every remaining request fits the remaining reserve, the transport allowance and the time left.
     const needed = toClose.length + 5 + stores.length; // closes, journal settle, pre-delete, delete, proof, journal remove, one read per store
-    const reserve = typeof nightly.cleanupRemaining === 'function' ? nightly.cleanupRemaining(LEG) : null;
+    const reserve = typeof nightly.cleanupRemaining === 'function' ? nightly.cleanupRemaining(leg) : null;
     const allowance = transport.remaining('teardown');
     const time = timeLeftMs();
     if (!Number.isSafeInteger(reserve) || reserve < needed) return hold(`the cleanup reserve cannot cover the ${needed} remaining request(s), so nothing is deleted`);

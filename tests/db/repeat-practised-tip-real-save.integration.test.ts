@@ -52,6 +52,9 @@ const AFTER_D2 = [
     // unchanged complete_session_v2 as 'failed'. No attempt column or receipt change; v2 and retention are not replaced,
     // so the D2 oracles below run unchanged.
     '20261208010000_closed_tab_take_checkpoint_j5c.sql',
+    // J6: one nullable column on active_app_instance and two app-instance RPCs (release, atomic same-tab handoff). Nothing in
+    // sessions, the save or retention, so the D2 oracles below run unchanged.
+    '20261215170000_app_instance_reload_grace_j6.sql',
 ];
 
 /** Only what Supabase provides outside the migrations (verbatim from the trial current-chain suite). */

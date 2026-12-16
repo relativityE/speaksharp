@@ -20,15 +20,15 @@ const STARTUP_SLACK_MS = 120_000; // Playwright start-up, browser launch and rec
 
 /** Each leg's spec timeout and its declared worst-case finalization (summed over the finalizer source files). */
 const LEGS = Object.freeze({
-    'J4.a': Object.freeze({ specTimeoutMs: 1_800_000, finalizerMs: 855_000 }),   // rwt-save-retry-recovery.live.spec.ts
-    'J4.b': Object.freeze({ specTimeoutMs: 1_800_000, finalizerMs: 855_000 }),   // rwt-save-retry-recovery.live.spec.ts
+    'J4.a': Object.freeze({ specTimeoutMs: 1_800_000, finalizerMs: 900_000 }),   // rwt-save-retry-recovery.live.spec.ts
+    'J4.b': Object.freeze({ specTimeoutMs: 1_800_000, finalizerMs: 900_000 }),   // rwt-save-retry-recovery.live.spec.ts
     'J5.a': Object.freeze({ specTimeoutMs: 2_400_000, finalizerMs: 615_000 }),   // rwt-pending-start-navigation.live.spec.ts
     'J5.b': Object.freeze({ specTimeoutMs: 1_800_000, finalizerMs: 1_786_500 }), // rwt-abandon-and-two-tabs.live.spec.ts (all 3 journeys' steps)
     'J5.c': Object.freeze({ specTimeoutMs: 1_800_000, finalizerMs: 1_786_500 }), // rwt-abandon-and-two-tabs.live.spec.ts (all 3 journeys' steps)
     'J6': Object.freeze({ specTimeoutMs: 1_800_000, finalizerMs: 1_786_500 }),   // rwt-abandon-and-two-tabs.live.spec.ts (all 3 journeys' steps)
-    'J7.a': Object.freeze({ specTimeoutMs: 1_800_000, finalizerMs: 915_000 }),   // helpers/rwtAdverseJourney.ts
-    'J7.b': Object.freeze({ specTimeoutMs: 1_800_000, finalizerMs: 915_000 }),   // helpers/rwtAdverseJourney.ts
-    'J7.c': Object.freeze({ specTimeoutMs: 1_800_000, finalizerMs: 915_000 }),   // helpers/rwtAdverseJourney.ts
+    'J7.a': Object.freeze({ specTimeoutMs: 1_800_000, finalizerMs: 960_000 }),   // helpers/rwtAdverseJourney.ts
+    'J7.b': Object.freeze({ specTimeoutMs: 1_800_000, finalizerMs: 960_000 }),   // helpers/rwtAdverseJourney.ts
+    'J7.c': Object.freeze({ specTimeoutMs: 1_800_000, finalizerMs: 960_000 }),   // helpers/rwtAdverseJourney.ts
 });
 
 /** The launcher budget in ms for an ordinary leg, or null for a leg with no reviewed budget (the launcher then refuses). */

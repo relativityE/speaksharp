@@ -18,7 +18,9 @@ async function setup(t) {
     t.after(()=>fs.rm(cwd,{recursive:true,force:true}));
     return {occurrence,servedSha,cwd,dispatchId:'J5.b',
         jobEnv:{PATH:'/usr/bin',LIVE_TEST_EMAIL_DOMAIN:domain,SUPABASE_URL:'https://'+readbackContract.host,
-            SUPABASE_SERVICE_ROLE_KEY:testCred,UNRELATED_TOKEN:'must not reach child',RWT_PRACTICE_CONSENT:'save_on_coaching_on'},
+            SUPABASE_SERVICE_ROLE_KEY:testCred,UNRELATED_TOKEN:'must not reach child',RWT_PRACTICE_CONSENT:'save_on_coaching_on',
+            // The parent's independent readback holds these; the browser child must never receive them.
+            POSTHOG_PERSONAL_API_KEY:'parent-only-read-key',POSTHOG_PROJECT_ID:'1',POSTHOG_API_HOST:'https://posthog.invalid'},
         readAdmission:async identity=>({...identity,domain,allowedWrites:'run-owned-account-only',coachProvider:'none',maxCreates:1}),
         reserve:async()=>true, readServedSha:async()=>servedSha};
 }
@@ -38,6 +40,8 @@ test('exact reviewed spec receives its run identity and reports a failure receip
             assert.equal(env.GITHUB_SHA,occurrence.sha);
             assert.equal(env.RWT_PRACTICE_CONSENT,'save_on');
             assert.equal(env.UNRELATED_TOKEN,undefined);
+            assert.deepEqual(Object.keys(env).filter(k=>/POSTHOG/i.test(k)),[]);
+            assert.equal(Object.values(env).includes('parent-only-read-key'),false);
             assert.equal(env.SUPABASE_SERVICE_ROLE_KEY,testCred);
             assert.ok(args.includes('--retries=0'));
             await receipt(cwd);

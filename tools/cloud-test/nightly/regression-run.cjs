@@ -20,7 +20,7 @@ const { JOURNEYS } = require('./journey-plan.cjs');
 const { NIGHTLY, STRICT, preflightMatches, trustedNightlyKickoff } = require('./release-binding-policy.cjs');
 const { VerdictLedger, runVerdict } = require('./leg-verdicts.cjs');
 const { outcomeOf } = require('./case-results.cjs');
-const { J8_SUITE, mapJ8Receipt } = require('./j8-receipt-mapping.cjs');
+const { J8_REASON_CODES, J8_SUITE, mapJ8Receipt } = require('./j8-receipt-mapping.cjs');
 const { buildPlan, dispatchArgv, quotaEstimate } = require('./regression-sequence.cjs');
 const { J8_RUNNER_LOG, UNFINALIZED_NOTE, UNFINALIZED_SUITES, readArtifactDir } = require('./artifact-files.cjs');
 
@@ -94,6 +94,58 @@ function diagnosticScopeOnly(final, receipt) {
         && Array.isArray(final.humanObservations) && final.humanObservations.every((h) => h && h.result === 'PASS');
 }
 
+// Reduced diagnostic classes only. In particular, never copy receipt text, counts or marker timing into a disposition.
+function observedFailureKind(row, raw) {
+    if (row.verdict !== 'FAIL' || !['telemetry decodable', 'marker timing vs audio'].includes(row.step)) return null;
+    const matches = raw.filter(x => x?.step === row.step);
+    if (matches.length !== 1 || matches[0].verdict !== row.verdict) return null;
+    const e = matches[0].evidence;
+    if (row.step === 'telemetry decodable') {
+        const counts = [e?.events, e?.undecodable, e?.blindBeacons];
+        if (!counts.every(n => Number.isSafeInteger(n) && n >= 0)) return null;
+        // Request-level only (Sam, 15 Dec): absent in receipts written before the count existed, which then classify as before.
+        const eventless = e.eventlessBodies === undefined ? 0 : e.eventlessBodies;
+        if (!Number.isSafeInteger(eventless) || eventless < 0) return null;
+        if (e.undecodable > 0) return 'telemetry-undecodable-body';
+        if (e.events === 0) return eventless > 0 ? 'telemetry-eventless-body'
+            : e.blindBeacons > 0 ? 'telemetry-no-readable-bodies' : 'telemetry-no-events';
+        return null;
+    }
+    if (typeof e?.perPoint !== 'string' || e.perPoint.length > 512) return null;
+    const kinds = new Set(e.perPoint.split(',').flatMap(value => {
+        if (/^early@-?\d+\.\d{3}\.\.-?\d+\.\d{3}$/.test(value)) return ['marker-early'];
+        if (/^late@-?\d+\.\d{3}\.\.-?\d+\.\d{3}$/.test(value)) return ['marker-late'];
+        if (/^out-of-order@-?\d+\.\d{3}\.\.-?\d+\.\d{3}$/.test(value)) return ['marker-out-of-order'];
+        if (value === 'marked-though-never-spoken') return ['marker-unspoken'];
+        if (value === 'no-live-change') return ['marker-no-live-change'];
+        return [];
+    }));
+    return kinds.size > 1 ? 'marker-multiple-violations' : kinds.values().next().value ?? null;
+}
+
+// Focus only: publish a closed observation class, not receipt times, counts or text. An arrival is not a point match.
+function observedFocusArrival(row, raw, suite) {
+    if (!['focus-points-session', 'focus-points-partial'].includes(suite) ||
+        row.step !== 'marker timing vs audio' || !['FAIL', 'HOLD'].includes(row.verdict)) return null;
+    const matches = raw.filter(x => x?.step === row.step);
+    if (matches.length !== 1 || matches[0].verdict !== row.verdict) return null;
+    const e = matches[0].evidence;
+    const n = e?.focusControllerArrivalSamples;
+    const first = e?.focusControllerArrivalFirstMs;
+    const last = e?.focusControllerArrivalLastMs;
+    const observed = e?.focusPoint3ObservedMs;
+    const before = e?.focusPoint3ControllerArrivalsBeforeObservation;
+    const ms = v => Number.isSafeInteger(v) && v >= 0 && v <= 300_000;
+    if (!Number.isSafeInteger(n) || n < 0 || n > 32 || typeof e?.focusControllerArrivalTruncated !== 'boolean' ||
+        (n === 0 ? first !== null || last !== null : !ms(first) || !ms(last) || first > last) ||
+        (observed === null ? before !== null : !ms(observed) || !Number.isSafeInteger(before) || before < 0 || before > n) ||
+        (n > 0 && observed !== null && ((first <= observed) !== (before > 0) || (last <= observed) !== (before === n)))) return null;
+    if (e.focusControllerArrivalTruncated) return n === 32 ? 'focus-arrival-samples-truncated' : null;
+    if (n === 0) return 'focus-controller-no-arrival-samples';
+    if (observed === null) return 'focus-controller-arrivals-marker-unobserved';
+    return before > 0 ? 'focus-controller-arrival-before-observation' : 'focus-controller-arrivals-after-observation';
+}
+
 /** Count receipt-backed assertions, not manifest entries or unobserved verdicts.
  * Cleanup and the receipt's own privacy check do not witness product execution.
  * A suite spanning several legs contributes its assertions once;
@@ -111,8 +163,20 @@ function observedAssertions(rows, nonGating = [], { suite = '', raw = rows } = {
             const ownShortStop = suite === 'open-mic-first-session' && r.step === 'short-stop-no-save'
                 && raw.filter((x) => x?.step === r.step && x.verdict === r.verdict && x.evidence?.leg === 'J1.c'
                     && x.evidence?.stopPressedWhileRecording === true).length === 1;
-            const leg = j8 ? j8[1] : ownShortStop ? 'J1.c' : null;
+            // Only the authored J1 product observations can attest execution of these legs. The separate diagnostic
+            // allowlist is not authority: a shared row, a duplicate, or a claimed label on another row is insufficient.
+            const j1ProductLeg = suite === 'open-mic-first-session'
+                ? /^filler "(?:um|uh|ah)" vs corpus$/.test(r.step) ? 'J1.a'
+                    : r.step === 'coaching differs between takes' ? 'J1.b' : null
+                : null;
+            const sameStep = j1ProductLeg ? raw.filter(x => x?.step === r.step) : [];
+            const ownProduct = sameStep.length === 1 && sameStep[0].verdict === r.verdict
+                && sameStep[0].evidence?.leg === j1ProductLeg;
+            const leg = j8 ? j8[1] : ownShortStop ? 'J1.c' : ownProduct ? j1ProductLeg : null;
+            const failureKind = observedFailureKind(r, raw);
+            const focusArrival = observedFocusArrival(r, raw, suite);
             return { assertion: short(r.step, 180), verdict: r.verdict, ...(leg ? { leg } : {}),
+                ...(failureKind ? { failureKind } : {}), ...(focusArrival ? { focusArrival } : {}),
                 ...(r.verdict === 'PASS' ? {} : { reason: short(r.detail, 240) || 'no reason in the receipt' }) };
         });
 }
@@ -222,6 +286,19 @@ function scoreSuite(d, suite, files, expectedSha) {
 }
 
 /**
+ * #10: the leg's fixed reason labels from the runner summary, as ` (label, label)`. Only J8_REASON_CODES labels are shown, in their
+ * order; anything else in the summary is ignored, so no free text reaches the report. Empty when the leg names none.
+ */
+function j8Labels(sum, leg) {
+    const named = Array.isArray(sum?.reasons?.[leg]) ? sum.reasons[leg] : [];
+    return J8_REASON_CODES.filter((c) => named.includes(c));
+}
+function j8ReasonSuffix(sum, leg) {
+    const labels = j8Labels(sum, leg);
+    return labels.length ? ` (${labels.join(', ')})` : '';
+}
+
+/**
  * J8 runs in rc-gates' own j8-runner job (Codex P2 on c85ff7fe). Its artifact holds the spec's receipt and the parent runner's
  * one summary line (`J8_RUNNER_RESULT {...}`, j8RunSummary): per-leg verdicts already settled by the runner's own readback and
  * evaluation, the cleanup result and the create journal. The legs count only with positive zero-residue cleanup (`complete`,
@@ -251,7 +328,7 @@ function scoreJ8Runner(d, files, expectedSha) {
     if (blocker) {
         const res = stop(blocker);
         for (const leg of d.suites[suite]) {
-            res.legs.set(leg, sum.legs?.[leg] === 'FAIL' ? { outcome: 'FAIL', reason: `J8 parent runner: FAIL; ${blocker}` } : { outcome: 'HOLD', reason: `stopped: ${blocker}` });
+            res.legs.set(leg, sum.legs?.[leg] === 'FAIL' ? { outcome: 'FAIL', labels: j8Labels(sum, leg), reason: `J8 parent runner: FAIL${j8ReasonSuffix(sum, leg)}; ${blocker}` } : { outcome: 'HOLD', labels: j8Labels(sum, leg), reason: `stopped: ${blocker}${j8ReasonSuffix(sum, leg) && `; J8 parent runner: ${['PASS', 'HOLD'].includes(sum.legs?.[leg]) ? sum.legs[leg] : 'HOLD'}${j8ReasonSuffix(sum, leg)}`}` });
         }
         const failed = [...res.legs].filter(([, v]) => v.outcome === 'FAIL').map(([l]) => l);
         res.suites = [{ suite, outcome: failed.length ? 'FAIL' : 'HOLD', reason: `J8 parent runner (exit ${sum.exitCode}); ${blocker}`, legs: res.legs,
@@ -263,7 +340,7 @@ function scoreJ8Runner(d, files, expectedSha) {
     for (const leg of d.suites[suite]) {
         const v = sum.legs?.[leg];
         const o = v === 'PASS' || v === 'FAIL' || v === 'HOLD' ? v : 'HOLD';
-        legs.set(leg, { outcome: o, reason: v === o ? `J8 parent runner: ${o}` : 'the J8 parent runner reported no verdict for this leg' });
+        legs.set(leg, { outcome: o, labels: v === o && o !== 'PASS' ? j8Labels(sum, leg) : [], reason: v === o ? `J8 parent runner: ${o}${j8ReasonSuffix(sum, leg)}` : 'the J8 parent runner reported no verdict for this leg' });
         outcome = worse(outcome, o);
     }
     const reason = `J8 parent runner (exit ${sum.exitCode}): ${[...legs].map(([l, v]) => `${l} ${v.outcome}`).join(', ')}`;

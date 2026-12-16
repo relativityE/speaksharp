@@ -148,6 +148,18 @@ export const CANARY_READINESS_OBSERVER_MIGRATION = Object.freeze({
     runtimeReadinessObserver: true,
 });
 
+// J6 (nightly 49570277411): the pagehide release and the atomic same-tab handoff for the strict one-instance slot. Additive:
+// one nullable column and two client RPCs. Like J5.c it requires the one-instance fence (#2062) and everything J5.c requires,
+// and J5.c itself, plus the canary observer allowlisted before it (Production holds all of them); it leaves billing 129 and the
+// privacy entries as the ledger holds them. It postdates the observer's fixed contract, so the observer never requires it.
+export const APP_INSTANCE_RELOAD_HANDOFF_MIGRATION = Object.freeze({
+    version: '20261215170000',
+    file: '20261215170000_app_instance_reload_grace_j6.sql',
+    sha256: '7e92565cf58bd57195e2edfb932b0749c3d7bb05f22e5828c2c9425989b123a9',
+    classification: 'staged',
+    afterRuntimeReadinessContract: true,
+});
+
 export const EXACT_MIGRATION_ALLOWLIST = Object.freeze([
     Object.freeze({
         version: '20260811143000',
@@ -480,6 +492,8 @@ export const EXACT_MIGRATION_ALLOWLIST = Object.freeze([
     // J5.c: after #2062, which it requires together with #1900, #2079, #2090 and the coaching chain.
     CLOSED_TAB_CHECKPOINT_MIGRATION,
     CANARY_READINESS_OBSERVER_MIGRATION,
+    // J6: after J5.c and the observer; requires J5.c and everything J5.c requires (see resolveExactMigrationConfig).
+    APP_INSTANCE_RELOAD_HANDOFF_MIGRATION,
     Object.freeze({
         version: '20260812042000',
         file: '20260812042000_trial_activation_stamp_1282.sql',
@@ -565,7 +579,7 @@ export function resolveExactMigrationConfig(env = process.env) {
         const inAppInstanceRollout = target === STRICT_APP_INSTANCE_MIGRATION;
         // J5.c requires everything #2062 requires plus #2062 itself and the #1900/#2079/#2090 trio, and leaves billing 129
         // and the privacy entries as they are.
-        const afterAppInstance = target === CLOSED_TAB_CHECKPOINT_MIGRATION;
+        const afterAppInstance = target === CLOSED_TAB_CHECKPOINT_MIGRATION || target === APP_INSTANCE_RELOAD_HANDOFF_MIGRATION;
         const chainBefore = new Set(COACHING_CHAIN.slice(0, Math.max(chainIndex, 0)).map(({ version }) => version));
         const chainVersions = new Set(COACHING_CHAIN.map(({ version }) => version));
         // The fallback is allowlisted after the privacy entries but independent of them: it neither requires them nor
@@ -594,17 +608,20 @@ export function resolveExactMigrationConfig(env = process.env) {
             requiresIncludeAll: targetIndex === 0 || OUT_OF_ORDER_TARGETS.includes(target.version),
             requiredAppliedVersions: isCanaryObserver
                 ? [APPLIED_WEBHOOK_PREREQUISITE, ...EXACT_MIGRATION_ALLOWLIST
-                    .filter(m => m.classification === 'staged' && !m.runtimeReadinessObserver).map(m => m.version)]
+                    .filter(m => m.classification === 'staged' && !m.runtimeReadinessObserver && !m.afterRuntimeReadinessContract)
+                    .map(m => m.version)]
                 : [
                 APPLIED_WEBHOOK_PREREQUISITE,
                 ...EXACT_MIGRATION_ALLOWLIST.slice(0, targetIndex).map(({ version }) => version)
-                    .filter(version => version !== CANARY_READINESS_OBSERVER_MIGRATION.version
+                    // Only a migration allowlisted after the observer's fixed contract (J6) requires the observer itself.
+                    .filter(version => (version !== CANARY_READINESS_OBSERVER_MIGRATION.version || target.afterRuntimeReadinessContract === true)
                         && (!(inChain || afterChain || inAppInstanceRollout || afterAppInstance) || version !== independentBilling.version)
                         // Each chain member sits after (and requires) its chain predecessors, matching the T2 ledger order.
                         && (!coachingVersions.has(version) || chainBefore.has(version) || inPrivacyRollout || afterChain || afterAppInstance
                             || (inAppInstanceRollout && chainVersions.has(version)))
                         && (!privacyVersions.has(version) || inPrivacyRollout)
-                        && ((version !== STRICT_APP_INSTANCE_MIGRATION.version && version !== CLOSED_TAB_CHECKPOINT_MIGRATION.version)
+                        && ((version !== STRICT_APP_INSTANCE_MIGRATION.version && version !== CLOSED_TAB_CHECKPOINT_MIGRATION.version
+                            && version !== APP_INSTANCE_RELOAD_HANDOFF_MIGRATION.version)
                             || target.classification !== 'commercial-activation')),
             ],
             excludedMigrations: uniqueExclusions([
@@ -622,7 +639,8 @@ export function resolveExactMigrationConfig(env = process.env) {
                         .map(({ version, file }) => ({ version, file }))
                     : []), ABANDONMENT_WITHHELD_REFUND, ...((independentOfPrivacy || inAppInstanceRollout) ? [] : [COMPLETION_QUALIFICATION_WITHHELD])] : []),
                 ...(target.classification === 'commercial-activation'
-                    ? [...COACHING_CHAIN, TAKE_CROSSES_EXPIRY_MIGRATION, AT_CAP_LEASE_MIGRATION, AT_CAP_FIRST_COMPLETION_MIGRATION, ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION, ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION, STRICT_APP_INSTANCE_MIGRATION, CLOSED_TAB_CHECKPOINT_MIGRATION, CANARY_READINESS_OBSERVER_MIGRATION]
+                    ? [...COACHING_CHAIN, TAKE_CROSSES_EXPIRY_MIGRATION, AT_CAP_LEASE_MIGRATION, AT_CAP_FIRST_COMPLETION_MIGRATION, ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION, ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION, STRICT_APP_INSTANCE_MIGRATION, CLOSED_TAB_CHECKPOINT_MIGRATION, CANARY_READINESS_OBSERVER_MIGRATION,
+                        APP_INSTANCE_RELOAD_HANDOFF_MIGRATION]
                         .map(({ version, file }) => ({ version, file })) : []),
             ]),
             allowlisted: true,
@@ -1029,6 +1047,8 @@ export const TARGET_POSTFLIGHT_GATES = Object.freeze([
     // both triggers enabled, exactly one active expiry cron job, the retention pins and every other public function unchanged.
     Object.freeze({ id: 'postflight_20261209023000', targetFile: '20261209023000_canary_runtime_readiness_v1' }),
     Object.freeze({ id: 'postflight_20261208010000', targetFile: '20261208010000_closed_tab_take_checkpoint_j5c' }),
+    // J6: the released-instance column and both functions' shape and signed-in-only EXECUTE (read-only).
+    Object.freeze({ id: 'postflight_20261215170000', targetFile: '20261215170000_app_instance_reload_grace_j6' }),
 ]);
 
 /**

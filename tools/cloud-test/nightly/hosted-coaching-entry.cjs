@@ -4,6 +4,7 @@ const {bindCoachingAdmission}=require('./hosted-coaching-plan.cjs');
 const {readHostedOccurrence}=require('./hosted-occurrence.cjs');
 const {DISPATCHES}=require('./regression-sequence.cjs');
 const {scoreDispatch}=require('./regression-run.cjs');
+const {J8_REASON_CODES}=require('./j8-receipt-mapping.cjs');
 const {launchDiagnosis}=require('./launch-diagnosis.cjs');
 const {rowDiagnostics,hasDiagnostics}=require('./coaching-row-allowlist.cjs');
 const deny=reason=>({admitted:false,executed:false,reason,qualification:'nightly-only'});
@@ -60,8 +61,12 @@ async function runHostedCoaching({env,checkoutSha,servedSha,dispatch,ports}={}) 
         // (coaching-row-allowlist.cjs). They never change executedLegs, legs, stop or reason; one mapped row is not evidence
         // that a whole leg ran.
         const diagnostics=rowDiagnostics(score.suites,{dispatchSuites:expected.suites});
+        // #10: the J8 parent runner's fixed reason labels for each non-PASS leg (closed set only; never verdict-changing).
+        const legReasons=Object.fromEntries([...score.legs].map(([id,row])=>[id,J8_REASON_CODES.filter(c=>
+            Array.isArray(row.labels)&&row.labels.includes(c))]).filter(([,labels])=>labels.length>0));
         return {admitted:true,executed:true,qualification:'nightly-only',stop:score.stop!==null,executedLegs,
             ...(hasDiagnostics(diagnostics)?{diagnostics}:{}),
+            ...(Object.keys(legReasons).length?{legReasons}:{}),
             legs:Object.fromEntries([...score.legs].map(([id,row])=>[id,row.outcome==='PASS'&&!telemetryVerified?'HOLD':row.outcome])),
             reason:score.stop!==null?'cleanup-or-settled-receipts-unverified':
                 telemetryVerified?'scored-settled-receipts':'independent-telemetry-readback-not-proven'};

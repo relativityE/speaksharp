@@ -8,6 +8,7 @@ const {collectHostedBrowserDispositions}=require('./collect-hosted-browser-dispo
 const {ordinaryBrowserCommand}=require('./ordinary-browser-command.cjs');
 const {DISPATCHES}=require('./regression-sequence.cjs');
 const {cleanupProven}=require('./leg-proof.cjs');
+const {J8_REASON_CODES}=require('./j8-receipt-mapping.cjs');
 const SHA=/^[a-f0-9]{40}$/;
 const DIGEST=/^[a-f0-9]{64}$/;
 
@@ -52,8 +53,11 @@ async function reportFromHostedArtifacts({root,binding}={}){
         for(const id of report.executedLegs){
             const outcome=report.legs?.[id];
             if(!['PASS','FAIL','HOLD'].includes(outcome))continue;
+            // #10: a non-PASS J8 leg names its first fixed reason label (closed set) instead of the generic observation.
+            const label=dispatch==='J8'&&outcome!=='PASS'&&Array.isArray(report.legReasons?.[id])?
+                J8_REASON_CODES.find(c=>report.legReasons[id].includes(c)):undefined;
             rows.push({binding,id,scope:'deployed-product',executed:true,outcome,
-                cleanupVerified:cleanupProven.coaching(report),reason:cleanupProven.coaching(report)?'named-browser-check-observed':'cleanup-unproven'});
+                cleanupVerified:cleanupProven.coaching(report),reason:cleanupProven.coaching(report)?label??'named-browser-check-observed':'cleanup-unproven'});
         }
     }
     let trialBrowser=null;

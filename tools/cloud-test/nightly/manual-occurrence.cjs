@@ -13,7 +13,8 @@ const authorized=new WeakMap();
 const expectedFields='actorId,checkoutSha,nonce,notAfter,notBefore,schema,servedSha';
 
 // Contract only. The workflow must obtain run and protected digest from GitHub independently,
-// and atomically reserve the same date slot as the scheduler before letting a child execute.
+// and atomically reserve this run's own occurrence, consuming the one-use approval in the same commit
+// (nightly-state-claim.cjs), before letting a child execute.
 function verifyManualOccurrence({run,inputs,binding,bytes,digest,now}={}){
  if(!binding||binding.repo!==REPO||binding.workflow!==WORKFLOW||binding.ref!==REF||binding.refProtected!==true
     ||binding.attempt!==1||!/^[1-9]\d{0,15}$/.test(binding.runId??'')
@@ -33,17 +34,24 @@ function verifyManualOccurrence({run,inputs,binding,bytes,digest,now}={}){
     ||run.triggering_actor?.id!==approval.actorId||approval.nonce!==inputs.approval_nonce
     ||approval.checkoutSha!==binding.checkoutSha||approval.servedSha!==binding.servedSha)return denied('approval-binding-mismatch');
  const start=utc(approval.notBefore),end=utc(approval.notAfter),arrived=utc(run.created_at);
- if(![start,end,arrived,now].every(Number.isFinite)||end-start>3600000||arrived<start||now<arrived||now>=end
-    ||new Date(arrived).getUTCHours()<3)return denied('approval-window-unverified');
+ if(![start,end,arrived,now].every(Number.isFinite)||end-start>3600000||arrived<start||now<arrived||now>=end)
+    return denied('approval-window-unverified');
+ // No time-of-day limit (PO, 12-15): a manual run is its own occurrence (occurrence-key.cjs), so it never competes
+ // with the 03:00Z scheduled night for a claim; `slot` only names the UTC date it arrived on.
  const slot=`${run.created_at.slice(0,10)}T03:00:00Z`;
  const occurrence=Object.freeze({
      repo:REPO,workflow:WORKFLOW,ref:REF,refProtected:true,name:'workflow_dispatch',
      attempt:1,runId:binding.runId,sha:binding.checkoutSha,slot,
  });
- authorized.set(occurrence,binding.servedSha);
+ authorized.set(occurrence,{servedSha:binding.servedSha,approvalSha256:digest});
  return {admitted:true,servedSha:binding.servedSha,occurrence};
 }
 function isAuthorizedManualOccurrence(occurrence,servedSha){
- return occurrence?.name==='workflow_dispatch'&&authorized.get(occurrence)===servedSha&&SHA.test(servedSha??'');
+ return occurrence?.name==='workflow_dispatch'&&authorized.get(occurrence)?.servedSha===servedSha&&SHA.test(servedSha??'');
 }
-module.exports={verifyManualOccurrence,isAuthorizedManualOccurrence};
+/** The pinned approval's digest for a verified manual occurrence, or null. The claim consumes it exactly once. */
+function manualApprovalDigest(occurrence){
+ return occurrence?.name==='workflow_dispatch'&&HASH.test(authorized.get(occurrence)?.approvalSha256??'')
+    ?authorized.get(occurrence).approvalSha256:null;
+}
+module.exports={verifyManualOccurrence,isAuthorizedManualOccurrence,manualApprovalDigest};

@@ -103,6 +103,29 @@ test('diagnostics never change which legs ran: J1.a, J1.b and J1.c keep the exis
     assert.deepEqual((await runHostedCoaching(bound.args)).executedLegs.filter((l) => l !== 'J1.d'), ['J1.c']);
 });
 
+test('explicit J1 product observations credit execution without converting failures to passes', async () => {
+    const x = fixture('J1', { 'open-mic-first-session': [
+        { step: 'filler "uh" vs corpus', verdict: 'FAIL', evidence: { leg: 'J1.a' } },
+        { step: 'coaching differs between takes', verdict: 'FAIL', evidence: { leg: 'J1.b' } },
+        { step: 'short-stop-no-save', verdict: 'HOLD', evidence: { leg: 'J1.c' } },
+    ] });
+    const v = await runHostedCoaching(x.args);
+    assert.deepEqual(v.executedLegs.filter(leg => leg !== 'J1.d'), ['J1.a', 'J1.b']);
+    assert.equal(v.legs['J1.a'], 'FAIL');
+    assert.equal(v.legs['J1.b'], 'FAIL');
+});
+
+test('shared, misbound or duplicate assertions cannot grant J1 execution credit', async () => {
+    const x = fixture('J1', { 'open-mic-first-session': [
+        { step: 'telemetry sent', verdict: 'PASS', evidence: { leg: 'J1.a' } },
+        { step: 'filler "um" vs corpus', verdict: 'PASS', evidence: { leg: 'J1.b' } },
+        { step: 'coaching differs between takes', verdict: 'FAIL', evidence: { leg: 'J1.b' } },
+        { step: 'coaching differs between takes', verdict: 'PASS', evidence: { leg: 'J1.b' } },
+    ] });
+    const v = await runHostedCoaching(x.args);
+    assert.deepEqual(v.executedLegs.filter(leg => leg !== 'J1.d'), []);
+});
+
 test('diagnostics never change a leg outcome', async () => {
     const x = fixture('J1', { 'open-mic-first-session': [
         { step: 'next Start', verdict: 'PASS' }, { step: 'signup', verdict: 'FAIL' },
@@ -111,6 +134,61 @@ test('diagnostics never change a leg outcome', async () => {
     assert.equal(v.legs['J1.b'], 'FAIL', 'the suite verdict still governs the leg outcome');
     const held = fixture('J1', { 'open-mic-first-session': [{ step: 'next Start', verdict: 'PASS' }] }, { telemetryVerified: false });
     assert.equal((await runHostedCoaching(held.args)).legs['J1.b'], 'HOLD');
+});
+
+test('publishes only fixed telemetry and marker failure kinds from observed rows', async () => {
+    const bind = ['focus-points-session', 'J3.a'];
+    const run = rows => runHostedCoaching(fixture(bind[1], { [bind[0]]: rows }).args);
+    for (const [events, undecodable, blindBeacons, kind, eventlessBodies] of [
+        [1, 2, 0, 'telemetry-undecodable-body'], [0, 0, 2, 'telemetry-no-readable-bodies'], [0, 0, 0, 'telemetry-no-events'],
+        // Sam, 15 Dec (#9): request-level eventless count; undecodable still wins, and an eventless body beats a blind beacon.
+        [0, 0, 2, 'telemetry-eventless-body', 1], [0, 0, 0, 'telemetry-eventless-body', 3], [0, 1, 0, 'telemetry-undecodable-body', 3],
+    ]) {
+        const v = await run([{ step: 'telemetry decodable', verdict: 'FAIL', detail: PLANTED[0], evidence: { events, undecodable, blindBeacons, private: PLANTED[1], ...(eventlessBodies === undefined ? {} : { eventlessBodies }) } }]);
+        assert.deepEqual(v.diagnostics.byOwner['J3.a'].notPassing, [{ id: 'telemetry-decodable', verdict: 'FAIL', kind }]);
+        assert.equal(v.legs['J3.a'], 'FAIL');
+        assert.doesNotMatch(JSON.stringify(v), /PLANTED|"events":|"blindBeacons":|"eventlessBodies":/);
+    }
+    const bounds = 'ok@12.345..12.678,late@23.450..24.000';
+    const one = await run([{ step: 'marker timing vs audio', verdict: 'FAIL', evidence: { perPoint: bounds } }]);
+    assert.deepEqual(one.diagnostics.byOwner['J3.a'].notPassing, [{ id: 'marker-timing-vs-audio', verdict: 'FAIL', kind: 'marker-late' }]);
+    assert.ok(!JSON.stringify(one).includes('23.450'));
+    // Exercise the real receipt-to-uploaded-disposition path. Keep only a named relationship, never timestamps, text or counts.
+    const focusEvidence = { perPoint: bounds, focusControllerArrivalSamples: 2, focusControllerArrivalFirstMs: 21979,
+        focusControllerArrivalLastMs: 23691, focusControllerArrivalTruncated: false, focusPoint3ObservedMs: 23027,
+        focusPoint3ControllerArrivalsBeforeObservation: 1, private: PLANTED[1] };
+    for (const verdict of ['FAIL', 'HOLD']) {
+        const evidence = { ...focusEvidence };
+        const d = await run([{ step: 'marker timing vs audio', verdict, detail: PLANTED[0], evidence }]);
+        assert.deepEqual(d.diagnostics.byOwner['J3.a'].notPassing, [{ id: 'marker-timing-vs-audio', verdict,
+            ...(verdict === 'FAIL' ? { kind: 'marker-late' } : {}), focusArrival: 'focus-controller-arrival-before-observation' }]);
+        assert.doesNotMatch(JSON.stringify(d), /PLANTED|21979|23691|23027|focusControllerArrivalSamples/);
+    }
+    for (const [extra, expected] of [
+        [{ focusControllerArrivalSamples: 0, focusControllerArrivalFirstMs: null, focusControllerArrivalLastMs: null,
+            focusPoint3ControllerArrivalsBeforeObservation: 0 }, 'focus-controller-no-arrival-samples'],
+        [{ focusPoint3ObservedMs: null, focusPoint3ControllerArrivalsBeforeObservation: null }, 'focus-controller-arrivals-marker-unobserved'],
+        [{ focusPoint3ObservedMs: 20000, focusPoint3ControllerArrivalsBeforeObservation: 0 }, 'focus-controller-arrivals-after-observation'],
+        [{ focusControllerArrivalSamples: 32, focusControllerArrivalTruncated: true }, 'focus-arrival-samples-truncated'],
+    ]) {
+        const d = await run([{ step: 'marker timing vs audio', verdict: 'FAIL', evidence: { ...focusEvidence, ...extra } }]);
+        assert.equal(d.diagnostics.byOwner['J3.a'].notPassing[0].focusArrival, expected);
+    }
+    const duplicated = await run([1, 2].map(() => ({ step: 'marker timing vs audio', verdict: 'FAIL', evidence: focusEvidence })));
+    assert.ok(duplicated.diagnostics.byOwner['J3.a'].notPassing.every(r => !('focusArrival' in r)));
+    const inconsistent = await run([{ step: 'marker timing vs audio', verdict: 'FAIL',
+        evidence: { ...focusEvidence, focusPoint3ControllerArrivalsBeforeObservation: 0 } }]);
+    assert.deepEqual(inconsistent.diagnostics.byOwner['J3.a'].notPassing,
+        [{ id: 'marker-timing-vs-audio', verdict: 'FAIL', kind: 'marker-late' }]);
+    const many = await run([{ step: 'marker timing vs audio', verdict: 'FAIL', evidence: { perPoint: bounds + ',no-live-change' } }]);
+    assert.equal(many.diagnostics.byOwner['J3.a'].notPassing[0].kind, 'marker-multiple-violations');
+    const forged = rowDiagnostics([{ suite: bind[0], assertions: [
+        { assertion: 'marker timing vs audio', verdict: 'FAIL', failureKind: 'telemetry-no-events', focusArrival: PLANTED[2] },
+        { assertion: 'telemetry decodable', verdict: 'FAIL', failureKind: PLANTED[0] },
+    ] }], { dispatchSuites: { [bind[0]]: [bind[1]] } });
+    assert.deepEqual(forged.byOwner[bind[1]].notPassing, [
+        { id: 'marker-timing-vs-audio', verdict: 'FAIL' }, { id: 'telemetry-decodable', verdict: 'FAIL' },
+    ]);
 });
 
 test('J8 reporting is unchanged: no diagnostics key', async () => {
@@ -233,4 +311,12 @@ test('a lone mapped PASS row with verified telemetry never reports a leg as an e
     const v = await runHostedCoaching(x.args);
     assert.equal(v.legs['J1.b'], 'PASS', 'precondition: the suite verdict is PASS');
     assert.ok(!v.executedLegs.includes('J1.b'), 'one row must not make J1.b an executed PASS');
+});
+
+// Sam, 15 Dec (#9): a malformed request-level count is never classified (no kind is published).
+test('a malformed eventless count publishes no telemetry kind', async () => {
+    for (const eventlessBodies of [-1, 1.5, '2', null]) {
+        const v = await runHostedCoaching(fixture('J3.a', { 'focus-points-session': [{ step: 'telemetry decodable', verdict: 'FAIL', evidence: { events: 0, undecodable: 0, blindBeacons: 0, eventlessBodies } }] }).args);
+        assert.deepEqual(v.diagnostics.byOwner['J3.a'].notPassing, [{ id: 'telemetry-decodable', verdict: 'FAIL' }], String(eventlessBodies));
+    }
 });

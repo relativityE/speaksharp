@@ -1,0 +1,129 @@
+// @vitest-environment node
+// J6 (20261215170000): the app-instance pagehide release and atomic same-tab handoff are wired into the one-target exact-apply
+// gate and workflow. Offline contract checks of the checked-in gate, workflow, postflight SQL and source bytes; no database.
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import yaml from 'js-yaml';
+import { describe, expect, it } from 'vitest';
+import {
+    APP_INSTANCE_RELOAD_HANDOFF_MIGRATION,
+    assertAfterApply,
+    assertBeforeApply,
+    assertExactDryRun,
+    EXACT_MIGRATION_ALLOWLIST,
+    resolveExactMigrationConfig,
+    TARGET_POSTFLIGHT_GATES,
+} from '../../scripts/lib/exactMigrationGate.mjs';
+
+const J6 = '20261215170000';
+const J6_FILE = '20261215170000_app_instance_reload_grace_j6.sql';
+const CLOSED_TAB = '20261208010000';
+const CANARY_OBSERVER = '20261209023000';
+const APP_INSTANCE = '20261203180000';
+const AT_CAP_FIRST_COMPLETION = '20261207140000';
+const ACTIVATION = '20260812042000';
+const BILLING = '20261027192550';
+const QUALIFICATION = '20261128220000';
+const RETENTION = '20261129233000';
+const REFUND = '20261112130000';
+const matched = ' 20260810120000 | 20260810120000 | 2026-08-10 12:00:00';
+const workflowPath = '.github/workflows/apply-exact-allowlisted-migration.yml';
+
+const config = resolveExactMigrationConfig({ SELECTED_TARGET_VERSION: J6 });
+// Production as Sam read it on 2026-12-15 (all six migrations through the canary observer installed, billing 129 applied);
+// the privacy pair and the refund follow-up are accepted either way and left as they are.
+const productionInstalled = () => new Set([...config.requiredAppliedVersions, ACTIVATION, BILLING]);
+const ledger = (installed, { refundApplied = false } = {}) => [matched, '20260812002000 | 20260812002000 |',
+    ...EXACT_MIGRATION_ALLOWLIST.map(row => `${row.version} | ${installed.has(row.version) ? row.version : ''} |`),
+    refundApplied ? `${REFUND} | ${REFUND} |` : `${REFUND} | |`,
+].filter((row, i, rows) => rows.indexOf(row) === i).join('\n');
+const applied = (text, version) => text.replace(`${version} |  |`, `${version} | ${version} |`);
+const fileOf = version => EXACT_MIGRATION_ALLOWLIST.find(row => row.version === version).file;
+
+describe('J6 reload-handoff migration in the exact allowlist', () => {
+    it('pins the checked-in bytes, sits after the canary observer and before trial activation, and needs no --include-all', () => {
+        const bytes = readFileSync(`backend/supabase/migrations/${J6_FILE}`);
+        expect(createHash('sha256').update(bytes).digest('hex')).toBe(APP_INSTANCE_RELOAD_HANDOFF_MIGRATION.sha256);
+        const order = EXACT_MIGRATION_ALLOWLIST.map(row => row.version);
+        expect(order.indexOf(J6)).toBe(order.indexOf(CANARY_OBSERVER) + 1);
+        expect(order.indexOf(ACTIVATION)).toBeGreaterThan(order.indexOf(J6));
+        expect(config).toMatchObject({ targetVersion: J6, targetFile: J6_FILE, classification: 'staged', requiresIncludeAll: false });
+    });
+
+    it('requires the one-instance fence, J5.c and the canary observer before it, not billing/privacy or activation', () => {
+        expect(config.requiredAppliedVersions).toEqual(expect.arrayContaining([APP_INSTANCE, CLOSED_TAB, AT_CAP_FIRST_COMPLETION, CANARY_OBSERVER]));
+        expect(config.requiredAppliedVersions.at(-1)).toBe(CANARY_OBSERVER);
+        for (const free of [BILLING, QUALIFICATION, RETENTION, ACTIVATION]) {
+            expect(config.requiredAppliedVersions).not.toContain(free);
+        }
+    });
+
+    it('accepts the Production state, pushes only its own file, and moves only its own row', () => {
+        for (const extra of [[], [QUALIFICATION], [QUALIFICATION, RETENTION]]) {
+            const before = ledger(new Set([...productionInstalled(), ...extra]));
+            const left = [QUALIFICATION, RETENTION].filter(version => !extra.includes(version));
+            expect(assertBeforeApply(before, config).pending).toEqual([...left, J6, REFUND]);
+            const after = applied(before, J6);
+            expect(assertAfterApply(before, after, config)).toEqual({ pending: [...left, REFUND], appliedDelta: `${J6}:pending->applied` });
+            expect(() => assertAfterApply(before, before, config)).toThrow();
+        }
+        expect(assertExactDryRun(`Would push these migrations:\n • ${J6_FILE}`, config)).toEqual({ files: [J6_FILE] });
+    });
+
+    it('refuses to run before the one-instance fence, J5.c or the canary observer, after the refund follow-up, twice, or with another file', () => {
+        for (const missing of [APP_INSTANCE, CLOSED_TAB, AT_CAP_FIRST_COMPLETION, CANARY_OBSERVER]) {
+            const installed = productionInstalled(); installed.delete(missing);
+            expect(() => assertBeforeApply(ledger(installed), config)).toThrow();
+        }
+        expect(() => assertBeforeApply(ledger(productionInstalled(), { refundApplied: true }), config)).toThrow(/must remain pending/);
+        expect(() => assertBeforeApply(applied(ledger(productionInstalled()), J6), config)).toThrow();
+        for (const other of [CLOSED_TAB, APP_INSTANCE, ACTIVATION, QUALIFICATION]) {
+            expect(() => assertExactDryRun(`Would push these migrations:\n • ${J6_FILE}\n • ${fileOf(other)}`, config)).toThrow(/target-only/);
+        }
+        expect(() => assertExactDryRun('Would push these migrations:\n • 20261215170001_app_instance_reload_grace_j6.sql', config)).toThrow();
+    });
+
+    it('no other target requires it, and none holds it pending', () => {
+        for (const target of EXACT_MIGRATION_ALLOWLIST.filter(row => row.version !== J6)) {
+            const other = resolveExactMigrationConfig({ SELECTED_TARGET_VERSION: target.version });
+            expect(other.requiredAppliedVersions).not.toContain(J6);
+            expect(other.excludedMigrations.filter(row => row.version === J6 && row.mustRemainPending === true)).toEqual([]);
+        }
+    });
+});
+
+describe('J6 reload-handoff migration in the apply workflow', () => {
+    const text = readFileSync(workflowPath, 'utf8');
+    const workflow = yaml.load(text);
+    const steps = Object.values(workflow.jobs).flatMap(job => job.steps ?? []);
+
+    it('offers the target and gives it the C1 password and the verified pooler', () => {
+        expect(workflow.on.workflow_dispatch.inputs.target_version.options).toContain(J6);
+        const password = steps.find(step => step.name === 'Require existing C1 database password before linked CLI setup');
+        expect(password.if).toContain(`inputs.target_version == '${J6}'`);
+        expect(steps.filter(step => typeof step.if === 'string' && step.if.includes(`steps.contract.outputs.target_version == '${J6}'`)
+            && step.if.includes('contains(steps.contract.outputs.target_file')).length).toBe(1);
+    });
+
+    it('runs its own read-only catalog postflight only for itself, after apply, and the terminal step requires it', () => {
+        const post = steps.find(step => step.id === `postflight_${J6}`);
+        expect(post.if).toBe(`\${{ always() && steps.apply.outcome == 'success' && steps.contract.outputs.target_version == '${J6}' }}`);
+        expect(post.run).toContain('psql -X -v ON_ERROR_STOP=1 -qtA -f scripts/app-instance-reload-handoff-db-postflight.sql');
+        expect(post.run).not.toMatch(/release_app_instance\(|handoff_app_instance\(/);
+        const terminal = steps.find(step => step.id === 'terminal');
+        expect(terminal.run).toContain(`"postflight_${J6}=\${{ steps.postflight_${J6}.outcome }}"`);
+        expect(TARGET_POSTFLIGHT_GATES).toContainEqual({ id: `postflight_${J6}`, targetFile: J6_FILE.replace(/\.sql$/, '') });
+    });
+
+    it('the postflight SQL is read-only and invokes no app-instance RPC', () => {
+        const sql = readFileSync('scripts/app-instance-reload-handoff-db-postflight.sql', 'utf8');
+        expect(sql).toMatch(/^begin read only;$/m);
+        expect(sql).not.toMatch(/\b(insert|update|delete|truncate|alter|create|drop|grant|revoke)\b/i);
+        expect(sql).not.toMatch(/public\.(open|renew|close|release|handoff|check)_app_instance\(\s*'/);
+        for (const needle of ['released_instance_id', "to_regprocedure('public.release_app_instance(uuid)')",
+            "to_regprocedure('public.handoff_app_instance(uuid,uuid)')",
+            "to_regprocedure('public.renew_app_instance(uuid)')", "a.released_instance_id IS DISTINCT FROM a.instance_id"]) {
+            expect(sql).toContain(needle);
+        }
+    });
+});

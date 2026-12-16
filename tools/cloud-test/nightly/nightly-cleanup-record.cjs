@@ -12,6 +12,7 @@
  */
 const { legProof } = require('./leg-proof.cjs');
 const { REQUIRED } = require('./schedule-node-contract.cjs');
+const { claimKeyIn } = require('./occurrence-key.cjs');
 
 const SHA = /^[a-f0-9]{40}$/;
 const RUN = /^[1-9]\d{0,15}$/;
@@ -72,9 +73,6 @@ async function writeCleanupRecord({ claim, record, api } = {}) {
     if (typeof api !== 'function' || record?.schema !== 'speaksharp-nightly-cleanup/v1' || record.slot !== claim?.slot ||
         record.runId !== claim.runId || record.sourceSha !== claim.sourceSha || record.servedSha !== claim.servedSha)
         return no('nightly-cleanup-record-unbound');
-    const date = claim.slot.slice(0, 10);
-    const claimPath = `occurrence/${date}.json`;
-    const file = `cleanup/${date}.json`;
     // Once the ref update has been sent, the record may exist even if no confirmation comes back. Report that as
     // unconfirmed, never as nothing written, and never retry or overwrite: the exact state ref must be reconciled first.
     let refUpdateSent = false;
@@ -90,8 +88,11 @@ async function writeCleanupRecord({ claim, record, api } = {}) {
         const listed = await api('GET', `${GIT}/trees/${oldTree}?recursive=1`);
         if (listed?.sha !== oldTree || listed.truncated !== false || !Array.isArray(listed.tree))
             return no('nightly-state-tree-unverified');
+        const key = claimKeyIn(listed.tree, claim);
+        if (key === null) return no('nightly-cleanup-claim-missing');
+        const file = `cleanup/${key}.json`;
         if (listed.tree.some(item => item.path === file)) return no('nightly-cleanup-record-already-written');
-        const claimItem = listed.tree.find(item => item.path === claimPath && item.type === 'blob');
+        const claimItem = listed.tree.find(item => item.path === `occurrence/${key}.json` && item.type === 'blob');
         if (!SHA.test(claimItem?.sha ?? '')) return no('nightly-cleanup-claim-missing');
         const blob = await api('GET', `${GIT}/blobs/${claimItem.sha}`);
         const stored = blob?.encoding === 'base64' && typeof blob.content === 'string'

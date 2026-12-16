@@ -75,6 +75,14 @@ export const HELPER_CONTRACTS = Object.freeze([{
   callables:['recoveryDeleteAck','deletionDomain','runOwnedDomain','ownedPrefixOf','selectInterruptedRunAccounts','recoveryAuthority',
     'listAuthUsersBounded','recoverInterruptedRuns','recoveryReportLine'],
 }, {
+  // Nightly take witness, the test's side: the parent-reserved address and the bounded handoff before the owned cleanup.
+  helperFile:'tests/live/helpers/rwtParentWitness.ts', testFile:'tests/unit/rwtParentWitness.test.ts',
+  callables:['awaitParentTakeWitness','parentReservedEmail'],
+}, {
+  // The run-owned disposable account a scenario starts from: holds before any write, and signs up the parent's reserved address.
+  helperFile:'tests/live/helpers/rwtDisposableAccount.ts', testFile:'tests/unit/rwtDisposableAccount.test.ts',
+  callables:['prepareRunOwnedAccount'],
+}, {
   // Single-target nightly leg recovery: one pinned account, deleted only through the fail-closed cleanup and read back.
   helperFile:'tests/live/helpers/rwtNightlyLegRecovery.ts', testFile:'tests/unit/rwtNightlyLegRecovery.test.ts',
   callables:['nightlyLegBinding','legAccountPrefix','legAgeFloorMs','selectNightlyLegTarget','recoverNightlyLeg','legRecoveryReportLine',
