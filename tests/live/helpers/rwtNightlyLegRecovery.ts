@@ -110,7 +110,8 @@ export function selectNightlyLegTarget(users: readonly AuthUserLike[], p: {
 }
 
 export type LegRecoveryStatus = Exclude<LegSelection['status'], 'ONE'> | 'HOLD_CLAIM_MISMATCH' | 'HOLD_INCOMPLETE_LISTING'
-    | 'HOLD_RUN_RESIDUE' | 'HOLD_RESIDUE_UNREADABLE' | 'HOLD_NO_ACK' | 'HOLD_ACTIVE_RUN' | 'HOLD_RECOVERY_ELIGIBILITY' | 'FAILED' | 'DELETED_READBACK_UNPROVEN' | 'CLEARED';
+    | 'HOLD_RUN_RESIDUE' | 'HOLD_RESIDUE_UNREADABLE' | 'HOLD_NO_ACK' | 'HOLD_ACTIVE_RUN' | 'HOLD_WRITER_UNSETTLED' | 'HOLD_RECOVERY_ELIGIBILITY' | 'FAILED'
+    | 'DELETED_READBACK_UNPROVEN' | 'CLEARED';
 
 /**
  * Counts and a status only. `remaining` is null until the post-delete readback has actually measured it. `mode` is `delete`
@@ -187,6 +188,40 @@ async function readRunResidue(admin: LegRecoveryAdmin, binding: RunBinding, phas
 }
 
 /**
+ * Whether the selected owner's writer has settled: `settled` only on exact, owner-bound, server-side proof that no writer can
+ * still land work (a terminal or fenced settlement); `active` when its server state shows a writer still open; `unverifiable`
+ * otherwise.
+ */
+export type WriterSettlement = 'settled' | 'active' | 'unverifiable';
+export type WriterSettlementReader = (owner: { id: string; binding: RunBinding }) => Promise<WriterSettlement>;
+const TERMINAL_TAKE = new Set(['completed', 'failed']);
+
+/**
+ * The default settlement reader (Sam, 12-16): DENY BY DEFAULT. J7.c's receipt said `writer_active`, which covers a held recording
+ * lease or a nonterminal take. Journal and fence zero, two quiet reads and workflow completion are each necessary at most, never
+ * proof that no writer can still land work, and no reviewed owner-bound terminal or fenced-settlement source exists yet. So this
+ * reads the owner's leases and takes only to tell `active` apart; it never answers `settled`. A delete therefore holds
+ * (HOLD_WRITER_UNSETTLED) until a reviewed proof source replaces this reader. Read only.
+ */
+export function ownerWriterSettlement(admin: { from?: unknown }): WriterSettlementReader {
+    return async ({ id }) => {
+        try {
+            const from = admin.from as ((table: string) => { select: (c: string) => { eq: (k: string, v: string) => Promise<{ data: unknown; error: unknown }> } }) | undefined;
+            if (typeof from !== 'function') return 'unverifiable';
+            const leases = await from.call(admin, 'active_recording_lease').select('lease_id').eq('user_id', id);
+            if (leases.error || !Array.isArray(leases.data)) return 'unverifiable';
+            if (leases.data.length !== 0) return 'active';
+            const takes = await from.call(admin, 'sessions').select('id,status').eq('user_id', id);
+            if (takes.error || !Array.isArray(takes.data) || !takes.data.every((r) => isRow(r) && typeof r.status === 'string')) return 'unverifiable';
+            if ((takes.data as Array<{ status: string }>).some((r) => !TERMINAL_TAKE.has(r.status))) return 'active';
+            return 'unverifiable';
+        } catch {
+            return 'unverifiable';
+        }
+    };
+}
+
+/**
  * Detect, then (only with the delete acknowledgement bound to `sha`) remove the one target account and prove it gone. The
  * caller runs `recoveryAuthority` and reads `claim` from the state ref first, before any credential exists.
  */
@@ -197,6 +232,8 @@ export async function recoverNightlyLeg(params: {
     /** The protected pin of the audited account (see selectNightlyLegTarget). Never logged or reported. */
     accountDigest: string | null;
     target?: NightlyLegRecoveryTarget; cleanup?: Cleanup; runState?: RunAttemptStateReader; minAgeMs?: number; perPage?: number; maxPages?: number;
+    /** Proof the selected owner's writer has settled. Defaults to ownerWriterSettlement, which never answers `settled`. */
+    writerSettlement?: WriterSettlementReader;
 }): Promise<LegRecoveryReport> {
     const target = params.target ?? NIGHTLY_LEG_RECOVERY_TARGET;
     const minAgeMs = legAgeFloorMs(params.minAgeMs);
@@ -227,6 +264,15 @@ export async function recoverNightlyLeg(params: {
     if (await runState(binding) !== 'terminal') return report('HOLD_ACTIVE_RUN');
 
     const { id, email } = selected.account;
+    // Fail closed before the cleanup claims its journal or deletes anything: only exact proof that this owner's writer has
+    // settled lets the delete go on. Anything else, including a reader that throws or answers off the list, holds.
+    let settlement: unknown;
+    try {
+        settlement = await (params.writerSettlement ?? ownerWriterSettlement(params.admin))({ id, binding });
+    } catch {
+        settlement = 'unverifiable';
+    }
+    if (settlement !== 'settled') return report('HOLD_WRITER_UNSETTLED');
     try {
         await (params.cleanup ?? cleanupRunOwnedAccount)({ admin: params.admin as never, capturedUid: id, createdEmail: email, runOwnedPrefix: legAccountPrefix(target),
             recovery: { originalBinding: binding, dispatchSha: params.sha, deleteAck: params.ack, minAgeMs } });

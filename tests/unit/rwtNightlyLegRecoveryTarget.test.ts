@@ -11,7 +11,7 @@ import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { MIN_AGE_MS, recoveryDeleteAck, type AuthUserLike } from '../live/helpers/rwtInterruptedRunRecovery';
 import {
-    legAccountPrefix, legRecoveryVerdict, nightlyLegBinding, readNightlyClaim, recoverNightlyLeg, selectNightlyLegTarget, type LegRecoveryAdmin,
+    legAccountPrefix, legRecoveryVerdict, nightlyLegBinding, ownerWriterSettlement, readNightlyClaim, recoverNightlyLeg, selectNightlyLegTarget, type LegRecoveryAdmin,
 } from '../live/helpers/rwtNightlyLegRecovery';
 
 type Target = { slot: string; runId: string; attempt: number; leg: string; sourceSha: string; servedSha: string; accountLabel: string; manual?: boolean };
@@ -64,8 +64,18 @@ const fakeAdmin = (initial: AuthUserLike[]) => {
     return { admin, cleanup, users };
 };
 const terminal = async () => 'terminal' as const;
+const settled = async () => 'settled' as const;
+/** Every condition met except where a test overrides it; settlement proof is injected so the earlier gates are what is tested. */
 const recover = (p: Partial<Parameters<typeof recoverNightlyLeg>[0]> & { admin: LegRecoveryAdmin }) =>
-    recoverNightlyLeg({ nowMs: NOW, ack: ACK, sha: SHA, domain: D, claim: CLAIM, runState: terminal, accountDigest: PIN, ...p });
+    recoverNightlyLeg({ nowMs: NOW, ack: ACK, sha: SHA, domain: D, claim: CLAIM, runState: terminal, accountDigest: PIN, writerSettlement: settled, ...p });
+/** A server answering the owner's lease and take reads (the default settlement reader's only reads). */
+const tables = (answers: { leases?: unknown; takes?: unknown; throws?: boolean }) => vi.fn((table: string) => ({
+    select: () => ({ eq: async (key: string, value: string) => {
+        if (answers.throws) throw new Error('network');
+        expect([key, value]).toEqual(['user_id', uuid(1)]);
+        return { data: table === 'active_recording_lease' ? answers.leases ?? [] : answers.takes ?? [], error: null };
+    } }),
+}));
 
 describe('the active target is exactly J7.c of the Dec 16 manual run', () => {
     it('pins the run, attempt, leg, build and account label the inventory found, as a manual occurrence', () => {
@@ -180,6 +190,68 @@ describe('no deletion without one unique, pinned account and the original run pr
         expect(f.cleanup).toHaveBeenCalledTimes(1);
         expect(f.cleanup.mock.calls[0][0]).toMatchObject({ capturedUid: uuid(1), runOwnedPrefix: 'rwt-journey-adverse-offline-mid-download-' });
         expect(f.users.map((u) => u.id)).toEqual(BYSTANDERS.map((u) => u.id));
+    });
+});
+
+describe('fail closed: no delete without proof the selected owner\'s writer has settled (Sam, 12-16)', () => {
+    it('BY DEFAULT the delete holds HOLD_WRITER_UNSETTLED, even on a quiet, terminal server state, and never reaches the cleanup', async () => {
+        const f = fakeAdmin([...BYSTANDERS, J7C]);
+        const from = tables({ leases: [], takes: [{ id: uuid(20), status: 'completed' }] });
+        const admin = { ...f.admin, from } as unknown as LegRecoveryAdmin;
+        const report = await recoverNightlyLeg({ admin, cleanup: f.cleanup as never, nowMs: NOW, ack: ACK, sha: SHA, domain: D, claim: CLAIM, runState: terminal, accountDigest: PIN });
+        expect(report).toMatchObject({ status: 'HOLD_WRITER_UNSETTLED', mode: 'delete', found: 1, deleted: 0, remaining: null });
+        expect(f.cleanup).not.toHaveBeenCalled();
+        expect(f.users).toHaveLength(BYSTANDERS.length + 1);
+        expect(legRecoveryVerdict(report).ok).toBe(false);
+    });
+
+    it('anything but exactly `settled` holds: unverifiable, active, a throw, or an answer off the list', async () => {
+        for (const writerSettlement of [async () => 'unverifiable' as const, async () => 'active' as const,
+            async () => { throw new Error('read failed'); }, async () => 'SETTLED' as never, async () => true as never, async () => undefined as never]) {
+            const f = fakeAdmin([J7C]);
+            expect((await recover({ admin: f.admin, cleanup: f.cleanup as never, writerSettlement })).status).toBe('HOLD_WRITER_UNSETTLED');
+            expect(f.cleanup).not.toHaveBeenCalled();
+        }
+    });
+
+    it('is asked about exactly the selected owner and this run\'s binding, after the terminal-run check and before the cleanup', async () => {
+        const order: string[] = [];
+        const f = fakeAdmin([...BYSTANDERS, J7C]);
+        const writerSettlement = vi.fn(async () => { order.push('settlement'); return 'settled' as const; });
+        const cleanup = vi.fn(async (a: { capturedUid: string }) => { order.push('cleanup'); return f.cleanup(a); });
+        const runState = vi.fn(async () => { order.push('run'); return 'terminal' as const; });
+        expect((await recover({ admin: f.admin, cleanup: cleanup as never, writerSettlement, runState })).status).toBe('CLEARED');
+        expect(writerSettlement.mock.calls).toEqual([[{ id: uuid(1), binding: BINDING }]]);
+        expect(order).toEqual(['run', 'settlement', 'cleanup']);
+        // A run not proven terminal never even asks.
+        const g = fakeAdmin([J7C]);
+        const asked = vi.fn(settled);
+        expect((await recover({ admin: g.admin, cleanup: g.cleanup as never, writerSettlement: asked, runState: async () => 'unverifiable' as never })).status).toBe('HOLD_ACTIVE_RUN');
+        expect(asked).not.toHaveBeenCalled();
+    });
+
+    it('detect-only never asks for settlement and never deletes', async () => {
+        const f = fakeAdmin([J7C]);
+        const writerSettlement = vi.fn(settled);
+        expect((await recover({ admin: f.admin, cleanup: f.cleanup as never, writerSettlement, ack: '' })).status).toBe('HOLD_NO_ACK');
+        expect(writerSettlement).not.toHaveBeenCalled();
+        expect(f.cleanup).not.toHaveBeenCalled();
+    });
+
+    it('the default reader tells `active` apart (a held lease, a nonterminal take) and otherwise never answers `settled`', async () => {
+        const ask = (answers: Parameters<typeof tables>[0], admin: unknown = { from: tables(answers) }) =>
+            ownerWriterSettlement(admin as never)({ id: uuid(1), binding: BINDING });
+        expect(await ask({ leases: [{ lease_id: 'x' }] })).toBe('active');
+        for (const status of ['active', 'paused', 'stopping', ''])
+            expect(await ask({ takes: [{ id: uuid(20), status: 'completed' }, { id: uuid(21), status }] })).toBe('active');
+        expect(await ask({ leases: [], takes: [] })).toBe('unverifiable');
+        expect(await ask({ leases: [], takes: [{ id: uuid(20), status: 'completed' }, { id: uuid(21), status: 'failed' }] })).toBe('unverifiable');
+        expect(await ask({ throws: true })).toBe('unverifiable');
+        expect(await ask({ leases: null })).toBe('unverifiable');
+        expect(await ask({ takes: [{ id: uuid(20) }] })).toBe('unverifiable');
+        expect(await ask({}, {})).toBe('unverifiable');
+        const errored = { from: () => ({ select: () => ({ eq: async () => ({ data: [], error: { code: 'XX000' } }) }) }) };
+        expect(await ask({}, errored)).toBe('unverifiable');
     });
 });
 

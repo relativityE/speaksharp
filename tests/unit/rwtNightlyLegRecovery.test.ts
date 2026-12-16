@@ -100,8 +100,10 @@ const fakeAdmin = (initial: AuthUserLike[], opts: { fences?: unknown; fencesAfte
     return { admin, cleanup, users, getUserById, rpc };
 };
 const terminal = async () => 'terminal' as const;
+// The settlement gate is covered in rwtNightlyLegRecoveryTarget.test.ts; these Dec 12 assertions inject proof so they test what follows it.
+const settled = async () => 'settled' as const;
 const recover = (p: Partial<Parameters<typeof recoverNightlyLeg>[0]> & { admin: LegRecoveryAdmin }) =>
-    recoverNightlyLeg({ nowMs: NOW, ack: ACK, sha: SHA, domain: D, claim: CLAIM, runState: terminal, accountDigest: PIN, ...p });
+    recoverNightlyLeg({ nowMs: NOW, ack: ACK, sha: SHA, domain: D, claim: CLAIM, runState: terminal, accountDigest: PIN, writerSettlement: settled, ...p });
 const RECOVERY_RUN = { runId: '49200000001', attempt: 1, sha: SHA };
 const missing = { data: null, error: { code: 'PGRST202' } };
 const inventory = (runs: Array<{ binding: unknown; claims: number; recent: number }>, live = 0) =>
