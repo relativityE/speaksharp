@@ -27,6 +27,16 @@ const engine = (page: Page): Promise<Engine> => page.evaluate(() => {
 const recording = { controllerState: 'RECORDING', serviceState: 'RECORDING', micHeld: true };
 const notRecording = (e: Engine) => e.controllerState !== 'RECORDING' && e.serviceState !== 'RECORDING' && !e.micHeld;
 
+/**
+ * An independent observation from the browser's own lock table (not the app's answer): whether any tab of this
+ * origin still holds an app-instance lock. Lets the test click Try again exactly once, after the lock is actually free.
+ */
+const APP_INSTANCE_LOCK = 'speaksharp:app-instance:v1:';
+const appInstanceLockHeld = (page: Page): Promise<boolean> => page.evaluate(async (prefix) => {
+    const snapshot = await navigator.locks.query();
+    return (snapshot.held ?? []).some((lock) => typeof lock.name === 'string' && lock.name.startsWith(prefix));
+}, APP_INSTANCE_LOCK);
+
 async function pressStart(page: Page) {
     await waitForModelReady(page);
     await page.getByTestId('mic-start').click();
@@ -49,6 +59,12 @@ test.describe('#1476 one account, one engine — two tabs', () => {
         await expect(tabB.getByTestId('mic-start')).toHaveCount(0);
         expect(notRecording(await engine(tabB))).toBe(true);
         expect(await engine(tabA)).toEqual(recording);
+        // Permanent-holder negative: while A still owns the lock, one Try again is refused again and A keeps recording.
+        expect(await appInstanceLockHeld(tabB)).toBe(true);
+        await tabB.getByRole('button', { name: 'Try again' }).click();
+        await expect(tabB.getByText(SAME_BROWSER_TAB)).toBeVisible();
+        await expect(tabB.getByTestId('mic-start')).toHaveCount(0);
+        expect(await engine(tabA)).toEqual(recording);
 
         await tabA.waitForTimeout(5_200); // Product minimum-duration save guard.
         await stopRecording(tabA);
@@ -56,6 +72,10 @@ test.describe('#1476 one account, one engine — two tabs', () => {
         await expect(tabA.locator('html')).toHaveAttribute('data-session-persisted', 'true');
         await expect(tabA.locator('html')).toHaveAttribute('data-session-persisted-id', /\S+/);
         await tabA.close();
+        // Wait for the browser to report the closed tab's lock free, then click Try again exactly once: a refusal
+        // after that is a product regression, never masked by repeated clicks.
+        await expect.poll(() => appInstanceLockHeld(tabB), { timeout: 15_000, message: "the closed tab's app-instance lock was never released" })
+            .toBe(false);
         await tabB.getByRole('button', { name: 'Try again' }).click();
         await expect(tabB.getByText(SAME_BROWSER_TAB)).toHaveCount(0);
         await navigateToRoute(tabB, '/session');
