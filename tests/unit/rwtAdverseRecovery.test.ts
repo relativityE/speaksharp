@@ -10,6 +10,7 @@ import {
     RECOVERY_CONTROLS, type BetweenFilesSnapshot, type MicControlRead, type ModelBytesRead, type OfflineFaultIo, type OfflineFaultOutcome, type RecoveryAttempt,
     type ReopenObservation, type ShownFailure, attemptPhase, betweenFilesFailureVerdict, betweenFilesGate, coldTakeSettledVerdict,
     isRecoveryControl, offlineNotExercisedVerdict, phaseAcrossPendingStart, runBetweenFilesFault, SETUP_RUNTIME_STATE, shownFailureVerdict, unprovenRestoreVerdict,
+    waitForColdStartDebtZero, guardColdStartCleanup,
     faultUnprovenRecoveryVerdict, worstVerdict, pollShownFailure, shownFailureSettled, shownToastTexts, recoverySavedVerdict, retrySetupOutcome, reviewReopenVerdict, savedTranscriptDigest,
 } from '../live/helpers/rwtAdverseRecovery';
 import { mapToRuntimeState } from '../../frontend/src/lib/forensicAnchors';
@@ -1238,5 +1239,67 @@ describe('AHT-12: the stand-in labels stay truthful; J7.a runs no stand-in and r
     it('the catalog still asks three Starts for AHT-12 (not silently changed); J7.a is designed for the denied press plus one recovery press', () => {
         expect(findCase(catalog)?.minimumStarts).toBe(3);
         expect(src).toContain("const AHT12_START_PRESS_BUDGET: StartPressBudget = { total: 2,");
+    });
+});
+
+describe('failed-J7.c reconnect settlement', () => {
+    it('waits for existing abandonment, then requires a fresh owner-bound zero before deletion', async () => {
+        let time = 0;
+        const readZero = vi.fn<() => Promise<boolean | null>>().mockResolvedValueOnce(false).mockResolvedValueOnce(true).mockResolvedValueOnce(true);
+        await waitForColdStartDebtZero({ readZero, alive: () => true, now: () => time, sleep: async (ms) => { time += ms; } });
+        expect(time).toBe(250);
+        const cleanup = vi.fn(async () => 'deleted');
+        await expect(guardColdStartCleanup({ expectedOwner: ID, cleanupOwner: ID, observedZero: true, readZero, cleanup })).resolves.toBe('deleted');
+        expect(readZero).toHaveBeenLastCalledWith(ID);
+        expect(cleanup).toHaveBeenCalledExactlyOnceWith();
+        const source = aj();
+        const restore = source.indexOf("steps.step('offline restore'");
+        const settle = source.indexOf("steps.step('failed cold Start settlement'");
+        const close = source.indexOf("steps.step('owned pages closed'");
+        const remove = source.indexOf('() => guardColdStartCleanup(');
+        expect(restore).toBeGreaterThanOrEqual(0);
+        expect(settle).toBeGreaterThan(restore);
+        expect(close).toBeGreaterThan(settle);
+        expect(remove).toBeGreaterThan(close);
+    });
+    it('refuses an unreadable count, a timeout, and a late success after cancellation', async () => {
+        let time = 0;
+        const base = { now: () => time, sleep: async (ms: number) => { time += ms; }, budgetMs: 500 };
+        const unknown = vi.fn(async () => null);
+        await expect(waitForColdStartDebtZero({ ...base, readZero: unknown, alive: () => true })).rejects.toThrow('cold-start-settlement-not-proven');
+        expect(unknown).toHaveBeenCalledTimes(1);
+        await expect(waitForColdStartDebtZero({ ...base, readZero: async () => false, alive: () => true })).rejects.toThrow('cold-start-settlement-not-proven');
+        expect(time).toBe(500);
+        let alive = true;
+        await expect(waitForColdStartDebtZero({ ...base, budgetMs: 1000, alive: () => alive,
+            readZero: async () => { alive = false; return true; } })).rejects.toThrow('cold-start-settlement-not-proven');
+    });
+    it('never starts deletion when the final read resolves true after the proof deadline', async () => {
+        vi.useFakeTimers();
+        try {
+            let allow!: (value: boolean) => void;
+            const readZero = vi.fn(() => new Promise<boolean>((resolve) => { allow = resolve; }));
+            const cleanup = vi.fn(async () => 'deleted');
+            const guarded = guardColdStartCleanup({ expectedOwner: ID, cleanupOwner: ID, observedZero: true, readZero, cleanup });
+            const refused = expect(guarded).rejects.toThrow('cold-start-settlement-not-proven');
+            await vi.advanceTimersByTimeAsync(5_000);
+            allow(true);
+            await refused;
+            expect(cleanup).not.toHaveBeenCalled();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+    it('never calls cleanup on missing proof, a different owner, or a nonzero final read', async () => {
+        const cleanup = vi.fn(async () => 'deleted');
+        const readZero = vi.fn(async () => false);
+        const args = { expectedOwner: ID, cleanupOwner: ID, observedZero: true, readZero, cleanup };
+        await expect(guardColdStartCleanup({ ...args, observedZero: false })).rejects.toThrow('cold-start-settlement-not-proven');
+        await expect(guardColdStartCleanup({ ...args, cleanupOwner: 'other' })).rejects.toThrow('cold-start-settlement-not-proven');
+        expect(readZero).not.toHaveBeenCalled();
+        await expect(guardColdStartCleanup(args)).rejects.toThrow('cold-start-settlement-not-proven');
+        expect(cleanup).not.toHaveBeenCalled();
+        await expect(guardColdStartCleanup({ ...args, expectedOwner: null })).resolves.toBe('deleted');
+        expect(readZero).toHaveBeenCalledExactlyOnceWith(ID);
     });
 });

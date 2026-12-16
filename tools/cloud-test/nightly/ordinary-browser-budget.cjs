@@ -26,9 +26,9 @@ const LEGS = Object.freeze({
     'J5.b': Object.freeze({ specTimeoutMs: 1_800_000, finalizerMs: 1_786_500 }), // rwt-abandon-and-two-tabs.live.spec.ts (all 3 journeys' steps)
     'J5.c': Object.freeze({ specTimeoutMs: 1_800_000, finalizerMs: 1_786_500 }), // rwt-abandon-and-two-tabs.live.spec.ts (all 3 journeys' steps)
     'J6': Object.freeze({ specTimeoutMs: 1_800_000, finalizerMs: 1_786_500 }),   // rwt-abandon-and-two-tabs.live.spec.ts (all 3 journeys' steps)
-    'J7.a': Object.freeze({ specTimeoutMs: 1_800_000, finalizerMs: 960_000 }),   // helpers/rwtAdverseJourney.ts
-    'J7.b': Object.freeze({ specTimeoutMs: 1_800_000, finalizerMs: 960_000 }),   // helpers/rwtAdverseJourney.ts
-    'J7.c': Object.freeze({ specTimeoutMs: 1_800_000, finalizerMs: 960_000 }),   // helpers/rwtAdverseJourney.ts
+    'J7.a': Object.freeze({ specTimeoutMs: 1_800_000, finalizerMs: 971_000 }),   // helpers/rwtAdverseJourney.ts
+    'J7.b': Object.freeze({ specTimeoutMs: 1_800_000, finalizerMs: 971_000 }),   // helpers/rwtAdverseJourney.ts
+    'J7.c': Object.freeze({ specTimeoutMs: 1_800_000, finalizerMs: 971_000 }),   // helpers/rwtAdverseJourney.ts
 });
 
 /** The launcher budget in ms for an ordinary leg, or null for a leg with no reviewed budget (the launcher then refuses). */

@@ -558,3 +558,44 @@ export function worstVerdict(...verdicts: readonly Verdict[]): Verdict {
     }
     return verdicts[0];
 }
+
+
+/** Wait only for the existing owner's reconnect abandonment; never issue a new Start or write. */
+export async function waitForColdStartDebtZero({ readZero, alive, now = Date.now, sleep = (ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
+    budgetMs = 10_000 }: {
+    readZero: () => Promise<boolean | null>; alive: () => boolean; now?: () => number;
+    sleep?: (ms: number) => Promise<void>; budgetMs?: number;
+}): Promise<void> {
+    const deadline = now() + budgetMs;
+    while (alive() && now() < deadline) {
+        const zero = await readZero();
+        if (zero === null) break;
+        if (zero && alive() && now() < deadline) return;
+        if (!alive() || now() >= deadline) break;
+        await sleep(Math.min(250, deadline - now()));
+    }
+    throw new Error('cold-start-settlement-not-proven');
+}
+
+/** A previously observed zero does not transfer to another owner or replace the final exact-owner read. */
+export async function guardColdStartCleanup<T>({ expectedOwner, cleanupOwner, observedZero, readZero, cleanup }: {
+    expectedOwner: string | null; cleanupOwner: string; observedZero: boolean;
+    readZero: (owner: string) => Promise<boolean | null>; cleanup: () => Promise<T>;
+}): Promise<T> {
+    if (expectedOwner === null) return cleanup();
+    if (expectedOwner !== cleanupOwner || !observedZero) throw new Error('cold-start-settlement-not-proven');
+    // OwnedCleanup reports a timeout but cannot cancel its callback. Never let a late proof start a delete.
+    const proofMs = 5_000;
+    const deadline = performance.now() + proofMs;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+        const zero = await Promise.race([
+            new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), proofMs); }),
+            readZero(expectedOwner),
+        ]);
+        if (zero !== true || performance.now() >= deadline) throw new Error('cold-start-settlement-not-proven');
+    } finally {
+        if (timer !== undefined) clearTimeout(timer);
+    }
+    return cleanup();
+}
