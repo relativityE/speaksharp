@@ -5,7 +5,7 @@
 // Output is fixed reason codes and secret NAMES only: never a value, a length, a prefix or a hash.
 
 const ROUTES = Object.freeze({
-    ordinary: ['SUPABASE_ANON_KEY', 'SUPABASE_SERVICE_ROLE_KEY'],
+    ordinary: ['SUPABASE_ANON_KEY', 'SUPABASE_SERVICE_ROLE_KEY', 'POSTHOG_PERSONAL_API_KEY', 'POSTHOG_PROJECT_ID'],
     'coaching-gemini': ['SUPABASE_ANON_KEY', 'SUPABASE_SERVICE_ROLE_KEY', 'POSTHOG_PERSONAL_API_KEY', 'POSTHOG_PROJECT_ID'],
     'coaching-claude': ['SUPABASE_ANON_KEY', 'SUPABASE_SERVICE_ROLE_KEY', 'POSTHOG_PERSONAL_API_KEY', 'POSTHOG_PROJECT_ID',
         'NIGHTLY_COACHING_PROVIDER_GRANT'],
