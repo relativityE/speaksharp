@@ -524,7 +524,9 @@ export function coachingEvidenceOutcome(input: {
         // The helper's refusals are fixed sentences naming the take and the failed check — never a field VALUE.
         const message = error instanceof Error ? error.message : 'unknown';
         const refusal = /^(firstTake|repeatTake)[.:\w]*: [a-z][a-z ,/-]+$/i.test(message) ? message.slice(0, 160) : 'artifact_write_refused';
-        return { verdict: 'FAIL', detail: 'the run\'s coaching evidence did not satisfy the restricted artifact contract', evidence: { refusal } };
+        // `code` is the one fixed, producer-owned value a published diagnostic may key on (Sam, 16 Dec); `refusal` stays restricted text.
+        return { verdict: 'FAIL', detail: 'the run\'s coaching evidence did not satisfy the restricted artifact contract',
+            evidence: { refusal, code: 'artifact_write_refused' } };
     }
     // For a cache replay, the terminal request's configured model can be the
     // default. Only the bound original generation says what generated the pair.

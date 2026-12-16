@@ -352,6 +352,10 @@ const PUBLISHED_FAILURE_KINDS = new Map([
     ['telemetry-decodable', new Set(['telemetry-undecodable-body', 'telemetry-eventless-body', 'telemetry-no-readable-bodies', 'telemetry-no-events'])],
     ['marker-timing-vs-audio', new Set(['marker-early', 'marker-late', 'marker-out-of-order', 'marker-unspoken',
         'marker-no-live-change', 'marker-multiple-violations'])],
+    ['coaching-prompt-binding', new Set(['binding-generation-mismatch', 'binding-prompt-digest-mismatch', 'binding-multiple-violations',
+        'binding-saved-take-changed', 'binding-artifact-refused'])],
+    ...['focus-coaching-differs-between-takes', 'coaching-differs-between-takes'].map(id => [id, new Set(['differs-saved-take-changed',
+        'differs-binding-fail', 'differs-artifact-refused', 'differs-identical-coaching'])]),
 ]);
 const PUBLISHED_FOCUS_ARRIVALS = new Set([
     'focus-arrival-samples-truncated', 'focus-controller-no-arrival-samples', 'focus-controller-arrivals-marker-unobserved',
