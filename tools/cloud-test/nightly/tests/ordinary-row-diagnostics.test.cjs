@@ -189,3 +189,52 @@ test('worst case stays bounded: at most 20 ids, the rest counted, and the dispos
         assert.ok(Buffer.byteLength(JSON.stringify(out))<=8192,`${d.id}: ${Buffer.byteLength(JSON.stringify(out))} bytes`);
     }
 });
+
+// Nightly 49570277411 published 19 non-passing J3–J7 rows only as `unlisted`: the shared harness records rows outside the
+// acceptance list. Each is now named under the suite's own leg, scoped to the journeys whose writer emits it.
+const HARNESS_ROWS=[['fail-early watchdog','fail-early-watchdog'],['journey finalization','journey-finalization'],
+    ['Start presses within budget','start-press-budget'],['no Cloud speech-to-text request','no-cloud-stt'],
+    ['owned pages closed','owned-pages-closed'],['readback journey binding','readback-journey-binding']];
+const ORDINARY_ONLY=[['scenario execution','scenario-execution']];
+const FOCUS_ONLY=[['probe saves isolated','probe-saves-isolated'],['saved and displayed comparison numbers match','comparison-numbers-match'],
+    ['analytics','analytics'],['feedback fence open','feedback-fence-open'],['feedback fence close','feedback-fence-close']];
+const metaOf=id=>id==='J6'?{oneInstance:'STRICT_ENFORCED'}:id==='J7.a'?{samePageRecovery:'EXERCISED'}:{};
+
+test('a failing shared-harness row is named under its own leg through the real publish path; nothing else changes', async t=>{
+    for(const d of ORDINARY){
+        const own=[...HARNESS_ROWS,...ORDINARY_ONLY];
+        const rows=own.map(([step],i)=>({step,verdict:i%2?'HOLD':'FAIL',detail:PLANTED[0],evidence:{who:PLANTED[1]}}));
+        const r=await executed(t,d.id,rows,{meta:metaOf(d.id)});
+        const without=publishOrdinary(r),withIds=publishOrdinary(r,d.id);
+        const {diagnostics,...rest}=withIds;
+        assert.deepEqual(diagnostics,{byOwner:{[d.id]:{notPassing:own.map(([,id],i)=>({id,verdict:i%2?'HOLD':'FAIL'})),truncated:0}},unlisted:0},d.id);
+        // Publication only: legs, cleanup, reason, exit code and the next-leg proof are what they are without any ids.
+        assert.deepEqual(rest,without,`${d.id}: every other field is unchanged`);
+        assert.deepEqual(proofOf(withIds,d.id),proofOf(without,d.id),`${d.id}: the same next-leg proof`);
+        const text=JSON.stringify(withIds);
+        for(const p of [...PLANTED,...own.map(([step])=>step)])assert.ok(!text.includes(p),`${d.id}: raw text leaked: ${p.slice(0,12)}`);
+    }
+    for(const id of ['J3.a','J3.b']){
+        const suite=suiteOf(id),own=[...HARNESS_ROWS,...FOCUS_ONLY];
+        const out=rowDiagnostics([{suite,assertions:own.map(([assertion])=>({assertion,verdict:'HOLD',reason:PLANTED[0]}))}],{dispatchSuites:{[suite]:[id]}});
+        assert.deepEqual(out,{byOwner:{[id]:{notPassing:own.map(([,rid])=>({id:rid,verdict:'HOLD'})),truncated:0}},unlisted:0},id);
+    }
+});
+
+test('negative control: a harness row is unlisted outside the journeys that emit it, under the wrong leg, or when dynamic', ()=>{
+    // J3-only rows in an ordinary suite, and the ordinary-only scenario row in a J3 suite, are counts, never names.
+    const ordinary=rowDiagnostics([{suite:'pending-start-navigation',assertions:FOCUS_ONLY.map(([assertion])=>({assertion,verdict:'FAIL'}))}],
+        {allowlist:ORDINARY_ROW_ALLOWLIST,dispatchSuites:{'pending-start-navigation':['J5.a']}});
+    assert.deepEqual(ordinary,{byOwner:{},unlisted:FOCUS_ONLY.length});
+    const focus=rowDiagnostics([{suite:'focus-points-session',assertions:ORDINARY_ONLY.map(([assertion])=>({assertion,verdict:'FAIL'}))}],
+        {dispatchSuites:{'focus-points-session':['J3.a']}});
+    assert.deepEqual(focus,{byOwner:{},unlisted:1});
+    // The same step published by a dispatch that does not own the suite's leg stays a count.
+    const wrongLeg=rowDiagnostics([{suite:'pending-start-navigation',assertions:[{assertion:'fail-early watchdog',verdict:'FAIL'}]}],
+        {allowlist:ORDINARY_ROW_ALLOWLIST,dispatchSuites:{'pending-start-navigation':['J4.a']}});
+    assert.deepEqual(wrongLeg,{byOwner:{},unlisted:1});
+    // A step no map lists, and a dynamic live-take row, stay a count.
+    const other=rowDiagnostics([{suite:'pending-start-navigation',assertions:[{assertion:PLANTED[3],verdict:'FAIL'},
+        {assertion:'Open Mic live through Stop',verdict:'FAIL'}]}],{allowlist:ORDINARY_ROW_ALLOWLIST,dispatchSuites:{'pending-start-navigation':['J5.a']}});
+    assert.deepEqual(other,{byOwner:{},unlisted:2});
+});

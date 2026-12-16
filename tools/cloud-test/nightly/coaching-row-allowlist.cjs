@@ -290,29 +290,61 @@ const ONE_INSTANCE = Object.freeze([
     ['no Cloud STT request', 'no-cloud-stt-request'],
 ]);
 
+// Rows the shared harness records outside the acceptance list, so before these groups a failing one was published only as
+// an `unlisted` count (nightly 49570277411: 19 rows). Each suite admits only the rows its own writer calls: every J3–J7 journey
+// arms the watchdog, finalizes owned cleanup and runs the parity rows and the receipt's readback binding; only the ordinary
+// specs record a scenario row; only the Focus journey records probe isolation, the numeric comparison, `analytics` and the
+// feedback fence. Same id as the J1 map where J1 names the same step; a step a suite already maps keeps that suite's entry.
+// tests/unit/nightlyRowAllowlistDrift.test.ts keeps every literal row of the shared writers mapped or excluded.
+const HARNESS = Object.freeze([
+    ['fail-early watchdog', 'fail-early-watchdog'],
+    ['journey finalization', 'journey-finalization'],
+    ['run-owned cleanup', 'run-owned-cleanup'],
+    ['Start presses within budget', 'start-press-budget'],
+    ['no Cloud speech-to-text request', 'no-cloud-stt'],
+    ['owned pages closed', 'owned-pages-closed'],
+    ['readback journey binding', 'readback-journey-binding'],
+]);
+const ORDINARY_HARNESS = Object.freeze([
+    ['scenario execution', 'scenario-execution'],
+]);
+const FOCUS_HARNESS = Object.freeze([
+    ['probe saves isolated', 'probe-saves-isolated'],
+    ['saved and displayed comparison numbers match', 'comparison-numbers-match'],
+    ['analytics', 'analytics'],
+    ['feedback fence open', 'feedback-fence-open'],
+    ['feedback fence close', 'feedback-fence-close'],
+]);
+
 const owned = (leg, ...groups) => freezeSuite(groups.flat().map(([step, id]) => [step, id, leg]));
+/** `owned` plus the shared harness rows and the suite kind's own harness rows, skipping any step the suite already maps. */
+const ownedWithHarness = (leg, kindHarness, ...groups) => {
+    const rows = groups.flat();
+    const steps = new Set(rows.map(([step]) => step));
+    return owned(leg, rows, [...HARNESS, ...kindHarness].filter(([step]) => !steps.has(step)));
+};
 
 /** suite -> Map(exact receipt step -> { id, leg }). Only these suites get diagnostics or mapped execution. */
 const ROW_ALLOWLIST = new Map([
     ['open-mic-first-session', freezeSuite(OPEN_MIC)],
     ['returning-signout-j1d', freezeSuite(J1D)],
-    ['focus-points-session', owned('J3.a', FOCUS_COMMON, FOCUS_FULL_ONLY)],
-    ['focus-points-partial', owned('J3.b', FOCUS_COMMON, FOCUS_PARTIAL_ONLY)],
+    ['focus-points-session', ownedWithHarness('J3.a', FOCUS_HARNESS, FOCUS_COMMON, FOCUS_FULL_ONLY)],
+    ['focus-points-partial', ownedWithHarness('J3.b', FOCUS_HARNESS, FOCUS_COMMON, FOCUS_PARTIAL_ONLY)],
 ]);
 /**
  * The ordinary (zero-coaching) dispatches, kept apart from the coaching map: hosted-ordinary-cli.cjs reads only this one.
  * J6 maps only the strict writer's suite; a legacy `abandon-and-two-tabs-take-over` receipt is not a J6 result and gets no ids.
  */
 const ORDINARY_ROW_ALLOWLIST = new Map([
-    ['save-retry-recovery-request-lost', owned('J4.a', ORDINARY_BASE, SAVE_RETRY_COMMON, SAVE_RETRY_REQUEST_LOST_ONLY)],
-    ['save-retry-recovery-response-lost', owned('J4.b', ORDINARY_BASE, SAVE_RETRY_COMMON, SAVE_RETRY_RESPONSE_LOST_ONLY)],
-    ['pending-start-navigation', owned('J5.a', ORDINARY_BASE, PENDING_START)],
-    ['abandon-and-two-tabs-navigate-away', owned('J5.b', ORDINARY_BASE, ABANDON_COMMON, ABANDON_NAVIGATE_ONLY)],
-    ['abandon-and-two-tabs-close-tab', owned('J5.c', ORDINARY_BASE, ABANDON_COMMON, ABANDON_CLOSE_TAB_ONLY)],
-    ['one-instance-strict', owned('J6', ORDINARY_BASE, ONE_INSTANCE)],
-    ['adverse-mic-model-mic-denied', owned('J7.a', ORDINARY_BASE, ADVERSE_MIC_DENIED)],
-    ['adverse-mic-model-download-fails', owned('J7.b', ORDINARY_BASE, ADVERSE_DOWNLOAD)],
-    ['adverse-mic-model-offline-mid-download', owned('J7.c', ORDINARY_BASE, ADVERSE_DOWNLOAD)],
+    ['save-retry-recovery-request-lost', ownedWithHarness('J4.a', ORDINARY_HARNESS, ORDINARY_BASE, SAVE_RETRY_COMMON, SAVE_RETRY_REQUEST_LOST_ONLY)],
+    ['save-retry-recovery-response-lost', ownedWithHarness('J4.b', ORDINARY_HARNESS, ORDINARY_BASE, SAVE_RETRY_COMMON, SAVE_RETRY_RESPONSE_LOST_ONLY)],
+    ['pending-start-navigation', ownedWithHarness('J5.a', ORDINARY_HARNESS, ORDINARY_BASE, PENDING_START)],
+    ['abandon-and-two-tabs-navigate-away', ownedWithHarness('J5.b', ORDINARY_HARNESS, ORDINARY_BASE, ABANDON_COMMON, ABANDON_NAVIGATE_ONLY)],
+    ['abandon-and-two-tabs-close-tab', ownedWithHarness('J5.c', ORDINARY_HARNESS, ORDINARY_BASE, ABANDON_COMMON, ABANDON_CLOSE_TAB_ONLY)],
+    ['one-instance-strict', ownedWithHarness('J6', ORDINARY_HARNESS, ORDINARY_BASE, ONE_INSTANCE)],
+    ['adverse-mic-model-mic-denied', ownedWithHarness('J7.a', ORDINARY_HARNESS, ORDINARY_BASE, ADVERSE_MIC_DENIED)],
+    ['adverse-mic-model-download-fails', ownedWithHarness('J7.b', ORDINARY_HARNESS, ORDINARY_BASE, ADVERSE_DOWNLOAD)],
+    ['adverse-mic-model-offline-mid-download', ownedWithHarness('J7.c', ORDINARY_HARNESS, ORDINARY_BASE, ADVERSE_DOWNLOAD)],
 ]);
 const VERDICTS = new Set(['FAIL', 'HOLD', 'HUMAN', 'NOT RUN', 'NOT_RUN', 'EXTERNAL']);
 const MAX_IDS = 20;
@@ -368,4 +400,11 @@ function rowDiagnostics(suites, { allowlist = ROW_ALLOWLIST, dispatchSuites } = 
 /** True when there is anything to publish; an empty diagnosis adds no key to a disposition. */
 const hasDiagnostics = (d) => Object.keys(d.byOwner).length > 0 || d.unlisted > 0;
 
-module.exports = { ROW_ALLOWLIST, ORDINARY_ROW_ALLOWLIST, SHARED, rowDiagnostics, hasDiagnostics };
+/** Harness steps by kind: `all` J3–J7 suites, `ordinary` J4–J7 only, `focus` J3 only. */
+const HARNESS_STEPS = Object.freeze({
+    all: Object.freeze(HARNESS.map(([step]) => step)),
+    ordinary: Object.freeze(ORDINARY_HARNESS.map(([step]) => step)),
+    focus: Object.freeze(FOCUS_HARNESS.map(([step]) => step)),
+});
+
+module.exports = { ROW_ALLOWLIST, ORDINARY_ROW_ALLOWLIST, SHARED, HARNESS_STEPS, rowDiagnostics, hasDiagnostics };
