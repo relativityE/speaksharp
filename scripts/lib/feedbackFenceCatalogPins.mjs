@@ -11,3 +11,10 @@ export const FEEDBACK_FENCE_CATALOG_DELTA = Object.freeze({
   "table:public.rwt_feedback_fences": "ffa1acdd2fe90908199ad3366be4b72c",
   "trigger:public.user_issue_reports.zz_rwt_feedback_fence": "1dea4fcbf23a4d0068a2b6b3d30fe6a6"
 });
+
+// J7.c (20261216190000): open_rwt_feedback_fence_v1 replaced to lock its exact Auth owner row before inserting. Only this
+// object changes; the #1811 delta above stays the proof of #1811 itself. Derived on the full product chain on native
+// PostgreSQL (tests/db/feedback-fence-open-owner-lock-realpg.test.mjs reproduces it and checks the other #1811 pins still hold).
+export const FEEDBACK_FENCE_OPEN_LOCK_CATALOG_DELTA = Object.freeze({
+  "function:public.open_rwt_feedback_fence_v1(uuid, jsonb, text, integer)": "2edcdea70322cba9654c4d6b06d6cb39",
+});

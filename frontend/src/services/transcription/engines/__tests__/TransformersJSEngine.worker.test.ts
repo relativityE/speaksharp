@@ -82,7 +82,7 @@ class FakeWorker {
     });
     terminate = vi.fn();
 
-    constructor() {
+    constructor(public readonly url: string) {
         fakeWorkerInstances.push(this);
     }
 }
@@ -119,6 +119,7 @@ describe('TransformersJSEngine worker message contract', () => {
         const result = engine.init();
         await vi.waitFor(() => expect(fakeWorkerInstances[0]?.postMessage).toHaveBeenCalled());
         const worker = fakeWorkerInstances[0]!;
+        expect(worker.url).toBe('/test-workers/transformers-js-v2.js');
         const { id } = worker.postMessage.mock.calls[0]![0];
         const checkpoint = { stage: 'requested', completed: 0, source: 'unknown' };
         const deliver = (data: Record<string, unknown>) => worker.onmessage?.({ data } as MessageEvent);

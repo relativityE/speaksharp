@@ -26,6 +26,13 @@ vi.mock('@/lib/logger', () => {
 // ============================================
 
 // Mock Worker (infrastructure polyfill)
+// Unit tests already use a fake Worker. Resolve only V2's *URL wrapper* to a stub here so it cannot
+// shadow the real worker's V8 source map when the fake engine test runs before the protocol test.
+// The worker module itself is not mocked, and production bundling is unchanged.
+vi.mock('@/services/transcription/engines/transformers-js.worker.ts?worker&url', () => ({
+    default: '/test-workers/transformers-js-v2.js',
+}));
+
 if (typeof window !== 'undefined') {
     (window as unknown as { Worker: unknown }).Worker = class MockWorker {
         constructor(public url: string) { }
