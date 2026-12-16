@@ -560,6 +560,17 @@ export function worstVerdict(...verdicts: readonly Verdict[]): Verdict {
 }
 
 
+/** A completed take leaves one finished journal row until Auth deletion. More than that is unresolved debt. */
+export function coldStartDebtSettled({ leases, journal, owner, savedId, saved }: {
+    leases: number; journal: number; owner: string; savedId: string | null;
+    saved?: { id: string; user_id: string; status: string } | null;
+}): boolean | null {
+    if (![leases, journal].every(n => Number.isSafeInteger(n) && n >= 0)) return null;
+    if (leases !== 0) return false;
+    if (savedId === null) return journal === 0;
+    return journal === 1 && saved?.id === savedId && saved.user_id === owner && saved.status === 'completed';
+}
+
 /** Wait only for the existing owner's reconnect abandonment; never issue a new Start or write. */
 export async function waitForColdStartDebtZero({ readZero, alive, now = Date.now, sleep = (ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
     budgetMs = 10_000 }: {

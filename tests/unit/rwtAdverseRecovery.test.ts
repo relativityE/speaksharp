@@ -283,7 +283,7 @@ describe('J7.c option B — the failure row: dropped between model files, the fa
         // A held request is only ever continued: the drop is the browser's own offline switch, never a route abort.
         expect(branch).not.toMatch(/route\.(abort|fulfill)\(/);
         expect(src).not.toContain('context.setOffline(true)');
-        expect(branch).toContain("armFault: () => { watch.setFaultPhase(true); fault.armFault(); transfer.armFault(); },");
+        expect(branch).toMatch(/armFault: \(\) => \{[^}]*watch\.setFaultPhase\(true\); fault\.armFault\(\); transfer\.armFault\(\);\s*\},/);
         expect(branch).toContain('release: () => hold.release(),');
         expect(branch).toContain('read: () => readModelBytes(page),');
         expect(branch).toContain("context.on('requestfinished', (r) => transfer.onFinished(r));");
@@ -1243,6 +1243,19 @@ describe('AHT-12: the stand-in labels stay truthful; J7.a runs no stand-in and r
 });
 
 describe('failed-J7.c reconnect settlement', () => {
+    it('requires settlement once the cold press reaches offline injection, even if the verdict or blocked look is unproven', async () => {
+        const source = aj();
+        const fault = source.slice(source.indexOf('const run = await runBetweenFilesFault('), source.indexOf('const offlineOutcome = run.outcome;'));
+        expect(fault).toMatch(/armFault: \(\) => \{\s*failedColdOwner = owner\.uid;/);
+        expect(source.match(/failedColdOwner = owner\.uid;/g)).toHaveLength(1);
+        const runner = readFileSync(path.resolve(here, '../live/helpers/rwtAdverseRecovery.ts'), 'utf8');
+        expect(runner).toMatch(/io\.armFault\(\);\s*if \(!\(await io\.setOffline\(true\)/);
+        const cleanup = vi.fn(async () => 'deleted');
+        await expect(guardColdStartCleanup({ expectedOwner: ID, cleanupOwner: ID, observedZero: false,
+            readZero: async () => null, cleanup })).rejects.toThrow('cold-start-settlement-not-proven');
+        expect(cleanup).not.toHaveBeenCalled();
+    });
+
     it('waits for existing abandonment, then requires a fresh owner-bound zero before deletion', async () => {
         let time = 0;
         const readZero = vi.fn<() => Promise<boolean | null>>().mockResolvedValueOnce(false).mockResolvedValueOnce(true).mockResolvedValueOnce(true);

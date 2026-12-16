@@ -6,7 +6,8 @@ import os from 'node:os';
 import path, { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { buildClaimReceipt } from '../../tools/cloud-test/nightly/nightly-run-inventory-claim.cjs';
-import { NIGHTLY_RUN_INVENTORY_TARGET as T, buildRunInventoryRecord } from '../../tools/cloud-test/nightly/nightly-run-inventory-record.cjs';
+import { NIGHTLY_RUN_INVENTORY_TARGET as T, buildPreservedInventoryRecord, buildRunInventoryRecord, runInventoryClears, targetKey } from '../../tools/cloud-test/nightly/nightly-run-inventory-record.cjs';
+import { PRESERVED_UNATTRIBUTED_PIN, digestPreservedIds, preservedPinState } from '../../tools/cloud-test/nightly/preserved-unattributed-feedback.cjs';
 import {
     RUN_INVENTORY_REQUIRED, RUN_INVENTORY_SOURCES, RUN_INVENTORY_SURFACES, countRunAccounts, runInventoryCoverageGaps, inventoryNightlyRun, readRunInventoryClaim, runInventoryTokenVerdict, runInventoryCredentialVerdict,
     runInventoryReportLine, runInventoryStatus, runInventoryVerdict, spendRunKey, type CountQuery, type RunInventoryAdmin,
@@ -19,7 +20,8 @@ const OTHER = '49170302021';
 const ATTEMPTS = `provider_spend_attempts|run_id=${T.runId}-1`;
 
 type Fake = { users?: unknown[][]; listError?: boolean; fences?: unknown; fencesError?: { code?: string }; journal?: unknown; journalError?: { code?: string };
-    counts?: Record<string, number | null>; countError?: string[]; writes?: string[]; coaching?: unknown; coachingError?: { code?: string } };
+    counts?: Record<string, number | null>; countError?: string[]; writes?: string[]; coaching?: unknown; coachingError?: { code?: string };
+    snapshot?: { data: unknown; count: number | null; error: unknown } };
 const emptyJournal = { claims: 0, live: 0, unbound: 0, runs: [] };
 function fake(o: Fake = {}): RunInventoryAdmin & { calls: string[] } {
     const calls: string[] = [];
@@ -39,13 +41,17 @@ function fake(o: Fake = {}): RunInventoryAdmin & { calls: string[] } {
         from: (table: string) => ({ select: () => {
             // A chainable, awaitable count query. Counts are looked up by `table|filters`, then by table, then zero.
             const filters: string[] = [];
-            const query: CountQuery = {
+            let snapshot = false;
+            const query = {
                 eq: (c, v) => { filters.push(`${c}=${v}`); return query; },
                 in: (c, v) => { filters.push(`${c}@${v.join(',')}`); return query; },
                 like: (c, v) => { filters.push(`${c}~${v}`); return query; },
                 is: (c, v) => { filters.push(`${c} is ${v}`); return query; },
                 or: (f) => { filters.push(`or(${f})`); return query; },
+                order: (c: string) => { filters.push(`order(${c})`); return query; },
+                range: (a: number, b: number) => { snapshot = true; filters.push(`range(${a},${b})`); return query; },
                 then: (resolve, reject) => {
+                    if (snapshot) { calls.push(`snapshot:${table}|${filters.join('&')}`); return Promise.resolve(o.snapshot).then(resolve, reject); }
                     const key = `${table}|${filters.join('&')}`;
                     calls.push(`count:${key}`);
                     const counts = o.counts ?? {};
@@ -54,7 +60,7 @@ function fake(o: Fake = {}): RunInventoryAdmin & { calls: string[] } {
                     return Promise.resolve(answer).then(resolve, reject);
                 },
             };
-            return query;
+            return query as unknown as CountQuery;
         } }),
     };
 }
@@ -262,7 +268,10 @@ describe('run-wide nightly inventory', () => {
         expect(helper).not.toMatch(/process\.env/);
         // Only the two listing functions and head-only exact counts are called.
         expect([...helper.matchAll(/rpc\(([A-Z_]+|'[a-z_0-9]+')/g)].map((m) => m[1])).toEqual(['FENCES_FN']);
-        expect([...helper.matchAll(/\.select\('[a-z_]+', (\{[^}]+\})\)/g)].map((m) => m[1])).toEqual(Array(5).fill("{ count: 'exact', head: true }"));
+        // Five head-only counts, plus exactly one bounded id snapshot: the pinned preserved-feedback read (default off).
+        expect([...helper.matchAll(/\.select\('[a-z_]+', (\{[^}]+\})\)/g)].map((m) => m[1]).sort())
+            .toEqual([...Array(5).fill("{ count: 'exact', head: true }"), "{ count: 'exact' }"].sort());
+        expect(helper).toContain(".select('id', { count: 'exact' }).is('user_id', null).or(marked)\n                .order('id', { ascending: true }).range(0, PRESERVED_SNAPSHOT_BOUND - 1)");
     });
 
     it('spend is read under the stored <run id>-<attempt> key; settled history is reported, never residue', async () => {
@@ -330,5 +339,76 @@ describe('run-wide nightly inventory', () => {
         }
         expect(tables.size).toBeGreaterThan(70);
         expect([...RUN_INVENTORY_REQUIRED].sort()).toEqual([...tables, 'posthog', 'storage.objects'].sort());
+    });
+
+    describe('preserved-33 (Sam, 12-16): default off, exact set only, never zero, never cleared', () => {
+        const ids = Array.from({ length: 33 }, (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`);
+        const pin = { slot: T.slot, runId: T.runId, attempt: 1, count: 33, digest: digestPreservedIds(ids) };
+        const snapshot = (rows: string[], count = rows.length) => ({ data: rows.map((id) => ({ id })), count, error: null });
+        const unattributed = { counts: { user_issue_reports: 33 } };
+
+        it('the shipped pin is disabled: 33 ownerless synthetic reports stay unreadable, exactly as before', async () => {
+            expect(preservedPinState(PRESERVED_UNATTRIBUTED_PIN)).toBe('disabled');
+            const r = await run({ ...unattributed, snapshot: snapshot(ids) });
+            expect(r.sources.feedback).toEqual({ state: 'unreadable', reason: 'feedback_unattributed' });
+            expect(r.status).toBe('UNREADABLE');
+        });
+
+        it('an active pin for this run reads ONE bounded snapshot and reports PRESERVED_UNATTRIBUTED, which never passes', async () => {
+            const admin = fake({ ...unattributed, snapshot: snapshot([...ids].reverse()) });
+            const r = await inventoryNightlyRun({ admin, claim, preservedPin: pin });
+            expect(r.sources.feedback).toEqual({ state: 'preserved', unresolved: 33, digest: pin.digest });
+            expect(r.status).toBe('PRESERVED_UNATTRIBUTED');
+            expect(admin.calls.filter((c) => c.startsWith('snapshot:'))).toEqual([expect.stringContaining('user_issue_reports|user_id is null&or(')]);
+            expect(admin.calls.filter((c) => c.startsWith('snapshot:'))[0]).toContain('order(id)&range(0,199)');
+            expect(runInventoryVerdict(r).ok).toBe(false);
+            expect(buildRunInventoryRecord({ claim, report: r, inventory: { runId: '49300000001', attempt: 1, sha: 'c'.repeat(40) } })).toBeNull();
+            const record = buildPreservedInventoryRecord({ claim, report: r, inventory: { runId: '49300000001', attempt: 1, sha: 'c'.repeat(40) }, pin });
+            expect(record).toMatchObject({ outcome: 'preserved_unattributed', evidence: { feedback: { preserved: 33, digest: pin.digest } } });
+            expect(runInventoryClears(record, claim, T.slot.slice(0, 10), T, targetKey(T))).toBe(false);
+        });
+
+        it('drift, error, a malformed pin or another source left behind never reports PRESERVED or zero', async () => {
+            const cases: Array<[string, Fake, unknown, string]> = [
+                ['34 rows', { snapshot: snapshot([...ids, '00000000-0000-4000-8000-999999999999']) }, pin, 'feedback_set_drift'],
+                ['32 rows', { snapshot: snapshot(ids.slice(1)) }, pin, 'feedback_set_drift'],
+                ['zero rows', { snapshot: snapshot([]) }, pin, 'feedback_set_drift'],
+                ['count differs', { snapshot: snapshot(ids, 34) }, pin, 'feedback_read_drift'],
+                ['read error', { snapshot: { data: null, count: null, error: { code: '42501' } } }, pin, 'feedback_error'],
+                ['malformed pin', { snapshot: snapshot(ids) }, { ...pin, extra: 1 }, 'feedback_malformed'],
+                // Review 12-16: a null digest on any tuple but the fixed one is malformed, not disabled.
+                ['malformed null-digest pin', { ...unattributed, snapshot: snapshot(ids) }, { ...PRESERVED_UNATTRIBUTED_PIN, count: 34 }, 'feedback_malformed'],
+                ['pin for another run, this target', { ...unattributed, snapshot: snapshot(ids) }, { ...pin, runId: OTHER }, 'feedback_malformed'],
+            ];
+            for (const [name, o, p, reason] of cases) {
+                const r = await inventoryNightlyRun({ admin: fake(o), claim, preservedPin: p });
+                expect({ name, feedback: r.sources.feedback, status: r.status })
+                    .toEqual({ name, feedback: { state: 'unreadable', reason }, status: 'UNREADABLE' });
+            }
+            const residue = await inventoryNightlyRun({ admin: fake({ snapshot: snapshot(ids), users: [[user('open-mic')]] }), claim, preservedPin: pin });
+            expect(residue.status).toBe('RESIDUE');
+        });
+
+        it('wrong-target replay: under another run the fixed active pin is not used, and the run-wide count applies', async () => {
+            const target = { ...T, runId: OTHER };
+            const admin = fake({ ...unattributed, snapshot: snapshot(ids) });
+            const r = await inventoryNightlyRun({ admin, claim: { ...claim, runId: OTHER }, target, preservedPin: pin });
+            expect(r.sources.feedback).toEqual({ state: 'unreadable', reason: 'feedback_unattributed' });
+            expect(r.status).toBe('UNREADABLE');
+            expect(admin.calls.filter((c) => c.startsWith('snapshot:'))).toEqual([]);
+        });
+
+        it('coordinated wrong-pin and wrong-target replay: a pin and a target moved to another run together are still refused', async () => {
+            const target = { ...T, runId: OTHER };
+            const moved = { ...pin, runId: OTHER };
+            const admin = fake({ ...unattributed, snapshot: snapshot(ids) });
+            const r = await inventoryNightlyRun({ admin, claim: { ...claim, runId: OTHER }, target, preservedPin: moved });
+            expect(r.sources.feedback).toEqual({ state: 'unreadable', reason: 'feedback_malformed' });
+            expect(r.status).toBe('UNREADABLE');
+            expect(admin.calls.filter((c) => c.startsWith('snapshot:'))).toEqual([]);
+            expect(buildPreservedInventoryRecord({ claim: { ...claim, runId: OTHER }, report: { ...r, status: 'PRESERVED_UNATTRIBUTED',
+                sources: { ...r.sources, feedback: { state: 'preserved', unresolved: 33, digest: pin.digest } } },
+                inventory: { runId: '49300000001', attempt: 1, sha: 'c'.repeat(40) }, target, pin: moved })).toBeNull();
+        });
     });
 });

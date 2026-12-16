@@ -7,6 +7,10 @@ export function claimIsInventoryTarget(claim: unknown, target?: NightlyRunInvent
 export function buildRunInventoryRecord(input: {
     claim: unknown; report: unknown; inventory: { runId: string; attempt: number; sha: string }; target?: NightlyRunInventoryTarget;
 }): Record<string, unknown> | null;
+export function buildPreservedInventoryRecord(input: {
+    claim: unknown; report: unknown; inventory: { runId: string; attempt: number; sha: string }; target?: NightlyRunInventoryTarget;
+    pin?: unknown;
+}): Record<string, unknown> | null;
 export function runInventoryClears(record: unknown, claim: unknown, date: string, target?: NightlyRunInventoryTarget, key?: string): boolean;
 export function targetKey(target: NightlyRunInventoryTarget): string | null;
 export function writeRunInventoryRecord(input: {
