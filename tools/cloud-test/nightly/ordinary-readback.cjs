@@ -13,6 +13,32 @@ const nonEmptyText=v=>typeof v==='string'&&v.length>0;
  *     never qualifies a leg.
  * Anything else leaves the receipts exactly as they were and reports telemetryVerified false, so the leg stays HOLD.
  */
+/**
+ * #9 (J4.a, Sam 16 Dec): the receipts whose run header must name the parent's admitted run, attempt and leg before any provider
+ * lookup. A different journey, boot or release does not test a replay from another GitHub run; this does. Only J4.a's suite is
+ * listed: every other ordinary receipt reads exactly as before until its producer writes the header in a change of its own.
+ */
+const RUN_BOUND_SUITES=Object.freeze({'save-retry-recovery-request-lost':{leg:'J4.a',stage:'retry_full_save_receipt'}});
+/**
+ * Sam's review on 49c66c7d: a correct header is not enough. A run-bound receipt's readback must also be exactly its one
+ * declared binding: one journey, exactly the leg's stage, and exactly one non-empty attempt id. Anything else (a wrong or
+ * extra stage, a missing, blank or extra attempt id, an extra journey) is unverified before any provider lookup.
+ */
+function runBoundReceiptMatches(suite,receipt,identity){
+    const bound=RUN_BOUND_SUITES[suite];
+    if(bound===undefined)return true;
+    const meta=receipt?.meta;
+    const headerMatches=identity?.dispatchId===bound.leg&&typeof identity.runId==='string'&&Number.isInteger(identity.attempt)&&
+        meta!==null&&typeof meta==='object'&&
+        meta.nightlyRunId===identity.runId&&meta.nightlyRunAttempt===String(identity.attempt)&&meta.nightlyLeg===identity.dispatchId;
+    const journeys=receipt?.readback?.journeys;
+    const only=Array.isArray(journeys)&&journeys.length===1?journeys[0]:null;
+    // Sam's review on 679baa72: nonblank AND unpadded, so a whitespace or padded id never reaches the provider either.
+    const exactId=v=>nonEmptyText(v)&&v.trim()===v;
+    const bindingMatches=only!==null&&exactId(only.journeyId)&&Array.isArray(only.stages)&&only.stages.length===1&&
+        only.stages[0]===bound.stage&&Array.isArray(only.attemptIds)&&only.attemptIds.length===1&&exactId(only.attemptIds[0]);
+    return headerMatches&&bindingMatches;
+}
 function ordinaryReadback({cwd,env={},inject={},suites}={}){
     const expected=new Set(suites??[]);
     const readback=(inject.readback??coachingReadback)({cwd,env,inject});
@@ -28,6 +54,7 @@ function ordinaryReadback({cwd,env={},inject={},suites}={}){
             if(receipt?.release!==identity.servedSha||!Array.isArray(bindings)||bindings.length===0||bindings.length>16||
                 (receipt.readback.missingBindings??[]).length!==0||
                 bindings.some(j=>!nonEmptyText(j?.journeyId)||!Array.isArray(j.stages)||j.stages.length===0))return unverified;
+            if(!runBoundReceiptMatches(name.slice(0,-'.receipt.json'.length),receipt,identity))return unverified;
         }
         let settled;
         try{settled=await readback({reservation:{servedSha:identity.servedSha},files:new Map(files)});}catch{return unverified;}

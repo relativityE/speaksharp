@@ -163,7 +163,8 @@ export type ActionCaptureOutcome = 'captured' | 'invalid_identity_input' | 'not_
 export interface ActionCaptureAttempt { stage: ReadbackActionStage; outcome: ActionCaptureOutcome; at?: number }
 /** #1258 F3 — why the oracle left a declared binding unbound (closed set; `no_capture/<outcome>` names the capture's refusal). */
 export type BindingMissReason = 'take_not_started' | 'anchor_not_sent' | 'duplicate_capture' | 'identity_mismatch'
-    | 'boot_not_latest' | 'route_not_latest' | 'anchor_mismatch' | 'no_capture' | `no_capture/${Exclude<ActionCaptureOutcome, 'captured'>}`;
+    | 'boot_not_latest' | 'route_not_latest' | 'anchor_mismatch' | 'no_capture' | `no_capture/${Exclude<ActionCaptureOutcome, 'captured'>}`
+    | 'no_take' | 'ambiguous_take' | 'db_take_mismatch';
 
 /** A recording take the RUN pressed and saw record, identified by the Start the page sent — never by its save. */
 export interface ExpectedTake { attemptId: string; journeyId: string }
@@ -219,6 +220,12 @@ export function bindReadbackJourneys(
         expectedReleaseSha?: string;
         expectedRunId?: string;
         expectedRunAttempt?: string;
+        /**
+         * #9 (J4.a, Sam 16 Dec): the faulted take whose Retry Save the readback corroborates, as `j4aRetrySaveTake` proved it
+         * (one eligible Start, one saved take, one sent Start), or the closed reason it could not be proven. A proven take binds
+         * `retry_full_save_receipt` with its attempt; a reason is a named `retry_save` miss. Absent: nothing changes.
+         */
+        retrySave?: { take: ExpectedTake } | { reason: 'no_take' | 'ambiguous_take' | 'db_take_mismatch' };
     },
 ): ReadbackPlan {
     const canary = events.filter((e) => e.trafficType === 'canary' && typeof e.journeyId === 'string' && e.journeyId !== '');
@@ -294,6 +301,11 @@ export function bindReadbackJourneys(
         const repeat = plan.takes?.repeat ?? null;
         miss = 'take_not_started';
         bind(repeat?.journeyId ?? null, plan.repeatRecording, 'repeat_recording', repeat?.attemptId);
+    }
+    if (plan.retrySave) {
+        const proven = 'take' in plan.retrySave ? plan.retrySave.take : null;
+        if (!proven && 'reason' in plan.retrySave) miss = plan.retrySave.reason;
+        bind(proven?.journeyId ?? null, ['retry_full_save_receipt'], 'retry_save', proven?.attemptId);
     }
     if (plan.feedback) bind(actionJourney('share_feedback', 'feedback_submit'), ['share_feedback'], 'share_feedback');
     // The v12 PDF is downloaded after the detail reload (Back to Dashboard → Download PDF), so it binds to its own journey.
