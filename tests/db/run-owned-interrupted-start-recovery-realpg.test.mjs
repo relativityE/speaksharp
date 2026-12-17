@@ -118,10 +118,10 @@ test('run-owned interrupted-Start recovery: fence, removal and receipt in one tr
     return { key, runId, leg, binding };
   }
   /** A run-owned journey account for `tg`, signed in from one browser. */
-  function account(tg, { suffix = '', binding = tg.binding } = {}) {
+  function account(tg, { suffix = '', binding = tg.binding, meta = {} } = {}) {
     const uid = randomUUID();
     const email = `rwt-journey-adverse-offline-mid-download-${String(Date.now()).padStart(13, '0')}${suffix}-${tg.runId}@speaksharp.test`;
-    sql(`INSERT INTO auth.users(id,email,raw_app_meta_data) VALUES('${uid}','${email}','${JSON.stringify({ ct_run: binding })}'::jsonb)`);
+    sql(`INSERT INTO auth.users(id,email,raw_app_meta_data) VALUES('${uid}','${email}','${JSON.stringify({ ct_run: binding, ...meta })}'::jsonb)`);
     const browser = { session: randomUUID(), instance: randomUUID() };
     sql(`INSERT INTO auth.sessions(id,user_id) VALUES('${browser.session}','${uid}')`);
     browsers.set(uid, browser);
@@ -138,8 +138,8 @@ test('run-owned interrupted-Start recovery: fence, removal and receipt in one tr
   const claimSql = (a, binding = a.tg.binding) => `${as(a.uid, 'service_role')}
     SELECT public.claim_account_save_journal_cleanup_v1('${a.uid}','${JSON.stringify(binding)}'::jsonb,'${'ab'.repeat(32)}');`;
   /** The J7.c shape: one admitted Start, no take, and the run's own interrupted journal cleanup claim. */
-  function stuck(tg = target(), { claim = true, pinned = true } = {}) {
-    const a = account(tg); a.lease = randomUUID();
+  function stuck(tg = target(), { claim = true, pinned = true, ...owned } = {}) {
+    const a = account(tg, owned); a.lease = randomUUID();
     if (pinned) assert.deepEqual(register(tg.key, a.pin), { pinned: true, repeated: false });
     assert.equal(last(acquireSql(a.uid, a.lease)), 'acq=true');
     if (claim) sql(claimSql(a));
@@ -308,6 +308,27 @@ test('run-owned interrupted-Start recovery: fence, removal and receipt in one tr
       sql(`INSERT INTO public.account_save_journal_cleanup_claims(user_id,run_binding,token_sha256,email_sha256)
         VALUES('${unbound.uid}',NULL,sha256('x'::bytea),sha256('y'::bytea))`);
       assert.deepEqual(recover(unbound), { status: 'HOLD_SHAPE', reason: 'foreign_journal_claim' });
+
+      // Exact ownership, as the journal claimant enforces it: containment is not enough on either side.
+      const extraClaim = stuck(target(), { claim: false });
+      sql(claimSql(extraClaim, { ...extraClaim.tg.binding }));
+      sql(`UPDATE public.account_save_journal_cleanup_claims SET run_binding = run_binding || '{"extra":"x"}'::jsonb
+        WHERE user_id = '${extraClaim.uid}'`);
+      assert.deepEqual(recover(extraClaim), { status: 'HOLD_SHAPE', reason: 'foreign_journal_claim' });
+      assert.equal(state(extraClaim.uid).users, 1); assert.equal(stamped(extraClaim.tg.key), false);
+      for (const [name, owned] of [
+        ['a second (canary) marker', { meta: { canary_run: { role: 'canary', runId: '1' } } }],
+        ['an extra binding field', { binding: undefined }],
+        ['a changed binding field', { binding: undefined, changed: true }],
+      ]) {
+        const tg = target();
+        const binding = name === 'an extra binding field' ? { ...tg.binding, extra: 'x' }
+          : owned.changed ? { ...tg.binding, runAttempt: '2' } : tg.binding;
+        const odd = stuck(tg, { claim: false, binding, meta: owned.meta ?? {} });
+        const before = state(odd.uid);
+        assert.deepEqual(recover(odd), { status: 'HOLD_SHAPE', reason: 'binding_not_exact' }, name);
+        assert.deepEqual(state(odd.uid), before, name); assert.equal(stamped(tg.key), false, name);
+      }
 
       // No claim at all is the plain stuck shape: it recovers.
       const plain = stuck(target(), { claim: false });

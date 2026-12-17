@@ -176,7 +176,7 @@ export const FEEDBACK_FENCE_OPEN_LOCK_MIGRATION = Object.freeze({
 export const RUN_OWNED_START_RECOVERY_MIGRATION = Object.freeze({
     version: '20261217013000',
     file: '20261217013000_run_owned_interrupted_start_recovery.sql',
-    sha256: '109c4ea22294dc52fe84cb5bcb13ace03852999c40a5b3fcde4d9466444e6f2f',
+    sha256: 'db1fe9f25b91f28a496fe6398859ef4a0d70aef747dea8a203422936e490e991',
     classification: 'staged',
     afterRuntimeReadinessContract: true,
 });

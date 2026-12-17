@@ -1247,7 +1247,7 @@ const FEEDBACK_FENCE_OPEN_LOCK=Object.freeze({name:'20261216190000_feedback_fenc
 // J7.c recovery (run-owned interrupted Start): digest-pinned inventory only, like the fence lock. Its exact migration guard and
 // real-PG proof are separate.
 const RUN_OWNED_START_RECOVERY=Object.freeze({name:'20261217013000_run_owned_interrupted_start_recovery.sql',
-  version:'20261217013000',sha256:'109c4ea22294dc52fe84cb5bcb13ace03852999c40a5b3fcde4d9466444e6f2f'});
+  version:'20261217013000',sha256:'db1fe9f25b91f28a496fe6398859ef4a0d70aef747dea8a203422936e490e991'});
 const COMMON_WITHHELD_MIGRATIONS=Object.freeze([
   PAYMENT_WALL_MIGRATION,
   ...REVIEWED_UNRELATED_MIGRATIONS,

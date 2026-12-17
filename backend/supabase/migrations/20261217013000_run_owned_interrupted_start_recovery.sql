@@ -121,11 +121,18 @@ BEGIN
 
   -- 1. Exactly one account under the pinned selector, and it is the audited one.
   SELECT count(*) INTO n FROM auth.users u
-   WHERE u.email ~ r.email_pattern AND (u.raw_app_meta_data->'ct_run') @> r.run_binding;
-  IF n = 0 THEN RETURN jsonb_build_object(hold, 'NOTHING_FOUND', 'found', 0); END IF;
+   WHERE u.email ~ r.email_pattern AND (u.raw_app_meta_data->'ct_run') = r.run_binding AND NOT (u.raw_app_meta_data ? 'canary_run');
+  IF n = 0 THEN
+    -- An account at the target's address whose binding is not exactly the target's (a second marker, an extra or a
+    -- changed field) is not this run's account and is never reported as already gone.
+    IF EXISTS (SELECT 1 FROM auth.users u WHERE u.email ~ r.email_pattern) THEN
+      RETURN jsonb_build_object(hold, 'HOLD_SHAPE', 'reason', 'binding_not_exact');
+    END IF;
+    RETURN jsonb_build_object(hold, 'NOTHING_FOUND', 'found', 0);
+  END IF;
   IF n > 1 THEN RETURN jsonb_build_object(hold, 'HOLD_AMBIGUOUS', 'found', n); END IF;
   SELECT u.id, lower(u.email) INTO v, e FROM auth.users u
-   WHERE u.email ~ r.email_pattern AND (u.raw_app_meta_data->'ct_run') @> r.run_binding;
+   WHERE u.email ~ r.email_pattern AND (u.raw_app_meta_data->'ct_run') = r.run_binding AND NOT (u.raw_app_meta_data ? 'canary_run');
   IF encode(sha256(convert_to(account_digest || chr(10) || r.run_id || chr(10) || r.run_attempt::text
       || chr(10) || r.leg || chr(10) || lower(v::text), 'UTF8')), 'hex') IS DISTINCT FROM r.owner_digest THEN
     RETURN jsonb_build_object(hold, 'HOLD_IDENTITY_MISMATCH');
@@ -137,11 +144,11 @@ BEGIN
   PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('account-billing:' || v::text, 0));
   PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('ss_recording_lease_1476:' || v::text, 0));
   PERFORM 1 FROM auth.users u WHERE u.id = v AND lower(u.email) = e AND u.email ~ r.email_pattern
-    AND (u.raw_app_meta_data->'ct_run') @> r.run_binding FOR UPDATE OF u;
+    AND (u.raw_app_meta_data->'ct_run') = r.run_binding AND NOT (u.raw_app_meta_data ? 'canary_run') FOR UPDATE OF u;
   IF NOT FOUND THEN RETURN jsonb_build_object(hold, 'HOLD_SHAPE', 'reason', 'owner_drift'); END IF;
   -- Again under the locks: still exactly one account under the selector, and it is the pinned one.
   SELECT count(*) INTO n FROM auth.users u
-   WHERE u.email ~ r.email_pattern AND (u.raw_app_meta_data->'ct_run') @> r.run_binding;
+   WHERE u.email ~ r.email_pattern AND (u.raw_app_meta_data->'ct_run') = r.run_binding AND NOT (u.raw_app_meta_data ? 'canary_run');
   IF n <> 1 OR encode(sha256(convert_to(account_digest || chr(10) || r.run_id || chr(10) || r.run_attempt::text
       || chr(10) || r.leg || chr(10) || lower(v::text), 'UTF8')), 'hex') IS DISTINCT FROM r.owner_digest THEN
     RETURN jsonb_build_object(hold, 'HOLD_SHAPE', 'reason', 'owner_drift');
@@ -178,7 +185,7 @@ BEGIN
     RETURN jsonb_build_object(hold, 'HOLD_SHAPE', 'reason', 'storage_owned');
   END IF;
   IF EXISTS (SELECT 1 FROM public.account_save_journal_cleanup_claims c
-      WHERE c.user_id = v AND (c.run_binding IS NULL OR NOT (c.run_binding @> r.run_binding))) THEN
+      WHERE c.user_id = v AND c.run_binding IS DISTINCT FROM r.run_binding) THEN
     RETURN jsonb_build_object(hold, 'HOLD_SHAPE', 'reason', 'foreign_journal_claim');
   END IF;
   FOREACH t SLICE 1 IN ARRAY ARRAY[['account_billing_fences','user_id'],['account_checkout_operations','user_id'],

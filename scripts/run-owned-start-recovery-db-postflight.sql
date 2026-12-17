@@ -17,7 +17,7 @@ declare
 begin
     if recover_fn is null or read_fn is null or register_fn is null then raise exception 'run-owned start recovery functions missing'; end if;
     if not exists (select 1 from pg_proc where oid = recover_fn and prosecdef and prorettype = 'jsonb'::regtype
-          and provolatile = 'v' and proconfig = array['search_path=""']::text[] and md5(prosrc) = 'bae9f31da7c0d280679ed9531c198924')
+          and provolatile = 'v' and proconfig = array['search_path=""']::text[] and md5(prosrc) = '1a796fcef7d4d5baa34bc1c55095b73d')
     then raise exception 'recover_run_owned_interrupted_start_v1 is not the exact reviewed definition'; end if;
     if not exists (select 1 from pg_proc where oid = read_fn and prosecdef and prorettype = 'jsonb'::regtype
           and provolatile = 's' and proconfig = array['search_path=""']::text[] and md5(prosrc) = '8de1d991932e411b2795f366dd13ba65')
