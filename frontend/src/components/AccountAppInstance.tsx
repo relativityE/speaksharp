@@ -8,12 +8,21 @@ const ABANDONED_SIGN_IN_OPEN = 'speaksharp:abandoned-signin-open';
 const ABANDONED_SIGN_IN_TTL_MS = 10_000;
 const INSTANCE_ID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
+/**
+ * Documents where the user submits credentials and so acquire a fresh login session; a brand-new account's first document is
+ * the signup form. Reproduced offline (AccountAppInstanceSignInNavigation.test.tsx): when a signup document's first open is
+ * still in flight at pagehide, a sign-in-only check leaves no departure note, and the same tab's successor is refused until the
+ * 90 s deadline. This is a candidate cause for the nightly J6 refusal, not an established fact about that hosted run.
+ * `/signup` redirects inside the SPA, so its navigation entry keeps that path.
+ */
+const CREDENTIAL_DOCUMENTS = new Set(['/auth/signin', '/auth/signup', '/signup']);
+
 function enteredThroughSignIn(): boolean {
     const navigation = window.performance.getEntriesByType('navigation')[0];
     if (!navigation?.name) return false;
     try {
         const url = new URL(navigation.name);
-        return url.origin === window.location.origin && url.pathname === '/auth/signin';
+        return url.origin === window.location.origin && CREDENTIAL_DOCUMENTS.has(url.pathname);
     } catch { return false; }
 }
 

@@ -58,7 +58,7 @@ function fixture() {
 describe('Ready reuses only immutable engineering evidence', () => {
     it('accepts engineering that ended red solely for pending review, without treating the review as satisfied', async () => {
         const result = await fixture().verify();
-        expect(result, JSON.stringify(result)).toMatchObject({ eligible:true, kind:'verified-ready-engineering-reuse',
+        expect(result).toMatchObject({ eligible:true, kind:'verified-ready-engineering-reuse',
             target:{head,base,checkoutHead:checkout}, source:{head,base,runId:41,attempt:1,artifactId:20,artifactDigest:digest} });
         expect(result.reviewHead).toBeUndefined();
         const proof = { ...result, runId:'42', runAttempt:'1' };
@@ -140,7 +140,7 @@ it('a failed-only retry may read the same Ready scope receipt, never another run
             if (path.endsWith('/runs/41')) return variant.source ?? prior;
             throw Error(path);
         };
-        expect(await acceptEngineeringAudit(proof,variant.environment ?? env,{ read,readArtifact:async()=>variant.archived??proof }),label)
+        expect(await acceptEngineeringAudit(proof,variant.environment ?? env,{ read,readArtifact:async()=>variant.archived??proof }))
             .toBe(expected);
     }
 });
