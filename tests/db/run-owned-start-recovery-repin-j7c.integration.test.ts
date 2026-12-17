@@ -145,15 +145,16 @@ async function refusal(from: string, before: Awaited<ReturnType<typeof row>>) {
 }
 
 describe('J7.c recovery pin repair (20261217140000)', () => {
-    it('derives the pin for the claimed account and replaces the wrong pin once; the repeat writes nothing', async () => {
+    it('derives the pin for the claimed account and replaces the wrong pin once; afterwards no `from` gets the pin back', async () => {
         await wronglyPinned();
         const a = await account();
-        assert.deepEqual(await repin(WRONG), { repinned: true, repeated: false, pin: a.pin });
+        assert.deepEqual(await repin(WRONG), { repinned: true, pin: a.pin });
         const after = await row();
         assert.equal(after.owner_digest, a.pin);
         assert.equal(after.completed_at, null);
-        assert.deepEqual(await repin(WRONG), { repinned: true, repeated: true, pin: a.pin });
-        assert.deepEqual(await row(), after);
+        // Sam: after the repair, the true `from`, any other well-formed wrong `from`, and even the derived pin itself as `from`
+        // get a content-free refusal, with no write and no pin.
+        for (const from of [WRONG, hex('a guess'), 'f'.repeat(64), a.pin]) assert.equal(await refusal(from, after), 'already_repaired', from);
         // The existing write-once register now confirms the derived pin, and the recovery passes identity: it stops on the
         // shape (no admitted Start here), so nothing is removed and no receipt is written.
         assert.deepEqual(await register(a.pin), { pinned: true, repeated: true });
@@ -167,7 +168,7 @@ describe('J7.c recovery pin repair (20261217140000)', () => {
         for (const claimedAt of [WINDOW_START, WINDOW_END]) {
             await wronglyPinned();
             const a = await account({ claimedAt });
-            assert.deepEqual(await repin(WRONG), { repinned: true, repeated: false, pin: a.pin }, claimedAt);
+            assert.deepEqual(await repin(WRONG), { repinned: true, pin: a.pin }, claimedAt);
             await db.close();
         }
         db = (await base.clone()) as PGlite;
@@ -253,10 +254,10 @@ describe('J7.c recovery pin repair (20261217140000)', () => {
         assert.equal(await refusal(WRONG, before), 'claim_drift');
     }, 60_000);
 
-    it('re-checks the claim on the repeated path: a refreshed claim refuses even after a successful repin', async () => {
+    it('a claim refreshed after a successful repin refuses on the identification, before the already-repaired answer', async () => {
         await wronglyPinned();
         const a = await account();
-        assert.deepEqual(await repin(WRONG), { repinned: true, repeated: false, pin: a.pin });
+        assert.deepEqual(await repin(WRONG), { repinned: true, pin: a.pin });
         const after = await row();
         await asService(() => db.query('SELECT public.claim_account_save_journal_cleanup_v1($1, $2::jsonb, $3)',
             [a.uid, JSON.stringify(BINDING), 'cd'.repeat(32)]));

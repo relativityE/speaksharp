@@ -14,7 +14,7 @@ declare
 begin
     if repin_fn is null then raise exception 'repin_run_owned_start_recovery_j7c_v1 missing'; end if;
     if not exists (select 1 from pg_proc where oid = repin_fn and prosecdef and prorettype = 'jsonb'::regtype
-          and provolatile = 'v' and proconfig = array['search_path=""']::text[] and md5(prosrc) = '1e8ea050c7331f0c74f4e509e0a2b5fe')
+          and provolatile = 'v' and proconfig = array['search_path=""']::text[] and md5(prosrc) = '26a6df635370e4040ca10d2332f3ffc9')
     then raise exception 'repin_run_owned_start_recovery_j7c_v1 is not the exact reviewed definition'; end if;
     if not has_function_privilege('service_role', repin_fn, 'EXECUTE') then raise exception 'service_role cannot execute the repin'; end if;
     foreach role_name in array array['anon', 'authenticated'] loop

@@ -186,7 +186,7 @@ export const RUN_OWNED_START_RECOVERY_MIGRATION = Object.freeze({
 export const RUN_OWNED_START_RECOVERY_REPIN_MIGRATION = Object.freeze({
     version: '20261217140000',
     file: '20261217140000_repin_run_owned_start_recovery_j7c.sql',
-    sha256: '9f0e81e60e56b31e2e9032262ec6785ff5ac5e03d0d892a0491b64915d08198e',
+    sha256: 'f0ab32bb50726e3a2b38af3722cac729f226cd515c5afd9377795da6cb6eed7c',
     classification: 'staged',
     afterRuntimeReadinessContract: true,
 });

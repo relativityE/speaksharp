@@ -227,7 +227,7 @@ describe('collectRunOwnedStartRecovery', () => {
     const noIdentifiers = (...texts) => { for (const t of texts) for (const id of IDENTIFIERS) expect(t).not.toContain(id); };
 
     it('REPIN: the derived pin from the repair is the one registered, recovered and checked; nothing is printed or reported', async () => {
-        for (const answer of [{ repinned: true, repeated: false, pin }, { repinned: true, repeated: true, pin }]) {
+        for (const answer of [{ repinned: true, pin }]) {
             calls.length = 0;
             const { result, printed } = await quietly(() => collectRunOwnedStartRecovery({ target, repinFrom: wrong, getUserById: auth('not_found'),
                 rpc: rpcWith({ [READ]: unrecovered, [REPIN]: answer, [REGISTER]: { pinned: true, repeated: true }, [RECOVER]: receipt,
@@ -246,7 +246,8 @@ describe('collectRunOwnedStartRecovery', () => {
         expect.hasAssertions();
         for (const answer of [{ repinned: false, reason: 'claim_owner_mismatch' }, { repinned: false, reason: 'pin_not_from' },
             { repinned: 'true', pin }, { repinned: true }, { repinned: true, pin: 'A'.repeat(64) }, { repinned: true, pin: wrong },
-            { repinned: true, pin: pin.slice(1) }, {}, null, new Error(`rpc-error ${pin} ${userId}`)]) {
+            { repinned: true, pin: pin.slice(1) }, { repinned: true, pin: [pin] }, { repinned: true, pin: { toString: () => pin } },
+            { repinned: false, reason: 'already_repaired' }, {}, null, new Error(`rpc-error ${pin} ${userId}`)]) {
             calls.length = 0;
             const { result, printed } = await quietly(() => collectRunOwnedStartRecovery({ target, repinFrom: wrong, getUserById: auth('not_found'),
                 rpc: rpcWith({ [READ]: unrecovered, [REPIN]: answer, [REGISTER]: new Error('must not be called'),

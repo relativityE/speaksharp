@@ -108,10 +108,12 @@ describe('J7.c recovery-pin repair migration in the exact allowlist', () => {
         expect(body).not.toMatch(/p_to\b/);
         expect(body.indexOf('d := encode(sha256(')).toBeGreaterThan(body.indexOf("'claim_outside_window'"));
         expect(body.indexOf("'claim_owner_mismatch'")).toBeLessThan(body.indexOf('d := encode(sha256('));
-        expect(body.match(/'pin', d/g)).toHaveLength(2);
+        expect(body.match(/'pin', d/g)).toHaveLength(1);
+        expect(body.indexOf("'pin', d")).toBeGreaterThan(body.indexOf('UPDATE public.run_owned_start_recovery_targets'));
         // Every refusal carries a fixed reason and at most a count: never the account, the claim or a digest.
         const refusals = [...body.matchAll(/jsonb_build_object\('repinned', false[^;]*;/g)].map((m) => m[0]);
-        expect(refusals.length).toBe(14);
+        expect(refusals.length).toBe(15);
+        expect(body.indexOf("'already_repaired'")).toBeLessThan(body.indexOf('UPDATE public.run_owned_start_recovery_targets'));
         for (const r of refusals) expect(r).toMatch(/^jsonb_build_object\('repinned', false, 'reason', '[a-z_]+'(, 'count', n)?\);$/);
         expect(src).toMatch(new RegExp(`FUNCTION public\\.${FUNCTION}\\(p_from text\\)\\s*RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''`));
         expect(src).toMatch(/REVOKE ALL ON FUNCTION[\s\S]*FROM PUBLIC, anon, authenticated, service_role;\s*GRANT EXECUTE ON FUNCTION[\s\S]*TO service_role;/);

@@ -17,10 +17,11 @@
 --  * Again under the recovery's lock order (profile row, account-billing, the #1476 recording lock, the Auth row) and the
 --    claim row lock: the same single account, and its claim still names the exact run binding and its lowercase address
 --    hash, made inside the window. A missing, drifted, earlier or later claim (the writer can refresh claimed_at) refuses.
---  * Only then is the corrected pin derived (legAccountDigest v1 of that account) and set by compare-and-set: the stored
---    pin must equal `from`, or already equal the derived pin (the repeat, which re-checks everything and writes nothing).
--- The answer carries the derived pin only on success, for the caller's in-memory recovery of this same target; a refusal
--- carries a reason (and a count) only, never an id or a digest. The recovery itself is unchanged and runs separately.
+--  * Only then is the corrected pin derived (legAccountDigest v1 of that account) and set by compare-and-set from `from`.
+--    A target already holding the derived pin refuses (already_repaired) with no write and no pin, whatever `from` says: the
+--    pin is returned exactly once, by the one call that replaces it, so no later caller can obtain it from this function.
+-- The answer carries the derived pin only on that success, for the caller's in-memory recovery of this same target; every
+-- refusal carries a reason (and a count) only, never an id or a digest. The recovery itself is unchanged and runs separately.
 BEGIN;
 DO $$ BEGIN
   IF to_regclass('public.run_owned_start_recovery_targets') IS NULL
@@ -87,16 +88,16 @@ BEGIN
     RETURN jsonb_build_object('repinned', false, 'reason', 'claim_outside_window');
   END IF;
 
-  -- 5. Only now derive the corrected pin, then compare-and-set from `from`. The repeat (already derived) writes nothing.
+  -- 5. Only now derive the corrected pin, then compare-and-set from `from`. Already repaired: refuse, no write, no pin.
   d := encode(sha256(convert_to(account_digest || chr(10) || r.run_id || chr(10) || r.run_attempt::text
       || chr(10) || r.leg || chr(10) || lower(v::text), 'UTF8')), 'hex');
-  IF r.owner_digest = d THEN RETURN jsonb_build_object('repinned', true, 'repeated', true, 'pin', d); END IF;
+  IF r.owner_digest = d THEN RETURN jsonb_build_object('repinned', false, 'reason', 'already_repaired'); END IF;
   IF r.owner_digest IS DISTINCT FROM p_from THEN RETURN jsonb_build_object('repinned', false, 'reason', 'pin_not_from'); END IF;
   UPDATE public.run_owned_start_recovery_targets SET owner_digest = d, pinned_at = clock_timestamp()
    WHERE target_key = target AND owner_digest = p_from AND completed_at IS NULL;
   GET DIAGNOSTICS n = ROW_COUNT;
   IF n <> 1 THEN RAISE EXCEPTION 'run-owned start recovery repin lost its compare-and-set'; END IF;
-  RETURN jsonb_build_object('repinned', true, 'repeated', false, 'pin', d);
+  RETURN jsonb_build_object('repinned', true, 'pin', d);
 END $$;
 
 REVOKE ALL ON FUNCTION public.repin_run_owned_start_recovery_j7c_v1(text) FROM PUBLIC, anon, authenticated, service_role;

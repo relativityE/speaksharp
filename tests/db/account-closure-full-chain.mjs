@@ -1250,7 +1250,7 @@ const RUN_OWNED_START_RECOVERY=Object.freeze({name:'20261217013000_run_owned_int
   version:'20261217013000',sha256:'01b78ee4b3618bc4f486ba88f8a49553ba899de1e7d8610b198e6366b43cd071'});
 // The one J7.c recovery-pin repair: digest-pinned inventory only, like the recovery it repairs.
 const RUN_OWNED_START_RECOVERY_REPIN=Object.freeze({name:'20261217140000_repin_run_owned_start_recovery_j7c.sql',
-  version:'20261217140000',sha256:'9f0e81e60e56b31e2e9032262ec6785ff5ac5e03d0d892a0491b64915d08198e'});
+  version:'20261217140000',sha256:'f0ab32bb50726e3a2b38af3722cac729f226cd515c5afd9377795da6cb6eed7c'});
 const COMMON_WITHHELD_MIGRATIONS=Object.freeze([
   PAYMENT_WALL_MIGRATION,
   ...REVIEWED_UNRELATED_MIGRATIONS,

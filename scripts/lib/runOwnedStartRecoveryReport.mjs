@@ -109,7 +109,7 @@ export async function collectRunOwnedStartRecovery({ target, pin, repinFrom, rpc
             } catch {
                 return no('repin-unconfirmed');
             }
-            if (repinned?.repinned !== true || !DIGEST.test(String(repinned.pin ?? '')) || repinned.pin === repinFrom)
+            if (repinned?.repinned !== true || typeof repinned.pin !== 'string' || !DIGEST.test(repinned.pin) || repinned.pin === repinFrom)
                 return no('repin-unconfirmed');
             pin = repinned.pin;
         }
