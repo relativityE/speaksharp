@@ -1844,7 +1844,7 @@ describe('useSessionLifecycle - one account, one engine (#1476)', () => {
         wrapper: ({ children }) => <TranscriptionProvider>{children}</TranscriptionProvider>,
     });
     const BLOCKED = { action: 'blocked' as const, holderLabel: 'this browser on MacIntel', startedAt: null,
-        message: 'A recording is active on this browser on MacIntel. Stop it there, or press Start again to take over here — that stops the recording there, and what it recorded so far is saved.' };
+        message: 'A recording is active on this browser on MacIntel. Stop it there before trying again here.' };
 
     beforeEach(() => {
         vi.clearAllMocks();
@@ -1871,19 +1871,20 @@ describe('useSessionLifecycle - one account, one engine (#1476)', () => {
         const { result } = render();
         await act(async () => { await result.current.handleStartStop(); });
         expect(speechRuntimeController.startRecording).not.toHaveBeenCalled();
-        expect(leaseMock.acquire).toHaveBeenCalledWith({ force: false });
+        expect(leaseMock.acquire).toHaveBeenCalledWith(undefined);
         expect(store.getState().setSTTStatus).toHaveBeenCalledWith({ type: 'error', message: BLOCKED.message });
     });
 
-    it('a second Start while that notice shows is the explicit take-over (forced), and only then records', async () => {
+    it('a second Start cannot take over a live recording', async () => {
         readyStore();
-        leaseMock.acquire.mockImplementationOnce(async () => BLOCKED);
+        leaseMock.acquire.mockImplementation(async () => BLOCKED);
         const { result } = render();
         await act(async () => { await result.current.handleStartStop(); });
         expect(speechRuntimeController.startRecording).not.toHaveBeenCalled();
         await act(async () => { await result.current.handleStartStop(); });
-        expect(leaseMock.acquire).toHaveBeenLastCalledWith({ force: true });
-        expect(speechRuntimeController.startRecording).toHaveBeenCalled();
+        expect(leaseMock.acquire).toHaveBeenCalledTimes(2);
+        expect(leaseMock.acquire).toHaveBeenLastCalledWith(undefined);
+        expect(speechRuntimeController.startRecording).not.toHaveBeenCalled();
     });
 
     it('CASUALTY: an unanswerable lease authority FAILS CLOSED — no Start', async () => {
@@ -1906,7 +1907,7 @@ describe('useSessionLifecycle - one account, one engine (#1476)', () => {
         // PM directive on dae853fb: the displaced take is PRESERVED (the server accepts its save), never discarded.
         expect(speechRuntimeController.discardUnresolvedRecording).not.toHaveBeenCalled();
         expect(store.getState().setSTTStatus).toHaveBeenCalledWith({
-            type: 'info', message: 'This recording stopped because another device took over. What was recorded here is being saved.',
+            type: 'info', message: 'This recording stopped because SpeakSharp could no longer confirm its recording lease. What was recorded here is being saved.',
         });
     });
 
@@ -2144,7 +2145,7 @@ describe('useSessionLifecycle - one account, one engine (#1476)', () => {
         expect(speechRuntimeController.startRecording, 'no engine starts after the lease was lost').not.toHaveBeenCalled();
         expect(store.getState().setSTTStatus).toHaveBeenCalledWith({
             type: 'error',
-            message: 'Recording could not start: another device is recording on this account. Press Start again to take over here.',
+            message: 'Recording could not start: another device is recording on this account. Stop it there before trying again here.',
         });
     });
 
@@ -2169,7 +2170,7 @@ describe('useSessionLifecycle - one account, one engine (#1476)', () => {
         expect(leaseMock.release, 'another device stays blocked while this engine may run').not.toHaveBeenCalled();
         expect(store.getState().setSTTStatus).toHaveBeenCalledWith({
             type: 'error',
-            message: "SpeakSharp could not confirm the last recording stopped, so this tab still holds your account's recording. Reload or close this tab to end it, or start on another device and take over.",
+            message: "SpeakSharp could not confirm the last recording stopped, so this tab still holds your account's recording. Reload or close this tab, then try again.",
         });
     });
 
@@ -2184,13 +2185,12 @@ describe('useSessionLifecycle - one account, one engine (#1476)', () => {
         expect(leaseMock.confirm).toHaveBeenCalledTimes(1);
         expect(leaseMock.confirm.mock.invocationCallOrder[0]).toBeGreaterThan(obligationsMock.hydrate.mock.invocationCallOrder[0]);
         expect(speechRuntimeController.startRecording, 'device A must not prepare a second engine').not.toHaveBeenCalled();
-        // Nothing was recorded here: the copy says the Start did not happen (not "this recording stopped"), and offers
-        // the explicit take-over — which the next press performs.
+        // Nothing was recorded here. The next press is another ordinary lease request.
         expect(store.getState().setSTTStatus).toHaveBeenCalledWith({
-            type: 'error', message: 'Recording could not start: another device is recording on this account. Press Start again to take over here.',
+            type: 'error', message: 'Recording could not start: another device is recording on this account. Stop it there before trying again here.',
         });
         await act(async () => { await result.current.handleStartStop(); });
-        expect(leaseMock.acquire).toHaveBeenLastCalledWith({ force: true });
+        expect(leaseMock.acquire).toHaveBeenLastCalledWith(undefined);
         expect(speechRuntimeController.startRecording).toHaveBeenCalledTimes(1);
     });
 
@@ -2204,7 +2204,7 @@ describe('useSessionLifecycle - one account, one engine (#1476)', () => {
         expect(store.getState().setSTTStatus).toHaveBeenCalledWith({ type: 'error', message: 'Could not check your other devices. Please try again.' });
         // Not a take-over offer: the next press is an ordinary Start.
         await act(async () => { await result.current.handleStartStop(); });
-        expect(leaseMock.acquire).toHaveBeenLastCalledWith({ force: false });
+        expect(leaseMock.acquire).toHaveBeenLastCalledWith(undefined);
     });
 
     it('CONTROL: a confirmed lease proceeds to engine preparation after the revalidation', async () => {
@@ -2265,7 +2265,7 @@ describe('useSessionLifecycle - one account, one engine (#1476)', () => {
         expect(leaseMock.release).not.toHaveBeenCalled();
         expect(store.getState().setSTTStatus).toHaveBeenCalledWith({
             type: 'error',
-            message: "SpeakSharp could not confirm the last recording stopped, so this tab still holds your account's recording. Reload or close this tab to end it, or start on another device and take over.",
+            message: "SpeakSharp could not confirm the last recording stopped, so this tab still holds your account's recording. Reload or close this tab, then try again.",
         });
         vi.mocked(speechRuntimeController.isEngineTerminal).mockReturnValue(true);
     });
@@ -2315,7 +2315,7 @@ describe('useSessionLifecycle - one account, one engine (#1476)', () => {
         expect(speechRuntimeController.startRecording).not.toHaveBeenCalled();
         expect(store.getState().setSTTStatus).toHaveBeenCalledWith({
             type: 'error',
-            message: "SpeakSharp could not confirm the last recording stopped, so this tab still holds your account's recording. Reload or close this tab to end it, or start on another device and take over.",
+            message: "SpeakSharp could not confirm the last recording stopped, so this tab still holds your account's recording. Reload or close this tab, then try again.",
         });
         // Once the previous engine is proven off, the Start proceeds.
         vi.mocked(speechRuntimeController.confirmEngineShutdown).mockImplementation(async () => 'terminal');

@@ -34,7 +34,7 @@
 import { TranscriptionModeOptions, Result, ITranscriptionEngine } from '@/services/transcription/modes/types';
 import { IPrivateSTTEngine, EngineType } from '@/contracts/IPrivateSTTEngine';
 import type { LiveResultKind, PrivateRuntimeEvidence } from '@/contracts/IPrivateSTTEngine';
-import { STTEngine, validateEngine, assertEngineCanDecode } from '@/contracts/STTEngine';
+import { STTEngine, InitCancelledError, isInitCancelledError, validateEngine, assertEngineCanDecode } from '@/contracts/STTEngine';
 import { PrivateSTTInitOptions } from '@/contracts/IPrivateSTT';
 import logger from '@/lib/logger';
 import { ModelManager } from '@/services/transcription/ModelManager';
@@ -57,14 +57,15 @@ import { resolvePrivateRuntimePath, type PrivateRuntimeDecision } from '../utils
 import { buildV4LifecycleProps, emitV4Ready, emitV4Fallback, emitV4Error, emitV4Telemetry, V4_TELEMETRY_EVENTS } from '../privateV4Telemetry';
 import { buildEngineVersion, type EngineVariant } from '../privateTelemetry';
 import {
-    probeCache, recordAcquisitionStart, recordAcquisitionSuccess, recordAcquisitionFailure,
-    classifyAcquisitionError, type AcquisitionSubject, type PinnedAssetRef,
+    probeCache, recordAcquisitionStart, recordAcquisitionSuccess, recordAcquisitionFailure, recordAcquisitionCancelled,
+    classifyAcquisitionError, type AcquisitionSubject, type CacheResult, type PinnedAssetRef,
 } from '../modelAcquisitionTelemetry';
 import type { Candidate } from '../candidateRegistry';
 import { acquisitionComponentGroupsFor, assetRequestsFor, acquisitionScopeFor, resolveCandidateAssetUrl } from '../candidateAssetRequests';
 import { verifyModelPackage, productModelMetadata } from '../modelPackage';
 import { observeAcquisitionNetwork } from '../acquisitionNetworkObservation';
 import { receiptMatches, type AcquisitionAttempt, type AcquisitionReceipt } from '../acquisitionAttempt';
+import { collectModelAssetMilestones, type ModelAssetCheckpoint } from '../privateModelStartupMilestones';
 import type { AcquisitionTrigger } from '../modelAcquisitionTelemetry';
 // Stale import removed
 
@@ -153,8 +154,7 @@ export async function constructPrivateEngine(
             engine = new (await import('./TransformersJSEngine')).TransformersJSEngine(options);
             break;
         case 'transformers-js-v4':
-            engine = new (await import('./TransformersJSV4Engine')).TransformersJSV4Engine(options);
-            break;
+            throw new Error('Private v4 is retired; refusing to construct the download engine');
         case 'moonshine-streaming': {
             const modelArch = candidate.execution.modelArch;
             if (!modelArch) throw new Error(`Descriptor ${candidate.id} has no Moonshine architecture`);
@@ -196,6 +196,17 @@ function getConfiguredPrivateEngine(): PrivateEngineType {
  *  past this bound we treat it as a failure and fall back to v2-base. Kept comfortably under the
  *  app-path proof's first-text window so the v2 re-transcribe still fits inside it. */
 const V4_AUTO_DECODE_TIMEOUT_MS = 40_000;
+/**
+ * #1858: how long a cancelled acquisition waits for its teardown to confirm the engine release before reporting the
+ * release as uncertain (a fatal failure event). A child terminate is a worker termination plus bounded cleanup.
+ */
+export const CANCELLED_RELEASE_SETTLE_BOUND_MS = 10_000;
+/**
+ * #1858: how long this facade's teardown waits for a released child's deferred release (a pipeline disposed only after an
+ * in-flight decode/warm-up settles). Shorter than the acquisition report's bound, so a stuck disposal is reported by the
+ * teardown itself as an uncertain release.
+ */
+export const CHILD_DEFERRED_RELEASE_BOUND_MS = 8_000;
 
 interface EngineLifetime {
     generation: number;
@@ -302,8 +313,8 @@ export class PrivateSTT extends STTEngine implements IPrivateSTTEngine, ITranscr
      */
     private publishResolvedIdentity(): void {
         try {
-            const { candidateId, modelIdentity } = this.getMetadata();
-            recordResolvedEngine(candidateId ? { candidateId, modelIdentity } : null);
+            const meta = this.getMetadata();
+            recordResolvedEngine(meta?.candidateId ? { candidateId: meta.candidateId, modelIdentity: meta.modelIdentity } : null);
         } catch {
             // An unresolvable combination stays absent rather than becoming a guessed identity.
         }
@@ -330,10 +341,25 @@ export class PrivateSTT extends STTEngine implements IPrivateSTTEngine, ITranscr
         recordConsent(consentTermsFor(candidate), new Date().toISOString());
     }
 
+    /**
+     * The model this facade INTENDS to run, declared to attestation as the expected model before recording: the loaded model
+     * once the worker reported it, else the effective v2 selection. Intention only — never saved as provenance (turn-key).
+     */
+    public getDeclaredModel(): string | null {
+        return this.getMetadata()?.modelName ?? this.getDeclaredSelectionModel();
+    }
+
+    private getDeclaredSelectionModel(): string | null {
+        try {
+            const candidate = this.resolvedSelection(false).candidate;
+            return candidate.engine === 'transformers-js' ? candidate.execution.localModelId ?? null : null;
+        } catch { return null; }
+    }
+
     public getMetadata(): {
         engineVersion: string; modelName: string; deviceType: string;
         candidateId?: CandidateId; modelIdentity?: SessionModelIdentity;
-    } {
+    } | null {
         // AN EXPLICIT THREE-WAY. This was `isV4 ? 'private_v4' : 'private_v2'`, a two-value boolean over
         // what is now three engines — so every Moonshine session fell through the else and was persisted
         // as `private_v2` / `whisper-base.en`. The saved row named a model that had not run, which is
@@ -385,13 +411,28 @@ export class PrivateSTT extends STTEngine implements IPrivateSTTEngine, ITranscr
 
         // Moonshine's model name comes from the registry entry the arch resolved to, never from a
         // constant: a hardcoded name here is the same defect as `PRIV_STT_V4_DEFAULT_VARIANT` was.
+        // v2 (Whisper via transformers.js), the turn-key path: saved provenance is ONLY the model this facade's engine reported
+        // loading. No report → no metadata, so the save stores the model as unknown (NULL) and attribution stays unverified —
+        // never the selection (coordinator finding 3). A loaded model that is not the selected candidate is saved as what ran,
+        // without claiming the candidate's identity.
+        if (variant === 'private_v2') {
+            // The test-only mock engine has no worker to report a load; it stands in for "loaded the selection".
+            const loaded = this._engineType === 'transformers-js'
+                ? this.engine?.getLoadedModel?.() ?? null
+                : this._engineType === 'mock' ? this.getDeclaredSelectionModel() : null;
+            if (!loaded) return null;
+            if (modelIdentity && this.selection && this.selection.candidate.id === candidateId
+                && modelIdentity.configuredExecution?.localModelId === loaded) {
+                return { ...productModelMetadata(this.selection.candidate), candidateId, modelIdentity };
+            }
+            return { engineVersion: buildEngineVersion(variant, loaded), modelName: loaded, deviceType: 'browser' };
+        }
         if (modelIdentity && this.selection && this.selection.candidate.id === candidateId) {
             return { ...productModelMetadata(this.selection.candidate), candidateId, modelIdentity };
         }
         const model = isV4
             ? (resolvedVariant ?? PRIV_STT_V4_DEFAULT_VARIANT)
-            : (isMoonshine || isGranite || isParakeet) ? (modelIdentity?.configuredModel.id ?? 'unknown')
-                : (modelIdentity?.configuredExecution?.localModelId ?? 'whisper-base.en');
+            : (modelIdentity?.configuredModel.id ?? 'unknown');
         return {
             engineVersion: buildEngineVersion(variant, model),
             modelName: model,
@@ -758,13 +799,23 @@ export class PrivateSTT extends STTEngine implements IPrivateSTTEngine, ITranscr
         const engineType = this._engineType;
         this.engine = null;
         this._engineType = null;
-        const failures = await Promise.all([...new Set([...acquiring, ...(engine ? [engine] : [])])]
-            .map(child => this.releaseEngine(child)));
+        const children = [...new Set([...acquiring, ...(engine ? [engine] : [])])];
+        const failures = await Promise.all(children.map(child => this.releaseEngine(child)));
         const failure = failures.find(value => value !== null);
         if (failure) {
             // The shared teardown rejects, so public destroy() and every concurrent waiter see it.
             logger.warn({ error: failure, engineType }, '[PrivateSTT] Engine release failed during Private STT teardown');
             throw new Error(`[PrivateSTT] engine release FAILED during teardown (release uncertain): ${failure.message}`);
+        }
+        // #1858 (Sam on 26b49b8c): a child's terminate() may resolve while its pipeline disposal is still deferred behind an
+        // in-flight run. This facade's teardown is the engine-off proof its callers rely on (TranscriptionService marks
+        // termination confirmed when it resolves), so it settles only once every released child has confirmed its deferred
+        // releases too — bounded, and a failure or non-settlement is an uncertain release, never engine-off. Computed inside
+        // THIS teardown, so a later lifetime can never substitute its own children.
+        const deferred = await this.childDeferredReleaseFailure(children);
+        if (deferred) {
+            logger.warn({ error: deferred, engineType }, '[PrivateSTT] A released engine did not confirm its deferred release');
+            throw new Error(`[PrivateSTT] engine release FAILED during teardown (release uncertain): ${deferred.message}`);
         }
         this.selection = null;
     }
@@ -811,9 +862,57 @@ export class PrivateSTT extends STTEngine implements IPrivateSTTEngine, ITranscr
         return generation !== this.lifecycleGeneration || this.isTerminated;
     }
 
+    /**
+     * #1858: a cancelled acquisition is reported only once the teardown that cancelled it has settled, because only that
+     * teardown knows whether the engine was released. The cancelling init cannot rely on anyone else to surface a failed
+     * release — TranscriptionService.destroy logs and swallows the teardown's rejection — so:
+     *   - teardown settled, every release confirmed (including each child's deferred disposal, see onDestroy)
+     *                                                  → `private_model_acquisition_cancelled` (a lifecycle outcome);
+     *   - teardown rejected / a release failure retained → `private_model_acquisition_failure{release_uncertain}`;
+     *   - teardown still unsettled after the bound       → `private_model_acquisition_failure{release_uncertain}`.
+     * Exactly one event per acquisition. Non-blocking: the init returns its outcome immediately; the teardown never
+     * waits on this report, so there is no ordering dependency between the two.
+     */
+    private reportCancelledAcquisition(subject: AcquisitionSubject, cacheResult: CacheResult, totalMs: number): void {
+        let reported = false;
+        const uncertain = () => {
+            if (reported) return;
+            reported = true;
+            recordAcquisitionFailure(subject, cacheResult, 'release_uncertain', totalMs);
+        };
+        const bound = setTimeout(uncertain, CANCELLED_RELEASE_SETTLE_BOUND_MS);
+        // The facade's teardown includes each released child's deferred releases (see onDestroy), so its outcome is complete.
+        void this.teardownReleaseOutcome().then(
+            failure => {
+                clearTimeout(bound);
+                if (failure) return uncertain();
+                if (reported) return;
+                reported = true;
+                recordAcquisitionCancelled(subject, cacheResult, totalMs);
+            },
+            () => { clearTimeout(bound); uncertain(); },
+        );
+    }
+
+    /** #1858: the first deferred-release failure among `children`, or a non-settlement within the bound; null when all confirm. */
+    private async childDeferredReleaseFailure(children: IPrivateSTTEngine[]): Promise<Error | null> {
+        const outcomes = Promise.all(children.map(child =>
+            (child as { teardownReleaseOutcome?: () => Promise<Error | null> }).teardownReleaseOutcome?.() ?? Promise.resolve(null)));
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const bound = new Promise<Array<Error | null>>(resolve => {
+            timer = setTimeout(() => resolve([new Error(
+                `an engine's deferred release did not settle within ${CHILD_DEFERRED_RELEASE_BOUND_MS} ms`)]), CHILD_DEFERRED_RELEASE_BOUND_MS);
+        });
+        try {
+            return (await Promise.race([outcomes, bound])).find(Boolean) ?? null;
+        } finally {
+            clearTimeout(timer);
+        }
+    }
+
     /** `released` only when THIS init verified the release; otherwise the cancelling teardown reports it. */
     private cancelledInitError(released: boolean): Error {
-        return new Error(released
+        return new InitCancelledError(released
             ? '[PrivateSTT] init cancelled by destroy/terminate; the acquired engine was released.'
             : '[PrivateSTT] init cancelled by destroy/terminate; the engine release belongs to that teardown.');
     }
@@ -1062,10 +1161,16 @@ export class PrivateSTT extends STTEngine implements IPrivateSTTEngine, ITranscr
         // invent transfer duration out of a local lookup.
         const loadStartedAt = performance.now();
         const prefixes = candidate ? acquisitionScopeFor(candidate) : [];
-        recordAcquisitionStart(subject, cacheResult);
+        const initSequence = recordAcquisitionStart(subject, cacheResult);
+        const expectedFiles = candidate?.execution.traceBrowserModelAssets ? candidate.execution.cacheFiles?.length : undefined;
+        const milestones = expectedFiles ? collectModelAssetMilestones(expectedFiles) : undefined;
+        const snapshot = () => milestones ? { ...milestones.snapshot(), init_sequence: initSequence } : undefined;
+        const onModelAssetCheckpoint = milestones ? (checkpoint: ModelAssetCheckpoint) => {
+            if (!this.acquisitionCancelled(generation)) milestones.observe(checkpoint);
+        } : undefined;
 
         try {
-            const acquired = await this.initSelectedEngineInner(engineType, timeoutMs, isMock, generation);
+            const acquired = await this.initSelectedEngineInner(engineType, timeoutMs, isMock, generation, onModelAssetCheckpoint);
             // #1635: ownership is rechecked after this await too, BEFORE the adopted engine's receipt is read; a
             // teardown that detached it meanwhile cancels this init rather than leaving a null to dereference.
             const outcome: Result<EngineType, Error> = acquired.isOk && this.acquisitionCancelled(generation)
@@ -1125,14 +1230,23 @@ export class PrivateSTT extends STTEngine implements IPrivateSTTEngine, ITranscr
                     assetCount: observed.assetCount,
                     downloadMs: observed.downloadMs,
                     totalMs,
-                });
+                }, snapshot());
+            } else if (isInitCancelledError(outcome.error)) {
+                // AHT-01/04 (runs 43583228045, 43586395706): a teardown (destroy/terminate) abandoned this load — the user
+                // left the page. That is a lifecycle outcome, not a model failure; reporting it as `failure`/`unknown` is
+                // what stopped those journeys. But only a CONFIRMED release makes it a clean cancel (#1858).
+                this.reportCancelledAcquisition(subject, cacheResult, totalMs);
             } else {
-                recordAcquisitionFailure(subject, cacheResult, classifyAcquisitionError(outcome.error), totalMs);
+                recordAcquisitionFailure(subject, cacheResult, classifyAcquisitionError(outcome.error), totalMs, snapshot());
             }
             return outcome;
         } catch (err) {
-            recordAcquisitionFailure(subject, cacheResult, classifyAcquisitionError(err),
-                Math.round(performance.now() - acquisitionStartedAt));
+            if (isInitCancelledError(err)) {
+                this.reportCancelledAcquisition(subject, cacheResult, Math.round(performance.now() - acquisitionStartedAt));
+            } else {
+                recordAcquisitionFailure(subject, cacheResult, classifyAcquisitionError(err),
+                    Math.round(performance.now() - acquisitionStartedAt), snapshot());
+            }
             throw err;
         }
     }
@@ -1196,7 +1310,7 @@ export class PrivateSTT extends STTEngine implements IPrivateSTTEngine, ITranscr
         };
     }
 
-    private async initSelectedEngineInner(engineType: SelectedPrivateEngine, timeoutMs?: number, isMock?: boolean, generation: number = this.lifecycleGeneration): Promise<Result<EngineType, Error>> {
+    private async initSelectedEngineInner(engineType: SelectedPrivateEngine, timeoutMs?: number, isMock?: boolean, generation: number = this.lifecycleGeneration, onModelAssetCheckpoint?: (checkpoint: ModelAssetCheckpoint) => void): Promise<Result<EngineType, Error>> {
         if (engineType === 'mock') {
             const factory = getEngine('mock');
             if (factory) {
@@ -1215,7 +1329,7 @@ export class PrivateSTT extends STTEngine implements IPrivateSTTEngine, ITranscr
             }
             return { isOk: false, error: new Error('Mock engine requested but not registered in STTRegistry') };
         }
-        if (engineType === 'transformers-js') return this.initSafeEngine(timeoutMs, isMock, generation);
+        if (engineType === 'transformers-js') return this.initSafeEngine(timeoutMs, isMock, generation, onModelAssetCheckpoint);
         if (engineType === 'transformers-js-v4') return this.initV4Engine(timeoutMs, isMock, generation);
         if (engineType === 'moonshine-streaming' || engineType === 'granite-ctc' || engineType === 'parakeet-tdt') {
             return this.initDescriptorEngine(engineType, timeoutMs, isMock, generation);
@@ -1287,8 +1401,8 @@ export class PrivateSTT extends STTEngine implements IPrivateSTTEngine, ITranscr
     /**
      * Initialize the safe (transformers-js) engine
      */
-    private async initSafeEngine(timeoutMs?: number, isMock?: boolean, generation: number = this.lifecycleGeneration): Promise<Result<EngineType, Error>> {
-        return this.initWhisperEngine('transformers-js', timeoutMs, isMock, generation);
+    private async initSafeEngine(timeoutMs?: number, isMock?: boolean, generation: number = this.lifecycleGeneration, onModelAssetCheckpoint?: (checkpoint: ModelAssetCheckpoint) => void): Promise<Result<EngineType, Error>> {
+        return this.initWhisperEngine('transformers-js', timeoutMs, isMock, generation, onModelAssetCheckpoint);
     }
 
     private async initV4Engine(timeoutMs?: number, isMock?: boolean, generation: number = this.lifecycleGeneration): Promise<Result<EngineType, Error>> {
@@ -1297,10 +1411,11 @@ export class PrivateSTT extends STTEngine implements IPrivateSTTEngine, ITranscr
 
     private async initWhisperEngine(
         kind: 'transformers-js' | 'transformers-js-v4', timeoutMs: number | undefined,
-        isMock: boolean | undefined, generation: number,
+        isMock: boolean | undefined, generation: number, onModelAssetCheckpoint?: (checkpoint: ModelAssetCheckpoint) => void,
     ): Promise<Result<EngineType, Error>> {
         const candidate = this.resolvedSelection().candidate;
         const options: TranscriptionModeOptions & { resolvedCandidate: Candidate } = { ...(this.options as TranscriptionModeOptions), resolvedCandidate: candidate,
+            ...(onModelAssetCheckpoint ? { onModelAssetCheckpoint } : {}),
             ...(kind === 'transformers-js-v4'
                 ? { v4Variant: this.runtimePath?.v4Variant ?? PRIV_STT_V4_DEFAULT_VARIANT } : {}),
         };

@@ -5,10 +5,12 @@ import { describe, expect, it } from 'vitest';
 import manifest from '../fixtures/rwt/rwt-fixtures.manifest.json';
 import {
   EDGE_MAX_PROVIDER_ATTEMPTS,
+  approvedCoachingProvider,
   buildRwtCoachingEvidenceArtifact,
   canonicalSuggestionSha256,
   coachingContract,
   coachingSessionBindingSha256,
+  evaluateCoachingPromptBinding,
   recomputeCoachingPromptSha256,
   writeRwtCoachingEvidenceArtifact,
   type RwtCoachingTakeEvidence,
@@ -84,11 +86,12 @@ const take = (suffix: string, source: 'fresh' | 'cache' = 'fresh'): RwtCoachingT
     renderedSuggestions: { ...phrase },
   });
 };
-const focusTake = (suffix: string): RwtCoachingTakeEvidence => {
+type FocusFixtureKey = 'focus_points_tts' | 'focus_points_partial_tts' | 'focus_points_partial_repeat_tts';
+const focusTake = (suffix: string, fixtureKey: FocusFixtureKey = 'focus_points_tts'): RwtCoachingTakeEvidence => {
   const value = take(suffix);
-  const focusFixture = manifest.fixtures.focus_points_tts;
+  const focusFixture = manifest.fixtures[fixtureKey];
   value.product = 'focus_points';
-  value.fixtureName = 'focus_points_tts';
+  value.fixtureName = fixtureKey;
   value.fixtureSha256 = focusFixture.sha256;
   value.runOwnedBinding.fixtureSha256 = focusFixture.sha256;
   value.metrics = {
@@ -154,6 +157,38 @@ describe('RWT restricted synthetic coaching evidence', () => {
       .toThrow(/pinned synthetic fixture/);
   });
 
+  // Hosted J3.b run 46964120028 (Sam's preflight): the Practice-again take plays its own pinned repeat recording, so the
+  // repeat take is bound to that recording's name and hash, and only that pairing may differ from the first take's fixture.
+  it('binds the J3.b repeat take to its own pinned repeat recording, and rejects any other repeat fixture', () => {
+    const release = 'a'.repeat(40);
+    const artifact = buildRwtCoachingEvidenceArtifact({ releaseSha: release,
+      firstTake: focusTake('1', 'focus_points_partial_tts'), repeatTake: focusTake('2', 'focus_points_partial_repeat_tts') });
+    expect(artifact.fixture).toEqual({ name: 'focus_points_partial_tts', sha256: manifest.fixtures.focus_points_partial_tts.sha256 });
+    expect(artifact).toMatchObject({ repeatFixture: { name: 'focus_points_partial_repeat_tts',
+      sha256: manifest.fixtures.focus_points_partial_repeat_tts.sha256 } });
+    expect(artifact.repeatTake.fixtureName).toBe('focus_points_partial_repeat_tts');
+    // The first fixture replayed as the repeat (the pre-fix collector's binding) is a wrong repeat fixture.
+    expect(() => buildRwtCoachingEvidenceArtifact({ releaseSha: release,
+      firstTake: focusTake('1', 'focus_points_partial_tts'), repeatTake: focusTake('2', 'focus_points_partial_tts') }))
+      .toThrow(/first and repeat take identities are inconsistent/);
+    // Another Focus fixture as the repeat, or the repeat recording behind a different first fixture, is refused.
+    expect(() => buildRwtCoachingEvidenceArtifact({ releaseSha: release,
+      firstTake: focusTake('1', 'focus_points_partial_tts'), repeatTake: focusTake('2', 'focus_points_tts') }))
+      .toThrow(/first and repeat take identities are inconsistent/);
+    expect(() => buildRwtCoachingEvidenceArtifact({ releaseSha: release,
+      firstTake: focusTake('1', 'focus_points_tts'), repeatTake: focusTake('2', 'focus_points_partial_repeat_tts') }))
+      .toThrow(/first and repeat take identities are inconsistent/);
+    // A repeat hash that is not the pinned recording's is refused by the per-take fixture gate.
+    const forged = focusTake('2', 'focus_points_partial_repeat_tts');
+    forged.fixtureSha256 = manifest.fixtures.focus_points_partial_tts.sha256;
+    forged.runOwnedBinding.fixtureSha256 = forged.fixtureSha256;
+    expect(() => buildRwtCoachingEvidenceArtifact({ releaseSha: release,
+      firstTake: focusTake('1', 'focus_points_partial_tts'), repeatTake: forged })).toThrow(/pinned synthetic fixture/);
+    // Every other journey keeps the same-fixture rule, and its artifact has no repeat fixture.
+    const same = buildRwtCoachingEvidenceArtifact({ releaseSha: release, firstTake: focusTake('1'), repeatTake: focusTake('2') });
+    expect('repeatFixture' in same).toBe(false);
+  });
+
   it('requires the generation input to match the authenticated saved-session readback', () => {
     const mismatched = take('1');
     mismatched.savedInputReadback.transcript = 'Different transcript';
@@ -176,6 +211,26 @@ describe('RWT restricted synthetic coaching evidence', () => {
     wrongModel.authorityReceipt.model = '';
     expect(() => buildRwtCoachingEvidenceArtifact({ releaseSha: 'a'.repeat(40), firstTake: wrongModel, repeatTake: take('2') }))
       .toThrow(/authority receipt/);
+  });
+
+  it('#2187 (Sam): accepts "What went well" with the take\'s own saved action in place of the AI step', () => {
+    const withAction = take('1');
+    withAction.renderedSuggestions = { version: phrase.version, what_worked: phrase.what_worked, next_action_session_id: withAction.sessionId };
+    const artifact = buildRwtCoachingEvidenceArtifact({ releaseSha: 'a'.repeat(40), firstTake: withAction, repeatTake: take('2') });
+    expect(artifact.firstTake.renderedSuggestions).toEqual({ version: phrase.version, what_worked: phrase.what_worked, next_action_session_id: withAction.sessionId });
+  });
+
+  it.each([
+    ['another take\'s action', () => ({ version: phrase.version, what_worked: phrase.what_worked, next_action_session_id: '40000000-0000-4000-8000-0000000000ff' })],
+    ['a different "What went well"', (t: RwtCoachingTakeEvidence) => ({ version: phrase.version, what_worked: 'Different text.', next_action_session_id: t.sessionId })],
+    ['the wrong version', (t: RwtCoachingTakeEvidence) => ({ version: 'gemini_coaching_focus_v1' as const, what_worked: phrase.what_worked, next_action_session_id: t.sessionId })],
+    ['the AI step beside the action', (t: RwtCoachingTakeEvidence) => ({ ...phrase, next_action_session_id: t.sessionId })],
+    ['an empty bound take', () => ({ version: phrase.version, what_worked: phrase.what_worked, next_action_session_id: '' })],
+  ])('#2187 control: %s is refused', (_label, rendered) => {
+    const value = take('1');
+    value.renderedSuggestions = rendered(value) as RwtCoachingTakeEvidence['renderedSuggestions'];
+    expect(() => buildRwtCoachingEvidenceArtifact({ releaseSha: 'a'.repeat(40), firstTake: value, repeatTake: take('2') }))
+      .toThrow(/rendered suggestions differ/);
   });
 
   it('rejects runtime source/product unions, unknown serialized fields, and the wrong configured model', () => {
@@ -204,7 +259,7 @@ describe('RWT restricted synthetic coaching evidence', () => {
     expect(wrongModel.configuredModel).not.toBe('gemini-3.6-flash');
     expect(wrongModel.configuredModel).not.toBe('gemini-3.8-flash');
     expect(() => buildRwtCoachingEvidenceArtifact({ releaseSha: 'a'.repeat(40), firstTake: wrongModel, repeatTake: take('2') }))
-      .toThrow(/configured model does not match the active coaching contract/);
+      .toThrow(/configured model is outside the approved coaching selection/);
   });
 
   it('recomputes the canonical saved suggestion digest; changing the pair and matching render cannot reuse old hashes', () => {
@@ -288,6 +343,176 @@ describe('RWT restricted synthetic coaching evidence', () => {
     expect(attemptArtifact.firstTake.promptBinding).toMatchObject({
       verdict: 'FAIL', reason: 'generation_request_or_session_binding_mismatch',
     });
+  });
+
+  it('Claude (Sam on #2015 32e291b7): a pinned Claude answer passes the real binding; a wrong provider, model, request, attempt or digest refuses', () => {
+    const claude = (suffix: string, model = 'claude-haiku-5-5', provider = 'anthropic_claude'): RwtCoachingTakeEvidence => {
+      const value = take(suffix);
+      value.configuredModel = model;
+      value.authorityReceipt.provider = provider;
+      value.authorityReceipt.model = model;
+      const bound = attachPromptGenerationReceipt(value);
+      bound.promptGenerationReceipt!.response.provider = provider;
+      bound.promptGenerationReceipt!.response.configured_model = model;
+      bound.promptGenerationReceipt!.response.observed_model = model;
+      return bound;
+    };
+    expect(['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5', 'gemini-4-hydrogen', 'claude-haiku-5-5-20260101'].map(approvedCoachingProvider))
+      .toEqual(['anthropic_claude', 'anthropic_claude', null, 'google_gemini', null]);
+    const passed = buildRwtCoachingEvidenceArtifact({ releaseSha: 'a'.repeat(40), firstTake: claude('41'), repeatTake: claude('42') });
+    expect(passed.firstTake.promptBinding).toMatchObject({ verdict: 'PASS', reason: 'recomputed_from_bound_saved_prompt_inputs' });
+    expect(passed.firstTake.authorityReceipt).toMatchObject({ provider: 'anthropic_claude', model: 'claude-haiku-5-5' });
+    // Sonnet is the other approved Claude model.
+    expect(buildRwtCoachingEvidenceArtifact({ releaseSha: 'a'.repeat(40), firstTake: claude('43', 'claude-sonnet-5-5'), repeatTake: claude('44') })
+      .firstTake.promptBinding.verdict).toBe('PASS');
+
+    // Wrong provider for the model: the receipt is refused outright; a response naming another provider fails the binding.
+    expect(() => buildRwtCoachingEvidenceArtifact({ releaseSha: 'a'.repeat(40), firstTake: claude('45', 'claude-haiku-5-5', 'google_gemini'), repeatTake: claude('46') }))
+      .toThrow(/server authority receipt does not prove this saved provider result/);
+    const geminiSaysClaude = claude('47');
+    geminiSaysClaude.promptGenerationReceipt!.response.provider = 'google_gemini';
+    expect(buildRwtCoachingEvidenceArtifact({ releaseSha: 'a'.repeat(40), firstTake: geminiSaysClaude, repeatTake: claude('48') })
+      .firstTake.promptBinding).toMatchObject({ verdict: 'FAIL', reason: 'generation_request_or_session_binding_mismatch' });
+    // An unapproved Claude model, or a dated variant of an approved one, is outside the selection.
+    for (const model of ['claude-opus-5-5', 'claude-haiku-5-5-20260101']) {
+      expect(() => buildRwtCoachingEvidenceArtifact({ releaseSha: 'a'.repeat(40), firstTake: claude('49', model), repeatTake: claude('50') }))
+        .toThrow(/configured model is outside the approved coaching selection/);
+    }
+    // The observed model must be exactly the pinned one (no Gemini-style suffix allowance for Claude).
+    const otherObserved = claude('51');
+    otherObserved.promptGenerationReceipt!.response.observed_model = 'claude-sonnet-5-5';
+    expect(buildRwtCoachingEvidenceArtifact({ releaseSha: 'a'.repeat(40), firstTake: otherObserved, repeatTake: claude('52') })
+      .firstTake.promptBinding.verdict).toBe('FAIL');
+    // Mismatched request, attempt or digest still refuse for Claude exactly as for Gemini.
+    for (const mutate of [
+      (proof: NonNullable<RwtCoachingTakeEvidence['promptGenerationReceipt']>) => { proof.response.request_id = '70000000-0000-4000-8000-000000000011'; },
+      (proof: NonNullable<RwtCoachingTakeEvidence['promptGenerationReceipt']>) => { proof.response.attempt_id = '80000000-0000-4000-8000-000000000011'; },
+      (proof: NonNullable<RwtCoachingTakeEvidence['promptGenerationReceipt']>) => { proof.response.prompt_sha256 = 'b'.repeat(64); },
+    ]) {
+      const wrong = claude('53');
+      mutate(wrong.promptGenerationReceipt!);
+      expect(buildRwtCoachingEvidenceArtifact({ releaseSha: 'a'.repeat(40), firstTake: wrong, repeatTake: claude('54') }).firstTake.promptBinding.verdict).toBe('FAIL');
+    }
+  });
+
+  it('PO 2026-12-04 Auto fallback (Sam 2026-12-14): a selected Gemini that timed out, then a fresh approved Claude answer, passes BOTH validators only from the bound generation receipt', () => {
+    const releaseSha = 'a'.repeat(40);
+    type Proof = NonNullable<RwtCoachingTakeEvidence['promptGenerationReceipt']>;
+    // The shape run 49378790947 recorded: configured gemini-4-hydrogen, attempt 1 provider_timeout, attempt 2 Claude 200.
+    const moved = (suffix: string): RwtCoachingTakeEvidence => {
+      const value = take(suffix);
+      value.configuredModel = 'gemini-4-hydrogen';
+      value.providerAttempts = 2;
+      value.retryCount = 1;
+      value.authorityReceipt.provider = 'anthropic_claude';
+      value.authorityReceipt.model = 'claude-sonnet-5-5';
+      const bound = attachPromptGenerationReceipt(value);
+      Object.assign(bound.promptGenerationReceipt!.response, {
+        provider: 'anthropic_claude', configured_model: 'gemini-4-hydrogen', observed_model: 'claude-sonnet-5-5',
+        provider_attempts: 2, retry_count: 1,
+        fallback_mode: 'auto', fallback_path: 'selected_gemini>claude', fallback_moved: true,
+        fallback_claude: 'reserved', fallback_override: 'set',
+        attempt_1_reason: 'provider_timeout', attempt_1_status: null, attempt_2_reason: 'none', attempt_2_status: 200,
+      });
+      return bound;
+    };
+    const build = (firstTake: RwtCoachingTakeEvidence) => buildRwtCoachingEvidenceArtifact({ releaseSha, firstTake, repeatTake: take('99') });
+
+    // POSITIVE: both validators accept it (no throw; prompt binding PASS), as do a 429 and a 503 and the other override outcomes.
+    expect(build(moved('61')).firstTake.promptBinding).toMatchObject({ verdict: 'PASS', reason: 'recomputed_from_bound_saved_prompt_inputs' });
+    for (const edit of [
+      (r: Proof['response']) => { Object.assign(r, { attempt_1_reason: 'provider_http_4xx', attempt_1_status: 429 }); },
+      (r: Proof['response']) => { Object.assign(r, { attempt_1_reason: 'provider_http_5xx', attempt_1_status: 503 }); },
+      (r: Proof['response']) => { Object.assign(r, { fallback_override: 'none' }); },
+      (r: Proof['response']) => { Object.assign(r, { fallback_override: 'not_set', observed_model: 'claude-haiku-5-5' }); },
+    ]) {
+      const ok = moved('62');
+      edit(ok.promptGenerationReceipt!.response);
+      ok.authorityReceipt.model = String(ok.promptGenerationReceipt!.response.observed_model);
+      expect(build(ok).firstTake.promptBinding.verdict).toBe('PASS');
+    }
+
+    // NEGATIVE: no fallback evidence at all — the Claude answer for a Gemini selection is refused, as before.
+    const bare = moved('63');
+    for (const k of ['fallback_mode', 'fallback_path', 'fallback_moved', 'fallback_claude', 'fallback_override',
+      'attempt_1_reason', 'attempt_1_status', 'attempt_2_reason', 'attempt_2_status'] as const) delete bare.promptGenerationReceipt!.response[k];
+    expect(() => build(bare)).toThrow(/server authority receipt does not prove this saved provider result/);
+    const noReceipt = moved('64');
+    delete noReceipt.promptGenerationReceipt;
+    expect(() => build(noReceipt)).toThrow(/server authority receipt does not prove this saved provider result/);
+
+    // NEGATIVE: every element of the fallback contract is required, and each refuses in BOTH validators.
+    const refusals: Array<[string, (t: RwtCoachingTakeEvidence) => void]> = [
+      ['missing Claude reservation', (t) => { t.promptGenerationReceipt!.response.fallback_claude = 'cap_reached'; }],
+      ['not moved', (t) => { t.promptGenerationReceipt!.response.fallback_moved = false; }],
+      ['not Auto mode', (t) => { delete t.promptGenerationReceipt!.response.fallback_mode; }],
+      ['Claude-first override', (t) => { Object.assign(t.promptGenerationReceipt!.response, { fallback_override: 'applied', fallback_path: 'claude' }); }],
+      ['override applied on the selected path', (t) => { t.promptGenerationReceipt!.response.fallback_override = 'applied'; }],
+      ['other Gemini path', (t) => { t.promptGenerationReceipt!.response.fallback_path = 'selected_gemini>claude>other_gemini'; }],
+      ['nonqualifying 500', (t) => { Object.assign(t.promptGenerationReceipt!.response, { attempt_1_reason: 'provider_http_5xx', attempt_1_status: 500 }); }],
+      ['nonqualifying 400', (t) => { Object.assign(t.promptGenerationReceipt!.response, { attempt_1_reason: 'provider_http_4xx', attempt_1_status: 400 }); }],
+      ['nonqualifying transport', (t) => { t.promptGenerationReceipt!.response.attempt_1_reason = 'provider_transport'; }],
+      ['Claude did not answer', (t) => { t.promptGenerationReceipt!.response.attempt_2_reason = 'invalid_shape'; }],
+      ['unapproved Claude model', (t) => { t.promptGenerationReceipt!.response.observed_model = t.authorityReceipt.model = 'claude-opus-5-5'; }],
+      ['a Claude pin (configured Claude)', (t) => { t.configuredModel = 'claude-sonnet-5-5'; t.promptGenerationReceipt!.response.configured_model = 'claude-sonnet-5-5'; }],
+      ['attempts disagree', (t) => { Object.assign(t.promptGenerationReceipt!.response, { provider_attempts: 3, retry_count: 2 }); }],
+      ['receipt model differs from observed', (t) => { t.authorityReceipt.model = 'claude-haiku-5-5'; }],
+      ['swapped request', (t) => { t.promptGenerationReceipt!.request.requestId = t.promptGenerationReceipt!.response.request_id = '70000000-0000-4000-8000-000000000061'; }],
+      ['swapped session', (t) => { t.promptGenerationReceipt!.request.sessionId = '10000000-0000-4000-8000-000000000098'; }],
+      ['swapped release', (t) => { t.promptGenerationReceipt!.request.clientReleaseId = t.promptGenerationReceipt!.response.client_release_id = 'b'.repeat(40); }],
+      ['swapped session binding', (t) => { t.promptGenerationReceipt!.response.session_binding_sha256 = 'c'.repeat(64); }],
+    ];
+    for (const [name, mutate] of refusals) {
+      const wrong = moved('65');
+      mutate(wrong);
+      expect(() => build(wrong)).toThrow(/server authority receipt does not prove this saved provider result|configured model/);
+      // The binding validator refuses the same receipt on its own, not only because validateTake threw first.
+      const bindingOnly = moved('66');
+      mutate(bindingOnly);
+      bindingOnly.authorityReceipt.provider = 'anthropic_claude';
+      expect({ name, verdict: evaluateCoachingPromptBinding(bindingOnly, releaseSha).verdict }).not.toEqual({ name, verdict: 'PASS' });
+    }
+
+    // NEGATIVE: a cache replay cannot claim the fallback.
+    const cached = moved('67');
+    Object.assign(cached, { source: 'cache', providerAttempts: 0, retryCount: 0, providerDurationMs: 0, promptSha256: null });
+    cached.authorityReceipt.cache_read_count = 1;
+    expect(() => build(cached)).toThrow(/server authority receipt does not prove this saved provider result/);
+
+    // CONTROL: a plain Gemini answer and a pinned Claude answer are unchanged.
+    expect(build(take('68')).firstTake.promptBinding.verdict).toBe('PASS');
+  });
+
+  it('Sam 2026-12-14 #2210: Auto mode with a first-attempt Gemini success is ordinary Gemini proof, not a fallback', () => {
+    const releaseSha = 'a'.repeat(40);
+    // Edge emits fallback_mode:'auto' on EVERY Auto request, including one Gemini answered first time.
+    const geminiFirst = (suffix: string): RwtCoachingTakeEvidence => {
+      const value = take(suffix);
+      Object.assign(value.promptGenerationReceipt!.response, {
+        fallback_mode: 'auto', fallback_path: 'selected_gemini', fallback_moved: false,
+        fallback_claude: 'not_needed', fallback_override: 'none',
+        attempt_1_reason: 'none', attempt_1_status: 200,
+      });
+      return value;
+    };
+    const build = (firstTake: RwtCoachingTakeEvidence) => buildRwtCoachingEvidenceArtifact({ releaseSha, firstTake, repeatTake: take('99') });
+
+    // POSITIVE: both validators accept it, exactly as they accept a plain Gemini answer.
+    const ok = geminiFirst('71');
+    expect(ok.promptGenerationReceipt!.response.provider).toBe('google_gemini');
+    expect(build(ok).firstTake.promptBinding).toMatchObject({ verdict: 'PASS', reason: 'recomputed_from_bound_saved_prompt_inputs' });
+    expect(evaluateCoachingPromptBinding(ok, releaseSha).verdict).toBe('PASS');
+
+    // NEGATIVE: the same Auto receipt claiming a move, or naming Claude as the provider, is still refused.
+    const claimsMove = geminiFirst('72');
+    Object.assign(claimsMove.promptGenerationReceipt!.response, { fallback_moved: true });
+    expect(evaluateCoachingPromptBinding(claimsMove, releaseSha).verdict).not.toBe('PASS');
+    expect(() => build(claimsMove)).toThrow();
+    const claudeProvider = geminiFirst('73');
+    Object.assign(claudeProvider.promptGenerationReceipt!.response, { provider: 'anthropic_claude', observed_model: 'claude-sonnet-5-5' });
+    expect(evaluateCoachingPromptBinding(claudeProvider, releaseSha).verdict).not.toBe('PASS');
+    // The server authority receipt still says Gemini, so the build records the mismatch as a non-PASS binding.
+    expect(build(claudeProvider).firstTake.promptBinding.verdict).toBe('FAIL');
   });
 
   it('keeps HOLD when exact authoritative prompt inputs or the original generation response are unavailable', () => {
@@ -405,4 +630,19 @@ describe('coaching evidence — the option A attempt ceiling', () => {
     expect(() => build(withAttempts(1, 0, 'cache'))).toThrow();
     expect(() => build(withAttempts(2.5, 1.5))).toThrow();
   });
+});
+
+it('accepts the selected Gemini 4 in the deployed-live runner and rejects different configured/observed authority', () => {
+    const firstTake = take('1');
+    const repeatTake = take('2');
+    const releaseSha = 'a'.repeat(40);
+    const response = firstTake.promptGenerationReceipt!.response;
+    response.configured_model = response.observed_model = firstTake.configuredModel =
+      firstTake.authorityReceipt.model = 'gemini-4-hydrogen';
+    expect(buildRwtCoachingEvidenceArtifact({ releaseSha, firstTake, repeatTake }).firstTake.promptBinding.verdict).toBe('PASS');
+    response.observed_model = firstTake.authorityReceipt.model = 'gemini-4-neon';
+    expect(buildRwtCoachingEvidenceArtifact({ releaseSha, firstTake, repeatTake }).firstTake.promptBinding.verdict).toBe('FAIL');
+    response.observed_model = firstTake.authorityReceipt.model = 'gemini-4-hydrogen';
+    response.configured_model = 'gemini-4-neon';
+    expect(buildRwtCoachingEvidenceArtifact({ releaseSha, firstTake, repeatTake }).firstTake.promptBinding.verdict).toBe('FAIL');
 });

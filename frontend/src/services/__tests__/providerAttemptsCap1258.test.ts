@@ -22,8 +22,8 @@ describe('provider_attempts — the option A ceiling, end to end', () => {
         expect(isValidForEventField('ai_coaching_diagnostic', 'provider_attempts', 4)).toBe(false);
     });
 
-    it('AISuggestions uses the strict helper, not a clamp', () => {
-        const src = readFileSync(resolve(__dirname, '../../components/session/AISuggestions.tsx'), 'utf8');
+    it('the coaching diagnostic uses the strict helper, not a clamp', () => {
+        const src = readFileSync(resolve(__dirname, '../coachingDiagnosticEvent.ts'), 'utf8');
         expect(src).toContain('provider_attempts: reportedProviderAttempts(server?.provider_attempts),');
         expect(src).not.toMatch(/provider_attempts: boundedInt\(/);
     });

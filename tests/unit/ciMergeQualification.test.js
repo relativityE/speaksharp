@@ -6,6 +6,7 @@
 // anything hand-written.
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
+import { parse } from 'yaml';
 import {
   evaluateMergeQualification,
   formatPostMergeVerification,
@@ -13,9 +14,9 @@ import {
   REQUIRED_JOBS,
 } from '../../scripts/ci-merge-qualification.mjs';
 
-/** A full lane where everything ran — real shape of main push run 32744959454 at e1b07886. */
+/** A full lane where everything ran — real shape of main push run 32744959454 at e1b07886, plus the parallel quality job (#1837). */
 const ALL_SUCCESS = {
-  scope: 'success', build: 'success', 'edge-tests': 'success', 'unit-shard': 'success',
+  scope: 'success', build: 'success', quality: 'success', 'edge-tests': 'success', 'unit-shard': 'success',
   'unit-coverage-merge': 'success', e2e: 'success', 'health-check': 'success', 'full-evidence': 'success',
   'draft-checks': 'skipped', 'deps-prep': 'success', 'lighthouse-advisory': 'success', report: 'success',
 };
@@ -121,8 +122,13 @@ describe('CI-GATE merge qualification', () => {
     expect(d.qualified).toBe(false);
   });
 
+  it.each(['failure', 'skipped', 'cancelled'])('#1837 quality %s does not qualify, whatever unit-coverage-merge says', (result) => {
+    const d = evaluateMergeQualification({ fullRequired: 'true', results: withRequired({ quality: result }) });
+    expect(d.qualified).toBe(false);
+  });
+
   it('REQUIRED_JOBS covers every substantive lane and is immutable', () => {
-    for (const job of ['scope', 'build', 'edge-tests', 'unit-shard', 'unit-coverage-merge', 'e2e', 'health-check', 'full-evidence']) {
+    for (const job of ['scope', 'build', 'quality', 'edge-tests', 'unit-shard', 'unit-coverage-merge', 'e2e', 'health-check', 'full-evidence']) {
       expect(REQUIRED_JOBS).toContain(job);
     }
     expect(Object.isFrozen(REQUIRED_JOBS)).toBe(true);
@@ -154,16 +160,14 @@ describe('CI-GATE merge qualification', () => {
   // ---- The workflow must actually consume the decision ----
 
   it('ci.yml wires a merge-qualification job that feeds every required job into the evaluator', () => {
-    const ci = readFileSync('.github/workflows/ci.yml', 'utf8');
-    expect(ci).toContain('merge-qualification:');
-    expect(ci).toContain('scripts/ci-merge-qualification.mjs');
-    // It must depend on each required job, or `needs.<job>.result` would silently be missing —
-    // which the evaluator rejects, but the workflow should not be built to rely on that.
-    for (const job of REQUIRED_JOBS) {
-      expect(ci, `merge-qualification must need "${job}"`).toMatch(new RegExp(`needs:[^\\n]*\\n?[\\s\\S]{0,400}?${job.replace('-', '-')}`));
-    }
-    // It must run even when an upstream job failed, or a red lane would simply skip the gate.
-    expect(ci).toMatch(/merge-qualification:[\s\S]{0,400}if:\s*always\(\)/);
+    const ci = parse(readFileSync('.github/workflows/ci.yml', 'utf8'));
+    const gate = ci.jobs['merge-qualification'];
+    const evaluator = gate.steps.find(step => step.name === 'Evaluate merge qualification (fail closed)');
+    expect(evaluator.run).toContain('scripts/ci-merge-qualification.mjs');
+    expect(evaluator.env.RESULTS).toBe('${{ toJSON(needs) }}');
+    expect(gate.needs).toEqual(expect.arrayContaining(REQUIRED_JOBS));
+    // A selected lane still checks failed/skipped/cancelled upstream jobs, while no supplemental run can qualify.
+    expect(gate.if).toBe("${{ always() && (github.event_name != 'pull_request' || github.base_ref == 'main') && (github.event_name != 'workflow_dispatch' || (inputs.pr == '' && inputs.reviewed_sha == '')) }}");
   });
 
   // #1313 — the image-skew failure presented as shards dying in Setup Environment before any test ran.

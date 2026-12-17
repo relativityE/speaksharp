@@ -35,7 +35,14 @@ function req(auth?: string) {
 function supabaseReturning(profileResult: { data: unknown; error: unknown }) {
   return ((_auth: string | null) => ({
     from: () => ({
-      select: () => ({ single: () => Promise.resolve(profileResult) }),
+      // As postgrest-js does, the profile read takes an abort signal (its pre-timer bound) before `.single()`.
+      select: () => {
+        const query = {
+          abortSignal: () => query,
+          single: () => Promise.resolve(profileResult),
+        };
+        return query;
+      },
     }),
   })) as any;
 }

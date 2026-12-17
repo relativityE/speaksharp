@@ -38,11 +38,10 @@ describe('#1306 deriveNextActionSignal — one valid, contract-conformant action
     expect(s.comparator).toBe('no_baseline');
   });
 
-  it('high filler rate (>= 3/min) → reduce fillers', () => {
+  it('R7: a high counted filler rate (4/min) no longer chooses a filler action — on track', () => {
     const s = deriveNextActionSignal({ ...base, countedFillerTotal: 8 }); // 8 / 2min = 4/min
-    expect(s.reasonCode).toBe('HIGH_FILLER_RATE');
-    expect(s.metric).toBe('filler_rate');
-    expect(s.value).toBe(4);
+    expect(s.reasonCode).toBe('ON_TRACK');
+    expect(s.metric).toBe('none');
   });
 
   it('too fast (> 150 wpm) → slow down', () => {
@@ -91,23 +90,48 @@ describe('#1593 UX-1 — the next action rates the same counted fillers as the h
     expect(s.reasonCode).toBe('ON_TRACK');
   });
 
-  it('the same markers with discourse opted in: counted 5/min, so REDUCE_FILLERS (helper arithmetic only)', () => {
+  it('the same markers with discourse opted in: counted 5/min, still not REDUCE_FILLERS (R7 lower bound)', () => {
     const counted = countedFillerTotal(discourseOnly, { includeDiscourseMarkers: true });
     expect(counted).toBe(5);
     const s = deriveNextActionSignal({ ...minute, countedFillerTotal: counted! });
-    expect(s).toMatchObject({ reasonCode: 'HIGH_FILLER_RATE', actionCode: 'REDUCE_FILLERS', value: 5 });
+    expect(s).toMatchObject({ reasonCode: 'ON_TRACK', actionCode: 'MAINTAIN', metric: 'none' });
   });
 
-  it('true fillers always count: um×3 in a minute → REDUCE_FILLERS at exactly the 3/min threshold', () => {
+  it('true fillers still count toward the headline (um×3 = 3) but never choose the action (R7)', () => {
     const counted = countedFillerTotal({ um: 3 });
     expect(counted).toBe(3);
     const s = deriveNextActionSignal({ ...minute, countedFillerTotal: counted! });
-    expect(s).toMatchObject({ reasonCode: 'HIGH_FILLER_RATE', actionCode: 'REDUCE_FILLERS', value: 3 });
+    expect(s).toMatchObject({ reasonCode: 'ON_TRACK', actionCode: 'MAINTAIN', metric: 'none' });
   });
 
   it('a non-finite or negative counted total never fabricates a filler judgement', () => {
     for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, -4]) {
       expect(deriveNextActionSignal({ ...minute, countedFillerTotal: bad }).reasonCode).not.toBe('HIGH_FILLER_RATE');
+    }
+  });
+});
+
+describe('R7 — filler counts are a lower bound, so they never choose the next action', () => {
+  // The on-device model misses many real "uh"/"um" (0/11 on annotated meeting audio), so a filler count is "at
+  // least N", not a measurement precise enough to coach on. Until a filler detector qualifies, pace or on-track wins.
+  const base = { durationSeconds: 120, wordCount: 200, wpm: 140, clarityScore: 80 };
+
+  it('pace in band and a high counted filler rate → on track, never a filler target', () => {
+    const s = deriveNextActionSignal({ ...base, countedFillerTotal: 8 }); // 4/min, above the old 3/min trigger
+    expect(s.actionCode).not.toBe('REDUCE_FILLERS');
+    expect(s.metric).not.toBe('filler_rate');
+    expect(s).toMatchObject({ reasonCode: 'ON_TRACK', actionCode: 'MAINTAIN', metric: 'none' });
+  });
+
+  it('a pace problem still wins when fillers are also high', () => {
+    expect(deriveNextActionSignal({ ...base, wpm: 180, countedFillerTotal: 20 }).reasonCode).toBe('PACE_TOO_FAST');
+  });
+
+  it('no counted filler total, however large, yields a filler-based action', () => {
+    for (const total of [3, 6, 60, 600]) {
+      const s = deriveNextActionSignal({ ...base, durationSeconds: 60, countedFillerTotal: total });
+      expect(s.metric).not.toBe('filler_rate');
+      expect(s.reasonCode).not.toBe('HIGH_FILLER_RATE');
     }
   });
 });

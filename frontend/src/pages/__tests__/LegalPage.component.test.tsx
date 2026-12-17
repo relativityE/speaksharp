@@ -31,7 +31,11 @@ describe('PrivacyPage provider detail (#1820)', () => {
     const section = document.getElementById('service-providers');
     expect(section).not.toBeNull();
     expect(section?.querySelector('h2')?.textContent).toBe('Service Providers');
-    expect(section?.textContent).toMatch(/Google Gemini/);
+    // PO 2026-12-11: coaching is described as a third-party "AI service"; no model or company names.
+    expect(section?.textContent).toContain('Sentry, and a third-party AI service for');
+    expect(section?.textContent).toContain('to the AI service to generate your review.');
+    expect(section?.textContent).toContain('Your speech audio is never sent to the AI service.');
+    expect(section?.textContent).not.toMatch(/Gemini|Claude|Google|Anthropic/);
     expect(legalSectionId('Service Providers')).toBe(PROVIDER_DETAIL_HREF.split('#')[1]);
   });
 });

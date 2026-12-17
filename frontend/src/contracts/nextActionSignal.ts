@@ -9,6 +9,8 @@
 // clarity below baseline · establish baseline · maintain/repeat. The validator rejects any unknown key,
 // any non-enum value, and any free-form string, so a prose payload cannot be persisted.
 
+import { PACE_PRACTICE } from './pacePractice';
+
 export const NEXT_ACTION_TEMPLATE_VERSION = 'rec_v1' as const;
 
 export const REASON_CODES = [
@@ -128,8 +130,8 @@ const REASON_TITLES: Record<ReasonCode, string> = {
 };
 const ACTION_BODIES: Record<ActionCode, string> = {
   REDUCE_FILLERS: 'Aim for fewer “um”s and “uh”s in your next take.',
-  SLOW_DOWN: 'Slow down a little so each point lands.',
-  SPEED_UP: 'Lift your pace to keep momentum.',
+  SLOW_DOWN: PACE_PRACTICE.fast.copy,
+  SPEED_UP: PACE_PRACTICE.slow.copy,
   TIGHTEN_PAUSES: 'Shorten the longest silences between thoughts.',
   IMPROVE_CLARITY: 'Focus on crisp, complete sentences next time.',
   RECORD_BASELINE: 'Record another session to establish your baseline.',

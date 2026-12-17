@@ -6,6 +6,43 @@ import {fileURLToPath} from 'node:url';
 
 const hash = value => createHash('sha256').update(value).digest('hex');
 export const HELPER_CONTRACTS = Object.freeze([{
+  helperFile: 'tests/evidence/normalization/officialNormalizer.ts',
+  testFile: 'tests/evidence/normalization/__tests__/officialNormalizer.goldens.test.ts',
+  callables: ['normalizeOfficialCore', 'normalizeOfficialTrackA', 'normalizeOfficialTrackB'],
+},{
+  helperFile:'tests/evidence/certification/arms/registry.ts',
+  testFile:'tests/evidence/certification/__tests__/registry.test.ts',
+  callables:['isRetiredArm'],
+},{
+  helperFile:'tests/evidence/certification/arms/build.ts',
+  testFile:'tests/evidence/certification/__tests__/armBuild.test.ts',
+  callables:['buildArm','expectationFor'],
+}, {
+  // Run 47418828925: the Stripe teardown's own time budget, forced through a real Playwright timeout by its own test.
+  helperFile:'tests/billing/user-journey/teardownBudget.ts', testFile:'tests/billing/user-journey/teardownBudget.test.ts',
+  callables:['onceOnly','stripeTeardownFixture','withStripeTeardown'],
+}, {
+  helperFile: 'frontend/tests/test-utils/practicePrivacy.ts',
+  testFile: 'tests/unit/practicePrivacyFixture1835.test.ts',
+  callables: ['grantPracticePrivacy'],
+}, {
+  helperFile: 'tests/e2e/helpers.ts',
+  testFile: 'tests/unit/practicePrivacyE2EFixtures1835.test.ts',
+  callables: ['programmaticLoginWithRoutes'],
+}, {
+  helperFile: 'tests/e2e/helpers/setupE2EManifest.ts',
+  testFile: 'tests/unit/practicePrivacyE2EFixtures1835.test.ts',
+  callables: ['setupE2EManifest'],
+}, {
+  // J1.b: qualify actual request observation and take-bound feedback assembly, not live acceptance.
+  helperFile: 'tests/live/helpers/coachingGenerationTap.ts',
+  testFile: 'tests/unit/coachingGenerationTapSettle1474.test.ts',
+  callables: ['CoachingGenerationTap#attach', 'CoachingGenerationTap#settle'],
+}, {
+  helperFile: 'tests/live/helpers/coachingFeedbackAdapter.ts',
+  testFile: 'tests/unit/coachingFeedbackAdapter1258.test.ts',
+  callables: ['feedbackDiagnosticChainRow'],
+}, {
   helperFile: 'tests/live/helpers/rwtMarkerObserver.ts',
   testFile: 'tests/unit/rwtMarkerObserver1593.test.ts',
   callables: ['armMarkerObserverInPage', 'freezeMarkerObserverInPage', 'classifyMarkerTiming'],
@@ -19,6 +56,14 @@ export const HELPER_CONTRACTS = Object.freeze([{
   helperFile:'tests/live/helpers/rwtJourney.ts', testFile:'tests/unit/progressReaderUrlPredicates.test.ts',
   callables:['analyticsThroughActions','backFromProgressRestoresSession'],
 }, {
+  // J1.a (Sam on run 45014809858): the new account's 30-day trial, through its own unit consumer.
+  helperFile:'tests/live/helpers/rwtTrialGrant.ts', testFile:'tests/unit/rwtTrialGrant.test.ts',
+  callables:['trialGrantVerdict','trialGrantRow'],
+}, {
+  // J1 option B (Sam, 21 Nov): the save-minimum hold and its atomic Stop, through its own unit consumer.
+  helperFile:'tests/live/helpers/rwtSaveHold.ts', testFile:'tests/unit/rwtSaveHold.test.ts',
+  callables:['saveHoldVerdict','stopClickVerdict','holdThenStopWith','pageSaveHoldDeps','holdThenStop'],
+}, {
   helperFile:'tests/live/helpers/rwtOracles.ts', testFile:'tests/unit/rwtReadbackBindingReasons1258.test.ts',
   callables:['bindReadbackJourneys'],
 }, {
@@ -29,6 +74,24 @@ export const HELPER_CONTRACTS = Object.freeze([{
   helperFile:'tests/live/helpers/rwtInterruptedRunRecovery.ts', testFile:'tests/unit/rwtInterruptedRunRecovery1258.test.ts',
   callables:['recoveryDeleteAck','deletionDomain','runOwnedDomain','ownedPrefixOf','selectInterruptedRunAccounts','recoveryAuthority',
     'listAuthUsersBounded','recoverInterruptedRuns','recoveryReportLine'],
+}, {
+  // Nightly take witness, the test's side: the parent-reserved address and the bounded handoff before the owned cleanup.
+  helperFile:'tests/live/helpers/rwtParentWitness.ts', testFile:'tests/unit/rwtParentWitness.test.ts',
+  callables:['awaitParentTakeWitness','parentReservedEmail'],
+}, {
+  // The run-owned disposable account a scenario starts from: holds before any write, and signs up the parent's reserved address.
+  helperFile:'tests/live/helpers/rwtDisposableAccount.ts', testFile:'tests/unit/rwtDisposableAccount.test.ts',
+  callables:['prepareRunOwnedAccount'],
+}, {
+  // Single-target nightly leg recovery: one pinned account, deleted only through the fail-closed cleanup and read back.
+  helperFile:'tests/live/helpers/rwtNightlyLegRecovery.ts', testFile:'tests/unit/rwtNightlyLegRecovery.test.ts',
+  callables:['nightlyLegBinding','legAccountPrefix','legAgeFloorMs','selectNightlyLegTarget','recoverNightlyLeg','legRecoveryReportLine',
+    'legRecoveryVerdict','legCredentialVerdict','readNightlyClaim'],
+}, {
+  // Read-only run-wide nightly inventory of the pinned occurrence: counts only, three outcomes, nothing written or deleted.
+  helperFile:'tests/live/helpers/rwtNightlyRunInventory.ts', testFile:'tests/unit/rwtNightlyRunInventory.test.ts',
+  callables:['countRunAccounts','runInventoryStatus','inventoryNightlyRun','readRunInventoryClaim','runInventoryCredentialVerdict',
+    'runInventoryVerdict','runInventoryReportLine','runInventoryTokenVerdict','spendRunKey'],
 }, {
   helperFile:'tests/live/helpers/rwtFillerReference.ts', testFile:'tests/unit/rwtFillerReference1258.test.ts',
   callables:['fillerAnnotationsOf','referenceKeyFor','referenceCount','alignFillers','corpusWordVerdict',
@@ -41,6 +104,12 @@ export const HELPER_CONTRACTS = Object.freeze([{
   helperFile:'tests/live/helpers/repeatMetricWording.ts', testFile:'tests/unit/repeatMetricWording1548.test.ts',
   callables:['normalizeLine','validRecommendation','expectedTargetLine','expectedOutcomeLine','pressLinkage','repeatMetricPrerequisites','repeatMetricWordingVerdict'],
 }, {
+  helperFile:'tests/db/helpers/completionEnv.ts', testFile:'tests/db/atomic-completion-retention.integration.test.ts',
+  callables:['MIG','sid','buildCompletionDb','db0','closeCompletionDbs','actingAs','newSession','complete','transcriptBearingCount','row'],
+}, {
+  helperFile:'tests/helpers/exactMigrationWiringCases.ts', testFile:'tests/unit/progressEvaluationMigrationWiring1471.test.js',
+  callables:['assertMigrationBytePin','assertStagedMigrationOrder','assertTargetOnlyDryRunCases'],
+}, {
   helperFile:'tests/db/c1CatalogStages.js', testFile:'tests/unit/exactMigrationGate.test.js',
   callables:['proveC1CatalogStages'],
 }, {
@@ -50,6 +119,39 @@ export const HELPER_CONTRACTS = Object.freeze([{
 }, {
   helperFile:'tests/live/helpers/rwtDocumentIdentity.ts',testFile:'tests/unit/rwtWatchdog1593.test.ts',
   callables:['trackDocuments','documentTrackerOf'],
+}, {
+  helperFile:'tests/billing/user-journey/contract.ts',testFile:'tests/billing/user-journey/contract.test.ts',
+  callables:['requireFact','safeFailureReason','receipt','assertTestPrice','assertInvoice',
+    'isCorrelatedDelivery','assertSandboxConfiguration','historySeedFailure','retentionActive','retentionActivationFailure',
+    'retentionRowsFailure','retentionViewFailure','portalClickBlocker'],
+}, {
+  // Run 44203911253: the hosted-Checkout email step the conversion journey calls (browser counterpart: tests/e2e spec).
+  helperFile:'tests/billing/user-journey/hostedEmail.ts',testFile:'tests/billing/user-journey/hostedEmail.test.ts',
+  callables:['fillHostedEmail'],
+}, {
+  // J9.b restore_access: the walled-then-restored history, the single $10 test-mode charge and the portal plan checks (visible text only).
+  helperFile:'tests/billing/user-journey/restoreAccess.ts',testFile:'tests/billing/user-journey/restoreAccess.test.ts',
+  callables:['assertTakeReadable','assertHistoryWalled','assertHistoryRestored','assertSingleCharge','portalShowsPlan','portalPlanMiss','visiblePlanChains'],
+}, {
+  // #2051 rehearsals (webhook_redelivery, enrollment_stop): the stripe listen / webhook log reads, the ledger, subscription and
+  // refusal checks and the payments-switch failure names. The browser legs run only in the protected local-stack workflow.
+  helperFile:'tests/billing/user-journey/rollbackRehearsal.ts',testFile:'tests/billing/user-journey/rollbackRehearsal.test.ts',
+  callables:['listenAnswers','webhookSkips','assertFirstDeliveryOnly','redeliveryAnswered','assertLedgerUnchanged',
+    'assertOneSubscription','assertPaymentsDisabled','switchFailure'],
+}, {helperFile:"tests/billing/user-journey/paidValueLoop.ts",testFile:"tests/billing/user-journey/paidValueLoop.test.ts",callables:["paidValueLoopReceipt", "assertSavedTake", "assertEligibleEvaluation", "savedCoaching", "coachingShownAsSaved", "assertRecommendation", "comparisonExpectation", "assertComparisonShown"]}, {helperFile:"tests/billing/user-journey/localStackResources.mjs",testFile:"tests/billing/user-journey/localStackResources.test.ts",callables:["captureStackIdentity", "assertIdentityShape", "stackIdentitySha256", "verifyStackDestroyed"]}, {helperFile:"tests/billing/user-journey/localStackReceipt.mjs",testFile:"tests/billing/user-journey/contract.test.ts",callables:["journeyReceiptDefects", "destructionDefects", "finaliseLocalStackReceipt"]}, {helperFile:"tests/billing/user-journey/runnerPlan.mjs",testFile:"tests/billing/user-journey/fullMode.test.ts",callables:["workflowDispatch", "planRun", "finaliseModeReceipt"]}, {helperFile:"tests/billing/user-journey/runnerPreflight.mjs",testFile:"tests/billing/user-journey/runnerPreflight.test.ts",callables:["fingerprint", "assertTestKeys", "assertKeysMatchStack", "assertLocalSupabaseKeys", "probeLocalBackend", "runnerPreflight"]}, {
+  // J1.f / J7.d on the disposable billing stack: the deletion link, the page's final message, the loop step, the leg receipts,
+  // the retained-data verdict against the retention policy and the post-deletion sign-in outcome.
+  helperFile:'tests/billing/user-journey/accountDeletionJourney.ts',testFile:'tests/unit/accountDeletionJourney.test.ts',
+  callables:['deletionLink','terminalMessage','deletionLoopStep','legReceipt','scorerAccount','combinedDeletionReceipt','legScorerFile','combineLegScorerFiles','classifyRetainedData','retainedGaps','signInOutcome'],
+}, {
+  // J1.f / J7.d: the run's disposable deletion grant, its seed and env lines, the request-scoped coverage seed and the
+  // read-only retained-data count.
+  helperFile:'tests/billing/user-journey/accountDeletionLocalStack.mjs',testFile:'tests/unit/accountDeletionLocalStack.test.ts',
+  callables:['buildDeletionGrant','seedSql','envFileLines','coverageSql','localDbUrl','closurePhaseSql','retainedDataSql'],
+}, {
+  // J1.f / J7.d scoring: each leg's deletion facts plus the stack's teardown, destruction proof and Stripe residue.
+  helperFile:'tests/billing/user-journey/deletionReceipt.mjs',testFile:'tests/billing/user-journey/deletionReceipt.test.ts',
+  callables:['finaliseDeletionReceipt'],
 }, {
   // #1760 model comparison harness and evaluator helpers, each through its own unit consumer.
   helperFile:'tests/model-dropin/comparisonBounds.ts',testFile:'tests/model-dropin/comparisonBounds.test.ts',
@@ -79,8 +181,12 @@ export const HELPER_CONTRACTS = Object.freeze([{
   helperFile:'tests/evidence/sttReliabilityScore.ts',testFile:'tests/evidence/__tests__/sttReliabilityScore.test.ts',
   callables:['alignTokens','alignTokensPreferringEarlyMatches','findRepetitionLoops','scoreReliabilityCorpus'],
 }, {
+  // J3.b (PO 2026-11-29): the bot's coaching judge — rubric verdicts, open-point questions, worker discovery, review record.
+  helperFile:'tests/live/helpers/rwtCoachingJudge.ts',testFile:'tests/unit/rwtCoachingJudge.test.ts',
+  callables:['coachingRubricFor','judgeQuestions','phraseGrounding','unsupportedDetailCount','scoreWithServedMeaningModel','judgeFocusCoaching','focusCoachingJudgeRows','discoverMeaningWorkerUrl','meaningModelPins','coachingReviewRecord','coachingReviewMode','recordNoAnswerPacket','writeCoachingReview','exchangeProvenance','groundingQuestions','openMicAdvisoryRows','openMicReviewRubricFor','readTakeTranscript','readReviewEvidence','evidenceRunId','canonicalPairSha256'],
+}, {
   helperFile:'tests/live/helpers/coachingExternal.ts',testFile:'tests/unit/rwtCoachingExternal1258.test.ts',
-  callables:['provenExternalOutcome','isCoachingUnavailableHeadline','gracefulFailures','coachingParentVerdict'],
+  callables:['provenExternalOutcome','isCoachingUnavailableHeadline','gracefulFailures','coachingParentVerdict','providerAttemptsFrom','providerAttemptsSummary','coachingAttemptsEvidence'],
 }, {
   helperFile:'tests/live/helpers/runBinding.ts',testFile:'tests/unit/rwtRunBoundCleanup.test.ts',
   callables:['runBindingState','currentRunBinding','sameRunBinding'],
@@ -92,16 +198,34 @@ export const HELPER_CONTRACTS = Object.freeze([{
   callables:['externalParentProofGaps','receiptAcceptance','requiredAutomatedRows','validateReceipt','finalizeReceipt'],
 }, {
   helperFile:'tests/live/helpers/rwtCoachingConsistency.ts',testFile:'tests/unit/rwtCoachingConsistency1258.test.ts',
-  callables:['characterCeilingVerdict','fillerAdviceVerdict','takesDifferVerdict','openPointReferenceVerdict','readTwoTakesCoaching'],
+  callables:['characterCeilingVerdict','fillerAdviceVerdict','takesDifferVerdict','openPointReferenceVerdict','readTwoTakesCoaching','omissionClaimVerdict'],
 }, {
   helperFile:'tests/live/helpers/rwtCoachingEvidence.ts',testFile:'tests/unit/rwtCoachingEvidence.test.ts',
-  callables:['canonicalSuggestionSha256','coachingSessionBindingSha256','recomputeCoachingPromptSha256','buildRwtCoachingEvidenceArtifact','writeRwtCoachingEvidenceArtifact'],
+  callables:['canonicalSuggestionSha256','coachingSessionBindingSha256','recomputeCoachingPromptSha256','buildRwtCoachingEvidenceArtifact','writeRwtCoachingEvidenceArtifact','approvedCoachingProvider'],
 }, {
   helperFile:'tests/live/helpers/rwtHarnessParity.ts',testFile:'tests/unit/rwtHarnessParityExecution1812.test.ts',
   callables:['HarnessParityTap#takeBindings','HarnessParityTap#attach','HarnessParityTap#noCloudSttRow','HarnessParityTap#startPressRow','HarnessParityTap#ownedPagesClosedRow','probeSaveIsolationRow','numericComparisonRow','readRepeatEligibility','repeatEligibilityEvidence'],
 }, {
+  helperFile:'tests/live/helpers/rwtNumericActive.ts',testFile:'tests/unit/rwtNumericActive.test.ts',
+  callables:['matchingNumericSet','preflightActive','readPersistedNumeric','readExpectedActive','observeActive'],
+}, {
   helperFile:'tests/live/helpers/rwtLateCoaching.ts',testFile:'tests/unit/rwtLateCoaching.test.ts',
-  callables:['sha256Hex','answerOrder','latestAnsweredAt','lateCoachingSavedRow','accessTokenFromAuthStorage','tokenSubject','ownerSessionReader','nonblankParity','classifyTarget','ownerNewerCompletedCounter'],
+  callables:['sha256Hex','answerOrder','latestAnsweredAt','lateCoachingSavedRow','accessTokenFromAuthStorage','tokenSubject','ownerSessionReader','nonblankParity','classifyTarget','ownerNewerCompletedCounter','deferredLateCoachingSink','reopenWithinCutoff'],
+}, {
+  helperFile:'tests/live/helpers/rwtSingleCoachingProof.ts',testFile:'tests/unit/rwtSingleCoachingProof.test.ts',
+  callables:['singleCoachingProof','armOneCoachingProviderBoundary','observeWithinRepeatCutoff'],
+}, {
+  // J1.b (#1961): the coaching collector's hold-window witness, through the unit consumer that drives a real capture.
+  helperFile:'tests/live/helpers/rwtCoachingCollector.ts',testFile:'tests/unit/rwtCoachingRetentionEvidence1593.test.ts',
+  callables:['createCoachingTakeCapture','witnessShownTake'],
+}, {
+  // #2055 one app instance per user: the Focus journey's saved-review reads in its ONE page, bound to the take's exact card.
+  helperFile:'tests/live/helpers/rwtOnePageReview.ts',testFile:'tests/unit/rwtFocusOnePageReads2055.test.ts',
+  callables:['journeyDocument','journeyDocumentFence','openFreshSessionInJourneyDocument','readBoundReviewPairOnPage','routeInJourneyDocument','stillInJourneyDocumentOn','unchangedDocument'],
+}, {
+  // #2106 (#2055): J1's interrupted take — the in-window timing claim and the after-Stop visible claim in the admitted document.
+  helperFile:'tests/live/helpers/rwtInterruptedTakeClaims.ts',testFile:'tests/unit/rwtInterruptedTakeClaims2106.test.ts',
+  callables:['combineInterruptedClaims','interruptedTimingClaim','interruptedVisibleClaim'],
 }, {
   helperFile:'tests/live/helpers/rwtWatchdog.ts',testFile:'tests/unit/rwtCleanupExecution1812.test.ts',
   callables:['OwnedCleanup#run','OwnedCleanup#settle','finalizeOwnedCleanup'],
@@ -115,6 +239,12 @@ export const HELPER_CONTRACTS = Object.freeze([{
   helperFile:'tests/live/helpers/feedbackNoSessionCleanup.ts',testFile:'tests/unit/feedbackNoSessionCleanup.test.ts',
   callables:["noSessionWriteUncertainty"],
 }, {
+  // #1811: the database feedback fence the AHT-01/02/07/08 journeys write behind (#1859 RPCs), through its own unit consumer.
+  helperFile:'tests/live/helpers/feedbackFence.ts',testFile:'tests/unit/feedbackFence1811.test.ts',
+  callables:["fenceRunKey","verifyFeedbackFence","openFeedbackFence","closeFeedbackFence","cleanFeedbackFence","cleanAndVerifyFeedbackFence",
+    "fenceCleanupVerdict","JourneyFeedbackFence#open","JourneyFeedbackFence#openRow","JourneyFeedbackFence#stopWriter",
+    "JourneyFeedbackFence#close","JourneyFeedbackFence#cleanRow"],
+}, {
   helperFile:'tests/live/helpers/feedbackRecoveryInventory.ts',testFile:'tests/unit/feedbackBoundedWrites.test.ts',
   callables:["verifyRecoveryStore","recoveryFileName","recordDurably","settleRecoveryInventory","readRecoveryInventory","unresolvedAttempts","recoverFromInventory"],
 }, {
@@ -122,10 +252,72 @@ export const HELPER_CONTRACTS = Object.freeze([{
   callables:["mergeCapture","captureRunReports","writeUncertainty","zeroResidueVerdict","cleanupRunReports","zeroResidueNotRun"],
 }, {
   helperFile:'tests/live/helpers/rwtAdverseRecovery.ts',testFile:'tests/unit/rwtAdverseRecovery.test.ts',
-  callables:["isRecoveryControl","retrySetupOutcome","recoverySavedVerdict","savedTranscriptDigest","reviewReopenVerdict","modelBytesSeen","midDownloadFailureVerdict"],
+  callables:["isRecoveryControl","retrySetupOutcome","recoverySavedVerdict","savedTranscriptDigest","reviewReopenVerdict","betweenFilesFailureVerdict",
+    "bytesCounted","betweenFilesGate","attemptPhase","phaseAcrossPendingStart","runBetweenFilesFault","offlineNotExercisedVerdict","coldTakeSettledVerdict","unprovenRestoreVerdict","faultUnprovenRecoveryVerdict",
+    "shownFailureVerdict","shownFailureSettled","pollShownFailure","worstVerdict"],
+}, {
+  // AHT-14 (#1868; J7.c option B): the attempt's model files and the held next file behind the offline gate, through the same unit consumer.
+  helperFile:'tests/live/helpers/rwtAdverse.ts',testFile:'tests/unit/rwtAdverseRecovery.test.ts',
+  callables:["downloadFailureVerdict","ModelTransferTracker#startAttempt","ModelTransferTracker#armFault","ModelTransferTracker#disarm",
+    "ModelTransferTracker#onRequest","ModelTransferTracker#onFinished","ModelTransferTracker#onFailed","ModelTransferTracker#stateOf",
+    "ModelTransferTracker#snapshot","ModelTransferTracker#onResponse","ModelTransferTracker#finishedForNext","BetweenFilesHold#startAttempt","BetweenFilesHold#onRoute","BetweenFilesHold#held","BetweenFilesHold#release",
+    "BetweenFilesHold#releaseAll"],
+}, {
+  // J7.a same-page microphone recovery (PO 2026-12-05): the recovery gates G1–G7, through their own unit consumer.
+  helperFile:'tests/live/helpers/rwtMicRecovery.ts',testFile:'tests/unit/rwtMicDeniedJ7a.test.ts',
+  callables:["micRecoveryPlan","recoveryAcquisition","samePageRecoveryState","micRecoverySavedVerdict","sameDocument"],
+}, {
+  // J7.c option B (#1941): the isolated build's refusal of repo-root dotenv files, through its own unit consumer.
+  helperFile:'tests/e2e/helpers/isolatedBuildDotenv.ts',testFile:'tests/unit/j7cIsolatedBuildDotenv.test.ts',
+  callables:["rootDotenvFiles","assertNoRootDotenv"],
+}, {
+  // J8 (#1870): the same-account feedback journey's pure rules, through their own unit consumer.
+  helperFile:'tests/live/helpers/rwtJ8Journey.ts',testFile:'tests/unit/rwtJ8Journey.test.ts',
+  callables:["j8ReviewFeedbackType","matchesJ8ReviewFeedback","legSink","legReceipt","legReadback","mergeLegReadback","takeDigest","readTakeDigests","takesReadComplete","takesUnchangedVerdict","writerDrainedVerdict","j8RunnerAdmission","j8ParentPreflight","j8BackendApiKey","j8OwnerToken","j8OwnerChoiceClient",
+    "startPressSnapshot","legStartPressVerdict","j8bFinalSentFeedbackVerdict","j8cSessionChoices",
+    "J8WriteGate#open","J8WriteGate#close","J8WriteGate#enter","J8WriteGate#settle","J8WriteGate#keysOf"],
+}, {
+  // J8 (Sam, 23 Nov): the spec's client for the parent's four named operations (the spec holds no key), through its own unit consumer
+  // against the real served operations.
+  helperFile:'tests/live/helpers/j8ParentOpsClient.ts',testFile:'tests/unit/rwtJ8ParentOps.test.ts',
+  callables:["j8ParentOpsFromEnv","parentIdentityAndClaim","parentFenceClient","parentReportReader","parentReportsByKeys","parentFeedbackReview","parentTakeRows"],
+}, {
+  // J1.d (#1883): the returning sign-out leg's pure rules, its sign-out recorder, and the browser leg (driven offline, fail-closed).
+  helperFile:'tests/live/helpers/rwtJ1dJourney.ts',testFile:'tests/unit/rwtJ1dJourney.test.ts',
+  callables:["j1dRunnerAdmission","historyPreservedVerdict","returnOwnerPreservedVerdict","noRecordingOrSessionWriteVerdict",
+    "deepLinkExactReturnVerdict","deepLinkRenderedOwnDetailVerdict","j1dVerdicts","j1dCaseAssertions","classifyJourneyWrite",
+    "loadedReviewSessionId","pollUntil","digestOf","j1dKnownTakes","isOwnerHistoryRead","historyResponseIds"],
+}, {
+  helperFile:'tests/live/helpers/rwtSignOutRecorder.ts',testFile:'tests/unit/rwtSignOutRecorder.test.ts',
+  callables:["routeOf","signOutUnauthorizedReadVerdict","signOutStaleRequestVerdict","SignOutRecorder#onRequest","SignOutRecorder#onResponse",
+    "SignOutRecorder#onFailed","SignOutRecorder#onFinished","SignOutRecorder#markClick","SignOutRecorder#designateProbe","SignOutRecorder#recordOwnerRead",
+    "SignOutRecorder#recordProbe","SignOutRecorder#markWindowEnd","SignOutRecorder#observeAtLeast","SignOutRecorder#settled","SignOutRecorder#snapshot"],
+}, {
+  helperFile:'tests/live/helpers/rwtJ1dLeg.ts',testFile:'tests/unit/rwtJ1dLeg.test.ts',
+  callables:["runJ1dLeg","pageUid","micState"],
 }, {
   helperFile:'tests/live/helpers/rwtFocusEditCancel.ts',testFile:'tests/unit/rwtFocusEditCancel.test.ts',
   callables:["editCancelVerdict"],
+}, {
+  // #1882: the Focus switch take held on the page's live clock, and the rail settled on actual rows.
+  helperFile:'tests/live/helpers/rwtLiveTimedTake.ts',testFile:'tests/unit/rwtFocusSwitchLiveClock1882.test.ts',
+  callables:["readRailRowCount","railSettled"],
+}, {
+  // #1882 live timing (Nov 18): the take measured live on the page through the actual Stop, bound to its saved row.
+  helperFile:'tests/live/helpers/rwtLiveTakeMonitor.ts',testFile:'tests/unit/rwtLiveTakeMonitor1882.test.ts',
+  callables:["installTakeMonitor","readTakeMonitorInPage","disposeTakeMonitorInPage","armTakeMonitor","readTakeMonitor","disposeTakeMonitor","firstLiveEdge","firstBreakAfter","holdMeasuredLiveTake","stopGuardVerdict","guardedStopInPage","guardedStopClick","stopMeasuredTake","stopMonitoredTake","awaitTakeOutcome","takeOutcomeOf","liveTakeVerdict","savedTakeBinding","takeEvidenceRows"],
+}, {
+  // #1897 (Sam, f2bb1ae HOLD): the post-click half of Stop, after the take monitor's own atomic check-and-click.
+  helperFile:'tests/live/helpers/benchmark-utils.ts',testFile:'tests/unit/rwtStopClickCallback1258.test.ts',
+  callables:["confirmBenchmarkStopped"],
+}, {
+  // #1882 on the post-#1835 build: the run's consent settled before any take, and each saved take read back against it.
+  helperFile:'tests/live/helpers/rwtPracticeConsent.ts',testFile:'tests/unit/rwtPracticeConsent1882.test.ts',
+  callables:["consentModeFrom","privacyBuildOf","privacyChoiceVerdict","aiControlsVerdict","answerPracticePrivacyPrompt","consentReadbackVerdict","readPracticeChoice","probePrivacyTable","settlePracticeConsent","fixedConsentBeforeStartVerdict","settleFixedConsentOnPractice","captureConsentGate"],
+}, {
+  // #1897 review 4: with coaching off or saving off on a #1835 build, the Focus review checks use affirmative evidence.
+  helperFile:'tests/live/helpers/rwtCoachingOff.ts',testFile:'tests/unit/rwtCoachingOff1897.test.ts',
+  callables:["reviewModeOf","expectedSavedFocus","savedFocusMatches","coachingOffVerdict","offBackReloadVerdict","offAnalyticsRows","readSavedFocusStatuses","readCoachingOffAfterStop","readOffRestoredView","analyticsOffThroughActions","offNoCoachingVerdict","offRepeatVerdict"],
 }, {
   helperFile:'tests/live/helpers/rwtFocusNextMarker.ts',testFile:'tests/unit/rwtFocusNextMarker.test.ts',
   callables:["expectedNextMarker","nextPointMarkedVerdict","sampleFocusRail"],
@@ -135,6 +327,14 @@ export const HELPER_CONTRACTS = Object.freeze([{
 }, {
   helperFile:'tests/live/helpers/rwtFocusPresentation.ts',testFile:'tests/unit/rwtFocusPresentation.test.ts',
   callables:["focusPresentationRow","focusSignInRow"],
+}, {
+  // #2187: the one shown next step (the AI's step or the take's saved action), classified once for every live reader.
+  helperFile:'tests/live/helpers/rwtShownNext.ts',testFile:'tests/unit/rwtShownNext.test.ts',
+  callables:["classifyShownNext","shownNextAgrees","shownAiStep","savedActionShownFor","renderedCoachingOf","collectShownNextInPage"],
+}, {
+  // #2187: the e2e reader of that one next step, driven on a stand-in page with strict matchers.
+  helperFile:'tests/e2e/helpers/shownNextStep.ts',testFile:'tests/unit/shownNextStep2187.test.ts',
+  callables:["expectShownNextStep","nextStepLocator","persistedSessionId"],
 }, {
   helperFile:'tests/live/helpers/rwtFocusSameTarget.ts',testFile:'tests/unit/rwtFocusSameTarget.test.ts',
   callables:["instructionHash","focusSetHash","pointHash","decidingRead","displayedTargetMatches","focusSameTargetVerdict","readTargetInPage"],
@@ -157,8 +357,48 @@ export const HELPER_CONTRACTS = Object.freeze([{
   helperFile:'tests/live/helpers/rwtSaveRetryAttempts.ts',testFile:'tests/unit/rwtSaveRetryAttempts.test.ts',
   callables:["parseCompletionAttempt","attemptEvidence","completionAttemptsVerdict","exactRetrySaveVerdict","reviewReopenVerdict","transcriptDigest"],
 }, {
+  helperFile:'tests/live/helpers/rwtJ3Evidence.ts',testFile:'tests/unit/rwtJ3Evidence.test.ts',
+  callables:["focusAcceptancePrivacyVerdict","focusSavedTimingVerdict","j3bRepeatReopenVerdict","repeatReviewCard","j3bUpstreamStatus","armJ3bFailureObserver","readJ3bFailureObserver","j3bFallbackStatus","readJ3bSavedPanel"],
+}, {
+  helperFile:'tests/live/helpers/rwtSavedFocusIdentity.ts',testFile:'tests/unit/rwtJ3Evidence.test.ts',
+  callables:["savedFocusIdentityVerdict"],
+}, {
+  helperFile:'tests/live/helpers/rwtJ4aEvidence.ts',testFile:'tests/unit/rwtJ4aEvidence.test.ts',
+  callables:["j4aRequestNeverReachedVerdict","j4aOneSaveForAccountVerdict","saveRetryPrivacyVerdict","j4aNoSecondTakeVerdict","j4aPrivacyCleanupVerdict","j4aCoachingGuard","j4aCoachingBlockedVerdict","j4aCoachingBlockedRow"],
+}, {
+  // J1.c: the short Stop that saves nothing, its probe, save tap, rows reader and oracle row, through its own unit consumer.
+  helperFile:'tests/live/helpers/rwtShortStop.ts',testFile:'tests/unit/rwtShortStop.test.ts',
+  callables:["emptyShortStopObservation","armShortStopProbe","readShortStopProbe","stopFacts","shownFacts","awaitShortStopSettled",
+    "sessionRowsReader","shortStopInput","shortStopRow","shortStopTakeOf","ShortStopSaveTap#attach","ShortStopSaveTap#detach"],
+}, {
   helperFile:'tests/live/helpers/rwtTwoPlaces.ts',testFile:'tests/unit/rwtTwoPlaces.test.ts',
   callables:["sameBrowserRefusedVerdict","displacedFenceVerdict"],
+}, {
+  // #2055 strict J6: the one-instance gates (G0-G4c) and their response readers, through their own unit consumer.
+  helperFile:'tests/live/helpers/rwtOneInstance.ts',testFile:'tests/unit/rwtOneInstance.test.ts',
+  callables:["enforcementOf","enforcementVerdict","sameBrowserTabVerdict","refusedAtBoundaryVerdict","admittedAfterCloseVerdict",
+    "staysSignedInVerdict","revokedCodeOf","serverSignOutVerdict","readRpc","requestInstance"],
+}, {
+  // #1835 (J5.b/c, J6): the lease press reads consent back at the click; its verdicts and that press run offline.
+  helperFile:'tests/live/helpers/rwtAbandonTakeover.ts',testFile:'tests/unit/rwtAbandonTakeover1258.test.ts',
+  callables:["pressPrivateStartForLease","releasedVerdict","answerLeaveDialog","leavePromptVerdict","returnStartVerdict","classifyRecoveryClaim","newRowsSince","priorTakeSaved","leftTakeSavedOnce","leftTakeSavedVerdict","recoveryNoticeVerdict","nextTakeOnlyItselfVerdict","modelWorkBeforeRefusal","secondTabBlockedVerdict","leaseRefusalWindowVerdict","takeOverVerdict","noCloudVerdict","takeOverRowsVerdict"],
+}, {
+  helperFile:'tests/live/helpers/servedReleaseBinding.ts', testFile:'tests/unit/servedReleaseBinding.test.ts',
+  callables:['servedReleaseVerdict','requiresReleaseBinding'],
+}, {
+  // J3: the coaching fallback row, read from the review card and never pressed, through its own unit consumer.
+  helperFile:'tests/live/helpers/rwtCoachingFallback.ts',testFile:'tests/unit/rwtCoachingFallback.test.tsx',
+  callables:["readCoachingFallback","coachingFallbackVerdict","coachingFallbackRow"],
+}, {
+  // #1995: the fake meaning-model worker and in-memory cache the MeaningMatcher unit test drives.
+  helperFile:'frontend/src/services/objective/meaning/__tests__/fakeMeaningWorker.ts',
+  testFile:'frontend/src/services/objective/meaning/__tests__/MeaningMatcher.test.ts',
+  callables:['createFakeMeaningWorker','memoryStore'],
+}, {
+  // #1995: the test session store mirrors the real store's Focus Points detection field.
+  helperFile:'frontend/tests/unit/factories/storeFactory.ts',
+  testFile:'frontend/tests/unit/factories/storeFactory.objectiveDetection.test.ts',
+  callables:['createTestSessionStore'],
 }]);
 export const HELPER_CONFIG = 'scripts/efficacy-helper-vitest.config.mjs';
 
@@ -220,7 +460,7 @@ function regularFile(root, relative) {
 
 export function helperRuntimeIdentity(root) {
   const require = createRequire(path.join(root, 'package.json'));
-  const packages = ['@vitest/coverage-v8', 'jsdom', '@jridgewell/trace-mapping', 'typescript','vite-node'].map(name => {
+  const packages = ['@vitest/coverage-v8', 'jsdom', '@jridgewell/trace-mapping', 'typescript','vite','esbuild','vite-node'].map(name => {
     const location = require.resolve(`${name}/package.json`);
     const bytes = fs.readFileSync(location);
     return {name, version: JSON.parse(bytes).version, packageSha256: hash(bytes),

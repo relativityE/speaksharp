@@ -44,7 +44,7 @@ import { analyticsBuffer } from '../AnalyticsBuffer';
  * Moonshine joined this list once it was registered on the real provider path (#1381).
  */
 export const PRODUCT_ENGINES: readonly EngineKind[] = Object.freeze([
-    'transformers-js', 'transformers-js-v4', 'moonshine-streaming', 'granite-ctc', 'parakeet-tdt',
+    'transformers-js', 'moonshine-streaming', 'granite-ctc', 'parakeet-tdt',
 ]);
 
 /** The complete PO-approved comparison slate. Registry membership alone is not permission to run. */

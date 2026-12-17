@@ -381,6 +381,131 @@ describe('TranscriptionService', () => {
         );
     });
 
+    it('J3.b: carries the live-text-incomplete mark on finals and partials, and adds nothing when it is absent', async () => {
+        const { sttRegistry } = await import('../STTRegistry');
+
+        class MockEngine extends STTEngine {
+            public override readonly type = 'transformers-js' as EngineType;
+            public async checkAvailability() { return { isAvailable: true }; }
+            protected async onInit() { return Result.ok(undefined); }
+            protected async onStart() {}
+            protected async onStop() {}
+            protected async onPause() {}
+            protected async onResume() {}
+            protected async onDestroy() {}
+            async transcribe() { return Result.ok('test'); }
+            public override getEngineType() { return 'transformers-js' as EngineType; }
+
+            public triggerTranscript(data: { transcript: { final?: string; partial?: string; liveTextIncomplete?: boolean } }) {
+                (this.options as TranscriptionModeOptions)?.onTranscriptUpdate?.(data);
+            }
+        }
+
+        const mockEngine = new MockEngine({} as unknown as TranscriptionModeOptions);
+        sttRegistry.registerStatic('mock', mockEngine);
+        await service.startTranscription();
+
+        mockEngine.triggerTranscript({ transcript: { final: 'clean words' } });
+        expect(mockOnTranscriptUpdate).toHaveBeenLastCalledWith({ transcript: { final: 'clean words', replacesRollingTranscript: undefined } });
+        mockEngine.triggerTranscript({ transcript: { final: 'after a gap', liveTextIncomplete: true } });
+        expect(mockOnTranscriptUpdate.mock.lastCall?.[0].transcript.liveTextIncomplete).toBe(true);
+        mockEngine.triggerTranscript({ transcript: { partial: 'tail words', liveTextIncomplete: true } });
+        expect(mockOnTranscriptUpdate).toHaveBeenLastCalledWith({ transcript: { partial: 'tail words', liveTextIncomplete: true } });
+        mockEngine.triggerTranscript({ transcript: { partial: 'clean tail' } });
+        expect(mockOnTranscriptUpdate).toHaveBeenLastCalledWith({ transcript: { partial: 'clean tail' } });
+        // A capped decode that yielded no text: the flag travels alone instead of being dropped as empty.
+        mockEngine.triggerTranscript({ transcript: { liveTextIncomplete: true } });
+        expect(mockOnTranscriptUpdate).toHaveBeenLastCalledWith({ transcript: { liveTextIncomplete: true } });
+        // An update with neither text nor flag is still dropped.
+        const calls = mockOnTranscriptUpdate.mock.calls.length;
+        mockEngine.triggerTranscript({ transcript: { partial: '' } });
+        expect(mockOnTranscriptUpdate.mock.calls.length).toBe(calls);
+    });
+
+    it('J3.b overlap marker pass: detection text travels alone and never enters the service transcript', async () => {
+        const { sttRegistry } = await import('../STTRegistry');
+
+        class MockEngine extends STTEngine {
+            public override readonly type = 'transformers-js' as EngineType;
+            public async checkAvailability() { return { isAvailable: true }; }
+            protected async onInit() { return Result.ok(undefined); }
+            protected async onStart() {}
+            protected async onStop() {}
+            protected async onPause() {}
+            protected async onResume() {}
+            protected async onDestroy() {}
+            async transcribe() { return Result.ok('test'); }
+            public override getEngineType() { return 'transformers-js' as EngineType; }
+            public triggerTranscript(data: { transcript: { final?: string; partial?: string; focusDetectionText?: string } }) {
+                (this.options as TranscriptionModeOptions)?.onTranscriptUpdate?.(data);
+            }
+        }
+
+        const mockEngine = new MockEngine({} as unknown as TranscriptionModeOptions);
+        sttRegistry.registerStatic('mock', mockEngine);
+        await service.startTranscription();
+
+        mockEngine.triggerTranscript({ transcript: { final: 'After that we will pilot the board with water.' } });
+        mockEngine.triggerTranscript({ transcript: { focusDetectionText: 'After that we will pilot the board with one team.' } });
+        expect(mockOnTranscriptUpdate).toHaveBeenLastCalledWith({ transcript: { focusDetectionText: 'After that we will pilot the board with one team.' } });
+        mockEngine.triggerTranscript({ transcript: { final: 'team before anyone else uses it.' } });
+        const last = mockOnTranscriptUpdate.mock.lastCall?.[0].transcript;
+        expect(last.final).not.toContain('one team');
+        expect(last.focusDetectionText).toBeUndefined();
+        expect((service as unknown as { currentTranscript: string }).currentTranscript).not.toContain('one team');
+        // A blank detection is dropped like any empty update.
+        const calls = mockOnTranscriptUpdate.mock.calls.length;
+        mockEngine.triggerTranscript({ transcript: { focusDetectionText: '   ' } });
+        expect(mockOnTranscriptUpdate.mock.calls.length).toBe(calls);
+    });
+
+    it('J3.b: each start tells the engine whether this take runs the marker pass (Focus Points with points only), before it starts', async () => {
+        const { sttRegistry } = await import('../STTRegistry');
+        const seen: Array<[string, boolean | 'start']> = [];
+
+        class MockEngine extends STTEngine {
+            public override readonly type = 'transformers-js' as EngineType;
+            public async checkAvailability() { return { isAvailable: true }; }
+            protected async onInit() { return Result.ok(undefined); }
+            protected async onStart() { seen.push(['start', 'start']); }
+            protected async onStop() {}
+            protected async onPause() {}
+            protected async onResume() {}
+            protected async onDestroy() {}
+            async transcribe() { return Result.ok('test'); }
+            public override getEngineType() { return 'transformers-js' as EngineType; }
+        }
+
+        const mockEngine = new MockEngine({} as unknown as TranscriptionModeOptions);
+        sttRegistry.registerStatic('mock', mockEngine);
+        // In 'private' mode the strategy is PrivateWhisper, which has the setter; in this test's 'mock' mode it is the
+        // PrivateSTT wrapper, so give each created strategy a recording setter to see what the service tells it.
+        const { STTStrategyFactory } = await import('../STTStrategyFactory');
+        const realCreate = STTStrategyFactory.create.bind(STTStrategyFactory);
+        const createSpy = vi.spyOn(STTStrategyFactory, 'create').mockImplementation((...args: Parameters<typeof STTStrategyFactory.create>) => {
+            const strategy = realCreate(...args);
+            (strategy as { setFocusDetection?: (enabled: boolean) => void }).setFocusDetection = (enabled: boolean) => { seen.push(['focus', enabled]); };
+            return strategy;
+        });
+
+        // Open Mic: no take options, so the pass is off.
+        await service.startTranscription();
+        expect(seen).toEqual([['focus', false], ['start', 'start']]);
+        await service.stopTranscription();
+
+        // Focus Points take: on, and set before the engine starts.
+        seen.length = 0;
+        await service.startTranscription(undefined, [], { focusDetection: true });
+        expect(seen).toEqual([['focus', true], ['start', 'start']]);
+        await service.stopTranscription();
+
+        // The next Open Mic take turns it off again rather than inheriting the last take's setting.
+        seen.length = 0;
+        await service.startTranscription(undefined, [], {});
+        expect(seen).toEqual([['focus', false], ['start', 'start']]);
+        createSpy.mockRestore();
+    });
+
     it('#891 Phase 5.6 (SHADOW): app-mic transcript updates publish transcript telemetry; mock mode does not', async () => {
         const { getSessionTelemetryBus, __resetSessionTelemetryBusForTests } =
             await import('../../telemetry/sessionTelemetryBus');

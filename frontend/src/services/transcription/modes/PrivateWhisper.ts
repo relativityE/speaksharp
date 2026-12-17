@@ -45,6 +45,9 @@ import { TranscriptionError } from '../errors';
 
 import { MicStream } from '../utils/types';
 import { MicReadinessGate } from '../utils/micReadiness';
+import { shouldWaitForLiveDecodeEndpoint } from '../utils/liveDecodeEndpoint';
+import { wordSafeCutIndex } from '../utils/wordSafeCut';
+import { emptyFocusDetectionStats, joinContinuedPieces, planFocusDetection, tailIsVoiced, type FocusDetectionStats } from '../utils/focusDetectionPass';
 import { publishTelemetry } from '../../telemetry/sessionTelemetryBus';
 import { isShadowMetricsEngineEnabled } from '../../telemetry/shadowMetricsEngine';
 import { concatenateFloat32Arrays } from '../utils/AudioProcessor';
@@ -67,6 +70,8 @@ declare global {
     __PRIVATE_INFERENCE_AUDIO_CHUNKS__?: PrivateInferenceAudioCapture[];
     __PRIVATE_UTTERANCE_AUDIO_CHUNKS__?: PrivateInferenceAudioCapture[];
     __PRIVATE_STT_TIMELINE__?: PrivateSttTimelineEvent[];
+    /** J3.b overlap marker pass, this take: counts only, never text. Read by the journey receipt. */
+    __PRIVATE_FOCUS_DETECT__?: FocusDetectionStats;
     /**
      * Always-on (not trace-gated) summary of Private STT timing for proof harnesses.
      * Diagnostics only — never gates product behavior. See PrivateTimingSummary.
@@ -124,6 +129,12 @@ export interface PrivateTimingSummary {
   anchor: 'speech' | 'stream' | null;
   /** performance.now() at last update, for ordering across reads. */
   updatedAtMs: number;
+  /**
+   * #1848: the take the finalize fields belong to. A page-monotonic number this engine assigns at each
+   * recording start; `getFinalizeTakeSeq()` returns the same number, so a reader can bind the summary to
+   * the exact take it is stopping. null before the first recording. Diagnostics only.
+   */
+  takeSeq: number | null;
 }
 
 /**
@@ -142,6 +153,7 @@ export function buildPrivateTimingSummary(p: {
   decodedSampleCount: number;
   peakBufferedSamples: number;
   nowMs: number;
+  takeSeq?: number | null;
 }): PrivateTimingSummary {
   const anchorMs = p.speechStartAtMs ?? p.streamStartAtMs;
   const anchor: PrivateTimingSummary['anchor'] =
@@ -159,6 +171,7 @@ export function buildPrivateTimingSummary(p: {
     peakBufferedSeconds: Number(samplesToSeconds(p.peakBufferedSamples, PRIVATE_STT_SAMPLE_RATE).toFixed(3)),
     anchor,
     updatedAtMs: Number(p.nowMs.toFixed(1)),
+    takeSeq: p.takeSeq ?? null,
   };
 }
 // Toast removed from here to centralized UI layer
@@ -202,6 +215,10 @@ type SpeechGateStats = {
 const PRIVATE_STT_SAMPLE_RATE = PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ;
 const MIN_TRANSCRIPTION_SAMPLES = PRIV_STT_DERIVED.MIN_TRANSCRIPTION_SAMPLES;
 const LIVE_DECODE_WINDOW_SAMPLES = PRIV_STT_DERIVED.LIVE_DECODE_WINDOW_SAMPLES;
+const LIVE_DECODE_CATCHUP_MAX_SAMPLES = PRIV_STT_DERIVED.LIVE_DECODE_CATCHUP_MAX_SAMPLES;
+const COLD_START_DECODE_MAX_SAMPLES = PRIV_STT_DERIVED.COLD_START_DECODE_MAX_SAMPLES;
+// Speech-energy blocks for a cold-start backlog's gates (100 ms, like a mic frame).
+const SPEECH_ENERGY_BLOCK_SAMPLES = Math.round(PRIVATE_STT_SAMPLE_RATE * 0.1);
 const UTTERANCE_SILENCE_TAIL_SAMPLES = PRIV_STT_DERIVED.UTTERANCE_SILENCE_TAIL_SAMPLES;
 const MAX_RETRY_SAMPLES = PRIV_STT_DERIVED.MAX_RETRY_SAMPLES;
 const PROCESSING_INTERVAL_MS = PRIV_STT.PROCESSING_INTERVAL_MS;
@@ -217,6 +234,8 @@ const SPEECH_START_MIN_SAMPLES = PRIV_STT_DERIVED.SPEECH_START_MIN_SAMPLES;
 const SPEECH_START_PREROLL_SAMPLES = PRIV_STT_DERIVED.SPEECH_START_PREROLL_SAMPLES;
 const SPEECH_START_RESET_TOLERANCE_SAMPLES = PRIV_STT_DERIVED.SPEECH_START_RESET_TOLERANCE_SAMPLES;
 const FORCE_FINAL_MIN_SAMPLES = PRIV_STT_DERIVED.FORCE_FINAL_MIN_SAMPLES;
+// A decode before the first commit needs at least this much audio to commit (hasFirstTranscriptEmissionSubstance).
+const FIRST_TRANSCRIPT_MIN_SAMPLES = secondsToSamples(PRIV_STT.FIRST_TRANSCRIPT_MIN_DURATION_SECONDS, PRIVATE_STT_SAMPLE_RATE);
 
 const isPrivateTranscriptTraceEnabled = () =>
   typeof window !== 'undefined' && Boolean(window.__PRIVATE_TRANSCRIPT_TRACE__);
@@ -232,6 +251,31 @@ function pushPrivateTimeline(event: string, payload?: Record<string, unknown>): 
     perfMs: typeof performance !== 'undefined' ? Number(performance.now().toFixed(3)) : 0,
     payload,
   });
+}
+
+/**
+ * Energy of the speech in a long buffer: RMS over the 100 ms blocks that are not silent (block RMS at or
+ * above SESSION_PAUSE.SILENCE_RMS_THRESHOLD), and the whole buffer's peak. A cold-start backlog can hold a
+ * few seconds of speech among long pauses; averaging the pauses in would put that speech under the
+ * first-transcript and retry RMS gates. With no non-silent block it is the plain summary.
+ */
+function summarizeSpeechEnergy(audio: Float32Array) {
+  const whole = summarizeAudioEnergy(audio);
+  let sumSquares = 0;
+  let samples = 0;
+  for (let start = 0; start < audio.length; start += SPEECH_ENERGY_BLOCK_SAMPLES) {
+    const block = audio.subarray(start, Math.min(audio.length, start + SPEECH_ENERGY_BLOCK_SAMPLES));
+    let blockSquares = 0;
+    for (let i = 0; i < block.length; i += 1) blockSquares += block[i] * block[i];
+    if (block.length > 0 && Math.sqrt(blockSquares / block.length) >= SESSION_PAUSE.SILENCE_RMS_THRESHOLD) {
+      sumSquares += blockSquares;
+      samples += block.length;
+    }
+  }
+  // Only a buffer with at least FIRST_TRANSCRIPT_MIN_DURATION_SECONDS of non-silent audio is judged by its
+  // speech: a click or a cough in a silent backlog keeps the whole-buffer (diluted) energy and stays held.
+  const minSpeechSamples = secondsToSamples(PRIV_STT.FIRST_TRANSCRIPT_MIN_DURATION_SECONDS, PRIVATE_STT_SAMPLE_RATE);
+  return samples >= minSpeechSamples ? { rms: Math.sqrt(sumSquares / samples), peak: whole.peak } : whole;
 }
 
 function summarizeAudioEnergy(audio: Float32Array) {
@@ -355,6 +399,11 @@ function hasUnsafePrivateCandidateMarker(text: string): boolean {
 
 function hasUnsupportedNumericTail(text: string): boolean {
   return TRAILING_NUMERIC_JUNK_PATTERN.test(text);
+}
+
+/** The words before a numeric loop ("pilot the board with 1,2,3,3,3" -> "pilot the board with"). */
+function stripUnsupportedNumericTail(text: string): string {
+  return text.replace(TRAILING_NUMERIC_JUNK_PATTERN, '').trim();
 }
 
 function sanitizePrivateTranscriptCandidate(text: string): string {
@@ -691,6 +740,12 @@ import { STTEngine } from '../../../contracts/STTEngine';
  * via the options.instanceId field.
  * Inside the Engine, this ID is stored as this.instanceId.
  */
+/**
+ * #1848: page-monotonic take counter for `__PRIVATE_TIMING__`. Module scope so two engine instances can
+ * never hand out the same number on one page.
+ */
+let privateTimingTakeSeq = 0;
+
 export default class PrivateWhisper extends STTEngine implements ITranscriptionEngine {
   private frameListenerDisposer: (() => void) | null = null;
   private captureReceipt: ReturnType<typeof createCaptureReceipt> | null = null;
@@ -727,6 +782,41 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
   private mic: MicStream | null = null;
   private audioChunks: Float32Array[] = [];
   private bufferedSampleCount: number = 0;
+  // Focus Point 1 cold start: set when the mic's replay burst at subscription held more than one live
+  // window; it ends at the take's first commit or after PRIV_STT.COLD_START_MAX_DECODES live decodes.
+  private coldStartBacklog: boolean = false;
+  private coldStartDecodes: number = 0;
+  // J3.b: latched for the rest of the take once any live decode window drops audio (slow device catch-up or the
+  // cold-start backlog bound). The live text can then miss words; the Stop-time final decode still hears them all.
+  // Reset only in start(), so it never carries into the next take.
+  private liveTextIncomplete: boolean = false;
+  // J3.b overlap marker pass (marker only, see utils/focusDetectionPass.ts): the last committed live piece and whether
+  // its cut ended on voiced audio. Reset in start(). The pass's text goes only to `focusDetectionText` updates.
+  // `focusDetectPrevPiece` is kept only while the audio after it is still contiguous: any live audio dropped without being
+  // carried into the next decode clears it (`settleFocusDetectChain`), so the pass never joins pieces with a gap.
+  private focusDetectPrevPiece: Float32Array | null = null;
+  private focusDetectPrevVoiced: boolean = false;
+  // J3.b continued-piece join (marker only): the text of the last committed live piece, kept on the same terms as
+  // `focusDetectPrevPiece`. Reset in start(); never read by any transcript, history, save or coaching path.
+  private focusJoinPrevText: string | null = null;
+  /** Whether the previous Focus piece's audio ended mid-speech (a word-safe cut or a voiced tail): the only boundary a join may cross. */
+  private focusJoinPrevEndedMidSpeech: boolean = false;
+  /**
+   * Samples at the head of the live buffer carried by a word-safe cut: words already spoken that no decode has heard yet.
+   * 0 when the buffer holds no carry.
+   */
+  private wordSafeCarrySamples: number = 0;
+  /**
+   * #2174: the retry buffer holds a carry-led live piece whose decode ended in a numeric loop ("with 1,2,3,3,3"). It is
+   * decoded once more at the front of the next piece. Cleared with the retry buffer.
+   */
+  private retryingUnsafeCarryDecode: boolean = false;
+  private focusDetectStats: FocusDetectionStats = emptyFocusDetectionStats();
+  // Circuit breaker: set for the rest of the take once a pass overruns its budget (an overrun delays the next live decode).
+  private focusDetectTripped: boolean = false;
+  // Set by the service before each start(): true only for a Focus Points take with points. Open Mic takes never run the
+  // marker pass, keep no previous piece and leave its stats untouched. Not reset in start(), which runs after it is set.
+  private focusDetectEnabled: boolean = false;
   private prerollAudioChunks: Float32Array[] = [];
   private prerollSampleCount: number = 0;
   private speechStartAudioChunks: Float32Array[] = [];
@@ -780,6 +870,8 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
   private finalizeWaitMs: number | null = null;
   private finalizePrepMs: number | null = null;
   private stopRequestedAtMs: number | null = null;
+  // #1848: which take the finalize fields above belong to (see PrivateTimingSummary.takeSeq).
+  private finalizeTakeSeq: number | null = null;
   private peakBufferedSamples: number = 0;
   private retainedUtterancePrerollSamplesAtStart: number = 0;
   private speechGateStats: SpeechGateStats = {
@@ -814,6 +906,11 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
     return this.privateSTT.getMetadata();
   }
 
+  /** The model declared to attestation as EXPECTED before recording (intention, never saved provenance). */
+  public getDeclaredModel(): string | null {
+    return this.privateSTT.getDeclaredModel?.() ?? null;
+  }
+
   /**
    * Diagnostics only: recompute + publish window.__PRIVATE_TIMING__ (Slice 1).
    * Always on (not trace-gated) so any proof can read it; never gates behavior.
@@ -832,7 +929,16 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
       decodedSampleCount: this.lastDecodedUtteranceSampleCount,
       peakBufferedSamples: this.peakBufferedSamples,
       nowMs: typeof performance !== 'undefined' ? performance.now() : Date.now(),
+      takeSeq: this.finalizeTakeSeq,
     });
+  }
+
+  /**
+   * #1848: the take number this engine stamps on `__PRIVATE_TIMING__` for the current recording. The
+   * controller reads it at Stop entry and emits the finalize breakdown only for a summary carrying it.
+   */
+  public getFinalizeTakeSeq(): number | null {
+    return this.finalizeTakeSeq;
   }
 
   /** Record the first visible draft provisional time once per recording. */
@@ -903,7 +1009,7 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
       emittedToUi: true,
     });
     this.lastTranscriptEmitAtMs = performance.now();
-    this.onTranscriptUpdate({ transcript: { partial: visiblePartial } });
+    this.onTranscriptUpdate({ transcript: { partial: visiblePartial, ...this.liveIncompleteMark() } });
     this.markFirstProvisional();
   }
 
@@ -1073,6 +1179,16 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
     this.status = 'transcribing';
     this.clearAudioBuffer();
     this.clearRetryAudioBuffer();
+    this.coldStartBacklog = false;
+    this.coldStartDecodes = 0;
+    this.liveTextIncomplete = false;
+    this.focusDetectPrevPiece = null;
+    this.focusDetectPrevVoiced = false;
+    this.focusJoinPrevText = null;
+    this.focusJoinPrevEndedMidSpeech = false;
+    this.focusDetectTripped = false;
+    this.focusDetectStats = emptyFocusDetectionStats();
+    this.publishFocusDetectStats();
     this.clearSpeechStartState();
     this.noiseFloor = 0.002;
     this.currentThreshold = PRIV_STT.SPEECH_START_RMS_THRESHOLD;
@@ -1094,6 +1210,12 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
     this.liveProvisionalTranscript = '';
     this.firstTranscriptAgreementRounds = 0;
     this.isStopping = false;
+    // #1848: this take's number, and its empty finalize intervals, are set BEFORE the engine-start await,
+    // so an older stop still finalizing on this instance stops writing the moment this take begins.
+    this.finalizeDecodeMs = null;
+    this.finalizeWaitMs = null;
+    this.finalizePrepMs = null;
+    this.finalizeTakeSeq = ++privateTimingTakeSeq;
     // START THE ENGINE'S OWN SESSION. This was never called, so a streaming engine never opened its
     // live stream and every decode used a fresh standalone one -- the root cause beneath the whole
     // finality effort. v2/v4 `onStart` is a log-only no-op, so delegating changes nothing for them.
@@ -1109,9 +1231,6 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
     // Reset Slice 1 timing telemetry for the new recording.
     this.firstProvisionalAtMs = null;
     this.firstFinalAtMs = null;
-    this.finalizeDecodeMs = null;
-    this.finalizeWaitMs = null;
-    this.finalizePrepMs = null;
     this.stopRequestedAtMs = null;
     this.peakBufferedSamples = 0;
     this.publishPrivateTiming();
@@ -1150,7 +1269,7 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
     // listener can never count frames into a successor capture. Ungated pages allocate nothing.
     // Diagnostic only: an identity lookup that throws must never stop a recording, so it degrades to null.
     let receiptCandidateId: string | null = null;
-    if (captureReceiptAllowed()) { try { receiptCandidateId = this.getMetadata().candidateId ?? null; } catch { receiptCandidateId = null; } }
+    if (captureReceiptAllowed()) { try { receiptCandidateId = this.getMetadata()?.candidateId ?? null; } catch { receiptCandidateId = null; } }
     const captureReceipt = captureReceiptAllowed() ? createCaptureReceipt({
       captureId: crypto.randomUUID(),
       candidateId: receiptCandidateId,
@@ -1331,6 +1450,17 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
 
     // Store the disposer returned by onFrame
     this.frameListenerDisposer = this.mic.onFrame(listener);
+    // The mic replays its buffered frames synchronously to a late subscriber (issue 960). A replay longer than
+    // one live window means speech was captured while the model loaded: a cold-start backlog.
+    this.coldStartBacklog = this.bufferedSampleCount > LIVE_DECODE_WINDOW_SAMPLES;
+    if (this.coldStartBacklog) {
+      pushPrivateTimeline('cold_start_backlog', {
+        serviceId: this.serviceId,
+        runId: this.instanceId,
+        bufferedSamples: this.bufferedSampleCount,
+        bufferedSeconds: Number(samplesToSeconds(this.bufferedSampleCount, PRIVATE_STT_SAMPLE_RATE).toFixed(3)),
+      });
+    }
 
     // Poll frequently; the sample threshold gates expensive model inference.
     this.processingInterval = setInterval(() => {
@@ -1372,13 +1502,62 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
 
     this.isProcessing = true;
     const tStart = performance.now();
+    // The take this decode belongs to (`start()` advances it first). A decode stuck past Stop's drain cap can return after
+    // Retry started a new take on this instance, when `status` is 'transcribing' again: its result belongs to no live take.
+    const liveTakeSeq = this.finalizeTakeSeq;
+    // J3.b overlap marker pass: the live piece this call consumed, whether its window was capped, and whether the pass
+    // took it. Any other outcome settles the pass's chain in `finally`.
+    let focusPiece: Float32Array | null = null;
+    let focusPieceCapped = false;
+    let focusPieceEndedMidSpeech = false;
+    let focusPieceTaken = false;
 
     try {
       // Concatenate all chunks using shared utility
       const liveAudio = inheritPcmConcat(concatenateFloat32Arrays(this.audioChunks), this.audioChunks, 'live-concat');
-      const concatenated = this.retryAudioBuffer
+      let concatenated = this.retryAudioBuffer
         ? inheritPcmConcat(concatenateFloat32Arrays([this.retryAudioBuffer, liveAudio]), [this.retryAudioBuffer, liveAudio], 'retry-concat')
         : liveAudio;
+      // J3.b word-safe cut at Stop's forced decode. A carry is audio cut off the end of a live piece: on the uncut path it
+      // was decoded inside that piece and never met Stop's forced-tail guards. So the guards judge only the audio that
+      // arrived after the carry, exactly as they judged a tail before. When they would drop that audio (under 2 s, or low
+      // energy), only the carry is decoded; otherwise the whole buffer is, as before. The hallucination guard still applies.
+      let forcedCarryOnly = false;
+      // A live decode led by a carry holds words already spoken. The live silence and tiny-fragment gates judged them as
+      // part of a voiced piece on the uncut path, so they don't drop them here; the hallucination guard still applies.
+      const liveCarrySamples = !force && !this.retryAudioBuffer && this.currentTranscript.trim() ? this.wordSafeCarrySamples : 0;
+      const retriesUnsafeCarryDecode = !force && this.retryingUnsafeCarryDecode && this.retryAudioBuffer !== null;
+      const carrySamples = force && !this.retryAudioBuffer && this.currentTranscript.trim() ? this.wordSafeCarrySamples : 0;
+      if (carrySamples > 0 && carrySamples <= liveAudio.length) {
+        const freshSamples = liveAudio.length - carrySamples;
+        const freshTailDropped = freshSamples < FORCE_FINAL_MIN_SAMPLES
+          || summarizeAudioEnergy(liveAudio.subarray(carrySamples)).rms < SESSION_PAUSE.SILENCE_RMS_THRESHOLD * 3;
+        if (freshTailDropped) {
+          forcedCarryOnly = true;
+          concatenated = inheritPcmSlice(liveAudio, liveAudio.slice(0, carrySamples), 0, 'live-cap');
+          if (freshSamples > 0) {
+            pushPrivateTimeline('force_tail_drop', {
+              serviceId: this.serviceId,
+              runId: this.instanceId,
+              samples: freshSamples,
+              durationSec: Number(samplesToSeconds(freshSamples, PRIVATE_STT_SAMPLE_RATE).toFixed(3)),
+              forceFinalMinSamples: FORCE_FINAL_MIN_SAMPLES,
+              forceFinalMinSeconds: PRIV_STT.FORCE_FINAL_MIN_SECONDS,
+              keptWordSafeCarrySamples: carrySamples,
+            });
+          }
+        }
+      }
+      if (
+        !force &&
+        this.currentTranscript.trim() &&
+        !this.retryAudioBuffer &&
+        shouldWaitForLiveDecodeEndpoint(liveAudio)
+      ) {
+        // Keep the fresh buffer intact. This changes only when a live decode starts,
+        // not its inputs, delivery, or the full-utterance authority on Stop.
+        return;
+      }
       const processorEnergy = summarizeAudioEnergy(concatenated);
       pushPrivateTimeline('process_audio_ready', {
         serviceId: this.serviceId,
@@ -1414,7 +1593,8 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
       if (
         force &&
         this.currentTranscript.trim().length > 0 &&
-        concatenated.length < FORCE_FINAL_MIN_SAMPLES
+        concatenated.length < FORCE_FINAL_MIN_SAMPLES &&
+        !forcedCarryOnly
       ) {
         pushPrivateTimeline('force_tail_drop', {
           serviceId: this.serviceId,
@@ -1430,7 +1610,10 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
         return;
       }
 
-      const energy = summarizeAudioEnergy(concatenated);
+      // A cold-start backlog is judged by the energy of its speech, not diluted by its pauses (Focus Point 1).
+      const energy = this.isColdStartBacklogActive()
+        ? summarizeSpeechEnergy(concatenated)
+        : summarizeAudioEnergy(concatenated);
       const isBufferSilent = energy.rms < SESSION_PAUSE.SILENCE_RMS_THRESHOLD;
       const isMeaningfullySilent = this.pauseDetector.isMeaningfullySilent();
       const isLowEnergyPauseTail =
@@ -1496,7 +1679,7 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
         return;
       }
 
-      if (!force && (isBufferSilent || isLowEnergyPauseTail) && !isFirstChunk) {
+      if (!force && (isBufferSilent || isLowEnergyPauseTail) && !isFirstChunk && liveCarrySamples === 0) {
         pushPrivateTimeline('silence_gate_drop', {
           serviceId: this.serviceId,
           runId: this.instanceId,
@@ -1519,10 +1702,11 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
         this.clearAudioBuffer();
         this.clearRetryAudioBuffer();
         this.clearSpeechStartState();
+        this.breakFocusDetectChain();
         return;
       }
 
-      if (force && hasTranscript && (isBufferSilent || isLowEnergyPauseTail || isPostTranscriptLowEnergy)) {
+      if (force && hasTranscript && !forcedCarryOnly && (isBufferSilent || isLowEnergyPauseTail || isPostTranscriptLowEnergy)) {
         pushPrivateTimeline('force_low_energy_tail_drop', {
           serviceId: this.serviceId,
           runId: this.instanceId,
@@ -1553,12 +1737,53 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
         logger.info({ sId: this.serviceId, rId: this.instanceId, samples: concatenated.length, expectedDurationSec }, '[PrivateWhisper] 🎤 Processing chunk');
       }
 
-      const processedAudio = force ? concatenated : this.capLiveDecodeWindow(concatenated);
+      const coldStartWindow = this.isColdStartBacklogActive();
+      let processedAudio = force ? concatenated : this.capLiveDecodeWindow(concatenated);
+      // J3.b word-safe cut (Focus Points takes only): a live piece that ends on voiced audio is cut at the gap between
+      // words near its end, and the rest is kept for the next live decode (see utils/wordSafeCut.ts). Open Mic and Stop's
+      // final decode are never cut.
+      // #2174: this includes the decodes before the first commit. On a slow device the first commit is a long held window
+      // (retried audio plus new audio), and an uncut one ends inside a word of Focus point 1 ("Updates" read as "update
+      // the" + "StatesGet"), so point 1 marked only at Stop. The cut keeps the order whole: the decoded head is what a held
+      // decode retains for its retry, and the carry leads the live buffer right after it. A head shorter than the first
+      // commit's minimum is never cut. After the first commit, a piece led by retried audio is still decoded whole.
+      // Both slices carry the existing 'live-cap' PCM lineage label: like the other live caps, they trim the live decode window.
+      let wordSafeCarry: Float32Array | null = null;
+      const firstCommitPiece = !this.currentTranscript.trim();
+      const warmPiece = !firstCommitPiece && !this.retryAudioBuffer;
+      if (this.focusDetectEnabled && !force && !coldStartWindow && (firstCommitPiece || warmPiece) && processedAudio.length === concatenated.length) {
+        const cut = wordSafeCutIndex(processedAudio, firstCommitPiece ? Math.max(MIN_TRANSCRIPTION_SAMPLES, FIRST_TRANSCRIPT_MIN_SAMPLES) : MIN_TRANSCRIPTION_SAMPLES);
+        if (cut !== null) {
+          wordSafeCarry = inheritPcmSlice(processedAudio, processedAudio.slice(cut), cut, 'live-cap');
+          processedAudio = inheritPcmSlice(processedAudio, processedAudio.slice(0, cut), 0, 'live-cap');
+          pushPrivateTimeline('live_decode_word_safe_cut', {
+            serviceId: this.serviceId,
+            runId: this.instanceId,
+            inputSamples: concatenated.length,
+            decodedSamples: processedAudio.length,
+            carriedSamples: wordSafeCarry.length,
+          });
+        }
+      }
+      if (!force) {
+        focusPiece = processedAudio;
+        // Capped means audio was dropped. A word-safe cut drops nothing: its carry leads the next live decode, so the
+        // piece still follows the previous one and is followed by the next, and the marker pass may still join them.
+        focusPieceCapped = processedAudio.length + (wordSafeCarry?.length ?? 0) !== concatenated.length;
+        // Speech went on past this piece's end only when it was cut word-safe or its tail is still voiced.
+        focusPieceEndedMidSpeech = wordSafeCarry !== null || tailIsVoiced(processedAudio);
+      }
 
       // Atomically capture and clear live frames in the same synchronous tick.
       // New frames that arrive while inference is running will be appended to a
       // fresh buffer by the mic listener and processed on a later interval.
       this.clearAudioBuffer();
+      if (wordSafeCarry) {
+        // The audio after a word-safe cut leads the next live decode, ahead of any frame that arrives meanwhile.
+        this.audioChunks.push(wordSafeCarry);
+        this.bufferedSampleCount = wordSafeCarry.length;
+        this.wordSafeCarrySamples = wordSafeCarry.length;
+      }
 
       // Perform transcription using the PrivateSTT facade
       if (isPrivateTranscriptTraceEnabled()) {
@@ -1584,9 +1809,11 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
       // other call is a live window. Passing it through is what lets a streaming engine finalize once
       // instead of guessing -- and guessing closed the session stream on the first live decode.
       this.pcmReceiptCapture?.decode(processedAudio, force);
+      const mainDecodeStartedAtMs = performance.now();
       const result = await this.privateSTT.transcribe(processedAudio, { final: force });
-      if (this.status !== 'transcribing') {
-        pushPrivateTimeline('model_inference_result_ignored_after_stop', {
+      const mainDecodeMs = performance.now() - mainDecodeStartedAtMs;
+      if (this.status !== 'transcribing' || liveTakeSeq !== this.finalizeTakeSeq) {
+        pushPrivateTimeline(liveTakeSeq !== this.finalizeTakeSeq ? 'model_inference_result_ignored_stale_take' : 'model_inference_result_ignored_after_stop', {
           serviceId: this.serviceId,
           runId: this.instanceId,
           ok: result.isOk,
@@ -1633,11 +1860,16 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
       if (isNonSpeechMetadataOnlyTranscript(newText)) {
         if (this.currentTranscript.trim()) {
           this.clearRetryAudioBuffer();
-          this.clearSpeechStartState();
+          // A word-safe carry is audio this decode never heard: it leads the next live decode. Closing the speech gate
+          // now would let the next speech start replace the live buffer and lose the carried words, so the gate stays
+          // open until that decode has run. The carry is cleared with the live buffer, so this holds for one decode.
+          const keptWordSafeCarrySamples = this.wordSafeCarrySamples;
+          if (keptWordSafeCarrySamples === 0) this.clearSpeechStartState();
           pushPrivateTimeline('metadata_tail_drop', {
             serviceId: this.serviceId,
             runId: this.instanceId,
             preview: redactTranscript(newText),
+            keptWordSafeCarrySamples,
           });
           logger.info({
             sId: this.serviceId,
@@ -1842,7 +2074,7 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
         }
       }
 
-      if (force && this.currentTranscript.trim() && isTinyForcedTailTranscript(newText)) {
+      if (force && !forcedCarryOnly && this.currentTranscript.trim() && isTinyForcedTailTranscript(newText)) {
         this.clearRetryAudioBuffer();
         this.clearSpeechStartState();
         pushPrivateTimeline('tiny_force_tail_drop', {
@@ -1877,7 +2109,46 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
         return;
       }
 
-      if (!force && this.currentTranscript.trim() && isTinyTranscriptFragment(newText)) {
+      if (!force && (liveCarrySamples > 0 || retriesUnsafeCarryDecode) && isUnsafePrivateTranscriptCandidate(newText)) {
+        // #2174: a carry-led piece that decodes to a numeric loop ("pilot the board with 1,2,3,3,3") is speech Whisper
+        // misread at the piece's end, not a silence hallucination. Dropping it lost real words (Focus point 3's "one team"
+        // on a slow device), so its audio is decoded once more at the front of the next piece, as a held first transcript
+        // is. If that decode loops too, only the words before the loop are kept. Any other unsafe text is dropped as before.
+        const numericLoopOnly = hasUnsupportedNumericTail(newText)
+          && !hasUnsafePrivateCandidateMarker(newText)
+          && !isKnownHallucinationTranscript(newText);
+        const wordsBeforeLoop = numericLoopOnly && retriesUnsafeCarryDecode ? stripUnsupportedNumericTail(newText) : '';
+        const keepWordsBeforeLoop = wordsBeforeLoop !== '' && !isUnsafePrivateTranscriptCandidate(wordsBeforeLoop);
+        if (numericLoopOnly && !retriesUnsafeCarryDecode) {
+          pushPrivateTimeline('unsafe_word_safe_carry_retry', {
+            serviceId: this.serviceId,
+            runId: this.instanceId,
+            preview: redactTranscript(newText),
+            samples: processedAudio.length,
+          });
+          this.retainSpeechLikeAudioForRetry(processedAudio, energy, 'unsafe_word_safe_carry_numeric_loop');
+          this.retryingUnsafeCarryDecode = this.retryAudioBuffer !== null;
+          return;
+        }
+        if (!keepWordsBeforeLoop) {
+          pushPrivateTimeline('unsafe_word_safe_carry_drop', {
+            serviceId: this.serviceId,
+            runId: this.instanceId,
+            preview: redactTranscript(newText),
+          });
+          if (retriesUnsafeCarryDecode) this.clearRetryAudioBuffer();
+          return;
+        }
+        pushPrivateTimeline('unsafe_word_safe_carry_retry_trimmed', {
+          serviceId: this.serviceId,
+          runId: this.instanceId,
+          preview: redactTranscript(newText),
+          keptPreview: redactTranscript(wordsBeforeLoop),
+        });
+        textToEmit = wordsBeforeLoop;
+      }
+
+      if (!force && liveCarrySamples === 0 && this.currentTranscript.trim() && isTinyTranscriptFragment(newText)) {
         pushPrivateTimeline('tiny_post_transcript_fragment_drop', {
           serviceId: this.serviceId,
           runId: this.instanceId,
@@ -1957,7 +2228,12 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
               textLength: textToEmit.length,
             }, '[PRIVATE_TRACE] transcript_callback_emit');
           }
-          this.onTranscriptUpdate({ transcript: { final: textToEmit } });
+          this.onTranscriptUpdate({ transcript: { final: textToEmit, ...this.liveIncompleteMark() } });
+          if (!force) {
+            focusPieceTaken = true;
+            this.emitContinuedPieceJoin(textToEmit, !focusPieceCapped, focusPieceEndedMidSpeech);
+            await this.runFocusDetectionPass(processedAudio, mainDecodeMs, !focusPieceCapped);
+          }
         }
       } else {
         pushPrivateTimeline('empty_transcript_retain', {
@@ -1982,6 +2258,9 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
         currentTranscript: this.currentTranscript,
       }, '[PrivateWhisper] Transcription processing failed; preserving diagnostic state for STT trace review');
     } finally {
+      if (focusPiece && !focusPieceTaken) this.settleFocusDetectChain(focusPiece, focusPieceCapped);
+      // The flag is this instance's one decode slot, not a take's: while an older take's decode still holds it, a newer
+      // take's processAudio returns early, so clearing it here can never release a decode another take has in flight.
       this.isProcessing = false;
     }
   }
@@ -2013,6 +2292,10 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
 
   protected async onStop(): Promise<void> {
     this.stopRequestedAtMs = performance.now();
+    // #1848: the take this stop finalizes. If a later recording has started on this instance by the time
+    // a finalize interval is measured, the value belongs to this (older) take and is not written into
+    // the newer take's summary.
+    const stoppingTakeSeq = this.finalizeTakeSeq;
     logger.info({ sId: this.serviceId, rId: this.runId }, '[PrivateWhisper] 🛑 Stopping engine...');
     pushPrivateTimeline('stop_requested', {
       serviceId: this.serviceId,
@@ -2091,12 +2374,14 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
       });
       const finalizeStartedAtMs = performance.now();
       // Branch 1 (drain + cleanup): Stop entry -> whole-utterance commit call.
-      this.finalizeWaitMs = this.stopRequestedAtMs == null
-        ? null
-        : Number((finalizeStartedAtMs - this.stopRequestedAtMs).toFixed(1));
+      if (stoppingTakeSeq === this.finalizeTakeSeq) {
+        this.finalizeWaitMs = this.stopRequestedAtMs == null
+          ? null
+          : Number((finalizeStartedAtMs - this.stopRequestedAtMs).toFixed(1));
+      }
       this.publishPrivateTiming();
       // Branch 2 (finalizePrepMs) + branch 3 (finalizeDecodeMs) are set inside the commit.
-      await this.commitWholeUtteranceTranscript();
+      await this.commitWholeUtteranceTranscript(stoppingTakeSeq);
       this.publishPrivateTiming();
 
       if (!this.wholeUtteranceTranscript.trim()) {
@@ -2179,24 +2464,185 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
   private clearAudioBuffer(): void {
     this.audioChunks.length = 0;
     this.bufferedSampleCount = 0;
+    this.wordSafeCarrySamples = 0;
   }
 
   private clearRetryAudioBuffer(): void {
     this.retryAudioBuffer = null;
+    this.retryingUnsafeCarryDecode = false;
+  }
+
+  /** True while this take's cold-start backlog may still reach a live decode (see coldStartBacklog). */
+  private isColdStartBacklogActive(): boolean {
+    if (!this.coldStartBacklog) return false;
+    if (this.currentTranscript.trim().length > 0 || this.coldStartDecodes >= PRIV_STT.COLD_START_MAX_DECODES) {
+      this.coldStartBacklog = false;
+      return false;
+    }
+    return true;
+  }
+
+  /**
+   * Latch the take as live-incomplete. The first time, report it at once on its own (no text), so the notice appears
+   * even when the capped decode yields no text and the user stops before any further live text.
+   */
+  private markLiveTextIncomplete(): void {
+    if (this.liveTextIncomplete) return;
+    this.liveTextIncomplete = true;
+    this.onTranscriptUpdate?.({ transcript: { liveTextIncomplete: true } });
+  }
+
+  /** Spread into live updates: present (true) only after this take dropped live audio. */
+  /** J3.b: the service sets this before each start(); only a Focus Points take with points runs the marker pass. */
+  public setFocusDetection(enabled: boolean): void {
+    this.focusDetectEnabled = enabled;
+  }
+
+  /**
+   * J3.b overlap marker pass. Runs inside the live decode's isProcessing window, after its text was emitted, so the next
+   * live decode cannot interleave with it; `planFocusDetection` skips it whenever it could end after the earliest moment
+   * that next decode could start. Shipping transformers.js (v2) only: other engines keep per-take decoder state.
+   * The decoded text leaves only as `{ focusDetectionText }`, which no transcript, history, save or coaching path reads.
+   */
+  private async runFocusDetectionPass(piece: Float32Array, mainDecodeMs: number, complete: boolean): Promise<void> {
+    // Open Mic (or a Focus take without points): no extra decode, no previous piece kept, stats untouched.
+    if (!this.focusDetectEnabled) return;
+    // A capped window dropped part of its input, so it neither follows the previous piece nor is followed by the next one.
+    const previous = complete ? this.focusDetectPrevPiece : null;
+    const previousVoiced = this.focusDetectPrevVoiced;
+    this.focusDetectPrevPiece = complete ? piece : null;
+    this.focusDetectPrevVoiced = complete && tailIsVoiced(piece);
+    if (this.engineType !== 'transformers-js' || !this.onTranscriptUpdate || this.isStopping) return;
+    const plan = planFocusDetection({ previousSamples: previous?.length ?? null, previousVoiced, pieceSamples: piece.length, mainDecodeMs });
+    if (plan.run && this.focusDetectTripped) {
+      this.focusDetectStats.skipped += 1;
+      this.focusDetectStats.skippedAfterOverrun += 1;
+      this.publishFocusDetectStats();
+      pushPrivateTimeline('focus_detect_skipped', { serviceId: this.serviceId, runId: this.instanceId, reason: 'off_after_overrun' });
+      return;
+    }
+    if (!plan.run) {
+      if (plan.reason === 'would_delay_live_decode') {
+        this.focusDetectStats.skipped += 1;
+        this.focusDetectStats.skippedWouldDelay += 1;
+        this.publishFocusDetectStats();
+        pushPrivateTimeline('focus_detect_skipped', { serviceId: this.serviceId, runId: this.instanceId, reason: plan.reason,
+          predictedMs: Math.round(plan.predictedMs ?? 0), budgetMs: Math.round(plan.budgetMs ?? 0) });
+      }
+      return;
+    }
+    const joined = concatenateFloat32Arrays([previous!, piece]);
+    this.focusDetectStats.runs += 1;
+    this.publishFocusDetectStats();
+    // The take this pass belongs to. `start()` advances `finalizeTakeSeq` before anything else of a new take runs, so a
+    // pass still in flight when Stop then Retry start a new take on this instance sees the change after its await.
+    const takeSeq = this.finalizeTakeSeq;
+    const startedAtMs = performance.now();
+    const result = await this.privateSTT.transcribe(joined, { final: false });
+    const tookMs = performance.now() - startedAtMs;
+    if (takeSeq !== this.finalizeTakeSeq) {
+      // An older take's pass: its text, its counters and its breaker must not reach the take that replaced it.
+      pushPrivateTimeline('focus_detect_stale_take', { serviceId: this.serviceId, runId: this.instanceId, ms: Math.round(tookMs) });
+      return;
+    }
+    if (tookMs > plan.budgetMs) {
+      // A v2 decode can't be cancelled, so this overrun already delayed the next live decode. Allow it once per take.
+      this.focusDetectTripped = true;
+      this.focusDetectStats.overruns += 1;
+      this.publishFocusDetectStats();
+    }
+    pushPrivateTimeline('focus_detect_done', { serviceId: this.serviceId, runId: this.instanceId, ok: result.isOk,
+      ms: Math.round(tookMs), predictedMs: Math.round(plan.predictedMs), budgetMs: Math.round(plan.budgetMs), tripped: this.focusDetectTripped });
+    if (this.status !== 'transcribing' || this.isStopping || !result.isOk) return;
+    const text = (result.data || '').trim();
+    if (text) this.onTranscriptUpdate?.({ transcript: { focusDetectionText: text } });
+  }
+
+  /**
+   * J3.b continued-piece join, for the live Focus check only. Whisper ends every live piece with a full stop, even when
+   * the speaker is mid-sentence, and the live Focus check reads sentence by sentence, so a point spoken across a cut is
+   * split in two and can't match until Stop. When the next piece starts in lower case (Whisper, prompted with the text so
+   * far, reads it as the rest of that sentence), the sentence across the cut goes out as a `focusDetectionText`. The
+   * visible transcript keeps every mark as decoded, a new sentence that starts with a capital is never joined, and it
+   * costs no decode. Lower case alone is never enough: the join crosses only a boundary where the speaker was still
+   * talking (the previous piece was cut word-safe or ended on voiced audio), so a real sentence break after a pause is
+   * never joined, however Whisper capitalized it. Open Mic takes never join. A gap in the audio (a capped window or
+   * dropped audio) breaks the chain.
+   */
+  private emitContinuedPieceJoin(text: string, complete: boolean, endedMidSpeech: boolean): void {
+    if (!this.focusDetectEnabled) return;
+    const previous = complete && this.focusJoinPrevEndedMidSpeech ? this.focusJoinPrevText : null;
+    this.focusJoinPrevText = complete ? text : null;
+    this.focusJoinPrevEndedMidSpeech = complete && endedMidSpeech;
+    if (previous === null || !this.onTranscriptUpdate || this.isStopping) return;
+    const joined = joinContinuedPieces(previous, text);
+    if (!joined) return;
+    pushPrivateTimeline('focus_join_emitted', { serviceId: this.serviceId, runId: this.instanceId, length: joined.length });
+    this.onTranscriptUpdate({ transcript: { focusDetectionText: joined } });
+  }
+
+  /**
+   * A live decode consumed `piece` but its text was not emitted (dropped, retained for retry, failed or ignored). The
+   * previous piece still joins the next decode only if this piece's audio was carried forward whole: the retry buffer
+   * now holds all of it, so the next decode's input begins exactly where the previous piece ended.
+   */
+  private settleFocusDetectChain(piece: Float32Array, capped: boolean): void {
+    if (!capped && this.retryAudioBuffer !== null && this.retryAudioBuffer.length === piece.length) return;
+    this.breakFocusDetectChain();
+  }
+
+  private breakFocusDetectChain(): void {
+    this.focusDetectPrevPiece = null;
+    this.focusDetectPrevVoiced = false;
+    this.focusJoinPrevText = null;
+    this.focusJoinPrevEndedMidSpeech = false;
+  }
+
+  private publishFocusDetectStats(): void {
+    if (typeof window !== 'undefined') window.__PRIVATE_FOCUS_DETECT__ = { ...this.focusDetectStats };
+  }
+
+  private liveIncompleteMark(): { liveTextIncomplete?: true } {
+    return this.liveTextIncomplete ? { liveTextIncomplete: true } : {};
   }
 
   private capLiveDecodeWindow(audio: Float32Array): Float32Array {
     const hasCommittedTranscript = this.currentTranscript.trim().length > 0;
-    const maxLiveSamples = hasCommittedTranscript
-      ? LIVE_DECODE_WINDOW_SAMPLES
-      : Math.max(
-        LIVE_DECODE_WINDOW_SAMPLES,
-        secondsToSamples(PRIV_STT.FIRST_TRANSCRIPT_MIN_DURATION_SECONDS, PRIVATE_STT_SAMPLE_RATE),
-      );
+    // Cold start: a take that began with a replayed backlog keeps the backlog from its start (the oldest
+    // COLD_START_DECODE_MAX_SAMPLES) in each live decode until its first transcript commits or its decode
+    // budget is spent, so the opening spoken while the model loaded (Focus Point 1) is decoded live and the
+    // held rounds compare the same opening words. Audio past that bound is still in the Stop-time final
+    // decode. Warm takes keep the normal window.
+    const isColdStartBacklog = this.isColdStartBacklogActive();
+    if (isColdStartBacklog) {
+      this.coldStartDecodes += 1;
+      if (audio.length <= COLD_START_DECODE_MAX_SAMPLES) return audio;
+      const oldest = inheritPcmSlice(audio, audio.slice(0, COLD_START_DECODE_MAX_SAMPLES), 0, 'live-cap');
+      this.markLiveTextIncomplete();
+      pushPrivateTimeline('live_decode_window_capped', {
+        serviceId: this.serviceId,
+        runId: this.instanceId,
+        inputSamples: audio.length,
+        outputSamples: oldest.length,
+        windowSeconds: PRIV_STT.COLD_START_DECODE_MAX_SECONDS,
+        hasCommittedTranscript,
+        isColdStartBacklog,
+        keptOldest: true,
+      });
+      return oldest;
+    }
+    // The input is the audio gathered since the previous decode (the live buffer is cleared at every decode), plus
+    // any audio held for a first-transcript retry. Keep all of it up to the catch-up cap: dropping its older part
+    // skipped live speech on slow devices, before and after the first commit (J3.b, live run 45144884602).
+    const maxLiveSamples = Math.max(
+      LIVE_DECODE_CATCHUP_MAX_SAMPLES,
+      secondsToSamples(PRIV_STT.FIRST_TRANSCRIPT_MIN_DURATION_SECONDS, PRIVATE_STT_SAMPLE_RATE),
+    );
 
     if (audio.length <= maxLiveSamples) return audio;
 
     const cappedAudio = inheritPcmSlice(audio, audio.slice(audio.length - maxLiveSamples), audio.length - maxLiveSamples, 'live-cap');
+    this.markLiveTextIncomplete();
     pushPrivateTimeline('live_decode_window_capped', {
       serviceId: this.serviceId,
       runId: this.instanceId,
@@ -2206,6 +2652,7 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
       outputDurationSec: Number(samplesToSeconds(cappedAudio.length, PRIVATE_STT_SAMPLE_RATE).toFixed(3)),
       windowSeconds: Number(samplesToSeconds(maxLiveSamples, PRIVATE_STT_SAMPLE_RATE).toFixed(3)),
       hasCommittedTranscript,
+      isColdStartBacklog,
     });
 
     if (isPrivateTranscriptTraceEnabled()) {
@@ -2442,7 +2889,7 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
     }
   }
 
-  private async commitWholeUtteranceTranscript(): Promise<void> {
+  private async commitWholeUtteranceTranscript(takeSeq: number | null = this.finalizeTakeSeq): Promise<void> {
     const commitEnteredAtMs = performance.now();
     if (this.utteranceAudioChunks.length === 0 || this.utteranceSampleCount < MIN_TRANSCRIPTION_SAMPLES) {
       pushPrivateTimeline('whole_utterance_commit_skip', {
@@ -2517,7 +2964,10 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
     });
     const decodeStartedAtMs = performance.now();
     // Branch 2: finalize preprocessing (concat + energy + audio capture) before the model call.
-    this.finalizePrepMs = Number((decodeStartedAtMs - commitEnteredAtMs).toFixed(1));
+    // #1848: written only while this commit's take is still the current one.
+    if (takeSeq === this.finalizeTakeSeq) {
+      this.finalizePrepMs = Number((decodeStartedAtMs - commitEnteredAtMs).toFixed(1));
+    }
     this.publishPrivateTiming();
     // THE PRIMARY TERMINAL COMMIT. `onStop()` calls this first; `processAudio({ force: true })` runs
     // only as a FALLBACK when this produces an empty transcript. Marking finality on the fallback alone
@@ -2530,7 +2980,7 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
     const result = await this.privateSTT.transcribe(audio, { final: true });
     const decodeMs = Number((performance.now() - decodeStartedAtMs).toFixed(1));
     // Branch 3: the model decode itself.
-    this.finalizeDecodeMs = decodeMs;
+    if (takeSeq === this.finalizeTakeSeq) this.finalizeDecodeMs = decodeMs;
     // #34 durable finalize estimate: learn THIS engine's real RTF (decode ÷ utterance) from the
     // actual decode, so the "Finalizing… ~Ns" label self-corrects per engine (v2 vs v4) instead of
     // showing a hardcoded v2 rate.
@@ -2613,7 +3063,10 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
       return;
     }
 
-    const start = Math.max(0, audio.length - MAX_RETRY_SAMPLES);
+    // A held first decode of a cold-start backlog keeps the whole backlog for its retry, so the opening
+    // (Focus Point 1) is not cut to the newest MAX_RETRY_SAMPLES before the first transcript commits.
+    // The decode budget is checked here too, so the last budgeted decode's retry falls back to the normal tail.
+    const start = this.isColdStartBacklogActive() ? 0 : Math.max(0, audio.length - MAX_RETRY_SAMPLES);
     this.retryAudioBuffer = inheritPcmSlice(audio, audio.slice(start), start, 'retry-tail');
     pushPrivateTimeline('retain_audio_for_retry', {
       serviceId: this.serviceId,

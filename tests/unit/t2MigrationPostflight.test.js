@@ -1,16 +1,32 @@
 // @vitest-environment node
 // Bounded PostgreSQL-WASM catalog controls, not native126 or production proof.
-import { describe, it, expect } from 'vitest';
+import { isProductReplayMigration } from '../helpers/productReplayMigrations.mjs';
+import { afterAll, describe, it, expect } from 'vitest';
+import { createHash } from 'node:crypto';
 import { PGlite } from '@electric-sql/pglite';
-import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync, chmodSync, realpathSync } from 'node:fs';
+import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync, chmodSync, realpathSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { assertT2Sources, assertT2Catalog, t2CatalogQuery, T2_VERSIONS, T2_INVENTORY,
   t2ExpectedCatalog, t2DisabledQuery, assertT2Disabled, t2AdmissionQuery, t2LedgerQuery,
   t2ReleaseLedgerQuery, t2ReleaseContract, t2ReleaseSnapshotQuery, assertT2ReleaseSnapshot,
-  t2KnownAbsentQuery, t2EdgeReleaseContract } from '../../scripts/lib/t2MigrationPostflight.mjs';
-import { EXACT_MIGRATION_ALLOWLIST } from '../../scripts/lib/exactMigrationGate.mjs';
+  t2KnownAbsentQuery, t2EdgeReleaseContract, CLAUDE_PROVIDER_CATALOG_DELTA, coachingReadinessCatalogQuery, coachingChecksCatalogQuery, focusPartialCatalogQuery, reviewEvidenceCatalogQuery, claudeProviderCatalogQuery } from '../../scripts/lib/t2MigrationPostflight.mjs';
+import { CLAUDE_PROVIDER_MIGRATION, COACHING_CHECKS_MIGRATION, COACHING_READINESS_MIGRATION, EXACT_MIGRATION_ALLOWLIST, FOCUS_PARTIAL_MIGRATION, REVIEW_EVIDENCE_MIGRATION } from '../../scripts/lib/exactMigrationGate.mjs';
+import { ABANDONMENT_CATALOG_DELTA } from '../../scripts/lib/abandonmentCatalogPins.mjs';
+import { FEEDBACK_FENCE_CATALOG_DELTA } from '../../scripts/lib/feedbackFenceCatalogPins.mjs';
+import { PAYMENT_WALL_T2_CATALOG_DELTA, PRACTICE_PRIVACY_T2_CATALOG_DELTA, PENDING_NATIVE_PIN } from '../../scripts/lib/paymentWallPrivacyT2CatalogPins.mjs';
+
+// #1811 execution-evidence witness (scripts/lib/nativeTestExecutionEvidence.mjs SQL_CONTRACTS): this file is the registered
+// executing consumer of the feedback fence migration. Written only when the quality run binds it, naming the exact bytes that ran.
+const FENCE_MIGRATION = 'backend/supabase/migrations/20261114100000_rwt_feedback_fence_1811.sql';
+const fenceExecuted = new Map();
+afterAll(() => {
+  const binding = JSON.parse(process.env.TEST_EFFICACY_BINDING ?? 'null');
+  if (binding?.sql) writeFileSync(binding.sql.witnessFile, JSON.stringify({ schemaVersion: 1,
+    phaseId: binding.phaseId, bindingSha256: createHash('sha256').update(JSON.stringify(binding)).digest('hex'),
+    consumer: 'tests/unit/t2MigrationPostflight.test.js', consumed: [...fenceExecuted.values()] }));
+});
 import { retirementContract, retirementSnapshotQuery, assertRetirementSnapshot } from '../../scripts/lib/retirementMigrationPostflight.mjs';
 
 const read = name => readFileSync(name, 'utf8');
@@ -195,12 +211,296 @@ console.log(query.includes('objects AS')?rows.join('\\n'):rows[0]);});\n`);
       } finally { await db.close(); }
     }
   }, 30_000);
+  it('selects only the exact ledger-10 start-abandonment successor; refuses billing129, refund and unknown or reordered ledgers', () => {
+    const ledger = [...T2_VERSIONS, ...c1Versions, '20261110173548', '20261112133000'];
+    const contract = t2ReleaseContract(process.cwd(), ledger);
+    expect(contract.profile).toBe('post-1643-abandonment');
+    expect(contract.stage).toBe(4);
+    expect(contract.pins.map(pin => pin.version)).toEqual(ledger);
+    expect(contract.knownAbsent.families).toEqual(['settle_account_completion_billing_v1', '_rwt_feedback_fence_v1', 'clean_rwt_feedback_fence_v1', 'close_rwt_feedback_fence_v1', 'list_unresolved_rwt_feedback_fences_v1', 'open_rwt_feedback_fence_v1', 'verify_rwt_feedback_fence_v1']);
+    expect(contract.knownAbsent.tables).toEqual(['rwt_feedback_fences']);
+    expect(contract.inventory.functions).toContain('abandon_recording_start_v1');
+    expect(contract.inventory.tables).toContain('recording_start_abandonments');
+    for (const [key, digest] of Object.entries(ABANDONMENT_CATALOG_DELTA)) expect(contract.expected[key]).toBe(digest);
+    expect(t2EdgeReleaseContract(process.cwd(), ledger).profile).toBe('post-1643-abandonment');
+    for (const count of [6, 7, 8]) expect(() => t2EdgeReleaseContract(process.cwd(), ledger.slice(0, count)))
+      .toThrow('requires installed coaching retirement successor');
+    for (const bad of [
+      [...ledger, '20261112140000'],                                    // eleven entries
+      [...ledger.slice(0, -1), '20261112130000', ledger.at(-1)],        // the withheld refund applied
+      [...ledger.slice(0, -1), '20261027192550', ledger.at(-1)],        // the withheld billing129 applied
+      [...ledger.slice(0, -2), ledger.at(-1), ledger.at(-2)],           // reordered successors
+      [...ledger.slice(0, -2), ledger.at(-1), '20261112133001'],         // abandonment without the retirement
+    ]) expect(() => t2ReleaseContract(process.cwd(), bad)).toThrow('ledger');
+  });
+  it('attests the installed ledger-10 abandonment catalog and refuses widened grants, old bodies and wrong-stage snapshots', async () => {
+    for (const platformFunctionDefaults of [false, true]) {
+      const context = platformFunctionDefaults ? 'native-replay' : 'retained-production';
+      const db = await fixture({ platformFunctionDefaults });
+      const rows = async query => (await db.exec(query)).filter(value => value.rows?.length)
+        .map(value => String(Object.values(value.rows[0])[0]));
+      try {
+        await db.exec('CREATE SCHEMA supabase_migrations; CREATE TABLE supabase_migrations.schema_migrations(version text PRIMARY KEY)');
+        const nine = [...T2_VERSIONS, ...c1Versions, '20261110173548'];
+        for (const v of nine) await db.exec(`SET ROLE closure_owner;
+          ${source(EXACT_MIGRATION_ALLOWLIST.find(row => row.version === v).file)} RESET ROLE;
+          INSERT INTO supabase_migrations.schema_migrations VALUES('${v}')`);
+        const retired = t2ReleaseContract(process.cwd(), nine, { catalogContext: context });
+        const nineRows = await rows(t2ReleaseSnapshotQuery(retired));
+        expect(assertT2ReleaseSnapshot(retired, nineRows).profile).toBe('post-128-retirement');
+        await db.exec(`SET ROLE closure_owner; ${source('20261112133000_recording_start_abandonment_1643.sql')} RESET ROLE;`);
+        // Installed objects without their ledger entry cannot pass as the retirement profile.
+        const unrecorded = await rows(t2ReleaseSnapshotQuery(retired));
+        expect(() => assertT2ReleaseSnapshot(retired, unrecorded)).toThrow();
+        await db.exec("INSERT INTO supabase_migrations.schema_migrations VALUES('20261112133000')");
+        const ten = [...nine, '20261112133000'];
+        const contract = t2ReleaseContract(process.cwd(), ten, { catalogContext: context });
+        const installed = await rows(t2ReleaseSnapshotQuery(contract));
+        expect(JSON.parse(installed[0])).toEqual(ten);
+        expect(assertT2ReleaseSnapshot(contract, installed).profile).toBe('post-1643-abandonment');
+        function verifyEdgeCli() {
+          expect(assertT2ReleaseSnapshot(t2EdgeReleaseContract(process.cwd(), installed[0]), installed).passed).toBe(true);
+          // The actual deploy-workflow executable, with real readbacks; only the psql transport is substituted.
+          const dir = mkdtempSync(join(process.cwd(), '.abandonment-edge-cli-'));
+          try {
+            writeFileSync(join(dir, 'psql'), `#!/usr/bin/env node\nimport('node:fs').then(fs=>{
+const rows=JSON.parse(fs.readFileSync(process.env.T2_TEST_ROWS,'utf8'));
+const query=process.argv.at(-1);
+if(!query.includes('READ ONLY')||!process.env.PGOPTIONS.includes('default_transaction_read_only=on'))process.exit(9);
+console.log(query.includes('objects AS')?rows.join('\\n'):rows[0]);});\n`);
+            chmodSync(join(dir, 'psql'), 0o700);
+            const invoke = (readbacks, mode) => {
+              writeFileSync(join(dir, 'rows.json'), JSON.stringify(readbacks));
+              return spawnSync(process.execPath, ['scripts/t2-migration-postflight.mjs', 'verify', mode], {
+                encoding: 'utf8', timeout: 10_000,
+                env: { ...process.env, PATH: dir + ':' + process.env.PATH, T2_TEST_ROWS: join(dir, 'rows.json') },
+              });
+            };
+            expect(invoke(installed, 'edge-release').status).toBe(0);
+            expect(invoke(installed, 'release').status).toBe(0);
+            expect(invoke([installed[0], '{}', ...installed.slice(2)], 'edge-release').status).toBe(1);
+            expect(invoke([JSON.stringify([...ten, '20261112140000']), ...installed.slice(1)], 'edge-release').status).toBe(1);
+          } finally { rmSync(dir, { recursive: true, force: true }); }
+        }
+        if (!platformFunctionDefaults) verifyEdgeCli();
+        // The ledger-9 contract refuses the ledger-10 database, and vice versa.
+        expect(() => assertT2ReleaseSnapshot(retired, installed)).toThrow();
+        expect(() => assertT2ReleaseSnapshot(contract, nineRows)).toThrow();
+        const snapshot = t2ReleaseSnapshotQuery(contract).replace(/^BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;/, '').replace(/COMMIT;\s*$/, '');
+        for (const mutation of [
+          'GRANT EXECUTE ON FUNCTION public.abandon_recording_start_v1(uuid) TO anon',
+          'GRANT EXECUTE ON FUNCTION public.abandon_recording_start_v1(uuid) TO service_role',
+          'GRANT SELECT ON public.recording_start_abandonments TO authenticated',
+          'ALTER TABLE public.recording_start_abandonments DISABLE ROW LEVEL SECURITY',
+          'ALTER FUNCTION public.abandon_recording_start_v1(uuid) SECURITY INVOKER',
+          'ALTER FUNCTION public.abandon_recording_start_v1(uuid) RESET search_path',
+          `SET ROLE closure_owner; ${source('20261020230653_account_pending_completion_journal_1643.sql').match(/CREATE FUNCTION public\._account_save_lease_obligation_v1\(\)[\s\S]*?\$\$;/)[0].replace('CREATE FUNCTION', 'CREATE OR REPLACE FUNCTION')} RESET ROLE`,
+        ]) {
+          const changed = await rows(`BEGIN; ${mutation}; ${snapshot} ROLLBACK;`);
+          expect(() => assertT2ReleaseSnapshot(contract, changed)).toThrow();
+        }
+        expect(await rows(t2ReleaseSnapshotQuery(contract))).toEqual(installed);
+      } finally { await db.close(); }
+    }
+  }, 60_000);
+  it('selects only the exact ledger-11 feedback-fence successor; refuses billing129, refund and unknown or reordered ledgers', () => {
+    const ledger = [...T2_VERSIONS, ...c1Versions, '20261110173548', '20261112133000', '20261114100000'];
+    const contract = t2ReleaseContract(process.cwd(), ledger);
+    expect(contract.profile).toBe('post-1811-feedback-fence');
+    expect(contract.stage).toBe(5);
+    expect(contract.pins.map(pin => pin.version)).toEqual(ledger);
+    expect(contract.knownAbsent.families).toEqual(['settle_account_completion_billing_v1']);
+    expect(contract.knownAbsent.tables).toEqual([]);
+    for (const fn of ['_rwt_feedback_fence_v1', 'clean_rwt_feedback_fence_v1', 'close_rwt_feedback_fence_v1', 'list_unresolved_rwt_feedback_fences_v1', 'open_rwt_feedback_fence_v1', 'verify_rwt_feedback_fence_v1']) expect(contract.inventory.functions).toContain(fn);
+    expect(contract.inventory.tables).toContain('rwt_feedback_fences');
+    expect(contract.inventory.triggers).toContain('zz_rwt_feedback_fence');
+    expect(Object.keys(FEEDBACK_FENCE_CATALOG_DELTA)).toHaveLength(8);
+    for (const [key, digest] of Object.entries(FEEDBACK_FENCE_CATALOG_DELTA)) expect(contract.expected[key]).toBe(digest);
+    for (const [key, digest] of Object.entries(ABANDONMENT_CATALOG_DELTA)) expect(contract.expected[key]).toBe(digest);
+    expect(t2EdgeReleaseContract(process.cwd(), ledger).profile).toBe('post-1811-feedback-fence');
+    for (const bad of [
+      [...ledger, '20261114100001'],                                    // twelve entries
+      [...ledger.slice(0, -1), '20261112130000', ledger.at(-1)],        // the withheld refund applied
+      [...ledger.slice(0, -1), '20261027192550', ledger.at(-1)],        // the withheld billing129 applied
+      [...ledger.slice(0, -2), ledger.at(-1), ledger.at(-2)],           // reordered successors
+      [...ledger.slice(0, -2), ledger.at(-1)],                          // the fence without the abandonment
+    ]) expect(() => t2ReleaseContract(process.cwd(), bad)).toThrow('ledger');
+  });
+  it('selects only the exact ledger-12 payment-wall and ledger-13 practice-privacy successors; refuses skipped, reordered, withheld or later ledgers', () => {
+    const eleven = [...T2_VERSIONS, ...c1Versions, '20261110173548', '20261112133000', '20261114100000'];
+    const twelve = [...eleven, '20261114170000'], thirteen = [...twelve, '20261117105700'];
+    const wall = t2ReleaseContract(process.cwd(), twelve), privacy = t2ReleaseContract(process.cwd(), thirteen);
+    expect([wall.profile, wall.stage, privacy.profile, privacy.stage]).toEqual(['post-1863-payment-wall', 6, 'post-1835-practice-privacy', 7]);
+    expect(wall.pins.map(pin => pin.version)).toEqual(twelve);
+    expect(privacy.pins.map(pin => pin.version)).toEqual(thirteen);
+    // Each stage keeps every earlier object (the feedback fence included) and adds only its measured delta.
+    const eleventh = t2ReleaseContract(process.cwd(), eleven);
+    for (const contract of [wall, privacy]) {
+      expect(contract.inventory).toEqual(eleventh.inventory);
+      expect(contract.knownAbsent).toEqual(eleventh.knownAbsent);
+      for (const [key, digest] of Object.entries(FEEDBACK_FENCE_CATALOG_DELTA)) expect(contract.expected[key]).toBe(digest);
+      for (const [key, digest] of Object.entries(PAYMENT_WALL_T2_CATALOG_DELTA)) expect(contract.expected[key]).toBe(digest);
+      expect(t2EdgeReleaseContract(process.cwd(), contract.ledger).profile).toBe(contract.profile);
+    }
+    const changed = (a, b) => Object.keys({ ...a.expected, ...b.expected }).filter(key => a.expected[key] !== b.expected[key]).sort();
+    expect(changed(eleventh, wall)).toEqual(Object.keys(PAYMENT_WALL_T2_CATALOG_DELTA).sort());
+    expect(changed(wall, privacy)).toEqual(Object.keys(PRACTICE_PRIVACY_T2_CATALOG_DELTA).sort());
+    for (const key of Object.keys(PRACTICE_PRIVACY_T2_CATALOG_DELTA)) expect(wall.expected[key]).toBe(eleventh.expected[key]);
+    // Every delta key names an object the ledger-11 inventory already attests.
+    for (const key of [...Object.keys(PAYMENT_WALL_T2_CATALOG_DELTA), ...Object.keys(PRACTICE_PRIVACY_T2_CATALOG_DELTA)]) {
+      expect(Object.hasOwn(eleventh.expected, key)).toBe(true);
+    }
+    for (const bad of [
+      [...eleven, '20261117105700'],                                       // privacy without the payment wall
+      [...eleven, '20261117105700', '20261114170000'],                     // reordered successors
+      [...eleven, '20261112130000', '20261114170000'],                     // the withheld refund applied
+      [...eleven.slice(0, -1), '20261027192550', ...twelve.slice(-2)],     // the withheld billing129 applied
+      [...eleven.slice(0, -1), '20261114170000'],                          // the payment wall without the feedback fence
+      [...thirteen, '20261117105701'],                                     // an unknown fourteenth entry
+    ]) expect(() => t2ReleaseContract(process.cwd(), bad)).toThrow('ledger');
+  });
+
+  it('selects the exact ledger-14 #1827 repeat-tip successor with an EMPTY catalog delta; refuses skipped or reordered ledgers', () => {
+    const thirteen = [...T2_VERSIONS, ...c1Versions, '20261110173548', '20261112133000', '20261114100000', '20261114170000', '20261117105700'];
+    const fourteen = [...thirteen, '20261119120000'];
+    const privacy = t2ReleaseContract(process.cwd(), thirteen), tip = t2ReleaseContract(process.cwd(), fourteen);
+    expect([tip.profile, tip.stage]).toEqual(['post-1827-repeat-tip', 8]);
+    expect(tip.pins.map(pin => pin.version)).toEqual(fourteen);
+    // Nothing the release check attests changes: same inventory, same expected catalog, same known-absent set.
+    expect(tip.inventory).toEqual(privacy.inventory);
+    expect(tip.expected).toEqual(privacy.expected);
+    expect(tip.knownAbsent).toEqual(privacy.knownAbsent);
+    expect(t2EdgeReleaseContract(process.cwd(), fourteen).profile).toBe('post-1827-repeat-tip');
+    const fifteen = [...fourteen, '20261119200000'];
+    const cleanup = t2ReleaseContract(process.cwd(), fifteen);
+    expect([cleanup.profile, cleanup.stage]).toEqual(['post-1906-save-journal-cleanup', 9]);
+    expect(cleanup.inventory).toEqual(tip.inventory);
+    expect(cleanup.expected).toEqual(tip.expected);
+    expect(cleanup.pins.at(-1)).toEqual({
+      version: '20261119200000', sha256: '48088287571cca34007a42018a67df6ccd702bddcda1579ec85f208daaef834c',
+    });
+    expect(t2EdgeReleaseContract(process.cwd(), fifteen).profile).toBe('post-1906-save-journal-cleanup');
+    expect(() => t2ReleaseContract(process.cwd(), [...thirteen, '20261119200000'])).toThrow(/ledger/);
+    expect(() => t2ReleaseContract(process.cwd(), [...fourteen, '20261119200001'])).toThrow(/ledger/);
+    expect(() => t2ReleaseContract(process.cwd(), [...fourteen, '20261119200000', '20261119200001'])).toThrow(/ledger/);
+
+    // Migration 129 sorts inside the window: post-129 is the full fifteen-entry ledger with 129 at its ordered position.
+    const settlementVersion = '20261027192550';
+    const sixteen = [...fifteen, settlementVersion].sort();
+    expect(sixteen.indexOf(settlementVersion)).toBe(sixteen.indexOf('20261025021046') + 1);
+    const settled = t2ReleaseContract(process.cwd(), sixteen);
+    expect([settled.profile, settled.stage, settled.ledger]).toEqual(['post-129-completion-settlement', 9, sixteen]);
+    expect([settled.inventory, settled.expected, settled.pins]).toEqual([cleanup.inventory, cleanup.expected, cleanup.pins]);
+    expect(settled.knownAbsent.families).toEqual([]);
+    expect(settled.settlement.slice(0, 3)).toEqual(['settle_account_completion_billing_v1',
+      'p_user_id uuid, p_request_id uuid, p_execution_id uuid, p_scope_digest text, p_subscriptions jsonb', 'boolean']);
+    expect(settled.settlement.slice(-2)).toEqual([['postgres:postgres:false', 'service_role:postgres:false'], [false, false, true]]);
+    expect(t2EdgeReleaseContract(process.cwd(), sixteen).profile).toBe('post-129-completion-settlement');
+    expect(cleanup.settlement).toBeNull();
+    expect(cleanup.knownAbsent.families).toEqual(['settle_account_completion_billing_v1']);
+    // Appended out of order, before #1906, with a gap, or beside any other extra entry: refused.
+    expect(() => t2ReleaseContract(process.cwd(), [...fifteen, settlementVersion])).toThrow(/ledger/);
+    // Derived from the exact gate, not counted: 129 is admitted only after every version its exact apply requires, so an
+    // earlier admitted ledger with 129 (which that gate can never produce) stays refused.
+    expect(() => t2ReleaseContract(process.cwd(), [...fourteen, settlementVersion].sort())).toThrow(/ledger/);
+    expect(() => t2ReleaseContract(process.cwd(), [settlementVersion, ...fifteen])).toThrow(/ledger/);
+    expect(() => t2ReleaseContract(process.cwd(), [...sixteen, settlementVersion])).toThrow(/ledger/);
+    expect(() => t2ReleaseContract(process.cwd(), sixteen.filter(version => version !== '20261110173548'))).toThrow(/ledger/);
+    expect(() => t2ReleaseContract(process.cwd(), [...sixteen, '20261119200001'])).toThrow(/ledger/);
+    expect(t2KnownAbsentQuery(settled)).toContain("p.proname IN ('')");
+    expect(t2ReleaseSnapshotQuery(settled)).toContain("p.proname='settle_account_completion_billing_v1'");
+    expect(t2ReleaseSnapshotQuery(cleanup)).not.toContain("p.proname='settle_account_completion_billing_v1'");
+    // The right ledger with the pre-129 row count is incomplete; another stage's ledger is a ledger change first.
+    expect(() => assertT2ReleaseSnapshot(settled, [JSON.stringify(sixteen), '{}', '{}', 'true', '{}', 'true'])).toThrow(/incomplete T2 release evidence/);
+    expect(() => assertT2ReleaseSnapshot(cleanup, [JSON.stringify(sixteen), '{}', '{}', 'true', '{}', 'true', '{}'])).toThrow(/ledger changed/);
+
+    for (const bad of [
+      [...thirteen.slice(0, -1), '20261119120000'],                       // repeat tip without #1835
+      [...thirteen.slice(0, -2), '20261117105700', '20261114170000', '20261119120000'], // reordered predecessors
+      [...thirteen, '20261112130000', '20261119120000'],                  // the withheld refund applied
+      [...fourteen, '20261119120001'],                                    // an unknown fifteenth entry
+    ]) expect(() => t2ReleaseContract(process.cwd(), bad)).toThrow('ledger');
+  });
+
+  it('ledger-12/13 carry only native digests; a pending value or any changed delta object is refused', () => {
+    const thirteen = [...T2_VERSIONS, ...c1Versions, '20261110173548', '20261112133000', '20261114100000', '20261114170000', '20261117105700'];
+    const deltaKeys = [...Object.keys(PAYMENT_WALL_T2_CATALOG_DELTA), ...Object.keys(PRACTICE_PRIVACY_T2_CATALOG_DELTA)];
+    for (const contract of [t2ReleaseContract(process.cwd(), thirteen.slice(0, -1)), t2ReleaseContract(process.cwd(), thirteen)]) {
+      // Every expected value is a real digest: nothing pending remains in a release stage.
+      expect(Object.entries(contract.expected).filter(([, digest]) => !/^[a-f0-9]{32}$/.test(digest))).toEqual([]);
+      expect(assertT2Catalog({ ...contract.expected }, contract.expected).passed).toBe(true);
+      for (const key of deltaKeys.filter(k => Object.hasOwn(contract.expected, k))) {
+        // A pending expectation is refused even when the actual catalog reproduces it verbatim: it is not a digest.
+        const pending = { ...contract.expected, [key]: PENDING_NATIVE_PIN };
+        expect(() => assertT2Catalog({ ...pending }, pending)).toThrow(`T2 catalog mismatch: ${key}`);
+        expect(() => assertT2Catalog({ ...contract.expected, [key]: '0'.repeat(32) }, contract.expected)).toThrow(`T2 catalog mismatch: ${key}`);
+      }
+    }
+  });
+
+  it('attests the installed ledger-11 feedback-fence catalog and refuses widened grants, a disabled trigger and wrong-stage snapshots', async () => {
+    for (const platformFunctionDefaults of [false, true]) {
+      const context = platformFunctionDefaults ? 'native-replay' : 'retained-production';
+      const db = await fixture({ platformFunctionDefaults });
+      const rows = async query => (await db.exec(query)).filter(value => value.rows?.length)
+        .map(value => String(Object.values(value.rows[0])[0]));
+      try {
+        await db.exec('CREATE SCHEMA supabase_migrations; CREATE TABLE supabase_migrations.schema_migrations(version text PRIMARY KEY)');
+        const ten = [...T2_VERSIONS, ...c1Versions, '20261110173548', '20261112133000'];
+        for (const v of ten) await db.exec(`SET ROLE closure_owner;
+          ${source(EXACT_MIGRATION_ALLOWLIST.find(row => row.version === v).file)} RESET ROLE;
+          INSERT INTO supabase_migrations.schema_migrations VALUES('${v}')`);
+        // The scoped fixture already carries the report table the fence guards (id, user_id); the trigger binds to it.
+        const abandoned = t2ReleaseContract(process.cwd(), ten, { catalogContext: context });
+        const tenRows = await rows(t2ReleaseSnapshotQuery(abandoned));
+        expect(assertT2ReleaseSnapshot(abandoned, tenRows).profile).toBe('post-1643-abandonment');
+        const fenceBytes = readFileSync(FENCE_MIGRATION), fenceBefore = createHash('sha256').update(fenceBytes).digest('hex');
+        await db.exec(`SET ROLE closure_owner; ${fenceBytes.toString('utf8')} RESET ROLE;`);
+        const fenceAfter = createHash('sha256').update(readFileSync(FENCE_MIGRATION)).digest('hex');
+        if (fenceAfter !== fenceBefore) throw new Error('SQL bytes changed across actual execution');
+        fenceExecuted.set(FENCE_MIGRATION, { file: FENCE_MIGRATION, sha256: fenceBefore, beforeSha256: fenceBefore, afterSha256: fenceAfter });
+        // Installed objects without their ledger entry cannot pass as the abandonment profile.
+        const unrecorded = await rows(t2ReleaseSnapshotQuery(abandoned));
+        expect(() => assertT2ReleaseSnapshot(abandoned, unrecorded)).toThrow();
+        await db.exec("INSERT INTO supabase_migrations.schema_migrations VALUES('20261114100000')");
+        const eleven = [...ten, '20261114100000'];
+        const contract = t2ReleaseContract(process.cwd(), eleven, { catalogContext: context });
+        const installed = await rows(t2ReleaseSnapshotQuery(contract));
+        expect(JSON.parse(installed[0])).toEqual(eleven);
+        expect(assertT2ReleaseSnapshot(contract, installed).profile).toBe('post-1811-feedback-fence');
+        // The Edge contract is the retained-production context only.
+        function verifyEdgeContract() {
+          expect(assertT2ReleaseSnapshot(t2EdgeReleaseContract(process.cwd(), installed[0]), installed).passed).toBe(true);
+        }
+        if (!platformFunctionDefaults) verifyEdgeContract();
+        // The ledger-10 contract refuses the ledger-11 database, and vice versa.
+        expect(() => assertT2ReleaseSnapshot(abandoned, installed)).toThrow();
+        expect(() => assertT2ReleaseSnapshot(contract, tenRows)).toThrow();
+        const snapshot = t2ReleaseSnapshotQuery(contract).replace(/^BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;/, '').replace(/COMMIT;\s*$/, '');
+        for (const mutation of [
+          'GRANT EXECUTE ON FUNCTION public.open_rwt_feedback_fence_v1(uuid,jsonb,text,integer) TO authenticated',
+          'GRANT EXECUTE ON FUNCTION public._rwt_feedback_fence_v1() TO anon',
+          'REVOKE EXECUTE ON FUNCTION public.clean_rwt_feedback_fence_v1(text) FROM service_role',
+          'GRANT SELECT ON public.rwt_feedback_fences TO authenticated',
+          'ALTER TABLE public.rwt_feedback_fences DISABLE ROW LEVEL SECURITY',
+          'ALTER FUNCTION public.close_rwt_feedback_fence_v1(text) SECURITY INVOKER',
+          'ALTER FUNCTION public._rwt_feedback_fence_v1() RESET search_path',
+          'ALTER TABLE public.user_issue_reports DISABLE TRIGGER zz_rwt_feedback_fence',
+        ]) {
+          const changed = await rows(`BEGIN; ${mutation}; ${snapshot} ROLLBACK;`);
+          expect(() => assertT2ReleaseSnapshot(contract, changed)).toThrow();
+        }
+        expect(await rows(t2ReleaseSnapshotQuery(contract))).toEqual(installed);
+      } finally { await db.close(); }
+    }
+  }, 90_000);
   it('selects only the exact retirement successor without admitting billing129 or unknown successors', () => {
     const ledger = [...T2_VERSIONS, ...c1Versions, '20261110173548'];
     const contract = t2ReleaseContract(process.cwd(), ledger);
     expect(contract.profile).toBe('post-128-retirement');
     expect(contract.pins).toHaveLength(9);
-    expect(contract.knownAbsent.families).toEqual(['settle_account_completion_billing_v1']);
+    expect(contract.knownAbsent.families).toEqual(['settle_account_completion_billing_v1', 'abandon_recording_start_v1', '_rwt_feedback_fence_v1', 'clean_rwt_feedback_fence_v1', 'close_rwt_feedback_fence_v1', 'list_unresolved_rwt_feedback_fences_v1', 'open_rwt_feedback_fence_v1', 'verify_rwt_feedback_fence_v1']);
+    expect(contract.knownAbsent.tables).toEqual(['recording_start_abandonments', 'rwt_feedback_fences']);
     expect(t2EdgeReleaseContract(process.cwd(), ledger).profile).toBe('post-128-retirement');
     for (const count of [6, 7, 8]) expect(() => t2EdgeReleaseContract(process.cwd(), ledger.slice(0, count)))
       .toThrow('requires installed coaching retirement successor');
@@ -617,3 +917,194 @@ describe('T2 catalog digest of a foreign key is independent of physical column o
     expect(await digestWith(idSecond, toOther)).not.toBe(await digestWith(idSecond, toId));
   });
 });
+
+it('accepts only the exact coaching migration successor and checks its service-only catalog', async () => {
+  const before = [...T2_VERSIONS, ...c1Versions, '20261110173548', '20261112133000', '20261114100000',
+    '20261114170000', '20261117105700', '20261119120000', '20261119200000'];
+  const next = [...before, COACHING_READINESS_MIGRATION.version];
+  for (const ledger of [next, [...next, '20261027192550'].sort()]) {
+    const contract = t2EdgeReleaseContract(process.cwd(), ledger);
+    expect(contract.readiness).toBe(true);
+    expect(t2ReleaseSnapshotQuery(contract)).toContain(coachingReadinessCatalogQuery());
+    const prefix = [JSON.stringify(ledger), null, null, 'true', null, 'true', ...(contract.settlement ? ['null'] : [])];
+    expect(() => assertT2ReleaseSnapshot(contract, [...prefix, 'false'])).toThrow(/coaching readiness catalog/);
+    expect(() => assertT2ReleaseSnapshot(contract, prefix)).toThrow(/incomplete T2 release/);
+  }
+  expect(() => t2EdgeReleaseContract(process.cwd(), [...before.slice(0, -1), next.at(-1)])).toThrow(/predecessor/);
+  expect(() => t2EdgeReleaseContract(process.cwd(), [...next, '20261126005434'])).toThrow(/ledger/);
+
+  const sql = readFileSync(join('backend/supabase/migrations', COACHING_READINESS_MIGRATION.file), 'utf8');
+  const pg = new PGlite();
+  try {
+    await pg.exec('CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role BYPASSRLS;');
+    const check = async () => (await pg.query(coachingReadinessCatalogQuery())).rows[0].ok;
+    expect(await check()).toBe('false');
+    await pg.exec(sql);
+    expect(await check()).toBe('true');
+    await pg.exec('GRANT EXECUTE ON FUNCTION public.claim_coaching_model_probe_v1(text) TO authenticated;');
+    expect(await check()).toBe('false');
+  } finally { await pg.close(); }
+});
+
+
+it('binds the coaching checks ledger to the v1 predecessor and refuses incorrect catalog grants', async () => {
+  const before = [...T2_VERSIONS, ...c1Versions, '20261110173548', '20261112133000', '20261114100000',
+    '20261114170000', '20261117105700', '20261119120000', '20261119200000'];
+  const ledger = [...before, COACHING_READINESS_MIGRATION.version, COACHING_CHECKS_MIGRATION.version];
+  const contract = t2EdgeReleaseContract(process.cwd(), ledger);
+  expect(contract.coachingChecks).toBe(true);
+  expect(() => t2EdgeReleaseContract(process.cwd(), [...before, COACHING_CHECKS_MIGRATION.version])).toThrow(/predecessor/);
+  expect(() => assertT2ReleaseSnapshot(contract, [JSON.stringify(ledger), null, null, 'true', null, 'true', 'true', 'false']))
+    .toThrow(/coaching checks catalog/);
+  const pg = new PGlite();
+  try {
+    await pg.exec('CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role BYPASSRLS;');
+    const check = async () => (await pg.query(coachingChecksCatalogQuery())).rows[0].ok;
+    for (const { file } of [COACHING_READINESS_MIGRATION, COACHING_CHECKS_MIGRATION]) {
+      await pg.exec(readFileSync(join('backend/supabase/migrations', file), 'utf8'));
+      expect(await check()).toBe(file === COACHING_CHECKS_MIGRATION.file ? 'true' : 'false');
+    }
+    await pg.exec('GRANT EXECUTE ON FUNCTION public.claim_coaching_model_probe_v2(text,boolean) TO authenticated');
+    expect(await check()).toBe('false');
+  } finally { await pg.close(); }
+});
+
+
+it('binds the Focus partial coverage ledger to the coaching-checks predecessor and proves column, constraint and closed ACL', async () => {
+  const before = [...T2_VERSIONS, ...c1Versions, '20261110173548', '20261112133000', '20261114100000',
+    '20261114170000', '20261117105700', '20261119120000', '20261119200000'];
+  const ledger = [...before, COACHING_READINESS_MIGRATION.version, COACHING_CHECKS_MIGRATION.version, FOCUS_PARTIAL_MIGRATION.version];
+  const contract = t2EdgeReleaseContract(process.cwd(), ledger);
+  expect([contract.focusPartial, contract.coachingChecks, contract.readiness ? true : false]).toEqual([true, true, true]);
+  // without its predecessor the ledger is refused, never read as some other profile
+  expect(() => t2EdgeReleaseContract(process.cwd(), [...before, COACHING_READINESS_MIGRATION.version, FOCUS_PARTIAL_MIGRATION.version])).toThrow(/predecessor/);
+  const rows = (last) => [JSON.stringify(ledger), null, null, 'true', null, 'true', 'true', 'true', last];
+  expect(() => assertT2ReleaseSnapshot(contract, rows('false'))).toThrow(/partial coverage catalog/);
+  expect(() => assertT2ReleaseSnapshot(contract, rows('true').slice(0, -1))).toThrow(/incomplete/);
+  // the catalog query itself, over the full checked-in chain: false before, true after, false once the body is exposed
+  const boot = readFileSync('tests/db/trial-read-access-current-chain.integration.test.ts', 'utf8').split('const BOOTSTRAP = `')[1].split('`;')[0];
+  const pg = new PGlite();
+  try {
+    await pg.exec(boot);
+    const files = readdirSync('backend/supabase/migrations').filter(isProductReplayMigration).sort();
+    const check = async () => (await pg.query(focusPartialCatalogQuery())).rows[0].ok;
+    let beforeTarget = null;
+    for (const file of files) {
+      if (file === FOCUS_PARTIAL_MIGRATION.file) beforeTarget = await check();
+      await pg.exec(readFileSync(join('backend/supabase/migrations', file), 'utf8'));
+    }
+    expect(beforeTarget).toBe('false');
+    expect(await check()).toBe('true');
+    await pg.exec('GRANT EXECUTE ON FUNCTION public.objective_finalize_evidence_v1__unguarded(uuid,jsonb) TO authenticated');
+    expect(await check()).toBe('false');
+  } finally { await pg.close(); }
+}, 240_000);
+
+
+it('PO 2026-11-29 Claude path: the review-evidence and Claude-provider ledger follow Focus partial coverage, in order, and prove their closed catalogs', async () => {
+  const before = [...T2_VERSIONS, ...c1Versions, '20261110173548', '20261112133000', '20261114100000',
+    '20261114170000', '20261117105700', '20261119120000', '20261119200000'];
+  const chain = [COACHING_READINESS_MIGRATION.version, COACHING_CHECKS_MIGRATION.version, FOCUS_PARTIAL_MIGRATION.version];
+  const withReview = [...before, ...chain, REVIEW_EVIDENCE_MIGRATION.version];
+  const withClaude = [...withReview, CLAUDE_PROVIDER_MIGRATION.version];
+  const review = t2EdgeReleaseContract(process.cwd(), withReview);
+  expect([review.reviewEvidence, review.claudeProvider, review.focusPartial]).toEqual([true, undefined, true]);
+  const claude = t2EdgeReleaseContract(process.cwd(), withClaude);
+  expect([claude.reviewEvidence, claude.claudeProvider, claude.focusPartial, claude.coachingChecks]).toEqual([true, true, true, true]);
+  expect(claude.ledger).toEqual(withClaude);
+  // Each needs its exact predecessor: never read as some other profile.
+  expect(() => t2EdgeReleaseContract(process.cwd(), [...before, ...chain, CLAUDE_PROVIDER_MIGRATION.version])).toThrow(/Claude provider migration source or predecessor/);
+  expect(() => t2EdgeReleaseContract(process.cwd(), [...before, COACHING_READINESS_MIGRATION.version, COACHING_CHECKS_MIGRATION.version, REVIEW_EVIDENCE_MIGRATION.version])).toThrow(/review evidence migration source or predecessor/);
+  // The chain's catalog rows trail the snapshot in ledger order; each must be true, and the count must match.
+  const rows = (...tail) => [JSON.stringify(withClaude), null, null, 'true', null, 'true', ...tail];
+  expect(() => assertT2ReleaseSnapshot(claude, rows('true', 'true', 'true', 'true', 'false'))).toThrow(/Claude provider catalog/);
+  expect(() => assertT2ReleaseSnapshot(claude, rows('true', 'true', 'true', 'false', 'true'))).toThrow(/review evidence catalog/);
+  expect(() => assertT2ReleaseSnapshot(claude, rows('true', 'true', 'true', 'true'))).toThrow(/incomplete/);
+  // The catalog queries over the full checked-in chain (with the real default privileges): false before, true after, false
+  // once a boundary is broken.
+  const boot = readFileSync('tests/db/trial-read-access-current-chain.integration.test.ts', 'utf8').split('const BOOTSTRAP = `')[1].split('`;')[0];
+  const pg = new PGlite();
+  try {
+    await pg.exec(boot);
+    const files = readdirSync('backend/supabase/migrations').filter(isProductReplayMigration).sort();
+    const ok = async (query) => (await pg.query(query)).rows[0].ok;
+    let reviewBefore = null, claudeBefore = null;
+    for (const file of files) {
+      if (file === REVIEW_EVIDENCE_MIGRATION.file) reviewBefore = await ok(reviewEvidenceCatalogQuery());
+      if (file === CLAUDE_PROVIDER_MIGRATION.file) claudeBefore = await ok(claudeProviderCatalogQuery());
+      await pg.exec(readFileSync(join('backend/supabase/migrations', file), 'utf8'));
+    }
+    expect([reviewBefore, claudeBefore]).toEqual(['false', 'false']);
+    expect([await ok(reviewEvidenceCatalogQuery()), await ok(claudeProviderCatalogQuery())]).toEqual(['true', 'true']);
+    await pg.exec('GRANT INSERT ON public.provider_spend_grants TO service_role');
+    expect(await ok(claudeProviderCatalogQuery())).toBe('false');
+    await pg.exec('REVOKE INSERT ON public.provider_spend_grants FROM service_role');
+    await pg.exec('GRANT EXECUTE ON FUNCTION public.setup_claude_test_grant_v1(text,text) TO service_role');
+    expect(await ok(claudeProviderCatalogQuery())).toBe('false');
+    await pg.exec('GRANT SELECT ON public.coaching_review_evidence TO authenticated');
+    expect(await ok(reviewEvidenceCatalogQuery())).toBe('false');
+  } finally { await pg.close(); }
+}, 240_000);
+
+it('PO 2026-11-29 Claude path: the full release snapshot of the exact Claude ledger passes, and only with the two-object Claude delta', async () => {
+  const before = [...T2_VERSIONS, ...c1Versions, '20261110173548', '20261112133000', '20261114100000',
+    '20261114170000', '20261117105700', '20261119120000', '20261119200000'];
+  const withReview = [...before, COACHING_READINESS_MIGRATION.version, COACHING_CHECKS_MIGRATION.version,
+    FOCUS_PARTIAL_MIGRATION.version, REVIEW_EVIDENCE_MIGRATION.version];
+  const withClaude = [...withReview, CLAUDE_PROVIDER_MIGRATION.version];
+  const review = t2EdgeReleaseContract(process.cwd(), withReview);
+  const claude = t2EdgeReleaseContract(process.cwd(), withClaude);
+  const persist = 'function:public.persist_ai_suggestion_with_authority_v1(uuid, uuid, jsonb, text, text, text, date, integer, integer)';
+  const receipts = 'table:public.ai_suggestion_authority_receipts';
+  // Pre-Claude pins are unchanged; the Claude contract differs from them in exactly the two objects the migration alters.
+  expect([review.expected[persist], review.expected[receipts]]).toEqual(['6ffe645c11f78b6c791b75a25599b36e', '8a930630dfb9928c7f88722432ffe3b7']);
+  expect(Object.keys(claude.expected).filter(key => claude.expected[key] !== review.expected[key]).sort()).toEqual([persist, receipts]);
+  expect(Object.keys(CLAUDE_PROVIDER_CATALOG_DELTA).sort()).toEqual([persist, receipts]);
+  for (const key of [persist, receipts]) expect(claude.expected[key]).toBe(CLAUDE_PROVIDER_CATALOG_DELTA[key]);
+  // The real checked-in sources of exactly this release ledger (no migration outside it), on the platform bootstrap.
+  const boot = readFileSync('tests/db/trial-read-access-current-chain.integration.test.ts', 'utf8').split('const BOOTSTRAP = `')[1].split('`;')[0];
+  const files = readdirSync('backend/supabase/migrations').filter(isProductReplayMigration).sort()
+    .filter(f => f.slice(0, 14) < T2_VERSIONS[0] || withClaude.includes(f.slice(0, 14)));
+  expect(files.at(-1)).toBe(CLAUDE_PROVIDER_MIGRATION.file);
+  const pg = new PGlite();
+  // Inside a drift transaction the same snapshot runs without its own read-only transaction wrapper.
+  const snapshot = async (contract, inTransaction = false) => (await pg.exec(inTransaction
+    ? t2ReleaseSnapshotQuery(contract).replace(/^BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;/, '').replace(/COMMIT;\s*$/, '')
+    : t2ReleaseSnapshotQuery(contract))).filter(result => result.rows?.length).map(result => String(Object.values(result.rows[0])[0]));
+  try {
+    await pg.exec(boot);
+    for (const file of files.slice(0, -1)) await pg.exec(readFileSync(join('backend/supabase/migrations', file), 'utf8'));
+    await pg.exec(`CREATE SCHEMA IF NOT EXISTS supabase_migrations;
+      CREATE TABLE IF NOT EXISTS supabase_migrations.schema_migrations(version text PRIMARY KEY);
+      INSERT INTO supabase_migrations.schema_migrations SELECT unnest(ARRAY[${withReview.map(v => `'${v}'`).join(',')}])`);
+    const preRows = await snapshot(review);
+    expect(assertT2ReleaseSnapshot(review, preRows).passed).toBe(true);
+    // A pre-Claude catalog presented under the Claude ledger is refused on the altered object.
+    expect(() => assertT2ReleaseSnapshot(claude, [JSON.stringify(withClaude), ...preRows.slice(1), 'true']))
+      .toThrow(`T2 catalog mismatch: ${persist}`);
+    await pg.exec(readFileSync(join('backend/supabase/migrations', CLAUDE_PROVIDER_MIGRATION.file), 'utf8'));
+    await pg.exec(`INSERT INTO supabase_migrations.schema_migrations VALUES('${CLAUDE_PROVIDER_MIGRATION.version}')`);
+    const rows = await snapshot(claude);
+    expect(rows).toHaveLength(6 + 5);
+    expect(assertT2ReleaseSnapshot(claude, rows)).toMatchObject({ profile: claude.profile, catalogContext: 'retained-production', passed: true });
+    // The post-Claude catalog never passes as the pre-Claude release.
+    expect(() => assertT2ReleaseSnapshot(review, [JSON.stringify(withReview), ...rows.slice(1, -1)]))
+      .toThrow(`T2 catalog mismatch: ${persist}`);
+    // Changed body: the same signature with any other body is refused.
+    const def = (await pg.query(`SELECT pg_get_functiondef(to_regprocedure('public.persist_ai_suggestion_with_authority_v1(uuid,uuid,jsonb,text,text,text,date,integer,integer)')) AS d`)).rows[0].d;
+    await pg.exec('BEGIN');
+    await pg.exec(def.replace('$function$', '$function$ '));
+    const bodyRows = await snapshot(claude, true);
+    expect(() => assertT2ReleaseSnapshot(claude, bodyRows)).toThrow(`T2 catalog mismatch: ${persist}`);
+    await pg.exec('ROLLBACK');
+    // Changed constraint: still admits anthropic_claude (so the Claude catalog row stays true) but is not the reviewed CHECK.
+    await pg.exec(`BEGIN; ALTER TABLE public.ai_suggestion_authority_receipts DROP CONSTRAINT ai_suggestion_authority_receipts_provider_check;
+      ALTER TABLE public.ai_suggestion_authority_receipts ADD CONSTRAINT ai_suggestion_authority_receipts_provider_check
+        CHECK (provider IN ('google_gemini', 'anthropic_claude', 'other_provider'))`);
+    const constraintRows = await snapshot(claude, true);
+    expect(constraintRows.at(-1)).toBe('true');
+    expect(() => assertT2ReleaseSnapshot(claude, constraintRows)).toThrow(`T2 catalog mismatch: ${receipts}`);
+    await pg.exec('ROLLBACK');
+    expect(assertT2ReleaseSnapshot(claude, await snapshot(claude)).passed).toBe(true);
+  } finally { await pg.close(); }
+}, 240_000);

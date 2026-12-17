@@ -156,4 +156,38 @@ export function reviewReopenVerdict(savedDigest: string | null, opened: boolean,
     return { status: 'PASS', detail: 'the take reopened from Analytics shows the saved transcript, before and after a reload' };
 }
 
+/** What one reopen read: the transcript digests and the detail route's session id, before and after the reload. */
+export type ReopenRead = { opened: boolean; before: string | null; after: string | null; routeBefore: string | null; routeAfter: string | null };
+export const NOT_REOPENED: ReopenRead = Object.freeze({ opened: false, before: null, after: null, routeBefore: null, routeAfter: null });
+const DETAIL_ROUTE = /^\/progress\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/?$/i;
+/** The session id in the saved-session detail route (`/progress/:sessionId`, AnalyticsDashboard's Open link), or null. */
+export function detailRouteSessionId(url: string): string | null {
+    try { return DETAIL_ROUTE.exec(new URL(url).pathname)?.[1]?.toLowerCase() ?? null; } catch { return null; }
+}
+/**
+ * Sam, Dec 15: both J4.b takes speak the same fixture, so equal transcripts cannot show WHICH take opened. A reopen that otherwise
+ * passes is PASS only when the detail route names exactly the expected take, before and after the reload; any other id FAILs.
+ */
+export function routeBoundReopenVerdict(id: string | null, read: Pick<ReopenRead, 'routeBefore' | 'routeAfter'>, reopen: Verdict): Verdict {
+    if (reopen.status !== 'PASS') return reopen;
+    if (id === null) return { status: 'HOLD', detail: 'no take id was bound, so the opened route cannot be compared' };
+    const want = id.toLowerCase();
+    if (read.routeBefore !== want) return { status: 'FAIL', detail: 'the opened detail route names a different session than the take opened' };
+    if (read.routeAfter !== want) return { status: 'FAIL', detail: 'after a reload the detail route names a different session than the take opened' };
+    return reopen;
+}
+
+/**
+ * J4.b (Sam, Dec 15): the ORIGINAL Retry Save take must reopen from Analytics too, not only the repeat take. Judged on its own
+ * row, so a run where only the repeat reopens can never pass it. The two takes must be different saved ids: the Retry Save take
+ * reopening as the repeat take's id would prove nothing about the take the Retry saved.
+ */
+export function retrySaveReopenVerdict(o: { savedId: string | null; nextId: string | null; savedDigest: string | null }
+    & ReopenRead): Verdict {
+    if (o.savedId === null) return { status: 'HOLD', detail: 'no Retry Save take id was bound, so it cannot be reopened' };
+    if (o.nextId !== null && o.savedId === o.nextId) return { status: 'FAIL', detail: 'the Retry Save take and the repeat take have the same id' };
+    const v = routeBoundReopenVerdict(o.savedId, o, reviewReopenVerdict(o.savedDigest, o.opened, o.before, o.after));
+    return v.status === 'PASS' ? { status: 'PASS', detail: 'the Retry Save take reopened from Analytics shows its saved transcript, before and after a reload' } : v;
+}
+
 export const transcriptDigest = (text: string): string => sha256(text.trim());

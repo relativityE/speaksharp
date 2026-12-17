@@ -1,15 +1,11 @@
 /**
  * #1258 (PO 2026-10-12) — DECODE THE PROVIDER'S ANSWER, NEVER COPY IT.
  *
- * Alpha runs on 9fc1072ea recorded a coaching failure only as `provider_timeout` or a bare HTTP status, so a Gemini rate
- * limit, a rejected request, a revoked key and an overloaded model all looked alike. Gemini states its reason in fields
- * drawn from CLOSED vocabularies: `error.status` (the google.rpc canonical code), `error.details[].reason`
- * (google.rpc.ErrorInfo), `candidates[0].finishReason`, `promptFeedback.blockReason`, and the numeric `usageMetadata`.
- *
- * Only those fields are read, and each is kept only when it is a member of its CLOSED vocabulary; anything else becomes
- * `other`. (PM RETURN 6134462030: an UPPER_SNAKE shape check let a provider-chosen token such as SECRET_TRANSCRIPT_WORDS
- * through unchanged, so ErrorInfo reasons are admitted only from the documented list below.) The free-text `error.message` and every other body field are
- * never read into a variable, logged or returned — the #1258 rule that the provider's body can echo anything stands.
+ * The SHARED, CLOSED vocabularies a provider's failure and answer are reduced to (telemetry fields provider_error_status /
+ * provider_error_reason / provider_finish_reason / provider_block_reason, mirrored by the client allowlist), the coaching error
+ * descriptor, and the bounded body read. Each provider adapter decodes its OWN wire format into these vocabularies: Gemini's
+ * lives beside its adapter (providers/geminiDecode.ts). Anything outside a list becomes `other`; free text is never kept.
+ * (PM RETURN 6134462030: values are admitted only from the documented lists below, never by shape.)
  */
 
 /** google.rpc.Code names, as Gemini returns them in `error.status`. */
@@ -40,10 +36,8 @@ export const PROVIDER_ERROR_INFO_REASONS = [
   'ORG_RESTRICTION_VIOLATION', 'ORG_RESTRICTION_HEADER_INVALID', 'SERVICE_NOT_VISIBLE', 'GCP_SUSPENDED',
   'LOCATION_POLICY_VIOLATED', 'MISSING_ORIGIN', 'OVERLOADED_CREDENTIALS',
 ] as const;
-const ERROR_INFO_TYPE = 'type.googleapis.com/google.rpc.ErrorInfo';
 /** Bound the bytes read from an error body before parsing; Gemini's error JSON is far smaller. */
 export const PROVIDER_ERROR_BODY_MAX_BYTES = 16_384;
-const TOKEN_COUNT_MAX = 10_000_000;
 
 export interface ProviderErrorCodes {
   /** The canonical code, `other` when present but unknown, `unparseable` when the body is not Gemini's error JSON. */
@@ -168,52 +162,6 @@ export function coachingErrorDescriptor(
       canonical_status: 'UNKNOWN', local_code: localCode,
     };
   return { origin: 'application', http_status: null, canonical_status: null, local_code: localCode };
-}
-
-const member = <T extends string>(list: readonly T[], value: unknown): T | 'other' | null => {
-  if (value === undefined || value === null) return null;
-  return typeof value === 'string' && (list as readonly string[]).includes(value) ? value as T : 'other';
-};
-
-const count = (value: unknown): number | null =>
-  typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= TOKEN_COUNT_MAX ? value : null;
-
-/** Classify a non-OK provider body. Only `error.status` and ErrorInfo `reason` are read. */
-export function decodeProviderError(bodyText: string | null): ProviderErrorCodes {
-  let parsed: unknown;
-  try {
-    parsed = bodyText === null ? null : JSON.parse(bodyText);
-  } catch {
-    return { error_status: 'unparseable', error_reason: null };
-  }
-  const error = (parsed as { error?: unknown } | null)?.error;
-  if (!error || typeof error !== 'object') return { error_status: 'unparseable', error_reason: null };
-  const status = member(PROVIDER_ERROR_STATUSES, (error as { status?: unknown }).status);
-  const details = (error as { details?: unknown }).details;
-  let reason: ProviderErrorCodes['error_reason'] = null;
-  if (Array.isArray(details)) {
-    const info = details.find((d) => d && typeof d === 'object' && (d as { '@type'?: unknown })['@type'] === ERROR_INFO_TYPE);
-    reason = member(PROVIDER_ERROR_INFO_REASONS, info ? (info as { reason?: unknown }).reason : undefined);
-  }
-  return { error_status: status ?? 'unparseable', error_reason: reason };
-}
-
-/** Classify an OK provider answer. Only the finish/block reasons and the token counts are read. */
-export function decodeProviderAnswer(responseData: unknown): ProviderAnswerCodes {
-  const data = (responseData && typeof responseData === 'object' ? responseData : {}) as {
-    candidates?: Array<{ finishReason?: unknown }>;
-    promptFeedback?: { blockReason?: unknown };
-    usageMetadata?: Record<string, unknown>;
-  };
-  const usage = data.usageMetadata && typeof data.usageMetadata === 'object' ? data.usageMetadata : {};
-  return {
-    finish_reason: member(PROVIDER_FINISH_REASONS, Array.isArray(data.candidates) ? data.candidates[0]?.finishReason : undefined),
-    block_reason: member(PROVIDER_BLOCK_REASONS, data.promptFeedback?.blockReason),
-    prompt_tokens: count(usage.promptTokenCount),
-    output_tokens: count(usage.candidatesTokenCount),
-    thinking_tokens: count(usage.thoughtsTokenCount),
-    total_tokens: count(usage.totalTokenCount),
-  };
 }
 
 /**

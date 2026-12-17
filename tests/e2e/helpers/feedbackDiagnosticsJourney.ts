@@ -26,7 +26,7 @@ export interface BoundaryRecord {
     coachingRequests: Array<{ sessionId: string | null }>;
     reportInserts: Array<{ sessionId: string | null; idempotencyKey: string | null; outcome: 'stored' | 'failed' | 'rejected' | 'replayed' | 'stored_reply_lost' }>;
     /** Rows actually stored (one per idempotency key). */
-    storedReports: Array<{ sessionId: string | null; idempotencyKey: string | null }>;
+    storedReports: Array<{ sessionId: string | null; idempotencyKey: string | null; feedbackType: unknown; description: string | null }>;
 }
 
 const STATE_KEY = '__FB_DIAG_STATE__';
@@ -39,7 +39,7 @@ export async function installFeedbackDiagnosticsBoundary(page: Page): Promise<vo
         type BoundaryRecord = {
             coachingRequests: Array<{ sessionId: string | null }>;
             reportInserts: Array<{ sessionId: string | null; idempotencyKey: string | null; outcome: string }>;
-            storedReports: Array<{ sessionId: string | null; idempotencyKey: string | null }>;
+            storedReports: Array<{ sessionId: string | null; idempotencyKey: string | null; feedbackType: unknown; description: string | null }>;
         };
         const read = (): State => {
             const raw = sessionStorage.getItem(stateKey);
@@ -101,7 +101,7 @@ export async function installFeedbackDiagnosticsBoundary(page: Page): Promise<vo
             client.from = (table) => {
                 if (table !== 'user_issue_reports') return from(table);
                 return {
-                    insert: async (row: { session_id?: string | null; idempotency_key?: string | null }) => {
+                    insert: async (row: { session_id?: string | null; idempotency_key?: string | null; description?: string; metadata?: { feedback_type?: unknown } }) => {
                         const entry = { sessionId: row.session_id ?? null, idempotencyKey: row.idempotency_key ?? null };
                         const outcome = update((s) => {
                             if (entry.idempotencyKey && s.record.storedReports.some((r) => r.idempotencyKey === entry.idempotencyKey)) {
@@ -111,7 +111,7 @@ export async function installFeedbackDiagnosticsBoundary(page: Page): Promise<vo
                             const answer = s.storage.length > 0 ? s.storage.shift() as string : 'stored';
                             if (answer === 'failed') { s.record.reportInserts.push({ ...entry, outcome: 'failed' }); return 'failed'; }
                             if (answer === 'rejected') { s.record.reportInserts.push({ ...entry, outcome: 'rejected' }); return 'rejected'; }
-                            s.record.storedReports.push(entry);
+                            s.record.storedReports.push({ ...entry, feedbackType: row.metadata?.feedback_type ?? null, description: row.description ?? null });
                             s.record.reportInserts.push({ ...entry, outcome: answer === 'stored_reply_lost' ? 'stored_reply_lost' : 'stored' });
                             return answer;
                         });

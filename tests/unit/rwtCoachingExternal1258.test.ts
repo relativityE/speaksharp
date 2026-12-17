@@ -12,11 +12,11 @@ import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import {
     classifySavedCoaching, coachingParentVerdict, failureTelemetryBinding, coachingRequestBindingRow, coachingTelemetryVerdict, focusExternalDependentRows,
-    gracefulFailures, isCoachingUnavailableHeadline, provenExternalOutcome, providerStatusFrom, successDependentRow, takeExchangeEvidence,
+    gracefulFailures, isCoachingUnavailableHeadline, provenExternalOutcome, providerAttemptsFrom, providerAttemptsSummary, providerStatusFrom, successDependentRow, takeExchangeEvidence,
     type CoachingFailureEvidence, type GracefulDegradation,
 } from '../live/helpers/coachingExternal';
 import { CoachingGenerationTap } from '../live/helpers/coachingGenerationTap';
-import { analyticsRows, exactCountVerdict, firstTakeSavedExactlyOnce, observeCoachingPhrase, readCoachingFailureEvidence, readCoachingFailureReason, readCoachingFailureUi, RwtReceipt, visibleCoachingAbsence } from '../live/helpers/rwtJourney';
+import { analyticsRows, exactCountVerdict, firstTakeSavedExactlyOnce, focusCoachingRows, observeCoachingPhrase, openMicCoachingRenderedRow, readCoachingFailureEvidence, readCoachingFailureReason, readCoachingFailureUi, RwtReceipt, visibleCoachingAbsence } from '../live/helpers/rwtJourney';
 import {
     finalizeReceipt, humanWorksheet, parseHumanWorksheet, receiptAcceptance, requiredAutomatedRows, validateReceipt, type ReceiptRow,
 } from '../live/helpers/rwtAcceptance';
@@ -158,7 +158,7 @@ describe('PM 6174134686 §1 — only the CLOSED reason vocabulary can reach the 
         expect(v.detail).not.toContain('customer_content_123');
     });
     it('the permitted provider outcomes stay intact', () => {
-        expect(takeExchangeEvidence([exchange('provider_http_5xx', 503)]).evidence).toEqual({ httpStatus: 502, reason: 'provider_http_5xx', providerStatus: 503 });
+        expect(takeExchangeEvidence([exchange('provider_http_5xx', 503)]).evidence).toEqual({ httpStatus: 502, reason: 'provider_http_5xx', providerStatus: 503, attempts: [] });
         expect(takeExchangeEvidence([exchange('provider_timeout')]).evidence.reason).toBe('provider_timeout');
     });
     it('a non-string or absent reason is unrecognized / null', () => {
@@ -198,9 +198,9 @@ describe('PM 6173420642 §3 — external proof is the take\'s own request/respon
         const a = takeExchangeEvidence(tap.forSession('sess-A'));
         const b = takeExchangeEvidence(tap.forSession('sess-B'));
         // `internal_error` is outside the closed coaching vocabulary, so it is `unrecognized` (PM 6174134686 §1).
-        expect(a.evidence).toEqual({ httpStatus: 502, reason: 'unrecognized', providerStatus: null });
+        expect(a.evidence).toEqual({ httpStatus: 502, reason: 'unrecognized', providerStatus: null, attempts: [] });
         expect(provenExternalOutcome(a.evidence)).toBeNull();
-        expect(b.evidence).toEqual({ httpStatus: 502, reason: 'provider_http_5xx', providerStatus: 503 });
+        expect(b.evidence).toEqual({ httpStatus: 502, reason: 'provider_http_5xx', providerStatus: 503, attempts: [] });
         expect(a.diagnosticRequestId).toBe('req-A');
         expect(parent(a.evidence).verdict, 'A never borrows B\'s external proof').toBe('FAIL');
     });
@@ -805,7 +805,10 @@ describe('Codex P1 r4277350691 (PM 6180758593) — Open Mic re-reads the save pr
         expect(proof).toBeLessThan(src.indexOf('const coachingParent = coachingParentVerdict({'));
         expect(proof).toBeLessThan(src.indexOf('await practiceAgainEvidence('));
         expect(src).toContain('graceful: { savedTakeProven: firstSave?.proven ?? false,');
-        expect(src).toContain('savedTakeProven: rendered ? null : firstSave?.proven ?? false,');
+        // The receipt row is written by openMicCoachingRenderedRow (rwtJourney) from the same re-read proof.
+        expect(src).toContain('openMicCoachingRenderedRow(receipt, { state, coaching, take, parent: coachingParent, rendered, ui, firstSave, coachingMs });');
+        const journey = readFileSync(path.resolve(__dirname, '../live/helpers/rwtJourney.ts'), 'utf8');
+        expect(journey.slice(journey.indexOf('export function openMicCoachingRenderedRow('))).toContain('savedTakeProven: rendered ? null : firstSave?.proven ?? false,');
         expect(src).not.toContain('Boolean(persistedId) && saved === 1');
     });
 });
@@ -1013,5 +1016,178 @@ describe('current coaching error headlines and local-deadline classification', (
         expect(verdict).toMatchObject({ verdict: 'EXTERNAL', external: 'provider_5xx' });
         expect(coachingTelemetryVerdict(verdict, 'ambiguous', 'FAIL', 'no success', 'PASS').verdict).toBe('HOLD');
         expect(coachingTelemetryVerdict(verdict, 'absent', 'FAIL', 'no success', 'PASS').verdict).toBe('FAIL');
+    });
+});
+
+describe('J1.b/J3.b closeout — every provider attempt is RECORDED in the receipt; no verdict reads it', () => {
+    // Live J3.b run 46211100743 (b744c061), first take: the request- and attempt-matched production Edge diagnostic.
+    // Gemini gave no headers before the 15 s attempt cap, then answered 503 in 1.9 s, then timed out again; Edge 502.
+    const j3bFirstTake = {
+        reason: 'provider_timeout', provider_status: null, provider_attempts: 3,
+        attempt_1_reason: 'provider_timeout', attempt_1_status: null, attempt_1_ms: 15_005,
+        attempt_2_reason: 'provider_http_5xx', attempt_2_status: 503, attempt_2_ms: 1_922,
+        attempt_3_reason: 'provider_timeout', attempt_3_status: null, attempt_3_ms: 15_001,
+    };
+    // The repeat take in the same run: answered on the first attempt.
+    const j3bRepeat = { reason: 'none', provider_status: 200, provider_attempts: 1, attempt_1_reason: 'none', attempt_1_status: 200, attempt_1_ms: 5_904 };
+    const exchange = (diagnostics: Record<string, unknown>, status = 502) => ({
+        sent: { sessionId: 's', product: null, requestId: 'life-j3b', attemptId: 'a1', clientAttempt: 1, clientReleaseId: null },
+        status, diagnostics, suggestions: null, clientMs: 34_800, at: 1,
+    });
+
+    it('the J3.b first take: all three attempts reach the receipt detail and evidence, in order', () => {
+        const take = takeExchangeEvidence([exchange(j3bFirstTake)]);
+        expect(take.unique).toBe(true);
+        expect(take.evidence.attempts).toEqual([
+            { attempt: 1, reason: 'provider_timeout', status: null, ms: 15_005 },
+            { attempt: 2, reason: 'provider_http_5xx', status: 503, ms: 1_922 },
+            { attempt: 3, reason: 'provider_timeout', status: null, ms: 15_001 },
+        ]);
+        const v = parent(take.evidence);
+        expect(v.detail).toContain('attempts: 1 provider_timeout/none/15005ms → 2 provider_http_5xx/503/1922ms → 3 provider_timeout/none/15001ms');
+    });
+
+    it('control: the same sequence is still FAIL, not EXTERNAL (PO 11-28: "other issues before Gemini 503 return … not a pass")', () => {
+        const take = takeExchangeEvidence([exchange(j3bFirstTake)]);
+        expect(take.evidence).toMatchObject({ httpStatus: 502, reason: 'provider_timeout', providerStatus: null });
+        expect(provenExternalOutcome(take.evidence)).toBeNull();
+        expect(parent(take.evidence)).toMatchObject({ verdict: 'FAIL', external: null });
+        expect(parent(take.evidence).detail).toMatch(/the cause is not proved external/);
+        // A bare timeout with no attempt record is FAIL too — the record never decides.
+        expect(parent({ ...take.evidence, attempts: [] }).verdict).toBe('FAIL');
+        expect(parent(providerTimeout).detail).toContain('attempts: none reported');
+    });
+
+    it('control: an intermediate 503 cannot lift a terminal timeout to EXTERNAL, and a proved 503 stays EXTERNAL with or without attempts', () => {
+        const only503Attempt = { ...providerTimeout, attempts: [{ attempt: 1, reason: 'provider_http_5xx', status: 503, ms: 1_900 }] };
+        expect(parent(only503Attempt).verdict).toBe('FAIL');
+        const proved = { ...provider503, attempts: providerAttemptsFrom({ provider_attempts: 1, attempt_1_reason: 'provider_http_5xx', attempt_1_status: 503, attempt_1_ms: 1_922 }) };
+        expect(parent(proved)).toMatchObject({ verdict: 'EXTERNAL', external: 'provider_5xx' });
+        expect(parent(provider503)).toMatchObject({ verdict: 'EXTERNAL', external: 'provider_5xx' });
+    });
+
+    it('control: first-take telemetry is not waived — with a FAIL parent the render-event verdict stands', () => {
+        const failed = parent(takeExchangeEvidence([exchange(j3bFirstTake)]).evidence);
+        // The run's second red row: no practice_loop_review_rendered left the page; a bound failure report does not excuse it.
+        expect(coachingTelemetryVerdict(failed, 'bound', 'FAIL', 'no render receipt', 'PASS')).toEqual({ verdict: 'FAIL', detail: 'no render receipt' });
+        expect(coachingTelemetryVerdict(failed, 'bound', 'HOLD', 'pending', 'PASS').verdict).toBe('HOLD');
+    });
+
+    it('the J3.b repeat take: a single answered attempt is recorded; a rendered pair stays PASS', () => {
+        const take = takeExchangeEvidence([exchange(j3bRepeat, 200)]);
+        expect(take.evidence.attempts).toEqual([{ attempt: 1, reason: 'none', status: 200, ms: 5_904 }]);
+        expect(parent(take.evidence, graceful, true)).toMatchObject({ verdict: 'PASS', detail: 'exactly two coaching phrases rendered without any click' });
+    });
+
+    it('negative controls: only closed values enter the receipt', () => {
+        expect(providerAttemptsFrom({ provider_attempts: 1, attempt_1_reason: 'quota blew up for user@example.com', attempt_1_status: 503, attempt_1_ms: 10 }))
+            .toEqual([{ attempt: 1, reason: 'unrecognized', status: 503, ms: 10 }]);
+        expect(providerAttemptsFrom({ provider_attempts: 1, attempt_1_reason: 42, attempt_1_status: '503', attempt_1_ms: 1.5 }))
+            .toEqual([{ attempt: 1, reason: 'unrecognized', status: null, ms: null }]);
+        for (const [status, ms] of [[99, -1], [600, 600_001], [503.5, Number.NaN]] as const) {
+            expect(providerAttemptsFrom({ provider_attempts: 1, attempt_1_reason: 'provider_http_5xx', attempt_1_status: status, attempt_1_ms: ms })[0])
+                .toMatchObject({ status: null, ms: null });
+        }
+        expect(providerAttemptsSummary(providerAttemptsFrom({ provider_attempts: 1, attempt_1_reason: 'free text <script>' }))).toBe('1 unrecognized/none/?ms');
+    });
+
+    it('negative controls: never past provider_attempts or the Edge\'s three, and stops at the first missing attempt', () => {
+        const all = { ...j3bFirstTake };
+        expect(providerAttemptsFrom({ ...all, provider_attempts: 2 }).map((a) => a.attempt)).toEqual([1, 2]);
+        expect(providerAttemptsFrom({ ...all, provider_attempts: 0 })).toEqual([]);
+        expect(providerAttemptsFrom({ ...all, provider_attempts: 9, attempt_4_reason: 'provider_timeout' })).toHaveLength(3);
+        // Sam P3 (exact-head review of 0e60d5b6): without a valid declared count the history is not trusted.
+        for (const count of ['three', undefined, null, -1, 2.5, Number.NaN]) {
+            expect(providerAttemptsFrom({ ...all, provider_attempts: count })).toEqual([]);
+        }
+        const countless: Record<string, unknown> = { ...all };
+        delete countless.provider_attempts;
+        expect(providerAttemptsFrom(countless)).toEqual([]);
+        expect(providerAttemptsSummary(providerAttemptsFrom(countless))).toBe('none reported');
+        expect(providerAttemptsFrom({ ...all, attempt_2_reason: null }).map((a) => a.attempt)).toEqual([1]);
+        for (const bad of [null, undefined, 'x', [j3bFirstTake], 7]) expect(providerAttemptsFrom(bad)).toEqual([]);
+    });
+
+    it('no diagnostics or an unproven lifecycle records no attempts (and proves nothing)', () => {
+        expect(takeExchangeEvidence([{ ...exchange(j3bFirstTake), diagnostics: null }]).evidence.attempts).toEqual([]);
+        expect(takeExchangeEvidence([]).evidence.attempts).toBeUndefined();
+    });
+
+    // Sam (2026-11-29): exercise BOTH real receipt writers offline, with wrong-take / ambiguous-exchange controls.
+    const scalarsOnly = (evidence: Record<string, unknown> | undefined) =>
+        Object.entries(evidence ?? {}).filter(([, v]) => v !== null && typeof v === 'object').map(([k]) => k);
+    const sink = () => {
+        const rows: ReceiptRow[] = [];
+        return { rows, row: (step: string, verdict: ReceiptRow['verdict'], detail: string, evidence?: ReceiptRow['evidence']) => { rows.push({ step, verdict, detail, evidence }); } };
+    };
+    const ui = { unavailableShown: true, retryEnabled: true };
+    const firstSave = { proven: true, accountCompletedSessions: 1, thisTakeCompleted: true };
+    const openMicRow = (take: ReturnType<typeof takeExchangeEvidence>) => {
+        const r = sink();
+        const p = coachingParentVerdict({ rendered: false, evidence: take.evidence, graceful: { ...graceful, requestBoundToSession: take.unique } });
+        openMicCoachingRenderedRow(r, { state: 'error', coaching: { status: 502, reason: 'provider_timeout' }, take, parent: p, rendered: false, ui, firstSave, coachingMs: 34_800 });
+        expect(r.rows).toHaveLength(1);
+        return r.rows[0];
+    };
+
+    it('J1.b writer (openMicCoachingRenderedRow): the historical sequence is recorded as one string and stays FAIL', () => {
+        const row = openMicRow(takeExchangeEvidence([exchange(j3bFirstTake)]));
+        expect(row).toMatchObject({ step: 'coaching rendered', verdict: 'FAIL' });
+        expect(row.evidence).toMatchObject({
+            providerStatus: null, takeExchangeUnique: true, externalOutcome: null, savedTakeProven: true, httpStatus: 502, failureReason: 'provider_timeout',
+            accountCompletedSessions: 1, thisTakeCompleted: true, unavailableShown: true, retryEnabled: true, stopToCoachingMs: 34_800,
+            providerAttempts: '1 provider_timeout/none/15005ms → 2 provider_http_5xx/503/1922ms → 3 provider_timeout/none/15001ms',
+        });
+        expect(scalarsOnly(row.evidence), 'receipt evidence holds scalars only').toEqual([]);
+    });
+
+    it('J1.b writer controls: a wrong-take or ambiguous exchange records no attempts and proves nothing', () => {
+        const other = { ...exchange(j3bFirstTake), sent: { ...exchange(j3bFirstTake).sent, requestId: 'life-OTHER' } };
+        const wrongEcho = exchange({ ...j3bFirstTake, request_id: 'life-NOT-THIS-TAKE' });
+        for (const exchanges of [[], [exchange(j3bFirstTake), other], [wrongEcho], [exchange(j3bFirstTake), exchange(j3bFirstTake)]]) {
+            const row = openMicRow(takeExchangeEvidence(exchanges));
+            expect(row.verdict).toBe('FAIL');
+            expect(row.evidence).toMatchObject({ takeExchangeUnique: false, providerAttempts: 'none reported' });
+        }
+    });
+
+    it('J3.b writer (focusCoachingRows): the historical sequence is recorded as one string; the row stays FAIL', async () => {
+        const evidenceFor = async (exchanges: ReturnType<typeof exchange>[]) => {
+            const node = (o: { count?: number; visible?: boolean; text?: string; enabled?: boolean } = {}) => ({
+                count: async () => o.count ?? 0, first() { return this; }, isVisible: async () => o.visible ?? false,
+                innerText: async () => o.text ?? '', isEnabled: async () => o.enabled ?? false,
+            });
+            const nodes: Record<string, ReturnType<typeof node>> = {
+                'ai-suggestions-headline': node({ count: 1, visible: true, text: 'provider_timeout: The local coaching deadline was exceeded. Your session is saved.' }),
+                'ai-suggestions-retry': node({ count: 1, visible: true, text: 'Try again', enabled: true }),
+            };
+            const card = { getAttribute: async () => 'error', getByTestId: (id: string) => nodes[id] ?? node() };
+            const page = { getByTestId: () => card };
+            const query: Record<string, unknown> = {
+                eq: () => query,
+                maybeSingle: async () => ({ data: { id: 'sess-1' }, error: null }),
+                single: async () => ({ data: { ai_suggestions: null }, error: null }),
+                then: (resolve: (v: unknown) => void) => resolve({ count: 1, error: null }),
+            };
+            const admin = { from: () => ({ select: () => query }) };
+            const generations = { sentCount: exchanges.length, exchanges, forSession: () => exchanges, settledForSession: async () => exchanges };
+            const r = sink();
+            await focusCoachingRows(page as never, r as never, admin as never, 'sess-1', 'uid-1',
+                { product: 'focus_points', status: 502, reason: 'provider_timeout', generations: generations as never });
+            const row = r.rows.find((x) => x.step === 'Focus coaching rendered');
+            expect(row).toBeDefined();
+            expect(scalarsOnly(row!.evidence), 'receipt evidence holds scalars only').toEqual([]);
+            return row!;
+        };
+        const row = await evidenceFor([exchange(j3bFirstTake)]);
+        expect(row.verdict).toBe('FAIL');
+        expect(row.detail).toContain('attempts: 1 provider_timeout/none/15005ms → 2 provider_http_5xx/503/1922ms → 3 provider_timeout/none/15001ms');
+        expect(row.evidence).toMatchObject({ providerStatus: null, takeExchangeUnique: true, externalOutcome: null,
+            providerAttempts: '1 provider_timeout/none/15005ms → 2 provider_http_5xx/503/1922ms → 3 provider_timeout/none/15001ms' });
+        // Control: an ambiguous exchange set for the take (two lifecycles) records nothing and proves nothing.
+        const other = { ...exchange(j3bFirstTake), sent: { ...exchange(j3bFirstTake).sent, requestId: 'life-OTHER' } };
+        const ambiguous = await evidenceFor([exchange(j3bFirstTake), other]);
+        expect(ambiguous.verdict).toBe('FAIL');
+        expect(ambiguous.evidence).toMatchObject({ takeExchangeUnique: false, providerAttempts: 'none reported' });
     });
 });

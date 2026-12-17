@@ -94,7 +94,7 @@ async function initialize(candidateId: ArmId, backend: 'wasm' | 'webgpu', consen
     const result = await selected.init(privatePreparationBudgetMs('private', false, candidate));
     assertCurrentEngine(selected, selectedGeneration);
     if (!result.isOk) throw result.error;
-    if (selected.getMetadata().candidateId !== candidateId) throw new Error('Facade initialized a different candidate');
+    if (selected.getMetadata()?.candidateId !== candidateId) throw new Error('Facade initialized a different candidate');
     const evidence = selected.getExecutionEvidence();
     state.candidateId = candidateId;
     state.decodedCount = 0;

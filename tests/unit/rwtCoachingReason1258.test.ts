@@ -40,7 +40,9 @@ describe('#1258 coaching failure reason in the receipt', () => {
             // Codex r4188372897: no out-of-contract value is ever written.
             expect(src).not.toContain("'unreadable'");
         }
-        expect(openMic).toMatch(/httpStatus: coaching\.status, failureReason: coaching\.reason/);
+        // The Open Mic row writer lives in rwtJourney (openMicCoachingRenderedRow) so it runs offline; the spec calls it.
+        expect(openMic).toContain('openMicCoachingRenderedRow(receipt, { state, coaching, take, parent: coachingParent, rendered, ui, firstSave, coachingMs });');
+        expect(journey.slice(journey.indexOf('export function openMicCoachingRenderedRow('))).toMatch(/httpStatus: coaching\.status, failureReason: coaching\.reason/);
         // #1258 (PM 6173420642 §3): the Focus row's evidence comes from the take's own exchange when there is exactly one.
         expect(journey).toMatch(/httpStatus: take\.unique \? take\.evidence\.httpStatus : request\.status, failureReason: take\.unique \? take\.evidence\.reason : request\.reason \?\? null/);
     });
@@ -75,7 +77,7 @@ describe('#1258 coaching failure reason in the receipt', () => {
         // Open Mic: the settle sits after the terminal-state wait and before the coaching row.
         const omSettle = openMic.indexOf('if (!(await settleCoachingReason(coaching.reasonRead))) coaching.reason = COACHING_REASON_UNKNOWN;');
         expect(omSettle).toBeGreaterThan(-1);
-        expect(omSettle).toBeLessThan(openMic.indexOf("receipt.row('coaching rendered'"));
+        expect(omSettle).toBeLessThan(openMic.indexOf('openMicCoachingRenderedRow(receipt,'));
         // Focus: the caller no longer settles early; focusCoachingRows settles after its 180 s terminal poll.
         expect(focus).not.toContain('settleCoachingReason(');
         const fn = journey.slice(journey.indexOf('export async function focusCoachingRows('));

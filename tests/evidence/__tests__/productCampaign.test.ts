@@ -58,7 +58,11 @@ describe('configuration-only product campaign',()=>{
       writeFileSync(join(root,'campaign.json'),JSON.stringify(campaign));writeFileSync(join(root,'audio.wav'),'changed');
       expect(()=>readProductCampaign(root,'campaign.json')).toThrow('campaign_audio_hash_mismatch');
       writeFileSync(join(root,'audio.wav'),'fixture bytes');
-      writeFileSync(join(root,'campaign.json'),JSON.stringify({...campaign,candidates:['v2:base.en','v4:base:q4'],maximumTakes:4}));
+      for (const candidate of ['v4:base:q4', 'v4:base:int8', 'v4:distil:q4']) {
+        writeFileSync(join(root,'campaign.json'),JSON.stringify({...campaign,candidates:['v2:base.en',candidate],maximumTakes:4}));
+        expect(()=>readProductCampaign(root,'campaign.json')).toThrow('campaign_candidate_retired');
+      }
+      writeFileSync(join(root,'campaign.json'),JSON.stringify({...campaign,candidates:['v2:base.en','unknown-model'],maximumTakes:4}));
       expect(()=>readProductCampaign(root,'campaign.json')).toThrow('campaign_candidate_unsupported');
     }finally{rmSync(root,{recursive:true,force:true});vi.unstubAllGlobals();}
   });

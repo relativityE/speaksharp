@@ -142,14 +142,14 @@ describe('green means green — a failing command may never report a passing ste
   });
 
   it('the identity audit is now genuinely gated', () => {
-    const step = runSteps('unaffiliated-identity-audit.yml')
+    const step = runSteps('diagnostics.yml')
       .find((s) => s.body.includes('unaffiliated-identity-audit.mjs'));
     expect(step, 'the audit step disappeared').toBeDefined();
     expect(setsPipefail(step!.body)).toBe(true);
   });
 
   it("this PR's own workflows are NOT exempt", () => {
-    for (const f of ['postgrest-contract-matrix.yml', 'atomic-completion-concurrency-matrix.yml']) {
+    for (const f of ['db-contract-matrix.yml']) {
       expect(FROZEN_BASELINE.map((e) => e.workflow)).not.toContain(f);
       expect(workflows).toContain(f);
     }

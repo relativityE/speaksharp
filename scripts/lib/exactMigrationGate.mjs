@@ -21,6 +21,156 @@ const RETIREMENT_WITHHELD_BILLING = Object.freeze({
     mustRemainPending: true,
 });
 
+// Reviewed absence prerequisite for the #1831 start-abandonment target, NOT an apply target: the #1829 refund
+// follow-up ships separately (PO hold), so exact abandonment application must leave it pending.
+const ABANDONMENT_WITHHELD_REFUND = Object.freeze({
+    version: '20261112130000',
+    file: '20261112130000_stripe_refund_followups.sql',
+    sha256: '47fce28446a1e8f56c27dd10a6bb92e803a5907db0fd9d7fa67cbf11f9701fe8',
+    mustRemainPending: true,
+});
+
+// Reviewed absence prerequisite for the coaching-chain targets, NOT an apply target: the #1643 single-use completion
+// qualification (#2005) depends on the withheld completion-billing settlement (129), so exact coaching application must
+// leave it pending. A changed file or an applied row refuses.
+const COMPLETION_QUALIFICATION_WITHHELD = Object.freeze({
+    version: '20261128220000',
+    file: '20261128220000_account_completion_qualification_single_use.sql',
+    sha256: 'bdedf4d20fa526c5c9db9b2887f0b29b7df37746d855d309a669d7764fbf0ebc',
+    mustRemainPending: true,
+});
+
+export const ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION = Object.freeze({
+    version: COMPLETION_QUALIFICATION_WITHHELD.version,
+    file: COMPLETION_QUALIFICATION_WITHHELD.file,
+    sha256: COMPLETION_QUALIFICATION_WITHHELD.sha256,
+    classification: 'staged',
+});
+
+export const ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION = Object.freeze({
+    version: '20261129233000',
+    file: '20261129233000_account_closure_terminal_email_minimization.sql',
+    sha256: 'cf795d22b37683b089d58a78269aab532d9d534fb2775d079ed6e4934e87c2dd',
+    classification: 'staged',
+});
+
+export const COACHING_READINESS_MIGRATION = Object.freeze({
+    version: '20261126005433',
+    file: '20261126005433_coaching_model_readiness.sql',
+    sha256: 'fa07703cef9764d346621e6a2a2543606a1e3eb5b24fa1e1265bd0f24e243079',
+    classification: 'staged',
+});
+
+export const COACHING_CHECKS_MIGRATION = Object.freeze({
+    version: '20261127144500', file: '20261127144500_coaching_model_selection_checks.sql',
+    sha256: '8698f1aee329f0c64b7342f8b72dd0cf5cb0514684ab90f96f634a0f3e43320d', classification: 'staged',
+});
+
+// Focus Points partial coverage: additive and independent of billing and coaching (one optional column + the unguarded
+// finalize body). Like the coaching migrations, it never requires or hides the withheld billing/refund migrations.
+export const FOCUS_PARTIAL_MIGRATION = Object.freeze({
+    version: '20261127210000', file: '20261127210000_objective_evidence_partial_coverage.sql',
+    sha256: 'ebd84ec68178edc8ece0e91cd5040411c10fe91f5de504e371b4891ae077f33c', classification: 'staged',
+});
+
+// PO 2026-11-29 (Claude path): the synthetic-run review evidence table (#2015) and the Claude provider / run-scoped pin /
+// one-time grant (#2018). Both additive and service-role-scoped, independent of billing, after Focus partial coverage on the
+// production ledger in this order.
+export const REVIEW_EVIDENCE_MIGRATION = Object.freeze({
+    version: '20261129190000', file: '20261129190000_coaching_review_evidence.sql',
+    sha256: '1f213b62440c9124e9a5a99b703bf77b9cd4ed47a16874678a6327029ed3e0c7', classification: 'staged',
+});
+export const CLAUDE_PROVIDER_MIGRATION = Object.freeze({
+    version: '20261129230000', file: '20261129230000_claude_provider.sql',
+    sha256: '2b74870c09a38bbc9235f4da37b1612d5da081815fb5ade813da47bb29a30f49', classification: 'staged',
+});
+// PO 2026-12-04 (coaching fallback, Auto mode only): the Gemini -> Claude coaching fallback's override, ranking, monthly
+// Claude cap and spend ledger. Additive and service-role-scoped, independent of billing and of the account/privacy rollout;
+// it requires the Claude provider (and so the whole chain) and leaves the qualification and retention entries in whatever
+// state the ledger holds, so either order with the privacy rollout stays applicable.
+export const COACHING_FALLBACK_MIGRATION = Object.freeze({
+    version: '20261204120000', file: '20261204120000_coaching_fallback.sql',
+    sha256: 'ce0b43dd37b1da0e0ea303f9ffd581239ecdb70d76f2d97aa8e71c5c011dc7ed', classification: 'staged',
+});
+// #1900 / J1.e (PO 2026-12-05): the one take admitted while the trial was live finishes and saves after expiry, and coaching
+// persistence checks product access at the wall clock inside its own transaction. Replaces update_user_usage,
+// complete_session_v2 (re-pinning its retention pin) and the #1835 coaching persist wrapper, and adds two owner-only helpers.
+// Allowlisted after the coaching fallback, in Production-ledger order: it requires the whole coaching chain before it (Production
+// holds it) and, like the fallback, leaves billing 129 and the privacy entries in whatever state the ledger holds.
+export const TAKE_CROSSES_EXPIRY_MIGRATION = Object.freeze({
+    version: '20261205030000', file: '20261205030000_take_crosses_trial_expiry_1900.sql',
+    sha256: '33d633d56cf1372dea7b0626ecfd5872e656c84994f22bcaffcc5b54e286b75a', classification: 'staged',
+});
+// #2079 (follows #1900): Stop's at-cap save keeps the take's lease, so the one take admitted in trial still saves after expiry
+// when its first save is the at-cap create. Replaces only create_session_and_update_usage (re-pinning its retention pin).
+// Allowlisted directly after #1900, which it requires: the admission it relies on is #1900's.
+export const AT_CAP_LEASE_MIGRATION = Object.freeze({
+    version: '20261205160000', file: '20261205160000_at_cap_save_keeps_take_lease_2079.sql',
+    sha256: '10496d376cbdd3fd6308235486eaebea45f058749a28aeaae226d1d28f5909c3', classification: 'staged',
+});
+// #2090 (follows #2079): an at-cap take's own completed 600 s save completes its row once, so Stop reports the save and Retry
+// Save stays idempotent. Replaces only complete_session_v2 (re-pinning its retention pin). Allowlisted directly after #2079,
+// which it requires, on the same terms as #2079 and #1900.
+export const AT_CAP_FIRST_COMPLETION_MIGRATION = Object.freeze({
+    version: '20261207140000', file: '20261207140000_at_cap_first_completion_2090.sql',
+    sha256: '422014738271e9663329d1b55374ebf30c0e2f373153b8bea1048a67a116089e', classification: 'staged',
+});
+// The independent coaching chain, in production-ledger order: each requires its predecessors, never billing.
+export const COACHING_CHAIN = Object.freeze([COACHING_READINESS_MIGRATION, COACHING_CHECKS_MIGRATION, FOCUS_PARTIAL_MIGRATION,
+    REVIEW_EVIDENCE_MIGRATION, CLAUDE_PROVIDER_MIGRATION, COACHING_FALLBACK_MIGRATION]);
+
+export const STRICT_APP_INSTANCE_MIGRATION = Object.freeze({
+    version: '20261203180000',
+    file: '20261203180000_strict_app_instance.sql',
+    sha256: 'df952050eb596337568fea8876516696a9286b11c1cd4148e31da6d7eabe1f55',
+    classification: 'staged',
+});
+
+// J5.c (Sam, Dec 8; PO Dec 7 22:59Z): a take whose tab closed mid-recording is recovered once, from a content-free
+// checkpoint, into History as interrupted; its checkpoint expires through an owner-only Supabase Cron job even if the person
+// never returns. Additive: three sessions columns, two client RPCs, private helpers, three triggers and one cron job. It requires
+// the one-instance fence (#2062, its recovery rule under enforcement ON), #1900, #2079 and #2090 (complete_session_v2, which
+// saves the take) and the coaching chain before them, all as Production holds them, and leaves billing 129 and the privacy
+// entries in whatever state the ledger holds. pg_cron must be installed first: without it the expiry job is not registered.
+export const CLOSED_TAB_CHECKPOINT_MIGRATION = Object.freeze({
+    version: '20261208010000',
+    file: '20261208010000_closed_tab_take_checkpoint_j5c.sql',
+    sha256: '05f4964835afa6b76d36fd5a5a8b00d59396cf718fc42f3b0f7dc0ce59d2937b',
+    classification: 'staged',
+});
+
+// Read-only observer of the existing runtime prerequisites; it is never itself a prerequisite.
+export const CANARY_READINESS_OBSERVER_MIGRATION = Object.freeze({
+    version: '20261209023000',
+    file: '20261209023000_canary_runtime_readiness_v1.sql',
+    sha256: '95454759b7533d81f58eb0eee38e280b0d193996d8b75a4b0536450910f84965',
+    classification: 'staged',
+    runtimeReadinessObserver: true,
+});
+
+// J6 (nightly 49570277411): the pagehide release and the atomic same-tab handoff for the strict one-instance slot. Additive:
+// one nullable column and two client RPCs. Like J5.c it requires the one-instance fence (#2062) and everything J5.c requires,
+// and J5.c itself, plus the canary observer allowlisted before it (Production holds all of them); it leaves billing 129 and the
+// privacy entries as the ledger holds them. It postdates the observer's fixed contract, so the observer never requires it.
+export const APP_INSTANCE_RELOAD_HANDOFF_MIGRATION = Object.freeze({
+    version: '20261215170000',
+    file: '20261215170000_app_instance_reload_grace_j6.sql',
+    sha256: '7e92565cf58bd57195e2edfb932b0749c3d7bb05f22e5828c2c9425989b123a9',
+    classification: 'staged',
+    afterRuntimeReadinessContract: true,
+});
+
+// J7.c recovery (nightly 49809044924): open_rwt_feedback_fence_v1 takes FOR KEY SHARE on its exact Auth owner row before it
+// inserts, so a fence can no longer be committed for an account deleted concurrently (rwt_feedback_fences has no FK to Auth).
+// One CREATE OR REPLACE of an existing service-role-only function; grants unchanged. Placed and gated exactly like J6.
+export const FEEDBACK_FENCE_OPEN_LOCK_MIGRATION = Object.freeze({
+    version: '20261216190000',
+    file: '20261216190000_feedback_fence_open_owner_lock.sql',
+    sha256: 'f4f49cbc039a339cae5767b8169a5eb953eab2c1b2bf915be95b158a77ed7567',
+    classification: 'staged',
+    afterRuntimeReadinessContract: true,
+});
+
 export const EXACT_MIGRATION_ALLOWLIST = Object.freeze([
     Object.freeze({
         version: '20260811143000',
@@ -274,6 +424,90 @@ export const EXACT_MIGRATION_ALLOWLIST = Object.freeze([
         classification: 'staged',
     }),
     Object.freeze({
+        // #1831: settle a Start that never recorded. Must follow the local retirement; the completion-billing
+        // successor and the #1829 refund follow-up stay pending. Exact apply and catalog proof remain mandatory.
+        version: '20261112133000',
+        file: '20261112133000_recording_start_abandonment_1643.sql',
+        sha256: '37bbfd561ef825cae92fa6787adc87f786a97a6c219fc1941572a6dd714e158e',
+        classification: 'staged',
+    }),
+    Object.freeze({
+        // #1811: the AHT-02/07/08 transactional feedback fence on user_issue_reports. Must follow the start abandonment;
+        // the completion-billing successor and the #1829 refund follow-up stay pending. Exact apply and catalog proof
+        // remain mandatory. No application caller: only the service role reaches its RPCs.
+        version: '20261114100000',
+        file: '20261114100000_rwt_feedback_fence_1811.sql',
+        sha256: '9aa48a5642765beb1c36f305ed62482bca67928d97bd5c1efeb1296e0c79176c',
+        classification: 'staged',
+    }),
+    Object.freeze({
+        // #1863: the unpaid-expiry payment wall (product access on reads and product RPCs). Release order v2 (Sam, 18 Nov): after the
+        // new Edge, before #1835. The completion-billing successor and the #1829 refund follow-up stay pending. Exact apply and catalog
+        // proof remain mandatory.
+        version: '20261114170000',
+        file: '20261114170000_payment_wall_product_access_1863.sql',
+        sha256: '407a49072c928ed52015d5d696791e4506a25468f9a71098db418b1f18cf3f59',
+        classification: 'staged',
+    }),
+    Object.freeze({
+        // #1835: practice privacy choices (transcript save and AI coaching opt-in) and the consent-bound coaching persist. Must follow
+        // the payment wall; the same two holds stay pending. Exact apply and catalog proof remain mandatory.
+        version: '20261117105700',
+        file: '20261117105700_practice_privacy_choices_1835.sql',
+        sha256: '8e21fe2237c70c75fcaeee8cb74e17b679ab187f6936b9ccd5c311c51dedf9b7',
+        classification: 'staged',
+    }),
+    Object.freeze({
+        // #1827 outcome 4 D2: the original take's coaching tip kept with its repeat (attempt columns, private helpers, attempt
+        // and session triggers), copied only while the owner's #1835 choice allows AI coaching. Must follow #1835; the same
+        // two holds stay pending. Exact apply and catalog proof remain mandatory.
+        version: '20261119120000',
+        file: '20261119120000_repeat_practised_tip.sql',
+        sha256: '199f8593445e477cf84397e47cb9234cf3063c0a22a6b812ef9a7e8fb053f3f4',
+        classification: 'staged',
+    }),
+    Object.freeze({
+        // #1906: the exact deleted-account save-journal cleanup, after repeat-tip and with both existing holds.
+        version: '20261119200000',
+        file: '20261119200000_deleted_account_save_journal_cleanup_1643.sql',
+        sha256: '48088287571cca34007a42018a67df6ccd702bddcda1579ec85f208daaef834c',
+        classification: 'staged',
+    }),
+    Object.freeze({
+        // Migration 129 (#1740 completion billing settlement), after #1906 and with the #1829 refund hold. Its version
+        // sorts BEFORE eight already-applied entries above, so it is pushed with --include-all from a workspace whose
+        // only pending file is this one (OUT_OF_ORDER_TARGETS); the dry-run gate proves that. Schema-only: completion
+        // stays OFF and unbound (its own guard and the completion-settlement postflight both require it).
+        version: RETIREMENT_WITHHELD_BILLING.version,
+        file: RETIREMENT_WITHHELD_BILLING.file,
+        sha256: RETIREMENT_WITHHELD_BILLING.sha256,
+        classification: 'staged',
+    }),
+    COACHING_READINESS_MIGRATION,
+    COACHING_CHECKS_MIGRATION,
+    FOCUS_PARTIAL_MIGRATION,
+    REVIEW_EVIDENCE_MIGRATION,
+    CLAUDE_PROVIDER_MIGRATION,
+    ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION,
+    ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION,
+    // After the privacy entries so their required sets stay unchanged; the fallback requires none of them (see below).
+    COACHING_FALLBACK_MIGRATION,
+    // #1900: after the fallback, requiring the coaching chain and none of the privacy entries (see below).
+    TAKE_CROSSES_EXPIRY_MIGRATION,
+    // #2079: directly after #1900, requiring it and, like it, the coaching chain and none of the privacy entries.
+    AT_CAP_LEASE_MIGRATION,
+    // #2090: directly after #2079, requiring it and #1900 and, like them, the coaching chain and none of the privacy entries.
+    AT_CAP_FIRST_COMPLETION_MIGRATION,
+    // #2055/#2062: after #1900, #2079 and #2090 and independent of all three (neither side requires the other; each leaves the other as it is).
+    STRICT_APP_INSTANCE_MIGRATION,
+    // J5.c: after #2062, which it requires together with #1900, #2079, #2090 and the coaching chain.
+    CLOSED_TAB_CHECKPOINT_MIGRATION,
+    CANARY_READINESS_OBSERVER_MIGRATION,
+    // J6: after J5.c and the observer; requires J5.c and everything J5.c requires (see resolveExactMigrationConfig).
+    APP_INSTANCE_RELOAD_HANDOFF_MIGRATION,
+    // J7.c: after J6, on J6's terms (requires J6 and everything J6 requires).
+    FEEDBACK_FENCE_OPEN_LOCK_MIGRATION,
+    Object.freeze({
         version: '20260812042000',
         file: '20260812042000_trial_activation_stamp_1282.sql',
         sha256: '41f10614d396769f49236cb355205e80122a969d1784f803d5b127ab8e5cb181',
@@ -330,26 +564,99 @@ function parseExcludedMigrations(env) {
 }
 
 /** Resolve the workflow-pinned exact-migration contract, retaining the webhook gate as the default. */
+// Allowlisted targets whose version sorts before already-applied migrations. `supabase db push` refuses such a file
+// without --include-all; the isolated workspace leaves it the ONLY pending file, and the dry-run gate proves that.
+// Retention joins them with the coaching fallback (PO 2026-12-04): once 20261204120000 is applied, 20261129233000 sorts before it.
+export const OUT_OF_ORDER_TARGETS = Object.freeze([RETIREMENT_WITHHELD_BILLING.version, ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION.version,
+    ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION.version, STRICT_APP_INSTANCE_MIGRATION.version]);
+
+// One exclusion per version: an allowlisted later entry and a reviewed hold can name the same migration (129 is both).
+const uniqueExclusions = rows => {
+    const seen = new Map();
+    for (const row of rows) seen.set(row.version, seen.has(row.version) ? { ...seen.get(row.version), ...row } : row);
+    return [...seen.values()];
+};
+
 export function resolveExactMigrationConfig(env = process.env) {
     if (env.SELECTED_TARGET_VERSION) {
         const targetIndex = EXACT_MIGRATION_ALLOWLIST.findIndex(({ version }) => version === env.SELECTED_TARGET_VERSION);
         if (targetIndex < 0) throw new Error('selected migration is not in the checked-in allowlist');
         const target = EXACT_MIGRATION_ALLOWLIST[targetIndex];
+        // A coaching-chain target requires exactly the chain members before it; every other target requires none of them.
+        const isCanaryObserver = target === CANARY_READINESS_OBSERVER_MIGRATION;
+        const chainIndex = COACHING_CHAIN.indexOf(target);
+        const inChain = chainIndex >= 0;
+        const privacyVersions = new Set([ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION.version,
+            ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION.version]);
+        const inPrivacyRollout = privacyVersions.has(target.version);
+        const inAppInstanceRollout = target === STRICT_APP_INSTANCE_MIGRATION;
+        // J5.c requires everything #2062 requires plus #2062 itself and the #1900/#2079/#2090 trio, and leaves billing 129
+        // and the privacy entries as they are.
+        const afterAppInstance = target === CLOSED_TAB_CHECKPOINT_MIGRATION || target === APP_INSTANCE_RELOAD_HANDOFF_MIGRATION
+            || target === FEEDBACK_FENCE_OPEN_LOCK_MIGRATION;
+        const chainBefore = new Set(COACHING_CHAIN.slice(0, Math.max(chainIndex, 0)).map(({ version }) => version));
+        const chainVersions = new Set(COACHING_CHAIN.map(({ version }) => version));
+        // The fallback is allowlisted after the privacy entries but independent of them: it neither requires them nor
+        // requires them pending (an applied qualification or retention row stays applied; a pending one stays pending).
+        const isFallback = target === COACHING_FALLBACK_MIGRATION;
+        // #1900 follows the whole coaching chain (required, as Production holds it) and is as independent of billing and of the
+        // privacy entries as the fallback is.
+        // #2079 sits directly after #1900 and requires it, on the same terms.
+        // #2090 sits directly after #2079 and requires both, on the same terms.
+        const afterChain = target === TAKE_CROSSES_EXPIRY_MIGRATION || target === AT_CAP_LEASE_MIGRATION
+            || target === AT_CAP_FIRST_COMPLETION_MIGRATION;
+        const independentOfPrivacy = isFallback || afterChain || afterAppInstance;
+        // A target that is neither in the chain nor #1900 (commercial activation, allowlisted after both) requires neither and
+        // leaves them as they are, exactly as its exclusions say.
+        const coachingVersions = new Set([...chainVersions, TAKE_CROSSES_EXPIRY_MIGRATION.version, AT_CAP_LEASE_MIGRATION.version,
+            AT_CAP_FIRST_COMPLETION_MIGRATION.version]);
+        // Coaching is additive and independent of completion billing. Leave that migration
+        // in its existing ledger state, and do not hide it if it is already applied.
+        const independentBilling = { version: RETIREMENT_WITHHELD_BILLING.version, file: RETIREMENT_WITHHELD_BILLING.file, sha256: RETIREMENT_WITHHELD_BILLING.sha256 };
+
         return {
             targetVersion: target.version,
             targetFile: target.file,
             targetSha256: target.sha256,
             classification: target.classification,
-            requiresIncludeAll: targetIndex === 0,
-            requiredAppliedVersions: [
+            requiresIncludeAll: targetIndex === 0 || OUT_OF_ORDER_TARGETS.includes(target.version),
+            requiredAppliedVersions: isCanaryObserver
+                ? [APPLIED_WEBHOOK_PREREQUISITE, ...EXACT_MIGRATION_ALLOWLIST
+                    .filter(m => m.classification === 'staged' && !m.runtimeReadinessObserver && !m.afterRuntimeReadinessContract)
+                    .map(m => m.version)]
+                : [
                 APPLIED_WEBHOOK_PREREQUISITE,
-                ...EXACT_MIGRATION_ALLOWLIST.slice(0, targetIndex).map(({ version }) => version),
+                ...EXACT_MIGRATION_ALLOWLIST.slice(0, targetIndex).map(({ version }) => version)
+                    // Only a migration allowlisted after the observer's fixed contract (J6) requires the observer itself.
+                    .filter(version => (version !== CANARY_READINESS_OBSERVER_MIGRATION.version || target.afterRuntimeReadinessContract === true)
+                        && (!(inChain || afterChain || inAppInstanceRollout || afterAppInstance) || version !== independentBilling.version)
+                        // Each chain member sits after (and requires) its chain predecessors, matching the T2 ledger order.
+                        && (!coachingVersions.has(version) || chainBefore.has(version) || inPrivacyRollout || afterChain || afterAppInstance
+                            || (inAppInstanceRollout && chainVersions.has(version)))
+                        && (!privacyVersions.has(version) || inPrivacyRollout)
+                        && ((version !== STRICT_APP_INSTANCE_MIGRATION.version && version !== CLOSED_TAB_CHECKPOINT_MIGRATION.version
+                            && version !== APP_INSTANCE_RELOAD_HANDOFF_MIGRATION.version && version !== FEEDBACK_FENCE_OPEN_LOCK_MIGRATION.version)
+                            || target.classification !== 'commercial-activation')),
             ],
-            excludedMigrations: [
+            excludedMigrations: uniqueExclusions([
                 ...EXACT_MIGRATION_ALLOWLIST.slice(targetIndex + 1)
                     .map(({ version, file }) => ({ version, file })),
+                ...(isCanaryObserver ? [ABANDONMENT_WITHHELD_REFUND] : []),
                 ...(target.version === '20261110173548' ? [RETIREMENT_WITHHELD_BILLING] : []),
-            ],
+                ...(['20261112133000', '20261114100000', '20261114170000', '20261117105700', '20261119120000', '20261119200000'].includes(target.version) ? [RETIREMENT_WITHHELD_BILLING, ABANDONMENT_WITHHELD_REFUND] : []),
+                ...(target.version === RETIREMENT_WITHHELD_BILLING.version ? [ABANDONMENT_WITHHELD_REFUND] : []),
+                ...(inPrivacyRollout ? [ABANDONMENT_WITHHELD_REFUND, ...(target === ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION
+                    ? [{ ...ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION, mustRemainPending: true }] : [])] : []),
+                ...((inChain || afterChain || inAppInstanceRollout || afterAppInstance) ? [independentBilling, ...((independentOfPrivacy || inAppInstanceRollout)
+                    // #2062 also leaves #1900, #2079 and #2090 as they are (allowlisted before it, not required): applied stays applied, pending stays pending.
+                    ? [ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION, ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION, ...(inAppInstanceRollout ? [TAKE_CROSSES_EXPIRY_MIGRATION, AT_CAP_LEASE_MIGRATION, AT_CAP_FIRST_COMPLETION_MIGRATION] : [])]
+                        .map(({ version, file }) => ({ version, file }))
+                    : []), ABANDONMENT_WITHHELD_REFUND, ...((independentOfPrivacy || inAppInstanceRollout) ? [] : [COMPLETION_QUALIFICATION_WITHHELD])] : []),
+                ...(target.classification === 'commercial-activation'
+                    ? [...COACHING_CHAIN, TAKE_CROSSES_EXPIRY_MIGRATION, AT_CAP_LEASE_MIGRATION, AT_CAP_FIRST_COMPLETION_MIGRATION, ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION, ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION, STRICT_APP_INSTANCE_MIGRATION, CLOSED_TAB_CHECKPOINT_MIGRATION, CANARY_READINESS_OBSERVER_MIGRATION,
+                        APP_INSTANCE_RELOAD_HANDOFF_MIGRATION, FEEDBACK_FENCE_OPEN_LOCK_MIGRATION]
+                        .map(({ version, file }) => ({ version, file })) : []),
+            ]),
             allowlisted: true,
         };
     }
@@ -725,6 +1032,39 @@ export const TARGET_POSTFLIGHT_GATES = Object.freeze([
     Object.freeze({ id: 'postflight_20261024083000', targetFile: '20261024083000_account_coaching_unknown_fence_1643' }),
     Object.freeze({ id: 'postflight_20261025021046', targetFile: '20261025021046_content_free_retention_evidence' }),
     Object.freeze({ id: 'postflight_20261110173548', targetFile: '20261110173548_account_coaching_local_retirement' }),
+    Object.freeze({ id: 'postflight_20261112133000', targetFile: '20261112133000_recording_start_abandonment_1643' }),
+    Object.freeze({ id: 'postflight_20261114100000', targetFile: '20261114100000_rwt_feedback_fence_1811' }),
+    // #1863 payment wall: the whole touched catalog equals the reviewed, source-derived expectation (read-only).
+    Object.freeze({ id: 'postflight_20261114170000', targetFile: '20261114170000_payment_wall_product_access_1863' }),
+    // #1835 practice privacy: choice table, grants, policies, consent functions and triggers, exact (read-only).
+    Object.freeze({ id: 'postflight_20261117105700', targetFile: '20261117105700_practice_privacy_choices_1835' }),
+    // #1827 D2 repeat tip: attempt columns, private helpers and triggers exact; no API role can execute a helper (read-only).
+    Object.freeze({ id: 'postflight_20261119120000', targetFile: '20261119120000_repeat_practised_tip' }),
+    Object.freeze({ id: 'postflight_20261119200000', targetFile: '20261119200000_deleted_account_save_journal_cleanup_1643' }),
+    Object.freeze({ id: 'postflight_20261027192550', targetFile: '20261027192550_account_completion_billing_settlement' }),
+    Object.freeze({ id: 'postflight_20261127144500', targetFile: '20261127144500_coaching_model_selection_checks' }),
+    Object.freeze({ id: 'postflight_20261127210000', targetFile: '20261127210000_objective_evidence_partial_coverage' }),
+    Object.freeze({ id: 'postflight_20261129190000', targetFile: '20261129190000_coaching_review_evidence' }),
+    Object.freeze({ id: 'postflight_20261129230000', targetFile: '20261129230000_claude_provider' }),
+    Object.freeze({ id: 'postflight_20261128220000', targetFile: '20261128220000_account_completion_qualification_single_use' }),
+    Object.freeze({ id: 'postflight_20261129233000', targetFile: '20261129233000_account_closure_terminal_email_minimization' }),
+    // Coaching fallback: service-role read-only tables, forced RLS, closed RPC ACLs and the approved-pair override CHECK (read-only).
+    Object.freeze({ id: 'postflight_20261204120000', targetFile: '20261204120000_coaching_fallback' }),
+    // #1900: replaced bodies exact against their source, owner-only helpers, unchanged ACLs and the retention pins (read-only).
+    Object.freeze({ id: 'postflight_20261205030000', targetFile: '20261205030000_take_crosses_trial_expiry_1900' }),
+    // #2079: create_session_and_update_usage exact against its source, its ACL unchanged and the retention pins (read-only).
+    Object.freeze({ id: 'postflight_20261205160000', targetFile: '20261205160000_at_cap_save_keeps_take_lease_2079' }),
+    // #2090: complete_session_v2 exact against its source, its ACL unchanged and the retention pins (read-only).
+    Object.freeze({ id: 'postflight_20261207140000', targetFile: '20261207140000_at_cap_first_completion_2090' }),
+    Object.freeze({ id: 'postflight_20261203180000', targetFile: '20261203180000_strict_app_instance' }),
+    // J5.c: the new functions exact against their source and their ACLs exact, the three columns and both CHECKs validated,
+    // both triggers enabled, exactly one active expiry cron job, the retention pins and every other public function unchanged.
+    Object.freeze({ id: 'postflight_20261209023000', targetFile: '20261209023000_canary_runtime_readiness_v1' }),
+    Object.freeze({ id: 'postflight_20261208010000', targetFile: '20261208010000_closed_tab_take_checkpoint_j5c' }),
+    // J6: the released-instance column and both functions' shape and signed-in-only EXECUTE (read-only).
+    Object.freeze({ id: 'postflight_20261215170000', targetFile: '20261215170000_app_instance_reload_grace_j6' }),
+    // J7.c: open_rwt_feedback_fence_v1 holds the owner lock, its shape and service-role-only EXECUTE (read-only).
+    Object.freeze({ id: 'postflight_20261216190000', targetFile: '20261216190000_feedback_fence_open_owner_lock' }),
 ]);
 
 /**

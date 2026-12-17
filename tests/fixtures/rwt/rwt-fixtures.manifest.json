@@ -122,6 +122,55 @@
         null
       ],
       "pointAudioWindowsProvenance": "Pinned from the WAV waveform: each window runs from the end of the sentence-boundary pause before the point's sentence to the start of the pause after it (ffmpeg silencedetect noise=-45dB d=0.18 over this exact file; the comma pause after 'First,/Second,/Third,/Fourth,' falls inside the window). Corroborated against the script order and offline whisper-base.en segment timestamps (transformers.js 2.17.2, self-hosted model): starts agree within 0.06 s; whisper ends run up to 0.27 s later because they include the trailing pause. Seconds from audio start. Point 3 is the paraphrase sentence; point 4 is never spoken (null) and must never be marked."
+    },
+    "focus_points_partial_repeat_tts": {
+      "file": "focus_points_partial_repeat_tts.wav",
+      "sha256": "fe99dd260e5e36b8f936d6a1bf61777c259773d4a54d71563cdd102c32a14d2f",
+      "kind": "synthetic",
+      "speechSeconds": 22.8,
+      "trailingSilenceSeconds": 15,
+      "script": "Dev fixture (not the PO script): the J3.b Practice-again take. The partial script with point 3 finished ('for two weeks'), the behaviour the first take's coaching flags; point 4 still absent",
+      "spokenText": "Here is our plan for a better weekly handoff. First, updates get lost across scattered tools. People cannot tell which changes matter. Second, a shared board assigns an owner and deadline to every task, so teammates know who to contact for help. After that we will pilot the board with one team for two weeks before anyone else uses it. Thanks for listening.",
+      "generation": "Recorded once on macOS with the generator's recipe (say -v Samantha -r 150 to AIFF, sha256 62e8516a3ca2cb2e97a3161e65a7e878d8585290514887d0d1ff84ddebc1fa4c), then the generator's own ffmpeg line (apad 15 s, 16 kHz mono s16, -bitexact, -map_metadata -1). Not added to generate-rwt-tts-fixtures.sh, whose reviewed script list is pinned by the source contract.",
+      "topic": "A better weekly team handoff",
+      "points": [
+        "Updates get lost across scattered tools.",
+        "A shared board assigns an owner and deadline.",
+        "Pilot the board with one team for two weeks.",
+        "Measure missed deadlines and time spent on status requests."
+      ],
+      "expectedFinal": [
+        "covered",
+        "covered",
+        "covered",
+        "missing"
+      ],
+      "localV2Baseline": {
+        "model": "whisper-base.en (transformers.js 2.17.2, offline)",
+        "words": 64,
+        "pointPhrasesPresent": [
+          true,
+          true,
+          true,
+          false
+        ]
+      },
+      "pointAudioWindows": [
+        [
+          2.91,
+          6.21
+        ],
+        [
+          9.02,
+          13.2
+        ],
+        [
+          16.33,
+          21.41
+        ],
+        null
+      ],
+      "pointAudioWindowsProvenance": "Pinned from the WAV waveform with the same recipe as focus_points_partial_tts (ffmpeg silencedetect noise=-45dB d=0.18 over this exact file; each window runs from the end of the pause before the point's sentence to the start of the pause after it). Seconds from audio start. Point 3 is the finished sentence; point 4 is never spoken (null) and must never be marked."
     }
   }
 }

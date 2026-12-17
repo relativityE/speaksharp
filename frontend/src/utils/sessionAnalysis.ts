@@ -1,4 +1,5 @@
 import type { PracticeSession } from '@/types/session';
+import { PACE_MIN_WPM, PACE_MAX_WPM } from '@/contracts/pacePractice';
 import { countFillerWords, type FillerCounts } from './fillerWordUtils';
 import { countedFillerTotal, countedFillerMap } from './fillerTiers';
 import { readPersistedFillerCounts } from '@/contracts/fillerCounts';
@@ -41,8 +42,8 @@ const ERROR_TAG_REGEX = /\[(inaudible|blank_audio|music|applause|laughter|noise|
 
 export const ANALYTICS_THRESHOLDS = {
     MIN_RELIABLE_SCORING_WORDS: 3,
-    TARGET_WPM_MIN: 130,
-    TARGET_WPM_MAX: 150,
+    TARGET_WPM_MIN: PACE_MIN_WPM,
+    TARGET_WPM_MAX: PACE_MAX_WPM,
     FAST_WPM: 170,
     VERY_SLOW_WPM: 90,
     FILLER_CLARITY_PENALTY_PER_PERCENT: 1.5,

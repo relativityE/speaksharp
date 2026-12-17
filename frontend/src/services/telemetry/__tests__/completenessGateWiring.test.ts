@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { parse } from 'yaml';
 import { buildReadbackQuery } from '../bootScopedReceipts';
 
 /**
@@ -66,22 +67,19 @@ describe('#1259 completeness gate wiring', () => {
         // the credentials exist, and — this is the part that makes it a gate rather than a report — its
         // failure has to fail the job. A step marked `continue-on-error`, or guarded by `if: always()`
         // so it is recorded beside a green result, cannot hold anything.
-        const wf = readFileSync(join(REPO, '.github/workflows/service-level-evidence.yml'), 'utf8');
-        const raw = wf.split('- name:').find((s) => s.includes('telemetry:readback-qualification'));
-        expect({ stepExists: Boolean(raw) }).toEqual({ stepExists: true });
-
-        // COMMENTS STRIPPED FIRST. The step's own comment explains why it carries neither
-        // `continue-on-error` nor `if: always()`, and a substring check that reads prose as
-        // configuration matched exactly those words — this assertion failed on its own explanation.
-        const step = raw!.split('\n').filter((line) => !line.trim().startsWith('#')).join('\n');
+        const wf = readFileSync(join(REPO, '.github/workflows/specialized-release-proofs.yml'), 'utf8');
+        const jobs = parse(wf).jobs;
+        const step = jobs['service-level-evidence'].steps.find((entry: { name?: string }) =>
+            entry.name === 'Qualify telemetry readback (fail closed)');
+        expect(step?.run).toBe('pnpm telemetry:readback-qualification');
         expect({
-            hasApiKey: step!.includes('POSTHOG_PERSONAL_API_KEY'),
-            hasProject: step!.includes('POSTHOG_PROJECT_ID'),
-            pinnedToTheRelease: step!.includes('RELEASE_SHA'),
-            scopedToOneJourney: step!.includes('TELEMETRY_QUALIFICATION_JOURNEY_ID'),
+            hasApiKey: Boolean(step?.env?.POSTHOG_PERSONAL_API_KEY),
+            hasProject: Boolean(step?.env?.POSTHOG_PROJECT_ID),
+            pinnedToTheRelease: Boolean(step?.env?.RELEASE_SHA),
+            scopedToOneJourney: Boolean(step?.env?.TELEMETRY_QUALIFICATION_JOURNEY_ID),
             // Both of these would stop the step from governing anything.
-            swallowsFailure: step!.includes('continue-on-error'),
-            runsRegardlessOfOutcome: step!.includes('if: always()'),
+            swallowsFailure: step?.['continue-on-error'] === true,
+            runsRegardlessOfOutcome: step?.if === 'always()',
         }).toEqual({
             hasApiKey: true, hasProject: true, pinnedToTheRelease: true, scopedToOneJourney: true,
             swallowsFailure: false, runsRegardlessOfOutcome: false,
@@ -116,7 +114,7 @@ describe('#1259 completeness gate wiring', () => {
             rejectsUnknownClasses: src.includes('is not a controlled evidence class'),
         }).toEqual({ noSilentDefault: true, holdsWhenUnnamed: true, rejectsUnknownClasses: true });
 
-        const wf = readFileSync(join(REPO, '.github/workflows/service-level-evidence.yml'), 'utf8');
+        const wf = readFileSync(join(REPO, '.github/workflows/specialized-release-proofs.yml'), 'utf8');
         const wfCode = wf.split('\n').filter((l) => !l.trim().startsWith('#')).join('\n');
         expect({ hardCodedInternal: /TELEMETRY_QUALIFICATION_TRAFFIC_TYPE:\s*internal\s*$/m.test(wfCode) })
             .toEqual({ hardCodedInternal: false });

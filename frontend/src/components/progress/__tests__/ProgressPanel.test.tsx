@@ -8,6 +8,11 @@ const navigate = vi.fn();
 vi.mock('react-router-dom', async (orig) => ({ ...(await orig()), useNavigate: () => navigate }));
 let authUserId = 'user-1';
 vi.mock('@/contexts/AuthProvider', () => ({ useAuthProvider: () => ({ user: { id: authUserId } }) }));
+const loadSessionImprovement = vi.fn();
+vi.mock('@/services/progress/sessionImprovement', async (original) => ({
+    ...(await original<typeof import('@/services/progress/sessionImprovement')>()),
+    loadSessionImprovement: (...args: unknown[]) => loadSessionImprovement(...args),
+}));
 const loadSessionProgress = vi.fn();
 vi.mock('@/services/progress/loadSessionProgress', () => ({ loadSessionProgress: (...a: unknown[]) => loadSessionProgress(...a) }));
 const recordRecommendationAttempt = vi.fn();
@@ -23,6 +28,8 @@ const clearOpenAttemptIfMatches = vi.fn();
 vi.mock('@/services/progress/openAttempt', () => ({
     setOpenAttempt: (...a: unknown[]) => setOpenAttempt(...a),
     clearOpenAttemptIfMatches: (...a: unknown[]) => clearOpenAttemptIfMatches(...a),
+    // #1827 rev 4: the press reads any prior handoff for the reused attempt; none here.
+    getOpenAttemptForUser: () => null,
 }));
 vi.mock('@/lib/logger', () => ({ default: { warn: vi.fn(), error: vi.fn(), info: vi.fn(), debug: vi.fn(), trace: vi.fn() } }));
 import { ProgressPanel } from '../ProgressPanel';
@@ -40,13 +47,13 @@ const VIEW = {
     recommendationId: 'rec-1',
 };
 
-function renderPanel(nextActionOwnedByReview = false) {
-    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+function renderPanel(nextActionOwnedByReview = false, qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
     return render(<QueryClientProvider client={qc}><MemoryRouter><ProgressPanel session={{ id: 's1' }} nextActionOwnedByReview={nextActionOwnedByReview} /></MemoryRouter></QueryClientProvider>);
 }
 
 beforeEach(() => {
     authUserId = 'user-1';
+    loadSessionImprovement.mockReset().mockResolvedValue({ status: 'unavailable' });
     navigate.mockReset(); recordRecommendationAttempt.mockReset(); setOpenAttempt.mockReset();
     abandonRecommendationAttempt.mockReset(); loadSessionProgress.mockReset();
     readPendingRecommendationAttempt.mockReset(); clearOpenAttemptIfMatches.mockReset();
@@ -55,6 +62,55 @@ beforeEach(() => {
     setOpenAttempt.mockReturnValue(true);
     abandonRecommendationAttempt.mockResolvedValue(true);
     clearOpenAttemptIfMatches.mockReturnValue(true);
+});
+
+describe('Session improvement on the normal saved review', () => {
+    it('shows the signed change without requiring a linked repeat or next action', async () => {
+        loadSessionProgress.mockResolvedValue({ status: 'insufficient', sessionId: 's1' });
+        const measures = { filler: 80, clarity: 80, pace: 80, pause: 80 };
+        loadSessionImprovement.mockResolvedValue({ status: 'comparison', before: 80, after: 84, percent: 5, reference: measures, current: measures });
+        renderPanel(true);
+        expect(await screen.findByText('+5.0%')).toBeInTheDocument();
+        expect(loadSessionImprovement).toHaveBeenCalledWith('s1', 'user-1');
+        expect(screen.getByTestId('session-improvement')).toHaveTextContent('previous comparable take');
+        expect(screen.queryByTestId('progress-practice-next')).not.toBeInTheDocument();
+    });
+
+    it('refreshes the source comparison after returning with a cached pre-repeat view', async () => {
+        const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+        client.setQueryData(['sessionProgress', 's1', 'user-1'], VIEW);
+        let settle!: (value: unknown) => void;
+        loadSessionProgress.mockImplementation(() => new Promise(resolve => { settle = resolve; }));
+        renderPanel(true, client);
+        expect(screen.getByTestId('progress-loading')).toBeInTheDocument();
+        expect(screen.queryByTestId('progress-direction')).not.toBeInTheDocument();
+        expect(loadSessionProgress).toHaveBeenCalledWith('s1');
+        settle({
+            ...VIEW,
+            takeaways: { ...VIEW.takeaways, target: { metric: 'clear_delivery', direction: 'maintain', targetValue: 94, units: 'points' } },
+            latestAttempt: { id: 'attempt-1', lifecycle: 'completed', outcome: 'moved' },
+        });
+        expect(await screen.findByTestId('progress-attempt-target')).toHaveTextContent('Clear delivery');
+        expect(screen.getByTestId('progress-attempt-outcome')).toHaveTextContent('stayed the same or increased');
+        expect(screen.getByTestId('progress-attempt-scope')).toHaveTextContent('not whether the coaching tip was followed');
+    });
+
+    it('shows a baseline without a fabricated percentage', async () => {
+        loadSessionProgress.mockResolvedValue({ ...VIEW, comparison: 'baseline' });
+        loadSessionImprovement.mockResolvedValue({ status: 'baseline' });
+        renderPanel(true);
+        expect(await screen.findByText('Baseline established')).toBeInTheDocument();
+        expect(screen.getByTestId('session-improvement')).not.toHaveTextContent('%');
+    });
+
+    it('does not call a new recording setup the first baseline', async () => {
+        loadSessionProgress.mockResolvedValue({ ...VIEW, comparison: 'restarted' });
+        loadSessionImprovement.mockResolvedValue({ status: 'baseline' });
+        renderPanel(true);
+        const panel = screen.getByTestId('session-improvement');
+        await waitFor(() => expect(panel).toHaveTextContent('Comparison restarted for this recording setup.'));
+        expect(panel).not.toHaveTextContent('Baseline established');
+    });
 });
 
 describe('#1047 U2 ProgressPanel', () => {

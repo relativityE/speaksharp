@@ -40,6 +40,9 @@ export const IDENTITY_COLUMNS = Object.freeze(['distinct_id'] as const);
 export const COACHING_COLUMNS = Object.freeze([
     'event', 'diagnostic_request_id', 'diagnostic_attempt_id', 'outcome', 'product', 'configured_model',
     'observed_model', 'status', 'provider_status', 'client_release_id', 'coaching_diagnostic_id', 'source',
+    'journey_id', 'feedback_trace_ref',
+    // R9 #2173: the answering provider and the Auto fallback record.
+    'provider', 'fallback_mode', 'fallback_path', 'fallback_moved', 'fallback_claude', 'fallback_override',
     'provider_attempts', 'uuid', 'client_attempt',
 ] as const);
 

@@ -36,6 +36,18 @@ export interface TranscriptUpdate {
          * text even when this is true. Defaults to append.
          */
         replacesRollingTranscript?: boolean;
+      /**
+       * J3.b: true once this take's live decoding dropped audio (a slow device's catch-up exceeded the live window). The
+       * live text may miss words; the Stop-time final decode still covers the whole recording. Set only by Private's
+       * live updates, latched for the take, absent otherwise.
+       */
+      liveTextIncomplete?: boolean;
+      /**
+       * J3.b overlap marker pass: a re-decode of the last two live pieces, for the Focus rail's matcher ONLY. It is never
+       * transcript text: no transcript, chunk, history, save, quote, highlight, metric or coaching path may read it.
+       * Set only by Private's live engine, alone (no partial/final in the same update).
+       */
+      focusDetectionText?: string;
     };
     chunks?: { timestamp: [number, number]; text: string }[];
 }

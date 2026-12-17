@@ -10,7 +10,8 @@ import {runInNewContext} from 'node:vm';
 import {NATIVE_REPORTER,NATIVE_HELPERS,SQL_INPUTS,SQL_CONSUMER,SQL_CONTRACTS,nativeTestRoute,selectNativeContracts,executionBatchIdentity,reconcileExecutionBatches,
   nativeCommand,nativeWarmupCommand,nativeRuntime,validateWarmup,nativeChildTracker,produceNativePhase,validateNativePhase,validateNativeReceipt,
   parseDenoJunit,validateNativeCallables,nativeDenoPolicy,nativeEnvironment,validateSyntheticSource,sqlSourceBinding,validateSqlWitness,
-  PROOF_CASES_TEST,REAL_BROWSER_TEST,nativeBrowserBinding,proofCasesBinding,phaseProofCasesBinding,validatePhaseProofCases,generatedProofCases} from '../../scripts/lib/nativeTestExecutionEvidence.mjs';
+  PROOF_CASES_TEST,REAL_BROWSER_TEST,MODEL_PRIVACY_BROWSER_TEST,NIGHTLY_BROWSER_TIMEOUT_TEST,nativeBrowserBinding,proofCasesBinding,phaseProofCasesBinding,validatePhaseProofCases,generatedProofCases,
+  BILLING_DENO_PROFILE,nativeDependencyPin,COACHING_SELECTION_FILE,matchApprovedSelection} from '../../scripts/lib/nativeTestExecutionEvidence.mjs';
 import {drainOwnedPhase,dependencyPaths,initializeCopyRepository,cleanupOwnedCopy,selectExecutionContracts} from '../../scripts/run-test-efficacy.mjs';
 import {testEnvironment,executionContext,sourceIdentity,executionRoute,changedEvidencePaths} from '../../scripts/lib/testExecutionEvidence.mjs';
 import {execFileSync} from 'node:child_process';
@@ -20,6 +21,23 @@ const hash=value=>createHash('sha256').update(value).digest('hex');
 const provenance={schemaVersion:1,invocation:randomUUID(),source:'github-actions',runId:'901',runAttempt:'2',
   commit:'a'.repeat(40),tree:'b'.repeat(40),snapshotSha256:'c'.repeat(64)};
 const inputSha256='d'.repeat(64),runId=randomUUID();
+
+// The trusted full-evidence job runs this native suite with its pinned installed Chrome.
+// Require the same real-browser cleanup witness there without changing the workflow that qualifies the PR.
+if(process.env.TEST_EFFICACY_DENO_REAL_RUNTIME==='1')test('hosted native evidence proves nightly timeout cleanup in the pinned browser', {
+  timeout:35_000,
+},()=>{
+  const binding=nativeBrowserBinding({testFile:NIGHTLY_BROWSER_TIMEOUT_TEST},process.env);
+  assert.ok(binding,'A pinned installed browser is required in hosted native evidence');
+  // Do not inherit Node's parent test context (it silently skips nested runs) or CI credentials.
+  const env=Object.fromEntries(['PATH','HOME','TMPDIR','LANG','LC_ALL'].filter(key=>typeof process.env[key]==='string')
+    .map(key=>[key,process.env[key]]));
+  const output=execFileSync(process.execPath,['--test','--test-reporter=tap',NIGHTLY_BROWSER_TIMEOUT_TEST],{
+    cwd:root,timeout:30_000,encoding:'utf8',env:{...env,CT_CHROME:binding.path,CT_REQUIRE_BROWSER_TIMEOUT_PROOF:'1'},
+  });
+  assert.match(output,/^# pass 1$/m);
+  assert.match(output,/^# skipped 0$/m);
+});
 
 test('local coaching PostgreSQL resolver supports the Ubuntu26 installed toolchain without widening PATH',()=>{
   const source=fs.readFileSync(path.join(root,'tests/db/account-coaching-local-fence.realpg.mjs'),'utf8');
@@ -178,6 +196,14 @@ test('Deno parses real-shaped JUnit with the actually installed jsdom-relative s
   assert.equal(JSON.parse(fs.readFileSync(require.resolve('saxes/package.json'))).version,'6.0.0');
   assert.deepEqual(parseDenoJunit(xml(),denoBinding,root),{collected:1,assertions:1});
 });
+test('Deno JUnit requires an exact named case, once, when the source contract requires it',()=>{
+  const spec='actual assertion';
+  assert.deepEqual(parseDenoJunit(xml(),denoBinding,root,[spec]),{collected:1,assertions:1});
+  assert.throws(()=>parseDenoJunit(xml().replace(spec,'some other success'),denoBinding,root,[spec]),/required case/);
+  const duplicate=xml('<testcase name="actual assertion" classname="./backend/supabase/functions/fixture.test.ts"/>'.repeat(2),
+    'tests="2" failures="0" errors="0"');
+  assert.throws(()=>parseDenoJunit(duplicate,denoBinding,root,[spec]),/required case/);
+});
 for(const [name,raw] of [
   ['absent',''],['truncated',xml().slice(0,-10)],['invalid entity',xml().replace('actual assertion','&missing;')],
   ['wrong file',xml().replaceAll('fixture.test.ts','other.test.ts')],['zero tests',xml('','tests="0" failures="0" errors="0"')],
@@ -249,16 +275,22 @@ test('INSTALLED Node reporter observes actual collection/assertion/drain and rej
   }finally{f.clean();}
 });
 
-test('real-browser native phase binds and forwards only the exact executable identity',()=>{
+for(const testFile of [REAL_BROWSER_TEST,MODEL_PRIVACY_BROWSER_TEST,NIGHTLY_BROWSER_TIMEOUT_TEST]) test(`${testFile}: native phase binds and forwards only the exact executable identity`,()=>{
   const f=fixture(),chrome=path.join(f.dir,'installed-chrome');
   fs.writeFileSync(chrome,'synthetic reviewed browser bytes');fs.chmodSync(chrome,0o700);
-  const environment={...testEnvironment(f.dir,null,''),CT_CHROME:chrome};
-  f.contract.testFile=REAL_BROWSER_TEST;
-  f.write(REAL_BROWSER_TEST,`const test=require('node:test'),assert=require('node:assert/strict');
-    test('bound browser reaches the exact consumer',()=>assert.equal(process.env.CT_CHROME,${JSON.stringify(chrome)}));`);
+  const environment={...testEnvironment(f.dir,null,''),CT_CHROME:chrome,CT_REQUIRE_BROWSER_TIMEOUT_PROOF:'untrusted'};
+  const childAssertions=`assert.equal(process.env.CT_CHROME,${JSON.stringify(chrome)});`
+    +`assert.equal(process.env.CT_REQUIRE_BROWSER_TIMEOUT_PROOF,${testFile===NIGHTLY_BROWSER_TIMEOUT_TEST?"'1'":'undefined'});`;
+  f.contract.testFile=testFile;
+  f.write(testFile,testFile.endsWith('.cjs')
+    ? "const test=require('node:test'),assert=require('node:assert/strict');"
+      +`test('bound browser reaches the exact consumer',()=>{${childAssertions}});`
+    : "import test from 'node:test'; import assert from 'node:assert/strict';"
+      +`test('bound browser reaches the exact consumer',()=>{${childAssertions}});`);
   try {
     const expected={path:chrome,sha256:hash(fs.readFileSync(chrome))};
     assert.deepEqual(nativeBrowserBinding(f.contract,environment),expected);
+    assert.equal(nativeBrowserBinding({...f.contract,testFile:'tests/unit/unapproved.node.test.mjs'},environment),null);
     let phase;
     try {phase=produceNativePhase({root:f.dir,cwd:f.dir,contract:f.contract,provenance,inputSha256,runId,
       sourceCopyCommit:'e'.repeat(40),environment,drain:drainOwnedPhase});}
@@ -318,6 +350,71 @@ test('native child drops inherited key/sentinels and never reinjects after the m
       {names:['GEMINI_API_KEY'],initial:'absent',inherit:false,syntheticValue:'test-key',reinject:false});
   }finally{fs.rmSync(dir,{recursive:true,force:true});}
 });
+const BILLING_RUNNER_TEST='scripts/billing-qualification/runner.test.ts';
+const billingReads=()=>[...BILLING_DENO_PROFILE.sqlReads,...BILLING_DENO_PROFILE.packageReads];
+test('#1937 billing qualification suite runs under its own pinned Deno profile: frozen lock, exact reads, no env/net/write/run',()=>{
+  assert.deepEqual(nativeTestRoute(BILLING_RUNNER_TEST,root),{runner:'deno',consumer:BILLING_RUNNER_TEST});
+  assert.equal(nativeTestRoute('scripts/billing-qualification/pglite_supabase.test.ts',root)?.runner,'deno');
+  for(const other of ['scripts/billing-qualification/runner.ts','scripts/billing-qualification/nested/x.test.ts','scripts/other/runner.test.ts'])
+    assert.equal(nativeTestRoute(other,root),null,other);
+  const binding={testFile:BILLING_RUNNER_TEST,runtime:{runner:'deno',execPath:'/installed/deno'}};
+  const command=nativeCommand(binding),reads=billingReads();
+  assert.deepEqual(nativeDenoPolicy(BILLING_RUNNER_TEST).read,{allow:reads});
+  assert.equal(command[command.indexOf('--config')+1],BILLING_DENO_PROFILE.config);
+  for(const flag of ['--frozen','--cached-only',`--lock=${BILLING_DENO_PROFILE.lock}`,'--node-modules-dir=none','--no-prompt',
+    '--deny-net','--deny-env','--deny-write','--deny-run'])assert.ok(command.includes(flag),flag);
+  assert.deepEqual(command.filter(arg=>arg.startsWith('--allow-')),[`--allow-read=${reads.join(',')}`]);
+  assert.equal(command.some(arg=>/filter|permit-no-files|no-check|^--allow-(?:all|net|env|write|run|ffi|sys)/.test(arg)),false);
+  // The allow-list is exactly the SQL the suite applies, in order, plus the locked PGlite package data.
+  const applied=[...fs.readFileSync(path.join(root,'scripts/billing-qualification/pglite_supabase.ts'),'utf8')
+    .matchAll(/"((?:tests\/db|backend\/supabase\/migrations)\/[^"]+\.sql)"/g)].map(match=>match[1]);
+  assert.deepEqual(applied,[...BILLING_DENO_PROFILE.sqlReads]);
+  const lock=JSON.parse(fs.readFileSync(path.join(root,BILLING_DENO_PROFILE.lock),'utf8'));
+  assert.deepEqual([...BILLING_DENO_PROFILE.packageReads],
+    [`.native-deno-cache/npm/registry.npmjs.org/@electric-sql/pglite/${lock.specifiers['npm:@electric-sql/pglite@*']}`]);
+  // The no-run warmup that prepares the locked cache gets no read, env or other effect permission.
+  const warmup=nativeWarmupCommand(binding);
+  assert.ok(warmup.includes('--no-run')&&warmup.includes('--deny-read')&&warmup.includes('--deny-env')&&!warmup.includes('--cached-only'));
+  assert.equal(warmup.some(arg=>arg.startsWith('--allow-')),false);
+  const pin=nativeDependencyPin(root,BILLING_RUNNER_TEST);
+  assert.equal(pin.configSha256,hash(fs.readFileSync(path.join(root,BILLING_DENO_PROFILE.config))));
+  assert.equal(pin.lockSha256,hash(fs.readFileSync(path.join(root,BILLING_DENO_PROFILE.lock))));
+  assert.deepEqual(pin.reads.map(item=>item.file),[...BILLING_DENO_PROFILE.sqlReads]);
+  assert.ok(pin.imports.includes('npm:stripe@16')&&pin.imports.every(item=>!item.startsWith('.')));
+  // Edge functions keep their own config and deny every read.
+  const edge='backend/supabase/functions/_shared/cors.test.ts';
+  const edgeCommand=nativeCommand({testFile:edge,runtime:{runner:'deno',execPath:'/installed/deno'}});
+  assert.ok(edgeCommand.includes('--deny-read')&&edgeCommand.includes('--lock=backend/supabase/functions/deno.lock'));
+  assert.equal(nativeDenoPolicy(edge).read,'denied');assert.equal(nativeDependencyPin(root,edge),null);
+});
+test('#1937 billing profile refuses a changed config or lock, an unlocked import and a computed import',()=>{
+  const files=[...new Set([...dependencyPaths(root,BILLING_RUNNER_TEST),'package.json',
+    BILLING_DENO_PROFILE.config,BILLING_DENO_PROFILE.lock,...BILLING_DENO_PROFILE.sqlReads])];
+  const dir=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'billing-deno-pin-')));
+  try {
+    for(const file of files) {
+      fs.mkdirSync(path.dirname(path.join(dir,file)),{recursive:true});fs.copyFileSync(path.join(root,file),path.join(dir,file));
+    }
+    fs.symlinkSync(path.join(root,'node_modules'),path.join(dir,'node_modules'),'dir');
+    assert.deepEqual(nativeDependencyPin(dir,BILLING_RUNNER_TEST),nativeDependencyPin(root,BILLING_RUNNER_TEST));
+    const helper='scripts/billing-qualification/runner.ts';
+    for(const [entry,change,pattern] of [
+      [BILLING_DENO_PROFILE.lock,text=>text.replace('"0.5.5"','"0.5.6"'),/not the pinned profile/],
+      [BILLING_DENO_PROFILE.config,text=>text.replace('"./deno.lock"','"./other.lock"'),/not the pinned profile/],
+      [BILLING_RUNNER_TEST,text=>`import leftPad from "npm:left-pad@1";\n${text}`,/Unpinned billing qualification import: npm:left-pad@1/],
+      [BILLING_RUNNER_TEST,text=>text.replaceAll('npm:stripe@16','npm:stripe@17'),/Unpinned billing qualification import: npm:stripe@17/],
+      [helper,text=>`export * from "https://deno.land/x/unlocked@1.0.0/mod.ts";\n${text}`,/Unpinned billing qualification import: https:\/\/deno\.land\/x\/unlocked/],
+      [helper,text=>`${text}\nconst name="npm:"+"left-pad";\nawait import(name);\n`,/Computed billing qualification import/],
+    ]) {
+      const original=fs.readFileSync(path.join(dir,entry),'utf8'),changed=change(original);
+      assert.notEqual(changed,original,`${entry} control did not change`);
+      fs.writeFileSync(path.join(dir,entry),changed);
+      assert.throws(()=>nativeDependencyPin(dir,BILLING_RUNNER_TEST),pattern);
+      fs.writeFileSync(path.join(dir,entry),original);
+    }
+    assert.deepEqual(nativeDependencyPin(dir,BILLING_RUNNER_TEST),nativeDependencyPin(root,BILLING_RUNNER_TEST));
+  }finally{fs.rmSync(dir,{recursive:true,force:true});}
+});
 test('frozen source refuses global, aliased and imported setters even while all expected literal calls remain',()=>{
   const f=fixture(),entry='backend/supabase/functions/get-ai-suggestions/index.test.ts';
   const files=[...new Set([...dependencyPaths(root,entry),'package.json','pnpm-lock.yaml',
@@ -327,6 +424,12 @@ test('frozen source refuses global, aliased and imported setters even while all 
   try {
     const admitted=validateSyntheticSource(f.dir,entry);
     assert.equal(admitted.files[entry],hash(fs.readFileSync(path.join(root,entry))));
+    const manifest=fs.readFileSync(path.join(f.dir,'package.json'));
+    assert.equal(admitted.files['package.json'],hash(manifest));
+    f.write('package.json',Buffer.concat([manifest,Buffer.from(' ')]));
+    assert.throws(()=>validateSyntheticSource(f.dir,entry),/Synthetic-key test\/import profile is not admitted/);
+    f.write('package.json',manifest);
+
     for(const [file,suffix] of [
       [entry,"\nglobalThis.Deno.env.set('GEMINI_API_KEY','unapproved-value');\n"],
       [entry,"\nconst setter=Deno.env.set;setter('GEMINI_API_KEY','unapproved-value');\n"],
@@ -366,9 +469,17 @@ test('reviewed coaching source admits exactly its pinned inputs (handler, provid
   try {
     const admitted=validateSyntheticSource(f.dir,entry);
 
-    assert.equal(admitted.id,'coaching-attempt-15s-1802');
-    assert.equal(Object.keys(admitted.files).length,16);
-    for(const added of ['evaluation/prompt.ts','evaluation/transcripts.json'])
+    assert.equal(admitted.id,'coaching-focus-omission-guard');
+    // Claude adapter (PO 2026-11-29): + providers/claude.ts, claudeDecode.ts, claudeModels.ts and providerSpend.ts.
+    // Turn-key selection (PO 2026-12-01): + coaching-selection.json and providers/approvedSelections.ts.
+    assert.equal(Object.keys(admitted.files).length,33);
+    assert.deepEqual(nativeDenoPolicy(entry).environment.names,['GEMINI_API_KEY']);
+    assert.equal(nativeDenoPolicy(entry).network,'denied');
+    for(const added of ['evaluation/prompt.ts','evaluation/transcripts.json','evaluation/evaluator.ts','practicePrivacy.ts',
+      'modelReadback.ts','modelReadiness.ts','modelReadinessStore.ts','providers/geminiQuota.ts','providers/geminiDecode.ts',
+      'providers/geminiModels.ts','__golden__/coaching-wire.json','reviewEvidence.ts','focusOmissionGuard.ts',
+      'providers/claude.ts','providers/claudeDecode.ts','providers/claudeModels.ts','providerSpend.ts',
+      'coaching-selection.json','providers/approvedSelections.ts'])
       assert.ok(files.includes(`backend/supabase/functions/get-ai-suggestions/${added}`),added);
     assert.deepEqual(Object.keys(admitted.files).sort(),files.sort());
     for(const file of files) {
@@ -379,8 +490,65 @@ test('reviewed coaching source admits exactly its pinned inputs (handler, provid
       f.write(file,original);
     }
 
-    assert.equal(validateSyntheticSource(f.dir,entry).id,'coaching-attempt-15s-1802');
+    assert.equal(validateSyntheticSource(f.dir,entry).id,'coaching-focus-omission-guard');
   }finally{f.clean();}
+});
+test('turn-key coaching selection: the one-line file must match a digest approved at qualification for its exact pair',()=>{
+  const f=fixture(),entry='backend/supabase/functions/get-ai-suggestions/index.test.ts';
+  const files=[...new Set([...dependencyPaths(root,entry),'package.json','pnpm-lock.yaml',
+    'backend/supabase/functions/deno.json','backend/supabase/functions/deno.lock'])];
+  for(const file of files)f.write(file,fs.readFileSync(path.join(root,file)));
+  fs.symlinkSync(path.join(root,'node_modules'),path.join(f.dir,'node_modules'),'dir');
+  const original=fs.readFileSync(path.join(root,COACHING_SELECTION_FILE));
+  const line=pair=>Buffer.from(original.toString('utf8').replace(/"selection": "[^"]+"/,`"selection": "${pair}"`));
+  const refuse=(bytes,label)=>{
+    f.write(COACHING_SELECTION_FILE,bytes);
+    assert.throws(()=>validateSyntheticSource(f.dir,entry),/Synthetic-key test\/import profile/,label);
+    f.write(COACHING_SELECTION_FILE,original);
+  };
+  try {
+    // The receipt records the selected pair and the approved digest it matched. Coaching fallback (PO 2026-12-04): the line is
+    // Auto, so the pair is the Gemini Auto serves by default (the incumbent), with the mode and the approved Claude hop.
+    const admitted=validateSyntheticSource(f.dir,entry);
+    assert.equal(JSON.parse(original.toString('utf8')).selection,'auto');
+    assert.deepEqual(admitted.selection,{id:'google_gemini:gemini-3.6-flash',sha256:hash(original),mode:'auto',
+      fallback:'anthropic_claude:claude-sonnet-5-5'});
+    assert.equal(admitted.files[COACHING_SELECTION_FILE],hash(original));
+    refuse(Buffer.from(JSON.stringify(JSON.parse(original.toString('utf8')))),'approved pair, unapproved bytes');
+    refuse(Buffer.from('{"selection": '),'malformed selection file');
+    refuse(line('google_gemini:gemini-0-never-qualified'),'one-line edit to a pair with no approved digest');
+    refuse(line('anthropic_claude:claude-sonnet-5-5'),'Claude stays synthetic-pin only');
+    // An Auto line with another Claude hop or cap is a new reviewed digest, never admitted by these bytes' approval.
+    refuse(Buffer.from(original.toString('utf8').replace('"claude": "anthropic_claude:claude-sonnet-5-5"','"claude": "anthropic_claude:claude-haiku-5-5"')),'other Claude hop');
+    refuse(Buffer.from(original.toString('utf8').replace('"claudeMonthlyCapUsd": 5','"claudeMonthlyCapUsd": 50')),'other monthly cap');
+    // The one-line revert to Fixed on the incumbent is approved: the same pair, no mode.
+    const fixed=line('google_gemini:gemini-3.6-flash');
+    f.write(COACHING_SELECTION_FILE,fixed);
+    assert.deepEqual(validateSyntheticSource(f.dir,entry).selection,{id:'google_gemini:gemini-3.6-flash',sha256:hash(fixed)});
+    f.write(COACHING_SELECTION_FILE,original);
+    assert.equal(validateSyntheticSource(f.dir,entry).id,'coaching-focus-omission-guard');
+  }finally{f.clean();}
+});
+test('an approved selection digest admits exactly its own pair: no reuse for another pair, no inherited or malformed entry',()=>{
+  const bytes=Buffer.from('{"selection": "google_gemini:a"}\n'),digest=hash(bytes);
+  assert.deepEqual(matchApprovedSelection(bytes,{[digest]:'google_gemini:a'}),{id:'google_gemini:a',sha256:digest});
+  assert.equal(matchApprovedSelection(bytes,{[digest]:'google_gemini:b'}),null);
+  assert.equal(matchApprovedSelection(bytes,{}),null);
+  assert.equal(matchApprovedSelection(bytes,Object.create({[digest]:'google_gemini:a'})),null);
+  const malformed=Buffer.from('{"selection": ');
+  assert.equal(matchApprovedSelection(malformed,{[hash(malformed)]:'google_gemini:a'}),null);
+});
+test('an approved Auto digest admits only an Auto line naming its exact Claude hop, and returns the Gemini it serves',()=>{
+  const auto=Buffer.from('{"selection": "auto", "auto": {"claude": "anthropic_claude:c"}}\n'),digest=hash(auto);
+  const entry={selection:'auto',serving:'google_gemini:a',claude:'anthropic_claude:c'};
+  assert.deepEqual(matchApprovedSelection(auto,{[digest]:entry}),{id:'google_gemini:a',sha256:digest,mode:'auto',fallback:'anthropic_claude:c'});
+  assert.equal(matchApprovedSelection(auto,{[digest]:{...entry,claude:'anthropic_claude:d'}}),null);
+  assert.equal(matchApprovedSelection(auto,{[digest]:{...entry,selection:'google_gemini:a'}}),null);
+  assert.equal(matchApprovedSelection(auto,{[digest]:{selection:'auto',claude:'anthropic_claude:c'}}),null);
+  assert.equal(matchApprovedSelection(auto,{[digest]:'google_gemini:a'}),null);
+  assert.equal(matchApprovedSelection(auto,Object.create({[digest]:entry})),null);
+  const fixed=Buffer.from('{"selection": "google_gemini:a", "auto": {"claude": "anthropic_claude:c"}}\n');
+  assert.equal(matchApprovedSelection(fixed,{[hash(fixed)]:entry}),null);
 });
 test('owned frozen import warmup is separate and cannot disappear, fail, drift or grant test permissions',()=>{
   const binding={cwd:'/owned/copy',cacheDirectory:'/owned/copy/.native-deno-cache',testFile:'actual.test.ts',
@@ -456,9 +624,19 @@ test('coaching SQL selects its actual consumer and cannot borrow billing consump
   assert.equal(nativeTestRoute(native.replace('local-fence','unregistered-fence'),root),null);
   assert.deepEqual(selectNativeContracts(root,[native]).map(item=>item.testFile),[native]);
 });
-test('full-evidence provisions Deno on its own runner; the Edge job is not its runtime',()=>{
+test('each CI job provisions Deno once before its own required tests or evidence',()=>{
   const require=createRequire(path.join(root,'package.json')),yaml=require('yaml');
   const workflow=yaml.parse(fs.readFileSync(path.join(root,'.github/workflows/ci.yml'),'utf8'));
+  const draft=workflow.jobs['draft-checks'].steps;
+  const draftSetup=draft.filter(step=>step.uses==='denoland/setup-deno@v2');
+  assert.equal(draftSetup.length,1,'edge-changing and other drafts share one Deno setup');
+  assert.equal(draftSetup[0].if,undefined);
+  assert.equal(draftSetup[0].with['deno-version'],'v2.x');
+  const draftEdge=draft.findIndex(step=>step.run==='pnpm test:edge');
+  const draftBilling=draft.findIndex(step=>step.run==='pnpm test:billing-qualification');
+  assert.ok(draftEdge>draft.indexOf(draftSetup[0])&&draftBilling>draftEdge);
+  assert.equal(draft[draftEdge].if,"needs.scope.outputs.edge_changed == 'true'");
+  assert.equal(draft[draftBilling].if,undefined);
   assert.equal(workflow.jobs['full-evidence']['runs-on'],'ubuntu-26.04');
   const steps=workflow.jobs['full-evidence'].steps;
   assert.equal(steps.filter(step=>step.uses==='denoland/setup-deno@v2'&&step.with?.['deno-version']==='v2.x').length,1);
@@ -469,9 +647,24 @@ test('full-evidence provisions Deno on its own runner; the Edge job is not its r
   assert.equal(steps[conformance].run,'node --test tests/unit/nativeTestExecutionEvidence.test.js');
 });
 
+test('ordinary full CI runs both Node evidence suites before writing the quality report',()=>{
+  const require=createRequire(path.join(root,'package.json')),yaml=require('yaml');
+  const workflow=yaml.parse(fs.readFileSync(path.join(root,'.github/workflows/ci.yml'),'utf8'));
+  const steps=workflow.jobs['full-evidence'].steps;
+  const matches=steps.filter(step=>step.name==='Run Node evidence contract tests');
+  assert.equal(matches.length,1,'full-evidence needs one dedicated Node step');
+  const [step]=matches;
+  assert.equal(step.run.trim(),'node --test tests/unit/semanticEfficacySelection.test.mjs tests/unit/pythonTestExecutionEvidence.test.mjs');
+  assert.equal(step.if,undefined,'required on every ordinary full-evidence run');
+  assert.equal(step['continue-on-error'],undefined,'failed assertions must stop qualification');
+  const python=steps.findIndex(entry=>entry.name==='Install pinned Python execution-evidence dependency');
+  const writer=steps.findIndex(entry=>entry.name==='Generate qualified software quality evidence');
+  assert.ok(python>=0 && python<steps.indexOf(step) && steps.indexOf(step)<writer,'after pinned setup, before the writer');
+});
+
 test('service caller provisions Deno before any live setup and the paired quality writer',()=>{
   const require=createRequire(path.join(root,'package.json')),yaml=require('yaml');
-  const workflow=yaml.parse(fs.readFileSync(path.join(root,'.github/workflows/service-level-evidence.yml'),'utf8'));
+  const workflow=yaml.parse(fs.readFileSync(path.join(root,'.github/workflows/specialized-release-proofs.yml'),'utf8'));
   const steps=workflow.jobs['service-level-evidence'].steps;
   const deno=steps.findIndex(step=>step.uses==='denoland/setup-deno@v2');
   assert.equal(steps.filter(step=>step.uses==='denoland/setup-deno@v2').length,1);
@@ -596,6 +789,82 @@ if(process.env.TEST_EFFICACY_DENO_REAL_RUNTIME==='1') {
       result.phase=produceNativePhase({root:copy,cwd:copy,contract,provenance,inputSha256,sourceCopyCommit,runId,environment,children});
       result.observed=validateNativePhase(result.phase,{root,provenance,inputSha256,runId,contract}).counts;
       assert.ok(result.observed.assertions>0);
+      for(const item of sourceManifest) {
+        assert.equal(hash(fs.readFileSync(path.join(copy,item.file))),item.sha256);
+        assert.equal(hash(fs.readFileSync(path.join(root,item.file))),item.sha256);
+      }
+      assert.deepEqual(sourceIdentity(root),{commit:provenance.commit,tree:provenance.tree,snapshotSha256:provenance.snapshotSha256});
+    }catch(error){failure=error;result.error=error.message;result.diagnostics=error.diagnostics??null;}
+    try {
+      children.assertDrained(copy);cleanupOwnedCopy(copy,failure);result.copyCleanup='REMOVED_AFTER_VERIFIED_DRAINS';
+    }catch(error){failure=error;result.copyCleanup='RETAINED';result.retainedCopy=copy;result.error=error.message;}
+    result.status=failure?'FAIL':'PASS';result.finishedUtc=new Date().toISOString();
+    fs.mkdirSync(path.dirname(output),{recursive:true});fs.writeFileSync(output,JSON.stringify(result,null,2)+'\n');
+    if(failure)throw failure;
+  });
+  test('INSTALLED #1937 billing qualification suite executes natively under its pinned profile; widened permissions are refused',()=>{
+    const tests=['scripts/billing-qualification/pglite_supabase.test.ts',BILLING_RUNNER_TEST];
+    const probe='scripts/billing-qualification/permission-boundary.test.ts';
+    const files=[...new Set([...tests.flatMap(entry=>[...dependencyPaths(root,entry)]),NATIVE_REPORTER,'package.json','pnpm-lock.yaml',
+      'backend/supabase/functions/deno.json','backend/supabase/functions/deno.lock',
+      BILLING_DENO_PROFILE.config,BILLING_DENO_PROFILE.lock,...BILLING_DENO_PROFILE.sqlReads])].sort();
+    const output=path.join(root,'artifacts/metrics/native-billing-qualification-conformance.json');
+    fs.rmSync(output,{force:true});
+    const provenance=executionContext(root,{...process.env,SOFTWARE_QUALITY_INVOCATION:randomUUID()});
+    const sourceManifest=files.map(file=>({file,sha256:hash(fs.readFileSync(path.join(root,file)))}));
+    const copy=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'cold-billing-conformance-')));
+    const children=nativeChildTracker(drainOwnedPhase);
+    const result={schemaVersion:1,scope:'real billing qualification suite under the pinned native profile (hosted CI is its first native run); not Stripe, live or production proof',
+      provenance,tests,sourceManifest,startedUtc:new Date().toISOString(),phases:[]};
+    let failure;
+    try {
+      for(const item of sourceManifest) {
+        const target=path.join(copy,item.file);fs.mkdirSync(path.dirname(target),{recursive:true});
+        fs.copyFileSync(path.join(root,item.file),target);assert.equal(hash(fs.readFileSync(target)),item.sha256);
+      }
+      // Boundary probe, executed only in this owned copy: the allow-listed SQL is readable; anything else is not.
+      fs.writeFileSync(path.join(copy,probe),`Deno.test('billing profile boundaries',async()=>{
+        if(!Deno.readTextFileSync(${JSON.stringify(BILLING_DENO_PROFILE.sqlReads[0])}).length)throw Error('allowed SQL unreadable');
+        async function denied(effect:()=>unknown){let blocked=false;try{await effect();}catch(error){blocked=error instanceof Deno.errors.NotCapable;}if(!blocked)throw Error('permission broadened');}
+        await denied(()=>Deno.readTextFile('package.json'));
+        await denied(()=>Deno.readTextFile(${JSON.stringify(BILLING_DENO_PROFILE.config)}));
+        await denied(()=>Deno.env.toObject());
+        await denied(()=>fetch('https://example.invalid'));
+        await denied(()=>Deno.writeTextFile(${JSON.stringify(BILLING_DENO_PROFILE.sqlReads[0])},'x'));
+        await denied(()=>new Deno.Command(${JSON.stringify(process.execPath)}).output());
+      });\n`);
+      const environment=testEnvironment(copy,null,'');
+      const sourceCopyCommit=initializeCopyRepository(copy,environment);
+      fs.symlinkSync(path.join(root,'node_modules'),path.join(copy,'node_modules'),'dir');
+      const inputSha256=hash(JSON.stringify(sourceManifest.map(item=>[item.file,item.sha256])));
+      for(const testFile of [probe,...tests]) {
+        const contract={testFile,runner:'deno',helpers:[]},runId=randomUUID();
+        const phase=produceNativePhase({root:copy,cwd:copy,contract,provenance,inputSha256,sourceCopyCommit,runId,
+          environment:{...environment,STRIPE_SECRET_KEY:'inherited-sentinel'},children});
+        const validationRoot=testFile===probe?copy:root;
+        const observed=validateNativePhase(phase,{root:validationRoot,provenance,inputSha256,runId,contract}).counts;
+        assert.ok(observed.assertions>0);
+        result.phases.push({testFile,observed,command:phase.binding.command,dependencyPin:phase.binding.dependencyPin});
+        if(testFile!==BILLING_RUNNER_TEST)continue;
+        for(const change of [
+          p=>{p.binding.command=p.binding.command.map(arg=>arg.startsWith('--allow-read=')?'--allow-read':arg);},
+          p=>{p.binding.command=p.binding.command.map(arg=>arg.startsWith('--allow-read=')?`${arg},package.json`:arg);},
+          p=>{p.binding.command=p.binding.command.map(arg=>arg==='--deny-net'?'--allow-net':arg);},
+          p=>{p.binding.command=p.binding.command.map(arg=>arg==='--deny-env'?'--allow-env':arg);},
+          p=>{p.binding.command=p.binding.command.map(arg=>arg==='--deny-write'?'--allow-write':arg);},
+          p=>{p.binding.command=p.binding.command.filter(arg=>arg!=='--cached-only');},
+          p=>{p.binding.command=p.binding.command.filter(arg=>arg!=='--frozen');},
+          p=>{p.binding.permissionPolicy.read.allow.push('.');},
+          p=>{p.binding.permissionPolicy.network='allowed';},
+          p=>{p.binding.dependencyPin.lockSha256='0'.repeat(64);},
+          p=>{p.binding.dependencyPin.imports.push('npm:left-pad@1');},
+          p=>{delete p.binding.dependencyPin;},
+          p=>{p.warmup.command=p.warmup.command.map(arg=>arg==='--deny-read'?`--allow-read=${billingReads().join(',')}`:arg);},
+        ]) {
+          const changed=structuredClone(phase);change(changed);
+          assert.throws(()=>validateNativePhase(changed,{root,provenance,inputSha256,runId,contract}));
+        }
+      }
       for(const item of sourceManifest) {
         assert.equal(hash(fs.readFileSync(path.join(copy,item.file))),item.sha256);
         assert.equal(hash(fs.readFileSync(path.join(root,item.file))),item.sha256);

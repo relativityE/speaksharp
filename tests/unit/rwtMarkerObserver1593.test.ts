@@ -9,7 +9,7 @@ import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     armMarkerObserverInPage, bindTakeAcquisition, classifyMarkerTiming, disposeMarkerObserver, disposeMarkerObserverInPage,
-    freezeMarkerObserver, freezeMarkerObserverInPage, markerTimingStatus, MARKER_RAIL_TEST_ID, MARKER_ROW_PREFIX,
+    freezeMarkerObserver, freezeMarkerObserverInPage, focusDeliverySignal, markerTimingStatus, MARKER_RAIL_TEST_ID, MARKER_ROW_PREFIX, MARKER_SAMPLE_MS,
 } from '../live/helpers/rwtMarkerObserver';
 
 const w = window as unknown as Record<string, unknown>;
@@ -30,7 +30,7 @@ const rail = (statuses: string[]) => {
 };
 const row = (i: number) => document.querySelector(`[data-testid="${MARKER_ROW_PREFIX}${i}"]`) as HTMLElement;
 const arm = (token = 'mo-1', count = 2) => armMarkerObserverInPage({ token, count, railTestId: MARKER_RAIL_TEST_ID, rowPrefix: MARKER_ROW_PREFIX });
-// Point 0 spoken 2–6.21 s, point 1 from 9.02 s: point 0's earliest is 1.0 s, its deadline min(6.21 + 5, 9.02) = 9.02 s.
+// Point 0 spoken 2–6.21 s, point 1 from 9.02 s: point 0's earliest is 1.0 s, its deadline is 6.21 + 5 = 11.21 s.
 const windows: ([number, number] | null)[] = [[2, 6.21], [9.02, 12]];
 const INVOKED = 100_000;
 const at = (sec: number) => INVOKED + Math.round(sec * 1000);
@@ -48,12 +48,14 @@ beforeEach(() => {
     vi.spyOn(Date, 'now').mockImplementation(() => now);
 });
 afterEach(() => {
+    // Dispose on the clock that created the heartbeat, before restoring the real timers.
+    for (const t of ['mo-1', 'mo-2', 'mo-9']) disposeMarkerObserverInPage(t);
     vi.useRealTimers();
     vi.restoreAllMocks();
-    for (const t of ['mo-1', 'mo-2', 'mo-9']) disposeMarkerObserverInPage(t);
     delete w.__rwtMarkerObserver__;
     delete w.__rwtMicAcquisitionLog__;
     delete w.__rwtMicAcquisitions__;
+    delete w.__NATIVE_BROWSER_TRACE__;
     document.body.innerHTML = '';
 });
 
@@ -62,40 +64,40 @@ describe('take-bound marker observer (#1593 case 3)', () => {
         rail(['pending', 'pending']);
         expect(arm()).toEqual({ ok: true });
         await heartbeat(8.5);
-        now = at(8.9); // the real transition, inside the 9.02 s deadline
+        now = at(8.9); // the real transition, inside the 11.21 s deadline
         row(0).setAttribute('data-status', 'partial');
         await flush();
-        now = at(9.4);
+        now = at(11.4);
         const sealed = freezeMarkerObserverInPage('mo-1')!;
         expect(sealed.observations).toEqual([{ point: 0, status: 'partial', afterMs: at(8.5), observedAtMs: at(8.9), seq: 0, railGeneration: 1 }]);
         const v = verdict(sealed.observations);
         expect(v[0]).toBe('ok@8.500..8.900');
         expect(markerTimingStatus(v)).toBe('PASS');
-        // RED for the old model: the same transition, first read by the poll at 9.40 s, is judged late.
-        expect(verdict([{ point: 0, status: 'partial', afterMs: at(9.4), observedAtMs: at(9.4), seq: 0, railGeneration: 1 }])[0]).toBe('late@9.400..9.400');
+        // RED for the old model: the same transition, first read by the poll at 11.40 s, is judged late.
+        expect(verdict([{ point: 0, status: 'partial', afterMs: at(11.4), observedAtMs: at(11.4), seq: 0, railGeneration: 1 }])[0]).toBe('late@11.400..11.400');
     });
 
     it('a truly late transition still fails', async () => {
         rail(['pending', 'pending']);
         arm();
-        await heartbeat(9.1);
-        now = at(9.3);
+        await heartbeat(11.25);
+        now = at(11.3);
         row(0).setAttribute('data-status', 'covered');
         await flush();
         const v = verdict(freezeMarkerObserverInPage('mo-1')!.observations);
-        expect(v[0]).toBe('late@9.100..9.300');
+        expect(v[0]).toBe('late@11.250..11.300');
         expect(markerTimingStatus(v)).toBe('FAIL');
     });
 
     it('Codex P2 r4362921631: a prior delivery exactly AT the deadline makes the change definitely late, not uncertain', async () => {
         rail(['pending', 'pending']);
         arm();
-        await heartbeat(9.02); // the deadline itself: the change lies in (9.020, 9.300], all of it after 9.02
-        now = at(9.3);
+        await heartbeat(11.21); // the open lower bound excludes the deadline itself
+        now = at(11.3);
         row(0).setAttribute('data-status', 'covered');
         await flush();
         const v = verdict(freezeMarkerObserverInPage('mo-1')!.observations);
-        expect(v[0]).toBe('late@9.020..9.300');
+        expect(v[0]).toBe('late@11.210..11.300');
         expect(markerTimingStatus(v)).toBe('FAIL');
     });
 
@@ -103,11 +105,11 @@ describe('take-bound marker observer (#1593 case 3)', () => {
         rail(['pending', 'pending']);
         arm();
         await heartbeat(8.5);
-        now = at(9.02);
+        now = at(11.21);
         row(0).setAttribute('data-status', 'covered');
         await flush();
         const v = verdict(freezeMarkerObserverInPage('mo-1')!.observations);
-        expect(v[0]).toBe('ok@8.500..9.020');
+        expect(v[0]).toBe('ok@8.500..11.210');
         expect(markerTimingStatus(v)).toBe('PASS');
     });
 
@@ -117,10 +119,10 @@ describe('take-bound marker observer (#1593 case 3)', () => {
         await heartbeat(8.5);
         now = at(8.9);
         row(0).setAttribute('data-status', 'partial'); // mutated in time…
-        now = at(9.6); // …but the callback runs late
+        now = at(11.6); // …but the callback runs late
         await flush();
         const v = verdict(freezeMarkerObserverInPage('mo-1')!.observations);
-        expect(v[0]).toBe('uncertain-late@8.500..9.600');
+        expect(v[0]).toBe('uncertain-late@8.500..11.600');
         expect(markerTimingStatus(v)).toBe('HOLD');
     });
 
@@ -240,10 +242,10 @@ describe('take-bound marker observer (#1593 case 3)', () => {
             if (removeOutsider) outsider.remove(); // before the callback: its next record's oldValue would name 'partial'
             now = at(4);
             await flush();
-            await heartbeat(9.1);
-            now = at(9.3);
+            await heartbeat(11.25);
+            now = at(11.3);
             (document.querySelector(`[data-testid="${MARKER_RAIL_TEST_ID}"] [data-testid="${MARKER_ROW_PREFIX}0"]`) as HTMLElement)
-                .setAttribute('data-status', 'partial'); // the real in-rail marker, late against the 9.02 s deadline
+                .setAttribute('data-status', 'partial'); // the real in-rail marker, late against the 11.21 s deadline
             await flush();
             const sealed = freezeMarkerObserverInPage('mo-1')!;
             disposeMarkerObserverInPage('mo-1');
@@ -251,9 +253,9 @@ describe('take-bound marker observer (#1593 case 3)', () => {
         };
         const connected = await run(false);
         expect(connected.sealed.observations.filter((o) => o.point === 0)).toEqual([
-            { point: 0, status: 'partial', afterMs: at(9.1), observedAtMs: at(9.3), seq: 0, railGeneration: 1 },
+            { point: 0, status: 'partial', afterMs: at(11.25), observedAtMs: at(11.3), seq: 0, railGeneration: 1 },
         ]);
-        expect(connected.v[0]).toBe('late@9.100..9.300');
+        expect(connected.v[0]).toBe('late@11.250..11.300');
         expect(markerTimingStatus(connected.v)).toBe('FAIL');
         const removed = await run(true);
         expect(removed.sealed.observations.filter((o) => o.point === 0 && o.status !== 'pending')[0].status).toBe('unknown');
@@ -321,7 +323,11 @@ describe('Sam 7:34 #3: the acquisition copy is sealed with the window, in one to
     it('a replaced document (the token\'s state gone, another observer present) seals nothing: null, so the journey HOLDs', () => {
         rail(['pending', 'pending']);
         arm('mo-1');
-        delete w.__rwtMarkerObserver__; // a navigation drops the old document's window state
+        // Browser navigation releases the old document and its timers. Dropping just the jsdom
+        // property would lose the only handle to the heartbeat while leaving its interval alive.
+        const clearHeartbeat = vi.spyOn(globalThis, 'clearInterval');
+        expect(disposeMarkerObserverInPage('mo-1')).toBe(true);
+        expect(clearHeartbeat).toHaveBeenCalledTimes(1);
         arm('mo-9');
         expect(freezeMarkerObserverInPage('mo-1')).toBeNull();
     });
@@ -357,18 +363,233 @@ describe('bounded cleanup through the finalizer, and the journey wiring', () => 
 
     it('arms before preparePrivateModelIfPrompted, freezes before the verdict and Stop, classifies only the sealed copy, disposes once', () => {
         const src = readFileSync('tests/live/helpers/rwtFocusPointsJourney.ts', 'utf8');
-        const armedAt = src.indexOf('await armMarkerObserver(page, points.length)');
+        const armedAt = src.indexOf('await armMarkerObserver(page, points.length, true)');
         expect(armedAt).toBeGreaterThan(-1);
-        expect(armedAt).toBeLessThan(src.indexOf('await preparePrivateModelIfPrompted(page, 900_000)'));
+        expect(armedAt).toBeLessThan(src.indexOf('await preparePrivateModelIfPrompted(page, 900_000, atClick())'));
         const frozenAt = src.indexOf('await freezeMarkerObserver(page, armed.token)');
         expect(frozenAt).toBeGreaterThan(armedAt);
         expect(frozenAt).toBeLessThan(src.indexOf("receipt.row('marker timing vs audio'"));
-        expect(frozenAt).toBeLessThan(src.indexOf('await stopBenchmarkRecording(page, suite, 180_000)'));
+        expect(frozenAt).toBeLessThan(src.indexOf('await stopMonitoredTake(page, firstMonitor, () => confirmBenchmarkStopped(page, suite, 180_000))')); // #1897: the first take's atomic Stop
         expect(src).toContain('bindTakeAcquisition(sealed.acquisitionLog, sealed.acquisitionMarks, sealed.acquisitionsAtArm)');
         expect(src).not.toMatch(/micAcquisitionLog\(page\)/);
         expect(src).toContain('const status = markerTimingStatus(verdicts);');
         const finalization = src.slice(src.indexOf('finalizer.once(async () => {'));
         expect(finalization).toContain("await steps.step('marker observer dispose', () => disposeMarkerObserver(page, markerToken));");
         expect(src).not.toMatch(/startedAt \+ 1_000/); // the Node-clock acquisition cutoff is gone
+    });
+});
+
+/**
+ * J3.b (Sam, 22 Nov, option 1; run 45034606112 had `uncertain-late@7.801..10.055` against a 9.02 s cutoff). A page-side
+ * heartbeat records the last time each row was READ still pending (stamp taken before the read), so the lower bound can rise
+ * above the previous delivery. Same cutoff and clock; an interval that still straddles the cutoff HOLDs. Proven three ways
+ * through the real in-page observer: on time, definitely late, inconclusive when sampling stalls.
+ */
+describe('J3.b heartbeat: the last observed-pending time narrows the interval, never loosens it', () => {
+    const SAMPLE = 100;
+    beforeEach(() => { vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] }); });
+    /** One heartbeat tick at page time `sec` (the clock is mocked; only the interval timer is advanced). */
+    const sampleAt = (sec: number) => { now = at(sec); vi.advanceTimersByTime(SAMPLE); };
+    /** The take's point 0 changes to `covered`, observed by the MutationObserver at `sec`. */
+    const changeAt = async (sec: number) => { now = at(sec); row(0).setAttribute('data-status', 'covered'); await flush(); };
+    const take = async (lastPendingSec: number[], changeSec: number) => {
+        rail(['pending', 'pending']);
+        expect(armMarkerObserverInPage({ token: 'mo-1', count: 2, railTestId: MARKER_RAIL_TEST_ID, rowPrefix: MARKER_ROW_PREFIX, sampleMs: SAMPLE }).ok).toBe(true);
+        await heartbeat(7.801);                 // the run's last delivery before the change
+        for (const s of lastPendingSec) sampleAt(s);
+        await changeAt(changeSec);
+        const sealed = freezeMarkerObserverInPage('mo-1')!;
+        const withSampling = classifyMarkerTiming({ windows, observations: sealed.observations, invokedAtMs: INVOKED, expectsLive: [true, false], pendingSeenAtMs: sealed.pendingSeenAtMs });
+        const deliveryOnly = classifyMarkerTiming({ windows, observations: sealed.observations, invokedAtMs: INVOKED, expectsLive: [true, false] });
+        return { sealed, withSampling, deliveryOnly };
+    };
+
+    it('ON TIME: pending read at 8.95 s, change observed at 9.00 s -> ok (the delivery bound alone could not decide it)', async () => {
+        const r = await take([8.0, 8.5, 8.95], 9.0);
+        expect(r.sealed.pendingSeenAtMs[0]).toBe(at(8.95));
+        expect(r.withSampling[0]).toBe('ok@8.950..9.000');
+        expect(markerTimingStatus(r.withSampling)).toBe('PASS');
+        expect(r.deliveryOnly[0]).toBe('ok@7.801..9.000');   // already inside here; the next two cases show the narrowing matters
+    });
+    it('DEFINITELY LATE: pending read at 11.25 s, change observed at 11.355 s -> late (FAIL), where delivery-only was uncertain', async () => {
+        const r = await take([8.5, 9.0, 10.5, 11.25], 11.355);
+        expect(r.withSampling[0]).toBe('late@11.250..11.355');
+        expect(markerTimingStatus(r.withSampling)).toBe('FAIL');
+        expect(r.deliveryOnly[0]).toBe('uncertain-late@7.801..11.355');
+        expect(markerTimingStatus(r.deliveryOnly)).toBe('HOLD');
+    });
+    it('INCONCLUSIVE WHEN SAMPLING STALLS: last pending read at 7.90 s, change observed at 10.055 s -> still uncertain (HOLD)', async () => {
+        const r = await take([7.9], 11.355);    // the page stalled: no tick between 7.90 s and the change
+        expect(r.withSampling[0]).toBe('uncertain-late@7.900..11.355');
+        expect(markerTimingStatus(r.withSampling)).toBe('HOLD');
+    });
+    it('samples only before the first change and never after the freeze; the other point keeps sampling until its own change', async () => {
+        const r = await take([8.5], 9.0);
+        const before = r.sealed.pendingSeenAtMs.slice();
+        // after the freeze, ticks (and a reverted status) change nothing in the sealed copy
+        row(0).setAttribute('data-status', 'pending');
+        sampleAt(11);
+        expect(freezeMarkerObserverInPage('mo-1')!.pendingSeenAtMs).toEqual(before);
+        expect(before[1]).toBe(at(8.5));         // point 1 was still pending at the last tick before the freeze
+    });
+    it('a row that flips back to pending AFTER its first change is never re-sampled (the lower bound cannot pass the change)', async () => {
+        rail(['pending', 'pending']);
+        armMarkerObserverInPage({ token: 'mo-1', count: 2, railTestId: MARKER_RAIL_TEST_ID, rowPrefix: MARKER_ROW_PREFIX, sampleMs: SAMPLE });
+        sampleAt(8.5);
+        await changeAt(9.0);
+        now = at(9.2); row(0).setAttribute('data-status', 'pending'); await flush();
+        sampleAt(9.5);
+        expect(freezeMarkerObserverInPage('mo-1')!.pendingSeenAtMs[0]).toBe(at(8.5));
+    });
+    it('Sam 10:34: a point that briefly changes and returns to pending in ONE task, between ticks, keeps its real first change', async () => {
+        rail(['pending', 'pending']);
+        armMarkerObserverInPage({ token: 'mo-1', count: 2, railTestId: MARKER_RAIL_TEST_ID, rowPrefix: MARKER_ROW_PREFIX, sampleMs: SAMPLE });
+        await heartbeat(7.801);
+        sampleAt(8.5);
+        // covered -> pending inside one task: the next heartbeat would read 'pending' again
+        now = at(8.7);
+        row(0).setAttribute('data-status', 'covered');
+        row(0).setAttribute('data-status', 'pending');
+        await flush();
+        sampleAt(9.5);
+        sampleAt(10.0);
+        const sealed = freezeMarkerObserverInPage('mo-1')!;
+        // the transient is kept as the first change, and no later pending read moved past it
+        expect(sealed.observations.find((o) => o.point === 0)).toMatchObject({ status: 'covered', observedAtMs: at(8.7) });
+        expect(sealed.pendingSeenAtMs[0]).toBe(at(8.5));
+        const v = classifyMarkerTiming({ windows, observations: sealed.observations, invokedAtMs: INVOKED, expectsLive: [true, false], pendingSeenAtMs: sealed.pendingSeenAtMs });
+        expect(v[0]).toBe('ok@8.500..8.700');
+    });
+    it('an older pending read never LOWERS the bound below the previous delivery (the later of the two wins)', () => {
+        // pending read at 0.5 s (before the point's earliest, 1.0 s); a delivery at 7.801 s; change observed at 8.9 s
+        const obs = [{ point: 0, status: 'covered', afterMs: at(7.801), observedAtMs: at(8.9), seq: 0, railGeneration: 1 }];
+        const v = classifyMarkerTiming({ windows, observations: obs, invokedAtMs: INVOKED, expectsLive: [true, false], pendingSeenAtMs: [at(0.5), null] });
+        expect(v[0]).toBe('ok@7.801..8.900');
+    });
+    it('a pending read at or after the observed change is a sampling anomaly: HOLD, never decided', () => {
+        const obs = [{ point: 0, status: 'covered', afterMs: at(7.801), observedAtMs: at(9.0), seq: 0, railGeneration: 1 }];
+        for (const seen of [at(9.0), at(9.5)]) {
+            const v = classifyMarkerTiming({ windows, observations: obs, invokedAtMs: INVOKED, expectsLive: [true, false], pendingSeenAtMs: [seen, null] });
+            expect(v[0]).toMatch(/^uncertain-sampling@/);
+            expect(markerTimingStatus(v)).toBe('HOLD');
+        }
+    });
+    it('each point keeps its own five-second cutoff, alignment allowance and clock', () => {
+        const src = readFileSync('tests/live/helpers/rwtMarkerObserver.ts', 'utf8');
+        expect(src).toContain('const deadline = window[1] + LIVE_MARKER_MAX_AFTER_SECONDS;');
+        expect(src).toContain('export const LIVE_MARKER_MAX_AFTER_SECONDS = 5;');
+        expect(src).toContain('export const MARKER_ALIGNMENT_SLACK_SECONDS = 1;');
+    });
+});
+
+/**
+ * Codex P2 on #1950 (Sam, 23 Nov): page.evaluate ships a function as SOURCE TEXT, so it runs with none of this module's bindings.
+ * Every in-page function must run on its own from its serialized text; calling the imported function hides a module reference.
+ */
+describe('in-page functions run from their serialized text alone (what page.evaluate actually sends)', () => {
+    const serialized = <F extends (...args: never[]) => unknown>(fn: F): F => new Function(`return (${fn.toString()});`)() as F;
+    beforeEach(() => { vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] }); });
+
+    it('arm, heartbeat, freeze and dispose all run from source text, with the caller\'s sample period and without one', async () => {
+        for (const sampleMs of [100, undefined]) {
+            rail(['pending', 'pending']);
+            const arm = serialized(armMarkerObserverInPage);
+            const result = arm({ token: 'mo-9', count: 2, railTestId: MARKER_RAIL_TEST_ID, rowPrefix: MARKER_ROW_PREFIX, ...(sampleMs ? { sampleMs } : {}) });
+            expect(result).toEqual({ ok: true });
+            now = INVOKED + 8_000;
+            vi.advanceTimersByTime(100);                          // one heartbeat tick, run inside the serialized function
+            const sealed = serialized(freezeMarkerObserverInPage)('mo-9');
+            expect(sealed?.pendingSeenAtMs[0]).toBe(INVOKED + 8_000);
+            expect(serialized(disposeMarkerObserverInPage)('mo-9')).toBe(true);
+            document.body.innerHTML = '';
+            delete w.__rwtMarkerObserver__;
+        }
+    });
+
+    it('the in-page fallback period equals MARKER_SAMPLE_MS', () => {
+        expect(armMarkerObserverInPage.toString()).toMatch(new RegExp(`: ${MARKER_SAMPLE_MS}\\)`));
+    });
+    it('the live arm call passes the sample period explicitly', () => {
+        const src = readFileSync(`${__dirname}/../live/helpers/rwtMarkerObserver.ts`, 'utf8');
+        expect(src).toMatch(/page\.evaluate\(armMarkerObserverInPage, \{[^}]*sampleMs: MARKER_SAMPLE_MS/);
+    });
+});
+
+it('requires the entire widened cued-playback interval to meet the point deadline', () => {
+    const first = (lo: number, hi: number) => classifyMarkerTiming({
+        windows: [[2.91, 6.21], [9.02, 13.2], null], expectsLive: [true, false, false],
+        invokedAtMs: 1000, audioStartLatestMs: 1080,
+        observations: [{ point: 0, status: 'covered', afterMs: 1000 + lo, observedAtMs: 1000 + hi }] as Parameters<typeof classifyMarkerTiming>[0]['observations'],
+    })[0];
+    expect(first(6900, 7010)).toMatch(/^ok@/);
+    expect(first(11220, 11290)).toMatch(/^uncertain-late@/);
+    expect(first(11300, 11400)).toMatch(/^late@/);
+    expect(first(-100, -50)).toMatch(/^early@/);
+});
+
+describe('Option A: independent five-second windows, sealed speaking order', () => {
+    const obs = (point: number, lo: number, hi: number, seq: number) => ({
+        point, status: 'covered', afterMs: at(lo), observedAtMs: at(hi), seq, railGeneration: 1,
+    });
+    const check = (observations: ReturnType<typeof obs>[]) => verdict(observations, windows, [true, true]);
+
+    it('keeps an ordered marker after the next point starts when within its own five seconds', () => {
+        expect(check([obs(0, 10.065, 10.099, 0), obs(1, 11.100, 11.200, 1)]))
+            .toEqual(['ok@10.065..10.099', 'ok@11.100..11.200']);
+    });
+    it('fails a definite reverse order even in the same rounded second', () => {
+        expect(check([obs(1, 9.09, 9.10, 0), obs(0, 9.19, 9.20, 1)])[1]).toBe('out-of-order@9.090..9.100');
+    });
+    it('accepts a coalesced render as non-decreasing order', () => {
+        const v = check([obs(0, 9.09, 9.20, 0), obs(1, 9.09, 9.20, 1)]);
+        expect(v[1]).toBe('ok@9.090..9.200');
+        expect(markerTimingStatus(v)).toBe('PASS');
+    });
+    it('accepts overlapping, individually timely observations without treating overlap as a reversal', () => {
+        const v = check([obs(0, 9.09, 9.20, 1), obs(1, 9.05, 9.15, 0)]);
+        expect(markerTimingStatus(v)).toBe('PASS');
+    });
+});
+
+describe('content-free Focus delivery signal', () => {
+    const armSignal = () => armMarkerObserverInPage({ token: 'mo-1', count: 3, railTestId: MARKER_RAIL_TEST_ID,
+        rowPrefix: MARKER_ROW_PREFIX, captureFocusArrivals: true });
+    it('timestamps only controller arrivals, scopes them to the sealed take, and reports point 3 separately', async () => {
+        rail(['pending', 'pending', 'pending']);
+        expect(armSignal().ok).toBe(true);
+        const sink = w.__NATIVE_BROWSER_TRACE__ as unknown[];
+        sink.push({ event: 'store_focus_detection', detectionLength: 4 }); // before the audio origin
+        now = at(2);
+        sink.push({ event: 'store_guard_user_mismatch', actual: 'private-account', detectionLength: 99 });
+        sink.push({ event: 'store_focus_detection', detectionLength: 12, text: 'private-transcript' });
+        expect(sink.length).toBe(0);
+        now = at(3);
+        row(2).setAttribute('data-status', 'partial');
+        await flush();
+        const snap = freezeMarkerObserverInPage('mo-1')!;
+        expect(w.__NATIVE_BROWSER_TRACE__).toBeUndefined();
+        sink.push({ event: 'store_focus_detection', detectionLength: 15 });
+        expect(freezeMarkerObserverInPage('mo-1')).toEqual(snap);
+        expect(JSON.stringify(snap)).not.toMatch(/private-account|private-transcript/);
+        expect(focusDeliverySignal(snap, at(1))).toEqual({
+            focusControllerArrivalSamples: 1, focusControllerArrivalFirstMs: 1000, focusControllerArrivalLastMs: 1000,
+            focusControllerArrivalTruncated: false, focusPoint3ObservedMs: 2000, focusPoint3ControllerArrivalsBeforeObservation: 1,
+        });
+        expect(focusDeliverySignal(snap, at(4))).toEqual({});
+    });
+    it('caps chronology, never infers a marker, and does not replace an existing recorder', () => {
+        rail(['pending', 'pending', 'pending']);
+        expect(armSignal().ok).toBe(true);
+        const sink = w.__NATIVE_BROWSER_TRACE__ as unknown[];
+        for (let i = 0; i < 40; i++) sink.push({ event: 'store_focus_detection', detectionLength: 6 });
+        const snap = freezeMarkerObserverInPage('mo-1')!;
+        expect(focusDeliverySignal(snap, INVOKED)).toMatchObject({
+            focusControllerArrivalSamples: 32, focusControllerArrivalTruncated: true, focusPoint3ObservedMs: null,
+        });
+        const previous = [];
+        w.__NATIVE_BROWSER_TRACE__ = previous;
+        expect(armSignal().ok).toBe(true);
+        expect(focusDeliverySignal(freezeMarkerObserverInPage('mo-1')!, INVOKED)).toEqual({});
+        expect(w.__NATIVE_BROWSER_TRACE__).toBe(previous);
     });
 });

@@ -95,7 +95,7 @@ export default function AuthPage() {
       } else if (view === 'sign_up') {
         logger.info({ event: 'sign_up', phase: 'attempt' }, '[AuthPage] sign-up attempt');
         
-        const { error: signUpError } = await supabase.auth.signUp({
+        const { data: signUpData, error: signUpError } = await supabase.auth.signUp({
           email: normalizedEmail,
           password
         });
@@ -111,16 +111,20 @@ export default function AuthPage() {
         // Credentials succeeded. The backend provisions the free controlled-beta profile.
         setInlineError(null);
 
-        // Post-signup sign-in to get the session (Supabase quirk)
-        const { data: signInData, error: signInError } = await supabase.auth.signInWithPassword({ email: normalizedEmail, password });
-        if (signInError) {
-          logger.error({ err: signInError }, '[AuthPage] Post-signup sign-in failed');
-          setInlineError(mapError(signInError.message));
-          setIsSubmitting(false);
-          return;
+        if (signUpData?.session) {
+          // Auto-confirmed sign-up already owns an auth session. A second password
+          // sign-in creates a different login that cannot close the first admission.
+          authResult = { data: signUpData, error: null };
+        } else {
+          const { data: signInData, error: signInError } = await supabase.auth.signInWithPassword({ email: normalizedEmail, password });
+          if (signInError) {
+            logger.error({ err: signInError }, '[AuthPage] Post-signup sign-in failed');
+            setInlineError(mapError(signInError.message));
+            setIsSubmitting(false);
+            return;
+          }
+          authResult = { data: signInData, error: null };
         }
-
-        authResult = { data: signInData, error: null };
       } else { // forgot_password
         // Anti-enumeration: never reveal whether the account exists. The provider only emails a
         // registered, verified address; we ALWAYS show the same neutral response on success AND on

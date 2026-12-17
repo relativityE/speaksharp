@@ -14,11 +14,14 @@
 import { getSupabaseClient } from './supabaseClient';
 import { currentTakeLeaseId } from '@/services/recordingLease';
 import logger from './logger';
+import { transcriptSaveAllowed } from '@/services/practicePrivacy';
+import { clearPendingRegistration, getPracticeAgainIntent, notePendingRegistration, retryPendingRegistration } from '@/services/progress/practiceAgainIntent';
 import type { PracticeSession } from '../types/session';
 import type { UserProfile } from '../types/user';
 import type { AnalyticsSummary } from '../types/analytics';
 import type { NextActionSignal } from '../contracts/nextActionSignal';
 import { validatePersistedFillerCounts, type PersistedFillerCounts } from '../contracts/fillerCounts';
+import type { TakeCheckpoint } from '@/utils/takeCheckpoint';
 
 /**
  * Pagination options for session history queries.
@@ -245,9 +248,35 @@ export const saveSession = async (
 
   if (data?.error === 'lease_not_held') return { status: 'failed', reason: 'lease_not_held' };
   if (data?.usage_exceeded === true) return { status: 'usage_exceeded', error: data?.error };
-  if (data?.new_session) return { status: 'saved', session: data.new_session as PracticeSession };
+  if (data?.new_session) {
+    await registerPracticeAgainTake(sessionData.user_id, (data.new_session as PracticeSession).id);
+    return { status: 'saved', session: data.new_session as PracticeSession };
+  }
   return { status: 'failed', reason: 'server_rejected' };
 };
+
+/**
+ * #1827 D2 rev 4: the originating tab's intended Start registers the take it just created with that tab's Practice-again
+ * attempt. Nothing is stored from the answer: the server's registered take is the one authority, and later decisions read
+ * it (`readRepeatIdentity`). A take from a tab without the intent is never registered. Non-blocking: a failure never fails
+ * the save. Idempotent: re-sent for the registered take it confirms; any other take is refused.
+ */
+async function registerPracticeAgainTake(userId: string | undefined, sessionId: string | undefined): Promise<void> {
+  if (!userId || !sessionId) return;
+  const intent = getPracticeAgainIntent(userId);
+  if (!intent) return;
+  // Codex P2: a request that fails before any definitive answer is retried once for this SAME take before it completes.
+  let definitive = false;
+  try {
+    const { error } = await getSupabaseClient().rpc('register_practice_again_take_v1', { p_attempt: intent.attemptId, p_session: sessionId });
+    if (error) logger.warn({ code: error.code }, '[Supabase DB] Practice again take not registered');
+    // An answer (true or false), or a database without the function, is final; a transport error is not.
+    definitive = !error || error.code === 'PGRST202' || error.code === '42883' || error.code === '42501';
+  } catch {
+    logger.warn('[Supabase DB] Practice again take not registered');
+  }
+  if (definitive) clearPendingRegistration(); else notePendingRegistration(intent.attemptId, sessionId);
+}
 
 /**
  * Sends a heartbeat to update session usage incrementally and extend expiry.
@@ -267,8 +296,96 @@ export const heartbeatSession = async (
     return { success: false, error: error.message };
   }
 
-  const result = data as { success: boolean } | null;
-  return { success: !!result?.success };
+  const result = data as { success: boolean; error?: string } | null;
+  return result?.success ? { success: true } : { success: false, error: result?.error };
+};
+
+/**
+ * J5.c: writes the live take's checkpoint (numbers only: never text, never a next action) so a take whose tab closes
+ * mid-recording can still be recovered, as interrupted, from it. The server takes it only from the take's live lease and
+ * only with saving on (`saving_not_opted_in` otherwise, dropping any kept earlier), keeps the newest, and refuses
+ * anything else. Best effort: a failed or offline checkpoint never fails the take.
+ */
+export const checkpointSession = async (sessionId: string, checkpoint: TakeCheckpoint): Promise<{ success: boolean; error?: string }> => {
+  try {
+    const { data, error } = await getSupabaseClient().rpc('checkpoint_session', { p_session_id: sessionId, p_checkpoint: checkpoint });
+    if (error) return { success: false, error: error.code ?? 'rpc_error' };
+    const result = data as { success?: boolean; error?: string } | null;
+    return { success: !!result?.success, ...(result?.error ? { error: result.error } : {}) };
+  } catch {
+    return { success: false, error: 'transport' };
+  }
+};
+
+/**
+ * Why a left take was not saved yet. `recording`: its lease is still live, so it may be recording (asked again when the
+ * lease lapses). `may_resume`: its own page may still save it (an offline tab that can come back), so it is never claimed
+ * here; it is recovered, as interrupted, only once that page can no longer write it.
+ */
+export type ClosedTabPendingReason = 'recording' | 'may_resume';
+
+/** What the reopened page learned about takes whose tab closed mid-recording. */
+export interface ClosedTabSettlement {
+  saved: { session_id: string; duration_seconds: number }[];
+  pending: { session_id: string; reason: ClosedTabPendingReason | string; retry_after_ms: number }[];
+  unsaved: { session_id: string; reason: string }[];
+}
+
+/**
+ * J5.c: at page entry, recovers each of this account's takes whose tab closed mid-recording from its last checkpoint
+ * (numbers only, into History as interrupted; the take itself is left as it was).
+ * Never touches a take whose lease is still live, one its own page may still save, or one its own device released
+ * (pending, with why and when to ask again). `except` names takes this page already holds (the take it is measuring, a
+ * finalized draft it will save exactly). Null when unavailable or refused (this page not admitted): nothing is claimed.
+ */
+export const settleClosedTabTakes = async (except: string[] = []): Promise<ClosedTabSettlement | null> => {
+  try {
+    const { data, error } = await getSupabaseClient().rpc('settle_closed_tab_takes', { p_except: except });
+    if (error) {
+      logger.warn({ code: error.code }, '[Supabase DB] Closed-tab takes not settled');
+      return null;
+    }
+    const r = data as Partial<ClosedTabSettlement> & { success?: boolean } | null;
+    if (!r?.success) return null;
+    return { saved: r.saved ?? [], pending: r.pending ?? [], unsaved: r.unsaved ?? [] };
+  } catch {
+    return null;
+  }
+};
+
+/** J5.c: a take recovered, as interrupted, from its last checkpoint after its tab closed mid-recording. */
+export interface InterruptedTake {
+  id: string;
+  created_at: string;
+  metrics: TakeCheckpoint;
+}
+
+/**
+ * J5.c (PO, Dec 7 22:59Z): the account's two newest interrupted takes, for History only. The server recovers a take whose
+ * page closed mid-recording by moving its last checkpoint into `interrupted_metrics` and changing nothing else: the take
+ * stays as it was (still open, or later ended by its expiry), so its own page may still save it, and that exact save then
+ * replaces the recovery. Never a completed row, so never in Progress, comparisons or coaching (those read completed takes,
+ * and the numbers are never in the row's own metric columns). Numbers only: no transcript is read. A failed read throws
+ * (Sam, Dec 13): an empty list would read as "no interrupted takes" and hide a left take, so History must be able to say
+ * that it couldn't check and offer Retry.
+ */
+export const getInterruptedTakes = async (userId: string): Promise<InterruptedTake[]> => {
+  if (!userId) return [];
+  const { data, error } = await getSupabaseClient()
+    .from('sessions')
+    .select('id, created_at, interrupted_metrics')
+    .eq('user_id', userId)
+    .in('status', ['active', 'failed'])
+    .not('interrupted_metrics', 'is', null)
+    .order('created_at', { ascending: false })
+    .limit(2);
+  if (error) {
+    logger.warn({ code: error.code }, '[Supabase DB] Interrupted takes not read');
+    throw new Error('Interrupted takes could not be read');
+  }
+  return ((data ?? []) as { id: string; created_at: string; interrupted_metrics: TakeCheckpoint | null }[])
+    .filter((r) => r.interrupted_metrics !== null && typeof r.interrupted_metrics === 'object')
+    .map((r) => ({ id: r.id, created_at: r.created_at, metrics: r.interrupted_metrics as TakeCheckpoint }));
 };
 
 /** Content-free FINAL metrics written atomically at completion. Numbers only — never transcript/prose. */
@@ -372,6 +489,14 @@ export function resolveTranscriptView(session: {
  * statement — which, for a completion, contains the transcript — so none of them may be logged. Only a
  * short code matching a conservative shape is kept; anything else becomes a fixed label.
  */
+/** #1835: sessions completed (or being completed) without transcript text, so a replay never adds text later. */
+const metricsOnlySessions = new Set<string>();
+
+/** #1835: the transcript trigger's refusal. Matched exactly; the message is never logged or returned. */
+function isTranscriptConsentRefusal(error: unknown): boolean {
+  return (error as { message?: unknown } | null)?.message === 'transcript_consent_required';
+}
+
 function sanitizeRpcErrorCode(error: unknown): string {
   const code = (error as { code?: unknown } | null)?.code;
   return typeof code === 'string' && /^[A-Za-z0-9_]{1,16}$/.test(code) ? code : 'unspecified';
@@ -460,12 +585,20 @@ export const completeSession = async (
 
   // A `failed`/discarded session must never carry transcript text to the server. Normalising here — rather
   // than trusting every caller — means one boundary decides it.
-  const transcriptArg = status === 'completed' ? (finalTranscript ?? null) : null;
+  // #1835: nor does a completion whose owner has not opted in to saving (unknown, declined, still loading or
+  // unreadable all count as off). The session still completes metrics-only, so progress is kept. A session that was
+  // once completed metrics-only stays metrics-only on a replay, so an identical replay stays identical.
+  // #1827 D2 rev 4 (Codex P2): a registration for this take that never got an answer is re-sent once, now, while the take
+  // is still open (the server refuses a completed or failed take). Never blocks or fails the completion.
+  if (status === 'completed') await retryPendingRegistration(sessionId);
+  const transcriptArg = status === 'completed' && transcriptSaveAllowed() && !metricsOnlySessions.has(sessionId)
+    ? (finalTranscript ?? null) : null;
+  if (transcriptArg === null) metricsOnlySessions.add(sessionId);
 
   // ONE atomic server transaction: metrics, the single next action, the eligible transcript, and newest-one
   // retention all commit together. ALL ELEVEN arguments are named explicitly, nulls included — an omitted
   // argument would let PostgREST resolve a DIFFERENT overload than the one that was reviewed and verified.
-  const { data, error } = await supabase.rpc('complete_session_v2', {
+  const call = (finalTranscriptArg: string | null) => supabase.rpc('complete_session_v2', {
     p_session_id: sessionId,
     p_status: status,
     p_final_duration: duration ?? null,
@@ -476,8 +609,17 @@ export const completeSession = async (
     p_wpm: metrics?.wpm ?? null,
     p_filler_counts: metrics?.fillerCounts ?? null,
     p_pause_metrics: metrics?.pauseMetrics ?? null,
-    p_final_transcript: transcriptArg,
+    p_final_transcript: finalTranscriptArg,
   });
+  let { data, error } = await call(transcriptArg);
+
+  // #1835: the server refused the text because saving is off there (turned off on another device, or this client's
+  // view was stale). The whole transaction was rolled back, so complete the same session metrics-only, once.
+  if (error && transcriptArg !== null && isTranscriptConsentRefusal(error)) {
+    logger.warn({ sessionId }, '[Supabase DB] 🏁 transcript saving is off on the server; completing metrics-only');
+    metricsOnlySessions.add(sessionId);
+    ({ data, error } = await call(null));
+  }
 
   if (error) {
     // NO v1 FALLBACK. A retry replays this same v2 call with the same immutable payload; it never downgrades

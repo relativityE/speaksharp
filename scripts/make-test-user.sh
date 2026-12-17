@@ -3,7 +3,7 @@
 # make-test-user.sh — throwaway test-account factory (one-liner).
 # =============================================================================
 # Creates a disposable pro/free test user in Supabase and (by default) wires the
-# credentials into frontend/.env.test, ready for `bash scripts/run-v4-gates.sh`.
+# credentials into frontend/.env.test for a supported local test harness.
 #
 # How it works: a thin wrapper over the `setup-test-users.yml` GitHub workflow
 # (`action=create`). The workflow creates the user **on GitHub's cloud with the
@@ -75,4 +75,3 @@ if [ "$SHOW_PW" = 1 ]; then echo "  PASSWORD=${PASSWORD}"
 elif [ "$WIRE" = 1 ]; then echo "  PASSWORD=(written to ${ENVF}; pass --print-password to echo it)"
 else echo "  PASSWORD=(not written to frontend/.env.test with --no-wire; pass --print-password to echo it)"; fi
 echo ""
-echo "Next: bash scripts/run-v4-gates.sh"

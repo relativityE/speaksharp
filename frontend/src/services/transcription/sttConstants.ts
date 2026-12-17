@@ -1,5 +1,6 @@
 import { AUDIO_CONFIG, PAUSE_DETECTION, STT_CONFIG } from '@/config';
 import { CANDIDATES } from './candidateRegistry';
+import privateSttConfig from '../../config/private-stt.config.json';
 
 function assignBoundedNumber(
   value: number,
@@ -59,11 +60,34 @@ export const PRIV_STT = {
   // Product latency target, not a Transformers.js provider minimum. Whisper can
   // run on shorter Float32Array inputs; waiting longer only delays first text.
   MIN_TRANSCRIPTION_SECONDS: 1.0,
+  // After the first committed transcript, avoid cutting voiced audio just because the
+  // minimum buffer filled. A quiet tail can trigger immediately; continuous speech
+  // decodes at the next existing poll after the batch target, without overlap.
+  LIVE_ENDPOINT_QUIET_SECONDS: 0.12,
+  LIVE_ENDPOINT_QUIET_RMS: 0.005,
+  LIVE_ENDPOINT_BATCH_SECONDS: 2.25,
   // Private v2 is the default browser-local engine. It is not fast enough to
   // keep decoding every accumulated live sample while speech continues, so
   // live/provisional decodes use a recent window. Stop/final save still uses
   // the full utterance buffer.
   LIVE_DECODE_WINDOW_SECONDS: 3.0,
+  // J3.b (live run 45144884602, PO option a): after the first transcript commits, each live decode takes ALL audio
+  // gathered since the previous decode (the live buffer is cleared at every decode), bounded by this cap. A slow
+  // device then decodes a longer catch-up window instead of dropping the older part of what it gathered, so speech
+  // between windows is no longer skipped live. Fast devices gather ~1 s between decodes and are unaffected.
+  LIVE_DECODE_CATCHUP_MAX_SECONDS: 8.0,
+  // Cold start (Focus Point 1, 2026-11-16): when the mic opens before the model is ready, the speech
+  // spoken while it loaded reaches the live path as one backlog (the mic replays up to 15 s, #960). For a
+  // take that starts with such a backlog, until its first transcript is committed or
+  // COLD_START_MAX_DECODES live decodes have run, a live decode keeps the backlog from its start (the
+  // oldest COLD_START_DECODE_MAX_SECONDS, Whisper's own input window), so the opening is transcribed live
+  // and the first-transcript rounds compare the same opening words. A decode budget, not a time budget,
+  // so a slow device still gets its rounds. Warm takes, and decodes after the first commit, keep the
+  // normal LIVE_DECODE_WINDOW_SECONDS window.
+  COLD_START_DECODE_MAX_SECONDS: 30,
+  // A first transcript needs FIRST_TRANSCRIPT_LOCAL_AGREEMENT_ROUNDS (2) agreeing decodes; this allows
+  // two more held rounds before the cold-start window ends.
+  COLD_START_MAX_DECODES: 4,
   UTTERANCE_SILENCE_TAIL_SECONDS: 1.0,
   // #891 capture-from-start: the final buffer accumulates from mic-start (not from speech-start
   // confirmation), so a hard cap bounds memory on a stuck/overlong recording. On overflow we keep
@@ -248,17 +272,22 @@ export const PRIV_STT_V4_DEFAULT_VARIANT: PrivSttV4VariantId = DEFAULT_HF_WHISPE
 // RETIRED: the localStorage engine-override key. Its only readers are gone; the constant is removed
 // rather than left defined, because a key that still exists is a key someone can start reading again.
 
-/**
- * Private model-eval candidates (flag-gated A/B). The CI Private v2 benchmark showed
- * ~51.7% WER vs a 6.1% ceiling, so decode/model quality — not just onset detection — is
- * the dominant gap. This lets the test agent A/B larger local models against the default
- * whisper-tiny.en WITHOUT a blind switch. Selection is via `?privateModel=` /
- * `window.__PRIVATE_MODEL__`; DEFAULT keeps current production behavior byte-identical.
- * Download sizes are approximate (quantized) and confirmed by the browser proof.
- */
+/** Configured local Whisper model; the legacy cache view falls back to the shipping v2 model. */
+function configuredLocalWhisperModelId(): string {
+  const configured = (CANDIDATES as Record<string, (typeof CANDIDATES)[keyof typeof CANDIDATES] | undefined>)[
+    String((privateSttConfig as { candidate?: unknown }).candidate ?? '')];
+  return configured?.engine === 'transformers-js' && configured.execution.localModelId
+    ? configured.execution.localModelId
+    : CANDIDATES['v2:base.en'].execution.localModelId!;
+}
+
 /** Legacy telemetry/cache view, derived from registered local Whisper descriptors. */
 export const PRIV_STT_MODELS = {
-  DEFAULT: CANDIDATES['v2:base.en'].execution.localModelId!,
+  // The CONFIGURED v2 Whisper model (turn-key, PO 2026-12-01): derived from the one `candidate` line in
+  // config/private-stt.config.json, so adopting a qualified v2 candidate never needs a second edit here. A configured
+  // candidate that is not a local v2 Whisper model keeps the incumbent id: this view only describes the v2 runtime, and
+  // the engine/selection identity for other runtimes comes from the candidate itself.
+  DEFAULT: configuredLocalWhisperModelId(),
   CANDIDATES: Object.fromEntries(Object.values(CANDIDATES)
     .filter(candidate => candidate.engine === 'transformers-js' && candidate.execution.localModelId)
     .map(candidate => [candidate.execution.localModelId!, {
@@ -350,6 +379,14 @@ export const PRIV_STT_DERIVED = {
   ),
   LIVE_DECODE_WINDOW_SAMPLES: secondsToSamples(
     PRIV_STT.LIVE_DECODE_WINDOW_SECONDS,
+    PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ,
+  ),
+  LIVE_DECODE_CATCHUP_MAX_SAMPLES: secondsToSamples(
+    PRIV_STT.LIVE_DECODE_CATCHUP_MAX_SECONDS,
+    PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ,
+  ),
+  COLD_START_DECODE_MAX_SAMPLES: secondsToSamples(
+    PRIV_STT.COLD_START_DECODE_MAX_SECONDS,
     PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ,
   ),
   UTTERANCE_SILENCE_TAIL_SAMPLES: secondsToSamples(

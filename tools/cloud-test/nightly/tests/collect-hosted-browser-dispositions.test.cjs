@@ -1,0 +1,39 @@
+"use strict";
+const assert = require('node:assert/strict');
+const {test} = require('node:test');
+const {collectHostedBrowserDispositions} = require('../collect-hosted-browser-dispositions.cjs');
+const identity = {runId:'126',attempt:1,orchestrationSha:'a'.repeat(40),servedSha:'b'.repeat(40)};
+const name = id => `nightly-disposition-${id}-126-1`;
+function receipt(id,outcome,edit={}) {
+    return Buffer.from(JSON.stringify({admitted:true,executed:true,identity:{...identity,dispatchId:id},
+        qualification:'nightly-only',cleanup:'verified',legs:{[id]:outcome},...edit}));
+}
+test('an early product failure preserves the later browser report without full-run credit',()=>{
+    const artifacts=new Map([[name('J5.b'),receipt('J5.b','FAIL')],[name('J5.c'),receipt('J5.c','HOLD')]]);
+    const report=collectHostedBrowserDispositions({...identity,artifacts});
+    assert.deepEqual([report.executed,report.required,report.countsAsFullRun],[2,9,false]);
+    assert.deepEqual(report.rows.filter(r=>r.executed).map(r=>[r.id,r.outcome]),[['J5.b','FAIL'],['J5.c','HOLD']]);
+    assert.equal(report.rows.filter(r=>r.outcome==='NOT RUN').length,7);
+});
+test('wrong build, unreadable bytes, and absent cleanup cannot produce qualified evidence',()=>{
+    const artifacts=new Map([[name('J4.a'),receipt('J4.a','FAIL',{identity:{...identity,servedSha:'c'.repeat(40),dispatchId:'J4.a'}})],
+        [name('J4.b'),Buffer.from('{')],[name('J5.b'),receipt('J5.b','FAIL',{cleanup:'unverified'})]]);
+    const report=collectHostedBrowserDispositions({...identity,artifacts});
+    assert.equal(report.executed,1);
+    assert.deepEqual(report.rows.filter(r=>['J4.a','J4.b','J5.b'].includes(r.id)).map(r=>r.outcome),['NOT RUN','NOT RUN','HOLD']);
+    assert.equal(collectHostedBrowserDispositions({...identity,attempt:2,artifacts}),null);
+});
+
+test('J7.b/c count as PASS only with both the final one take and the blocked-phase zero in the disposition', ()=>{
+    const final={scope:'evidence-only',witness:'verified',reason:'one_saved_take'};
+    const zero={scope:'evidence-only',witness:'verified',reason:'no_take_while_blocked'};
+    const row=(id,edit)=>collectHostedBrowserDispositions({...identity,artifacts:new Map([[name(id),
+        receipt(id,'PASS',{reason:'scored-settled-receipts',...edit})]])}).rows.find(r=>r.id===id).outcome;
+    for (const id of ['J7.b','J7.c']) {
+        assert.equal(row(id,{takeWitness:final,blockedWitness:zero}),'PASS',id);
+        assert.equal(row(id,{takeWitness:final}),'HOLD',`${id}: no blocked-phase zero`);
+        assert.equal(row(id,{takeWitness:final,blockedWitness:{...zero,witness:'refused',reason:'take_while_blocked'}}),'HOLD',id);
+        assert.equal(row(id,{takeWitness:final,blockedWitness:final}),'HOLD',`${id}: the final look is not the zero`);
+        assert.equal(row(id,{blockedWitness:zero}),'HOLD',`${id}: no final look`);
+    }
+});

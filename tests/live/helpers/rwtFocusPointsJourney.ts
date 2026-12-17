@@ -1,9 +1,12 @@
+import { injectAlignedFixtureAudio, playFixtureAudioOnce, readFixturePlaybackState, resetFixtureAudioToStart, swapFixtureAudio } from './fixtureAudioStream';
 /**
  * RWT Focus Points journey (PO script rows 8–12), shared by the two INDEPENDENT Focus Points specs — the PO corpus
  * (`rwt-focus-points-session.live.spec.ts`) and the partial Dev fixture (`rwt-focus-points-partial.live.spec.ts`).
  * Each spec owns its browser (the fake microphone file is a launch option), account, receipt and cleanup.
  */
+import { readdirSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { resolve as resolvePath } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createClient } from '@supabase/supabase-js';
 import { test } from './rwtProductionTest';
@@ -13,22 +16,29 @@ import {
     preparePrivateModelIfPrompted,
     waitForPrivateEngineReady,
     startBenchmarkRecording,
-    stopBenchmarkRecording,
+    confirmBenchmarkStopped,
     waitForBenchmarkSaveCandidate,
+    type StartActivationOptions,
 } from './benchmark-utils';
 import { MODEL_COMPARISON_AUTH_KEY } from './practiceLoopJourney';
-import { bindReadbackJourneys, takeStartedAfter, practiceArrivalVerdict, feedbackOutcomeVerdict, detectedCountExpected, expectsLiveChange, focusPointMeetsExpectation, liveChangeFailures, persistedVerdictMismatches, newSetSourcePoints, newSetEditVerdicts, setupIsBlank, switchIsolationVerdict, labelHeardIn, focusBackReloadVerdict, focusIdentityObservation, firstTakeSavedExactlyOnceVerdict, type SwitchSourceSnapshot } from './rwtOracles';
+import { bindReadbackJourneys, takeStartedAfter, practiceArrivalVerdict, feedbackOutcomeVerdict, detectedCountExpected, expectsLiveChange, focusPointMeetsExpectation, liveChangeFailures, persistedVerdictMismatches, newSetSourcePoints, newSetEditVerdicts, setupIsBlank, switchIsolationVerdict, switchSaveOffVerdicts, switchSavedFocusProduct, completingPageMarkersInPage, SWITCH_METRICS_ONLY_ROW, SWITCH_CARRY_OVER_TESTED_ROW, switchSourceState, railShowsExactFourPoints, labelHeardIn, focusBackReloadVerdict, focusIdentityObservation, firstTakeSavedExactlyOnceVerdict, type SwitchSourceSnapshot } from './rwtOracles';
 import { cleanupRunOwnedAccount } from './runOwnedCleanup';
 import { FINALIZE_SETTLE_MS, FinalizationSteps, OwnedCleanup, aliveReceipt, finalizeOwnedCleanup, armWatchdog, watchProfileFor, type JourneyFinalizer } from './rwtWatchdog';
 import { savedFocusIdentityVerdict } from './rwtSavedFocusIdentity';
+import { J3B_REPEAT_ROW, J3_ACCEPTANCE_CONSENT_MODE, J3_SAVED_TIMING_ROW, armJ3bFailureObserver, focusSavedTimingVerdict, j3ConsentRowRecorder, j3bFallbackStatus, j3bRepeatReopenVerdict, j3bUpstreamStatus, readJ3bFailureObserver, readJ3bSavedPanel, repeatReviewCard, type J3bPanelRow } from './rwtJ3Evidence';
+import { loadedReviewSessionId } from './rwtJ1dJourney';
+import { railSettled, readRailRowCount } from './rwtLiveTimedTake';
+import { armTakeMonitor, awaitTakeOutcome, disposeTakeMonitor, holdMeasuredLiveTake, readTakeMonitor, stopMeasuredTake, stopMonitoredTake, takeEvidenceRows, type ArmedTakeMonitor, type TakeOutcome } from './rwtLiveTakeMonitor';
+import { captureConsentGate, consentModeFrom, consentReadbackVerdict, settlePracticeConsent, type CaptureConsentGate, type ChoiceClient, type SavedSessionRead, type SettledConsent } from './rwtPracticeConsent';
+import { FOCUS_COACHING_OFF_ROW, FOCUS_OFF_NO_COACHING_ROW, FOCUS_OFF_REPEAT_ROW, offNoCoachingVerdict, offRepeatVerdict, analyticsOffThroughActions, coachingOffVerdict, offAnalyticsRows, offBackReloadVerdict, readCoachingOffAfterStop, readOffRestoredView, reviewModeOf } from './rwtCoachingOff';
 import { recordRunOwnedCleanup } from './rwtAcceptance';
 import { HarnessParityTap, numericComparisonRow, probeSaveIsolationRow, readRepeatEligibility, type NumericResult, type RepeatEligibility, type StartPressBudget } from './rwtHarnessParity';
 import { focusCapturedTakes, focusDesignedSaves } from './rwtFocusSaveIsolation';
 import { CoachingGenerationTap } from './coachingGenerationTap';
 import { feedbackDiagnosticChainRow } from './coachingFeedbackAdapter';
-import { coachingPromptBindingRow, coachingRequestBudgetRow, createCoachingTakeCapture, readSavedReviewPair } from './rwtCoachingCollector';
-import { coachingContract } from './rwtCoachingEvidence';
-import { coachingTelemetryVerdict, failureTelemetryBinding, takeExchangeEvidence } from './coachingExternal';
+import { coachingPromptBindingRow, coachingRequestBudgetRow, createCoachingTakeCapture } from './rwtCoachingCollector';
+import { journeyDocument, journeyDocumentFence, openFreshSessionInJourneyDocument, readBoundReviewPairOnPage, routeInJourneyDocument, stillInJourneyDocumentOn, unchangedDocument } from './rwtOnePageReview';
+import { UNAVAILABLE_HEADLINES, coachingTelemetryVerdict, failureTelemetryBinding, takeExchangeEvidence } from './coachingExternal';
 import {
     AnalyticsTap,
     RwtReceipt,
@@ -80,24 +90,32 @@ import {
     readbackSettlement,
     exactCountVerdict,
     stopIfPageTornDown,
+    JOURNEY_STOPPED_ROW,
+    RwtJourneyStopped,
 } from './rwtJourney';
 import { openProductsItem, resolveProductsTrigger } from './productsMenu';
 import { PACE_GUIDE_DEFAULT_SECONDS, parsePaceGuideSeconds } from './rwtPaceGuide';
 import {
     LIVE_MARKER_MAX_AFTER_SECONDS, armMarkerObserver, bindTakeAcquisition, classifyMarkerTiming, disposeMarkerObserver, freezeMarkerObserver,
-    markerTimingStatus, type MarkerObserverSnapshot,
+    markerTimingStatus, markerFallbackNote, focusDeliverySignal, type FocusDetectCounters, type MarkerObserverSnapshot,
 } from './rwtMarkerObserver';
 import { ABSENT_ROW, MarkerTimeline, nextPointMarkedVerdict, sampleFocusRail } from './rwtFocusNextMarker';
+import { JourneyFeedbackFence } from './feedbackFence';
+import { currentRunBinding } from './runBinding';
 import { FOCUS_TAKES_DIFFER_ROW, focusTakesDifferRow } from './rwtFocusTakesDiffer';
 import { FOCUS_EDIT_CANCEL_ROW, editCancelVerdict, type BriefSnapshot, type EditCancelObservation } from './rwtFocusEditCancel';
 import { OPEN_MIC_ISOLATION_ROW, openMicIsolationVerdict, type FocusEvidenceSnapshot } from './rwtFocusOpenMicIsolation';
+import { observeActive } from './rwtNumericActive';
 import { FOCUS_PRESENTATION_ROW, FOCUS_SIGN_IN_ROW, focusPresentationRow, focusSignInRow } from './rwtFocusPresentation';
+import { FOCUS_COACHING_HELPS_ROW, JUDGE_STEP_MS, REVIEW_ONLY_RUBRIC, coachingReviewMode, coachingReviewRecord, coachingRubricFor, focusCoachingJudgeRows, judgeFocusCoaching, scoreWithServedMeaningModel, writeCoachingReview, type FocusCoachingJudgeInput } from './rwtCoachingJudge';
 import { FOCUS_SAME_TARGET_ROW, focusSameTargetVerdict, readTargetInPage, type FocusSet, type SessionRow, type TargetRead } from './rwtFocusSameTarget';
 import {
     LEGACY_PHRASE, PROGRESS_FORMULA, REPEAT_METRIC_ROW, pressLinkage, repeatMetricPrerequisites, repeatMetricWordingVerdict,
     type PanelObservation, type ServerEvidence,
 } from './repeatMetricWording';
 
+/** #1811: each fence step is two or three service-role RPCs; bounded tightly so the declared finalizer worst case stays in budget. */
+const FEEDBACK_FENCE_STEP_MS = 10_000;
 const JOURNEY = 'focus_points';
 export const WEBGPU = process.env.RWT_WEBGPU === '1';
 /** The pace guide the script sets (1:00 per point). The measured average must NOT simply echo it. */
@@ -106,7 +124,7 @@ const GUIDE_SECONDS = 60;
 const AVERAGE_TOLERANCE_SECONDS = 4;
 /**
  * The live-marker timing oracle (PM 2026-09-25): each marker change is placed against the point's waveform-pinned window —
- * while the point is spoken or at most 5 s after it ends, AND before the next point begins; a 1 s early allowance absorbs
+ * while the point is spoken or at most 5 s after it ends; coalesced observations are allowed and definite reversals fail. A 1 s early allowance absorbs
  * capture-start jitter. #1593 case 3: the change time is the take-bound in-page observer's PAGE-SIDE OBSERVATION time, and
  * time zero is the take's one fresh granted getUserMedia INVOCATION (not proven sample onset) — see rwtMarkerObserver.ts.
  */
@@ -128,6 +146,18 @@ const readRail = async (page: Page, count: number): Promise<{ statuses: (RailSta
         if (next === null && (await row.getByText('Still to cover', { exact: true }).count().catch(() => 0)) > 0) next = i;
     }
     return { statuses, next };
+};
+
+/**
+ * #1882 diagnostic readout: how many Focus point rows are on screen, and whether they are exactly this set's four points in
+ * order (`railShowsExactFourPoints`). It returns a count and a boolean only, never the labels (the receipt forbids them).
+ */
+const readRailRows = async (page: Page, points: readonly string[]): Promise<{ rows: number; exactFourPoints: boolean }> => {
+    const labels = await page.locator('[data-testid^="focus-point-"]').evaluateAll((els) => els
+        .filter((el) => /^focus-point-\d+$/.test(el.getAttribute('data-testid') ?? ''))
+        .map((el) => el.querySelector('p')?.textContent?.trim() ?? null)).catch(() => null);
+    if (labels === null) return { rows: -1, exactFourPoints: false };
+    return { rows: labels.length, exactFourPoints: railShowsExactFourPoints(labels, points) };
 };
 
 const parseClock = (text: string): number | null => {
@@ -153,6 +183,11 @@ const meetsExpectation = (expected: string, got: RailStatus | null): boolean => 
  *   5. the Open Mic take before the product switch — the startBenchmarkRecording call with `${suite}-switch-openmic`;
  *   6. the Focus take right after the switch — the startBenchmarkRecording call with `${suite}-switch-focus`;
  *   7. the take on the edited set — the startBenchmarkRecording call with `${suite}-edited`.
+ * J3 consent gate (Sam, Nov 20; #1916 review hold): every one of these presses runs a fresh server readback of the owner's
+ * choice INSIDE its activation path, after the waits, scroll, reflex pause and click guard and immediately before the actual
+ * click (`atClick()` → `beforeClick`, or the `beforeCapture` hook the shared helpers pass through for presses 2-4); a
+ * readback that is not exactly the run's choice clicks nothing. It is a database read, not a Start press, so the budget is
+ * unchanged, and its own time is excluded from the press timings.
  * This file's presses are cited by call, not by line, so checks added around them cannot stale the citation; checks that only
  * read the rail or the database, or open and dismiss the Edit dialog, press no Start (tests/unit/rwtFocusStartPressBudget.test.ts).
  * The `mic-start` cap counts the warm first take too (one fewer when the first take downloads), `mic-download` at most 1,
@@ -180,13 +215,36 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
     // The numeric adapter requires BOTH source and repeat eligible. Keep the marker window unchanged,
     // then extend only the partial source, without resampling, to the same candidate eligibility floor.
     const sourceTakeMs = fixtureKey === 'focus_points_partial_tts' ? 60_000 : Math.round((fixture.entry.speechSeconds + 4) * 1000);
+    const cueAligned = fixtureKey === 'focus_points_partial_tts';
+    if (cueAligned) await injectAlignedFixtureAudio(page, fixture.path, { playback: 'cue-loop' });
+    const playAfterCue = async () => {
+        const cue = page.getByTestId('live-session-header').getByText('Speak now', { exact: true });
+        await expect(cue).toBeVisible({ timeout: 60_000 });
+        const cueAtMs = await cue.evaluate(() => Date.now());
+        const start = await playFixtureAudioOnce(page);
+        await expect.poll(async () => (await readFixturePlaybackState(page)).onsetLatestMs,
+            { timeout: 2_000 }).toEqual(expect.any(Number));
+        const rendered = await readFixturePlaybackState(page);
+        const lo = rendered.onsetEarliestMs;
+        const hi = rendered.onsetLatestMs;
+        if (rendered.generation !== start.generation || !Number.isFinite(lo) || !Number.isFinite(hi)
+            || lo! < cueAtMs || hi! < lo! || hi! - lo! > 120) throw new Error('J3.b fixture playback clock is not bounded');
+        return { cueAtMs, lo: lo!, hi: hi! };
+    };
     const topic = fixture.entry.topic ?? '';
     const points = fixture.entry.points ?? [];
     const expectedFinal = fixture.entry.expectedFinal ?? [];
+    // J3.b: the Practice-again take plays its own recording, which finishes point 3 (the behaviour the first take's coaching
+    // flags), so the two takes' saved evidence differs for a known reason. Every marker row stays on the first take.
+    const repeatFixture = fixtureKey === 'focus_points_partial_tts' ? loadRwtFixture('focus_points_partial_repeat_tts') : null;
+    const repeatExpectedFinal = repeatFixture ? repeatFixture.entry.expectedFinal ?? [] : expectedFinal;
 
     const receipt = new RwtReceipt(suite);
     receipt.forbid(SERVICE_ROLE, topic, ...points);
     let feedbackReportId: string | null = null;
+    // #1811 (Sam, #1859 review): the full Focus journey's (AHT-02) feedback fence — confirmed open before its one feedback write,
+    // closed at the final boundary, cleaned (fence-recorded reports only) after the account deletion and retention proof.
+    let feedbackFence: JourneyFeedbackFence | null = null;
     receipt.meta.fixture = fixture.key;
     receipt.meta.fixtureKind = fixture.entry.kind;
     receipt.meta.fixtureSha256 = fixture.entry.sha256;
@@ -219,7 +277,32 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
         product: string | null; status: number | null; requests: number; acceptedVersions: unknown; reason: string | null; reasonRead: Promise<void> | null;
         generations: CoachingGenerationTap;
         openPoints?: { labels: readonly string[]; statuses: readonly (string | null)[] };
+        coachingJudge?: { record(input: FocusCoachingJudgeInput): void };
+        coachingReview?: { record(input: FocusCoachingJudgeInput): void };
     } = { product: null, status: null, requests: 0, acceptedVersions: null, reason: null, reasonRead: null, generations };
+    // J3.b (PO 2026-11-29): a fixture with a versioned rubric is judged by the bot from the served meaning model.
+    // Exact-text review packets only for a checksum-verified SYNTHETIC fixture (review of #2015).
+    const coachingRubric = fixture.entry.kind === 'synthetic' ? coachingRubricFor(fixtureKey) : null;
+    const judged: { input: FocusCoachingJudgeInput | null; origin: string | null } = { input: null, origin: null };
+    if (coachingRubric) {
+        coaching.coachingJudge = { record: (input) => {
+            judged.input = input; judged.origin = new URL(page.url()).origin;
+            // Sam on 343a8696: the input and output go to the review artifact NOW, before any advisory scoring can stall.
+            writeCoachingReview(process.env.RWT_COACHING_REVIEW_DIR, coachingReviewRecord({
+                suite, release: expectedReleaseSha() || 'unknown', fixture: fixtureKey, rubric: coachingRubric, input,
+                questions: { hold: 'advisory_pending' }, scores: null, rows: [], stage: 'base',
+            }), (file, text) => writeFileSync(file, text, { mode: 0o600 }));
+        } };
+    }
+    if (coachingReviewMode({ key: fixture.key, kind: fixture.entry.kind, sha256: fixture.entry.sha256 }, coachingRubric) === 'review_only') {
+        // No rubric, synthetic fixture (the full Focus take): the real input and output still go to the 1-day review artifact.
+        coaching.coachingReview = { record: (input) => {
+            writeCoachingReview(process.env.RWT_COACHING_REVIEW_DIR, coachingReviewRecord({
+                suite, release: expectedReleaseSha() || 'unknown', fixture: fixtureKey, rubric: REVIEW_ONLY_RUBRIC, input,
+                questions: { none: true }, scores: null, rows: [], stage: 'base',
+            }), (file, text) => writeFileSync(file, text, { mode: 0o600 }));
+        } };
+    }
     page.on('request', (request) => {
         if (!request.url().includes('/functions/v1/get-ai-suggestions') || request.method() !== 'POST') return;
         coaching.requests += 1;
@@ -242,6 +325,8 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
     let persistedId: string | null = null;
     /** #1258 (Browser PM 6093772463 item 3): the brief this journey set up, read right after Head to session, before any take. */
     let expectedBriefId: string | null = null;
+    /** J3.b (#1904): the first take's objective session id, read at its Stop. */
+    let firstObjectiveId: string | null = null;
     /** The first take's rail after Stop, in point order: the expected per-point verdicts for the saved-identity proof. */
     let firstTakeRail: (RailStatus | null)[] = [];
     // The take's own generation count, snapshotted before the Practice-again pass records more takes.
@@ -259,37 +344,83 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
     let editedTakeId: string | null = null;
     // same-target-numeric: the /progress panel the repeat-metric step opened (read, then closed, by the numeric step) and the
     // one attempt that step bound to this repeat.
-    let progressPanelTab: Page | null = null;
     let boundAttemptId: string | null = null;
+    // #2055: the admitted page's ONE document, minted once at the Practice-again step. Every later read, route and press stays in
+    // it (router moves, never goto/reload/a second tab); a change discards that read or refuses that press and stops the journey.
+    let journeyDoc: string | null = null;
+    // #2106 (Sam): the press fence — the last check inside each later press's readback, immediately before its click. A page
+    // that no longer shows the journey's one document is never pressed: the stop is recorded once and the journey ends.
+    const pressFence = (press: string): Promise<void> => journeyDocumentFence(page, journeyDoc, (where) => {
+        receipt.row(JOURNEY_STOPPED_ROW, 'HOLD',
+            `the journey's page became a new document before ${where}, so it was not pressed and the steps after it did not run`,
+            { press: where, reason: 'journey_document_changed' });
+        throw new RwtJourneyStopped(where);
+    })(press);
     let coachingCapture: ReturnType<typeof createCoachingTakeCapture> | null = null;
     // AHT-02/03 same-target-repeat: owner-scoped, never-thrown reads (a failed read is 'error' and holds the row).
-    const readFocusSource = async (id: string): Promise<SessionRow | null | 'error'> => {
+    // `ai_suggestions` is read only for the coaching-off and coaching-provenance rows; the same-target oracle never uses it.
+    const readFocusSource = async (id: string): Promise<(SessionRow & { ai_suggestions?: unknown }) | null | 'error'> => {
         if (!admin) return 'error';
         const { data, error } = await admin.from('sessions').select('id,user_id,product,ai_suggestions,status,transcript_state')
             .eq('id', id).eq('user_id', owner.uid).maybeSingle().then((r) => r, () => ({ data: null, error: { code: 'threw' } }));
-        return error ? 'error' : (data as SessionRow | null) ?? null;
+        return error ? 'error' : (data as (SessionRow & { ai_suggestions?: unknown }) | null) ?? null;
     };
-    // The product's own Focus set for a saved take (savedFocusPointsCoverage.ts): newest objective session, its brief and points.
+    // The product's own Focus set for a saved take (savedFocusPointsCoverage.ts): newest objective session, its brief and points,
+    // and (R3 #2187) each point's saved verdict, read here independently so the oracle derives the saved action itself.
     const readFocusSet = async (id: string): Promise<FocusSet | null | 'error'> => {
         if (!admin) return 'error';
         try {
-            const { data: os, error: osErr } = await admin.from('objective_session').select('brief_id').eq('source_session_id', id).eq('user_id', owner.uid)
+            const { data: os, error: osErr } = await admin.from('objective_session').select('id,brief_id').eq('source_session_id', id).eq('user_id', owner.uid)
                 .order('created_at', { ascending: false }).limit(1).maybeSingle();
             if (osErr) return 'error';
             if (!os) return null;
             const briefId = os.brief_id as string;
-            const [{ data: brief, error: bErr }, { data: pts, error: pErr }] = await Promise.all([
+            const [{ data: brief, error: bErr }, { data: pts, error: pErr }, { data: ev, error: eErr }] = await Promise.all([
                 admin.from('objective_brief').select('project_id,event_goal').eq('id', briefId).eq('user_id', owner.uid).maybeSingle(),
-                admin.from('objective_brief_point').select('label,sort_order').eq('brief_id', briefId).eq('user_id', owner.uid).order('sort_order', { ascending: true }),
+                admin.from('objective_brief_point').select('id,label,sort_order').eq('brief_id', briefId).eq('user_id', owner.uid).order('sort_order', { ascending: true }),
+                admin.from('objective_evidence').select('brief_point_id,verdict').eq('session_id', os.id as string).eq('user_id', owner.uid),
             ]);
-            if (bErr || pErr || !brief || typeof brief.project_id !== 'string' || typeof brief.event_goal !== 'string') return 'error';
-            return { briefId, projectId: brief.project_id, topic: brief.event_goal, labels: (pts ?? []).map((p) => p.label as string) };
+            if (bErr || pErr || eErr || !brief || typeof brief.project_id !== 'string' || typeof brief.event_goal !== 'string') return 'error';
+            const verdictOf = new Map((ev ?? []).map((r) => [r.brief_point_id as string, r.verdict as string]));
+            return { briefId, projectId: brief.project_id, topic: brief.event_goal, labels: (pts ?? []).map((p) => p.label as string),
+                verdicts: (pts ?? []).map((p) => verdictOf.get(p.id as string) ?? null) };
         } catch { return 'error'; }
     };
     let claimed = false;
     // Codex r4199883470: step markers the finally-block "sent" rows read — a blind beacon sent before a step cannot carry
     // that step's events. Declared here because the rows run in `finally`, outside the steps' scope.
     let rowsStoppedAt = 0;
+    // #1882 live timing (Sam, Nov 18 reset row 3): every Focus take is measured live on the page, bound to its own Stop and
+    // saved row, and read back against this run's consent (settled on the first Practice visit, before any take).
+    let consent: SettledConsent = { build: 'unknown', choice: null, mode: consentModeFrom(process.env.RWT_PRACTICE_CONSENT) };
+    // J3 consent gate (Sam, Nov 20; the #1910/#1911 gate): the owner's choice is read back from the server immediately before
+    // EVERY capture-capable press, not only once on the Practice page. Built in row 8 once the choice is settled; a press
+    // reached without it stops instead of pressing.
+    let consentGate: CaptureConsentGate | null = null;
+    const captureGate = (): CaptureConsentGate => {
+        if (!consentGate) throw new Error('HOLD practice consent: not_settled');
+        return consentGate;
+    };
+    // #1916 review hold (Sam): the readback runs inside the Start helpers, immediately before the actual click. `spentMs` is
+    // its own time, excluded from the press → live timing so that evidence measures what it did before.
+    const atClick = (): StartActivationOptions & { spentMs(): number } => {
+        let spent = 0;
+        return {
+            beforeClick: async () => { const t = Date.now(); try { await captureGate().confirm(); } finally { spent += Date.now() - t; } },
+            spentMs: () => spent,
+        };
+    };
+    const readSavedForConsent = async (id: string): Promise<SavedSessionRead | null> => {
+        const { data, error } = await admin!.from('sessions').select('id,user_id,status,duration,transcript,transcript_state').eq('id', id).eq('user_id', owner.uid).maybeSingle();
+        return error ? null : (data as SavedSessionRead | null);
+    };
+    const measuredTakeRows = async (name: string, monitor: ArmedTakeMonitor, liveSeconds: number, pressedAt: number | null, savedId: string | null) => {
+        const snap = await readTakeMonitor(page, monitor.token);
+        await disposeTakeMonitor(page, monitor.token);
+        return takeEvidenceRows({ sink: receipt, name, snap, liveSeconds, pressedAt, savedId, readRow: readSavedForConsent,
+            readback: (row, sessionId, liveSecondsAtStop) => consentReadbackVerdict({ build: consent.build, choice: consent.choice, row, ownerId: owner.uid,
+                sessionId, minDurationSeconds: liveSecondsAtStop }) });
+    };
     let focusInventoryFrom = 0;
     let rowsGenerationsAt = 0;
     // #1593 case 3: the take-bound marker observer, disposed (bounded, idempotent) by the one finalization.
@@ -378,6 +509,31 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
             parity.noCloudSttRow(aliveReceipt(receipt, alive));
             parity.startPressRow(aliveReceipt(receipt, alive), startPressBudget);
         });
+        // J3.b: the judged coaching rows, scored in an isolated context with the served model after every timing-sensitive step.
+        // A take with no answer has only its failure packet (written at capture); there is nothing to judge.
+        if (coachingRubric && judged.input && !judged.input.noOutputReason) {
+            const input: FocusCoachingJudgeInput = judged.input;
+            await steps.step('coaching judge (served meaning model)', async (alive) => {
+                const browser = page.context().browser();
+                const origin = judged.origin;
+                const rows = await focusCoachingJudgeRows({
+                    rubric: coachingRubric, input,
+                    score: (questions, signal) => (browser && origin ? scoreWithServedMeaningModel(browser, origin, questions, signal) : Promise.resolve({ hold: 'judge_browser_unavailable' })),
+                    // PO 2026-11-29: the exact judged input and output, to the restricted 1-day review artifact (synthetic fixture only).
+                    onJudged: (judgedRun) => {
+                        writeCoachingReview(process.env.RWT_COACHING_REVIEW_DIR, coachingReviewRecord({
+                            suite, release: expectedReleaseSha() || 'unknown', fixture: fixtureKey, rubric: coachingRubric, input, ...judgedRun,
+                        }), (file, text) => writeFileSync(file, text, { mode: 0o600 }));
+                    },
+                });
+                for (const r of rows) aliveReceipt(receipt, alive).row(r.step, r.verdict, r.detail, r.evidence);
+            }, JUDGE_STEP_MS);
+            if (!receipt.rows.some((r) => r.step === FOCUS_COACHING_HELPS_ROW)) {
+                for (const r of judgeFocusCoaching({ rubric: coachingRubric, input, questions: { hold: 'judge_step_timeout' }, scores: null })) {
+                    receipt.row(r.step, r.verdict, r.detail, r.evidence);
+                }
+            }
+        }
         // probe-save-isolation (catalog AHT-02 / AHT-03), against #1812's helper with Focus's OWN design: two no-save probes, so
         // the helper's all-saved default is never used, and the captured ids are the saved takes in press order.
         await steps.step('probe saves isolated', async (alive) => {
@@ -387,6 +543,9 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
             else aliveReceipt(receipt, alive).row('probe saves isolated', 'HOLD', 'no server read is available in this run');
         });
         await steps.step('owned pages closed', (alive) => parity.ownedPagesClosedRow(aliveReceipt(receipt, alive)), PARITY_CLOSE_STEP_MS);
+        // #1811: every owned page is closed, so no feedback write can still come from a page: close the fence (acknowledged).
+        const fence = feedbackFence;
+        if (fence) await steps.step('feedback fence close', async (alive) => { await fence.close(aliveReceipt(receipt, alive)); }, FEEDBACK_FENCE_STEP_MS);
         // Sam, #1662 RETURN on f527a033 (item 1): ONE owned deletion. The full run's retention proof and the partial run's own
         // cleanup verdict (#1532 Codex P1 r4126745141) both delete through it; the deletion's own settlement then decides —
         // a stalled readback never deletes again, and a body that ended early still has its account deleted, here only.
@@ -401,6 +560,8 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                     : undefined;
             if (await finalizeOwnedCleanup(steps, receipt, cleanup, proof) === 'deleted') { owner.uid = ''; owner.email = ''; }
         }
+        // #1811: AFTER the retention proof, delete exactly the fence-recorded reports and verify zero independently.
+        if (fence) await steps.step('feedback fence cleanup', async (alive) => { await fence.cleanRow(aliveReceipt(receipt, alive)); }, FEEDBACK_FENCE_STEP_MS);
         // Last, so it covers every row above, including cleanup.
         await steps.step('receipt content check', () => {
             // Point text and topic are the person's content: they must never reach the receipt.
@@ -438,7 +599,8 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
             owner.uid = account.uid;
             const identity = await runOwnedIdentityFailures(admin as never, owner.uid, owner.email);
             if (identity.length > 0) throw new Error(`FAIL first-visit identity: ${identity.join('; ')}`);
-            claimed = await markRunOwnedAccountCanary(admin as never, owner.uid, owner.email);
+            claimed = await markRunOwnedAccountCanary(admin as never, owner.uid, owner.email, { syntheticFixture: fixture.entry.kind === 'synthetic',
+                ...(fixtureKey === 'focus_points_partial_tts' ? { claudeJourney: 'J3.b' as const } : {}) });
             receipt.meta.canaryClaim = claimed;
             const { signinMs } = await account.signOutAndSignIn();
             await canaryClaimRow(page, receipt, claimed);
@@ -452,6 +614,22 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
         await test.step('row 8 — Products → Focus Points opens the setup', async () => {
             await page.goto('/practice');
             await expect(page.getByTestId('practice-root')).toBeVisible({ timeout: 60_000 });
+            // #1835: a fresh owner is asked on this first Practice visit. Settled before any take; an unknown build stops here.
+            const migrationFiles = (() => { try { return readdirSync(resolvePath(process.cwd(), 'backend/supabase/migrations')); } catch { return null; } })();
+            // J3 consent gate (Sam, Nov 20): the required row is written exactly once, by the gate, at the FIRST capture-capable
+            // press after a fresh readback. A stop here (unsettled prompt) or at any later press records it with its reason.
+            const record = j3ConsentRowRecorder(receipt, () => consent);
+            try {
+                consent = await settlePracticeConsent({ page, client: admin as unknown as ChoiceClient, ownerId: owner.uid, migrationFiles, mode: consent.mode });
+            } catch (error) {
+                const reason = /^HOLD practice consent: ([a-z0-9_]+)/.exec(error instanceof Error ? error.message : '')?.[1] ?? 'not_settled';
+                record('HOLD', `the Practice prompt was not settled for this run's account before capture (${reason})`, { reason, mode: consent.mode ?? 'none' });
+                throw error;
+            }
+            // The gate's expected choice is the run's own mode. On a verified pre-#1835 build (no mode needed to settle) it
+            // FAILS legacy_build at the first press, before anything is pressed.
+            consentGate = captureConsentGate({ consent, client: admin as unknown as ChoiceClient, ownerId: owner.uid,
+                mode: consent.mode ?? J3_ACCEPTANCE_CONSENT_MODE, record });
             const switched = await performCandidateSwitch(page, run, JOURNEY);
             receipt.meta.switchOutcome = switched;
             if (run.mode === 'switch' && switched !== 'ok') throw new Error(`HOLD candidate switch: ${switched}`);
@@ -504,6 +682,9 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
         // ── Row 10 — live markers ───────────────────────────────────────────────────────────────────────
         let startedAt = 0;
         let stoppedAt = 0;
+        let firstTakeMonitor: ArmedTakeMonitor | null = null;
+        /** Node time just before the journey's own Start press; null when the model setup started the take itself. */
+        let firstPressedAt: number | null = null;
         const firstChange: Array<{ status: RailStatus; atSec: number; atMs: number } | null> = points.map(() => null);
         // AHT-02/03 `next point marked` (owner decision, Akin 2026-11-11): the live window as [ms, marked point, statuses] samples.
         const markerWindow = new MarkerTimeline();
@@ -516,16 +697,27 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                 { rows: before.statuses.length });
             await railStateRows(page, receipt, points.length, 'before');
             // #1593 case 3: arm BEFORE preparePrivateModelIfPrompted, which can itself start the take.
-            const armed = await armMarkerObserver(page, points.length);
+            const armed = await armMarkerObserver(page, points.length, true);
             markerToken = armed.token;
 
             const acquisitionStarted = Date.now();
+            // #1882: armed before anything that may press Start (preparePrivateModelIfPrompted can start the take itself).
+            firstTakeMonitor = await armTakeMonitor(page, suite);
             await selectBenchmarkMode(page, 'private');
-            const setup = await preparePrivateModelIfPrompted(page, 900_000);
-            if (!setup.recordingAlreadyStarted) {
+            // J3 consent gate (#1916 hold): the cold model helper can itself start the take, so it reads consent back
+            // immediately before its one cold click; if it did not click (warm cache), the ordinary Start reads it back
+            // immediately before its click. PASS is recorded once capture began, only after a confirm at that click.
+            const setup = await preparePrivateModelIfPrompted(page, 900_000, atClick());
+            if (setup.recordingAlreadyStarted) {
+                captureGate().recordPass();
+            } else {
                 await waitForPrivateEngineReady(page, 600_000);
-                await startBenchmarkRecording(page, suite);
+                const firstClick = atClick();
+                firstPressedAt = Date.now();
+                try { await startBenchmarkRecording(page, suite, undefined, firstClick); } finally { firstPressedAt += firstClick.spentMs(); }
+                captureGate().recordPass();
             }
+            const playback = cueAligned ? await playAfterCue() : null;
             startedAt = Date.now();
             modelIdentityRow(receipt, run, await readSttIdentity(page), startedAt - acquisitionStarted, await readCpuRuntime(page));
 
@@ -546,14 +738,18 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
             const nextMarker = nextPointMarkedVerdict(markerWindow.freeze());
             // #1593 case 3: drain and freeze the live window before any verdict or Stop; later callbacks cannot change it.
             const sealed: MarkerObserverSnapshot | null = armed.ok ? await freezeMarkerObserver(page, armed.token) : null;
+            // J3.b overlap marker pass counters for this take (numbers only), so a Stop fallback is recorded, never silent.
+            const focusDetect = await page.evaluate(() => (window as unknown as { __PRIVATE_FOCUS_DETECT__?: FocusDetectCounters }).__PRIVATE_FOCUS_DETECT__ ?? null)
+                .catch(() => null) as FocusDetectCounters | null;
+            const focusDetectEvidence = { markerPass: focusDetect ? `${focusDetect.runs} run, ${focusDetect.skipped} skipped, ${focusDetect.overruns ?? 0} overrun` : 'not reported' };
             // #1532 r4127572206: every point expected covered OR partial must change live (per point, not by count).
             const expectedLive = expectedFinal.filter(expectsLiveChange).length;
             const liveChanged = firstChange.filter(Boolean).length;
             const notLive = liveChangeFailures(expectedFinal, firstChange);
-            const ordered = firstChange.filter(Boolean).every((c, i, all) => i === 0 || c!.atSec >= all[i - 1]!.atSec);
-            receipt.row('live marker changes', notLive.length === 0 && ordered ? 'PASS' : 'FAIL',
-                notLive.length === 0 ? 'every spoken point expected to be detected changed during speech, in speaking order' : 'a point expected to be detected did not change during speech (Stop-time-only detection fails this row)',
-                { changedDuringSpeech: liveChanged, expected: expectedLive, notLive: notLive.map((i) => i + 1).join(','), firstChangeSec: firstChange.map((c) => (c ? `${c.status}@${c.atSec}` : 'none')).join(',') });
+            receipt.row('live marker changes', notLive.length === 0 ? 'PASS' : 'FAIL',
+                notLive.length === 0 ? 'every spoken point expected to be detected changed in the live pre-Stop window; order is judged by the sealed timing row' : 'a point expected to be detected did not change during speech (Stop-time-only detection fails this row)',
+                { changedDuringSpeech: liveChanged, expected: expectedLive, notLive: notLive.map((i) => i + 1).join(','), firstChangeSec: firstChange.map((c) => (c ? `${c.status}@${c.atSec}` : 'none')).join(','),
+                    ...focusDetectEvidence, markerFallback: markerFallbackNote(focusDetect, notLive.length === 0) });
             // Owner decision (Akin, 2026-11-11): the marker must always be on the FIRST pending point; it is NOT required to move
             // (movement is judged by `live marker changes` and `marker timing vs audio`). Mirrors the harness `markerVerdict`
             // (tools/cloud-test/harness/draft-adapters/focus-oracle.cjs); a window with no usable sample is HOLD, never PASS.
@@ -573,21 +769,28 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
             } else if (!sealed.initialAllPending) {
                 receipt.row('marker timing vs audio', 'HOLD', 'a point was already marked when the observer armed, so the take has no clean baseline',
                     { initialStatuses: sealed.initialStatuses.map(String).join(','), polledFirstSec });
-            } else if (!binding || !binding.ok) {
+            } else if (!binding || !binding.ok || (playback && playback.cueAtMs < binding.invokedAtMs)) {
                 receipt.row('marker timing vs audio', 'HOLD', 'the take could not be bound to exactly one fresh granted microphone acquisition',
                     { acquisition: binding && !binding.ok ? binding.reason : 'missing', acquisitionsAtArm: sealed.acquisitionsAtArm, polledFirstSec });
             } else {
-                const verdicts = classifyMarkerTiming({ windows, observations: sealed.observations, invokedAtMs: binding.invokedAtMs,
-                    expectsLive: points.map((_, i) => expectsLiveChange(expectedFinal[i])) });
+                // The proof interval is widened by the render-clock bound, never shifted later to rescue a late marker.
+                const origin = playback?.lo ?? binding.invokedAtMs;
+                const verdicts = classifyMarkerTiming({ windows, observations: sealed.observations, invokedAtMs: origin,
+                    ...(playback ? { audioStartLatestMs: playback.hi } : {}),
+                    expectsLive: points.map((_, i) => expectsLiveChange(expectedFinal[i])), pendingSeenAtMs: sealed.pendingSeenAtMs });
                 const status = markerTimingStatus(verdicts);
                 receipt.row('marker timing vs audio', status,
-                    status === 'PASS' ? 'each marker\'s whole change interval lies while its point was spoken or within 5 s after, before the next point'
-                        : status === 'HOLD' ? 'a marker\'s change interval crosses a timing boundary, so its timing is not established either way'
-                            : 'a marker changed before its point was spoken, more than 5 s after it or after the next point began, or for an unspoken point',
-                    { perPoint: verdicts.join(','), maxAfterPointSec: LIVE_MARKER_MAX_AFTER_SECONDS, clock: 'page-side observation after getUserMedia invocation',
+                    status === 'PASS' ? 'each marker\'s whole change interval lies while its point was spoken or within 5 s after, with no definite reversal'
+                        : status === 'HOLD' ? 'a marker interval does not establish its timing'
+                            : 'a marker changed before its point was spoken, more than 5 s after it, out of speaking order, or for an unspoken point',
+                    { perPoint: verdicts.join(','), maxAfterPointSec: LIVE_MARKER_MAX_AFTER_SECONDS, clock: playback ? 'page-side observation after cue-aligned actual render bound' : 'page-side observation after getUserMedia invocation',
+                        ...(playback ? { micOpenToCueMs: Math.round(playback.cueAtMs - binding.invokedAtMs),
+                            playbackWindowMs: Math.ceil(playback.hi - playback.lo) } : {}),
                         invokedAtMs: binding.invokedAtMs, armedAtMs: sealed.armedAtMs, frozenAtMs: sealed.frozenAtMs ?? 'none',
-                        boundsMs: sealed.observations.map((o) => `${o.point}:${o.status}:${o.afterMs - binding.invokedAtMs}..${o.observedAtMs - binding.invokedAtMs}`).join(','),
-                        observations: sealed.observations.length, railGenerations: sealed.railGenerations, rejected: sealed.rejected.length, polledFirstSec });
+                        boundsMs: sealed.observations.map((o) => `${o.point}:${o.status}:${o.afterMs - origin}..${o.observedAtMs - origin}`).join(','),
+                        observations: sealed.observations.length, railGenerations: sealed.railGenerations, rejected: sealed.rejected.length, polledFirstSec,
+                        ...focusDetectEvidence, ...focusDeliverySignal(sealed, origin), markerFallback: markerFallbackNote(focusDetect, status === 'PASS'),
+                        pendingSeenMs: (sealed.pendingSeenAtMs ?? []).map((t) => (t === null ? 'none' : String(t - origin))).join(',') });
             }
             // Runbook v12: red "Not detected" is a FINAL, after-Stop verdict only — never during speech.
             const redDuring = await page.locator('[data-testid="focus-points-rail-list"] [data-marker="missed"]').count();
@@ -601,15 +804,31 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
             await page.waitForTimeout(Math.max(0, startedAt + sourceTakeMs - Date.now()));
             stoppedAt = Date.now();
             rowsStoppedAt = stoppedAt;
-            await stopBenchmarkRecording(page, suite, 180_000);
-            await waitForBenchmarkSaveCandidate(page, suite, 180_000);
-            await expect(page.locator('html')).toHaveAttribute('data-session-persisted', 'true', { timeout: 120_000 });
-            persistedId = await page.evaluate(() => document.documentElement.getAttribute('data-session-persisted-id'));
+            // #1897 (Sam, f2bb1ae HOLD): the final take check and the Stop click run together in one page task, bound to the
+            // take this monitor saw go live; a dropped, replaced or never-live take gets no click, and the journey stops here.
+            const firstMonitor = firstTakeMonitor;
+            const firstStop = firstMonitor
+                ? await stopMonitoredTake(page, firstMonitor, () => confirmBenchmarkStopped(page, suite, 180_000))
+                : { pressed: false, reason: 'monitor_unreadable' as const };
+            if (!firstStop.pressed) {
+                if (firstMonitor) await measuredTakeRows('Focus first take', firstMonitor, fixture.entry.speechSeconds, firstPressedAt, null);
+                throw new Error(`FOCUS_JOURNEY:first_take_not_stopped_${firstStop.reason}`);
+            }
+            // #1882: a discarded take is named at once instead of waiting out the save-candidate bound.
+            const firstOutcome = firstMonitor ? await awaitTakeOutcome(page, firstMonitor.token, 180_000) : null;
+            if (firstOutcome?.kind !== 'too_short') {
+                await waitForBenchmarkSaveCandidate(page, suite, 180_000);
+                await expect(page.locator('html')).toHaveAttribute('data-session-persisted', 'true', { timeout: 120_000 });
+                persistedId = await page.evaluate(() => document.documentElement.getAttribute('data-session-persisted-id'));
+            }
             receipt.row('session saved', persistedId ? 'PASS' : 'FAIL', persistedId ? 'the take saved' : 'no persisted session id');
+            // The first take must be live for the whole spoken fixture, measured from capture live (it is held past that).
+            if (firstTakeMonitor) await measuredTakeRows('Focus first take', firstTakeMonitor, fixture.entry.speechSeconds, firstPressedAt, persistedId);
 
-            // The rail's after-state settles once coverage is no longer pending.
-            await expect.poll(async () => (await readRail(page, points.length)).statuses.every((s) => s !== 'pending'), { timeout: 60_000 })
-                .toBe(true).catch(() => undefined);
+            // The rail's after-state settles only with all four actual rows on screen, none pending (#1882: an empty rail reads
+            // null statuses, and null is not 'pending', so "nothing pending" settled at once and graded four nulls).
+            await expect.poll(async () => railSettled(await readRailRowCount(page), (await readRail(page, points.length)).statuses, points.length),
+                { timeout: 60_000 }).toBe(true).catch(() => undefined);
             const final = (await readRail(page, points.length)).statuses;
             firstTakeRail = final;
             const perPoint = final.map((s, i) => meetsExpectation(expectedFinal[i] ?? '', s));
@@ -638,14 +857,22 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                 close ? 'average = elapsed ÷ detected' : echoesGuide ? 'the average echoes the 1:00 guide' : 'the average does not match elapsed ÷ detected',
                 { averageSec: average, elapsedSec: Math.round(elapsedSec), expectedAverageSec: expectedAverage === null ? null : Math.round(expectedAverage) });
 
-            if (!persistedId) return;
+            const timingRow = (v: { status: 'PASS' | 'FAIL' | 'HOLD'; reason: string }, extra: Record<string, number | null> = {}) =>
+                receipt.row(J3_SAVED_TIMING_ROW, v.status, v.status === 'PASS'
+                    ? 'the saved duration is this take\'s Start to Stop, the shown average is that saved duration ÷ detected, and each saved detection is inside the take'
+                    : 'the saved timing does not prove this take\'s measured timing', { reason: v.reason, elapsedSec: Math.round(elapsedSec), shownAverageSec: average, ...extra });
+            if (!persistedId) { timingRow({ status: 'HOLD', reason: 'no_saved_take' }); return; }
             const { data: session, error } = await admin!.from('objective_session').select('id,actual_duration_seconds,time_budget_seconds')
                 .eq('source_session_id', persistedId).eq('user_id', owner.uid).maybeSingle();
             if (error) throw new Error(`objective session read failed (fail closed): ${error.code ?? 'unknown'}`);
-            if (!session) { receipt.row('persisted verdicts', 'FAIL', 'no objective session was persisted for this take'); return; }
+            if (!session) {
+                receipt.row('persisted verdicts', 'FAIL', 'no objective session was persisted for this take');
+                timingRow({ status: 'FAIL', reason: 'no_objective_session' });
+                return;
+            }
             // #1532 Codex P2 r4120338752: compared PER POINT (by brief_point_id -> sort_order), never by counts — a swapped
             // detected / not-detected pair keeps both counts.
-            const { data: evidence, error: eErr } = await admin!.from('objective_evidence').select('brief_point_id,verdict')
+            const { data: evidence, error: eErr } = await admin!.from('objective_evidence').select('brief_point_id,verdict,detected_at_seconds')
                 .eq('session_id', session.id).eq('user_id', owner.uid);
             if (eErr) throw new Error(`objective evidence read failed (fail closed): ${eErr.code ?? 'unknown'}`);
             const pointIds = [...new Set((evidence ?? []).map((r) => r.brief_point_id as string))];
@@ -664,6 +891,12 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                     : 'a saved verdict differs from the rail for its point, or the evidence does not map to one brief',
                 { rows: (evidence ?? []).length, mismatchedPoints: mismatches.join(','), briefs: briefIds.size, shown: covered,
                     budgetSec: session.time_budget_seconds as number | null, durationSec: session.actual_duration_seconds as number | null });
+            // J3 step 3 (#1904): the measured timing on the exact saved take, from saved state.
+            const savedDuration = typeof session.actual_duration_seconds === 'number' ? session.actual_duration_seconds as number : null;
+            firstObjectiveId = session.id as string;
+            timingRow(focusSavedTimingVerdict({ elapsedSec, savedDurationSec: savedDuration, shownAverageSec: average, detectedExpected,
+                evidence: (evidence ?? []).map((r) => ({ verdict: r.verdict as string, detected_at_seconds: (r.detected_at_seconds as number | null) ?? null })) }),
+            { savedDurationSec: savedDuration });
         });
 
         // ── Row 11 (continued) — the Focus Points coaching pair after Stop ─────────────────────────────────
@@ -675,6 +908,20 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
         });
 
         await test.step('row 11 — Focus Points coaching after Stop', async () => {
+            // #1897 review 4 (Sam): with coaching off (or saving off) on a #1835 build, the evidence is that NO review was
+            // requested, shown or saved, with the band for this choice; the coaching-on rows below could only hold or fail.
+            const offMode = reviewModeOf(consent);
+            if (offMode === 'coaching_off_saved' || offMode === 'saving_off') {
+                if (!persistedId) { receipt.row(FOCUS_COACHING_OFF_ROW, 'HOLD', 'no saved session'); return; }
+                const shown = await readCoachingOffAfterStop(page);
+                const { data: savedRow, error: savedErr } = await admin!.from('sessions').select('ai_suggestions').eq('id', persistedId).eq('user_id', owner.uid).maybeSingle();
+                const savedSuggestions = savedErr || !savedRow ? 'read_failed' as const
+                    : (savedRow as { ai_suggestions?: unknown }).ai_suggestions === null || (savedRow as { ai_suggestions?: unknown }).ai_suggestions === undefined ? 'none' as const : 'present' as const;
+                const off = coachingOffVerdict(offMode, { ...shown, coachingRequests: coaching.requests, savedSuggestions });
+                receipt.row(FOCUS_COACHING_OFF_ROW, off.verdict, off.detail, { reason: off.reason, reviewMode: offMode, bandMode: shown.bandMode,
+                    reviewState: shown.reviewState, reviewPhrasesShown: shown.reviewPhrasesShown, coachingRequests: coaching.requests, savedSuggestions });
+                return;
+            }
             if (!persistedId) { receipt.row('Focus coaching rendered', 'HOLD', 'no saved session'); return; }
             // focusCoachingRows settles the reason after its own terminal wait (Codex r4189408865).
             // #1258 R4: the rail's final statuses, so the advice can be checked against a point that is still open.
@@ -709,6 +956,33 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
             };
             const before = await savedIdentity();
             const requestsBefore = coaching.requests;
+            // #1897 review 4 (Sam): coaching off or saving off restores to that mode's band, transcript and saved results.
+            const offMode = reviewModeOf(consent);
+            if (offMode === 'coaching_off_saved' || offMode === 'saving_off') {
+                const back = await backFromProgressRestoresSession(page, persistedId);
+                const afterBack = back.restored ? await readOffRestoredView(page, before.digest) : null;
+                const reload = back.restored ? await reloadRestoredSession(page, persistedId, before.digest)
+                    : { restored: false, sameSession: false, idleShown: back.idleShown, liveTracks: null, transcriptMatches: false, review: 'missing' as const };
+                const afterReload = reload.sameSession ? await readOffRestoredView(page, before.digest) : null;
+                const after = await savedIdentity();
+                const result = offBackReloadVerdict(offMode, {
+                    leftForProgress: back.left, restoredAfterBack: back.restored, liveMicTracksAfterBack: back.liveTracks,
+                    restoredAfterReload: reload.restored, sameSessionAfterReload: reload.sameSession,
+                    idleRecorderShown: back.idleShown || reload.idleShown, liveMicTracks: reload.liveTracks, afterBack, afterReload,
+                    firstTakeRail, verdictsBefore: before.verdicts, verdictsAfter: after.verdicts,
+                    coachingRequestsBefore: requestsBefore, coachingRequestsAfter: coaching.requests,
+                });
+                receipt.row('Focus Back from Progress and reload keep the saved session', result.verdict, result.detail, {
+                    reason: result.reason, reviewMode: offMode, left: back.left, restoredAfterBack: back.restored, liveTracksAfterBack: back.liveTracks,
+                    restoredAfterReload: reload.restored, sameSession: reload.sameSession, idleShown: back.idleShown || reload.idleShown, liveTracks: reload.liveTracks,
+                    reviewAfterBack: afterBack?.review ?? null, reviewAfterReload: afterReload?.review ?? null,
+                    transcriptAfterBack: afterBack?.transcript ?? null, transcriptAfterReload: afterReload?.transcript ?? null,
+                    focusAfterBack: afterBack?.focus?.join(',') ?? null, focusAfterReload: afterReload?.focus?.join(',') ?? null,
+                    verdictsUnchanged: before.verdicts.length > 0 && before.verdicts.join(',') === after.verdicts.join(','),
+                    coachingRequestsBefore: requestsBefore, coachingRequestsAfter: coaching.requests,
+                });
+                return;
+            }
             const back = await backFromProgressRestoresSession(page, persistedId, savedCoaching ?? undefined);
             const reload = back.restored ? await reloadRestoredSession(page, persistedId, before.digest, savedCoaching ?? undefined)
                 : { restored: false, sameSession: false, idleShown: back.idleShown, liveTracks: null, transcriptMatches: false, review: 'missing' as const };
@@ -736,6 +1010,16 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
             const digest = sha256Hex(row?.transcript);
             // Through the on-screen Analytics action the person clicks after Stop, then the session's own control.
             const requestsBefore = coaching.requests;
+            // #1897 review 4 (Sam): coaching off or saving off: the transcript per mode, no AI suggestions, the saved results.
+            const offMode = reviewModeOf(consent);
+            if (offMode === 'coaching_off_saved' || offMode === 'saving_off') {
+                const seen = await analyticsOffThroughActions(page, persistedId, digest);
+                for (const r of offAnalyticsRows(offMode, seen, firstTakeRail)) receipt.row(r.step, r.verdict, r.detail, { ...r.evidence, reviewMode: offMode });
+                receipt.row('Analytics generates no coaching', coaching.requests === requestsBefore ? 'PASS' : 'FAIL',
+                    coaching.requests === requestsBefore ? 'opening and reloading Analytics requested no new review' : 'Analytics requested coaching while coaching is off',
+                    { coachingRequestsBefore: requestsBefore, coachingRequestsAfter: coaching.requests });
+                return;
+            }
             // #1258 (PM 6175763509 §2): under a proved EXTERNAL outage `analyticsRows` writes every coaching-dependent row as
             // not exercised; otherwise a missing saved pair is the existing HOLD.
             const focusExternalCoaching = receipt.rows.some((r) => r.step === 'Focus coaching rendered' && r.verdict === 'EXTERNAL');
@@ -783,13 +1067,21 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
         // and qualified there for its own stages (share_feedback), never claimed for the recording journey.
         if (fixtureKey === 'focus_points_tts') {
             await test.step('share feedback', async () => {
-                feedbackReportId = await shareFeedbackRows(page, receipt, admin as never, owner.uid, tap);
+                // #1811: no feedback write without a confirmed-open fence for this run-owned account.
+                feedbackFence = new JourneyFeedbackFence(admin as never, 'AHT-02', 1);
+                if (admin) await feedbackFence.open(owner.uid, currentRunBinding());
+                feedbackFence.openRow(receipt);
+                if (!feedbackFence.writable) {
+                    receipt.row('feedback', 'HOLD', 'no confirmed feedback fence for this run, so no feedback was written');
+                    return;
+                }
+                feedbackReportId = await shareFeedbackRows(page, receipt, admin as never, owner.uid, tap, persistedId);
             });
             await test.step('feedback diagnostic chain', async () => {
                 await generations.settle();
                 await feedbackDiagnosticChainRow({
                     receipt, admin: admin as never, userId: owner.uid, reportId: feedbackReportId, currentSessionId: persistedId,
-                    exchanges: generations.exchanges, observedEvents: tap.events, configuredModel: coachingContract.model, product: 'focus_points',
+                    exchanges: generations.exchanges, observedEvents: tap.events, product: 'focus_points',
                 });
             });
         }
@@ -810,9 +1102,14 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                 { completedSessions: completedErr ? null : (completed ?? []).length, queryError: completedErr?.code ?? null });
         });
 
+        let repeatFailureUi: ReturnType<typeof readJ3bFailureObserver> = null;
         await test.step('Practice again — Analytics action, then the completed review\'s Retry this set', async () => {
             generationsForTake = tap.sent('practice_loop_review_requested').length;
             rowsGenerationsAt = Date.now();
+            // #2055 (#2106, Sam): the journey's ONE document identity, minted exactly once here (after the last designed reload)
+            // and passed to every later read, route and press. No helper mints again, so a replacement at any later point is
+            // seen: by the press fences before each Start/Repeat, by every route and read, and by the stop guard below.
+            journeyDoc = await journeyDocument(page);
             if (!persistedId) {
                 practiceAgainRows(receipt, 'focus_points', { analyticsActionOpened: null, sameSetPending: null, reviewReached: null, afterActionEnabledMs: null, holdSeen: false, afterStartMs: null, stopped: false, liveTracksAfterStop: null, reason: 'no saved session', savedSessionId: null, actionBefore: null, actionAfter: null, saveTakePersisted: null, saveTakeNewSession: null, startFailure: null, saveTakeFailedStep: null, saveTakeStartPressed: false, saveTakeStopPressed: false, saveTakeFailure: null, enabledWhileHolding: null, stopToSaveMs: null, saveToGateClearMs: null, pressToWarmupDoneMs: null, pressToRecordingMs: null });
                 await productMarkerRows(receipt, admin as never, owner.uid, 'focus_points', []);
@@ -825,17 +1122,19 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
             const sameTargetSet = await readFocusSet(persistedId);
             const repeatFrom = tap.events.length;
             let saveTakeEnd = -1;
+            // Hosted run 46964120028 (Sam's preflight): the Practice-again take plays the repeat recording, so it is bound to that
+            // recording's pinned name and hash, never to the first take's.
             coachingCapture = createCoachingTakeCapture({
                 page, admin: admin as never, tap: generations,
                 fixture: { key: fixture.key, kind: fixture.entry.kind, sha256: fixture.entry.sha256 },
+                ...(repeatFixture ? { repeat: { firstSessionId: persistedId,
+                    fixture: { key: repeatFixture.key, kind: repeatFixture.entry.kind, sha256: repeatFixture.entry.sha256 } } } : {}),
                 suiteId: suite, product: 'focus_points', userId: owner.uid,
             });
-            // Read the actual rendered A review BEFORE B can expire its saved inputs. The main journey stays put.
-            const reviewTab = await page.context().newPage();
-            try {
-                const rendered = await readSavedReviewPair(reviewTab, persistedId, 'gemini_coaching_focus_v1');
-                await coachingCapture.sample(persistedId, rendered);
-            } finally { await reviewTab.close(); }
+            // Read the actual rendered A review BEFORE B can expire its saved inputs, in THIS page (#2055: a second tab is
+            // refused), bound to A's exact card and routed in this document (a goto would mint a new instance and race its own
+            // slot). practiceAgainEvidence then opens A's Analytics detail in the same document before the Repeat press.
+            await coachingCapture.sample(persistedId, await readBoundReviewPairOnPage(page, persistedId, journeyDoc));
             // Passive B observation never delays the completed review's rapid Retry press or next Start.
             coachingCapture.start();
             // Harness phase `recording`: passive page reads while the Practice-again SAVE take records, stopped at its Stop. The
@@ -852,7 +1151,19 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
             })();
             let again: Awaited<ReturnType<typeof practiceAgainEvidence>>;
             try {
-                again = await practiceAgainEvidence(page, `${suite}-again`, persistedId, 'focus_points', points, () => { saveTakeEnd = tap.events.length; targetWatch = false; }, { saveTakeMs });
+                again = await practiceAgainEvidence(page, `${suite}-again`, persistedId, 'focus_points', points, () => { saveTakeEnd = tap.events.length; targetWatch = false; },
+                    { saveTakeMs, openDetail: (route) => routeInJourneyDocument(page, route, journeyDoc), beforeCapture: async () => {
+                        if (cueAligned) await resetFixtureAudioToStart(page);
+                        if (repeatFixture) await swapFixtureAudio(page, repeatFixture.path);
+                        await captureGate().confirm();
+                        // Last, immediately before the click: the save take's Start and the review's Retry each press only in
+                        // the journey's own document.
+                        await pressFence('a Practice-again press');
+                    }, ...(cueAligned ? { onSaveTakeRecording: async () => {
+                        // Install before the fixture plays; the observer records a terminal card without delaying the rapid Retry.
+                        await page.evaluate(armJ3bFailureObserver, [...UNAVAILABLE_HEADLINES]).catch(() => undefined);
+                        await playAfterCue();
+                    } } : {}) });
             } finally {
                 targetWatch = false;
                 await targetWatcher;
@@ -863,19 +1174,43 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
             repeatSessionId = again.savedSessionId;
             // #1258 / #1537: every session this journey saved (its take + the Practice-again take) is marked Focus Points.
             await productMarkerRows(receipt, admin as never, owner.uid, 'focus_points', [persistedId, again.savedSessionId]);
-            // Judge: the shown target, its retention after the repeat (harness boundary) and the repeat's Focus set.
-            const firstWitness = coachingCapture.get(persistedId);
+            // Judge: the shown target against the saved action derived from the first take's saved results, that action kept
+            // after the repeat, and the repeat's Focus set.
+            // R3 #2176 (Sam, #2187): the target is the take's saved action, so it applies with AI coaching off too. Only with
+            // saving off is there no saved take to practise: then the repeat must show none and still save under the same set.
+            const repeatMode = reviewModeOf(consent);
+            if (repeatMode === 'saving_off') {
+                const repeatFocus = repeatSessionId ? await readFocusSet(repeatSessionId).then((f) => f === 'error' || f === null ? f : { briefId: f.briefId, labels: f.labels }) : null;
+                const offRepeat = offRepeatVerdict({ sourceId: persistedId, repeatSessionId, reads: targetReads,
+                    sourceFocus: sameTargetSet === 'error' || sameTargetSet === null ? sameTargetSet : { briefId: sameTargetSet.briefId, labels: sameTargetSet.labels }, repeatFocus });
+                receipt.row(FOCUS_OFF_REPEAT_ROW, offRepeat.verdict, offRepeat.detail, { reason: offRepeat.reason, reviewMode: repeatMode, reads: targetReads.length });
+                return;
+            }
             const sameTarget = focusSameTargetVerdict({
                 ownerId: owner.uid, source: sameTargetSource, sourceFocus: sameTargetSet, reads: targetReads,
-                sourceAfter: await readFocusSource(persistedId), repeatSessionId,
-                authority: 'take' in firstWitness ? firstWitness.take.authorityReceipt as never : null,
+                sourceFocusAfter: await readFocusSet(persistedId), repeatSessionId,
                 repeatFocus: repeatSessionId ? await readFocusSet(repeatSessionId).then((f) => f === 'error' || f === null ? f : { briefId: f.briefId, labels: f.labels }) : null,
             });
             receipt.row(FOCUS_SAME_TARGET_ROW, sameTarget.verdict, sameTarget.detail, sameTarget.evidence);
         });
 
         await test.step('next Start without a hold', async () => {
-            const next = await nextStartEvidence(page, `${suite}-next`);
+            // J3.b run 45355779902: nextStartEvidence then opened /session as a NEW document (now a router move, #2106), which
+            // cancelled any coaching request still in flight on this page. The repeat take's accepted request (superseded on this page, never aborted, by design) was
+            // 10.6 s old and still unanswered when that navigation replaced the page, so its answer could never be observed and the
+            // three repeat-coaching rows held. Let every sent coaching request reach its own bounded end first (answered, failed or
+            // recorded unanswered at the Edge budget plus transport allowance). Nothing is sent or retried; the designed
+            // same-page interruption above is unchanged, and the next Start's own measurement starts after this wait.
+            await generations.settle();
+            if (fixtureKey === 'focus_points_partial_tts' && repeatSessionId && repeatSessionId !== persistedId) {
+                repeatFailureUi = await page.evaluate(readJ3bFailureObserver, repeatSessionId).catch(() => null);
+            }
+            // #2055 (#2106): /session by a router move in the journey's own document (a goto would be a new document and a new
+            // app instance), and the Start is fenced to that document immediately before its click.
+            const next = await nextStartEvidence(page, `${suite}-next`, async () => {
+                await captureGate().confirm();
+                await pressFence('the next Start');
+            }, { openSession: () => openFreshSessionInJourneyDocument(page, journeyDoc) });
             nextStartRows(receipt, next);
         });
 
@@ -883,10 +1218,38 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
         await test.step('coaching prompt binding — restricted synthetic artifact', async () => {
             await generations.settle();
             await coachingCapture?.stop();
+            // #1897 Codex P2 (ccca307): with coaching off or saving off neither take has coaching to bind or compare, so the
+            // evidence is that neither take requested or saved any.
+            const bindingMode = reviewModeOf(consent);
+            if (bindingMode === 'coaching_off_saved' || bindingMode === 'saving_off') {
+                const saved = async (id: string | null): Promise<'none' | 'present' | 'read_failed'> => {
+                    if (!id) return 'read_failed';
+                    const row = await readFocusSource(id);
+                    if (row === 'error' || row === null) return 'read_failed';
+                    return row.ai_suggestions === null || row.ai_suggestions === undefined ? 'none' : 'present';
+                };
+                const distinctRepeat = repeatSessionId && repeatSessionId !== persistedId ? repeatSessionId : null;
+                const off = offNoCoachingVerdict({ coachingRequests: coaching.requests, firstSaved: await saved(persistedId),
+                    repeatSaved: distinctRepeat ? await saved(distinctRepeat) : 'no_repeat' });
+                receipt.row(FOCUS_OFF_NO_COACHING_ROW, off.verdict, off.detail, { reason: off.reason, reviewMode: bindingMode, coachingRequests: coaching.requests });
+                return;
+            }
             if (repeatSessionId) await coachingCapture?.sample(repeatSessionId);
+            // Rapid Retry and next Start have already finished and every sent coaching request has settled. B's late saved
+            // reply may never have appeared on this page. Reopen only B's positively identified saved-review card in THIS page
+            // (#2055: a second tab is refused), and let the unchanged collector check its exchanges, ownership, saved inputs and authority.
+            if (fixtureKey === 'focus_points_partial_tts' && coachingCapture && repeatSessionId
+                && repeatSessionId !== persistedId) {
+                const current = coachingCapture.get(repeatSessionId);
+                if ('hold' in current && current.hold === 'rendered_pair_unavailable') {
+                    const rendered = await readBoundReviewPairOnPage(page, repeatSessionId, journeyDoc, { loadMs: 15_000, pairMs: 15_000 });
+                    if (rendered) await coachingCapture.sample(repeatSessionId, rendered);
+                }
+            }
             await coachingPromptBindingRow({
                 receipt, page, admin: admin as never, exchanges: generations.exchanges,
                 fixture: { key: fixture.key, kind: fixture.entry.kind, sha256: fixture.entry.sha256 },
+                ...(repeatFixture ? { repeatFixture: { key: repeatFixture.key, kind: repeatFixture.entry.kind, sha256: repeatFixture.entry.sha256 } } : {}),
                 suiteId: suite, product: 'focus_points', userId: owner.uid, firstSessionId: persistedId, repeatSessionId,
                 firstRendered: null, releaseSha: expectedReleaseSha(), outputDirs: [testInfo.outputDir, testInfo.project.outputDir],
                 captured: coachingCapture ?? undefined,
@@ -898,11 +1261,125 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
             receipt.row(FOCUS_TAKES_DIFFER_ROW, differ.verdict, differ.detail, differ.evidence);
         });
 
+        // ── J3.b step 4 (#1904): the one repeat take on the same set, saved on its own, checked against the fixture and reopened. ──
+        // Reads only: saved state through the service client, and the repeat's Analytics detail in THIS page (#2055: a second tab
+        // is refused), opened only after both takes saved and every coaching request settled; no later step depends on this
+        // page's route. The first take is re-read too: the repeat must not change it.
+        if (fixtureKey === 'focus_points_partial_tts') {
+            await test.step('J3.b — the repeat take saved and reopened against the fixture', async () => {
+                const fail = (where: string) => (e: { code?: string } | null) => { if (e) throw new Error(`${where} read failed (fail closed): ${e.code ?? 'unknown'}`); };
+                let repeatObjective: { id: string; source_session_id: string; brief_id: string } | null | 'error' = 'error';
+                let firstBriefId: string | null = null;
+                let firstMismatchesAfter: number[] | null = null;
+                let repeatCoachingSaved: boolean | null = null;
+                let repeatIdentity: ReturnType<typeof savedFocusIdentityVerdict> | null = null;
+                let repeatCardId: string | null = null;
+                let repeatPanelRead: string | null = null;
+                // #2106 (Sam 0e933a05): the card's reads are awaited; a reload during them must never be judged as this card.
+                let repeatReadHeld = true;
+                const repeatExchanges = repeatSessionId && repeatSessionId !== persistedId ? generations.forSession(repeatSessionId) : [];
+                const exchange = takeExchangeEvidence(repeatExchanges);
+                const providerStatus = exchange.unique && repeatExchanges.every((e) => e.sent.product === 'focus_points')
+                    ? j3bUpstreamStatus(exchange.evidence) : null;
+                const fallback = j3bFallbackStatus(repeatFailureUi);
+                const repeatFailure = repeatSessionId && providerStatus !== null
+                    ? { takeId: repeatSessionId, providerStatus, fallback } : null;
+                try {
+                    if (persistedId && firstObjectiveId) {
+                        const { data: firstOs, error: e1 } = await admin!.from('objective_session').select('brief_id').eq('id', firstObjectiveId).eq('user_id', owner.uid).maybeSingle();
+                        fail('first objective_session')(e1);
+                        firstBriefId = (firstOs?.brief_id as string | undefined) ?? null;
+                        const [{ data: fp, error: e2 }, { data: fe, error: e3 }] = await Promise.all([
+                            firstBriefId ? admin!.from('objective_brief_point').select('id,sort_order').eq('brief_id', firstBriefId).eq('user_id', owner.uid)
+                                : Promise.resolve({ data: [], error: null }),
+                            admin!.from('objective_evidence').select('brief_point_id,verdict').eq('session_id', firstObjectiveId).eq('user_id', owner.uid),
+                        ]);
+                        fail('first points')(e2); fail('first evidence')(e3);
+                        firstMismatchesAfter = persistedVerdictMismatches(firstTakeRail,
+                            (fp ?? []).map((p) => ({ id: p.id as string, sort_order: p.sort_order as number })),
+                            (fe ?? []).map((r) => ({ brief_point_id: r.brief_point_id as string, verdict: r.verdict as string })));
+                    }
+                    if (repeatSessionId && repeatSessionId !== persistedId) {
+                        const { data: ros, error: e4 } = await admin!.from('objective_session').select('id,source_session_id,brief_id')
+                            .eq('source_session_id', repeatSessionId).eq('user_id', owner.uid);
+                        fail('repeat objective_session')(e4);
+                        // More than one scored result for one take is itself a substitution risk: none is chosen.
+                        repeatObjective = (ros ?? []).length === 1 ? ros![0] as { id: string; source_session_id: string; brief_id: string } : (ros ?? []).length === 0 ? null : 'error';
+                        const source = await readFocusSource(repeatSessionId);
+                        repeatCoachingSaved = source === 'error' || source === null ? null : source.ai_suggestions !== null && source.ai_suggestions !== undefined;
+                        if (repeatObjective && repeatObjective !== 'error' && (repeatCoachingSaved || repeatFailure)) {
+                            const [{ data: rp, error: e5 }, { data: re, error: e6 }] = await Promise.all([
+                                admin!.from('objective_brief_point').select('id,brief_id,sort_order,label').eq('brief_id', repeatObjective.brief_id).eq('user_id', owner.uid),
+                                admin!.from('objective_evidence').select('brief_point_id,verdict').eq('session_id', repeatObjective.id).eq('user_id', owner.uid),
+                            ]);
+                            fail('repeat points')(e5); fail('repeat evidence')(e6);
+                            const tab = page; // #2055: the journey's one page
+                            let visible: string[] = [];
+                            let visiblePanel: J3bPanelRow[] | null = null;
+                            try {
+                                // #1718: `/progress/:sessionId` is the canonical detail route (`/analytics/:id` only redirects).
+                                // #2055: a router move in the journey's own document, never a goto (new document, new instance).
+                                const routed = await routeInJourneyDocument(tab, `/progress/${repeatSessionId}`, journeyDoc);
+                                // J1.d pattern (Sam, Nov 19 on 947d357): wait for the card's own loaded id, and read evidence only
+                                // from the card that carries the repeat's id; any other card (the first take's) is never read.
+                                repeatCardId = routed ? await loadedReviewSessionId(tab) : null;
+                                if (repeatCardId === repeatSessionId && !repeatCoachingSaved) {
+                                    // This panel is a sibling of Saved Review. Bind both through the same loaded detail,
+                                    // not by trying to find the coverage panel inside the coaching card.
+                                    const panel = tab.getByTestId('saved-focus-points');
+                                    const shown = await panel.waitFor({ state: 'visible', timeout: 15_000 }).then(() => true).catch(() => false);
+                                    const read = shown ? await tab.evaluate(readJ3bSavedPanel, repeatSessionId) : { refused: 'panel_not_visible' as const };
+                                    if ('rows' in read) visiblePanel = read.rows;
+                                    // The receipt names which step refused instead of reporting an empty list (run 46282594793).
+                                    repeatPanelRead = 'rows' in read ? `rows:${read.rows.length}` : `refused:${read.refused}`;
+                                } else if (repeatCardId === repeatSessionId) {
+                                    const block = repeatReviewCard(tab, repeatSessionId).getByTestId('review-evidence').first();
+                                    if (await block.waitFor({ state: 'visible', timeout: 45_000 }).then(() => true).catch(() => false)) {
+                                        visible = (await block.innerText({ timeout: 10_000 }).catch(() => '')).split('\n');
+                                    }
+                                }
+                            } finally { /* the journey's one page stays open */ }
+                            // After every read, before the verdict: still the journey's document on the repeat's own card route.
+                            repeatReadHeld = await stillInJourneyDocumentOn(tab, journeyDoc, `/progress/${repeatSessionId}`);
+                            // The repeat recording's own statuses, never the repeat's rail or its saved result under test.
+                            const savedObservation = focusIdentityObservation({
+                                expectedBriefId: firstBriefId, savedBriefId: repeatObjective.brief_id, labels: points,
+                                railStatuses: repeatExpectedFinal.map((e) => (e === 'covered' || e === 'partial' || e === 'missing' ? e : null)),
+                                savedPoints: (rp ?? []).map((p) => ({ id: p.id as string, brief_id: p.brief_id as string, sort_order: p.sort_order as number, label: p.label as string })),
+                                evidence: (re ?? []).map((r) => ({ brief_point_id: r.brief_point_id as string, verdict: r.verdict as string })),
+                                visibleEvidence: visible,
+                            });
+                            repeatIdentity = savedFocusIdentityVerdict({ ...savedObservation,
+                                ...(repeatCoachingSaved ? {} : { visiblePanel: visiblePanel ?? [] }),
+                            });
+                        }
+                    } else repeatObjective = null;
+                } catch { /* every unread part stays null / 'error' and holds */ }
+                if (!repeatReadHeld) {
+                    receipt.row(J3B_REPEAT_ROW, 'HOLD', 'the journey\'s page became a new document or left the repeat\'s card while it was read, so the read was discarded',
+                        { reason: 'journey_document_changed' });
+                    return;
+                }
+                const v = j3bRepeatReopenVerdict({ reviewMode: reviewModeOf(consent), firstSessionId: persistedId, repeatSessionId, firstObjectiveId,
+                    repeatObjective, repeatCoachingSaved, firstBriefId, repeatIdentity, firstMismatchesAfter, repeatCardId, repeatFailure });
+                const providerLimited = v.reason === 'repeat_saved_and_reopened_provider_limited';
+                receipt.row(J3B_REPEAT_ROW, v.status, providerLimited
+                    ? `repeat saved and reopened on the same set with its own points and Retry; Gemini ${providerStatus} (${providerStatus === 429 ? 'rate limit' : 'provider unavailable'}); successful repeat coaching not exercised`
+                    : v.status === 'PASS'
+                        ? 'the repeat on the same set saved on its own, its saved and reopened point results match the fixture (partial counts as detected), and the first take is unchanged'
+                        : 'the repeat take is not proved to be its own save matching the fixture, or it changed the first take',
+                { reason: v.reason, providerStatus, repeatFallback: repeatFailure?.fallback ?? null, repeatCardMatches: repeatCardId === repeatSessionId,
+                    repeatPanelRead, repeatFixture: repeatFixture ? `${repeatFixture.key}@${repeatFixture.entry.sha256.slice(0, 12)}` : null,
+                    repeatExpected: repeatExpectedFinal.join(','),
+                    mismatchedOrdinals: repeatIdentity?.mismatchedOrdinals.join(',') ?? null, errors: repeatIdentity?.errors.join('; ') ?? null });
+            });
+        }
+
         // ── AHT-02/03 same-target-repeat, its Progress part (G03 #1548 A2, as AHT-01): the repeat result names the measured metric.
-        // Shared pure parts (repeatMetricWording.ts), unchanged. The panel is read in its OWN tab of this context, so the main
-        // page stays where the Focus-only steps below expect it; the tab is closed before the step ends.
+        // Shared pure parts (repeatMetricWording.ts), unchanged. The panel is read in THIS page (#2055: a second tab is refused),
+        // after every take saved and every coaching request settled. The numeric step reads the same page; the Focus-only steps
+        // below start from the Products menu and the persisted-id marker a real save sets, never from this route.
         await test.step('the repeat result names the measured metric', async () => {
-            let progressTab: Page | null = null;
             try {
                 const linkage = pressLinkage(repeatWindow ? tap.events.slice(repeatWindow[0], repeatWindow[1]) : []);
                 let server: ServerEvidence = { kind: 'read_failed' };
@@ -936,11 +1413,13 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                     receipt.row(REPEAT_METRIC_ROW, 'HOLD', prerequisite.detail, { reason: prerequisite.reason, linkage: linkage.kind });
                     return;
                 }
-                const tab = await page.context().newPage();
-                progressTab = tab;
-                progressPanelTab = tab;
+                const tab = page; // #2055: the journey's one page
                 const route = `/progress/${persistedId}`;
-                await tab.goto(route);
+                // #2055: a router move in the journey's own document, never a goto (new document, new instance).
+                if (!(await routeInJourneyDocument(tab, route, journeyDoc))) {
+                    receipt.row(REPEAT_METRIC_ROW, 'HOLD', 'the Progress panel was not opened in the journey\'s own document', { reason: 'journey_document_changed' });
+                    return;
+                }
                 const panel = tab.getByTestId('progress-panel');
                 const terminal = {
                     eligible: panel.getByTestId('progress-direction'),
@@ -974,6 +1453,11 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                 const scope = state === 'eligible' ? await line('progress-attempt-scope') : null;
                 const panelText = state === 'eligible' ? await panel.innerText({ timeout: 5_000 }).then((t) => t, () => { readFailed = true; return ''; }) : '';
                 const readsStable = state === 'eligible' && !readFailed && await stillEligible();
+                // #2106 (Sam 0e933a05): after every read, before the verdict — the journey's document, still on the panel's route.
+                if (!(await stillInJourneyDocumentOn(tab, journeyDoc, route))) {
+                    receipt.row(REPEAT_METRIC_ROW, 'HOLD', 'the journey\'s page became a new document or left the Progress panel while it was read', { reason: 'journey_document_changed' });
+                    return;
+                }
                 const observation: PanelObservation = { state, target, outcome, scope, legacyPhrase: panelText.includes(LEGACY_PHRASE), readsStable };
                 const verdict = repeatMetricWordingVerdict(prerequisite.expected, observation);
                 receipt.row(REPEAT_METRIC_ROW, verdict.verdict, verdict.detail, { ...verdict.evidence, linkage: linkage.kind });
@@ -981,20 +1465,16 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                 // A Playwright message can carry the route's session id: only the error class is recorded.
                 const name = error instanceof Error && /^[A-Za-z]{1,40}Error$/.test(error.name) ? error.name : 'Error';
                 receipt.row(REPEAT_METRIC_ROW, 'HOLD', `the repeat-metric observation failed (${name})`);
-            } finally {
-                // A tab that left the panel's route is closed here; one still on it is read, then closed, by the numeric step.
-                if (progressTab && (progressTab.isClosed() || new URL(progressTab.url()).pathname !== `/progress/${persistedId}`)) {
-                    progressPanelTab = null;
-                    await progressTab.close().catch(() => undefined);
-                }
             }
         });
 
         // ── same-target-numeric (catalog AHT-02 / AHT-03): the harness's own numeric check on this journey's two saved takes ──
         // Reuses tools/cloud-test/harness/draft-adapters/progress-numeric.cjs (no copy), as #1812's AHT-01 does. It reads the
         // persisted recommendation, the attempt bound to THIS repeat (the id the step above captured) and both evaluations, then the
-        // panel the step above opened. It never navigates; with no panel open it reads the session page and returns NOT RUN (HOLD).
-        // Pinned to the served release it was revalidated against: any other release is NOT RUN (HOLD), never a pass.
+        // panel the step above opened in this page. It never navigates; off the panel's route it returns NOT RUN (HOLD).
+        // G03 ACTIVE check (PO Option A, 2026-11-22): tests/live/helpers/rwtNumericActive.ts, parity-pinned to the sealed harness
+        // check. The served release's four consumer files must equal one complete sealed set (git bytes, no trusted SHA), both saved
+        // sessions must be this owner's focus_points sessions, and the attempt must be the one bound above; otherwise NOT RUN (HOLD).
         await test.step('saved and displayed comparison numbers match', async () => {
             let result: NumericResult | null = null;
             let repeatEligibility: RepeatEligibility = { state: 'unread' };
@@ -1005,25 +1485,35 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                         PROGRESS_FORMULA_VERSION: string;
                     };
                     repeatEligibility = await readRepeatEligibility(admin as never, { sessionId: repeatSessionId, userId: owner.uid, formulaVersion: pure.PROGRESS_FORMULA_VERSION });
-                    const numeric = load(fileURLToPath(new URL('../../../tools/cloud-test/harness/draft-adapters/progress-numeric.cjs', import.meta.url))) as {
-                        observe: (a: Record<string, unknown>) => Promise<NumericResult>;
-                    };
-                    const panelPage = progressPanelTab ?? page;
+                    const panelPage = page; // #2055: the journey's one page; observeActive requires the panel's own route
+                    // A new document is not the panel the step above proved: NOT RUN (HOLD), never a read of a fresh load.
+                    const panelRoute = `/progress/${persistedId}`;
+                    const notRun = () => Object.assign(new Error('journey document changed'), { code: 'NOT_RUN' });
+                    if (!(await stillInJourneyDocumentOn(panelPage, journeyDoc, panelRoute))) throw notRun();
                     const served = await panelPage.evaluate(() => (window as unknown as { __APP_RELEASE__?: string }).__APP_RELEASE__ ?? null).catch(() => null);
-                    result = await numeric.observe({
+                    result = await observeActive({
                         page: panelPage, db: admin, sourceSessionId: persistedId, repeatSessionId,
-                        ...(boundAttemptId ? { expectedAttemptId: boundAttemptId } : {}),
+                        expectedAttemptId: boundAttemptId, product: 'focus_points',
                         caseConfig: { sourceSha: expectedReleaseSha(), servedSha: served, account: { id: owner.uid } },
                     });
+                    // #2106 (Sam 0e933a05): after the read, before the row — the same document, still on the panel's route.
+                    // A NOT RUN thrown here replaces the result in the catch below: a read from a changed document is never judged.
+                    if (!(await stillInJourneyDocumentOn(panelPage, journeyDoc, panelRoute))) throw notRun();
                 }
             } catch (e) {
                 result = (e as { code?: string })?.code === 'NOT_RUN' ? { result: 'NOT RUN', facts: { reason: 'numeric-source-not-run' } } : null;
-            } finally {
-                await progressPanelTab?.close().catch(() => undefined);
-                progressPanelTab = null;
             }
             numericComparisonRow(receipt, result, repeatEligibility, saveTakeMs);
         });
+
+        // #2055 negative control: the witness reads (A, B, the repeat card, the Progress panel) stayed in the admitted document,
+        // so the next product step starts from it with its document-owned evidence (the persisted-id marker) intact.
+        if (journeyDoc && !page.isClosed() && !(await unchangedDocument(page, journeyDoc))) {
+            receipt.row(JOURNEY_STOPPED_ROW, 'HOLD',
+                'the journey\'s page became a new document during the saved-review reads, so the next product step and the steps after it did not run',
+                { afterStep: 'saved and displayed comparison numbers match', reason: 'journey_document_changed' });
+            throw new RwtJourneyStopped('saved and displayed comparison numbers match');
+        }
 
         // ── #1258 Focus-only: the product-switch take, then New Set / Edit from that take's completed review ──
         if (fixtureKey === 'focus_points_tts') {
@@ -1036,11 +1526,12 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                 // The transcript stays in Node (marker support only); the receipt gets the product, a digest and booleans.
                 const unavailable = (state: 'missing' | 'query_error'): SwitchSourceSnapshot & { transcript: string } => ({ product: null, digest: null, transcript: '', state });
                 const sessionRow = async (id: string): Promise<SwitchSourceSnapshot & { transcript: string }> => {
-                    const { data, error } = await admin!.from('sessions').select('id,user_id,product,transcript,transcript_state').eq('id', id).eq('user_id', owner.uid).maybeSingle();
+                    const { data, error } = await admin!.from('sessions').select('id,user_id,product,status,duration,transcript,transcript_state').eq('id', id).eq('user_id', owner.uid).maybeSingle();
                     if (error) return unavailable('query_error'); // fail closed: an unreadable row is never expiry.
                     if (!data) return unavailable('missing');
-                    const available = data.transcript_state === 'available' && typeof data.transcript === 'string' && data.transcript.trim() !== '';
-                    const state = available ? 'available' : data.transcript_state === 'expired' && data.transcript === null ? 'expired' : 'malformed';
+                    // #1882 / #1835: a saving-off row is metrics_only (completed, positive duration, no transcript), never 'malformed'.
+                    const state = switchSourceState(data);
+                    const available = state === 'available';
                     return { product: (data.product as string | null) ?? null, digest: available ? sha256Hex(data.transcript) : null,
                         transcript: available ? data.transcript as string : '', state, sessionId: data.id as string, userId: data.user_id as string };
                 };
@@ -1075,9 +1566,15 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                 const before = await lastSaved();
                 await openProduct('open-mic');
                 await page.waitForURL(/\/session/, { timeout: 45_000 });
-                await startBenchmarkRecording(page, `${suite}-switch-openmic`);
+                // #1897 (Sam, f2bb1ae HOLD): armed before the press so its Stop is the same atomic check-and-click, bound to
+                // this Open Mic take; a dropped, replaced or never-live take gets no click and the switch step stops here.
+                const openMicMonitor = await armTakeMonitor(page, `${suite}-switch-openmic`);
+                await startBenchmarkRecording(page, `${suite}-switch-openmic`, undefined, atClick());
                 await page.waitForTimeout(Math.round((fixture.entry.speechSeconds + 4) * 1000));
-                await stopBenchmarkRecording(page, `${suite}-switch-openmic`, 180_000);
+                const openMicStop = await stopMonitoredTake(page, openMicMonitor,
+                    () => confirmBenchmarkStopped(page, `${suite}-switch-openmic`, 180_000));
+                await disposeTakeMonitor(page, openMicMonitor.token);
+                if (!openMicStop.pressed) throw new Error(`FOCUS_JOURNEY:open_mic_take_not_stopped_${openMicStop.reason}`);
                 await waitForBenchmarkSaveCandidate(page, `${suite}-switch-openmic`, 180_000);
                 const openMicId = await waitForNewPersistedSession(page, before);
                 const openMicBefore = openMicId && openMicId !== before ? await sessionRow(openMicId) : unavailable('missing');
@@ -1086,7 +1583,13 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                 const openMicObjectiveRowReads: Array<number | null> = savedOpenMicId ? [await objectiveRowsFor(savedOpenMicId)] : [];
                 const firstFocusAfter = await firstFocusEvidence();
                 // A point is a carry-over marker only if the Open Mic take actually recognised it (6090552875).
-                const markerSupport = points.slice(1).map((label) => labelHeardIn(label, openMicBefore.transcript));
+                // #1897 review 5 (Sam): with saving off there is no saved transcript, so the three markers are read as
+                // content-free booleans from the Open Mic take's own bound completing page (the transcript never leaves the
+                // page, and nothing is saved or logged). No reading leaves them empty, and isolation HOLDs.
+                const switchSavingOff = Boolean(consent.choice && !consent.choice.transcriptSave);
+                const pageMarkers = switchSavingOff && savedOpenMicId
+                    ? await page.evaluate(completingPageMarkersInPage, { sessionId: savedOpenMicId, labels: points.slice(1) }).catch(() => null) : null;
+                const markerSupport = switchSavingOff ? (pageMarkers ?? []) : points.slice(1).map((label) => labelHeardIn(label, openMicBefore.transcript));
 
                 // 2. Products → Focus Points, the fixture's four points, then a short take that hears only point 1.
                 await openProduct('focus-points');
@@ -1106,29 +1609,82 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                 const windows = fixture.entry.pointAudioWindows ?? [];
                 // Past point 1's window, short of point 2's start (focus_points_tts: [2.91,6.21] then [11.98,…]).
                 const shortTakeSeconds = windows[1] ? Math.max(8, Math.min(9, windows[1][0] - 2)) : 9;
-                await startBenchmarkRecording(page, `${suite}-switch-focus`);
-                await page.waitForTimeout(shortTakeSeconds * 1000);
-                await stopBenchmarkRecording(page, `${suite}-switch-focus`, 180_000);
-                await waitForBenchmarkSaveCandidate(page, `${suite}-switch-focus`, 180_000);
-                const focusId = await waitForNewPersistedSession(page, openMicId);
+                // #1882 diagnostic: was the rail on screen before Start, and what did the controller decide for this take?
+                const railBeforeStart = await readRailRows(page, points);
+                const switchTraceFrom = await page.evaluate(() => {
+                    const w = window as unknown as { __NATIVE_BROWSER_TRACE__?: unknown[] };
+                    w.__NATIVE_BROWSER_TRACE__ = w.__NATIVE_BROWSER_TRACE__ ?? [];
+                    return performance.now();
+                }).catch(() => null);
+                // #1882: the page measures this take on its LIVE clock (re-based when capture goes live), so hold it for
+                // shortTakeSeconds from the live moment, not from the Start click; a slow capture start otherwise leaves under five
+                // live seconds and the take goes down the "too short" branch with no rail rows and no Start a new set.
+                // #1882 (Sam, Nov 18): MEASURED, not claimed. The monitor is armed before the press and records every live edge,
+                // the take's identity and the actual Stop press; the hold ends early if capture drops or the take changes.
+                const switchMonitor = await armTakeMonitor(page, `${suite}-switch-focus`);
+                const switchClick = atClick();
+                const switchCalledAt = Date.now();
+                await startBenchmarkRecording(page, `${suite}-switch-focus`, undefined, switchClick);
+                const switchPressedAt = switchCalledAt + switchClick.spentMs();
+                const switchHold = await holdMeasuredLiveTake(page, switchMonitor, shortTakeSeconds, { nodePressedAt: switchPressedAt });
+                // #1897 review 2 (Sam): a hold that reports a drop or a replacement never presses Stop. Otherwise the final take
+                // check and the click run together in one page task (f2bb1ae HOLD), so a replacement can never receive it.
+                // Nothing is saved or read for a take that got no click; its rows record the break.
+                const switchStop = await stopMeasuredTake(page, switchMonitor, switchHold,
+                    () => confirmBenchmarkStopped(page, `${suite}-switch-focus`, 180_000));
+                const switchOutcome: TakeOutcome = switchStop.pressed ? await awaitTakeOutcome(page, switchMonitor.token, 180_000) : { kind: 'unsettled' };
+                if (switchStop.pressed && switchOutcome.kind !== 'too_short') await waitForBenchmarkSaveCandidate(page, `${suite}-switch-focus`, 180_000);
+                const focusId = !switchStop.pressed || switchOutcome.kind === 'too_short' ? null : await waitForNewPersistedSession(page, openMicId);
+                const switchTake = await measuredTakeRows('Focus switch take', switchMonitor, shortTakeSeconds, switchPressedAt,
+                    focusId && focusId !== openMicId ? focusId : null);
                 switchFocusId = focusId && focusId !== openMicId ? focusId : null;
                 switchFocusTakeId = switchFocusId;
-                await expect.poll(async () => (await readRail(page, points.length)).statuses.every((s) => s !== 'pending'), { timeout: 60_000 })
-                    .toBe(true).catch(() => undefined);
+                // #1882: settled only with exactly four actual rail rows, none pending. An empty rail is never settled.
+                await expect.poll(async () => railSettled(await readRailRowCount(page), (await readRail(page, points.length)).statuses, points.length),
+                    { timeout: 60_000 }).toBe(true).catch(() => undefined);
+                const railRowCount = await readRailRowCount(page);
                 const finalStatuses = (await readRail(page, points.length)).statuses;
+                const switchTrace = switchTraceFrom === null ? null : await page.evaluate((from) => {
+                    const keep = new Set(['controller_progress_mode_snapshot', 'controller_progress_unresolved', 'controller_completed_brief',
+                        'controller_progress_publication_refused', 'controller_brief_retirement_refused']);
+                    const trace = (window as unknown as { __NATIVE_BROWSER_TRACE__?: Array<Record<string, unknown>> }).__NATIVE_BROWSER_TRACE__ ?? [];
+                    return trace.filter((e) => typeof e.t === 'number' && e.t >= from && keep.has(String(e.event)))
+                        .map((e) => [e.event, e.mode, e.pointCount, e.reason, e.published].filter((v) => v !== undefined && v !== null).join(':')).join('|');
+                }, switchTraceFrom).catch(() => 'trace-read-failed');
+                const railAfter = await readRailRows(page, points);
+                const newSetVisibleAfterSwitch = await page.getByTestId('focus-points-new-set').isVisible().catch(() => false);
                 const savedFocus = focusId && focusId !== openMicId ? await sessionRow(focusId) : unavailable('missing');
-                const savedProduct = savedFocus.state === 'available' && savedFocus.sessionId === focusId && savedFocus.userId === owner.uid ? savedFocus.product : null;
+                // #1897 Codex P2 (eeab028): a saving-off Focus take is a metrics-only row; accept it only when saving is off, for
+                // this exact take and owner. Saving on still needs a saved transcript.
+                const savedProduct = switchSavedFocusProduct({ saved: savedFocus, focusId: focusId && focusId !== openMicId ? focusId : null,
+                    ownerId: owner.uid, transcriptSaving: switchSavingOff ? 'off' : 'on' });
                 const openMicAfter = openMicId && openMicId !== before ? await sessionRow(openMicId) : unavailable('missing');
                 const iso = switchIsolationVerdict({
                     railPendingBefore, openMicId: openMicId !== before ? openMicId : null, focusId: focusId !== openMicId ? focusId : null,
-                    savedProduct, finalStatuses, staleCoachingBeforeStart, markerSupport,
+                    savedProduct, finalStatuses, railRowCount, staleCoachingBeforeStart, markerSupport,
                     openMicBefore, openMicAfter, ownerId: owner.uid,
+                    // #1835: saving off replaces the transcript assertions with metrics-only checks; a pre-#1835 build always saved.
+                    transcriptSaving: consent.choice && !consent.choice.transcriptSave ? 'off' : 'on',
                 });
+                // #1897 review 5 (Sam): saving off keeps "stayed metrics-only" and "carry-over tested" as separate verdicts.
+                if (switchSavingOff) {
+                    const parts = switchSaveOffVerdicts({ openMicBefore, openMicAfter, markerSupport });
+                    receipt.row(SWITCH_METRICS_ONLY_ROW, parts.metricsOnly.verdict, parts.metricsOnly.detail,
+                        { openMicStateBefore: openMicBefore.state ?? 'unknown', openMicStateAfter: openMicAfter.state ?? 'unknown' });
+                    receipt.row(SWITCH_CARRY_OVER_TESTED_ROW, parts.carryOverTested.verdict, parts.carryOverTested.detail,
+                        { markerSource: 'completing_page', markersRead: pageMarkers !== null, markerSupport: markerSupport.join(',') });
+                }
                 receipt.row('take after switching products is clean', iso.verdict, iso.detail, {
-                    railPendingBefore, shortTakeSeconds, final: finalStatuses.join(','), staleCoachingBeforeStart, markerSupport: markerSupport.join(','),
+                    railPendingBefore, shortTakeSeconds, pressToLiveMs: switchTake.timing.pressToLiveMs, liveSecondsAtStop: switchTake.timing.liveSecondsAtStop,
+                    liveTiming: switchTake.timing.reason, holdEnded: switchHold.ended, stopPressed: switchStop.pressed, switchOutcome: switchOutcome.kind,
+                    railRowCount, final: finalStatuses.join(','), staleCoachingBeforeStart, markerSupport: markerSupport.join(','),
+                    markerSource: switchSavingOff ? 'completing_page' : 'saved_transcript',
+                    transcriptSaving: consent.choice && !consent.choice.transcriptSave ? 'off' : 'on', openMicState: openMicBefore.state ?? 'unknown',
                     openMicSaved: Boolean(openMicId && openMicId !== before), openMicUnchanged: openMicBefore.digest !== null && openMicBefore.digest === openMicAfter.digest,
                     openMicRetentionState: openMicAfter.state ?? 'unknown',
                     openMicExpiredAfterWitness: iso.verdict === 'PASS' && openMicAfter.state === 'expired',
+                    railRowsBeforeStart: railBeforeStart.rows, railExactFourPointsBeforeStart: railBeforeStart.exactFourPoints,
+                    afterRailRows: railAfter.rows, railExactFourPointsAfter: railAfter.exactFourPoints, newSetVisibleAfterSwitch, switchTrace: switchTrace ?? 'not-armed',
                 });
                 // Read again at the end of the step, so an objective row written late for the Open Mic take is still seen.
                 if (savedOpenMicId) openMicObjectiveRowReads.push(await objectiveRowsFor(savedOpenMicId));
@@ -1202,6 +1758,7 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                 let editSeeded = false;
                 let railLabelsMatchEdit = false;
                 let takeBId: string | null = null;
+                let editedStopPressed: boolean | null = null;
                 let railOrdered: Array<{ label: string; status: RailStatus | null }> = [];
                 // AHT-02 focus-edit-cancel-save (review fix 6): the cancel half of Edit. Nothing here presses Start or requests coaching.
                 const cancel: EditCancelObservation = { editOpened: false, editSeeded: false, changeTyped: false, focusedInDialog: false,
@@ -1271,14 +1828,27 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
 
                     // The next take, on the deployed engine with the same spoken fixture, is scored on the EDITED set.
                     if (railLabelsMatchEdit) {
-                        await startBenchmarkRecording(page, `${suite}-edited`);
-                        await page.waitForTimeout(Math.round((fixture.entry.speechSeconds + 10) * 1000));
-                        await stopBenchmarkRecording(page, `${suite}-edited`, 180_000);
-                        await waitForBenchmarkSaveCandidate(page, `${suite}-edited`, 180_000);
+                        // #1882: held from capture live (measured), not from the click; bound to its own Stop and saved row.
+                        const editedMonitor = await armTakeMonitor(page, `${suite}-edited`);
+                        const editedClick = atClick();
+                        const editedCalledAt = Date.now();
+                        await startBenchmarkRecording(page, `${suite}-edited`, undefined, editedClick);
+                        const editedPressedAt = editedCalledAt + editedClick.spentMs();
+                        const editedHold = await holdMeasuredLiveTake(page, editedMonitor, fixture.entry.speechSeconds + 10, { nodePressedAt: editedPressedAt });
+                        // #1897 review 2 (Sam): no Stop after a hold that reports a drop or a replacement; otherwise one atomic
+                        // check-and-click in the page, bound to this take (f2bb1ae HOLD).
+                        const editedStop = await stopMeasuredTake(page, editedMonitor, editedHold,
+                            () => confirmBenchmarkStopped(page, `${suite}-edited`, 180_000));
+                        editedStopPressed = editedStop.pressed;
+                        const editedOutcome: TakeOutcome = editedStop.pressed ? await awaitTakeOutcome(page, editedMonitor.token, 180_000) : { kind: 'unsettled' };
+                        if (editedStop.pressed && editedOutcome.kind !== 'too_short') await waitForBenchmarkSaveCandidate(page, `${suite}-edited`, 180_000);
                         // Bound to its IMMEDIATE predecessor, the switch take whose review offered New Set.
-                        takeBId = await waitForNewPersistedSession(page, predecessor);
-                        await expect.poll(async () => (await readRail(page, edited.length)).statuses.every((s) => s !== 'pending'), { timeout: 60_000 })
-                            .toBe(true).catch(() => undefined);
+                        takeBId = !editedStop.pressed || editedOutcome.kind === 'too_short' ? null : await waitForNewPersistedSession(page, predecessor);
+                        await measuredTakeRows('Focus edited take', editedMonitor, fixture.entry.speechSeconds + 10, editedPressedAt,
+                            takeBId && takeBId !== predecessor ? takeBId : null);
+                        // #1882: settled only with the edited set's actual rows on screen, none pending; an empty rail is never settled.
+                        await expect.poll(async () => railSettled(await readRailRowCount(page), (await readRail(page, edited.length)).statuses, edited.length),
+                            { timeout: 60_000 }).toBe(true).catch(() => undefined);
                         const statuses = (await readRail(page, edited.length)).statuses;
                         railOrdered = await Promise.all(statuses.map(async (status, i) => ({
                             label: await page.getByTestId(`focus-point-${i}`).innerText().catch(() => ''), status,
@@ -1293,7 +1863,7 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                     takeAVerdictsBefore: takeA.verdicts, takeAVerdictsAfter: takeAAfter.verdicts,
                     editedLabels: edited, railOrdered, takeBSavedOrdered: takeB.ordered,
                 });
-                const evidence = { onPredecessorReview, offered, newSetBlank, editSeeded, railLabelsMatchEdit, takeBSaved: takeBId !== null && takeBId !== predecessor && takeBId !== persistedId, final: railOrdered.map((r) => r.status).join(','), savedVerdicts: takeB.ordered.map((r) => r.verdict).join(',') };
+                const evidence = { onPredecessorReview, offered, newSetBlank, editSeeded, railLabelsMatchEdit, editedStopPressed, takeBSaved: takeBId !== null && takeBId !== predecessor && takeBId !== persistedId, final: railOrdered.map((r) => r.status).join(','), savedVerdicts: takeB.ordered.map((r) => r.verdict).join(',') };
                 receipt.row('Focus New Set', v.newSet.verdict, v.newSet.detail, evidence);
                 receipt.row('Focus Edit', v.edit.verdict, v.edit.detail, evidence);
                 const cancelRow = editCancelVerdict(cancel);

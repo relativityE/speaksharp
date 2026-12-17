@@ -19,12 +19,11 @@ describe('canonical tester and customer instructions', () => {
     }
     expect(testerGuide).toMatch(/Every customer practice session uses Private transcription on your device/i);
     expect(userGuide).toMatch(/audio is never uploaded or saved/i);
-    expect(userGuide).toMatch(/transcript is stored in your account and sent to an AI service for coaching/i);
-    // Newest-one transcript retention is active in production: the guide must not say saved text is simply kept,
-    // and must not promise deletion of the server-side recovery copy.
-    expect(userGuide).toMatch(/Only the newest transcript-bearing saved session keeps its transcript text/);
-    expect(userGuide).toMatch(/server-side copy of removed text/i);
-    expect(userGuide).not.toMatch(/currently kept|not (?:yet )?(?:active|activated)/i);
+    expect(userGuide).toMatch(/transcript saving is opt-in/i);
+    expect(userGuide).toMatch(/AI coaching is a separate opt-in and requires transcript saving/i);
+    expect(userGuide).toMatch(/If you opt in, SpeakSharp can send saved transcript text/i);
+    expect(userGuide).toMatch(/only the newest transcript-bearing saved session keeps its transcript text/i);
+    expect(userGuide).not.toMatch(/coaching starts automatically|server-side copy of removed text/i);
   });
 
   it('states the complete 30-day product then the same product for $10/month', () => {
@@ -32,6 +31,13 @@ describe('canonical tester and customer instructions', () => {
       expect(doc).toMatch(/free for 30 days/i);
       expect(doc).toMatch(/\$10\/month/i);
     }
+  });
+
+  it('keeps saved work behind payment outside the one admitted trial take', () => {
+    expect(userGuide).toMatch(/cannot start a new take or review saved work in History, Progress, or exports/i);
+    expect(userGuide).toMatch(/Your saved work is not deleted; subscribing restores access/i);
+    expect(userGuide).toMatch(/One take started during the last hour of an active trial may finish and save after expiry/i);
+    expect(userGuide).not.toMatch(/you can still read prior sessions|you can still export/i);
   });
 
   it('retains only the ten-minute per-recording technical cap', () => {

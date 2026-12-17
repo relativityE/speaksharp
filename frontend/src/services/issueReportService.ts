@@ -60,6 +60,8 @@ export interface IssueReportMetadata {
   feedback_severity?: FeedbackSeverity | null;
   /** Opaque exact coaching attempt reference; never a session id or generated content. */
   coaching_diagnostic_ref?: string | null;
+  feedback_trace_ref?: string | null;
+  failed_start_subject?: import('./telemetry/recordingFailureContext').RecordingFailureContext | null;
   /** Build/release id (git SHA in production) so a report pins to a build, when available. */
   releaseId?: string | null;
   releaseProofEligible?: boolean;
@@ -182,6 +184,8 @@ export const buildIssueReportMetadata = (input: {
   sttMode?: TranscriptionMode | null;
   runtimeState?: string | null;
   coachingDiagnosticRef?: string | null;
+  feedbackTrace?: string | null;
+  startFailure?: import('./telemetry/recordingFailureContext').RecordingFailureContext | null;
 }): IssueReportMetadata => {
   const runtimeConfig = typeof window !== 'undefined' ? window.__APP_RUNTIME_CONFIG__ : undefined;
   const sentry = typeof window !== 'undefined'
@@ -215,6 +219,9 @@ export const buildIssueReportMetadata = (input: {
     coaching_diagnostic_ref: input.coachingDiagnosticRef
       && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(input.coachingDiagnosticRef)
       ? input.coachingDiagnosticRef : null,
+    ...(input.feedbackTrace && /^[0-9a-f]{64}$/.test(input.feedbackTrace)
+      ? { feedback_trace_ref: input.feedbackTrace } : {}),
+    ...(input.startFailure?.attempt_id ? { failed_start_subject: input.startFailure } : {}),
     releaseId: runtimeConfig?.release ?? null,
     plan: input.plan ?? null,
     sttMode: input.sttMode ?? null,

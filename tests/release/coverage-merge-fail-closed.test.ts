@@ -162,3 +162,52 @@ describe('#1262 — threshold enforcement fails closed', () => {
     expect(r.errors.join(' ')).toMatch(new RegExp(`${firstFile.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&')}.*coverage pct is missing or not a finite number`, 'i'));
   });
 });
+
+describe('sharded instrumentation placeholders', () => {
+  const worker = '/abs/repo/frontend/src/services/transcription/engines/transformers-js.worker.ts';
+  const empty = { path: worker, all: false, statementMap: {}, branchMap: {}, fnMap: {}, s: {}, b: {}, f: {} };
+  const pos = (column: number) => ({ line: 1, column });
+  const loc = { start: pos(0), end: pos(100) };
+  // V8's emitted shape: multiple branch rows have the same first start position.
+  const span = (end: number) => ({ start: pos(1), end: pos(end) });
+  const instrumented = (hit: number) => ({
+    ...empty,
+    statementMap: { 0: loc },
+    s: { 0: 1 },
+    branchMap: {
+      0: { type: 'branch', line: 1, loc: span(100), locations: [span(100)] },
+      1: { type: 'branch', line: 1, loc: span(100), locations: [span(100)] },
+    },
+    b: { 0: [hit], 1: [0] },
+  });
+
+  it.each([false, true])('keeps measured branches alongside an empty placeholder (reverse = %s)', reverse => {
+    const inputs = [empty, instrumented(1)];
+    if (reverse) inputs.reverse();
+    inputs.forEach((entry, i) => writeShard(i + 1, JSON.stringify({ [worker]: entry })));
+    const r = loadShardCoverage({ coverageDir: dir, shards: 2 });
+    expect(r.ok).toBe(true);
+    expect(r.map.fileCoverageFor(worker).toSummary().branches).toMatchObject({ total: 2, covered: 1, pct: 50 });
+  });
+
+  it('does not treat an all-empty target as measured', () => {
+    writeShard(1, JSON.stringify({ [worker]: empty }));
+    const r = loadShardCoverage({ coverageDir: dir, shards: 1 });
+    const summary = passingSummary();
+    delete summary[worker];
+    for (const file of r.map.files()) summary[file] = r.map.fileCoverageFor(file).toSummary().toJSON();
+    writeSummary(summary);
+    expect(enforceThresholds({ summaryPath: summaryPath() }).errors.join(' ')).toContain('absent from the coverage summary');
+  });
+
+  it('keeps genuinely instrumented zero-hit branches below the floor', () => {
+    writeShard(1, JSON.stringify({ [worker]: instrumented(0) }));
+    writeShard(2, JSON.stringify({ [worker]: empty }));
+    const r = loadShardCoverage({ coverageDir: dir, shards: 2 });
+    expect(r.map.fileCoverageFor(worker).toSummary().branches).toMatchObject({ total: 2, covered: 0, pct: 0 });
+    const summary = passingSummary();
+    summary[worker] = r.map.fileCoverageFor(worker).toSummary().toJSON();
+    writeSummary(summary);
+    expect(enforceThresholds({ summaryPath: summaryPath() }).errors.join(' ')).toContain('branches 0% is below the 60% floor');
+  });
+});

@@ -185,6 +185,20 @@ describe('SessionOverhaulView (#1222 S11)', () => {
         expect(words).toEqual(['um']);
         expect(screen.getByTestId('after-stats')).toHaveTextContent('3 fillers · 14 words');
     });
+
+    // First-visit probe 2026-12-14: a short first take printed "1 fillers". One of a thing is singular; two is plural.
+    it('the stats line is singular for exactly one filler and one word, plural otherwise', () => {
+        const view = (fillers: number, words: number) => render(
+            <SessionOverhaulView {...base} showAnalyticsPrompt transcriptContent="" metricsFillerCount={0}
+                fillerData={{} as unknown as FillerCounts} finalizedWordCount={words}
+                finalizedFillerData={{ um: { count: fillers }, total: { count: fillers } } as unknown as FillerCounts} />,
+        );
+        const one = view(1, 1);
+        expect(screen.getByTestId('after-stats').textContent).toBe('1 filler · 1 word');
+        one.unmount();
+        view(2, 11);
+        expect(screen.getByTestId('after-stats').textContent).toBe('2 fillers · 11 words');
+    });
 });
 
 // #1314 C3 — the filler total and the per-word chips must never contradict: both derive from ONE
@@ -299,6 +313,29 @@ describe('SessionOverhaulView Focus Points (#1046)', () => {
         expect(screen.getByTestId('coverage-pace-count')).toHaveTextContent('1/2');
         expect(screen.getByTestId('focus-point-0')).toHaveAttribute('data-status', 'covered');
         expect(screen.queryByTestId('comparable-progress-notice')).toBeNull();
+    });
+
+    it('J3.b (Codex review on #2039): a marker that fully matches a point keeps the transcript\'s own partial highlight', () => {
+        const point = ['Pilot the board with one team for two weeks'];
+        const transcript = 'After that we will pilot the board with one team.';
+        useSessionStore.setState({ focusDetectionTexts: [] });
+        const view = (
+            <SessionOverhaulView {...base} objectivePoints={point} isListening transcriptContent={transcript} elapsedTime={20} />
+        );
+        const { rerender } = render(view);
+        expect(screen.getByTestId('session-shell')).toHaveAttribute('data-session-state', 'during');
+        expect(screen.getByTestId('focus-point-0')).toHaveAttribute('data-status', 'partial');
+        const highlighted = () => screen.queryAllByTestId('coverage-span').map((m) => m.textContent).join(' ');
+        const before = highlighted();
+        expect(before).toMatch(/pilot the board with one team/i);
+
+        // The overlap marker pass hears the whole point. The marker goes to covered; the visible transcript has not
+        // changed, so its highlight must stay exactly as it was.
+        useSessionStore.setState({ focusDetectionTexts: ['pilot the board with one team for two weeks'] });
+        rerender(view);
+        expect(screen.getByTestId('focus-point-0')).toHaveAttribute('data-status', 'covered');
+        expect(highlighted()).toBe(before);
+        useSessionStore.setState({ focusDetectionTexts: [] });
     });
 
     it('P1 CASUALTY: Open Mic after-state keeps Practice this again, and it starts a new take', () => {
@@ -494,6 +531,49 @@ describe('SessionOverhaulView Focus Points (#1046)', () => {
             expect(screen.queryByTestId('clarity-vs-last-session')).toBeNull();
             // And it must not claim coverage is still coming — this transcript is never coming back.
             expect(screen.queryByTestId('coverage-awaiting-transcript')).toBeNull();
+        },
+    );
+
+    it.each(['not_captured', 'unavailable'] as const)(
+        'shows the completed page its finalized Focus verdicts without a saved transcript (%s)',
+        (kind) => {
+            render(
+                <SessionOverhaulView
+                    {...base} objectivePoints={POINTS} showAnalyticsPrompt transcriptContent=""
+                    reviewTranscript={{ kind }}
+                    localReviewText="I will state the guarantee. This is only local."
+                    objectiveCoverage={[
+                        { id: 'point-1', label: POINTS[0], status: 'covered' },
+                        { id: 'point-2', label: POINTS[1], status: 'missing' },
+                    ]}
+                />,
+            );
+            expect(screen.getByTestId('coverage-pace-count')).toHaveTextContent('1/2');
+            expect(screen.getByTestId('focus-point-0')).toHaveAttribute('data-status', 'covered');
+            expect(screen.getByTestId('focus-point-1')).toHaveAttribute('data-status', 'missing');
+            expect(screen.getByTestId('local-review-transcript')).toHaveTextContent(/isn’t saved/);
+            expect(screen.queryByTestId('coverage-footer')).not.toBeInTheDocument();
+        },
+    );
+
+    it.each(['unsettled', 'failed', 'misaligned', 'expired'] as const)(
+        'withholds the local Focus verdict when the authority is %s',
+        (state) => {
+            render(
+                <SessionOverhaulView
+                    {...base} objectivePoints={POINTS} showAnalyticsPrompt transcriptContent=""
+                    reviewTranscript={{ kind: state === 'expired' ? 'expired' : 'not_captured' }}
+                    localReviewText="I will name the price. This is only local."
+                    objectiveCoverageFailed={state === 'failed'}
+                    objectiveCoverage={state === 'unsettled' || state === 'failed' ? null : [
+                        { id: 'point-1', label: state === 'misaligned' ? 'Another brief' : POINTS[0], status: 'covered' },
+                        { id: 'point-2', label: POINTS[1], status: 'missing' },
+                    ]}
+                />,
+            );
+            expect(screen.queryByTestId('coverage-pace-count')).not.toBeInTheDocument();
+            expect(screen.getByTestId('focus-point-0')).toHaveAttribute('data-status', 'pending');
+            expect(screen.queryByText(/not detected/i)).not.toBeInTheDocument();
         },
     );
 

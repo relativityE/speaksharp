@@ -1,0 +1,154 @@
+import React, { useEffect, useRef, useSyncExternalStore } from 'react';
+import { Link } from 'react-router-dom';
+import { useQuery } from '@tanstack/react-query';
+import { Button } from '@/components/ui/button';
+import { useAuthProvider } from '@/contexts/AuthProvider';
+import { loadRepeatOrigin } from '@/services/progress/loadRepeatOrigin';
+import { openAttemptSnapshot, subscribeOpenAttempt } from '@/services/progress/openAttempt';
+import { formatOriginalSessionLabel, formatRepeatValues, reviewOwnedOutcome, TARGET_METRIC_LABELS } from './repeatOutcomeCopy';
+import { repeatPaceSentence } from './repeatPaceCopy';
+import { repeatGoalCopy, repeatGoalVerdict } from '@/services/progress/repeatGoalVerdict';
+
+/**
+ * Outcome 4, first increment: on a repeat's Progress page, say which session it repeated (linked) and what the stored
+ * comparison found, in the same words Progress uses on the original session. It states stored values and the server's
+ * derived outcome only — never that the tip was followed, a target reached, or that anything improved because of it.
+ *
+ * Renders nothing while loading and for any session that is not a linked repeat (including a repeat whose attempt is
+ * still resolving; it appears once resolution clears the handoff). A failed read is never presented as "not a repeat":
+ * it says the link could not be checked and offers a retry.
+ */
+/** Outcome 4 D2 (proposed with the retention rule in 20261119120000): the tip is quoted, never measured. */
+const TIP_RETENTION_COPY = 'This tip is kept with this repeat until you save another session.';
+const NO_TIP_COPY = 'No coaching tip is kept for this repeat.';
+
+export const RepeatOriginSection: React.FC<{ sessionId: string }> = ({ sessionId }) => {
+    const { user } = useAuthProvider();
+    const userId = user?.id ?? null;
+    const query = useQuery({
+        queryKey: ['repeatOrigin', sessionId, userId],
+        queryFn: () => loadRepeatOrigin(sessionId, userId as string),
+        enabled: !!sessionId && !!userId,
+        staleTime: 60 * 1000,
+    });
+    // The attempt that makes this session a repeat is resolved after save without blocking it (`resolveOpenAttemptWith`),
+    // so a page opened first can read `none` while it is still pending. Resolving clears the open-attempt handoff, which
+    // notifies here (this tab, or another tab through the storage event): read again whenever the handoff changes and
+    // this page does not already show a repeat, so the block appears without a reload. A read already in flight may have
+    // seen the attempt still pending, and `refetch()` would only join it (no data is cached yet), so the fresh read is
+    // queued until that read settles.
+    const handoff = useSyncExternalStore(subscribeOpenAttempt, openAttemptSnapshot, () => null);
+    const lastHandoff = useRef(handoff);
+    const queuedRead = useRef(false);
+    const { refetch, isFetching } = query;
+    const showsRepeat = query.data?.status === 'repeat';
+    useEffect(() => {
+        if (lastHandoff.current === handoff) return;
+        lastHandoff.current = handoff;
+        if (!userId || showsRepeat) return;
+        if (isFetching) queuedRead.current = true;
+        else void refetch();
+    }, [handoff, userId, showsRepeat, isFetching, refetch]);
+    useEffect(() => {
+        if (isFetching || !queuedRead.current) return;
+        queuedRead.current = false;
+        if (userId && !showsRepeat) void refetch();
+    }, [isFetching, userId, showsRepeat, refetch]);
+
+    if (!userId || query.isPending) return null;
+    const view = query.data;
+    if (query.isError || !view || view.status === 'error') return (
+        <div data-testid="repeat-origin-error" role="alert" className="flex flex-wrap items-center gap-2 text-sm text-foreground/80">
+            <span>Whether this session repeats an earlier one could not be checked.</span>
+            <Button type="button" variant="outline" size="sm" data-testid="repeat-origin-retry" onClick={() => { void query.refetch(); }}>Retry</Button>
+        </div>
+    );
+    if (view.status !== 'repeat') return null;
+
+    const label = formatOriginalSessionLabel(view.originalCreatedAt);
+    const metric = TARGET_METRIC_LABELS[view.target.metric];
+    const result = view.repeatResult;
+    // #1265: the repeat judged against the goal the cue gave (achieved / not yet); no line when there is no valid claim.
+    const goalLine = repeatGoalCopy(repeatGoalVerdict(view));
+    // Present only when the pace-comparison flag is on (the loader adds it). When the stored target is pace and its
+    // values are already shown above, the pace line keeps only the variation sentence so the numbers are not repeated.
+    const paceSentence = view.pace ? repeatPaceSentence(view.pace, {
+        valuesShownAbove: view.target.metric === 'pace' && view.lifecycle === 'completed' && result?.status === 'available',
+    }) : null;
+    return (
+        <section data-testid="repeat-origin" aria-label="Repeat of an earlier session" className="rounded-xl border border-primary/20 bg-background p-4 space-y-1">
+            <p className="text-sm font-semibold text-foreground">
+                <Link data-testid="repeat-origin-link" to={`/progress/${encodeURIComponent(view.originalSessionId)}`} className="text-signature underline">
+                    {label ? `Repeat of your ${label} session` : 'Repeat of your earlier session'}
+                </Link>
+            </p>
+            {view.tip.status === 'saved' && (
+                <>
+                    <p data-testid="repeat-origin-tip" className="text-sm text-foreground/80">
+                        Coaching tip from the original session: “{view.tip.text}”
+                    </p>
+                    <p data-testid="repeat-origin-tip-retention" className="text-xs text-foreground/60">
+                        {TIP_RETENTION_COPY}
+                    </p>
+                </>
+            )}
+            {view.tip.status === 'not_saved' && (
+                <p data-testid="repeat-origin-tip" className="text-sm text-foreground/70">
+                    {NO_TIP_COPY}
+                </p>
+            )}
+            {view.lifecycle === 'not_comparable' && (
+                <p data-testid="repeat-origin-outcome" className="text-sm text-foreground/80">
+                    {reviewOwnedOutcome(view.target, view.lifecycle, view.outcome)}
+                </p>
+            )}
+            {view.lifecycle === 'completed' && result?.status !== 'available' && (
+                <p data-testid="repeat-origin-values" className="text-sm text-foreground/80">
+                    The original and repeat values for this comparison are not available.
+                </p>
+            )}
+            {view.lifecycle === 'completed' && result?.status === 'available' && (() => {
+                const { before, after, belowPrecision } = formatRepeatValues(result.metric, result.before, result.after);
+                return <>
+                    <p data-testid="repeat-origin-values" className="text-sm text-foreground/80">
+                        {metric}: {before} → {after} {result.units} (original session → this repeat).
+                        {belowPrecision && ' The stored values differ by less than the displayed precision.'}
+                    </p>
+                    <p data-testid="repeat-origin-outcome" className="text-sm text-foreground/80">
+                        {reviewOwnedOutcome(view.target, view.lifecycle, view.outcome)}
+                    </p>
+                    <p data-testid="repeat-origin-scope" className="text-xs text-foreground/70">
+                        This comparison measures delivery, not whether the coaching tip was followed.
+                    </p>
+                </>;
+            })()}
+            {goalLine && (
+                <p data-testid="repeat-origin-goal" className="text-sm text-foreground/80">{goalLine}</p>
+            )}
+            {view.comparisons && (
+                <dl className="space-y-1 text-sm text-foreground/80" data-testid="repeat-delivery-comparisons">
+                    {view.target.metric !== 'clear_delivery' && (
+                        <div data-testid="repeat-clarity-comparison">
+                            <dt className="inline font-medium">Progress clarity: </dt>
+                            <dd className="inline">{Math.round(view.comparisons.clarity.before)}% → {Math.round(view.comparisons.clarity.after)}%</dd>
+                            <dd className="text-xs text-foreground/70">
+                                This repeat estimate includes detected words like “like.” Your session score may count fillers differently.
+                            </dd>
+                        </div>
+                    )}
+                    <div data-testid="repeat-pause-comparison">
+                        <dt className="inline font-medium">Long pauses: </dt>
+                        <dd className="inline">{view.comparisons.extendedPausesPerMinute
+                            ? `${view.comparisons.extendedPausesPerMinute.before.toFixed(1)} → ${view.comparisons.extendedPausesPerMinute.after.toFixed(1)} per minute`
+                            : 'Not enough measured pause data to compare.'}</dd>
+                    </div>
+                </dl>
+            )}
+            {paceSentence && (
+                <p data-testid="repeat-origin-pace" className="text-sm text-foreground/80">{paceSentence}</p>
+            )}
+        </section>
+    );
+};
+
+export default RepeatOriginSection;

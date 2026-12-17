@@ -80,7 +80,8 @@ case $STAGE in
         fi
         rm -rf artifacts/coverage/.tmp
         mkdir -p artifacts/coverage/.tmp
-        CI_SHARD_MODE=true pnpm exec vitest run --config frontend/vitest.config.mjs --coverage --coverage.reporter=json --coverage.reportsDirectory="artifacts/coverage/shard-${UNIT_SHARD}" --shard="${UNIT_SHARD}/${UNIT_SHARD_TOTAL}" --reporter=default --reporter=./scripts/vitest-ci-reporter.mjs
+        # #2034 diagnostic reporter is added only when CI sets VITEST_DIAG_DIR (unit shard 3); observation only.
+        CI_SHARD_MODE=true pnpm exec vitest run --config frontend/vitest.config.mjs --coverage --coverage.reporter=json --coverage.reportsDirectory="artifacts/coverage/shard-${UNIT_SHARD}" --shard="${UNIT_SHARD}/${UNIT_SHARD_TOTAL}" --reporter=default --reporter=./scripts/vitest-ci-reporter.mjs ${VITEST_DIAG_DIR:+--reporter=./scripts/diagnostics/vitest-main-diagnostics.mjs}
         ;;
     build)
         echo "🚀 Running CI build stage..."
@@ -89,8 +90,17 @@ case $STAGE in
     health-check)
         echo "🚀 Running CI health-check stage..."
         mkdir -p test-results/playwright-infra
-        PLAYWRIGHT_JSON_OUTPUT_NAME=test-results/playwright-infra/results.json \
-            pnpm exec playwright test --project=infra-probe --workers=1 --reporter=line,json --output=test-results/playwright-infra
+        # Reuse the existing single CI health run, producing its own raw evidence.
+        # Local/debug probes still use line/JSON only and cannot earn CI credit.
+        if [ "${GITHUB_ACTIONS:-}" = true ] && [ "${GITHUB_JOB:-}" = e2e ]; then
+            PLAYWRIGHT_JSON_OUTPUT_NAME=test-results/playwright-infra/results.json \
+                PLAYWRIGHT_EFFICACY_INFRA=1 \
+                PLAYWRIGHT_BLOB_OUTPUT_FILE=test-results/playwright-infra/infra-execution.zip \
+                pnpm exec playwright test --project=infra-probe --workers=1 --reporter=blob,./scripts/efficacy-playwright-reporter.mjs,line,json --output=test-results/playwright-infra
+        else
+            PLAYWRIGHT_JSON_OUTPUT_NAME=test-results/playwright-infra/results.json \
+                pnpm exec playwright test --project=infra-probe --workers=1 --reporter=line,json --output=test-results/playwright-infra
+        fi
         ;;
     test)
         echo "🚀 Running CI E2E shard stage..."
@@ -103,7 +113,8 @@ case $STAGE in
             # Local/debug runs keep their existing reporter and earn no CI receipt.
             REPORTERS=blob
             if [ "${GITHUB_ACTIONS:-}" = true ] && [ "${GITHUB_JOB:-}" = e2e ]; then
-                REPORTERS=blob,./scripts/efficacy-playwright-reporter.mjs
+                # Keep named progress/failures in the job log even if the guarded blob is rejected.
+                REPORTERS=blob,./scripts/efficacy-playwright-reporter.mjs,line
             fi
             pnpm exec playwright test --project=full-suite --no-deps --shard="${SHARD}/4" --reporter="$REPORTERS" --output=test-results/playwright
         else

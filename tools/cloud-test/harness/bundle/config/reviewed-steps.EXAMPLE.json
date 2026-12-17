@@ -36,7 +36,7 @@
         },
         {
           "path": "draft-adapters/browser-actions.cjs",
-          "sha256": "e2954894cca7ba33691756112338cd7900181445475edee66df3eb9957e50b8b"
+          "sha256": "d19c91fa14afbb2f53946e42fad148e8a3434f96eefa29dbdf99b3e177bad676"
         },
         {
           "path": "draft-adapters/browser-observers.cjs",
@@ -68,7 +68,7 @@
         },
         {
           "path": "draft-adapters/focus-controls.cjs",
-          "sha256": "e82d749313b9da87d265cd895ab9256b6c057edf8c391b5e2e376b4cab2aeb96"
+          "sha256": "d448aeeecad3ec2d3eecef85d5e4c0deb289ed2fb6facd579b984ba3e8cadeba"
         },
         {
           "path": "draft-adapters/oracles/pure/smokeTiming.cjs",
@@ -84,11 +84,11 @@
         },
         {
           "path": "draft-adapters/oracles/coaching-readiness.cjs",
-          "sha256": "ff13a7e24027d43cbf7e2fcfa9cfa22cdc31c34e33a74fc9b476e5aa38d6dd56"
+          "sha256": "75b732385fd35c07beee2f4844e09344c791f208788e379cd6f0c1fac027610f"
         },
         {
           "path": "draft-adapters/oracles/feedback-association.cjs",
-          "sha256": "8dc585092ea60b55dd9fc713cdaa641e6253be9b8a400a63d74717268a3bfd16"
+          "sha256": "a021b583cd2c6f1fae88bf5d7c5f5e26df61bb3a65ace478625c3bafbc011d29"
         },
         {
           "path": "draft-adapters/oracles/feedback-sequence.cjs",
@@ -96,7 +96,7 @@
         },
         {
           "path": "draft-adapters/oracles/index.cjs",
-          "sha256": "9e54cae53dc2e70fc2d0b8165d00f3f28253831f5d3ff8bd39638f8457e174f4"
+          "sha256": "cb5597b12357a76b46fee7957b8905acf93632b8670efa5bcc869ff7073a4e14"
         },
         {
           "path": "draft-adapters/oracles/owner-query.cjs",
@@ -112,7 +112,7 @@
         },
         {
           "path": "draft-adapters/oracles/pure/coachingCollectorSelected.cjs",
-          "sha256": "dedd7575b781fc12c1e38c04d403f616fd0648d05d6725950ec5e14104be6baa"
+          "sha256": "c6eeb6b24bd1a9a301d916818f8a406a8534e11803b8da31425d5173f214050f"
         },
         {
           "path": "draft-adapters/oracles/pure/coachingGenerationTap.cjs",
@@ -136,7 +136,7 @@
         },
         {
           "path": "draft-adapters/oracles/pure/presentationSelected.cjs",
-          "sha256": "5ff5e6ff8f794af05a31f8f2d5f8416ac67aebcd5e9cb593b5515f83b0f7348d"
+          "sha256": "98964191b6fcf42014927d2a2d9e443fed845ed17c860d3136dee7d3660e3074"
         },
         {
           "path": "draft-adapters/oracles/pure/progressNumericSelected.cjs",
@@ -156,11 +156,11 @@
         },
         {
           "path": "draft-adapters/oracles/pure/rwtCoachingEvidence.cjs",
-          "sha256": "37d1b29ed87ab65a8550545e593963e34b899e968e38b4fdf4037631fe771ec8"
+          "sha256": "606fec14d3c7566d175cf37698ed8aa1961a4071d7ae7abe621e4d15bf05581a"
         },
         {
           "path": "draft-adapters/oracles/pure/rwtMarkerObserver.cjs",
-          "sha256": "1cc822f84b3592ebb983597f01d52f342232ffec7ae3a0e551f812b6244b51f2"
+          "sha256": "bf22db0bda39c81bca34500147abb2b9e3a0805229059b9d9a91e7045dfa862c"
         },
         {
           "path": "draft-adapters/oracles/pure/rwtRecoveryCapture.cjs",
@@ -175,20 +175,24 @@
           "sha256": "1b7f354575e20c0d209788dd94514a9c5bf1b19ac7ca205dc035dfd55c578865"
         },
         {
+          "path": "draft-adapters/oracles/pure/shownNext.cjs",
+          "sha256": "0e949f9bf557b35e48bfb835317fb9f1a7cd251629dad3ab17f5186584a93318"
+        },
+        {
           "path": "draft-adapters/oracles/receipts.cjs",
           "sha256": "39aabbc59f56445eb522f1595e8105a4147d17bf5c828cc84a62688dbe23e2b7"
         },
         {
           "path": "draft-adapters/oracles/repeat-target-retention.cjs",
-          "sha256": "510d6651da8c8d842ce9b89d80f128915e45fbfbf3861fd87efcea368a6664a3"
+          "sha256": "278ef8caaf05d1e35c212029c196f9e9a7dc201bedf6fef78441cb84617a42ed"
         },
         {
           "path": "draft-adapters/presentation-controls.cjs",
-          "sha256": "b5b998de4a339a822323b19887e07882039b133a4d9f4a01c1b45ccea28b0790"
+          "sha256": "f4956af8f284d6d36ee2e56356f90f375b77a17bcfc82b51a05ebef5d84fb3a7"
         },
         {
           "path": "draft-adapters/progress-numeric.cjs",
-          "sha256": "8ca59756ec8d8fe393fa2fac815f063a044a07f26c66fb6c33332df139ab0ad7"
+          "sha256": "6ba08459879f002b144c1c0dc0bd78f3c55b66de7789f883ed89680417c8edfb"
         },
         {
           "path": "draft-adapters/repeat-probes.cjs",
@@ -200,11 +204,15 @@
         },
         {
           "path": "draft-adapters/source-adapters.cjs",
-          "sha256": "8792fc4747b0d5fa2a7820e24938e0fda696337924af528732d301f5bd836e6f"
+          "sha256": "bb20d1eba94cbe6bcd494435968407bc7e1c1185d6276987286426fe41cbebc2"
         },
         {
           "path": "draft-adapters/source-control-crosswalk.json",
           "sha256": "e820d7a19a6c86fba4592f12f70ebb28c64f2ebb2eb1b5cbeb0cc082edbe361a"
+        },
+        {
+          "path": "draft-adapters/oracles/smoke-saved-focus.cjs",
+          "sha256": "f4cfae4a710e4967c77cd407f7fc9f1087bb16b8d55a3b10dc919832d9908b2a"
         }
       ]
     },
@@ -238,7 +246,7 @@
         },
         {
           "path": "draft-adapters/browser-actions.cjs",
-          "sha256": "e2954894cca7ba33691756112338cd7900181445475edee66df3eb9957e50b8b"
+          "sha256": "d19c91fa14afbb2f53946e42fad148e8a3434f96eefa29dbdf99b3e177bad676"
         },
         {
           "path": "draft-adapters/browser-observers.cjs",
@@ -270,7 +278,7 @@
         },
         {
           "path": "draft-adapters/focus-controls.cjs",
-          "sha256": "e82d749313b9da87d265cd895ab9256b6c057edf8c391b5e2e376b4cab2aeb96"
+          "sha256": "d448aeeecad3ec2d3eecef85d5e4c0deb289ed2fb6facd579b984ba3e8cadeba"
         },
         {
           "path": "draft-adapters/oracles/pure/smokeTiming.cjs",
@@ -286,11 +294,11 @@
         },
         {
           "path": "draft-adapters/oracles/coaching-readiness.cjs",
-          "sha256": "ff13a7e24027d43cbf7e2fcfa9cfa22cdc31c34e33a74fc9b476e5aa38d6dd56"
+          "sha256": "75b732385fd35c07beee2f4844e09344c791f208788e379cd6f0c1fac027610f"
         },
         {
           "path": "draft-adapters/oracles/feedback-association.cjs",
-          "sha256": "8dc585092ea60b55dd9fc713cdaa641e6253be9b8a400a63d74717268a3bfd16"
+          "sha256": "a021b583cd2c6f1fae88bf5d7c5f5e26df61bb3a65ace478625c3bafbc011d29"
         },
         {
           "path": "draft-adapters/oracles/feedback-sequence.cjs",
@@ -298,7 +306,7 @@
         },
         {
           "path": "draft-adapters/oracles/index.cjs",
-          "sha256": "9e54cae53dc2e70fc2d0b8165d00f3f28253831f5d3ff8bd39638f8457e174f4"
+          "sha256": "cb5597b12357a76b46fee7957b8905acf93632b8670efa5bcc869ff7073a4e14"
         },
         {
           "path": "draft-adapters/oracles/owner-query.cjs",
@@ -314,7 +322,7 @@
         },
         {
           "path": "draft-adapters/oracles/pure/coachingCollectorSelected.cjs",
-          "sha256": "dedd7575b781fc12c1e38c04d403f616fd0648d05d6725950ec5e14104be6baa"
+          "sha256": "c6eeb6b24bd1a9a301d916818f8a406a8534e11803b8da31425d5173f214050f"
         },
         {
           "path": "draft-adapters/oracles/pure/coachingGenerationTap.cjs",
@@ -338,7 +346,7 @@
         },
         {
           "path": "draft-adapters/oracles/pure/presentationSelected.cjs",
-          "sha256": "5ff5e6ff8f794af05a31f8f2d5f8416ac67aebcd5e9cb593b5515f83b0f7348d"
+          "sha256": "98964191b6fcf42014927d2a2d9e443fed845ed17c860d3136dee7d3660e3074"
         },
         {
           "path": "draft-adapters/oracles/pure/progressNumericSelected.cjs",
@@ -358,11 +366,11 @@
         },
         {
           "path": "draft-adapters/oracles/pure/rwtCoachingEvidence.cjs",
-          "sha256": "37d1b29ed87ab65a8550545e593963e34b899e968e38b4fdf4037631fe771ec8"
+          "sha256": "606fec14d3c7566d175cf37698ed8aa1961a4071d7ae7abe621e4d15bf05581a"
         },
         {
           "path": "draft-adapters/oracles/pure/rwtMarkerObserver.cjs",
-          "sha256": "1cc822f84b3592ebb983597f01d52f342232ffec7ae3a0e551f812b6244b51f2"
+          "sha256": "bf22db0bda39c81bca34500147abb2b9e3a0805229059b9d9a91e7045dfa862c"
         },
         {
           "path": "draft-adapters/oracles/pure/rwtRecoveryCapture.cjs",
@@ -377,20 +385,24 @@
           "sha256": "1b7f354575e20c0d209788dd94514a9c5bf1b19ac7ca205dc035dfd55c578865"
         },
         {
+          "path": "draft-adapters/oracles/pure/shownNext.cjs",
+          "sha256": "0e949f9bf557b35e48bfb835317fb9f1a7cd251629dad3ab17f5186584a93318"
+        },
+        {
           "path": "draft-adapters/oracles/receipts.cjs",
           "sha256": "39aabbc59f56445eb522f1595e8105a4147d17bf5c828cc84a62688dbe23e2b7"
         },
         {
           "path": "draft-adapters/oracles/repeat-target-retention.cjs",
-          "sha256": "510d6651da8c8d842ce9b89d80f128915e45fbfbf3861fd87efcea368a6664a3"
+          "sha256": "278ef8caaf05d1e35c212029c196f9e9a7dc201bedf6fef78441cb84617a42ed"
         },
         {
           "path": "draft-adapters/presentation-controls.cjs",
-          "sha256": "b5b998de4a339a822323b19887e07882039b133a4d9f4a01c1b45ccea28b0790"
+          "sha256": "f4956af8f284d6d36ee2e56356f90f375b77a17bcfc82b51a05ebef5d84fb3a7"
         },
         {
           "path": "draft-adapters/progress-numeric.cjs",
-          "sha256": "8ca59756ec8d8fe393fa2fac815f063a044a07f26c66fb6c33332df139ab0ad7"
+          "sha256": "6ba08459879f002b144c1c0dc0bd78f3c55b66de7789f883ed89680417c8edfb"
         },
         {
           "path": "draft-adapters/repeat-probes.cjs",
@@ -402,11 +414,15 @@
         },
         {
           "path": "draft-adapters/source-adapters.cjs",
-          "sha256": "8792fc4747b0d5fa2a7820e24938e0fda696337924af528732d301f5bd836e6f"
+          "sha256": "bb20d1eba94cbe6bcd494435968407bc7e1c1185d6276987286426fe41cbebc2"
         },
         {
           "path": "draft-adapters/source-control-crosswalk.json",
           "sha256": "e820d7a19a6c86fba4592f12f70ebb28c64f2ebb2eb1b5cbeb0cc082edbe361a"
+        },
+        {
+          "path": "draft-adapters/oracles/smoke-saved-focus.cjs",
+          "sha256": "f4cfae4a710e4967c77cd407f7fc9f1087bb16b8d55a3b10dc919832d9908b2a"
         }
       ]
     },
@@ -440,7 +456,7 @@
         },
         {
           "path": "draft-adapters/browser-actions.cjs",
-          "sha256": "e2954894cca7ba33691756112338cd7900181445475edee66df3eb9957e50b8b"
+          "sha256": "d19c91fa14afbb2f53946e42fad148e8a3434f96eefa29dbdf99b3e177bad676"
         },
         {
           "path": "draft-adapters/browser-observers.cjs",
@@ -472,7 +488,7 @@
         },
         {
           "path": "draft-adapters/focus-controls.cjs",
-          "sha256": "e82d749313b9da87d265cd895ab9256b6c057edf8c391b5e2e376b4cab2aeb96"
+          "sha256": "d448aeeecad3ec2d3eecef85d5e4c0deb289ed2fb6facd579b984ba3e8cadeba"
         },
         {
           "path": "draft-adapters/oracles/pure/smokeTiming.cjs",
@@ -488,11 +504,11 @@
         },
         {
           "path": "draft-adapters/oracles/coaching-readiness.cjs",
-          "sha256": "ff13a7e24027d43cbf7e2fcfa9cfa22cdc31c34e33a74fc9b476e5aa38d6dd56"
+          "sha256": "75b732385fd35c07beee2f4844e09344c791f208788e379cd6f0c1fac027610f"
         },
         {
           "path": "draft-adapters/oracles/feedback-association.cjs",
-          "sha256": "8dc585092ea60b55dd9fc713cdaa641e6253be9b8a400a63d74717268a3bfd16"
+          "sha256": "a021b583cd2c6f1fae88bf5d7c5f5e26df61bb3a65ace478625c3bafbc011d29"
         },
         {
           "path": "draft-adapters/oracles/feedback-sequence.cjs",
@@ -500,7 +516,7 @@
         },
         {
           "path": "draft-adapters/oracles/index.cjs",
-          "sha256": "9e54cae53dc2e70fc2d0b8165d00f3f28253831f5d3ff8bd39638f8457e174f4"
+          "sha256": "cb5597b12357a76b46fee7957b8905acf93632b8670efa5bcc869ff7073a4e14"
         },
         {
           "path": "draft-adapters/oracles/owner-query.cjs",
@@ -516,7 +532,7 @@
         },
         {
           "path": "draft-adapters/oracles/pure/coachingCollectorSelected.cjs",
-          "sha256": "dedd7575b781fc12c1e38c04d403f616fd0648d05d6725950ec5e14104be6baa"
+          "sha256": "c6eeb6b24bd1a9a301d916818f8a406a8534e11803b8da31425d5173f214050f"
         },
         {
           "path": "draft-adapters/oracles/pure/coachingGenerationTap.cjs",
@@ -540,7 +556,7 @@
         },
         {
           "path": "draft-adapters/oracles/pure/presentationSelected.cjs",
-          "sha256": "5ff5e6ff8f794af05a31f8f2d5f8416ac67aebcd5e9cb593b5515f83b0f7348d"
+          "sha256": "98964191b6fcf42014927d2a2d9e443fed845ed17c860d3136dee7d3660e3074"
         },
         {
           "path": "draft-adapters/oracles/pure/progressNumericSelected.cjs",
@@ -560,11 +576,11 @@
         },
         {
           "path": "draft-adapters/oracles/pure/rwtCoachingEvidence.cjs",
-          "sha256": "37d1b29ed87ab65a8550545e593963e34b899e968e38b4fdf4037631fe771ec8"
+          "sha256": "606fec14d3c7566d175cf37698ed8aa1961a4071d7ae7abe621e4d15bf05581a"
         },
         {
           "path": "draft-adapters/oracles/pure/rwtMarkerObserver.cjs",
-          "sha256": "1cc822f84b3592ebb983597f01d52f342232ffec7ae3a0e551f812b6244b51f2"
+          "sha256": "bf22db0bda39c81bca34500147abb2b9e3a0805229059b9d9a91e7045dfa862c"
         },
         {
           "path": "draft-adapters/oracles/pure/rwtRecoveryCapture.cjs",
@@ -579,20 +595,24 @@
           "sha256": "1b7f354575e20c0d209788dd94514a9c5bf1b19ac7ca205dc035dfd55c578865"
         },
         {
+          "path": "draft-adapters/oracles/pure/shownNext.cjs",
+          "sha256": "0e949f9bf557b35e48bfb835317fb9f1a7cd251629dad3ab17f5186584a93318"
+        },
+        {
           "path": "draft-adapters/oracles/receipts.cjs",
           "sha256": "39aabbc59f56445eb522f1595e8105a4147d17bf5c828cc84a62688dbe23e2b7"
         },
         {
           "path": "draft-adapters/oracles/repeat-target-retention.cjs",
-          "sha256": "510d6651da8c8d842ce9b89d80f128915e45fbfbf3861fd87efcea368a6664a3"
+          "sha256": "278ef8caaf05d1e35c212029c196f9e9a7dc201bedf6fef78441cb84617a42ed"
         },
         {
           "path": "draft-adapters/presentation-controls.cjs",
-          "sha256": "b5b998de4a339a822323b19887e07882039b133a4d9f4a01c1b45ccea28b0790"
+          "sha256": "f4956af8f284d6d36ee2e56356f90f375b77a17bcfc82b51a05ebef5d84fb3a7"
         },
         {
           "path": "draft-adapters/progress-numeric.cjs",
-          "sha256": "8ca59756ec8d8fe393fa2fac815f063a044a07f26c66fb6c33332df139ab0ad7"
+          "sha256": "6ba08459879f002b144c1c0dc0bd78f3c55b66de7789f883ed89680417c8edfb"
         },
         {
           "path": "draft-adapters/repeat-probes.cjs",
@@ -604,11 +624,15 @@
         },
         {
           "path": "draft-adapters/source-adapters.cjs",
-          "sha256": "8792fc4747b0d5fa2a7820e24938e0fda696337924af528732d301f5bd836e6f"
+          "sha256": "bb20d1eba94cbe6bcd494435968407bc7e1c1185d6276987286426fe41cbebc2"
         },
         {
           "path": "draft-adapters/source-control-crosswalk.json",
           "sha256": "e820d7a19a6c86fba4592f12f70ebb28c64f2ebb2eb1b5cbeb0cc082edbe361a"
+        },
+        {
+          "path": "draft-adapters/oracles/smoke-saved-focus.cjs",
+          "sha256": "f4cfae4a710e4967c77cd407f7fc9f1087bb16b8d55a3b10dc919832d9908b2a"
         }
       ]
     },
@@ -642,7 +666,7 @@
         },
         {
           "path": "draft-adapters/browser-actions.cjs",
-          "sha256": "e2954894cca7ba33691756112338cd7900181445475edee66df3eb9957e50b8b"
+          "sha256": "d19c91fa14afbb2f53946e42fad148e8a3434f96eefa29dbdf99b3e177bad676"
         },
         {
           "path": "draft-adapters/browser-observers.cjs",
@@ -674,7 +698,7 @@
         },
         {
           "path": "draft-adapters/focus-controls.cjs",
-          "sha256": "e82d749313b9da87d265cd895ab9256b6c057edf8c391b5e2e376b4cab2aeb96"
+          "sha256": "d448aeeecad3ec2d3eecef85d5e4c0deb289ed2fb6facd579b984ba3e8cadeba"
         },
         {
           "path": "draft-adapters/oracles/pure/smokeTiming.cjs",
@@ -690,11 +714,11 @@
         },
         {
           "path": "draft-adapters/oracles/coaching-readiness.cjs",
-          "sha256": "ff13a7e24027d43cbf7e2fcfa9cfa22cdc31c34e33a74fc9b476e5aa38d6dd56"
+          "sha256": "75b732385fd35c07beee2f4844e09344c791f208788e379cd6f0c1fac027610f"
         },
         {
           "path": "draft-adapters/oracles/feedback-association.cjs",
-          "sha256": "8dc585092ea60b55dd9fc713cdaa641e6253be9b8a400a63d74717268a3bfd16"
+          "sha256": "a021b583cd2c6f1fae88bf5d7c5f5e26df61bb3a65ace478625c3bafbc011d29"
         },
         {
           "path": "draft-adapters/oracles/feedback-sequence.cjs",
@@ -702,7 +726,7 @@
         },
         {
           "path": "draft-adapters/oracles/index.cjs",
-          "sha256": "9e54cae53dc2e70fc2d0b8165d00f3f28253831f5d3ff8bd39638f8457e174f4"
+          "sha256": "cb5597b12357a76b46fee7957b8905acf93632b8670efa5bcc869ff7073a4e14"
         },
         {
           "path": "draft-adapters/oracles/owner-query.cjs",
@@ -718,7 +742,7 @@
         },
         {
           "path": "draft-adapters/oracles/pure/coachingCollectorSelected.cjs",
-          "sha256": "dedd7575b781fc12c1e38c04d403f616fd0648d05d6725950ec5e14104be6baa"
+          "sha256": "c6eeb6b24bd1a9a301d916818f8a406a8534e11803b8da31425d5173f214050f"
         },
         {
           "path": "draft-adapters/oracles/pure/coachingGenerationTap.cjs",
@@ -742,7 +766,7 @@
         },
         {
           "path": "draft-adapters/oracles/pure/presentationSelected.cjs",
-          "sha256": "5ff5e6ff8f794af05a31f8f2d5f8416ac67aebcd5e9cb593b5515f83b0f7348d"
+          "sha256": "98964191b6fcf42014927d2a2d9e443fed845ed17c860d3136dee7d3660e3074"
         },
         {
           "path": "draft-adapters/oracles/pure/progressNumericSelected.cjs",
@@ -762,11 +786,11 @@
         },
         {
           "path": "draft-adapters/oracles/pure/rwtCoachingEvidence.cjs",
-          "sha256": "37d1b29ed87ab65a8550545e593963e34b899e968e38b4fdf4037631fe771ec8"
+          "sha256": "606fec14d3c7566d175cf37698ed8aa1961a4071d7ae7abe621e4d15bf05581a"
         },
         {
           "path": "draft-adapters/oracles/pure/rwtMarkerObserver.cjs",
-          "sha256": "1cc822f84b3592ebb983597f01d52f342232ffec7ae3a0e551f812b6244b51f2"
+          "sha256": "bf22db0bda39c81bca34500147abb2b9e3a0805229059b9d9a91e7045dfa862c"
         },
         {
           "path": "draft-adapters/oracles/pure/rwtRecoveryCapture.cjs",
@@ -781,20 +805,24 @@
           "sha256": "1b7f354575e20c0d209788dd94514a9c5bf1b19ac7ca205dc035dfd55c578865"
         },
         {
+          "path": "draft-adapters/oracles/pure/shownNext.cjs",
+          "sha256": "0e949f9bf557b35e48bfb835317fb9f1a7cd251629dad3ab17f5186584a93318"
+        },
+        {
           "path": "draft-adapters/oracles/receipts.cjs",
           "sha256": "39aabbc59f56445eb522f1595e8105a4147d17bf5c828cc84a62688dbe23e2b7"
         },
         {
           "path": "draft-adapters/oracles/repeat-target-retention.cjs",
-          "sha256": "510d6651da8c8d842ce9b89d80f128915e45fbfbf3861fd87efcea368a6664a3"
+          "sha256": "278ef8caaf05d1e35c212029c196f9e9a7dc201bedf6fef78441cb84617a42ed"
         },
         {
           "path": "draft-adapters/presentation-controls.cjs",
-          "sha256": "b5b998de4a339a822323b19887e07882039b133a4d9f4a01c1b45ccea28b0790"
+          "sha256": "f4956af8f284d6d36ee2e56356f90f375b77a17bcfc82b51a05ebef5d84fb3a7"
         },
         {
           "path": "draft-adapters/progress-numeric.cjs",
-          "sha256": "8ca59756ec8d8fe393fa2fac815f063a044a07f26c66fb6c33332df139ab0ad7"
+          "sha256": "6ba08459879f002b144c1c0dc0bd78f3c55b66de7789f883ed89680417c8edfb"
         },
         {
           "path": "draft-adapters/repeat-probes.cjs",
@@ -806,11 +834,15 @@
         },
         {
           "path": "draft-adapters/source-adapters.cjs",
-          "sha256": "8792fc4747b0d5fa2a7820e24938e0fda696337924af528732d301f5bd836e6f"
+          "sha256": "bb20d1eba94cbe6bcd494435968407bc7e1c1185d6276987286426fe41cbebc2"
         },
         {
           "path": "draft-adapters/source-control-crosswalk.json",
           "sha256": "e820d7a19a6c86fba4592f12f70ebb28c64f2ebb2eb1b5cbeb0cc082edbe361a"
+        },
+        {
+          "path": "draft-adapters/oracles/smoke-saved-focus.cjs",
+          "sha256": "f4cfae4a710e4967c77cd407f7fc9f1087bb16b8d55a3b10dc919832d9908b2a"
         }
       ]
     },
@@ -844,7 +876,7 @@
         },
         {
           "path": "draft-adapters/browser-actions.cjs",
-          "sha256": "e2954894cca7ba33691756112338cd7900181445475edee66df3eb9957e50b8b"
+          "sha256": "d19c91fa14afbb2f53946e42fad148e8a3434f96eefa29dbdf99b3e177bad676"
         },
         {
           "path": "draft-adapters/browser-observers.cjs",
@@ -876,7 +908,7 @@
         },
         {
           "path": "draft-adapters/focus-controls.cjs",
-          "sha256": "e82d749313b9da87d265cd895ab9256b6c057edf8c391b5e2e376b4cab2aeb96"
+          "sha256": "d448aeeecad3ec2d3eecef85d5e4c0deb289ed2fb6facd579b984ba3e8cadeba"
         },
         {
           "path": "draft-adapters/oracles/pure/smokeTiming.cjs",
@@ -892,11 +924,11 @@
         },
         {
           "path": "draft-adapters/oracles/coaching-readiness.cjs",
-          "sha256": "ff13a7e24027d43cbf7e2fcfa9cfa22cdc31c34e33a74fc9b476e5aa38d6dd56"
+          "sha256": "75b732385fd35c07beee2f4844e09344c791f208788e379cd6f0c1fac027610f"
         },
         {
           "path": "draft-adapters/oracles/feedback-association.cjs",
-          "sha256": "8dc585092ea60b55dd9fc713cdaa641e6253be9b8a400a63d74717268a3bfd16"
+          "sha256": "a021b583cd2c6f1fae88bf5d7c5f5e26df61bb3a65ace478625c3bafbc011d29"
         },
         {
           "path": "draft-adapters/oracles/feedback-sequence.cjs",
@@ -904,7 +936,7 @@
         },
         {
           "path": "draft-adapters/oracles/index.cjs",
-          "sha256": "9e54cae53dc2e70fc2d0b8165d00f3f28253831f5d3ff8bd39638f8457e174f4"
+          "sha256": "cb5597b12357a76b46fee7957b8905acf93632b8670efa5bcc869ff7073a4e14"
         },
         {
           "path": "draft-adapters/oracles/owner-query.cjs",
@@ -920,7 +952,7 @@
         },
         {
           "path": "draft-adapters/oracles/pure/coachingCollectorSelected.cjs",
-          "sha256": "dedd7575b781fc12c1e38c04d403f616fd0648d05d6725950ec5e14104be6baa"
+          "sha256": "c6eeb6b24bd1a9a301d916818f8a406a8534e11803b8da31425d5173f214050f"
         },
         {
           "path": "draft-adapters/oracles/pure/coachingGenerationTap.cjs",
@@ -944,7 +976,7 @@
         },
         {
           "path": "draft-adapters/oracles/pure/presentationSelected.cjs",
-          "sha256": "5ff5e6ff8f794af05a31f8f2d5f8416ac67aebcd5e9cb593b5515f83b0f7348d"
+          "sha256": "98964191b6fcf42014927d2a2d9e443fed845ed17c860d3136dee7d3660e3074"
         },
         {
           "path": "draft-adapters/oracles/pure/progressNumericSelected.cjs",
@@ -964,11 +996,11 @@
         },
         {
           "path": "draft-adapters/oracles/pure/rwtCoachingEvidence.cjs",
-          "sha256": "37d1b29ed87ab65a8550545e593963e34b899e968e38b4fdf4037631fe771ec8"
+          "sha256": "606fec14d3c7566d175cf37698ed8aa1961a4071d7ae7abe621e4d15bf05581a"
         },
         {
           "path": "draft-adapters/oracles/pure/rwtMarkerObserver.cjs",
-          "sha256": "1cc822f84b3592ebb983597f01d52f342232ffec7ae3a0e551f812b6244b51f2"
+          "sha256": "bf22db0bda39c81bca34500147abb2b9e3a0805229059b9d9a91e7045dfa862c"
         },
         {
           "path": "draft-adapters/oracles/pure/rwtRecoveryCapture.cjs",
@@ -983,20 +1015,24 @@
           "sha256": "1b7f354575e20c0d209788dd94514a9c5bf1b19ac7ca205dc035dfd55c578865"
         },
         {
+          "path": "draft-adapters/oracles/pure/shownNext.cjs",
+          "sha256": "0e949f9bf557b35e48bfb835317fb9f1a7cd251629dad3ab17f5186584a93318"
+        },
+        {
           "path": "draft-adapters/oracles/receipts.cjs",
           "sha256": "39aabbc59f56445eb522f1595e8105a4147d17bf5c828cc84a62688dbe23e2b7"
         },
         {
           "path": "draft-adapters/oracles/repeat-target-retention.cjs",
-          "sha256": "510d6651da8c8d842ce9b89d80f128915e45fbfbf3861fd87efcea368a6664a3"
+          "sha256": "278ef8caaf05d1e35c212029c196f9e9a7dc201bedf6fef78441cb84617a42ed"
         },
         {
           "path": "draft-adapters/presentation-controls.cjs",
-          "sha256": "b5b998de4a339a822323b19887e07882039b133a4d9f4a01c1b45ccea28b0790"
+          "sha256": "f4956af8f284d6d36ee2e56356f90f375b77a17bcfc82b51a05ebef5d84fb3a7"
         },
         {
           "path": "draft-adapters/progress-numeric.cjs",
-          "sha256": "8ca59756ec8d8fe393fa2fac815f063a044a07f26c66fb6c33332df139ab0ad7"
+          "sha256": "6ba08459879f002b144c1c0dc0bd78f3c55b66de7789f883ed89680417c8edfb"
         },
         {
           "path": "draft-adapters/repeat-probes.cjs",
@@ -1008,11 +1044,15 @@
         },
         {
           "path": "draft-adapters/source-adapters.cjs",
-          "sha256": "8792fc4747b0d5fa2a7820e24938e0fda696337924af528732d301f5bd836e6f"
+          "sha256": "bb20d1eba94cbe6bcd494435968407bc7e1c1185d6276987286426fe41cbebc2"
         },
         {
           "path": "draft-adapters/source-control-crosswalk.json",
           "sha256": "e820d7a19a6c86fba4592f12f70ebb28c64f2ebb2eb1b5cbeb0cc082edbe361a"
+        },
+        {
+          "path": "draft-adapters/oracles/smoke-saved-focus.cjs",
+          "sha256": "f4cfae4a710e4967c77cd407f7fc9f1087bb16b8d55a3b10dc919832d9908b2a"
         }
       ]
     },
@@ -1046,7 +1086,7 @@
         },
         {
           "path": "draft-adapters/browser-actions.cjs",
-          "sha256": "e2954894cca7ba33691756112338cd7900181445475edee66df3eb9957e50b8b"
+          "sha256": "d19c91fa14afbb2f53946e42fad148e8a3434f96eefa29dbdf99b3e177bad676"
         },
         {
           "path": "draft-adapters/browser-observers.cjs",
@@ -1078,7 +1118,7 @@
         },
         {
           "path": "draft-adapters/focus-controls.cjs",
-          "sha256": "e82d749313b9da87d265cd895ab9256b6c057edf8c391b5e2e376b4cab2aeb96"
+          "sha256": "d448aeeecad3ec2d3eecef85d5e4c0deb289ed2fb6facd579b984ba3e8cadeba"
         },
         {
           "path": "draft-adapters/oracles/pure/smokeTiming.cjs",
@@ -1094,11 +1134,11 @@
         },
         {
           "path": "draft-adapters/oracles/coaching-readiness.cjs",
-          "sha256": "ff13a7e24027d43cbf7e2fcfa9cfa22cdc31c34e33a74fc9b476e5aa38d6dd56"
+          "sha256": "75b732385fd35c07beee2f4844e09344c791f208788e379cd6f0c1fac027610f"
         },
         {
           "path": "draft-adapters/oracles/feedback-association.cjs",
-          "sha256": "8dc585092ea60b55dd9fc713cdaa641e6253be9b8a400a63d74717268a3bfd16"
+          "sha256": "a021b583cd2c6f1fae88bf5d7c5f5e26df61bb3a65ace478625c3bafbc011d29"
         },
         {
           "path": "draft-adapters/oracles/feedback-sequence.cjs",
@@ -1106,7 +1146,7 @@
         },
         {
           "path": "draft-adapters/oracles/index.cjs",
-          "sha256": "9e54cae53dc2e70fc2d0b8165d00f3f28253831f5d3ff8bd39638f8457e174f4"
+          "sha256": "cb5597b12357a76b46fee7957b8905acf93632b8670efa5bcc869ff7073a4e14"
         },
         {
           "path": "draft-adapters/oracles/owner-query.cjs",
@@ -1122,7 +1162,7 @@
         },
         {
           "path": "draft-adapters/oracles/pure/coachingCollectorSelected.cjs",
-          "sha256": "dedd7575b781fc12c1e38c04d403f616fd0648d05d6725950ec5e14104be6baa"
+          "sha256": "c6eeb6b24bd1a9a301d916818f8a406a8534e11803b8da31425d5173f214050f"
         },
         {
           "path": "draft-adapters/oracles/pure/coachingGenerationTap.cjs",
@@ -1146,7 +1186,7 @@
         },
         {
           "path": "draft-adapters/oracles/pure/presentationSelected.cjs",
-          "sha256": "5ff5e6ff8f794af05a31f8f2d5f8416ac67aebcd5e9cb593b5515f83b0f7348d"
+          "sha256": "98964191b6fcf42014927d2a2d9e443fed845ed17c860d3136dee7d3660e3074"
         },
         {
           "path": "draft-adapters/oracles/pure/progressNumericSelected.cjs",
@@ -1166,11 +1206,11 @@
         },
         {
           "path": "draft-adapters/oracles/pure/rwtCoachingEvidence.cjs",
-          "sha256": "37d1b29ed87ab65a8550545e593963e34b899e968e38b4fdf4037631fe771ec8"
+          "sha256": "606fec14d3c7566d175cf37698ed8aa1961a4071d7ae7abe621e4d15bf05581a"
         },
         {
           "path": "draft-adapters/oracles/pure/rwtMarkerObserver.cjs",
-          "sha256": "1cc822f84b3592ebb983597f01d52f342232ffec7ae3a0e551f812b6244b51f2"
+          "sha256": "bf22db0bda39c81bca34500147abb2b9e3a0805229059b9d9a91e7045dfa862c"
         },
         {
           "path": "draft-adapters/oracles/pure/rwtRecoveryCapture.cjs",
@@ -1185,20 +1225,24 @@
           "sha256": "1b7f354575e20c0d209788dd94514a9c5bf1b19ac7ca205dc035dfd55c578865"
         },
         {
+          "path": "draft-adapters/oracles/pure/shownNext.cjs",
+          "sha256": "0e949f9bf557b35e48bfb835317fb9f1a7cd251629dad3ab17f5186584a93318"
+        },
+        {
           "path": "draft-adapters/oracles/receipts.cjs",
           "sha256": "39aabbc59f56445eb522f1595e8105a4147d17bf5c828cc84a62688dbe23e2b7"
         },
         {
           "path": "draft-adapters/oracles/repeat-target-retention.cjs",
-          "sha256": "510d6651da8c8d842ce9b89d80f128915e45fbfbf3861fd87efcea368a6664a3"
+          "sha256": "278ef8caaf05d1e35c212029c196f9e9a7dc201bedf6fef78441cb84617a42ed"
         },
         {
           "path": "draft-adapters/presentation-controls.cjs",
-          "sha256": "b5b998de4a339a822323b19887e07882039b133a4d9f4a01c1b45ccea28b0790"
+          "sha256": "f4956af8f284d6d36ee2e56356f90f375b77a17bcfc82b51a05ebef5d84fb3a7"
         },
         {
           "path": "draft-adapters/progress-numeric.cjs",
-          "sha256": "8ca59756ec8d8fe393fa2fac815f063a044a07f26c66fb6c33332df139ab0ad7"
+          "sha256": "6ba08459879f002b144c1c0dc0bd78f3c55b66de7789f883ed89680417c8edfb"
         },
         {
           "path": "draft-adapters/repeat-probes.cjs",
@@ -1210,11 +1254,15 @@
         },
         {
           "path": "draft-adapters/source-adapters.cjs",
-          "sha256": "8792fc4747b0d5fa2a7820e24938e0fda696337924af528732d301f5bd836e6f"
+          "sha256": "bb20d1eba94cbe6bcd494435968407bc7e1c1185d6276987286426fe41cbebc2"
         },
         {
           "path": "draft-adapters/source-control-crosswalk.json",
           "sha256": "e820d7a19a6c86fba4592f12f70ebb28c64f2ebb2eb1b5cbeb0cc082edbe361a"
+        },
+        {
+          "path": "draft-adapters/oracles/smoke-saved-focus.cjs",
+          "sha256": "f4cfae4a710e4967c77cd407f7fc9f1087bb16b8d55a3b10dc919832d9908b2a"
         }
       ]
     },
@@ -1248,7 +1296,7 @@
         },
         {
           "path": "draft-adapters/browser-actions.cjs",
-          "sha256": "e2954894cca7ba33691756112338cd7900181445475edee66df3eb9957e50b8b"
+          "sha256": "d19c91fa14afbb2f53946e42fad148e8a3434f96eefa29dbdf99b3e177bad676"
         },
         {
           "path": "draft-adapters/browser-observers.cjs",
@@ -1280,7 +1328,7 @@
         },
         {
           "path": "draft-adapters/focus-controls.cjs",
-          "sha256": "e82d749313b9da87d265cd895ab9256b6c057edf8c391b5e2e376b4cab2aeb96"
+          "sha256": "d448aeeecad3ec2d3eecef85d5e4c0deb289ed2fb6facd579b984ba3e8cadeba"
         },
         {
           "path": "draft-adapters/oracles/pure/smokeTiming.cjs",
@@ -1296,11 +1344,11 @@
         },
         {
           "path": "draft-adapters/oracles/coaching-readiness.cjs",
-          "sha256": "ff13a7e24027d43cbf7e2fcfa9cfa22cdc31c34e33a74fc9b476e5aa38d6dd56"
+          "sha256": "75b732385fd35c07beee2f4844e09344c791f208788e379cd6f0c1fac027610f"
         },
         {
           "path": "draft-adapters/oracles/feedback-association.cjs",
-          "sha256": "8dc585092ea60b55dd9fc713cdaa641e6253be9b8a400a63d74717268a3bfd16"
+          "sha256": "a021b583cd2c6f1fae88bf5d7c5f5e26df61bb3a65ace478625c3bafbc011d29"
         },
         {
           "path": "draft-adapters/oracles/feedback-sequence.cjs",
@@ -1308,7 +1356,7 @@
         },
         {
           "path": "draft-adapters/oracles/index.cjs",
-          "sha256": "9e54cae53dc2e70fc2d0b8165d00f3f28253831f5d3ff8bd39638f8457e174f4"
+          "sha256": "cb5597b12357a76b46fee7957b8905acf93632b8670efa5bcc869ff7073a4e14"
         },
         {
           "path": "draft-adapters/oracles/owner-query.cjs",
@@ -1324,7 +1372,7 @@
         },
         {
           "path": "draft-adapters/oracles/pure/coachingCollectorSelected.cjs",
-          "sha256": "dedd7575b781fc12c1e38c04d403f616fd0648d05d6725950ec5e14104be6baa"
+          "sha256": "c6eeb6b24bd1a9a301d916818f8a406a8534e11803b8da31425d5173f214050f"
         },
         {
           "path": "draft-adapters/oracles/pure/coachingGenerationTap.cjs",
@@ -1348,7 +1396,7 @@
         },
         {
           "path": "draft-adapters/oracles/pure/presentationSelected.cjs",
-          "sha256": "5ff5e6ff8f794af05a31f8f2d5f8416ac67aebcd5e9cb593b5515f83b0f7348d"
+          "sha256": "98964191b6fcf42014927d2a2d9e443fed845ed17c860d3136dee7d3660e3074"
         },
         {
           "path": "draft-adapters/oracles/pure/progressNumericSelected.cjs",
@@ -1368,11 +1416,11 @@
         },
         {
           "path": "draft-adapters/oracles/pure/rwtCoachingEvidence.cjs",
-          "sha256": "37d1b29ed87ab65a8550545e593963e34b899e968e38b4fdf4037631fe771ec8"
+          "sha256": "606fec14d3c7566d175cf37698ed8aa1961a4071d7ae7abe621e4d15bf05581a"
         },
         {
           "path": "draft-adapters/oracles/pure/rwtMarkerObserver.cjs",
-          "sha256": "1cc822f84b3592ebb983597f01d52f342232ffec7ae3a0e551f812b6244b51f2"
+          "sha256": "bf22db0bda39c81bca34500147abb2b9e3a0805229059b9d9a91e7045dfa862c"
         },
         {
           "path": "draft-adapters/oracles/pure/rwtRecoveryCapture.cjs",
@@ -1387,20 +1435,24 @@
           "sha256": "1b7f354575e20c0d209788dd94514a9c5bf1b19ac7ca205dc035dfd55c578865"
         },
         {
+          "path": "draft-adapters/oracles/pure/shownNext.cjs",
+          "sha256": "0e949f9bf557b35e48bfb835317fb9f1a7cd251629dad3ab17f5186584a93318"
+        },
+        {
           "path": "draft-adapters/oracles/receipts.cjs",
           "sha256": "39aabbc59f56445eb522f1595e8105a4147d17bf5c828cc84a62688dbe23e2b7"
         },
         {
           "path": "draft-adapters/oracles/repeat-target-retention.cjs",
-          "sha256": "510d6651da8c8d842ce9b89d80f128915e45fbfbf3861fd87efcea368a6664a3"
+          "sha256": "278ef8caaf05d1e35c212029c196f9e9a7dc201bedf6fef78441cb84617a42ed"
         },
         {
           "path": "draft-adapters/presentation-controls.cjs",
-          "sha256": "b5b998de4a339a822323b19887e07882039b133a4d9f4a01c1b45ccea28b0790"
+          "sha256": "f4956af8f284d6d36ee2e56356f90f375b77a17bcfc82b51a05ebef5d84fb3a7"
         },
         {
           "path": "draft-adapters/progress-numeric.cjs",
-          "sha256": "8ca59756ec8d8fe393fa2fac815f063a044a07f26c66fb6c33332df139ab0ad7"
+          "sha256": "6ba08459879f002b144c1c0dc0bd78f3c55b66de7789f883ed89680417c8edfb"
         },
         {
           "path": "draft-adapters/repeat-probes.cjs",
@@ -1412,11 +1464,15 @@
         },
         {
           "path": "draft-adapters/source-adapters.cjs",
-          "sha256": "8792fc4747b0d5fa2a7820e24938e0fda696337924af528732d301f5bd836e6f"
+          "sha256": "bb20d1eba94cbe6bcd494435968407bc7e1c1185d6276987286426fe41cbebc2"
         },
         {
           "path": "draft-adapters/source-control-crosswalk.json",
           "sha256": "e820d7a19a6c86fba4592f12f70ebb28c64f2ebb2eb1b5cbeb0cc082edbe361a"
+        },
+        {
+          "path": "draft-adapters/oracles/smoke-saved-focus.cjs",
+          "sha256": "f4cfae4a710e4967c77cd407f7fc9f1087bb16b8d55a3b10dc919832d9908b2a"
         }
       ]
     },
@@ -1450,7 +1506,7 @@
         },
         {
           "path": "draft-adapters/browser-actions.cjs",
-          "sha256": "e2954894cca7ba33691756112338cd7900181445475edee66df3eb9957e50b8b"
+          "sha256": "d19c91fa14afbb2f53946e42fad148e8a3434f96eefa29dbdf99b3e177bad676"
         },
         {
           "path": "draft-adapters/browser-observers.cjs",
@@ -1482,7 +1538,7 @@
         },
         {
           "path": "draft-adapters/focus-controls.cjs",
-          "sha256": "e82d749313b9da87d265cd895ab9256b6c057edf8c391b5e2e376b4cab2aeb96"
+          "sha256": "d448aeeecad3ec2d3eecef85d5e4c0deb289ed2fb6facd579b984ba3e8cadeba"
         },
         {
           "path": "draft-adapters/oracles/pure/smokeTiming.cjs",
@@ -1498,11 +1554,11 @@
         },
         {
           "path": "draft-adapters/oracles/coaching-readiness.cjs",
-          "sha256": "ff13a7e24027d43cbf7e2fcfa9cfa22cdc31c34e33a74fc9b476e5aa38d6dd56"
+          "sha256": "75b732385fd35c07beee2f4844e09344c791f208788e379cd6f0c1fac027610f"
         },
         {
           "path": "draft-adapters/oracles/feedback-association.cjs",
-          "sha256": "8dc585092ea60b55dd9fc713cdaa641e6253be9b8a400a63d74717268a3bfd16"
+          "sha256": "a021b583cd2c6f1fae88bf5d7c5f5e26df61bb3a65ace478625c3bafbc011d29"
         },
         {
           "path": "draft-adapters/oracles/feedback-sequence.cjs",
@@ -1510,7 +1566,7 @@
         },
         {
           "path": "draft-adapters/oracles/index.cjs",
-          "sha256": "9e54cae53dc2e70fc2d0b8165d00f3f28253831f5d3ff8bd39638f8457e174f4"
+          "sha256": "cb5597b12357a76b46fee7957b8905acf93632b8670efa5bcc869ff7073a4e14"
         },
         {
           "path": "draft-adapters/oracles/owner-query.cjs",
@@ -1526,7 +1582,7 @@
         },
         {
           "path": "draft-adapters/oracles/pure/coachingCollectorSelected.cjs",
-          "sha256": "dedd7575b781fc12c1e38c04d403f616fd0648d05d6725950ec5e14104be6baa"
+          "sha256": "c6eeb6b24bd1a9a301d916818f8a406a8534e11803b8da31425d5173f214050f"
         },
         {
           "path": "draft-adapters/oracles/pure/coachingGenerationTap.cjs",
@@ -1550,7 +1606,7 @@
         },
         {
           "path": "draft-adapters/oracles/pure/presentationSelected.cjs",
-          "sha256": "5ff5e6ff8f794af05a31f8f2d5f8416ac67aebcd5e9cb593b5515f83b0f7348d"
+          "sha256": "98964191b6fcf42014927d2a2d9e443fed845ed17c860d3136dee7d3660e3074"
         },
         {
           "path": "draft-adapters/oracles/pure/progressNumericSelected.cjs",
@@ -1570,11 +1626,11 @@
         },
         {
           "path": "draft-adapters/oracles/pure/rwtCoachingEvidence.cjs",
-          "sha256": "37d1b29ed87ab65a8550545e593963e34b899e968e38b4fdf4037631fe771ec8"
+          "sha256": "606fec14d3c7566d175cf37698ed8aa1961a4071d7ae7abe621e4d15bf05581a"
         },
         {
           "path": "draft-adapters/oracles/pure/rwtMarkerObserver.cjs",
-          "sha256": "1cc822f84b3592ebb983597f01d52f342232ffec7ae3a0e551f812b6244b51f2"
+          "sha256": "bf22db0bda39c81bca34500147abb2b9e3a0805229059b9d9a91e7045dfa862c"
         },
         {
           "path": "draft-adapters/oracles/pure/rwtRecoveryCapture.cjs",
@@ -1589,20 +1645,24 @@
           "sha256": "1b7f354575e20c0d209788dd94514a9c5bf1b19ac7ca205dc035dfd55c578865"
         },
         {
+          "path": "draft-adapters/oracles/pure/shownNext.cjs",
+          "sha256": "0e949f9bf557b35e48bfb835317fb9f1a7cd251629dad3ab17f5186584a93318"
+        },
+        {
           "path": "draft-adapters/oracles/receipts.cjs",
           "sha256": "39aabbc59f56445eb522f1595e8105a4147d17bf5c828cc84a62688dbe23e2b7"
         },
         {
           "path": "draft-adapters/oracles/repeat-target-retention.cjs",
-          "sha256": "510d6651da8c8d842ce9b89d80f128915e45fbfbf3861fd87efcea368a6664a3"
+          "sha256": "278ef8caaf05d1e35c212029c196f9e9a7dc201bedf6fef78441cb84617a42ed"
         },
         {
           "path": "draft-adapters/presentation-controls.cjs",
-          "sha256": "b5b998de4a339a822323b19887e07882039b133a4d9f4a01c1b45ccea28b0790"
+          "sha256": "f4956af8f284d6d36ee2e56356f90f375b77a17bcfc82b51a05ebef5d84fb3a7"
         },
         {
           "path": "draft-adapters/progress-numeric.cjs",
-          "sha256": "8ca59756ec8d8fe393fa2fac815f063a044a07f26c66fb6c33332df139ab0ad7"
+          "sha256": "6ba08459879f002b144c1c0dc0bd78f3c55b66de7789f883ed89680417c8edfb"
         },
         {
           "path": "draft-adapters/repeat-probes.cjs",
@@ -1614,11 +1674,15 @@
         },
         {
           "path": "draft-adapters/source-adapters.cjs",
-          "sha256": "8792fc4747b0d5fa2a7820e24938e0fda696337924af528732d301f5bd836e6f"
+          "sha256": "bb20d1eba94cbe6bcd494435968407bc7e1c1185d6276987286426fe41cbebc2"
         },
         {
           "path": "draft-adapters/source-control-crosswalk.json",
           "sha256": "e820d7a19a6c86fba4592f12f70ebb28c64f2ebb2eb1b5cbeb0cc082edbe361a"
+        },
+        {
+          "path": "draft-adapters/oracles/smoke-saved-focus.cjs",
+          "sha256": "f4cfae4a710e4967c77cd407f7fc9f1087bb16b8d55a3b10dc919832d9908b2a"
         }
       ]
     },
@@ -1652,7 +1716,7 @@
         },
         {
           "path": "draft-adapters/browser-actions.cjs",
-          "sha256": "e2954894cca7ba33691756112338cd7900181445475edee66df3eb9957e50b8b"
+          "sha256": "d19c91fa14afbb2f53946e42fad148e8a3434f96eefa29dbdf99b3e177bad676"
         },
         {
           "path": "draft-adapters/browser-observers.cjs",
@@ -1684,7 +1748,7 @@
         },
         {
           "path": "draft-adapters/focus-controls.cjs",
-          "sha256": "e82d749313b9da87d265cd895ab9256b6c057edf8c391b5e2e376b4cab2aeb96"
+          "sha256": "d448aeeecad3ec2d3eecef85d5e4c0deb289ed2fb6facd579b984ba3e8cadeba"
         },
         {
           "path": "draft-adapters/oracles/pure/smokeTiming.cjs",
@@ -1700,11 +1764,11 @@
         },
         {
           "path": "draft-adapters/oracles/coaching-readiness.cjs",
-          "sha256": "ff13a7e24027d43cbf7e2fcfa9cfa22cdc31c34e33a74fc9b476e5aa38d6dd56"
+          "sha256": "75b732385fd35c07beee2f4844e09344c791f208788e379cd6f0c1fac027610f"
         },
         {
           "path": "draft-adapters/oracles/feedback-association.cjs",
-          "sha256": "8dc585092ea60b55dd9fc713cdaa641e6253be9b8a400a63d74717268a3bfd16"
+          "sha256": "a021b583cd2c6f1fae88bf5d7c5f5e26df61bb3a65ace478625c3bafbc011d29"
         },
         {
           "path": "draft-adapters/oracles/feedback-sequence.cjs",
@@ -1712,7 +1776,7 @@
         },
         {
           "path": "draft-adapters/oracles/index.cjs",
-          "sha256": "9e54cae53dc2e70fc2d0b8165d00f3f28253831f5d3ff8bd39638f8457e174f4"
+          "sha256": "cb5597b12357a76b46fee7957b8905acf93632b8670efa5bcc869ff7073a4e14"
         },
         {
           "path": "draft-adapters/oracles/owner-query.cjs",
@@ -1728,7 +1792,7 @@
         },
         {
           "path": "draft-adapters/oracles/pure/coachingCollectorSelected.cjs",
-          "sha256": "dedd7575b781fc12c1e38c04d403f616fd0648d05d6725950ec5e14104be6baa"
+          "sha256": "c6eeb6b24bd1a9a301d916818f8a406a8534e11803b8da31425d5173f214050f"
         },
         {
           "path": "draft-adapters/oracles/pure/coachingGenerationTap.cjs",
@@ -1752,7 +1816,7 @@
         },
         {
           "path": "draft-adapters/oracles/pure/presentationSelected.cjs",
-          "sha256": "5ff5e6ff8f794af05a31f8f2d5f8416ac67aebcd5e9cb593b5515f83b0f7348d"
+          "sha256": "98964191b6fcf42014927d2a2d9e443fed845ed17c860d3136dee7d3660e3074"
         },
         {
           "path": "draft-adapters/oracles/pure/progressNumericSelected.cjs",
@@ -1772,11 +1836,11 @@
         },
         {
           "path": "draft-adapters/oracles/pure/rwtCoachingEvidence.cjs",
-          "sha256": "37d1b29ed87ab65a8550545e593963e34b899e968e38b4fdf4037631fe771ec8"
+          "sha256": "606fec14d3c7566d175cf37698ed8aa1961a4071d7ae7abe621e4d15bf05581a"
         },
         {
           "path": "draft-adapters/oracles/pure/rwtMarkerObserver.cjs",
-          "sha256": "1cc822f84b3592ebb983597f01d52f342232ffec7ae3a0e551f812b6244b51f2"
+          "sha256": "bf22db0bda39c81bca34500147abb2b9e3a0805229059b9d9a91e7045dfa862c"
         },
         {
           "path": "draft-adapters/oracles/pure/rwtRecoveryCapture.cjs",
@@ -1791,20 +1855,24 @@
           "sha256": "1b7f354575e20c0d209788dd94514a9c5bf1b19ac7ca205dc035dfd55c578865"
         },
         {
+          "path": "draft-adapters/oracles/pure/shownNext.cjs",
+          "sha256": "0e949f9bf557b35e48bfb835317fb9f1a7cd251629dad3ab17f5186584a93318"
+        },
+        {
           "path": "draft-adapters/oracles/receipts.cjs",
           "sha256": "39aabbc59f56445eb522f1595e8105a4147d17bf5c828cc84a62688dbe23e2b7"
         },
         {
           "path": "draft-adapters/oracles/repeat-target-retention.cjs",
-          "sha256": "510d6651da8c8d842ce9b89d80f128915e45fbfbf3861fd87efcea368a6664a3"
+          "sha256": "278ef8caaf05d1e35c212029c196f9e9a7dc201bedf6fef78441cb84617a42ed"
         },
         {
           "path": "draft-adapters/presentation-controls.cjs",
-          "sha256": "b5b998de4a339a822323b19887e07882039b133a4d9f4a01c1b45ccea28b0790"
+          "sha256": "f4956af8f284d6d36ee2e56356f90f375b77a17bcfc82b51a05ebef5d84fb3a7"
         },
         {
           "path": "draft-adapters/progress-numeric.cjs",
-          "sha256": "8ca59756ec8d8fe393fa2fac815f063a044a07f26c66fb6c33332df139ab0ad7"
+          "sha256": "6ba08459879f002b144c1c0dc0bd78f3c55b66de7789f883ed89680417c8edfb"
         },
         {
           "path": "draft-adapters/repeat-probes.cjs",
@@ -1816,11 +1884,15 @@
         },
         {
           "path": "draft-adapters/source-adapters.cjs",
-          "sha256": "8792fc4747b0d5fa2a7820e24938e0fda696337924af528732d301f5bd836e6f"
+          "sha256": "bb20d1eba94cbe6bcd494435968407bc7e1c1185d6276987286426fe41cbebc2"
         },
         {
           "path": "draft-adapters/source-control-crosswalk.json",
           "sha256": "e820d7a19a6c86fba4592f12f70ebb28c64f2ebb2eb1b5cbeb0cc082edbe361a"
+        },
+        {
+          "path": "draft-adapters/oracles/smoke-saved-focus.cjs",
+          "sha256": "f4cfae4a710e4967c77cd407f7fc9f1087bb16b8d55a3b10dc919832d9908b2a"
         }
       ]
     },
@@ -1854,7 +1926,7 @@
         },
         {
           "path": "draft-adapters/browser-actions.cjs",
-          "sha256": "e2954894cca7ba33691756112338cd7900181445475edee66df3eb9957e50b8b"
+          "sha256": "d19c91fa14afbb2f53946e42fad148e8a3434f96eefa29dbdf99b3e177bad676"
         },
         {
           "path": "draft-adapters/browser-observers.cjs",
@@ -1886,7 +1958,7 @@
         },
         {
           "path": "draft-adapters/focus-controls.cjs",
-          "sha256": "e82d749313b9da87d265cd895ab9256b6c057edf8c391b5e2e376b4cab2aeb96"
+          "sha256": "d448aeeecad3ec2d3eecef85d5e4c0deb289ed2fb6facd579b984ba3e8cadeba"
         },
         {
           "path": "draft-adapters/oracles/pure/smokeTiming.cjs",
@@ -1902,11 +1974,11 @@
         },
         {
           "path": "draft-adapters/oracles/coaching-readiness.cjs",
-          "sha256": "ff13a7e24027d43cbf7e2fcfa9cfa22cdc31c34e33a74fc9b476e5aa38d6dd56"
+          "sha256": "75b732385fd35c07beee2f4844e09344c791f208788e379cd6f0c1fac027610f"
         },
         {
           "path": "draft-adapters/oracles/feedback-association.cjs",
-          "sha256": "8dc585092ea60b55dd9fc713cdaa641e6253be9b8a400a63d74717268a3bfd16"
+          "sha256": "a021b583cd2c6f1fae88bf5d7c5f5e26df61bb3a65ace478625c3bafbc011d29"
         },
         {
           "path": "draft-adapters/oracles/feedback-sequence.cjs",
@@ -1914,7 +1986,7 @@
         },
         {
           "path": "draft-adapters/oracles/index.cjs",
-          "sha256": "9e54cae53dc2e70fc2d0b8165d00f3f28253831f5d3ff8bd39638f8457e174f4"
+          "sha256": "cb5597b12357a76b46fee7957b8905acf93632b8670efa5bcc869ff7073a4e14"
         },
         {
           "path": "draft-adapters/oracles/owner-query.cjs",
@@ -1930,7 +2002,7 @@
         },
         {
           "path": "draft-adapters/oracles/pure/coachingCollectorSelected.cjs",
-          "sha256": "dedd7575b781fc12c1e38c04d403f616fd0648d05d6725950ec5e14104be6baa"
+          "sha256": "c6eeb6b24bd1a9a301d916818f8a406a8534e11803b8da31425d5173f214050f"
         },
         {
           "path": "draft-adapters/oracles/pure/coachingGenerationTap.cjs",
@@ -1954,7 +2026,7 @@
         },
         {
           "path": "draft-adapters/oracles/pure/presentationSelected.cjs",
-          "sha256": "5ff5e6ff8f794af05a31f8f2d5f8416ac67aebcd5e9cb593b5515f83b0f7348d"
+          "sha256": "98964191b6fcf42014927d2a2d9e443fed845ed17c860d3136dee7d3660e3074"
         },
         {
           "path": "draft-adapters/oracles/pure/progressNumericSelected.cjs",
@@ -1974,11 +2046,11 @@
         },
         {
           "path": "draft-adapters/oracles/pure/rwtCoachingEvidence.cjs",
-          "sha256": "37d1b29ed87ab65a8550545e593963e34b899e968e38b4fdf4037631fe771ec8"
+          "sha256": "606fec14d3c7566d175cf37698ed8aa1961a4071d7ae7abe621e4d15bf05581a"
         },
         {
           "path": "draft-adapters/oracles/pure/rwtMarkerObserver.cjs",
-          "sha256": "1cc822f84b3592ebb983597f01d52f342232ffec7ae3a0e551f812b6244b51f2"
+          "sha256": "bf22db0bda39c81bca34500147abb2b9e3a0805229059b9d9a91e7045dfa862c"
         },
         {
           "path": "draft-adapters/oracles/pure/rwtRecoveryCapture.cjs",
@@ -1993,20 +2065,24 @@
           "sha256": "1b7f354575e20c0d209788dd94514a9c5bf1b19ac7ca205dc035dfd55c578865"
         },
         {
+          "path": "draft-adapters/oracles/pure/shownNext.cjs",
+          "sha256": "0e949f9bf557b35e48bfb835317fb9f1a7cd251629dad3ab17f5186584a93318"
+        },
+        {
           "path": "draft-adapters/oracles/receipts.cjs",
           "sha256": "39aabbc59f56445eb522f1595e8105a4147d17bf5c828cc84a62688dbe23e2b7"
         },
         {
           "path": "draft-adapters/oracles/repeat-target-retention.cjs",
-          "sha256": "510d6651da8c8d842ce9b89d80f128915e45fbfbf3861fd87efcea368a6664a3"
+          "sha256": "278ef8caaf05d1e35c212029c196f9e9a7dc201bedf6fef78441cb84617a42ed"
         },
         {
           "path": "draft-adapters/presentation-controls.cjs",
-          "sha256": "b5b998de4a339a822323b19887e07882039b133a4d9f4a01c1b45ccea28b0790"
+          "sha256": "f4956af8f284d6d36ee2e56356f90f375b77a17bcfc82b51a05ebef5d84fb3a7"
         },
         {
           "path": "draft-adapters/progress-numeric.cjs",
-          "sha256": "8ca59756ec8d8fe393fa2fac815f063a044a07f26c66fb6c33332df139ab0ad7"
+          "sha256": "6ba08459879f002b144c1c0dc0bd78f3c55b66de7789f883ed89680417c8edfb"
         },
         {
           "path": "draft-adapters/repeat-probes.cjs",
@@ -2018,11 +2094,15 @@
         },
         {
           "path": "draft-adapters/source-adapters.cjs",
-          "sha256": "8792fc4747b0d5fa2a7820e24938e0fda696337924af528732d301f5bd836e6f"
+          "sha256": "bb20d1eba94cbe6bcd494435968407bc7e1c1185d6276987286426fe41cbebc2"
         },
         {
           "path": "draft-adapters/source-control-crosswalk.json",
           "sha256": "e820d7a19a6c86fba4592f12f70ebb28c64f2ebb2eb1b5cbeb0cc082edbe361a"
+        },
+        {
+          "path": "draft-adapters/oracles/smoke-saved-focus.cjs",
+          "sha256": "f4cfae4a710e4967c77cd407f7fc9f1087bb16b8d55a3b10dc919832d9908b2a"
         }
       ]
     },
@@ -2056,7 +2136,7 @@
         },
         {
           "path": "draft-adapters/browser-actions.cjs",
-          "sha256": "e2954894cca7ba33691756112338cd7900181445475edee66df3eb9957e50b8b"
+          "sha256": "d19c91fa14afbb2f53946e42fad148e8a3434f96eefa29dbdf99b3e177bad676"
         },
         {
           "path": "draft-adapters/browser-observers.cjs",
@@ -2088,7 +2168,7 @@
         },
         {
           "path": "draft-adapters/focus-controls.cjs",
-          "sha256": "e82d749313b9da87d265cd895ab9256b6c057edf8c391b5e2e376b4cab2aeb96"
+          "sha256": "d448aeeecad3ec2d3eecef85d5e4c0deb289ed2fb6facd579b984ba3e8cadeba"
         },
         {
           "path": "draft-adapters/oracles/pure/smokeTiming.cjs",
@@ -2104,11 +2184,11 @@
         },
         {
           "path": "draft-adapters/oracles/coaching-readiness.cjs",
-          "sha256": "ff13a7e24027d43cbf7e2fcfa9cfa22cdc31c34e33a74fc9b476e5aa38d6dd56"
+          "sha256": "75b732385fd35c07beee2f4844e09344c791f208788e379cd6f0c1fac027610f"
         },
         {
           "path": "draft-adapters/oracles/feedback-association.cjs",
-          "sha256": "8dc585092ea60b55dd9fc713cdaa641e6253be9b8a400a63d74717268a3bfd16"
+          "sha256": "a021b583cd2c6f1fae88bf5d7c5f5e26df61bb3a65ace478625c3bafbc011d29"
         },
         {
           "path": "draft-adapters/oracles/feedback-sequence.cjs",
@@ -2116,7 +2196,7 @@
         },
         {
           "path": "draft-adapters/oracles/index.cjs",
-          "sha256": "9e54cae53dc2e70fc2d0b8165d00f3f28253831f5d3ff8bd39638f8457e174f4"
+          "sha256": "cb5597b12357a76b46fee7957b8905acf93632b8670efa5bcc869ff7073a4e14"
         },
         {
           "path": "draft-adapters/oracles/owner-query.cjs",
@@ -2132,7 +2212,7 @@
         },
         {
           "path": "draft-adapters/oracles/pure/coachingCollectorSelected.cjs",
-          "sha256": "dedd7575b781fc12c1e38c04d403f616fd0648d05d6725950ec5e14104be6baa"
+          "sha256": "c6eeb6b24bd1a9a301d916818f8a406a8534e11803b8da31425d5173f214050f"
         },
         {
           "path": "draft-adapters/oracles/pure/coachingGenerationTap.cjs",
@@ -2156,7 +2236,7 @@
         },
         {
           "path": "draft-adapters/oracles/pure/presentationSelected.cjs",
-          "sha256": "5ff5e6ff8f794af05a31f8f2d5f8416ac67aebcd5e9cb593b5515f83b0f7348d"
+          "sha256": "98964191b6fcf42014927d2a2d9e443fed845ed17c860d3136dee7d3660e3074"
         },
         {
           "path": "draft-adapters/oracles/pure/progressNumericSelected.cjs",
@@ -2176,11 +2256,11 @@
         },
         {
           "path": "draft-adapters/oracles/pure/rwtCoachingEvidence.cjs",
-          "sha256": "37d1b29ed87ab65a8550545e593963e34b899e968e38b4fdf4037631fe771ec8"
+          "sha256": "606fec14d3c7566d175cf37698ed8aa1961a4071d7ae7abe621e4d15bf05581a"
         },
         {
           "path": "draft-adapters/oracles/pure/rwtMarkerObserver.cjs",
-          "sha256": "1cc822f84b3592ebb983597f01d52f342232ffec7ae3a0e551f812b6244b51f2"
+          "sha256": "bf22db0bda39c81bca34500147abb2b9e3a0805229059b9d9a91e7045dfa862c"
         },
         {
           "path": "draft-adapters/oracles/pure/rwtRecoveryCapture.cjs",
@@ -2195,20 +2275,24 @@
           "sha256": "1b7f354575e20c0d209788dd94514a9c5bf1b19ac7ca205dc035dfd55c578865"
         },
         {
+          "path": "draft-adapters/oracles/pure/shownNext.cjs",
+          "sha256": "0e949f9bf557b35e48bfb835317fb9f1a7cd251629dad3ab17f5186584a93318"
+        },
+        {
           "path": "draft-adapters/oracles/receipts.cjs",
           "sha256": "39aabbc59f56445eb522f1595e8105a4147d17bf5c828cc84a62688dbe23e2b7"
         },
         {
           "path": "draft-adapters/oracles/repeat-target-retention.cjs",
-          "sha256": "510d6651da8c8d842ce9b89d80f128915e45fbfbf3861fd87efcea368a6664a3"
+          "sha256": "278ef8caaf05d1e35c212029c196f9e9a7dc201bedf6fef78441cb84617a42ed"
         },
         {
           "path": "draft-adapters/presentation-controls.cjs",
-          "sha256": "b5b998de4a339a822323b19887e07882039b133a4d9f4a01c1b45ccea28b0790"
+          "sha256": "f4956af8f284d6d36ee2e56356f90f375b77a17bcfc82b51a05ebef5d84fb3a7"
         },
         {
           "path": "draft-adapters/progress-numeric.cjs",
-          "sha256": "8ca59756ec8d8fe393fa2fac815f063a044a07f26c66fb6c33332df139ab0ad7"
+          "sha256": "6ba08459879f002b144c1c0dc0bd78f3c55b66de7789f883ed89680417c8edfb"
         },
         {
           "path": "draft-adapters/repeat-probes.cjs",
@@ -2220,11 +2304,15 @@
         },
         {
           "path": "draft-adapters/source-adapters.cjs",
-          "sha256": "8792fc4747b0d5fa2a7820e24938e0fda696337924af528732d301f5bd836e6f"
+          "sha256": "bb20d1eba94cbe6bcd494435968407bc7e1c1185d6276987286426fe41cbebc2"
         },
         {
           "path": "draft-adapters/source-control-crosswalk.json",
           "sha256": "e820d7a19a6c86fba4592f12f70ebb28c64f2ebb2eb1b5cbeb0cc082edbe361a"
+        },
+        {
+          "path": "draft-adapters/oracles/smoke-saved-focus.cjs",
+          "sha256": "f4cfae4a710e4967c77cd407f7fc9f1087bb16b8d55a3b10dc919832d9908b2a"
         }
       ]
     },
@@ -2258,7 +2346,7 @@
         },
         {
           "path": "draft-adapters/browser-actions.cjs",
-          "sha256": "e2954894cca7ba33691756112338cd7900181445475edee66df3eb9957e50b8b"
+          "sha256": "d19c91fa14afbb2f53946e42fad148e8a3434f96eefa29dbdf99b3e177bad676"
         },
         {
           "path": "draft-adapters/browser-observers.cjs",
@@ -2290,7 +2378,7 @@
         },
         {
           "path": "draft-adapters/focus-controls.cjs",
-          "sha256": "e82d749313b9da87d265cd895ab9256b6c057edf8c391b5e2e376b4cab2aeb96"
+          "sha256": "d448aeeecad3ec2d3eecef85d5e4c0deb289ed2fb6facd579b984ba3e8cadeba"
         },
         {
           "path": "draft-adapters/oracles/pure/smokeTiming.cjs",
@@ -2306,11 +2394,11 @@
         },
         {
           "path": "draft-adapters/oracles/coaching-readiness.cjs",
-          "sha256": "ff13a7e24027d43cbf7e2fcfa9cfa22cdc31c34e33a74fc9b476e5aa38d6dd56"
+          "sha256": "75b732385fd35c07beee2f4844e09344c791f208788e379cd6f0c1fac027610f"
         },
         {
           "path": "draft-adapters/oracles/feedback-association.cjs",
-          "sha256": "8dc585092ea60b55dd9fc713cdaa641e6253be9b8a400a63d74717268a3bfd16"
+          "sha256": "a021b583cd2c6f1fae88bf5d7c5f5e26df61bb3a65ace478625c3bafbc011d29"
         },
         {
           "path": "draft-adapters/oracles/feedback-sequence.cjs",
@@ -2318,7 +2406,7 @@
         },
         {
           "path": "draft-adapters/oracles/index.cjs",
-          "sha256": "9e54cae53dc2e70fc2d0b8165d00f3f28253831f5d3ff8bd39638f8457e174f4"
+          "sha256": "cb5597b12357a76b46fee7957b8905acf93632b8670efa5bcc869ff7073a4e14"
         },
         {
           "path": "draft-adapters/oracles/owner-query.cjs",
@@ -2334,7 +2422,7 @@
         },
         {
           "path": "draft-adapters/oracles/pure/coachingCollectorSelected.cjs",
-          "sha256": "dedd7575b781fc12c1e38c04d403f616fd0648d05d6725950ec5e14104be6baa"
+          "sha256": "c6eeb6b24bd1a9a301d916818f8a406a8534e11803b8da31425d5173f214050f"
         },
         {
           "path": "draft-adapters/oracles/pure/coachingGenerationTap.cjs",
@@ -2358,7 +2446,7 @@
         },
         {
           "path": "draft-adapters/oracles/pure/presentationSelected.cjs",
-          "sha256": "5ff5e6ff8f794af05a31f8f2d5f8416ac67aebcd5e9cb593b5515f83b0f7348d"
+          "sha256": "98964191b6fcf42014927d2a2d9e443fed845ed17c860d3136dee7d3660e3074"
         },
         {
           "path": "draft-adapters/oracles/pure/progressNumericSelected.cjs",
@@ -2378,11 +2466,11 @@
         },
         {
           "path": "draft-adapters/oracles/pure/rwtCoachingEvidence.cjs",
-          "sha256": "37d1b29ed87ab65a8550545e593963e34b899e968e38b4fdf4037631fe771ec8"
+          "sha256": "606fec14d3c7566d175cf37698ed8aa1961a4071d7ae7abe621e4d15bf05581a"
         },
         {
           "path": "draft-adapters/oracles/pure/rwtMarkerObserver.cjs",
-          "sha256": "1cc822f84b3592ebb983597f01d52f342232ffec7ae3a0e551f812b6244b51f2"
+          "sha256": "bf22db0bda39c81bca34500147abb2b9e3a0805229059b9d9a91e7045dfa862c"
         },
         {
           "path": "draft-adapters/oracles/pure/rwtRecoveryCapture.cjs",
@@ -2397,20 +2485,24 @@
           "sha256": "1b7f354575e20c0d209788dd94514a9c5bf1b19ac7ca205dc035dfd55c578865"
         },
         {
+          "path": "draft-adapters/oracles/pure/shownNext.cjs",
+          "sha256": "0e949f9bf557b35e48bfb835317fb9f1a7cd251629dad3ab17f5186584a93318"
+        },
+        {
           "path": "draft-adapters/oracles/receipts.cjs",
           "sha256": "39aabbc59f56445eb522f1595e8105a4147d17bf5c828cc84a62688dbe23e2b7"
         },
         {
           "path": "draft-adapters/oracles/repeat-target-retention.cjs",
-          "sha256": "510d6651da8c8d842ce9b89d80f128915e45fbfbf3861fd87efcea368a6664a3"
+          "sha256": "278ef8caaf05d1e35c212029c196f9e9a7dc201bedf6fef78441cb84617a42ed"
         },
         {
           "path": "draft-adapters/presentation-controls.cjs",
-          "sha256": "b5b998de4a339a822323b19887e07882039b133a4d9f4a01c1b45ccea28b0790"
+          "sha256": "f4956af8f284d6d36ee2e56356f90f375b77a17bcfc82b51a05ebef5d84fb3a7"
         },
         {
           "path": "draft-adapters/progress-numeric.cjs",
-          "sha256": "8ca59756ec8d8fe393fa2fac815f063a044a07f26c66fb6c33332df139ab0ad7"
+          "sha256": "6ba08459879f002b144c1c0dc0bd78f3c55b66de7789f883ed89680417c8edfb"
         },
         {
           "path": "draft-adapters/repeat-probes.cjs",
@@ -2422,11 +2514,15 @@
         },
         {
           "path": "draft-adapters/source-adapters.cjs",
-          "sha256": "8792fc4747b0d5fa2a7820e24938e0fda696337924af528732d301f5bd836e6f"
+          "sha256": "bb20d1eba94cbe6bcd494435968407bc7e1c1185d6276987286426fe41cbebc2"
         },
         {
           "path": "draft-adapters/source-control-crosswalk.json",
           "sha256": "e820d7a19a6c86fba4592f12f70ebb28c64f2ebb2eb1b5cbeb0cc082edbe361a"
+        },
+        {
+          "path": "draft-adapters/oracles/smoke-saved-focus.cjs",
+          "sha256": "f4cfae4a710e4967c77cd407f7fc9f1087bb16b8d55a3b10dc919832d9908b2a"
         }
       ]
     },
@@ -2460,7 +2556,7 @@
         },
         {
           "path": "draft-adapters/browser-actions.cjs",
-          "sha256": "e2954894cca7ba33691756112338cd7900181445475edee66df3eb9957e50b8b"
+          "sha256": "d19c91fa14afbb2f53946e42fad148e8a3434f96eefa29dbdf99b3e177bad676"
         },
         {
           "path": "draft-adapters/browser-observers.cjs",
@@ -2492,7 +2588,7 @@
         },
         {
           "path": "draft-adapters/focus-controls.cjs",
-          "sha256": "e82d749313b9da87d265cd895ab9256b6c057edf8c391b5e2e376b4cab2aeb96"
+          "sha256": "d448aeeecad3ec2d3eecef85d5e4c0deb289ed2fb6facd579b984ba3e8cadeba"
         },
         {
           "path": "draft-adapters/oracles/pure/smokeTiming.cjs",
@@ -2508,11 +2604,11 @@
         },
         {
           "path": "draft-adapters/oracles/coaching-readiness.cjs",
-          "sha256": "ff13a7e24027d43cbf7e2fcfa9cfa22cdc31c34e33a74fc9b476e5aa38d6dd56"
+          "sha256": "75b732385fd35c07beee2f4844e09344c791f208788e379cd6f0c1fac027610f"
         },
         {
           "path": "draft-adapters/oracles/feedback-association.cjs",
-          "sha256": "8dc585092ea60b55dd9fc713cdaa641e6253be9b8a400a63d74717268a3bfd16"
+          "sha256": "a021b583cd2c6f1fae88bf5d7c5f5e26df61bb3a65ace478625c3bafbc011d29"
         },
         {
           "path": "draft-adapters/oracles/feedback-sequence.cjs",
@@ -2520,7 +2616,7 @@
         },
         {
           "path": "draft-adapters/oracles/index.cjs",
-          "sha256": "9e54cae53dc2e70fc2d0b8165d00f3f28253831f5d3ff8bd39638f8457e174f4"
+          "sha256": "cb5597b12357a76b46fee7957b8905acf93632b8670efa5bcc869ff7073a4e14"
         },
         {
           "path": "draft-adapters/oracles/owner-query.cjs",
@@ -2536,7 +2632,7 @@
         },
         {
           "path": "draft-adapters/oracles/pure/coachingCollectorSelected.cjs",
-          "sha256": "dedd7575b781fc12c1e38c04d403f616fd0648d05d6725950ec5e14104be6baa"
+          "sha256": "c6eeb6b24bd1a9a301d916818f8a406a8534e11803b8da31425d5173f214050f"
         },
         {
           "path": "draft-adapters/oracles/pure/coachingGenerationTap.cjs",
@@ -2560,7 +2656,7 @@
         },
         {
           "path": "draft-adapters/oracles/pure/presentationSelected.cjs",
-          "sha256": "5ff5e6ff8f794af05a31f8f2d5f8416ac67aebcd5e9cb593b5515f83b0f7348d"
+          "sha256": "98964191b6fcf42014927d2a2d9e443fed845ed17c860d3136dee7d3660e3074"
         },
         {
           "path": "draft-adapters/oracles/pure/progressNumericSelected.cjs",
@@ -2580,11 +2676,11 @@
         },
         {
           "path": "draft-adapters/oracles/pure/rwtCoachingEvidence.cjs",
-          "sha256": "37d1b29ed87ab65a8550545e593963e34b899e968e38b4fdf4037631fe771ec8"
+          "sha256": "606fec14d3c7566d175cf37698ed8aa1961a4071d7ae7abe621e4d15bf05581a"
         },
         {
           "path": "draft-adapters/oracles/pure/rwtMarkerObserver.cjs",
-          "sha256": "1cc822f84b3592ebb983597f01d52f342232ffec7ae3a0e551f812b6244b51f2"
+          "sha256": "bf22db0bda39c81bca34500147abb2b9e3a0805229059b9d9a91e7045dfa862c"
         },
         {
           "path": "draft-adapters/oracles/pure/rwtRecoveryCapture.cjs",
@@ -2599,20 +2695,24 @@
           "sha256": "1b7f354575e20c0d209788dd94514a9c5bf1b19ac7ca205dc035dfd55c578865"
         },
         {
+          "path": "draft-adapters/oracles/pure/shownNext.cjs",
+          "sha256": "0e949f9bf557b35e48bfb835317fb9f1a7cd251629dad3ab17f5186584a93318"
+        },
+        {
           "path": "draft-adapters/oracles/receipts.cjs",
           "sha256": "39aabbc59f56445eb522f1595e8105a4147d17bf5c828cc84a62688dbe23e2b7"
         },
         {
           "path": "draft-adapters/oracles/repeat-target-retention.cjs",
-          "sha256": "510d6651da8c8d842ce9b89d80f128915e45fbfbf3861fd87efcea368a6664a3"
+          "sha256": "278ef8caaf05d1e35c212029c196f9e9a7dc201bedf6fef78441cb84617a42ed"
         },
         {
           "path": "draft-adapters/presentation-controls.cjs",
-          "sha256": "b5b998de4a339a822323b19887e07882039b133a4d9f4a01c1b45ccea28b0790"
+          "sha256": "f4956af8f284d6d36ee2e56356f90f375b77a17bcfc82b51a05ebef5d84fb3a7"
         },
         {
           "path": "draft-adapters/progress-numeric.cjs",
-          "sha256": "8ca59756ec8d8fe393fa2fac815f063a044a07f26c66fb6c33332df139ab0ad7"
+          "sha256": "6ba08459879f002b144c1c0dc0bd78f3c55b66de7789f883ed89680417c8edfb"
         },
         {
           "path": "draft-adapters/repeat-probes.cjs",
@@ -2624,11 +2724,15 @@
         },
         {
           "path": "draft-adapters/source-adapters.cjs",
-          "sha256": "8792fc4747b0d5fa2a7820e24938e0fda696337924af528732d301f5bd836e6f"
+          "sha256": "bb20d1eba94cbe6bcd494435968407bc7e1c1185d6276987286426fe41cbebc2"
         },
         {
           "path": "draft-adapters/source-control-crosswalk.json",
           "sha256": "e820d7a19a6c86fba4592f12f70ebb28c64f2ebb2eb1b5cbeb0cc082edbe361a"
+        },
+        {
+          "path": "draft-adapters/oracles/smoke-saved-focus.cjs",
+          "sha256": "f4cfae4a710e4967c77cd407f7fc9f1087bb16b8d55a3b10dc919832d9908b2a"
         }
       ]
     },
@@ -2662,7 +2766,7 @@
         },
         {
           "path": "draft-adapters/browser-actions.cjs",
-          "sha256": "e2954894cca7ba33691756112338cd7900181445475edee66df3eb9957e50b8b"
+          "sha256": "d19c91fa14afbb2f53946e42fad148e8a3434f96eefa29dbdf99b3e177bad676"
         },
         {
           "path": "draft-adapters/browser-observers.cjs",
@@ -2694,7 +2798,7 @@
         },
         {
           "path": "draft-adapters/focus-controls.cjs",
-          "sha256": "e82d749313b9da87d265cd895ab9256b6c057edf8c391b5e2e376b4cab2aeb96"
+          "sha256": "d448aeeecad3ec2d3eecef85d5e4c0deb289ed2fb6facd579b984ba3e8cadeba"
         },
         {
           "path": "draft-adapters/oracles/pure/smokeTiming.cjs",
@@ -2710,11 +2814,11 @@
         },
         {
           "path": "draft-adapters/oracles/coaching-readiness.cjs",
-          "sha256": "ff13a7e24027d43cbf7e2fcfa9cfa22cdc31c34e33a74fc9b476e5aa38d6dd56"
+          "sha256": "75b732385fd35c07beee2f4844e09344c791f208788e379cd6f0c1fac027610f"
         },
         {
           "path": "draft-adapters/oracles/feedback-association.cjs",
-          "sha256": "8dc585092ea60b55dd9fc713cdaa641e6253be9b8a400a63d74717268a3bfd16"
+          "sha256": "a021b583cd2c6f1fae88bf5d7c5f5e26df61bb3a65ace478625c3bafbc011d29"
         },
         {
           "path": "draft-adapters/oracles/feedback-sequence.cjs",
@@ -2722,7 +2826,7 @@
         },
         {
           "path": "draft-adapters/oracles/index.cjs",
-          "sha256": "9e54cae53dc2e70fc2d0b8165d00f3f28253831f5d3ff8bd39638f8457e174f4"
+          "sha256": "cb5597b12357a76b46fee7957b8905acf93632b8670efa5bcc869ff7073a4e14"
         },
         {
           "path": "draft-adapters/oracles/owner-query.cjs",
@@ -2738,7 +2842,7 @@
         },
         {
           "path": "draft-adapters/oracles/pure/coachingCollectorSelected.cjs",
-          "sha256": "dedd7575b781fc12c1e38c04d403f616fd0648d05d6725950ec5e14104be6baa"
+          "sha256": "c6eeb6b24bd1a9a301d916818f8a406a8534e11803b8da31425d5173f214050f"
         },
         {
           "path": "draft-adapters/oracles/pure/coachingGenerationTap.cjs",
@@ -2762,7 +2866,7 @@
         },
         {
           "path": "draft-adapters/oracles/pure/presentationSelected.cjs",
-          "sha256": "5ff5e6ff8f794af05a31f8f2d5f8416ac67aebcd5e9cb593b5515f83b0f7348d"
+          "sha256": "98964191b6fcf42014927d2a2d9e443fed845ed17c860d3136dee7d3660e3074"
         },
         {
           "path": "draft-adapters/oracles/pure/progressNumericSelected.cjs",
@@ -2782,11 +2886,11 @@
         },
         {
           "path": "draft-adapters/oracles/pure/rwtCoachingEvidence.cjs",
-          "sha256": "37d1b29ed87ab65a8550545e593963e34b899e968e38b4fdf4037631fe771ec8"
+          "sha256": "606fec14d3c7566d175cf37698ed8aa1961a4071d7ae7abe621e4d15bf05581a"
         },
         {
           "path": "draft-adapters/oracles/pure/rwtMarkerObserver.cjs",
-          "sha256": "1cc822f84b3592ebb983597f01d52f342232ffec7ae3a0e551f812b6244b51f2"
+          "sha256": "bf22db0bda39c81bca34500147abb2b9e3a0805229059b9d9a91e7045dfa862c"
         },
         {
           "path": "draft-adapters/oracles/pure/rwtRecoveryCapture.cjs",
@@ -2801,20 +2905,24 @@
           "sha256": "1b7f354575e20c0d209788dd94514a9c5bf1b19ac7ca205dc035dfd55c578865"
         },
         {
+          "path": "draft-adapters/oracles/pure/shownNext.cjs",
+          "sha256": "0e949f9bf557b35e48bfb835317fb9f1a7cd251629dad3ab17f5186584a93318"
+        },
+        {
           "path": "draft-adapters/oracles/receipts.cjs",
           "sha256": "39aabbc59f56445eb522f1595e8105a4147d17bf5c828cc84a62688dbe23e2b7"
         },
         {
           "path": "draft-adapters/oracles/repeat-target-retention.cjs",
-          "sha256": "510d6651da8c8d842ce9b89d80f128915e45fbfbf3861fd87efcea368a6664a3"
+          "sha256": "278ef8caaf05d1e35c212029c196f9e9a7dc201bedf6fef78441cb84617a42ed"
         },
         {
           "path": "draft-adapters/presentation-controls.cjs",
-          "sha256": "b5b998de4a339a822323b19887e07882039b133a4d9f4a01c1b45ccea28b0790"
+          "sha256": "f4956af8f284d6d36ee2e56356f90f375b77a17bcfc82b51a05ebef5d84fb3a7"
         },
         {
           "path": "draft-adapters/progress-numeric.cjs",
-          "sha256": "8ca59756ec8d8fe393fa2fac815f063a044a07f26c66fb6c33332df139ab0ad7"
+          "sha256": "6ba08459879f002b144c1c0dc0bd78f3c55b66de7789f883ed89680417c8edfb"
         },
         {
           "path": "draft-adapters/repeat-probes.cjs",
@@ -2826,11 +2934,15 @@
         },
         {
           "path": "draft-adapters/source-adapters.cjs",
-          "sha256": "8792fc4747b0d5fa2a7820e24938e0fda696337924af528732d301f5bd836e6f"
+          "sha256": "bb20d1eba94cbe6bcd494435968407bc7e1c1185d6276987286426fe41cbebc2"
         },
         {
           "path": "draft-adapters/source-control-crosswalk.json",
           "sha256": "e820d7a19a6c86fba4592f12f70ebb28c64f2ebb2eb1b5cbeb0cc082edbe361a"
+        },
+        {
+          "path": "draft-adapters/oracles/smoke-saved-focus.cjs",
+          "sha256": "f4cfae4a710e4967c77cd407f7fc9f1087bb16b8d55a3b10dc919832d9908b2a"
         }
       ]
     },
@@ -2864,7 +2976,7 @@
         },
         {
           "path": "draft-adapters/browser-actions.cjs",
-          "sha256": "e2954894cca7ba33691756112338cd7900181445475edee66df3eb9957e50b8b"
+          "sha256": "d19c91fa14afbb2f53946e42fad148e8a3434f96eefa29dbdf99b3e177bad676"
         },
         {
           "path": "draft-adapters/browser-observers.cjs",
@@ -2896,7 +3008,7 @@
         },
         {
           "path": "draft-adapters/focus-controls.cjs",
-          "sha256": "e82d749313b9da87d265cd895ab9256b6c057edf8c391b5e2e376b4cab2aeb96"
+          "sha256": "d448aeeecad3ec2d3eecef85d5e4c0deb289ed2fb6facd579b984ba3e8cadeba"
         },
         {
           "path": "draft-adapters/oracles/pure/smokeTiming.cjs",
@@ -2912,11 +3024,11 @@
         },
         {
           "path": "draft-adapters/oracles/coaching-readiness.cjs",
-          "sha256": "ff13a7e24027d43cbf7e2fcfa9cfa22cdc31c34e33a74fc9b476e5aa38d6dd56"
+          "sha256": "75b732385fd35c07beee2f4844e09344c791f208788e379cd6f0c1fac027610f"
         },
         {
           "path": "draft-adapters/oracles/feedback-association.cjs",
-          "sha256": "8dc585092ea60b55dd9fc713cdaa641e6253be9b8a400a63d74717268a3bfd16"
+          "sha256": "a021b583cd2c6f1fae88bf5d7c5f5e26df61bb3a65ace478625c3bafbc011d29"
         },
         {
           "path": "draft-adapters/oracles/feedback-sequence.cjs",
@@ -2924,7 +3036,7 @@
         },
         {
           "path": "draft-adapters/oracles/index.cjs",
-          "sha256": "9e54cae53dc2e70fc2d0b8165d00f3f28253831f5d3ff8bd39638f8457e174f4"
+          "sha256": "cb5597b12357a76b46fee7957b8905acf93632b8670efa5bcc869ff7073a4e14"
         },
         {
           "path": "draft-adapters/oracles/owner-query.cjs",
@@ -2940,7 +3052,7 @@
         },
         {
           "path": "draft-adapters/oracles/pure/coachingCollectorSelected.cjs",
-          "sha256": "dedd7575b781fc12c1e38c04d403f616fd0648d05d6725950ec5e14104be6baa"
+          "sha256": "c6eeb6b24bd1a9a301d916818f8a406a8534e11803b8da31425d5173f214050f"
         },
         {
           "path": "draft-adapters/oracles/pure/coachingGenerationTap.cjs",
@@ -2964,7 +3076,7 @@
         },
         {
           "path": "draft-adapters/oracles/pure/presentationSelected.cjs",
-          "sha256": "5ff5e6ff8f794af05a31f8f2d5f8416ac67aebcd5e9cb593b5515f83b0f7348d"
+          "sha256": "98964191b6fcf42014927d2a2d9e443fed845ed17c860d3136dee7d3660e3074"
         },
         {
           "path": "draft-adapters/oracles/pure/progressNumericSelected.cjs",
@@ -2984,11 +3096,11 @@
         },
         {
           "path": "draft-adapters/oracles/pure/rwtCoachingEvidence.cjs",
-          "sha256": "37d1b29ed87ab65a8550545e593963e34b899e968e38b4fdf4037631fe771ec8"
+          "sha256": "606fec14d3c7566d175cf37698ed8aa1961a4071d7ae7abe621e4d15bf05581a"
         },
         {
           "path": "draft-adapters/oracles/pure/rwtMarkerObserver.cjs",
-          "sha256": "1cc822f84b3592ebb983597f01d52f342232ffec7ae3a0e551f812b6244b51f2"
+          "sha256": "bf22db0bda39c81bca34500147abb2b9e3a0805229059b9d9a91e7045dfa862c"
         },
         {
           "path": "draft-adapters/oracles/pure/rwtRecoveryCapture.cjs",
@@ -3003,20 +3115,24 @@
           "sha256": "1b7f354575e20c0d209788dd94514a9c5bf1b19ac7ca205dc035dfd55c578865"
         },
         {
+          "path": "draft-adapters/oracles/pure/shownNext.cjs",
+          "sha256": "0e949f9bf557b35e48bfb835317fb9f1a7cd251629dad3ab17f5186584a93318"
+        },
+        {
           "path": "draft-adapters/oracles/receipts.cjs",
           "sha256": "39aabbc59f56445eb522f1595e8105a4147d17bf5c828cc84a62688dbe23e2b7"
         },
         {
           "path": "draft-adapters/oracles/repeat-target-retention.cjs",
-          "sha256": "510d6651da8c8d842ce9b89d80f128915e45fbfbf3861fd87efcea368a6664a3"
+          "sha256": "278ef8caaf05d1e35c212029c196f9e9a7dc201bedf6fef78441cb84617a42ed"
         },
         {
           "path": "draft-adapters/presentation-controls.cjs",
-          "sha256": "b5b998de4a339a822323b19887e07882039b133a4d9f4a01c1b45ccea28b0790"
+          "sha256": "f4956af8f284d6d36ee2e56356f90f375b77a17bcfc82b51a05ebef5d84fb3a7"
         },
         {
           "path": "draft-adapters/progress-numeric.cjs",
-          "sha256": "8ca59756ec8d8fe393fa2fac815f063a044a07f26c66fb6c33332df139ab0ad7"
+          "sha256": "6ba08459879f002b144c1c0dc0bd78f3c55b66de7789f883ed89680417c8edfb"
         },
         {
           "path": "draft-adapters/repeat-probes.cjs",
@@ -3028,17 +3144,21 @@
         },
         {
           "path": "draft-adapters/source-adapters.cjs",
-          "sha256": "8792fc4747b0d5fa2a7820e24938e0fda696337924af528732d301f5bd836e6f"
+          "sha256": "bb20d1eba94cbe6bcd494435968407bc7e1c1185d6276987286426fe41cbebc2"
         },
         {
           "path": "draft-adapters/source-control-crosswalk.json",
           "sha256": "e820d7a19a6c86fba4592f12f70ebb28c64f2ebb2eb1b5cbeb0cc082edbe361a"
+        },
+        {
+          "path": "draft-adapters/oracles/smoke-saved-focus.cjs",
+          "sha256": "f4cfae4a710e4967c77cd407f7fc9f1087bb16b8d55a3b10dc919832d9908b2a"
         }
       ]
     },
     {
       "path": "draft-adapters/oracles/index.cjs",
-      "sha256": "9e54cae53dc2e70fc2d0b8165d00f3f28253831f5d3ff8bd39638f8457e174f4",
+      "sha256": "cb5597b12357a76b46fee7957b8905acf93632b8670efa5bcc869ff7073a4e14",
       "dependencies": [
         {
           "path": "draft-adapters/browser-observers.cjs",
@@ -3050,11 +3170,11 @@
         },
         {
           "path": "draft-adapters/oracles/coaching-readiness.cjs",
-          "sha256": "ff13a7e24027d43cbf7e2fcfa9cfa22cdc31c34e33a74fc9b476e5aa38d6dd56"
+          "sha256": "75b732385fd35c07beee2f4844e09344c791f208788e379cd6f0c1fac027610f"
         },
         {
           "path": "draft-adapters/oracles/feedback-association.cjs",
-          "sha256": "8dc585092ea60b55dd9fc713cdaa641e6253be9b8a400a63d74717268a3bfd16"
+          "sha256": "a021b583cd2c6f1fae88bf5d7c5f5e26df61bb3a65ace478625c3bafbc011d29"
         },
         {
           "path": "draft-adapters/oracles/feedback-sequence.cjs",
@@ -3074,7 +3194,7 @@
         },
         {
           "path": "draft-adapters/oracles/pure/coachingCollectorSelected.cjs",
-          "sha256": "dedd7575b781fc12c1e38c04d403f616fd0648d05d6725950ec5e14104be6baa"
+          "sha256": "c6eeb6b24bd1a9a301d916818f8a406a8534e11803b8da31425d5173f214050f"
         },
         {
           "path": "draft-adapters/oracles/pure/coachingGenerationTap.cjs",
@@ -3106,11 +3226,11 @@
         },
         {
           "path": "draft-adapters/oracles/pure/rwtCoachingEvidence.cjs",
-          "sha256": "37d1b29ed87ab65a8550545e593963e34b899e968e38b4fdf4037631fe771ec8"
+          "sha256": "606fec14d3c7566d175cf37698ed8aa1961a4071d7ae7abe621e4d15bf05581a"
         },
         {
           "path": "draft-adapters/oracles/pure/rwtMarkerObserver.cjs",
-          "sha256": "1cc822f84b3592ebb983597f01d52f342232ffec7ae3a0e551f812b6244b51f2"
+          "sha256": "bf22db0bda39c81bca34500147abb2b9e3a0805229059b9d9a91e7045dfa862c"
         },
         {
           "path": "draft-adapters/oracles/pure/rwtRecoveryCapture.cjs",
@@ -3125,16 +3245,24 @@
           "sha256": "1b7f354575e20c0d209788dd94514a9c5bf1b19ac7ca205dc035dfd55c578865"
         },
         {
+          "path": "draft-adapters/oracles/pure/shownNext.cjs",
+          "sha256": "0e949f9bf557b35e48bfb835317fb9f1a7cd251629dad3ab17f5186584a93318"
+        },
+        {
           "path": "draft-adapters/oracles/receipts.cjs",
           "sha256": "39aabbc59f56445eb522f1595e8105a4147d17bf5c828cc84a62688dbe23e2b7"
         },
         {
           "path": "draft-adapters/oracles/repeat-target-retention.cjs",
-          "sha256": "510d6651da8c8d842ce9b89d80f128915e45fbfbf3861fd87efcea368a6664a3"
+          "sha256": "278ef8caaf05d1e35c212029c196f9e9a7dc201bedf6fef78441cb84617a42ed"
         },
         {
           "path": "draft-adapters/progress-numeric.cjs",
-          "sha256": "8ca59756ec8d8fe393fa2fac815f063a044a07f26c66fb6c33332df139ab0ad7"
+          "sha256": "6ba08459879f002b144c1c0dc0bd78f3c55b66de7789f883ed89680417c8edfb"
+        },
+        {
+          "path": "draft-adapters/oracles/smoke-saved-focus.cjs",
+          "sha256": "f4cfae4a710e4967c77cd407f7fc9f1087bb16b8d55a3b10dc919832d9908b2a"
         }
       ]
     },

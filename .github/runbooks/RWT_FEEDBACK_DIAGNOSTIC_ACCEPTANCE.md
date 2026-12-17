@@ -1,7 +1,7 @@
 # RWT — runbook traceability and Share Feedback diagnostic acceptance (#1258)
 
 **Status:** Working acceptance matrix for the RWT human-readiness gate (PM 6110562760, 6110575633). Engineering
-traceability, not release status, not run authority, and not a human-test result.
+traceability, not release status, not run authority, and not a human-test result. MOCKED entries below are the October snapshot. Current request correlation is described in the [coaching diagnostic lookup](../../docs/ai-coaching-feedback-diagnostic-lookup.md); source coverage is not a deployed result.
 **Owner:** App Dev (task RWT-feedback-journey-preparation, PM 6110520212); reviewed by Browser PM.
 **Source runbook:** `RWT_TWO_PRODUCT_PO_RUNBOOK`, currentized 2026-10-11 at the PO's request (original source dated 2026-09-25),
 in #1258 comment 6110783606; the edit history retains the original. Steps are cited by the source's own numbering

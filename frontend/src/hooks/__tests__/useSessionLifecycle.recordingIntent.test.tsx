@@ -138,6 +138,7 @@ vi.mock('@/services/SpeechRuntimeController', () => ({
 }));
 
 import { speechRuntimeController } from '@/services/SpeechRuntimeController';
+import { __resetAccessRefusalForTests, noteAccessRefused } from '@/services/accessRefusal';
 
 // Global mock for useUsageLimit
 const baseUsageLimit: UsageLimitCheck = {
@@ -467,6 +468,37 @@ describe('#1259 F01 — every intent reaches analytics through the real hook', (
         expect(intents().map((i) => i.intent_outcome)).toEqual(['blocked_usage_limit']);
     });
 
+    it('J1.e/J9: a server refusal this page blocks Start while the cached answer still says allowed, before the controller', async () => {
+        // The cache still reads the pre-lapse "allowed"; the refusal recorded by the controller decides first.
+        vi.mocked(useUsageLimit).mockReturnValue({
+            ...mockUsageLimitQuery,
+            data: { ...baseUsageLimit, can_start: true },
+        } as never);
+        __resetAccessRefusalForTests();
+        noteAccessRefused('test-user', 'trial_expired');
+        try {
+            const { result } = mountWith({ runtimeState: 'READY' });
+            await act(async () => { await result.current.handleStartStop(); });
+
+            expect(speechRuntimeController.startRecording, 'the engine is never asked to start').not.toHaveBeenCalled();
+            expect(intents().map((i) => i.intent_outcome)).toEqual(['blocked_usage_limit']);
+        } finally {
+            __resetAccessRefusalForTests();
+        }
+    });
+
+    it('J1.e/J9 control: a refusal for another account does not block this one', async () => {
+        __resetAccessRefusalForTests();
+        noteAccessRefused('someone-else', 'trial_expired');
+        try {
+            const { result } = mountWith({ runtimeState: 'READY' });
+            await act(async () => { await result.current.handleStartStop(); });
+            expect(speechRuntimeController.startRecording).toHaveBeenCalled();
+        } finally {
+            __resetAccessRefusalForTests();
+        }
+    });
+
     it('a start that THROWS reports a failed intent as well as recording_start_failed', async () => {
         vi.mocked(speechRuntimeController.startRecording).mockRejectedValue(new Error('boom') as never);
         const { result } = mountWith({ runtimeState: 'READY' });
@@ -722,11 +754,24 @@ describe('#1258 C10 — start-attempt identity through the real hook', () => {
         const live = mountWith({ runtimeState: 'RECORDING', isListening: true, elapsedTime: 4, startTime: Date.now() - 5_300 });
         await act(async () => { await live.result.current.handleStartStop(); });
         expect(String(live.store.getState().sttStatus.message ?? ''), 'a 5.3 s live take is not refused as too short').not.toMatch(/too short/i);
+        expect(speechRuntimeController.stopRecording, 'a take that met the minimum is stopped to be saved').toHaveBeenLastCalledWith();
         live.unmount();
 
         const short = mountWith({ runtimeState: 'RECORDING', isListening: true, elapsedTime: 4, startTime: Date.now() - 3_000 });
         await act(async () => { await short.result.current.handleStartStop(); });
         expect(String(short.store.getState().sttStatus.message ?? '')).toMatch(/too short \(3s\)/i);
+        // G5 (#1861): the take the user is told is too short is stopped to be DISCARDED, not completed.
+        expect(speechRuntimeController.stopRecording).toHaveBeenLastCalledWith(expect.objectContaining({ belowMinimumDuration: true }));
+    });
+
+    it('G5: a short Stop that throws does not leave the control refusing every later press', async () => {
+        vi.mocked(speechRuntimeController.stopRecording).mockRejectedValueOnce(new Error('stop failed'));
+        const { result, store } = mountWith({ runtimeState: 'RECORDING', isListening: true, elapsedTime: 2, startTime: Date.now() - 3_000 });
+        await act(async () => { await expect(result.current.handleStartStop()).rejects.toThrow('stop failed'); });
+        // The runtime is back at READY; the next press is a Start, which the processing guard would refuse if left set.
+        act(() => { store.setState({ runtimeState: 'READY', isListening: false, startTime: null }); });
+        await act(async () => { await result.current.handleStartStop(); });
+        expect(speechRuntimeController.startRecording, 'the next Start reaches the controller').toHaveBeenCalledTimes(1);
     });
 
     it('a Start-only call never stops a recording', async () => {

@@ -16,6 +16,7 @@
  * into the worker init message (the worker has no `window`/URL of its own).
  */
 import { PRIV_STT_MODELS } from '../sttConstants';
+import { effectiveCandidate } from '../candidateSelection';
 
 export type PrivateModelKey = keyof typeof PRIV_STT_MODELS.CANDIDATES;
 
@@ -57,6 +58,16 @@ export interface PrivateModelTelemetry {
  * both reads are gone rather than gated.
  */
 export function resolvePrivateModel(): PrivateModelKey {
+  // Turn-key (PO 2026-12-01): the model the SELECTION will run — remote kill > runtime override > the one config line —
+  // never a second hard-wired default. A selection that cannot resolve is refused at boot by `activeCandidate()`;
+  // here the configured default is reported rather than throwing from a reporting path.
+  try {
+    const candidate = effectiveCandidate().candidate;
+    const id = candidate.engine === 'transformers-js' ? candidate.execution.localModelId : undefined;
+    if (id && Object.prototype.hasOwnProperty.call(PRIV_STT_MODELS.CANDIDATES, id)) return id as PrivateModelKey;
+  } catch {
+    // fall through to the configured default
+  }
   return PRIV_STT_MODELS.DEFAULT as PrivateModelKey;
 }
 

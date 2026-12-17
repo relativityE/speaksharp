@@ -5,7 +5,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {execFileSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
-import {HELPER_CONTRACTS} from '../../scripts/lib/helperExecutionEvidence.mjs';
+import {registeredHelper} from '../../scripts/lib/helperExecutionEvidence.mjs';
 import {runVitestExecution,dependencyPaths} from '../../scripts/run-test-efficacy.mjs';
 import {executionContext, validateVitestExecution, registeredFixture, fixtureSourceBinding, validateFixtureWitness} from '../../scripts/lib/testExecutionEvidence.mjs';
 import {TEST_EFFICACY_CONTRACTS} from '../../scripts/lib/softwareQualityEvidenceQualification.mjs';
@@ -13,13 +13,15 @@ const {test: frameworkTest} = process.env.NODE_TEST_CONTEXT ? await import('node
 const test = (name, run) => process.env.NODE_TEST_CONTEXT
   ? frameworkTest(name, {timeout:120_000}, run) : frameworkTest(name, run, 120_000);
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const contract = HELPER_CONTRACTS[0];
+// This synthetic consumer imports rwtMarkerObserver; unrelated registry entries may move.
+const contract = registeredHelper('tests/live/helpers/rwtMarkerObserver.ts');
+assert.ok(contract, 'Synthetic fixture requires the registered rwtMarkerObserver helper');
 
 function fixture() {
   const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'helper-evidence-')));
   const write = (name, content) => {fs.mkdirSync(path.dirname(path.join(directory,name)),{recursive:true}); fs.writeFileSync(path.join(directory,name),content);};
-  const files = ['scripts/lib/helperExecutionEvidence.mjs','scripts/lib/sourceContractEvidence.mjs','scripts/efficacy-helper-vitest.config.mjs',
-    'scripts/lib/testExecutionEvidence.mjs','scripts/lib/nativeTestExecutionEvidence.mjs','scripts/lib/pythonTestExecutionEvidence.mjs','scripts/lib/python-unittest-reporter.py','scripts/lib/playwrightExecutionEvidence.mjs','scripts/lib/softwareQualityEvidenceQualification.mjs',
+  const files = ['scripts/lib/helperExecutionEvidence.mjs','scripts/lib/sourceContractEvidence.mjs','scripts/lib/workflowConsolidationSourceEvidence.mjs','scripts/efficacy-helper-vitest.config.mjs',
+    'scripts/lib/testExecutionEvidence.mjs','scripts/j1d-smoke/ciEvidence.mjs','scripts/j1d-smoke/smokeEvidence.mjs','scripts/lib/nativeTestExecutionEvidence.mjs','scripts/lib/pythonTestExecutionEvidence.mjs','scripts/lib/python-unittest-reporter.py','scripts/lib/playwrightExecutionEvidence.mjs','scripts/lib/softwareQualityEvidenceQualification.mjs',
     'scripts/run-test-efficacy.mjs','scripts/efficacy-reporter.mjs','scripts/write-software-quality-evidence.mjs','scripts/coverage-thresholds.mjs',
     'pnpm-lock.yaml','package.json',...dependencyPaths(root,TEST_EFFICACY_CONTRACTS[0].testFile)];
   for (const file of files) write(file,fs.readFileSync(path.join(root,file)));

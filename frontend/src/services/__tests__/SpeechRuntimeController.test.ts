@@ -1989,6 +1989,43 @@ describe('SpeechRuntimeController FSM Expansion (Steps 1-4)', () => {
         (controller as unknown as { pendingFullSaveRetry: unknown }).pendingFullSaveRetry = null;
     });
 
+    // J3.b (Codex review on #2039): only a Focus Points take with points runs the engine's overlap marker pass, so an
+    // Open Mic take never pays for the extra decode. The controller decides it at Start from the active brief.
+    it.each([
+        ['Open Mic (no brief)', null, false],
+        ['Focus Points with points', { projectId: 'p1', briefId: 'b1', points: ['Pilot with one team'] }, true],
+        ['Focus brief without points', { projectId: 'p1', briefId: 'b1', points: [] as string[] }, false],
+    ])('J3.b: Start tells the service whether this take runs the marker pass: %s', async (_label, brief, expected) => {
+        clearDraft(); resetLifecycle();
+        const storage = await import('../../lib/storage');
+        vi.mocked(storage.saveSession).mockResolvedValue({ status: 'failed', reason: 'rpc_error' } as never);
+        useSessionStore.getState().setActiveObjectiveBrief(brief);
+        const svc = {
+            isServiceDestroyed: () => false,
+            warmUp: vi.fn().mockResolvedValue(undefined),
+            getStrategy: () => undefined,
+            getState: vi.fn().mockReturnValue('RECORDING'),
+            getMode: vi.fn().mockReturnValue('private'),
+            getMetadata: vi.fn().mockReturnValue({ engineVersion: 'v', modelName: 'm', deviceType: 'd' }),
+            setSessionId: vi.fn(),
+            fsm: { is: () => false },
+            startTranscription: vi.fn().mockResolvedValue(undefined),
+            stopTranscription: vi.fn().mockResolvedValue({ success: true, transcript: '', stats: {} }),
+            destroy: vi.fn().mockResolvedValue(undefined),
+        };
+        (controller as unknown as { service: unknown }).service = svc;
+        setLock(false, 'IDLE', null); setUnresolved(false);
+        (controller as unknown as { sessionId: string | null }).sessionId = null;
+        setOwner(null); setInitialCtx(null);
+        await controller.startRecording(buildPolicyForUser(true, 'private')).catch(() => undefined);
+        await controller.whenStable().catch(() => undefined);
+        expect(svc.startTranscription).toHaveBeenCalledTimes(1);
+        expect(svc.startTranscription.mock.calls[0][2]).toEqual({ focusDetection: expected });
+        useSessionStore.getState().setActiveObjectiveBrief(null);
+        setLock(false, 'IDLE', null); setUnresolved(false); setInitialCtx(null);
+        (controller as unknown as { pendingFullSaveRetry: unknown }).pendingFullSaveRetry = null;
+    });
+
     // #893: subscribing to an already-TERMINATED service during the login→/session transition must not
     // throw ENGINE_ALREADY_TERMINATED (which surfaced as a GLOBAL UNHANDLED REJECTION). It must skip the
     // subscribe, drop the stale ref, and resolve cleanly.

@@ -1,7 +1,7 @@
 **Status:** Authoritative (SSOT for quality evidence taxonomy, engineering test protocol, general SLOs, and the RC test inventory)
 **Owner:** Engineering / Quality (relativityE)
 **Last Reviewed:** 2026-09-15
-**Last Verified:** 2026-09-16 — the incomplete RWT, exact-head review discipline, received-event boundary, and comparable **v2/v4** evidence requirements were reconciled, with Moonshine deferred until after RWT or MVP.
+**Last Verified:** 2026-12-07 (partial) — §7a records the PO's J1–J9 acceptance decisions (23 Nov, 4 Dec, 14 Oct/27 Nov, 7 Dec, 30 Nov 2026), and §8's manual protocol is aligned to the 30 November post-MVP decision. Other sections keep their 2026-09-16 verification: the incomplete RWT, exact-head review discipline, received-event boundary, and comparable **v2/v4** evidence requirements were reconciled, with Moonshine deferred until after RWT or MVP.
 **Applies To:** The SpeakSharp beta platform — how software quality is measured, what evidence closes it, and which tests count for a controlled tester release.
 **Class:** Procedure / SLO.
 **Authority:** The source for the evidence chain, quality evidence sources & targets, general (non-STT) service-level objectives, the RC test inventory and gate map, engineering acceptance criteria, the manual hardware-validation protocol, and interpretation/closure rules.
@@ -62,8 +62,8 @@ docs interpret the evidence
 | Browser flow correctness | Playwright E2E tests inside CI | Required baseline UX/runtime correctness. |
 | Live deployed behavior | Live Playwright workflows | Release-time evidence for deployed boundaries. |
 | Production smoke | Production smoke workflow (`canary.yml`) | Required quick proof after `main` deploys. |
-| Backend stress | `stress-endurance.yml` / `test:stress:backend` | Advisory unless backend durability is a release risk. |
-| Browser endurance | `stress-endurance.yml` / `test:endurance:browser` | Advisory unless browser stability is a release risk. |
+| Backend stress | `test:stress:backend` | Advisory unless backend durability is a release risk. |
+| Browser endurance | `test:endurance:browser` | Advisory unless browser stability is a release risk. |
 | API stack health | Ops-health workflow and hosted ops status view | Operational go/no-go snapshot (see `OPERATIONS_AND_SECURITY.md`). |
 | Security/dependency posture | Edge tests, SAST, SCA, audit gates | Release-gate evidence where explicitly named (see `RELEASE_PROCESS.md`). |
 | Software quality | Coverage, Lighthouse, bundle metrics, flaky count | Advisory quality and risk-trend evidence. |
@@ -137,7 +137,7 @@ levels. Required population, exclusion, failure and recovery controls remain ope
 | Claim | Target | Classification | Current evidence | Gap / next evidence |
 |---|---:|---|---|---|
 | Primary recording-path availability | 99.5% internal target | SLO, aspirational | Canary, RC gates, live STT paths | Not uptime monitoring; controlled-test evidence only. |
-| Auth p95 latency | < 2 s floor; < 1 s industry target | SLO | Backend stress measures p50/p95 auth latency | Needs fresh GitHub artifact from `service-level-evidence.yml` / `stress-endurance.yml`. |
+| Auth p95 latency | < 2 s floor; < 1 s industry target | SLO | Backend stress measures p50/p95 auth latency | Needs fresh GitHub artifact from the `service-level-evidence` selection in `specialized-release-proofs.yml`. |
 | Usage-limit Edge Function p95 | < 2 s floor; < 1 s target | SLO | `check-usage-limit` tests + backend stress path | Needs fresh GitHub stress artifact. |
 | Session-save RPC p95 | < 2 s floor; < 1 s target | SLO | RPC used by backend stress path | Needs fresh GitHub stress artifact with p50/p95 and counts. |
 | Stress failure rate | 0% floor and target | SLO | Stress script checks auth, usage-Edge, session RPC success counts | State exact concurrency tested; do not generalize. |
@@ -155,10 +155,10 @@ Availability 99.9% is common for mature paid SaaS; 99.5% is realistic for early 
 
 | Question | Evidence source |
 |---|---|
-| Can real Supabase auth/users survive concurrent traffic? | `stress-endurance.yml` backend stress, auth phase. |
-| Can `check-usage-limit` respond under load? | `stress-endurance.yml` backend stress, usage-edge phase. |
-| Can `create_session_and_update_usage` handle concurrent writes/locking? | `stress-endurance.yml` backend stress, session-rpc phase. |
-| Can the browser run an extended Private flow without UI/state/memory problems? | `stress-endurance.yml` browser endurance. |
+| Can real Supabase auth/users survive concurrent traffic? | `test:stress:backend`, auth phase. |
+| Can `check-usage-limit` respond under load? | `test:stress:backend`, usage-edge phase. |
+| Can `create_session_and_update_usage` handle concurrent writes/locking? | `test:stress:backend`, session-rpc phase. |
+| Can the browser run an extended Private flow without UI/state/memory problems? | `test:endurance:browser`. |
 | Are core workflows correct in normal CI? | `CI - Test Audit`. |
 | Are deployed boundaries healthy? | Production smoke/canary, live release matrix, ops-health status. |
 
@@ -205,6 +205,33 @@ The inventory is complete for release-candidate purposes: every RC-counted file 
 
 Every RC-counted test must identify the **independent source of truth** it enforces. Coverage from implementation-mirroring tests is not RC confidence. Contract sources: **Math** (RMS, WPM, filler count, duration); **State machine** (browser/STT/session lifecycle); **Message protocol** (workers, engines, Edge Functions); **Security/product rule** (tiering, quota, auth, CORS, Stripe); **Human journey** (UX smoke, live tester paths). Tests whose expected values were copied from current implementation output are **suspect** and must not be promoted to RC-counted evidence until reviewed against a contract source.
 
+### Test efficacy and CI audit
+
+Use this checklist for the test-suite audit tracked in [#1539](https://github.com/relativityE/speaksharp/issues/1539). It is guidance for choosing and improving tests, not a new CI gate or release dependency. The code follow-up to [#1905](https://github.com/relativityE/speaksharp/pull/1905) is tracked separately in [#1921](https://github.com/relativityE/speaksharp/pull/1921).
+
+#### Standard for new and changed tests
+
+For unit, browser/live, Python, Deno and workflow tests, record the following in the test or its PR:
+
+1. **Claim and assertion:** name the journey, feature or guard and the harm it prevents. Assert the externally observable behavior using an expectation independent of the implementation.
+2. **Runner and evidence:** name the maintained command, discovery route and target. Show the named test executed at the claimed layer. A mocked or disposable result is not live evidence.
+3. **Fixtures and failure controls:** state what the mocks replace and what they cannot prove. For a critical path, show a deliberate break fails for the intended reason and the restored path passes.
+4. **Skips, overlap and cost:** link each skip or exception to a reason, accountable owner and review point. Record observed runtime for expensive additions, and justify coverage that overlaps an existing test.
+
+CI and quality engineering own calibration in existing CI. Start report-only; automate runner/admission checks, unaccounted skips and measurable runtime or duplicate signals. Reviewers judge whether assertions, mocks and purported duplicates prove the intended behavior. Graduate an individual mechanical check only after a labelled sample across every affected runner has zero false positives, the check detects known violations, and exceptions have a recorded scope, reason, owner and review date. Use existing CI checks, not a new release gate. This standard documents the expected evidence and rollout; automated enforcement has not shipped.
+
+#### Audit workstreams
+
+| Review area | What to verify | Accountable role |
+| --- | --- | --- |
+| Runner and journey coverage | Confirm discovery and actual execution across unit, Node, Python, Deno/Edge, database, browser, disposable and live lanes. Map J1–J9 legs and feature claims to reproducible commands, targets and artifacts. Keep live, disposable and diagnostic claims distinct; list gaps explicitly. | Test engineering |
+| New or changed tests | Name the independent product contract, the observable result and a control that fails for the intended break. Check that the maintained runner executes it. Start assertion and coverage scans in report-only mode and calibrate them by reading representative tests: zero `expect` calls does not mean zero assertions. | Feature engineering and quality |
+| Tooling and workflow overlap | Inventory all workflows, their triggers, commands, inputs, environments and consumers. Verify which duplicate jobs actually prove the same thing before removing them. Triage hanging, weak and duplicate diagnostics; verify migration tests are wired to the intended database lane and do not infer hosted migration proof from local runs. | CI and database engineering |
+| Runtime, repeatability and cost | Baseline per-job and per-shard timings. Start with one bounded disposable database pilot; verify cleanup, comparable inputs and evidence parity before scaling. Track retries, flakes and skips by owner and cause; fix, consolidate or retire them without hiding unexecuted coverage. | CI and database engineering |
+| Product usefulness | Check that tests catch user-visible failures. Distinguish deterministic STT fixtures from real-device proof; exercise Focus Points false positives and challenge mocks that could let broken permissions, state or integration behavior pass. | Feature engineering and quality |
+
+Record completion by theme with an owner, the command and target actually run, before/after evidence, any remaining gap, and a follow-up decision. Use observed durations and verified outcomes; do not treat scan counts, estimated savings or green jobs without execution evidence as completed work.
+
 ### How tests are decided into gates
 
 A test folds into an RC gate when it proves one of that gate's release-blocking claims; it stays outside RC when it is diagnostic, exploratory, benchmarking-only, utility-only, or too environment-specific to run as a normal blocker. Does it prove a claim a tester/customer relies on → Gate 1 or 5. Does it prove users cannot bypass entitlement/quota/auth/CORS/Stripe/token → Gate 2 or 3. Does it need a deployed app/real secrets/live Edge behavior → Gate 3 or live matrix. Does it check known vulnerable deps / supply-chain risk → Gate 4. Does it measure a speed/quality ceiling but not pass/fail → benchmark/advisory. Is it a one-incident probe → diagnostic until it becomes a maintained regression.
@@ -227,7 +254,7 @@ The named browser/live/canary files and unit/component files that currently clos
 
 ### Where workflows fit
 
-`ci.yml` = Gate 1 baseline plus partial Gate 2/5 and Lighthouse advisory. `canary.yml` = deployed Gate 1/5 smoke and must prove primary active-trial plus secondary paid-continuation before GO. Database/migration workflows count only for the exact separately authorized migration and deployed verification. `rc-gates.yml` is the umbrella release gate. `observability-api-smoke.yml` is counted for launch-readiness only with a sanitized baseline. `private-model-smoke.yml` is an advisory dormant-v4 regression guard and never activates v4. Benchmarks and stress/endurance remain advisory unless explicitly promoted for the current risk. Test-account setup is utility, never proof by itself.
+`ci.yml` = Gate 1 baseline plus partial Gate 2/5 and Lighthouse advisory. `canary.yml` = deployed Gate 1/5 active-trial smoke; its Monday Stripe test-mode billing lane does not prove paid-continuation Private Practice. Required paid-continuation evidence remains separate under [the release gates](RELEASE_PROCESS.md#3-the-five-rc-gates). Database/migration workflows count only for the exact separately authorized migration and deployed verification. `rc-gates.yml` is the umbrella release gate. The explicitly selected `ingest-proof` in `ops-health.yml` is counted for launch-readiness only with a sanitized baseline. The dormant [v4 Node smoke](https://github.com/relativityE/speaksharp/blob/9c4e52be8f5b0e7a5ded7037495fdce13aaddf23/product_release/archive/workflows/private-model-smoke.yml) and [v4 browser proof](https://github.com/relativityE/speaksharp/blob/9c4e52be8f5b0e7a5ded7037495fdce13aaddf23/product_release/archive/workflows/v4-browser-proof.yml) are archived; the shipping v2 safety checks remain active. Benchmarks and stress/endurance remain advisory unless explicitly promoted for the current risk. Test-account setup is utility, never proof by itself.
 
 ### Script inventory (buckets)
 
@@ -264,6 +291,28 @@ Each RC gate should report: **Gate ID** (1–5); **Definition of green** (binary
 | Service-Level Evidence | `countsAsReleaseEvidence=true`, no critical failures, backend stress present, browser endurance present, artifacts parseable. |
 | STT proof | Active-trial and paid-continuation Private evidence labeled by account class, device/runtime/model, deployed SHA, transcript/save/reopen result, and content-safe artifact. |
 
+### 7a. J1–J9 journey acceptance (Product Owner decisions)
+
+The current journey ledger lives in `RELEASE_STATUS.md`. These rules decide what a journey row may be credited with:
+
+- **Functional scoring (PO, 23 November 2026).** A row passes when the requested action completed and was verified. A
+  quality shortfall in an action that did happen is recorded separately as **Needs improvement**, with its evidence. It is
+  not a pass when the action didn't happen, the wrong take was shown, the test never reached the action, or a runner or
+  setup failure ended the run (that proves nothing).
+- **Where a row may pass (PO, 23 November and 4 December 2026).** A row built for CI or the disposable/sandbox stack passes
+  on that run; every other row needs a run on the released build. Until post-MVP, Stripe test mode and the disposable stack
+  are acceptable, and that evidence is always labelled sandbox, never live. A lost take still counts as a failure. The PO directed that the legacy 24 legs map onto nine tracked journey rows.
+- **External provider limits (PO, 14 October and 27 November 2026).** A coaching-provider 5xx, free-tier 429 or provider
+  timeout is a recorded non-fail, with counts, when the app handled it honestly: the take saved, and a clear "not
+  available" message offered Retry. A provider outage can explain missing evidence, but it never turns a required check
+  into a PASS: that check stays unproven until a run actually exercises it. A missing required proof is HOLD, never PASS.
+  Provider trouble is distinguished from a product FAIL only where it was independently diagnosed. App-side faults still fail: no provider attempt, wrong-take binding, an unsaved take,
+  no Retry, accepted contract-invalid output, or a persist failure.
+- **Documented model-only exception (PO, 7 December 2026).** The J1 "uh" written as "Ah" by the shipping model is an
+  explicit exception, never a PASS (`STT.md` §7). It covers nothing else.
+- **Human and real-device testing is post-MVP (PO, 30 November 2026).** MVP and free-pilot release rely on automated
+  evidence; see `PRODUCT_REQUIREMENTS.md` §11. The manual protocol in §8 applies after MVP.
+
 ---
 
 ## 8. Engineering acceptance criteria & manual hardware validation
@@ -291,7 +340,7 @@ Describe only the browsers/devices qualified for the current Private runtime. Ne
 
 ### Manual hardware-validation protocol
 
-CI does not validate real microphone hardware; this protocol is run on real devices, real browser permissions, and a real authenticated user before launch (execution and dated logs → `TESTER_OPERATIONS.md` / `EVIDENCE_INDEX.md`):
+CI does not validate real microphone hardware; this protocol is run on real devices, real browser permissions, and a real authenticated user before general launch. For MVP and the free pilot, the PO moved all human and real-device testing to post-MVP (30 November 2026; §7a) (execution and dated logs → `TESTER_OPERATIONS.md` / `EVIDENCE_INDEX.md`):
 
 - **Desktop Chrome:** grant/deny mic; Private cold/warm setup; immediate and delayed speech; stop/finalize/save/reopen; refresh/recovery; and 1024/1280/1440px layout.
 - **Desktop Safari and Firefox:** exercise the documented Private support path; if unsupported, prove accurate failure messaging and no alternate producer.
@@ -327,3 +376,5 @@ Real microphone permission/copy, visible mobile Stop confirmation, acoustically 
 
 Prefer real implementations, then governed E2E configuration, then the test registry, with local mocks last; use real stores with explicit reset where practical. Reproduce the responsible boundary and confirm the original counterexample with meaningful positive and negative controls. Use actual service payloads, observable readiness and document/attempt identity; a selector or sent event proves only its own boundary. Report trace source, observation window, loss and settlement. Registered development commands include pnpm quality, pnpm test:unit, pnpm test:full, pnpm test:infra, pnpm test:e2e and pnpm ci:local; inspect current package scripts and host interlocks before execution. A focused pass is not full quality/CI, and rc:gates includes live work. Mocked paths do not prove hosted RLS, providers, hardware or customer acceptance. Preserve exact source/config, commands, named assertions, failures, unavailable observations and limits; do not dump private speech, coaching or credentials.
 <!-- /clause-closeout:2026-10-28 -->
+
+Historical [Stress and Endurance workflow](./evidence/retained/workflow-contracts/stress-endurance.yml): disabled and retained for evidence; it no longer dispatches. Its [tracked endurance incident](https://github.com/relativityE/speaksharp/issues/1259#issuecomment-5832458625) remains open for evidence classification.

@@ -35,7 +35,8 @@ vi.mock('../../lib/storage', () => ({
     heartbeatSession: vi.fn().mockResolvedValue({ success: true }),
     // Must RESOLVE: the controller attaches .catch() to it on the FAILED path, and an undefined
     // return throws there — harness noise that masqueraded as a product failure.
-    completeSession: vi.fn().mockResolvedValue({}),
+    // G5: a real CompleteSessionResult always carries `success`; `{}` is an invalid response and an unconfirmed discard.
+    completeSession: vi.fn().mockResolvedValue({ success: true }),
 }));
 /**
  * #1433 Codex P1 `3990876675` — the runtime-candidate take gate, controllable per case. Every case runs with the
@@ -393,8 +394,8 @@ describe('#1415 — one click, one recording', () => {
 
             expect(leaseGate.calls, 'the resume revalidated the lease').toBeGreaterThanOrEqual(1);
             expect(engine.startCalls, 'no second engine on this account').toBe(0);
-            expect(outcome).toEqual(['rejected:Recording could not start: another device is recording on this account. Press Start again to take over here.']);
-            expect(useSessionStore.getState().sttStatus).toEqual({ type: 'error', message: 'Recording could not start: another device is recording on this account. Press Start again to take over here.' });
+            expect(outcome).toEqual(['rejected:Recording could not start: another device is recording on this account. Stop it there before trying again here.']);
+            expect(useSessionStore.getState().sttStatus).toEqual({ type: 'error', message: 'Recording could not start: another device is recording on this account. Stop it there before trying again here.' });
             expect((controller as unknown as { engineSelectionIntentLocked: boolean }).engineSelectionIntentLocked).toBe(false);
             expect(useSessionStore.getState().engineSelectionLocked).toBe(false);
         });
@@ -445,7 +446,7 @@ describe('#1415 — one click, one recording', () => {
             await settle(30);
 
             expect(engine.startCalls, 'no engine work after the lease was lost').toBe(0);
-            expect(outcome).toEqual(['rejected:Recording could not start: another device is recording on this account. Press Start again to take over here.']);
+            expect(outcome).toEqual(['rejected:Recording could not start: another device is recording on this account. Stop it there before trying again here.']);
         });
 
         it('CONTROL: a lease still held resumes into exactly one recording (the real cold path, not a forced READY)', async () => {

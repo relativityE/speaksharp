@@ -7,7 +7,8 @@ import type { SessionProgressResult } from '@/services/progress/loadSessionProgr
 import { webcrypto } from 'node:crypto';
 import { authEpoch, setCurrentLogin } from '@/services/loginSessionLog';
 import { getOpenAttemptForUser, setOpenAttempt as writeHandoff, subscribeOpenAttempt } from '@/services/progress/openAttempt';
-import { validateDisplayedTarget } from '@/services/progress/repeatPracticeTarget';
+import { resolveRepeatTarget, savedActionInstruction, validateDisplayedTarget } from '@/services/progress/repeatPracticeTarget';
+import { getPracticeAgainIntent } from '@/services/progress/practiceAgainIntent';
 import { CoachingCard } from '@/components/session/CoachingCard';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 
@@ -32,12 +33,15 @@ const deferred = <T,>(): Deferred<T> => {
 
 const loadReview = vi.fn<(id: string) => Promise<SavedSessionReview>>();
 let displayedSource: SavedSessionReview | null = null;
+let signalOverride: unknown = null;
 const sourceRead = vi.fn();
 vi.mock('@/lib/supabaseClient', () => ({ getSupabaseClient: () => ({ from: () => ({ select: () => {
     const query = { eq: () => query, maybeSingle: () => sourceRead() }; return query;
 } }) }) }));
+// R3 #2176 (#2187): the take's saved point results; point 2 was missed, so the saved action is "Cover point 2 next run."
+let pointStatuses: Array<'detected' | 'not_detected'> = ['detected', 'not_detected'];
 vi.mock('@/services/objective/savedFocusPointsCoverage', () => ({ loadSavedFocusPointsCoverage: async () => ({
-    kind: 'coverage', brief: FOCUS.focusBrief, points: FOCUS.focusPoints.map(label => ({ label })),
+    kind: 'coverage', brief: FOCUS.focusBrief, points: FOCUS.focusPoints.map((label, i) => ({ label, status: pointStatuses[i] })),
 }) }));
 vi.mock('@/services/review/savedSessionReview', () => ({ loadSavedSessionReview: async (id: string) => {
     const value = await loadReview(id); displayedSource = value; return value;
@@ -75,6 +79,11 @@ vi.mock('@/services/reviewSurfaceTelemetry', () => ({
 }));
 const setActiveObjectiveBrief = vi.fn();
 vi.mock('@/stores/useSessionStore', () => ({ useSessionStore: { getState: () => ({ setActiveObjectiveBrief }) } }));
+// PO 2026-11-30 — product choices go through the shared selection; delegate to the spy so these assertions keep their subject.
+vi.mock('@/services/practiceProductSelection', () => ({
+    chooseFocusPoints: (brief: unknown) => { setActiveObjectiveBrief(brief); return 'applied'; },
+    chooseOpenMic: () => { setActiveObjectiveBrief(null); return 'applied'; },
+}));
 
 const { SavedPracticeLoopReview } = await import('../SavedPracticeLoopReview');
 const { ProgressPanel } = await import('../../progress/ProgressPanel');
@@ -82,7 +91,18 @@ const { ProgressPanel } = await import('../../progress/ProgressPanel');
 const FOCUS: SavedSessionReview = {
     coaching: { kind: 'review', review: { whatWorked: 'Clear opening.', whatToTryNext: 'Name the price first.' } },
     product: 'focus_points', evidence: [], focusBrief: { briefId: 'b1', projectId: 'p1', topic: 'Pitch' }, focusPoints: ['One', 'Two'],
+    loadedSessionId: 's1', nextAction: { kind: 'focus_coverage', missedPoints: [2], detected: 1, total: 2 },
 };
+const SAVED_ACTION = 'Cover point 2 next run.';
+/** Open Mic: the take's saved pace cue says it ran fast (172 wpm), so the saved action is "Slow toward 150 words per minute." */
+const OPEN_MIC_SIGNAL = { reasonCode: 'PACE_TOO_FAST', actionCode: 'SLOW_DOWN', metric: 'wpm', value: 172, comparator: 'above_target', templateVersion: 'rec_v1' };
+const SLOW_ACTION = { kind: 'pace', reasonCode: 'PACE_TOO_FAST', measuredWpm: 172, targetWpm: 150, copy: 'Slow toward 150 words per minute' } as const;
+const OPEN_MIC: SavedSessionReview = {
+    // The AI sentence deliberately contradicts the saved cue: it must never become the repeat target.
+    coaching: { kind: 'review', review: { whatWorked: 'Clear opening.', whatToTryNext: 'Speed up and fill the pauses.' } },
+    product: 'open_mic', evidence: [], focusBrief: null, focusPoints: [], loadedSessionId: 's1', nextAction: SLOW_ACTION,
+};
+const focusRow = (signal: unknown = null) => ({ data: { product: 'focus_points', next_action_signal: signal }, error: null });
 const ELIGIBLE = { status: 'eligible', sessionId: 's1', recommendationId: 'rec-1' };
 
 let client: QueryClient;
@@ -100,7 +120,7 @@ const staleClick = (el: HTMLButtonElement) => { el.disabled = false; fireEvent.c
 describe('#1548 displayed instruction opt-in at the actual saved-review caller', () => {
     it('Focus reload recovery follows the offered route: close pending in Progress, then explicitly start a NEW linked repeat', async () => {
         const target = await validateDisplayedTarget({ ownerId: 'user-1', epoch: authEpoch(), sessionId: 's1', product: 'focus_points',
-            instruction: 'Name the price first.', focus: { ...FOCUS.focusBrief!, points: [...FOCUS.focusPoints] }, isCurrent: () => true });
+            instruction: SAVED_ACTION, focus: { ...FOCUS.focusBrief!, points: [...FOCUS.focusPoints] }, isCurrent: () => true });
         writeHandoff({ userId: 'user-1', attemptId: 'pending-old', sourceSessionId: 's1', repeatTarget: target });
         const progress = { ...ELIGIBLE, direction: { text: 'A measured baseline.' }, baselineContext: 'Baseline',
             takeaways: { whatWorked: 'A measured observation.', practiceThisNext: 'Measured filler target.',
@@ -126,6 +146,8 @@ describe('#1548 displayed instruction opt-in at the actual saved-review caller',
         fireEvent.click(action());
         await waitFor(() => expect(getOpenAttemptForUser('user-1')?.attemptId).toBe('new-repeat'));
         expect(recordAttempt).toHaveBeenCalledExactlyOnceWith('rec-1');
+        // #1827 rev 4: this tab carries the intent, so only its next Start is registered as the repeat.
+        expect(getPracticeAgainIntent('user-1')).toEqual({ attemptId: 'new-repeat', userId: 'user-1' });
         expect(setActiveObjectiveBrief).toHaveBeenCalledWith(expect.objectContaining({ briefId: 'b1', points: ['One', 'Two'] }));
         expect(navigate).toHaveBeenCalledWith('/session', PRACTICE_NAV);
         expect(recoveryCopy).toContain('close the pending repeat in Progress');
@@ -143,21 +165,19 @@ describe('#1548 displayed instruction opt-in at the actual saved-review caller',
         expect(recordAttempt).toHaveBeenCalledExactlyOnceWith('rec-1');
         expect(screen.queryByTestId('saved-review-practice-error')).toBeNull();
     });
-    it('does not accept or navigate when advice changes after display and before press', async () => {
+    it('does not accept or navigate when the saved action changes after display and before press', async () => {
         loadProgress.mockResolvedValue(ELIGIBLE);
         renderReview();
         await waitFor(() => expect(action()).toHaveAttribute('data-link-state', 'linked'));
-        expect(screen.getByTestId('saved-review')).toHaveTextContent('Name the price first.');
-        sourceRead.mockResolvedValue({ data: { product: 'focus_points', ai_suggestions: {
-            version: 'gemini_coaching_focus_v1', what_worked: 'Clear opening.', what_to_try_next: 'Hidden new advice.',
-        } }, error: null });
+        expect(screen.getByTestId('saved-review')).toHaveTextContent(SAVED_ACTION);
+        pointStatuses = ['not_detected', 'detected']; // the saved results now say point 1, not the point 2 on screen
         fireEvent.click(action());
         await waitFor(() => expect(linkedAttempt).toHaveBeenCalled());
         expect(navigate).not.toHaveBeenCalled();
         await screen.findByTestId('saved-review-practice-error');
         expect(recordAttempt).not.toHaveBeenCalled(); expect(readPending).not.toHaveBeenCalled();
         expect(setOpenAttempt).not.toHaveBeenCalled(); expect(navigate).not.toHaveBeenCalled();
-        expect(screen.getByTestId('saved-review')).not.toHaveTextContent('Hidden new advice.');
+        expect(screen.getByTestId('saved-review')).not.toHaveTextContent('Cover point 1 next run.');
     });
     it.each(['source', 'pending', 'create'] as const)('ABA during awaited %s work cannot publish a handoff, navigate or abandon under another login', async stage => {
         const pending = deferred<unknown>();
@@ -172,9 +192,7 @@ describe('#1548 displayed instruction opt-in at the actual saved-review caller',
         const earlierEpoch = authEpoch();
         setCurrentLogin('other-owner', 200); setCurrentLogin('user-1', 100);
         expect(authEpoch()).not.toBe(earlierEpoch);
-        await act(async () => pending.resolve(stage === 'source' ? { data: { product: 'focus_points', ai_suggestions: {
-            version: 'gemini_coaching_focus_v1', what_worked: 'Clear opening.', what_to_try_next: 'Name the price first.',
-        } }, error: null } : stage === 'pending' ? { status: 'none' } : 'committed-attempt'));
+        await act(async () => pending.resolve(stage === 'source' ? focusRow() : stage === 'pending' ? { status: 'none' } : 'committed-attempt'));
         expect(setOpenAttempt).not.toHaveBeenCalled(); expect(navigate).not.toHaveBeenCalled(); expect(abandon).not.toHaveBeenCalled();
     });
     it('navigation during create preserves the committed pending attempt without a late handoff', async () => {
@@ -186,12 +204,10 @@ describe('#1548 displayed instruction opt-in at the actual saved-review caller',
         page.unmount(); await act(async () => pending.resolve('committed-attempt'));
         expect(setOpenAttempt).not.toHaveBeenCalled(); expect(navigate).not.toHaveBeenCalled(); expect(abandon).not.toHaveBeenCalled();
     });
-    it('a source change during create retains the committed pending attempt but does not publish newer advice', async () => {
+    it('a source change during create retains the committed pending attempt but does not publish a newer action', async () => {
         loadProgress.mockResolvedValue(ELIGIBLE);
         recordAttempt.mockImplementation(async () => {
-            sourceRead.mockResolvedValue({ data: { product: 'focus_points', ai_suggestions: {
-                version: 'gemini_coaching_focus_v1', what_worked: 'Clear opening.', what_to_try_next: 'Changed during create.',
-            } }, error: null });
+            pointStatuses = ['not_detected', 'not_detected'];
             return 'committed-attempt';
         });
         renderReview(); await waitFor(() => expect(action()).toHaveAttribute('data-link-state', 'linked'));
@@ -219,12 +235,16 @@ beforeEach(() => {
     setCurrentLogin('user-1', 100);
     Object.defineProperty(globalThis.crypto, 'subtle', { configurable: true, value: webcrypto.subtle });
     displayedSource = null;
+    pointStatuses = ['detected', 'not_detected'];
+    signalOverride = null;
     sourceRead.mockImplementation(async () => {
         const displayed = displayedSource ?? FOCUS;
-        return { data: { product: displayed.product, ai_suggestions: {
-            version: displayed.product === 'focus_points' ? 'gemini_coaching_focus_v1' : 'gemini_coaching_v1',
-            what_worked: 'Clear opening.', what_to_try_next: 'Name the price first.',
-        } }, error: null };
+        const aiNext = displayed.coaching.kind === 'review' ? displayed.coaching.review.whatToTryNext : null;
+        return { data: { product: displayed.product, next_action_signal: displayed.product === 'open_mic' ? signalOverride ?? OPEN_MIC_SIGNAL : null,
+            ...(aiNext ? { ai_suggestions: {
+                version: displayed.product === 'focus_points' ? 'gemini_coaching_focus_v1' : 'gemini_coaching_v1',
+                what_worked: 'Clear opening.', what_to_try_next: aiNext,
+            } } : {}) }, error: null };
     });
     loadReview.mockResolvedValue(FOCUS);
     setOpenAttempt.mockReturnValue(true);
@@ -251,7 +271,7 @@ describe('#1548 — the saved review names the target actually measured by its l
         fireEvent.click(await screen.findByTestId('progress-accept'));
         await waitFor(() => expect(navigate).toHaveBeenCalledWith('/session'));
         expect(sourceRead).not.toHaveBeenCalled();
-        expect(setOpenAttempt).toHaveBeenCalledWith({ attemptId: 'attempt-1', userId: 'user-1', sourceSessionId: 's1', acceptedAtIso: expect.any(String) });
+        expect(setOpenAttempt).toHaveBeenCalledWith({ attemptId: 'attempt-1', userId: 'user-1', sourceSessionId: 's1', acceptedAtIso: expect.any(String), registrationRequired: true });
     });
 
     it.each([
@@ -266,7 +286,9 @@ describe('#1548 — the saved review names the target actually measured by its l
         loadProgress.mockResolvedValue(persistedProgress);
         const initial = renderReview(true);
         await waitFor(() => expect(action()).toHaveAttribute('data-link-state', 'linked'));
-        expect(screen.getByTestId('saved-review')).toHaveTextContent('Name the price first.');
+        // #2187 (Sam): the review shows the saved action, not the AI's own next step beside it.
+        expect(screen.getByTestId('saved-review')).toHaveTextContent(SAVED_ACTION);
+        expect(screen.getByTestId('saved-review')).not.toHaveTextContent('Name the price first.');
         expect(screen.queryByTestId('progress-accept')).not.toBeInTheDocument();
         fireEvent.click(action());
         await waitFor(() => expect(navigate).toHaveBeenCalledWith('/session', PRACTICE_NAV));
@@ -287,7 +309,8 @@ describe('#1548 — the saved review names the target actually measured by its l
         expect(measuredTarget).toHaveTextContent('Separate delivery comparison: Filler rate (saved target: decrease toward 7 percent of words).');
         expect(result.parentElement).toContainElement(measuredTarget);
         expect(measuredTarget).not.toHaveTextContent(/price|3 percent/);
-        expect(screen.getByTestId('saved-review')).toHaveTextContent('Name the price first.');
+        expect(screen.getByTestId('saved-review')).toHaveTextContent(SAVED_ACTION);
+        expect(screen.getByTestId('saved-review')).not.toHaveTextContent('Name the price first.');
         expect(screen.getAllByRole('button')).toHaveLength(1); // review still owns the only practice action
         expect(screen.queryByTestId('progress-accept')).not.toBeInTheDocument();
         expect(recordAttempt).toHaveBeenCalledTimes(1); // reloading the outcome never accepts another attempt
@@ -619,7 +642,8 @@ describe('#1258 P1 — the saved review never skips a valid linked repeat', () =
     });
 
     describe('#1258 RWT 36955422629 hypothesis: the press is recorded with the branch it took (real hook)', () => {
-        const OPEN_MIC: SavedSessionReview = { ...FOCUS, product: 'open_mic', focusBrief: null, focusPoints: [] };
+        // R3 #2176: an Open Mic take carries its own saved pace action, never Focus's.
+        const OPEN_MIC: SavedSessionReview = { ...FOCUS, product: 'open_mic', focusBrief: null, focusPoints: [], nextAction: SLOW_ACTION };
 
         it('Progress UNAVAILABLE (no next-action recommendation): enabled "Try again", the press only re-checks — recorded, no navigation', async () => {
             loadReview.mockResolvedValue(OPEN_MIC);
@@ -690,5 +714,129 @@ describe('#1258 P1 — the saved review never skips a valid linked repeat', () =
             const signatures = practiceState.mock.calls.map(([p]) => JSON.stringify(p));
             expect(new Set(signatures).size).toBe(signatures.length);
         });
+    });
+});
+
+describe('#2187 (Sam) — Practice Again repeats the take-bound action the review shows, never the AI sentence', () => {
+    /** Press the real Practice Again button and return the stored handoff. */
+    beforeEach(() => { loadProgress.mockResolvedValue(ELIGIBLE); });
+    const press = async (expectedPath = '/session') => {
+        await waitFor(() => expect(action()).toHaveAttribute('data-link-state', 'linked'));
+        fireEvent.click(action());
+        await waitFor(() => expect(navigate).toHaveBeenCalledWith(expectedPath, PRACTICE_NAV));
+        expect(recordAttempt).toHaveBeenCalledExactlyOnceWith('rec-1');
+        expect(setOpenAttempt).toHaveBeenCalledOnce();
+        return setOpenAttempt.mock.calls[0][0] as { attemptId: string; repeatTarget?: Parameters<typeof resolveRepeatTarget>[2] };
+    };
+    /** What the Session page will coach for the accepted repeat (the same read it does before the next take). */
+    const coached = async (reference: Parameters<typeof resolveRepeatTarget>[2]) => resolveRepeatTarget('user-1', 's1', reference, () => true);
+
+    it('contrary AI advice: the review says speed up, the saved cue says slow down, and the repeat practises slowing down', async () => {
+        loadReview.mockResolvedValue(OPEN_MIC);
+        renderReview();
+        await waitFor(() => expect(screen.getByTestId('saved-review')).toHaveTextContent('Slow toward 150 words per minute.'));
+        // #2187 (Sam): the contrary AI step is not shown beside the saved action at all.
+        expect(screen.getByTestId('saved-review')).not.toHaveTextContent('Speed up and fill the pauses.');
+        const stored = await press();
+        expect(stored.repeatTarget).toEqual({ version: 1, criterion: 'repeat_saved_action_v1', product: 'open_mic',
+            instructionHash: (await savedActionInstruction(SLOW_ACTION)).instructionHash });
+        const target = await coached(stored.repeatTarget!);
+        expect(target.instruction).toBe('Slow toward 150 words per minute.');
+        expect(target.instruction).not.toMatch(/speed up|pauses/i);
+    });
+
+    it.each([
+        ['the saved review card', undefined],
+        ['the Session return card', ({ action: node }: { action: React.ReactNode }) => <div data-testid="session-none">{node}</div>],
+    ] as const)('coaching off on %s: the repeat still practises the saved action', async (_label, noneFallback) => {
+        loadReview.mockResolvedValue({ ...OPEN_MIC, coaching: { kind: 'none' } });
+        client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+        render(<QueryClientProvider client={client}><SavedPracticeLoopReview sessionId="s1" noneFallback={noneFallback} /></QueryClientProvider>);
+        await waitFor(() => expect(document.body).toHaveTextContent('Slow toward 150 words per minute.'));
+        const stored = await press();
+        expect(stored.repeatTarget).toMatchObject({ criterion: 'repeat_saved_action_v1', product: 'open_mic' });
+        expect((await coached(stored.repeatTarget!)).instruction).toBe('Slow toward 150 words per minute.');
+    });
+
+    it('one missed Focus point: the repeat practises "Cover point 2 next run." on the same linked Focus brief', async () => {
+        renderReview();
+        await waitFor(() => expect(screen.getByTestId('saved-review')).toHaveTextContent(SAVED_ACTION));
+        const stored = await press();
+        expect(stored.repeatTarget).toMatchObject({ criterion: 'repeat_saved_action_v1', product: 'focus_points',
+            focus: { projectId: 'p1', briefId: 'b1', setHash: expect.stringMatching(/^[a-f0-9]{64}$/) } });
+        expect(setActiveObjectiveBrief).toHaveBeenCalledWith(expect.objectContaining({ briefId: 'b1', points: ['One', 'Two'] }));
+        const target = await coached(stored.repeatTarget!);
+        expect(target.instruction).toBe(SAVED_ACTION);
+        expect(target.instruction).not.toContain('Name the price');
+        expect(target.focus).toEqual({ projectId: 'p1', briefId: 'b1', topic: 'Pitch', points: ['One', 'Two'] });
+    });
+
+    it.each([
+        ['Open Mic on track (no pace change to practise)', { ...OPEN_MIC, nextAction: undefined }, { reasonCode: 'ON_TRACK', actionCode: 'MAINTAIN', metric: 'none', value: 0, comparator: 'within_target', templateVersion: 'rec_v1' }],
+        ['Focus with every point detected', { ...FOCUS, nextAction: undefined }, null],
+    ] as const)('CONTROL — no valid saved action (%s): the linked repeat opens with no invented target', async (_label, review, signal) => {
+        loadReview.mockResolvedValue(review as SavedSessionReview);
+        signalOverride = signal;
+        if (review.product === 'focus_points') pointStatuses = ['detected', 'detected'];
+        renderReview();
+        await waitFor(() => expect(screen.getByTestId('saved-review')).toHaveAttribute('data-review-state', 'review'));
+        const stored = await press();
+        expect(stored).not.toHaveProperty('repeatTarget');
+        expect(getOpenAttemptForUser('user-1')?.repeatTarget).toBeUndefined();
+        expect(screen.queryByTestId('saved-review-practice-error')).toBeNull();
+        // The product still opens as reviewed: Focus keeps its linked brief, Open Mic clears any brief.
+        const brief = setActiveObjectiveBrief.mock.lastCall?.[0] as { briefId?: string } | null;
+        expect(brief?.briefId ?? null).toBe(review.product === 'focus_points' ? 'b1' : null);
+    });
+});
+
+/**
+ * #2187 (Sam, Dec 14): both Practice Again buttons (the saved review card and the Session return card) repeat the EXACT saved
+ * take's action with AI coaching off and with transcript saving off. Here the REAL saved-review reader reads the saved row (no
+ * stored AI pair; transcript `available` with coaching off, `not_captured` with transcript saving off), so what the button repeats
+ * comes from the row itself, not from a hand-built review.
+ */
+describe('#2187 (Sam) — Practice Again with coaching off or transcript saving off repeats the exact saved take', () => {
+    const FOCUS_ACTION = { kind: 'focus_coverage' as const, missedPoints: [2], detected: 1, total: 2 };
+    // A Focus repeat is also bound to the take's own point set; the Focus row's pace cue must never become its action.
+    const FOCUS_BINDING = { focus: { projectId: 'p1', briefId: 'b1', setHash: expect.stringMatching(/^[a-f0-9]{64}$/) } };
+    const CASES = [
+        ['coaching off', 'available'],
+        ['transcript saving off', 'not_captured'],
+    ] as const;
+    const BUTTONS = [
+        ['the saved review card', undefined],
+        ['the Session return card', ({ action: node }: { action: React.ReactNode }) => <div data-testid="session-none">{node}</div>],
+    ] as const;
+    const PRODUCTS = [
+        ['Open Mic', 'open_mic', SLOW_ACTION, 'Slow toward 150 words per minute.', {}],
+        ['Focus Points', 'focus_points', FOCUS_ACTION, SAVED_ACTION, FOCUS_BINDING],
+    ] as const;
+    const rows = CASES.flatMap(([mode, transcriptState]) => BUTTONS.flatMap(([button, fallback]) =>
+        PRODUCTS.map(([name, product, saved, text, binding]) => [mode, button, name, transcriptState, fallback, product, saved, text, binding] as const)));
+
+    it.each(rows)('%s, %s, %s: the repeat practises the take\'s saved action', async (_mode, _button, _name, transcriptState, fallback, product, saved, text, binding) => {
+        const actual = await vi.importActual<typeof import('@/services/review/savedSessionReview')>('@/services/review/savedSessionReview');
+        loadProgress.mockResolvedValue(ELIGIBLE);
+        // The saved row: no AI pair (coaching off, or no transcript to coach), the take's own pace cue (also present on the
+        // Focus row, which must never use it), and the transcript state of the case.
+        sourceRead.mockResolvedValue({ data: { id: 's1', product, ai_suggestions: null, transcript_state: transcriptState,
+            next_action_signal: OPEN_MIC_SIGNAL, duration: 60 }, error: null });
+        loadReview.mockImplementation((id: string) => actual.loadSavedSessionReview(id));
+        client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+        render(<QueryClientProvider client={client}><SavedPracticeLoopReview sessionId="s1" noneFallback={fallback} /></QueryClientProvider>);
+        await waitFor(() => expect(document.body).toHaveTextContent(text));
+        expect(displayedSource?.loadedSessionId, 'the reader proved the row is this take').toBe('s1');
+        expect(displayedSource?.coaching.kind, 'no AI pair on this take').toBe('none');
+
+        await waitFor(() => expect(action()).toHaveAttribute('data-link-state', 'linked'));
+        fireEvent.click(action());
+        await waitFor(() => expect(navigate).toHaveBeenCalledWith('/session', PRACTICE_NAV));
+        expect(recordAttempt).toHaveBeenCalledExactlyOnceWith('rec-1');
+        const stored = setOpenAttempt.mock.calls[0][0] as { repeatTarget?: Parameters<typeof resolveRepeatTarget>[2] };
+        expect(stored.repeatTarget).toMatchObject({ version: 1, criterion: 'repeat_saved_action_v1', product, ...binding,
+            instructionHash: (await savedActionInstruction(saved)).instructionHash });
+        const target = await resolveRepeatTarget('user-1', 's1', stored.repeatTarget!, () => true);
+        expect(target.instruction, 'the next take coaches exactly the saved action').toBe(text);
     });
 });

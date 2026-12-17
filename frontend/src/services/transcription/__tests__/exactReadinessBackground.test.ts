@@ -14,13 +14,18 @@ import { STTStrategyFactory } from '../STTStrategyFactory';
 import { Result } from '../modes/types';
 import { VERIFIED_MODEL_CACHE } from '../verifiedAssetFetch';
 import type { NavigateFunction } from 'react-router-dom';
+import configuredSelection from '../../../config/private-stt.config.json';
+import { CANDIDATES as REGISTERED_CANDIDATES, type CandidateId as RegisteredCandidateId } from '../candidateRegistry';
+/** Turn-key: the ONE checked-in selection line, read the way the app reads it, so adopting a qualified candidate needs no test edit. */
+const CONFIGURED_CANDIDATE_ID = configuredSelection.candidate as RegisteredCandidateId;
+const CONFIGURED_CANDIDATE = REGISTERED_CANDIDATES[CONFIGURED_CANDIDATE_ID];
 
 vi.mock('../STTStrategyFactory');
 vi.mock('@/lib/toast', () => ({ toast: { info: vi.fn(), success: vi.fn(), error: vi.fn(), warning: vi.fn(), dismiss: vi.fn() } }));
 
 const files = ['config.json', 'tokenizer.json', 'tokenizer_config.json', 'preprocessor_config.json', 'generation_config.json',
     'onnx/encoder_model_quantized.onnx', 'onnx/decoder_model_merged_quantized.onnx'];
-const exact = () => files.map(file => `${window.location.origin}/models/whisper-base.en/${file}`);
+const exact = () => files.map(file => `${window.location.origin}/models/${CONFIGURED_CANDIDATE.execution.localModelId}/${file}`);
 function cache(urls: readonly string[], name = 'transformers-cache') {
     vi.stubGlobal('caches', {
         has: vi.fn(async (cacheName: string) => cacheName === name),

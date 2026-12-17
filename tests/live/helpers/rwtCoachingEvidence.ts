@@ -54,11 +54,37 @@ const FIXTURES = (JSON.parse(readFileSync(
     resolve(dirname(fileURLToPath(import.meta.url)), '../../fixtures/rwt/rwt-fixtures.manifest.json'), 'utf8',
 )) as { fixtures: Record<string, { sha256: string; kind: string }> }).fixtures;
 
+/**
+ * J3.b (#2039): the Practice-again take of `focus_points_partial_tts` plays its own pinned repeat recording. That is the only
+ * pair whose takes may name different fixtures; every other first and repeat take must name the same fixture.
+ */
+export const RWT_REPEAT_FIXTURE_FOR: Readonly<Record<string, string>> = Object.freeze({
+  focus_points_partial_tts: 'focus_points_partial_repeat_tts',
+});
+/** The fixture the repeat take must name: the first take's own, or its pinned repeat recording. */
+export function expectedRepeatFixtureName(firstFixtureName: string): string {
+  return Object.prototype.hasOwnProperty.call(RWT_REPEAT_FIXTURE_FOR, firstFixtureName)
+    ? RWT_REPEAT_FIXTURE_FOR[firstFixtureName] : firstFixtureName;
+}
+
 export interface CoachingPair {
   version: 'gemini_coaching_v1' | 'gemini_coaching_focus_v1';
   what_worked: string;
   what_to_try_next: string;
 }
+
+/**
+ * #2187 (Sam's call on review P2: "Keep What went well; omit the independent AI action when a saved action exists").
+ * What a review RENDERED. With no saved next action it is the AI's pair, word for word. When the take's own saved next
+ * action is shown, the AI's step is not shown at all, so the record is "What went well" plus the take that action is bound
+ * to: the server's step is never passed off as rendered.
+ */
+export interface RenderedWithSavedAction {
+  version: CoachingPair['version'];
+  what_worked: string;
+  next_action_session_id: string;
+}
+export type RenderedCoaching = CoachingPair | RenderedWithSavedAction;
 
 export interface CoachingAuthorityReceipt {
   session_id: string;
@@ -76,7 +102,7 @@ type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string
 
 interface PromptPointReadback {
   label: string;
-  verdict: 'detected' | 'not_detected' | 'unavailable';
+  verdict: 'detected' | 'partial' | 'not_detected' | 'unavailable';
   detectedAtSeconds: number | null;
 }
 
@@ -115,8 +141,24 @@ interface PromptGenerationReceipt {
     has_session: boolean;
     client_release_id: string | null;
     session_binding_sha256: string | null;
+    /** PO 2026-12-04 Auto fallback: present only when the Edge ran Auto (see AUTO_FALLBACK_RESPONSE_KEYS). */
+    fallback_mode?: string;
+    fallback_path?: string | null;
+    fallback_moved?: boolean;
+    fallback_claude?: string;
+    fallback_override?: string;
+    attempt_1_reason?: string | null;
+    attempt_1_status?: number | null;
+    attempt_2_reason?: string | null;
+    attempt_2_status?: number | null;
   };
 }
+
+/** The Edge diagnostic's Auto-fallback fields, copied into the generation receipt only when the Edge emitted them. */
+export const AUTO_FALLBACK_RESPONSE_KEYS = Object.freeze([
+  'fallback_mode', 'fallback_path', 'fallback_moved', 'fallback_claude', 'fallback_override',
+  'attempt_1_reason', 'attempt_1_status', 'attempt_2_reason', 'attempt_2_status',
+] as const);
 
 export interface RwtCoachingTakeEvidence {
   runId: string;
@@ -159,7 +201,7 @@ export interface RwtCoachingTakeEvidence {
   promptSha256: string | null;
   promptGenerationReceipt?: PromptGenerationReceipt;
   authorityReceipt: CoachingAuthorityReceipt;
-  renderedSuggestions: CoachingPair;
+  renderedSuggestions: RenderedCoaching;
 }
 
 export interface RwtCoachingEvidenceInput {
@@ -210,6 +252,15 @@ export function canonicalSuggestionSha256(value: unknown): string {
   return createHash('sha256').update(jsonbText(value), 'utf8').digest('hex');
 }
 
+const exactRenderedAction = (value: unknown): value is RenderedWithSavedAction => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const item = value as Record<string, unknown>;
+  return JSON.stringify(Object.keys(item).sort()) === JSON.stringify(['next_action_session_id', 'version', 'what_worked'])
+    && (item.version === 'gemini_coaching_v1' || item.version === 'gemini_coaching_focus_v1')
+    && typeof item.what_worked === 'string' && item.what_worked.trim().length > 0
+    && typeof item.next_action_session_id === 'string' && item.next_action_session_id.length > 0;
+};
+
 const exactPair = (value: unknown): value is CoachingPair => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const item = value as Record<string, unknown>;
@@ -221,6 +272,20 @@ const exactPair = (value: unknown): value is CoachingPair => {
 
 const PROMPT_INPUT_MAX_CHARS = 8000;
 const PROMPT_FOCUS_LABEL_MAX_CHARS = 200;
+/** R7: byte-for-byte the Edge's `FILLER_LOWER_BOUND_RULE` (get-ai-suggestions/index.ts); change both together. */
+const FILLER_LOWER_BOUND_RULE = 'Detected filler words are a lower bound, not an exact count. You may mention filler words neutrally, but never state an exact filler count, never praise a low filler count, and never make filler words the next step or a target, numeric or otherwise (for example, do not recommend "pause instead of um").';
+const FILLER_UNAVAILABLE_SIGNAL = '- Filler measurements are unavailable for this take. Do not make filler claims or suggest a filler-based next step.';
+
+// A zero detector result cannot distinguish clean speech from missed disfluencies (#1472).
+// Keep this rule identical in the Edge prompt and independent prompt reconstruction.
+function hasObservedFillers(evidence: unknown, legacy: boolean): boolean {
+  if (evidence === null || typeof evidence !== 'object' || Array.isArray(evidence)) return false;
+  const counts = Object.values(evidence).map((value: unknown) =>
+    legacy && value !== null && typeof value === 'object' && !Array.isArray(value)
+      ? (value as Record<string, unknown>).count : value);
+  return counts.every((count) => typeof count === 'number' && Number.isInteger(count) && count >= 0 && count <= 1_000_000)
+    && counts.some((count) => typeof count === 'number' && count > 0);
+}
 
 /** Recompute the Edge's response-only selected-session binding from the authenticated DB readback identity. */
 export function coachingSessionBindingSha256(userId: string, sessionId: string): string {
@@ -244,7 +309,7 @@ function promptContextIsComplete(value: unknown): value is PromptContextReadback
     for (const point of focus.points) {
       const item = exactKeys(point, ['label', 'verdict', 'detectedAtSeconds'], [], 'promptContext.focusContext.point');
       if (typeof item.label !== 'string'
-        || !['detected', 'not_detected', 'unavailable'].includes(String(item.verdict))
+        || !['detected', 'partial', 'not_detected', 'unavailable'].includes(String(item.verdict))
         || (item.detectedAtSeconds !== null && (typeof item.detectedAtSeconds !== 'number' || !Number.isFinite(item.detectedAtSeconds)))) return false;
     }
     return focus.points.length > 0;
@@ -279,7 +344,9 @@ export function recomputeCoachingPromptSha256(
   if (!['wpm', 'filler_counts', 'filler_words', 'next_action_signal'].every((key) => Object.prototype.hasOwnProperty.call(metrics, key))) return null;
   if (metrics.wpm !== null && (typeof metrics.wpm !== 'number' || !Number.isFinite(metrics.wpm))) return null;
   const fillerEvidence = metrics.filler_counts ?? metrics.filler_words;
-  const fillers = `- Filler Words: ${fillerEvidence == null ? 'N/A' : JSON.stringify(fillerEvidence)}`;
+  const fillers = !hasObservedFillers(fillerEvidence, metrics.filler_counts == null)
+    ? FILLER_UNAVAILABLE_SIGNAL
+    : `- Detected filler words (lower bound; some may be missed): ${JSON.stringify(fillerEvidence)}\n      ${FILLER_LOWER_BOUND_RULE}`;
   const pace = `- Words Per Minute (WPM): ${metrics.wpm ?? 'N/A'}`;
   let metricsText: string;
   let focusText = '';
@@ -294,15 +361,19 @@ export function recomputeCoachingPromptSha256(
       ? `\n      Delivery signal (the one most actionable for this take):\n      ${chosen}\n    `
       : '\n      Delivery signals: none material for this take - coach from the Focus Points results.\n    ';
     const lines = context.focusContext.points.map((point, index) => {
+      const at = point.detectedAtSeconds !== null ? ` at ${promptClockText(point.detectedAtSeconds)}` : '';
       const result = point.verdict === 'detected'
-        ? `detected${point.detectedAtSeconds !== null ? ` at ${promptClockText(point.detectedAtSeconds)}` : ''}`
+        ? `detected${at}`
+        : point.verdict === 'partial'
+          ? `partly made${at} (some of the point came through, but not all of it)`
         : point.verdict === 'not_detected'
-          ? 'not detected by the keyword matcher (the speaker may have covered it in other words)'
+          ? 'not yet clearly detected by the app\'s point checker (the speaker may have said it in other words)'
           : 'not checked';
       return `      ${index + 1}. ${promptQuoteLabel(point.label)}: ${result}`;
     });
     const allDetected = context.focusContext.points.every((point) => point.verdict === 'detected');
-    focusText = `\n      Focus Points session. The speaker chose these points to cover, in this order${context.focusContext.topic ? `, for the topic ${promptQuoteLabel(context.focusContext.topic)}` : ''}. A keyword matcher checked the transcript for each:\n${lines.join('\n')}\n\n      Focus Points coaching rules:\n      - Both phrases must help the speaker cover THESE chosen points in the next run: which point to open, introduce or signpost, where it belongs, or pacing between points, when this transcript and these results support it.\n      - "Not detected" is only what the matcher found. Never say a point was missed, skipped or not mentioned; suggest how to make it unmistakable instead.\n${allDetected ? '      - Every point was detected. Do not suggest covering a point as if it were missing; coach placement, transitions or pace between points.\n' : ''}`;
+    const anyPartial = context.focusContext.points.some((point) => point.verdict === 'partial');
+    focusText = `\n      Focus Points session. The speaker chose these points to cover, in this order${context.focusContext.topic ? `, for the topic ${promptQuoteLabel(context.focusContext.topic)}` : ''}. The app's point checker checked the transcript for each:\n${lines.join('\n')}\n\n      Focus Points coaching rules:\n      - Both phrases must help the speaker make THESE chosen points clear in the next run: which point to open with, introduce or signpost, where it belongs, or pacing between points, when this transcript and these results support it.\n      - "Not yet clearly detected" is only what the point checker found; it is not evidence the speaker left the point out. Never say a point was missed, skipped, forgotten, omitted, overlooked, left out, not mentioned, not covered or never reached, and never call a point missing. For such a point, suggest how to make it clearer or more prominent next time: name it plainly, signpost it, place it earlier, or give it its own pause.\n${anyPartial ? '      - A "partly made" point is neither fully made nor missing. Never praise it as fully made or complete; suggest how to make all of it come through next time.\n' : ''}${allDetected ? '      - Every point was detected. Do not suggest covering a point as if it were missing; coach placement, transitions or pace between points.\n' : ''}`;
   }
   const fullMetricsText = `${metricsText}${focusText}`;
   const prompt = coachingContract.promptTemplate.replace(
@@ -312,7 +383,7 @@ export function recomputeCoachingPromptSha256(
   return createHash('sha256').update(prompt, 'utf8').digest('hex');
 }
 
-function evaluatePromptBinding(take: RwtCoachingTakeEvidence, releaseSha: string) {
+export function evaluateCoachingPromptBinding(take: RwtCoachingTakeEvidence, releaseSha: string) {
   const hold = (reason: string) => ({ verdict: 'HOLD' as const, reason });
   const proof = take.promptGenerationReceipt;
   const computed = recomputeCoachingPromptSha256(take.savedInputReadback);
@@ -325,11 +396,16 @@ function evaluatePromptBinding(take: RwtCoachingTakeEvidence, releaseSha: string
     response = exactKeys(proof.response,
       ['request_id', 'attempt_id', 'client_attempt', 'status', 'outcome', 'reason', 'provider', 'configured_model',
         'observed_model', 'source', 'provider_attempts', 'retry_count', 'prompt_sha256', 'product', 'has_session',
-        'client_release_id', 'session_binding_sha256'], [], 'promptGenerationReceipt.response');
+        'client_release_id', 'session_binding_sha256'], AUTO_FALLBACK_RESPONSE_KEYS, 'promptGenerationReceipt.response');
   } catch {
     return hold('generation_receipt_shape_unavailable');
   }
   const expectedSessionBinding = coachingSessionBindingSha256(take.savedInputReadback.userId, take.savedInputReadback.sessionId);
+  // A receipt that claims the Auto fallback must prove all of it; one that does not claim it keeps today's exact rules.
+  // Edge sends fallback_mode:'auto' on every Auto request, so the claim is a move or a Claude answer for a Gemini
+  // selection, never the mode alone (a first-attempt Gemini success is ordinary Gemini proof).
+  const fallback = response.fallback_moved === true || response.provider === 'anthropic_claude'
+    && approvedCoachingProvider(String(response.configured_model)) === 'google_gemini';
   const requestMatches = request.sessionId === take.savedInputReadback.sessionId
     && request.product === take.savedInputReadback.product
     && request.requestId === response.request_id && request.attemptId === response.attempt_id
@@ -339,13 +415,23 @@ function evaluatePromptBinding(take: RwtCoachingTakeEvidence, releaseSha: string
         && take.diagnosticAttemptId === request.attemptId
         && take.diagnosticClientAttempt === request.clientAttempt));
   const responseMatches = response.status === 200 && response.outcome === 'success' && response.reason === 'none'
-    && response.provider === 'google_gemini' && response.source === 'fresh' && response.has_session === true
+    && response.provider === (fallback ? 'anthropic_claude' : approvedCoachingProvider(String(response.configured_model)))
+    && response.source === 'fresh' && response.has_session === true
+    && response.provider === take.authorityReceipt.provider
     && response.product === take.savedInputReadback.product && response.client_release_id === releaseSha
-    && response.configured_model === coachingContract.model && response.observed_model === take.authorityReceipt.model
+    && isApprovedCoachingSelection(String(response.configured_model))
+    && (take.source !== 'fresh' || response.configured_model === take.configuredModel)
+    && response.observed_model === take.authorityReceipt.model
+    && (fallback ? APPROVED_CLAUDE_MODELS.includes(String(response.observed_model))
+      : response.configured_model === coachingContract.model
+      ? (response.observed_model === coachingContract.model
+        || /^-\d{3}$/.test(String(response.observed_model).slice(coachingContract.model.length))
+          && String(response.observed_model).startsWith(coachingContract.model))
+      : response.observed_model === response.configured_model)
     && Number.isInteger(response.provider_attempts) && Number(response.provider_attempts) >= 1
     && response.retry_count === Number(response.provider_attempts) - 1
     && response.session_binding_sha256 === expectedSessionBinding;
-  if (!requestMatches || !responseMatches) {
+  if (!requestMatches || !responseMatches || (fallback && !provenAutoFallback(take, releaseSha))) {
     return { verdict: 'FAIL' as const, reason: 'generation_request_or_session_binding_mismatch', recomputedSha256: computed };
   }
   if (!SHA64.test(String(response.prompt_sha256)) || response.prompt_sha256 !== computed
@@ -354,6 +440,54 @@ function evaluatePromptBinding(take: RwtCoachingTakeEvidence, releaseSha: string
     return { verdict: 'FAIL' as const, reason: 'server_prompt_digest_mismatch', recomputedSha256: computed };
   }
   return { verdict: 'PASS' as const, reason: 'recomputed_from_bound_saved_prompt_inputs', recomputedSha256: computed };
+}
+
+/**
+ * PO 2026-11-29 (Claude adapter; Sam on #2015 32e291b7): the provider that OFFERS an approved coaching model, or null. Each
+ * approved model belongs to exactly one provider, so a binding check can require the provider that actually answered to be
+ * that model's provider (never "any provider"). Gemini: the reviewed families, unchanged. Claude: exactly the two approved
+ * pinnable models (the Edge's providers/claudeModels.ts and the pin table's CHECK), by their exact ids.
+ */
+export const APPROVED_CLAUDE_MODELS: readonly string[] = Object.freeze(['claude-sonnet-5-5', 'claude-haiku-5-5']);
+export function approvedCoachingProvider(id: string): 'google_gemini' | 'anthropic_claude' | null {
+    if (APPROVED_CLAUDE_MODELS.includes(id)) return 'anthropic_claude';
+    if (id === coachingContract.model || /^gemini-4-(hydrogen|neon|argon|carbon)$/.test(id)) return 'google_gemini';
+    const match = /^gemini-(\d{1,3})(?:\.(\d{1,3}))?-(?:pro|flash|flash-lite)(?:-\d{3})?$/.exec(id);
+    return !!match && (Number(match[1]) >= 4 || (Number(match[1]) === 3 && Number(match[2] ?? 0) >= 5)) ? 'google_gemini' : null;
+}
+export function isApprovedCoachingSelection(id: string): boolean {
+    return approvedCoachingProvider(id) !== null;
+}
+
+/**
+ * PO 2026-12-04 coaching fallback (Sam 2026-12-14): Auto may answer a selected Gemini's request with an approved Claude. That
+ * Claude answer counts ONLY when the take's own bound generation receipt (same request, attempt, session binding and release)
+ * proves the whole path: Auto mode, exactly `selected_gemini>claude`, moved, Claude reserved inside the cap, no Claude-first
+ * override, an eligible first failure (the Gemini's own timeout, a 429 or a 503), and a fresh approved Claude answer on the
+ * second attempt. A cache replay, a pin, an override start or any other path keeps today's rule: the model's own provider.
+ */
+export function provenAutoFallback(take: RwtCoachingTakeEvidence, releaseSha: string): boolean {
+  const proof = take.promptGenerationReceipt;
+  if (!proof || take.source !== 'fresh') return false;
+  const r = proof.response;
+  const q = proof.request;
+  const eligibleFailure = r.attempt_1_reason === 'provider_timeout'
+    || (r.attempt_1_reason === 'provider_http_4xx' && r.attempt_1_status === 429)
+    || (r.attempt_1_reason === 'provider_http_5xx' && r.attempt_1_status === 503);
+  return r.fallback_mode === 'auto' && r.fallback_path === 'selected_gemini>claude' && r.fallback_moved === true
+    && r.fallback_claude === 'reserved' && ['none', 'set', 'not_set'].includes(String(r.fallback_override))
+    && eligibleFailure && r.attempt_2_reason === 'none' && r.attempt_2_status === 200
+    && r.status === 200 && r.outcome === 'success' && r.reason === 'none' && r.source === 'fresh'
+    && approvedCoachingProvider(String(r.configured_model)) === 'google_gemini' && r.configured_model === take.configuredModel
+    && r.provider === 'anthropic_claude' && APPROVED_CLAUDE_MODELS.includes(String(r.observed_model))
+    && r.provider_attempts === 2 && r.retry_count === 1 && take.providerAttempts === 2 && take.retryCount === 1
+    && q.sessionId === take.sessionId && q.product === take.product
+    && q.requestId === take.diagnosticRequestId && q.attemptId === take.diagnosticAttemptId
+    && q.clientAttempt === take.diagnosticClientAttempt
+    && r.request_id === q.requestId && r.attempt_id === q.attemptId && r.client_attempt === q.clientAttempt
+    && q.clientReleaseId === releaseSha && r.client_release_id === releaseSha
+    && r.session_binding_sha256 === coachingSessionBindingSha256(take.userId, take.sessionId)
+    && take.authorityReceipt.provider === 'anthropic_claude' && take.authorityReceipt.model === r.observed_model;
 }
 
 function validateTake(take: RwtCoachingTakeEvidence, releaseSha: string, label: string): void {
@@ -389,18 +523,21 @@ function validateTake(take: RwtCoachingTakeEvidence, releaseSha: string, label: 
     || take.diagnosticStatus !== 200 || take.diagnosticOutcome !== 'success' || take.diagnosticReason !== 'none'
     || !Number.isInteger(take.providerAttempts) || take.providerAttempts < 0 || take.providerAttempts > EDGE_MAX_PROVIDER_ATTEMPTS
     || !Number.isInteger(take.retryCount) || take.retryCount < 0 || take.retryCount > EDGE_MAX_PROVIDER_ATTEMPTS - 1
-    || !MODEL_ID.test(take.configuredModel) || take.configuredModel !== coachingContract.model
+    || !MODEL_ID.test(take.configuredModel) || !isApprovedCoachingSelection(take.configuredModel)
     || !Number.isFinite(take.providerDurationMs) || take.providerDurationMs < 0
     || !Number.isFinite(take.totalDurationMs) || take.totalDurationMs < take.providerDurationMs
     || (take.promptSha256 !== null && !SHA64.test(take.promptSha256))) {
-    if (take.configuredModel !== coachingContract.model) throw new Error(`${label}: configured model does not match the active coaching contract`);
+    if (!isApprovedCoachingSelection(take.configuredModel)) throw new Error(`${label}: configured model is outside the approved coaching selection`);
     throw new Error(`${label}: model or timing evidence is incomplete`);
   }
 
   const receipt = take.authorityReceipt;
   const computedSuggestionSha256 = canonicalSuggestionSha256(receipt.ai_suggestions);
   if (receipt.session_id !== take.sessionId || receipt.user_id !== take.userId
-    || receipt.provider !== 'google_gemini' || receipt.provider_request_made !== true
+    || receipt.provider !== (provenAutoFallback(take, releaseSha) ? 'anthropic_claude' : approvedCoachingProvider(take.configuredModel))
+    // A receipt that claims an Auto move must prove all of it, even when the configured model alone would pass (a pin).
+    || (take.promptGenerationReceipt?.response.fallback_moved === true && !provenAutoFallback(take, releaseSha))
+    || receipt.provider_request_made !== true
     || !MODEL_ID.test(receipt.model) || !SHA64.test(receipt.receipt_suggestion_sha256)
     || !SHA64.test(receipt.current_suggestion_sha256)
     || receipt.current_suggestion_sha256 !== receipt.receipt_suggestion_sha256) {
@@ -421,10 +558,14 @@ function validateTake(take: RwtCoachingTakeEvidence, releaseSha: string, label: 
   if (take.source === 'cache' && (take.providerAttempts !== 0 || take.retryCount !== 0 || take.providerDurationMs !== 0)) {
     throw new Error(`${label}: cache replay must not claim a provider attempt or provider latency`);
   }
-  if (!exactPair(take.renderedSuggestions)
-    || take.renderedSuggestions.version !== receipt.ai_suggestions.version
-    || take.renderedSuggestions.what_worked !== receipt.ai_suggestions.what_worked
-    || take.renderedSuggestions.what_to_try_next !== receipt.ai_suggestions.what_to_try_next) {
+  const rendered = take.renderedSuggestions;
+  const renderedAgrees = exactPair(rendered)
+    ? rendered.version === receipt.ai_suggestions.version && rendered.what_worked === receipt.ai_suggestions.what_worked
+      && rendered.what_to_try_next === receipt.ai_suggestions.what_to_try_next
+    // #2187: the AI's step was withheld for this take's own saved action; "What went well" must still be the saved one.
+    : exactRenderedAction(rendered) && rendered.version === receipt.ai_suggestions.version
+      && rendered.what_worked === receipt.ai_suggestions.what_worked && rendered.next_action_session_id === take.sessionId;
+  if (!renderedAgrees) {
     throw new Error(`${label}: rendered suggestions differ from the server-authorized saved pair`);
   }
   if (take.product === 'open_mic' && receipt.ai_suggestions.version !== 'gemini_coaching_v1') {
@@ -448,10 +589,12 @@ export function buildRwtCoachingEvidenceArtifact(rawInput: RwtCoachingEvidenceIn
   validateTake(input.firstTake, input.releaseSha, 'firstTake');
   validateTake(input.repeatTake, input.releaseSha, 'repeatTake');
   if (input.firstTake.runId !== input.repeatTake.runId || input.firstTake.suiteId !== input.repeatTake.suiteId
-    || input.firstTake.product !== input.repeatTake.product || input.firstTake.fixtureName !== input.repeatTake.fixtureName
+    || input.firstTake.product !== input.repeatTake.product
+    || input.repeatTake.fixtureName !== expectedRepeatFixtureName(input.firstTake.fixtureName)
     || input.firstTake.sessionId === input.repeatTake.sessionId) {
     throw new Error('first and repeat take identities are inconsistent or reuse a session');
   }
+  const distinctRepeat = input.repeatTake.fixtureName !== input.firstTake.fixtureName;
   return {
     schemaVersion: 'rwt_coaching_evidence_v1' as const,
     visibility: 'restricted_synthetic' as const,
@@ -459,8 +602,9 @@ export function buildRwtCoachingEvidenceArtifact(rawInput: RwtCoachingEvidenceIn
     suiteId: input.firstTake.suiteId,
     product: input.firstTake.product,
     fixture: { name: input.firstTake.fixtureName, sha256: input.firstTake.fixtureSha256 },
-    firstTake: { ...input.firstTake, promptBinding: evaluatePromptBinding(input.firstTake, input.releaseSha) },
-    repeatTake: { ...input.repeatTake, promptBinding: evaluatePromptBinding(input.repeatTake, input.releaseSha) },
+    ...(distinctRepeat ? { repeatFixture: { name: input.repeatTake.fixtureName, sha256: input.repeatTake.fixtureSha256 } } : {}),
+    firstTake: { ...input.firstTake, promptBinding: evaluateCoachingPromptBinding(input.firstTake, input.releaseSha) },
+    repeatTake: { ...input.repeatTake, promptBinding: evaluateCoachingPromptBinding(input.repeatTake, input.releaseSha) },
   };
 }
 

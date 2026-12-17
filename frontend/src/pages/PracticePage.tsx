@@ -27,7 +27,7 @@ import { usePracticeSurface } from '@/components/practice/PracticeSurfaceContext
 import { AuthenticatedHome } from '@/components/practice/AuthenticatedHome';
 import { useHomeStreak } from '@/components/practice/useHomeStreak';
 import { ObjectiveSetupDialog } from '@/components/practice/ObjectiveSetupDialog';
-import { useSessionStore } from '@/stores/useSessionStore';
+import { chooseFocusPoints, chooseOpenMic } from '@/services/practiceProductSelection';
 import { useRecentPracticeSummary } from '@/hooks/useRecentPracticeSummary';
 import type { PracticeSurface } from '@/services/pageContext';
 import {
@@ -42,6 +42,8 @@ import { BrowserWarning } from '@/components/BrowserWarning';
 import { useBrowserSupport } from '@/hooks/useBrowserSupport';
 import { LandingPricingSection } from '@/components/landing/LandingPricingSection';
 import { ClosingCTASection } from '@/components/landing/ClosingCTASection';
+import { PracticePrivacyPrompt } from '@/components/privacy/PracticePrivacyPrompt';
+import { usePracticePrivacyStore } from '@/services/practicePrivacy';
 
 export default function PracticePage() {
   const navigate = useNavigate();
@@ -54,6 +56,10 @@ export default function PracticePage() {
   // #1042 PR4: narrow recent-session read (authed only; the hook is disabled without a user).
   const { data: recentSessions, isLoading: recentLoading, error: recentError } = useRecentPracticeSummary();
   const lastSession = recentSessions && recentSessions.length > 0 ? recentSessions[0] : null;
+  // #1835: an owner with no recorded privacy choice is asked here, on their next Practice visit. Until they answer, saving
+  // and coaching stay off. Existing users (with saved practice) get the S2 copy; past data is left as it is.
+  const privacyStatus = usePracticePrivacyStore((state) => (state.ownerId === user?.id ? state.status : 'loading'));
+  const askPrivacy = isAuthed && privacyStatus === 'unknown' && !recentLoading;
   // #1093: the streak is now server-authoritative (get_practice_streak, #1098) — NOT the dead
   // check-usage-limit.streak_count and NOT a localStorage guess. Keyed by user id with stale-response
   // protection; the chip is always visible (loading → skeleton, else a settled label).
@@ -108,7 +114,8 @@ export default function PracticePage() {
   const startFreeform = () => {
     trackPracticeModeSelected('quick', 'landing_card');
     trackFreeformPracticeStarted('landing_card');
-    if (isAuthed) navigate('/session');
+    // Open Mic is a product choice, not just a route: a Focus Points brief saved earlier must not ride into it.
+    if (isAuthed) { chooseOpenMic(); navigate('/session'); }
     else navigate('/auth/signup', { state: { from: { pathname: '/session' } } });
   };
 
@@ -127,7 +134,8 @@ export default function PracticePage() {
   // A saved brief binds to the store and routes into the session; the stop seam then finalizes per-point
   // coverage (slice 5a). setActiveObjectiveBrief is CONSUMED at the stop seam, so binding here is safe.
   const handleObjectiveReady = ({ briefId, projectId, points, topic, paceGuideSecPerPoint }: { briefId: string; projectId: string; points: string[]; topic: string; paceGuideSecPerPoint: number | null }) => {
-    useSessionStore.getState().setActiveObjectiveBrief({ projectId, briefId, points, topic, paceGuideSecPerPoint });
+    // Mid-take, the choice is deferred to the next take rather than relabelling the one in flight.
+    chooseFocusPoints({ projectId, briefId, points, topic, paceGuideSecPerPoint });
     setObjectiveSetupOpen(false);
     // #1258 PM RETURN 5901196048: saving COMPLETES the url-held intent. One navigation that REPLACES the
     // ?product=focus-points entry, so Back from the session never reopens a blank setup for a brief already saved. The
@@ -142,6 +150,7 @@ export default function PracticePage() {
       // App.tsx owns the single <main id="main-content"> landmark; this is a plain content container.
       <div className="practice-root ss-landing-canvas min-h-screen font-sans antialiased" data-testid="practice-root">
         <div className="practice-content">
+          {askPrivacy && <PracticePrivacyPrompt returning={Boolean(lastSession)} />}
           <AuthenticatedHome
             lastSession={lastSession}
             recentLoading={recentLoading}

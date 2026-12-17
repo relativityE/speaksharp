@@ -19,6 +19,7 @@
 import type { ReceiptRow, Verdict } from './rwtAcceptance';
 import type { CoachingExchange } from './coachingGenerationTap';
 import { bindFailureReports, type ObservedEvent } from './coachingFeedbackAdapter';
+import { PROVIDER_ATTEMPT_REASONS } from '../../../frontend/src/services/telemetry/providerCodes';
 
 /**
  * #1258 — the closed failure reasons `get-ai-suggestions` returns in its 502 body. Read so a failed coaching row names its
@@ -46,6 +47,60 @@ export interface CoachingFailureEvidence {
     reason: string | null;
     /** `diagnostics.provider_status` — the provider's own HTTP status, when it is an integer in 100–599. */
     providerStatus: number | null;
+    /**
+     * Each provider attempt the Edge function reported for this response, in order (`providerAttemptsFrom`). RECORD ONLY:
+     * no verdict reads it, so an intermediate 503 is visible in the receipt without changing what is proved external.
+     */
+    attempts?: readonly ProviderAttempt[];
+}
+
+/** One provider attempt, from the Edge's flat `attempt_N_reason/status/ms` diagnostics. Closed values only. */
+export interface ProviderAttempt {
+    /** 1-based attempt number. */
+    attempt: number;
+    /** The Edge's closed per-attempt outcome (`none` = this attempt answered), else `unrecognized`. */
+    reason: string;
+    /** The provider's HTTP status for this attempt: an integer in 100–599, else null (e.g. a timeout before headers). */
+    status: number | null;
+    /** This attempt's elapsed time: an integer 0–600000 ms, else null. */
+    ms: number | null;
+}
+
+/** The Edge reports at most three provider attempts (`attempt_1_*` … `attempt_3_*`). */
+export const MAX_REPORTED_PROVIDER_ATTEMPTS = 3;
+
+/**
+ * Read every provider attempt the Edge function reported (`diagnostics.attempt_N_reason/status/ms`), in order. Stops at the
+ * first attempt with no reason, and never reads past `diagnostics.provider_attempts`; without a valid count it reads none. Only
+ * closed values enter the receipt: an out-of-vocabulary reason reads `unrecognized`; a malformed status or ms reads null.
+ */
+export function providerAttemptsFrom(diagnostics: unknown): ProviderAttempt[] {
+    if (!diagnostics || typeof diagnostics !== 'object' || Array.isArray(diagnostics)) return [];
+    const d = diagnostics as Record<string, unknown>;
+    const declared = d.provider_attempts;
+    // Sam P3: a history without a valid declared count is not trusted — nothing is recorded ('none reported').
+    if (typeof declared !== 'number' || !Number.isInteger(declared) || declared < 0) return [];
+    const cap = Math.min(declared, MAX_REPORTED_PROVIDER_ATTEMPTS);
+    const intIn = (v: unknown, min: number, max: number): number | null =>
+        typeof v === 'number' && Number.isInteger(v) && v >= min && v <= max ? v : null;
+    const attempts: ProviderAttempt[] = [];
+    for (let n = 1; n <= cap; n++) {
+        const reason = d[`attempt_${n}_reason`];
+        if (reason === undefined || reason === null) break;
+        attempts.push({
+            attempt: n,
+            reason: typeof reason === 'string' && (PROVIDER_ATTEMPT_REASONS as readonly string[]).includes(reason) ? reason : 'unrecognized',
+            status: intIn(d[`attempt_${n}_status`], 100, 599),
+            ms: intIn(d[`attempt_${n}_ms`], 0, 600_000),
+        });
+    }
+    return attempts;
+}
+
+/** The attempts as one closed receipt phrase, e.g. `1 provider_timeout/none/15005ms → 2 provider_http_5xx/503/1922ms`. */
+export function providerAttemptsSummary(attempts: readonly ProviderAttempt[] | undefined): string {
+    if (!attempts || attempts.length === 0) return 'none reported';
+    return attempts.map((a) => `${a.attempt} ${a.reason}/${a.status ?? 'none'}/${a.ms ?? '?'}ms`).join(' → ');
 }
 
 /** Read `diagnostics.provider_status` from a parsed failure body: an integer in 100–599, else null. */
@@ -53,6 +108,14 @@ export function providerStatusFrom(body: unknown): number | null {
     const diagnostics = body && typeof body === 'object' ? (body as { diagnostics?: unknown }).diagnostics : undefined;
     const value = diagnostics && typeof diagnostics === 'object' ? (diagnostics as { provider_status?: unknown }).provider_status : undefined;
     return typeof value === 'number' && Number.isInteger(value) && value >= 100 && value <= 599 ? value : null;
+}
+
+/**
+ * A coaching row's attempt record for the receipt: ONE closed string (receipt evidence holds scalars, not arrays). It is
+ * read from the take's unique terminal exchange only; `providerStatus` stays the FINAL status and no verdict reads this.
+ */
+export function coachingAttemptsEvidence(e: Pick<CoachingFailureEvidence, 'attempts'>): { providerAttempts: string } {
+    return { providerAttempts: providerAttemptsSummary(e.attempts) };
 }
 
 /** The external outcome the request-bound evidence PROVES, or null when it proves nothing. */
@@ -108,7 +171,7 @@ const UNAVAILABLE_PREFIXES = [
     'UNKNOWN (local normalization): Unknown error.',
     'provider_timeout: The local coaching deadline was exceeded.',
 ] as const;
-const UNAVAILABLE_HEADLINES = new Set(UNAVAILABLE_PREFIXES.map((prefix) => `${prefix} Your session is saved.`));
+export const UNAVAILABLE_HEADLINES = new Set(UNAVAILABLE_PREFIXES.map((prefix) => `${prefix} Your session is saved.`));
 export function isCoachingUnavailableHeadline(text: unknown): boolean {
     return typeof text === 'string' && UNAVAILABLE_HEADLINES.has(text.trim());
 }
@@ -138,7 +201,8 @@ export function coachingParentVerdict(args: {
     if (args.rendered) return { verdict: 'PASS', detail: 'exactly two coaching phrases rendered without any click', external: null };
     const outcome = provenExternalOutcome(args.evidence);
     const base = `coaching did not render (state=${String(args.graceful.reviewState)}, http=${String(args.evidence.httpStatus)}`
-        + `, reason=${String(args.evidence.reason)}, provider_status=${String(args.evidence.providerStatus)})`;
+        + `, reason=${String(args.evidence.reason)}, provider_status=${String(args.evidence.providerStatus)}`
+        + `, attempts: ${providerAttemptsSummary(args.evidence.attempts)})`;
     if (!outcome) return { verdict: 'FAIL', detail: `${base}; the cause is not proved external`, external: null };
     const failed = gracefulFailures(args.graceful);
     if (failed.length > 0) return { verdict: 'FAIL', detail: `${base}; the provider was unavailable but the app did not degrade gracefully: ${failed.join('; ')}`, external: null };
@@ -265,6 +329,7 @@ export function takeExchangeEvidence(forSession: readonly CoachingExchange[]): {
             // arbitrary slug into the receipt and the row detail. Absent diagnostics stay null; neither proves anything.
             reason: exchange.diagnostics ? coachingFailureReason({ reason }) ?? 'unrecognized' : null,
             providerStatus: providerStatusFrom({ diagnostics: exchange.diagnostics }),
+            attempts: providerAttemptsFrom(exchange.diagnostics),
         },
         diagnosticRequestId: lifecycle,
         unique: true,

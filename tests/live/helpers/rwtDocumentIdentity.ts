@@ -79,6 +79,18 @@ export class DocumentProvenance {
     lost = false;
     /** The page closed normally: its source ended with it. */
     ended = false;
+    /**
+     * J5.c (rehearsal run 47447341407): CDP reported the session detached while Playwright still said the page was open.
+     * Inside a close the journey PLANNED (`planClose`), a planned close can report in that order, so the detach is not yet
+     * a loss: it stays unproven until the page's own `close` ends the source normally. With no close, the page is never
+     * proven (HOLD); a crash still makes it lost. Outside a planned-close window, an open-page detach is a loss, as before
+     * (Sam, review of #2072 at 4f6633ea: a later ordinary close must never launder an unrelated detach).
+     */
+    private detachPending = false;
+    private closePlanned = false;
+
+    /** The journey is about to close this page itself: only now may a detach that precedes the close await it. */
+    planClose(): void { this.closePlanned = true; }
     /** Keys with more than one browser record or decoded request: no pairing is proven. */
     conflicts = 0;
     private mainFrameId: string | null = null;
@@ -99,7 +111,7 @@ export class DocumentProvenance {
 
     /** Whether everything this page sent can be attributed: a live source that was never lost. */
     get proven(): boolean {
-        return this.live && !this.lost && this.pendingContinuations === 0;
+        return this.live && !this.lost && !this.detachPending && this.pendingContinuations === 0;
     }
 
     /** Terminal acceptance cannot outrun a continuation the browser has not acknowledged. */
@@ -120,7 +132,7 @@ export class DocumentProvenance {
 
     /** The reference for one decoded page request; it settles when the browser's own record of the request is joined. */
     refFor(url: string, body: Buffer): DocumentRef {
-        if (!this.attached || this.lost || this.ended) { this.detachedRefs += 1; return unresolvedRef(true); }
+        if (!this.attached || this.lost || this.ended || this.detachPending) { this.detachedRefs += 1; return unresolvedRef(true); }
         const key = keyOf(url, body);
         const ref = unresolvedRef(false);
         this.refs.set(key, [...(this.refs.get(key) ?? []), ref]);
@@ -172,7 +184,7 @@ export class DocumentProvenance {
 
     /** The browser's record of a PostHog request, classified when the browser reported it. */
     onRecord(url: string, body: Buffer, record: BrowserRecord): void {
-        if (this.lost) return;
+        if (this.lost || this.detachPending) return;
         const key = keyOf(url, body);
         this.records.set(key, [...(this.records.get(key) ?? []), record]);
         this.join(key);
@@ -180,8 +192,16 @@ export class DocumentProvenance {
 
     /** The source is gone. A closed page ends it normally; otherwise provenance is lost. Unjoined requests stay unattributed. */
     onSourceGone(pageClosed: boolean): void {
-        if (pageClosed) { this.ended = true; if (this.pendingContinuations > 0) this.lost = true; }
+        if (pageClosed) { this.ended = true; this.detachPending = false; if (this.pendingContinuations > 0) this.lost = true; }
         else this.lost = true;
+        for (const refs of this.refs.values()) for (const ref of refs) if (!ref.resolved) ref.ambiguous = true;
+    }
+
+    /** The CDP session detached. Already closed: a normal end. Open in a planned close: unproven until `close`. Else: lost. */
+    onDetached(pageClosed: boolean): void {
+        if (pageClosed) { this.onSourceGone(true); return; }
+        if (!this.closePlanned) { this.onSourceGone(false); return; }
+        this.detachPending = true;
         for (const refs of this.refs.values()) for (const ref of refs) if (!ref.resolved) ref.ambiguous = true;
     }
 
@@ -273,7 +293,7 @@ export async function trackDocuments(page: Page, cdp: DocumentCdpSession): Promi
             } catch { provenance.settleContinuation(false); }
         }
     }) as never);
-    cdp.on('Inspector.detached', (() => provenance.onSourceGone(closed())) as never);
+    cdp.on('Inspector.detached', (() => provenance.onDetached(closed())) as never);
     cdp.on('Inspector.targetCrashed', (() => provenance.onSourceGone(false)) as never);
     page.on('crash', () => provenance.onSourceGone(false));
     page.on('close', () => provenance.onSourceGone(true));
@@ -297,6 +317,11 @@ export async function trackDocuments(page: Page, cdp: DocumentCdpSession): Promi
 }
 
 /** The page's provenance source. A page with no CDP source gets one whose every request stays unattributed. */
+/** Call immediately before the journey closes `page` itself (J5.c's close-tab leg). No tracker: nothing to plan. */
+export function planPageClose(page: unknown): void {
+    documentTrackerIfAny(page)?.planClose();
+}
+
 export function documentTrackerOf(page: Page): DocumentProvenance {
     let provenance = sources.get(page);
     if (!provenance) { provenance = new DocumentProvenance(); sources.set(page, provenance); }

@@ -9,6 +9,11 @@ import { TransformersJSEngine } from '../TransformersJSEngine';
 import { ENV } from '@/config/TestFlags';
 import { PRIV_STT } from '../../sttConstants';
 import { setupStrictZero } from '../../../../../../tests/setupStrictZero';
+import configuredSelection from '../../../../config/private-stt.config.json';
+import { CANDIDATES as REGISTERED_CANDIDATES, type CandidateId as RegisteredCandidateId } from '../../candidateRegistry';
+/** Turn-key: the ONE checked-in selection line, read the way the app reads it, so adopting a qualified candidate needs no test edit. */
+const CONFIGURED_CANDIDATE_ID = configuredSelection.candidate as RegisteredCandidateId;
+const CONFIGURED_CANDIDATE = REGISTERED_CANDIDATES[CONFIGURED_CANDIDATE_ID];
 
 // Hoist mock factories to top of file
 const { mockPipeline, mockEnv, mockWasm } = vi.hoisted(() => {
@@ -113,7 +118,7 @@ describe('TransformersJSEngine (Unit)', () => {
         expect(result.isOk).toBe(true);
         expect(mockPipeline).toHaveBeenCalledWith(
             'automatic-speech-recognition',
-            'whisper-base.en', // resolved local default (base.en), local-only — strict no-HF
+            CONFIGURED_CANDIDATE.execution.localModelId, // resolved local default (the configured candidate), local-only — strict no-HF
             expect.objectContaining({ quantized: true })
         );
         expect(mockPipeline.mock.calls[0]?.[2]).not.toEqual(expect.objectContaining({ revision: 'main' }));
@@ -280,7 +285,7 @@ describe('TransformersJSEngine (Unit)', () => {
         expect(result.isOk).toBe(true);
         expect(mockPipeline).toHaveBeenCalledWith(
             'automatic-speech-recognition',
-            'whisper-base.en',
+            CONFIGURED_CANDIDATE.execution.localModelId,
             expect.objectContaining({ quantized: true })
         );
         // Strict no-HF: remote models are never enabled on the happy path.

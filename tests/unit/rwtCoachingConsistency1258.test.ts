@@ -8,7 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
-    COACHING_CHARACTER_CEILING, characterCeilingVerdict, fillerAdviceVerdict, openPointReferenceVerdict, readTwoTakesCoaching,
+    COACHING_CHARACTER_CEILING, characterCeilingVerdict, fillerAdviceVerdict, omissionClaimVerdict, openPointReferenceVerdict, readTwoTakesCoaching,
     takesDifferVerdict,
 } from '../live/helpers/rwtCoachingConsistency';
 import { requiredAutomatedRows } from '../live/helpers/rwtAcceptance';
@@ -130,5 +130,63 @@ describe('guards — the journeys write every R4 row, and a provider outage sett
     it('the Open Mic outage scope lists its R4 rows as provider-dependent', () => {
         const acceptance = src('tests/live/helpers/rwtAcceptance.ts');
         expect(acceptance).toContain("'coaching within the character ceiling', 'coaching consistent with saved fillers', 'coaching differs between takes',\n            ...COACHING_DEPENDENT_ANALYTICS_ROWS,");
+    });
+});
+
+describe('omissionClaimVerdict — FAIL only on clear omission claims about chosen points; HOLD when uncertain; PASS otherwise', () => {
+    const labels = ['Money-back guarantee', 'Launch date', 'Pricing tiers'];
+    const verdict = (next: string, l: readonly string[] | null = labels) => omissionClaimVerdict({ well: 'Clear opening with a steady pace.', next, labels: l });
+    it('FAIL past_claim: a past-tense statement of an omission with no negator, any subject', () => {
+        for (const next of ['You missed the money-back guarantee.', 'The launch date was not mentioned.', "You didn't cover the pricing tiers.",
+            'You left it out at the end.', 'You forgot the guarantee.', 'The guarantee went unmentioned.', 'You skipped your strongest point.',
+            // Codex P2 on 7a4fb486: past-tense "never" and perfect forms.
+            'You never mentioned the guarantee.', 'The launch date was never covered.', "You haven't mentioned the launch date.",
+            'The pricing tiers have not been covered.', 'The guarantee has never been addressed.', 'You skipped every point.']) {
+            expect({ next, v: verdict(next) }).toMatchObject({ next, v: { status: 'FAIL', form: 'past_claim' } });
+        }
+        expect(verdict('You missed the guarantee.', null)).toMatchObject({ status: 'FAIL', form: 'past_claim' });
+    });
+    it('FAIL present_point; forward-looking advice is no longer a claim (PO 2026-12-01, #2035: block only what the speaker did)', () => {
+        expect(verdict("Don't skip the guarantee next time.")).toMatchObject({ status: 'PASS', form: 'none' });
+        expect(verdict('Never forget the launch date.')).toMatchObject({ status: 'PASS', form: 'none' });
+        expect(verdict('You are missing one of your chosen points.')).toMatchObject({ status: 'FAIL', form: 'past_claim' });
+        expect(verdict('The pricing tiers are still missing.')).toMatchObject({ status: 'FAIL', form: 'present_point' });
+        expect(verdict('The missing guarantee needs a mention.')).toMatchObject({ status: 'FAIL', form: 'present_point' });
+        expect(verdict('You keep missing the mission statement.', ['Mission statement'])).toMatchObject({ status: 'FAIL', form: 'present_point' });
+    });
+    it('HOLD ambiguous, never PASS: uncertain polarity, a collective point reference, or a point mentioned beside other omission wording', () => {
+        for (const next of [
+            // Codex P2 on 4b4d5083 (denials) and on bb664554 (a negated cause before a real claim): polarity uncertain.
+            'No chosen point was overlooked.', 'Not one point was skipped.',
+            'No clear signposting meant you skipped the launch date.', 'Nothing was omitted, but you skipped the launch date.']) {
+            expect({ next, v: verdict(next) }).toMatchObject({ next, v: { status: 'HOLD', form: 'ambiguous' } });
+        }
+        // PO 2026-12-01 (#2035): a denial, advice, or an indirect phrasing with no speaker subject is not a claim (accepted gap).
+        for (const next of ['You covered every point; nothing was omitted.', 'Do not skip any of your points next time.',
+            'Omit filler words when introducing the launch date.', 'You skip the launch date.', 'Leaving out the launch date weakens the close.']) {
+            expect({ next, v: verdict(next) }).toMatchObject({ next, v: { status: 'PASS', form: 'none' } });
+        }
+    });
+    it('HOLD unknown_point: a passive omission or a missing item, with no point labels to tie it to', () => {
+        expect(verdict('The guarantee was skipped.', null)).toMatchObject({ status: 'HOLD', form: 'unknown_point' });
+        expect(verdict('The guarantee was skipped.', [])).toMatchObject({ status: 'HOLD', form: 'unknown_point' });
+        expect(verdict('The guarantee is still missing.', null)).toMatchObject({ status: 'HOLD', form: 'unknown_point' });
+        // Advice is not a claim even without labels.
+        expect(verdict('Skip the filler words between points.', null)).toMatchObject({ status: 'PASS', form: 'none' });
+    });
+    it('PASS: omission wording plainly not about a chosen point, and advice with none', () => {
+        for (const next of ['Skip the filler words between points.', "Don't miss a breath before the close.", 'Avoid skipping transitions.']) {
+            expect({ next, v: verdict(next) }).toMatchObject({ next, v: { status: 'PASS', form: 'none' } });
+        }
+        // Codex P2 on 01363817: words that only start like an omission verb.
+        for (const [next, l] of [['Your mission statement was clear and well paced.', ['Mission statement', 'Launch date']],
+            ['Name the guarantee early so it is unmistakable.', labels], ['Pause before the launch date so it lands.', labels]] as const) {
+            expect({ next, v: verdict(next, l) }).toMatchObject({ next, v: { status: 'PASS', form: 'none' } });
+        }
+    });
+    it('the verdict records only a closed form token, never the phrase', () => {
+        const v = verdict('You missed the money-back guarantee.');
+        expect(JSON.stringify(v)).not.toContain('money-back');
+        expect(['none', 'past_claim', 'implied_point', 'present_point', 'ambiguous', 'unrelated', 'unknown_point']).toContain(v.form);
     });
 });

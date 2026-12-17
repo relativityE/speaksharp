@@ -1,5 +1,5 @@
 import { assertEquals, assertThrows } from 'https://deno.land/std@0.224.0/assert/mod.ts';
-import { decodeProviderAnswer, decodeProviderError } from '../providerDecode.ts';
+import { decodeProviderAnswer, decodeProviderError } from '../providers/geminiDecode.ts';
 import { geminiProvider } from '../providers/gemini.ts';
 import type { CoachingProvider, ProviderAttemptInput, ProviderAttemptResult } from '../providers/types.ts';
 import evaluationSet from './transcripts.json' with { type: 'json' };
@@ -122,7 +122,7 @@ Deno.test('the prompt is the handler\'s: transcript inserted once and verbatim, 
   // The Focus take with an undetected point carries the handler's rule against saying it was missed.
   const notDetected = evaluationPrompt(SET.items.find((i) => i.id === 'fp-02-point-not-detected')!);
   assertEquals(notDetected.includes('Never say a point was missed'), true);
-  assertEquals(notDetected.includes('Filler Words'), true, 'the take\'s chosen delivery signal (filler_rate)');
+  assertEquals(notDetected.includes('Detected filler words'), true, 'the take\'s chosen delivery signal (filler_rate)');
   assertEquals(notDetected.includes('Words Per Minute'), false);
 });
 

@@ -1,4 +1,6 @@
 import { describe, it, expect } from 'vitest';
+import { deriveNextActionSignal } from '@/utils/nextAction';
+import { renderNextActionCopy } from '@/contracts/nextActionSignal';
 import {
     describeDirection,
     buildTakeaways,
@@ -168,8 +170,8 @@ describe('#1045 buildTakeaways — exactly two, one of them the action (§7)', (
     });
 
     it('the action is measurable — names a metric, a direction and a value', () => {
-        const t = buildTakeaways(mk({ fillerCount: 60 }), null);
-        expect(t.target.metric).toBe('filler_rate');
+        const t = buildTakeaways(mk({ wpm: 210 }), null);
+        expect(t.target.metric).toBe('pace');
         expect(t.target.direction).toBe('decrease');
         expect(t.target.targetValue).toBeGreaterThan(0);
         expect(t.target.units).toBeTruthy();
@@ -181,7 +183,7 @@ describe('#1045 buildTakeaways — exactly two, one of them the action (§7)', (
         const previous = withClarity(mk({ sessionId: 's0' }), 80);
         const t = buildTakeaways(current, previous);
         // a measured fact about the session, not praise and not participation/completion (§7c).
-        expect(t.whatWorked).toMatch(/filler words this session|Pace measured this session/);
+        expect(t.whatWorked).toMatch(/^At least \d+ filler words$|Pace measured this session/);
         expect(t.whatWorked).not.toMatch(/great|excellent|improv|better|nice|well/i);
         expect(t.whatWorked).not.toMatch(/recorded|saved|finished|completed|showed up|full session/i);
         expect(takeawaysWithinLimits(t)).toBe(true);
@@ -230,5 +232,53 @@ describe('#1045 buildTakeaways — "clearer than last" clears the same gates as 
         const previous = { ...cur(80, { sessionId: 's0' }), eligible: false } as ProgressEvaluation;
         const t = buildTakeaways(cur(95, { fillerCount: 30 }), previous);
         expect(t.whatWorked).not.toMatch(/^Clearer than/);
+    });
+});
+
+describe('pace practice carries the displayed cue into the next take', () => {
+    it.each([
+        [160, 6, 'SLOW_DOWN', 'decrease', 150],
+        [120, 6, 'SPEED_UP', 'increase', 130],
+        [160, 60, 'SLOW_DOWN', 'decrease', 150],
+    ] as const)('the %i wpm cue matches the stored Progress target (fillers %i)', (wpm, fillerCount, action, direction, targetValue) => {
+        const evaluation = mk({ wpm, fillerCount });
+        const cue = deriveNextActionSignal({ durationSeconds: 120, wordCount: 300, wpm, countedFillerTotal: fillerCount });
+        expect(cue.actionCode).toBe(action);
+        const takeaway = buildTakeaways(evaluation, null);
+        expect(takeaway.target).toEqual({ metric:'pace', direction, targetValue, units:'words per minute' });
+        expect(renderNextActionCopy(cue).body).toBe(takeaway.practiceThisNext);
+        expect(takeawaysWithinLimits(takeaway)).toBe(true);
+    });
+    it.each([130, 150])('does not prescribe a pace change at %i wpm', (wpm) => {
+        const cue = deriveNextActionSignal({ durationSeconds: 120, wordCount: 300, wpm, countedFillerTotal: 0 });
+        expect(cue.actionCode).toBe('MAINTAIN');
+        expect(buildTakeaways(mk({ wpm }), null).target.metric).not.toBe('pace');
+    });
+});
+
+describe('R7 — a filler count is a lower bound, so Progress never coaches or praises on it', () => {
+    // The on-device model misses many real "uh"/"um", so the saved count is "at least N". A filler target or a
+    // "very few fillers" claim would be built on a number the product cannot measure reliably for real voices.
+    it('pace in range and many counted fillers → the action is NOT a filler target', () => {
+        const t = buildTakeaways(mk({ fillerCount: 60, wpm: 140 }), null);
+        expect(t.target.metric).not.toBe('filler_rate');
+        expect(t.practiceThisNext).not.toMatch(/filler/i);
+    });
+
+    it('out-of-range pace with many fillers → pace still wins', () => {
+        const t = buildTakeaways(mk({ fillerCount: 60, wpm: 210 }), null);
+        expect(t.target.metric).toBe('pace');
+    });
+
+    it('a low counted filler total is never praised as "very few filler words"', () => {
+        const t = buildTakeaways(mk({ fillerCount: 0, wpm: 60 }), null);
+        expect(t.whatWorked).not.toMatch(/very few filler/i);
+    });
+
+    it('the neutral measured fallback states the count as a lower bound', () => {
+        const current = withClarity(mk({ fillerCount: 9, wpm: 220 }), 40);
+        const previous = withClarity(mk({ sessionId: 's0' }), 80);
+        const t = buildTakeaways(current, previous);
+        expect(t.whatWorked).toBe('At least 9 filler words');
     });
 });

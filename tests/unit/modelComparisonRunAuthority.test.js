@@ -1,6 +1,7 @@
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
+import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -16,12 +17,12 @@ const WORKFLOW_REF = `${REPO}/.github/workflows/rc-gates.yml@refs/heads/main`;
 const RUN_ID = 812345;
 const ISSUED_AT = Date.parse('2026-09-13T12:00:00.000Z');
 const DOCUMENT = '11111111-1111-4111-8111-111111111111';
-const EXPECTED = { candidateId: 'v4:distil:q4', journey: 'focus_points', releaseSha: RELEASE, origin: PRODUCTION_ORIGIN, evidenceDocumentId: DOCUMENT };
+const EXPECTED = { candidateId: 'v2:base.en', journey: 'focus_points', releaseSha: RELEASE, origin: PRODUCTION_ORIGIN, evidenceDocumentId: DOCUMENT };
 
 const mint = (overrides = {}) => mintRunAuthorization({
   repository: REPO, ref: 'refs/heads/main', workflowRef: WORKFLOW_REF, workflowSha: WORKFLOW_SHA, sha: RELEASE,
   owner: OWNER, actor: OWNER, triggeringActor: OWNER, runId: RUN_ID, runAttempt: 1, releaseSha: RELEASE,
-  cell: 'v4:distil:q4/focus_points', evidenceDocumentId: DOCUMENT, randomHex: '0123456789abcdef01234567', now: ISSUED_AT,
+  cell: 'v2:base.en/focus_points', evidenceDocumentId: DOCUMENT, randomHex: '0123456789abcdef01234567', now: ISSUED_AT,
   ...overrides,
 });
 /** GitHub's readback of the attempt: `terminal` is a completed authorization run; `in_run` is the executing diagnostic. */
@@ -51,15 +52,15 @@ describe('#1432 PM decisions 5651830241 / 5651842972 — minting one cell\'s aut
     expect(artifact).toEqual({
       schemaVersion: RUN_AUTHORIZATION_VERSION, repository: REPO, workflowPath: '.github/workflows/rc-gates.yml',
       workflowRef: WORKFLOW_REF, workflowSha: WORKFLOW_SHA, runId: RUN_ID, runAttempt: 1, actor: OWNER, releaseSha: RELEASE,
-      origin: PRODUCTION_ORIGIN, candidateId: 'v4:distil:q4', journey: 'focus_points', evidenceDocumentId: DOCUMENT,
+      origin: PRODUCTION_ORIGIN, candidateId: 'v2:base.en', journey: 'focus_points', evidenceDocumentId: DOCUMENT,
       nonce: `run-${RUN_ID}-1-0123456789abcdef01234567`, issuedAt: new Date(ISSUED_AT).toISOString(),
     });
     expect(JSON.stringify(artifact)).not.toMatch(/expires|ttl|key|signature|secret|token/i);
   });
 
-  it('the dispatch vocabulary is exactly the four authorised candidate/journey cells', () => {
+  it('the dispatch vocabulary is exactly the two Base v2 candidate/journey cells', () => {
     expect(COMPARISON_CELLS).toEqual([
-      'v2:base.en/open_mic', 'v2:base.en/focus_points', 'v4:distil:q4/open_mic', 'v4:distil:q4/focus_points',
+      'v2:base.en/open_mic', 'v2:base.en/focus_points',
     ]);
     expect(parseComparisonCell('v2:base.en')).toBeNull();
   });
@@ -79,13 +80,13 @@ describe('#1432 PM decisions 5651830241 / 5651842972 — minting one cell\'s aut
       expect(isDispatchableComparisonCell(cell)).toBe(false);
     }
     // Every dispatchable cell names an authorised candidate, so the matrix cannot grow by accident.
-    expect(COMPARISON_CELLS).toHaveLength(4);
+    expect(COMPARISON_CELLS).toHaveLength(2);
     for (const cell of COMPARISON_CELLS) {
-      expect(cell.startsWith('v2:base.en/') || cell.startsWith('v4:distil:q4/')).toBe(true);
+      expect(cell.startsWith('v2:base.en/')).toBe(true);
       expect(isDispatchableComparisonCell(cell)).toBe(true);
     }
     // The workflow dropdown is covered by the dispatch-input test below, which pins it to
-    // ['none', ...COMPARISON_CELLS] — so it now enforces these four cells and excludes anything deferred.
+    // ['none', ...COMPARISON_CELLS] — so it now enforces these two cells and excludes anything deferred or retired.
   });
 
   it('CASUALTY: historical deferred-candidate evidence still parses, and parsing authorises nothing', () => {
@@ -103,6 +104,19 @@ describe('#1432 PM decisions 5651830241 / 5651842972 — minting one cell\'s aut
     // The parseable set is strictly wider than the dispatchable one, never equal.
     expect(HISTORICAL_COMPARISON_CELLS.length).toBeGreaterThan(COMPARISON_CELLS.length);
     for (const cell of COMPARISON_CELLS) expect(HISTORICAL_COMPARISON_CELLS).toContain(cell);
+  });
+
+  it('never mints a new v4 run but still verifies existing v4 receipts', () => {
+    for (const journey of ['open_mic', 'focus_points']) {
+      const cell = `v4:distil:q4/${journey}`;
+      expect(parseComparisonCell(cell)).toEqual({ candidateId: 'v4:distil:q4', journey });
+      expect(isDispatchableComparisonCell(cell)).toBe(false);
+      expect(() => mint({ cell })).toThrow(/v4 candidate is retired/);
+      const historicalArtifact = { ...mint({ cell: `v2:base.en/${journey}` }), candidateId: 'v4:distil:q4' };
+      expect(check(bundle(historicalArtifact), {
+        expected: { ...EXPECTED, candidateId: 'v4:distil:q4', journey },
+      })).toEqual([]);
+    }
   });
 
   it('CONTROL: a rerun is a distinct attempt and mints a distinct nonce', () => {
@@ -155,6 +169,7 @@ describe('#1432 PM decisions 5651830241 / 5651842972 — minting one cell\'s aut
   });
 
   it.each([
+    ['for a retired v4 cell', { COMPARISON_CELL: 'v4:distil:q4/open_mic' }, /HOLD: comparison cell .* v4 candidate is retired/],
     ['outside GitHub Actions', { GITHUB_ACTIONS: '' }, /HOLD: authorizations are minted only inside the rc-gates\.yml run/],
     ['a rerun triggered by a non-owner', { GITHUB_TRIGGERING_ACTOR: 'intruder' }, /HOLD: authorization must be dispatched and triggered by the repository owner/],
     ['a release other than the dispatched head', { RELEASE_SHA: 'b'.repeat(40) }, /HOLD: release must be the exact commit this run executes/],
@@ -212,7 +227,7 @@ describe('#1432 PM decisions 5651830241 / 5651842972 — trusted check of an aut
     ['reliance before the run completed', (b) => { b.run.updated_at = new Date(ISSUED_AT + 10 * 60_000).toISOString(); }, /relied on before its run completed/],
     ['a nonce from another run', (b) => { b.artifact = { ...b.artifact, nonce: `run-1-1-${'0'.repeat(24)}` }; b.record = b.artifact; }, /nonce was not generated by its authorization run/],
     ['a nonce from another attempt', (b) => { b.artifact = { ...b.artifact, nonce: `run-${RUN_ID}-2-${'0'.repeat(24)}` }; b.record = b.artifact; }, /nonce was not generated by its authorization run/],
-    ['another cell', (b) => { b.artifact = { ...b.artifact, candidateId: 'v2:base.en' }; b.record = b.artifact; }, /candidateId must be "v4:distil:q4"/],
+    ['another cell', (b) => { b.artifact = { ...b.artifact, candidateId: 'v4:distil:q4' }; b.record = b.artifact; }, /candidateId must be "v2:base.en"/],
     ['another document', (b) => { b.artifact = { ...b.artifact, evidenceDocumentId: '33333333-3333-4333-8333-333333333333' }; b.record = b.artifact; }, /evidenceDocumentId must be/],
   ])('CASUALTY: refuses %s', (_label, mutate, message) => {
     const b = bundle();
@@ -314,11 +329,17 @@ describe('#1432 PM decisions 5651830241 / 5651842972 — workflow contracts: one
     expect(inputNames.filter((name) => name.startsWith('comparison'))).toEqual(['comparison_cell', 'comparison_release_sha', 'comparison_evidence_document_id']);
     // #1258 PO 2026-10-12 added rwt_human_reflex_ms (a closed 500/1000 choice). The exact list, not a count, so any
     // run-id, key, pin or envelope input still fails here. diagnostic_release_sha is the closed single-test diagnostic's
-    // exact deployed SHA, validated by validate_rwt_release_binding.cjs before any other step.
+    // exact deployed SHA, validated by validate_rwt_release_binding.cjs before any other step. #1897 added rwt_practice_consent,
+    // a closed unset/save_on/save_on_coaching_on/save_off choice (pinned in rwtPracticeConsentWorkflow1897.test.ts).
     expect(inputNames).toEqual([
       'base_url', 'gate', 'diagnostic_dast_spec', 'diagnostic_dast_grep', 'diagnostic_release_sha', 'comparison_cell', 'rwt_writes_ack',
       'rwt_canary_claim_ack', 'comparison_release_sha', 'comparison_evidence_document_id', 'paid_launch', 'rwt_human_reflex_ms',
+      'rwt_practice_consent', 'rwt_claude_grant',
     ]);
+    // Claude adapter (PO 2026-11-29, Sam on #2018): rwt_claude_grant names a PO-approved one-time spend grant row (an id, not a
+    // key or credential). It reaches the journey only through env and only the run-owned synthetic account's claim carries it.
+    expect(runBlocks(rcGates)).not.toMatch(/inputs\.rwt_claude_grant/);
+    expect(rcGates.match(/RWT_CLAUDE_GRANT: \$\{\{ github\.event\.inputs\.rwt_claude_grant \}\}/g)).toHaveLength(2);
     const cellBlock = inputsBlock.slice(inputsBlock.indexOf('comparison_cell:'), inputsBlock.indexOf('comparison_release_sha:'));
     expect(cellBlock).toContain('type: choice');
     expect(cellBlock).toContain('default: none');
@@ -410,9 +431,23 @@ describe('#1432 PM decisions 5651830241 / 5651842972 — workflow contracts: one
     expect(authorization.indexOf('node scripts/rc-evidence-target-preflight.mjs')).toBeLessThan(authorization.indexOf('node scripts/human-test/mint-model-comparison-authorization.mjs'));
     expect(authorization).toContain('name: model-comparison-authorization-attempt-${{ github.run_attempt }}');
     expect(authorization).toContain('if-no-files-found: error');
-    for (const other of ['gate-1-product', 'gate-2-sast', 'gate-3-dast', 'gate-4-sca', 'gate-5-ux']) {
+    for (const other of ['gate-1-product', 'gate-2-sast', 'gate-4-sca', 'gate-5-ux']) {
       expect(job(other)).toMatch(new RegExp(`if: \\$\\{\\{ github\\.event\\.inputs\\.gate == 'all' \\|\\| github\\.event\\.inputs\\.gate == '${other}' \\}\\}`));
     }
+    // Gate 3 steps aside only for the J8 runner selection, which runs in its own job (Sam, 23 Nov, #1953).
+    // Codex on 6975d161: Gate 3 steps aside ONLY for gate-3-dast with the J8 runner, and the J8 job runs whenever the runner is
+    // requested, so `gate=all` (or any other gate) with the runner set fails loudly in J8's selection step and never skips both.
+    expect(job('gate-3-dast')).toContain("if: ${{ (github.event.inputs.gate == 'all' || github.event.inputs.gate == 'gate-3-dast') && !(github.event.inputs.gate == 'gate-3-dast' && github.event.inputs.rwt_j8_runner != '') }}");
+    expect(job('j8-runner')).toContain("if: ${{ github.event.inputs.rwt_j8_runner != '' }}");
+    const selection = step('Validate the J8 runner selection');
+    expect(selection).toContain('SELECTED_GATE: ${{ github.event.inputs.gate }}');
+    expect(selection).toContain('if (e.SELECTED_GATE !== "gate-3-dast") { console.error("::error::rwt_j8_runner is accepted only with gate gate-3-dast; nothing ran."); process.exit(1); }');
+    expect(selection.indexOf('e.SELECTED_GATE !== "gate-3-dast"')).toBeLessThan(selection.indexOf('require("./scripts/rwt-j8-parent-runner.cjs")'));
+    // Sam, 23 Nov: the J8 entry fixes the step's end from the step's own start, taken first, and this step's limit.
+    const j8Step = step('Run J8 through its parent runner');
+    const { J8_STEP_MS } = createRequire(import.meta.url)('../../tools/cloud-test/nightly/j8-nightly-entry.cjs');
+    expect(j8Step).toContain(`timeout-minutes: ${J8_STEP_MS / 60_000}\n`);
+    expect(j8Step).toMatch(/run: \|\n {10}set -euo pipefail\n(?: {10}#[^\n]*\n)* {10}J8_STEP_STARTED_AT="\$\(date \+%s%3N\)"\n {10}export J8_STEP_STARTED_AT\n/);
     expect(job('gate-3-dast')).toContain(`name: ${DIAGNOSTIC_JOB_NAME}`);
   });
 
@@ -428,7 +463,9 @@ describe('#1432 PM decisions 5651830241 / 5651842972 — workflow contracts: one
   it('the diagnostic receives only this run\'s minted file and a read token, and uploads the attempt\'s content-free authorization', () => {
     const diagnostic = step('Run DAST Live Gate (DIAGNOSTIC single spec — NOT a Gate 3 pass)');
     expect(diagnostic).toContain("MODEL_COMPARISON_AUTHORIZATION_FILE: ${{ github.event.inputs.comparison_cell != 'none' && format('{0}/model-comparison-authorization/model-comparison-authorization.json', runner.temp) || '' }}");
-    expect(diagnostic).toContain('MODEL_COMPARISON_GITHUB_TOKEN: ${{ github.token }}');
+    // Every spec but the read-only nightly inventory receives the read token; that one selector receives an empty value.
+    expect(diagnostic).toContain("          MODEL_COMPARISON_GITHUB_TOKEN: ${{ github.event.inputs.diagnostic_dast_spec != 'tests/live/nightly-run-inventory.live.spec.ts' && github.token || '' }}\n");
+    expect(diagnostic.match(/MODEL_COMPARISON_GITHUB_TOKEN:/g)).toHaveLength(1);
     const upload = step('Upload model-comparison authorization (content-free)');
     expect(upload).toContain('name: model-comparison-authorization-attempt-${{ github.run_attempt }}');
     expect(upload).toContain('path: ${{ runner.temp }}/model-comparison-authorization/model-comparison-authorization.json');

@@ -135,6 +135,7 @@ export function emitFeedbackSubmit(input: {
     submitSeq?: number;
     /** Exact opaque coaching request reference when the selected session has one. */
     coachingDiagnosticId?: string | null;
+    feedbackTrace?: string | null;
 }): void {
     safeEmit('feedback_submit', {
         outcome: input.outcome,
@@ -145,6 +146,7 @@ export function emitFeedbackSubmit(input: {
         ...(input.elapsedMs === undefined ? {} : { elapsed_ms: Math.max(0, Math.min(600_000, Math.round(input.elapsedMs))) }),
         ...(input.submitSeq === undefined ? {} : { submit_seq: input.submitSeq }),
         ...(input.coachingDiagnosticId ? { coaching_diagnostic_id: input.coachingDiagnosticId } : {}),
+        ...(input.feedbackTrace ? { feedback_trace_ref: input.feedbackTrace } : {}),
     }, 'HIGH');
 }
 

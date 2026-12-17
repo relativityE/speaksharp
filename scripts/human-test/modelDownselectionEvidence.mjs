@@ -11,6 +11,7 @@ import { dirname, resolve, relative, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AUTHORIZED_CANDIDATES, DECIDED_FALLBACK, DECIDED_PRIMARY, RECORD_KEYS, authorizationShapeProblems, checkRunAuthority } from './modelComparisonRunAuthority.mjs';
 import { controlReceiptProblems } from './preTakeControl.mjs';
+import { approvedCoachingSelection, selectedGeminiModel } from '../lib/nativeTestExecutionEvidence.mjs';
 
 export const MODEL_DOWNSELECTION_SCHEMA_VERSION = 'speaksharp.model-downselection.v1';
 export const PRODUCTION_ORIGIN = 'https://speaksharp-public.vercel.app';
@@ -44,15 +45,26 @@ if (typeof edgeCoachingContract?.model !== 'string' || !/^[A-Za-z0-9._-]{1,64}$/
   throw new Error(`${EDGE_COACHING_CONTRACT_PATH} must declare a model and a positive uncached daily cap`);
 }
 
-export const LOCKED_GEMINI_CONTRACT = Object.freeze({
-  model: edgeCoachingContract.model,
-  uncachedRequestsPerUserUtcDay: edgeCoachingContract.uncachedGenerationCapPerUtcDay,
-  quotaScope: 'user_utc_day',
-  whatWorkedItems: 1,
-  whatToImproveItems: 1,
-  targetWhitespaceWordsPerPhrase: 10,
-  cachedResultsReadable: true,
-});
+/**
+ * Turn-key (coordinator finding 2): the coaching model a packet must observe is the APPROVED selection line's model (the
+ * one line an adoption changes), resolved through the trusted qualification registry. The cap and every other limit stay
+ * the pinned contract's. Unapproved, malformed or non-Gemini lines fail closed when this module loads.
+ */
+export function lockedGeminiContract(contract, selectionBytes, approveSelection = approvedCoachingSelection) {
+  return Object.freeze({
+    model: selectedGeminiModel(selectionBytes, approveSelection).model,
+    uncachedRequestsPerUserUtcDay: contract.uncachedGenerationCapPerUtcDay,
+    quotaScope: 'user_utc_day',
+    whatWorkedItems: 1,
+    whatToImproveItems: 1,
+    targetWhitespaceWordsPerPhrase: 10,
+    cachedResultsReadable: true,
+  });
+}
+
+export const LOCKED_GEMINI_CONTRACT = lockedGeminiContract(edgeCoachingContract, readFileSync(
+  resolve(dirname(fileURLToPath(import.meta.url)), '../../backend/supabase/functions/get-ai-suggestions/coaching-selection.json'),
+));
 
 const SHA40 = /^[0-9a-f]{40}$/;
 const SHA256 = /^[0-9a-f]{64}$/;

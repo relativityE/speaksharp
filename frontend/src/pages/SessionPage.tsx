@@ -7,6 +7,7 @@ import { clearRetryCancelled, currentStartAttempt, markRetryCancelled } from '@/
 import { useUnresolvedRecovery } from '@/hooks/useUnresolvedRecovery';
 import { useAuthProvider } from '@/contexts/AuthProvider';
 import { Button } from '@/components/ui/button';
+import { closedTabSavedNotice } from '@/lib/closedTabSavedNotice';
 import { SessionPageSkeleton } from '@/components/session/SessionPageSkeleton';
 import { UnresolvedRecoveryBanner } from '@/components/session/UnresolvedRecoveryBanner';
 import { MobileActionBar } from '@/components/session/MobileActionBar';
@@ -14,6 +15,8 @@ import { StatusNotificationBar } from '@/components/session/StatusNotificationBa
 import { FreeformHelpOverlay } from '@/components/session/FreeformHelpOverlay';
 import { SttStatus } from '@/types/transcription';
 import { SessionOverhaulView } from '@/components/session/SessionOverhaulView';
+import { isConfidenceCheckPilotEnabled } from '@/config/confidenceCheckPilot';
+import { noteTakeStart } from '@/services/confidenceCheck/pilotState';
 import { TrialCountdownChip } from '@/components/session/TrialCountdownChip';
 import { TrialEndedPanel } from '@/components/session/TrialEndedPanel';
 import { isTrialExpiredRefusal, trialCountdown } from '@/components/session/trialStatus';
@@ -21,18 +24,20 @@ import { arePaymentsEnabled } from '@/config/appRuntimeConfig';
 import { SavedSessionReturn } from '@/components/session/SavedSessionReturn';
 import { restorableSession, restoreRefused } from '@/components/session/restorableSession';
 import { ObjectiveSetupDialog } from '@/components/practice/ObjectiveSetupDialog';
+import { chooseFocusPoints, chooseOpenMic } from '@/services/practiceProductSelection';
 import { usePracticeHistory } from '@/hooks/usePracticeHistory';
 import { useTranscriptionContext } from '@/providers/useTranscriptionContext';
 import { useSessionStore } from '@/stores/useSessionStore';
 import { estimateFinalizeSeconds } from '@/services/transcription/finalizeRateStore';
 import { reconciliationStatusCopy } from '@/utils/finalizedSessionAnalysis';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import AISuggestions from '@/components/session/AISuggestions';
 import { progressGateNotice } from '@/services/progress/progressStartGate';
 import { useSession } from '@/hooks/useSession';
 import { useQueryClient } from '@tanstack/react-query';
 import { resolveTranscriptView } from '@/lib/storage';
 import { useRepeatPracticeTarget } from '@/services/progress/repeatPracticeTarget';
+import type { LocalTranscriptReview } from '@/services/SpeechRuntimeController';
 
 /**
  * #1258 PR 4: a `?review=` value is read only when it has a session id's shape (a UUID in production; the E2E double
@@ -54,6 +59,7 @@ const RECORDING_ACTIVE_MESSAGE = 'Recording active';
  * All complex state orchestration, timer logic, and persistence flows 
  * have been extracted into useSessionLifecycle.
  */
+
 export const SessionPage: React.FC = () => {
     // #1222: the session overhaul is the ONLY session page (PO 2026-08-08). The legacy two-column body was
     // retained behind a never-true flag pending this test-migration ticket (#1231); it and its now-unused
@@ -97,6 +103,66 @@ export const SessionPage: React.FC = () => {
     const completedSessionDurationSeconds = useSessionStore(state => state.completedSessionDurationSeconds);
     const finalizedAnalysis = useSessionStore(state => state.finalizedAnalysis);
     const completedSessionId = useSessionStore(state => state.completedSessionId);
+    const location = useLocation();
+    const [localTranscriptReview, setLocalTranscriptReview] = React.useState<
+        (LocalTranscriptReview & { locationKey: string }) | null
+    >(null);
+    const localReviewGeneration = useRef(0);
+    const previousReviewScope = useRef({ owner: authUserId, key: location.key });
+    const ownReviewReplace = useRef<{ marker: string; fromKey: string; pathname: string; search: string } | null>(null);
+    const locationState: unknown = location.state;
+    const navigationState = locationState && typeof locationState === 'object'
+        && Object.getPrototypeOf(locationState) === Object.prototype
+        ? locationState as Record<string, unknown> : null;
+    const clearLocalTranscriptReview = React.useCallback(() => {
+        localReviewGeneration.current += 1;
+        ownReviewReplace.current = null;
+        setLocalTranscriptReview(null);
+    }, []);
+    // <Routes location={location}> supplies POP even for a real replace. Only our in-flight
+    // replace carries this one-use marker; URL, owner and history-entry boundaries still apply.
+    const fromOwnReviewReplace = Boolean(
+        ownReviewReplace.current && navigationState?.practiceLocalReviewReplace === ownReviewReplace.current.marker
+        && ownReviewReplace.current.fromKey === previousReviewScope.current.key
+        && ownReviewReplace.current.fromKey !== location.key
+        && ownReviewReplace.current.pathname === location.pathname
+        && ownReviewReplace.current.search === location.search && location.hash === '',
+    );
+    React.useLayoutEffect(() => {
+        const previous = previousReviewScope.current;
+        previousReviewScope.current = { owner: authUserId, key: location.key };
+        if (signedOutByUser || previous.owner !== authUserId || (previous.key !== location.key && !fromOwnReviewReplace)) {
+            clearLocalTranscriptReview();
+        } else if (fromOwnReviewReplace) {
+            ownReviewReplace.current = null;
+            setLocalTranscriptReview(review => review?.locationKey === previous.key
+                ? { ...review, locationKey: location.key } : null);
+        }
+    }, [authUserId, signedOutByUser, location.key, fromOwnReviewReplace, clearLocalTranscriptReview]);
+    React.useLayoutEffect(() => () => { localReviewGeneration.current += 1; }, []);
+    useEffect(() => {
+        // A document can leave without React unmounting (the browser Back/Forward cache).
+        const restoredFromCache = (event: PageTransitionEvent) => {
+            if (event.persisted) clearLocalTranscriptReview();
+        };
+        window.addEventListener('pagehide', clearLocalTranscriptReview);
+        window.addEventListener('pageshow', restoredFromCache);
+        return () => {
+            window.removeEventListener('pagehide', clearLocalTranscriptReview);
+            window.removeEventListener('pageshow', restoredFromCache);
+        };
+    }, [clearLocalTranscriptReview]);
+    const beginLocalTranscriptReview = React.useCallback(() => {
+        if (!authUserId || signedOutByUser) return undefined;
+        const generation = localReviewGeneration.current;
+        const startUrl = typeof window !== 'undefined' ? window.location.href : null;
+        return (review: LocalTranscriptReview) => {
+            if (review.ownerId !== authUserId || !review.recordingId
+                || localReviewGeneration.current !== generation
+                || (startUrl !== null && startUrl !== window.location.href)) return;
+            setLocalTranscriptReview({ ...review, locationKey: location.key });
+        };
+    }, [authUserId, signedOutByUser, location.key]);
     // #1258 RWT round 2 C — the recovered take's review licence (see useSessionLifecycle / SessionOverhaulView).
     const recoveredSaveSessionId = useSessionStore(state => state.recoveredSaveSessionId);
     // #1306 Option A: the terminal review's word count + filler breakdown come from the FINAL snapshot (captured
@@ -127,6 +193,7 @@ export const SessionPage: React.FC = () => {
     // session finalizes; null for Open Mic sessions (and cleared at the next recording start).
     const objectiveCoverageResult = useSessionStore(state => state.objectiveCoverageResult);
     const objectiveCoverageFailed = useSessionStore(state => state.objectiveCoverageFailed);
+    const objectiveCoverageDetection = useSessionStore(state => state.objectiveCoverageDetection);
     // #1046 Focus Points: a bound brief means this is a Focus Points session — slot D shows the declared
     // points (before/during) then their resolved coverage (after), and the header help reads "How Focus
     // Points works". null ⇒ an Open Mic session (unchanged).
@@ -137,6 +204,8 @@ export const SessionPage: React.FC = () => {
     // #1046 G6/G7 — the finished-brief snapshot, so the after-state review keeps its Focus Points coverage
     // after the live brief is cleared on save (see SpeechRuntimeController / SessionOverhaulView).
     const completedObjectiveBrief = useSessionStore(state => state.completedObjectiveBrief);
+    // The product the latest take was RECORDED as (see `reviewIsFocusPoints`).
+    const reviewedTakeProduct = useSessionStore(state => state.reviewedTakeProduct);
     const isObjectiveSession = Boolean(activeObjectiveBrief);
     /**
      * #1407 — which points-setup flow is open, if any.
@@ -211,12 +280,15 @@ export const SessionPage: React.FC = () => {
         canUsePrivateStt,
         isButtonDisabled,
         usageLimit,
-    } = useSessionLifecycle();
+    } = useSessionLifecycle({ beginLocalTranscriptReview, clearLocalTranscriptReview });
+    useEffect(() => {
+        if (isListening) clearLocalTranscriptReview();
+    }, [isListening, clearLocalTranscriptReview]);
 
     // #1033 Part-2b (A5/A6): all owner-scoped recovery orchestration lives in this hook —
     // owner-scoped read, fail-closed on unresolved auth, same-user rehydrate-once, account-change
     // isolation, and scoped (never destructive no-arg) draft deletion.
-    const { recoveryDraft, dismissRecoveryDraft } = useUnresolvedRecovery({
+    const { recoveryDraft, dismissRecoveryDraft, closedTabSaved, dismissClosedTabSaved } = useUnresolvedRecovery({
         authUserId,
         isListening,
         sessionSaved,
@@ -262,6 +334,10 @@ export const SessionPage: React.FC = () => {
     // optional extra unable to take the user's transcript away.
     const reviewSessionId = finalizedAnalysis?.sessionId ?? completedSessionId ?? null;
     const queryClient = useQueryClient();
+    // J5.c: a take recovered, as interrupted, on return shows in History at once (History's list is otherwise cached).
+    React.useEffect(() => {
+        if (closedTabSaved) void queryClient.invalidateQueries({ queryKey: ['interruptedTakes'] });
+    }, [closedTabSaved, queryClient]);
     const {
         data: savedSession, isFetching: reviewFetching,
         // How many times the query layer has failed and retried THIS read. It is progress, not noise:
@@ -272,6 +348,13 @@ export const SessionPage: React.FC = () => {
     // it" — two readings of `unavailable` that need different sentences and that a saved-row resolver
     // cannot tell apart, because finalization is a client lifecycle.
     const reviewTranscript = resolveTranscriptView(savedSession ?? null);
+    // This is a display-only exception for the live page, not a saved transcript or a coaching input.
+    const localReviewText = showAnalyticsPrompt && !isListening && !signedOutByUser
+        && localTranscriptReview?.ownerId === authUserId
+        && localTranscriptReview.sessionId === completedSessionId && localTranscriptReview.sessionId === reviewSessionId
+        && (localTranscriptReview.locationKey === location.key || fromOwnReviewReplace)
+        && (reviewTranscript.kind === 'not_captured' || reviewTranscript.kind === 'unavailable')
+        ? localTranscriptReview.text : null;
 
     /**
      * #1422 — A STALLED READ MUST SETTLE, NOT SPIN FOREVER — AND MUST BE ABANDONED, NOT JUST IGNORED.
@@ -443,26 +526,43 @@ export const SessionPage: React.FC = () => {
     const idleState = !isListening && !showAnalyticsPrompt && !isTranscriptFinalizing;
     const [searchParams, setSearchParams] = useSearchParams();
     const reviewParam = searchParams.get('review');
-    const setReviewParam = React.useCallback((id: string | null) => {
+    const setReviewParam = React.useCallback((id: string | null, state = locationState) => {
         setSearchParams((prev) => {
             const next = new URLSearchParams(prev);
             if (id) next.set('review', id); else next.delete('review');
             return next;
-        }, { replace: true }); // the save must not add a history entry (§4.1)
-    }, [setSearchParams]);
+        }, { replace: true, state }); // the save must not add a history entry (§4.1)
+    }, [setSearchParams, locationState]);
     // §4.1: the confirmed save puts the saved session's id in the URL.
     useEffect(() => {
-        if (showAnalyticsPrompt && completedSessionId && reviewParam !== completedSessionId) setReviewParam(completedSessionId);
-    }, [showAnalyticsPrompt, completedSessionId, reviewParam, setReviewParam]);
+        if (showAnalyticsPrompt && completedSessionId && reviewParam !== completedSessionId) {
+            if (localTranscriptReview?.sessionId === completedSessionId && localTranscriptReview.locationKey === location.key) {
+                if (ownReviewReplace.current?.fromKey === location.key) return;
+                // Do not reshape non-record state. No secure marker or mergeable state means no handoff.
+                const marker = (locationState == null || navigationState) ? globalThis.crypto?.randomUUID?.() : undefined;
+                if (marker) {
+                    const next = new URLSearchParams(location.search);
+                    next.set('review', completedSessionId);
+                    ownReviewReplace.current = { marker, fromKey: location.key, pathname: location.pathname, search: `?${next}` };
+                    setReviewParam(completedSessionId, { ...navigationState, practiceLocalReviewReplace: marker });
+                    return;
+                }
+            }
+            setReviewParam(completedSessionId);
+        }
+    }, [showAnalyticsPrompt, completedSessionId, reviewParam, setReviewParam, localTranscriptReview, location, locationState, navigationState]);
     // The in-memory after state wins: only a page that never showed it (Back, reload) restores from the URL. Leaving the
     // live after state in place ("Practice again?", a new set) is a fresh take, so it drops the parameter.
     const sawAfterStateRef = useRef(false);
     const wasAfterStateRef = useRef(false);
     if (showAnalyticsPrompt) sawAfterStateRef.current = true;
     useEffect(() => {
-        if (wasAfterStateRef.current && !showAnalyticsPrompt && reviewParam !== null) setReviewParam(null);
+        if (wasAfterStateRef.current && !showAnalyticsPrompt) {
+            clearLocalTranscriptReview();
+            if (reviewParam !== null) setReviewParam(null);
+        }
         wasAfterStateRef.current = showAnalyticsPrompt;
-    }, [showAnalyticsPrompt, reviewParam, setReviewParam]);
+    }, [showAnalyticsPrompt, reviewParam, setReviewParam, clearLocalTranscriptReview]);
     // A new take clears the parameter before it records (§4.2).
     useEffect(() => {
         if (isListening && reviewParam !== null) setReviewParam(null);
@@ -561,7 +661,20 @@ export const SessionPage: React.FC = () => {
     // #1258 — the reviewed take is Focus Points exactly when the session view shows the Focus rail (the same brief
     // points it reads). Its coaching must be ABOUT those points, so the request waits for the finalized point
     // results (`objectiveCoverageResult`), which are written after the save; asking earlier would find none.
-    const reviewIsFocusPoints = (activeObjectiveBrief?.points?.length ?? 0) > 0 || (completedObjectiveBrief?.points?.length ?? 0) > 0;
+    // PO 2026-11-30 — mutually exclusive products: the review's product is the one its take was RECORDED as
+    // (`reviewedTakeProduct`, published at the locked RECORDING boundary). A Focus choice queued during an Open
+    // Mic take and applied at unlock binds the NEXT take's brief; it must not turn this review into Focus Points.
+    // When no take has started in this page lifetime (a recovered save), the legacy fallback is tied to the SAVED
+    // take's own snapshot (`completedObjectiveBrief`), never to the active brief, which is the next take's draft.
+    const reviewIsFocusPoints = reviewedTakeProduct !== null
+        ? reviewedTakeProduct === 'focus_points'
+        : (completedObjectiveBrief?.points?.length ?? 0) > 0;
+    // The brief the REVIEW is bound to. An Open Mic take has none, whatever the next take's choice is. A Focus Points
+    // take uses its saved snapshot; until the controller publishes it the take still owns the active brief (a queued
+    // choice cannot apply while the take holds its lock). Without a recorded product only the saved snapshot counts.
+    const reviewSurfaceBrief = reviewedTakeProduct === 'open_mic' ? null
+        : reviewedTakeProduct === 'focus_points' ? completedObjectiveBrief ?? activeObjectiveBrief
+            : completedObjectiveBrief;
     const focusResultsReady = !reviewIsFocusPoints || Array.isArray(objectiveCoverageResult);
     // A check that ENDED without results will not become ready: say so once, never wait or retry forever.
     const focusCoachingBlocked = reviewIsFocusPoints && !Array.isArray(objectiveCoverageResult) && objectiveCoverageFailed;
@@ -838,6 +951,25 @@ export const SessionPage: React.FC = () => {
                         </div>
                     </div>
                 )}
+                {/* J5.c (PO, Dec 7 22:59Z; Sam, Dec 8): a take that ended mid-recording was recovered on return, as INTERRUPTED,
+                    from its last checkpoint. The notice says exactly that: recovered only through its last checkpoint
+                    (whatever came after it is lost), with no transcript; History only, never Progress, comparisons or
+                    coaching. */}
+                {closedTabSaved && !isListening && (
+                    <div
+                        className="mt-3 flex flex-col gap-2 rounded-md border border-neutral-border bg-neutral-band p-3 text-sm shadow-sm sm:flex-row sm:items-center sm:justify-between"
+                        data-testid="session-closed-tab-saved"
+                        role="status"
+                    >
+                        <span className="font-medium text-foreground/80" data-testid="session-closed-tab-saved-message">
+                            {closedTabSavedNotice(closedTabSaved)}
+                        </span>
+                        <Button type="button" variant="outline" size="sm" onClick={dismissClosedTabSaved}
+                            data-testid="session-closed-tab-saved-dismiss">
+                            Dismiss
+                        </Button>
+                    </div>
+                )}
                 {/* The separate post-save-review-actions surface was removed and its actions folded into
                     the single StatusNotificationBar above (atomic with this removal). */}
             </div>
@@ -868,6 +1000,8 @@ export const SessionPage: React.FC = () => {
                     showAnalyticsPrompt={showAnalyticsPrompt}
                     metricsFillerCount={metrics.fillerCount}
                     onStartStop={() => { void handleStartStop(); }}
+                    // Repeat means the SAME product: select Open Mic before Start, so a queued Focus choice cannot ride in.
+                    onPracticeAgain={() => { if (chooseOpenMic() === 'deferred') return; void handleStartStop(); }}
                     history={practiceHistory ?? []}
                     privateModelStatus={privateModelStatus}
                     modelLoadingProgress={visibleModelLoadingProgress}
@@ -920,6 +1054,9 @@ export const SessionPage: React.FC = () => {
                                 && reviewTranscript?.kind === 'available'
                                 && focusResultsReady
                             )}
+                            // #2187 (Codex P2): the take's saved next action needs only the completed save (and, for Focus
+                            // Points, its written point results), never a saved transcript.
+                            savedSessionReady={reviewReadyForRequest && focusResultsReady}
                             product={reviewIsFocusPoints ? 'focus_points' : 'open_mic'}
                             blockedReason={focusCoachingBlocked
                                 ? 'Coaching uses your Focus Points results, and we couldn\u2019t check them for this take. Your session is saved.'
@@ -928,6 +1065,7 @@ export const SessionPage: React.FC = () => {
                     )}
                     aiSuggestions={undefined} /* #1306: coaching prose retired; next action replaces it */
                     reviewTranscript={reviewTranscript}
+                    localReviewText={localReviewText}
                     reviewStillSettling={reviewStillSettling}
                     /**
                      * RESET, then re-read.
@@ -958,20 +1096,21 @@ export const SessionPage: React.FC = () => {
                     objectivePoints={activeObjectiveBrief?.points ?? null}
                     objectiveTopic={activeObjectiveBrief?.topic ?? null}
                     objectivePaceGuideSecPerPoint={activeObjectiveBrief?.paceGuideSecPerPoint ?? null}
-                    completedObjectivePoints={completedObjectiveBrief?.points ?? null}
-                    completedObjectiveTopic={completedObjectiveBrief?.topic ?? null}
-                    completedObjectivePaceGuideSecPerPoint={completedObjectiveBrief?.paceGuideSecPerPoint ?? null}
+                    completedObjectivePoints={reviewSurfaceBrief?.points ?? null}
+                    reviewBoundToRecordedTake
+                    completedObjectiveTopic={reviewSurfaceBrief?.topic ?? null}
+                    completedObjectivePaceGuideSecPerPoint={reviewSurfaceBrief?.paceGuideSecPerPoint ?? null}
                     objectiveCoverage={objectiveCoverageResult}
                     objectiveCoverageFailed={objectiveCoverageFailed}
+                    objectiveCoverageDetection={objectiveCoverageDetection}
                     practiceFocus={practiceFocus}
                     onSelectFocus={(focus) => useSessionStore.getState().setPracticeFocus(focus)}
                     // #1256 P1 — "Retry these points" must REBIND the finished brief before starting, or the
                     // retry becomes an Open Mic take (the live brief was cleared on save) and can never
                     // finalize the saved point set. Rebinding restores it as the active Focus Points brief.
                     onRetryPoints={() => {
-                        if (completedObjectiveBrief) {
-                            useSessionStore.getState().setActiveObjectiveBrief(completedObjectiveBrief);
-                        }
+                        // Never start a take as one product while the choice of another is still pending.
+                        if (completedObjectiveBrief && chooseFocusPoints(completedObjectiveBrief) === 'deferred') return;
                         void handleStartStop();
                     }}
                     // #1407 — neither of these starts recording and neither changes product. They open the
@@ -1020,7 +1159,7 @@ export const SessionPage: React.FC = () => {
                             // completed review.
                             setShowAnalyticsPrompt(false);
                         }
-                        useSessionStore.getState().setActiveObjectiveBrief({ projectId, briefId, points, topic, paceGuideSecPerPoint });
+                        chooseFocusPoints({ projectId, briefId, points, topic, paceGuideSecPerPoint });
                         closeSetup();
                         // Deliberately no handleStartStop() and no navigation: the user returns to Focus
                         // Points with the new brief bound and starts speaking when they choose.
@@ -1035,7 +1174,16 @@ export const SessionPage: React.FC = () => {
                 starting={startupWaiting}
                 isButtonDisabled={isButtonDisabled}
                 modelLoadingProgress={visibleModelLoadingProgress}
-                onStartStop={() => { void handleStartStop(); }}
+                onStartStop={() => {
+                    // Confidence check pilot (flag default OFF, session-only): the mobile bar starts takes without the
+                    // view's wrapped handlers, so record here whether this Start is an in-session repeat (from the review), a
+                    // linked repeat from a saved review (its own loop), or a loop's first take. Stop presses record nothing.
+                    if (isConfidenceCheckPilotEnabled() && authUserId && !isListening) {
+                        noteTakeStart(authUserId, (showAnalyticsPrompt || isTranscriptFinalizing) ? 'repeat'
+                            : practiceTarget.kind !== 'none' ? 'linked' : 'first');
+                    }
+                    void handleStartStop();
+                }}
                 mode={mode}
                 privateModelStatus={privateModelStatus}
                 onDownloadModel={() => { void import('@/services/SpeechRuntimeController').then(m => m.speechRuntimeController.initiateModelDownload('private')); }}

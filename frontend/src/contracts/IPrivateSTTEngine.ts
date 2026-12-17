@@ -61,6 +61,11 @@ export interface PrivateRuntimeEvidence {
 export interface IPrivateSTTEngine {
     getRuntimeEvidence?(): PrivateRuntimeEvidence | null;
     /**
+     * The model THIS engine's own load request reported loading (the worker's model key), or null before that report or after
+     * a failure/teardown. Saved provenance uses only this, never the configured selection (turn-key).
+     */
+    getLoadedModel?(): string | null;
+    /**
      * Engine type identifier
      */
     readonly type: EngineType;

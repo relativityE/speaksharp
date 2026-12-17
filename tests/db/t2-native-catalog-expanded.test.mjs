@@ -80,7 +80,7 @@ test('an error that is not a pin mismatch is rethrown untouched, with no diagnos
   assert.deepEqual(queries, []);
 });
 
-const workflow = readFileSync(new URL('../../.github/workflows/account-closure-full-chain-proof.yml', import.meta.url), 'utf8');
+const workflow = readFileSync(new URL('../../.github/workflows/db-contract-matrix.yml', import.meta.url), 'utf8');
 const trigger = workflow.match(/^on:\n([\s\S]*?)^permissions:/m)?.[1] ?? '';
 // Codex P2 4363567722: the offline tests echo the pins back, so only the native replay can catch a wrong pin; a change
 // to the attested query or pins must trigger it.

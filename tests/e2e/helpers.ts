@@ -412,6 +412,7 @@ export async function programmaticLoginWithRoutes(
     sessions?: Partial<import('../support/factories/session.factory').MockSession>[];
     /** #1047 U3: seed Progress rows into the authoritative in-browser Supabase test client. */
     progressFixtures?: import('./helpers/setupE2EManifest').ProgressFixtures;
+    practicePrivacy?: import('./helpers/setupE2EManifest').PracticePrivacyFixture;
     /**
      * CO016: make the injected client's `user_profiles` read fail from the very first query, BEFORE login reaches
      * profile readiness. The profile never becomes ready, so the readiness wait is skipped. The fault survives
@@ -420,6 +421,8 @@ export async function programmaticLoginWithRoutes(
     profileFault?: ProfileFault;
     /** A1-2: keep the app's recovery draft across reloads, as a real browser does (see setupE2EManifest). */
     preserveRecoveryDraftAcrossLoads?: boolean;
+    /** The test exercises admission refusal; a blocked shell is not app-ready. */
+    expectOccupiedApp?: boolean;
   } = {}
 ) {
   const {
@@ -431,8 +434,10 @@ export async function programmaticLoginWithRoutes(
     mockProfile,
     sessions,
     progressFixtures,
+    practicePrivacy,
     profileFault,
     preserveRecoveryDraftAcrossLoads,
+    expectOccupiedApp,
   } = options;
   let projectRef = optRef || 'yxlapjuovrsvjswkwnrk';
   const supabaseUrl = optUrl || process.env.VITE_SUPABASE_URL;
@@ -476,6 +481,7 @@ export async function programmaticLoginWithRoutes(
     // HERE — not only the page.route layer — to appear in getSessionHistory / the /analytics/:id detail.
     sessions,
     progressFixtures,
+    practicePrivacy,
     preserveRecoveryDraftAcrossLoads,
     storage: authStorage
   });
@@ -491,6 +497,7 @@ export async function programmaticLoginWithRoutes(
   }
 
   await page.goto('/');
+  if (expectOccupiedApp) return session;
   await waitForAppReady(page);
   if (!profileFault) await waitForProfileReady(page);
   return session;

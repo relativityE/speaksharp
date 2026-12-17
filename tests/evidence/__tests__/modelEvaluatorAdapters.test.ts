@@ -12,13 +12,10 @@ const fixtureSource = {
 
 describe('#1565 candidate asset binding', () => {
   it.each([
-    ['v4:base:q4', 'wasm', true], ['v4:base:q4', 'webgpu', true],
-    ['v4:distil:q4', 'wasm', true], ['v4:distil:q4', 'webgpu', true],
-    ['v4:base:q4', 'wasm', false],
-    ['granite:turboctc-q4f16', 'webgpu', false],
+    ['v2:base.en', 'wasm', true], ['v2:base.en', 'wasm', false],
+    ['granite:turboctc-q4f16', 'webgpu', true], ['granite:turboctc-q4f16', 'webgpu', false],
   ] as const)('passes declared %s/%s and preserves introspection availability %s', async (candidateId, backend, introspected) => {
-    const modelId = candidateId === 'granite:turboctc-q4f16' ? 'ibm-granite/granite-speech-5.0-470m-turboctc'
-      : candidateId === 'v4:base:q4' ? 'onnx-community/whisper-base.en' : 'onnx-community/distil-small.en';
+    const modelId = CANDIDATES[candidateId].model.id;
     vi.stubGlobal('__APP_RELEASE__', fixtureSource.head);
     // Hardware capability is present even for the WASM arms; no browser/model is launched.
     vi.stubGlobal('navigator', { gpu: { requestAdapter: async () => ({
@@ -44,8 +41,8 @@ describe('#1565 candidate asset binding', () => {
       options: { candidateId, consentToDownload: true },
       source: fixtureSource,
       expected: {
-        engine: candidateId === 'granite:turboctc-q4f16' ? 'granite-ctc' : 'private-v4', modelId, revision: null,
-        assetDigest: 'unused', runtime: candidateId === 'granite:turboctc-q4f16' ? 'onnxruntime-web@1.26.0' : '@huggingface/transformers@4.3.0', backend,
+        engine: candidateId === 'granite:turboctc-q4f16' ? 'granite-ctc' : 'private-v2', modelId, revision: null,
+        assetDigest: 'unused', runtime: candidateId === 'granite:turboctc-q4f16' ? 'onnxruntime-web@1.26.0' : '@xenova/transformers@2.17.2', backend,
       },
     });
     try {
@@ -68,10 +65,22 @@ describe('#1565 candidate asset binding', () => {
   it.each(['cpu', 'cuda', '', 'WASM'])('rejects unsupported backend %s before browser initialization', (backend) => {
     expect(() => createAdapter({
       baseUrl: 'http://unused.invalid', repositoryRoot: process.cwd(), headless: true, expectedGpuVendor: null,
-      options: { candidateId: 'v4:base:q4' },
+      options: { candidateId: 'v2:base.en' },
       source: fixtureSource,
-      expected: { engine: 'private-v4', modelId: 'unused', revision: null, assetDigest: 'unused', runtime: 'unused', backend },
+      expected: { engine: 'private-v2', modelId: 'unused', revision: null, assetDigest: 'unused', runtime: 'unused', backend },
     })).toThrow('supported declared backend');
+  });
+
+  it.each([
+    ['v4:base:q4', 'wasm'], ['v4:base:q4', 'webgpu'],
+    ['v4:distil:q4', 'wasm'], ['v4:distil:q4', 'webgpu'],
+  ] as const)('refuses retired %s/%s before creating a browser adapter', (candidateId, backend) => {
+    expect(() => createAdapter({
+      source: fixtureSource, baseUrl: 'http://unused.invalid', repositoryRoot: process.cwd(),
+      headless: true, expectedGpuVendor: null, options: { candidateId },
+      expected: { engine: 'private-v4', modelId: CANDIDATES[candidateId].model.id, revision: null,
+        assetDigest: 'unused', runtime: '@huggingface/transformers@4.3.0', backend },
+    })).toThrow('diagnostic_candidate_retired');
   });
 
   it('keeps Granite evaluation on the actual app WebGPU descriptor and refuses its historical WASM arm', () => {
@@ -82,7 +91,7 @@ describe('#1565 candidate asset binding', () => {
     })).toThrow('Granite product backend mismatch');
   });
 
-  it('binds each selected model and decoder precision to its committed asset pins', async () => {
+  it('can still read committed asset pins for historical v4 results', async () => {
     const root = process.cwd();
     expect(await configuredAssetDigest(root, 'v4:base:q4', 'onnx-community/whisper-base.en'))
       .toBe('19e79a9e383779a6763c9e766ccd4e3067d5481d6468164c4b86147ddb356644');
@@ -107,9 +116,9 @@ describe('#1565 candidate asset binding', () => {
     } as never);
     const adapter = createAdapter({
       source: fixtureSource, baseUrl: 'http://unused.invalid', repositoryRoot: process.cwd(),
-      headless: true, expectedGpuVendor: null, options: { candidateId: 'v4:base:q4' },
-      expected: { engine: 'private-v4', modelId: 'onnx-community/whisper-base.en', revision: null,
-        assetDigest: 'unused', runtime: '@huggingface/transformers@4.3.0', backend: 'wasm' },
+      headless: true, expectedGpuVendor: null, options: { candidateId: 'v2:base.en' },
+      expected: { engine: 'private-v2', modelId: CANDIDATES['v2:base.en'].model.id, revision: null,
+        assetDigest: 'unused', runtime: '@xenova/transformers@2.17.2', backend: 'wasm' },
     });
     try {
       await expect(adapter.initialize()).rejects.toThrow(fault === 'stale_release' ? 'served_release' : 'served_source_mismatch');

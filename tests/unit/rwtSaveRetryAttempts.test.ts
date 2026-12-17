@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
     type CompletionAttempt, type SavedRow, attemptEvidence, completionAttemptsVerdict, exactRetrySaveVerdict, parseCompletionAttempt,
-    reviewReopenVerdict, transcriptDigest,
+    detailRouteSessionId, retrySaveReopenVerdict, reviewReopenVerdict, routeBoundReopenVerdict, transcriptDigest,
 } from '../live/helpers/rwtSaveRetryAttempts';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -30,6 +30,10 @@ const attempt = (ordinal: number, raw: string, afterRetry: boolean, dropped: boo
     ({ ...parseCompletionAttempt(ordinal, raw, afterRetry, dropped), httpStatus });
 
 describe('completionAttemptsVerdict', () => {
+    it('refuses a third request for the same take after an answered Retry Save', () => {
+        const duplicate = [attempt(1, body(), false, true, null), attempt(2, body(), true, false, 200), attempt(3, body(), true, false, 200)];
+        expect(completionAttemptsVerdict(duplicate).status).toBe('FAIL');
+    });
     it('the fault, then one Retry with the same body answered 2xx → PASS; the next take is out of scope', () => {
         const a = [attempt(1, body(), false, true, null), attempt(2, body(), true, false, 200), attempt(3, body({ p_session_id: NEXT }), true, false, 200)];
         expect(completionAttemptsVerdict(a).status).toBe('PASS');
@@ -75,6 +79,11 @@ const harnessSaved = (b: Record<string, unknown>, bef: SavedRow, rows: SavedRow[
 }).durableSaved;
 
 describe('exactRetrySaveVerdict (agrees with durable-save-oracle compareSavedRows)', () => {
+    it('refuses a completed row from a different owner even for the exact take', () => {
+        const foreign = saved({ user_id: NEXT });
+        expect(harnessSaved(payload(), before(), [foreign])).toBe(false);
+        expect(exactRetrySaveVerdict(payload(), before(), [foreign], TAKE).status).toBe('FAIL');
+    });
     const cases: [string, Record<string, unknown>, SavedRow, SavedRow[], 'PASS' | 'FAIL'][] = [
         ['exact save', payload(), before(), [saved()], 'PASS'],
         ['duration clamped to 600', payload({ p_final_duration: 900 }), before(), [saved({ duration: 600 })], 'PASS'],
@@ -118,6 +127,52 @@ describe('reviewReopenVerdict', () => {
         expect(reviewReopenVerdict(d, true, transcriptDigest('other'), d).status).toBe('FAIL');
         expect(reviewReopenVerdict(d, true, d, null).status).toBe('FAIL');
         expect(reviewReopenVerdict(null, true, d, d).status).toBe('HOLD');
+    });
+});
+
+describe('retrySaveReopenVerdict (J4.b, Sam Dec 15: the original Retry Save take reopens too, by its route id)', () => {
+    const saved = '11111111-1111-4111-8111-111111111111';
+    const next = '22222222-2222-4222-8222-222222222222';
+    // Both takes speak the same fixture, so their saved transcripts are identical.
+    const d = transcriptDigest('the same fixture speech');
+    const spec = readFileSync(path.resolve(here, '../live/rwt-save-retry-recovery.live.spec.ts'), 'utf8');
+    const read = (route: string | null, routeAfter: string | null = route) => ({ opened: true, before: d, after: d, routeBefore: route, routeAfter });
+    it('the Retry Save take reopened on its own route id with its transcript, before and after reload → PASS', () => {
+        expect(retrySaveReopenVerdict({ savedId: saved, nextId: next, savedDigest: d, ...read(saved) }).status).toBe('PASS');
+    });
+    it('negative control: the repeat take opens under the original button — identical transcript, wrong route id → FAIL', () => {
+        expect(retrySaveReopenVerdict({ savedId: saved, nextId: next, savedDigest: d, ...read(next) }).status).toBe('FAIL');
+        expect(retrySaveReopenVerdict({ savedId: saved, nextId: next, savedDigest: d, ...read(saved, next) }).status).toBe('FAIL');
+        expect(retrySaveReopenVerdict({ savedId: saved, nextId: next, savedDigest: d, ...read(null) }).status).toBe('FAIL');
+    });
+    it('negative control: only the repeat take opens — the Retry Save row is not PASS while the repeat row is', () => {
+        expect(routeBoundReopenVerdict(next, read(next), reviewReopenVerdict(d, true, d, d)).status).toBe('PASS');
+        expect(retrySaveReopenVerdict({ savedId: saved, nextId: next, savedDigest: d, opened: false, before: null, after: null,
+            routeBefore: null, routeAfter: null }).status).toBe('FAIL');
+    });
+    it('the same id for both takes FAILs; no bound Retry Save id or no saved transcript HOLDs', () => {
+        expect(retrySaveReopenVerdict({ savedId: saved, nextId: saved, savedDigest: d, ...read(saved) }).status).toBe('FAIL');
+        expect(retrySaveReopenVerdict({ savedId: null, nextId: next, savedDigest: d, ...read(saved) }).status).toBe('HOLD');
+        expect(retrySaveReopenVerdict({ savedId: saved, nextId: next, savedDigest: null, ...read(saved) }).status).toBe('HOLD');
+    });
+    it('the repeat reopen row is route-bound too: identical transcript under the Retry take\'s route → FAIL', () => {
+        expect(routeBoundReopenVerdict(next, read(saved), reviewReopenVerdict(d, true, d, d)).status).toBe('FAIL');
+        // A reopen that already failed keeps its own verdict.
+        expect(routeBoundReopenVerdict(next, read(next), reviewReopenVerdict(d, false, null, null)).status).toBe('FAIL');
+    });
+    it('detailRouteSessionId reads only the /progress/:sessionId detail route', () => {
+        expect(detailRouteSessionId(`https://app.example/progress/${saved}`)).toBe(saved);
+        expect(detailRouteSessionId(`https://app.example/progress/${saved.toUpperCase()}/`)).toBe(saved);
+        expect(detailRouteSessionId(`https://app.example/analytics/${saved}`)).toBeNull();
+        expect(detailRouteSessionId(`https://app.example/progress/${saved}/extra`)).toBeNull();
+        expect(detailRouteSessionId('not a url')).toBeNull();
+    });
+    it('the spec writes the Retry Save reopen row after the repeat reopen row, for J4.b only', () => {
+        const repeat = spec.indexOf("receipt.row('review reopens the saved take'");
+        const retry = spec.indexOf("receipt.row('review reopens the Retry Save take'");
+        expect(repeat).toBeGreaterThan(0);
+        expect(retry).toBeGreaterThan(repeat);
+        expect(spec.indexOf("// J4.a stops here")).toBeLessThan(retry);
     });
 });
 

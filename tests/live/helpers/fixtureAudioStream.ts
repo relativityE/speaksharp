@@ -3,6 +3,8 @@ import type { Page } from '@playwright/test';
 
 const FIXTURE_ROUTE_GLOB = '**/__e2e_fixture_audio__.wav';
 const FIXTURE_URL_PATH = '/__e2e_fixture_audio__.wav';
+const SWAP_ROUTE_GLOB = '**/__e2e_fixture_audio_swap__.wav';
+const SWAP_URL_PATH = '/__e2e_fixture_audio_swap__.wav';
 
 export interface FixturePlaybackState {
   phase: 'waiting-for-capture' | 'ready' | 'playing' | 'ended' | 'disposed';
@@ -11,11 +13,16 @@ export interface FixturePlaybackState {
   endedAtMs: number | null;
   durationSeconds: number | null;
   activeStreams: number;
+  /** Cued mode only: browser-clock interval bounding the first rendered sample at fixture position zero. */
+  onsetEarliestMs?: number | null;
+  onsetLatestMs?: number | null;
 }
 
 export interface FixtureAudioOptions {
-  /** Default preserves legacy looping behavior. Controlled playback stays silent until explicitly played. */
-  playback?: 'legacy-loop' | 'controlled-once';
+  /** Default preserves legacy looping. Cue-loop warms with non-speech PCM, then loops from position zero on demand. */
+  playback?: 'legacy-loop' | 'controlled-once' | 'cue-loop';
+  /** Negative control: no warm-up PCM even when the cue loop is configured. */
+  zeroPreroll?: boolean;
 }
 
 /**
@@ -40,7 +47,7 @@ export async function injectAlignedFixtureAudio(
     route.fulfill({ status: 200, contentType: 'audio/wav', body: wav }),
   );
 
-  await page.addInitScript(({ fixtureUrlPath, controlled }) => {
+  await page.addInitScript(({ fixtureUrlPath, controlled, cueLoop, zeroPreroll }) => {
     const md = navigator.mediaDevices;
     if (!md || typeof md.getUserMedia !== 'function') return;
 
@@ -52,6 +59,8 @@ export async function injectAlignedFixtureAudio(
     interface FixtureEntry {
       dest: MediaStreamAudioDestinationNode;
       source: AudioBufferSourceNode | null;
+      preroll?: AudioBufferSourceNode;
+      witness?: ConstantSourceNode;
     }
     const w = window as unknown as {
       __ss_fixtureEntries__?: FixtureEntry[];
@@ -60,6 +69,7 @@ export async function injectAlignedFixtureAudio(
       __ss_playFixtureOnce__?: () => Promise<FixturePlaybackState>;
       __ss_fixturePlaybackState__?: () => FixturePlaybackState;
       __ss_disposeFixtureAudio__?: () => Promise<void>;
+      __ss_swapFixtureAudio__?: (url: string) => Promise<number>;
     };
     w.__ss_fixtureEntries__ = w.__ss_fixtureEntries__ ?? [];
     w.__ss_fixtureGumCalls__ = w.__ss_fixtureGumCalls__ ?? 0;
@@ -70,15 +80,30 @@ export async function injectAlignedFixtureAudio(
     let generation = 0;
     let startedAtMs: number | null = null;
     let endedAtMs: number | null = null;
+    let onsetEarliestMs: number | null = null;
+    let onsetLatestMs: number | null = null;
+    const pageEpochNow = () => Date.now();
     const activeEntries = () => (w.__ss_fixtureEntries__ ?? [])
       .filter((entry) => entry.dest.stream.getAudioTracks().some((track) => track.readyState === 'live'));
     const snapshot = (): FixturePlaybackState => ({
       phase, generation, startedAtMs, endedAtMs,
       durationSeconds: decoded?.duration ?? null,
       activeStreams: activeEntries().length,
+      ...(cueLoop ? { onsetEarliestMs, onsetLatestMs } : {}),
     });
     const stopSources = () => {
       for (const entry of w.__ss_fixtureEntries__ ?? []) {
+        if (entry.preroll) {
+          try { entry.preroll.stop(); } catch { /* already stopped */ }
+          entry.preroll.disconnect();
+          entry.preroll = undefined;
+        }
+        if (entry.witness) {
+          entry.witness.onended = null;
+          try { entry.witness.stop(); } catch { /* already stopped */ }
+          entry.witness.disconnect();
+          entry.witness = undefined;
+        }
         if (entry.source) {
           entry.source.onended = null;
           try { entry.source.stop(); } catch { /* already stopped */ }
@@ -88,14 +113,29 @@ export async function injectAlignedFixtureAudio(
       }
     };
 
-    const startAtZero = (entry: FixtureEntry) => {
+    // Nonzero quiet PCM lets the real mic readiness gate settle without giving it speech.
+    // Peak 0.001 is below both the 0.003 speech floor and the leading-trim anchor.
+    const warm = (entry: FixtureEntry) => {
+      if (!cueLoop || zeroPreroll || !ctx) return;
+      const preroll = ctx.createBufferSource();
+      const buffer = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate);
+      const data = buffer.getChannelData(0);
+      for (let i = 0; i < data.length; i++) data[i] = 0.001 * Math.sin(2 * Math.PI * 110 * i / ctx.sampleRate);
+      preroll.buffer = buffer;
+      preroll.loop = true;
+      preroll.connect(entry.dest);
+      preroll.start(0);
+      entry.preroll = preroll;
+    };
+
+    const startAtZero = (entry: FixtureEntry, when = 0) => {
       if (!ctx || !decoded) return;
       try { entry.source?.stop(); } catch { /* already stopped */ }
       const src = ctx.createBufferSource();
       src.buffer = decoded;
-      src.loop = !controlled;
+      src.loop = !controlled || cueLoop;
       src.connect(entry.dest);
-      src.start(0); // fixture position 0
+      src.start(when, 0); // fixture position 0
       entry.source = src;
     };
 
@@ -106,11 +146,39 @@ export async function injectAlignedFixtureAudio(
         if (phase === 'disposed') throw new Error('Fixture audio was disposed');
         stopSources();
         generation += 1;
-        startedAtMs = endedAtMs = null;
+        startedAtMs = endedAtMs = onsetEarliestMs = onsetLatestMs = null;
+        activeEntries().forEach(warm);
         phase = activeEntries().length ? 'ready' : 'waiting-for-capture';
         return;
       }
       for (const entry of w.__ss_fixtureEntries__ ?? []) startAtZero(entry);
+    };
+
+    // J3.b Practice-again take: replace the decoded fixture between takes (cue-loop only, never while a take plays). The
+    // next armed take then plays the new recording from position 0 through the same capture stream.
+    // Hosted run 46964120028: the Practice-again take opens Analytics as a new document, so this script starts again with no
+    // AudioContext and no capture yet, and the swap runs before the Start that acquires the mic. The swap therefore creates
+    // the context itself (a context made before a gesture starts suspended; decoding works there and getUserMedia resumes
+    // it), and the first capture on this document then plays the swapped recording, never the page's default fixture.
+    w.__ss_swapFixtureAudio__ = async (url: string) => {
+      if (!cueLoop) throw new Error('Fixture swap needs the cue-loop playback');
+      if (phase === 'playing' || phase === 'disposed') throw new Error('Fixture swap needs an idle fixture');
+      const swapGeneration = generation;
+      ctx = ctx ?? new AudioCtx();
+      const bytes = await (await fetch(url, { cache: 'no-store' })).arrayBuffer();
+      const buffer = await ctx.decodeAudioData(bytes);
+      // phase can change while the decode awaits; re-read it (TS narrows it from the check above).
+      const after = phase as FixturePlaybackState['phase'];
+      if (after === 'playing' || after === 'disposed') throw new Error('Fixture take started during the swap');
+      // A reset or a capture that changed the take while the decode awaited makes this swap obsolete.
+      if (generation !== swapGeneration) throw new Error('Fixture capture changed during the swap');
+      stopSources();
+      decoded = buffer;
+      generation += 1;
+      startedAtMs = endedAtMs = onsetEarliestMs = onsetLatestMs = null;
+      activeEntries().forEach(warm);
+      phase = activeEntries().length ? 'ready' : 'waiting-for-capture';
+      return buffer.duration;
     };
 
     w.__ss_fixturePlaybackState__ = snapshot;
@@ -130,7 +198,25 @@ export async function injectAlignedFixtureAudio(
       const take = generation;
       phase = 'playing';
       startedAtMs = performance.now();
-      startAtZero(entry);
+      if (cueLoop) {
+        // Both sources share the audio render clock and destination. A zero-valued
+        // one-quantum witness does not modify the recorded WAV. Its end bounds
+        // the render start from above; the scheduling call bounds it below.
+        const when = ctx.currentTime + 0.02;
+        const witness = ctx.createConstantSource();
+        witness.offset.value = 0;
+        witness.connect(entry.dest);
+        entry.witness = witness;
+        onsetEarliestMs = pageEpochNow();
+        witness.onended = () => {
+          if (generation === take && phase === 'playing') onsetLatestMs = pageEpochNow();
+          witness.disconnect();
+        };
+        entry.preroll?.stop(when);
+        startAtZero(entry, when);
+        witness.start(when);
+        witness.stop(when + 128 / ctx.sampleRate);
+      } else startAtZero(entry);
       entry.source!.onended = () => {
         if (generation !== take || phase !== 'playing') return;
         phase = 'ended';
@@ -181,6 +267,7 @@ export async function injectAlignedFixtureAudio(
       const entry: FixtureEntry = { dest: ctx.createMediaStreamDestination(), source: null };
       try {
         if (!controlled) startAtZero(entry);
+        else warm(entry);
         (w.__ss_fixtureEntries__ ?? []).push(entry);
         if (controlled && phase !== 'playing' && phase !== 'ended') phase = 'ready';
         return entry.dest.stream;
@@ -191,7 +278,8 @@ export async function injectAlignedFixtureAudio(
         throw error;
       }
     };
-  }, { fixtureUrlPath: FIXTURE_URL_PATH, controlled: options.playback === 'controlled-once' });
+  }, { fixtureUrlPath: FIXTURE_URL_PATH, controlled: options.playback === 'controlled-once' || options.playback === 'cue-loop',
+    cueLoop: options.playback === 'cue-loop', zeroPreroll: options.zeroPreroll === true });
 }
 
 /** Call only after the product has acknowledged capture readiness. This never presses Start or injects a transcript. */
@@ -232,6 +320,20 @@ export async function waitForFixtureAudioEnd(page: Page, timeoutMs = 120_000): P
     throw new Error('Fixture take was reset or disposed before source completion');
   }
   return result;
+}
+
+/**
+ * Cue-loop only: replace the recording the next take plays (J3.b's Practice-again take plays its own repeat recording).
+ * Call between takes, after `resetFixtureAudioToStart`. Returns the new recording's duration in seconds.
+ */
+export async function swapFixtureAudio(page: Page, fixturePath: string): Promise<number> {
+  const wav = await readFile(fixturePath);
+  await page.route(SWAP_ROUTE_GLOB, (route) => route.fulfill({ status: 200, contentType: 'audio/wav', body: wav }));
+  return page.evaluate(async (url) => {
+    const swap = (window as unknown as { __ss_swapFixtureAudio__?: (u: string) => Promise<number> }).__ss_swapFixtureAudio__;
+    if (!swap) throw new Error('Fixture audio is not installed');
+    return swap(url);
+  }, SWAP_URL_PATH);
 }
 
 /** Restart the injected fixture at position 0 (call right before a recording starts). No-op if unset. */

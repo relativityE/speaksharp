@@ -1,6 +1,10 @@
+import { useEffect, useRef, useSyncExternalStore } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useAuthProvider } from "../contexts/AuthProvider";
 import { sessionService } from "@/services/domainServices";
+import { confirmedSaveFor, subscribeToConfirmedSave } from "@/services/loginSessionLog";
+
+const noConfirmedSave = () => null;
 
 /**
  * #1042 PR4: the most-recent REVIEWABLE session for the Practice Home continuity card.
@@ -15,15 +19,36 @@ import { sessionService } from "@/services/domainServices";
  */
 export const useRecentPracticeSummary = () => {
   const { user } = useAuthProvider();
-  const sessionJustPersisted =
-    typeof document !== 'undefined'
-    && document.documentElement.getAttribute('data-session-persisted') === 'true';
+  const confirmedSave = useSyncExternalStore(subscribeToConfirmedSave, () => confirmedSaveFor(user?.id), noConfirmedSave);
 
-  return useQuery({
+  const query = useQuery({
     queryKey: ["recentPracticeSummary", user?.id],
     queryFn: () => sessionService.getRecentReviewable(user!.id),
     enabled: !!user,
-    staleTime: sessionJustPersisted ? 0 : 5 * 60 * 1000,
-    refetchOnMount: sessionJustPersisted ? 'always' : undefined,
+    // The saved review can add coaching after Home first read this take. Refresh on
+    // return without hiding the cached row when it already names the confirmed take.
+    refetchOnMount: confirmedSave ? 'always' : undefined,
+    staleTime: ({ state }) => confirmedSave && state.data?.[0]?.id !== confirmedSave.sessionId
+      && state.dataUpdatedAt <= confirmedSave.savedAt ? 0 : 5 * 60 * 1000,
   });
+  const awaitingSavedTake = !!confirmedSave && query.data?.[0]?.id !== confirmedSave.sessionId
+    && query.dataUpdatedAt <= confirmedSave.savedAt && query.errorUpdatedAt <= confirmedSave.savedAt;
+  const { refetch } = query;
+  const lastSave = useRef(confirmedSave);
+  useEffect(() => {
+    // The query's staleness rule handles mount. A save observed while already mounted
+    // must also refresh; when we have cached data, supersede any pre-save refetch.
+    const changed = lastSave.current !== confirmedSave;
+    lastSave.current = confirmedSave;
+    if (changed && awaitingSavedTake) void refetch();
+  }, [awaitingSavedTake, confirmedSave, refetch]);
+
+  // A cached row read before this save is not the latest take. After a fresh read settles,
+  // show its own result or error rather than treating a previous row as the take that saved.
+  const readBeforeSave = awaitingSavedTake && query.data !== undefined && !query.isError;
+  if (!readBeforeSave) return query;
+  return {
+    ...query, data: undefined, error: null, status: 'pending', isPending: true, isLoading: true, isSuccess: false, isError: false,
+    isRefetchError: false, isLoadingError: false, isPlaceholderData: false,
+  } as unknown as typeof query;
 };

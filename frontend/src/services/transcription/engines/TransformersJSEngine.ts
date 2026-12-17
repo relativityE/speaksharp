@@ -21,11 +21,12 @@ import { MicStream } from '@/services/transcription/utils/types';
 import { ENV } from '@/config/TestFlags';
 import logger from '@/lib/logger';
 import { redactTranscript } from '@/lib/logRedaction';
-import { STTEngine } from '@/contracts/STTEngine';
+import { STTEngine, InitCancelledError, TeardownRejectionError, isTeardownRejection } from '@/contracts/STTEngine';
 import { PRIV_CLOUD_AUDIO, PRIV_STT, samplesToSeconds } from '../sttConstants';
 import { publishPrivateModelTelemetry } from '../utils/privateModelFlag';
 import workerUrl from './transformers-js.worker.ts?worker&url';
 import { TRANSFORMERS_V2_WASM_PATH_PREFIX } from './transformersV2WasmAssets';
+import type { ModelAssetCheckpoint } from '../privateModelStartupMilestones';
 import { acquisitionComponentGroupsFor, acquisitionScopeFor } from '../candidateAssetRequests';
 import { effectiveCandidate } from '../candidateSelection';
 import type { Candidate } from '../candidateRegistry';
@@ -47,6 +48,8 @@ type WorkerRequest =
         model?: { key: string; localId: string; remoteId: string };
         assetPrefixes?: string[];
         responsePins?: AssetResponsePin[];
+        modelAssetFiles?: readonly string[];
+        setupFiles?: readonly string[];
         expectedComponentGroups?: Array<{
             prefixes: string[];
             minimumUniqueCount: number;
@@ -60,6 +63,8 @@ type WorkerRequest =
 type WorkerResponse =
     | { id: number; type: 'ready' }
     | { id: number; type: 'progress'; progress: number }
+    | { id: number; type: 'setup-activity'; downloading: boolean }
+    | { id: number; type: 'model-assets'; checkpoint: ModelAssetCheckpoint }
     | {
         id: number;
         type: 'loaded';
@@ -88,7 +93,13 @@ type WorkerResponse =
 type PendingWorkerRequest = {
     resolve: (response: WorkerResponse) => void;
     reject: (error: Error) => void;
-    timeoutId: ReturnType<typeof setTimeout>;
+    /** Stops every timer this request owns. */
+    clearTimers: () => void;
+    /**
+     * Model setup only: a message for THIS request re-arms its timer. `download`/`startup` set the phase (from the
+     * worker's per-file setup activity, or `loaded`); a phase-less message is activity within the current phase.
+     */
+    noteSetupActivity?: (phase?: 'download' | 'startup') => void;
 };
 
 interface TranscriptionResult {
@@ -130,7 +141,21 @@ const isPrivateTranscriptTraceEnabled = () =>
     typeof window !== 'undefined' &&
     Boolean((window as unknown as { __PRIVATE_TRANSCRIPT_TRACE__?: boolean }).__PRIVATE_TRANSCRIPT_TRACE__);
 
+/** Non-setup worker requests (transcribe, destroy) keep one wall-clock budget. */
 export const TRANSFORMERS_WORKER_REQUEST_TIMEOUT_MS = 120_000;
+/**
+ * Model setup is judged by progress, not by one wall clock (J5.b 12-09: a single 120 s timer could not say whether the
+ * download stalled or the model hung, and would also cut off a slow but healthy ~47 MB download).
+ * - No new download progress for this long fails the setup as a stalled download.
+ * - Only real download progress re-arms the stall budget: a model file starting, its bytes increasing or finishing.
+ * - Once every expected model file has arrived (or the worker reports `loaded`), model startup gets its own budget.
+ *   The progress PERCENT never decides this: it can read 100% while the large files have not started.
+ * - The whole setup is bounded by a generous cap, so a trickling download cannot hold the user forever.
+ * Every message keeps "timed out", so acquisition telemetry still classifies it as `timeout`.
+ */
+export const PRIVATE_SETUP_STALL_TIMEOUT_MS = 30_000;
+export const PRIVATE_SETUP_STARTUP_TIMEOUT_MS = 60_000;
+export const PRIVATE_SETUP_MAX_MS = 600_000;
 
 const ALLOWED_DECODE_OPTIONS = new Set([
     'return_timestamps',
@@ -255,7 +280,7 @@ export class TransformersJSEngine extends STTEngine {
         const result = await this.loadModel(ENV.isE2E);
         if (!result.isOk) return result;
         if (generation !== this.lifecycleGeneration || this.isTerminated) {
-            return Result.err(new Error('[TransformersJS] init cancelled by destroy/terminate.'));
+            return Result.err(new InitCancelledError('[TransformersJS] init cancelled by destroy/terminate.'));
         }
         (this.options as TranscriptionModeOptions).onReady?.();
         return Result.ok(undefined);
@@ -267,7 +292,7 @@ export class TransformersJSEngine extends STTEngine {
         // runs the shared failure cleanup, which by then may belong to the attempt that followed.
         const generation = this.lifecycleGeneration;
         const superseded = () => generation !== this.lifecycleGeneration || this.isTerminated;
-        const cancelled = () => Result.err(new Error('[TransformersJS] init cancelled by destroy/terminate.'));
+        const cancelled = () => Result.err(new InitCancelledError('[TransformersJS] init cancelled by destroy/terminate.'));
         const options = (this.options || {}) as TranscriptionModeOptions;
         if (this.transcriber || this.worker) {
             logger.info({ sId: this.serviceId, rId: this.runId, eId: this.instanceId }, '[TransformersJS] Engine already initialized, skipping.');
@@ -404,6 +429,13 @@ export class TransformersJSEngine extends STTEngine {
                 } catch (disposeError) {
                     logger.warn({ sId: this.serviceId, rId: this.runId, eId: this.instanceId, err: disposeError },
                         '[TransformersJS] Disposing a pipeline that completed after teardown failed.');
+                    // #1858 (Codex P2): the teardown already reported success, so this late failure is the ONLY record that
+                    // a pipeline is still alive. It is retained (sticky, like every failed release) and returned as an
+                    // ordinary failure, never as a clean cancellation. The successor's `transcriber` is not touched.
+                    const failure = new Error('[TransformersJS] init cancelled, and disposing the pipeline that completed after '
+                        + `teardown FAILED (release uncertain): ${disposeError instanceof Error ? disposeError.message : String(disposeError)}`);
+                    this.recordReleaseFailure(failure);
+                    return Result.err(failure);
                 }
                 return cancelled();
             }
@@ -448,7 +480,9 @@ export class TransformersJSEngine extends STTEngine {
         } catch (error) {
             const e = error instanceof Error ? error : new Error(String(error));
             // A superseded attempt's teardown already ran; the fetch hook, worker and requests now belong to its successor.
-            if (superseded()) return Result.err(e);
+            // #1858 (Codex P2 on 703aa9d5): only the teardown's own rejection of this pending load is a cancellation; a
+            // genuine worker fault that merely arrived after the teardown is still a failure.
+            if (superseded()) return isTeardownRejection(e) ? cancelled() : Result.err(e);
             this.restorePackageFetch?.(); this.restorePackageFetch = null;
 
             // Check for common SPA 404 error (HTML returned instead of JSON)
@@ -468,13 +502,15 @@ export class TransformersJSEngine extends STTEngine {
                 activeWorker.terminate();
                 this.worker = null;
             }
-            this.pendingWorkerRequests.forEach(({ reject, timeoutId }) => {
-                clearTimeout(timeoutId);
+            this.pendingWorkerRequests.forEach(({ reject, clearTimers }) => {
+                clearTimers();
                 reject(e);
             });
             this.pendingWorkerRequests.clear();
             this.activeLoadRequestId = null;
             this.runtimeEvidence = null;
+            this.loadedModel = null;
+            this.retirePublishedRuntimeEvidence();
             return Result.err(e);
         }
     }
@@ -507,6 +543,8 @@ export class TransformersJSEngine extends STTEngine {
         this.restorePackageFetch?.(); this.restorePackageFetch = null;
         this.activeLoadRequestId = null;
         this.runtimeEvidence = null;
+        this.loadedModel = null;
+        this.retirePublishedRuntimeEvidence();
         logger.info({ sId: this.serviceId, rId: this.runId, eId: this.instanceId }, '[TransformersJS] Destroying engine resources...');
         // App-developer review of 12552563: release the published main-thread pipeline, not only the reference to it. A failed dispose is
         // logged and never fails the teardown (the reference is gone either way).
@@ -517,6 +555,9 @@ export class TransformersJSEngine extends STTEngine {
             const inFlight = [...this.mainThreadRuns];
             // Release review of 403e2cda: this lifetime's runs leave with it, so a later lifetime's dispose never waits for them.
             this.mainThreadRuns.clear();
+            // #1858 (Codex P2 on 703aa9d5): a failed dispose is a failed release. It is retained (sticky) whether it ran
+            // inside the teardown or was deferred behind an in-flight warm-up, never only logged; the reference is gone
+            // either way, but the session may not be.
             const release = async () => {
                 await Promise.allSettled(inFlight);
                 try {
@@ -524,9 +565,15 @@ export class TransformersJSEngine extends STTEngine {
                 } catch (disposeError) {
                     logger.warn({ sId: this.serviceId, rId: this.runId, eId: this.instanceId, err: disposeError },
                         '[TransformersJS] Disposing the main-thread pipeline at teardown failed.');
+                    throw new Error('[TransformersJS] disposing the main-thread pipeline at teardown FAILED (release uncertain): '
+                        + (disposeError instanceof Error ? disposeError.message : String(disposeError)));
                 }
             };
-            if (inFlight.length) void release(); else await release();
+            if (inFlight.length) {
+                this.deferRelease(release);
+            } else {
+                try { await release(); } catch (failure) { this.recordReleaseFailure(failure as Error); }
+            }
         }
         if (this.worker) {
             try {
@@ -542,9 +589,9 @@ export class TransformersJSEngine extends STTEngine {
             this.worker.terminate();
             this.worker = null;
         }
-        this.pendingWorkerRequests.forEach(({ reject, timeoutId }) => {
-            clearTimeout(timeoutId);
-            reject(new Error('TransformersJS worker destroyed.'));
+        this.pendingWorkerRequests.forEach(({ reject, clearTimers }) => {
+            clearTimers();
+            reject(new TeardownRejectionError('TransformersJS worker destroyed.'));
         });
         this.pendingWorkerRequests.clear();
     }
@@ -670,8 +717,26 @@ export class TransformersJSEngine extends STTEngine {
 
     /** The worker message handler. Extracted from the constructor closure so it can be driven directly. */
     private handleWorkerMessage(response: WorkerResponse, options: TranscriptionModeOptions): void {
+        if (response.type === 'model-assets') {
+            if (!this.isTerminated && response.id === this.activeLoadRequestId
+                && this.pendingWorkerRequests.has(response.id)) {
+                this.pendingWorkerRequests.get(response.id)?.noteSetupActivity?.();
+                options.onModelAssetCheckpoint?.(response.checkpoint);
+            }
+            return;
+        }
+        if (response.type === 'setup-activity') {
+            if (!this.isTerminated && response.id === this.activeLoadRequestId) {
+                this.pendingWorkerRequests.get(response.id)?.noteSetupActivity?.(response.downloading ? 'download' : 'startup');
+            }
+            return;
+        }
         if (response.type === 'progress') {
             // During a teardown's round trip to the worker, its progress belongs to no live attempt (review of 29c088e4).
+            // Activity only: the percent can read 100% before the large files start, so it never ends the download phase.
+            if (!this.isTerminated && response.id === this.activeLoadRequestId) {
+                this.pendingWorkerRequests.get(response.id)?.noteSetupActivity?.();
+            }
             if (!this.isTerminated) options.onModelLoadProgress?.(response.progress);
             return;
         }
@@ -681,6 +746,10 @@ export class TransformersJSEngine extends STTEngine {
                 // for cached loads; request ownership and single publication are mandatory.
                 if (response.id !== this.activeLoadRequestId ||
                     !this.pendingWorkerRequests.has(response.id) || this.runtimeEvidence !== null) return;
+            // The model is loaded: whatever download progress last said, setup is now in its startup phase.
+            this.pendingWorkerRequests.get(response.id)?.noteSetupActivity?.('startup');
+            // The model key THIS load request's worker reported (owned, published once): saved provenance reads only this.
+            this.loadedModel = typeof response.model === 'string' && response.model.trim() ? response.model : null;
             this.runtimeEvidence = {
                 initSucceeded: true,
                 // The worker reports a legacy short key, not an introspected repository identity.
@@ -719,7 +788,7 @@ export class TransformersJSEngine extends STTEngine {
                 workerReportedThreads: response.workerReportedThreads,
                 crossOriginIsolated: response.crossOriginIsolated,
             }, '[TransformersJS] Worker engine initialized successfully.');
-            window.__PRIVATE_V2_WORKER_RUNTIME_EVIDENCE__ = {
+            const published = {
                 model: response.model,
                 device: response.device ?? null,
                 requestedThreads: response.requestedThreads ?? null,
@@ -728,6 +797,8 @@ export class TransformersJSEngine extends STTEngine {
                 crossOriginIsolated: response.crossOriginIsolated === true,
                 modelLoadTimeMs: response.loadTimeMs,
             };
+            window.__PRIVATE_V2_WORKER_RUNTIME_EVIDENCE__ = published;
+            this.publishedRuntimeEvidence = published;
             // Model-eval: record the ACTUAL model load time for the A/B download/latency trade-off.
             const loadedModel = this.resolvedModel();
             publishPrivateModelTelemetry({
@@ -750,9 +821,9 @@ export class TransformersJSEngine extends STTEngine {
         this.pendingWorkerRequests.delete(response.id);
         if (response.id === this.activeLoadRequestId) {
             this.activeLoadRequestId = null;
-            if (response.type === 'error') this.runtimeEvidence = null;
+            if (response.type === 'error') { this.runtimeEvidence = null; this.loadedModel = null; this.retirePublishedRuntimeEvidence(); }
         }
-        clearTimeout(pending.timeoutId);
+        pending.clearTimers();
 
         if (response.type === 'error') {
             pending.reject(new Error(response.errorMessage));
@@ -780,6 +851,16 @@ export class TransformersJSEngine extends STTEngine {
     private acquisitionReceipt: AcquisitionReceipt | null = null;
     private runtimeEvidence: PrivateRuntimeEvidence | null = null;
     public getRuntimeEvidence(): PrivateRuntimeEvidence | null { return this.runtimeEvidence; }
+    private loadedModel: string | null = null;
+    public getLoadedModel(): string | null { return this.loadedModel; }
+    /** The page-level identity object THIS engine published, so it retires only its own (never a successor's). */
+    private publishedRuntimeEvidence: object | null = null;
+    private retirePublishedRuntimeEvidence(): void {
+        if (this.publishedRuntimeEvidence && window.__PRIVATE_V2_WORKER_RUNTIME_EVIDENCE__ === this.publishedRuntimeEvidence) {
+            delete window.__PRIVATE_V2_WORKER_RUNTIME_EVIDENCE__;
+        }
+        this.publishedRuntimeEvidence = null;
+    }
     /** The attempt currently in flight. Retired the moment the load settles, so a late receipt has
      *  nothing to match against. */
     private activeAttempt: AcquisitionAttempt | null = null;
@@ -819,16 +900,18 @@ export class TransformersJSEngine extends STTEngine {
         this.worker.onerror = (event) => {
             if (this.worker !== currentWorker) return;
             const error = new Error(event.message || 'TransformersJS worker failed.');
-            this.pendingWorkerRequests.forEach(({ reject, timeoutId }) => {
-                clearTimeout(timeoutId);
+            this.pendingWorkerRequests.forEach(({ reject, clearTimers }) => {
+                clearTimers();
                 reject(error);
             });
             this.pendingWorkerRequests.clear();
             this.activeLoadRequestId = null;
             this.runtimeEvidence = null;
+            this.loadedModel = null;
+            this.retirePublishedRuntimeEvidence();
         };
 
-        // Model-eval flag (OFF by default => production whisper-tiny.en, byte-identical).
+        // The checked-in candidate selects the local model.
         // A flag-selected candidate is resolved on the main thread and passed to the worker.
         const modelCfg = this.resolvedModel();
         const selectedModel = modelCfg.key;
@@ -862,6 +945,10 @@ export class TransformersJSEngine extends STTEngine {
                 assetPrefixes: acquisitionScopeFor(candidateForAttempt),
                 responsePins: candidateForAttempt.modelPackage ? modelResponsePins(candidateForAttempt) : undefined,
                 expectedComponentGroups: acquisitionComponentGroupsFor(candidateForAttempt),
+                ...(candidateForAttempt.execution.traceBrowserModelAssets && (this.options as TranscriptionModeOptions).onModelAssetCheckpoint
+                    ? { modelAssetFiles: candidateForAttempt.execution.cacheFiles } : {}),
+                // The setup timer's "every model file has arrived" (setupActivity). Without it, startup begins at `loaded`.
+                ...(candidateForAttempt.execution.cacheFiles ? { setupFiles: candidateForAttempt.execution.cacheFiles } : {}),
                 attempt,
             });
         } finally {
@@ -889,18 +976,55 @@ export class TransformersJSEngine extends STTEngine {
         if (request.type === 'init') {
             this.activeLoadRequestId = id;
             this.runtimeEvidence = null;
+            this.loadedModel = null;
+            // A new initialization supersedes whatever any engine published: until THIS load reports, no model is current.
+            delete window.__PRIVATE_V2_WORKER_RUNTIME_EVIDENCE__;
+            this.publishedRuntimeEvidence = null;
         }
         return new Promise((resolve, reject) => {
-            const timeoutId = setTimeout(() => {
-                if (!this.pendingWorkerRequests.has(id)) return;
+            let pending: PendingWorkerRequest;
+            const fail = (reason: string) => {
+                if (this.pendingWorkerRequests.get(id) !== pending) return;
                 this.pendingWorkerRequests.delete(id);
+                pending.clearTimers();
                 if (this.activeLoadRequestId === id) {
                     this.activeLoadRequestId = null;
                     this.runtimeEvidence = null;
+                    this.loadedModel = null;
+                    this.retirePublishedRuntimeEvidence();
                 }
-                reject(new Error(`TransformersJS worker request timed out after ${TRANSFORMERS_WORKER_REQUEST_TIMEOUT_MS}ms (${request.type}).`));
-            }, TRANSFORMERS_WORKER_REQUEST_TIMEOUT_MS);
-            this.pendingWorkerRequests.set(id, { resolve, reject, timeoutId });
+                reject(new Error(`TransformersJS worker request timed out: ${reason} (${request.type}).`));
+            };
+            if (request.type !== 'init') {
+                const timeoutId = setTimeout(() => fail(`no response after ${TRANSFORMERS_WORKER_REQUEST_TIMEOUT_MS}ms`),
+                    TRANSFORMERS_WORKER_REQUEST_TIMEOUT_MS);
+                pending = { resolve, reject, clearTimers: () => clearTimeout(timeoutId) };
+            } else {
+                let startingUp = false;
+                const arm = () => setTimeout(() => fail(startingUp
+                    ? `model startup did not finish within ${PRIVATE_SETUP_STARTUP_TIMEOUT_MS}ms`
+                    : `model download stalled (no progress for ${PRIVATE_SETUP_STALL_TIMEOUT_MS}ms)`),
+                startingUp ? PRIVATE_SETUP_STARTUP_TIMEOUT_MS : PRIVATE_SETUP_STALL_TIMEOUT_MS);
+                let phaseTimer = arm();
+                const capTimer = setTimeout(() => fail(`model setup exceeded ${PRIVATE_SETUP_MAX_MS}ms`), PRIVATE_SETUP_MAX_MS);
+                pending = {
+                    resolve,
+                    reject,
+                    clearTimers: () => { clearTimeout(phaseTimer); clearTimeout(capTimer); },
+                    noteSetupActivity: (phase) => {
+                        if (phase === 'download') {
+                            startingUp = false; // a file is (again) downloading: the stall budget applies
+                        } else if (startingUp) {
+                            return; // startup is one budget; later non-download messages do not extend it
+                        } else if (phase === 'startup') {
+                            startingUp = true;
+                        }
+                        clearTimeout(phaseTimer);
+                        phaseTimer = arm();
+                    },
+                };
+            }
+            this.pendingWorkerRequests.set(id, pending);
             this.worker?.postMessage({ id, ...request }, transfer ?? []);
         });
     }

@@ -29,6 +29,7 @@ import { configuredCandidateExpectation } from '@/services/transcription/candida
 import type {
     MeasurementCompleteness, MeasurementReasonCode,
 } from './acquisitionNetworkObservation';
+import type { ModelAssetMilestones } from './privateModelStartupMilestones';
 import logger from '@/lib/logger';
 
 /** What the cache boundary actually reported. `unobservable` is a real answer, never a stand-in for a guess. */
@@ -45,6 +46,8 @@ export type AcquisitionErrorCode =
     | 'aborted'
     | 'storage'
     | 'timeout'
+    /** #1858: a teardown cancelled the load, and the engine's release FAILED or did not settle within its bound. */
+    | 'release_uncertain'
     | 'unknown';
 
 export interface AcquisitionSubject {
@@ -251,11 +254,12 @@ const subjectProps = (s: AcquisitionSubject) => ({
     trigger: s.trigger,
 });
 
-export function recordAcquisitionStart(subject: AcquisitionSubject, cacheResult: CacheResult): void {
+export function recordAcquisitionStart(subject: AcquisitionSubject, cacheResult: CacheResult): number {
     // #1259 F15 — the acquisition's PLACE IN THE SEQUENCE, not just its measurements. Production shows
     // three setups in one Open Mic take (134s, then 12ms, then 1ms); without an ordinal and an interval
     // those are indistinguishable from three unrelated sessions, and a re-init one second after
     // readiness is indistinguishable from one five minutes later.
+    const context = nextInitContext();
     emit('private_model_acquisition_start', {
         ...subjectProps(subject),
         cache_result: cacheResult,
@@ -273,11 +277,12 @@ export function recordAcquisitionStart(subject: AcquisitionSubject, cacheResult:
         // If a safety kill forces the fallback, the configured expectation remains visible beside the
         // acquired/running fallback identity so the mismatch is evidence, not a silent substitution.
         expected_candidate_id: runtimeCandidateExpectation() ?? configuredCandidateExpectation(),
-        ...nextInitContext(),
+        ...context,
     });
+    return context.init_sequence;
 }
 
-export function recordAcquisitionSuccess(subject: AcquisitionSubject, outcome: AcquisitionOutcome): void {
+export function recordAcquisitionSuccess(subject: AcquisitionSubject, outcome: AcquisitionOutcome, milestones?: ModelAssetMilestones): void {
     // THE COMPLETE FIELDS ARE NEVER OVERLOADED.
     //
     // `network_bytes` and `download_ms` mean "this is the whole download". A partial observation carries
@@ -318,6 +323,8 @@ export function recordAcquisitionSuccess(subject: AcquisitionSubject, outcome: A
 
         // Always measurable: this is wall time around the whole acquisition, not a network figure.
         total_ms: outcome.totalMs,
+        ...milestones,
+        ...(milestones ? { model_setup_result: 'model_ready' } : {}),
         outcome: 'success',
     });
 }
@@ -327,13 +334,30 @@ export function recordAcquisitionFailure(
     cacheResult: CacheResult,
     errorCode: AcquisitionErrorCode,
     totalMs: number,
+    milestones?: ModelAssetMilestones,
 ): void {
     emit('private_model_acquisition_failure', {
         ...subjectProps(subject),
         cache_result: cacheResult,
         error_code: errorCode,
         total_ms: totalMs,
+        ...milestones,
+        ...(milestones ? { model_setup_result: milestones.model_assets_retrieved_ms === null
+            ? 'failed_before_assets_retrieved' : 'failed_after_assets_retrieved' } : {}),
         outcome: 'failure',
+    });
+}
+
+/**
+ * The load was abandoned by a page teardown (the user left), not failed. A lifecycle outcome: never a failure event,
+ * so a journey that leaves a page mid-load is not read as a model failure (AHT-01/04, 2026-11-14). Content-free.
+ */
+export function recordAcquisitionCancelled(subject: AcquisitionSubject, cacheResult: CacheResult, totalMs: number): void {
+    emit('private_model_acquisition_cancelled', {
+        ...subjectProps(subject),
+        cache_result: cacheResult,
+        total_ms: totalMs,
+        outcome: 'cancelled',
     });
 }
 
@@ -343,6 +367,9 @@ export function recordAcquisitionFailure(
  */
 export function classifyAcquisitionError(err: unknown): AcquisitionErrorCode {
     const name = err instanceof Error ? `${err.name} ${err.message}`.toLowerCase() : String(err ?? '').toLowerCase();
+    // #1858: checked first. An uncertain engine release (a failed or unconfirmed teardown/dispose) is its own outcome,
+    // whatever the underlying error text says.
+    if (name.includes('release uncertain')) return 'release_uncertain';
     if (name.includes('abort')) return 'aborted';
     if (name.includes('timeout') || name.includes('timed out')) return 'timeout';
     if (name.includes('integrity') || name.includes('sha-256') || name.includes('digest')) return 'integrity';

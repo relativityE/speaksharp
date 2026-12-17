@@ -7,7 +7,7 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
-    buildFeedbackLookup, contractOutcome, echoMismatch, feedbackDiagnosticChainRow, currentTakeExpectation, reportAssociation, terminalRequests, toAiRequestDiagnostic,
+    buildFeedbackLookup, contractOutcome, echoMismatch, feedbackDiagnosticChainRow, currentTakeExpectation, reportAssociation, servingModelPolicyReason, terminalRequests, toAiRequestDiagnostic,
 } from '../live/helpers/coachingFeedbackAdapter';
 import { readSentRequest, readSuggestionPair, type CoachingExchange } from '../live/helpers/coachingGenerationTap';
 import { validateFeedbackDiagnostics } from '../live/helpers/feedbackDiagnosticContract';
@@ -168,6 +168,164 @@ describe('#1258 coaching → feedback adapter', () => {
         for (const raw of [SES, REQ, ATT1]) expect(JSON.stringify(rows[rows.length - 1])).not.toContain(raw);
     });
 
+    it('J1.b uses a valid observed Gemini selection only from the reported take, without a global pin', async () => {
+        const rows: Array<{ verdict: string; evidence?: Record<string, unknown> }> = [];
+        const receipt = { rows, row: (_step: string, verdict: 'PASS' | 'FAIL' | 'HOLD', _detail: string, evidence?: Record<string, string | number | boolean | null>) => { rows.push({ verdict, evidence }); } };
+        const admin = { from: () => ({ select: () => ({ eq: () => ({ eq: () => Promise.resolve({ data: [{ id: 'rep-1', session_id: SES, metadata: { coaching_diagnostic_ref: REQ } }], error: null }) }) }) }) };
+        const otherReq = '66666666-6666-4666-8666-666666666666';
+        const other = exchange({
+            sent: { sessionId: OLD, product: 'open_mic', requestId: otherReq, attemptId: ATT2, clientAttempt: 1, clientReleaseId: null },
+            diag: { request_id: otherReq, attempt_id: ATT2, configured_model: MODEL },
+            at: 2,
+        });
+        for (const model of ['gemini-4-neon', 'gemini-3.4-flash', null] as const) {
+            await feedbackDiagnosticChainRow({ receipt, admin, userId: 'uid-1', reportId: 'rep-1', currentSessionId: SES,
+                exchanges: [exchange({ diag: { configured_model: model, observed_model: model } }), other], product: 'open_mic', acknowledgementVisible: true });
+        }
+        expect(rows).toEqual([
+            { verdict: 'HOLD', evidence: expect.objectContaining({ reasons: 'telemetry_not_received', expectedConfiguredModel: 'gemini-4-neon' }) },
+            { verdict: 'HOLD', evidence: { reasons: 'configured_model_not_proven' } },
+            { verdict: 'HOLD', evidence: { reasons: 'configured_model_not_proven' } },
+        ]);
+    });
+
+    it('Claude (Sam on #2015 32e291b7): the J1.b chain accepts an observed approved Claude model; other Claude ids stay unproven', async () => {
+        const rows: Array<{ verdict: string; evidence?: Record<string, unknown> }> = [];
+        const receipt = { rows, row: (_step: string, verdict: 'PASS' | 'FAIL' | 'HOLD', _detail: string, evidence?: Record<string, string | number | boolean | null>) => { rows.push({ verdict, evidence }); } };
+        const admin = { from: () => ({ select: () => ({ eq: () => ({ eq: () => Promise.resolve({ data: [{ id: 'rep-1', session_id: SES, metadata: { coaching_diagnostic_ref: REQ } }], error: null }) }) }) }) };
+        for (const model of ['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5', 'claude-haiku-5-5-20260101'] as const) {
+            await feedbackDiagnosticChainRow({ receipt, admin, userId: 'uid-1', reportId: 'rep-1', currentSessionId: SES,
+                exchanges: [exchange({ diag: { provider: 'anthropic_claude', configured_model: model, observed_model: model } })], product: 'open_mic', acknowledgementVisible: true });
+        }
+        expect(rows).toEqual([
+            { verdict: 'HOLD', evidence: expect.objectContaining({ reasons: 'telemetry_not_received', expectedConfiguredModel: 'claude-haiku-5-5' }) },
+            { verdict: 'HOLD', evidence: expect.objectContaining({ reasons: 'telemetry_not_received', expectedConfiguredModel: 'claude-sonnet-5-5' }) },
+            { verdict: 'HOLD', evidence: { reasons: 'configured_model_not_proven' } },
+            { verdict: 'HOLD', evidence: { reasons: 'configured_model_not_proven' } },
+        ]);
+    });
+
+    // ── Model version from the system of record (PO: "no LLM version should be fixed"; Sam's J8/Focus handoff) ──────────────
+    describe('no global model pin: the expected model comes from the exact request, and the serving model fits the policy', () => {
+        const sha = (v: string) => createHash('sha256').update(v, 'utf8').digest('hex');
+        const OLD_REQ = '66666666-6666-4666-8666-666666666666';
+        const older = (diag: Record<string, unknown> = {}) => exchange({
+            sent: { sessionId: OLD, product: 'open_mic', requestId: OLD_REQ, attemptId: ATT2, clientAttempt: 1, clientReleaseId: null },
+            diag: { request_id: OLD_REQ, attempt_id: ATT2, configured_model: 'gemini-4-hydrogen', observed_model: 'gemini-4-hydrogen', ...diag },
+            at: 1,
+        });
+        const newer = (diag: Record<string, unknown> = {}) => exchange({ diag: { configured_model: 'gemini-4-neon', observed_model: 'gemini-4-neon', ...diag }, at: 2 });
+        const run = async (opts: { exchanges: CoachingExchange[]; linked: string | null; sessionId?: string; configuredModel?: string; reported?: string }) => {
+            const rows: Array<{ step: string; verdict: string; evidence?: Record<string, unknown> }> = [];
+            const receipt = { rows, row: (step: string, verdict: 'PASS' | 'FAIL' | 'HOLD', _d: string, evidence?: Record<string, string | number | boolean | null>) => { rows.push({ step, verdict, evidence }); } };
+            const admin = { from: () => ({ select: () => ({ eq: () => ({ eq: () => Promise.resolve({
+                data: [{ id: 'rep-1', session_id: opts.sessionId ?? OLD, metadata: { coaching_diagnostic_ref: opts.linked } }], error: null }) }) }) }) };
+            await feedbackDiagnosticChainRow({ receipt, admin, userId: 'uid-1', reportId: 'rep-1', currentSessionId: SES,
+                reportedSessionId: opts.reported ?? OLD, exchanges: opts.exchanges, product: 'open_mic', acknowledgementVisible: true,
+                ...(opts.configuredModel === undefined ? {} : { configuredModel: opts.configuredModel }) });
+            return rows[0];
+        };
+
+        it('J8.b shape (run 47450543813): an older take served by readiness hydrogen is a telemetry-only HOLD bound to that exact request', async () => {
+            const row = await run({ exchanges: [older(), newer()], linked: OLD_REQ });
+            expect(row).toMatchObject({ step: 'feedback diagnostic chain', verdict: 'HOLD', evidence: {
+                reasons: 'telemetry_not_received', expectedRequestSha256: sha(OLD_REQ), expectedAttemptSha256: sha(ATT2),
+                // The REPORTED take's own model, never the newer take's and never the stale contract pin.
+                expectedConfiguredModel: 'gemini-4-hydrogen', expectedOutcome: 'success', expectedProduct: 'open_mic',
+            } });
+        });
+
+        it('the old stale pin is exactly what made J8.b FAIL: an explicit fixed model still compares strictly', async () => {
+            const row = await run({ exchanges: [older(), newer()], linked: OLD_REQ, configuredModel: MODEL });
+            // The same two reasons the real J8.b receipt carried.
+            expect(row).toMatchObject({ verdict: 'FAIL', evidence: { reasons: 'telemetry_not_received,configured_model_mismatch' } });
+            expect(row.evidence).not.toHaveProperty('expectedConfiguredModel');
+        });
+
+        it('negative control, wrong take: a report about the older take that links the newer take\'s request FAILs with no binding', async () => {
+            const row = await run({ exchanges: [older(), newer()], linked: REQ });
+            expect(row.verdict).toBe('FAIL');
+            expect(String(row.evidence?.reasons)).toContain('current_attempt_attached_to_other_session');
+            expect(row.evidence).not.toHaveProperty('expectedConfiguredModel');
+        });
+
+        it('negative control, wrong model: an unapproved configured model is unproven (HOLD) and carries no binding', async () => {
+            for (const configured of ['gemini-3.4-flash', 'claude-opus-5-5', 'gemini-4-xenon']) {
+                const row = await run({ exchanges: [older({ configured_model: configured, observed_model: configured }), newer()], linked: OLD_REQ });
+                expect(row).toEqual({ step: 'feedback diagnostic chain', verdict: 'HOLD', evidence: { reasons: 'configured_model_not_proven' } });
+            }
+        });
+
+        it('negative control, missing evidence: a success with no serving model HOLDs, and the readback cannot settle it', async () => {
+            const row = await run({ exchanges: [older({ observed_model: null }), newer()], linked: OLD_REQ });
+            expect(row.verdict).toBe('HOLD');
+            expect(String(row.evidence?.reasons)).toContain('observed_model_missing');
+            expect(row.evidence).not.toHaveProperty('expectedConfiguredModel');
+        });
+
+        it('negative control, unauthorized fallback: an approved serving model that differs from the configured one FAILs without a moved Auto fallback', async () => {
+            for (const diag of [
+                { observed_model: 'gemini-4-neon' },
+                { observed_model: 'claude-sonnet-5-5', provider: 'anthropic_claude' },
+                { observed_model: 'claude-sonnet-5-5', provider: 'anthropic_claude', fallback_mode: 'auto', fallback_moved: false, fallback_path: 'gemini' },
+                { observed_model: 'claude-sonnet-5-5', provider: 'anthropic_claude', fallback_mode: 'auto', fallback_moved: true, fallback_path: '' },
+                { observed_model: 'claude-sonnet-5-5', provider: 'anthropic_claude', fallback_mode: 'off', fallback_moved: true, fallback_path: 'selected_gemini>claude' },
+                // The Auto step must belong to the provider that served: a hop that ended on Gemini, or an override path that never reached Claude.
+                { observed_model: 'claude-sonnet-5-5', provider: 'anthropic_claude', fallback_mode: 'auto', fallback_moved: true, fallback_path: 'claude>selected_gemini' },
+                { observed_model: 'claude-sonnet-5-5', provider: 'anthropic_claude', fallback_mode: 'auto', fallback_moved: false, fallback_override: 'applied', fallback_path: 'selected_gemini' },
+                // No hop and no applied override: an override the Edge did not apply authorizes nothing.
+                { observed_model: 'claude-sonnet-5-5', provider: 'anthropic_claude', fallback_mode: 'auto', fallback_moved: false, fallback_override: 'none', fallback_path: 'claude' },
+                // Only a cache replay is exempt from the Auto step; a fresh answer claiming a cached provenance is not.
+                { observed_model: 'claude-sonnet-5-5', provider: 'anthropic_claude', source: 'unknown' },
+            ]) {
+                const row = await run({ exchanges: [older(diag), newer()], linked: OLD_REQ });
+                expect(row).toEqual({ step: 'feedback diagnostic chain', verdict: 'FAIL', evidence: { reasons: 'serving_model_not_authorized' } });
+            }
+        });
+
+        it('an unapproved serving model, or a provider that does not offer it, FAILs even with a moved fallback', async () => {
+            const moved = { fallback_mode: 'auto', fallback_moved: true, fallback_path: 'selected_gemini>claude' };
+            expect(await run({ exchanges: [older({ observed_model: 'claude-opus-5-5', provider: 'anthropic_claude', ...moved }), newer()], linked: OLD_REQ }))
+                .toEqual({ step: 'feedback diagnostic chain', verdict: 'FAIL', evidence: { reasons: 'serving_model_not_approved' } });
+            expect(await run({ exchanges: [older({ observed_model: 'claude-sonnet-5-5', provider: 'google_gemini', ...moved }), newer()], linked: OLD_REQ }))
+                .toEqual({ step: 'feedback diagnostic chain', verdict: 'FAIL', evidence: { reasons: 'serving_provider_mismatch' } });
+        });
+
+        it('a legitimate Auto fallback (configured Gemini, served by approved Claude after a moved hop) keeps the configured model as the binding', async () => {
+            const row = await run({ exchanges: [older({ observed_model: 'claude-sonnet-5-5', provider: 'anthropic_claude',
+                fallback_mode: 'auto', fallback_moved: true, fallback_path: 'selected_gemini>claude' }), newer()], linked: OLD_REQ });
+            expect(row).toMatchObject({ verdict: 'HOLD', evidence: { reasons: 'telemetry_not_received', expectedConfiguredModel: 'gemini-4-hydrogen' } });
+        });
+
+        it('Codex P2 r4811331330: a live override the Edge applied (served straight on Claude, no hop) keeps the configured model as the binding', async () => {
+            const row = await run({ exchanges: [older({ observed_model: 'claude-sonnet-5-5', provider: 'anthropic_claude',
+                fallback_mode: 'auto', fallback_moved: false, fallback_override: 'applied', fallback_path: 'claude' }), newer()], linked: OLD_REQ });
+            expect(row).toMatchObject({ verdict: 'HOLD', evidence: { reasons: 'telemetry_not_received', expectedConfiguredModel: 'gemini-4-hydrogen' } });
+        });
+
+        it('Codex P2 r4811331332: a cache replay is served by the model its authority receipt recorded, which may differ from today\'s default', async () => {
+            const cached = { source: 'cache', provider_attempts: 0, provider_status: null, provider_duration_ms: 0 };
+            const row = await run({ exchanges: [older({ ...cached, configured_model: 'gemini-3.6-flash', observed_model: 'gemini-4-hydrogen', provider: 'google_gemini' }), newer()], linked: OLD_REQ });
+            expect(row).toMatchObject({ verdict: 'HOLD', evidence: { reasons: 'telemetry_not_received', expectedConfiguredModel: 'gemini-3.6-flash' } });
+            // The recorded model still has to be in policy and offered by the recorded provider.
+            expect(await run({ exchanges: [older({ ...cached, configured_model: 'gemini-3.6-flash', observed_model: 'gemini-2.0-flash', provider: 'google_gemini' }), newer()], linked: OLD_REQ }))
+                .toEqual({ step: 'feedback diagnostic chain', verdict: 'FAIL', evidence: { reasons: 'serving_model_not_approved' } });
+            expect(await run({ exchanges: [older({ ...cached, configured_model: 'gemini-3.6-flash', observed_model: 'gemini-4-hydrogen', provider: 'anthropic_claude' }), newer()], linked: OLD_REQ }))
+                .toEqual({ step: 'feedback diagnostic chain', verdict: 'FAIL', evidence: { reasons: 'serving_provider_mismatch' } });
+        });
+
+        it('servingModelPolicyReason: same model or a dated version of it is consistent; nothing reported is left to the contract', () => {
+            const ex = (diag: Record<string, unknown>) => exchange({ diag });
+            expect(servingModelPolicyReason(ex({ configured_model: 'gemini-4-hydrogen', observed_model: 'gemini-4-hydrogen' }))).toBeNull();
+            expect(servingModelPolicyReason(ex({ configured_model: 'gemini-4-hydrogen', observed_model: 'gemini-4-hydrogen-001' }))).toBeNull();
+            expect(servingModelPolicyReason(ex({ configured_model: 'gemini-4-hydrogen', observed_model: 'gemini-4-hydrogen-01' }))).toBe('serving_model_not_approved');
+            expect(servingModelPolicyReason(ex({ configured_model: 'gemini-4-hydrogen', observed_model: 'gemini-4-hydrogenx' }))).toBe('serving_model_not_approved');
+            expect(servingModelPolicyReason(ex({ configured_model: 'gemini-4-hydrogen', observed_model: null }))).toBeNull();
+            expect(servingModelPolicyReason(ex({ configured_model: 'gemini-4-hydrogen', observed_model: 'gemini-4-hydrogen', provider: 'none' }))).toBeNull();
+            expect(servingModelPolicyReason(undefined)).toBeNull();
+        });
+    });
+
     it('Codex P1 r4247280690: an explicitly observed acknowledgement counts without a core `feedback` row', async () => {
         const rows: Array<{ step: string; verdict: string; detail: string; evidence?: Record<string, unknown> }> = [];
         const receipt = { rows, row: (step: string, verdict: 'PASS' | 'FAIL' | 'HOLD', detail: string, evidence?: Record<string, string | number | boolean | null>) => { rows.push({ step, verdict, detail, evidence }); } };
@@ -178,6 +336,35 @@ describe('#1258 coaching → feedback adapter', () => {
         await feedbackDiagnosticChainRow({ receipt, admin, userId: 'uid-1', reportId: 'rep-1', currentSessionId: SES, exchanges: [exchange()], configuredModel: MODEL, product: 'open_mic', acknowledgementVisible: false });
         expect(rows[rows.length - 1]).toMatchObject({ verdict: 'FAIL' });
         expect(rows[rows.length - 1].evidence?.expectedRequestSha256).toBeUndefined();
+    });
+
+    it('J8 receipt proof: the stored report\'s own trace is bound as a digest only; a missing or malformed trace binds nothing', async () => {
+        const sha = (v: string) => createHash('sha256').update(v, 'utf8').digest('hex');
+        const TRACE = sha('speaksharp:feedback-trace:v1:stored-report-key');
+        const run = async (metadata: Record<string, unknown>, bindFeedbackTrace?: boolean) => {
+            const rows: Array<{ step: string; verdict: string; evidence?: Record<string, unknown> }> = [];
+            const receipt = { rows, row: (step: string, verdict: 'PASS' | 'FAIL' | 'HOLD', _d: string, evidence?: Record<string, string | number | boolean | null>) => { rows.push({ step, verdict, evidence }); } };
+            const admin = { from: () => ({ select: () => ({ eq: () => ({ eq: () => Promise.resolve({ data: [{ id: 'rep-1', session_id: SES, metadata }], error: null }) }) }) }) };
+            await feedbackDiagnosticChainRow({ receipt, admin, userId: 'uid-1', reportId: 'rep-1', currentSessionId: SES, exchanges: [exchange()],
+                configuredModel: MODEL, product: 'open_mic', acknowledgementVisible: true, ...(bindFeedbackTrace === undefined ? {} : { bindFeedbackTrace }) });
+            return rows[0];
+        };
+        const bound = await run({ coaching_diagnostic_ref: REQ, feedback_trace_ref: TRACE }, true);
+        expect(bound).toMatchObject({ verdict: 'HOLD', evidence: { reasons: 'telemetry_not_received', feedbackTraceStored: true,
+            expectedRequestSha256: sha(REQ), expectedFeedbackTraceSha256: sha(TRACE) } });
+        // The stored trace itself never reaches the receipt — only its digest.
+        expect(JSON.stringify(bound)).not.toContain(TRACE);
+        for (const metadata of [{ coaching_diagnostic_ref: REQ }, { coaching_diagnostic_ref: REQ, feedback_trace_ref: 'not-a-trace' },
+            { coaching_diagnostic_ref: REQ, feedback_trace_ref: TRACE.toUpperCase() }, { coaching_diagnostic_ref: REQ, feedback_trace_ref: 7 }]) {
+            const unbound = await run(metadata, true);
+            // A report without a well-formed trace carries no settlement binding: the readback cannot settle it (HOLD, never PASS).
+            expect(unbound).toEqual({ step: 'feedback diagnostic chain', verdict: 'HOLD', evidence: { reasons: 'telemetry_not_received', echoMismatches: 0, feedbackTraceStored: false } });
+        }
+        // Without the J8 flag the row is unchanged (other suites): no trace field at all, even when the report has one.
+        const legacy = await run({ coaching_diagnostic_ref: REQ, feedback_trace_ref: TRACE });
+        expect(legacy.evidence).not.toHaveProperty('feedbackTraceStored');
+        expect(legacy.evidence).not.toHaveProperty('expectedFeedbackTraceSha256');
+        expect(legacy.evidence).toHaveProperty('expectedRequestSha256', sha(REQ));
     });
 
     it('no stored report is HOLD report_not_found without a database read', async () => {

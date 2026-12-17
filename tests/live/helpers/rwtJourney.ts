@@ -20,20 +20,24 @@ import { fileURLToPath } from 'node:url';
 import { gunzipSync, inflateSync } from 'node:zlib';
 import { expect, type Locator, type Page, type Request, type TestInfo } from '@playwright/test';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { COACHING_DEPENDENT_ANALYTICS_ROWS, guardReceiptOutput, humanWorksheet, receiptAcceptance, rowAfterHalt, type ReadbackActionBinding, type ReadbackActionStage, type ReceiptRow, type Verdict } from './rwtAcceptance';
+import { COACHING_DEPENDENT_ANALYTICS_ROWS, guardReceiptOutput, humanWorksheet, receiptAcceptance, rowAfterHalt, runScopeMeta, runScopeVerdict, scopedAcceptance, type ReadbackActionBinding, type ReadbackActionStage, type ReceiptRow, type Verdict } from './rwtAcceptance';
 import { RWT_BROWSER_IDENTITY_ARGS } from './rwtBrowserIdentity';
 import { documentTrackerOf } from './rwtDocumentIdentity';
 import {
-    coachingFailureReason, coachingParentVerdict, coachingRequestBindingRow, focusExternalDependentRows, providerStatusFrom, takeExchangeEvidence,
-    isCoachingUnavailableHeadline,
+    coachingAttemptsEvidence, coachingFailureReason, coachingParentVerdict, coachingRequestBindingRow, focusExternalDependentRows, providerStatusFrom, takeExchangeEvidence,
+    isCoachingUnavailableHeadline, successDependentRow, type CoachingParentVerdict,
 } from './coachingExternal';
+import { type SaveHold, SAVE_HOLD_BUFFER_MS, SAVE_MINIMUM_MS, holdThenStop } from './rwtSaveHold';
+import { FOCUS_COACHING_HELPS_ROW, evidenceRunId, exchangeProvenance, readReviewEvidence, readTakeTranscript, recordNoAnswerPacket, type FocusCoachingJudgeInput } from './rwtCoachingJudge';
 import type { CoachingGenerationTap } from './coachingGenerationTap';
 import type { ActionCaptureAttempt, ActionCaptureOutcome } from './rwtOracles';
 import {
     AUDIO_ARGS,
+    confirmBenchmarkStopped,
     expectBenchmarkRecordingStarted,
     startBenchmarkRecording,
     stopBenchmarkRecording,
+    type StartActivationOptions,
 } from './benchmark-utils';
 import { extractUidFromAuthStorage } from './proofAuthority';
 import { waitForAppVisibleReady } from '../../e2e/helpers';
@@ -47,6 +51,10 @@ import { activeHumanReflexMs } from './rwtHumanReflex';
 import { resolveProductsTrigger } from './productsMenu';
 import { WATCHED_FIELDS } from './rwtWatchdog';
 import { runBindingState, sameRunBinding } from './runBinding';
+import {
+    SHORT_STOP_SETTLE_MS, ShortStopSaveTap, armShortStopProbe, awaitShortStopSettled, emptyShortStopObservation, readShortStopProbe, shownFacts, stopFacts,
+    type SessionRow, type ShortStopObservation,
+} from './rwtShortStop';
 
 export const APPROVED_ORIGIN = 'https://speaksharp-public.vercel.app';
 /** The disposable-account prefix these suites own; `runOwnedCleanup` refuses any other. */
@@ -61,7 +69,9 @@ export const RWT_WRITES_ACK_VALUE = 'RWT-DISPOSABLE-ACCOUNT-WRITES';
 export { humanWorksheet, receiptAcceptance, type ReceiptRow, type Verdict };
 // #1258 (PM 6174134686): the closed coaching failure vocabulary lives with the EXTERNAL classifier, which publishes it.
 export { COACHING_FAILURE_REASONS, coachingFailureReason } from './coachingExternal';
-import { characterCeilingVerdict, openPointReferenceVerdict } from './rwtCoachingConsistency';
+import { characterCeilingVerdict, omissionClaimVerdict, openPointReferenceVerdict } from './rwtCoachingConsistency';
+import { coachingFallbackRow } from './rwtCoachingFallback';
+import { readShownNext, savedActionShownFor, shownAiStep, shownNextAgrees } from './rwtShownNext';
 
 /**
  * #1258 (Codex r4188372882 / r4188372897) — read a failed coaching response's closed reason as a PROMISE the spec
@@ -120,7 +130,7 @@ const COACHING_PHRASE_TARGET_WORDS = 10;
 /** #1258 (Codex r4188372867): the target is ABOUT 8-10 words; a shorter phrase is not within it. */
 const COACHING_PHRASE_TARGET_MIN_WORDS = 8;
 
-export type FixtureKey = 'open_mic_tts' | 'focus_points_tts' | 'focus_points_partial_tts';
+export type FixtureKey = 'open_mic_tts' | 'focus_points_tts' | 'focus_points_partial_tts' | 'focus_points_partial_repeat_tts';
 
 const FIXTURE_DIR = fileURLToPath(new URL('../../fixtures/rwt/', import.meta.url));
 const MANIFEST = JSON.parse(readFileSync(path.join(FIXTURE_DIR, 'rwt-fixtures.manifest.json'), 'utf8')) as {
@@ -255,6 +265,12 @@ export async function signUpDisposableAccount(page: Page, email: string): Promis
      * the real sign-in form. The password never leaves this closure.
      */
     signInOn: (other: Page) => Promise<void>;
+    /**
+     * J1.d (Sam 1a, 16 Nov): sign THIS account back in through the real sign-in form the page is ALREADY showing (a protected deep
+     * link redirected the signed-out page there), without navigating, so the product's own return-to-deep-link is exercised. The
+     * password never leaves this closure. Resolves once the page holds this account's session again.
+     */
+    signInOnShownForm: () => Promise<void>;
 }> {
     const password = `Rwt-${randomBytes(18).toString('base64url')}-9a!`;
     const startedAt = Date.now();
@@ -292,7 +308,14 @@ export async function signUpDisposableAccount(page: Page, email: string): Promis
         await other.getByTestId('sign-in-submit').click();
         await expect.poll(otherUid, { timeout: 60_000, message: 'the other device must sign in to the same account' }).toBe(uid);
     };
-    return { uid, signupMs, signOutAndSignIn, signInOn };
+    const signInOnShownForm = async () => {
+        await expect(page.getByTestId('auth-form')).toBeVisible({ timeout: 30_000 });
+        await page.getByTestId('email-input').fill(email);
+        await page.getByTestId('password-input').fill(password);
+        await page.getByTestId('sign-in-submit').click();
+        await expect.poll(readUid, { timeout: 60_000, message: 'sign-in must restore this account\'s session' }).toBe(uid);
+    };
+    return { uid, signupMs, signOutAndSignIn, signInOn, signInOnShownForm };
 }
 
 /**
@@ -310,17 +333,35 @@ export const canaryClaimAuthorized = (): boolean => process.env.RWT_CANARY_CLAIM
  * UID/email cross-check. It takes effect at the next sign-in. Events sent before it stay `user` and are reported as
  * the signup stage, never as canary. Without the acknowledgement nothing is written and the readback rows HOLD.
  */
+/**
+ * Review of #2015 (privacy): the evidence-specific claim (`rwt_evidence_run`) is issued ONLY when the run's loaded fixture is a
+ * checksum-verified SYNTHETIC recording; a human recording never makes exact-text review evidence. Plain canary telemetry is
+ * unchanged for every run.
+ */
+/** The dispatch's Claude grant id (`rwt_claude_grant` → RWT_CLAUDE_GRANT): a v4 UUID or nothing. */
+export function claudeGrantId(env: NodeJS.ProcessEnv = process.env): string | null {
+    const value = (env.RWT_CLAUDE_GRANT ?? '').trim().toLowerCase();
+    return /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value) ? value : null;
+}
 export async function markRunOwnedAccountCanary(
     admin: { auth: { admin: { getUserById: (id: string) => Promise<{ data: { user: { email?: string | null } | null }; error: { code?: string } | null }>; updateUserById: (id: string, attrs: { app_metadata: Record<string, unknown> }) => Promise<{ error: { code?: string } | null }> } } },
     uid: string,
     email: string,
+    evidence: { syntheticFixture?: boolean; claudeJourney?: 'J3.b' | 'J1.b' } = {},
 ): Promise<boolean> {
     if (!canaryClaimAuthorized()) return false;
     if (!email.startsWith(RWT_ACCOUNT_PREFIX)) throw new Error('refusing to mark an account this run does not own');
     const { data, error } = await admin.auth.admin.getUserById(uid);
     if (error) throw new Error(`UID/email cross-check failed (fail closed): ${error.code ?? 'unknown'}`);
     if ((data.user?.email ?? '').toLowerCase() !== email.toLowerCase()) throw new Error('captured UID does not match the created email (fail closed)');
-    const { error: updateError } = await admin.auth.admin.updateUserById(uid, { app_metadata: { canary: true } });
+    // PR 2: the same server-issued claim names THIS run, so the Edge can bind short-lived review evidence to it (and only it).
+    const run = evidence.syntheticFixture === true ? evidenceRunId() : null;
+    // Claude adapter (Sam on #2018): a synthetic run dispatched with a PO-approved grant id may draw from that grant (and only it),
+    // and only as the verified journey slot its caller names (J3.b or J1.b); any other synthetic fixture gets no grant claim.
+    const journey = evidence.claudeJourney === 'J3.b' || evidence.claudeJourney === 'J1.b' ? evidence.claudeJourney : null;
+    const grant = run && journey ? claudeGrantId() : null;
+    const { error: updateError } = await admin.auth.admin.updateUserById(uid, { app_metadata: { canary: true,
+        ...(run ? { rwt_evidence_run: run } : {}), ...(grant ? { rwt_claude_grant: grant, rwt_claude_journey: journey } : {}) } });
     if (updateError) throw new Error(`canary claim could not be set (fail closed): ${updateError.code ?? 'unknown'}`);
     return true;
 }
@@ -338,10 +379,14 @@ export function telemetryClassRows(receipt: RwtReceipt, tap: AnalyticsTap, claim
     const canaryJourneys = tap.journeyIds('canary');
     const userJourneys = tap.journeyIds('user');
     // Codex r4199883459: the claim is limited to bodies the browser EXPOSES; Blob beacons are counted, never claimed decoded.
-    receipt.row('telemetry decodable', tap.undecodable === 0 && tap.events.length > 0 ? 'PASS' : 'FAIL',
-        tap.blindBeacons === 0 ? 'every analytics body decoded'
-            : `every exposed analytics body decoded; ${tap.blindBeacons} beacon body(ies) not exposed by the browser (not claimed — the received readback decides)`,
-        { events: tap.events.length, undecodable: tap.undecodable, blindBeacons: tap.blindBeacons });
+    const decoded = tap.undecodable === 0 && tap.events.length > 0;
+    const decodeDetail = tap.undecodable > 0 ? 'at least one exposed analytics body could not be decoded'
+        : tap.events.length === 0 ? (tap.eventlessBodies > 0 ? 'analytics bodies decoded but none held an event record'
+            : tap.blindBeacons > 0 ? 'no event was decoded; some beacon bodies were not exposed' : 'no analytics event was observed')
+            : tap.blindBeacons === 0 ? 'every analytics body decoded'
+                : `every exposed analytics body decoded; ${tap.blindBeacons} beacon body(ies) not exposed by the browser (not claimed — the received readback decides)`;
+    receipt.row('telemetry decodable', decoded ? 'PASS' : 'FAIL', decodeDetail,
+        { events: tap.events.length, undecodable: tap.undecodable, blindBeacons: tap.blindBeacons, eventlessBodies: tap.eventlessBodies });
     receipt.row('signup-stage telemetry (user class)', userJourneys.length > 0 ? 'PASS' : 'HOLD',
         'pre-claim signup events were sent as ordinary user traffic (sent, not yet received)',
         { userEvents: tap.events.filter((e) => e.trafficType === 'user').length, userJourneys: userJourneys.length });
@@ -646,6 +691,8 @@ export interface SentEvent {
     fields?: Readonly<Record<string, string | number | boolean>>;
     /** #1593 fail-early: the watched lifecycle events' closed enums (`WATCHED_FIELDS`). Memory only, never in a receipt. */
     watch?: Readonly<Record<string, string>>;
+    /** Non-enumerable; same wire event proof for the watchdog only. Never written to a log or receipt. */
+    readonly recordingDelivery?: { readonly uuid: string; readonly digest: string };
 }
 
 /** #1258 (#1563): the ONLY properties kept from these events, so a press can be paired with its arrival and a feedback
@@ -732,10 +779,16 @@ export function analyticsRoute(path: string | null | undefined): boolean {
  * reported that request failed; `pending` while no outcome is known; `unobservable` when capture ended first.
  */
 export type TransportOutcome = '2xx' | '3xx' | '4xx' | '5xx' | 'other_status' | 'failed' | 'aborted' | 'pending' | 'unobservable';
-/** One PostHog request the tap saw carry events (decoded) or an opaque body (blind), and its outcome. Names only. */
+/**
+ * What one recognized capture request's body turned out to hold (Sam, 15 Dec, #9): `events` (at least one named event
+ * decoded), `eventless` (decoded, but no named event: an empty array or an unrecognized envelope), `undecodable` (bytes no
+ * known encoding reads) or `opaque` (the browser exposed no body). Recorded per request, beside that request's outcome.
+ */
+export type TransportBody = 'events' | 'eventless' | 'undecodable' | 'opaque';
+/** One recognized PostHog capture request, its body state and its outcome. Names only. */
 export interface BatchTransport {
     /** Every decoded batch number taken from this request (a repeated attach decodes the same request again). */
-    batches: number[]; names: string[]; blind: boolean; outcome: TransportOutcome;
+    batches: number[]; names: string[]; blind: boolean; body: TransportBody; outcome: TransportOutcome;
 }
 export function statusClass(status: number | null | undefined): TransportOutcome {
     if (typeof status !== 'number' || !Number.isInteger(status)) return 'other_status';
@@ -776,6 +829,12 @@ export class AnalyticsTap {
     /** #1258 F3: every capture attempt's closed outcome, so a missing binding says WHY in the receipt (content-free). */
     readonly actionCaptures: ActionCaptureAttempt[] = [];
     undecodable = 0;
+    /**
+     * Sam, 15 Dec (#9): exposed analytics bodies that DID decode but held no record with an event name (an opaque or
+     * wrapped batch). Counted per request, never per event: nothing inside such a body is claimed. Before this, such a
+     * request left no trace, so a run with only opaque bodies read the same as one that sent nothing.
+     */
+    eventlessBodies = 0;
     /** #1258 R11: sequence number of decoded event payloads, so each event keeps its batch (see `SentEvent.batch`). */
     private batchSeq = 0;
     /** PostHog POSTs whose body the browser does not expose (a Blob `sendBeacon` on page-hide). See `sentVerdict`. */
@@ -829,21 +888,28 @@ export class AnalyticsTap {
         this.listeners.push(['requestfinished', onFinished as never], ['requestfailed', onFailed as never]);
         page.on('request', (request) => {
             if (mainNavigation(request)) { this.noteDocument(request.url()); return; }
-            let host = '';
-            try { host = new URL(request.url()).host; } catch { host = ''; }
-            if (!/posthog\.com$/i.test(host)) return;
+            if (request.method() !== 'POST') return;
+            let url: URL;
+            try { url = new URL(request.url()); } catch { return; }
+            if (!/(^|\.)posthog\.com$/i.test(url.hostname)) return;
+            // The SDK POSTs to /flags/ on the analytics host too. A control response is never a telemetry flush,
+            // even when the browser hides the body. Keep all actual event payloads subject to decoding.
+            if (/^\/(flags|decide)\/?$/i.test(url.pathname)) return;
             const body = request.postDataBuffer();
-            // A blind POST is an event beacon too, so it also marks a flush; non-event requests (flags, recorder) never do.
-            if (request.method() === 'POST' && (!body || body.length === 0)) {
+            if (!body || body.length === 0) {
                 this.blindBeacons += 1; this.blindAt.push(Date.now()); this.blindSent.push({ at: Date.now(), page }); this.notePosthogRequest(Date.now(), page);
-                this.track(request, { batches: [], names: [], blind: true, outcome: 'pending' });
+                this.track(request, { batches: [], names: [], blind: true, body: 'opaque', outcome: 'pending' });
                 return;
             }
+            // Sam, 15 Dec (#9): track the recognized request BEFORE decoding, so a malformed, empty or unrecognized body
+            // still gets its own same-request outcome; its body state is filled in once decoding has run.
+            const tracked = this.track(request, { batches: [], names: [], blind: false, body: 'eventless', outcome: 'pending' });
             const before = this.events.length;
+            const undecodableBefore = this.undecodable;
             const batch = ++this.batchSeq;
             let batchIndex = 0;
             for (const entry of this.decode(body)) {
-                const record = entry as { event?: unknown; properties?: Record<string, unknown>; timestamp?: unknown };
+                const record = entry as { event?: unknown; properties?: Record<string, unknown>; timestamp?: unknown; uuid?: unknown };
                 if (typeof record?.event !== 'string') continue;
                 const props = record.properties ?? {};
                 const text = (key: string) => (typeof props[key] === 'string' ? props[key] as string : undefined);
@@ -876,6 +942,14 @@ export class AnalyticsTap {
                         totalMs: typeof props.total_ms === 'number' ? props.total_ms : null,
                     } } : {}),
                 });
+                // PostHog repeats the same top-level UUID and event body when it retries a failed POST. Keep identity
+                // only as a non-enumerable in-memory field, and digest the complete event, not just its watched enums.
+                if (record.event === 'recording_state' && typeof record.uuid === 'string'
+                    && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(record.uuid)) {
+                    Object.defineProperty(this.events[this.events.length - 1], 'recordingDelivery', {
+                        value: Object.freeze({ uuid: record.uuid, digest: sha256Hex(JSON.stringify(entry)) }), enumerable: false,
+                    });
+                }
             }
             // #1593 (Sam, #1662 RETURN): which page SENT each event, so a watchdog can refuse evidence from pages it does not
             // watch. Non-enumerable and memory-only: it never reaches a receipt, a log or JSON.
@@ -890,21 +964,31 @@ export class AnalyticsTap {
                 Object.defineProperty(this.events[i], 'sourceDocument', { get: () => (ref.resolved ? ref.generation : undefined), enumerable: false });
                 Object.defineProperty(this.events[i], 'sourceDocumentAt', { get: () => (ref.resolved ? ref.committedAt : undefined), enumerable: false });
             }
-            if (this.events.length > before) {
-                this.notePosthogRequest(Date.now(), page);
-                this.track(request, { batches: [batch], names: this.events.slice(before).map((e) => e.event), blind: false, outcome: 'pending' });
+            const decodedEvents = this.events.length > before;
+            const state: TransportBody = decodedEvents ? 'events' : this.undecodable > undecodableBefore ? 'undecodable' : 'eventless';
+            if (state === 'eventless') this.eventlessBodies += 1;
+            if (tracked) {
+                // A request that ever decoded events stays `events` (a repeated attach can't downgrade it).
+                if (tracked.record.body !== 'events') tracked.record.body = state;
+                if (decodedEvents) {
+                    tracked.record.batches.push(batch);
+                    if (tracked.fresh) tracked.record.names.push(...this.events.slice(before).map((e) => e.event));
+                }
             }
+            if (decodedEvents) this.notePosthogRequest(Date.now(), page);
         });
     }
 
-    private track(request: Request, transport: BatchTransport): void {
+    /** The request's transport record (`fresh` when this call created it), or null once capture has closed. */
+    private track(request: Request, transport: BatchTransport): { record: BatchTransport; fresh: boolean } | null {
         // After capture closed no new transport record is made; the sent-event capture itself is unchanged.
-        if (!this.transportOpen) return;
+        if (!this.transportOpen) return null;
         // The SAME request decoded again (a repeated attach) joins its existing record — one request, one outcome.
         const existing = this.transportByRequest.get(request);
-        if (existing) { existing.batches.push(...transport.batches); return; }
+        if (existing) { existing.batches.push(...transport.batches); return { record: existing, fresh: false }; }
         this.transports.push(transport);
         this.transportByRequest.set(request, transport);
+        return { record: transport, fresh: true };
     }
 
     private removeTransportListeners(): void {
@@ -959,6 +1043,12 @@ export class AnalyticsTap {
         out.transport_blind_requests = blind.length;
         out.transport_blind_outcomes = blind.length === 0 ? 'none'
             : [...blind.reduce((m, t) => m.set(t.outcome, (m.get(t.outcome) ?? 0) + 1), new Map<TransportOutcome, number>())].map(([o, n]) => `${o}:${n}`).sort().join(',');
+        // Sam, 15 Dec (#9): requests whose exposed body held no readable event, each with its OWN outcome, as
+        // `state/outcome:count`. Request-level only: nothing in such a body is claimed or attributed to a take.
+        const unread = this.transports.filter((t) => t.body === 'eventless' || t.body === 'undecodable');
+        out.transport_unread_requests = unread.length;
+        out.transport_unread_outcomes = unread.length === 0 ? 'none'
+            : [...unread.reduce((m, t) => m.set(`${t.body}/${t.outcome}`, (m.get(`${t.body}/${t.outcome}`) ?? 0) + 1), new Map<string, number>())].map(([o, n]) => `${o}:${n}`).sort().join(',');
         return out;
     }
 
@@ -1221,6 +1311,9 @@ export class RwtReceipt {
             this.row('receipt content-free', 'PASS', 'the leak guard found no registered value in the receipt, worksheet or log line');
         }
         const journeyIds = runJourneyIds(plan);
+        // Sam, 16 Nov (B): the run's scope, exactly as the workflow set it; the receipt's own acceptance is bounded by it.
+        Object.assign(this.meta, runScopeMeta(process.env));
+        const acceptance = receiptAcceptance(this.rows);
         const dir = path.resolve('test-results', 'rwt');
         mkdirSync(dir, { recursive: true });
         const body = {
@@ -1239,7 +1332,8 @@ export class RwtReceipt {
              * observation (recorded PASS). Any open HOLD or HUMAN row makes it INCOMPLETE, so an all-green automated
              * part can never be read as a completed runbook. `automatedRowsAllPass` states the automated part alone.
              */
-            ...receiptAcceptance(this.rows),
+            ...acceptance,
+            acceptance: scopedAcceptance(acceptance.acceptance, runScopeVerdict(this.meta)),
             // For the readback step: which journeys to read back, under which traffic class and declared stages.
             readback: {
                 journeys: plan.journeys, reportedJourneyIds: plan.reportedJourneyIds, missingBindings: plan.missingBindings,
@@ -1363,48 +1457,186 @@ export async function performCandidateSwitch(page: Page, run: RunTarget, journey
 }
 
 /**
+ * #1835 (Sam, #1916 review hold): a capture-capable press inside a shared helper runs the caller's consent readback
+ * (`beforeCapture`, e.g. `CaptureConsentGate.confirm`) INSIDE the activation path, immediately before the actual click —
+ * after the control wait, the reflex pause and the click guard (`StartActivationOptions.beforeClick`). A refused readback
+ * clicks nothing and is never recorded as a product step that failed: it propagates to the journey unchanged. The readback's
+ * own time is excluded from every press timing these helpers report. No hook: nothing is read and every path is unchanged.
+ */
+class CaptureConsentStop extends Error {
+    constructor(readonly original: unknown) { super('capture consent stop'); }
+}
+interface ConsentAtClick extends StartActivationOptions { spentMs(): number }
+function consentAtClick(beforeCapture: (() => Promise<void>) | undefined): ConsentAtClick {
+    let spent = 0;
+    if (!beforeCapture) return { spentMs: () => 0 };
+    return {
+        beforeClick: async () => {
+            const t = Date.now();
+            try { await beforeCapture(); } catch (error) { throw new CaptureConsentStop(error); } finally { spent += Date.now() - t; }
+        },
+        spentMs: () => spent,
+    };
+}
+function rethrowConsentStop(error: unknown): void {
+    if (error instanceof CaptureConsentStop) throw error.original;
+}
+
+/**
+ * The completed review's repeat action (Practice Again / Focus retry). Without a consent hook this is the plain locator
+ * click it always was (the RWT reflex wrapper pauses inside it). With one (#1835, Sam's #1916 hold), the node is pinned,
+ * the same reflex pause is taken explicitly (an ElementHandle click is not wrapped, so it still happens exactly once), the
+ * SAME node is re-checked as the one enabled repeat action, and only then is consent read back and the node clicked, with
+ * nothing in between. A refusal clicks nothing.
+ */
+async function pressRepeatAction(page: Page, again: ReturnType<Page['getByTestId']>, testId: string, consent: StartActivationOptions): Promise<void> {
+    if (!consent.beforeClick) { await again.click(); return; }
+    const handle = await again.elementHandle({ timeout: 15_000 });
+    if (!handle) throw new Error('the repeat action disappeared before activation');
+    try {
+        const reflexMs = activeHumanReflexMs();
+        if (reflexMs > 0) await new Promise((resolve) => setTimeout(resolve, reflexMs));
+        const requireSameAction = async (): Promise<void> => {
+            const identity = await handle.evaluate((element, expected) => ({
+                connected: element.isConnected, control: element.getAttribute('data-testid'),
+                disabled: element instanceof HTMLButtonElement ? element.disabled : element.hasAttribute('disabled'),
+                unique: document.querySelectorAll(`[data-testid="${expected}"]`).length === 1,
+            }), testId);
+            if (!identity.connected || identity.control !== testId || identity.disabled || !identity.unique) {
+                throw new Error(`the repeat action changed before activation (${JSON.stringify(identity)})`);
+            }
+        };
+        await requireSameAction();
+        await consent.beforeClick();
+        // The readback is a server read and can take a while: the action must still be the same enabled node when it returns.
+        await requireSameAction();
+        await handle.click({ timeout: 15_000 });
+    } finally {
+        await handle.dispose().catch(() => undefined);
+    }
+}
+
+/**
  * THE NEXT START (#1471 / #1521 pattern). From a fresh `/session`, the next take must begin without the Progress
  * hold: no "Finishing up your last session" at rest or during Start, recording within the ceiling, and the actual wait
  * reported. It must then STOP and the microphone must be confirmed OFF (every acquired audio track ended). A take
  * that cannot be stopped, or a microphone left live, is a failure (PM 2026-09-25) — never a successful next Start.
  * On any failure a bounded teardown is attempted before run-owned cleanup; its outcome is reported, not assumed.
  */
-export async function nextStartEvidence(page: Page, label: string): Promise<{
+export async function nextStartEvidence(page: Page, label: string, beforeCapture?: () => Promise<void>,
+    /** J1 option B: hold the take past the 5 s save minimum before its Stop (default: Stop at once, as Focus designs it). */
+    opts: { holdPastSaveMinimum?: boolean;
+        /** #2055 (#2106): open /session in the caller's admitted document (router move, no new document). false: it did not
+         *  open there, and nothing is pressed. Default (every other caller): unchanged `page.goto`. */
+        openSession?: (route: string) => Promise<boolean> } = {}): Promise<{
+    /** The hold past the 5 s save minimum; null when no hold was asked for. */
+    saveHold: SaveHold | null;
     holdSeen: boolean; nextStartMs: number | null; stopped: boolean; liveTracksAfterStop: number | null; reason: string | null;
     startFailure: StartFailureState | null;
 }> {
     const FINISHING_UP = /Finishing up your last session/;
-    await page.goto('/session');
+    if (opts.openSession) {
+        if (!(await opts.openSession('/session'))) {
+            return { saveHold: null, holdSeen: false, nextStartMs: null, stopped: false, liveTracksAfterStop: null, reason: 'the session page did not open in the journey\'s own document', startFailure: null };
+        }
+    } else {
+        await page.goto('/session');
+    }
     try {
         await expect(page.getByTestId('mic-status')).toContainText('Mic ready on this device', { timeout: 60_000 });
     } catch {
-        return { holdSeen: false, nextStartMs: null, stopped: false, liveTracksAfterStop: null, reason: 'the session page did not reach rest (mic-status)', startFailure: null };
+        return { saveHold: null, holdSeen: false, nextStartMs: null, stopped: false, liveTracksAfterStop: null, reason: 'the session page did not reach rest (mic-status)', startFailure: null };
     }
     let holdSeen = (await page.getByText(FINISHING_UP).count()) > 0;
     const watch = setInterval(() => {
         void page.getByText(FINISHING_UP).count().then((n) => { if (n > 0) holdSeen = true; }).catch(() => undefined);
     }, 250);
+    const consent = consentAtClick(beforeCapture);
     const startedAt = Date.now();
     let nextStartMs: number | null = null;
+    let recordingAt = 0;
     try {
-        await startBenchmarkRecording(page, label);
+        await startBenchmarkRecording(page, label, undefined, consent);
         await expectBenchmarkRecordingStarted(page, label);
-        nextStartMs = Date.now() - startedAt;
-    } catch {
+        recordingAt = Date.now();
+        nextStartMs = recordingAt - startedAt - consent.spentMs();
+    } catch (error) {
         clearInterval(watch);
+        // A refused readback clicked nothing: no take, so no teardown and no start-failure evidence; the journey stops.
+        rethrowConsentStop(error);
         const startFailure = await readStartFailureState(page);
         const tracks = await boundedTeardown(page, label);
-        return { holdSeen, nextStartMs: null, stopped: false, liveTracksAfterStop: tracks, reason: 'the next Start did not begin recording', startFailure };
+        return { saveHold: null, holdSeen, nextStartMs: null, stopped: false, liveTracksAfterStop: tracks, reason: 'the next Start did not begin recording', startFailure };
     }
     clearInterval(watch);
+    // J1 option B: the hold clicks the validated recorder's own Stop itself; a failed hold still stops whatever is recording.
+    const held = opts.holdPastSaveMinimum ? await holdThenStop(page, recordingAt) : null;
+    const saveHold = held?.hold ?? null;
     try {
-        await stopBenchmarkRecording(page, label);
+        if (held?.clicked) await confirmBenchmarkStopped(page, label);
+        else await stopBenchmarkRecording(page, label);
     } catch {
         const tracks = await boundedTeardown(page, label);
-        return { holdSeen, nextStartMs, stopped: false, liveTracksAfterStop: tracks, reason: 'the next take could not be stopped', startFailure: null };
+        return { saveHold, holdSeen, nextStartMs, stopped: false, liveTracksAfterStop: tracks, reason: 'the next take could not be stopped', startFailure: null };
     }
     const live = await expect.poll(() => liveMicTracks(page), { timeout: 10_000 }).toBe(0).then(() => 0).catch(async () => liveMicTracks(page));
-    return { holdSeen, nextStartMs, stopped: true, liveTracksAfterStop: live, reason: live === 0 ? null : 'the microphone stayed live after Stop', startFailure: null };
+    return { saveHold, holdSeen, nextStartMs, stopped: true, liveTracksAfterStop: live, reason: live === 0 ? (saveHold?.reason ?? null) : 'the microphone stayed live after Stop', startFailure: null };
+}
+
+/**
+ * J1.c (Sam, 21 Nov) — THE SHORT STOP, a separately addressable substep of the shared runner. From a fresh `/session`: arm the
+ * page's own probe, read the account's rows, press Start once, Stop as soon as the recorder is recording, then wait (bounded)
+ * until the recorder is gone, no save request is pending and the page has said what happened. It returns observations only;
+ * the verdict is the nightly oracle's (`shortStopRow` in rwtShortStop.ts feeds `shortStopVerdict`). Anything it could not
+ * observe stays null, which the oracle holds. Like the next Start, a take that will not stop gets the bounded teardown, and a
+ * refused consent readback clicked nothing and stops the journey.
+ */
+export async function shortStopEvidence(page: Page, label: string, readRows: () => Promise<SessionRow[] | null>,
+    beforeCapture?: () => Promise<void>): Promise<ShortStopObservation> {
+    const obs = emptyShortStopObservation();
+    await page.goto('/session');
+    try {
+        await expect(page.getByTestId('mic-status')).toContainText('Mic ready on this device', { timeout: 60_000 });
+    } catch {
+        return { ...obs, startPressed: false, reason: 'the session page did not reach rest (mic-status)' };
+    }
+    const tap = new ShortStopSaveTap();
+    tap.attach(page.context());
+    const counts = (): Partial<ShortStopObservation> => ({ acceptedCompletingSaves: tap.acceptedCompletingSaves, acceptedFailedMarks: tap.acceptedFailedMarks,
+        acceptedUnreadableSaves: tap.acceptedUnreadable, pendingSaves: tap.pending, coachingRequests: tap.coachingRequests });
+    try {
+        await armShortStopProbe(page);
+        obs.rowsBefore = await readRows();
+        const consent = consentAtClick(beforeCapture);
+        try {
+            await startBenchmarkRecording(page, label, undefined, consent);
+            await expectBenchmarkRecordingStarted(page, label);
+        } catch (error) {
+            // A refused readback clicked nothing: no take, so no teardown; the journey stops.
+            rethrowConsentStop(error);
+            const probe = await readShortStopProbe(page);
+            const tracks = await boundedTeardown(page, label);
+            return { ...obs, ...stopFacts(probe), ...shownFacts(probe), ...counts(), liveTracksAfterStop: tracks, reason: 'the short-Stop take did not begin recording' };
+        }
+        try {
+            await stopBenchmarkRecording(page, label, SHORT_STOP_SETTLE_MS);
+        } catch {
+            const probe = await readShortStopProbe(page);
+            const tracks = await boundedTeardown(page, label);
+            return { ...obs, ...stopFacts(probe), ...shownFacts(probe), ...counts(), liveTracksAfterStop: tracks, reason: 'the short-Stop take could not be stopped' };
+        }
+        const { probe, settled } = await awaitShortStopSettled({
+            readProbe: () => readShortStopProbe(page),
+            recorderGone: async () => (await page.getByTestId('recorder-bar').count()) === 0,
+            pendingSaves: () => tap.pending,
+        });
+        obs.settled = settled;
+        obs.rowsAfter = await readRows();
+        const live = await expect.poll(() => liveMicTracks(page), { timeout: 10_000 }).toBe(0).then(() => 0).catch(async () => liveMicTracks(page).catch(() => null));
+        return { ...obs, ...stopFacts(probe), ...shownFacts(probe), ...counts(), liveTracksAfterStop: live };
+    } finally {
+        tap.detach();
+    }
 }
 
 /**
@@ -1499,7 +1731,8 @@ const STEP_DIAGNOSTIC_READ_MS = 3_000;
 export type StartRefusalClass = 'engine_unconfirmed' | 'lease_blocked' | 'finishing_up' | 'prior_unsaved' | 'start_error' | 'none_visible';
 const START_REFUSAL_PATTERNS: ReadonlyArray<readonly [StartRefusalClass, RegExp]> = [
     ['engine_unconfirmed', /could not confirm the last recording stopped/i],
-    ['lease_blocked', /A recording is active on .*press Start again to take over/i],
+    // J5.c copy first; the older wordings stay so a run against an older release is still classified.
+    ['lease_blocked', /A recording on your account is still running elsewhere|A recording is active on .+?\. Stop it there(?:, or press Start again to take over here| before trying again here)/i],
     ['finishing_up', /Finishing up your last session/i],
     // #1600 review (6133231405): the controller's refusal while a previous recording is unresolved — the likely next-Start
     // refusal in runs 38298685079 / 38304068207. Before `start_error`, whose generic "save" wording it would otherwise hit.
@@ -1565,6 +1798,8 @@ export function startFailureEvidence(s: StartFailureState | null): Record<string
 }
 
 export interface PracticeAgainEvidence {
+    /** J1 option B (Sam, 21 Nov): the repeated take's hold past the 5 s save minimum; null when the caller asked for no hold. */
+    saveHold?: SaveHold | null;
     analyticsActionOpened: boolean | null; sameSetPending: boolean | null;
     reviewReached: boolean | null; afterActionEnabledMs: number | null; holdSeen: boolean;
     /** The session id of the short take this pass saved (for the saved-product-marker row); null when not reached. */
@@ -1632,8 +1867,19 @@ export async function practiceAgainEvidence(
     page: Page, label: string, sessionId: string, product: 'open_mic' | 'focus_points', pointLabels: readonly string[] = [],
     /** #1532 Codex P1 r4124290575: called right after the SAVE take's Stop, so the caller can close that take's sent-stream window. */
     onSaveTakeStopped?: () => void,
-    /** How long the save take records (default SAVE_TAKE_PERSIST_MS; out-of-range values fall back to it). */
-    opts: { saveTakeMs?: number } = {},
+    /** How long the save take records (default SAVE_TAKE_PERSIST_MS; out-of-range values fall back to it). `beforeCapture`
+     *  (#1835): the caller's consent readback, awaited immediately before the save take's Start and the repeat action's press. */
+    opts: { saveTakeMs?: number; beforeCapture?: () => Promise<void>;
+        /** J3.b controlled fixture only: feed the original audio once the save take can hear it. */
+        onSaveTakeRecording?: () => Promise<void>;
+        /** J1 option B: hold the repeated take past the 5 s save minimum before its Stop (default: Stop at once). */
+        holdRepeatPastSaveMinimum?: boolean;
+        /** J1.b (Sam, 22 Nov): a side check of the SAVE take, started once the repeat records and run inside its hold. It
+         *  never delays the Stop; `closesAt` is the hold's deadline. Awaited after the Stop, on every path. */
+        duringRepeatHold?: (w: { savedSessionId: string | null; closesAt: number }) => Promise<void>;
+        /** #2055 (J3.b): open the Analytics detail in the caller's admitted document (router move, no new document). false:
+         *  the detail did not open there, and the take is never started. Default (every other caller): unchanged `page.goto`. */
+        openDetail?: (route: string) => Promise<boolean> } = {},
 ): Promise<PracticeAgainEvidence> {
     const FINISHING_UP = /Finishing up your last session/;
     const ev: PracticeAgainEvidence = {
@@ -1642,7 +1888,14 @@ export async function practiceAgainEvidence(
         actionBefore: null, actionAfter: null, saveTakePersisted: null, saveTakeNewSession: null, enabledWhileHolding: null, stopToSaveMs: null, saveToGateClearMs: null, pressToWarmupDoneMs: null, pressToRecordingMs: null, startFailure: null,
         saveTakeFailedStep: null, saveTakeStartPressed: false, saveTakeStopPressed: false, saveTakeFailure: null,
     };
-    await page.goto(`/analytics/${sessionId}`);
+    if (opts.openDetail) {
+        if (!(await opts.openDetail(`/analytics/${sessionId}`))) {
+            ev.reason = 'the Analytics detail did not open in the journey\'s own document';
+            return ev;
+        }
+    } else {
+        await page.goto(`/analytics/${sessionId}`);
+    }
     const practice = page.getByTestId('saved-review-practice');
     try {
         await expect(practice).toBeEnabled({ timeout: 30_000 });
@@ -1677,10 +1930,11 @@ export async function practiceAgainEvidence(
     try {
         await expect(page.getByTestId('mic-status')).toContainText('Mic ready on this device', { timeout: 60_000 });
         step = 'start';
-        await startBenchmarkRecording(page, `${label}-save`);
+        await startBenchmarkRecording(page, `${label}-save`, undefined, consentAtClick(opts.beforeCapture));
         ev.saveTakeStartPressed = true;
         step = 'recording_started';
         await expectBenchmarkRecordingStarted(page, `${label}-save`);
+        await opts.onSaveTakeRecording?.();
         await page.waitForTimeout(saveTakeDuration(opts.saveTakeMs)); // past the 5 s no-persist guard, so this take saves
         step = 'stop';
         // Codex P2 r4278702635: the flag is set when the CLICK resolves, inside the helper — so `stop` with the flag true
@@ -1707,7 +1961,8 @@ export async function practiceAgainEvidence(
         // the bounded persistence wait, so downstream readers (the two-take coaching read, product markers) bind the take
         // that was actually saved, never a stale pre-save value.
         Object.assign(ev, await savedTakeIdentity(page, sessionId));
-    } catch {
+    } catch (error) {
+        rethrowConsentStop(error);
         ev.reviewReached = false;
         ev.saveTakeFailedStep = step;
         // Read WHY before teardown navigates away; a timed-out read stays marked unread and the failure stands.
@@ -1739,18 +1994,21 @@ export async function practiceAgainEvidence(
             return performance.now();
         })).catch(() => null);
         const pressedAt = Date.now();
-        await again.click();
+        const consent = consentAtClick(opts.beforeCapture);
+        await pressRepeatAction(page, again, product === 'focus_points' ? 'focus-points-retry' : 'verdict-practice-again', consent);
         await expectBenchmarkRecordingStarted(page, `${label}-again`);
-        ev.afterStartMs = Date.now() - pressedAt;
+        // #1835: the readback's own time is excluded, so press → recording and press → warm-up measure what they did before.
+        ev.afterStartMs = Date.now() - pressedAt - consent.spentMs();
         ev.repeatRecordingAt = Date.now();
         ev.pressToRecordingMs = ev.afterStartMs;
         ev.pressToWarmupDoneMs = pressPerf === null ? null : await Promise.resolve().then(() => page.evaluate((from) => {
             const trace = (window as unknown as { __NATIVE_BROWSER_TRACE__?: Array<{ t: number; event: string }> }).__NATIVE_BROWSER_TRACE__ ?? [];
             const done = trace.find((e) => e.event === 'controller_warmup_done' && e.t >= from);
             return done ? Math.round(done.t - from) : null;
-        }, pressPerf)).catch(() => null);
-    } catch {
+        }, pressPerf)).then((ms) => (ms === null ? null : Math.max(0, ms - consent.spentMs()))).catch(() => null);
+    } catch (error) {
         clearInterval(watch);
+        rethrowConsentStop(error);
         // Read WHY before teardown navigates away (#1258 run 38298685079: the reason was swallowed here).
         if (ev.afterActionEnabledMs !== null) ev.startFailure = await readStartFailureState(page);
         ev.liveTracksAfterStop = await boundedTeardown(page, `${label}-again`);
@@ -1758,17 +2016,31 @@ export async function practiceAgainEvidence(
         return ev;
     }
     clearInterval(watch);
+    // J1.b: the side check starts with the hold and is bounded by its deadline; it is never awaited before the Stop.
+    const side = opts.holdRepeatPastSaveMinimum && opts.duringRepeatHold && ev.repeatRecordingAt
+        ? Promise.resolve().then(() => opts.duringRepeatHold!({ savedSessionId: ev.savedSessionId,
+            closesAt: ev.repeatRecordingAt! + SAVE_MINIMUM_MS + SAVE_HOLD_BUFFER_MS })).catch(() => undefined)
+        : Promise.resolve();
     try {
-        await stopBenchmarkRecording(page, `${label}-again`);
-    } catch {
-        ev.liveTracksAfterStop = await boundedTeardown(page, `${label}-again`);
-        ev.reason = 'the repeated take could not be stopped';
+        // J1 option B: the hold clicks the validated recorder's own Stop itself; a failed hold still stops whatever is recording.
+        const held = opts.holdRepeatPastSaveMinimum && ev.repeatRecordingAt ? await holdThenStop(page, ev.repeatRecordingAt) : null;
+        ev.saveHold = held?.hold ?? null;
+        if (ev.saveHold && !ev.saveHold.ok) ev.reason = ev.saveHold.reason;
+        try {
+            if (held?.clicked) await confirmBenchmarkStopped(page, `${label}-again`);
+            else await stopBenchmarkRecording(page, `${label}-again`);
+        } catch {
+            ev.liveTracksAfterStop = await boundedTeardown(page, `${label}-again`);
+            ev.reason = 'the repeated take could not be stopped';
+            return ev;
+        }
+        ev.stopped = true;
+        ev.liveTracksAfterStop = await expect.poll(() => liveMicTracks(page), { timeout: 10_000 }).toBe(0).then(() => 0).catch(async () => liveMicTracks(page));
+        if (ev.liveTracksAfterStop !== 0) ev.reason = 'the microphone stayed live after Stop';
         return ev;
+    } finally {
+        await side;
     }
-    ev.stopped = true;
-    ev.liveTracksAfterStop = await expect.poll(() => liveMicTracks(page), { timeout: 10_000 }).toBe(0).then(() => 0).catch(async () => liveMicTracks(page));
-    if (ev.liveTracksAfterStop !== 0) ev.reason = 'the microphone stayed live after Stop';
-    return ev;
 }
 
 /**
@@ -1868,10 +2140,10 @@ export function practiceAgainRows(receipt: RwtReceipt, product: 'open_mic' | 'fo
             pressToWarmupDoneMs: ev.pressToWarmupDoneMs, pressToRecordingMs: ev.pressToRecordingMs,
             saveTakePersisted: ev.saveTakePersisted, saveTakeNewSession: ev.saveTakeNewSession, ...startFailureEvidence(ev.startFailure),
         });
-    const offOk = ev.stopped && ev.liveTracksAfterStop === 0;
+    const offOk = ev.stopped && ev.liveTracksAfterStop === 0 && (ev.saveHold == null || ev.saveHold.ok);
     receipt.row('repeated take stopped, microphone off', offOk ? 'PASS' : 'FAIL',
         offOk ? 'the take stopped and every microphone track ended' : (ev.reason ?? 'the take could not be stopped'),
-        { stopped: ev.stopped, liveTracksAfterStop: ev.liveTracksAfterStop });
+        { stopped: ev.stopped, liveTracksAfterStop: ev.liveTracksAfterStop, ...(ev.saveHold ? { saveHeldMs: ev.saveHold.heldMs, saveHoldOk: ev.saveHold.ok } : {}) });
 }
 
 /** Two rows from one next-Start attempt: the Start itself, and the Stop with the microphone confirmed off. */
@@ -1882,17 +2154,22 @@ export function nextStartRows(receipt: RwtReceipt, next: Awaited<ReturnType<type
         startOk ? 'the next take started without "Finishing up"'
             : !started ? (next.reason ?? 'the next Start did not begin') : next.holdSeen ? '"Finishing up" was shown' : 'the next Start exceeded the 15 s ceiling',
         { nextStartMs: next.nextStartMs, holdSeen: next.holdSeen, ...startFailureEvidence(next.startFailure) });
-    const offOk = next.stopped && next.liveTracksAfterStop === 0;
+    const holdOk = next.saveHold == null || next.saveHold.ok;
+    const offOk = next.stopped && next.liveTracksAfterStop === 0 && holdOk;
     receipt.row('next take stopped, microphone off', offOk ? 'PASS' : 'FAIL',
         offOk ? 'the take stopped and every microphone track ended'
-            : !next.stopped ? (next.reason ?? 'the take could not be stopped') : 'the microphone stayed live after Stop',
-        { stopped: next.stopped, liveTracksAfterStop: next.liveTracksAfterStop });
+            : !next.stopped ? (next.reason ?? 'the take could not be stopped') : !holdOk ? (next.saveHold!.reason ?? 'the take was not held past the 5 s save minimum')
+                : 'the microphone stayed live after Stop',
+        { stopped: next.stopped, liveTracksAfterStop: next.liveTracksAfterStop, ...(next.saveHold ? { saveHeldMs: next.saveHold.heldMs, saveHoldOk: next.saveHold.ok } : {}) });
 }
 
 /** The saved coaching response (`sessions.ai_suggestions`), held in memory only. */
 export interface SavedCoaching { well: string; next: string }
 export interface CoachingShown {
-    /** Each saved phrase is the text inside the saved review block, word for word (G20). */
+    /**
+     * Each saved phrase is the text inside the saved review block, word for word (G20). #2187: `next` is also true when the
+     * take's own saved action is shown in place of the AI's step (Sam's call on review P2), never when both are shown.
+     */
     well: boolean; next: boolean;
     /** The saved review is the FIRST block of the detail, ahead of the Progress panel. */
     first: boolean;
@@ -1910,7 +2187,7 @@ export const normalisePhraseText = (t: string): string =>
  * The saved review on the Analytics detail (G20), read from its own block. Compared in Node; only booleans leave.
  * `evidencePattern` is the product's measurement shape (Open Mic: per-minute delivery; Focus Points: detected points).
  */
-async function coachingShownOnPage(page: Page, saved: SavedCoaching, evidencePattern?: RegExp): Promise<CoachingShown> {
+async function coachingShownOnPage(page: Page, saved: SavedCoaching, sessionId: string, evidencePattern?: RegExp): Promise<CoachingShown> {
     const none: CoachingShown = { well: false, next: false, first: false, evidenceShown: false, evidenceMatches: false, oneAction: false };
     const block = page.getByTestId('saved-review');
     if (!(await block.waitFor({ state: 'visible', timeout: 45_000 }).then(() => true).catch(() => false))) return none;
@@ -1927,7 +2204,7 @@ async function coachingShownOnPage(page: Page, saved: SavedCoaching, evidencePat
     const competing = (await page.getByTestId('progress-accept').count()) + (await page.getByTestId('progress-practice-next').count());
     return {
         well: same(await text('review-what-went-well'), saved.well),
-        next: same(await text('review-try-next'), saved.next),
+        next: shownNextAgrees(await readShownNext(block), sessionId, saved.next, normalisePhraseText),
         first,
         evidenceShown: /From this session/i.test(evidence),
         evidenceMatches: evidencePattern ? evidencePattern.test(evidence) : evidence !== '',
@@ -1942,6 +2219,53 @@ async function coachingShownOnPage(page: Page, saved: SavedCoaching, evidencePat
  * the detail — that would skip the button the PO clicks. Digests only; the text is never returned.
  */
 /**
+ * J1.a run 49299045098: "reopen after reload" FAILED while the post-reload PDF still held the saved transcript. What the
+ * reloaded page showed, as closed codes only: where it landed, Session Not Found, how many transcript elements, which
+ * transcript state rendered and whether the digest matched. The best-effort probe runs after the existing checks.
+ * No text and no ids leave. The row's verdict is unchanged.
+ */
+export interface ReloadDiagnostic {
+    route: 'detail' | 'list' | 'signin' | 'other';
+    notFound: boolean;
+    admission: 'none' | 'checking' | 'occupied' | 'unavailable_or_reconnecting' | 'unknown';
+    transcriptCount: number;
+    stateKind: 'available' | 'expired' | 'unavailable' | 'not_captured' | 'none' | 'several';
+    digestEqual: boolean | null;
+}
+
+const TRANSCRIPT_STATES = ['expired', 'unavailable', 'not_captured'] as const;
+
+async function reloadState(page: Page, sessionId: string, savedDigest: string): Promise<ReloadDiagnostic> {
+    const pathname = (() => { try { return new URL(page.url()).pathname.replace(/\/$/, ''); } catch { return ''; } })();
+    const route: ReloadDiagnostic['route'] = pathname === `/progress/${sessionId}` || pathname === `/analytics/${sessionId}` ? 'detail'
+        : pathname === '/progress' || pathname === '/analytics' ? 'list'
+            : pathname.startsWith('/auth') ? 'signin' : 'other';
+    // One snapshot, no locator wait. Raw text stays in the test process, never in a receipt.
+    const sample = await page.evaluate((states) => {
+        const byId = (id: string) => Array.from(document.querySelectorAll<HTMLElement>(`[data-testid="${id}"]`));
+        const transcript = byId('session-detail-transcript');
+        const [admission] = byId('app-instance-admission');
+        return {
+            admissionNotice: admission ? admission.querySelector('p')?.innerText ?? '' : null,
+            notFound: byId('session-not-found-heading').length > 0,
+            transcriptCount: transcript.length,
+            alternativeStates: states.filter(kind => byId(`session-detail-transcript-${kind}`).length > 0),
+            transcriptText: transcript.length === 1 ? transcript[0].innerText : null,
+        };
+    }, TRANSCRIPT_STATES);
+    const { notFound, transcriptCount, alternativeStates, transcriptText, admissionNotice } = sample;
+    const admission: ReloadDiagnostic['admission'] = admissionNotice === null ? 'none'
+        : admissionNotice.startsWith('Checking if SpeakSharp is already open') ? 'checking'
+            : admissionNotice.startsWith('SpeakSharp is open elsewhere on your account') ? 'occupied'
+                : admissionNotice.startsWith('SpeakSharp couldn’t confirm this is your only open instance') ? 'unavailable_or_reconnecting'
+                    : 'unknown';
+    const kinds: ReloadDiagnostic['stateKind'][] = transcriptCount > 0 ? ['available', ...alternativeStates] : alternativeStates;
+    const stateKind = transcriptCount > 1 || kinds.length > 1 ? 'several' : kinds[0] ?? 'none';
+    const digestEqual = transcriptText === null ? null : sha256Hex(transcriptText) === savedDigest;
+    return { route, notFound, admission, transcriptCount, stateKind, digestEqual };
+}
+
+/**
  * `afterReload` (PM RETURN 5870036039: the PO's manual v12 order) runs AFTER the detail's reload checks — the Open Mic
  * PDF is downloaded there, as the person does it. The reload minted a new journey, so its receipt is qualified in that
  * journey (`bindReadbackJourneys` … `pdfExport`), never claimed for the recording journey.
@@ -1949,11 +2273,12 @@ async function coachingShownOnPage(page: Page, saved: SavedCoaching, evidencePat
 export async function analyticsThroughActions(page: Page, sessionId: string, savedDigest: string, savedCoaching?: SavedCoaching, evidencePattern?: RegExp,
     afterReload?: () => Promise<void>): Promise<{
     actionClicked: boolean; listed: boolean; detailOpened: boolean; detailMatches: boolean; reloadMatches: boolean;
-    coachingBefore: CoachingShown | null; coachingAfter: CoachingShown | null;
+    coachingBefore: CoachingShown | null; coachingAfter: CoachingShown | null; reloadDiagnostic: ReloadDiagnostic | null;
 }> {
     const result = {
         actionClicked: false, listed: false, detailOpened: false, detailMatches: false, reloadMatches: false,
         coachingBefore: null as CoachingShown | null, coachingAfter: null as CoachingShown | null,
+        reloadDiagnostic: null as ReloadDiagnostic | null,
     };
     // The live after state's review link, or — after Back restored the session (#1258 D1) — its "See all sessions".
     const action = page.getByTestId('post-save-review-session-link').or(page.getByTestId('saved-session-return-see-all')).first();
@@ -1974,11 +2299,21 @@ export async function analyticsThroughActions(page: Page, sessionId: string, sav
     const detail = page.getByTestId('session-detail-transcript');
     const shown = await detail.waitFor({ state: 'visible', timeout: 45_000 }).then(() => true).catch(() => false);
     result.detailMatches = shown && savedDigest !== '' && sha256Hex(await detail.innerText()) === savedDigest;
-    if (savedCoaching) result.coachingBefore = await coachingShownOnPage(page, savedCoaching, evidencePattern);
+    if (savedCoaching) result.coachingBefore = await coachingShownOnPage(page, savedCoaching, sessionId, evidencePattern);
     await page.reload({ waitUntil: 'domcontentloaded' });
     const again = await page.getByTestId('session-detail-transcript').waitFor({ state: 'visible', timeout: 45_000 }).then(() => true).catch(() => false);
     result.reloadMatches = again && sha256Hex(await page.getByTestId('session-detail-transcript').innerText()) === savedDigest;
-    if (savedCoaching) result.coachingAfter = await coachingShownOnPage(page, savedCoaching, evidencePattern);
+    if (savedCoaching) result.coachingAfter = await coachingShownOnPage(page, savedCoaching, sessionId, evidencePattern);
+    // Snapshot the detail before the PDF callback navigates away. Never wait for a transcript here.
+    let diagnosticTimer: ReturnType<typeof setTimeout> | undefined;
+    try {
+        result.reloadDiagnostic = await Promise.race([
+            reloadState(page, sessionId, savedDigest).catch(() => null),
+            new Promise<null>(resolve => { diagnosticTimer = setTimeout(() => resolve(null), 1_000); }),
+        ]);
+    } finally {
+        clearTimeout(diagnosticTimer);
+    }
     if (afterReload) await afterReload();
     return result;
 }
@@ -2027,7 +2362,7 @@ export async function backFromProgressRestoresSession(page: Page, sessionId: str
         && (await restored.getAttribute('data-session-id').catch(() => null)) === sessionId;
     result.idleShown = (await page.getByTestId('mic-start').count()) > 0;
     if (!result.restored) return result;
-    result.review = await readRestoredReview(page, savedCoaching);
+    result.review = await readRestoredReview(page, sessionId, savedCoaching);
     return result;
 }
 
@@ -2036,15 +2371,16 @@ export async function backFromProgressRestoresSession(page: Page, sessionId: str
  * terminal not-available band. Shared by the Back and reload checks so both read the SAME state (Browser PM RETURN on
  * c76283d12). Only a label leaves.
  */
-async function readRestoredReview(page: Page, savedCoaching?: SavedCoaching): Promise<'saved' | 'try_again' | 'not_available' | 'missing'> {
+async function readRestoredReview(page: Page, sessionId: string, savedCoaching?: SavedCoaching): Promise<'saved' | 'try_again' | 'not_available' | 'missing'> {
     const retry = page.getByTestId('restored-review-retry');
-    const settled = page.getByTestId('review-try-next').or(retry).first();
+    // #2187: "What went well" is shown with every saved pair; the next step may be the AI's or the take's saved action.
+    const settled = page.getByTestId('review-what-went-well').or(retry).first();
     await settled.waitFor({ state: 'visible', timeout: 45_000 }).catch(() => undefined);
     if (await retry.isVisible().catch(() => false)) {
         return (await retry.getAttribute('data-retry').catch(() => null)) === 'available' ? 'try_again' : 'not_available';
     }
     if (savedCoaching) {
-        const shown = await coachingShownOnPage(page, savedCoaching);
+        const shown = await coachingShownOnPage(page, savedCoaching, sessionId);
         return shown.well && shown.next ? 'saved' : 'missing';
     }
     return 'missing';
@@ -2068,7 +2404,7 @@ export async function reloadRestoredSession(page: Page, sessionId: string, saved
     const transcriptMatches = savedDigest !== '' && await transcript.waitFor({ state: 'visible', timeout: 20_000 }).then(() => true).catch(() => false)
         && sha256Hex(await transcript.innerText()) === savedDigest;
     // The review is read AFTER the reload too, never inferred from the Back state.
-    const review = sameSession ? await readRestoredReview(page, savedCoaching) : 'missing';
+    const review = sameSession ? await readRestoredReview(page, sessionId, savedCoaching) : 'missing';
     return { restored: shown, sameSession, idleShown, liveTracks, transcriptMatches, review };
 }
 
@@ -2111,14 +2447,15 @@ export function analyticsRows(receipt: RwtReceipt, a: Awaited<ReturnType<typeof 
         a.detailMatches ? 'the session opened from its own control with the saved transcript (digest equal)'
             : a.detailOpened ? 'the opened transcript differs from the saved one' : 'the session detail did not open from its control');
     receipt.row('reopen after reload', a.reloadMatches ? 'PASS' : 'FAIL',
-        a.reloadMatches ? 'after a hard reload the detail still shows the saved transcript' : 'after reload the detail was missing or differed');
+        a.reloadMatches ? 'after a hard reload the detail still shows the saved transcript' : 'after reload the detail was missing or differed',
+        a.reloadDiagnostic ? { ...a.reloadDiagnostic } : undefined);
     // Runbook (3) row 6 (PM 2026-09-25): the reopened session's Analytics detail shows BOTH saved AI suggestions,
     // before and after a reload. Home may show only the next-action teaser; it is not checked here.
     if (a.coachingBefore && a.coachingAfter) {
         const both = (c: CoachingShown) => c.well && c.next;
         const ok = both(a.coachingBefore) && both(a.coachingAfter);
         receipt.row('analytics detail shows both AI suggestions', ok ? 'PASS' : 'FAIL',
-            ok ? 'the session detail shows both saved suggestions, before and after reload'
+            ok ? 'the session detail shows both saved suggestions (or this take\'s saved next action in place of the AI\'s step), before and after reload'
                 : 'the session detail does not show both saved suggestions (Practice Loop product repair)',
             { wellBefore: a.coachingBefore.well, nextBefore: a.coachingBefore.next, wellAfterReload: a.coachingAfter.well, nextAfterReload: a.coachingAfter.next });
         // G20 (runbook v12 row 6): the saved review leads the page, carries a product-specific "From this session"
@@ -2157,6 +2494,28 @@ export async function canaryClaimRow(page: Page, receipt: RwtReceipt, claimed: b
 }
 
 /**
+ * #2050: with the Share Feedback dialog open, select the exact saved take by its option value (never by inference).
+ * When the take is not offered (absent or ambiguous), the step FAILs here, the dialog is dismissed and nothing is
+ * submitted, so no "No session" report stands in for the one the chain expects. `sessionSelected` says only that the
+ * option was selected; the diagnostic chain proves whether the stored report actually links to it.
+ */
+export async function selectFeedbackTake(
+    page: Pick<Page, 'getByTestId' | 'keyboard'>,
+    receipt: Pick<RwtReceipt, 'row'>,
+    sessionId: string,
+    timeoutMs = 10_000,
+): Promise<boolean> {
+    const selector = page.getByTestId('feedback-session-select');
+    const offered = await selector.locator(`option[value="${sessionId}"]`).waitFor({ state: 'attached', timeout: timeoutMs })
+        .then(() => true).catch(() => false);
+    if (offered) { await selector.selectOption(sessionId); return true; }
+    await page.keyboard.press('Escape').catch(() => undefined);
+    receipt.row('feedback', 'FAIL', 'the saved take this report must link was not offered in the session picker, so nothing was submitted',
+        { sessionSelected: false, submitted: false });
+    return false;
+}
+
+/**
  * SHARE FEEDBACK through the product's own dialog: acknowledgement shown, stored exactly once for this account.
  * Returns the stored report's id (kept in memory only) so retention can be proven AFTER the account is deleted
  * (`feedbackRetentionAfterDeletionRow`, #1532 Codex P1 r4105978630) — a pre-deletion read proves only insertion.
@@ -2167,11 +2526,23 @@ export async function shareFeedbackRows(
     admin: { from: (t: string) => { select: (c: string) => { eq: (c: string, v: string) => { gte: (c: string, v: string) => Promise<{ data: Array<{ id: unknown }> | null; error: { code?: string } | null }> } } } },
     uid: string,
     tap?: AnalyticsTap,
+    /**
+     * #2050 made "No session" the dialog's default, so a report links to a take only when the person picks it. A caller
+     * whose diagnostic chain expects the report to resolve to its saved take passes that take here; the helper selects it
+     * by its exact option value (never by inference); if that take is not offered, the step FAILs without submitting.
+     * Omitted or null keeps "No session".
+     */
+    linkSessionId?: string | null,
 ): Promise<string | null> {
     const since = new Date(Date.now() - 1_000).toISOString();
     const feedbackBefore = tap?.sent('feedback_submit').length ?? 0;
     await page.getByTestId('nav-report-issue-button').first().click();
     await expect(page.getByTestId('issue-report-dialog')).toBeVisible({ timeout: 20_000 });
+    let sessionSelected: boolean | null = null;
+    if (linkSessionId) {
+        sessionSelected = await selectFeedbackTake(page, receipt, linkSessionId);
+        if (!sessionSelected) return null;
+    }
     await page.getByTestId('feedback-type-praise').click();
     await page.getByTestId('issue-report-description').fill('RWT automated journey check from a disposable account. Please ignore.');
     await tap?.captureActionBindingSettled(page, 'share_feedback', expectedReleaseSha(), process.env.GITHUB_RUN_ID ?? '', process.env.GITHUB_RUN_ATTEMPT ?? '');
@@ -2190,7 +2561,7 @@ export async function shareFeedbackRows(
         : await readFeedbackUiState(page, { boundMs: STEP_DIAGNOSTIC_BOUND_MS, readTimeoutMs: STEP_DIAGNOSTIC_READ_MS, kindTestId: 'feedback-type-praise' });
     receipt.row('feedback', acknowledged && storedOnce ? 'PASS' : 'FAIL',
         acknowledged ? (storedOnce ? 'acknowledged and stored once' : 'acknowledged but not stored exactly once') : 'no acknowledgement shown',
-        { stored: data?.length ?? 0, ...(ui ? { errorShown: ui.errorShown, dialogOpen: ui.dialogOpen, submitEnabled: ui.submitEnabled, kindChosen: ui.kindChosen, diagnosticTimedOut: ui.timedOut } : {}) });
+        { stored: data?.length ?? 0, ...(sessionSelected === null ? {} : { sessionSelected }), ...(ui ? { errorShown: ui.errorShown, dialogOpen: ui.dialogOpen, submitEnabled: ui.submitEnabled, kindChosen: ui.kindChosen, diagnosticTimedOut: ui.timedOut } : {}) });
     const id = storedOnce ? data?.[0]?.id : null;
     return typeof id === 'string' || typeof id === 'number' ? String(id) : null;
 }
@@ -2257,9 +2628,6 @@ export function modelIdentityRow(receipt: RwtReceipt, run: RunTarget, identity: 
     }
     receipt.row('model identity', 'PASS', 'the deployed default ran and identified itself (diagnostic; not base_q4 evidence)', evidence);
 }
-
-/** Words the coaching must never use about a point the matcher did not detect (runbook v12: no certainty of omission). */
-const OMISSION_CLAIM = /\b(miss(ed|ing)?|skip(ped)?|forg(o|e)t|left out|didn'?t (mention|cover|say)|never (mentioned|covered|said))\b/i;
 
 /**
  * #1258 (runbook v12 Product 2 row 5) — the Focus Points coaching pair after Stop, as the person sees it. The same
@@ -2333,6 +2701,30 @@ export async function firstTakeSavedExactlyOnce(admin: SupabaseClient, uid: stri
     return { proven: accountCompletedSessions === 1 && thisTakeCompleted === true, accountCompletedSessions, thisTakeCompleted };
 }
 
+/**
+ * J1.b (Open Mic first session) — the "coaching rendered" row exactly as the spec writes it, after the reason settle, the
+ * take's exchange read, the save re-read and the parent verdict. Here so the real receipt writer runs offline.
+ */
+export function openMicCoachingRenderedRow(receipt: Pick<RwtReceipt, 'row'>, a: {
+    state: string | null;
+    coaching: { status: number | null; reason: string | null };
+    take: ReturnType<typeof takeExchangeEvidence>;
+    parent: CoachingParentVerdict;
+    rendered: boolean;
+    ui: { unavailableShown: boolean; retryEnabled: boolean };
+    firstSave: { proven: boolean; accountCompletedSessions: number | null; thisTakeCompleted: boolean | null } | null;
+    coachingMs: number;
+}): void {
+    const { state, coaching, take, parent, rendered, ui, firstSave } = a;
+    receipt.row('coaching rendered', parent.verdict, parent.detail,
+        { reviewState: state, httpStatus: coaching.status, failureReason: coaching.reason, providerStatus: take.evidence.providerStatus,
+            ...coachingAttemptsEvidence(take.evidence),
+            takeExchangeUnique: take.unique, externalOutcome: parent.external, unavailableShown: rendered ? null : ui.unavailableShown,
+            savedTakeProven: rendered ? null : firstSave?.proven ?? false,
+            accountCompletedSessions: firstSave?.accountCompletedSessions ?? null, thisTakeCompleted: firstSave?.thisTakeCompleted ?? null,
+            retryEnabled: rendered ? null : ui.retryEnabled, stopToCoachingMs: a.coachingMs });
+}
+
 export async function focusCoachingRows(
     page: Page,
     receipt: RwtReceipt,
@@ -2345,6 +2737,16 @@ export async function focusCoachingRows(
         generations?: CoachingGenerationTap;
         /** #1258 R4: the set's labels and the rail's final statuses, so the advice can be checked against an open point. */
         openPoints?: { labels: readonly string[]; statuses: readonly (string | null)[] };
+        /**
+         * J3.b (PO 2026-11-29): a fixture with a versioned coaching rubric is judged by the bot, not a named human. The pair
+         * is handed over in memory and the judged rows are written after the timing-sensitive steps.
+         */
+        coachingJudge?: { record(input: FocusCoachingJudgeInput): void };
+        /**
+         * A synthetic fixture with NO rubric: the same in-memory hand-over, for the review packet only. It adds no row,
+         * changes no verdict and leaves the human row below exactly as it is; a failed read or write is swallowed.
+         */
+        coachingReview?: { record(input: FocusCoachingJudgeInput): void };
     },
 ): Promise<SavedCoaching | null> {
     const card = page.getByTestId('ai-suggestions-card');
@@ -2357,14 +2759,19 @@ export async function focusCoachingRows(
     // PM 6173420642 §3: THIS take's own exchange from the request-boundary tap, after a bounded wait for its body. An
     // exchange still unread at the bound is simply absent, so nothing is proved from it.
     // #1474 (Codex r4305107827, Sam 6243698211): read through the tap's own bounded settle; a 5 s cap read early.
-    const take = takeExchangeEvidence(request.generations ? await request.generations.settledForSession(sessionId) : []);
+    const takeExchanges = request.generations ? await request.generations.settledForSession(sessionId) : [];
+    const take = takeExchangeEvidence(takeExchanges);
     // #1258 R3b (run 38308997906 hung 24 min here): read each phrase from the review pair's own test id, bounded. The old
     // heading → div → <p> walk waited without limit when its structure did not resolve. A phrase that is absent reads as
     // '' and the row below FAILs; the rendered-vs-saved check is unchanged.
     const phrase = (testId: 'review-what-went-well' | 'review-try-next') => readCoachingPhrase(card, testId);
     const well = await phrase('review-what-went-well');
-    const next = await phrase('review-try-next');
-    const two = terminal && state === 'ready' && well !== '' && next !== '';
+    // #2187 (Sam's call on review P2): the next step shown is the AI's own, or this take's saved action in its place, never
+    // both. The coaching has rendered when "What went well" and exactly one of them are shown.
+    const shownNext = await readShownNext(card);
+    const actionShown = savedActionShownFor(shownNext, sessionId);
+    const shownStep = shownAiStep(shownNext);
+    const two = terminal && state === 'ready' && well !== '' && (shownStep !== '' || actionShown);
     // #1258 (PO 2026-10-14, PM 6171519534): a PROVED provider outage that the app handled gracefully is EXTERNAL, never PASS.
     // Codex P1 r4277023741: exactly one completed save on the fresh run-owned account, and it is this take's row.
     const firstSave = two ? null : await firstTakeSavedExactlyOnce(admin, uid, sessionId);
@@ -2377,11 +2784,15 @@ export async function focusCoachingRows(
         graceful: { savedTakeProven, reviewState: state, ...ui, requestBoundToSession: take.unique },
     });
     receipt.row('Focus coaching rendered', parent.verdict,
-        two ? 'two coaching phrases rendered after Stop without any click' : parent.detail,
+        two ? (actionShown ? 'What went well and this take\'s saved next action rendered after Stop without any click'
+            : 'two coaching phrases rendered after Stop without any click') : parent.detail,
         { reviewState: state, httpStatus: take.unique ? take.evidence.httpStatus : request.status, failureReason: take.unique ? take.evidence.reason : request.reason ?? null,
-            providerStatus: take.evidence.providerStatus, externalOutcome: parent.external, savedTakeProven: two ? null : savedTakeProven,
+            providerStatus: take.evidence.providerStatus, ...coachingAttemptsEvidence(take.evidence), externalOutcome: parent.external, savedTakeProven: two ? null : savedTakeProven,
             accountCompletedSessions: firstSave?.accountCompletedSessions ?? null, thisTakeCompleted: firstSave?.thisTakeCompleted ?? null,
             unavailableShown: two ? null : ui.unavailableShown, retryEnabled: two ? null : ui.retryEnabled, takeExchangeUnique: take.unique });
+    // J3 `coaching_fallback_shown` (Elon, Sam 2026-11-21): its own row, read only, never pressed, and never a reason to pass the
+    // coaching row above. NOT RUN (no row) when coaching rendered.
+    await coachingFallbackRow(receipt, card, { settled: terminal, rendered: two, reviewState: state });
     receipt.row('Focus coaching request marked focus_points', request.product === 'focus_points' ? 'PASS' : 'FAIL',
         request.product === 'focus_points' ? 'the request asked for coaching about this take\'s chosen points' : 'the request was not marked focus_points',
         { requestProduct: request.product });
@@ -2390,6 +2801,20 @@ export async function focusCoachingRows(
         ? coachingRequestBindingRow(request.generations, sessionId)
         : { verdict: 'HOLD' as const, detail: 'no coaching request record was attached', bound: null };
     receipt.row('Focus coaching request bound to this take', binding.verdict, binding.detail, { requestBoundToSession: binding.bound });
+    const packet = request.coachingJudge ?? request.coachingReview;
+    if (!two && packet) {
+        // PR 2 (PO 2026-11-29 / Sam): a take with no answer still leaves its review packet — inputs, attempts, timing and an
+        // explicit "no output" with why — so it can be worked offline. Never a receipt row.
+        const failedProvenance = exchangeProvenance(takeExchanges, take);
+        const { transcript: failedTranscript, status: failedTranscriptStatus } = await readTakeTranscript(admin as never, sessionId, uid);
+        const failedInput = { well: '', next: '', labels: request.openPoints?.labels ?? [], statuses: request.openPoints?.statuses ?? [],
+            omission: 'HOLD' as const, transcript: failedTranscript, transcriptStatus: failedTranscriptStatus, provenance: failedProvenance,
+            noOutputReason: take.unique ? (take.evidence.reason ?? `http_${take.evidence.httpStatus ?? 'unknown'}`) : `review_state_${state}` };
+        // Review of #2015: the base packet first; optional enrichment (one shared deadline) can only add to it. Review of #2205:
+        // a packet write or evidence read that throws never aborts the no-answer rows below.
+        await recordNoAnswerPacket(packet, failedInput, () => readReviewEvidence(admin as never,
+            { userId: uid, sessionId, product: 'focus_points', runId: evidenceRunId(), provenance: failedProvenance }));
+    }
     if (!two) {
         if (parent.verdict === 'EXTERNAL') {
             // PM 6173420642 §1: the exact owner/session saved coaching is read BEFORE any row may be "not exercised" — an
@@ -2401,11 +2826,26 @@ export async function focusCoachingRows(
             }, // Codex P1 r4277621600: a bounded tri-state read of the shared review-pair nodes — unreadable is never absence.
             visibleCoachingAbsence(await observeCoachingPhrase(card, 'review-what-went-well'), await observeCoachingPhrase(card, 'review-try-next')));
             for (const r of rows) receipt.row(r.step, r.verdict, r.detail, r.evidence);
-            humanObservation(receipt, 'focus_coaching_covers_points', 'Product 2 row 5', 'Focus coaching helps cover the chosen points',
-                'both phrases address covering THESE points (placement, signposting or pace) supported by this speech; no invented miss');
+            if (request.coachingJudge) {
+                // No answer exists to judge: the judged row is "not exercised" under its proved EXTERNAL parent.
+                const judged = successDependentRow(parent, { verdict: 'FAIL', detail: 'no coaching answer' });
+                receipt.row(FOCUS_COACHING_HELPS_ROW, judged.verdict, judged.detail);
+            } else {
+                humanObservation(receipt, 'focus_coaching_covers_points', 'Product 2 row 5', 'Focus coaching helps cover the chosen points',
+                    'both phrases address covering THESE points (placement, signposting or pace) supported by this speech; no invented miss');
+            }
         }
         return null;
     }
+    // The saved coaching, read once (it was read after the quality rows before #2187; nothing between depends on the order).
+    const { data: row, error } = await admin.from('sessions').select('ai_suggestions').eq('id', sessionId).eq('user_id', uid).single();
+    if (error) throw new Error(`saved coaching read failed (fail closed): ${error.code ?? 'unknown'}`);
+    const saved = (row?.ai_suggestions ?? null) as { version?: unknown; what_worked?: unknown; what_to_try_next?: unknown } | null;
+    const savedWell = typeof saved?.what_worked === 'string' ? saved.what_worked.trim() : '';
+    const savedNext = typeof saved?.what_to_try_next === 'string' ? saved.what_to_try_next.trim() : '';
+    // #2187: the model's own next step. When the take's saved action is shown in its place, the quality rows below still judge
+    // what the model wrote (the saved pair), at full strength; "visible = saved" then proves the step is NOT shown.
+    const next = actionShown ? savedNext : shownStep;
     const inTarget = (n: number) => n >= COACHING_PHRASE_TARGET_MIN_WORDS && n <= COACHING_PHRASE_TARGET_WORDS;
     const withinTarget = inTarget(countWords(well)) && inTarget(countWords(next));
     receipt.row('Focus coaching length', 'PASS',
@@ -2414,9 +2854,11 @@ export async function focusCoachingRows(
         { wellWords: countWords(well), nextWords: countWords(next), withinTarget });
     const distinct = normalisePhraseText(well) !== normalisePhraseText(next);
     receipt.row('Focus coaching distinct', distinct ? 'PASS' : 'FAIL', distinct ? 'two different suggestions' : 'both headings show the same phrase');
-    const claims = OMISSION_CLAIM.test(well) || OMISSION_CLAIM.test(next);
-    receipt.row('Focus coaching makes no omission claim', claims ? 'FAIL' : 'PASS',
-        claims ? 'a phrase claims a point was missed or skipped (the matcher cannot know that)' : 'neither phrase claims a point was missed or skipped');
+    // Live run 44941790511 failed the old word match and kept no phrase, so its cause is unknown; that match also failed harmless
+    // advice such as "skip the filler words" (an example of a false positive, not the observed phrase). The verdict tells a stated
+    // or implied omission of a chosen point from unrelated wording; the receipt keeps only its closed form token.
+    const omission = omissionClaimVerdict({ well, next, labels: request.openPoints?.labels ?? null });
+    receipt.row('Focus coaching makes no omission claim', omission.status, omission.detail, { form: omission.form });
     // #1258 R4: the provider schema's own ceiling, and an evident reference to a point that is still open (never a FAIL on
     // wording: the human check decides when no open point is named).
     const ceiling = characterCeilingVerdict(well, next);
@@ -2424,25 +2866,45 @@ export async function focusCoachingRows(
     const openPoint = request.openPoints
         ? openPointReferenceVerdict({ well, next, labels: request.openPoints.labels, statuses: request.openPoints.statuses })
         : { status: 'HOLD' as const, detail: 'the rail\'s final statuses were not supplied' };
-    receipt.row('Focus coaching refers to an open point', openPoint.status, openPoint.detail);
-    humanObservation(receipt, 'focus_coaching_covers_points', 'Product 2 row 5', 'Focus coaching helps cover the chosen points',
-        'both phrases address covering THESE points (placement, signposting or pace) supported by this speech; no invented miss');
+    if (request.coachingJudge && request.openPoints) {
+        // J3.b: both judged rows come from the served-model rubric, written later by the judge (the phrases stay in memory).
+        // The take's saved transcript is the speech each phrase must not contradict (read once, bounded; unreadable = HOLD).
+        const { transcript, status: transcriptStatus } = await readTakeTranscript(admin as never, sessionId, uid);
+        const provenance = exchangeProvenance(takeExchanges, take);
+        const judgeInput = { well, next, labels: request.openPoints.labels, statuses: request.openPoints.statuses, omission: omission.status, transcript, transcriptStatus, provenance };
+        request.coachingJudge.record(judgeInput);
+        const review = await readReviewEvidence(admin as never, { userId: uid, sessionId, product: 'focus_points', runId: evidenceRunId(), provenance });
+        request.coachingJudge.record({ ...judgeInput, review });
+    } else {
+        receipt.row('Focus coaching refers to an open point', openPoint.status, openPoint.detail);
+        humanObservation(receipt, 'focus_coaching_covers_points', 'Product 2 row 5', 'Focus coaching helps cover the chosen points',
+            'both phrases address covering THESE points (placement, signposting or pace) supported by this speech; no invented miss');
+        if (request.coachingReview) {
+            // Review packet only (synthetic fixture, no rubric): the real input and output for offline review. Never a row.
+            try {
+                const { transcript, status: transcriptStatus } = await readTakeTranscript(admin as never, sessionId, uid);
+                const reviewProvenance = exchangeProvenance(takeExchanges, take);
+                const reviewInput = { well, next, labels: request.openPoints?.labels ?? [], statuses: request.openPoints?.statuses ?? [],
+                    omission: omission.status, transcript, transcriptStatus, provenance: reviewProvenance };
+                request.coachingReview.record(reviewInput);
+                request.coachingReview.record({ ...reviewInput, review: await readReviewEvidence(admin as never,
+                    { userId: uid, sessionId, product: 'focus_points', runId: evidenceRunId(), provenance: reviewProvenance }) });
+            } catch { /* the packet never changes the journey */ }
+        }
+    }
 
-    const { data: row, error } = await admin.from('sessions').select('ai_suggestions').eq('id', sessionId).eq('user_id', uid).single();
-    if (error) throw new Error(`saved coaching read failed (fail closed): ${error.code ?? 'unknown'}`);
-    const saved = (row?.ai_suggestions ?? null) as { version?: unknown; what_worked?: unknown; what_to_try_next?: unknown } | null;
-    const savedWell = typeof saved?.what_worked === 'string' ? saved.what_worked.trim() : '';
-    const savedNext = typeof saved?.what_to_try_next === 'string' ? saved.what_to_try_next.trim() : '';
     // #1538 (PROPOSAL): the saved pair's provenance and the request's declared capability. Closed-set values only.
     const provenance = focusCoachingProvenanceVerdict({
         savedVersion: typeof saved?.version === 'string' ? saved.version : null, acceptedVersions: request.acceptedVersions,
     });
     receipt.row('Focus coaching provenance', provenance.verdict, provenance.detail,
         { savedVersion: typeof saved?.version === 'string' ? saved.version : null });
-    const matches = savedWell !== '' && savedNext !== ''
-        && normalisePhraseText(well) === normalisePhraseText(savedWell) && normalisePhraseText(next) === normalisePhraseText(savedNext);
+    const matches = savedWell !== '' && savedNext !== '' && normalisePhraseText(well) === normalisePhraseText(savedWell)
+        && shownNextAgrees(shownNext, sessionId, savedNext, normalisePhraseText);
     receipt.row('Focus coaching visible = saved', matches ? 'PASS' : 'FAIL',
-        matches ? 'both visible phrases equal the saved coaching response' : 'a visible phrase differs from, or is missing in, the saved response');
+        !matches ? 'a visible phrase differs from, or is missing in, the saved response'
+            : actionShown ? 'What went well equals the saved coaching response; this take\'s saved next action is shown in place of the AI\'s own step'
+                : 'both visible phrases equal the saved coaching response');
     const { data: authority, error: aErr } = await admin.from('ai_suggestion_authority_receipts')
         .select('session_id,provider_request_made').eq('session_id', sessionId).eq('user_id', uid).maybeSingle();
     if (aErr) throw new Error(`coaching receipt query failed (fail closed): ${aErr.code ?? 'unknown'}`);

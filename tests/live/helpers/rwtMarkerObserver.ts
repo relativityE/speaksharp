@@ -46,6 +46,14 @@ export interface MarkerObserverSnapshot {
     acquisitionMarks: number[];
     frozen: boolean;
     frozenAtMs: number | null;
+    /**
+     * J3.b (Sam, 22 Nov, option 1): per point, the latest page time at which a heartbeat READ the row still `pending`, taken
+     * only before that point's first observed change. The stamp is taken BEFORE the read, so the row was pending at some time
+     * at or after it: the change happened after it. Never backdated; null when never sampled.
+     */
+    pendingSeenAtMs: (number | null)[];
+    /** Optional diagnostic only. These are controller arrivals, not accepted store updates or point matches. */
+    focusArrivals?: { observedAtMs: number[]; truncated: boolean };
 }
 
 interface ObserverState {
@@ -54,10 +62,12 @@ interface ObserverState {
     rail: Element | null;
     last: (string | null)[];
     lastDeliveryAtMs: number;
+    heartbeat: ReturnType<typeof setInterval> | null;
+    releaseFocusTrace?: () => void;
 }
 
 /** In-page: arm the observer on the current rail. Refuses a second live observer and a missing rail. */
-export function armMarkerObserverInPage(args: { token: string; count: number; railTestId: string; rowPrefix: string }): { ok: boolean; reason?: string } {
+export function armMarkerObserverInPage(args: { token: string; count: number; railTestId: string; rowPrefix: string; sampleMs?: number; captureFocusArrivals?: boolean }): { ok: boolean; reason?: string } {
     const w = window as unknown as Record<string, unknown>;
     const existing = w['__rwtMarkerObserver__'] as ObserverState | undefined;
     if (existing && !existing.snapshot.frozen) return { ok: false, reason: existing.snapshot.token === args.token ? 'already-armed' : 'another-observer-active' };
@@ -79,11 +89,13 @@ export function armMarkerObserverInPage(args: { token: string; count: number; ra
             token: args.token, armedAtMs, initialAllPending: initial.length > 0 && initial.every((s) => s === 'pending'),
             initialStatuses: initial, observations: [], rejected: [], railGenerations: 1, acquisitionsAtArm: log.length,
             acquisitionLog: [], acquisitionMarks: [], frozen: false, frozenAtMs: null,
+            pendingSeenAtMs: Array.from({ length: args.count }, () => null),
         },
         observer: null,
         rail,
         last: initial.slice(),
         lastDeliveryAtMs: armedAtMs,
+        heartbeat: null,
     };
     const s = state.snapshot;
     const record = (point: number, status: string | null, afterMs: number, at: number, railGeneration: number) => {
@@ -150,10 +162,49 @@ export function armMarkerObserverInPage(args: { token: string; count: number; ra
         }
         if (structural && rail) readStatuses(rail).forEach((status, i) => record(i, status, afterMs, at, s.railGenerations));
     };
+    // J3.b (Sam, 22 Nov, option 1): a page-side heartbeat. Each tick stamps the page clock FIRST, then reads the rail; a row
+    // still `pending` proves its change came after that stamp. Only until the point's first observed change, only while not
+    // frozen. A stalled page samples nothing, so the lower bound simply stays where it was (an inconclusive interval HOLDs).
+    const sample = () => {
+        if (s.frozen) return;
+        const t0 = Date.now();
+        const r = currentRail();
+        if (!r) return;
+        readStatuses(r).forEach((status, i) => {
+            if (status !== 'pending') return;
+            if (s.observations.some((o) => o.point === i && o.status !== 'pending')) return;
+            const prev = s.pendingSeenAtMs[i];
+            if (prev === null || t0 > prev) s.pendingSeenAtMs[i] = t0;
+        });
+    };
+    // page.evaluate sends this function as source text, so it may name nothing from this module (Codex P2 on #1950): the caller
+    // passes MARKER_SAMPLE_MS, and the fallback is the same value written out (a unit test pins the two equal).
+    state.heartbeat = setInterval(sample, Number.isFinite(args.sampleMs) && (args.sampleMs as number) > 0 ? args.sampleMs as number : 100);
     const observer = new MutationObserver((records) => handle(records, Date.now()));
     observer.observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-status'], attributeOldValue: true });
     state.observer = observer;
     (state as unknown as { drain: () => void }).drain = () => handle(observer.takeRecords(), Date.now());
+    if (args.captureFocusArrivals && !Object.prototype.hasOwnProperty.call(w, '__NATIVE_BROWSER_TRACE__')) {
+        const arrivals = { observedAtMs: [] as number[], truncated: false };
+        s.focusArrivals = arrivals;
+        // Keep no trace entries, transcript text, ids, or other payload fields. Do not replace another recorder.
+        const sink: unknown[] = [];
+        sink.push = (...entries: unknown[]) => {
+            if (s.frozen) return 0;
+            for (const item of entries) {
+                const e = item as { event?: unknown; detectionLength?: unknown } | null;
+                if (e?.event !== 'store_focus_detection' || typeof e.detectionLength !== 'number' || !Number.isFinite(e.detectionLength) || e.detectionLength <= 0) continue;
+                if (arrivals.observedAtMs.length >= 32) arrivals.truncated = true;
+                else arrivals.observedAtMs.push(Date.now());
+            }
+            return 0;
+        };
+        w['__NATIVE_BROWSER_TRACE__'] = sink;
+        state.releaseFocusTrace = () => {
+            if (w['__NATIVE_BROWSER_TRACE__'] === sink) delete w['__NATIVE_BROWSER_TRACE__'];
+            else delete s.focusArrivals;
+        };
+    }
     w['__rwtMarkerObserver__'] = state;
     return { ok: true };
 }
@@ -168,7 +219,10 @@ export function freezeMarkerObserverInPage(token: string): MarkerObserverSnapsho
     if (!state || state.snapshot.token !== token) return null;
     if (!state.snapshot.frozen) {
         state.drain?.();
+        if (state.heartbeat !== null) { clearInterval(state.heartbeat); state.heartbeat = null; }
         state.snapshot.frozen = true;
+        state.releaseFocusTrace?.();
+        state.releaseFocusTrace = undefined;
         state.snapshot.frozenAtMs = Date.now();
         state.observer?.disconnect();
         state.observer = null;
@@ -184,20 +238,24 @@ export function disposeMarkerObserverInPage(token: string): boolean {
     const w = window as unknown as Record<string, unknown>;
     const state = w['__rwtMarkerObserver__'] as ObserverState | undefined;
     if (!state || state.snapshot.token !== token) return false;
+    if (state.heartbeat) { clearInterval(state.heartbeat); state.heartbeat = null; }
     state.observer?.disconnect();
     state.observer = null;
     state.snapshot.frozen = true;
+    state.releaseFocusTrace?.();
     delete w['__rwtMarkerObserver__'];
     return true;
 }
 
 export const MARKER_RAIL_TEST_ID = 'focus-points-rail';
+/** The heartbeat period (page-side). A slower or stalled page only widens the interval toward HOLD, never toward PASS. */
+export const MARKER_SAMPLE_MS = 100;
 export const MARKER_ROW_PREFIX = 'focus-point-';
 
 /** Node: arm before anything can start the take. A failure is recorded by the caller as a HOLD, never retried silently. */
-export async function armMarkerObserver(page: Page, count: number): Promise<{ token: string; ok: boolean; reason?: string }> {
+export async function armMarkerObserver(page: Page, count: number, captureFocusArrivals = false): Promise<{ token: string; ok: boolean; reason?: string }> {
     const token = `mo-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-    const result = await page.evaluate(armMarkerObserverInPage, { token, count, railTestId: MARKER_RAIL_TEST_ID, rowPrefix: MARKER_ROW_PREFIX })
+    const result = await page.evaluate(armMarkerObserverInPage, { token, count, railTestId: MARKER_RAIL_TEST_ID, rowPrefix: MARKER_ROW_PREFIX, sampleMs: MARKER_SAMPLE_MS, captureFocusArrivals })
         .catch(() => ({ ok: false, reason: 'evaluate-failed' }));
     return { token, ...result };
 }
@@ -240,8 +298,8 @@ export const MARKER_ALIGNMENT_SLACK_SECONDS = 1;
 export const LIVE_MARKER_MAX_AFTER_SECONDS = 5;
 
 /**
- * Per-point timing verdict, unchanged windows and deadlines: a spoken point's first non-pending change must land no earlier
- * than 1 s before its window opens and no later than min(window end + 5 s, next point's start); a never-spoken point must
+ * Per-point timing verdict (Option A): a spoken point's first non-pending change must land no earlier
+ * than 1 s before its window opens or later than 5 s after it ends; a never-spoken point must
  * never be marked (a transient counts). Times are page-clock ms after the take's getUserMedia INVOCATION. The change is only
  * known to lie in (afterMs, observedAtMs]: PASS needs the WHOLE interval inside the bounds, an interval wholly outside is a
  * FAIL, and an interval that crosses a boundary is `uncertain-*` (non-PASS). Verdicts carry exact ms bounds as seconds.
@@ -250,30 +308,48 @@ export function classifyMarkerTiming(input: {
     windows: readonly ([number, number] | null)[];
     observations: readonly MarkerObservation[];
     invokedAtMs: number;
+    /** Latest possible render start for the cued fixture. For a point clock the endpoints are identical. */
+    audioStartLatestMs?: number;
     expectsLive: readonly boolean[];
+    /** The heartbeat's last observed-pending time per point (snapshot.pendingSeenAtMs); absent = the delivery bound only. */
+    pendingSeenAtMs?: readonly (number | null)[];
 }): string[] {
+    const latest = input.audioStartLatestMs ?? input.invokedAtMs;
+    if (!Number.isFinite(latest) || latest < input.invokedAtMs) return input.expectsLive.map(() => 'uncertain-audio-origin');
     const first = (i: number) => input.observations.find((o) => o.point === i && o.status !== 'pending') ?? null;
-    const nextStart = (i: number): number | null => {
-        for (let j = i + 1; j < input.windows.length; j += 1) { const w = input.windows[j]; if (w) return w[0]; }
-        return null;
-    };
+    let previous: { loMs: number; hiMs: number } | null = null;
     return input.expectsLive.map((expectsLive, i) => {
         const window = input.windows[i] ?? null;
         const change = first(i);
-        const lo = change ? (change.afterMs - input.invokedAtMs) / 1000 : 0;
+        // The lower bound is the LATER of the previous delivery and the last heartbeat that read this row still pending.
+        const seen = input.pendingSeenAtMs?.[i] ?? null;
+        const loMs = change ? (seen !== null && Number.isFinite(seen) ? Math.max(change.afterMs, seen) : change.afterMs) : 0;
+        const lo = change ? (loMs - latest) / 1000 : 0;
         const hi = change ? (change.observedAtMs - input.invokedAtMs) / 1000 : 0;
         const bounds = `${lo.toFixed(3)}..${hi.toFixed(3)}`;
         // A pre-removal change whose resulting value is not established is evidence of a write, not of a marker: non-PASS.
         if (window === null) return change ? (change.status === 'unknown' ? `uncertain-unspoken-change@${bounds}` : 'marked-though-never-spoken') : 'ok-unspoken';
         if (!change) return expectsLive ? 'no-live-change' : 'ok-no-change';
         if (change.status === 'unknown') return `uncertain-unknown@${bounds}`;
+        // A pending read at or after the change's own observation contradicts the record: sampling anomaly, never decided.
+        if (seen !== null && seen >= change.observedAtMs) return `uncertain-sampling@${bounds}`;
         const earliest = window[0] - MARKER_ALIGNMENT_SLACK_SECONDS;
-        const next = nextStart(i);
-        const deadline = Math.min(window[1] + LIVE_MARKER_MAX_AFTER_SECONDS, next ?? Number.POSITIVE_INFINITY);
+        const deadline = window[1] + LIVE_MARKER_MAX_AFTER_SECONDS;
         if (hi < earliest) return `early@${bounds}`;
         // The interval is open below: a prior delivery AT the deadline puts every possible change after it (Codex P2 r4362921631).
         if (lo >= deadline) return `late@${bounds}`;
-        if (lo >= earliest && hi <= deadline) return `ok@${bounds}`;
+        if (lo >= earliest && hi <= deadline) {
+            // The observer batches mutations. Shared or overlapping observations remain compatible
+            // with non-decreasing order. Only a definite reversal fails.
+            if (expectsLive) {
+                const prior = previous;
+                previous = { loMs, hiMs: change.observedAtMs };
+                if (prior) {
+                    if (change.observedAtMs <= prior.loMs && change.observedAtMs < prior.hiMs) return `out-of-order@${bounds}`;
+                }
+            }
+            return `ok@${bounds}`;
+        }
         return lo < earliest ? `uncertain-early@${bounds}` : `uncertain-late@${bounds}`;
     });
 }
@@ -283,4 +359,36 @@ export function markerTimingStatus(verdicts: readonly string[]): 'PASS' | 'FAIL'
     if (verdicts.some((v) => !v.startsWith('ok') && !v.startsWith('uncertain-'))) return 'FAIL';
     if (verdicts.some((v) => v.startsWith('uncertain-'))) return 'HOLD';
     return 'PASS';
+}
+
+/** J3.b overlap marker pass counters from the page (numbers only). */
+export interface FocusDetectCounters { runs: number; skipped: number; skippedWouldDelay: number; overruns?: number; skippedAfterOverrun?: number }
+
+/**
+ * J3.b: never silent. When a live marker row is not PASS and the engine skipped its extra marker decode to protect the
+ * transcript, the receipt says the marker fell back to Stop. Unreadable counters say so; they never imply a clean pass.
+ */
+export function markerFallbackNote(counters: FocusDetectCounters | null, rowPassed: boolean): string {
+    if (!counters || typeof counters.skipped !== 'number' || typeof counters.runs !== 'number') return 'marker pass counters unreadable';
+    if (!rowPassed && counters.skipped > 0) return `marker fell back to Stop (${counters.skipped} marker decodes skipped to protect the live transcript)`;
+    return 'none';
+}
+
+/** Diagnostic only. The trace is not point-specific and does not prove the store or view accepted an individual update. */
+export function focusDeliverySignal(snapshot: MarkerObserverSnapshot, originMs: number): Record<string, number | boolean | null> {
+    const { focusArrivals, frozenAtMs } = snapshot;
+    if (!snapshot.frozen || !focusArrivals || frozenAtMs === null || !Number.isFinite(originMs) ||
+        originMs < snapshot.armedAtMs || originMs > frozenAtMs) return {};
+    const samples = focusArrivals.observedAtMs.filter((t) => Number.isFinite(t) && t >= originMs && t <= frozenAtMs);
+    const point3 = snapshot.observations.find((o) => o.point === 2 && (o.status === 'partial' || o.status === 'covered') &&
+        o.observedAtMs >= originMs && o.observedAtMs <= frozenAtMs);
+    const last = samples[samples.length - 1];
+    return {
+        focusControllerArrivalSamples: samples.length,
+        focusControllerArrivalFirstMs: samples[0] === undefined ? null : samples[0] - originMs,
+        focusControllerArrivalLastMs: last === undefined ? null : last - originMs,
+        focusControllerArrivalTruncated: focusArrivals.truncated,
+        focusPoint3ObservedMs: point3 ? point3.observedAtMs - originMs : null,
+        focusPoint3ControllerArrivalsBeforeObservation: point3 ? samples.filter((t) => t <= point3.observedAtMs).length : null,
+    };
 }

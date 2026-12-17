@@ -19,10 +19,13 @@ class ControlledWhisper extends STTEngine {
     readonly entered = deferred<void>();
     loading = false;
     constructor(readonly type: WhisperKind) { super(); }
+    /** What this child's worker "reported" loading: the v2 model once its load succeeded (saved provenance reads only this). */
+    private reportedLoad = false;
+    readonly getLoadedModel = () => (this.type === 'transformers-js' && this.reportedLoad ? 'whisper-base.en' : null);
     readonly beginLoad = vi.fn(() => {
         this.loading = true;
         this.entered.resolve(undefined);
-        return this.load.promise;
+        return this.load.promise.then((result) => { this.reportedLoad = result.isOk; return result; });
     });
     protected onInit = this.beginLoad;
     readonly onStart = vi.fn(async () => {});
@@ -75,17 +78,16 @@ afterEach(async () => {
     vi.unstubAllEnvs();
 });
 
-describe.each([
-    ['transformers-js', 'v2:base.en'],
-    ['transformers-js-v4', 'v4:base:q4'],
-] as const)('%s pending acquisition ownership', (kind, candidateId) => {
+describe('Private v2 pending acquisition ownership', () => {
+    const kind = 'transformers-js';
+    const candidateId = 'v2:base.en';
     it('initializes, starts, decodes and retires the selected child normally', async () => {
         const { facade, first, factory } = mount(kind, candidateId);
         const pending = initialize(facade);
         await first.entered.promise;
         first.load.resolve(Result.ok(undefined));
         expect((await pending).isOk).toBe(true);
-        expect(facade.getMetadata().candidateId).toBe(candidateId);
+        expect(facade.getMetadata()?.candidateId).toBe(candidateId);
         await facade.start();
         expect(first.onStart).toHaveBeenCalledOnce();
         expect(await facade.transcribe(new Float32Array([0.25]))).toEqual(Result.ok('fixture segment'));
@@ -231,4 +233,16 @@ describe.each([
         expect(first.beginLoad).not.toHaveBeenCalled();
         expect(first.onDestroy).toHaveBeenCalledOnce();
     });
+});
+
+it('refuses retired v4 acquisition before constructing or starting a child', async () => {
+    const { facade, first, second, factory } = mount('transformers-js-v4', 'v4:base:q4');
+    const result = await initialize(facade);
+    expect(result).toMatchObject({
+        isOk: false,
+        error: expect.objectContaining({ message: expect.stringMatching(/retired/) }),
+    });
+    expect(factory).not.toHaveBeenCalled();
+    expect(first.beginLoad).not.toHaveBeenCalled();
+    expect(second.beginLoad).not.toHaveBeenCalled();
 });

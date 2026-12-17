@@ -1,0 +1,184 @@
+"use strict";
+const fs=require('node:fs/promises');
+const path=require('node:path');
+const {execFileSync}=require('node:child_process');
+const {createHash}=require('node:crypto');
+const {isDeepStrictEqual}=require('node:util');
+const {ordinaryBrowserCommand}=require('./ordinary-browser-command.cjs');
+const {inspectTestSource}=require('./same-run-ordinary-child.cjs');
+const {runHostedOrdinary}=require('./hosted-ordinary-entry.cjs');
+const {launchDiagnosis}=require('./launch-diagnosis.cjs');
+const {DISPATCHES}=require('./regression-sequence.cjs');
+const {ORDINARY_ROW_ALLOWLIST,rowDiagnostics,hasDiagnostics}=require('./coaching-row-allowlist.cjs');
+const {boundedAdminTransport}=require('./admin-transport.cjs');
+const {approvedAdminOrigin}=require('./j4a-nightly-entry.cjs');
+const {BLOCKED_PHASE_LEGS,WITNESS_LABELS,WITNESS_REASONS,REQUEST_DEADLINE_MS}=require('./ordinary-take-witness.cjs');
+const {ordinaryReadback}=require('./ordinary-readback.cjs');
+
+const HEX=/^[a-f0-9]{64}$/;
+const digest=raw=>createHash('sha256').update(raw).digest('hex');
+const refused=reason=>({admitted:false,executed:false,reason,qualification:'nightly-only'});
+
+/** The only accepted authority is the protected parent's exact attempt-and-leg reservation artifact. */
+async function readAuthority(env) {
+    if (!path.isAbsolute(env.RUNNER_TEMP ?? '') || !HEX.test(env.NIGHTLY_OCCURRENCE_SHA256 ?? '') ||
+        !HEX.test(env.NIGHTLY_TEST_COMPATIBILITY_SHA256 ?? '')) return null;
+    const home=path.join(env.RUNNER_TEMP,'nightly-admission',env.NIGHTLY_JOURNEY_DISPATCH);
+    const read=async (name,expected)=>{
+        const file=path.join(home,name);
+        const st=await fs.lstat(file);
+        if (!st.isFile()||st.nlink!==1||st.size<1||st.size>8192) return null;
+        const bytes=await fs.readFile(file);
+        return digest(bytes)===expected?JSON.parse(bytes.toString('utf8')):null;
+    };
+    try {
+        const [claim,pair]=await Promise.all([
+            read('reservation.json',env.NIGHTLY_OCCURRENCE_SHA256),
+            read('test-compatibility.json',env.NIGHTLY_TEST_COMPATIBILITY_SHA256),
+        ]);
+        if (!claim||!pair) return null;
+        return {home,claim,pair};
+    } catch { return null; }
+}
+
+// One witness reads at most a 50-page listing, one re-read by id and two looks of two reads each (55); nothing past this is sent.
+const WITNESS_SENDS=60;
+// J7.b/c run two witnesses through the same port (the blocked-phase zero, then the final one take), so each gets a full allowance.
+const witnessSends=id=>WITNESS_SENDS*(BLOCKED_PHASE_LEGS.includes(id)?2:1);
+
+/**
+ * The parent's read-only port for a leg with a reviewed take witness (ordinary-take-witness.cjs), or undefined for any other
+ * leg. It uses the service-role key this step already holds, through the bounded admin transport: a per-request deadline and a
+ * fixed number of sends. The handoff directory is new, private to this job and empty. Building it never throws: a parent that
+ * cannot build it runs the leg exactly as before, with no witness.
+ */
+async function takeWitnessPort(id,env,{createClient,now=Date.now,fetchImpl=globalThis.fetch}={}) {
+    if (!Object.hasOwn(WITNESS_LABELS,id)) return undefined;
+    try {
+        const create=createClient??require('@supabase/supabase-js').createClient;
+        const transport=boundedAdminTransport({fetchImpl,deadlineMs:REQUEST_DEADLINE_MS,allowances:{bind:witnessSends(id),teardown:0}});
+        transport.setPhase('bind');
+        const admin=create(approvedAdminOrigin(env.SUPABASE_URL),env.SUPABASE_SERVICE_ROLE_KEY,
+            {auth:{persistSession:false,autoRefreshToken:false},global:{fetch:transport.fetch}});
+        const dir=await fs.mkdtemp(path.join(env.RUNNER_TEMP,'nightly-take-witness-'));
+        await fs.chmod(dir,0o700);
+        return {stamp:String(now()),dir,admin,pause:ms=>new Promise(resolve=>setTimeout(resolve,ms))};
+    } catch { return undefined; }
+}
+
+async function runCli(env=process.env,cwd=process.cwd()) {
+    const id=env.NIGHTLY_JOURNEY_DISPATCH;
+    const checkoutSha=env.NIGHTLY_ORCHESTRATION_SHA;
+    const servedSha=env.NIGHTLY_SERVED_SHA;
+    const command=ordinaryBrowserCommand(id);
+    if (!command||!env.GH_TOKEN) return refused('unsupported-hosted-dispatch-or-no-github-reader');
+    const artifact=await readAuthority(env);
+    if (!artifact) return refused('protected-nightly-reservation-artifact-unavailable');
+    let pair;
+    try { pair=inspectTestSource({cwd,servedSha,sourceSha:checkoutSha}); }
+    catch { return refused('nightly-checkout-or-source-pair-unverified'); }
+    if (!isDeepStrictEqual(artifact.pair,{schema:'nightly-browser-spec-pair/v1', ...pair, dispatchId:id, command})) {
+        return refused('nightly-reviewed-browser-command-mismatch');
+    }
+    const release=await import('../../../scripts/production-release-policy.mjs');
+    const ports={
+        readGithub:release.readGithub,
+        discoverServed:()=>release.discoverServedRelease(),
+        isAncestor:(served,source)=>{
+            if (served!==servedSha||source!==checkoutSha) return false;
+            try { execFileSync('git',['merge-base','--is-ancestor',served,source],{cwd,timeout:10_000,stdio:'ignore'}); return true; }
+            catch { return false; }
+        },
+        readServedSha:async()=>{const r=await release.verifyServedRelease(servedSha);return r.allowed?r.releaseSha:r.observedSha;},
+        async readAdmission(identity) {
+            const exact={schema:'nightly-run-owned-browser-reservation/v1',...identity,domain:env.LIVE_TEST_EMAIL_DOMAIN,
+                allowedWrites:'run-owned-account-only',coachProvider:'none',maxCreates:1,testPairSha256:env.NIGHTLY_TEST_COMPATIBILITY_SHA256};
+            if (!isDeepStrictEqual(exact,artifact.claim)) return null;
+            const {schema,testPairSha256,...admission}=exact;
+            void schema; void testPairSha256;
+            return admission;
+        },
+        async reserve(identity) {
+            // The parent granted this single use. Reruns fail the server attempt check; repeated calls
+            // in the same job fail this exclusive marker before any product operation.
+            try {
+                await fs.writeFile(path.join(artifact.home,'used-'+identity.dispatchId),'used\n',{flag:'wx',mode:0o600});
+                return true;
+            } catch { return false; }
+        },
+        // Owned setup/cleanup and in-browser assertions are in the raw receipt. The independent PostHog readback runs here, in
+        // the protected parent, bound to this dispatch's own suite receipts and the served release (ordinary-readback.cjs). The
+        // browser child never receives the PostHog read credentials (run-owned-browser.cjs builds its environment by name).
+        settle:ordinaryReadback({cwd,env,suites:Object.keys(DISPATCHES.find(d=>d.id===id)?.suites??{})}),
+    };
+    const takeWitness=await takeWitnessPort(id,env);
+    if (takeWitness) ports.takeWitness=takeWitness;
+    return publishOrdinary(await runHostedOrdinary({env,cwd,checkoutSha,servedSha,dispatchId:id,ports}),id);
+}
+
+/**
+ * The take witness as uploaded: the fixed scope, one of three states and one reason from the closed list, rebuilt here so
+ * nothing else an upstream result carries can reach the upload. It is necessary, never sufficient: a witnessed leg PASSES only
+ * when it is `verified` AND the scored, cleanup and readback conditions hold; `verified` alone leaves the leg at HOLD.
+ */
+/** One sealed witness reduced to its fixed, content-free published shape; `claim` is the reason only a verified one carries. */
+function publishedWitness(w,claim) {
+    const state=w?.witness==='verified'&&w.reason===claim&&w.scope==='evidence-only'?'verified'
+        :w?.witness==='absent'&&w.reason==='no_handoff'?'absent':'refused';
+    const reason=state==='absent'?'no_handoff':state==='verified'?claim
+        :WITNESS_REASONS.includes(w?.reason)&&!['one_saved_take','no_take_while_blocked'].includes(w.reason)?w.reason:'reservation_invalid';
+    return {scope:'evidence-only',witness:state,reason};
+}
+function publishedTakeWitness(result) {
+    if (result?.executed!==true) return {};
+    return {...(result.takeWitness!==undefined?{takeWitness:publishedWitness(result.takeWitness,'one_saved_take')}:{}),
+        ...(result.blockedWitness!==undefined?{blockedWitness:publishedWitness(result.blockedWitness,'no_take_while_blocked')}:{})};
+}
+
+/**
+ * The uploaded disposition. Never publish raw rows (including arbitrary text) from this executable.
+ *
+ * `dispatchId` is the leg this job was admitted for. With it, non-passing rows of that dispatch's own suites are named by
+ * their fixed reviewed ids (coaching-row-allowlist.cjs ORDINARY_ROW_ALLOWLIST). The diagnosis is rebuilt here from
+ * `assertion` and `verdict` alone, so nothing a receipt or an upstream result carries can reach the upload. It is
+ * diagnostics only: `legs`, `cleanup`, `reason`, the exit code and the next-leg decision never read it.
+ */
+function publishOrdinary(result,dispatchId) {
+    const cleanup = !result.executed ? 'not-run'
+        : result.stop === null && Object.keys(result.legs??{}).length > 0 ? 'verified' : 'unverified';
+    // A leg PASSES only on a scored PASS with verified cleanup AND a verified independent readback of its own bound journeys.
+    // An observed FAIL stays FAIL; everything else is HOLD.
+    const readbackVerified = cleanup === 'verified' && result.telemetryVerified === true;
+    // A leg with a reviewed saved-take witness (WITNESS_LABELS) also needs that witness verified. A missing, refused or
+    // mismatched witness keeps it at HOLD; the witness alone never makes a PASS.
+    // J7.b/c also need the blocked-phase zero verified: no take and no lease before recovery started.
+    const published = publishedTakeWitness(result);
+    const witnessHolds = leg => (Object.hasOwn(WITNESS_LABELS,leg) && published.takeWitness?.witness !== 'verified')
+        || (BLOCKED_PHASE_LEGS.includes(leg) && published.blockedWitness?.witness !== 'verified');
+    const legs=Object.fromEntries(Object.entries(result.legs??{}).map(([leg,value])=>[
+        leg, value.outcome==='FAIL'?'FAIL':value.outcome==='PASS'&&readbackVerified&&!witnessHolds(leg)?'PASS':'HOLD',
+    ]));
+    const witnessBlocked = readbackVerified && Object.keys(legs).some(witnessHolds);
+    const dispatch = typeof dispatchId === 'string' ? DISPATCHES.find(d => d.id === dispatchId) : undefined;
+    const diagnostics = rowDiagnostics(result.executed === true ? result.suites : null,
+        {allowlist:ORDINARY_ROW_ALLOWLIST, dispatchSuites:dispatch?.suites});
+    return {admitted:result.admitted,executed:result.executed,identity:result.identity??null,
+        qualification:'nightly-only',cleanup,
+        reason:result.reason??(cleanup !== 'verified'?'cleanup-or-receipt-unverified'
+            :witnessBlocked?'saved-take-witness-not-verified'
+            :readbackVerified?'scored-settled-receipts':'independent-telemetry-readback-not-proven'),legs,
+        ...(hasDiagnostics(diagnostics) ? {diagnostics} : {}),
+        ...publishedTakeWitness(result),
+        // Re-reduced at the upload boundary to the fixed content-free shape.
+        ...('launchReason' in result ? launchDiagnosis({reason:result.launchReason,launch:result.launch}) : {})};
+}
+
+if (require.main===module) runCli().then(r=>{
+    process.stdout.write(`${JSON.stringify(r)}\n`);
+    process.exitCode=r.executed&&r.cleanup==='verified'?0:78;
+}).catch(()=>{
+    process.stdout.write(`${JSON.stringify(refused('hosted-nightly-entry-error'))}\n`);
+    process.exitCode=78;
+});
+
+module.exports={runCli,publishOrdinary,takeWitnessPort};

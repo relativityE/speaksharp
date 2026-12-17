@@ -1,29 +1,9 @@
-/**
- * #1476 PM disposition on 039043877 — ONE ACCOUNT, ONE ENGINE, in TWO REAL BROWSER TABS.
- *
- * Two pages of one browser context (the same origin and account, as two tabs are) share ONE recording lease through the
- * opt-in shared double (`window.__E2E_SHARED_LEASE_1476__`, setupE2EManifest.ts) that applies the server's lease rules.
- * Every step asserts what each tab's engine actually is, not an RPC result:
- *  - the controller's state and its TranscriptionService's OWN state (`__SPEECH_RUNTIME_DEBUG__`),
- *  - whether that service still HOLDS a microphone handle (`controller.service.mic`),
- *  - the copy on screen.
- * The server-side fence for the same sequences is proven on real PostgreSQL (tests/db/run-one-active-engine-realpg.sh).
- *
- * NOT covered here, stated plainly:
- *  - a physical microphone: E2E builds inject a narrow mic stub (STTServiceFactory / TranscriptionService `mockMic`), so
- *    no hardware MediaStreamTrack exists to observe. What is asserted is that the engine lets go of its mic handle;
- *    that a real MicStream's stop ends its tracks is `audioUtils.impl.ts` (`stopAndClose`).
- *  - a tab running the pre-#1525 bundle (a browser cannot run the old build in this suite) — see
- *    frontend/src/services/__tests__/oldTabRollout1476.test.ts for that rollout contract.
- */
+/** Browser regression for strict second-tab refusal and retained recording authority. */
 import type { Page } from '@playwright/test';
 import { test, expect } from './fixtures';
-import { navigateToRoute, programmaticLoginWithRoutes, startRecording, waitForModelReady } from './helpers';
+import { mockLiveTranscript, navigateToRoute, programmaticLoginWithRoutes, startRecording, stopRecording, waitForModelReady } from './helpers';
 
-const BLOCKED = /A recording is active on .+\. Stop it there, or press Start again to take over here/;
-const DISPLACED = 'This recording stopped because another device took over. What was recorded here is being saved.';
-/** The same-browser tab lock (pre-#1476) may answer first between two tabs of ONE browser; either refusal is truthful. */
-const SAME_BROWSER_TAB = 'Active session in another tab. Switch to that tab to continue.';
+const SAME_BROWSER_TAB = 'SpeakSharp is already open in another tab. Close that tab before continuing here.';
 const PROGRESS_HELD = 'Finishing up your last session — this will retry automatically. You can start again once it completes.';
 
 /** Opt this tab into the shared lease — for future documents AND the one already loaded (the auth fixtures load the app first). */
@@ -47,45 +27,67 @@ const engine = (page: Page): Promise<Engine> => page.evaluate(() => {
 const recording = { controllerState: 'RECORDING', serviceState: 'RECORDING', micHeld: true };
 const notRecording = (e: Engine) => e.controllerState !== 'RECORDING' && e.serviceState !== 'RECORDING' && !e.micHeld;
 
+/**
+ * An independent observation from the browser's own lock table (not the app's answer): the names of the app-instance
+ * locks any tab of this origin holds. The test pins the ONE lock tab A holds, waits for that exact name to be released,
+ * then clicks Try again exactly once.
+ */
+const APP_INSTANCE_LOCK = 'speaksharp:app-instance:v1:';
+const heldAppInstanceLocks = (page: Page): Promise<string[]> => page.evaluate(async (prefix) => {
+    const snapshot = await navigator.locks.query();
+    return (snapshot.held ?? [])
+        .map((lock) => lock.name)
+        .filter((name): name is string => typeof name === 'string' && name.startsWith(prefix));
+}, APP_INSTANCE_LOCK);
+
 async function pressStart(page: Page) {
     await waitForModelReady(page);
     await page.getByTestId('mic-start').click();
 }
 
 test.describe('#1476 one account, one engine — two tabs', () => {
-    test('take-over across tabs: the second tab is blocked, an explicit take-over moves the ONE engine, and the displaced tab\'s engine actually stops and lets go of its mic', async ({ proPage: tabA }) => {
+    test('the second tab is refused before Start and the first finishes and saves', async ({ proPage: tabA }) => {
         test.setTimeout(120_000);
         await optIntoSharedLease(tabA);
-        const tabB = await tabA.context().newPage();
-        await programmaticLoginWithRoutes(tabB, { userType: 'pro' });
-        await optIntoSharedLease(tabB);
-
         await navigateToRoute(tabA, '/session');
         await startRecording(tabA);
-        expect(await engine(tabA), 'tab A records, its engine holding the mic').toEqual(recording);
+        expect(await engine(tabA)).toEqual(recording);
+        const speech = 'The first device keeps recording and saves exactly this take.';
+        await mockLiveTranscript(tabA, [speech]);
+        await expect(tabA.getByTestId('live-transcript')).toContainText(speech);
 
-        // Tab B presses Start while A records: refused before any engine work.
+        const tabB = await tabA.context().newPage();
+        await programmaticLoginWithRoutes(tabB, { userType: 'pro', expectOccupiedApp: true });
+        await expect(tabB.getByText(SAME_BROWSER_TAB)).toBeVisible();
+        await expect(tabB.getByTestId('mic-start')).toHaveCount(0);
+        expect(notRecording(await engine(tabB))).toBe(true);
+        expect(await engine(tabA)).toEqual(recording);
+        // Pin the exact lock A holds: one matching app-instance lock on the origin, the same one seen from both tabs.
+        const heldByA = await heldAppInstanceLocks(tabA);
+        expect(heldByA).toHaveLength(1);
+        const lockA = heldByA[0];
+        expect(await heldAppInstanceLocks(tabB)).toEqual([lockA]);
+        // Permanent-holder negative: while A still owns that lock, one Try again is refused again and A keeps recording.
+        await tabB.getByRole('button', { name: 'Try again' }).click();
+        await expect(tabB.getByText(SAME_BROWSER_TAB)).toBeVisible();
+        await expect(tabB.getByTestId('mic-start')).toHaveCount(0);
+        expect(await engine(tabA)).toEqual(recording);
+
+        await tabA.waitForTimeout(5_200); // Product minimum-duration save guard.
+        await stopRecording(tabA);
+        await expect.poll(async () => notRecording(await engine(tabA))).toBe(true);
+        await expect(tabA.locator('html')).toHaveAttribute('data-session-persisted', 'true');
+        await expect(tabA.locator('html')).toHaveAttribute('data-session-persisted-id', /\S+/);
+        await tabA.close();
+        // Wait for the browser to report A's exact lock released, then click Try again exactly once: a refusal after
+        // that is a product regression, never masked by repeated clicks.
+        await expect.poll(async () => (await heldAppInstanceLocks(tabB)).includes(lockA), {
+            timeout: 15_000, message: "the closed tab's app-instance lock was never released",
+        }).toBe(false);
+        await tabB.getByRole('button', { name: 'Try again' }).click();
+        await expect(tabB.getByText(SAME_BROWSER_TAB)).toHaveCount(0);
         await navigateToRoute(tabB, '/session');
-        await pressStart(tabB);
-        await expect(tabB.getByText(BLOCKED)).toBeVisible({ timeout: 15_000 });
-        expect(notRecording(await engine(tabB)), 'a blocked tab starts no engine and takes no mic').toBe(true);
-        expect(await engine(tabA), 'tab A keeps recording').toEqual(recording);
-
-        // The explicit take-over: tab B's second press moves the ONE engine.
-        await pressStart(tabB);
-        await expect.poll(() => engine(tabB), { timeout: 20_000 }).toEqual(recording);
-
-        // Tab A learns on its next lease heartbeat, stops, lets go of its mic, and says what happened.
-        await expect(tabA.getByText(DISPLACED)).toBeVisible({ timeout: 20_000 });
-        await expect.poll(async () => notRecording(await engine(tabA)), { timeout: 20_000, message: 'the displaced tab\'s engine stops and releases its mic' }).toBe(true);
-        expect(await engine(tabB), 'exactly one engine: tab B').toEqual(recording);
-
-        // And now it is tab A that is refused while B records — by the account lease or, first, by this browser's own tab
-        // lock (two tabs of ONE browser); either way with truthful copy and no engine.
-        await pressStart(tabA);
-        await expect(tabA.getByText(BLOCKED).or(tabA.getByText(SAME_BROWSER_TAB)).first()).toBeVisible({ timeout: 15_000 });
-        expect(notRecording(await engine(tabA))).toBe(true);
-        expect(await engine(tabB)).toEqual(recording);
+        await expect(tabB.getByTestId('mic-start')).toBeVisible();
     });
 
     test('an outstanding Progress obligation from ANOTHER device holds Start in this tab: no engine, no mic, and the copy says why', async ({ proPage: page }) => {

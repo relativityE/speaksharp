@@ -26,6 +26,11 @@
  * With no comparison cell the run records the deployed default and is labelled diagnostic.
  */
 import { createClient } from '@supabase/supabase-js';
+import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { resolve as resolvePath } from 'node:path';
+import { J1D_LEG, J1D_ROWS, J1D_SUITE, j1dCaseAssertions, j1dKnownTakes, j1dRunnerAdmission, j1dVerdicts } from './helpers/rwtJ1dJourney';
+import { runJ1dLeg } from './helpers/rwtJ1dLeg';
+import { J1C_LEG, J1C_ROW, sessionRowsReader, shortStopRow, shortStopTakeOf, type ShortStopTake } from './helpers/rwtShortStop';
 import { test } from './helpers/rwtProductionTest';
 import { MainThreadTrace, TRACE_OP_TIMEOUT_MS, TRACE_START_WORST_CASE_MS, TRACE_STOP_WORST_CASE_MS, boundedStopWithTrace, withDeadline } from './helpers/rwtMainThreadTrace';
 import { DiagnosticRecord, ProcessSampler, diagnosticWindowFor, requireWindowBudget, runBoundedWindow } from './helpers/rwtDiagnosticWindow';
@@ -40,11 +45,13 @@ import {
     waitForBenchmarkSaveCandidate,
 } from './helpers/benchmark-utils';
 import { cleanupRunOwnedAccount } from './helpers/runOwnedCleanup';
-import { HarnessParityTap, numericComparisonRow, probeSaveIsolationRow, readRepeatEligibility, type NumericResult, type RepeatEligibility } from './helpers/rwtHarnessParity';
+import { trialGrantRow } from './helpers/rwtTrialGrant';
+import { HarnessParityTap, numericComparisonRow, probeSaveIsolationRow, readRepeatEligibility, type NumericResult, type RepeatEligibility, type TakeSaveExpectation } from './helpers/rwtHarnessParity';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { FINALIZE_SETTLE_MS, FinalizationSteps, OwnedCleanup, aliveReceipt, finalizeOwnedCleanup, JourneyFinalizer, armWatchdog, watchProfileFor } from './helpers/rwtWatchdog';
 import { characterCeilingVerdict, fillerAdviceVerdict } from './helpers/rwtCoachingConsistency';
+import { coachingReviewRecord, evidenceRunId, exchangeProvenance, openMicAdvisoryRows, openMicReviewRubricFor, readReviewEvidence, readTakeTranscript, writeCoachingReview, type CoachingProvenance, type CoachingRubric, type ReviewEvidence, type TranscriptReadStatus } from './helpers/rwtCoachingJudge';
 import { transientPrivateDir } from './helpers/rwtTransientFile';
 import { MODEL_COMPARISON_AUTH_KEY } from './helpers/practiceLoopJourney';
 import { canonicalizeForLeakCheck, extractPdfText } from '../helpers/pdfText';
@@ -61,6 +68,7 @@ import {
     micAcquisitions,
     newDisposableEmail,
     nextStartEvidence,
+    shortStopEvidence,
     nextStartRows,
     practiceAgainEvidence,
     OPEN_MIC_COMPARABLE_SAVE_TAKE_MS,
@@ -101,7 +109,12 @@ import {
     firstTakeSavedExactlyOnce,
     observeCoachingPhrase,
     visibleCoachingAbsence,
+    openMicCoachingRenderedRow,
+    JOURNEY_STOPPED_ROW,
+    RwtJourneyStopped,
 } from './helpers/rwtJourney';
+import { JourneyFeedbackFence } from './helpers/feedbackFence';
+import { currentRunBinding } from './helpers/runBinding';
 import {
     classifySavedCoaching, coachingParentVerdict, failureTelemetryBinding, coachingRequestBindingRow, coachingTelemetryVerdict, successDependentRow, takeExchangeEvidence,
     type CoachingParentVerdict,
@@ -110,16 +123,23 @@ import { bindReadbackJourneys, takeStartedAfter, practiceArrivalVerdict, feedbac
 import { productFillerCount } from './helpers/rwtFillerOracle';
 import { corpusRows, crossCheckCounts, fillerAnnotationsOf, hesitationTotals } from './helpers/rwtFillerReference';
 import { CoachingGenerationTap } from './helpers/coachingGenerationTap';
+import { armOneCoachingProviderBoundary, singleCoachingProof } from './helpers/rwtSingleCoachingProof';
 import { feedbackDiagnosticChainRow } from './helpers/coachingFeedbackAdapter';
-import { capturedTakesDifferVerdict, coachingPromptBindingRow, coachingRequestBudgetRow, createCoachingTakeCapture, readSavedReviewPair } from './helpers/rwtCoachingCollector';
-import { answerOrder, latestAnsweredAt, lateCoachingSavedRow, ownerNewerCompletedCounter, ownerSessionReader } from './helpers/rwtLateCoaching';
-import { coachingContract } from './helpers/rwtCoachingEvidence';
+import { capturedTakesDifferVerdict, coachingPromptBindingRow, coachingRequestBudgetRow, createCoachingTakeCapture } from './helpers/rwtCoachingCollector';
+import { readShownNext, renderedCoachingOf, savedActionShownFor, shownAiStep, shownNextAgrees, type ShownNext } from './helpers/rwtShownNext';
+import { LATE_COACHING_ROW, answerOrder, deferredLateCoachingSink, latestAnsweredAt, ownerSessionReader } from './helpers/rwtLateCoaching';
+import { combineInterruptedClaims, interruptedTimingClaim, interruptedVisibleClaim, type Claim, type TimingObservation } from './helpers/rwtInterruptedTakeClaims';
+import { journeyDocument, journeyDocumentFence, openFreshSessionInJourneyDocument, routeInJourneyDocument, stillInJourneyDocumentOn, unchangedDocument } from './helpers/rwtOnePageReview';
+import { observeActive } from './helpers/rwtNumericActive';
 import { openProductsItem } from './helpers/productsMenu';
+import { OPEN_MIC_FIRST_SESSION_CONSENT_MODE, captureConsentGate, settleFixedConsentOnPractice, type CaptureConsentGate, type ChoiceClient } from './helpers/rwtPracticeConsent';
 import {
     LEGACY_PHRASE, PROGRESS_FORMULA, REPEAT_METRIC_ROW, pressLinkage, repeatMetricPrerequisites, repeatMetricWordingVerdict,
     type PanelObservation, type ServerEvidence,
 } from './helpers/repeatMetricWording';
 
+/** #1811: each fence step is two or three service-role RPCs; bounded tightly so the declared finalizer worst case stays in budget. */
+const FEEDBACK_FENCE_STEP_MS = 10_000;
 const SUITE = 'open-mic-first-session';
 /** Smoke item 2 (run 38654466793): the first take's save-time families the readback held as never received. */
 const FIRST_TAKE_SAVE_FAMILIES = ['session_saved', 'transcript_authority', 'filler_measurement', 'model_attribution_receipt'] as const;
@@ -152,9 +172,12 @@ const JOURNEY = 'open_mic';
 const COACHING_WORD_TARGET = 10;
 /** #1258 (Codex r4188372867): ABOUT 8-10 words — a shorter phrase is not within the target. */
 const COACHING_WORD_TARGET_MIN = 8;
-/** Accepted headings (runbook (3) row 5: Akin also accepts "What to try next"). */
+/**
+ * The strength's heading. #2187: the next step is read by test id (`readShownNext`), not by heading: it is the AI's own step
+ * (under "Coach’s note", or "Try this next run" / "What to try next" on a build served before R3), or this take's saved
+ * action under "Try this next run" in its place.
+ */
 const WELL_HEADINGS = ['What went well'] as const;
-const NEXT_HEADINGS = ['Try this next run', 'What to try next'] as const;
 /** Same phrase, ignoring case, spacing and trailing punctuation. */
 const samePhrase = (a: string, b: string): boolean =>
     normalisePhraseText(a) !== '' && normalisePhraseText(a) === normalisePhraseText(b);
@@ -169,7 +192,20 @@ const normaliseKey = (word: string): string => word.trim().toLowerCase().replace
 /** WebGPU runs need a GPU-capable runner; GitHub's hosted Linux runners have none. Declared, never inferred. */
 const WEBGPU = process.env.RWT_WEBGPU === '1';
 
-const fixture = loadRwtFixture('open_mic_tts');
+const OPEN_MIC_FIXTURE_KEY = 'open_mic_tts';
+type OpenMicReview = { well: string; next: string; transcript: string | null; transcriptStatus: TranscriptReadStatus; provenance: CoachingProvenance;
+    review: ReviewEvidence | null; noOutputReason: string | null };
+/** J1.b's review packet (1-day artifact, synthetic fixture): `base` = input and output only; `judged` adds the lexical advisory take. */
+function writeOpenMicReview(rubric: CoachingRubric, review: OpenMicReview, stage: 'base' | 'judged'): void {
+    const rows = stage === 'judged' ? openMicAdvisoryRows(rubric, review, [], null, 'lexical_only') : [];
+    writeCoachingReview(process.env.RWT_COACHING_REVIEW_DIR, coachingReviewRecord({
+        suite: SUITE, release: expectedReleaseSha() || 'unknown', fixture: OPEN_MIC_FIXTURE_KEY, rubric,
+        input: { well: review.well, next: review.next, labels: [], statuses: [], omission: 'PASS', transcript: review.transcript, transcriptStatus: review.transcriptStatus,
+            provenance: review.provenance, review: review.review, noOutputReason: review.noOutputReason },
+        questions: [], scores: null, rows, stage,
+    }), (file, text) => writeFileSync(file, text, { mode: 0o600 }));
+}
+const fixture = loadRwtFixture(OPEN_MIC_FIXTURE_KEY);
 const SUPABASE_URL = process.env.SUPABASE_URL ?? '';
 const SERVICE_ROLE = process.env.SUPABASE_SERVICE_ROLE_KEY ?? '';
 const admin = SUPABASE_URL && SERVICE_ROLE
@@ -187,16 +223,21 @@ test.use({
 });
 
 /**
- * Harness parity, from the journey's DESIGN (not a run's count). AHT-01 records four takes, each with one Start press:
+ * Harness parity, from the journey's DESIGN (not a run's count). AHT-01 records five takes, each with one Start press:
  *   1. the first take — `mic-download` on a cold first use ("Download to start speaking"), otherwise `mic-start`;
  *   2. the Practice-again pass from Analytics — `mic-start`;
  *   3. the completed review's Practice again — `verdict-practice-again`;
- *   4. the next Start — `mic-start`.
- * So: 4 presses in all; `mic-start` at most 3 (2 when the first take downloads), `mic-download` at most 1, `verdict-practice-again`
- * at most 1, and no Retry press. One completed session per take: 4.
+ *   4. the next Start — `mic-start`;
+ *   5. J1.c's short Stop (Sam, 21 Nov) — `mic-start`, stopped inside the 5 s minimum: a no-save probe.
+ * So: 5 presses in all; `mic-start` at most 4 (3 when the first take downloads), `mic-download` at most 1, `verdict-practice-again`
+ * at most 1, and no Retry press. One completed session per save take (takes 1–4), none for the probe. The journey captures the
+ * session ids of takes 1 and 2 (the comparison pair); takes 3 and 4 are proven by their own lease and the recorder. Takes 3 and
+ * 4 are held past the product's 5 s save minimum before their Stop (`holdPastSaveMinimum`; live run 44955832135 stopped them
+ * at ~2 s and both were discarded); take 5 stays the deliberate short Stop.
  */
-const AHT01_START_PRESS_BUDGET = { total: 4, perControl: { 'mic-start': 3, 'mic-download': 1, 'verdict-practice-again': 1 } } as const;
-const AHT01_DESIGNED_TAKES = 4;
+const AHT01_START_PRESS_BUDGET = { total: 5, perControl: { 'mic-start': 4, 'mic-download': 1, 'verdict-practice-again': 1 } } as const;
+const AHT01_DESIGNED_TAKES = 5;
+const AHT01_DESIGNED_SAVES: readonly TakeSaveExpectation[] = Object.freeze(['saved', 'saved', 'uncaptured', 'uncaptured', 'probe'] as const);
 /** The page-close step's own bound: each page close is itself bounded at 15 s inside it. */
 const PARITY_CLOSE_STEP_MS = 60_000;
 /** #1593 (live case 12): the journey's finalization must survive a test timeout — see `JourneyFinalizer`. */
@@ -207,7 +248,16 @@ test.describe('RWT — Open Mic first session @live', () => {
     let activeTap: AnalyticsTap | null = null;
     let createdEmail = '';
     let capturedUid = '';
+    // J1.a (#1835): the final consent readback, taken immediately before the first take's capture-capable call.
+    let consentGate: CaptureConsentGate | null = null;
+    const captureGate = (): CaptureConsentGate => {
+        if (!consentGate) throw new Error('HOLD practice consent: not_settled');
+        return consentGate;
+    };
     let feedbackReportId: string | null = null;
+    // #1811 (Sam, #1859 review): the run's feedback fence — confirmed open before the one feedback write, closed at the final
+    // boundary, cleaned (fence-recorded reports only) after the account deletion and its retention proof.
+    let feedbackFence: JourneyFeedbackFence | null = null;
 
     test.afterEach(async () => {
         // #1593 (Sam, #1662 RETURN control 1): the journey's ONE owned finalization (rows, account cleanup, receipt) — the
@@ -225,6 +275,7 @@ test.describe('RWT — Open Mic first session @live', () => {
         createdEmail = '';
         capturedUid = '';
         feedbackReportId = null;
+        feedbackFence = null;
     });
 
     test('a new person completes a first Open Mic session end to end', async ({ page, browser }, testInfo) => {
@@ -236,8 +287,10 @@ test.describe('RWT — Open Mic first session @live', () => {
         // Refused authorization is a named HOLD before any navigation — never a model or product finding.
         const run: RunTarget = await resolveRunTarget(JOURNEY);
 
+        const oneCoachingRequest = process.env.RWT_ONE_SAVED_COACHING_DIAGNOSTIC === '1';
         const receipt = new RwtReceipt(SUITE);
         receipt.forbid(SERVICE_ROLE);
+        if (oneCoachingRequest) receipt.meta.coachingProofMode = 'one-first-request-diagnostic';
         receipt.meta.fixture = fixture.key;
         receipt.meta.fixtureKind = fixture.entry.kind;
         receipt.meta.fixtureSha256 = fixture.entry.kind === 'human' ? '(private)' : fixture.entry.sha256;
@@ -262,6 +315,10 @@ test.describe('RWT — Open Mic first session @live', () => {
         // function's own answer — held in memory for the diagnostic chain and the restricted synthetic artifact only.
         const generations = new CoachingGenerationTap();
         generations.attach(page);
+        let permitFirstCoaching = true;
+        if (oneCoachingRequest) {
+            await armOneCoachingProviderBoundary(page, generations, { permit: () => permitFirstCoaching });
+        }
         await installMicAcquisitionCounter(page);
         // Harness parity (PO route 2026-11-10): Cloud STT requests and Start presses on every page of this journey's context.
         const parity = new HarnessParityTap();
@@ -302,14 +359,46 @@ test.describe('RWT — Open Mic first session @live', () => {
         // Coaching text, in memory only for the visible/saved/after-reload comparisons; never written anywhere.
         let shownWell = '';
         let shownNext = '';
+        let shownNextState: ShownNext = { kind: 'none' };
+        // J1.b evaluation packet (synthetic fixture only; advisory; to the 1-day review artifact, never the receipt).
+        const openMicReviewRubric = openMicReviewRubricFor(OPEN_MIC_FIXTURE_KEY);
+        let openMicReview: OpenMicReview | null = null;
         let savedWell = '';
         let savedNext = '';
         // The Practice-again pass's saved take: the coaching evidence's repeat take.
         let repeatSessionId: string | null = null;
         let repeatRecordingAt: number | null = null;
+        // J1.b: the interrupted (save) take's coaching row, taken inside the repeat's recording window and written later.
+        const lateCoaching = deferredLateCoachingSink(receipt);
+        // #2055 (#2106): the interrupted take is proven by two distinct claims (rwtInterruptedTakeClaims.ts). Product evidence is
+        // read AS THE SIGNED-IN ACCOUNT (its own session token + the public anon key), never admin; no second tab, no goto.
+        const ownerReadFor = (id: string) => ownerSessionReader(page, {
+            url: SUPABASE_URL, anonKey: process.env.SUPABASE_ANON_KEY ?? process.env.VITE_SUPABASE_ANON_KEY ?? '',
+            expectedUid: capturedUid ?? '', sessionId: id,
+        });
+        // Claim 1 (in the repeat's recording window) and the take it is about; claim 2 runs after the Stop, in this document.
+        let interruptedId: string | null = null;
+        let interruptedTiming: TimingObservation | null = null;
+        // The admitted page's ONE document, minted once at the Practice-again step (after row 6's designed reload): every later
+        // read, route and press stays in it (router moves only), and no helper mints again.
+        let journeyDoc: string | null = null;
+        // #2106 (Sam): the press fence — the last check inside each later press's readback, immediately before its click. A page
+        // that no longer shows the journey's one document is never pressed: the stop is recorded once and the journey ends.
+        const pressFence = (press: string): Promise<void> => journeyDocumentFence(page, journeyDoc, (where) => {
+            receipt.row(JOURNEY_STOPPED_ROW, 'HOLD',
+                `the journey's page became a new document before ${where}, so it was not pressed and the steps after it did not run`,
+                { press: where, reason: 'journey_document_changed' });
+            throw new RwtJourneyStopped(where);
+        })(press);
         /** The Practice-again save-take duration actually used (undefined until that step runs). */
         let saveTakeMs: number | undefined;
         let coachingCapture: ReturnType<typeof createCoachingTakeCapture> | null = null;
+        // J1.d (Sam 1a, 16 Nov): a separate reporting leg in THIS worker, on THIS account, reusing its in-memory sign-in closure.
+        // Without the named runner's admission it does nothing and J1.d stays NOT RUN.
+        const j1dAdmission = j1dRunnerAdmission(process.env, (f) => readFileSync(f, 'utf8'));
+        let signInOnShownForm: (() => Promise<void>) | null = null;
+        // J1.c: what its take means for probe-save-isolation (a no-save probe only when the short Stop was exercised).
+        let shortStopTake: ShortStopTake = 'not-started';
         const finish = finalizer.once(async () => {
             // Sam, #1662 RETURN: every step is bounded and isolated, so the account cleanup and the receipt always run.
             const steps = new FinalizationSteps();
@@ -325,7 +414,9 @@ test.describe('RWT — Open Mic first session @live', () => {
             // #1593 (Sam 1792317800 §6): the WHOLE-SCENARIO coaching request count (maximum 4), from the same request-boundary
             // tap after a bounded settle of every sent exchange. Unanswered or unreadable stays HOLD — never a zero or the max.
             await steps.step('coaching settle', () => generations.settle(), FINALIZE_SETTLE_MS);
-            await steps.step('coaching budget', () => coachingRequestBudgetRow(receipt, generations, { maximum: 4 }));
+            if (!oneCoachingRequest) {
+                await steps.step('coaching budget', () => coachingRequestBudgetRow(receipt, generations, { maximum: 4 }));
+            }
             // #1258: stop sampling and carry the diagnostic record (content-free by construction) into the receipt.
             sampler.stop();
             activeSampler = null;
@@ -419,14 +510,24 @@ test.describe('RWT — Open Mic first session @live', () => {
                 parity.noCloudSttRow(aliveReceipt(receipt, alive));
                 parity.startPressRow(aliveReceipt(receipt, alive), AHT01_START_PRESS_BUDGET);
             });
+            // J1.b: the advisory grounding take (lexical: this speech's content words, nothing invented) and the packet, to the
+            // 1-day review artifact. No model step: this spec's Gate 3 envelope has no room for one. Never a result row.
+            const review = openMicReview;
+            if (openMicReviewRubric && review) {
+                await steps.step('coaching review packet', () => { writeOpenMicReview(openMicReviewRubric, review, 'judged'); }, 5_000);
+            }
             await steps.step('probe saves isolated', async (alive) => {
-                // All four takes use normal Stop, including the two rapid restart checks. Stop saves;
-                // neither check exercises discard. Require one lease-bound save for each take, not
-                // a fabricated no-save outcome (run 43214173919). The first two remain the comparison pair.
-                if (admin) await probeSaveIsolationRow(aliveReceipt(receipt, alive), admin as never, capturedUid, [persistedId, repeatSessionId], parity.takeBindings(), parity.leaseIds, AHT01_DESIGNED_TAKES);
-                else aliveReceipt(receipt, alive).row('probe saves isolated', 'HOLD', 'no server read is available in this run');
+                // Takes 1–4 use normal Stop, including the two rapid restart checks: each must save once under its own lease, not
+                // a fabricated no-save outcome (run 43214173919). The first two remain the comparison pair. Take 5 is J1.c's short
+                // Stop: a no-save probe, but only when it was exercised; a slow Stop may have saved a normal take, so that is held.
+                if (!admin) aliveReceipt(receipt, alive).row('probe saves isolated', 'HOLD', 'no server read is available in this run');
+                else if (shortStopTake === 'unknown') aliveReceipt(receipt, alive).row('probe saves isolated', 'HOLD', 'J1.c\'s short Stop was not exercised, so whether its take may save is unknown');
+                else await probeSaveIsolationRow(aliveReceipt(receipt, alive), admin as never, capturedUid, [persistedId, repeatSessionId], parity.takeBindings(), parity.leaseIds, AHT01_DESIGNED_TAKES, AHT01_DESIGNED_SAVES);
             });
             await steps.step('owned pages closed', (alive) => parity.ownedPagesClosedRow(aliveReceipt(receipt, alive)), PARITY_CLOSE_STEP_MS);
+            // #1811: every owned page is closed, so no feedback write can still come from a page: close the fence (acknowledged).
+            const fence = feedbackFence;
+            if (fence) await steps.step('feedback fence close', async (alive) => { await fence.close(aliveReceipt(receipt, alive)); }, FEEDBACK_FENCE_STEP_MS);
             // Only the run-owned account is deleted (PM contract #1258 §3). The feedback report is retained by product policy
             // (user_issue_reports.user_id is SET NULL on account deletion), so retention is proven only after the account is
             // deleted (#1532 Codex P1 r4105978630).
@@ -440,6 +541,8 @@ test.describe('RWT — Open Mic first session @live', () => {
                     ? (alive) => feedbackRetentionAfterDeletionRow(aliveReceipt(receipt, alive), admin as never, report, () => cleanup.run())
                     : undefined);
             }
+            // #1811: AFTER the retention proof, delete exactly the fence-recorded reports and verify zero independently.
+            if (fence) await steps.step('feedback fence cleanup', async (alive) => { await fence.cleanRow(aliveReceipt(receipt, alive)); }, FEEDBACK_FENCE_STEP_MS);
             // Last, so it covers every row above, including cleanup.
             await steps.step('receipt content check', () => {
                 const leaks = receiptContentLeaks(receipt, [createdEmail, SERVICE_ROLE, shownWell, shownNext, savedWell, savedNext].filter(Boolean));
@@ -471,12 +574,18 @@ test.describe('RWT — Open Mic first session @live', () => {
                 await requireApprovedSurface(page, receipt);
                 createdEmail = newDisposableEmail('open-mic');
                 receipt.forbid(createdEmail);
+                // With a J1.d admission, the email is the lookup reference the named runner recorded for J1.a's create.
+                if (j1dAdmission.admitted) { createdEmail = j1dAdmission.lookupRef; receipt.forbid(createdEmail); }
+                const signupStartedAt = Date.now();
                 const account = await signUpDisposableAccount(page, createdEmail);
                 capturedUid = account.uid;
+                signInOnShownForm = account.signInOnShownForm;
                 const identity = await runOwnedIdentityFailures(admin as never, capturedUid, createdEmail);
                 if (identity.length > 0) throw new Error(`FAIL first-visit identity: ${identity.join('; ')}`);
                 receipt.row('signup', 'PASS', 'fresh account created through the real form; UID, email and profile verified', { signupMs: account.signupMs });
-                claimed = await markRunOwnedAccountCanary(admin as never, capturedUid, createdEmail);
+                // J1.a (Sam on run 45014809858): the receipt establishes the 30-day trial itself, not only that Start was allowed.
+                await trialGrantRow(receipt, admin as never, capturedUid, signupStartedAt);
+                claimed = await markRunOwnedAccountCanary(admin as never, capturedUid, createdEmail, { syntheticFixture: fixture.entry.kind === 'synthetic', claudeJourney: 'J1.b' });
                 receipt.meta.canaryClaim = claimed;
                 const { signinMs } = await account.signOutAndSignIn();
                 await canaryClaimRow(page, receipt, claimed);
@@ -487,6 +596,18 @@ test.describe('RWT — Open Mic first session @live', () => {
             await test.step('row 2 — reach Open Mic; no microphone on navigation', async () => {
                 await page.goto('/practice');
                 await expect(page.getByTestId('practice-root')).toBeVisible({ timeout: 60_000 });
+                // #1835: saving and coaching stay off until the owner opts in, and an owner with no recorded choice is asked on
+                // Practice. J1 reviews the take's saved transcript and its AI coaching, so THIS run's own fresh account answers the
+                // prompt (Save: Yes, Coaching: Yes) as a user would, before anything else on the page; a prompt that does not settle
+                // stops here. The owner's server row is read back again immediately before the first capture-capable call (row 3/4).
+                const migrationFiles = (() => { try { return readdirSync(resolvePath(process.cwd(), 'backend/supabase/migrations')); } catch { return null; } })();
+                const recordConsent = (status: 'PASS' | 'FAIL' | 'HOLD', detail: string, evidence: Record<string, string>) =>
+                    receipt.row('practice privacy choice', status, detail, evidence);
+                consentGate = null;
+                const consent = await settleFixedConsentOnPractice({ page, client: admin as unknown as ChoiceClient, ownerId: capturedUid, migrationFiles,
+                    mode: OPEN_MIC_FIRST_SESSION_CONSENT_MODE, record: recordConsent });
+                consentGate = captureConsentGate({ consent, client: admin as unknown as ChoiceClient, ownerId: capturedUid,
+                    mode: OPEN_MIC_FIRST_SESSION_CONSENT_MODE, record: recordConsent });
                 const switched = await performCandidateSwitch(page, run, JOURNEY);
                 receipt.meta.switchOutcome = switched;
                 if (run.mode === 'switch' && switched !== 'ok') throw new Error(`HOLD candidate switch: ${switched}`);
@@ -512,8 +633,12 @@ test.describe('RWT — Open Mic first session @live', () => {
             await test.step('row 3 — first microphone use and model acquisition', async () => {
                 const began = Date.now();
                 await selectBenchmarkMode(page, 'private');
-                const setup = await preparePrivateModelIfPrompted(page, 900_000);
+                // #1835 final readback (Sam, #1916): on a cold first use this helper itself presses Download to start speaking, which
+                // captures, so it reads consent back inside that press, immediately before the click. A warm cache presses nothing here
+                // and reads nothing back: the ordinary Start below then reads it back at its own click.
+                const setup = await preparePrivateModelIfPrompted(page, 900_000, { beforeClick: () => captureGate().confirm() });
                 takeAlreadyRunning = setup.recordingAlreadyStarted;
+                if (takeAlreadyRunning) captureGate().recordPass();
                 if (!takeAlreadyRunning) await waitForPrivateEngineReady(page, 600_000);
                 const acquisitionMs = Date.now() - began;
                 modelIdentityRow(receipt, run, await readSttIdentity(page), acquisitionMs, await readCpuRuntime(page));
@@ -554,7 +679,12 @@ test.describe('RWT — Open Mic first session @live', () => {
                         diag.update({ trace_state: started.trace_state, trace_cleanup: started.trace_cleanup });
                         diag.mark('trace_start_settled');
                         await test.step('row 4 — speak the corpus', async () => {
-                            if (!takeAlreadyRunning) await startBenchmarkRecording(page, SUITE);
+                            if (!takeAlreadyRunning) {
+                                // #1835 final readback (Sam, #1916), inside the ordinary Start immediately before its click (the model
+                                // helper did not record): after the control wait, the reflex pause and the click guard.
+                                await startBenchmarkRecording(page, SUITE, undefined, { beforeClick: () => captureGate().confirm() });
+                                captureGate().recordPass();
+                            }
                             diag.mark('row4_take_running');
                             // Stop inside the fixture's 15 s trailing silence: all speech, and never a second loop of it.
                             await page.waitForTimeout(Math.round((fixture.entry.speechSeconds + 4) * 1000));
@@ -641,18 +771,35 @@ test.describe('RWT — Open Mic first session @live', () => {
                     return '';
                 };
                 shownWell = await phrase(WELL_HEADINGS);
-                shownNext = await phrase(NEXT_HEADINGS);
+                // #2187 (Sam's call on review P2): the next step shown is the AI's own, or this take's saved pace action in
+                // its place (never both). Read by test id, so a build served before R3 (AI step under "Try this next run")
+                // reads the same way.
+                shownNextState = await readShownNext(card);
+                const actionShown = savedActionShownFor(shownNextState, persistedId);
+                shownNext = shownAiStep(shownNextState);
                 receipt.forbid(shownWell, shownNext);
+                // The model's own next step: the one shown, or, when the saved action stands in its place, the saved one (read
+                // here, fail closed), so the quality rows below judge what the model wrote at full strength.
+                let modelNext = shownNext;
+                if (actionShown) {
+                    const { data: early, error: earlyErr } = await admin!.from('sessions').select('ai_suggestions')
+                        .eq('id', persistedId).eq('user_id', capturedUid).single();
+                    if (earlyErr) throw new Error(`saved coaching read failed (fail closed): ${earlyErr.code ?? 'unknown'}`);
+                    const step = (early?.ai_suggestions as { what_to_try_next?: unknown } | null)?.what_to_try_next;
+                    modelNext = typeof step === 'string' ? step.trim() : '';
+                    receipt.forbid(modelNext);
+                }
                 const well = shownWell ? countWords(shownWell) : null;
-                const next = shownNext ? countWords(shownNext) : null;
-                const twoPhrases = state === 'ready' && well !== null && next !== null;
+                const next = modelNext ? countWords(modelNext) : null;
+                const twoPhrases = state === 'ready' && well !== null && (shownNext !== '' || (actionShown && next !== null));
                 const inTarget = (n: number) => n >= COACHING_WORD_TARGET_MIN && n <= COACHING_WORD_TARGET;
                 const withinTarget = twoPhrases && inTarget(well!) && inTarget(next!);
                 // The reason is read before its row is written; a read still pending at the bound is UNKNOWN, never `null`.
                 if (!(await settleCoachingReason(coaching.reasonRead))) coaching.reason = COACHING_REASON_UNKNOWN;
                 // PM 6173420642 §3: THIS take's own exchange from the request-boundary tap, after a bounded wait for its body.
                 // #1474 (Codex r4305107827, Sam 6243698211): read through the tap's own bounded settle; a 5 s cap read early.
-                const take = takeExchangeEvidence(await generations.settledForSession(persistedId));
+                const takeExchanges = await generations.settledForSession(persistedId);
+                const take = takeExchangeEvidence(takeExchanges);
                 coachingTakeRequestId = take.diagnosticRequestId;
                 // #1258 (PO 2026-10-14, PM 6171519534): a PROVED provider outage the app handled gracefully is EXTERNAL —
                 // non-blocking, never PASS.
@@ -669,12 +816,23 @@ test.describe('RWT — Open Mic first session @live', () => {
                     graceful: { savedTakeProven: firstSave?.proven ?? false, reviewState: state, ...ui, requestBoundToSession: take.unique },
                 });
                 coachingParentOutcome = coachingParent;
-                receipt.row('coaching rendered', coachingParent.verdict, coachingParent.detail,
-                    { reviewState: state, httpStatus: coaching.status, failureReason: coaching.reason, providerStatus: take.evidence.providerStatus,
-                        takeExchangeUnique: take.unique, externalOutcome: coachingParent.external, unavailableShown: rendered ? null : ui.unavailableShown,
-                        savedTakeProven: rendered ? null : firstSave?.proven ?? false,
-                        accountCompletedSessions: firstSave?.accountCompletedSessions ?? null, thisTakeCompleted: firstSave?.thisTakeCompleted ?? null,
-                        retryEnabled: rendered ? null : ui.retryEnabled, stopToCoachingMs: coachingMs });
+                openMicCoachingRenderedRow(receipt, { state, coaching, take, parent: coachingParent, rendered, ui, firstSave, coachingMs });
+                // PO 2026-11-29 ("i need the same data for j1.b"): capture this first take's evaluation packet NOW (its transcript
+                // expires when a later take saves), judged advisory-only after the timing-sensitive steps. Never a receipt row.
+                // Review of #2015 (privacy): exact-text review packets only for the checksum-verified SYNTHETIC fixture.
+                if (openMicReviewRubric && fixture.entry.kind === 'synthetic' && admin && persistedId) {
+                    // Bounded and aborted (Sam on 343a8696); an unavailable transcript keeps the phrases and provenance (advisory HOLD).
+                    // PR 2: a take with NO answer still leaves its packet (inputs, attempts, timing, "no output" with why).
+                    const { transcript, status: transcriptStatus } = await readTakeTranscript(admin as never, persistedId, capturedUid);
+                    const provenance = exchangeProvenance(takeExchanges, take);
+                    openMicReview = { well: rendered ? shownWell : '', next: rendered ? modelNext : '', transcript, transcriptStatus, provenance, review: null,
+                        noOutputReason: rendered ? null : take.unique ? (take.evidence.reason ?? `http_${take.evidence.httpStatus ?? 'unknown'}`) : `review_state_${state}` };
+                    // Base packet first (review of #2015); the enrichment below can only add to it.
+                    writeOpenMicReview(openMicReviewRubric, openMicReview, 'base');
+                    openMicReview = { ...openMicReview, review: await readReviewEvidence(admin as never, { userId: capturedUid, sessionId: persistedId, product: 'open_mic', runId: evidenceRunId(), provenance }) };
+                    // The input and output are written NOW, before the advisory take (finalization overwrites with the judged copy).
+                    writeOpenMicReview(openMicReviewRubric, openMicReview, 'base');
+                }
                 // PM 6171519534 §4: request provenance is its own row on every path — never waived by an external outcome.
                 const binding = coachingRequestBindingRow(generations, persistedId);
                 receipt.row('coaching request bound to this take', binding.verdict, binding.detail, { requestBoundToSession: binding.bound });
@@ -685,19 +843,20 @@ test.describe('RWT — Open Mic first session @live', () => {
                             : `served whole; a phrase is outside the ${COACHING_WORD_TARGET_MIN}-${COACHING_WORD_TARGET}-word band (${bandSide(well!, next!, COACHING_WORD_TARGET_MIN, COACHING_WORD_TARGET)}; a quality measure, not a failure)`,
                 });
                 receipt.row('coaching length', lengthRow.verdict, lengthRow.detail, { wellWords: well, nextWords: next, withinTarget });
-                const distinct = twoPhrases && samePhrase(shownWell, shownNext) === false;
+                const distinct = twoPhrases && samePhrase(shownWell, modelNext) === false;
                 const distinctRow = successDependentRow(coachingParent, {
                     verdict: distinct ? 'PASS' : twoPhrases ? 'FAIL' : 'HOLD',
                     detail: distinct ? 'the two phrases are different suggestions' : twoPhrases ? 'both headings show the same phrase' : 'no phrases to compare',
                 });
                 receipt.row('coaching phrases distinct', distinctRow.verdict, distinctRow.detail);
                 // #1258 R4: the provider schema's own ceiling (240 characters per phrase), on what the person sees.
-                const ceiling = characterCeilingVerdict(shownWell ?? '', shownNext ?? '');
+                const ceiling = characterCeilingVerdict(shownWell ?? '', modelNext ?? '');
                 const ceilingRow = successDependentRow(coachingParent, { verdict: ceiling.status, detail: ceiling.detail });
                 receipt.row('coaching within the character ceiling', ceilingRow.verdict, ceilingRow.detail,
-                    { wellChars: (shownWell ?? '').length, nextChars: (shownNext ?? '').length });
+                    { wellChars: (shownWell ?? '').length, nextChars: (modelNext ?? '').length });
 
-                // The visible text must BE the saved coaching response, field for field (compared in Node only).
+                // The visible text must BE the saved coaching response, field for field (compared in Node only). #2187: with
+                // this take's saved action shown in its place, the AI's step must not be shown at all.
                 const { data: savedRow, error: savedAiErr } = await admin!.from('sessions').select('ai_suggestions')
                     .eq('id', persistedId).eq('user_id', capturedUid).single();
                 if (savedAiErr) throw new Error(`saved coaching read failed (fail closed): ${savedAiErr.code ?? 'unknown'}`);
@@ -706,7 +865,7 @@ test.describe('RWT — Open Mic first session @live', () => {
                 savedNext = typeof savedAi?.what_to_try_next === 'string' ? savedAi.what_to_try_next.trim() : '';
                 receipt.forbid(savedWell, savedNext);
                 const wellMatches = savedWell !== '' && samePhrase(shownWell, savedWell);
-                const nextMatches = savedNext !== '' && samePhrase(shownNext, savedNext);
+                const nextMatches = savedNext !== '' && shownNextAgrees(shownNextState, persistedId, savedNext, normalisePhraseText);
                 // Under EXTERNAL a saved coaching response must still be ABSENT: a pair saved for a failed request is ours, not
                 // the provider's, so it is never waived (successDependentRow only replaces a row with no answer to compare).
                 // Codex P1 r4276817126: only a NULL column is a confirmed absence; a malformed value is present (an app defect).
@@ -813,7 +972,7 @@ test.describe('RWT — Open Mic first session @live', () => {
                 }
                 for (const row of corpusRows(corpus, transcript, fillerAnnotationsOf(fixture.entry), fixture.entry.kind)) {
                     receipt.row(`filler "${row.word}" vs corpus`, row.verdict, row.detail,
-                        { ...row.evidence, hesitationTotalExpected: totals.expected, hesitationTotalTranscript: totals.transcript });
+                        { ...row.evidence, leg: 'J1.a', hesitationTotalExpected: totals.expected, hesitationTotalTranscript: totals.transcript });
                 }
                 // The independent reference and the product counter must agree on this transcript; a disagreement is drift.
                 for (const [key, c] of Object.entries(crossCheckCounts(transcript, productFillerCount))) {
@@ -898,7 +1057,15 @@ test.describe('RWT — Open Mic first session @live', () => {
             // minted a new journey, so feedback is bound and qualified there for its own stages (share_feedback); the recording
             // journey keeps the take, the Products menu and the first saved-review revisit; the PDF binds where it lands. ───────────────────────────
             await test.step('row 7 — share feedback', async () => {
-                feedbackReportId = await shareFeedbackRows(page, receipt, admin as never, capturedUid, tap);
+                // #1811: no feedback write without a confirmed-open fence for this run-owned account.
+                feedbackFence = new JourneyFeedbackFence(admin as never, 'AHT-01', 1);
+                if (admin) await feedbackFence.open(capturedUid, currentRunBinding());
+                feedbackFence.openRow(receipt);
+                if (!feedbackFence.writable) {
+                    receipt.row('feedback', 'HOLD', 'no confirmed feedback fence for this run, so no feedback was written');
+                    return;
+                }
+                feedbackReportId = await shareFeedbackRows(page, receipt, admin as never, capturedUid, tap, persistedId);
             });
 
             // ── Row 7 (continued) — the stored report resolves to the exact coaching request (#1589 → #1590, PM 6114590729).
@@ -908,7 +1075,7 @@ test.describe('RWT — Open Mic first session @live', () => {
                 await generations.settle();
                 await feedbackDiagnosticChainRow({
                     receipt, admin: admin as never, userId: capturedUid, reportId: feedbackReportId, currentSessionId: persistedId,
-                    exchanges: generations.exchanges, observedEvents: tap.events, configuredModel: coachingContract.model, product: 'open_mic',
+                    exchanges: generations.exchanges, observedEvents: tap.events, product: 'open_mic',
                 });
             });
 
@@ -939,10 +1106,28 @@ test.describe('RWT — Open Mic first session @live', () => {
                     owed === 0 ? 'no completed session is still owed an evaluation' : 'a completed session is still owed an evaluation', { owed });
             });
 
+            if (oneCoachingRequest) {
+                // The first take has traversed the normal application, prompt, save, Back and Analytics controls.
+                // Keep the real practice/save/Stop path below. Later coaching POSTs are blocked before network.
+                // This diagnostic is not a substitute for the current required legacy receipt.
+                await generations.settle();
+                const proof = singleCoachingProof({ takeId: persistedId, product: 'open_mic',
+                    browserPosts: generations.sentCount, exchanges: generations.exchanges });
+                const passes = (step: string) => receipt.rows.some((row) => row.step === step && row.verdict === 'PASS');
+                const appOwned = ['session saved', 'saved exactly once', 'coaching request bound to this take',
+                    'Back requests no coaching', 'Analytics generates no coaching'].every(passes);
+                receipt.row('J1.b single first-take provider proof', proof.status !== 'PASS' ? proof.status : !appOwned ? 'HOLD' : 'PASS',
+                    !appOwned ? 'the exact take, save-once or no-extra-generation app evidence was incomplete'
+                        : 'the app-owned proof and one exact take-bound provider exchange were observed; coaching outcome is judged separately',
+                    { reason: proof.reason, browserPosts: proof.browserPosts, pendingPosts: proof.pendingPosts, providerAttempts: proof.providerAttempts });
+                permitFirstCoaching = false;
+            }
+
             // ── Practice again through the rendered controls: Analytics → take → the review's own repeat (#1533) ───
             await test.step('Practice again — Analytics action, then the completed review\'s repeat action', async () => {
                 generationsForTake = tap.sent('practice_loop_review_requested').length;
                 generationsAt = Date.now();
+                journeyDoc = await journeyDocument(page);
                 if (!persistedId) {
                     practiceAgainRows(receipt, 'open_mic', { analyticsActionOpened: null, sameSetPending: null, reviewReached: null, afterActionEnabledMs: null, holdSeen: false, afterStartMs: null, stopped: false, liveTracksAfterStop: null, reason: 'no saved session', savedSessionId: null, actionBefore: null, actionAfter: null, saveTakePersisted: null, saveTakeNewSession: null, startFailure: null, saveTakeFailedStep: null, saveTakeStartPressed: false, saveTakeStopPressed: false, saveTakeFailure: null, enabledWhileHolding: null, stopToSaveMs: null, saveToGateClearMs: null, pressToWarmupDoneMs: null, pressToRecordingMs: null });
                     await productMarkerRows(receipt, admin as never, capturedUid, 'open_mic', []);
@@ -957,14 +1142,30 @@ test.describe('RWT — Open Mic first session @live', () => {
                 });
                 // Witness A while its saved inputs still exist. B is observed passively during the unchanged rapid
                 // Repeat flow; the observer never waits for coaching ahead of that press and never substitutes C.
-                await coachingCapture.sample(persistedId, shownWell && shownNext
-                    ? { version: 'gemini_coaching_v1', what_worked: shownWell, what_to_try_next: shownNext } : null);
+                await coachingCapture.sample(persistedId, renderedCoachingOf('gemini_coaching_v1', shownWell, shownNextState, persistedId));
                 coachingCapture.start();
                 // A candidate comparable save take (run 43065574631: the 7 s take was below progress eligibility by construction).
                 // Its time budget is not proven here (see OPEN_MIC_COMPARABLE_SAVE_TAKE_MS).
                 saveTakeMs = OPEN_MIC_COMPARABLE_SAVE_TAKE_MS;
+                // #1835 later presses (Sam, Nov 21; kept apart from #1917): the save take's Start and the review's Practice again
+                // each read the owner's choice back inside the press, immediately before its click, as J3 does. A refusal
+                // clicks nothing and stops the journey with its HOLD.
+                // Claim 1 only, inside the repeat's recording window: never delays the repeat, never opens a page.
+                const timingWitness = async ({ savedSessionId, closesAt }: { savedSessionId: string | null; closesAt: number }) => {
+                    interruptedId = savedSessionId && savedSessionId !== persistedId && capturedUid ? savedSessionId : null;
+                    interruptedTiming = await interruptedTimingClaim({
+                        sessionId: interruptedId, expectedUid: capturedUid ?? '', readSaved: ownerReadFor(interruptedId ?? ''), closesAt,
+                        requirePair: !oneCoachingRequest, forbid: (...values) => lateCoaching.sink.forbid(...values),
+                    });
+                };
                 const again = await practiceAgainEvidence(page, `${SUITE}-again`, persistedId, 'open_mic', [], () => { saveTakeEnd = tap.events.length; },
-                    { saveTakeMs });
+                    // Option B (Sam, 21 Nov): take 3 is a SAVE take, so it records past the product's 5 s minimum before its Stop.
+                    { saveTakeMs, openDetail: (route) => routeInJourneyDocument(page, route, journeyDoc),
+                        // Last, immediately before the click: the save take's Start and the review's repeat press only in this document.
+                        beforeCapture: async () => { await captureGate().confirm(); await pressFence('a Practice-again press'); }, holdRepeatPastSaveMinimum: true,
+                        // J1.b (Sam, 22 Nov; #2106): the save take's owner-bound timing claim, inside the repeat's recording window. The
+                        // repeat's timing is unchanged (never awaited before its Stop); its visible claim follows the next take's Stop.
+                        duringRepeatHold: timingWitness });
                 // The window closes at the SAVE take's Stop, so the review's repeat Start can never stand in for it.
                 repeatWindow = [repeatFrom, saveTakeEnd >= 0 ? saveTakeEnd : tap.events.length];
                 practiceAgainRows(receipt, 'open_mic', again);
@@ -980,8 +1181,9 @@ test.describe('RWT — Open Mic first session @live', () => {
                 const differRow = coachingParentOutcome
                     ? successDependentRow(coachingParentOutcome, { verdict: differ.status, detail: differ.detail })
                     : { verdict: 'HOLD' as const, detail: 'the coaching step did not settle' };
-                receipt.row('coaching differs between takes', differRow.verdict, differRow.detail,
-                    { bothPairsSaved: 'take' in firstCaptured && 'take' in repeatCaptured,
+                receipt.row('coaching differs between takes', oneCoachingRequest ? 'HOLD' : differRow.verdict,
+                    oneCoachingRequest ? 'later provider sends were withheld; distinct saved replies are checked in controlled CI' : differRow.detail,
+                    { leg: 'J1.b', bothPairsSaved: 'take' in firstCaptured && 'take' in repeatCaptured,
                         evidenceDiffers: 'take' in firstCaptured && 'take' in repeatCaptured && firstCaptured.totalWords !== null && repeatCaptured.totalWords !== null
                             ? firstCaptured.totalWords !== repeatCaptured.totalWords : null });
                 // #1258 / #1537: every session this journey saved (its take + the Practice-again take) is marked Open Mic.
@@ -989,57 +1191,56 @@ test.describe('RWT — Open Mic first session @live', () => {
             });
 
             await test.step('next Start without a hold', async () => {
-                const next = await nextStartEvidence(page, `${SUITE}-next`);
+                // #1835: the next Start reads the choice back inside its press too.
+                // Option B: take 4 is a SAVE take too, held past the 5 s minimum (live run 44955832135 stopped it at ~2 s: discarded).
+                // #2055 (#2106): /session by a router move in the journey's own document, the Start fenced to it before its click.
+                const next = await nextStartEvidence(page, `${SUITE}-next`, async () => { await captureGate().confirm(); await pressFence('the next Start'); },
+                    { holdPastSaveMinimum: true, openSession: () => openFreshSessionInJourneyDocument(page, journeyDoc) });
                 nextStartRows(receipt, next);
             });
 
             // ── PO Option 1, item 2 (2026-11-10): the interrupted take's late coaching is never lost ─────────────────────
-            // The repeat take is interrupted by the next take, which has now recorded. Its coaching must be saved to its own
-            // session and shown by its own saved review (Analytics detail, separate page; the journey page is untouched).
+            // The save take is interrupted by the review's repeat. Its coaching must be saved to its own session and shown by its
+            // own saved review (Analytics detail, separate page; the journey page is untouched). Sam (22 Nov, run 45014809858
+            // `target-expired`): the repeat now SAVES and newest-one retention then expires the save take's text, so the row was
+            // taken INSIDE the repeat's recording window (see the Practice-again step) and is written here, with the order recorded.
             await test.step('interrupted take coaching saved and shown in its saved review', async () => {
+                // #2106 claim 2: the exact saved card, in the journey's own document, after the Stop. The account's read is made
+                // after the page renders; a retention-expired take passes only the app-only claim (its pair can no longer show).
+                const timing: Claim = (interruptedTiming as TimingObservation | null)?.claim ?? { verdict: 'HOLD', reason: 'window-not-observed' };
+                // The reopen window is isolated: every coaching request sent so far reaches its bounded end first, so the
+                // window opens with nothing in flight and counts, at the request event, every send from its own start.
+                await generations.settle();
+                const visible = interruptedId && capturedUid
+                    ? await interruptedVisibleClaim({
+                        page, sessionId: interruptedId, expectedUid: capturedUid, readSaved: ownerReadFor(interruptedId), token: journeyDoc,
+                        coachingSent: () => generations.sentLog, coachingInFlight: () => generations.inFlight().length,
+                        requirePairShown: !oneCoachingRequest, timingPair: (interruptedTiming as TimingObservation | null)?.pair ?? null, same: samePhrase,
+                    }).catch(() => ({ claim: { verdict: 'HOLD' as const, reason: 'visible-claim-failed' }, shownPair: null }))
+                    : { claim: { verdict: 'HOLD' as const, reason: 'no-session' }, shownPair: null };
+                const both = combineInterruptedClaims(timing, visible.claim);
+                if (oneCoachingRequest) {
+                    receipt.row('interrupted take reopened without coaching', both.verdict,
+                        'app-owned proof only: saved in the repeat window (account read), then its exact card in this document after the Stop, without a new coaching send',
+                        both.evidence);
+                    receipt.row('interrupted take coaching saved and shown in its saved review', 'HOLD',
+                        'later provider sends were withheld; controlled CI covers server persistence, not the browser late-answer reopen');
+                    return;
+                }
+                // J1.b: only the page's own shown pair may witness B; the in-window API read never populates it.
+                if (visible.shownPair && coachingCapture && interruptedId) {
+                    await coachingCapture.sample(interruptedId, { version: 'gemini_coaching_v1', ...visible.shownPair }).catch(() => undefined);
+                }
+                lateCoaching.sink.row(LATE_COACHING_ROW, both.verdict,
+                    both.verdict === 'PASS' ? 'the interrupted take\'s coaching was saved to its own session in the repeat window and its exact saved review in this document shows exactly that pair'
+                        : both.verdict === 'FAIL' ? 'the interrupted take\'s saved coaching or its saved review contradicted the take'
+                            : 'the interrupted take\'s saved coaching or its visible saved review was not proven',
+                    both.evidence);
                 const id = repeatSessionId && capturedUid ? repeatSessionId : null;
                 // Read through the bounded settle (#1474 contract): an in-flight answer is waited for, never missed.
                 const aExchanges = id ? await generations.settledForSession(id) : [];
-                await lateCoachingSavedRow(receipt, id, {
-                    // Product evidence is read AS THE SIGNED-IN ACCOUNT (its own session token + the public anon key), never admin.
-                    readSaved: ownerSessionReader(page, {
-                        url: SUPABASE_URL, anonKey: process.env.SUPABASE_ANON_KEY ?? process.env.VITE_SUPABASE_ANON_KEY ?? '',
-                        expectedUid: capturedUid ?? '', sessionId: id ?? '',
-                    }),
-                    // Reported only (never a verdict): newer completed sessions of this owner ranked above A.
-                    newerCompleted: ownerNewerCompletedCounter(page, {
-                        url: SUPABASE_URL, anonKey: process.env.SUPABASE_ANON_KEY ?? process.env.VITE_SUPABASE_ANON_KEY ?? '',
-                        expectedUid: capturedUid ?? '',
-                    }),
-                    expectedUid: capturedUid ?? '',
-                    openSavedReview: async () => {
-                        const reviewPage = await page.context().newPage();
-                        const reopenRequests = new CoachingGenerationTap();
-                        reopenRequests.attach(reviewPage);
-                        try {
-                            const pair = await readSavedReviewPair(reviewPage, id!, 'gemini_coaching_v1');
-                            const renderedSessionId = await reviewPage.getByTestId('saved-review').getAttribute('data-session-id', { timeout: 5_000 }).catch(() => null);
-                            const transcript = reviewPage.getByTestId('session-detail-transcript');
-                            const rendered = await transcript.waitFor({ state: 'visible', timeout: 15_000 }).then(() => true).catch(() => false);
-                            return {
-                                pathname: new URL(reviewPage.url()).pathname,
-                                renderedSessionId: renderedSessionId || null,
-                                transcriptDigest: rendered ? sha256Hex(await transcript.innerText()) : null,
-                                pair,
-                                coachingRequests: reopenRequests.sentCount,
-                            };
-                        } finally {
-                            await reviewPage.close().catch(() => undefined);
-                        }
-                    },
-                    same: samePhrase,
-                }, {
-                    // Recorded, not judged: browser-observed A answer time vs B observed RECORDING (PO 2026-11-11).
-                    order: answerOrder(
-                        latestAnsweredAt(aExchanges),
-                        repeatRecordingAt,
-                    ),
-                });
+                // Recorded, not judged: browser-observed A answer time vs B observed RECORDING (PO 2026-11-11).
+                lateCoaching.flush(answerOrder(latestAnsweredAt(aExchanges), repeatRecordingAt));
             });
 
             // ── Real coaching provenance: the restricted synthetic artifact (PM 6114451615 / 6114547673) ──────────────
@@ -1052,7 +1253,7 @@ test.describe('RWT — Open Mic first session @live', () => {
                     receipt, page, admin: admin as never, exchanges: generations.exchanges,
                     fixture: { key: fixture.key, kind: fixture.entry.kind, sha256: fixture.entry.kind === 'synthetic' ? fixture.entry.sha256 : undefined },
                     suiteId: SUITE, product: 'open_mic', userId: capturedUid, firstSessionId: persistedId, repeatSessionId,
-                    firstRendered: shownWell && shownNext ? { version: 'gemini_coaching_v1', what_worked: shownWell, what_to_try_next: shownNext } : null,
+                    firstRendered: persistedId ? renderedCoachingOf('gemini_coaching_v1', shownWell, shownNextState, persistedId) : null,
                     releaseSha: expectedReleaseSha(), outputDirs: [testInfo.outputDir, testInfo.project.outputDir],
                     captured: coachingCapture ?? undefined,
                 });
@@ -1097,7 +1298,11 @@ test.describe('RWT — Open Mic first session @live', () => {
                         return;
                     }
                     const route = `/progress/${persistedId}`;
-                    await page.goto(route);
+                    // #2055 (#2106): a router move in the journey's own document, never a goto (new document, new instance).
+                    if (!(await routeInJourneyDocument(page, route, journeyDoc))) {
+                        receipt.row(REPEAT_METRIC_ROW, 'HOLD', 'the Progress panel was not opened in the journey\'s own document', { reason: 'journey_document_changed' });
+                        return;
+                    }
                     const panel = page.getByTestId('progress-panel');
                     // One bounded wait for any terminal panel state, then which one it is.
                     const terminal = {
@@ -1134,6 +1339,11 @@ test.describe('RWT — Open Mic first session @live', () => {
                     const panelText = state === 'eligible' ? await panel.innerText({ timeout: 5_000 }).then((t) => t, () => { readFailed = true; return ''; }) : '';
                     // Re-checked after the reads: a page that closed, moved or left its eligible state meanwhile is unreadable.
                     const readsStable = state === 'eligible' && !readFailed && await stillEligible();
+                    // #2106 (Sam 0e933a05): after every read, before the verdict — the journey's document, still on the panel's route.
+                    if (!(await stillInJourneyDocumentOn(page, journeyDoc, route))) {
+                        receipt.row(REPEAT_METRIC_ROW, 'HOLD', 'the journey\'s page became a new document or left the Progress panel while it was read', { reason: 'journey_document_changed' });
+                        return;
+                    }
                     const observation: PanelObservation = {
                         state, target, outcome, scope, legacyPhrase: panelText.includes(LEGACY_PHRASE), readsStable,
                     };
@@ -1147,8 +1357,10 @@ test.describe('RWT — Open Mic first session @live', () => {
             });
 
             // ── same-target-numeric (catalog AHT-01): the harness's own numeric check, run on this journey's saved takes ──────────
-            // Reuses tools/cloud-test/harness/draft-adapters/progress-numeric.cjs (no copy). It is pinned to the served release it was
-            // revalidated against; any other served release makes it NOT RUN (HOLD here), never a pass. No navigation of its own: it reads
+            // G03 ACTIVE check (PO Option A, 2026-11-22): tests/live/helpers/rwtNumericActive.ts, parity-pinned to the sealed harness
+            // check. The served release's four consumer files must equal one complete sealed set (git bytes, no trusted SHA), both
+            // saved sessions must be this owner's open_mic sessions, and the attempt must be the single one bound to this repeat;
+            // otherwise NOT RUN (HOLD here), never a pass. No navigation of its own: it reads
             // the panel the repeat-result step opened (that step navigates only once its server bindings hold); otherwise NOT RUN.
             await test.step('saved and displayed comparison numbers match', async () => {
                 let result: NumericResult | null = null;
@@ -1165,20 +1377,83 @@ test.describe('RWT — Open Mic first session @live', () => {
                         });
                     }
                     if (persistedId && repeatSessionId && capturedUid && admin) {
+                        // #2106 (Sam 0e933a05): the panel the step above proved, in the journey's document, before and after the read.
+                        const panelRoute = `/progress/${persistedId}`;
+                        const notRun = () => Object.assign(new Error('journey document changed'), { code: 'NOT_RUN' });
+                        if (!(await stillInJourneyDocumentOn(page, journeyDoc, panelRoute))) throw notRun();
                         const served = await page.evaluate(() => (window as unknown as { __APP_RELEASE__?: string }).__APP_RELEASE__ ?? null).catch(() => null);
-                        const numeric = createRequire(import.meta.url)(fileURLToPath(new URL('../../tools/cloud-test/harness/draft-adapters/progress-numeric.cjs', import.meta.url))) as {
-                            observe: (a: Record<string, unknown>) => Promise<NumericResult>;
-                        };
-                        result = await numeric.observe({
+                        // The attempt bound to THIS repeat: exactly one, owner-scoped; none or two leaves it unbound (HOLD).
+                        const bound = await admin.from('progress_recommendation_attempts').select('id')
+                            .eq('practice_session_id', repeatSessionId).eq('user_id', capturedUid).limit(2);
+                        const boundAttemptId = !bound.error && bound.data?.length === 1 ? (bound.data[0] as { id: string }).id : null;
+                        result = await observeActive({
                             page, db: admin, sourceSessionId: persistedId, repeatSessionId,
+                            expectedAttemptId: boundAttemptId, product: 'open_mic',
                             caseConfig: { sourceSha: expectedReleaseSha(), servedSha: served, account: { id: capturedUid } },
                         });
+                        // A NOT RUN thrown here replaces the result in the catch below: a read from a changed document is never judged.
+                        if (!(await stillInJourneyDocumentOn(page, journeyDoc, panelRoute))) throw notRun();
                     }
                 } catch (e) {
                     result = (e as { code?: string })?.code === 'NOT_RUN' ? { result: 'NOT RUN', facts: { reason: 'numeric-source-not-run' } } : null;
                 }
                 numericComparisonRow(receipt, result, repeatEligibility, saveTakeMs);
             });
+
+            // #2055 (#2106) negative control: the witness moves (A → Repeat, the interrupted take's card, the Progress panel) stayed
+            // in the admitted document, so the next product step starts from it with its document-owned evidence intact.
+            if (journeyDoc && !page.isClosed() && !(await unchangedDocument(page, journeyDoc))) {
+                receipt.row(JOURNEY_STOPPED_ROW, 'HOLD',
+                    'the journey\'s page became a new document during the saved-review reads, so the next product step and the steps after it did not run',
+                    { afterStep: 'saved and displayed comparison numbers match', reason: 'journey_document_changed' });
+                throw new RwtJourneyStopped('saved and displayed comparison numbers match');
+            }
+
+            // ── J1.c (Sam, 21 Nov): a short Stop saves nothing — its own step and row, on this account, after J1.a's takes ─────
+            // The shared runner's short-Stop substep observes; the nightly oracle (shortStopVerdict) judges. A failure here is
+            // J1.c's own HOLD and never stops J1.a's rows or J1.d. Only the error class leaves the step (a message can carry ids).
+            // #1835: its Start reads the privacy choice back inside the press, like every later press. A changed choice is the
+            // run's own stop (the gate has written its row), so it is rethrown after J1.c records its HOLD.
+            await test.step('J1.c — a short Stop saves nothing', async () => {
+                try {
+                    const obs = await shortStopEvidence(page, `${SUITE}-short-stop`, sessionRowsReader(admin as never, capturedUid),
+                        () => captureGate().confirm());
+                    shortStopTake = shortStopTakeOf(obs);
+                    shortStopRow(receipt, obs);
+                } catch (error) {
+                    shortStopTake = 'unknown';
+                    const name = error instanceof Error && /^[A-Za-z]{1,40}Error$/.test(error.name) ? error.name : 'Error';
+                    receipt.row(J1C_ROW, 'HOLD', `the J1.c short Stop did not complete (${name})`, { leg: J1C_LEG });
+                    if (error instanceof Error && error.message.startsWith('HOLD practice consent:')) throw error;
+                }
+            });
+
+            // ── J1.d: sign out and return, on this account and its saved takes (a separate J1D receipt) ─────────────────────
+            if (j1dAdmission.admitted) {
+                await test.step('J1.d — sign out, deep link, sign back in, history preserved', async () => {
+                    const j1d = new RwtReceipt(J1D_SUITE);
+                    j1d.forbid(createdEmail, capturedUid, persistedId, repeatSessionId, SERVICE_ROLE);
+                    // The owner's saved takes before sign-out: J1.a's captured pair first, then the other takes J1 saved (takes 3-4 are
+                    // lease-proven only). Recent sessions shows just the two most recent, so the pair is judged in the history read.
+                    const captured = [persistedId, repeatSessionId].filter((id): id is string => typeof id === 'string' && id.length > 0);
+                    const known = j1dKnownTakes(captured, capturedUid ? await sessionRowsReader(admin as never, capturedUid)() : null,
+                        AHT01_DESIGNED_SAVES.filter((x) => x !== 'probe').length);
+                    const takeIds = known.takeIds;
+                    j1d.forbid(...takeIds);
+                    const origin = (() => { try { return new URL(SUPABASE_URL).origin; } catch { return ''; } })();
+                    try {
+                        if (!signInOnShownForm || !capturedUid || takeIds.length === 0 || !origin) throw new Error('J1.a left no account, sign-in or saved take');
+                        const obs = await runJ1dLeg({ page, backendOrigin: origin, ownerUid: capturedUid, takeIds, knownTakesHold: known.hold, signInOnShownForm });
+                        const verdicts = j1dVerdicts(obs);
+                        for (const a of j1dCaseAssertions(verdicts)) j1d.row(a.id, a.result, verdicts[a.id.slice(J1D_LEG.length + 1) as keyof typeof verdicts].detail);
+                    } catch (error) {
+                        // Only the error class leaves this step: a Playwright message can carry ids.
+                        const name = error instanceof Error && /^[A-Za-z]{1,40}Error$/.test(error.name) ? error.name : 'Error';
+                        for (const row of J1D_ROWS) j1d.row(`${J1D_LEG}:${row}`, 'HOLD', `the J1.d leg did not complete (${name})`);
+                    }
+                    j1d.write(testInfo, { journeys: [], reportedJourneyIds: [], missingBindings: [] }, []);
+                });
+            }
         } finally {
             await finish();
         }

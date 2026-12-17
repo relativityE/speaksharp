@@ -1,8 +1,9 @@
 import { assertEquals } from 'https://deno.land/std@0.224.0/assert/mod.ts';
 import {
-  decodeProviderAnswer, decodeProviderError, PROVIDER_ERROR_BODY_MAX_BYTES, readBoundedBody,
+  PROVIDER_ERROR_BODY_MAX_BYTES, readBoundedBody,
   coachingErrorDescriptor, get_error_string, PROVIDER_ERROR_STATUSES, type CoachingErrorDescriptor,
 } from './providerDecode.ts';
+import { decodeProviderAnswer, decodeProviderError } from './providers/geminiDecode.ts';
 
 /** A provider message that echoes the request: it must never survive decoding. */
 const ECHO = 'my secret transcript words';

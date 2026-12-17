@@ -1,53 +1,97 @@
 // AHT-02 / AHT-03 row `Practice again keeps the saved target` (front-run review fix 4): the harness `sameTarget` oracle for the
-// Focus journey. The shown target and its stored open attempt must name the saved target of this Focus set; the source's target
-// must be retained (the harness's own retention boundary); the repeat must save under the same set. Fail closed.
+// Focus journey. R3 #2176 (Sam, #2187): the repeat practises the first take's ONE saved action, derived here from the saved
+// per-point results, never the AI sentence. The shown target and its stored open attempt must name exactly that action under
+// `repeat_saved_action_v1` and this Focus set; the saved results must still give that action after the repeat; the repeat must
+// save under the same set. Fail closed.
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
+import { focusNextAction, savedNextActionCopy } from '../../frontend/src/services/review/savedNextAction';
 import {
-    FOCUS_SAME_TARGET_ROW, OPEN_ATTEMPT_KEY, PENDING_TARGET_TEXT, decidingRead, displayedTargetMatches, focusSameTargetVerdict,
-    focusSetHash, instructionHash, pointHash, readTargetInPage, type FocusSameTargetInput, type FocusSet, type SessionRow, type TargetRead,
+    FOCUS_SAME_TARGET_ROW, LEGACY_AI_CRITERION, OPEN_ATTEMPT_KEY, PENDING_TARGET_TEXT, SAVED_ACTION_CRITERION, decidingRead,
+    displayedTargetMatches, expectedFocusAction, focusSameTargetVerdict, focusSetHash, instructionHash, pointHash, readTargetInPage,
+    type FocusSameTargetInput, type FocusSet, type SessionRow, type TargetRead,
 } from '../live/helpers/rwtFocusSameTarget';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const journey = readFileSync(path.join(here, '../live/helpers/rwtFocusPointsJourney.ts'), 'utf8');
+const openAttemptSrc = readFileSync(path.join(here, '../../frontend/src/services/progress/openAttempt.ts'), 'utf8');
 const OWNER = 'owner-uid';
-const VERSION = 'gemini_coaching_focus_v1';
-const NEXT = 'Name the budget before the timeline.';
-const pair = { version: VERSION, what_worked: 'Clear opening.', what_to_try_next: `  ${NEXT}  ` };
-const source: SessionRow = { id: 'src', user_id: OWNER, product: 'focus_points', ai_suggestions: pair, status: 'completed', transcript_state: 'kept' };
-const focus: FocusSet = { briefId: 'brief-1', projectId: 'proj-1', topic: 'Quarterly review', labels: ['Budget', 'Timeline', 'Risks', 'Ask'] };
+/** The first take's saved results: point 2 was not detected, point 4 has no usable result. */
+const ACTION = 'Cover point 2 next run.';
+const WRONG_ACTION = 'Cover point 1 next run.';
+const AI_SENTENCE = 'Name the budget before the timeline.';
+const source: SessionRow = { id: 'src', user_id: OWNER, product: 'focus_points', status: 'completed', transcript_state: 'kept' };
+const focus: FocusSet = {
+    briefId: 'brief-1', projectId: 'proj-1', topic: 'Quarterly review', labels: ['Budget', 'Timeline', 'Risks', 'Ask'],
+    verdicts: ['detected', 'not_detected', 'detected', 'unavailable'],
+};
+const setHash = focusSetHash(focus.projectId, focus.briefId, focus.topic, focus.labels);
 const attempt = (over: Record<string, unknown> = {}, focusOver: Record<string, unknown> = {}) => ({
     userId: OWNER, sourceSessionId: 'src',
     repeatTarget: {
-        version: 1, criterion: 'repeat_cached_instruction_v1', product: 'focus_points', instructionHash: instructionHash(VERSION, NEXT),
-        focus: { briefId: focus.briefId, projectId: focus.projectId, setHash: focusSetHash(focus.projectId, focus.briefId, focus.topic, focus.labels), ...focusOver },
+        version: 1, criterion: SAVED_ACTION_CRITERION, product: 'focus_points', instructionHash: instructionHash('focus_coverage', ACTION),
+        focus: { briefId: focus.briefId, projectId: focus.projectId, setHash, ...focusOver },
         ...over,
     },
 });
-const ready = (o: unknown = attempt(), instruction = NEXT): TargetRead => ({ kind: 'ready', instruction, openAttempt: o });
+const ready = (o: unknown = attempt(), instruction = ACTION): TargetRead => ({ kind: 'ready', instruction, openAttempt: o });
 const input = (over: Partial<FocusSameTargetInput> = {}): FocusSameTargetInput => ({
     ownerId: OWNER, source, sourceFocus: focus, reads: [{ kind: 'pending', instruction: null, openAttempt: attempt() }, ready()],
-    sourceAfter: { ...source }, authority: null, repeatSessionId: 'rep', repeatFocus: { briefId: focus.briefId, labels: [...focus.labels] }, ...over,
+    sourceFocusAfter: { ...focus }, repeatSessionId: 'rep', repeatFocus: { briefId: focus.briefId, labels: [...focus.labels] }, ...over,
 });
+const allDetected: FocusSet = { ...focus, verdicts: ['detected', 'detected', 'detected', 'unavailable'] };
 
-describe('hashes match the product (repeatPracticeTarget.ts, crypto.subtle over JSON tuples)', () => {
+describe('hashes and criterion match the product (repeatPracticeTarget.ts, openAttempt.ts)', () => {
     const subtle = async (tuple: unknown[]) => {
         const digest = await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(tuple)));
         return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
     };
     it('instruction, set and point hashes', async () => {
-        expect(instructionHash(VERSION, NEXT)).toBe(await subtle(['repeat_cached_instruction_v1', VERSION, NEXT]));
+        expect(instructionHash('focus_coverage', ACTION)).toBe(await subtle(['repeat_saved_action_v1', 'focus_coverage', ACTION]));
         expect(focusSetHash('p', 'b', 't', ['x', 'y'])).toBe(await subtle(['focus_set_v1', 'p', 'b', 't', ['x', 'y']]));
         expect(pointHash(['x', 'y'])).toBe(createHash('sha256').update(JSON.stringify(['x', 'y'])).digest('hex'));
+    });
+    it('the saved-action criterion is the product\'s, and the legacy AI criterion is a different one', () => {
+        expect(openAttemptSrc).toContain(`REPEAT_TARGET_CRITERION = '${SAVED_ACTION_CRITERION}'`);
+        expect(SAVED_ACTION_CRITERION).toBe('repeat_saved_action_v1');
+        expect(LEGACY_AI_CRITERION).toBe('repeat_cached_instruction_v1');
+        expect(instructionHash('focus_coverage', ACTION)).not.toBe(instructionHash('focus_coverage', WRONG_ACTION));
+        expect(instructionHash('focus_coverage', ACTION)).not.toBe(instructionHash('pace', ACTION));
     });
     it('the set hash depends on order, topic and every label', () => {
         const base = focusSetHash('p', 'b', 't', ['x', 'y']);
         expect(focusSetHash('p', 'b', 't', ['y', 'x'])).not.toBe(base);
         expect(focusSetHash('p', 'b', 'T', ['x', 'y'])).not.toBe(base);
         expect(focusSetHash('p', 'b', 't', ['x'])).not.toBe(base);
+    });
+});
+
+describe('expectedFocusAction: the action derived from the saved per-point results', () => {
+    it.each([
+        [['detected', 'not_detected'], 'Cover point 2 next run.'],
+        [['not_detected', 'detected', 'not_detected'], 'Cover point 1 and point 3 next run.'],
+        [['not_detected', 'not_detected', 'unavailable', 'not_detected'], 'Cover point 1, point 2 and point 4 next run.'],
+        [['detected', null, 'unavailable', 'not_detected'], 'Cover point 4 next run.'],
+    ])('%j → %s', (verdicts, expected) => {
+        expect(expectedFocusAction(verdicts)).toBe(expected);
+    });
+    it('no missed point is no action; no points or an unsaved verdict cannot be read', () => {
+        expect(expectedFocusAction(['detected', 'unavailable', null])).toBeNull();
+        expect(expectedFocusAction([])).toBe('invalid');
+        expect(expectedFocusAction(['detected', 'missed'])).toBe('invalid');
+    });
+    it('gives the same words as the product\'s own action for the same saved results', () => {
+        const cases: (string | null)[][] = [
+            ['detected', 'not_detected'], ['not_detected', 'detected', 'not_detected'], ['not_detected', 'not_detected', 'unavailable', 'not_detected'],
+            ['detected', 'detected'], ['unavailable', null, 'not_detected'],
+        ];
+        for (const verdicts of cases) {
+            const action = focusNextAction(verdicts.map((v, i) => ({ label: `p${i}`, status: (v ?? 'unavailable') as 'detected', detectedAtSeconds: null, partial: false })));
+            expect(expectedFocusAction(verdicts)).toBe(action ? savedNextActionCopy(action).title : null);
+        }
     });
 });
 
@@ -63,52 +107,83 @@ describe('decidingRead', () => {
 });
 
 describe('displayedTargetMatches (harness phase recording)', () => {
-    it('matches the trimmed saved instruction, this owner, this source and this Focus set', () => {
-        expect(displayedTargetMatches(ready(), OWNER, source, focus)).toBe(true);
+    it('matches the saved action, this owner, this source and this Focus set', () => {
+        expect(displayedTargetMatches(ready(), OWNER, source, focus, ACTION)).toBe(true);
     });
     it.each([
-        ['another owner', attempt({}, {}), 'x', { userId: 'other' }],
-        ['another source', attempt(), 'x', { sourceSessionId: 'other' }],
-    ])('rejects %s', (_n, base, _i, top) => {
-        expect(displayedTargetMatches(ready({ ...(base as object), ...top }), OWNER, source, focus)).toBe(false);
+        ['another owner', { userId: 'other' }],
+        ['another source', { sourceSessionId: 'other' }],
+    ])('rejects %s', (_n, top) => {
+        expect(displayedTargetMatches(ready({ ...attempt(), ...top }), OWNER, source, focus, ACTION)).toBe(false);
     });
     it.each([
-        ['version', { version: 2 }], ['criterion', { criterion: 'other' }], ['product', { product: 'open_mic' }],
-        ['instruction hash', { instructionHash: instructionHash(VERSION, `  ${NEXT}  `) }],
+        ['version', { version: 2 }], ['criterion', { criterion: 'other' }], ['legacy AI criterion', { criterion: LEGACY_AI_CRITERION }],
+        ['product', { product: 'open_mic' }], ['action kind in the hash', { instructionHash: instructionHash('pace', ACTION) }],
+        ['instruction hash', { instructionHash: instructionHash('focus_coverage', `  ${ACTION}  `) }],
     ])('rejects a changed %s', (_n, over) => {
-        expect(displayedTargetMatches(ready(attempt(over)), OWNER, source, focus)).toBe(false);
+        expect(displayedTargetMatches(ready(attempt(over)), OWNER, source, focus, ACTION)).toBe(false);
     });
     it.each([
         ['brief', { briefId: 'brief-2' }], ['project', { projectId: 'proj-2' }],
         ['set hash', { setHash: focusSetHash(focus.projectId, focus.briefId, focus.topic, [...focus.labels].reverse()) }],
     ])('rejects another Focus %s', (_n, over) => {
-        expect(displayedTargetMatches(ready(attempt({}, over)), OWNER, source, focus)).toBe(false);
+        expect(displayedTargetMatches(ready(attempt({}, over)), OWNER, source, focus, ACTION)).toBe(false);
     });
-    it('rejects shown text that is not the saved instruction, a missing attempt, and a non-ready read', () => {
-        expect(displayedTargetMatches(ready(attempt(), 'Something else.'), OWNER, source, focus)).toBe(false);
-        expect(displayedTargetMatches(ready(null), OWNER, source, focus)).toBe(false);
-        expect(displayedTargetMatches({ kind: 'pending', instruction: NEXT, openAttempt: attempt() }, OWNER, source, focus)).toBe(false);
+    it('rejects shown text that is not the saved action, a missing attempt, and a non-ready read', () => {
+        expect(displayedTargetMatches(ready(attempt(), AI_SENTENCE), OWNER, source, focus, ACTION)).toBe(false);
+        expect(displayedTargetMatches(ready(null), OWNER, source, focus, ACTION)).toBe(false);
+        expect(displayedTargetMatches({ kind: 'pending', instruction: ACTION, openAttempt: attempt() }, OWNER, source, focus, ACTION)).toBe(false);
     });
 });
 
 describe('focusSameTargetVerdict', () => {
-    it('PASS: shown and stored target match, retained unchanged, repeat under the same set (real harness retention)', () => {
+    it('PASS: the shown and stored target are the saved action, it is kept, and the repeat saved under the same set', () => {
         const r = focusSameTargetVerdict(input());
-        expect(r).toMatchObject({ verdict: 'PASS', evidence: { shown: 'ready', targetMatches: true, retention: 'retained_target_unchanged', sameSet: true, reason: 'ok', reads: 2 } });
+        expect(r).toMatchObject({ verdict: 'PASS', evidence: { shown: 'ready', savedAction: true, targetMatches: true, actionKept: true, sameSet: true, reason: 'ok', reads: 2 } });
     });
     it('evidence carries no instruction, label, topic or id', () => {
-        const text = JSON.stringify(focusSameTargetVerdict(input()));
-        for (const secret of [NEXT, 'Budget', 'Quarterly review', 'src', 'brief-1', 'proj-1', OWNER]) expect(text).not.toContain(secret);
+        for (const r of [focusSameTargetVerdict(input()), focusSameTargetVerdict(input({ reads: [ready(attempt(), WRONG_ACTION)] }))]) {
+            const text = JSON.stringify(r.evidence);
+            for (const secret of [ACTION, WRONG_ACTION, 'Budget', 'Quarterly review', 'src', 'brief-1', 'proj-1', OWNER]) expect(text).not.toContain(secret);
+        }
+    });
+    // Sam (#2187): a negative that binds the same take and the same points but shows the wrong action.
+    it('FAIL: the same take and the same points, but the wrong action shown and stored', () => {
+        const wrong = attempt({ instructionHash: instructionHash('focus_coverage', WRONG_ACTION) });
+        expect(displayedTargetMatches(ready(wrong, WRONG_ACTION), OWNER, source, focus, WRONG_ACTION)).toBe(true); // well-formed for its own action
+        expect(focusSameTargetVerdict(input({ reads: [ready(wrong, WRONG_ACTION)] })))
+            .toMatchObject({ verdict: 'FAIL', evidence: { reason: 'displayed-target-mismatch', targetMatches: false, savedAction: true } });
+    });
+    it('FAIL: the right words on screen but the wrong action stored, or the right action stored but other words shown', () => {
+        const storedWrong = attempt({ instructionHash: instructionHash('focus_coverage', WRONG_ACTION) });
+        expect(focusSameTargetVerdict(input({ reads: [ready(storedWrong, ACTION)] })).evidence.reason).toBe('displayed-target-mismatch');
+        expect(focusSameTargetVerdict(input({ reads: [ready(attempt(), WRONG_ACTION)] })).evidence.reason).toBe('displayed-target-mismatch');
+    });
+    it('FAIL: the legacy AI-sentence target is its own failure, not a mismatch', () => {
+        const legacy = attempt({ criterion: LEGACY_AI_CRITERION, instructionHash: createHash('sha256').update(JSON.stringify([LEGACY_AI_CRITERION, 'gemini_coaching_focus_v1', AI_SENTENCE])).digest('hex') });
+        expect(focusSameTargetVerdict(input({ reads: [ready(legacy, AI_SENTENCE)] })))
+            .toMatchObject({ verdict: 'FAIL', evidence: { reason: 'legacy-ai-target', targetMatches: false } });
+    });
+    it('no saved action: nothing shown or stored HOLDs; a shown or stored target is an invented one and FAILs', () => {
+        const none = { sourceFocus: allDetected, sourceFocusAfter: allDetected };
+        expect(focusSameTargetVerdict(input({ ...none, reads: [{ kind: 'absent', instruction: null, openAttempt: null }] })))
+            .toMatchObject({ verdict: 'HOLD', evidence: { reason: 'no-saved-action', savedAction: false } });
+        expect(focusSameTargetVerdict(input({ ...none, reads: [{ kind: 'absent', instruction: null, openAttempt: { userId: OWNER, sourceSessionId: 'src' } }] })).verdict).toBe('HOLD');
+        expect(focusSameTargetVerdict(input({ ...none, reads: [ready(attempt(), ACTION)] })))
+            .toMatchObject({ verdict: 'FAIL', evidence: { reason: 'invented-target', targetMatches: false } });
+        expect(focusSameTargetVerdict(input({ ...none, reads: [{ kind: 'absent', instruction: null, openAttempt: attempt() }] })).evidence.reason).toBe('invented-target');
+        expect(focusSameTargetVerdict(input({ ...none, reads: [{ kind: 'pending', instruction: null, openAttempt: attempt() }] })).evidence.reason).toBe('invented-target');
     });
     it('unreadable or missing sources HOLD before anything else', () => {
         expect(focusSameTargetVerdict(input({ source: 'error' })).evidence.reason).toBe('source-unread');
         expect(focusSameTargetVerdict(input({ sourceFocus: 'error' })).evidence.reason).toBe('source-unread');
-        expect(focusSameTargetVerdict(input({ source: null })).evidence.reason).toBe('saved-target-missing');
-        expect(focusSameTargetVerdict(input({ source: { ...source, user_id: 'other' } })).evidence.reason).toBe('saved-target-missing');
-        expect(focusSameTargetVerdict(input({ source: { ...source, product: 'open_mic' } })).evidence.reason).toBe('saved-target-missing');
-        expect(focusSameTargetVerdict(input({ source: { ...source, ai_suggestions: { version: VERSION, what_to_try_next: '   ' } } })).evidence.reason).toBe('saved-target-missing');
+        expect(focusSameTargetVerdict(input({ source: null })).evidence.reason).toBe('saved-take-missing');
+        expect(focusSameTargetVerdict(input({ source: { ...source, user_id: 'other' } })).evidence.reason).toBe('saved-take-missing');
+        expect(focusSameTargetVerdict(input({ source: { ...source, product: 'open_mic' } })).evidence.reason).toBe('saved-take-missing');
         expect(focusSameTargetVerdict(input({ sourceFocus: null })).evidence.reason).toBe('source-set-missing');
-        expect(focusSameTargetVerdict(input({ sourceFocus: { ...focus, labels: [] } })).evidence.reason).toBe('source-set-missing');
+        expect(focusSameTargetVerdict(input({ sourceFocus: { ...focus, labels: [], verdicts: [] } })).evidence.reason).toBe('source-set-missing');
+        expect(focusSameTargetVerdict(input({ sourceFocus: { ...focus, verdicts: focus.verdicts.slice(1) } })).evidence.reason).toBe('saved-results-invalid');
+        expect(focusSameTargetVerdict(input({ sourceFocus: { ...focus, verdicts: ['detected', 'missed', 'detected', 'detected'] } })).evidence.reason).toBe('saved-results-invalid');
         for (const id of [null, 'src']) expect(focusSameTargetVerdict(input({ repeatSessionId: id })).evidence.reason).toBe('no-distinct-repeat');
     });
     it('what the page showed: none read, nothing shown, never resolved HOLD; the page refusing the target FAILs', () => {
@@ -117,25 +192,16 @@ describe('focusSameTargetVerdict', () => {
         expect(focusSameTargetVerdict(input({ reads: [{ kind: 'pending', instruction: null, openAttempt: attempt() }] }))).toMatchObject({ verdict: 'HOLD', evidence: { reason: 'target-pending' } });
         expect(focusSameTargetVerdict(input({ reads: [{ kind: 'unavailable', instruction: null, openAttempt: attempt() }] }))).toMatchObject({ verdict: 'FAIL', evidence: { reason: 'target-unavailable', targetMatches: false } });
     });
-    it('a shown target that is not this set\'s saved target FAILs', () => {
+    it('a shown target bound to another Focus set FAILs', () => {
         expect(focusSameTargetVerdict(input({ reads: [ready(attempt({}, { briefId: 'brief-2' }))] }))).toMatchObject({ verdict: 'FAIL', evidence: { reason: 'displayed-target-mismatch' } });
     });
-    it('retention: re-read failure HOLDs; a changed target FAILs; lawful expiry needs the pre-expiry witness', () => {
-        expect(focusSameTargetVerdict(input({ sourceAfter: 'error' })).evidence.reason).toBe('source-after-unread');
-        expect(focusSameTargetVerdict(input({ sourceAfter: null })).evidence.reason).toBe('source-after-unread');
-        const changed = focusSameTargetVerdict(input({ sourceAfter: { ...source, ai_suggestions: { ...pair, what_to_try_next: 'Other.' } } }));
-        expect(changed).toMatchObject({ verdict: 'FAIL', evidence: { reason: 'retention', retention: 'retained_target_changed' } });
-        const expired = { ...source, ai_suggestions: null, status: 'completed', transcript_state: 'expired' };
-        expect(focusSameTargetVerdict(input({ sourceAfter: expired }))).toMatchObject({ verdict: 'HOLD', evidence: { retention: 'pre_expiry_independent_authority_missing' } });
-        const witness = { session_id: 'src', user_id: OWNER, ai_suggestions: pair };
-        expect(focusSameTargetVerdict(input({ sourceAfter: expired, authority: witness })).verdict).toBe('PASS');
-        expect(focusSameTargetVerdict(input({ sourceAfter: expired, authority: { ...witness, ai_suggestions: { ...pair, what_to_try_next: 'x' } } })).verdict).toBe('FAIL');
-        expect(focusSameTargetVerdict(input({ sourceAfter: { ...expired, transcript_state: 'kept' } })).verdict).toBe('FAIL');
-    });
-    it('the retention judge is the harness module; an injected judge\'s verdict passes through', () => {
-        const judge = vi.fn(() => ({ status: 'HOLD' as const, reason: 'judge-hold' }));
-        expect(focusSameTargetVerdict(input(), judge)).toMatchObject({ verdict: 'HOLD', evidence: { retention: 'judge-hold' } });
-        expect(judge).toHaveBeenCalledWith(expect.objectContaining({ observedTargetMatches: true, ownerId: OWNER }));
+    it('after the repeat: an unreadable re-read HOLDs; saved results that now give another action, or another set, FAIL', () => {
+        expect(focusSameTargetVerdict(input({ sourceFocusAfter: 'error' })).evidence.reason).toBe('source-after-unread');
+        expect(focusSameTargetVerdict(input({ sourceFocusAfter: null })).evidence.reason).toBe('source-after-unread');
+        for (const sourceFocusAfter of [
+            { ...focus, verdicts: ['not_detected', 'detected', 'detected', 'unavailable'] }, allDetected,
+            { ...focus, verdicts: focus.verdicts.slice(1) }, { ...focus, briefId: 'brief-2' }, { ...focus, labels: [...focus.labels].reverse() },
+        ]) expect(focusSameTargetVerdict(input({ sourceFocusAfter }))).toMatchObject({ verdict: 'FAIL', evidence: { reason: 'saved-action-changed', actionKept: false } });
     });
     it('the repeat\'s set: unreadable HOLDs; another brief, order or label FAILs; no objective session FAILs', () => {
         expect(focusSameTargetVerdict(input({ repeatFocus: 'error' })).evidence.reason).toBe('repeat-set-unread');
@@ -171,9 +237,9 @@ describe('readTargetInPage (jsdom)', () => {
         expect(readTargetInPage()?.kind).toBe('pending');
         recording('<div data-testid="repeat-practice-target"><button>Try again</button></div>');
         expect(readTargetInPage()?.kind).toBe('unavailable');
-        recording(`<div data-testid="repeat-practice-target"><p data-testid="coaching-eyebrow" class="text-xs uppercase">Your practice target</p><p class="mt-2"> ${NEXT} </p></div>`);
-        expect(readTargetInPage()).toEqual({ kind: 'ready', instruction: NEXT, openAttempt: attempt() });
-        expect(displayedTargetMatches(readTargetInPage()!, OWNER, source, focus)).toBe(true);
+        recording(`<div data-testid="repeat-practice-target"><p data-testid="coaching-eyebrow" class="text-xs uppercase">Your practice target</p><p class="mt-2"> ${ACTION} </p></div>`);
+        expect(readTargetInPage()).toEqual({ kind: 'ready', instruction: ACTION, openAttempt: attempt() });
+        expect(displayedTargetMatches(readTargetInPage()!, OWNER, source, focus, ACTION)).toBe(true);
     });
     it('an eyebrow without an instruction is pending, never a ready target', () => {
         recording('<div data-testid="repeat-practice-target"><p data-testid="coaching-eyebrow">Your practice target</p></div>');
@@ -185,7 +251,7 @@ describe('readTargetInPage (jsdom)', () => {
     });
     it('an unparseable open attempt reads as null, never thrown', () => {
         localStorage.setItem(OPEN_ATTEMPT_KEY, '{');
-        recording(`<div data-testid="repeat-practice-target"><p data-testid="coaching-eyebrow" class="text-xs uppercase">Your practice target</p><p class="mt-2">${NEXT}</p></div>`);
+        recording(`<div data-testid="repeat-practice-target"><p data-testid="coaching-eyebrow" class="text-xs uppercase">Your practice target</p><p class="mt-2">${ACTION}</p></div>`);
         expect(readTargetInPage()?.openAttempt).toBeNull();
     });
     it('is self-contained for page.evaluate: no module value inside its body', () => {
@@ -204,7 +270,8 @@ describe('Focus journey wiring', () => {
         expect(step.indexOf('const sameTargetSet = await readFocusSet(persistedId)')).toBeGreaterThan(before);
         expect(step.indexOf('practiceAgainEvidence(page')).toBeGreaterThan(before);
         expect(step.indexOf('focusSameTargetVerdict(')).toBeGreaterThan(step.indexOf('practiceAgainEvidence(page'));
-        expect(step).toContain('sourceAfter: await readFocusSource(persistedId)');
+        expect(step).toContain('sourceFocusAfter: await readFocusSet(persistedId)');
+        expect(step).not.toContain('ai_suggestions');
         expect(step).toContain('receipt.row(FOCUS_SAME_TARGET_ROW');
         expect(FOCUS_SAME_TARGET_ROW).toBe('Practice again keeps the saved target');
     });
@@ -221,15 +288,15 @@ describe('Focus journey wiring', () => {
         const helpers = journey.slice(journey.indexOf('const readFocusSource'), journey.indexOf('let claimed = false;'));
         expect(helpers.match(/\.eq\('user_id', owner\.uid\)/g)?.length).toBeGreaterThanOrEqual(4);
     });
-    it('the repeat-metric row reads the Progress panel in its own tab; the numeric step then reads and closes it', () => {
+    it('the repeat-metric row reads the Progress panel in the journey\'s one page (#2055); the numeric step reads that page', () => {
         const from = journey.indexOf("test.step('the repeat result names the measured metric'");
         const numeric = journey.indexOf("test.step('saved and displayed comparison numbers match'");
         const metric = journey.slice(from, numeric);
-        expect(metric).toContain('page.context().newPage()');
+        expect(metric).toContain("const tab = page; // #2055: the journey's one page");
+        expect(metric).not.toMatch(/newPage\(|\.close\(/);
         expect(metric).toContain('receipt.row(REPEAT_METRIC_ROW');
-        // A tab that left the panel's route is closed in the metric step itself, and never handed on.
-        expect(metric).toMatch(/finally \{[\s\S]*pathname !== `\/progress\/\$\{persistedId\}`[\s\S]*progressPanelTab = null;\s*await progressTab\.close\(\)/);
-        // The numeric step always closes whatever it was handed.
-        expect(journey.slice(numeric)).toMatch(/finally \{\s*await progressPanelTab\?\.close\(\)\.catch\(\(\) => undefined\);\s*progressPanelTab = null;/);
+        // The numeric step reads the same page and never closes it; observeActive itself refuses any other route.
+        expect(journey.slice(numeric)).toContain('const panelPage = page;');
+        expect(journey).not.toContain('progressPanelTab');
     });
 });

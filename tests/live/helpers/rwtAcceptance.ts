@@ -2,15 +2,18 @@
  * RWT acceptance (PO 2026-09-25) — pure, dependency-free, shared by the live suites (which WRITE the receipt and the
  * human-check worksheet) and `scripts/rwt-finalize-receipt.mts` (which CONSUMES the completed worksheet after the run).
  *
- * A finished receipt cannot change itself. Its `acceptance` is INCOMPLETE while any named human observation is
+ * A finished receipt cannot change itself. Its `acceptance` is INCOMPLETE while any required human observation is
  * pending; the ONLY way to a final PASS/FAIL is `finalizeReceipt`, which binds the completed worksheet to the same
- * suite, deployed SHA, journey ids and observation set, requires a PASS/FAIL and an observer for every observation,
+ * suite, deployed SHA, journey ids and observation set, requires a PASS/FAIL and an observer for every observation
+ * (only an OPTIONAL_HUMAN_OBSERVATIONS entry may stay blank, recorded "optional, not observed", never PASS),
  * and recomputes acceptance over ALL rows. Content-free throughout: ids, verdicts, SHAs and observer names only.
  */
+import { createHash } from 'node:crypto';
 import { coherentCoachingResult } from '../../../frontend/src/services/telemetry/coachingDiagnosticReceipt';
 import { SAVE_RETRY_SUITE } from './rwtSaveRetry';
-import { ABANDON_SUITE, TWO_TAB_SUITE } from './rwtAbandonTakeover';
-import { ADVERSE_SUITE } from './rwtAdverse';
+import { ABANDON_SUITE, CLOSED_TAB_REPLACEMENT_HISTORY_ROW, CLOSED_TAB_TAKE_ROW, LATE_RETRY_SAVE_ROW, NEVER_RETURN_ROW, TWO_TAB_SUITE } from './rwtAbandonTakeover';
+import { ADVERSE_SUITE, MIC_DENIED_RECOVERY_ROWS, NO_TAKE_SAVED_ROW } from './rwtAdverse';
+import { SAME_PAGE_RECOVERY_STATES } from './rwtMicRecovery';
 
 /** #1532 Codex P1 r4119969323 — one journey and the qualification stages IT exercised. */
 /** `firstDownload`: this binding carries the run's first actual model download, so its readback requires the cold-download receipt. */
@@ -56,7 +59,53 @@ export type Verdict = 'PASS' | 'FAIL' | 'HOLD' | 'HUMAN' | 'EXTERNAL';
 export interface ReceiptRow { step: string; verdict: Verdict; detail: string; evidence?: Record<string, string | number | boolean | null> }
 export type Acceptance = 'PASS' | 'FAIL' | 'INCOMPLETE';
 
-export interface HumanObservationState { id: string; runbookRow: string; result: 'pending' | 'PASS' | 'FAIL' | 'not_exercised' }
+/**
+ * Sam, 16 Nov (B): WHAT KIND OF RUN WROTE THE RECEIPT. Only rc-gates' full Gate 3 step sets `RWT_RUN_SCOPE=full-gate`; the
+ * diagnostic single-spec step sets `diagnostic`. The writer records it in `meta`, and nothing infers it: not a missing input, not
+ * a matching SHA, not all-green rows. Only a clean `full-gate` scope may carry an acceptance PASS. A diagnostic, missing,
+ * malformed or contradictory scope keeps every row (the observations stay useful) and a genuine observed FAIL, but a PASS is
+ * held as INCOMPLETE.
+ */
+export const RUN_SCOPE_ENV = 'RWT_RUN_SCOPE';
+/**
+ * Content-free (Sam on d7068c26): the free-text grep is never recorded, only its SHA-256; the spec only as a plain repository
+ * test path (anything else is recorded as `unrecognized`); the release source as a closed word.
+ */
+export type RunScopeMeta = { runScope: string | null; diagnosticSpec: string | null; diagnosticGrepSha256: string | null; diagnosticReleaseSource: string | null };
+const SPEC_PATH = /^tests\/[A-Za-z0-9_./-]{1,200}\.spec\.ts$/;
+/** The scope fields the receipt writer records from the workflow's environment (no inference). */
+export function runScopeMeta(env: Readonly<Record<string, string | undefined>>): RunScopeMeta {
+    const text = (v: string | undefined) => (typeof v === 'string' && v.length > 0 ? v : null);
+    const spec = text(env.DIAGNOSTIC_SPEC);
+    const grep = text(env.DIAGNOSTIC_GREP);
+    return {
+        runScope: text(env[RUN_SCOPE_ENV]),
+        diagnosticSpec: spec === null ? null : SPEC_PATH.test(spec) && !spec.includes('..') ? spec : 'unrecognized',
+        diagnosticGrepSha256: grep === null ? null : createHash('sha256').update(grep, 'utf8').digest('hex'),
+        diagnosticReleaseSource: text(env.DIAGNOSTIC_RELEASE) ? 'diagnostic_release_sha' : null,
+    };
+}
+/** Whether a receipt's recorded scope may carry an acceptance PASS, with the reason when it may not. */
+export function runScopeVerdict(meta: Record<string, unknown> | undefined): { qualifies: boolean; reason: string } {
+    const m = meta ?? {};
+    const scope = m.runScope;
+    const diagnosticFields = ['diagnosticSpec', 'diagnosticGrepSha256', 'diagnosticReleaseSource'].filter((k) => m[k] !== null && m[k] !== undefined);
+    if (scope === undefined || scope === null)
+        return { qualifies: false, reason: 'no recorded run scope: an old or unscoped receipt cannot qualify as acceptance' };
+    if (scope === 'diagnostic')
+        return { qualifies: false, reason: 'a diagnostic single-spec run: its observations are evidence, not a Gate 3 acceptance' };
+    if (scope !== 'full-gate')
+        return { qualifies: false, reason: 'the recorded run scope is malformed, so it cannot qualify as acceptance' };
+    if (diagnosticFields.length > 0)
+        return { qualifies: false, reason: `the run scope is contradictory: full-gate with diagnostic inputs (${diagnosticFields.join(', ')})` };
+    return { qualifies: true, reason: 'a full Gate 3 run' };
+}
+/** An acceptance under the receipt's scope: a PASS the scope cannot carry is INCOMPLETE; FAIL and INCOMPLETE are unchanged. */
+export function scopedAcceptance(acceptance: Acceptance, scope: { qualifies: boolean }): Acceptance {
+    return acceptance === 'PASS' && !scope.qualifies ? 'INCOMPLETE' : acceptance;
+}
+
+export interface HumanObservationState { id: string; runbookRow: string; result: 'pending' | 'PASS' | 'FAIL' | 'not_exercised' | 'optional_not_observed' }
 
 /**
  * #1258 (Codex P2 r4274573846, PM 6175763509 §4) — the human checks that judge the QUALITY of a coaching answer, each
@@ -76,6 +125,20 @@ const externalParentOf = (rows: readonly ReceiptRow[], observationId: string): b
 };
 
 const isHumanObservation = (r: ReceiptRow): boolean => Boolean(r.evidence && typeof r.evidence.observationId === 'string');
+
+/**
+ * PO decision 2026-12-02 — REPORT-ONLY human observations. Unobserved, one keeps its row and evidence and is recorded
+ * "optional, not observed" (never PASS). Observed, its PASS or FAIL is kept and stays visible, but it never gates
+ * acceptance, either way. The list is closed: a suite cannot declare its own optional check, and every automated row
+ * (the bot's own "uh"/"ah" filler rows included) and every other human check still gates.
+ */
+export const OPTIONAL_HUMAN_OBSERVATIONS: Readonly<Record<string, string>> = Object.freeze({
+    open_mic_uh_detected: 'PO 2026-12-02: the human-spoken "uh" check is optional for MVP; unobserved is "optional, not observed", never PASS',
+});
+const isOptionalObservation = (id: string): boolean => Object.prototype.hasOwnProperty.call(OPTIONAL_HUMAN_OBSERVATIONS, id);
+/** A report-only human observation: kept in the receipt as recorded (or "optional, not observed"), never in the gating set. */
+const reportOnlyObservation = (r: ReceiptRow): boolean =>
+    isHumanObservation(r) && isOptionalObservation(String(r.evidence!.observationId));
 
 /**
  * The Analytics rows that can only be measured when the take HAS a saved coaching pair. Under a proved EXTERNAL outage
@@ -128,7 +191,8 @@ const EXTERNAL_SCOPES: Readonly<Record<string, ExternalScope>> = Object.freeze({
         ]),
     }),
     'focus-points-session': FOCUS_EXTERNAL_SCOPE,
-    'focus-points-partial': FOCUS_EXTERNAL_SCOPE,
+    // J3.b: the bot-judged row is a success-dependent row of the same parent.
+    'focus-points-partial': Object.freeze({ ...FOCUS_EXTERNAL_SCOPE, dependents: Object.freeze([...FOCUS_EXTERNAL_SCOPE.dependents, 'Focus coaching helps cover the chosen points']) }),
 });
 
 /**
@@ -159,6 +223,22 @@ export function externalParentProofGaps(row: ReceiptRow): string[] {
     if (e.unavailableShown !== true) gaps.push('the unavailable message was not shown');
     if (e.retryEnabled !== true) gaps.push('Try again was not enabled');
     return gaps;
+}
+
+/**
+ * J7.a same-page recovery (PO 2026-12-05; Sam's review): a mic-denied receipt must record whether the recovery was exercised
+ * (`EXERCISED` or `NOT_EXERCISED`, `rwtMicRecovery.ts`), apart from any verdict. A recovery row may PASS only when the recovery
+ * was EXERCISED: a passing row beside NOT_EXERCISED, or a receipt silent about it or claiming any other value, is not finalized.
+ */
+export function samePageRecoveryErrors(receipt: { suite: string; meta?: Record<string, unknown>; rows?: readonly ReceiptRow[] }): string[] {
+    if (receipt.suite !== ADVERSE_MIC_DENIED_SUITE) return [];
+    const recorded = receipt.meta?.samePageRecovery;
+    if (!(SAME_PAGE_RECOVERY_STATES as readonly unknown[]).includes(recorded)) {
+        return [`the ${receipt.suite} receipt must record same-page recovery as ${SAME_PAGE_RECOVERY_STATES.join(' or ')}, not ${recorded === undefined ? 'nothing' : String(recorded)}`];
+    }
+    const passed = (receipt.rows ?? []).filter((r) => MIC_DENIED_RECOVERY_ROWS.includes(r.step) && r.verdict === 'PASS');
+    return recorded === 'EXERCISED' || passed.length === 0 ? []
+        : [`the ${receipt.suite} receipt passes ${passed.map((r) => `"${r.step}"`).join(', ')} although same-page recovery was ${String(recorded)}`];
 }
 
 /** Every EXTERNAL row in an INPUT receipt must sit inside its suite's closed scope (see `EXTERNAL_SCOPES`). */
@@ -226,7 +306,7 @@ export function receiptAcceptance(rows: readonly ReceiptRow[]): {
     /** True whenever any row is EXTERNAL: a non-blocking provider outage is not proof that coaching works. */
     successfulCoachingOutstanding: boolean;
 } {
-    const gating = rows.filter((r) => !exempt(r));
+    const gating = rows.filter((r) => !exempt(r) && !reportOnlyObservation(r));
     const external = rows.filter((r) => r.verdict === 'EXTERNAL').map((r) => ({ step: r.step, detail: r.detail }));
     return {
         // FAIL dominates; an EXTERNAL row (like a HOLD) leaves the run INCOMPLETE, never PASS.
@@ -241,7 +321,8 @@ export function receiptAcceptance(rows: readonly ReceiptRow[]): {
         humanObservations: rows.filter(isHumanObservation).map((r) => ({
             id: String(r.evidence!.observationId),
             runbookRow: String(r.evidence!.runbookRow ?? ''),
-            result: r.verdict === 'PASS' || r.verdict === 'FAIL' ? r.verdict : r.verdict === 'EXTERNAL' ? 'not_exercised' : 'pending',
+            result: r.verdict === 'PASS' || r.verdict === 'FAIL' ? r.verdict : r.verdict === 'EXTERNAL' ? 'not_exercised'
+                : r.evidence?.recorded === 'optional_not_observed' ? 'optional_not_observed' : 'pending',
         })),
     };
 }
@@ -288,6 +369,13 @@ export function humanWorksheet(suite: string, release: string, journeyIds: reado
             `A Result prefilled \`${NOT_EXERCISED}\` is a coaching-quality check whose coaching was never produced: the provider was`,
             'proved unavailable (EXTERNAL). Leave it as it is and sign the Observer cell. PASS is refused for it (there is no',
             'coaching to approve); write FAIL only if you observed a coaching problem anyway. No other row accepts it.',
+        ] : []),
+        ...(human.some((r) => isOptionalObservation(String(r.evidence!.observationId))) ? [
+            '',
+            'Optional (PO 2026-12-02): '
+                + human.filter((r) => isOptionalObservation(String(r.evidence!.observationId))).map((r) => `\`${cell(r.evidence!.observationId)}\``).join(', ')
+                + ' is report-only and may be left blank. Blank is recorded "optional, not observed" and never counts as a PASS. If you',
+            'observed it, record PASS or FAIL as usual: the result stays visible in the receipt but does not decide acceptance.',
         ] : []),
         '',
         `| Observation id | Runbook row | Question | Observation needed to decide (pass criterion) | ${prefilled ? `Result (PASS/FAIL, or prefilled ${NOT_EXERCISED})` : 'Result (PASS/FAIL)'} | Observer · date |`,
@@ -350,14 +438,17 @@ export function requiredHumanObservations(receipt: ReceiptForFinalization): stri
             // Synthetic audio cannot prove "uh"; a human recording's transcript row can (automated).
             return ['open_mic_coaching_relevant', ...(receipt.meta?.fixtureKind === 'synthetic' ? ['open_mic_uh_detected'] : [])];
         case 'focus-points-session':
-        case 'focus-points-partial':
             return ['focus_coaching_covers_points'];
+        // J3.b (PO 2026-11-29): the partial fixture's coaching is judged by the bot (served-model rubric), never a named human.
+        case 'focus-points-partial':
+            return [];
         case 'returning-user-navigation':
             // #1532 Codex P1 r4127572196: the two release-level device checks this suite always emits.
             return ['real_microphone_permission_prompt', 'mobile_stop_confirmation_visible'];
         // #1594 (PM 6120326867): the supplemental boundary scenarios are fully automated; they carry no human check.
         case FEEDBACK_OLDER_TAKE_SUITE:
         case FEEDBACK_NO_SESSION_SUITE:
+        case FEEDBACK_J8_SUITE:
         case PENDING_START_SUITE:
         case SAVE_RETRY_REQUEST_LOST_SUITE:
         case SAVE_RETRY_RESPONSE_LOST_SUITE:
@@ -421,6 +512,8 @@ export async function recordRunOwnedCleanup(
 // Focus suites and returning-user navigation (maximum 0), so a receipt with the row stripped can never finalize PASS.
 const OPEN_MIC_PRODUCT_ROWS = Object.freeze([
     'coaching request budget', 'base_q4 primary', 'signup', 'sign-in', 'session bears canary claim', 'Products → Open Mic', 'no mic on navigation',
+    // J1.a (#1835): this run's own account chose Save: Yes, Coaching: Yes in the Practice prompt, read back before Start.
+    'practice privacy choice',
     'model identity', 'new-account entitlement', 'live filler highlighting', 'session saved', 'saved exactly once',
     'coaching rendered', 'coaching length', 'coaching phrases distinct', 'coaching visible = saved', 'coaching server receipt',
     // #1258 R4: the coaching checks text can prove — ceiling, no contradiction with saved fillers, not identical across takes.
@@ -429,6 +522,8 @@ const OPEN_MIC_PRODUCT_ROWS = Object.freeze([
     'coaching request bound to this take',
     // Ordinary saved/reopened persistence only; this row does not qualify the separate after-B causal case.
     'interrupted take coaching saved and shown in its saved review',
+    // J1.a (Sam on run 45014809858): the new account's own 30-day trial, read from its profile.
+    'new account starts a 30-day trial',
     'filler display matches saved (all words)', 'coachable filler headline', 'Products menu opened in the session',
     'Back from Progress restores the session', 'restored review', 'Back requests no coaching',
     'Analytics action', 'analytics session detail', 'reopen after reload', 'analytics detail shows both AI suggestions',
@@ -463,7 +558,11 @@ const FOCUS_PRODUCT_ROWS = Object.freeze([
     'model download vs setup timing', 'Practice again press → arrival (sent)',
     // #1258 (PM 6114590729): real coaching provenance (prompt binding), full and partial alike.
     'coaching prompt binding',
+    // J3.a/b (#1904): the privacy choice bound before Start, and the measured timing of the exact saved take.
+    'practice privacy choice', 'saved timing matches the take',
 ]);
+/** J3.b (#1904) only: the one repeat take on the same set, saved on its own, against the fixture and reopened. */
+const FOCUS_PARTIAL_ONLY_PRODUCT_ROWS = Object.freeze(['J3.b: repeat take saved and reopened against the fixture', 'Focus coaching helps cover the chosen points']);
 const FOCUS_FULL_ONLY_PRODUCT_ROWS = Object.freeze(['feedback', 'feedback retention', 'feedback outcome (sent)', 'Focus New Set', 'Focus Edit', 'take after switching products is clean',
     'feedback diagnostic chain',
     // AHT-02 only (#1811): Escape keeps the set; the Open Mic take writes no Focus evidence.
@@ -512,7 +611,23 @@ const FEEDBACK_NO_SESSION_PRODUCT_ROWS = Object.freeze([
     // AHT-08 (#1811): this submit's own acknowledgement, and one attempted + one storage_ok for it.
     'fresh acknowledgment', 'received feedback',
 ]);
+/**
+ * J8 (nine-journey design; Sam's disposition 2026-11-15): one account, three legs, ONE receipt. Account-level rows stay unscoped;
+ * each leg's rows are the older-take / no-session rows under its own `J8.x: ` prefix, so no leg can pass on another's row.
+ * Literal suite name (this module is loaded by AHT-01, so it imports no case-only helper; rwtJ8Journey.ts's J8_SUITE must equal it).
+ */
+export const FEEDBACK_J8_SUITE = 'feedback-association-boundaries-j8';
+const J8_ACCOUNT_ROWS: ReadonlySet<string> = new Set([...SUPPLEMENTAL_ACCOUNT_ROWS, 'coaching request budget', 'feedback retention', 'zero residue']);
+const j8LegRows = (leg: string, rows: readonly string[]) => rows.filter((r) => !J8_ACCOUNT_ROWS.has(r)).map((r) => `${leg}: ${r}`);
+const FEEDBACK_J8_PRODUCT_ROWS = Object.freeze([
+    ...SUPPLEMENTAL_ACCOUNT_ROWS, 'coaching request budget', 'feedback retention', 'zero residue', 'J8 write windows', 'J8 leg readback bindings',
+    ...j8LegRows('J8.a', FEEDBACK_NO_SESSION_PRODUCT_ROWS), 'J8.a: no coaching before any take',
+    ...j8LegRows('J8.b', FEEDBACK_OLDER_TAKE_PRODUCT_ROWS),
+    ...j8LegRows('J8.c', FEEDBACK_NO_SESSION_PRODUCT_ROWS), 'J8.c: both saved takes unchanged', 'J8.c: no extra Start or coaching',
+]);
 const PENDING_START_PRODUCT_ROWS = Object.freeze([
+    // J5.a (#1835): this run's own account chose Save: Yes, Coaching: No on Practice, read back before each capture-capable press.
+    'practice privacy choice',
     ...SUPPLEMENTAL_ACCOUNT_ROWS, 'cold Start is pending', 'Start transition observed', 'abandoned Start settles after leaving',
     'leaving pending Start releases microphone', 'leaving pending Start creates no session',
     'return to Open Mic exposes truthful Start state', 'return does not resume abandoned recording', 'coaching request budget',
@@ -532,7 +647,30 @@ const SAVE_RETRY_PRODUCT_ROWS = Object.freeze([
     'Retry Save leaves one saved session', 'next take saves only itself', 'coaching request budget',
     // AHT-05/06 (#1811): exact payload, the take reopened from Analytics, and exactly the fault plus one Retry attempt.
     'Retry Save saved the exact payload once', 'review reopens the saved take', 'completion attempts are the fault and one Retry',
+    // J4.b (Sam, Dec 15): the original Retry Save take reopens too, on its own row.
+    'review reopens the Retry Save take',
 ]);
+/** The rows only J4.b's second take writes. J4.a stops right after the Retry readback, so it must never carry them. */
+const SAVE_RETRY_NEXT_TAKE_ROWS = Object.freeze(['next take saves only itself', 'review reopens the saved take', 'review reopens the Retry Save take']);
+/**
+ * J4.a (request lost), bounded (Sam, Nov 18-19; PO's approved run: one take, coaching off): Save: Yes / Coaching: No proven on
+ * the post-#1835 build before Start; the save request never reached the server; Retry Save saved one take for the run-owned
+ * account and no other; nothing after the Retry readback; and cleanup removed the owner's privacy choice. J4.b (response lost)
+ * keeps its own rows and must not carry J4.a's own (it shares only the privacy choice row).
+ */
+const SAVE_RETRY_J4A_ROWS = Object.freeze([
+    'practice privacy choice', 'J4.a: the first save request never reached the server', 'J4.a: Retry Save saved one take for this account only',
+    'J4.a: one take, nothing after Retry', 'J4.a: cleanup removed the privacy choice', 'J4.a: no coaching request left the browser',
+]);
+const SAVE_RETRY_REQUEST_LOST_PRODUCT_ROWS = Object.freeze([
+    ...SAVE_RETRY_PRODUCT_ROWS.filter((row) => !SAVE_RETRY_NEXT_TAKE_ROWS.includes(row)), ...SAVE_RETRY_J4A_ROWS,
+]);
+/**
+ * J4.b (response lost), #1835 (Sam, Nov 20): its own run-owned account proves Save: Yes / Coaching: No at each Start click, and
+ * cleanup removes the owner's privacy choice. It carries none of J4.a's own rows.
+ */
+const SAVE_RETRY_J4B_ROWS = Object.freeze(['practice privacy choice', 'J4.b: cleanup removed the privacy choice']);
+const SAVE_RETRY_RESPONSE_LOST_PRODUCT_ROWS = Object.freeze([...SAVE_RETRY_PRODUCT_ROWS, ...SAVE_RETRY_J4B_ROWS]);
 /**
  * #1258 R2 (row 16) — `rwt-abandon-and-two-tabs`: leaving mid-recording (navigate away; close the tab) and the same
  * account's two-tab take-over. No journey readback is qualified (like pending Start); each carries its own cleanup row.
@@ -544,18 +682,31 @@ const ABANDON_PRODUCT_ROWS = Object.freeze([
     ...SUPPLEMENTAL_ACCOUNT_ROWS, 'take is recording before leaving', 'leaving mid-recording releases the microphone',
     'return does not resume the abandoned take', 'recovery notice is truthful', 'return Start is truthful',
     'next take saves only itself', 'no Cloud STT request', 'coaching request budget',
+    // J5.b/c: the run's own account opted in (Save: Yes, Coaching: No) on its first Practice visit, before any Start.
+    'practice privacy choice',
 ]);
 /**
  * Navigate away also answers the product's in-app leave prompt (#1258 run 38876623812) and, because Leave is "Stop and
  * save", requires the left take's saved row (Codex P1 r4296551953). Closing the tab has neither.
  */
 const ABANDON_NAVIGATE_PRODUCT_ROWS = Object.freeze([...ABANDON_PRODUCT_ROWS, 'leave prompt answered Leave', 'leaving saved the left take']);
+/**
+ * J5.c (Sam, Dec 7 14:02 ET; PO, Dec 8 05:57Z): closing the tab reports the left take's own recovery on its own row, apart
+ * from whether the person could record again ('return Start is truthful'): once in History as Interrupted, the notice with
+ * enforcement ON, never Completed, never more than billed, nothing added or charged by a replay. A lost take is a FAIL here,
+ * never folded into a pass. The late Retry Save and the never-return take are separate required rows with their own receipts
+ * (BROWSER-CASES C1 and C3); this journey exercises neither, so it records each as HOLD and the run stays INCOMPLETE until
+ * those receipts exist. A missing receipt is HOLD, never PASS.
+ */
+const ABANDON_CLOSE_TAB_PRODUCT_ROWS = Object.freeze([...ABANDON_PRODUCT_ROWS, CLOSED_TAB_TAKE_ROW, CLOSED_TAB_REPLACEMENT_HISTORY_ROW, LATE_RETRY_SAVE_ROW, NEVER_RETURN_ROW]);
 const TWO_TAB_PRODUCT_ROWS = Object.freeze([
     ...SUPPLEMENTAL_ACCOUNT_ROWS, 'same-browser tab is refused', 'another device is refused by the account lease',
     'take-over moves the one engine',
     'both takes saved, none left active', 'no Cloud STT request', 'coaching request budget',
     // AHT-11 (#1811): the displaced take carries the server's 'displaced' fence.
     'displaced take is permanently fenced',
+    // J6: the run's own account opted in (Save: Yes, Coaching: No) on tab A's first Practice visit, before any Start.
+    'practice privacy choice',
 ]);
 /**
  * #1258 R3 (row 17) — `rwt-adverse-mic-model`: a blocked microphone, a failing model download, and offline mid-download.
@@ -564,12 +715,20 @@ const TWO_TAB_PRODUCT_ROWS = Object.freeze([
 export const ADVERSE_MIC_DENIED_SUITE = `${ADVERSE_SUITE}-mic-denied`;
 export const ADVERSE_DOWNLOAD_FAILS_SUITE = `${ADVERSE_SUITE}-download-fails`;
 export const ADVERSE_OFFLINE_SUITE = `${ADVERSE_SUITE}-offline-mid-download`;
+/**
+ * J7.a: the page states the block, capture never starts, and no take is saved for the test account. Then (PO 2026-12-05)
+ * same-page recovery: the take recorded after allowing the microphone saves and reopens. Both recovery rows are required, and
+ * the receipt records whether the recovery was exercised (`samePageRecoveryErrors`).
+ * All three J7 suites require 'practice privacy choice' (#1835): the run's own account made the variant's fixed choice (Save
+ * Yes, Coaching No; J7.a's recovered take is judged by its saved row too) and it was read back before the first Start-control
+ * press. A pre-#1835 or unknown build records it FAIL or HOLD, never PASS.
+ */
 const ADVERSE_MIC_PRODUCT_ROWS = Object.freeze([
-    ...SUPPLEMENTAL_ACCOUNT_ROWS, 'blocked microphone is stated truthfully', 'after allowing the microphone a take saves',
-    'no Cloud STT request', 'coaching request budget', 'the recovered take reopens from Analytics',
+    ...SUPPLEMENTAL_ACCOUNT_ROWS, 'practice privacy choice', 'blocked microphone is stated truthfully', NO_TAKE_SAVED_ROW,
+    'no Cloud STT request', 'coaching request budget', ...MIC_DENIED_RECOVERY_ROWS,
 ]);
 const ADVERSE_DOWNLOAD_PRODUCT_ROWS = Object.freeze([
-    ...SUPPLEMENTAL_ACCOUNT_ROWS, 'model download failure is stated truthfully', 'Retry downloads the model and a take saves',
+    ...SUPPLEMENTAL_ACCOUNT_ROWS, 'practice privacy choice', 'model download failure is stated truthfully', 'Retry downloads the model and a take saves',
     'no Cloud STT request', 'coaching request budget', 'the recovered take reopens from Analytics',
 ]);
 const RETURNING_USER_PRODUCT_ROWS = Object.freeze([
@@ -589,25 +748,31 @@ export function requiredAutomatedRows(suite: string): { required: readonly strin
             return { required: [...ALWAYS_AUTOMATED_ROWS, ...JOURNEY_READBACK_ROWS], product: [...FOCUS_PRODUCT_ROWS, ...FOCUS_FULL_ONLY_PRODUCT_ROWS], absent: [] };
         case 'focus-points-partial':
             // #1532 Codex P1 r4126745141: the partial run deletes its account in-body, before write(), and records it.
-            return { required: [...ALWAYS_AUTOMATED_ROWS, ...JOURNEY_READBACK_ROWS, RUN_OWNED_CLEANUP_ROW], product: FOCUS_PRODUCT_ROWS, absent: [] };
+            return { required: [...ALWAYS_AUTOMATED_ROWS, ...JOURNEY_READBACK_ROWS, RUN_OWNED_CLEANUP_ROW], product: [...FOCUS_PRODUCT_ROWS, ...FOCUS_PARTIAL_ONLY_PRODUCT_ROWS], absent: [] };
         case 'returning-user-navigation':
             return { required: ALWAYS_AUTOMATED_ROWS, product: RETURNING_USER_PRODUCT_ROWS, absent: JOURNEY_READBACK_ROWS };
         case FEEDBACK_OLDER_TAKE_SUITE:
             return { required: [...ALWAYS_AUTOMATED_ROWS, ...JOURNEY_READBACK_ROWS], product: FEEDBACK_OLDER_TAKE_PRODUCT_ROWS, absent: ['coaching prompt binding'] };
         case FEEDBACK_NO_SESSION_SUITE:
             return { required: [...ALWAYS_AUTOMATED_ROWS, ...JOURNEY_READBACK_ROWS], product: FEEDBACK_NO_SESSION_PRODUCT_ROWS, absent: NO_COACHING_RESULT_ROWS };
+        case FEEDBACK_J8_SUITE:
+            // J8.a and J8.c carry no coaching result; only J8.b's older take does (its chain row is J8.b-scoped).
+            return { required: [...ALWAYS_AUTOMATED_ROWS, ...JOURNEY_READBACK_ROWS], product: FEEDBACK_J8_PRODUCT_ROWS,
+                absent: ['coaching prompt binding', 'feedback diagnostic chain', 'J8.a: feedback diagnostic chain', 'J8.c: feedback diagnostic chain'] };
         case PENDING_START_SUITE:
             return { required: [...ALWAYS_AUTOMATED_ROWS, RUN_OWNED_CLEANUP_ROW], product: PENDING_START_PRODUCT_ROWS,
                 absent: [...JOURNEY_READBACK_ROWS, ...NO_COACHING_RESULT_ROWS] };
         case SAVE_RETRY_REQUEST_LOST_SUITE:
+            return { required: [...ALWAYS_AUTOMATED_ROWS, RUN_OWNED_CLEANUP_ROW], product: SAVE_RETRY_REQUEST_LOST_PRODUCT_ROWS,
+                absent: [...JOURNEY_READBACK_ROWS, ...NO_COACHING_RESULT_ROWS, ...SAVE_RETRY_NEXT_TAKE_ROWS] };
         case SAVE_RETRY_RESPONSE_LOST_SUITE:
-            return { required: [...ALWAYS_AUTOMATED_ROWS, RUN_OWNED_CLEANUP_ROW], product: SAVE_RETRY_PRODUCT_ROWS,
+            return { required: [...ALWAYS_AUTOMATED_ROWS, RUN_OWNED_CLEANUP_ROW], product: SAVE_RETRY_RESPONSE_LOST_PRODUCT_ROWS,
                 absent: [...JOURNEY_READBACK_ROWS, ...NO_COACHING_RESULT_ROWS] };
         case ABANDON_NAVIGATE_SUITE:
             return { required: [...ALWAYS_AUTOMATED_ROWS, RUN_OWNED_CLEANUP_ROW], product: ABANDON_NAVIGATE_PRODUCT_ROWS,
                 absent: [...JOURNEY_READBACK_ROWS, ...NO_COACHING_RESULT_ROWS] };
         case ABANDON_CLOSE_TAB_SUITE:
-            return { required: [...ALWAYS_AUTOMATED_ROWS, RUN_OWNED_CLEANUP_ROW], product: ABANDON_PRODUCT_ROWS,
+            return { required: [...ALWAYS_AUTOMATED_ROWS, RUN_OWNED_CLEANUP_ROW], product: ABANDON_CLOSE_TAB_PRODUCT_ROWS,
                 absent: [...JOURNEY_READBACK_ROWS, ...NO_COACHING_RESULT_ROWS] };
         case TWO_TAB_SUITE:
             return { required: [...ALWAYS_AUTOMATED_ROWS, RUN_OWNED_CLEANUP_ROW], product: TWO_TAB_PRODUCT_ROWS,
@@ -729,6 +894,7 @@ export function validateReceipt(raw: unknown): { receipt: ReceiptForFinalization
         errors.push(`"journey telemetry received" arrived as ${received.verdict}; only the readback merge may settle it`);
     }
     errors.push(...externalScopeErrors(receipt.suite, receipt.rows));
+    errors.push(...samePageRecoveryErrors(receipt));
     return { receipt, errors };
 }
 
@@ -743,6 +909,8 @@ export interface FinalizationResult {
     /** PM 6171519534: proved external provider outcomes stay visible after finalization — never folded into PASS or FAIL. */
     external: { step: string; detail: string }[];
     successfulCoachingOutstanding: boolean;
+    /** Sam, 16 Nov (B): whether the receipt's recorded run scope may carry an acceptance PASS, and why not. */
+    runScope?: { qualifies: boolean; reason: string };
 }
 
 /**
@@ -776,18 +944,30 @@ const RECEIVED_ROW = 'journey telemetry received';
 /** The coaching rows whose EXTERNAL verdict explains a readback HOLD on the success chain (D1). */
 const EXTERNAL_COACHING_PARENTS: ReadonlySet<string> = new Set(['coaching rendered', 'Focus coaching rendered']);
 const FEEDBACK_CHAIN_ROW = 'feedback diagnostic chain';
+/**
+ * The suite's ONE coaching-diagnostic chain row: J8 scopes it to J8.b, the only leg with a coaching result (Codex on 127d6239).
+ * rc-gates' readback step finds the same row by these names to bind the received result to it.
+ */
+export function feedbackChainRowFor(suite: string): string {
+    return suite === FEEDBACK_J8_SUITE ? `J8.b: ${FEEDBACK_CHAIN_ROW}` : FEEDBACK_CHAIN_ROW;
+}
 /** The row's sent-boundary binding, in the evaluator's expectation shape (compared field by field, exactly). */
 const rowBinding = (row: ReceiptRow): Record<string, unknown> | null => {
     const e = row.evidence ?? {};
     return typeof e.expectedRequestSha256 === 'string'
         ? { requestSha256: e.expectedRequestSha256, attemptSha256: e.expectedAttemptSha256, product: e.expectedProduct,
-            configuredModel: e.expectedConfiguredModel, outcome: e.expectedOutcome }
+            configuredModel: e.expectedConfiguredModel, outcome: e.expectedOutcome,
+            // J8 exact receipt join: a row bound to its stored report is settled only by a result computed for that report.
+            ...(e.expectedFeedbackTraceSha256 !== undefined ? { feedbackTraceSha256: e.expectedFeedbackTraceSha256 } : {}) }
         : null;
 };
 const EXPECTATION_KEYS = ['requestSha256', 'attemptSha256', 'product', 'configuredModel', 'outcome'];
-const sameBinding = (a: Record<string, unknown> | undefined, b: Record<string, unknown> | null): boolean =>
-    !!a && !!b && typeof a === 'object' && Object.keys(a).sort().join() === [...EXPECTATION_KEYS].sort().join()
-    && EXPECTATION_KEYS.every((k) => typeof a[k] === 'string' && a[k] === b[k]);
+/** Exactly the row's binding keys (the base five, plus the report trace when the row carries one), each an equal string. */
+const sameBinding = (a: Record<string, unknown> | undefined, b: Record<string, unknown> | null): boolean => {
+    if (!a || !b || typeof a !== 'object') return false;
+    const keys = 'feedbackTraceSha256' in b ? [...EXPECTATION_KEYS, 'feedbackTraceSha256'] : EXPECTATION_KEYS;
+    return Object.keys(a).sort().join() === [...keys].sort().join() && keys.every((k) => typeof a[k] === 'string' && a[k] === b[k]);
+};
 
 /**
  * #1258 H1 (PM 6115110576) — RECEIVED EVIDENCE SETTLES THE FEEDBACK DIAGNOSTIC CHAIN, AND ONLY IT.
@@ -797,8 +977,8 @@ const sameBinding = (a: Record<string, unknown> | undefined, b: Record<string, u
  * received verdict replaces it: PASS → PASS, FAIL → FAIL, HOLD → HOLD. An in-run FAIL, a HOLD for any other reason, or a
  * row without the binding is never rewritten — generic journey qualification can never promote it.
  */
-function settleFeedbackChain(row: ReceiptRow, received: ReadbackVerdicts['coachingDiagnostic']): ReceiptRow {
-    if (row.step !== FEEDBACK_CHAIN_ROW || row.verdict !== 'HOLD' || !received) return row;
+function settleFeedbackChain(row: ReceiptRow, received: ReadbackVerdicts['coachingDiagnostic'], chainStep: string): ReceiptRow {
+    if (row.step !== chainStep || row.verdict !== 'HOLD' || !received) return row;
     if (row.evidence?.reasons !== 'telemetry_not_received' || !rowBinding(row)) return row;
     // Only a result computed for THIS row's exact binding settles it (validated in applyReadback); an unbound HOLD cannot.
     if (!sameBinding(received.expected, rowBinding(row))) return row;
@@ -860,6 +1040,7 @@ function applyReadback(receipt: ReceiptForFinalization, readback: unknown, error
     }
     if (journeys.some((j) => j.verdict !== 'QUALIFIED' && j.verdict !== 'HOLD' && j.verdict !== 'FAIL')) return bad('carry an unknown journey verdict');
     const coaching = rb.coachingDiagnostic;
+    const chainStep = feedbackChainRowFor(receipt.suite);
     if (coaching !== undefined) {
         if (!coaching || typeof coaching !== 'object' || Array.isArray(coaching)
             || !Object.keys(coaching).every((k) => ['verdict', 'reasons', 'release', 'expected'].includes(k))
@@ -870,7 +1051,7 @@ function applyReadback(receipt: ReceiptForFinalization, readback: unknown, error
         // A PASS or FAIL is evidence about a specific request, so it must name the release and binding it was computed for.
         if (coaching.verdict !== 'HOLD' && !bound) return bad('carry a coaching diagnostic verdict with no binding');
         if (bound) {
-            const chainRow = receipt.rows.find((r) => r.step === FEEDBACK_CHAIN_ROW);
+            const chainRow = receipt.rows.find((r) => r.step === chainStep);
             if (coaching.release !== receipt.release) return bad('carry a coaching diagnostic result for a different release');
             if (!chainRow || !sameBinding(coaching.expected, rowBinding(chainRow))) {
                 return bad('carry a coaching diagnostic result bound to a different request, attempt, product, model or outcome');
@@ -883,7 +1064,7 @@ function applyReadback(receipt: ReceiptForFinalization, readback: unknown, error
     // whose coaching was provably unavailable cannot qualify it. That HOLD is named, never relabelled received PASS or
     // EXTERNAL; an observed FAIL still dominates.
     const externalCoaching = receipt.rows.some((r) => r.verdict === 'EXTERNAL' && EXTERNAL_COACHING_PARENTS.has(r.step));
-    return receipt.rows.map((r) => (r.step === FEEDBACK_CHAIN_ROW ? settleFeedbackChain(r, coaching) : r.step !== RECEIVED_ROW ? settleBlindHold(receipt.suite, r, journeys) : {
+    return receipt.rows.map((r) => (r.step === chainStep ? settleFeedbackChain(r, coaching, chainStep) : r.step !== RECEIVED_ROW ? settleBlindHold(receipt.suite, r, journeys) : {
         ...r,
         verdict: failed > 0 ? 'FAIL' : qualified ? 'PASS' : 'HOLD',
         detail: failed > 0 ? 'the PostHog readback RECEIVED an observed failure for a bound journey (merged at finalization)'
@@ -936,6 +1117,8 @@ export function finalizeReceipt(raw: unknown, worksheet: ParsedWorksheet, readba
         const entry = seen.get(id);
         if (!entry) { errors.push(`observation missing from worksheet: ${id}`); continue; }
         const externalParent = externalParentOf(receipt.rows, id);
+        // PO 2026-12-02: only an OPTIONAL observation may stay blank, recorded "optional, not observed" (never PASS).
+        if (entry.result === '' && isOptionalObservation(id)) continue;
         if (entry.result === NOT_EXERCISED || entry.result === '') {
             // Only a coaching-quality check under its own proved EXTERNAL parent may be not exercised (blank allowed) —
             // and it is still SIGNED (Codex P2 r4275712673): an untouched prefilled row is not a reviewed one.
@@ -959,6 +1142,10 @@ export function finalizeReceipt(raw: unknown, worksheet: ParsedWorksheet, readba
     const rows = readbackRows.map((r) => {
         if (!isHumanObservation(r)) return r;
         const entry = seen.get(String(r.evidence!.observationId))!;
+        if (entry.result === '' && isOptionalObservation(String(r.evidence!.observationId))) {
+            return { ...r, verdict: 'HUMAN' as const, detail: 'optional, not observed (PO 2026-12-02); never a PASS',
+                evidence: { ...r.evidence!, recorded: 'optional_not_observed', observer: entry.observer } };
+        }
         if (entry.result === NOT_EXERCISED || entry.result === '') {
             return { ...r, verdict: 'EXTERNAL' as const, detail: 'not exercised: there was no coaching answer to judge (external provider outage)',
                 evidence: { ...r.evidence!, recorded: 'not_exercised', observer: entry.observer } };
@@ -967,8 +1154,10 @@ export function finalizeReceipt(raw: unknown, worksheet: ParsedWorksheet, readba
         return { ...r, verdict, detail: `recorded by the human reviewer: ${verdict}`, evidence: { ...r.evidence!, recorded: verdict, observer: entry.observer } };
     });
     const a = receiptAcceptance(rows);
-    return { status: 'final', finalAcceptance: a.acceptance, errors: [], rows, humanObservations: a.humanObservations, automatedRowsAllPass: a.automatedRowsAllPass,
-        external: a.external, successfulCoachingOutstanding: a.successfulCoachingOutstanding };
+    // Sam, 16 Nov (B): the rows stand as observed; only the acceptance word is bounded by the run's recorded scope.
+    const runScope = runScopeVerdict(receipt.meta);
+    return { status: 'final', finalAcceptance: scopedAcceptance(a.acceptance, runScope), errors: [], rows, humanObservations: a.humanObservations,
+        automatedRowsAllPass: a.automatedRowsAllPass, external: a.external, successfulCoachingOutstanding: a.successfulCoachingOutstanding, runScope };
 }
 
 /**

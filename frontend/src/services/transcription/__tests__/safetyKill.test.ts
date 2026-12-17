@@ -32,8 +32,8 @@ describe('the kill can only ever force v2:base.en', () => {
 
     it('CASUALTY: disengaged, CONFIG decides — the kill has no positive power', () => {
         flag.mockReturnValue(false);
-        const sel = effectiveCandidate({ candidate: 'v4:distil:q4', acknowledgeNotProductionReady: true }, INTERNAL_ENV);
-        expect(sel.candidate.id).toBe('v4:distil:q4');
+        const sel = effectiveCandidate({ candidate: 'moonshine:streaming-medium', acknowledgeNotProductionReady: true }, INTERNAL_ENV);
+        expect(sel.candidate.id).toBe('moonshine:streaming-medium');
         expect(sel.fallbackCause).toBeNull();
     });
 
@@ -66,8 +66,8 @@ describe('the kill can only ever force v2:base.en', () => {
     it('an unreadable flag FAILS OFF — the configured candidate still runs', () => {
         flag.mockImplementation(() => { throw new Error('posthog exploded'); });
         expect(isRemoteSafetyKillEngaged()).toBe(false);
-        const sel = effectiveCandidate({ candidate: 'v4:distil:q4', acknowledgeNotProductionReady: true }, INTERNAL_ENV);
-        expect(sel.candidate.id).toBe('v4:distil:q4');
+        const sel = effectiveCandidate({ candidate: 'moonshine:streaming-medium', acknowledgeNotProductionReady: true }, INTERNAL_ENV);
+        expect(sel.candidate.id).toBe('moonshine:streaming-medium');
     });
 
     it('flags not yet loaded (undefined) read as NOT engaged', () => {

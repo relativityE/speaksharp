@@ -8,12 +8,18 @@ import { accountDeletionStatus, type AccountDeletionStatus } from '@/services/ac
 import { Button } from '@/components/ui/button';
 import { AccountCompletionStatusNotice } from '@/components/account/AccountCompletionStatusNotice';
 import { completionCapabilities, type AccountCompletionStatus } from '@/services/accountCompletionStatus';
-import { readCompletionStatus, secureStatusCapability } from '@/services/accountCompletionClient';
+import { readCompletionStatus, requestExecutionReadiness, secureStatusCapability } from '@/services/accountCompletionClient';
 import { createCompletionTransport } from '@/services/accountCompletionTransport';
 import { accountCompletionSubmitted, createAccountCompletionExecution, type CompletionExecutionState } from '@/services/accountCompletionExecution';
+import { deletionConfirmationHandoff, type DeletionConfirmation } from '@/services/accountDeletionConfirmation';
 
 type CompletionReadiness = (ownerId: string, requestId: string) => boolean;
-const unavailableReadiness: CompletionReadiness = () => false;
+
+const CONFIRMATION_MESSAGES: Readonly<Record<DeletionConfirmation, string>> = Object.freeze({
+  deleted: 'Your account has been deleted.',
+  deleted_notice: 'Your account has been deleted. Your trial email is retained to prevent repeat trials. Historical billing and support records may remain.',
+  deleted_cleanup_unverified: 'Your account was deleted, but complete cleanup could not be verified. Please contact support.',
+});
 
 interface DeletionResponse {
   outcome?: 'email_requested' | 'deleted' | 'refused' | 'incomplete' | 'verification_pending';
@@ -38,13 +44,28 @@ function closureResponse(value: unknown, action: 'request' | 'confirm'): Deletio
   return row as unknown as DeletionResponse;
 }
 
-export default function AccountDeletionPage({ completionReadiness = unavailableReadiness }:
+/**
+ * `completionReadiness` overrides the server decision in tests only. In the app the page offers the effect only on the
+ * server's owner- and request-bound readiness decision (`completion_readiness`, J1.f/J7.d step 6), held per
+ * {owner, request} until its short deadline. The generic status reason, the legacy flag and a secured capability never
+ * grant it, and the executor re-checks everything independently.
+ */
+export default function AccountDeletionPage({ completionReadiness }:
   { completionReadiness?: CompletionReadiness } = {}) {
   const { user, loading, signOut } = useAuthProvider();
   const token = accountDeletionToken();
   const [acknowledgement, setAcknowledgement] = useState<{ ownerId: string; checked: boolean } | null>(null);
   const [email, setEmail] = useState<{ ownerId: string; busy: boolean; message: string | null } | null>(null);
-  const [completion, setCompletion] = useState<{ ownerId: string; message: string } | null>(null);
+  // A verified deletion signs out, and the one-instance wrapper then remounts this page (see
+  // accountDeletionConfirmation.ts). The remounted page reads the handed-off confirmation while rendering. It carries no
+  // owner (`ownerId: ''` never equals a signed-in id), so `currentCompletion` shows it only while signed out.
+  const [completion, setCompletion] = useState<{ ownerId: string; message: string } | null>(() => {
+    const handedOff = deletionConfirmationHandoff.peek();
+    return handedOff ? { ownerId: '', message: CONFIRMATION_MESSAGES[handedOff] } : null;
+  });
+  // Unmounting ends the handoff: leaving the page, a new sign-in's remount, or the sign-out remount itself (which runs
+  // after the replacement page has already read it while rendering).
+  useEffect(() => () => deletionConfirmationHandoff.clear(), []);
   const [status, setStatus] = useState<{ ownerId: string; value: AccountDeletionStatus | null; busy: boolean } | null>(null);
   const statusGeneration = useRef(0);
   const statusDeadline = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -76,14 +97,26 @@ export default function AccountDeletionPage({ completionReadiness = unavailableR
   const [completionView, setCompletionView] = useState<
     { ownerId: string; requestId: string; value: AccountCompletionStatus } | null>(null);
   const retainedOwner = useRef<string | null>(null);
-  const readinessRef = useRef(completionReadiness);
-  readinessRef.current = completionReadiness;
+  const [serverReady, setServerReady] = useState<{ ownerId: string; requestId: string; expiresAt: number } | null>(null);
+  const serverReadyRef = useRef(serverReady);
+  serverReadyRef.current = serverReady;
+  const readinessFlight = useRef(false);
+  const serverReadiness = useCallback<CompletionReadiness>((ownerId, requestId) => {
+    const held = serverReadyRef.current;
+    return !!held && held.ownerId === ownerId && held.requestId === requestId && Date.now() < held.expiresAt;
+  }, []);
+  const readinessRef = useRef<CompletionReadiness>(completionReadiness ?? serverReadiness);
+  readinessRef.current = completionReadiness ?? serverReadiness;
+  const clearServerReady = useCallback(() => { serverReadyRef.current = null; setServerReady(null); }, []);
   const ownerAndRequest = useRef<{ ownerId: string | null; requestId: string | null; loading: boolean }>(
     { ownerId: null, requestId: null, loading: true });
   ownerAndRequest.current = { ownerId: user?.id ?? null,
     requestId: currentStatus?.value?.outcome === 'pending' ? currentStatus.value.requestId : null, loading };
   const executionState = useRef<CompletionExecutionState | null>(null);
   const executionFlight = useRef(false);
+  // J1.f: an interrupted save that can never settle (for example, the trial ended before Stop) holds up deletion.
+  const discardFlight = useRef(false);
+  const [discard, setDiscard] = useState<{ ownerId: string; busy: boolean; message: string | null } | null>(null);
   const [executionConfirmation, setExecutionConfirmation] = useState<{ ownerId: string; requestId: string; checked: boolean } | null>(null);
   const [executionAttempt, setExecutionAttempt] = useState<{ ownerId: string; requestId: string; phase: 'submitting' | 'unknown' | 'pending' } | null>(null);
   const readiness = useCallback((ownerId: string, requestId: string) => {
@@ -102,21 +135,23 @@ export default function AccountDeletionPage({ completionReadiness = unavailableR
   useLayoutEffect(() => {
     if (!user?.id) return; // Signed out (possibly because the account was deleted): keep the retained capability.
     if (retainedOwner.current !== null && retainedOwner.current !== user.id) {
+      clearServerReady();
       completionCapabilities.clear();
       completionGeneration.current += 1;
       setRetained(null);
       setCompletionView(null);
     }
     retainedOwner.current = user.id;
-  }, [user?.id]);
+  }, [user?.id, clearServerReady]);
 
   const readCompletion = useCallback(async (ownerId: string, requestId: string, generation: number) => {
     if (!completionTransport) return;
     const value = await readCompletionStatus(completionTransport, ownerId, requestId, Date.now);
     if (completionGeneration.current !== generation) return;
     // unavailable (incl. default-off/timeout) keeps today's pending display: never a completion inference.
+    if (value.outcome !== 'pending' || value.reason !== 'ready') clearServerReady();
     setCompletionView(value.outcome === 'unavailable' ? null : { ownerId, requestId, value });
-  }, [completionTransport]);
+  }, [completionTransport, clearServerReady]);
 
   const loadCompletion = useCallback(async (ownerId: string, requestId: string, ownerJwt: string) => {
     const generation = ++completionGeneration.current;
@@ -135,10 +170,11 @@ export default function AccountDeletionPage({ completionReadiness = unavailableR
   }, [completionTransport, readCompletion]);
 
   const dropCompletion = useCallback(() => {
+    clearServerReady();
     completionGeneration.current += 1;
     setRetained(null);
     setCompletionView(null);
-  }, []);
+  }, [clearServerReady]);
 
   /** Capability-only re-read for the retained request; never issues or acknowledges (no owner JWT is used). */
   // The signed-out recovery display follows the capability deadline by itself: one timer at `expiresAt` re-renders,
@@ -170,6 +206,27 @@ export default function AccountDeletionPage({ completionReadiness = unavailableR
       if (statusDeadline.current) clearTimeout(statusDeadline.current);
     };
   }, [user?.id]);
+
+  // Only the owner's own confirmed, pending deletion can discard, and never a take that is still recording: the server
+  // checks both. The take is recorded as discarded, not saved, and can never be saved afterwards.
+  const discardUnsaved = async () => {
+    if (!user || discardFlight.current) return;
+    const ownerId = user.id;
+    discardFlight.current = true;
+    setDiscard({ ownerId, busy: true, message: null });
+    let message: string | null = 'The unsaved recording could not be discarded. Check deletion status, then try again.';
+    try {
+      const client = getSupabaseClient();
+      const { data, error } = client ? await client.rpc('discard_unsaved_recordings_for_closure_v1') : { data: null, error: true };
+      const reply = !error && data && typeof data === 'object' ? data as { outcome?: unknown; reason?: unknown } : null;
+      if (reply?.outcome === 'discarded_not_saved') message = null;
+      else if (reply?.reason === 'recording_live') message = 'A recording is still in progress on another tab or device. Stop it, then try again.';
+    } catch { /* the bounded message above stands */ } finally {
+      discardFlight.current = false;
+    }
+    setDiscard(current => current?.ownerId === ownerId ? { ownerId, busy: false, message } : current);
+    if (message === null) refreshCompletion();
+  };
 
   const completePending = async () => {
     const current = ownerAndRequest.current;
@@ -207,8 +264,9 @@ export default function AccountDeletionPage({ completionReadiness = unavailableR
         || ownerAndRequest.current.requestId !== requestId) return;
       if (result.outcome === 'completed') {
         setCompletionView({ ownerId, requestId, value: result });
-        setCompletion({ ownerId, message: 'Your account has been deleted.' });
+        setCompletion({ ownerId, message: CONFIRMATION_MESSAGES.deleted });
         setExecutionAttempt(null);
+        deletionConfirmationHandoff.set('deleted');
         try { await signOut(); } catch { /* retain the verified result and status recovery capability */ }
       } else {
         setExecutionAttempt({ ownerId, requestId, phase: result.outcome === 'pending' ? 'pending' : 'unknown' });
@@ -217,7 +275,10 @@ export default function AccountDeletionPage({ completionReadiness = unavailableR
       if (operationEpoch.current === epoch && ownerAndRequest.current.ownerId === ownerId) {
         setExecutionAttempt({ ownerId, requestId, phase: 'unknown' });
       }
-    } finally { clearTimeout(authDeadline); executionFlight.current = false; }
+    } finally {
+      clearTimeout(authDeadline); executionFlight.current = false;
+      clearServerReady(); // a readiness decision is single-use: any further effect needs a fresh one
+    }
   };
 
   const refreshStatus = useCallback(async () => {
@@ -316,11 +377,11 @@ export default function AccountDeletionPage({ completionReadiness = unavailableR
         accountDeletionAttempts.finish(ownerId, confirmationId, { phase: 'reconciliation',
           message: 'Account deletion could not be verified. It may already have happened. Do not request another link or retry deletion; contact support for reconciliation.' });
       } else if (result.accountDeleted) {
-        const completionMessage = result.outcome === 'deleted'
-          ? 'Your account has been deleted. Your trial email is retained to prevent repeat trials. Historical billing and support records may remain.'
-          : 'Your account was deleted, but complete cleanup could not be verified. Please contact support.';
+        const confirmation: DeletionConfirmation = result.outcome === 'deleted' ? 'deleted_notice' : 'deleted_cleanup_unverified';
+        const completionMessage = CONFIRMATION_MESSAGES[confirmation];
         accountDeletionAttempts.finish(ownerId, confirmationId, { phase: 'completed', message: completionMessage });
         setCompletion({ ownerId, message: completionMessage });
+        deletionConfirmationHandoff.set(confirmation);
         try { await signOut(); } catch { /* deletion already happened; preserve the factual result */ }
       } else if (result.outcome === 'refused') {
         accountDeletionAttempts.finish(ownerId, confirmationId, { phase: 'ready',
@@ -365,6 +426,50 @@ export default function AccountDeletionPage({ completionReadiness = unavailableR
   const canComplete = !!user && !!retained && retained.ownerId === user.id && signedInMatch && recoverable
     && readiness(user.id, retained.requestId) && !submitted && !matchingExecution
     && (!shownCompletion || shownCompletion.outcome === 'pending');
+  // J1.f/J7.d step 6: while the held status for this owner's request reads pending/ready, ask the server for its
+  // owner- and request-bound readiness decision. The status reason only TRIGGERS the request; the server decision alone
+  // grants it. One flight at a time; every await is fenced by completion generation and owner. Re-asked at expiry.
+  const readinessWanted = !!user && !!retained && retained.ownerId === user.id && signedInMatch && recoverable
+    && !submitted && !matchingExecution && shownCompletion?.outcome === 'pending' && shownCompletion.reason === 'ready';
+  const [readyTick, setReadyTick] = useState(0);
+  useEffect(() => {
+    // An injected readiness (tests) owns the decision outright: never ask the server alongside it.
+    if (completionReadiness || !readinessWanted || !user || !retained || !completionTransport) return undefined;
+    const held = serverReadyRef.current;
+    if (held && held.ownerId === user.id && held.requestId === retained.requestId && Date.now() < held.expiresAt) {
+      const timer = setTimeout(() => setReadyTick(n => n + 1), Math.max(0, held.expiresAt - Date.now()));
+      return () => clearTimeout(timer);
+    }
+    // A held decision that is no longer valid here is dropped at once. The render that woke this effect may have read
+    // the clock just before the deadline and still shown the effect; clearing re-renders without it, so an expired
+    // offer is never left on screen while the fresh decision is asked for.
+    if (held) clearServerReady();
+    if (readinessFlight.current) return undefined;
+    readinessFlight.current = true;
+    const ownerId = user.id, requestId = retained.requestId, generation = completionGeneration.current;
+    const current = () => completionGeneration.current === generation && ownerAndRequest.current.ownerId === ownerId;
+    void (async () => {
+      let stale = false;
+      try {
+        const auth = await getSupabaseClient()?.auth.getSession();
+        const session = auth && !auth.error ? auth.data.session : null;
+        if (!current()) { stale = true; return; }
+        if (!session || session.user.id !== ownerId || !session.access_token) return;
+        const deadline = await requestExecutionReadiness(completionTransport, ownerId, requestId, session.access_token, Date.now);
+        if (!current()) { stale = true; return; }
+        if (deadline === null) return;
+        const next = { ownerId, requestId, expiresAt: deadline };
+        serverReadyRef.current = next;
+        setServerReady(next);
+      } catch { /* no decision: the effect stays unavailable */ } finally {
+        readinessFlight.current = false;
+        // A flight made stale by a refresh or owner change dropped its answer: run the effect again so the CURRENT
+        // generation gets its own decision. A genuine unavailable answer does not re-run (no polling loop).
+        if (stale) setReadyTick(n => n + 1);
+      }
+    })();
+    return undefined;
+  }, [completionReadiness, readinessWanted, user, retained, completionTransport, serverReady, readyTick, clearServerReady]);
 
   return <main className="mx-auto max-w-2xl px-4 pb-24 pt-28" data-testid="account-deletion-page">
     <h1 className="text-3xl font-bold">Delete account</h1>
@@ -394,6 +499,13 @@ export default function AccountDeletionPage({ completionReadiness = unavailableR
         : shownCompletion
         ? <div data-testid="account-completion-status"><AccountCompletionStatusNotice status={shownCompletion} /></div>
         : <p role="status" className="mt-6">Your deletion request is pending. Your account has not been deleted. Outstanding checkout operations: {currentStatus.value.checkoutPending}. No deletion will be retried from this page.</p>)}
+      {shownCompletion?.outcome === 'pending' && shownCompletion.reason === 'save_unsettled' && <div className="mt-6 space-y-4">
+        <p>If a recording was interrupted, for example because your free trial ended before you stopped it, it may not have been saved and is holding up deletion. Discarding it lets deletion continue. It cannot be saved afterwards.</p>
+        <Button variant="outline" disabled={discard?.ownerId === user.id && discard.busy} onClick={() => { void discardUnsaved(); }}>
+          Discard unsaved recording
+        </Button>
+      </div>}
+      {discard?.ownerId === user.id && discard.message && <p role="status" className="mt-6">{discard.message}</p>}
       {canComplete && retained && user && <div className="mt-6 space-y-4">
         <label className="flex items-start gap-3"><input type="checkbox"
           checked={executionConfirmation?.ownerId === user.id && executionConfirmation.requestId === retained.requestId && executionConfirmation.checked}

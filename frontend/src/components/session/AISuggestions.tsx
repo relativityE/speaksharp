@@ -12,18 +12,24 @@ import {
   trackPracticeLoopReviewRequested,
   type PracticeLoopReviewFailureReason,
 } from '@/services/practiceLoopTelemetry';
-import { PracticeLoopReviewPair } from '@/components/review/PracticeLoopReviewPair';
+import { PracticeLoopReviewPair, SavedNextActionBlock } from '@/components/review/PracticeLoopReviewPair';
 import { loadSavedSessionReview } from '@/services/review/savedSessionReview';
+import type { SavedNextAction } from '@/services/review/savedNextAction';
 import { deriveReviewState } from './reviewState';
 import { COACHING_ERROR_SESSION_ASSURANCE, UNAVAILABLE_MESSAGE } from './reviewCopy';
 import { CoachingDisclosure } from './CoachingDisclosure';
 import { createCoachingDiagnosticId, rememberCoachingDiagnostic } from '@/services/coachingDiagnosticLink';
 import { savedTakeAttempt } from '@/services/telemetry/savedTakeTarget';
 import {
-  reportedProviderAttempts, snapshotCoachingOrigin, trackAiCoachingDiagnostic, trackAiCoachingLifecycle,
-  type AiCoachingDiagnosticTelemetry, type CoachingLifecycleEndReason, type CoachingLifecycleOrigin, type CoachingLifecycleStage,
+  snapshotCoachingOrigin, trackAiCoachingDiagnostic, trackAiCoachingLifecycle,
+  type CoachingLifecycleEndReason, type CoachingLifecycleOrigin, type CoachingLifecycleStage,
 } from '@/services/practiceLoopTelemetry';
-import { coachingErrorMessage, providerCodeFields } from '@/services/telemetry/providerCodes';
+import { coachingErrorMessage } from '@/services/telemetry/providerCodes';
+import { diagnosticEvent } from '@/services/coachingDiagnosticEvent';
+import {
+  captureCoachingConsent, coachingAllowed, coachingConsentStillHolds, loadPracticePrivacy, transcriptSaveAllowed,
+  usePracticePrivacyStore,
+} from '@/services/practicePrivacy';
 
 /**
  * #1538 (Codex P1 r4117321439): exactly two accepted versions — `gemini_coaching_focus_v1` marks a pair generated from
@@ -43,6 +49,11 @@ interface AISuggestionsProps {
   transcript?: string;
   /** Completed-session authority from SessionPage: persistence is terminal and the final snapshot had words. */
   canReview?: boolean;
+  /**
+   * #2187 (Codex P2): the take is SAVED (and, for Focus Points, its point results are written), whatever happened to its
+   * transcript. The saved next action follows this, not `canReview`: a take saved with transcript saving off still has one.
+   */
+  savedSessionReady?: boolean;
   sessionId?: string;
   initialSuggestions?: AISuggestionsData;
   /** #1473 — delay before the single automatic retry of a recoverable failure. Product uses the default. */
@@ -136,53 +147,6 @@ const readServerDiagnostic = async (value: unknown): Promise<Record<string, unkn
   return null;
 };
 
-const validUuid = (value: unknown): value is string => typeof value === 'string'
-  && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
-
-const diagnosticEvent = (
-  server: Record<string, unknown> | null,
-  input: { requestId: string | null; attemptId: string | null; clientAttempt: number; outcome: AiCoachingDiagnosticTelemetry['outcome']; reason: string; totalMs: number; product?: 'open_mic' | 'focus_points'; },
-): AiCoachingDiagnosticTelemetry => {
-  const release = typeof window !== 'undefined' ? window.__APP_RUNTIME_CONFIG__?.release : null;
-  const boundedInt = (value: unknown, max: number): number | null =>
-    Number.isInteger(value) && Number(value) >= 0 ? Math.min(max, Number(value)) : null;
-  const knownReason = new Set([
-    'none', 'invalid_request', 'auth_failed', 'profile_unavailable', 'session_not_found', 'product_mismatch',
-    'focus_context_unavailable', 'focus_results_pending', 'transcript_unavailable', 'product_unknown',
-    'service_configuration', 'entitlement_unavailable', 'access_denied', 'quota_unavailable', 'quota_exceeded',
-    'provider_http_4xx', 'provider_http_5xx', 'provider_transport', 'provider_timeout', 'missing_text',
-    'invalid_shape', 'over_character_ceiling', 'missing_model_version', 'authority_unverified', 'persist_failed',
-    'internal_error', 'network', 'invalid_response', 'unavailable', 'provider_malformed_response',
-  ]);
-  const phase = new Set(['request', 'auth', 'session', 'focus', 'cache', 'entitlement', 'quota', 'provider', 'persist', 'complete', 'client']);
-  return {
-    ...(validUuid(server?.request_id) || input.requestId
-      ? { diagnostic_request_id: validUuid(server?.request_id) ? server!.request_id as string : input.requestId! } : {}),
-    ...(validUuid(server?.attempt_id) || input.attemptId
-      ? { diagnostic_attempt_id: validUuid(server?.attempt_id) ? server!.attempt_id as string : input.attemptId! } : {}),
-    client_attempt: input.clientAttempt,
-    outcome: input.outcome,
-    phase: typeof server?.phase === 'string' && phase.has(server.phase) ? server.phase : 'client',
-    reason: typeof server?.reason === 'string' && knownReason.has(server.reason) ? server.reason : input.reason,
-    status: boundedInt(server?.status, 599),
-    provider_status: boundedInt(server?.provider_status, 599),
-    provider: server?.provider === 'google_gemini' ? 'google_gemini' : 'none',
-    configured_model: typeof server?.configured_model === 'string' ? server.configured_model : null,
-    observed_model: typeof server?.observed_model === 'string' ? server.observed_model : null,
-    source: server?.source === 'fresh' || server?.source === 'cache' ? server.source : 'unknown',
-    provider_attempts: reportedProviderAttempts(server?.provider_attempts),
-    retry_count: boundedInt(server?.retry_count, 4) ?? 0,
-    provider_duration_ms: boundedInt(server?.provider_duration_ms, 600_000),
-    total_duration_ms: boundedInt(server?.total_duration_ms, 600_000) ?? Math.min(600_000, Math.max(0, Math.round(input.totalMs))),
-    prompt_sha256: typeof server?.prompt_sha256 === 'string' && /^[0-9a-f]{64}$/i.test(server.prompt_sha256) ? server.prompt_sha256 : null,
-    product: input.product ?? 'unknown',
-    has_session: true,
-    client_release_id: typeof release === 'string' && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(release) ? release : null,
-    // #1258 (PO 2026-10-12): the provider's decoded codes and each attempt's outcome, re-validated here.
-    ...providerCodeFields(server),
-  };
-};
-
 /**
  * Classify a failed review request FROM THE SERVER'S STATUS, never from its prose.
  *
@@ -201,7 +165,25 @@ const diagnosticEvent = (
  * The status is what the server decided. The mapping below is taken from the function's own responses.
  */
 /** #1473 — the ONLY closed code the edge function may send, and the only one this client acts on. */
+const COACHING_MODEL_BACKOFF_CODE = 'coaching_model_backoff';
 const SERVICE_CONFIGURATION_CODE = 'service_configuration';
+/**
+ * #1835 — the coaching function's consent refusals: `consent_required` (403) when the owner's own choice does not allow
+ * a new review, `consent_unavailable` (503) when the choice could not be read. Both are sent before any provider call.
+ */
+const CONSENT_REQUIRED_CODE = 'consent_required';
+const CONSENT_UNAVAILABLE_CODE = 'consent_unavailable';
+type ClosedFailureCode = typeof COACHING_MODEL_BACKOFF_CODE | typeof SERVICE_CONFIGURATION_CODE | typeof CONSENT_REQUIRED_CODE | typeof CONSENT_UNAVAILABLE_CODE;
+const CLOSED_FAILURE_CODES: ReadonlySet<string> = new Set<ClosedFailureCode>([
+  COACHING_MODEL_BACKOFF_CODE, SERVICE_CONFIGURATION_CODE, CONSENT_REQUIRED_CODE, CONSENT_UNAVAILABLE_CODE,
+]);
+
+/** #1835 — the S4/S5 band copy, and the band shown when a review is dropped because coaching was turned off. */
+export const COACHING_OFF_SAVE_OFF = 'AI coaching is off because transcripts aren\u2019t being saved.';
+export const COACHING_OFF_SAVE_ON = 'AI coaching is off. Your session and transcript are saved.';
+export const COACHING_STOPPED = 'Coaching stopped. This review isn\u2019t shown because AI coaching was turned off.';
+export const CONSENT_REQUIRED_MESSAGE = 'AI coaching is off, so no review was requested. Your session is saved.';
+export const CONSENT_UNAVAILABLE_MESSAGE = 'Your privacy choices couldn\u2019t be checked, so no review was requested. Your session is saved.';
 
 /**
  * Read the allowlisted closed code and validated catalog verdict from one defensive body clone.
@@ -211,7 +193,7 @@ const SERVICE_CONFIGURATION_CODE = 'service_configuration';
  * The provider body/error prose is never returned, and catalog display adds no extra body read.
  */
 const readClosedFailure = async (err: unknown): Promise<{
-  code: typeof SERVICE_CONFIGURATION_CODE | null; coachingMessage: string | null;
+  code: ClosedFailureCode | null; coachingMessage: string | null;
 }> => {
   const empty = { code: null, coachingMessage: null };
   const ctx = (err as { context?: unknown } | null)?.context as { clone?: unknown } | undefined;
@@ -222,7 +204,7 @@ const readClosedFailure = async (err: unknown): Promise<{
     const payload = body as Record<string, unknown>;
     const diagnostic = payload.diagnostics;
     return {
-      code: payload.code === SERVICE_CONFIGURATION_CODE ? SERVICE_CONFIGURATION_CODE : null,
+      code: typeof payload.code === 'string' && CLOSED_FAILURE_CODES.has(payload.code) ? payload.code as ClosedFailureCode : null,
       coachingMessage: diagnostic && typeof diagnostic === 'object' && !Array.isArray(diagnostic)
         ? coachingErrorMessage(diagnostic as Record<string, unknown>, payload.code, errorStatus(err)) : null,
     };
@@ -278,7 +260,7 @@ export const AI_REVIEW_AUTO_RETRY_BACKOFF_MS = 2500;
 
 const getSafeAiSuggestionError = (
   err: unknown,
-  closedCode: typeof SERVICE_CONFIGURATION_CODE | null = null,
+  closedCode: ClosedFailureCode | null = null,
   coachingMessage: string | null = null,
 ): SafeSuggestionError => {
   if (isTransportFailure(err) && errorStatus(err) === null) {
@@ -286,11 +268,23 @@ const getSafeAiSuggestionError = (
   }
 
   // #1473 — the server's closed code, honoured only on the status the edge function sends it with.
+  if (closedCode === COACHING_MODEL_BACKOFF_CODE && errorStatus(err) === 503) {
+    return { reason: 'unavailable', message: 'Coaching is busy. Your session is saved; please try again later.' };
+  }
   if (closedCode === SERVICE_CONFIGURATION_CODE && errorStatus(err) === 503) {
     return {
       reason: 'service_configuration',
       message: "Review isn't available for this session. Your session is saved.",
     };
+  }
+
+  // #1835 — consent refusals, each honoured only on the status the edge function sends it with. `consent_required` is
+  // terminal (a press cannot change the owner's choice); `consent_unavailable` keeps the manual Try again.
+  if (closedCode === CONSENT_REQUIRED_CODE && errorStatus(err) === 403) {
+    return { reason: 'access_denied', message: CONSENT_REQUIRED_MESSAGE };
+  }
+  if (closedCode === CONSENT_UNAVAILABLE_CODE && errorStatus(err) === 503) {
+    return { reason: 'unavailable', message: CONSENT_UNAVAILABLE_MESSAGE };
   }
 
   switch (errorStatus(err)) {
@@ -366,7 +360,7 @@ const endLifecycle = (lc: CoachingLifecycle | null, reason: CoachingLifecycleEnd
 };
 
 const AISuggestions: React.FC<AISuggestionsProps> = ({
-  transcript = '', canReview, sessionId, initialSuggestions, retryBackoffMs = AI_REVIEW_AUTO_RETRY_BACKOFF_MS,
+  transcript = '', canReview, savedSessionReady, sessionId, initialSuggestions, retryBackoffMs = AI_REVIEW_AUTO_RETRY_BACKOFF_MS,
   sessionLabel, product, blockedReason,
 }) => {
   const activeSessionRef = useRef(sessionId);
@@ -397,6 +391,16 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
   const visibleReviewRef = useRef({ sessionId, suggestions });
   visibleReviewRef.current = { sessionId, suggestions };
   const reviewReady = Boolean(sessionId && (canReview ?? Boolean(transcript.trim())));
+  // #1835 — the owner's own practice privacy choice. Until it is read nothing is requested (the band stays "on its way");
+  // once read, a choice that does not allow coaching shows the S4/S5 band and never requests. A review already saved for
+  // this session (`initialSuggestions`) is still shown: turning coaching off stops future use, it does not hide the past.
+  const privacy = usePracticePrivacyStore();
+  const privacySettled = privacy.status !== 'loading';
+  const coachingOn = coachingAllowed(privacy);
+  const coachingOff = privacySettled && !coachingOn;
+  const saveOn = transcriptSaveAllowed(privacy);
+  // A request this component made whose answer arrived after coaching was turned off (or the choice changed): not shown.
+  const [revokedFor, setRevokedFor] = useState<string | null>(null);
   const reviewCardRef = useRef<HTMLDivElement>(null);
   const renderedReceiptRef = useRef<string | null>(null);
   /** #1593 — the request lifecycle in flight, and the one whose review is the one on screen (for ready/rendered). */
@@ -408,17 +412,26 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
    * review is showing. A read only: it never requests coaching. Keyed on the session so a superseded session's
    * evidence can never appear under the current one.
    */
-  const [evidenceFor, setEvidenceFor] = useState<{ sessionId: string; lines: string[] } | null>(null);
+  const [evidenceFor, setEvidenceFor] = useState<{ sessionId: string; lines: string[]; nextAction: SavedNextAction | null } | null>(null);
   const hasSuggestions = Boolean(suggestions);
+  // R3 #2176 (#2187 review): the saved read also carries the take's one saved next action, which never depends on an AI
+  // answer, so it runs once the saved session is reviewable (coaching off included), not only after a review arrives, and
+  // once the take is saved even when its transcript was not (#2187 Codex P2: the action never needed the transcript).
+  const savedReadable = Boolean(sessionId && (hasSuggestions || reviewReady || savedSessionReady));
   useEffect(() => {
-    if (!sessionId || !hasSuggestions) return;
+    if (!sessionId || !savedReadable) return;
     let active = true;
     void loadSavedSessionReview(sessionId).then((saved) => {
-      if (active) setEvidenceFor({ sessionId, lines: saved.evidence });
+      // R3 #2176: the take's ONE saved next action, carried only when the loader proved the row is this take's.
+      if (active) setEvidenceFor({ sessionId, lines: saved.evidence, nextAction: saved.loadedSessionId === sessionId ? saved.nextAction ?? null : null });
     });
     return () => { active = false; };
-  }, [sessionId, hasSuggestions]);
+  }, [sessionId, savedReadable]);
   const evidence = evidenceFor && evidenceFor.sessionId === sessionId ? evidenceFor.lines : [];
+  const savedNextAction = evidenceFor && evidenceFor.sessionId === sessionId && evidenceFor.nextAction
+    ? { sessionId, action: evidenceFor.nextAction } : null;
+  // #2187: until THIS take's saved read settles, whether it has a saved action is unknown, so the AI's own step waits too.
+  const nextActionPending = Boolean(sessionId) && !(evidenceFor && evidenceFor.sessionId === sessionId);
 
   useEffect(() => {
     setView({
@@ -637,14 +650,20 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
 
   const fetchSuggestions = useCallback(async () => {
     if (!reviewReady || !sessionId) return;
+    // #1835 — no fresh request unless THIS owner's recorded choice allows coaching now. The token is checked again before
+    // every attempt and before a result is shown, so a turn-off while the request runs drops its answer.
+    const consent = captureCoachingConsent();
+    if (!consent) return;
     const requestSessionId = sessionId;
+    setRevokedFor(null);
     const requestGeneration = requestGenerationRef.current + 1;
     requestGenerationRef.current = requestGeneration;
     if (retryTimerRef.current) { clearTimeout(retryTimerRef.current); retryTimerRef.current = null; }
     const isCurrentRequest = () =>
       mountedRef.current
       && activeSessionRef.current === requestSessionId
-      && requestGenerationRef.current === requestGeneration;
+      && requestGenerationRef.current === requestGeneration
+      && usePracticePrivacyStore.getState().ownerId === consent.ownerId;
 
     const diagnosticRequestId = createCoachingDiagnosticId();
     if (diagnosticRequestId) rememberCoachingDiagnostic(requestSessionId, diagnosticRequestId);
@@ -687,6 +706,15 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
       lifecycle.waitingRetry = false;
       // A route exit before this attempt starts sends nothing new.
       if (!mountedRef.current) { endLifecycle(lifecycle, lifecycle.retiredAs ?? 'unmounted'); return; }
+      // #1835 — a turn-off (or another owner) before this attempt starts sends nothing new.
+      if (!coachingConsentStillHolds(consent)) {
+        endLifecycle(lifecycle, 'superseded_request');
+        if (isCurrentRequest()) {
+          setView({ sessionId: requestSessionId, suggestions: null, isLoading: false, error: null, retrying: false });
+          setRevokedFor(requestSessionId);
+        }
+        return;
+      }
       lifecycle.abort = typeof AbortController === 'undefined' ? null : new AbortController();
       lifecycleStage(lifecycle, 'requested');
       // Not an abort: if the invoke has not settled within the client allowance the lifecycle ends `timeout`, and a late
@@ -738,6 +766,19 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
 
         const persistedSuggestions = parseAISuggestions(data?.suggestions, product);
         lifecycleStage(lifecycle, 'response_parsed', { parseValid: Boolean(persistedSuggestions) });
+        // #1835 — a late answer after a turn-off (or a re-recorded choice, or another owner) is dropped, not shown.
+        if (persistedSuggestions && !coachingConsentStillHolds(consent)) {
+          trackAiCoachingDiagnostic(diagnosticEvent(serverDiagnostic, {
+            requestId: diagnosticRequestId, attemptId: diagnosticAttemptId, clientAttempt: attempt,
+            outcome: 'superseded', reason: 'unavailable', totalMs: performance.now() - attemptStartedAt, product,
+          }));
+          endLifecycle(lifecycle, isCurrentRequest() ? 'superseded_request' : notCurrentReason());
+          if (isCurrentRequest()) {
+            setView({ sessionId: requestSessionId, suggestions: null, isLoading: false, error: null, retrying: false });
+            setRevokedFor(requestSessionId);
+          }
+          return;
+        }
         if (persistedSuggestions) {
           trackAiCoachingDiagnostic(diagnosticEvent(serverDiagnostic, {
             requestId: diagnosticRequestId, attemptId: diagnosticAttemptId, clientAttempt: attempt,
@@ -762,13 +803,12 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
         if (lifecycle.watchdog) { clearTimeout(lifecycle.watchdog); lifecycle.watchdog = null; }
         lifecycle.abort = null;
         serverDiagnostic = await readServerDiagnostic(err);
-        // #1258 — Focus Points results not saved yet: nothing was spent, so wait and ask again (still "coming",
-        // never an error), without consuming a lifecycle attempt. Bounded by FOCUS_RESULTS_PENDING_WAITS.
+        // Focus results or model readiness can be briefly pending before any quota or provider call.
+        // Both use the same bounded wait without consuming a lifecycle attempt.
         if (errorStatus(err) === 425 && pendingWaits < FOCUS_RESULTS_PENDING_WAITS) {
-          serverDiagnostic = await readServerDiagnostic(err);
           trackAiCoachingDiagnostic(diagnosticEvent(serverDiagnostic, {
             requestId: diagnosticRequestId, attemptId: diagnosticAttemptId, clientAttempt: attempt,
-            outcome: 'retrying', reason: 'focus_results_pending',
+            outcome: 'retrying', reason: serverDiagnostic?.reason === 'coaching_model_pending' ? 'coaching_model_pending' : 'focus_results_pending',
             totalMs: performance.now() - attemptStartedAt, product,
           }));
           pendingWaits += 1;
@@ -787,6 +827,12 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
         logger.error({ err }, "Error fetching AI suggestions:");
         const closedFailure = await readClosedFailure(err);
         failure = getSafeAiSuggestionError(err, closedFailure.code, closedFailure.coachingMessage);
+        // Decoding can outlive this request or account. Only the current request's still-current
+        // consent may trigger a refresh; loadPracticePrivacy also switches owners for AuthProvider.
+        if (closedFailure.code === CONSENT_REQUIRED_CODE && errorStatus(err) === 403
+          && isCurrentRequest() && coachingConsentStillHolds(consent)) {
+          void loadPracticePrivacy(consent.ownerId);
+        }
       }
 
       if (!isCurrentRequest()) {
@@ -832,9 +878,13 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
     // A session that already carries a stored review needs no request at all.
     if (suggestions) { autoRequestedRef.current = sessionId; return; }
     if (isLoading || error) return;
+    // #1835 — automatic coaching waits for this owner's choice to be read, and is paused when it does not allow coaching.
+    // A take reviewed with coaching off is not requested later on its own if coaching is turned on afterwards.
+    if (!privacySettled) return;
     autoRequestedRef.current = sessionId;
+    if (!coachingOn) return;
     void fetchSuggestions();
-  }, [reviewReady, sessionId, suggestions, isLoading, error, fetchSuggestions]);
+  }, [reviewReady, sessionId, suggestions, isLoading, error, fetchSuggestions, privacySettled, coachingOn]);
 
   /**
    * #1422 — ONE SETTLED/UNSETTLED SIGNAL, published where the journey can read it.
@@ -889,11 +939,16 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
    * what actually happened, in product language — the raw provider prose never reaches the user — and a
    * manual Try again is offered only where a press could change the answer (NO_MANUAL_RETRY_REASONS).
    */
-  const inFlight = isLoading || retrying;
+  // #1835 — a turn-off makes this the coaching-off band at once, even mid-request; the request's answer is dropped.
+  const revoked = revokedFor === sessionId || (coachingOff && (isLoading || retrying));
+  const inFlight = (isLoading || retrying) && !revoked;
   const terminal = Boolean(error) && !retrying && !isLoading;
   const stillComing = inFlight || terminal;
   const failureReason = failureReasonFor && failureReasonFor.sessionId === sessionId ? failureReasonFor.reason : null;
-  const manualRetryOffered = terminal && reviewReady && failureReason !== null && !NO_MANUAL_RETRY_REASONS.has(failureReason);
+  const manualRetryOffered = terminal && reviewReady && coachingOn && failureReason !== null
+    && !NO_MANUAL_RETRY_REASONS.has(failureReason);
+  // #1835 — the S4/S5 band replaces the "on its way" and not-ready lines when the owner's choice does not allow coaching.
+  const offBand = !suggestions && (revoked || (coachingOff && !terminal));
 
   return (
     <div
@@ -942,7 +997,30 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
       {/* #1258 punch list D3 (PM disposition 6045315752): the in-flight band uses existing approved copy and no counts
           panel — the THIS RUN card already shows them. "Session saved." is stated only once the saved session is
           reviewable; nothing here promises that a result will necessarily arrive. */}
-      {stillComing && inFlight && (
+      {/* R3 #2176 (#2187 review): the take's one saved action when no AI review is shown (coaching off, a failed or pending
+          request). With a review it sits inside the shared pair instead, so it is never shown twice. */}
+      {savedNextAction && !(suggestions && !stillComing) && (
+        <div className="mb-4"><SavedNextActionBlock nextAction={savedNextAction} /></div>
+      )}
+
+      {offBand && (
+        <div data-testid="ai-suggestions-coaching-off" data-coaching-off={revoked ? 'stopped' : saveOn ? 'ai_off' : 'save_off'}>
+          <p className="max-w-[560px] text-[17px] font-bold leading-snug text-ink-text" data-testid="ai-suggestions-headline">
+            {revoked ? COACHING_STOPPED : saveOn ? COACHING_OFF_SAVE_ON : COACHING_OFF_SAVE_OFF}
+          </p>
+          {!revoked && (
+            <a
+              href="/account#privacy-data"
+              className="mt-3.5 inline-flex min-h-[44px] items-center rounded-lg border border-ink-hairline px-4 text-[14px] font-extrabold text-ink-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signature focus-visible:ring-offset-2 focus-visible:ring-offset-ink"
+              data-testid="ai-suggestions-privacy-link"
+            >
+              {saveOn ? 'Turn on AI coaching' : 'Change in Privacy & data'}
+            </a>
+          )}
+        </div>
+      )}
+
+      {!offBand && stillComing && inFlight && (
         <div data-testid="ai-suggestions-still-coming">
           <p className="max-w-[560px] text-[17px] font-bold leading-snug text-ink-text" data-testid="ai-suggestions-headline">
             Your review is on its way.
@@ -967,7 +1045,7 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
 
       {/* #1258 punch list D3 (Rev 2 §2.2): one message, a real Try again, the disclosure directly under it, and no
           counts panel (the THIS RUN card already shows them). A terminal reason gets the message alone. */}
-      {stillComing && !inFlight && (
+      {!offBand && stillComing && !inFlight && (
         <div data-testid="ai-suggestions-still-coming">
           <p className="max-w-[560px] text-[17px] font-bold leading-snug text-ink-text" data-testid="ai-suggestions-headline">
             {error}
@@ -996,10 +1074,12 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
           whatWorked={suggestions.what_worked}
           whatToTryNext={suggestions.what_to_try_next}
           evidence={evidence}
+          nextAction={savedNextAction}
+          nextActionPending={nextActionPending}
         />
       )}
 
-      {!stillComing && !suggestions && !reviewReady && (
+      {!offBand && !stillComing && !suggestions && !reviewReady && (
         <p className="text-[15px] font-semibold text-ink-muted" data-testid={blockedReason ? 'practice-loop-review-blocked' : 'practice-loop-review-not-ready'}>
           {blockedReason ? blockedReason : sessionId
             ? 'A review needs a completed session with a saved transcript.'
@@ -1007,7 +1087,7 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
         </p>
       )}
 
-      {!stillComing && !suggestions && reviewReady && (
+      {!offBand && !stillComing && !suggestions && reviewReady && (
         <p className="text-[15px] font-semibold text-ink-muted" data-testid="ai-suggestions-idle">
           Your review is on its way.
         </p>
@@ -1021,7 +1101,8 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
         session inputs went to the AI service from text attached to a button they never touched, so it sits in the card
         body, in the same region as the review and its progress state. It is a statement, not a gate.
       */}
-      {!(stillComing && !inFlight) && (
+      {/* #1835 — the disclosure says the transcript IS sent, so it never renders while coaching is off. */}
+      {!offBand && !(stillComing && !inFlight) && (coachingOn || Boolean(suggestions)) && (
         <p className="mt-4 text-[12px] font-medium text-ink-muted" data-testid="ai-suggestions-disclosure">
           <CoachingDisclosure product={product} />
         </p>

@@ -12,15 +12,16 @@
       ]
     },
     "tests/live/rwt-open-mic-first-session.live.spec.ts": {
-      "sha256": "ecf5710f1a3da1eef203e058dd935c07de39bfecb23bcdb8607615d246217024",
-      "gitBlobSha1": "d9dfd8481acf76329765898e8aed652869392f91",
+      "sha256": "f78f0450cc814b2cab9c567878811a5ec12ac9b0c82290a82e77194f35746490",
+      "gitBlobSha1": "5a26c7fd5caf51bd4eebbd652d922c2548c06396",
       "declarations": [
         "COACHING_WORD_TARGET",
         "COACHING_WORD_TARGET_MIN",
         "WELL_HEADINGS",
         "NEXT_HEADINGS",
         "samePhrase"
-      ]
+      ],
+      "reextractedFor": "R3 #2176: NEXT_HEADINGS reads \"Coach’s note\" first; this file re-extracted from the R3 branch. The other selected declarations re-extract byte-identical and keep their sourceSha bindings."
     },
     "tests/live/helpers/rwtFocusPointsJourney.ts": {
       "sha256": "ec9a0f72ca4781f0415ccaab77e206eab7ef0ed11bf558d655d458b60a8430bd",

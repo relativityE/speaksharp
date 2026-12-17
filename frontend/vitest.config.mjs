@@ -9,6 +9,7 @@ import fs from 'fs';
 // #1262 — single coverage-threshold authority, shared with scripts/merge-coverage.mjs so the local gate
 // and the CI (sharded) gate can never drift apart.
 import { toVitestThresholds } from '../scripts/coverage-thresholds.mjs';
+import DurationSequencer from '../scripts/ci-duration-sequencer.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -32,6 +33,8 @@ export default defineConfig({
     ]
   },
   test: {
+    // Scheduling hints only: every discovered spec is still executed exactly once.
+    sequence: process.env.CI_SHARD_MODE === 'true' ? { sequencer: DurationSequencer } : undefined,
     globals: true,
     environment: 'jsdom',
     root: path.resolve(__dirname, '..'),
@@ -47,7 +50,9 @@ export default defineConfig({
     // widens a glob to `**/`.
     exclude: ['node_modules/', 'dist/', 'build/', '**/*.spec.{ts,tsx}', 'test-support/**', '**/test-support/**'],
     setupFiles: [
-      path.resolve(__dirname, './tests/setup.ts')
+      path.resolve(__dirname, './tests/setup.ts'),
+      // #2034 diagnostic: observation only, and only when CI sets VITEST_DIAG_DIR (unit shard 3).
+      ...(process.env.VITEST_DIAG_DIR ? [path.resolve(__dirname, '../scripts/diagnostics/vitest-worker-diagnostics.mjs')] : []),
     ],
     testTimeout: 30000,
     hookTimeout: 10000,
@@ -127,3 +132,4 @@ export default defineConfig({
     exclude: []
   }
 });
+
