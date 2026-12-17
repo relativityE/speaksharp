@@ -636,6 +636,39 @@ describe('process item 6 — exact-head Code + Security review via codex-review-
     holds('human-authored copy', nonReady({}, human));
   });
 
+  it('CASUALTY (Sam): a present but malformed review-state marker never falls back to the Ready path', () => {
+    expect.hasAssertions();
+    const malformed = {
+      'marker with no braces': '<!-- codex-review-state:v1 -->',
+      'marker with no closing delimiter': `<!-- codex-review-state:v1 ${JSON.stringify({ code_review: {} })}`,
+      'marker with a bare array': '<!-- codex-review-state:v1 [] -->',
+      'marker outside an HTML comment': 'codex-review-state:v1',
+    };
+    for (const [label, marker] of Object.entries(malformed)) {
+      holds(`${label}, no Ready event`, nonReady({ states: [marker] }));
+      // Valid legacy Ready evidence (Ready event, branch history, Ready triggers) must not rescue it.
+      holds(`${label}, valid legacy Ready evidence`, pullRequest({
+        comments: [{ author: bot, body: body({ states: [marker], trigger: 'Draft marked ready' }), createdAt: at(25) }],
+      }));
+    }
+    // CONTROL: the same legacy Ready evidence with NO marker still qualifies through the Ready path.
+    expect(receiptFor(pullRequest({ comments: [{ author: bot, body: body({ states: [], trigger: 'Draft marked ready' }), createdAt: at(25) }] })))
+      .toMatchObject({ qualified: true, reviewedSha: HEAD });
+  });
+
+  it('CASUALTY (Sam): Security\'s unresolved flag must be exactly null or false', () => {
+    expect.hasAssertions();
+    for (const value of [undefined, 0, '', 'false', 'null', {}, []]) {
+      const security = value === undefined ? { has_unresolved_findings: undefined } : { has_unresolved_findings: value };
+      holds(`security has_unresolved_findings=${JSON.stringify(value) ?? 'missing'}`, nonReady({ states: [state({ security })] }));
+    }
+    // CONTROL: exactly null and exactly false qualify.
+    for (const value of [null, false]) {
+      expect(receiptFor(nonReady({ states: [state({ security: { has_unresolved_findings: value } })] })))
+        .toMatchObject({ qualified: true, reviewedSha: HEAD });
+    }
+  });
+
   it('ADAPTED RECEIPT (not a live non-Ready result): #2100\'s real provider summary at 770b540c qualifies with no Ready event read', () => {
     const sha = '770b540cb26aad6c80019e97393c7fd1a7a771e7';
     const real = [

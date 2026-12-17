@@ -149,14 +149,19 @@ function automaticReviewsBindHead({ body, pullRequest, head, historical = false 
  */
 const REVIEW_STATE = /<!--\s*codex-review-state:v1\s+(\{[^]*?\})\s*-->/g;
 const FULL_HEAD = /^[0-9a-f]{40}$/;
+// Presence is detected from the bare marker, independently of the JSON pattern, so a present but malformed block
+// (no braces, no closing delimiter, outside a comment) refuses instead of falling back to the Ready path.
+const REVIEW_STATE_MARKER = /codex-review-state:v1/g;
+const hasReviewStateMarker = (body) => [...body.matchAll(REVIEW_STATE_MARKER)].length > 0;
 function reviewStateBindsHead(body, head) {
   const blocks = [...body.matchAll(REVIEW_STATE)];
-  if (blocks.length !== 1 || !FULL_HEAD.test(head)) return false;
+  if (blocks.length !== 1 || [...body.matchAll(REVIEW_STATE_MARKER)].length !== 1 || !FULL_HEAD.test(head)) return false;
   let state;
   try { state = JSON.parse(blocks[0][1]); } catch { return false; }
   const code = state?.code_review, security = state?.security_review;
   return code?.status === 'completed' && code.commit_sha === head && code.has_unresolved_findings === false
-    && security?.status === 'completed' && security.commit_sha === head && security.has_unresolved_findings !== true;
+    && security?.status === 'completed' && security.commit_sha === head
+    && (security.has_unresolved_findings === null || security.has_unresolved_findings === false);
 }
 
 function findTrustedCompletionMetadata({ pullRequest, head, historical }) {
@@ -173,7 +178,7 @@ function findTrustedCompletionMetadata({ pullRequest, head, historical }) {
   // #1438 Codex P1s `3992603040` + `3992907765` — both automatic reviews must have completed for THIS head's Ready
   // trigger, bound through GitHub's lifecycle record. See `automaticReviewsBindHead`.
   // A review-state block, when present, alone decides; only an older receipt without one uses the Ready path.
-  const hasReviewState = [...body.matchAll(REVIEW_STATE)].length > 0;
+  const hasReviewState = hasReviewStateMarker(body);
   if (hasReviewState ? !reviewStateBindsHead(body, head) : !automaticReviewsBindHead({ body, pullRequest, head, historical })) {
     return null;
   }
@@ -394,7 +399,7 @@ export function historicalReview(pullRequest) {
   if (!code || !security) return null;
   const completedAt = Math.max(code.completedAt, security.completedAt);
   // Older Ready-path receipt (no review-state block): originalReviewOf verified this Ready event predates both reviews.
-  if (![...body.matchAll(REVIEW_STATE)].length) {
+  if (!hasReviewStateMarker(body)) {
     if (code.trigger !== READY_TRIGGER || security.trigger !== READY_TRIGGER) return null;
     return { reviewedSha, readyAt: Math.max(...pullRequest.timelineItems.nodes.map(event => Date.parse(event.createdAt))), completedAt };
   }
