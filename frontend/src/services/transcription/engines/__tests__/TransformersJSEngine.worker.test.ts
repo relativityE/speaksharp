@@ -9,6 +9,18 @@ vi.mock('@/config/TestFlags', () => ({
     },
 }));
 
+// The fake worker does not load WASM. Keep dependency asset URLs out of the isolated efficacy runner.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => {
+    const prefix = '/test-wasm/';
+    return {
+        TRANSFORMERS_V2_WASM_PATH_PREFIX: prefix,
+        TRANSFORMERS_V2_WASM_ASSET_URLS: Object.fromEntries(
+            ['ort-wasm.wasm', 'ort-wasm-threaded.wasm', 'ort-wasm-simd.wasm', 'ort-wasm-simd-threaded.wasm']
+                .map(name => [name, prefix + name]),
+        ),
+    };
+});
+
 vi.mock('@/lib/logger', () => ({
     default: {
         info: vi.fn(),
