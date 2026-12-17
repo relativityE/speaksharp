@@ -177,6 +177,10 @@ function fixedEnvironment(directory,binding) {
     PYTHON_TEST_EVIDENCE_BINDING:JSON.stringify(binding)};
 }
 
+const NIGHTLY_SUITE_FILE='tools/cloud-test/tests/test_nightly_suite.py';
+const NIGHTLY_SUITE_ID='_evidence_'+hash(NIGHTLY_SUITE_FILE)+'.NightlySuite.test_every_nightly_node_test_passes_and_none_is_skipped';
+const NIGHTLY_FAILURE_CODES=new Set(['node-timeout','node-nonzero','tap-count-mismatch']);
+
 // Keep failure receipts useful without forwarding arbitrary child output, paths
 // outside the selected contract, or environment values. Test IDs come from the
 // bound unittest inventory and are admitted only through a small printable
@@ -201,6 +205,8 @@ export function pythonPhaseDiagnostics(phase,contract) {
       index,
       status:OUTCOME_STATES.has(item?.status)?item.status:'invalid',
       idSha256:typeof item?.id==='string'&&Buffer.byteLength(item.id,'utf8')<=300?hash(item.id):null,
+      ...(contract.testFile===NIGHTLY_SUITE_FILE&&item?.id===NIGHTLY_SUITE_ID&&item?.status==='failed'
+        &&NIGHTLY_FAILURE_CODES.has(item.failureKind)?{failureKind:item.failureKind}:{}),
     })),
     failedTestsTruncated:Math.max(0,failed.length-MAX_DIAGNOSTIC_FAILURES),
   };

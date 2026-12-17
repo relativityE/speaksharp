@@ -9,6 +9,9 @@ vi.mock('@/config/TestFlags', () => ({
     },
 }));
 
+// This test uses a fake Worker. Stub only its URL wrapper, not the real worker module.
+vi.mock('../transformers-js.worker.ts?worker&url', () => ({ default: '/test-workers/transformers-js-v2.js' }));
+
 // The fake worker does not load WASM. Keep dependency asset URLs out of the isolated efficacy runner.
 vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => {
     const prefix = '/test-wasm/';
