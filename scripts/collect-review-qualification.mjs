@@ -89,18 +89,18 @@ const SUMMARY_METADATA = /<!--\s*codex-security-review:v1\s+(\{[^]*?\})\s*-->/g;
 const READY_TRIGGER = 'Draft marked ready';
 const COMPLETED_STATUS = /^✅ \*\*Completed\*\* <relative-time datetime="([^"]+)">[^<]*<\/relative-time>$/;
 
-function completedReviewRow(body, keyword, label) {
+function completedReviewRow(body, keyword, label, { anyTrigger = false } = {}) {
   const rows = body.split('\n')
     .map((line) => line.trim())
     .filter((line) => line.startsWith('|') && line.includes(keyword));
   if (rows.length !== 1) return null;
   const cells = rows[0].split('|').slice(1, -1).map((cell) => cell.trim());
-  if (cells.length !== 4 || cells[0] !== label || cells[3] !== READY_TRIGGER) return null;
+  if (cells.length !== 4 || cells[0] !== label || (anyTrigger ? !cells[3] : cells[3] !== READY_TRIGGER)) return null;
   const status = COMPLETED_STATUS.exec(cells[1]);
   const commit = /^`([0-9a-f]{7,40})`$/.exec(cells[2]);
   const completedAt = status ? Date.parse(status[1]) : Number.NaN;
   if (!Number.isFinite(completedAt) || !commit) return null;
-  return { completedAt, commit: commit[1] };
+  return { completedAt, commit: commit[1], trigger: cells[3] };
 }
 
 function automaticReviewsBindHead({ body, pullRequest, head, historical = false }) {
@@ -140,6 +140,25 @@ function automaticReviewsBindHead({ body, pullRequest, head, historical = false 
   return headsAtReady.size === 1 && headsAtReady.has(head);
 }
 
+/**
+ * Process item 6 — REVIEW ONCE, WHATEVER TRIGGERED IT. Codex's trusted `codex-review-state:v1` block names the FULL
+ * commit SHA of BOTH the Code and the Security review. When exactly one such block marks both `completed` at this exact
+ * head, with no unresolved Code findings (`false`, never `null`) and Security not reporting unresolved findings, the
+ * reviews are bound to the head with no Ready event and no Draft→Ready toggle. The displayed short SHA and the trigger
+ * text never identify. A present block that does not bind refuses; only a receipt with NO block uses the older Ready path.
+ */
+const REVIEW_STATE = /<!--\s*codex-review-state:v1\s+(\{[^]*?\})\s*-->/g;
+const FULL_HEAD = /^[0-9a-f]{40}$/;
+function reviewStateBindsHead(body, head) {
+  const blocks = [...body.matchAll(REVIEW_STATE)];
+  if (blocks.length !== 1 || !FULL_HEAD.test(head)) return false;
+  let state;
+  try { state = JSON.parse(blocks[0][1]); } catch { return false; }
+  const code = state?.code_review, security = state?.security_review;
+  return code?.status === 'completed' && code.commit_sha === head && code.has_unresolved_findings === false
+    && security?.status === 'completed' && security.commit_sha === head && security.has_unresolved_findings !== true;
+}
+
 function findTrustedCompletionMetadata({ pullRequest, head, historical }) {
   const blocks = (pullRequest?.comments?.nodes ?? [])
     .filter((comment) => isCodex(comment?.author?.login))
@@ -153,7 +172,11 @@ function findTrustedCompletionMetadata({ pullRequest, head, historical }) {
   if (/\*\*Running\*\*/.test(body)) return null;
   // #1438 Codex P1s `3992603040` + `3992907765` — both automatic reviews must have completed for THIS head's Ready
   // trigger, bound through GitHub's lifecycle record. See `automaticReviewsBindHead`.
-  if (!automaticReviewsBindHead({ body, pullRequest, head, historical })) return null;
+  // A review-state block, when present, alone decides; only an older receipt without one uses the Ready path.
+  const hasReviewState = [...body.matchAll(REVIEW_STATE)].length > 0;
+  if (hasReviewState ? !reviewStateBindsHead(body, head) : !automaticReviewsBindHead({ body, pullRequest, head, historical })) {
+    return null;
+  }
   let metadata;
   try {
     metadata = JSON.parse(raw);
@@ -356,7 +379,7 @@ function originalReviewOf(pullRequest, reviewedSha) {
   return original.qualified && original.reviewEvidence === 'codex_summary_metadata' ? original : null;
 }
 
-function historicalReview(pullRequest) {
+export function historicalReview(pullRequest) {
   const summary = (pullRequest?.comments?.nodes ?? []).filter(c => isCodex(c?.author?.login)
     && String(c?.body ?? '').includes(SUMMARY_MARKER));
   if (summary.length !== 1) return null;
@@ -366,11 +389,22 @@ function historicalReview(pullRequest) {
   try { reviewedSha = JSON.parse(matches[0][1])?.headSha; } catch { return null; }
   if (!/^[a-f0-9]{40}$/.test(reviewedSha ?? '') || reviewedSha === pullRequest.headRefOid
     || !originalReviewOf(pullRequest, reviewedSha)) return null;
-  const code = completedReviewRow(body, 'Code Review', '📝 **Code Review**');
-  const security = completedReviewRow(body, 'Security Review', '🔒 **Security Review**');
-  // originalReviewOf has already verified that this Ready event predates both completed reviews.
-  const readyAt = Math.max(...pullRequest.timelineItems.nodes.map(event => Date.parse(event.createdAt)));
-  return code && security ? { reviewedSha, readyAt, completedAt: Math.max(code.completedAt, security.completedAt) } : null;
+  const code = completedReviewRow(body, 'Code Review', '📝 **Code Review**', { anyTrigger: true });
+  const security = completedReviewRow(body, 'Security Review', '🔒 **Security Review**', { anyTrigger: true });
+  if (!code || !security) return null;
+  const completedAt = Math.max(code.completedAt, security.completedAt);
+  // Older Ready-path receipt (no review-state block): originalReviewOf verified this Ready event predates both reviews.
+  if (![...body.matchAll(REVIEW_STATE)].length) {
+    if (code.trigger !== READY_TRIGGER || security.trigger !== READY_TRIGGER) return null;
+    return { reviewedSha, readyAt: Math.max(...pullRequest.timelineItems.nodes.map(event => Date.parse(event.createdAt))), completedAt };
+  }
+  // Review-state path (any trigger): the window starts when reviewedSha last became the branch head before either
+  // review completed — never later than the real review start, whatever triggered it.
+  const firstCompletedAt = Math.min(code.completedAt, security.completedAt);
+  const pushes = (pullRequest.headRefHistory?.moves ?? []).map(move => ({ after: String(move?.after ?? '').toLowerCase(),
+    at: Date.parse(String(move?.timestamp ?? '')) })).filter(move => move.after === reviewedSha && move.at < firstCompletedAt);
+  if (!pushes.length) return null;
+  return { reviewedSha, readyAt: Math.max(...pushes.map(move => move.at)), completedAt };
 }
 
 export function buildReviewReceipt({ pullRequest, expectedHeadSha }) {
