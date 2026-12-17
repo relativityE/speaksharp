@@ -114,11 +114,15 @@ export const ARM_MATRIX: readonly ArmSpec[] = Object.freeze([
         role: 'selection',
         runtime: 'v2',
         modelId: 'whisper-tiny.en',
-        localModelId: 'whisper-tiny.en',
-        label: 'v2 whisper-tiny.en (self-hosted)',
+        label: 'v2 whisper-tiny.en (retired historical arm)',
         device: 'onnxruntime-node',
         family: 'whisper',
-        admission: { status: 'admitted', lane: 'node' },
+        admission: {
+            status: 'rejected',
+            reason: 'weights_unavailable',
+            evidence: 'Retired from bundled assets; historical receipts retain this arm ID.',
+            admissiblePath: 'Not part of the current product or evaluation slate.',
+        },
     },
     {
         id: 'v2:base.en',
@@ -387,6 +391,8 @@ export const ARM_MATRIX: readonly ArmSpec[] = Object.freeze([
     },
 ]);
 
+/** Historical catalogue entries are still required for reading old reports, not for a fresh run. */
+export const isRetiredArm = (arm: Pick<ArmSpec, 'runtime'>): boolean => arm.runtime === 'v4';
 export const ADMITTED_ARMS = ARM_MATRIX.filter((a) => a.admission.status === 'admitted');
 export const PENDING_ARMS = ARM_MATRIX.filter((a) => a.admission.status === 'pending_harness');
 export const REJECTED_ARMS = ARM_MATRIX.filter((a) => a.admission.status === 'rejected');

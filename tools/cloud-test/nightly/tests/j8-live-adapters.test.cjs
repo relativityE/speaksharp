@@ -468,6 +468,30 @@ describe('J8 live adapters', () => {
         const r = await live.spawnRunner({ drain: () => false })(process.execPath, ['-e', 'process.exit(0)'], { env: process.env, cwd: __dirname, timeout: 10_000 });
         expect({ status: r.status, drained: r.drained }).toEqual({ status: 0, drained: false });
     });
+    it('an intermittent unreadable sibling does not hide a tagged browser or prevent a fresh scan', async () => {
+        let t = 0;
+        let killed = false;
+        const proc = procWith(() => t === 0 ? fail('EACCES') : fail('ENOENT'), () => statusOf(1000));
+        proc.readdirSync = () => killed ? ['6', String(SELF)] : ['6', '5', String(SELF)];
+        const killLog = [];
+        const drained = await live.drainTagged('tag', {
+            list: (tag) => live.scanTaggedPids(tag, { procFs: proc, selfPid: SELF, uid: 1000 }),
+            kill: (pid) => { killLog.push(pid); killed = pid === 5; },
+            now: () => t, sleep: async (ms) => { t += ms; }, timeoutMs: 250,
+        });
+        expect({ drained, killLog }).toEqual({ drained: true, killLog: [5] });
+    });
+    it('terminates only positively identified children and never confirms an unresolved scan', async () => {
+        let t = 0;
+        const proc = procWith(() => fail('EACCES'), () => statusOf(1000));
+        const killLog = [];
+        const drained = await live.drainTagged('tag', {
+            list: (tag) => live.scanTaggedPids(tag, { procFs: proc, selfPid: SELF, uid: 1000 }),
+            kill: (pid) => { killLog.push(pid); proc.readdirSync = () => ['6', String(SELF)]; },
+            now: () => t, sleep: async (ms) => { t += ms; }, timeoutMs: 250,
+        });
+        expect({ drained, killLog }).toEqual({ drained: false, killLog: [5] });
+    });
     describe('the parent recovery\'s calls (Sam on 27ee1856, route (b))', () => {
         const BINDING = { repository: 'o/r', workflow: 'o/r/.github/workflows/n.yml@refs/heads/main', runId: '7', runAttempt: '1', role: 'rwt-journey' };
         const VERDICT = 'RUN_OWNED_CLEANUP cleanup_verified residue=0 tables_verified=25';

@@ -45,7 +45,9 @@ jobs:
     # A `workflow_run` without an associated PR (a push to main, a fork PR) has nothing to qualify here; an issue comment
     # counts only when it is the Codex bot's, on a pull request.
     if: >-
-      ${{ (github.event_name == 'workflow_run' && github.event.workflow_run.pull_requests[0].number)
+      ${{ (github.event_name == 'workflow_run' && github.event.workflow_run.pull_requests[0].number
+          && (github.event.workflow_run.name == 'Review Event'
+              || (github.event.workflow_run.name == 'CI - Test Audit' && github.event.workflow_run.pull_requests[0].base.ref == 'main')))
       || (github.event_name == 'issue_comment' && github.event.issue.pull_request
           && github.event.comment.user.login == 'chatgpt-codex-connector[bot]') }}
     runs-on: ubuntu-latest

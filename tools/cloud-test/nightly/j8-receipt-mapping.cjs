@@ -39,6 +39,20 @@ const RANK = Object.freeze({ PASS: 0, 'NOT RUN': 1, HOLD: 2, FAIL: 3 });
 const worse = (a, b) => (RANK[b] > RANK[a] ? b : a);
 /** Receipt verdicts: PASS and FAIL as written; HOLD, HUMAN (an open human observation) and EXTERNAL are all HOLD here. */
 const receiptOutcome = (v) => (v === 'PASS' || v === 'FAIL' ? v : 'HOLD');
+/**
+ * #10: the closed set of reason labels a non-PASS J8 row (and so its leg, in the run summary) can carry. Fixed strings only: no
+ * receipt contents, ids, emails or free text ever travel with them. Order is the reporting order.
+ */
+const J8_REASON_CODES = Object.freeze([
+    // the case was never settled (every row HOLD)
+    'spec-did-not-run', 'spec-not-stopped', 'spec-unbound', 'parent-operation-unsettled', 'receipt-unreadable', 'receipt-unbound',
+    'spec-failed-without-failing-row', 'readback-process-unconfirmed', 'step-deadline', 'receipt-unsettled', 'case-unsettled',
+    // a row's own scored evidence
+    'leg-setup-failed', 'leg-not-opened', 'receipt-step-failed', 'receipt-step-held', 'unmapped-step-failed', 'unmapped-step-held',
+    // the independent readback of the leg's received feedback
+    'readback-missing', 'readback-unbound', 'readback-budget-cut-off', 'readback-leg-unbound', 'readback-not-final-submit',
+    'readback-received-failed', 'readback-unqualified',
+]);
 
 const J = (step) => Object.freeze({ scope: 'journey', step });
 const L = (step) => Object.freeze({ scope: 'leg', step });
@@ -132,6 +146,8 @@ for (const leg of LEGS) {
 /** The id case-results.cjs reads for a plan row: invariants and new rows by their bare name, catalog rows as `${home}:X`. */
 const reportedId = (row) => (row.startsWith('invariant:') || row.startsWith('new:') ? row.slice(row.indexOf(':') + 1) : row);
 const toResult = (o) => (o === 'NOT RUN' ? 'NOT_RUN' : o);
+/** Known labels in J8_REASON_CODES order; anything unknown is dropped, never emitted. */
+const orderedCauses = (set) => J8_REASON_CODES.filter((c) => set.has(c));
 
 const sameSet = (a, b) => JSON.stringify([...a].sort()) === JSON.stringify([...b].sort());
 const readbackStages = (j) => (Array.isArray(j?.stages) ? j.stages.map(String) : null);
@@ -143,8 +159,8 @@ const readbackStages = (j) => (Array.isArray(j?.stages) ? j.stages.map(String) :
  * declares exactly `share_feedback` and QUALIFIED. An observed received FAIL is FAIL. Anything else is HOLD.
  */
 function readbackOutcomes(receipt, readback) {
-    const hold = (why) => Object.fromEntries(LEGS.map((l) => [l, { outcome: 'HOLD', why }]));
-    if (readback === undefined || readback === null) return hold('no independent readback');
+    const hold = (why, code = 'readback-unbound') => Object.fromEntries(LEGS.map((l) => [l, { outcome: 'HOLD', why, code }]));
+    if (readback === undefined || readback === null) return hold('no independent readback', 'readback-missing');
     if (typeof readback !== 'object' || Array.isArray(readback) || !Array.isArray(readback.journeys) || !Array.isArray(readback.missingBindings))
         return hold('the readback is malformed');
     if (readback.suite !== J8_SUITE || typeof receipt.release !== 'string' || readback.release !== receipt.release)
@@ -165,28 +181,30 @@ function readbackOutcomes(receipt, readback) {
     const out = {};
     for (const leg of LEGS) {
         const ids = legIds[leg];
-        if (!bindings || bindings.verdict !== 'PASS' || ids.length !== 1) { out[leg] = { outcome: 'HOLD', why: 'the leg has no single bound journey' }; continue; }
+        if (!bindings || bindings.verdict !== 'PASS' || ids.length !== 1) { out[leg] = { outcome: 'HOLD', why: 'the leg has no single bound journey', code: 'readback-leg-unbound' }; continue; }
         const mine = readback.journeys.filter((j) => j && j.journeyId === ids[0]);
         const declared = bound.filter((j) => j && j.journeyId === ids[0]);
         if (mine.length !== 1 || declared.length !== 1 || !sameSet(readbackStages(mine[0]) ?? [], READBACK_STAGES)
             || !sameSet(readbackStages(declared[0]) ?? [], READBACK_STAGES)) {
-            out[leg] = { outcome: 'HOLD', why: 'the leg\'s journey is not bound once to its feedback stage' };
+            out[leg] = { outcome: 'HOLD', why: 'the leg\'s journey is not bound once to its feedback stage', code: 'readback-leg-unbound' };
             continue;
         }
         // A received verdict must carry what the readback CLI itself checked: this journey on this release.
         const v = mine[0].verdict;
         const got = mine[0].received;
         if ((v === 'QUALIFIED' || v === 'FAIL') && (!got || got.journey_id !== ids[0] || got.release_sha !== receipt.release)) {
-            out[leg] = { outcome: 'HOLD', why: 'the readback verdict carries no evidence of this journey on this release' };
+            out[leg] = { outcome: 'HOLD', why: 'the readback verdict carries no evidence of this journey on this release', code: 'readback-unbound' };
             continue;
         }
         // J8.b is received only for the final submit's own journey (its window starts at the final submit's click).
         if (leg === 'J8.b' && v === 'QUALIFIED' && readback.finalSubmit?.journeyId !== ids[0]) {
-            out[leg] = { outcome: 'HOLD', why: 'the readback is not bound to the final submit\'s journey' };
+            out[leg] = { outcome: 'HOLD', why: 'the readback is not bound to the final submit\'s journey', code: 'readback-not-final-submit' };
             continue;
         }
-        out[leg] = v === 'QUALIFIED' ? { outcome: 'PASS', why: 'received' } : v === 'FAIL' ? { outcome: 'FAIL', why: 'readback observed a received failure' }
-            : { outcome: 'HOLD', why: 'the readback did not qualify the leg\'s journey' };
+        // #10: a journey left unread because an earlier call spent the readback budget is named as that, not as unqualified.
+        out[leg] = v === 'QUALIFIED' ? { outcome: 'PASS', why: 'received', code: null }
+            : v === 'FAIL' ? { outcome: 'FAIL', why: 'readback observed a received failure', code: 'readback-received-failed' }
+            : { outcome: 'HOLD', why: 'the readback did not qualify the leg\'s journey', code: readback.cutOff ? 'readback-budget-cut-off' : 'readback-unqualified' };
     }
     return out;
 }
@@ -233,19 +251,24 @@ function mapJ8Receipt(receipt, readback) {
         for (const [row, sources] of Object.entries(MAP[leg])) {
             let outcome = 'PASS';
             const used = [];
+            // #10: the fixed label of every source that kept this row from PASS (J8_REASON_CODES only).
+            const causes = new Set();
             for (const s of sources) {
                 used.push(s.scope === 'readback' ? `${stepName(leg, s)}: ${received[leg].why}` : stepName(leg, s));
-                outcome = worse(outcome, sourceOutcome(leg, s));
+                const o = sourceOutcome(leg, s);
+                if (o !== 'PASS') causes.add(s.scope === 'readback' ? received[leg].code : o === 'FAIL' ? 'receipt-step-failed' : 'receipt-step-held');
+                outcome = worse(outcome, o);
             }
+            for (const f of [floor.journey, floor[leg]]) if (f !== 'PASS') causes.add(f === 'FAIL' ? 'unmapped-step-failed' : 'unmapped-step-held');
             outcome = worse(worse(outcome, floor.journey), floor[leg]);
             if (prerequisites !== 'PASS') used.push(`${leg}: prerequisites`);
             // A failed setup fails the leg. A leg that never opened ran nothing: its rows are NOT RUN, unless something already FAILed.
-            if (prerequisites === 'FAIL') outcome = 'FAIL';
-            else if (prerequisites !== 'PASS' && outcome !== 'FAIL') outcome = 'NOT RUN';
-            assertions.push({ id: reportedId(row), leg, result: toResult(outcome), sources: used });
+            if (prerequisites === 'FAIL') { outcome = 'FAIL'; causes.add('leg-setup-failed'); }
+            else if (prerequisites !== 'PASS' && outcome !== 'FAIL') { outcome = 'NOT RUN'; causes.add('leg-not-opened'); }
+            assertions.push({ id: reportedId(row), leg, result: toResult(outcome), sources: used, causes: orderedCauses(causes) });
         }
     }
     return { caseId: 'J8', assertions, unmapped };
 }
 
-module.exports = { J8_DEFERRED_STEPS: DEFERRED_STEPS, J8_NON_GATING_STEPS: NON_GATING_STEPS, J8_SUITE, J8_RECEIPT_MAP: MAP, mapJ8Receipt };
+module.exports = { J8_REASON_CODES, J8_DEFERRED_STEPS: DEFERRED_STEPS, J8_NON_GATING_STEPS: NON_GATING_STEPS, J8_SUITE, J8_RECEIPT_MAP: MAP, mapJ8Receipt };

@@ -101,6 +101,9 @@ export class CoachingGenerationTap {
     readonly exchanges: CoachingExchange[] = [];
     /** Coaching POSTs the BROWSER sent (including any still unanswered). Not a provider-invocation count. */
     sentCount = 0;
+    /** #2106 (Sam) — every non-readiness coaching POST in send order, as named AT THE REQUEST EVENT (bound or not), so a
+     *  window can be counted from its own start without filtering out a send that carries a missing or wrong id. */
+    readonly sentLog: CoachingSentRequest[] = [];
     readinessSentCount = 0;
     readiness204Count = 0;
     private readonly readinessRequests = new WeakSet<Request>();
@@ -147,7 +150,9 @@ export class CoachingGenerationTap {
             }
             this.sentCount += 1;
             this.startedAt.set(request, Date.now());
-            this.sentInfo.set(request, readSentRequest(request));
+            const info = readSentRequest(request);
+            this.sentInfo.set(request, info);
+            this.sentLog.push(info);
             let resolve: () => void = () => undefined;
             const done = new Promise<void>((r) => { resolve = r; });
             this.outstanding.set(request, { done, resolve });

@@ -102,11 +102,11 @@ for (const file of requiredFiles) {
   }
 }
 
-const workflowText = readFileSync(join(ROOT, '.github', 'workflows', 'live-release-matrix.yml'), 'utf8');
+const workflowText = readFileSync(join(ROOT, '.github', 'workflows', 'specialized-release-proofs.yml'), 'utf8');
 for (const needle of requiredWorkflowNeedles) {
   if (!workflowText.includes(needle)) {
     failures.push({
-      file: '.github/workflows/live-release-matrix.yml',
+      file: '.github/workflows/specialized-release-proofs.yml',
       name: 'missing critical workflow wiring',
       rationale: `Expected workflow to include ${needle}.`,
     });

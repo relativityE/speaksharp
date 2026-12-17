@@ -17,9 +17,10 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { JOURNEYS } = require('./journey-plan.cjs');
+const { NIGHTLY, STRICT, preflightMatches, trustedNightlyKickoff } = require('./release-binding-policy.cjs');
 const { VerdictLedger, runVerdict } = require('./leg-verdicts.cjs');
 const { outcomeOf } = require('./case-results.cjs');
-const { J8_SUITE, mapJ8Receipt } = require('./j8-receipt-mapping.cjs');
+const { J8_REASON_CODES, J8_SUITE, mapJ8Receipt } = require('./j8-receipt-mapping.cjs');
 const { buildPlan, dispatchArgv, quotaEstimate } = require('./regression-sequence.cjs');
 const { J8_RUNNER_LOG, UNFINALIZED_NOTE, UNFINALIZED_SUITES, readArtifactDir } = require('./artifact-files.cjs');
 
@@ -28,6 +29,7 @@ const worse = (a, b) => (RANK[b] > RANK[a] ? b : a);
 const SHA = /^[0-9a-f]{40}$/;
 const CLEANUP_ROW = 'run-owned cleanup';
 const FENCE_CLEANUP_ROW = 'feedback fence cleanup';
+const RECEIPT_HYGIENE_ROW = 'receipt content-free';
 const sha256 = (s) => createHash('sha256').update(s).digest('hex');
 const short = (t, n = 140) => { const s = String(t ?? '').replace(/\s+/g, ' ').trim(); return s.length > n ? `${s.slice(0, n - 3)}...` : s; };
 
@@ -90,6 +92,127 @@ function diagnosticScopeOnly(final, receipt) {
     return final.finalAcceptance === 'INCOMPLETE' && receipt.meta?.runScope === 'diagnostic' && final.automatedRowsAllPass === true
         && Array.isArray(final.external) && final.external.length === 0 && final.successfulCoachingOutstanding === false
         && Array.isArray(final.humanObservations) && final.humanObservations.every((h) => h && h.result === 'PASS');
+}
+
+// Reduced diagnostic classes only. In particular, never copy receipt text, counts or marker timing into a disposition.
+// 16 Dec: the coaching binding and differs rows name only their enumerated cause. The binding's own fixed reasons and the
+// differs judge's fixed sentences map to fixed kinds; any other reason, sentence or extra text names no kind.
+const BINDING_REASON_KINDS = new Map([
+    ['generation_request_or_session_binding_mismatch', 'binding-generation-mismatch'],
+    ['server_prompt_digest_mismatch', 'binding-prompt-digest-mismatch'],
+]);
+const SAVED_TAKE_FAILS = new Set(['saved_identity_mismatch', 'saved_evidence_changed']);
+const DIFFERS_SENTENCE_KINDS = new Map([
+    ['a saved take changed or does not match its run-owned identity', 'differs-saved-take-changed'],
+    ['a captured take failed its saved-input generation binding', 'differs-binding-fail'],
+    ['captured coaching failed the saved-pair or take-identity contract', 'differs-artifact-refused'],
+    ['two takes with different saved evidence received the identical coaching pair', 'differs-identical-coaching'],
+]);
+const DIFFERS_ROWS = new Set(['Focus coaching differs between takes', 'coaching differs between takes']);
+// Each binding FAIL path is keyed on the exact sentence its producer (rwtCoachingCollector.ts) authors for it, never on a
+// free value alone: a planted `refusal` or `reason` under any other sentence names no cause (Sam, 16 Dec).
+const BINDING_SENTENCES = Object.freeze({
+    savedTake: 'a saved take changed or does not match its run-owned identity',
+    refused: 'the run\'s coaching evidence did not satisfy the restricted artifact contract',
+    generation: 'a take\'s generation does not match its saved prompt inputs or binding',
+});
+function bindingFailureKind(e, detail) {
+    if (detail === BINDING_SENTENCES.savedTake) return SAVED_TAKE_FAILS.has(e?.reason) ? 'binding-saved-take-changed' : null;
+    // The producer's fixed code only (coachingEvidenceOutcome emits `code: 'artifact_write_refused'` on its refusal branch); the
+    // restricted `refusal` text is never matched, so no well-shaped but unrelated sentence can name this cause.
+    if (detail === BINDING_SENTENCES.refused) return e?.code === 'artifact_write_refused' ? 'binding-artifact-refused' : null;
+    if (detail !== BINDING_SENTENCES.generation) return null;
+    const kinds = new Set(['first', 'repeat'].filter(t => e?.[t + 'Binding'] === 'FAIL').map(t => BINDING_REASON_KINDS.get(e[t + 'Reason'])));
+    if (kinds.has(undefined) || kinds.size === 0) return null;
+    return kinds.size > 1 ? 'binding-multiple-violations' : kinds.values().next().value;
+}
+
+function observedFailureKind(row, raw) {
+    if (row.verdict !== 'FAIL' || !['telemetry decodable', 'marker timing vs audio', 'coaching prompt binding', ...DIFFERS_ROWS].includes(row.step)) return null;
+    const matches = raw.filter(x => x?.step === row.step);
+    if (matches.length !== 1 || matches[0].verdict !== row.verdict) return null;
+    const e = matches[0].evidence;
+    if (row.step === 'coaching prompt binding') return bindingFailureKind(e, matches[0].detail);
+    if (DIFFERS_ROWS.has(row.step)) return DIFFERS_SENTENCE_KINDS.get(matches[0].detail) ?? null;
+    if (row.step === 'telemetry decodable') {
+        const counts = [e?.events, e?.undecodable, e?.blindBeacons];
+        if (!counts.every(n => Number.isSafeInteger(n) && n >= 0)) return null;
+        // Request-level only (Sam, 15 Dec): absent in receipts written before the count existed, which then classify as before.
+        const eventless = e.eventlessBodies === undefined ? 0 : e.eventlessBodies;
+        if (!Number.isSafeInteger(eventless) || eventless < 0) return null;
+        if (e.undecodable > 0) return 'telemetry-undecodable-body';
+        if (e.events === 0) return eventless > 0 ? 'telemetry-eventless-body'
+            : e.blindBeacons > 0 ? 'telemetry-no-readable-bodies' : 'telemetry-no-events';
+        return null;
+    }
+    if (typeof e?.perPoint !== 'string' || e.perPoint.length > 512) return null;
+    const kinds = new Set(e.perPoint.split(',').flatMap(value => {
+        if (/^early@-?\d+\.\d{3}\.\.-?\d+\.\d{3}$/.test(value)) return ['marker-early'];
+        if (/^late@-?\d+\.\d{3}\.\.-?\d+\.\d{3}$/.test(value)) return ['marker-late'];
+        if (/^out-of-order@-?\d+\.\d{3}\.\.-?\d+\.\d{3}$/.test(value)) return ['marker-out-of-order'];
+        if (value === 'marked-though-never-spoken') return ['marker-unspoken'];
+        if (value === 'no-live-change') return ['marker-no-live-change'];
+        return [];
+    }));
+    return kinds.size > 1 ? 'marker-multiple-violations' : kinds.values().next().value ?? null;
+}
+
+// Focus only: publish a closed observation class, not receipt times, counts or text. An arrival is not a point match.
+function observedFocusArrival(row, raw, suite) {
+    if (!['focus-points-session', 'focus-points-partial'].includes(suite) ||
+        row.step !== 'marker timing vs audio' || !['FAIL', 'HOLD'].includes(row.verdict)) return null;
+    const matches = raw.filter(x => x?.step === row.step);
+    if (matches.length !== 1 || matches[0].verdict !== row.verdict) return null;
+    const e = matches[0].evidence;
+    const n = e?.focusControllerArrivalSamples;
+    const first = e?.focusControllerArrivalFirstMs;
+    const last = e?.focusControllerArrivalLastMs;
+    const observed = e?.focusPoint3ObservedMs;
+    const before = e?.focusPoint3ControllerArrivalsBeforeObservation;
+    const ms = v => Number.isSafeInteger(v) && v >= 0 && v <= 300_000;
+    if (!Number.isSafeInteger(n) || n < 0 || n > 32 || typeof e?.focusControllerArrivalTruncated !== 'boolean' ||
+        (n === 0 ? first !== null || last !== null : !ms(first) || !ms(last) || first > last) ||
+        (observed === null ? before !== null : !ms(observed) || !Number.isSafeInteger(before) || before < 0 || before > n) ||
+        (n > 0 && observed !== null && ((first <= observed) !== (before > 0) || (last <= observed) !== (before === n)))) return null;
+    if (e.focusControllerArrivalTruncated) return n === 32 ? 'focus-arrival-samples-truncated' : null;
+    if (n === 0) return 'focus-controller-no-arrival-samples';
+    if (observed === null) return 'focus-controller-arrivals-marker-unobserved';
+    return before > 0 ? 'focus-controller-arrival-before-observation' : 'focus-controller-arrivals-after-observation';
+}
+
+/** Count receipt-backed assertions, not manifest entries or unobserved verdicts.
+ * Cleanup and the receipt's own privacy check do not witness product execution.
+ * A suite spanning several legs contributes its assertions once;
+ * without a reviewed mapping those checks cannot prove execution of each individual leg.
+ */
+function observedAssertions(rows, nonGating = [], { suite = '', raw = rows } = {}) {
+    const notes = new Set((Array.isArray(nonGating) ? nonGating : []).filter((r) => r?.verdict === 'HOLD').map((r) => r.step));
+    return rows.filter((r) => typeof r?.step === 'string' && r.step && r.step !== CLEANUP_ROW && r.step !== FENCE_CLEANUP_ROW
+        && r.step !== RECEIPT_HYGIENE_ROW
+        && !(r.verdict === 'HOLD' && notes.has(r.step)))
+        .map((r) => {
+            const j8 = suite === J8_SUITE && /^(J8\.[abc]): (?!prerequisites$).+/.exec(r.step);
+            // The exact short-Stop oracle is authored with this named leg and witnessed Stop, not a guessed row prefix.
+            // Its generic suite outcome cannot claim J1.c ran if Stop was never pressed.
+            const ownShortStop = suite === 'open-mic-first-session' && r.step === 'short-stop-no-save'
+                && raw.filter((x) => x?.step === r.step && x.verdict === r.verdict && x.evidence?.leg === 'J1.c'
+                    && x.evidence?.stopPressedWhileRecording === true).length === 1;
+            // Only the authored J1 product observations can attest execution of these legs. The separate diagnostic
+            // allowlist is not authority: a shared row, a duplicate, or a claimed label on another row is insufficient.
+            const j1ProductLeg = suite === 'open-mic-first-session'
+                ? /^filler "(?:um|uh|ah)" vs corpus$/.test(r.step) ? 'J1.a'
+                    : r.step === 'coaching differs between takes' ? 'J1.b' : null
+                : null;
+            const sameStep = j1ProductLeg ? raw.filter(x => x?.step === r.step) : [];
+            const ownProduct = sameStep.length === 1 && sameStep[0].verdict === r.verdict
+                && sameStep[0].evidence?.leg === j1ProductLeg;
+            const leg = j8 ? j8[1] : ownShortStop ? 'J1.c' : ownProduct ? j1ProductLeg : null;
+            const failureKind = observedFailureKind(r, raw);
+            const focusArrival = observedFocusArrival(r, raw, suite);
+            return { assertion: short(r.step, 180), verdict: r.verdict, ...(leg ? { leg } : {}),
+                ...(failureKind ? { failureKind } : {}), ...(focusArrival ? { focusArrival } : {}),
+                ...(r.verdict === 'PASS' ? {} : { reason: short(r.detail, 240) || 'no reason in the receipt' }) };
+        });
 }
 
 /** One suite's result, from its receipt (and its final.json / readback verdicts when present). Throws Stop on a run-stopping fault. */
@@ -192,8 +315,21 @@ function scoreSuite(d, suite, files, expectedSha) {
             legs.set(leg, outcome === 'FAIL' ? { outcome: 'FAIL', reason: `${reason}; then ${cleanupStop}` } : { outcome: 'HOLD', reason: `stopped: ${cleanupStop}` });
         }
     }
-    return { suite, outcome, reason, legs, firstError, checks: { pass: folded.pass, total: folded.total }, notes,
+    return { suite, outcome, reason, legs, firstError, checks: { pass: folded.pass, total: folded.total }, notes, assertions: observedAssertions(scoredRows, receipt.nonGating, { suite, raw: receipt.rows }),
         cleanup: `${owner}: ${cleanup?.verdict ?? 'missing'}${fence && fence.verdict !== 'PASS' ? `, fence ${fence.verdict}` : ''}`, stop: cleanupStop };
+}
+
+/**
+ * #10: the leg's fixed reason labels from the runner summary, as ` (label, label)`. Only J8_REASON_CODES labels are shown, in their
+ * order; anything else in the summary is ignored, so no free text reaches the report. Empty when the leg names none.
+ */
+function j8Labels(sum, leg) {
+    const named = Array.isArray(sum?.reasons?.[leg]) ? sum.reasons[leg] : [];
+    return J8_REASON_CODES.filter((c) => named.includes(c));
+}
+function j8ReasonSuffix(sum, leg) {
+    const labels = j8Labels(sum, leg);
+    return labels.length ? ` (${labels.join(', ')})` : '';
 }
 
 /**
@@ -226,7 +362,7 @@ function scoreJ8Runner(d, files, expectedSha) {
     if (blocker) {
         const res = stop(blocker);
         for (const leg of d.suites[suite]) {
-            res.legs.set(leg, sum.legs?.[leg] === 'FAIL' ? { outcome: 'FAIL', reason: `J8 parent runner: FAIL; ${blocker}` } : { outcome: 'HOLD', reason: `stopped: ${blocker}` });
+            res.legs.set(leg, sum.legs?.[leg] === 'FAIL' ? { outcome: 'FAIL', labels: j8Labels(sum, leg), reason: `J8 parent runner: FAIL${j8ReasonSuffix(sum, leg)}; ${blocker}` } : { outcome: 'HOLD', labels: j8Labels(sum, leg), reason: `stopped: ${blocker}${j8ReasonSuffix(sum, leg) && `; J8 parent runner: ${['PASS', 'HOLD'].includes(sum.legs?.[leg]) ? sum.legs[leg] : 'HOLD'}${j8ReasonSuffix(sum, leg)}`}` });
         }
         const failed = [...res.legs].filter(([, v]) => v.outcome === 'FAIL').map(([l]) => l);
         res.suites = [{ suite, outcome: failed.length ? 'FAIL' : 'HOLD', reason: `J8 parent runner (exit ${sum.exitCode}); ${blocker}`, legs: res.legs,
@@ -238,12 +374,12 @@ function scoreJ8Runner(d, files, expectedSha) {
     for (const leg of d.suites[suite]) {
         const v = sum.legs?.[leg];
         const o = v === 'PASS' || v === 'FAIL' || v === 'HOLD' ? v : 'HOLD';
-        legs.set(leg, { outcome: o, reason: v === o ? `J8 parent runner: ${o}` : 'the J8 parent runner reported no verdict for this leg' });
+        legs.set(leg, { outcome: o, labels: v === o && o !== 'PASS' ? j8Labels(sum, leg) : [], reason: v === o ? `J8 parent runner: ${o}${j8ReasonSuffix(sum, leg)}` : 'the J8 parent runner reported no verdict for this leg' });
         outcome = worse(outcome, o);
     }
     const reason = `J8 parent runner (exit ${sum.exitCode}): ${[...legs].map(([l, v]) => `${l} ${v.outcome}`).join(', ')}`;
     const firstError = outcome === 'PASS' ? null : `${[...legs].find(([, v]) => v.outcome === outcome)[0]} ${outcome} (see the J8 runner receipt)`;
-    return { stop: null, legs, suites: [{ suite, outcome, reason, legs, firstError, checks: null, notes: [], cleanup: `J8 parent runner: cleanup ${sum.cleanup}, create journal ${sum.createJournal}` }] };
+    return { stop: null, legs, suites: [{ suite, outcome, reason, legs, firstError, checks: null, notes: [], assertions: observedAssertions(r.json.rows, r.json.nonGating, { suite }), cleanup: `J8 parent runner: cleanup ${sum.cleanup}, create journal ${sum.createJournal}` }] };
 }
 
 /** Score one dispatch's downloaded artifact. Returns { stop, suites, legs }: stop is the run-stopping reason or null. */
@@ -276,14 +412,19 @@ function scoreDispatch(d, files, expectedSha) {
  * dispatch TO COMPLETION and returns { runUrl, artifact, files } (files: Map name → text). The next dispatch starts only
  * after the previous one returned (Gemini's free-tier per-minute limit is shared across journeys).
  */
-async function runSequence({ mode = 'rehearsal', expectedSha, claudeGrant = '', executor }) {
+async function runSequence({ mode = 'rehearsal', expectedSha, claudeGrant = '', executor, releasePolicy = STRICT, orchestrationSha }) {
     if (!SHA.test(expectedSha ?? '')) throw new Error('the run needs the exact 40-hex release SHA');
+    if (![STRICT, NIGHTLY].includes(releasePolicy)) throw new Error('unrecognized release binding policy');
     const plan = buildPlan({ mode, claudeGrant });
     const ledger = new VerdictLedger();
     const record = (leg, outcome, reason) => ledger.record({ leg, outcome, reason });
-    const journeys = new Map(JOURNEYS.map((j) => [j.id, { journey: j.id, title: j.title, runs: [], firstError: null, exceptions: [], notes: [], cleanup: [], served: null, saw: [] }]));
+    const journeys = new Map(JOURNEYS.map((j) => [j.id, { journey: j.id, title: j.title, runs: [], firstError: null, exceptions: [], notes: [], cleanup: [], served: null, saw: [], assertionSuites: [] }]));
     const order = [];
     let stopped = null;
+    if (releasePolicy === NIGHTLY && (executor.orchestrationSha !== orchestrationSha ||
+        !await trustedNightlyKickoff({ discover: executor.discoverTrustedServed, releaseSha: expectedSha, orchestrationSha }))) {
+        stopped = 'trusted nightly kickoff failed: serving lineage or exact orchestration source was not verified';
+    }
     for (const step of plan.steps) {
         const j = journeys.get(step.journey);
         if (stopped) { for (const leg of step.legs) record(leg, 'NOT RUN', `not reached: the run stopped (${stopped})`); continue; }
@@ -303,7 +444,7 @@ async function runSequence({ mode = 'rehearsal', expectedSha, claudeGrant = '', 
         };
         let pre;
         try { pre = await executor.preflight(); } catch (e) { fault('preflight', e); continue; }
-        if (pre.served !== expectedSha || pre.main !== expectedSha) {
+        if (!preflightMatches(releasePolicy, pre, expectedSha)) {
             stopped = `release drift before ${d.id}: served ${String(pre.served).slice(0, 12)}, main ${String(pre.main).slice(0, 12)}, expected ${expectedSha.slice(0, 12)}`;
             for (const leg of step.legs) record(leg, 'NOT RUN', `not reached: ${stopped}`);
             continue;
@@ -312,12 +453,20 @@ async function runSequence({ mode = 'rehearsal', expectedSha, claudeGrant = '', 
         order.push(d.id);
         let out;
         try { out = await executor.run(d, dispatchArgv(d, { expectedSha, claudeGrant })); } catch (e) { fault('executor', e); continue; }
+        if (releasePolicy === NIGHTLY && out.orchestrationSha !== orchestrationSha) {
+            fault('executor', new Error('child orchestration SHA was not bound'));
+            continue;
+        }
         j.runs.push(`${d.id}: ${out.runUrl ?? 'no run link'}${out.artifact ? ` (${out.artifact})` : ''}`);
         j.notes.push(...(out.notes ?? []).map((n) => `${d.id}: ${n}`));
         j.notes.push(...d.notes.map((n) => `${d.id}: ${n}`));
         j.exceptions.push(...d.exceptions.map((n) => `${d.id}: ${n}`), ...Object.entries(d.cap).map(([leg, c]) => `${leg}: ${c.reason}`));
         const scored = scoreDispatch(d, out.files ?? new Map(), expectedSha);
         for (const s of scored.suites) {
+            if (Array.isArray(s.assertions)) {
+                const bindings = d.suites[s.suite] ?? [];
+                j.assertionSuites.push({ dispatch: d.id, suite: s.suite, boundLegs: bindings, assertions: s.assertions });
+            }
             j.cleanup.push(s.cleanup);
             j.notes.push(...s.notes.map((n) => `${s.suite}: ${n}`));
             j.saw.push(`${s.suite}: ${s.reason}`);
@@ -336,7 +485,7 @@ async function runSequence({ mode = 'rehearsal', expectedSha, claudeGrant = '', 
     if (!stopped && order.length) {
         try {
             const post = await executor.preflight();
-            if (post.served !== expectedSha || post.main !== expectedSha) {
+            if (!preflightMatches(releasePolicy, post, expectedSha)) {
                 stopped = `release drift after the last dispatch (${order[order.length - 1]}): served ${String(post.served).slice(0, 12)}, main ${String(post.main).slice(0, 12)}, expected ${expectedSha.slice(0, 12)}`;
             }
         } catch (e) {
@@ -345,7 +494,7 @@ async function runSequence({ mode = 'rehearsal', expectedSha, claudeGrant = '', 
     }
     const verdicts = ledger.verdicts();
     const scope = plan.steps.filter((s) => s.kind === 'dispatch').flatMap((s) => s.legs);
-    return { plan, order, stopped, verdicts, journeys, run: runVerdict(verdicts, scope, stopped), quota: quotaEstimate(plan) };
+    return { plan, order, stopped, verdicts, journeys, releaseBinding: { policy: releasePolicy, servedSha: expectedSha, orchestrationSha: releasePolicy === NIGHTLY ? orchestrationSha : expectedSha }, run: runVerdict(verdicts, scope, stopped), quota: quotaEstimate(plan) };
 }
 
 /** A journey's row: FAIL if any leg failed, HOLD if any held, PASS only if every leg passed, NOT RUN if none ran; otherwise PARTIAL. */
@@ -361,13 +510,14 @@ function journeyVerdict(jid, verdicts) {
  * The verdict coverage of one journey row (Sam, 9-row report plan): how many of its branches in the CANONICAL J1–J9 plan
  * carry a reported verdict. A branch with no ledger entry is NOT RUN. A reported verdict is not proof of execution (a
  * preflight HOLD is reported), so coverage is `complete` / `incomplete` / `not reported`, never "ran". Scoring is unchanged:
- * the row's outcome is journeyVerdict's, and every non-PASS branch is listed with its raw outcome.
+ * the row's outcome is journeyVerdict's. Every planned subtest retains its own result, including PASS and NOT RUN.
  */
 function rowCoverage(jid, verdicts) {
     const v = journeyVerdict(jid, verdicts);
     const reported = v.legs.filter((l) => l.outcome !== 'NOT RUN').length;
     const coverage = reported === 0 ? 'not reported' : reported === v.legs.length ? 'complete' : 'incomplete';
     return { journey: jid, outcome: v.outcome, coverage, branches: v.legs.length, reported,
+        subtests: v.legs,
         notPassed: v.legs.filter((l) => l.outcome !== 'PASS').map((l) => ({ leg: l.leg, outcome: l.outcome })) };
 }
 
@@ -381,10 +531,34 @@ function rowSummary(result) {
     return { total: rows.length, complete: count('complete'), incomplete: count('incomplete'), notReported: count('not reported'), outcomes, rows };
 }
 
+/** Runtime proof is additive. It is not the scope catalog, and it cannot adjust scoring. */
+function executionEvidence(result) {
+    const rows = JOURNEYS.map(({ id: journey }) => {
+        const suites = result.journeys?.get(journey)?.assertionSuites ?? [];
+        const { legs } = journeyVerdict(journey, result.verdicts);
+        const assertions = suites.flatMap((s) => s.assertions);
+        const ran = assertions.filter((a) => a.verdict === 'PASS' || a.verdict === 'FAIL').length;
+        const subtests = legs.map((leg) => {
+            const boundSuites = suites.filter((s) => s.boundLegs.includes(leg.leg));
+            const observed = boundSuites.flatMap((s) => s.assertions.filter((a) =>
+                (s.boundLegs.length === 1 || a.leg === leg.leg) && (a.verdict === 'PASS' || a.verdict === 'FAIL')));
+            const executed = observed.length > 0;
+            // A witnessed check in a multi-leg suite does not inherit another leg's FAIL.
+            // Distinguish the evidence from the unchanged legacy score.
+            const witnessedVerdict = !executed ? null : observed.some((a) => a.verdict === 'FAIL') ? 'FAIL' : 'PASS';
+            return { ...leg, executed, witnessedVerdict, witnessedAssertions: observed.length,
+                reason: leg.reason || 'no verdict was recorded' };
+        });
+        return { journey, subtests, suites, assertions: { executed: ran, reported: assertions.length } };
+    });
+    return { rows, executedSubtests: rows.flatMap((r) => r.subtests).filter((s) => s.executed).length,
+        executedAssertions: rows.reduce((sum, r) => sum + r.assertions.executed, 0) };
+}
+
 /** verdicts.json: the existing fields unchanged, plus the row summary (added, never replacing the raw leg verdicts). */
 function verdictsJson(result, expectedSha) {
-    return { release: expectedSha, mode: result.plan.mode, order: result.order, stopped: result.stopped, run: result.run,
-        verdicts: Object.fromEntries(result.verdicts), rowSummary: rowSummary(result) };
+    return { release: expectedSha, releaseBinding: result.releaseBinding, mode: result.plan.mode, order: result.order, stopped: result.stopped, run: result.run,
+        verdicts: Object.fromEntries(result.verdicts), rowSummary: rowSummary(result), executionEvidence: executionEvidence(result) };
 }
 
 const cell = (s) => String(s ?? '').replace(/\|/g, '/').replace(/\n/g, ' ');
@@ -392,12 +566,17 @@ const cell = (s) => String(s ?? '').replace(/\|/g, '/').replace(/\n/g, ' ');
 /** The nine-row markdown report. */
 function renderReport(result, { expectedSha }) {
     const summary = rowSummary(result);
+    const evidence = executionEvidence(result);
     const lines = [
         `# J1–J9 nightly regression — ${result.plan.mode}`, '',
         `Release: \`${expectedSha}\` · Order run: ${result.order.join(' → ') || 'none'} · Run verdict: **${result.run.outcome}**`,
+        ...(result.releaseBinding?.policy === NIGHTLY ? [
+            `Binding: ordinary nightly · orchestration source \`${result.releaseBinding.orchestrationSha}\` · serving SHA remains pinned above.`,
+        ] : []),
         result.stopped ? `**STOPPED:** ${result.stopped}` : 'Not stopped.', '',
         `**Rows:** ${summary.total} · verdict coverage: ${summary.complete} complete, ${summary.incomplete} incomplete, ${summary.notReported} not reported · row verdicts: ${Object.entries(summary.outcomes).map(([o, k]) => `${k} ${o}`).join(' / ')}`, '',
-        '| # | Journey | Verdict | Coverage | Branches not passed | Served SHA | Runs / receipts | What the user saw | First useful error | Exceptions | Cleanup |',
+        `**Receipt-backed execution:** ${evidence.executedSubtests} individually evidenced subtests; ${evidence.executedAssertions} observed assertion outcomes. Shared-suite and unmapped results are not counted as individual subtest execution.`, '',
+        '| # | Journey | Verdict | Coverage | Subtest results | Served SHA | Runs / receipts | What the user saw | First useful error | Exceptions | Cleanup |',
         '|---|---|---|---|---|---|---|---|---|---|---|',
     ];
     let n = 0;
@@ -405,8 +584,19 @@ function renderReport(result, { expectedSha }) {
         n += 1;
         const jid = r.journey;
         const j = result.journeys.get(jid) ?? { title: JOURNEYS.find((x) => x.id === jid).title, served: null, runs: [], saw: [], firstError: null, exceptions: [], notes: [], cleanup: [] };
-        const notPassed = r.notPassed.length ? r.notPassed.map((l) => `${l.leg} ${l.outcome}`).join('<br>') : 'all passed';
-        lines.push(`| ${n} | ${jid} ${cell(j.title)} | **${r.outcome}** | ${r.coverage} (${r.reported}/${r.branches}) | ${notPassed} | ${j.served ? `\`${j.served.slice(0, 12)}\`` : '—'} | ${cell(j.runs.join('<br>')) || '—'} | ${cell(j.saw.join('<br>')) || '—'} | ${cell(j.firstError) || '—'} | ${cell([...j.exceptions, ...j.notes].join('<br>')) || '—'} | ${cell(j.cleanup.join('<br>')) || '—'} |`);
+        const subtests = r.subtests.map((l) => cell(`${l.leg} ${l.outcome}`)).join('<br>');
+        lines.push(`| ${n} | ${jid} ${cell(j.title)} | **${r.outcome}** | ${r.coverage} (${r.reported}/${r.branches}) | ${subtests} | ${j.served ? `\`${j.served.slice(0, 12)}\`` : '—'} | ${cell(j.runs.join('<br>')) || '—'} | ${cell(j.saw.join('<br>')) || '—'} | ${cell(j.firstError) || '—'} | ${cell([...j.exceptions, ...j.notes].join('<br>')) || '—'} | ${cell(j.cleanup.join('<br>')) || '—'} |`);
+    }
+    lines.push('', '## Subtest details', '');
+    for (const row of evidence.rows) {
+        for (const subtest of row.subtests) {
+            lines.push(`- ${subtest.leg}: **${subtest.outcome}**; ${subtest.executed ? `execution observed (${subtest.witnessedAssertions} checks; ${subtest.witnessedVerdict})` : 'individual execution not proven'}; ${cell(subtest.reason)}`);
+        }
+        for (const suite of row.suites) {
+            for (const assertion of suite.assertions.filter((a) => a.verdict !== 'PASS')) {
+                lines.push(`  - ${cell(suite.suite)} › ${cell(assertion.assertion)}: ${cell(assertion.verdict)}; ${cell(assertion.reason)}`);
+            }
+        }
     }
     const q = result.quota;
     lines.push('', `Full suite: ${result.run.reason}`, result.run.scope ? `Runnable scope: ${result.run.scope.summary}` : '', '',
@@ -458,4 +648,4 @@ if (require.main === module) {
     }
 }
 
-module.exports = { LIVE_ACK, foldRows, journeyVerdict, readArtifactDir, renderReport, rowCoverage, rowSummary, runSequence, scoreDispatch, scoreSuite, verdictsJson };
+module.exports = { LIVE_ACK, executionEvidence, foldRows, journeyVerdict, readArtifactDir, renderReport, rowCoverage, rowSummary, runSequence, scoreDispatch, scoreSuite, verdictsJson };

@@ -39,6 +39,7 @@ import type { TranscriptUpdate, HistorySegment, SttStatus } from '@/types/transc
 import type { LifecycleToken } from '../SpeechRuntimeController';
 export { sanitizeTranscriptText } from './transcriptSanitizer';
 import { sanitizeTranscriptText } from './transcriptSanitizer';
+import { pageModelStatus, pageModelStatusGeneration, publishPageModelStatus } from './pageModelStatus';
 
 import {
   saveSession,
@@ -282,6 +283,26 @@ export default class TranscriptionService {
    * re-entering a live state, e.g. Retry's re-initialization) or by a successor service taking the page.
    */
   private unresolvedSetupFailure = false;
+  /**
+   * J7.a — A REFUSED MICROPHONE IS NOT A FAILED MODEL.
+   * Mic acquisition runs before any model work, so a denied/missing/busy microphone says nothing about Private setup.
+   * Publishing it as model `error` made MicCard offer only "Retry Private setup", which re-runs setup and never records:
+   * once the person allowed the microphone they needed a second press. Instead the page keeps the model status it showed
+   * before the press (`ready` → Start, `download-required` → Download & start), so ONE press re-asks and records. The
+   * actionable mic copy still comes from the start error. A genuine setup failure (INIT_FAILED, or FAILED after the mic
+   * was acquired) is unchanged and keeps its Retry.
+   */
+  private micAcquisitionRefused = false;
+  private modelStatusBeforeMic: string | null = null;
+  /**
+   * J7.a (Sam ownership) — the page-status publication generation this attempt last saw: at the press, then after each of
+   * its own publications. A refusal that arrives after anything else published (a newer service, or another writer such
+   * as the foreground-return Retry) is LATE: it restores nothing and claims nothing, so it never overwrites a newer
+   * attempt's status. Read from application state (`pageModelStatus`), never from the `data-model-status` signal.
+   */
+  private expectedModelStatusGeneration = 0;
+  /** J7.a — the restored pre-press status is on the page; this service's own teardown must not project `idle` over it. */
+  private micRefusalShown = false;
   /**
    * #1258 RWT round 2 finding A (run 38876581848) — a NEXT-TAKE preparation (`SpeechRuntimeController.prepareNextTake`)
    * builds and warms this service while the saved review is on screen. Its warm-up is not the user's: published, it
@@ -596,6 +617,12 @@ export default class TranscriptionService {
         // fallback (v2 <-> v4) is handled downstream, so a strategy error is terminal.
         this.fsm.transition({ type: 'ERROR_OCCURRED', error });
         this.emitError(error);
+      },
+      // Private's engine owns the mic frames (the service pump skips analysis for Private), so its frames reach
+      // pause/mic-level analysis only through here. Read options at call time: the controller attaches via subscribe().
+      onAudioData: (data) => {
+        if (this.isTerminated) return;
+        this.options.onAudioData?.(data);
       },
       onConnectionStateChange: (s) => {
         // Connection state is usually global to the strategy/service
@@ -1021,6 +1048,8 @@ export default class TranscriptionService {
     // #891: re-arm the immediate-start gate for this recording so a stale value from a prior
     // session can't let the FSM emit "Speak now" before the mic has warmed up.
     this.privateMicReadyToSpeak = false;
+    this.modelStatusBeforeMic = pageModelStatus();
+    this.expectedModelStatusGeneration = pageModelStatusGeneration();
     this.fsm.transition({ type: 'START_REQUESTED' });
 
     // 1. Mic Acquisition
@@ -1033,6 +1062,7 @@ export default class TranscriptionService {
       this.fsm.transition({ type: 'MIC_ACQUIRED' });
     } catch (error) {
       this.micError = error as Error;
+      this.micAcquisitionRefused = true; // J7.a — see `micAcquisitionRefused`
       // #P1-observability: keep the diagnostic leaf so the controller can attach it as the wrapper's
       // cause. logger.error surfaces it to the CONSOLE for live debugging (console breadcrumbs are
       // dropped from Sentry by design — logRedaction — so this cannot leak transcript/PII there).
@@ -1254,6 +1284,8 @@ export default class TranscriptionService {
   private async ensureMicReadyForStart(): Promise<boolean> {
     if (this.mic) return true;
 
+    this.modelStatusBeforeMic = pageModelStatus();
+    this.expectedModelStatusGeneration = pageModelStatusGeneration();
     try {
       if (this.options.mockMic) {
         this.mic = this.options.mockMic;
@@ -1265,6 +1297,7 @@ export default class TranscriptionService {
       return true;
     } catch (error) {
       this.micError = error as Error;
+      this.micAcquisitionRefused = true; // J7.a — see `micAcquisitionRefused`
       // #P1-observability: see init()'s catch above — keep the diagnostic leaf + console-log it, without
       // touching lastError (user-facing copy stays generic).
       this.startError = error as Error;
@@ -2087,13 +2120,28 @@ export default class TranscriptionService {
     if (this.backgroundPreparation) return; // #1258 A — a background preparation publishes nothing until claimed
     // #1593 — who may publish this state, and whether a teardown would erase an unresolved failure.
     const teardown = TEARDOWN_STATES.has(state);
-    if (state === 'INIT_FAILED' || state === 'FAILED') this.unresolvedSetupFailure = true;
-    else if (!teardown) this.unresolvedSetupFailure = false; // an owned recovery: setup, download or ready again
-    if (!teardown) modelStatusOwner = this.serviceId;
-    const publish = !teardown || ((modelStatusOwner === null || modelStatusOwner === this.serviceId) && !this.unresolvedSetupFailure);
-    // A clean teardown by the owner releases the page; a failed one keeps it, so the failure stays until a successor.
-    if (teardown && state === 'TERMINATED' && modelStatusOwner === this.serviceId && !this.unresolvedSetupFailure) modelStatusOwner = null;
-    if (publish && typeof document !== 'undefined') {
+    // J7.a — a FAILED reached by a refused microphone restores the pre-press model status and is not a setup failure.
+    const micRefused = state === 'FAILED' && this.micAcquisitionRefused;
+    this.micAcquisitionRefused = false;
+    // Sam ownership: a refusal is late when another service owns the page or the page no longer shows what this attempt left.
+    const lateRefusal = micRefused && ((modelStatusOwner !== null && modelStatusOwner !== this.serviceId)
+      || pageModelStatusGeneration() !== this.expectedModelStatusGeneration);
+    if (micRefused) {
+      // The model is untouched: keep whatever setup failure (if any) was already unresolved.
+      this.micRefusalShown = true;
+    } else if (state === 'INIT_FAILED' || state === 'FAILED') {
+      this.unresolvedSetupFailure = true;
+      this.micRefusalShown = false;
+    } else if (!teardown) {
+      this.unresolvedSetupFailure = false; // an owned recovery: setup, download or ready again
+      this.micRefusalShown = false;
+    }
+    if (!teardown && !lateRefusal) modelStatusOwner = this.serviceId;
+    const keepsPage = this.unresolvedSetupFailure || this.micRefusalShown;
+    const publish = (!teardown && !lateRefusal) || (teardown && (modelStatusOwner === null || modelStatusOwner === this.serviceId) && !keepsPage);
+    // A clean teardown by the owner releases the page; a failed or mic-refused one keeps it until a successor.
+    if (teardown && state === 'TERMINATED' && modelStatusOwner === this.serviceId && !keepsPage) modelStatusOwner = null;
+    if (publish) {
       const modelStatus: Record<TranscriptionState, string> = {
         IDLE: 'idle',
         ACTIVATING_MIC: 'loading',
@@ -2110,7 +2158,9 @@ export default class TranscriptionService {
         FAILED: 'error',
         TERMINATED: 'idle',
       };
-      document.documentElement.setAttribute('data-model-status', modelStatus[state]);
+      const restored = this.modelStatusBeforeMic && this.modelStatusBeforeMic !== 'loading' ? this.modelStatusBeforeMic : 'idle';
+      publishPageModelStatus(micRefused ? restored : modelStatus[state]); // state first; the signal is its projection
+      this.expectedModelStatusGeneration = pageModelStatusGeneration();
     }
 
     let status: SttStatus;

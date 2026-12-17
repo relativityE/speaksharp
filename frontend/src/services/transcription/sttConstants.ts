@@ -272,14 +272,7 @@ export const PRIV_STT_V4_DEFAULT_VARIANT: PrivSttV4VariantId = DEFAULT_HF_WHISPE
 // RETIRED: the localStorage engine-override key. Its only readers are gone; the constant is removed
 // rather than left defined, because a key that still exists is a key someone can start reading again.
 
-/**
- * Private model-eval candidates (flag-gated A/B). The CI Private v2 benchmark showed
- * ~51.7% WER vs a 6.1% ceiling, so decode/model quality — not just onset detection — is
- * the dominant gap. This lets the test agent A/B larger local models against the default
- * whisper-tiny.en WITHOUT a blind switch. Selection is via `?privateModel=` /
- * `window.__PRIVATE_MODEL__`; DEFAULT keeps current production behavior byte-identical.
- * Download sizes are approximate (quantized) and confirmed by the browser proof.
- */
+/** Configured local Whisper model; the legacy cache view falls back to the shipping v2 model. */
 function configuredLocalWhisperModelId(): string {
   const configured = (CANDIDATES as Record<string, (typeof CANDIDATES)[keyof typeof CANDIDATES] | undefined>)[
     String((privateSttConfig as { candidate?: unknown }).candidate ?? '')];

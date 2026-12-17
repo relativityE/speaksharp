@@ -172,8 +172,8 @@ function scopeVerdict(verdicts, scopeLegs, suite, cleanupBlocker) {
         const v = verdicts.get(l.id);
         return Object.freeze({ leg: l.id, outcome: v?.outcome ?? 'NOT RUN', reason: v?.reason ?? 'not selected for this run' });
     });
-    // "Run" counts the scope legs that reached a result; a selected leg that never ran is NOT RUN and is not counted.
-    const run = outcomes.filter((o) => o !== 'NOT RUN').length;
+    // Count only definite PASS/FAIL results; HOLD and NOT RUN are not completed execution evidence.
+    const run = outcomes.filter((o) => o === 'PASS' || o === 'FAIL').length;
     const head = outcome === 'PASS' ? 'All runnable legs passed'
         : outcome === 'FAIL' ? 'A runnable leg failed' : cleanupBlocker ? 'Scope acceptance incomplete' : 'Not every runnable leg passed';
     const ex = excluded.length > 0 ? `; excluded: ${excluded.map((e) => `${e.leg} ${e.outcome}`).join(', ')}` : '; nothing excluded';

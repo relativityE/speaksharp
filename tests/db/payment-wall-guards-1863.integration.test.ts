@@ -4,12 +4,14 @@
 // caller and admits the same caller once paid; the renamed bodies are unreachable from every API role; service_role is
 // checked against the subject it serves; the pinned record_progress_evaluation is closed by its table guard; and the
 // surfaces that must stay open after expiry (account, usage answer, deletion status, lease release) stay open.
+import { isProductReplayMigration } from '../helpers/productReplayMigrations.mjs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PGlite } from '@electric-sql/pglite';
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import assert from 'node:assert/strict';
+import { setTimeout as wait } from 'node:timers/promises';
 
 const DIR = resolve(process.cwd(), 'backend/supabase/migrations');
 // Registered SQL consumer (scripts/lib/nativeTestExecutionEvidence.mjs): the exact migration bytes are executed here.
@@ -33,7 +35,7 @@ describe('#1863 payment wall: guarded RPCs, table guard and open surfaces', () =
     beforeAll(async () => {
         db = new PGlite();
         await db.exec(BOOTSTRAP);
-        for (const file of readdirSync(DIR).filter(f => /^\d{8,14}_.+\.sql$/.test(f)).sort()) {
+        for (const file of readdirSync(DIR).filter(isProductReplayMigration).sort()) {
             const bytes = readFileSync(resolve(DIR, file));
             await db.exec(bytes.toString('utf8'));
             if (`backend/supabase/migrations/${file}` === CANDIDATE) {
@@ -84,6 +86,12 @@ describe('#1863 payment wall: guarded RPCs, table guard and open surfaces', () =
     }
     const expire = (uid: string) =>
         db.query("UPDATE public.user_profiles SET trial_expires_at=now()-interval '1 second' WHERE id=$1", [uid]);
+    // #1900 (J1.e): the trial ends AFTER a take already in progress started. Ordering is explicit, not a clock race: the take's
+    // lease and row are at least 25 ms old when trial_expires_at is set just before now().
+    const expireDuringTake = async (uid: string) => {
+        await wait(25);
+        await db.query("UPDATE public.user_profiles SET trial_expires_at=now()-interval '1 millisecond' WHERE id=$1", [uid]);
+    };
     const pay = (uid: string) =>
         db.query("UPDATE public.user_profiles SET subscription_status='pro',stripe_subscription_id='sub_synthetic_guard_'||$1::text WHERE id=$1", [uid]);
 
@@ -224,7 +232,10 @@ describe('#1863 payment wall: guarded RPCs, table guard and open surfaces', () =
         });
     });
 
-    it('expiry mid-recording: a take admitted in trial is refused at save after expiry, stores nothing, and its lease still releases', async () => {
+    // #1900 / J1.e (Sam's queue: "Let a take started before expiry finish and save; enforce expiry at the next sign-in"). Before
+    // #1900 this case asserted the opposite (refused at save, nothing stored); the rule changed, the proof did not get weaker:
+    // the take must now be stored, its lease must still release, and a NEW take after expiry is still refused.
+    it('expiry mid-recording: a take admitted in trial still saves after expiry, its lease releases, and the next take is refused', async () => {
         const { uid, lease: setupLease } = await fixture();
         await asUser(uid, () => db.query('SELECT public.release_recording_lease($1)', [setupLease]));
         const lease = randomUUID();
@@ -235,22 +246,33 @@ describe('#1863 payment wall: guarded RPCs, table guard and open surfaces', () =
         const count = async () => Number((await db.query<{ n: string }>('SELECT count(*) AS n FROM public.sessions WHERE user_id=$1', [uid])).rows[0].n);
         const before = await count();
         // The trial ends while recording; Stop then asks the server to save the take.
-        await expire(uid);
-        const saved = await asUser(uid, async () => (await db.query<{ r: Record<string, unknown> }>(
+        await expireDuringTake(uid);
+        const saved = await asUser(uid, async () => (await db.query<{ r: { new_session?: { id: string; lease_id: string }; usage_exceeded?: boolean } }>(
             "SELECT public.create_session_and_update_usage($1::jsonb,'private') AS r",
             [JSON.stringify({ title: 'synthetic mid-take', duration: 42, total_words: 0, lease_id: lease })])).rows[0].r);
-        expect(saved.new_session ?? null).toBeNull();
-        expect(saved).toMatchObject({ usage_exceeded: true, error: 'trial_expired' });
-        expect(await count()).toBe(before);
+        expect(saved.new_session).toMatchObject({ lease_id: lease });
+        expect(saved.usage_exceeded).toBe(false);
+        expect(await count()).toBe(before + 1);
         await asUser(uid, async () => {
             await expect(db.query('SELECT public.release_recording_lease($1)', [lease])).resolves.toBeTruthy();
         });
+        // Expiry is still enforced at the next take: a new lease and save after the instant are refused, and nothing is stored.
+        const next = randomUUID();
+        await asUser(uid, () => db.query("SELECT public.acquire_recording_lease($1::uuid,'payment-wall-next-take',false)", [next]));
+        const refused = await asUser(uid, async () => (await db.query<{ r: Record<string, unknown> }>(
+            "SELECT public.create_session_and_update_usage($1::jsonb,'private') AS r",
+            [JSON.stringify({ title: 'synthetic next take', duration: 42, total_words: 0, lease_id: next })])).rows[0].r);
+        expect(refused.new_session ?? null).toBeNull();
+        expect(refused).toMatchObject({ usage_exceeded: true, error: 'trial_expired' });
+        expect(await count()).toBe(before + 1);
     });
 
     // J1.f (Sam, 2026-11-15): an unpaid user can finish account deletion after an interrupted save, and the take is
-    // never marked saved. The take's placeholder row was written in trial; the trial then ended, so the server refuses
-    // to complete the row (complete_session_v2 says trial_expired) and its admitted save obligation can never settle.
+    // never marked saved. The take's placeholder row was written in trial; the trial then ended, and the take was never
+    // completed (the app went away before Stop), so its admitted save obligation never settles.
     // Before #1863's discard, that obligation blocked the deletion claim and the auth.users delete forever.
+    // #1900: before J1.e this fixture also called complete_session_v2 after expiry and relied on it refusing. A take started in
+    // trial may now finish and save, so the interruption is now a real one (no completion call); the deletion proof is unchanged.
     describe('J1.f: deletion after an interrupted save', () => {
         const unsettled = async (uid: string) => (await db.query<{ lease_id: string; phase: string }>(
             "SELECT lease_id,phase FROM public.account_save_obligations WHERE user_id=$1 AND phase<>'completed'", [uid])).rows;
@@ -280,10 +302,8 @@ describe('#1863 payment wall: guarded RPCs, table guard and open surfaces', () =
                     [JSON.stringify({ title: 'synthetic j1f take', duration: 0, total_words: 0, lease_id: lease })])).rows[0].r.new_session.id;
             });
             await expire(uid);
-            // Stop, after expiry: the save is refused, then the lease is released. Nothing settles the obligation.
-            const completion = await asUser(uid, async () => (await db.query<{ r: Record<string, unknown> }>(
-                "SELECT public.complete_session_v2($1,'completed',42) AS r", [session])).rows[0].r);
-            expect(completion).toMatchObject({ success: false, error: 'trial_expired' });
+            // The take is interrupted after expiry: no Stop and no completion call reaches the server, and the lease is released.
+            // Nothing settles the obligation.
             await asUser(uid, () => db.query('SELECT public.release_recording_lease($1)', [lease]));
             return { uid, lease, session };
         }
@@ -327,6 +347,34 @@ describe('#1863 payment wall: guarded RPCs, table guard and open surfaces', () =
             expect(await discard(uid)).toMatchObject({ discarded: 0, reason: 'recording_live' });
             expect((await unsettled(uid)).length).toBeGreaterThan(0);
             expect((await db.query('SELECT 1 FROM public.recording_start_abandonments WHERE user_id=$1', [uid])).rows).toEqual([]);
+        });
+
+        // #1900 acceptance: "Account deletion remains reachable for an expired, unpaid account." A take that crossed expiry and
+        // was saved under J1.e settles its obligation, leaves nothing to discard, and the expired unpaid account is deleted.
+        it('#1900: after a take crosses expiry and saves, the expired unpaid account still finishes deletion', async () => {
+            const uid = randomUUID();
+            await db.query('INSERT INTO auth.users(id,email) VALUES($1,$2)', [uid, `j1e-delete-${uid}@example.test`]);
+            const lease = randomUUID();
+            const session = await asUser(uid, async () => {
+                await db.query("SELECT public.acquire_recording_lease($1::uuid,'j1e-delete',false)", [lease]);
+                return (await db.query<{ r: { new_session: { id: string } } }>(
+                    "SELECT public.create_session_and_update_usage($1::jsonb,'private') AS r",
+                    [JSON.stringify({ title: 'synthetic j1e take', duration: 0, total_words: 0, lease_id: lease })])).rows[0].r.new_session.id;
+            });
+            await expireDuringTake(uid);
+            const nextAction = JSON.stringify({ reasonCode: 'HIGH_FILLER_RATE', actionCode: 'REDUCE_FILLERS', metric: 'filler_rate',
+                value: 0.08, comparator: 'above_baseline', templateVersion: 'rec_v1' });
+            const completion = await asUser(uid, async () => (await db.query<{ r: Record<string, unknown> }>(
+                `SELECT public.complete_session_v2(p_session_id => $1::uuid, p_status => 'completed', p_final_duration => 42,
+                    p_next_action => $2::jsonb, p_total_words => 120, p_clarity_score => 80, p_wpm => 130,
+                    p_filler_counts => '{}'::jsonb) AS r`, [session, nextAction])).rows[0].r);
+            expect(completion).toMatchObject({ success: true });
+            await asUser(uid, () => db.query('SELECT public.release_recording_lease($1)', [lease]));
+            expect(await unsettled(uid)).toEqual([]);
+            expect((await db.query<{ status: string }>('SELECT status FROM public.sessions WHERE id=$1', [session])).rows[0].status).toBe('completed');
+            await confirmDeletion(uid);
+            expect(await discard(uid)).toMatchObject({ discarded: 0 });
+            expect(await deleteUser(uid)).toBe('deleted');
         });
     });
 

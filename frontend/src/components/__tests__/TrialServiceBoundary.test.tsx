@@ -4,6 +4,8 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom';
 import { Suspense, useLayoutEffect, type ReactNode } from 'react';
 import { TrialServiceBoundary } from '../TrialServiceBoundary';
+import { __resetSavedTakesForTests, noteSavedTake } from '@/services/telemetry/savedTakeTarget';
+import type { RecordingSubject } from '@/services/telemetry/recordingSubject';
 
 const state = vi.hoisted(() => ({
     query: {} as Record<string, unknown>,
@@ -12,6 +14,7 @@ const state = vi.hoisted(() => ({
     mounted: vi.fn(),
     user: { id: 'owner' } as { id: string } | null,
     e2e: false,
+    attemptId: null as string | null,
     take: {
         runtimeState: 'IDLE' as string, engineSelectionLocked: false, pendingResolutionKind: null as string | null,
         completedSessionId: null as string | null,
@@ -21,6 +24,10 @@ vi.mock('@/hooks/useUsageLimit', () => ({ useUsageLimit: () => state.query }));
 vi.mock('@/config/appRuntimeConfig', () => ({ arePaymentsEnabled: () => state.payments }));
 vi.mock('@/contexts/AuthProvider', () => ({ useAuthProvider: () => ({ user: state.user }) }));
 vi.mock('@/config/TestFlags', () => ({ ENV: { get isE2E() { return state.e2e; } } }));
+vi.mock('@/services/telemetry/journeyIdentity', async importOriginal => ({
+    ...(await importOriginal<typeof import('@/services/telemetry/journeyIdentity')>()),
+    currentAttemptId: () => state.attemptId,
+}));
 vi.mock('@/stores/useSessionStore', () => ({
     useSessionStore: (select: (s: typeof state.take) => unknown) => select(state.take),
 }));
@@ -42,6 +49,8 @@ beforeEach(() => {
     state.payments = false;
     state.user = { id: 'owner' };
     state.e2e = false;
+    state.attemptId = null;
+    __resetSavedTakesForTests();
     state.take = { runtimeState: 'IDLE', engineSelectionLocked: false, pendingResolutionKind: null, completedSessionId: null };
     state.query = {
         data: undefined, dataUpdatedAt: 1, error: null, isPending: false,
@@ -167,22 +176,117 @@ describe('trial service payment wall', () => {
         );
     });
 
-    it('J1.e control: no "not saved" notice when the held take saved, or when no take was held', () => {
+    const saved = (sessionId: string, attemptId: string) =>
+        noteSavedTake(sessionId, { subject_attempt_id: attemptId } as RecordingSubject);
+    const NOTICE_COPY = 'Coaching requires a subscription. Checkout isn\u2019t open during the free pilot.';
+    /** Confirms a take as 'attempt-held', then lets the trial expire while it is still recording. */
+    const holdTakeThroughExpiry = (refusal: Record<string, unknown> = { can_start: false, error: 'trial_expired' }) => {
         state.query.data = permit;
-        state.take = { runtimeState: 'RECORDING', engineSelectionLocked: true, pendingResolutionKind: null, completedSessionId: null };
+        state.attemptId = 'attempt-held';
+        state.take = { ...state.take, runtimeState: 'RECORDING', engineSelectionLocked: true };
         const view = render(sessionTree());
+        state.query = { ...state.query, data: refusal, dataUpdatedAt: 2 };
+        view.rerender(sessionTree());
+        expect(screen.getByText('PRIVATE SAVED WORK')).toBeInTheDocument();
+        return view;
+    };
+    const endTake = (view: ReturnType<typeof render>, completedSessionId: string | null) => {
+        state.take = { ...state.take, runtimeState: 'READY', completedSessionId };
+        view.rerender(sessionTree());
+    };
+
+    it('J1.e (option A): the held take that saved shows the coaching subscription notice, then the wall', () => {
+        const view = holdTakeThroughExpiry();
+        saved('held-session', 'attempt-held');
+        endTake(view, 'held-session');
+        const notice = screen.getByTestId('trial-coaching-subscribe-notice');
+        expect(screen.getByRole('heading', { name: 'Your recording is saved' })).toBeInTheDocument();
+        expect(notice).toHaveTextContent(NOTICE_COPY);
+        // Notice first: the wall, the saved work and every checkout or pricing route stay closed behind it.
+        expect(screen.queryByTestId('trial-payment-wall')).not.toBeInTheDocument();
+        expect(screen.queryByText('PRIVATE SAVED WORK')).not.toBeInTheDocument();
+        expect(screen.queryByRole('link')).not.toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+        expect(screen.queryByTestId('trial-coaching-subscribe-notice')).not.toBeInTheDocument();
+        expect(screen.getByRole('heading', { name: 'Your free trial has ended' })).toBeInTheDocument();
+        expect(screen.queryByTestId('trial-take-not-saved')).not.toBeInTheDocument();
+        expect(screen.queryByText('PRIVATE SAVED WORK')).not.toBeInTheDocument();
+    });
+
+    it('J1.e: expiry learned just after the exact trial take saves still shows the notice before the wall', () => {
+        state.query.data = { ...permit, trial_active: true, trial_seconds_remaining: 300 };
+        state.attemptId = 'attempt-held';
+        state.take = { ...state.take, runtimeState: 'RECORDING' };
+        const view = render(sessionTree());
+        saved('held-session', 'attempt-held');
+        endTake(view, 'held-session');
+        expect(state.refetch).toHaveBeenCalledOnce();
         state.query = { ...state.query, data: { can_start: false, error: 'trial_expired' }, dataUpdatedAt: 2 };
         view.rerender(sessionTree());
-        state.take = { ...state.take, runtimeState: 'IDLE', completedSessionId: 'saved-session' };
-        view.rerender(sessionTree());
-        expect(screen.getByTestId('trial-payment-wall')).toBeInTheDocument();
-        expect(screen.queryByTestId('trial-take-not-saved')).not.toBeInTheDocument();
-        cleanup();
+        expect(screen.getByTestId('trial-coaching-subscribe-notice')).toHaveTextContent(NOTICE_COPY);
+        expect(screen.queryByTestId('trial-payment-wall')).not.toBeInTheDocument();
+        expect(screen.queryByText('PRIVATE SAVED WORK')).not.toBeInTheDocument();
+    });
 
-        // A plain refusal with no take in progress says nothing about a recording.
-        state.take = { runtimeState: 'FAILED', engineSelectionLocked: false, pendingResolutionKind: null, completedSessionId: null };
+    it('J1.e control: a fresh permit after save prevents a later expiry from borrowing that take', () => {
+        const activeTrial = { ...permit, trial_active: true, trial_seconds_remaining: 300 };
+        state.query.data = activeTrial;
+        state.attemptId = 'attempt-held';
+        state.take = { ...state.take, runtimeState: 'RECORDING' };
+        const view = render(sessionTree());
+        saved('held-session', 'attempt-held');
+        endTake(view, 'held-session');
+        state.query = { ...state.query, data: activeTrial, dataUpdatedAt: 2 };
+        view.rerender(sessionTree());
+        state.query = { ...state.query, data: { can_start: false, error: 'trial_expired' }, dataUpdatedAt: 3 };
+        view.rerender(sessionTree());
+        expect(screen.queryByTestId('trial-coaching-subscribe-notice')).not.toBeInTheDocument();
+        expect(screen.getByTestId('trial-payment-wall')).toBeInTheDocument();
+    });
+
+    it('J1.e control: a session id that predates the held take is not its save', () => {
+        state.take = { ...state.take, completedSessionId: 'earlier-session' };
+        saved('earlier-session', 'attempt-earlier');
+        const view = holdTakeThroughExpiry();
+        endTake(view, 'earlier-session');
+        expect(screen.queryByTestId('trial-coaching-subscribe-notice')).not.toBeInTheDocument();
+        expect(screen.getByTestId('trial-payment-wall')).toBeInTheDocument();
+        expect(screen.getByTestId('trial-take-not-saved')).toBeInTheDocument();
+    });
+
+    it('J1.e control: a different take saving later under the same account is not the held take', () => {
+        const view = holdTakeThroughExpiry();
+        saved('other-session', 'attempt-other');
+        endTake(view, 'other-session');
+        expect(screen.queryByTestId('trial-coaching-subscribe-notice')).not.toBeInTheDocument();
+        expect(screen.getByTestId('trial-payment-wall')).toBeInTheDocument();
+        expect(screen.getByTestId('trial-take-not-saved')).toBeInTheDocument();
+    });
+
+    it('J1.e control: the held take saving after an account switch shows no notice to the new account', () => {
+        const view = holdTakeThroughExpiry();
+        saved('held-session', 'attempt-held');
+        state.user = { id: 'someone-else' };
+        endTake(view, 'held-session');
+        expect(screen.queryByTestId('trial-coaching-subscribe-notice')).not.toBeInTheDocument();
+        expect(screen.queryByText('PRIVATE SAVED WORK')).not.toBeInTheDocument();
+    });
+
+    it('J1.e control: a refusal that is not a trial expiry shows no subscription notice', () => {
+        const view = holdTakeThroughExpiry({ can_start: false, error: 'account_inactive' });
+        saved('held-session', 'attempt-held');
+        endTake(view, 'held-session');
+        expect(screen.queryByTestId('trial-coaching-subscribe-notice')).not.toBeInTheDocument();
+        expect(screen.getByTestId('trial-payment-wall')).toBeInTheDocument();
+    });
+
+    it('J1.e control: with no take held, an expiry goes straight to the wall', () => {
+        state.attemptId = 'attempt-held';
+        saved('held-session', 'attempt-held');
+        state.take = { runtimeState: 'READY', engineSelectionLocked: false, pendingResolutionKind: null, completedSessionId: 'held-session' };
         state.query = { ...state.query, data: { can_start: false, error: 'trial_expired' } };
         render(sessionTree());
+        expect(screen.queryByTestId('trial-coaching-subscribe-notice')).not.toBeInTheDocument();
         expect(screen.getByTestId('trial-payment-wall')).toBeInTheDocument();
         expect(screen.queryByTestId('trial-take-not-saved')).not.toBeInTheDocument();
     });

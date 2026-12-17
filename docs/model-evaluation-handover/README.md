@@ -231,3 +231,5 @@ successful measurement run; none exists. At stop, owned workloads and host locks
 The next owner can start from this document without chat access. The remaining deliverable is
 working tested parity plus real comparable in-app measurements, followed by exact-head reviews
 and required checks. This packaging checkpoint does not satisfy that acceptance contract.
+
+Third-party license attribution for the files this package redistributes is in [LICENSES.md](LICENSES.md).

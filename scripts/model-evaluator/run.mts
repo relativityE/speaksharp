@@ -78,8 +78,12 @@ async function main(): Promise<void> {
   const catalog=readCandidateCatalog(root);
   for(const manifest of [baselineManifest.value,candidateManifest.value]){
     const id=manifest.candidateId??manifest.adapterOptions?.candidateId;
-    if(typeof id!=='string')continue; // Explicit third-party raw adapters remain diagnostic only.
+    if(typeof id!=='string') {
+      if (['private-v4', 'transformers-js-v4'].includes(manifest.identity?.engine ?? '')) throw Error('diagnostic_candidate_retired');
+      continue; // Explicit third-party raw adapters remain diagnostic only.
+    }
     if(!Object.hasOwn(catalog,id))throw Error('diagnostic_candidate_unknown');
+    if (catalog[id].engine === 'transformers-js-v4') throw Error('diagnostic_candidate_retired');
     const derived=expectedModelIdentity(catalog[id]);
     if(manifest.identity&&Object.entries(derived).some(([key,value])=>manifest.identity[key as keyof ModelIdentity]!==value))throw Error('diagnostic_duplicate_identity_mismatch');
     manifest.identity=derived;manifest.adapterModule??='./scripts/model-evaluator/adapters/candidate-browser.ts';

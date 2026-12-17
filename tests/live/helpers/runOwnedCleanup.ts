@@ -27,6 +27,7 @@ import { randomBytes } from 'node:crypto';
 import { expect } from '@playwright/test';
 import { isNotFoundError, pollForRecoveryUid } from './proofAuthority';
 import { currentRunBinding, sameRunBinding, type RunBinding } from './runBinding';
+import { isNightlyRecoveryBinding, nightlyAttemptIsTerminal } from '../../../tools/cloud-test/nightly/nightly-recovery-readback.cjs';
 
 /**
  * Write a MACHINE-READABLE cleanup verdict for the workflow's final `if: always()` step.
@@ -416,12 +417,14 @@ export async function settleRunOwnedTakes(admin: AdminClient, uid: string,
 
 /**
  * The run that owns a run-bound resource has STOPPED: both its exact owning attempt and its latest attempt read back from GitHub as
- * the same completed attempt (id, attempt number, repository, rc-gates workflow, `completed` with a conclusion). Age is not proof
+ * the same completed attempt (id, attempt number, repository, supported workflow, `completed` with a conclusion). Age is not proof
  * that writers stopped, and a completed old attempt must never authorize touching a rerun's resources. Public repository read,
  * fixed API origin, no redirects; any unavailable, active, changed-attempt or malformed answer is NOT terminal. Shared by the
  * account deletion below and the #1811 feedback-fence recovery (Sam, #1860 review: before every close, clean or delete).
  */
 export async function runAttemptsTerminal(original: RunBinding, fetchImpl: typeof fetch = fetch): Promise<boolean> {
+    if (isNightlyRecoveryBinding(original)) return nightlyAttemptIsTerminal(original, fetchImpl);
+    if (!original.workflow.startsWith(`${original.repository}/.github/workflows/rc-gates.yml@refs/`)) return false;
     try {
         for (const suffix of [`/attempts/${original.runAttempt}`, '']) {
             const response = await fetchImpl(`https://api.github.com/repos/${original.repository}/actions/runs/${original.runId}${suffix}`, {
@@ -447,6 +450,13 @@ function writeTakeSettlementLine(t: TakeSettlement): void {
         + (t.refused ? ` refused=${t.refused}` : ''));
 }
 
+/** Exact source families only; selectors and the destructive recovery guard share this boundary. */
+export function isRecoverableInterruptedRunBinding(binding: RunBinding, repository: string): boolean {
+    return binding.repository === repository &&
+        (binding.workflow.startsWith(`${repository}/.github/workflows/rc-gates.yml@refs/`) ||
+            isNightlyRecoveryBinding(binding));
+}
+
 /**
  * The recovery run's own authority over the ORIGINAL binding, from its environment alone (no account read): a separately
  * dispatched rc-gates run on main at the acknowledged SHA, first attempt, of the same repository, naming another run whose id the
@@ -460,7 +470,7 @@ function recoveryAuthorityHolds(recovery: { originalBinding: RunBinding; dispatc
         GITHUB_WORKFLOW_REF: original.workflow, GITHUB_RUN_ID: original.runId, GITHUB_RUN_ATTEMPT: original.runAttempt });
     return !!mine && !!parsed && sameRunBinding({ ct_run: original }, parsed)
         && original.repository === mine.repository
-        && original.workflow.startsWith(`${mine.repository}/.github/workflows/rc-gates.yml@refs/`)
+        && isRecoverableInterruptedRunBinding(original, mine.repository)
         && createdEmail.toLowerCase().split('@')[0].endsWith(`-${original.runId}`)
         && original.runId !== mine.runId
         && /^[a-f0-9]{40}$/.test(dispatchSha) && process.env.GITHUB_SHA === dispatchSha

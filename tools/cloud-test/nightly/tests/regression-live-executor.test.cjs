@@ -82,7 +82,7 @@ const dispatchCalls = (calls) => calls.filter((c) => c[0] === 'workflow');
 
 describe('live executor: binding to the dispatch', () => {
     it('dispatches once, binds the returned run id, waits for completion, downloads that run\'s own artifact and finalizes', async () => {
-        const d = byId('J4');
+        const d = byId('J4.a');
         const { ex, calls, finals } = make({}, { download: writeArtifact(d) });
         const out = await ex.run(d, argvFor(d));
         expect(dispatchCalls(calls)).toHaveLength(1);
@@ -115,7 +115,7 @@ describe('live executor: binding to the dispatch', () => {
         ['another repository\'s run link', 'https://github.com/someone/else/actions/runs/101\n', 0],
     ]) {
         it(`STOPs on ${name} and never dispatches again`, async () => {
-            const d = byId('J4');
+            const d = byId('J4.a');
             const { ex, calls } = make({}, { dispatchOut: out, dispatchCode: code });
             await assert.rejects(ex.run(d, argvFor(d)), /not re-dispatched/);
             expect(dispatchCalls(calls)).toHaveLength(1);
@@ -124,7 +124,7 @@ describe('live executor: binding to the dispatch', () => {
     }
 
     it('refuses to dispatch the same step twice in one sequence', async () => {
-        const d = byId('J4');
+        const d = byId('J4.a');
         const { ex, calls } = make({}, { download: writeArtifact(d) });
         await ex.run(d, argvFor(d));
         await assert.rejects(ex.run(d, argvFor(d)), /never repeated/);
@@ -132,7 +132,7 @@ describe('live executor: binding to the dispatch', () => {
     });
 
     it('refuses an argv that is not rc-gates.yml on main', async () => {
-        const d = byId('J4');
+        const d = byId('J4.a');
         const { ex, calls } = make();
         const bad = argvFor(d).slice(); bad[4] = 'my-branch';
         await assert.rejects(ex.run(d, bad), /refusing an argv/);
@@ -147,7 +147,7 @@ describe('live executor: binding to the dispatch', () => {
         ['a rerun attempt', { run_attempt: 2 }, 'at dispatch'],
     ]) {
         it(`STOPs when the bound run is ${name}`, async () => {
-            const d = byId('J4');
+            const d = byId('J4.a');
             const { ex, calls } = make({}, { runs: { 101: [{ status: 'queued', ...patch }, { status: 'completed', ...patch }] }, download: writeArtifact(d) });
             await assert.rejects(ex.run(d, argvFor(d)), new RegExp(`not this dispatch's evidence`));
             expect(calls.some((c) => c[0] === 'run')).toBe(false);
@@ -155,14 +155,14 @@ describe('live executor: binding to the dispatch', () => {
     }
 
     it('STOPs when the run was rerun before completion (attempt 2 at the end)', async () => {
-        const d = byId('J4');
+        const d = byId('J4.a');
         const { ex, calls } = make({}, { runs: { 101: [{ status: 'queued' }, { status: 'completed', run_attempt: 2 }] } });
         await assert.rejects(ex.run(d, argvFor(d)), /at completion is not this dispatch's evidence \(attempt 2\)/);
         expect(calls.some((c) => c[0] === 'run')).toBe(false);
     });
 
     it('STOPs at the deadline without cancelling or re-dispatching', async () => {
-        const d = byId('J4');
+        const d = byId('J4.a');
         let t = 0;
         const { ex, calls } = make({ now: () => (t += 10_000), deadlineMs: 30_000 }, { runs: { 101: [{ status: 'in_progress' }] } });
         await assert.rejects(ex.run(d, argvFor(d)), /did not complete within 1 min .*not cancelled and not re-dispatched/);
@@ -174,7 +174,7 @@ describe('live executor: binding to the dispatch', () => {
 
     // Sam on 192afe5e: a nonzero download used to be only a note, and whatever it had already written was settled, finalized
     // and scored. A partial download that left a convincing receipt (or J8 runner log) must STOP before any of that.
-    for (const id of ['J4', 'J8']) {
+    for (const id of ['J4.a', 'J8']) {
         it(`${id}: a nonzero download STOPs before settling, finalizing or scoring, even if it wrote convincing evidence`, async () => {
             const d = byId(id);
             const partial = id === 'J8'
@@ -191,15 +191,15 @@ describe('live executor: binding to the dispatch', () => {
     }
 
     it('never mixes evidence: a pre-existing run directory is refused', async () => {
-        const d = byId('J4');
+        const d = byId('J4.a');
         const workDir = tmp();
-        fs.mkdirSync(path.join(workDir, 'J4-101'));
+        fs.mkdirSync(path.join(workDir, 'J4.a-101'));
         const { ex } = make({ workDir }, { download: writeArtifact(d) });
         await assert.rejects(ex.run(d, argvFor(d)), /already exists/);
     });
 
     it('a finalizer crash is a visible note and the raw receipt is scored; no worksheet means not finalized', async () => {
-        const d = byId('J4');
+        const d = byId('J4.a');
         const a = make({ finalize: async () => ({ code: 9 }) }, { download: writeArtifact(d) });
         assert.match((await a.ex.run(d, argvFor(d))).notes.join(' '), /rwt:finalize exited 9/);
         const b = make({}, { download: writeArtifact(d, { worksheet: false }) });
@@ -233,7 +233,7 @@ describe('live executor: a transient 404 on the bound run id', () => {
     const runReads = (calls) => calls.filter((c) => c[0] === 'api' && /actions\/runs\/101$/.test(c[1]));
 
     it('at dispatch: two 404s then the run binds, completes and is scored; one dispatch, bounded waits', async () => {
-        const d = byId('J4');
+        const d = byId('J4.a');
         const sleeps = [];
         const f = fakeGh({ runs: { 101: [NF, NF, { status: 'queued' }, { status: 'completed', conclusion: 'failure' }] }, download: writeArtifact(d) });
         const ex = createLiveExecutor({ expectedSha: SHA, workDir: tmp(), gh: f.gh, readServed: async () => SHA,
@@ -247,7 +247,7 @@ describe('live executor: a transient 404 on the bound run id', () => {
     });
 
     it('while polling: a 404 between in_progress and completed is recovered', async () => {
-        const d = byId('J4');
+        const d = byId('J4.a');
         const { ex, calls } = make({}, { runs: { 101: [{ status: 'queued' }, { status: 'in_progress' }, NF, { status: 'completed', conclusion: 'failure' }] }, download: writeArtifact(d) });
         const out = await ex.run(d, argvFor(d));
         expect(out.conclusion).toBe('failure');
@@ -255,7 +255,7 @@ describe('live executor: a transient 404 on the bound run id', () => {
     });
 
     it('negative control: a persistent 404 STOPs after a bounded number of reads, never re-dispatches and downloads nothing', async () => {
-        const d = byId('J4');
+        const d = byId('J4.a');
         const { ex, calls } = make({}, { runs: { 101: [NF] }, download: writeArtifact(d) });
         await assert.rejects(ex.run(d, argvFor(d)), (e) => e instanceof ExecutorStop && /HTTP 404/.test(e.message) && /4 reads/.test(e.message));
         expect(calls.filter((c) => c[0] === 'api' && /actions\/runs\/101$/.test(c[1]))).toHaveLength(4);
@@ -264,7 +264,7 @@ describe('live executor: a transient 404 on the bound run id', () => {
     });
 
     it('negative control: any other read error STOPs at once (no retry)', async () => {
-        const d = byId('J4');
+        const d = byId('J4.a');
         const { ex, calls } = make({}, { runs: { 101: [{ serverError: true }, { status: 'completed' }] }, download: writeArtifact(d) });
         await assert.rejects(ex.run(d, argvFor(d)), /HTTP 500/);
         expect(calls.filter((c) => c[0] === 'api' && /actions\/runs\/101$/.test(c[1]))).toHaveLength(1);
@@ -272,7 +272,7 @@ describe('live executor: a transient 404 on the bound run id', () => {
     });
 
     it('negative control: a run that answers after a 404 with another identity STOPs before binding, after one dispatch', async () => {
-        const d = byId('J4');
+        const d = byId('J4.a');
         const logs = [];
         const f = fakeGh({ runs: { 101: [NF, { status: 'queued', head_sha: OTHER }] }, download: writeArtifact(d) });
         const ex = createLiveExecutor({ expectedSha: SHA, workDir: tmp(), gh: f.gh, readServed: async () => SHA,
@@ -286,7 +286,7 @@ describe('live executor: a transient 404 on the bound run id', () => {
     });
 
     it('negative control: the 404 recovery stays inside the run deadline (no read that would pass it)', async () => {
-        const d = byId('J4');
+        const d = byId('J4.a');
         // deadline 10 s; the first read takes 6 s and 404s, and 6 s + the 5 s backoff reaches the deadline.
         const { ex, calls } = clocked({ deadlineMs: 10_000, readMs: 6_000, d, runs: { 101: [NF, { status: 'completed' }] } });
         await assert.rejects(ex.run(d, argvFor(d)), /another read would pass the run's 10 s deadline; not re-dispatched/);
@@ -296,7 +296,7 @@ describe('live executor: a transient 404 on the bound run id', () => {
     });
 
     it('negative control: a valid 200 that returns after the deadline is not used (slow read), one dispatch, no artifact read', async () => {
-        const d = byId('J4');
+        const d = byId('J4.a');
         // deadline 10 s from dispatch; each read takes 11 s, so even the identity read answers after the cutoff.
         const { ex, calls } = clocked({ deadlineMs: 10_000, readMs: 11_000, d, runs: { 101: [{ status: 'completed', conclusion: 'failure' }] } });
         await assert.rejects(ex.run(d, argvFor(d)), /did not complete within 0 min \(the read returned at or after the deadline \(gh exit 0\); its answer is not used\); not cancelled and not re-dispatched/);
@@ -306,7 +306,7 @@ describe('live executor: a transient 404 on the bound run id', () => {
     });
 
     it('negative control: an overslept 404 backoff passes the deadline, so no read is made after the sleep', async () => {
-        const d = byId('J4');
+        const d = byId('J4.a');
         // deadline 10 s; the first read 404s at 0 s, the backoff check (0 + 5 < 10) allows a sleep, which oversleeps to 12 s.
         const { ex, calls } = clocked({ deadlineMs: 10_000, sleepMs: 12_000, d, runs: { 101: [NF, { status: 'completed' }] } });
         await assert.rejects(ex.run(d, argvFor(d)), /the deadline passed before the read\); not cancelled and not re-dispatched/);
@@ -316,7 +316,7 @@ describe('live executor: a transient 404 on the bound run id', () => {
     });
 
     it('each read\'s subprocess is capped to the remaining time (and to the 120 s default bound)', async () => {
-        const d = byId('J4');
+        const d = byId('J4.a');
         const { ex, timeouts } = clocked({ deadlineMs: 30_000, readMs: 4_000, d, runs: { 101: [NF, { status: 'in_progress' }, { status: 'completed', conclusion: 'failure' }] } });
         await ex.run(d, argvFor(d));
         // reads start at 0 s, 9 s (4 s read + 5 s backoff) and 13 s against a 30 s deadline.
@@ -345,16 +345,16 @@ describe('runSequence with an executor fault', () => {
         const dispatched = [];
         const executor = {
             preflight: async () => ({ served: SHA, main: SHA }),
-            run: async (d) => { dispatched.push(d.id); if (d.id === 'J4') throw new Error('J4: the dispatch did not return exactly one run link'); return { runUrl: 'x', files: new Map() }; },
+            run: async (d) => { dispatched.push(d.id); if (d.id === 'J4.a') throw new Error('J4.a: the dispatch did not return exactly one run link'); return { runUrl: 'x', files: new Map() }; },
         };
         // Every dispatch before J4 returns no receipts (a STOP of its own), so give J1..J3.b clean artifacts instead.
         const clean = (d) => { const m = new Map(); for (const s of Object.keys(d.suites)) m.set(`${s}.receipt.json`, JSON.stringify(receipt(s))); return m; };
-        executor.run = async (d) => { dispatched.push(d.id); if (d.id === 'J4') throw new Error('J4: the dispatch did not return exactly one run link'); return { runUrl: 'x', files: clean(d) }; };
+        executor.run = async (d) => { dispatched.push(d.id); if (d.id === 'J4.a') throw new Error('J4.a: the dispatch did not return exactly one run link'); return { runUrl: 'x', files: clean(d) }; };
         const res = await run.runSequence({ expectedSha: SHA, claudeGrant: GRANT, executor });
-        expect(dispatched).toEqual(['J1', 'J3.a', 'J3.b', 'J4']);
-        assert.match(res.stopped, /^J4: executor: J4: the dispatch did not return exactly one run link/);
+        expect(dispatched).toEqual(['J1', 'J3.a', 'J3.b', 'J4.a']);
+        assert.match(res.stopped, /^J4\.a: executor: J4\.a: the dispatch did not return exactly one run link/);
         expect(res.verdicts.get('J4.a').outcome).toBe('HOLD');
-        expect(res.verdicts.get('J4.b').outcome).toBe('HOLD');
+        expect(res.verdicts.get('J4.b').outcome).toBe('NOT RUN');
         for (const leg of ['J5.a', 'J6', 'J7.b']) expect(res.verdicts.get(leg).outcome).toBe('NOT RUN');
     });
 
@@ -412,7 +412,7 @@ describe('live executor: J8 artifact and automated readback settlement', () => {
     });
 
     it('a failed settlement is a note, not a verdict: the raw receipt is scored', async () => {
-        const d = byId('J4');
+        const d = byId('J4.a');
         const { ex } = make({ settle: async () => ({ code: 1 }) }, { download: writeArtifact(d) });
         const out = await ex.run(d, argvFor(d));
         expect(out.notes.join(' ')).toContain('automated readback settlement');

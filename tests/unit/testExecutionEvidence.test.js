@@ -100,6 +100,22 @@ test('routes the selected cloud package inputs only through their bounded Python
   assert.equal(document.consumer,'tests/unit/rwtWatchdog1593.test.ts');
   assert.equal(document.applicable,true);
 });
+test('every offline J4 test fixture the nightly suite pins and reads is credited only through that suite',()=>{
+  // test_nightly_suite.py pins each candidate test source by hash and reads it at its repo path in
+  // test_every_nightly_module_is_covered_by_a_test_file; an unregistered one is reported UNCOVERED by the audit.
+  const suite='tools/cloud-test/tests/test_nightly_suite.py';
+  const source=fs.readFileSync(path.join(root,suite),'utf8');
+  const block=source.match(/REVIEWED_OFFLINE_TEST_SHA256 = \{([^}]*)\}/);
+  assert.ok(block,'pinned offline test sources not found');
+  const pinned=[...block[1].matchAll(/"([^"]+\.test\.cjs\.fixture)"/g)].map(m=>`tools/cloud-test/tests/fixtures/nightly/${m[1]}`);
+  assert.ok(pinned.length>=7);
+  assert.ok(source.includes('sources += [ROOT / "tests" / "fixtures" / "nightly" / name for name in REVIEWED_OFFLINE_TEST_SHA256]'),
+    'the suite no longer reads the pinned sources at their repo path');
+  for(const file of pinned) {
+    assert.ok(fs.existsSync(path.join(root,file)),file);
+    assert.deepEqual({file,route:executionRoute(file,root)},{file,route:{runner:'python-unittest-input',consumer:suite,applicable:true}});
+  }
+});
 test('deduplicates bound helper consumers within eight phases and batches a ninth instead of dropping it',()=>{
   // A planner fixture represents the receiving shape, not a claim that future
   // callables/consumers already exist on the main-branch baseline.
@@ -583,7 +599,7 @@ function executionFixture(installed=false) {
   const dir=canonicalPath(fs.mkdtempSync(path.join(os.tmpdir(),'quality-vitest-execution-')));
   const write=(file,bytes)=>{fs.mkdirSync(path.dirname(path.join(dir,file)),{recursive:true});fs.writeFileSync(path.join(dir,file),bytes);};
   for(const file of ['scripts/write-software-quality-evidence.mjs','scripts/run-test-efficacy.mjs','scripts/lib/ciManualSquashComparison.mjs',
-    'scripts/efficacy-reporter.mjs','scripts/coverage-thresholds.mjs','scripts/lib/testExecutionEvidence.mjs','scripts/j1d-smoke/ciEvidence.mjs','scripts/j1d-smoke/smokeEvidence.mjs','scripts/lib/nativeTestExecutionEvidence.mjs','scripts/lib/pythonTestExecutionEvidence.mjs','scripts/lib/python-unittest-reporter.py','scripts/lib/playwrightExecutionEvidence.mjs','scripts/lib/helperExecutionEvidence.mjs','scripts/lib/sourceContractEvidence.mjs',
+    'scripts/efficacy-reporter.mjs','scripts/coverage-thresholds.mjs','scripts/lib/testExecutionEvidence.mjs','scripts/j1d-smoke/ciEvidence.mjs','scripts/j1d-smoke/smokeEvidence.mjs','scripts/lib/nativeTestExecutionEvidence.mjs','scripts/lib/pythonTestExecutionEvidence.mjs','scripts/lib/python-unittest-reporter.py','scripts/lib/playwrightExecutionEvidence.mjs','scripts/lib/helperExecutionEvidence.mjs','scripts/lib/sourceContractEvidence.mjs','scripts/lib/workflowConsolidationSourceEvidence.mjs',
     'scripts/lib/softwareQualityEvidenceQualification.mjs',...dependencyPaths(root,contract.testFile)]) {
     write(file,fs.readFileSync(path.join(root,file)));
   }
@@ -733,7 +749,7 @@ function serviceWorkflowFixture({childFailure=false}={}) {
   const {dir,write,git,commit}=fixture;
   const scratch=fs.mkdtempSync(path.join(os.tmpdir(),'ci-quality-download-'));
   const ci=fs.readFileSync(path.join(root,'.github/workflows/ci.yml'),'utf8');
-  const caller=fs.readFileSync(path.join(root,'.github/workflows/service-level-evidence.yml'),'utf8');
+  const caller=fs.readFileSync(path.join(root,'.github/workflows/specialized-release-proofs.yml'),'utf8');
   write('package.json',fs.readFileSync(path.join(root,'package.json')));
   write('scripts/pnpm-only.mjs',fs.readFileSync(path.join(root,'scripts/pnpm-only.mjs')));
   write('scripts/write-service-level-evidence.mjs',childFailure?"throw new Error('controlled-service-child-failure');\n"
@@ -876,7 +892,7 @@ function fixtureWriterProject(weakened=false,preparationFailure=false) {
   const scratch=fs.mkdtempSync(path.join(os.tmpdir(),'fixture-writer-environment-'));
   const diagnosticFile=path.join(scratch,'failed-phase.json');
   for(const file of ['package.json','scripts/pnpm-only.mjs','scripts/run-metrics.sh','scripts/write-service-level-evidence.mjs',
-    '.github/workflows/ci.yml','.github/workflows/service-level-evidence.yml',fixtureConsumer.testFile]) {
+    '.github/workflows/ci.yml','.github/workflows/specialized-release-proofs.yml',fixtureConsumer.testFile]) {
     f.write(file,fs.readFileSync(path.join(root,file)));
   }
   if(weakened) f.write(fixtureConsumer.testFile,`import {test,expect} from 'vitest';\ntest(${JSON.stringify(fixtureConsumer.assertion)},()=>expect(2+3).toBe(5));\n`);
@@ -1106,6 +1122,18 @@ test('execution-only consumer binds actual source, runtime, command and controll
       [r=>{delete r.tests[0].phase.envelope;},/raw phase evidence/],
       [r=>{r.tests.push(r.tests[0]);},/duplicate execution route/],
     ]) {const candidate=structuredClone(receipt);change(candidate);assert.throws(()=>validateVitestExecution(candidate,expected,dir),reason);}
+    // A changed helper whose consumer is also a test-efficacy contract keeps its exact registered helper route
+    // (later phase checks still apply); a plain or mismatched receipt for that consumer stays refused.
+    const efficacyConsumer='tests/unit/rwtSaveRetryAttempts.test.ts';
+    for(const [entry,reason] of [
+      [{helperFile:'tests/live/helpers/rwtSaveRetryAttempts.ts'},/phase\/source\/runtime/],
+      [{},/duplicate execution route/],
+      [{helperFile:'tests/live/helpers/rwtJ4aEvidence.ts'},/duplicate execution route/],
+      [{fixtureFile:'tests/live/helpers/rwtSaveRetryAttempts.ts'},/duplicate execution route/],
+    ]) {
+      const candidate=structuredClone(receipt);Object.assign(candidate.tests[0],{testFile:efficacyConsumer},entry);
+      assert.throws(()=>validateVitestExecution(candidate,expected,dir),reason);
+    }
     const paths=[file,'tests/e2e/other.spec.ts','backend/supabase/functions/other/index_test.ts','tests/db/account-closure-full-chain.sql'];
     assert.deepEqual(executionCoverage(paths,{root:dir,base,expected,execution:receipt}).rows.map(row=>row.status),['EXECUTED','NOT RUN','NOT RUN','NOT RUN']);
   } finally {fs.rmSync(dir,{recursive:true,force:true});}
@@ -1204,7 +1232,9 @@ if(process.env.GITHUB_ACTIONS==='true' || process.env.TEST_EFFICACY_REAL_RUNTIME
     const reportScript=ciStepProgram('report','Enforce Selected Lane');
     const report=state=>spawnSync('/bin/bash',['-c',reportScript],{encoding:'utf8',env:{...process.env,
       BASE_ONLY_PROOF:'',FULL_REQUIRED:'true',SCOPE_RESULT:'success',UNIT_RESULT:'success',EDGE_RESULT:'success',BUILD_RESULT:'success',
-      HEALTH_RESULT:'success',E2E_RESULT:'success',QUALITY_RESULT:'success',EVIDENCE_RESULT:state}});
+      HEALTH_RESULT:'success',E2E_RESULT:'success',QUALITY_RESULT:'success',EVIDENCE_RESULT:state,
+      CORE_CI_REQUIRED:'true',DOMAIN_SCAN_REQUIRED:'true',SCA_RESULT:'success',DOMAIN_SCAN_RESULT:'success',
+      DOMAIN_HOSTED_REQUIRED:'false',DOMAIN_HOSTED_RESULT:'skipped',U3_REQUIRED:'true',U3_PREP_RESULT:'success',U3_RESULT:'success'}});
     const run=()=>{const head=git(['rev-parse','HEAD']);return runAsync(process.execPath,['scripts/write-software-quality-evidence.mjs'],{
       cwd:dir,timeout:80_000,env:{...process.env,GITHUB_ACTIONS:'true',GITHUB_SHA:head,
         GITHUB_RUN_ID:'902',GITHUB_RUN_ATTEMPT:'1',TEST_EFFICACY_BASE:head,SOFTWARE_QUALITY_INVOCATION:randomUUID()}});};
@@ -1244,7 +1274,7 @@ test('CI-invoked writer fails incomplete coverage and succeeds after valid evide
     assert.equal(command.trim(),`node ${entry}`,'exercise the writer command actually invoked by CI');
     const files=['scripts/write-software-quality-evidence.mjs','scripts/run-test-efficacy.mjs',
       'scripts/efficacy-reporter.mjs','scripts/coverage-thresholds.mjs',
-      'scripts/lib/testExecutionEvidence.mjs','scripts/j1d-smoke/ciEvidence.mjs','scripts/j1d-smoke/smokeEvidence.mjs','scripts/lib/nativeTestExecutionEvidence.mjs','scripts/lib/pythonTestExecutionEvidence.mjs','scripts/lib/python-unittest-reporter.py','scripts/lib/playwrightExecutionEvidence.mjs','scripts/lib/helperExecutionEvidence.mjs','scripts/lib/sourceContractEvidence.mjs','scripts/lib/softwareQualityEvidenceQualification.mjs',
+      'scripts/lib/testExecutionEvidence.mjs','scripts/j1d-smoke/ciEvidence.mjs','scripts/j1d-smoke/smokeEvidence.mjs','scripts/lib/nativeTestExecutionEvidence.mjs','scripts/lib/pythonTestExecutionEvidence.mjs','scripts/lib/python-unittest-reporter.py','scripts/lib/playwrightExecutionEvidence.mjs','scripts/lib/helperExecutionEvidence.mjs','scripts/lib/sourceContractEvidence.mjs','scripts/lib/workflowConsolidationSourceEvidence.mjs','scripts/lib/softwareQualityEvidenceQualification.mjs',
       ...dependencyPaths(root,contract.testFile)];
     for (const file of files) {
       fs.mkdirSync(path.dirname(path.join(dir,file)),{recursive:true});

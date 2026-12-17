@@ -1,6 +1,7 @@
 // @vitest-environment node
 // Desired PO contract, 2026-11-14: expired unpaid accounts have no product or saved-content access.
 // This is deliberately RED until the corresponding implementation lands. Do not skip or weaken it.
+import { isProductReplayMigration } from '../helpers/productReplayMigrations.mjs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PGlite } from '@electric-sql/pglite';
 import { readFileSync, readdirSync } from 'node:fs';
@@ -28,7 +29,7 @@ describe('payment wall: actual current-chain product reads', () => {
     beforeAll(async () => {
         db = new PGlite();
         await db.exec(BOOTSTRAP);
-        for (const file of readdirSync(DIR).filter(f => /^\d{8,14}_.+\.sql$/.test(f)).sort()) {
+        for (const file of readdirSync(DIR).filter(isProductReplayMigration).sort()) {
             await db.exec(readFileSync(resolve(DIR, file), 'utf8'));
         }
     }, 120_000);

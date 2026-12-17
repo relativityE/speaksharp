@@ -164,7 +164,7 @@ describe('wiring: J1 holds takes 3 and 4; Focus and the J1.c short Stop do not',
     });
     it('only J1 opts in; Focus calls both helpers without a hold; J1 still designs four saves', () => {
         expect(j1).toContain('holdRepeatPastSaveMinimum: true');
-        expect(j1).toContain("nextStartEvidence(page, `${SUITE}-next`, () => captureGate().confirm(), { holdPastSaveMinimum: true })");
+        expect(j1).toMatch(/nextStartEvidence\(page, `\$\{SUITE\}-next`, async \(\) => \{ await captureGate\(\)\.confirm\(\); await pressFence\('the next Start'\); \},\s*\{ holdPastSaveMinimum: true, openSession: /);
         expect(focus).not.toMatch(/holdRepeatPastSaveMinimum|holdPastSaveMinimum|holdThenStop/);
         expect(j1).toContain("const AHT01_DESIGNED_SAVES: readonly TakeSaveExpectation[] = Object.freeze(['saved', 'saved', 'uncaptured', 'uncaptured', 'probe'] as const);");
     });

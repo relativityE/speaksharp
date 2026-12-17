@@ -1,7 +1,7 @@
 **Status:** Authoritative (canonical portal)
 **Owner:** Product Owner (relativityE)
 **Last Reviewed:** 2026-09-15
-**Last Verified:** 2026-09-15 — the complete 142-file tree was inventoried; all 14 canonical authorities were reviewed; archived and dated evidence remained immutable.
+**Last Verified:** 2026-12-08 (partial) — the tracked-file census and the 14-authority map were checked on main. As of 2026-09-15: the complete 142-file tree was inventoried; all 14 canonical authorities were reviewed; archived and dated evidence remained immutable.
 **Applies To:** All SpeakSharp product/release documentation under `product_release/`
 **Class:** Procedure (documentation portal)
 **Authority:** Entry point, precedence model, and canonical-document map — the SSOT for *documentation structure and authority*.
@@ -11,12 +11,25 @@
 
 <!-- pm-currentization:2026-09-15 -->
 > [!IMPORTANT]
-> **Portal currentized 15 Sep 2026.** The 14 root Markdown documents remain the only current authorities. The former `BACKLOG.md` exists only at `archive/superseded-docs-2026-08-29/BACKLOG.md`; it was reviewed as historical provenance and must not be revived. **`ROADMAP.md` is the live backlog authority.**
+> **Portal currentized 15 Sep 2026.** The 14 root Markdown documents remain the only current authorities. The former [`BACKLOG.md`](./evidence/retained/MARKDOWN_ARCHIVE_INDEX.md#historical-backlog) is retained for historical provenance; it must not be revived. **`ROADMAP.md` is the live backlog authority.**
 >
 > **Review census:** 142 files were inventoried: 14 canonical root files, 48 archived files, 66 evidence files, 5 historical `v4_work` files, and 9 `work_items` files. The 106 Markdown files were checked by authority class. Root authorities were currentized where facts or ownership changed; `archive/**`, dated/retained evidence, pinned SQL packets, images, JSON evidence, and the financial workbook remain point-in-time artifacts and were not rewritten. Non-root material is actionable only when an open owning issue explicitly adopts it.
 <!-- /pm-currentization:2026-09-15 -->
 
 # SpeakSharp Documentation Portal
+
+**Historical tracked-file snapshot (8 December 2026, main):** 186 files, of which 128 are Markdown.
+By area: 14 canonical root Markdown files, 56 `archive/` files (52 Markdown), 94 `evidence/` files
+(48 Markdown), five historical `v4_work/` Markdown files, 13 `work_items/` files (nine Markdown),
+and four JSON files in `release-records/`. These are inventory counts, not a freshness or cleanup verdict.
+Any archive move from `v4_work/` or `work_items/` waits for an explicit Product Owner decision.
+
+**Placement check (14 December 2026):** 124 Markdown files under
+`product_release/`: 14 canonical root documents, 60 archive documents, 48 evidence
+documents, and two work-item documents. The [archive crosswalk](./evidence/retained/MARKDOWN_ARCHIVE_INDEX.md#current-homes-for-older-topics)
+routes older topics to current guidance without rewriting historical evidence.
+[Issue #2151](https://github.com/relativityE/speaksharp/issues/2151) separately
+tracks the verification and approval required for physical archive removal.
 
 **Reconciliation boundary.** September census figures below describe that dated
 review. The current nonarchive inventory must be regenerated from the selected
@@ -29,7 +42,7 @@ approval-dependent; archives remain unchanged.
 
 This is the entry point and authority map for SpeakSharp documentation. It defines the **precedence model** used to resolve conflicts and the **14 canonical documents**, which are the only active Markdown documents at the root of `product_release/`.
 
-It replaces the archived [`content_list.md`](./archive/superseded-docs-2026-08-29/content_list.md) as the index and **absorbs archived [`PRECEDENCE.md`](./archive/superseded-docs-2026-08-29/PRECEDENCE.md)** (its conflict-resolution rules live in §1 below). The completed source-by-source migration record is retained at [`archive/superseded-docs-2026-08-29/DOC_MIGRATION_LEDGER.md`](./archive/superseded-docs-2026-08-29/DOC_MIGRATION_LEDGER.md).
+It replaces the archived [`content_list.md`](./evidence/retained/MARKDOWN_ARCHIVE_INDEX.md#historical-precedence-and-contents) as the index and **absorbs archived [`PRECEDENCE.md`](./evidence/retained/MARKDOWN_ARCHIVE_INDEX.md#historical-precedence-and-contents)** (its conflict-resolution rules live in §1 below). The completed source-by-source migration record is retained at [`archive/superseded-docs-2026-08-29/DOC_MIGRATION_LEDGER.md`](./evidence/retained/MARKDOWN_ARCHIVE_INDEX.md#historical-migration-record).
 
 > **Consolidation closed 2026-08-29.** Superseded contracts and runbooks were moved to `archive/superseded-docs-2026-08-29/`; dated proof that still matters was retained under `evidence/retained/`; the old top-level `docs/*.md` duplicates were removed because pinned copies already exist under `archive/legacy-docs/`. Exactly 14 active Markdown documents remain at this root. Historical source names in the “Consolidates” column below are provenance, not live links.
 
@@ -85,7 +98,7 @@ After migration, these — and only these — are the active canonical Markdown 
 | 4 | **ARCHITECTURE.md** | Structural invariants, authoritative sources of truth, durable design decisions (ADRs), code map | Architecture invariant / ADR | `ARCHITECTURE.operational.md`, `CODEBASE_MAP.md`, historical `docs/ARCHITECTURE.md` |
 | 5 | **STT.md** | STT baselines, contracts, accuracy/perf, STT-specific SLOs | Acceptance criterion / SLO | `STT_BASELINE_CONTRACTS.operational.md`, `PRIVATE_STT_ACCURACY_LEVERS.md`, `stt-perf-proof-protocol.md`, STT-specific SLOs from `SERVICE_LEVELS.operational.md` |
 | 6 | **PROGRESS_AND_NEXT_ACTION.md** | Personal progress and next-action contract (comparable-session direction + one measurable action; legacy score retired) | Product requirement / decision | `SPEAKSHARP_SESSION_PROGRESS.operational.md`, scoring material in historical `docs/PRD.md` |
-| 7 | **ENTITLEMENTS_AND_BILLING.md** | Tier/entitlement rules, quota limits, billing gating requirements | Product requirement | entitlement/billing requirements from `PRD.operational.md`; requirements distilled from `ENTITLEMENT_PRO_LIMIT_EVIDENCE.md` (evidence stays evidence) |
+| 7 | **ENTITLEMENTS_AND_BILLING.md** | Trial and paid entitlements, per-recording safety cap, and billing activation rules (no accumulated usage quota) | Product requirement | entitlement/billing requirements from `PRD.operational.md`; requirements distilled from `ENTITLEMENT_PRO_LIMIT_EVIDENCE.md` (evidence stays evidence) |
 | 8 | **QUALITY.md** | Quality-evidence taxonomy, general SLOs, engineering test protocol, RC test acceptance detail | Procedure / SLO | `SOFTWARE_QUALITY.operational.md`, `QUALITY_METRICS.md`, general `SERVICE_LEVELS.operational.md`, `RC_TEST_INVENTORY.md`, engineering parts of `INTERNAL_TEST_PROTOCOL.md` / `MANUAL_HARDWARE_VALIDATION.md` |
 | 9 | **RELEASE_PROCESS.md** | Release-gate definitions, release workflow, recovery/rollback | Acceptance criterion / procedure | `RC_GATES.md`, `RELEASE_RECOVERY.md`, release-workflow material |
 | 10 | **RELEASE_STATUS.md** | Current release/deployment posture (**SSOT**) | Runtime fact | `RELEASE_STATUS.md` (unchanged) |
@@ -185,8 +198,8 @@ Each canonical document carries this header:
 
 ## 6. Archive & legacy docs
 
-- [`archive/`](./archive/) — historical evidence and superseded release material. See [`archive/README.md`](./archive/README.md).
-- [`archive/legacy-docs/`](./archive/legacy-docs/) — **pinned, read-only** copies of the pre-consolidation `docs/*.md` sources at their exact source commit, each with a non-authoritative banner. Provenance:
+- [Pinned archive snapshot](./evidence/retained/MARKDOWN_ARCHIVE_INDEX.md#historical-source-snapshot) — historical evidence and superseded release material. See the [archive crosswalk](./evidence/retained/MARKDOWN_ARCHIVE_INDEX.md).
+- [`archive/legacy-docs/`](./evidence/retained/MARKDOWN_ARCHIVE_INDEX.md#historical-source-snapshot) — **pinned, read-only** copies of the pre-consolidation `docs/*.md` sources at their exact source commit, each with a non-authoritative banner. Provenance:
   - `d31102a8/` — `ARCHITECTURE.md`, `PRD.md`, `ROADMAP.md`, `CHANGELOG.md`, `OUTLINE.md`.
   - `a21e1e52/` — `USER_GUIDE.md`, `research/pricing_analysis.md`.
   - `a247f62c/` — `Backend/edge-functions.md`.
@@ -195,7 +208,7 @@ Each canonical document carries this header:
 
 ## 7. Related records
 
-- [`archive/superseded-docs-2026-08-29/DOC_MIGRATION_LEDGER.md`](./archive/superseded-docs-2026-08-29/DOC_MIGRATION_LEDGER.md) — completed historical source→target inventory; never current product authority.
+- [`archive/superseded-docs-2026-08-29/DOC_MIGRATION_LEDGER.md`](./evidence/retained/MARKDOWN_ARCHIVE_INDEX.md#historical-migration-record) — completed historical source→target inventory; never current product authority.
 - [`RELEASE_STATUS.md`](./RELEASE_STATUS.md) — current posture (SSOT).
 - [`PRODUCT_REQUIREMENTS.md` §5 — C10 Honest Start and repeat-take readiness](./PRODUCT_REQUIREMENTS.md#c10--honest-start-and-repeat-take-readiness) — the start-up states for `Practice again?` and `Start recording`.
 

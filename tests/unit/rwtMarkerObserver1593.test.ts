@@ -9,7 +9,7 @@ import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     armMarkerObserverInPage, bindTakeAcquisition, classifyMarkerTiming, disposeMarkerObserver, disposeMarkerObserverInPage,
-    freezeMarkerObserver, freezeMarkerObserverInPage, markerTimingStatus, MARKER_RAIL_TEST_ID, MARKER_ROW_PREFIX, MARKER_SAMPLE_MS,
+    freezeMarkerObserver, freezeMarkerObserverInPage, focusDeliverySignal, markerTimingStatus, MARKER_RAIL_TEST_ID, MARKER_ROW_PREFIX, MARKER_SAMPLE_MS,
 } from '../live/helpers/rwtMarkerObserver';
 
 const w = window as unknown as Record<string, unknown>;
@@ -48,12 +48,14 @@ beforeEach(() => {
     vi.spyOn(Date, 'now').mockImplementation(() => now);
 });
 afterEach(() => {
+    // Dispose on the clock that created the heartbeat, before restoring the real timers.
+    for (const t of ['mo-1', 'mo-2', 'mo-9']) disposeMarkerObserverInPage(t);
     vi.useRealTimers();
     vi.restoreAllMocks();
-    for (const t of ['mo-1', 'mo-2', 'mo-9']) disposeMarkerObserverInPage(t);
     delete w.__rwtMarkerObserver__;
     delete w.__rwtMicAcquisitionLog__;
     delete w.__rwtMicAcquisitions__;
+    delete w.__NATIVE_BROWSER_TRACE__;
     document.body.innerHTML = '';
 });
 
@@ -321,7 +323,11 @@ describe('Sam 7:34 #3: the acquisition copy is sealed with the window, in one to
     it('a replaced document (the token\'s state gone, another observer present) seals nothing: null, so the journey HOLDs', () => {
         rail(['pending', 'pending']);
         arm('mo-1');
-        delete w.__rwtMarkerObserver__; // a navigation drops the old document's window state
+        // Browser navigation releases the old document and its timers. Dropping just the jsdom
+        // property would lose the only handle to the heartbeat while leaving its interval alive.
+        const clearHeartbeat = vi.spyOn(globalThis, 'clearInterval');
+        expect(disposeMarkerObserverInPage('mo-1')).toBe(true);
+        expect(clearHeartbeat).toHaveBeenCalledTimes(1);
         arm('mo-9');
         expect(freezeMarkerObserverInPage('mo-1')).toBeNull();
     });
@@ -357,7 +363,7 @@ describe('bounded cleanup through the finalizer, and the journey wiring', () => 
 
     it('arms before preparePrivateModelIfPrompted, freezes before the verdict and Stop, classifies only the sealed copy, disposes once', () => {
         const src = readFileSync('tests/live/helpers/rwtFocusPointsJourney.ts', 'utf8');
-        const armedAt = src.indexOf('await armMarkerObserver(page, points.length)');
+        const armedAt = src.indexOf('await armMarkerObserver(page, points.length, true)');
         expect(armedAt).toBeGreaterThan(-1);
         expect(armedAt).toBeLessThan(src.indexOf('await preparePrivateModelIfPrompted(page, 900_000, atClick())'));
         const frozenAt = src.indexOf('await freezeMarkerObserver(page, armed.token)');
@@ -542,5 +548,48 @@ describe('Option A: independent five-second windows, sealed speaking order', () 
     it('accepts overlapping, individually timely observations without treating overlap as a reversal', () => {
         const v = check([obs(0, 9.09, 9.20, 1), obs(1, 9.05, 9.15, 0)]);
         expect(markerTimingStatus(v)).toBe('PASS');
+    });
+});
+
+describe('content-free Focus delivery signal', () => {
+    const armSignal = () => armMarkerObserverInPage({ token: 'mo-1', count: 3, railTestId: MARKER_RAIL_TEST_ID,
+        rowPrefix: MARKER_ROW_PREFIX, captureFocusArrivals: true });
+    it('timestamps only controller arrivals, scopes them to the sealed take, and reports point 3 separately', async () => {
+        rail(['pending', 'pending', 'pending']);
+        expect(armSignal().ok).toBe(true);
+        const sink = w.__NATIVE_BROWSER_TRACE__ as unknown[];
+        sink.push({ event: 'store_focus_detection', detectionLength: 4 }); // before the audio origin
+        now = at(2);
+        sink.push({ event: 'store_guard_user_mismatch', actual: 'private-account', detectionLength: 99 });
+        sink.push({ event: 'store_focus_detection', detectionLength: 12, text: 'private-transcript' });
+        expect(sink.length).toBe(0);
+        now = at(3);
+        row(2).setAttribute('data-status', 'partial');
+        await flush();
+        const snap = freezeMarkerObserverInPage('mo-1')!;
+        expect(w.__NATIVE_BROWSER_TRACE__).toBeUndefined();
+        sink.push({ event: 'store_focus_detection', detectionLength: 15 });
+        expect(freezeMarkerObserverInPage('mo-1')).toEqual(snap);
+        expect(JSON.stringify(snap)).not.toMatch(/private-account|private-transcript/);
+        expect(focusDeliverySignal(snap, at(1))).toEqual({
+            focusControllerArrivalSamples: 1, focusControllerArrivalFirstMs: 1000, focusControllerArrivalLastMs: 1000,
+            focusControllerArrivalTruncated: false, focusPoint3ObservedMs: 2000, focusPoint3ControllerArrivalsBeforeObservation: 1,
+        });
+        expect(focusDeliverySignal(snap, at(4))).toEqual({});
+    });
+    it('caps chronology, never infers a marker, and does not replace an existing recorder', () => {
+        rail(['pending', 'pending', 'pending']);
+        expect(armSignal().ok).toBe(true);
+        const sink = w.__NATIVE_BROWSER_TRACE__ as unknown[];
+        for (let i = 0; i < 40; i++) sink.push({ event: 'store_focus_detection', detectionLength: 6 });
+        const snap = freezeMarkerObserverInPage('mo-1')!;
+        expect(focusDeliverySignal(snap, INVOKED)).toMatchObject({
+            focusControllerArrivalSamples: 32, focusControllerArrivalTruncated: true, focusPoint3ObservedMs: null,
+        });
+        const previous = [];
+        w.__NATIVE_BROWSER_TRACE__ = previous;
+        expect(armSignal().ok).toBe(true);
+        expect(focusDeliverySignal(freezeMarkerObserverInPage('mo-1')!, INVOKED)).toEqual({});
+        expect(w.__NATIVE_BROWSER_TRACE__).toBe(previous);
     });
 });

@@ -19,16 +19,18 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 NIGHTLY = ROOT / "nightly"
-EXPECTED_TESTS = 690  # on Linux; macOS skips 5 /proc-only process-runner tests
+EXPECTED_TESTS = 1187  # Linux: the full offline packet, including the three direct module contracts. +8 run-inventory manual target (exact binding, manual key both ways, nonzero, unreadable, one active target). +3 coaching failure kinds. +4 ordinary readback split. +10 preserved-33 guard. +1 J7.c cleanup guard.
 REPO = ROOT.parents[1]
 OFFLINE_PATCH = ROOT / "tests" / "fixtures" / "j4a-offline-packet.patch.fixture"
-OFFLINE_PATCH_SHA256 = "46e131f1680a24de69a59c19f3b6fefeb7861bb797da1400fd4c098ce5b8eaf2"
+OFFLINE_PATCH_SHA256 = "c303fd09075e7241d5eba1ee5388bc458db2c87647d66a82df57b0e1a80df006"
 # The code manifest the retained aggregate is bound to. #1996 resealed the packet without re-pinning the aggregate; the four
 # historical components and their root are unchanged (manifest-only re-pin, offline regeneration report reviewed by the PM).
-HISTORICAL_CODE_SHA256 = "023819883f1e4f262db00c2d96f74b00bab36243df3f6e56e190e6cad131bb81"
+# R3 (#2176) resealed the packet for the Coach’s note heading, then (#2187) for the saved-action repeat target; the same
+# manifest-only re-pin follows each.
+HISTORICAL_CODE_SHA256 = "675185919a59955e2251a4706368c6132bf19b0a08be21d0a345f00ece432179"
 # The active packet the candidate patch is rebased on (config harness.expectedCodeManifestSha256).
-ACTIVE_CODE_SHA256 = "023819883f1e4f262db00c2d96f74b00bab36243df3f6e56e190e6cad131bb81"
-CANDIDATE_CODE_SHA256 = "47ceba3a9b34d3c0984cc50d94a7a0dc14d81881a833b3033f5080adf16b4466"
+ACTIVE_CODE_SHA256 = "675185919a59955e2251a4706368c6132bf19b0a08be21d0a345f00ece432179"
+CANDIDATE_CODE_SHA256 = "2d3773c8dfc6426b12b4a649f61b191a64974ddc0ca5daa8937f71634669fec6"
 
 
 def code_hash(cloud_test):
@@ -39,7 +41,7 @@ def code_hash(cloud_test):
 REVIEWED_J4A_FIXTURE_SHA256 = {
     "j4a-entry-child.cjs": "d20d7880c299434df21aefc00c32969616e2e1465a1b9df3bc31099e81aef5b0",
     "j4a-guarded-child.cjs": "01d77d88a08c77a7e7050edc0ac09684acb3d1c63250aad631f024f6d79da903",
-    "j4a-retry-child.cjs": "dc5e82a84a2ff35828af4b15b42b4c7d5a1850bcd282a191df5727ec48b72170",
+    "j4a-retry-child.cjs": "86d9db8b28dc8eca151cb2bc4741ac1858f61f4bb2b0faa61217a90c618bb3a0",
     "j4a-supervised-child.cjs": "c4a23e8fe983ac06955eab8d8f81e05ba1f3759c554b5215459f6b936b756199",
     "j4a-writer-proof.cjs": "4828c7adfcb1dc017ef8b18366715aaca130261f24607c6db85ddec8995419b4",
     "no-proc-shim.cjs": "333e0f5b99ab4472a3cc95d54a73a9a20099dddc168a7b8e255b9b856166accf",
@@ -50,11 +52,19 @@ REVIEWED_J4A_FIXTURE_SHA256 = {
 REVIEWED_OFFLINE_TEST_SHA256 = {
     "j4a-guarded-owner.test.cjs.fixture": "d4d4c73eeff7b9a2e1e43195ecdf71f27ff933c1235cd3be56d709709847f131",
     "j4a-nightly-entry.test.cjs.fixture": "6c8e893a84c923c72fd7057178e3996abd3e971f0106c2225e2429ea67ec3c44",
-    "j4a-save-retry.test.cjs.fixture": "60c0c5b2f1e762a3a354db68f2e80c3b9ddc9af5452abd362cf75f2e63991029",
+    "j4a-save-journal-guard.test.cjs.fixture": "67dfc92ef2674b01ee2a58604671de5b6fbc5be30d2182bd3f0237dd11288c02",
+    "j4a-save-retry.test.cjs.fixture": "1beeaf9a8a3b1ee8bd6df9d683843066c3009eef51568f357a59d47ce8016759",
     "j4a-supervised-adapter.test.cjs.fixture": "6009e95031e30fc9d6f434e05074e4dd94d7cebb4cb55dff3fff5d8751151d0e",
-    "j4a-supervised-entrypoint.test.cjs.fixture": "7e7a22a5a9914e963e945075084b01061fee3a87f19b4c6886161eca58eae696",
+    "j4a-supervised-entrypoint.test.cjs.fixture": "64a018b508377be9faa4843134d23dc42935c5b66b42a3c2c003a13780627ef8",
     "j4a-supervisor-termination.test.cjs.fixture": "4e96f432f4a5a1c217851b693df89456a5c8f8faba31be0a71d197b1cdc597c7",
 }
+
+class NightlySuiteFailure(AssertionError):
+    # The evidence reporter publishes a fixed code, never this exception's message.
+    def __init__(self, code, detail):
+        super().__init__(detail)
+        self.nightly_failure_code = code
+
 
 class NightlySuite(unittest.TestCase):
     def test_exact_j4a_fixture_bytes(self):
@@ -90,14 +100,33 @@ class NightlySuite(unittest.TestCase):
             shutil.copytree(ROOT, candidate, ignore=shutil.ignore_patterns("__pycache__", "node_modules"))
             shutil.copytree(REPO / "tests" / "live", top / "tests" / "live",
                             ignore=shutil.ignore_patterns("__pycache__", "node_modules"))
-            for name in ("scripts/production-release-policy.mjs", "scripts/lib/releaseEvidenceEligibility.mjs"):
+            # Copy real source dependencies of the offline tests, not canned workflow or billing answers.
+            for name in (
+                "scripts/production-release-policy.mjs",
+                "scripts/billing-qualification/qualify.ts",
+                "scripts/lib/releaseEvidenceEligibility.mjs",
+                ".github/workflows/nightly-node.yml",
+                ".github/workflows/rc-gates.yml",
+                ".github/workflows/canary.yml",
+                ".github/workflows/nightly-ordinary-journey.yml",
+                ".github/workflows/nightly-stripe-test-qualification.yml",
+                ".github/workflows/billing-local-stack-journey.yml",
+                "playwright.nightly-deployed.config.ts",
+                "backend/supabase/functions/get-ai-suggestions/providerRetry.ts",
+                "tests/billing/user-journey/localStackReceipt.mjs",
+                "tests/billing/user-journey/deletionReceipt.mjs",
+                "tests/billing/user-journey/localStackResources.mjs",
+                "tests/billing/user-journey/journeySteps.mjs",
+                "tests/billing/user-journey/paidLoopSteps.mjs",
+            ):
                 target = top / name
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(REPO / name, target)
-            # Reuse only the checkout's installed compiler for the TypeScript drift test.
-            dependency = (REPO / "node_modules" / "typescript").resolve(strict=True)
+            # Reuse only the installed compiler and YAML parser for the static source-drift tests.
             (top / "node_modules").mkdir()
-            (top / "node_modules" / "typescript").symlink_to(dependency, target_is_directory=True)
+            for package in ("typescript", "js-yaml"):
+                dependency = (REPO / "node_modules" / package).resolve(strict=True)
+                (top / "node_modules" / package).symlink_to(dependency, target_is_directory=True)
             applied = subprocess.run(["git", "apply", "--whitespace=nowarn", "-"], input=patch,
                                      capture_output=True, cwd=top, env=env, timeout=30)
             self.assertEqual(applied.returncode, 0, applied.stderr.decode(errors="replace"))
@@ -122,12 +151,18 @@ class NightlySuite(unittest.TestCase):
         with self.isolated_candidate() as (nightly, env):
             files = sorted(str(p) for p in (nightly / "tests").glob("*.test.cjs"))
             self.assertTrue(files, "no nightly test files found")
-            r = subprocess.run(["node", "--test", "--test-reporter=tap", *files], capture_output=True,
-                               text=True, cwd=nightly, env=env, timeout=180)
+            try:
+                r = subprocess.run(["node", "--test", "--test-reporter=tap", *files], capture_output=True,
+                                   text=True, cwd=nightly, env=env, timeout=180)
+            except subprocess.TimeoutExpired as error:
+                raise NightlySuiteFailure("node-timeout", "Nightly Node tests exceeded 180 seconds") from error
         failures = re.findall(r"(?m)^ *not ok .*\n(?:^(?! *# Subtest:| *ok | *not ok ).*\n)*", r.stdout)
-        self.assertEqual(r.returncode, 0, "\n".join(failures)[-5000:] + r.stdout[-500:] + r.stderr[-1000:])
+        if r.returncode != 0:
+            raise NightlySuiteFailure("node-nonzero", "\n".join(failures)[-5000:] + r.stdout[-500:] + r.stderr[-1000:])
         counts = {k: int(v) for k, v in re.findall(r"^# (tests|pass|fail|skipped|todo|cancelled) (\d+)$", r.stdout, re.M)}
-        self.assertEqual(counts, {"tests": EXPECTED_TESTS, "pass": EXPECTED_TESTS, "fail": 0, "skipped": 0, "todo": 0, "cancelled": 0})
+        expected = {"tests": EXPECTED_TESTS, "pass": EXPECTED_TESTS, "fail": 0, "skipped": 0, "todo": 0, "cancelled": 0}
+        if counts != expected:
+            raise NightlySuiteFailure("tap-count-mismatch", f"Observed {counts}; expected {expected}")
 
     def test_candidate_journal_breaks_fail_and_recover_in_the_isolated_packet(self):
         with self.isolated_candidate() as (nightly, env):

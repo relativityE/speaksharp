@@ -361,8 +361,11 @@ describe('J3.b reads only the repeat\'s own review card (Sam, Nov 19 on 947d357)
         expect(() => repeatReviewCard(page, '"] , *')).toThrow(/fail closed/);
     });
     it('the journey waits for the loaded id, reads evidence only inside the repeat\'s card, and judges the loaded id', () => {
-        const load = step.indexOf('repeatCardId = await loadedReviewSessionId(tab);');
-        expect(load).toBeGreaterThan(step.indexOf('await tab.goto(`/analytics/${repeatSessionId}`);'));
+        // #2055 (#2106 review): the repeat's card is reached by a router move in the journey's own document, never a goto.
+        const load = step.indexOf('repeatCardId = routed ? await loadedReviewSessionId(tab) : null;');
+        expect(load).toBeGreaterThan(step.indexOf('const routed = await routeInJourneyDocument(tab, `/progress/${repeatSessionId}`, journeyDoc);'));
+        expect(step.indexOf('const routed = await routeInJourneyDocument(tab, `/progress/${repeatSessionId}`, journeyDoc);')).toBeGreaterThan(-1);
+        expect(step).not.toMatch(/tab\.goto\(/);
         expect(step.indexOf('if (repeatCardId === repeatSessionId) {')).toBeGreaterThan(load);
         expect(step.indexOf("repeatReviewCard(tab, repeatSessionId).getByTestId('review-evidence').first()")).toBeGreaterThan(load);
         expect(step).not.toMatch(/tab\.getByTestId\('review-evidence'\)/);

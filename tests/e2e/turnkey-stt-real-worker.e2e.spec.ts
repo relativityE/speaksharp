@@ -25,7 +25,7 @@ import { setupE2EMocks } from './mock-routes';
 
 /** The ONE checked-in selection, read exactly as the build reads it, and the self-hosted pins it names. */
 const CONFIG = JSON.parse(readFileSync(join(process.cwd(), 'frontend', 'src', 'config', 'private-stt.config.json'), 'utf8')) as { candidate: string };
-const PIN_FILES: Record<string, string> = { 'v2:base.en': 'selfHostedAssetPins.json', 'xenova:whisper-tiny.en': 'selfHostedTinyAssetPins.json' };
+const PIN_FILES: Record<string, string> = { 'v2:base.en': 'selfHostedAssetPins.json' };
 const PINS = JSON.parse(readFileSync(join(process.cwd(), 'frontend', 'src', 'services', 'transcription', PIN_FILES[CONFIG.candidate] ?? 'missing.json'), 'utf8')) as
     { servedFrom: string; files: Array<{ path: string }> };
 const MODEL_PREFIX = `${PINS.servedFrom}/`;

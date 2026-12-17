@@ -10,7 +10,7 @@ import {runInNewContext} from 'node:vm';
 import {NATIVE_REPORTER,NATIVE_HELPERS,SQL_INPUTS,SQL_CONSUMER,SQL_CONTRACTS,nativeTestRoute,selectNativeContracts,executionBatchIdentity,reconcileExecutionBatches,
   nativeCommand,nativeWarmupCommand,nativeRuntime,validateWarmup,nativeChildTracker,produceNativePhase,validateNativePhase,validateNativeReceipt,
   parseDenoJunit,validateNativeCallables,nativeDenoPolicy,nativeEnvironment,validateSyntheticSource,sqlSourceBinding,validateSqlWitness,
-  PROOF_CASES_TEST,REAL_BROWSER_TEST,MODEL_PRIVACY_BROWSER_TEST,nativeBrowserBinding,proofCasesBinding,phaseProofCasesBinding,validatePhaseProofCases,generatedProofCases,
+  PROOF_CASES_TEST,REAL_BROWSER_TEST,MODEL_PRIVACY_BROWSER_TEST,NIGHTLY_BROWSER_TIMEOUT_TEST,nativeBrowserBinding,proofCasesBinding,phaseProofCasesBinding,validatePhaseProofCases,generatedProofCases,
   BILLING_DENO_PROFILE,nativeDependencyPin,COACHING_SELECTION_FILE,matchApprovedSelection} from '../../scripts/lib/nativeTestExecutionEvidence.mjs';
 import {drainOwnedPhase,dependencyPaths,initializeCopyRepository,cleanupOwnedCopy,selectExecutionContracts} from '../../scripts/run-test-efficacy.mjs';
 import {testEnvironment,executionContext,sourceIdentity,executionRoute,changedEvidencePaths} from '../../scripts/lib/testExecutionEvidence.mjs';
@@ -21,6 +21,23 @@ const hash=value=>createHash('sha256').update(value).digest('hex');
 const provenance={schemaVersion:1,invocation:randomUUID(),source:'github-actions',runId:'901',runAttempt:'2',
   commit:'a'.repeat(40),tree:'b'.repeat(40),snapshotSha256:'c'.repeat(64)};
 const inputSha256='d'.repeat(64),runId=randomUUID();
+
+// The trusted full-evidence job runs this native suite with its pinned installed Chrome.
+// Require the same real-browser cleanup witness there without changing the workflow that qualifies the PR.
+if(process.env.TEST_EFFICACY_DENO_REAL_RUNTIME==='1')test('hosted native evidence proves nightly timeout cleanup in the pinned browser', {
+  timeout:35_000,
+},()=>{
+  const binding=nativeBrowserBinding({testFile:NIGHTLY_BROWSER_TIMEOUT_TEST},process.env);
+  assert.ok(binding,'A pinned installed browser is required in hosted native evidence');
+  // Do not inherit Node's parent test context (it silently skips nested runs) or CI credentials.
+  const env=Object.fromEntries(['PATH','HOME','TMPDIR','LANG','LC_ALL'].filter(key=>typeof process.env[key]==='string')
+    .map(key=>[key,process.env[key]]));
+  const output=execFileSync(process.execPath,['--test','--test-reporter=tap',NIGHTLY_BROWSER_TIMEOUT_TEST],{
+    cwd:root,timeout:30_000,encoding:'utf8',env:{...env,CT_CHROME:binding.path,CT_REQUIRE_BROWSER_TIMEOUT_PROOF:'1'},
+  });
+  assert.match(output,/^# pass 1$/m);
+  assert.match(output,/^# skipped 0$/m);
+});
 
 test('local coaching PostgreSQL resolver supports the Ubuntu26 installed toolchain without widening PATH',()=>{
   const source=fs.readFileSync(path.join(root,'tests/db/account-coaching-local-fence.realpg.mjs'),'utf8');
@@ -258,16 +275,18 @@ test('INSTALLED Node reporter observes actual collection/assertion/drain and rej
   }finally{f.clean();}
 });
 
-for(const testFile of [REAL_BROWSER_TEST,MODEL_PRIVACY_BROWSER_TEST]) test(`${testFile}: native phase binds and forwards only the exact executable identity`,()=>{
+for(const testFile of [REAL_BROWSER_TEST,MODEL_PRIVACY_BROWSER_TEST,NIGHTLY_BROWSER_TIMEOUT_TEST]) test(`${testFile}: native phase binds and forwards only the exact executable identity`,()=>{
   const f=fixture(),chrome=path.join(f.dir,'installed-chrome');
   fs.writeFileSync(chrome,'synthetic reviewed browser bytes');fs.chmodSync(chrome,0o700);
-  const environment={...testEnvironment(f.dir,null,''),CT_CHROME:chrome};
+  const environment={...testEnvironment(f.dir,null,''),CT_CHROME:chrome,CT_REQUIRE_BROWSER_TIMEOUT_PROOF:'untrusted'};
+  const childAssertions=`assert.equal(process.env.CT_CHROME,${JSON.stringify(chrome)});`
+    +`assert.equal(process.env.CT_REQUIRE_BROWSER_TIMEOUT_PROOF,${testFile===NIGHTLY_BROWSER_TIMEOUT_TEST?"'1'":'undefined'});`;
   f.contract.testFile=testFile;
   f.write(testFile,testFile.endsWith('.cjs')
     ? "const test=require('node:test'),assert=require('node:assert/strict');"
-      +`test('bound browser reaches the exact consumer',()=>assert.equal(process.env.CT_CHROME,${JSON.stringify(chrome)}));`
+      +`test('bound browser reaches the exact consumer',()=>{${childAssertions}});`
     : "import test from 'node:test'; import assert from 'node:assert/strict';"
-      +`test('bound browser reaches the exact consumer',()=>assert.equal(process.env.CT_CHROME,${JSON.stringify(chrome)}));`);
+      +`test('bound browser reaches the exact consumer',()=>{${childAssertions}});`);
   try {
     const expected={path:chrome,sha256:hash(fs.readFileSync(chrome))};
     assert.deepEqual(nativeBrowserBinding(f.contract,environment),expected);
@@ -405,6 +424,12 @@ test('frozen source refuses global, aliased and imported setters even while all 
   try {
     const admitted=validateSyntheticSource(f.dir,entry);
     assert.equal(admitted.files[entry],hash(fs.readFileSync(path.join(root,entry))));
+    const manifest=fs.readFileSync(path.join(f.dir,'package.json'));
+    assert.equal(admitted.files['package.json'],hash(manifest));
+    f.write('package.json',Buffer.concat([manifest,Buffer.from(' ')]));
+    assert.throws(()=>validateSyntheticSource(f.dir,entry),/Synthetic-key test\/import profile is not admitted/);
+    f.write('package.json',manifest);
+
     for(const [file,suffix] of [
       [entry,"\nglobalThis.Deno.env.set('GEMINI_API_KEY','unapproved-value');\n"],
       [entry,"\nconst setter=Deno.env.set;setter('GEMINI_API_KEY','unapproved-value');\n"],
@@ -639,7 +664,7 @@ test('ordinary full CI runs both Node evidence suites before writing the quality
 
 test('service caller provisions Deno before any live setup and the paired quality writer',()=>{
   const require=createRequire(path.join(root,'package.json')),yaml=require('yaml');
-  const workflow=yaml.parse(fs.readFileSync(path.join(root,'.github/workflows/service-level-evidence.yml'),'utf8'));
+  const workflow=yaml.parse(fs.readFileSync(path.join(root,'.github/workflows/specialized-release-proofs.yml'),'utf8'));
   const steps=workflow.jobs['service-level-evidence'].steps;
   const deno=steps.findIndex(step=>step.uses==='denoland/setup-deno@v2');
   assert.equal(steps.filter(step=>step.uses==='denoland/setup-deno@v2').length,1);

@@ -16,7 +16,7 @@ import {
     type CandidateId,
 } from '../candidateRegistry';
 import {
-    activeCandidate, assertBrowserUsable, resolveCandidate, isRunningUnapprovedCandidate,
+    activeCandidate, effectiveCandidate, assertBrowserUsable, resolveCandidate, isRunningUnapprovedCandidate,
     configuredCandidateExpectation, InactiveCandidateError, UnusableCandidateError, PRIVATE_STT_CONFIG_PATH,
 } from '../candidateSelection';
 import configuredSelection from '../../../config/private-stt.config.json';
@@ -40,6 +40,13 @@ const repoFile = (rel: string): string => readFileSync(join(REPO_ROOT, rel), 'ut
 const INTERNAL_ENV = { VITE_INTERNAL_BUILD: 'true' };
 
 describe('selection fails closed', () => {
+    it('rejects the retired Whisper Tiny selection, even on an internal build', () => {
+        expect(() => activeCandidate(
+            { candidate: 'xenova:whisper-tiny.en', acknowledgeNotProductionReady: true },
+            INTERNAL_ENV,
+        )).toThrow(UnknownCandidateError);
+    });
+
     it('CASUALTY: an unknown candidate id is REFUSED', () => {
         expect(() => resolveCandidate('v4:base:q8')).toThrow(UnknownCandidateError);
         expect(() => resolveCandidate('')).toThrow(UnknownCandidateError);
@@ -110,16 +117,12 @@ describe('the active candidate is a checked-in build-time decision', () => {
         expect(activeCandidate().id).toBe(cfg.candidate);
     });
 
-    it('CASUALTY: the THREE contract candidates are selectable from config', () => {
-        // The recorded product contract is Moonshine / v2 base.en / v4 distil-q4. A config that cannot
-        // express all three makes the human comparison impossible, so this asserts the whole slate.
+    it('CASUALTY: retained candidates are selectable and the former v4 candidate is retired', () => {
         expect(activeCandidate({ candidate: 'v2:base.en' }).id).toBe('v2:base.en');
-        // distil is internally selectable, NOT a public default: it has no qualification evidence yet,
-        // so it needs the same explicit acknowledgement Moonshine does.
-        expect(activeCandidate(
+        expect(() => activeCandidate(
             { candidate: 'v4:distil:q4', acknowledgeNotProductionReady: true },
             { VITE_INTERNAL_BUILD: 'true' },
-        ).id).toBe('v4:distil:q4');
+        )).toThrow(/retired/);
         // Moonshine additionally needs an INTERNAL build: it is selectable for comparison, not
         // shippable, and the two permissions are deliberately separate. #1381 activates it.
         expect(activeCandidate(
@@ -207,7 +210,7 @@ describe('the active candidate is a checked-in build-time decision', () => {
         // Only v2 may ship as the public default today. distil and Moonshine are internally
         // selectable pending qualification; the two base arms are benchmark controls.
         expect(CANDIDATE_IDS.filter((id) => !CANDIDATES[id].activationReady))
-            .toEqual(['parakeet:tdt-v3:int8', 'granite:turboctc-q4f16', 'xenova:whisper-tiny.en', 'v4:base:q4', 'v4:base:int8', 'v4:distil:q4', 'moonshine:streaming-medium', 'moonshine:streaming-small']);
+            .toEqual(['parakeet:tdt-v3:int8', 'granite:turboctc-q4f16', 'v4:base:q4', 'v4:base:int8', 'v4:distil:q4', 'moonshine:streaming-medium', 'moonshine:streaming-small']);
         expect(CANDIDATE_IDS.filter((id) => CANDIDATES[id].activationReady)).toEqual(['v2:base.en']);
     });
 
@@ -221,16 +224,13 @@ describe('the active candidate is a checked-in build-time decision', () => {
         }
     });
 
-    it('v4:distil:q4 is also registered — because the shipping resolver can still select it', () => {
-        // Not a finalist. Registered because a candidate the product can RUN but the registry cannot
-        // DESCRIBE reproduces the very defect this registry closes: a session with no attributable
-        // model. Registering it makes it identifiable, not preferred.
+    it('v4:distil:q4 remains registered for saved-session attribution', () => {
+        // The decoder is retired; previous saved runs retain an attributable identity.
         expect(CANDIDATE_IDS).toContain('v4:distil:q4');
         expect(activeCandidate().id).not.toBe('v4:distil:q4');
         expect([...CANDIDATE_IDS].sort()).toEqual([
             'granite:turboctc-q4f16', 'moonshine:streaming-medium', 'moonshine:streaming-small',
             'parakeet:tdt-v3:int8', 'v2:base.en', 'v4:base:int8', 'v4:base:q4', 'v4:distil:q4',
-            'xenova:whisper-tiny.en',
         ]);
     });
 });
@@ -241,20 +241,28 @@ describe('SWAPPING a candidate is a one-line config change', () => {
      * v4 variant, a different Moonshine size — must be editing one value, not an engineering task.
      * These prove the swap actually PROPAGATES rather than only changing an id.
      */
-    it('CASUALTY: changing the config value changes engine, model, dtype AND assets', () => {
-        const v2 = activeCandidate({ candidate: 'v2:base.en' });
-        const distil = activeCandidate(
-            { candidate: 'v4:distil:q4', acknowledgeNotProductionReady: true },
-            { VITE_INTERNAL_BUILD: 'true' },
-        );
+    it('refuses every retired v4 route but keeps its saved identity readable', () => {
+        for (const id of ['v4:base:q4', 'v4:base:int8', 'v4:distil:q4'] as const) {
+            expect(() => activeCandidate({ candidate: id })).toThrow(/retired/);
+            expect(() => activeCandidate(
+                { candidate: id, acknowledgeNotProductionReady: true }, INTERNAL_ENV,
+            )).toThrow(/retired/);
+            expect(() => effectiveCandidate({ candidate: 'v2:base.en' }, INTERNAL_ENV, false, id))
+                .toThrow(/retired/);
+            expect(identityOf(CANDIDATES[id]).candidateId).toBe(id);
+        }
+    });
 
-        expect(v2.engine).not.toBe(distil.engine);
-        expect(v2.model.id).not.toBe(distil.model.id);
-        expect(v2.runtime.package).not.toBe(distil.runtime.package);
-        expect(v2.assets.pinDigest).not.toBe(distil.assets.pinDigest);
-        // A swap that changed the label but kept the bytes would be the worst possible outcome: a
-        // session attributed to one model and decoded by another.
-        expect(distil.model.device).toBe('webgpu');
+    it('still selects Base and the authorized internal Parakeet candidate', () => {
+        const v2 = activeCandidate({ candidate: 'v2:base.en' });
+        const parakeet = activeCandidate(
+            { candidate: 'parakeet:tdt-v3:int8', acknowledgeNotProductionReady: true }, INTERNAL_ENV,
+        );
+        expect(v2.engine).toBe('transformers-js');
+        expect(parakeet.engine).toBe('parakeet-tdt');
+        expect(v2.model.id).not.toBe(parakeet.model.id);
+        expect(v2.runtime.package).not.toBe(parakeet.runtime.package);
+        expect(v2.assets.pinDigest).not.toBe(parakeet.assets.pinDigest);
     });
 
     it('CASUALTY: swapping between v4 variants changes the DECODER, not just the name', () => {
@@ -278,11 +286,9 @@ describe('SWAPPING a candidate is a one-line config change', () => {
             expect(isCompleteIdentity(identityOf(c)), `${id} not attributable`).toBe(true);
             expect(c.assets.pinDigest, `${id} has no asset digest`).toBeTruthy();
         }
-        // Both non-incumbent slots are describable and internally selectable, and neither may ship as
-        // the public default until a human comparison has actually been run.
-        for (const id of ['v4:distil:q4', 'moonshine:streaming-medium'] as CandidateId[]) {
-            expect(activeCandidate({ candidate: id, acknowledgeNotProductionReady: true }, INTERNAL_ENV).id).toBe(id);
-        }
+        // The historical v4 identity remains readable; only the Moonshine prospect can run internally.
+        expect(activeCandidate({ candidate: 'moonshine:streaming-medium', acknowledgeNotProductionReady: true }, INTERNAL_ENV).id)
+            .toBe('moonshine:streaming-medium');
         const shippable = (['v4:distil:q4', 'moonshine:streaming-medium'] as CandidateId[]).filter((id) => {
             try { activeCandidate({ candidate: id }); return true; } catch { return false; }
         });
@@ -336,7 +342,7 @@ describe('DROP-IN property — every candidate resolves wholly from its registry
     it('swapping a slot changes only the config value — the registry supplies the rest', () => {
         const before = activeCandidate({ candidate: 'v2:base.en' });
         const after = activeCandidate(
-            { candidate: 'v4:distil:q4', acknowledgeNotProductionReady: true },
+            { candidate: 'parakeet:tdt-v3:int8', acknowledgeNotProductionReady: true },
             { VITE_INTERNAL_BUILD: 'true' },
         );
         // Same call, same code path, different everything that describes the model.

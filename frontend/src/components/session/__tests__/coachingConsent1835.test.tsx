@@ -16,6 +16,18 @@ import { savePracticePrivacy, usePracticePrivacyStore } from '@/services/practic
 import { grantPracticePrivacy, resetPracticePrivacyForTests, TEST_PRIVACY_OWNER } from '../../../../tests/test-utils/practicePrivacy';
 
 vi.mock('@/lib/supabaseClient');
+// This suite does not load speech models. The efficacy runner deliberately symlinks dependencies
+// into a disposable checkout; do not make a consent assertion depend on serving external WASM.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => {
+    const prefix = '/test-wasm/';
+    return {
+        TRANSFORMERS_V2_WASM_PATH_PREFIX: prefix,
+        TRANSFORMERS_V2_WASM_ASSET_URLS: Object.fromEntries(
+            ['ort-wasm.wasm', 'ort-wasm-threaded.wasm', 'ort-wasm-simd.wasm', 'ort-wasm-simd-threaded.wasm']
+                .map(name => [name, prefix + name]),
+        ),
+    };
+});
 vi.mock('@/components/analytics/SavedPracticeLoopReview', () => ({
     SavedPracticeLoopReview: ({ sessionId, noneFallback }: {
         sessionId: string;
@@ -25,6 +37,9 @@ vi.mock('@/components/analytics/SavedPracticeLoopReview', () => ({
     </section>,
 }));
 vi.mock('@/components/analytics/SavedFocusPointsCoverage', () => ({ SavedFocusPointsCoverage: () => null }));
+// R3 #2176: the Session page now reads the take's saved review once it is reviewable (its saved next action never waits on
+// an AI answer). That read is not under test here, and stubbing it keeps `client.from` meaning the privacy re-read only.
+vi.mock('@/services/review/savedSessionReview', () => ({ loadSavedSessionReview: () => Promise.resolve({ evidence: [] }) }));
 
 const { default: AISuggestions, COACHING_OFF_SAVE_OFF, COACHING_OFF_SAVE_ON, COACHING_STOPPED, CONSENT_REQUIRED_MESSAGE,
     CONSENT_UNAVAILABLE_MESSAGE } = await import('../AISuggestions');

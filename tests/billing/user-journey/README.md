@@ -1,6 +1,8 @@
 # Subscription lifecycle acceptance
 
-This family is separate from, and does not renumber, the 15 practice journeys. Its
+These billing tests are separate from J1–J9 (9 nightly journeys). See the
+[nightly suite](../../../tools/cloud-test/nightly/README.md). A Stripe test-mode result
+is not live-paid continuity evidence. Their
 requirements come from [ENTITLEMENTS_AND_BILLING](../../../product_release/ENTITLEMENTS_AND_BILLING.md),
 the [accepted commercial readiness matrix](https://github.com/relativityE/speaksharp/issues/1318#issuecomment-6233782501),
 and the preserved integrated-conversion requirement in [#1495](https://github.com/relativityE/speaksharp/issues/1495).
@@ -14,8 +16,8 @@ and the preserved integrated-conversion requirement in [#1495](https://github.co
 - `renewal_recovery`: independent Checkout fixture, paid renewal, genuine failed
   invoice delivery and revoked access, payment recovery and restored access.
 - `portal_expiry`: independent Checkout fixture, actual hosted portal cancellation,
-  paid access until period end, genuine expiry delivery, expired access, retained
-  account and readable saved history.
+  paid access until period end, genuine expiry delivery, and blocked access to
+  the app and saved history after expiry. The account and history remain retained.
 
 Each has an independent fixture, test and receipt. No serial-test suppression,
 retries, skips or synthetic-webhook fallback can make missing work pass. A real

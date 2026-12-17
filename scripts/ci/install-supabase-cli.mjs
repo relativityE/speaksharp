@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Bounded, verified installer for the pinned Supabase CLI used by the disposable database-proof workflow
-// (.github/workflows/account-closure-full-chain-proof.yml).
+// (.github/workflows/db-contract-matrix.yml).
 //
 // Why: `supabase/setup-cli@v2` downloads with no deadline. On run 44645972965 (job 135988517462, head de9464d5) its
 // "Setup Supabase CLI" substep ran 29m51s and was cancelled at the 30-minute job limit; the same substep took 2.8 s on the

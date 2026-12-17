@@ -14,7 +14,7 @@
  */
 import manifest from '../tests/fixtures/corpus-manifest.json' with { type: 'json' };
 import goldens from '../tests/evidence/normalization/goldens.json' with { type: 'json' };
-import { ARM_MATRIX } from '../tests/evidence/certification/arms/registry';
+import { ARM_MATRIX, isRetiredArm } from '../tests/evidence/certification/arms/registry';
 import { buildArm, expectationFor } from '../tests/evidence/certification/arms/build';
 import { certifyArmWithHonorProbe } from '../tests/evidence/certification/certify';
 import { runArm, type CorpusUtterance } from '../tests/evidence/certification/runArm';
@@ -31,6 +31,7 @@ const armId = arg('arm', '');
 const setName = arg('set', 'harvard');
 const spec = ARM_MATRIX.find((a) => a.id === armId);
 if (!spec) { console.error(`unknown arm ${armId}`); process.exit(2); }
+if (isRetiredArm(spec)) { console.error(`arm ${armId} is retired and cannot execute`); process.exit(2); }
 
 const set = buildEvidenceSet(setName, manifest as unknown as ManifestShape);
 

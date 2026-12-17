@@ -10,7 +10,7 @@ import { test, expect } from './fixtures';
 import { mockLiveTranscript, navigateToRoute, programmaticLoginWithRoutes, startRecording, waitForModelReady } from './helpers';
 
 const LEASE_KEY = '__e2e_shared_lease_1476';
-const BLOCKED = /A recording is active on .+\. Stop it there before trying again here/;
+const BLOCKED = /A recording on your account is still running elsewhere, or was just closed and is still ending\. If it’s still running, stop it there\. Otherwise wait about 15 seconds, then try again here\./;
 const TRANSCRIPT = 'This later take belongs to the returning Open Mic session.';
 
 type Lease = { lease_id: string; heartbeat_at: number; started_at: string };

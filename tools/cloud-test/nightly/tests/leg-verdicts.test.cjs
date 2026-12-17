@@ -278,6 +278,7 @@ describe('run verdict', () => {
         const m = everyLegRun();
         m.set('J3.a', { ...m.get('J3.a'), outcome: 'HOLD' });
         expect(runVerdict(m, scope).scope.outcome).toBe('INCOMPLETE');
+        expect(runVerdict(m, scope).scope.run).toBe(1);
         m.delete('J3.a');
         expect(runVerdict(m, scope).scope.outcome).toBe('INCOMPLETE');
         // A selected leg that never ran is not counted as run.

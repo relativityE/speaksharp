@@ -1,4 +1,5 @@
 import { providerCodeFields } from '@/services/telemetry/providerCodes';
+import { coachingFallbackFields } from '@/services/telemetry/coachingFallbackCodes';
 import { reportedProviderAttempts, type AiCoachingDiagnosticTelemetry } from '@/services/practiceLoopTelemetry';
 
 /**
@@ -54,6 +55,8 @@ export const diagnosticEvent = (
     client_release_id: typeof release === 'string' && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(release) ? release : null,
     // #1258 (PO 2026-10-12): the provider's decoded codes and each attempt's outcome, re-validated here.
     ...providerCodeFields(server),
+    // R9 #2173: the Auto fallback facts (path, Claude outcome, override), re-validated; absent outside Auto.
+    ...coachingFallbackFields(server),
   };
 };
 

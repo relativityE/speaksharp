@@ -10,9 +10,13 @@ const config = vi.hoisted(() => ({ value: { candidate: 'v2:base.en' } as Record<
 vi.mock('../../../config/private-stt.config.json', () => ({ get default() { return config.value; } }));
 vi.mock('../candidateRegistry', async (importOriginal) => {
     const real = await importOriginal<typeof import('../candidateRegistry')>();
-    // Test-only stand-in for qualification: tiny.en is activation-ready in THIS file, nowhere else.
-    const tiny = { ...real.CANDIDATES['xenova:whisper-tiny.en'], activationReady: true, notReadyReason: undefined };
-    return { ...real, CANDIDATES: { ...real.CANDIDATES, 'xenova:whisper-tiny.en': tiny } };
+    // A synthetic candidate exercises config propagation without a second real model.
+    const base = real.CANDIDATES['v2:base.en'];
+    const alternate = {
+        ...base, id: 'test:alternate-whisper',
+        execution: { ...base.execution, localModelId: 'test-whisper', expectedDownloadMb: 45 },
+    };
+    return { ...real, CANDIDATES: { ...real.CANDIDATES, 'test:alternate-whisper': alternate } };
 });
 
 async function readers() {
@@ -50,18 +54,18 @@ describe('turn-key STT: one config line decides every model reader', () => {
     });
 
     it('ONE-LINE SWAP: a qualified candidate in the config line is what every reader reports', async () => {
-        config.value = { candidate: 'xenova:whisper-tiny.en' };
+        config.value = { candidate: 'test:alternate-whisper' };
         const r = await readers();
-        expect(r.effective.id).toBe('xenova:whisper-tiny.en');
-        expect(r.resolved).toBe('whisper-tiny.en');
-        expect(r.configuredDefault).toBe('whisper-tiny.en');
+        expect(r.effective.id).toBe('test:alternate-whisper');
+        expect(r.resolved).toBe('test-whisper');
+        expect(r.configuredDefault).toBe('test-whisper');
         expect(r.identityBeforeLoad).toBe('NOT_AVAILABLE'); // the configured model is never claimed before the worker confirms it
-        expect(r.identityAfterLoad('whisper-tiny.en')).toBe('whisper-tiny.en');
+        expect(r.identityAfterLoad('test-whisper')).toBe('test-whisper');
         expect(r.sizeMb).toBe(r.effective.execution.expectedDownloadMb);
     });
 
     it('REVERT: putting the same line back restores base.en everywhere', async () => {
-        config.value = { candidate: 'xenova:whisper-tiny.en' };
+        config.value = { candidate: 'test:alternate-whisper' };
         await readers();
         config.value = { candidate: 'v2:base.en' };
         const r = await readers();
@@ -69,7 +73,7 @@ describe('turn-key STT: one config line decides every model reader', () => {
     });
 
     it('SAFETY KILL still outranks the config line: a killed swap reports and runs the floor model', async () => {
-        config.value = { candidate: 'xenova:whisper-tiny.en' };
+        config.value = { candidate: 'test:alternate-whisper' };
         vi.doMock('../safetyKill', async (importOriginal) => ({ ...(await importOriginal<typeof import('../safetyKill')>()), isRemoteSafetyKillEngaged: () => true }));
         try {
             vi.resetModules();
@@ -100,14 +104,14 @@ describe('turn-key STT: one config line decides every model reader', () => {
 describe('turn-key STT: saved provenance never claims the selected model ran', () => {
     beforeEach(() => { config.value = { candidate: 'v2:base.en' }; });
 
-    it('NEGATIVE CONTROL: tiny is SELECTED but never loads → the save metadata carries no model and no engine', async () => {
-        config.value = { candidate: 'xenova:whisper-tiny.en' };
+    it('NEGATIVE CONTROL: alternate model is SELECTED but never loads → the save metadata carries no model and no engine', async () => {
+        config.value = { candidate: 'test:alternate-whisper' };
         vi.resetModules();
         const { unknownEngineSaveMetadata } = await import('../../SpeechRuntimeController');
         const metadata = unknownEngineSaveMetadata();
-        expect(metadata.modelName).toBeUndefined();   // saved as NULL by the save RPC, never 'whisper-tiny.en'
+        expect(metadata.modelName).toBeUndefined();   // saved as NULL by the save RPC, never 'test-whisper'
         expect(metadata.engineVersion).toBeUndefined();
-        expect(JSON.stringify(metadata)).not.toMatch(/whisper|tiny|base\.en|transformers-js/);
+        expect(JSON.stringify(metadata)).not.toMatch(/whisper|base\.en|transformers-js/);
     });
 
     it('BOTH save paths (initial placeholder and final) use the unknown fallback, never the selection', async () => {

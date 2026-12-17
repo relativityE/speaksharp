@@ -6,13 +6,21 @@ import { CANDIDATES } from '../candidateRegistry.ts';
 import { VERIFIED_MODEL_CACHE } from '../verifiedAssetFetch.ts';
 import { importIsolated } from '../../../../../scripts/lib/importIsolated.mjs';
 
+// Model selection can differ from the baseline without requiring a second shipping model.
+const baseline = CANDIDATES['v2:base.en'];
+const secondLocal = {
+  ...baseline,
+  id: 'fixture:second-local',
+  execution: { ...baseline.execution, localModelId: 'fixture-second-local' },
+  assets: { ...baseline.assets, servedFrom: '/models/fixture-second-local' },
+};
+
 test('cache readiness uses the selected local model rather than the baseline', async () => {
   let cachedModel = 'whisper-base.en';
   let explicitUrls = null;
-  const tiny = CANDIDATES['xenova:whisper-tiny.en'];
   const globals = { window: { location: { origin: 'https://fixture.invalid' } },
     caches: { has: async () => true, open: async () => ({ keys: async () =>
-      explicitUrls ?? tiny.execution.cacheFiles.map(file => ({ url: `https://fixture.invalid/models/${cachedModel}/${file}` })) }) },
+      explicitUrls ?? secondLocal.execution.cacheFiles.map(file => ({ url: `https://fixture.invalid/models/${cachedModel}/${file}` })) }) },
   };
   // The REAL pin source: readiness for the verified loaders requires exactly the pinned request URLs (PO finding on c821ccf6).
   const assetRequests = await importIsolated(stripTypeScriptTypes(await readFile(new URL('../candidateAssetRequests.ts', import.meta.url), 'utf8')),
@@ -36,9 +44,9 @@ test('cache readiness uses the selected local model rather than the baseline', a
   const namespace = await importIsolated(stripTypeScriptTypes(await readFile(new URL('../ModelManager.ts', import.meta.url), 'utf8')),
     { imports: dependencies, globals });
   const api = namespace.ModelManager;
-  assert.equal(await api.isModelDownloaded('transformers-js', tiny.execution.localModelId, tiny.execution.cacheFiles), false);
-  cachedModel = 'whisper-tiny.en';
-  assert.equal(await api.isModelDownloaded('transformers-js', tiny.execution.localModelId, tiny.execution.cacheFiles), true);
+  assert.equal(await api.isModelDownloaded('transformers-js', secondLocal.execution.localModelId, secondLocal.execution.cacheFiles), false);
+  cachedModel = secondLocal.execution.localModelId;
+  assert.equal(await api.isModelDownloaded('transformers-js', secondLocal.execution.localModelId, secondLocal.execution.cacheFiles), true);
   assert.equal(await api.isModelDownloaded('transformers-js'), false);
   const q4 = CANDIDATES['v4:base:q4'];
   const int8 = CANDIDATES['v4:base:int8'];
@@ -63,14 +71,13 @@ test('acquisition inventory and required resource groups follow the second local
   };
   const namespace = await importIsolated(stripTypeScriptTypes(await readFile(new URL('../candidateAssetRequests.ts', import.meta.url), 'utf8')),
     { imports: dependencies, globals });
-  const tiny = CANDIDATES['xenova:whisper-tiny.en'];
-  const result = namespace.assetRequestsFor(tiny);
+  const result = namespace.assetRequestsFor(secondLocal);
   assert.equal(result.assets.length, 12);
-  assert(result.assets.every(asset => asset.url.includes('/models/whisper-tiny.en/')));
-  const groups = namespace.acquisitionComponentGroupsFor(tiny);
+  assert(result.assets.every(asset => asset.url.includes(`/models/${secondLocal.execution.localModelId}/`)));
+  const groups = namespace.acquisitionComponentGroupsFor(secondLocal);
   assert.equal(groups.length, 2);
   assert.equal(groups[0].minimumUniqueCount, 7);
-  assert(groups[0].expectedResourceUrls.every(url => url.includes('/models/whisper-tiny.en/')));
+  assert(groups[0].expectedResourceUrls.every(url => url.includes(`/models/${secondLocal.execution.localModelId}/`)));
   assert.equal(groups[1].minimumUniqueCount, 1);
 
   const pins = JSON.parse(await readFile(new URL('../engines/granite/assetPins.json', import.meta.url), 'utf8'));

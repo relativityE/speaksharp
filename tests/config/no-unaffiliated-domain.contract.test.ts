@@ -7,7 +7,7 @@ const BRAND = 'speak' + 'sharp';
 const TLD = 'a' + 'i';
 const forbidden = (dot = '.') => `${BRAND}${dot}${TLD}`;
 const scanner = readFileSync('scripts/no-unaffiliated-domain-scan.mjs', 'utf8');
-const workflow = readFileSync('.github/workflows/no-unaffiliated-domain.yml', 'utf8');
+const workflow = readFileSync('.github/workflows/ci.yml', 'utf8');
 const hostedCheck = readFileSync('scripts/check-hosted-allowed-origin.mjs', 'utf8');
 
 describe('#1260 unaffiliated-domain zero-reference scanner', () => {
@@ -50,7 +50,7 @@ describe('#1260 unaffiliated-domain zero-reference scanner', () => {
     expect(scanner).toContain('FORBIDDEN.test(file)');
     expect(scanner).toContain('lstatSync(file).isSymbolicLink()');
     expect(scanner).toContain('readlinkSync(file)');
-    expect(workflow).toMatch(/on:\s*\n\s+pull_request:/);
+    expect(workflow).toMatch(/on:[\s\S]*?\n {2}pull_request:/);
     expect(workflow).toContain('branches: [main]');
     expect(workflow).toContain('node scripts/no-unaffiliated-domain-scan.mjs');
   });
@@ -61,15 +61,17 @@ describe('#1260 unaffiliated-domain zero-reference scanner', () => {
     // PR-controlled and could exfiltrate the token, so the credentialed job must be gated to trusted
     // contexts only — a maintainer workflow_dispatch or a post-merge push to the default branch.
     expect(workflow).toContain("github.event_name == 'workflow_dispatch'");
-    expect(workflow).toContain("github.event_name == 'push' && github.ref == 'refs/heads/main'");
+    expect(workflow).toContain("github.ref == 'refs/heads/main' && (github.event_name == 'push'");
     // No job may gate execution on the pull_request event while holding the token: the only pull_request
     // work is the secret-free `scan` job (which carries no `if`).
-    expect(workflow).not.toContain("github.event_name == 'pull_request'");
     // The token must never sit in a job whose guard admits pull_request. Assert the token-bearing block's
     // guard resolves to the trusted-context condition.
-    const hostedJob = workflow.slice(workflow.indexOf('hosted-config:'));
+    const hostedJob = workflow.slice(workflow.indexOf('  domain-hosted-config:'), workflow.indexOf('  u3-deps-prep:'));
     const guard = hostedJob.match(/if:\s*\$\{\{([^}]*)\}\}/)?.[1] ?? '';
+    expect(guard).toContain("github.ref == 'refs/heads/main'");
     expect(guard).not.toContain('pull_request');
+    const scanJob = workflow.slice(workflow.indexOf('  domain-zero-reference:'), workflow.indexOf('  domain-hosted-config:'));
+    expect(scanJob).not.toContain('secrets.');
     expect(hostedJob).toContain('SUPABASE_ACCESS_TOKEN');
     expect(workflow).toContain('--fail-with-body --silent --show-error');
     expect(workflow).toContain('node scripts/check-hosted-allowed-origin.mjs');

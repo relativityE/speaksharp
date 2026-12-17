@@ -69,7 +69,7 @@ describe('model switch — combined real-controller ordering', () => {
         const { svc, destroyed, release } = deferredService();
         speechRuntimeController.service = svc;
 
-        const pending = switchCandidate('v4:distil:q4');
+        const pending = switchCandidate('moonshine:streaming-medium');
 
         // Give the switch every chance to run ahead: several microtask turns and a macrotask.
         await Promise.resolve();
@@ -92,7 +92,7 @@ describe('model switch — combined real-controller ordering', () => {
         const { svc, release } = deferredService();
         speechRuntimeController.service = svc;
 
-        const pending = switchCandidate('v4:distil:q4');
+        const pending = switchCandidate('moonshine:streaming-medium');
         await Promise.resolve();
         // Already unknown while the old engine is still dying — never the model that is going away.
         expect(resolvedEngine()).toBeNull();
@@ -101,7 +101,7 @@ describe('model switch — combined real-controller ordering', () => {
         // Once the new engine is up it publishes ITS identity. The property that matters is that the
         // OUTGOING model never survives the switch — asserting null here only held while the stub
         // brought nothing up, which is not what a completed switch looks like.
-        expect(resolvedEngine()?.candidateId).toBe('v4:distil:q4');
+        expect(resolvedEngine()?.candidateId).toBe('moonshine:streaming-medium');
         expect(resolvedEngine()?.candidateId).not.toBe('v2:base.en');
     });
 
@@ -110,7 +110,7 @@ describe('model switch — combined real-controller ordering', () => {
         initSpy.mockImplementationOnce(async () => { throw new Error('model would not load'); });
         speechRuntimeController.service = null;
 
-        const out = await switchCandidate('v4:distil:q4');
+        const out = await switchCandidate('moonshine:streaming-medium');
         expect(out).toMatchObject({ ok: false, code: 'init_failed' });
         expect(resolvedEngine()).toBeNull();
     });
@@ -135,7 +135,7 @@ describe('model switch — combined real-controller ordering', () => {
 
     it('POSITIVE CONTROL: with no service attached the switch still completes', async () => {
         speechRuntimeController.service = null;
-        const out = await switchCandidate('v4:distil:q4');
+        const out = await switchCandidate('moonshine:streaming-medium');
         expect(out.ok).toBe(true);
         expect(initSpy).toHaveBeenCalledTimes(1);
     });

@@ -21,6 +21,33 @@ function mount(path: string, html: string) {
 }
 afterEach(() => { vi.restoreAllMocks(); document.body.replaceChildren(); window.location.pathname = '/'; });
 
+/** #2187: the take's saved action in place of the AI's step (`aiStep` adds the AI's step beside it, a contradiction). */
+const actionCard = (id: string, phrase: string, actionFor: string, o: { aiStep?: boolean; title?: string; two?: boolean } = {}) => {
+    const block = `<div data-testid="review-next-action" data-next-action-session="${actionFor}"><h4>Try this next run</h4>
+        <p data-testid="review-next-action-title">${o.title ?? 'Cover point 2 next run.'}</p></div>`;
+    return `<section data-testid="saved-review" data-session-id="${id}" data-review-state="review" data-product="focus_points">
+        <div data-testid="saved-review-pair">${block}${o.two ? block : ''}<p data-testid="review-what-went-well">${phrase}</p>
+        ${o.aiStep ? `<p data-testid="review-try-next">Next: ${phrase}</p>` : ''}</div></section>`;
+};
+
+describe('#2187: the take\'s saved action stands in place of the AI\'s step', () => {
+    it('reads What went well and the take its saved action is bound to, never the AI\'s step', () => {
+        mount('/progress/' + b, actionCard(b, 'B', b));
+        expect(readBoundFocusReviewPairInPage(b)).toEqual({
+            version: 'gemini_coaching_focus_v1', what_worked: 'B', next_action_session_id: b,
+        });
+    });
+    it.each([
+        ['another take\'s action', actionCard(b, 'B', a)],
+        ['the AI\'s step beside the action', actionCard(b, 'B', b, { aiStep: true })],
+        ['two actions', actionCard(b, 'B', b, { two: true })],
+        ['an action with no step', actionCard(b, 'B', b, { title: '' })],
+    ])('refuses %s', (_name, html) => {
+        mount('/progress/' + b, html);
+        expect(readBoundFocusReviewPairInPage(b)).toBeNull();
+    });
+});
+
 describe('J3.b: read only the repeat’s own canonical saved review', () => {
     it('reads B on its canonical route even with A and C present', () => {
         mount('/progress/' + b, card(a, 'A') + card(b, 'B') + card(c, 'C'));

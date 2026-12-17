@@ -849,7 +849,7 @@ describe('#1519 every cold-setup consumer delegates its start to the recording-a
         expect(consumers.length).toBeGreaterThanOrEqual(6);
         expect(consumers.map((c) => c.file)).toContain('three-session-retention-proof.live.spec.ts');
         expect(consumers.map((c) => c.file)).toContain('benchmark-cpu.live.spec.ts');
-        expect(consumers.map((c) => c.file)).toContain('benchmark-v4.live.spec.ts');
+        expect(consumers.map((c) => c.file)).toContain('private-recording-proof.live.spec.ts');
     });
 
     it('CASUALTY: none of them presses the retired combined control', () => {

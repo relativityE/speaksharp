@@ -7,10 +7,15 @@
 import { describe, expect, it, vi } from 'vitest';
 import { CANDIDATES, type CandidateId } from '../../candidateRegistry';
 
+const alternate = {
+    ...CANDIDATES['v2:base.en'],
+    id: 'test:alternate-whisper',
+    execution: { ...CANDIDATES['v2:base.en'].execution, localModelId: 'test-whisper' },
+};
 const selected = vi.hoisted(() => ({ id: 'v2:base.en' as string }));
 vi.mock('../../candidateSelection', async (orig) => ({
     ...(await orig() as Record<string, unknown>),
-    effectiveCandidate: () => ({ candidate: CANDIDATES[selected.id as CandidateId], fallbackCause: null }),
+    effectiveCandidate: () => ({ candidate: selected.id === alternate.id ? alternate : CANDIDATES[selected.id as CandidateId], fallbackCause: null }),
 }));
 
 type Internals = { engine: unknown; _engineType: string | null; resolvedSelection: (freeze?: boolean) => unknown };
@@ -30,20 +35,20 @@ async function facade(id: string, loaded?: string | null) {
 }
 
 describe('saved Private provenance comes only from the worker-reported loaded model', () => {
-    it('NEGATIVE CONTROL: tiny SELECTED, never loaded → no save metadata (stored NULL, unverified); tiny is only declared', async () => {
-        const stt = await facade('xenova:whisper-tiny.en');
+    it('NEGATIVE CONTROL: the alternate SELECTED, never loaded → no save metadata (stored NULL, unverified); the alternate is only declared', async () => {
+        const stt = await facade('test:alternate-whisper');
         expect(stt.getMetadata()).toBeNull();
-        expect(stt.getDeclaredModel()).toBe('whisper-tiny.en');
+        expect(stt.getDeclaredModel()).toBe('test-whisper');
     });
     it('engine resolved but the worker has not reported a load → still no save metadata', async () => {
-        expect((await facade('xenova:whisper-tiny.en', null)).getMetadata()).toBeNull();
+        expect((await facade('test:alternate-whisper', null)).getMetadata()).toBeNull();
     });
-    it('POSITIVE: tiny selected and the worker reported tiny → saved as tiny with its candidate identity', async () => {
-        const meta = (await facade('xenova:whisper-tiny.en', 'whisper-tiny.en')).getMetadata();
-        expect([meta?.modelName, meta?.engineVersion, meta?.candidateId]).toEqual(['whisper-tiny.en', 'private_v2:whisper-tiny.en', 'xenova:whisper-tiny.en']);
+    it('POSITIVE: the alternate selected and the worker reported the alternate → saved as the alternate with its candidate identity', async () => {
+        const meta = (await facade('test:alternate-whisper', 'test-whisper')).getMetadata();
+        expect([meta?.modelName, meta?.engineVersion, meta?.candidateId]).toEqual(['test-whisper', 'private_v2:test-whisper', 'test:alternate-whisper']);
     });
-    it('MISMATCH: tiny selected but the worker reported base → saved as what RAN, without claiming the tiny candidate', async () => {
-        const meta = (await facade('xenova:whisper-tiny.en', 'whisper-base.en')).getMetadata();
+    it('MISMATCH: the alternate selected but the worker reported base → saved as what RAN, without claiming the the alternate candidate', async () => {
+        const meta = (await facade('test:alternate-whisper', 'whisper-base.en')).getMetadata();
         expect([meta?.modelName, meta?.engineVersion, meta?.candidateId]).toEqual(['whisper-base.en', 'private_v2:whisper-base.en', undefined]);
     });
     it('BASELINE: base selected and loaded → base, unchanged', async () => {

@@ -308,6 +308,14 @@ export function stallOf(dom: DomState, heldMs: number): StallKind | null {
 /** A closed key naming the condition a stall is timed against, so a change in any part restarts the clock. */
 const conditionKey = (dom: DomState) => `${dom.runtimeState}|${dom.modelStatus}|${dom.control}|${dom.controlEnabled}|${dom.progress ?? '-'}`;
 
+// The page may label downloading and initialization with the same runtime state. Preserve the bounded
+// percentage the UI actually displayed; do not infer transfer completion or an engine failure from it.
+function displayedModelProgress(dom: DomState | null): number | null {
+    const pct = dom?.progress;
+    return dom?.modelStatus === 'loading' && typeof pct === 'number' && Number.isInteger(pct) && pct >= 0 && pct <= 100
+        ? pct : null;
+}
+
 async function readDom(page: Page): Promise<DomState | null> {
     return page.evaluate(() => {
         const root = document.documentElement;
@@ -812,6 +820,7 @@ export class JourneyWatchdog {
             label: this.o.label, elapsedS: Math.round((Date.now() - this.started) / 1000),
             runtimeState: d?.runtimeState ?? null, modelStatus: d?.modelStatus ?? null, control: d?.control ?? null,
             controlEnabled: d?.controlEnabled ?? null, heldS: Math.round((Date.now() - this.heldSince) / 1000),
+            displayedModelProgressPct: displayedModelProgress(d),
             lastEvent: this.lastEvent?.name ?? null, lastEventAgeS: age, tripped: this.signal?.kind ?? null,
         })}`;
     }
@@ -908,6 +917,7 @@ export class JourneyWatchdog {
             watchedEvents: this.watchedSeen, foreignIgnored: this.foreignIgnored, domReads: this.domOk, domUnreadable: this.domUnreadable,
             unresolvedIdentity, unprovenPages, unattributedRequests, provenanceConflicts, blindBeacons,
             releaseUnattested: this.releaseUnattested,
+            lastDisplayedModelProgressPct: displayedModelProgress(this.lastDom),
             ...(this.o.profile.bindLatePresentation === true ? { provenPairRedeliveries: this.provenPairRedeliveries } : {}),
         };
         if (s) {

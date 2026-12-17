@@ -15,7 +15,8 @@ import {
   deadlineHooks,
 } from './index.ts';
 import { createClient } from 'npm:@supabase/supabase-js@2';
-import { GEMINI_API_URL, GEMINI_GENERATION_CONFIG } from './providers/gemini.ts';
+import { GEMINI_API_URL, GEMINI_GENERATION_CONFIG, geminiRequestBody } from './providers/gemini.ts';
+import { ANTHROPIC_VERSION, claudeRequestBody } from './providers/claude.ts';
 import { MAX_PROVIDER_ATTEMPTS, PROVIDER_ATTEMPT_CAP_MS, PROVIDER_BUDGET_MS, type ProviderRetryRuntime } from './providerRetry.ts';
 import coachingContract from './contract.json' with { type: 'json' };
 import { configuredSelectionIsAuto, defaultServingSelection as configuredServingSelection } from './providers/registry.ts';
@@ -1121,12 +1122,13 @@ Deno.test('get-ai-suggestions saved-session contract', async (t) => {
     assertEquals(fetchCount, 0);
   });
 
-  await t.step('preserves legitimate zero metrics in the grounded prompt', async () => {
+  await t.step('preserves zero pace without treating zero filler detections as clean speech', async () => {
     resetProvider();
     const mock = mockSupabase();
     assertEquals((await handler(request(), mock.create)).status, 200);
     assertStringIncludes(lastPrompt, 'Words Per Minute (WPM): 0');
-    assertStringIncludes(lastPrompt, '"count":0');
+    assertStringIncludes(lastPrompt, 'Filler measurements are unavailable for this take.');
+    assertEquals(lastPrompt.includes('"count":0'), false);
   });
 
   await t.step('returns cached strict coaching without quota or provider calls', async () => {
@@ -2231,7 +2233,7 @@ Deno.test('get-ai-suggestions saved-session contract', async (t) => {
     assertEquals((await handler(request(), mockSupabase({ session: savedSession(saved) }).create)).status, 200);
     assertStringIncludes(lastPrompt, saved.transcript);
     assertStringIncludes(lastPrompt, `Words Per Minute (WPM): ${saved.wpm}`);
-    assertStringIncludes(lastPrompt, `Filler Words: ${JSON.stringify(saved.filler_counts)}`);
+    assertStringIncludes(lastPrompt, `Detected filler words (lower bound; some may be missed): ${JSON.stringify(saved.filler_counts)}`);
     for (const excluded of ['Clarity Score', 'Pause Metrics', 'Total Words', 'Duration:', '"totalPauses"', '82%']) {
       assertEquals(lastPrompt.includes(excluded), false, `${excluded} must not be a coaching input`);
     }
@@ -2246,14 +2248,14 @@ Deno.test('get-ai-suggestions saved-session contract', async (t) => {
     const base = { transcript: 't', transcript_state: 'available', duration: 48, total_words: 118, filler_words: null,
       filler_counts: { um: 6 }, clarity_score: 82, wpm: 171, pause_metrics: { totalPauses: 7 }, ai_suggestions: null };
     const fillersChosen = buildDeliverySignals({ ...base, next_action_signal: { metric: 'filler_rate' } }, focus);
-    assertStringIncludes(fillersChosen, 'Filler Words: {"um":6}');
+    assertStringIncludes(fillersChosen, 'Detected filler words (lower bound; some may be missed): {"um":6}');
     assertEquals(fillersChosen.includes('Words Per Minute'), false);
     const paceChosen = buildDeliverySignals({ ...base, next_action_signal: { metric: 'wpm' } }, focus);
     assertStringIncludes(paceChosen, 'Words Per Minute (WPM): 171');
-    assertEquals(paceChosen.includes('Filler Words'), false);
+    assertEquals(paceChosen.includes('Detected filler words'), false);
     for (const metric of ['none', 'clarity_score', 'extended_pauses', undefined]) {
       const none = buildDeliverySignals({ ...base, next_action_signal: metric === undefined ? undefined : { metric } }, focus);
-      assertEquals(none.includes('Filler Words') || none.includes('Words Per Minute'), false, `metric ${metric} → no delivery signal`);
+      assertEquals(none.includes('Detected filler words') || none.includes('Words Per Minute'), false, `metric ${metric} → no delivery signal`);
       assertStringIncludes(none, 'coach from the Focus Points results');
     }
     for (const text of [fillersChosen, paceChosen]) {
@@ -2262,7 +2264,54 @@ Deno.test('get-ai-suggestions saved-session contract', async (t) => {
     // Open Mic, for contrast: both direct delivery signals, nothing else.
     const openMic = buildDeliverySignals({ ...base, next_action_signal: { metric: 'filler_rate' } }, { kind: 'none' });
     assertStringIncludes(openMic, 'Words Per Minute (WPM): 171');
-    assertStringIncludes(openMic, 'Filler Words: {"um":6}');
+    assertStringIncludes(openMic, 'Detected filler words (lower bound; some may be missed): {"um":6}');
+  });
+
+  await t.step('R7: filler counts reach the coach as a lower bound, never as an exact count or a next-step target', () => {
+    const focus = { kind: 'focus' as const, topic: 'Weekly handoff', points: [] };
+    const base = { transcript: 't', transcript_state: 'available', duration: 48, total_words: 118, filler_words: null,
+      filler_counts: { um: 6 }, clarity_score: 82, wpm: 171, pause_metrics: { totalPauses: 7 }, ai_suggestions: null };
+    const label = 'Detected filler words (lower bound; some may be missed): {"um":6}';
+    const rule = [
+      'Detected filler words are a lower bound, not an exact count.',
+      'never state an exact filler count',
+      'never praise a low filler count',
+      'never make filler words the next step or a target, numeric or otherwise',
+      'do not recommend "pause instead of um"',
+    ];
+    // Open Mic sends fillers: labelled a lower bound, with the rule.
+    const openMic = buildDeliverySignals({ ...base, next_action_signal: { metric: 'filler_rate' } }, { kind: 'none' });
+    assertStringIncludes(openMic, label);
+    for (const line of rule) assertStringIncludes(openMic, line);
+    // The legacy Focus `filler_rate` cue still sends fillers, so it carries the same prohibition, drill example included.
+    const legacyCue = buildDeliverySignals({ ...base, next_action_signal: { metric: 'filler_rate' } }, focus);
+    assertStringIncludes(legacyCue, label);
+    for (const line of rule) assertStringIncludes(legacyCue, line);
+    // A take whose signal is pace, or no signal, sends no filler evidence and so no filler rule.
+    for (const metric of ['wpm', 'none', undefined]) {
+      const other = buildDeliverySignals({ ...base, next_action_signal: metric === undefined ? undefined : { metric } }, focus);
+      assertEquals(/filler/i.test(other), false, `metric ${metric} → no filler label or rule`);
+    }
+    // Missing evidence is not a measured lower bound. Neither surface may use it to coach about fillers.
+    const unavailable = 'Filler measurements are unavailable for this take. Do not make filler claims or suggest a filler-based next step.';
+    for (const context of [{ kind: 'none' as const }, focus]) {
+      for (const counts of [null, {}, { um: 0, uh: 0 }, { um: '2' }, { um: 2, uh: -1 }]) {
+        const noCounts = buildDeliverySignals({ ...base, filler_counts: counts, next_action_signal: { metric: 'filler_rate' } }, context);
+        assertStringIncludes(noCounts, unavailable);
+        assertEquals(noCounts.includes('Detected filler words (lower bound'), false);
+        assertEquals(noCounts.includes('You may mention filler words neutrally'), false);
+      }
+    }
+    // An empty current map is authoritative; don't fill it with detections from an older field.
+    const emptyWithLegacy = buildDeliverySignals({ ...base, filler_counts: {}, filler_words: { um: 2 } }, { kind: 'none' });
+    assertStringIncludes(emptyWithLegacy, unavailable);
+    assertEquals(emptyWithLegacy.includes('{"um":2}'), false);
+    const legacy = buildDeliverySignals({ ...base, filler_counts: null, filler_words: { um: 2 } }, { kind: 'none' });
+    assertStringIncludes(legacy, 'Detected filler words (lower bound; some may be missed): {"um":2}');
+    const nestedLegacy = buildDeliverySignals({ ...base, filler_counts: null, filler_words: { um: { count: 2 } } }, { kind: 'none' });
+    assertStringIncludes(nestedLegacy, 'Detected filler words (lower bound; some may be missed): {"um":{"count":2}}');
+    const legacyZero = buildDeliverySignals({ ...base, filler_counts: null, filler_words: { um: { count: 0 } } }, { kind: 'none' });
+    assertStringIncludes(legacyZero, unavailable);
   });
 
   await t.step('coaching a user ALREADY received stays readable after the budget lands', async () => {
@@ -2366,7 +2415,8 @@ Deno.test('get-ai-suggestions saved-session contract', async (t) => {
     const expectedMetrics = `
       Delivery signals:
       - Words Per Minute (WPM): ${fabricated.wpm}
-      - Filler Words: ${JSON.stringify(fabricated.filler_words)}
+      - Detected filler words (lower bound; some may be missed): ${JSON.stringify(fabricated.filler_words)}
+      Detected filler words are a lower bound, not an exact count. You may mention filler words neutrally, but never state an exact filler count, never praise a low filler count, and never make filler words the next step or a target, numeric or otherwise (for example, do not recommend "pause instead of um").
     `;
     const expectedPrompt = coachingContract.promptTemplate.replace(
       /\{\{(TRANSCRIPT|METRICS)\}\}/g,
@@ -2489,8 +2539,8 @@ Deno.test('get-ai-suggestions saved-session contract', async (t) => {
     resetProvider();
     const mock = mockSupabase({ session: savedSession({ filler_words: null, filler_counts: { um: 4, uh: 3, you_know: 1 } }) });
     assertEquals((await handler(request(), mock.create)).status, 200);
-    assertStringIncludes(lastPrompt, '- Filler Words: {"um":4,"uh":3,"you_know":1}');
-    assertEquals(lastPrompt.includes('- Filler Words: N/A'), false);
+    assertStringIncludes(lastPrompt, '- Detected filler words (lower bound; some may be missed): {"um":4,"uh":3,"you_know":1}');
+    assertEquals(lastPrompt.includes('- Detected filler words (lower bound; some may be missed): N/A'), false);
   });
 
   await t.step('Nat F1: a PARTLY made point reaches the coach as partly made, never as detected (coverage = partial)', async () => {
@@ -4056,6 +4106,9 @@ async function fallbackRun(opts: {
   rpcMs?: Partial<Record<string, number>>;
   /** Sam on #2059 (second review): the user-facing database calls that can be slow (see `MockOptions.slow`). */
   slow?: MockOptions['slow'];
+  /** R8 (#2172): the saved row, Focus results, owner, consent reads and extra request fields this run is given. */
+  session?: Record<string, unknown>; focus?: MockOptions['focus']; userId?: string;
+  consentReads?: MockOptions['consentReads']; requestExtras?: Record<string, unknown>;
 } = {}) {
   resetProvider();
   const geminiScript = [...(opts.gemini ?? [])];
@@ -4077,8 +4130,16 @@ async function fallbackRun(opts: {
     lastAttemptTimeout?.abort(new DOMException('Signal timed out.', 'TimeoutError'));
     throw new DOMException('Signal timed out.', 'TimeoutError');
   };
+  // R8 (#2172): every outgoing request of this run, as sent (keys redacted), before anything answers it.
+  const wire: Array<{ method: string; url: string; headers: Array<[string, string]>; body: string | null }> = [];
+  const redactKeys = (value: string): string => ['anthropic-test-key', Deno.env.get('GEMINI_API_KEY')]
+    .reduce<string>((text, key) => key ? text.split(key).join('<KEY>') : text, value);
   globalThis.fetch = async (url, init) => {
     const target = new URL(url.toString());
+    const sent = init as RequestInit | undefined;
+    wire.push({ method: sent?.method ?? 'GET', url: redactKeys(target.toString()),
+      headers: [...new Headers(sent?.headers).entries()].map(([k, v]) => [k, redactKeys(v)] as [string, string]).sort(),
+      body: sent?.body == null ? null : typeof sent.body === 'string' ? redactKeys(sent.body) : `<${Object.prototype.toString.call(sent.body)}>` });
     if (target.origin === 'https://api.anthropic.com') {
       const body = JSON.parse(String((init as RequestInit).body));
       anthropicBodies.push(body);
@@ -4134,9 +4195,10 @@ async function fallbackRun(opts: {
     }
     return savedFetch(url, init);
   };
-  const mock = mockSupabase({ session: opts.product === 'focus_points' ? focusSession() : savedSession(),
-    ...(opts.product === 'focus_points' ? { focus: GOLDEN_FOCUS } : {}), ...(opts.pin ? { pin: opts.pin } : {}),
-    ...(opts.slow ? { slow: opts.slow } : {}) });
+  const mock = mockSupabase({ session: opts.session ?? (opts.product === 'focus_points' ? focusSession() : savedSession()),
+    ...(opts.product === 'focus_points' ? { focus: opts.focus ?? GOLDEN_FOCUS } : {}), ...(opts.pin ? { pin: opts.pin } : {}),
+    ...(opts.slow ? { slow: opts.slow } : {}), ...(opts.userId ? { userId: opts.userId } : {}),
+    ...(opts.consentReads ? { consentReads: opts.consentReads } : {}) });
   // An authorized synthetic run's review evidence (purge, then insert), which can be slow too. Kept apart from `calls`.
   const evidence: string[] = [];
   const evidenceFrom = (name: string) => name === 'coaching_review_evidence'
@@ -4199,11 +4261,11 @@ async function fallbackRun(opts: {
     : name === 'GEMINI_API_KEY' ? Deno.env.get('GEMINI_API_KEY') : undefined;
   try {
     const response = await handler(
-      request({ sessionId: 'session-a', product: opts.product ?? 'open_mic', accepted_coaching_versions: CAPABLE_CLIENT }),
+      request({ sessionId: 'session-a', product: opts.product ?? 'open_mic', accepted_coaching_versions: CAPABLE_CLIENT, ...opts.requestExtras }),
       userClient as never, service as never, () => opts.readiness !== undefined, { readbackKey: () => undefined, providerKey },
       opts.servingDefault ?? INCUMBENT_DEFAULT, opts.fallback ?? FALLBACK_ON);
     const body = await response.json();
-    return { status: response.status, body, d: body.diagnostics ?? {}, calls, rpcs, anthropicBodies, mock, selectionLog, evidence,
+    return { status: response.status, body, d: body.diagnostics ?? {}, calls, rpcs, anthropicBodies, mock, selectionLog, evidence, wire,
       timeouts: [...attemptTimeouts], elapsed: retryClock.mono, sleeps: [...sleeps],
       rpc: (name: string) => rpcs.filter((r) => r.name === name).map((r) => r.args),
       saved: mock.state.authorityArgs as Record<string, unknown> | null };
@@ -4245,6 +4307,28 @@ Deno.test('PO 2026-12-04 fallback: in Auto a selected-Gemini 503, 429 or 15 s ha
       assertEquals(set, { p_provider: 'anthropic_claude', p_model: SONNET, p_preferred_model: INCUMBENT, p_reason: moveReason, p_ttl_ms: 600_000 });
       // The ordinary synthetic-grant ledger is never touched by ordinary traffic.
       assertEquals(r.rpc('reserve_provider_spend_v1').length, 0);
+    });
+  }
+});
+
+Deno.test('R9 #2173: an Auto move to Claude answers the SAME take it was asked about, saves there once, and the response says so', async (t) => {
+  for (const product of ['open_mic', 'focus_points'] as const) {
+    await t.step(product, async () => {
+      const r = await fallbackRun({ gemini: [{ status: 429 }], product });
+      assertEquals(r.status, 200);
+      assertEquals(r.calls, [`gemini:${INCUMBENT}:429`, 'reserve', `claude:${SONNET}:200`, 'settle', 'set:override']);
+      // The one admission, the one save and the response all name the take that was asked about.
+      const admission = r.mock.state.admissionArgs as Record<string, unknown> | null;
+      assertEquals([admission?.p_session_id, admission?.p_user_id], ['session-a', 'pro-user']);
+      assertEquals([r.saved?.p_session_id, r.saved?.p_user_id, r.saved?.p_operation_id], ['session-a', 'pro-user', admission?.p_operation_id]);
+      assertEquals([r.saved?.p_provider, r.saved?.p_model], ['anthropic_claude', SONNET]);
+      assertEquals(r.d.session_binding_sha256, await sessionBindingDigest('pro-user', 'session-a'));
+      // Exactly one coaching slot and exactly one save, whatever answered.
+      assertEquals([r.mock.state.quotaCount, r.mock.state.authorityRpcCount], [1, 1]);
+      // The saved pair is the one the client is shown.
+      assertEquals(r.body.suggestions.what_to_try_next, suggestionB.what_to_try_next);
+      assertEquals(r.body.suggestions.what_to_try_next, (r.saved?.p_suggestions as Record<string, unknown>)?.what_to_try_next);
+      assertEquals([r.d.product, r.d.source, r.d.fallback_path, r.d.fallback_moved], [product, 'fresh', 'selected_gemini>claude', true]);
     });
   }
 });
@@ -4851,5 +4935,221 @@ Deno.test('J3.a: a valid Focus answer Gemini sends in more than one part is the 
       assertEquals([r.status, r.body.reason, r.calls], [502, reason, [`gemini:${HYDROGEN}:200`]], label);
       assertEquals([r.anthropicBodies.length, r.saved], [0, null], 'a shape failure never reaches Claude and saves nothing');
     });
+  }
+});
+
+// =====================================================================================================================
+// R8 (#2172), PO's launch payload decision 1A (12 Dec 2026): opted-in coaching may send the transcript text plus the
+// speaking measurements to the coaching provider (Gemini, or Claude on fallback), and nothing else; audio never leaves;
+// with coaching consent unset or off, nothing is sent at all. These tests read only what crosses the network: every
+// outgoing request the function makes in a run (method, URL, headers, body; keys redacted), before anything answers it.
+// =====================================================================================================================
+
+const R8_TRANSCRIPT = 'Our launch moves to Tuesday, because support has no weekend cover and the checklist is not finished.';
+const R8_YES = { transcript_save: true, ai_coaching: true, consent_version: 1, choice_revision: 1 };
+/** The Focus results PO's Focus coaching works from: the topic, the chosen points in order and what the checker found for each. */
+const R8_FOCUS_RESULTS = {
+  topic: 'A better weekly team handoff',
+  points: [
+    { label: 'Updates get lost across scattered tools.', verdict: 'detected', at: 5 },
+    { label: 'A shared board assigns an owner and deadline.', verdict: 'partial', at: 64 },
+    { label: 'Pilot the board with one team for two weeks.', verdict: 'not_detected', at: null },
+  ],
+} as const;
+type R8Metric = 'wpm' | 'filler_rate' | 'none';
+type R8Case = { product: 'open_mic' | 'focus_points'; metric: R8Metric };
+
+/**
+ * One take's stored evidence. `approved` is what 1A lets a request carry, and is the same in every variant of a case;
+ * `noise` fills every other column, id and request field the function can see. Variant B's noise is made of canaries:
+ * values that must never appear in any byte that leaves.
+ */
+function r8Take(c: R8Case, noise: 'a' | 'b', approved: { transcript?: string; wpm?: number; label0?: string } = {}) {
+  const b = noise === 'b';
+  const transcript = approved.transcript ?? R8_TRANSCRIPT;
+  const wpm = approved.wpm ?? 141;
+  const fillers = { um: { count: 3 }, like: { count: 1 } };
+  // In Focus only the one measurement the take's next action is about is approved; the other one is noise here.
+  const wpmApproved = c.product === 'open_mic' || c.metric === 'wpm';
+  const fillersApproved = c.product === 'open_mic' || c.metric === 'filler_rate';
+  const session = {
+    transcript,
+    transcript_state: 'available',
+    wpm: wpmApproved ? wpm : b ? 7_310_429 : 96,
+    filler_counts: fillersApproved ? fillers : b ? { R8CANARYFILLER: { count: 6_120_377 } } : { so: { count: 2 } },
+    // Not coaching signals (#1258): composite score, raw pauses, totals and the legacy filler field all stay home.
+    duration: b ? 8_264_119 : 61,
+    total_words: b ? 9_173_351 : 143,
+    clarity_score: b ? 6_401_723 : 74,
+    pause_metrics: b ? { extendedPauses: 5_550_123, longestPauseMs: 4_440_127, note: 'R8CANARYPAUSE' } : { extendedPauses: 1, longestPauseMs: 2100 },
+    filler_words: b ? { R8CANARYLEGACY: { count: 3_330_119 } } : { um: { count: 9 } },
+    ai_suggestions: null,
+    product: c.product,
+    next_action_signal: {
+      ...(c.metric === 'none' ? { metric: 'point_coverage' } : { metric: c.metric }),
+      ...(b ? { value: 2_220_131, copy: 'R8CANARYNEXTACTION', target: 'R8CANARYTARGET' } : { value: 3.1, copy: 'Slow down.' }),
+    },
+  };
+  const pointId = (i: number) => b ? `R8CANARYPOINT${i}` : `p${i}`;
+  const focus = {
+    objective: { id: b ? 'R8CANARYOBJECTIVE' : 'os1', brief_id: b ? 'R8CANARYBRIEF' : 'b1' },
+    brief: { event_goal: R8_FOCUS_RESULTS.topic },
+    // The order is the approved part; the stored sort keys and ids are not.
+    points: R8_FOCUS_RESULTS.points.map((point, i) => ({ id: pointId(i), label: i === 0 && approved.label0 ? approved.label0 : point.label,
+      sort_order: b ? 7_000_000 + i * 11 : i })),
+    evidence: R8_FOCUS_RESULTS.points.map((point, i) => ({ brief_point_id: pointId(i),
+      verdict: point.verdict === 'partial' ? 'detected' : point.verdict, detected_at_seconds: point.at,
+      // `partial` is a result the person saw ("partly made"); any other stored coverage value is not.
+      coverage: point.verdict === 'partial' ? 'partial' : b ? 'full' : null })),
+  };
+  return {
+    session, focus,
+    userId: b ? 'R8CANARYUSER' : 'pro-user',
+    requestExtras: {
+      sessionId: b ? 'cafe0b8a-1111-4222-8333-0123456789ab' : 'session-a',
+      diagnostic_request_id: b ? 'deadbeef-2222-4333-9444-0123456789ab' : '11111111-1111-4111-8111-111111111111',
+      diagnostic_attempt_id: b ? 'facade00-3333-4444-a555-0123456789ab' : '22222222-2222-4222-8222-222222222222',
+      client_attempt: b ? 2 : 1,
+      client_release_id: b ? 'feedface'.repeat(5) : '0'.repeat(40),
+    },
+  };
+}
+const R8_CANARIES = ['R8CANARY', '7310429', '6120377', '8264119', '9173351', '6401723', '5550123', '4440127', '3330119', '2220131',
+  '7000000', '7000011', 'cafe0b8a', 'deadbeef', 'facade00', 'feedface'];
+
+/** The prompt built from the approved inputs ONLY: nothing else is given to the reviewed builders. */
+function r8ExpectedPrompt(c: R8Case, approved: { transcript?: string; wpm?: number; label0?: string } = {}) {
+  const transcript = approved.transcript ?? R8_TRANSCRIPT;
+  const sent = transcript.length > 8000 ? `${transcript.slice(0, 8000)}\n\n[Transcript truncated for coaching request length.]` : transcript;
+  const wpm = approved.wpm ?? 141;
+  const fillers = { um: { count: 3 }, like: { count: 1 } };
+  const measurements = c.product === 'open_mic' ? { wpm, filler_counts: fillers }
+    : c.metric === 'wpm' ? { wpm, next_action_signal: { metric: 'wpm' } }
+    : c.metric === 'filler_rate' ? { filler_counts: fillers, next_action_signal: { metric: 'filler_rate' } }
+    : { next_action_signal: { metric: 'point_coverage' } };
+  const context: Parameters<typeof buildFocusCoachingText>[0] = c.product === 'open_mic' ? { kind: 'none' } : {
+    kind: 'focus', topic: R8_FOCUS_RESULTS.topic,
+    points: R8_FOCUS_RESULTS.points.map((point, i) => ({ label: i === 0 && approved.label0 ? approved.label0 : point.label,
+      verdict: point.verdict, detectedAtSeconds: point.at })),
+  };
+  return buildCoachingPrompt(sent, buildDeliverySignals(measurements as never, context) + buildFocusCoachingText(context));
+}
+
+const R8_CASES: R8Case[] = [
+  { product: 'open_mic', metric: 'none' },
+  { product: 'focus_points', metric: 'wpm' },
+  { product: 'focus_points', metric: 'filler_rate' },
+  { product: 'focus_points', metric: 'none' },
+];
+const r8Label = (c: R8Case) => c.product === 'open_mic' ? 'Open Mic' : `Focus (next action: ${c.metric})`;
+/** Where each request went, as a content-free shape: provider, model and the URL's query keys. */
+const r8Route = (w: { url: string }) => {
+  const u = new URL(w.url);
+  if (u.origin === 'https://api.anthropic.com' && u.pathname === '/v1/messages') return `claude ${[...u.searchParams.keys()].join(',')}`;
+  const gemini = u.origin === APPROVED_GEMINI_ORIGIN ? u.pathname.match(/^\/v1beta\/models\/([^:/]+):generateContent$/)?.[1] : undefined;
+  return gemini ? `gemini:${gemini} ${[...u.searchParams.keys()].join(',')}` : 'elsewhere';
+};
+/** Content-free failure text: which canaries leaked and where, never the request itself. */
+const r8Leaks = (wire: Array<{ url: string; headers: Array<[string, string]>; body: string | null }>) => wire.flatMap((w, i) =>
+  R8_CANARIES.filter((canary) => w.url.includes(canary)).map((canary) => `request ${i} URL: ${canary}`)
+    .concat(R8_CANARIES.filter((canary) => w.headers.some(([k, v]) => k.includes(canary) || v.includes(canary))).map((canary) => `request ${i} headers: ${canary}`))
+    .concat(R8_CANARIES.filter((canary) => (w.body ?? '').includes(canary)).map((canary) => `request ${i} body: ${canary}`)));
+
+Deno.test('R8 (#2172) 1A: with coaching consent, each provider request is exactly the reviewed wire of the transcript and approved measurements', async (t) => {
+  for (const c of R8_CASES) {
+    for (const path of ['Gemini', 'Claude on fallback', 'Gemini retry'] as const) {
+      await t.step(`${r8Label(c)}, ${path}`, async () => {
+        const script = path === 'Gemini' ? {} : path === 'Claude on fallback' ? { gemini: [{ status: 503 }] as FallbackStep[] }
+          : { gemini: [{ status: 503 }, { status: 200 }] as FallbackStep[], servingDefault: ADOPTED_DEFAULT };
+        const run = (noise: 'a' | 'b', approved = {}) => fallbackRun({ ...script, product: c.product, ...r8Take(c, noise, approved) });
+        const a = await run('a');
+        const b = await run('b');
+        assertEquals([a.status, b.status], [200, 200], 'both takes are coached');
+        const model = path === 'Gemini retry' ? ADOPTED_MODEL : INCUMBENT;
+        const route = path === 'Gemini' ? [`gemini:${model} key`] : path === 'Claude on fallback' ? [`gemini:${model} key`, 'claude ']
+          : [`gemini:${model} key`, `gemini:${model} key`];
+        assertEquals(a.wire.map(r8Route), route, 'only the coaching provider is called, once per attempt');
+
+        // Every request is byte for byte the reviewed provider wire of the prompt built from the approved inputs alone.
+        const prompt = r8ExpectedPrompt(c);
+        a.wire.forEach((w, i) => {
+          const claude = r8Route(w).startsWith('claude');
+          assertEquals(w.method, 'POST');
+          assertEquals(w.headers, claude
+            ? [['anthropic-version', ANTHROPIC_VERSION], ['content-type', 'application/json'], ['x-api-key', '<KEY>']]
+            : [['content-type', 'application/json']], `request ${i}: headers carry no ids or content`);
+          assertEquals(new URL(w.url).searchParams.get('key'), claude ? null : '<KEY>');
+          assertEquals(w.body === (claude ? claudeRequestBody(SONNET, prompt) : geminiRequestBody(prompt)), true,
+            `request ${i}: the body is the approved prompt in the reviewed wire, nothing added`);
+        });
+
+        // Non-interference: everything outside the approved inputs changed, and not one byte that leaves changed with it.
+        assertEquals(JSON.stringify(b.wire) === JSON.stringify(a.wire), true, 'the wire depends on the approved inputs only');
+        assertEquals(r8Leaks(b.wire), [], 'no id, other column or unapproved measurement leaves');
+        assertEquals(b.wire.every((w) => !/data:audio|RIFF|WAVEfmt|audio\/|"audio"|inline_?data|input_audio/i.test(w.body ?? '')), true,
+          'no audio or audio part in any request');
+
+        // And the comparison is not blind: each approved input does reach the request.
+        const changed = await run('a', c.product === 'open_mic' ? { wpm: 157 } : { label0: 'Updates vanish between tools.' });
+        assertNotEquals(changed.wire[0].body, a.wire[0].body, 'an approved measurement or point is sent');
+        const retold = await run('a', { transcript: 'We keep the launch on Friday.' });
+        assertNotEquals(retold.wire[0].body, a.wire[0].body, 'the transcript is sent');
+      });
+    }
+  }
+});
+
+Deno.test('R8 (#2172) 1A: nothing of the transcript past the 8,000-character cap leaves, on either provider', async () => {
+  const long = `${'We review the launch checklist line by line. '.repeat(200).slice(0, 8000)}R8CANARYPASTCAP and the rest of the take.`;
+  for (const gemini of [[], [{ status: 503 }]] as FallbackStep[][]) {
+    const c: R8Case = { product: 'open_mic', metric: 'none' };
+    const r = await fallbackRun({ gemini, product: 'open_mic', ...r8Take(c, 'a', { transcript: long }) });
+    assertEquals(r.status, 200);
+    assertEquals(r.wire.length, gemini.length + 1);
+    assertEquals(r8Leaks(r.wire), []);
+    const prompt = r8ExpectedPrompt(c, { transcript: long });
+    assertEquals(r.wire.map((w) => w.body === geminiRequestBody(prompt) || w.body === claudeRequestBody(SONNET, prompt)), r.wire.map(() => true));
+  }
+});
+
+Deno.test('R8 (#2172) 1A: with coaching consent unset, off, partial, outdated or unreadable, no request leaves at all', async (t) => {
+  const states: Array<[string, NonNullable<MockOptions['consentReads']>[number], number]> = [
+    ['never chosen', { data: null }, 403],
+    ['coaching off, saving on', { data: { ...R8_YES, ai_coaching: false } }, 403],
+    ['coaching on, saving off', { data: { ...R8_YES, transcript_save: false } }, 403],
+    ['both off', { data: { ...R8_YES, transcript_save: false, ai_coaching: false } }, 403],
+    // An unknown consent wording or a row without a recorded choice is not consent: refused as unreadable.
+    ['an older consent version', { data: { ...R8_YES, consent_version: 0 } }, 503],
+    ['no recorded choice revision', { data: { ...R8_YES, choice_revision: 0 } }, 503],
+    ['unreadable', { data: null, error: { code: 'BOUNDARY_UNAVAILABLE' } }, 503],
+  ];
+  for (const c of [R8_CASES[0], R8_CASES[1]]) {
+    for (const [label, read, status] of states) {
+      await t.step(`${r8Label(c)}: ${label}`, async () => {
+        // Gemini is scripted to fail, so a run that wrongly went ahead would reach Claude too.
+        const r = await fallbackRun({ gemini: [{ status: 503 }], product: c.product, ...r8Take(c, 'a'), consentReads: [read] });
+        assertEquals(r.status, status);
+        assertEquals(r.wire.length, 0, 'no provider or other outgoing request');
+        assertEquals([r.mock.state.quotaCount, r.saved], [0, null], 'nothing admitted or saved');
+      });
+    }
+  }
+});
+
+Deno.test('R8 (#2172) 1A: consent withdrawn mid-take stops every later request (no fallback, no retry)', async (t) => {
+  for (const c of [R8_CASES[0], R8_CASES[1]]) {
+    for (const [path, script] of [
+      ['before Claude on fallback', { gemini: [{ status: 503 }] as FallbackStep[] }],
+      ['before a Gemini retry', { gemini: [{ status: 503 }, { status: 200 }] as FallbackStep[], servingDefault: ADOPTED_DEFAULT }],
+    ] as const) {
+      await t.step(`${r8Label(c)}, ${path}`, async () => {
+        // Granted at admission and at the first send, withdrawn before the next one.
+        const r = await fallbackRun({ ...script, product: c.product, ...r8Take(c, 'a'),
+          consentReads: [{ data: R8_YES }, { data: R8_YES }, { data: { ...R8_YES, ai_coaching: false } }] });
+        assertEquals(r.status, 403);
+        assertEquals(r.wire.map(r8Route), [`gemini:${path.includes('retry') ? ADOPTED_MODEL : INCUMBENT} key`], 'only the request sent while consent held');
+        assertEquals(r.saved, null);
+      });
+    }
   }
 });

@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 //
-// #1381 closure point 5 — THE FOUR HOPS, THROUGH THE REAL FACADE.
+// #1381 closure point 5 — RETAINED SWITCHES THROUGH THE REAL FACADE.
 //
-// The existing four-hop test registers a fake executor whose `teardown` and `initialize` push strings
+// The existing switch test registers a fake executor whose `teardown` and `initialize` push strings
 // into an array. That proves the switch's BOOKKEEPING — that selection moves, that every hop tears down
 // before it initialises — and nothing else. It would pass identically if the facade could not construct
 // Moonshine at all, because no engine is ever built: the thing the hop exists to exercise is the part
@@ -29,26 +29,7 @@ vi.mock('../../../lib/logger', () => ({
     default: { info: vi.fn(), error: vi.fn(), warn: vi.fn(), debug: vi.fn() },
 }));
 
-// AN ENVIRONMENT FACT, NOT THE LOGIC UNDER TEST. distil requires real WebGPU, which jsdom does not
-// have; refusing it there is correct product behaviour, not a bug to route around. The operator runs
-// these hops on real hardware, so the accelerator is stubbed present to reach the identity question.
-// That distil is refused when WebGPU is genuinely absent is proven separately and deliberately not
-// re-proven by weakening it here.
-//
-// BOTH probes are stubbed, and that is worth stating. The refusal gate calls `isWebGPUSupported()`
-// while the runtime-path resolver independently calls `detectWebGPUSupport()`. Stubbing only the first
-// produced a state where the gate said "accelerator present, distil may proceed" and the resolver said
-// "no accelerator, fall to the v2 floor" — so a distil request resolved to v2 and the switch still
-// returned ok. That divergence was manufactured here, and in production both calls reach the same
-// module, so this is a latent fragility rather than a live defect. It is recorded because the failure
-// mode it produces is a silent model substitution reported as success, which is the one outcome this
-// workstream cannot tolerate — and nothing currently couples the two probes.
-vi.mock('../utils/webgpuSupport', () => ({
-    isWebGPUSupported: async () => true,
-    detectWebGPUSupport: async () => ({ supported: true, adapter: 'stub', reason: null }),
-}));
-
-const SEQUENCE = ['v4:distil:q4', 'moonshine:streaming-medium', 'v2:base.en'] as const;
+const SEQUENCE = ['moonshine:streaming-medium', 'v2:base.en'] as const;
 
 const stubEngine = (): IPrivateSTTEngine => ({
     init: vi.fn(async () => ({ isOk: true, data: undefined })),
@@ -71,13 +52,13 @@ const active = () => (window as unknown as {
     __SS_ACTIVE_CANDIDATE__: () => { requested: string; observed: string | null; matches: boolean };
 });
 
-describe('v2 → distil → Moonshine → v2 on the real facade', () => {
+describe('v2 → Moonshine → v2 on the real facade', () => {
     beforeEach(async () => {
         resetAuthorization();
         clearRuntimeCandidateOverride();
         clearResolvedEngine();
         registerSwitchExecutor(null);
-        for (const provider of ['transformers-js', 'transformers-js-v4', 'moonshine-streaming']) {
+        for (const provider of ['transformers-js', 'moonshine-streaming']) {
             sttRegistry.register(provider, () => stubEngine() as never);
         }
         document.documentElement.setAttribute('data-runtime-state', 'READY');
@@ -125,10 +106,10 @@ describe('v2 → distil → Moonshine → v2 on the real facade', () => {
         // The dangerous residue: `resolvedEngine()` used to survive a failed switch, so the app kept
         // reporting the PREVIOUS model as the running one. An observed identity that outlives its engine
         // reads as evidence, which is worse than reporting nothing.
-        placeAuthorization({ candidateId: 'v4:distil:q4' });
+        placeAuthorization({ candidateId: 'v2:base.en' });
         expect(await installRuntimeCandidateSwitch()).toBe(true);
-        await active().__SS_SWITCH_CANDIDATE__('v4:distil:q4', 'open_mic');
-        expect(active().__SS_ACTIVE_CANDIDATE__().observed).toBe('v4:distil:q4');
+        await active().__SS_SWITCH_CANDIDATE__('v2:base.en', 'open_mic');
+        expect(active().__SS_ACTIVE_CANDIDATE__().observed).toBe('v2:base.en');
 
         (speechRuntimeController.initiateModelDownload as unknown as { mockImplementation: (f: () => Promise<void>) => void })
             .mockImplementation(async () => { throw new Error('engine failed to start'); });

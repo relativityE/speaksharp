@@ -103,13 +103,15 @@ describe('browser quota reservation', () => {
 });
 
 describe('app-only interrupted-take reopen has a deadline', () => {
-    it('places both live observations inside the same bounded wait', () => {
+    it('#2106: the in-window part is the account read alone, bounded by the repeat\'s close; the card is read after the Stop', () => {
+        // #2055 refused the second tab this used to open inside the window (reopen-outside-window). The deadline now bounds the
+        // timing claim (rwtInterruptedTakeClaims2106.test.ts proves a late read is never accepted); the visible claim follows.
         const spec = readFileSync('tests/live/rwt-open-mic-first-session.live.spec.ts', 'utf8');
-        const start = spec.indexOf('const appOnlyReopen =');
+        const start = spec.indexOf('const timingWitness = async');
         const end = spec.indexOf('const again = await practiceAgainEvidence', start);
-        const appOnlyReopen = spec.slice(start, end);
-        expect(appOnlyReopen).toMatch(/await observeWithinRepeatCutoff\(closesAt, \(\) => Promise\.all\(\[\s*lateCoachingDeps\(savedSessionId\)\.readSaved\(\),\s*reopenWithinCutoff\(/);
-        expect(appOnlyReopen).toContain('if (!observations) return;');
+        const witness = spec.slice(start, end);
+        expect(witness).toMatch(/interruptedTiming = await interruptedTimingClaim\(\{[\s\S]*readSaved: ownerReadFor\(interruptedId \?\? ''\), closesAt,/);
+        expect(witness).not.toMatch(/newPage|reopenWithinCutoff|goto\(/);
     });
 
     it('leaves the join even if the owner read never resolves, so cleanup can run', async () => {

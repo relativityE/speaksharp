@@ -11,7 +11,7 @@
 import { createHash } from 'node:crypto';
 import { coherentCoachingResult } from '../../../frontend/src/services/telemetry/coachingDiagnosticReceipt';
 import { SAVE_RETRY_SUITE } from './rwtSaveRetry';
-import { ABANDON_SUITE, TWO_TAB_SUITE } from './rwtAbandonTakeover';
+import { ABANDON_SUITE, CLOSED_TAB_REPLACEMENT_HISTORY_ROW, CLOSED_TAB_TAKE_ROW, LATE_RETRY_SAVE_ROW, NEVER_RETURN_ROW, TWO_TAB_SUITE } from './rwtAbandonTakeover';
 import { ADVERSE_SUITE, MIC_DENIED_RECOVERY_ROWS, NO_TAKE_SAVED_ROW } from './rwtAdverse';
 import { SAME_PAGE_RECOVERY_STATES } from './rwtMicRecovery';
 
@@ -647,9 +647,11 @@ const SAVE_RETRY_PRODUCT_ROWS = Object.freeze([
     'Retry Save leaves one saved session', 'next take saves only itself', 'coaching request budget',
     // AHT-05/06 (#1811): exact payload, the take reopened from Analytics, and exactly the fault plus one Retry attempt.
     'Retry Save saved the exact payload once', 'review reopens the saved take', 'completion attempts are the fault and one Retry',
+    // J4.b (Sam, Dec 15): the original Retry Save take reopens too, on its own row.
+    'review reopens the Retry Save take',
 ]);
 /** The rows only J4.b's second take writes. J4.a stops right after the Retry readback, so it must never carry them. */
-const SAVE_RETRY_NEXT_TAKE_ROWS = Object.freeze(['next take saves only itself', 'review reopens the saved take']);
+const SAVE_RETRY_NEXT_TAKE_ROWS = Object.freeze(['next take saves only itself', 'review reopens the saved take', 'review reopens the Retry Save take']);
 /**
  * J4.a (request lost), bounded (Sam, Nov 18-19; PO's approved run: one take, coaching off): Save: Yes / Coaching: No proven on
  * the post-#1835 build before Start; the save request never reached the server; Retry Save saved one take for the run-owned
@@ -688,6 +690,15 @@ const ABANDON_PRODUCT_ROWS = Object.freeze([
  * save", requires the left take's saved row (Codex P1 r4296551953). Closing the tab has neither.
  */
 const ABANDON_NAVIGATE_PRODUCT_ROWS = Object.freeze([...ABANDON_PRODUCT_ROWS, 'leave prompt answered Leave', 'leaving saved the left take']);
+/**
+ * J5.c (Sam, Dec 7 14:02 ET; PO, Dec 8 05:57Z): closing the tab reports the left take's own recovery on its own row, apart
+ * from whether the person could record again ('return Start is truthful'): once in History as Interrupted, the notice with
+ * enforcement ON, never Completed, never more than billed, nothing added or charged by a replay. A lost take is a FAIL here,
+ * never folded into a pass. The late Retry Save and the never-return take are separate required rows with their own receipts
+ * (BROWSER-CASES C1 and C3); this journey exercises neither, so it records each as HOLD and the run stays INCOMPLETE until
+ * those receipts exist. A missing receipt is HOLD, never PASS.
+ */
+const ABANDON_CLOSE_TAB_PRODUCT_ROWS = Object.freeze([...ABANDON_PRODUCT_ROWS, CLOSED_TAB_TAKE_ROW, CLOSED_TAB_REPLACEMENT_HISTORY_ROW, LATE_RETRY_SAVE_ROW, NEVER_RETURN_ROW]);
 const TWO_TAB_PRODUCT_ROWS = Object.freeze([
     ...SUPPLEMENTAL_ACCOUNT_ROWS, 'same-browser tab is refused', 'another device is refused by the account lease',
     'take-over moves the one engine',
@@ -761,7 +772,7 @@ export function requiredAutomatedRows(suite: string): { required: readonly strin
             return { required: [...ALWAYS_AUTOMATED_ROWS, RUN_OWNED_CLEANUP_ROW], product: ABANDON_NAVIGATE_PRODUCT_ROWS,
                 absent: [...JOURNEY_READBACK_ROWS, ...NO_COACHING_RESULT_ROWS] };
         case ABANDON_CLOSE_TAB_SUITE:
-            return { required: [...ALWAYS_AUTOMATED_ROWS, RUN_OWNED_CLEANUP_ROW], product: ABANDON_PRODUCT_ROWS,
+            return { required: [...ALWAYS_AUTOMATED_ROWS, RUN_OWNED_CLEANUP_ROW], product: ABANDON_CLOSE_TAB_PRODUCT_ROWS,
                 absent: [...JOURNEY_READBACK_ROWS, ...NO_COACHING_RESULT_ROWS] };
         case TWO_TAB_SUITE:
             return { required: [...ALWAYS_AUTOMATED_ROWS, RUN_OWNED_CLEANUP_ROW], product: TWO_TAB_PRODUCT_ROWS,

@@ -165,6 +165,34 @@ describe('the Focus prompt rules the Edge sends are the ones the live prompt bin
     });
 });
 
+describe('R7: the filler lower-bound label and rule the Edge sends are the ones the live prompt binding reconstructs', () => {
+    const edge = readFileSync(path.join(ROOT, 'backend/supabase/functions/get-ai-suggestions/index.ts'), 'utf8');
+    const helper = readFileSync(path.join(ROOT, 'tests/live/helpers/rwtCoachingEvidence.ts'), 'utf8');
+    const ruleIn = (source: string) => /const FILLER_LOWER_BOUND_RULE = ('(?:[^'\\]|\\.)*');/.exec(source)?.[1] ?? null;
+    it('the rule literal is byte-identical and names the forbidden drill', () => {
+        const rule = ruleIn(edge);
+        expect(rule).not.toBeNull();
+        expect(ruleIn(helper)).toBe(rule);
+        expect(rule).toContain('never make filler words the next step or a target, numeric or otherwise');
+        expect(rule).toContain('do not recommend "pause instead of um"');
+    });
+    it('both copies prohibit filler claims and coaching when measurement is unavailable', () => {
+        const unavailable = "const FILLER_UNAVAILABLE_SIGNAL = '- Filler measurements are unavailable for this take. Do not make filler claims or suggest a filler-based next step.';";
+        const predicate = (source: string) => /function hasObservedFillers\(evidence: unknown, legacy: boolean\): boolean \{([\s\S]*?)\n\}/.exec(source)?.[1] ?? null;
+        expect(predicate(edge)).not.toBeNull();
+        expect(predicate(helper)).toBe(predicate(edge));
+        for (const source of [edge, helper]) {
+            expect(source).toContain(unavailable);
+            expect(source).toMatch(/!hasObservedFillers\(fillerEvidence, (?:session|metrics)\.filler_counts == null\)\s*\? FILLER_UNAVAILABLE_SIGNAL/);
+        }
+    });
+    it('the filler label is identical in both', () => {
+        const label = '- Detected filler words (lower bound; some may be missed): ';
+        expect({ edge: edge.includes(label), helper: helper.includes(label) }).toEqual({ edge: true, helper: true });
+        expect({ edge: edge.includes('- Filler Words: '), helper: helper.includes('- Filler Words: ') }).toEqual({ edge: false, helper: false });
+    });
+});
+
 describe('PM review of #1993: precision of the guard (both copies)', () => {
     const form = (next: string, labels: readonly string[] | null = LABELS) => omissionClaimVerdict({ well: WELL, next, labels }).form;
     it('catches running out of time before a point, and other "did not get to it" forms', () => {

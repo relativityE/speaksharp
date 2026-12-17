@@ -213,8 +213,10 @@ function nightlyAdapter(io, opts) {
                 // Each journey's cleanup is accounted from what the case reported; a case that threw reported nothing.
                 const journey = legById(legs[0]).journey;
                 // Caller cleanup data cannot choose the audit scope or remove the pilot's required queries.
-                const residueRule = legs.includes('J4.a')
-                    ? { requiredKinds: REQUIRED_CASE_RESIDUE_KINDS['J4.a'], requiredStores: J4A_REQUIRED_STORES, confirmedScope: confirmedCreateScopes.get('J4.a') }
+                // Sam, 15 Dec: per supervised J4 leg. A J4.b case is audited against J4.b's own confirmed create, never J4.a's.
+                const j4Leg = legs.find((l) => Object.hasOwn(REQUIRED_CASE_RESIDUE_KINDS, l));
+                const residueRule = j4Leg
+                    ? { requiredKinds: REQUIRED_CASE_RESIDUE_KINDS[j4Leg], requiredStores: J4A_REQUIRED_STORES, confirmedScope: confirmedCreateScopes.get(j4Leg) }
                     : undefined;
                 const part = { ...(ran?.nightlyCleanup ?? { steps: [], left: [] }), caseId: c.id, created: [...createdHere], residueRule };
                 cleanupParts.set(journey, [...(cleanupParts.get(journey) ?? []), part]);

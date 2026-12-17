@@ -22,10 +22,14 @@ fallback or investigating a discrepancy.
 - **Script 3 — no-filler control (ground truth = 0):**
   > The quarterly results exceeded our targets. Revenue grew across every region. The team executed on schedule.
 
-## Steps (per mode: Private, Cloud, Native-if-feasible)
+## Steps (Private only)
+
+Cloud is not a customer engine. Native is an internal deterministic E2E fixture, not a comparison
+for this spoken diagnostic. The collector still parses historical mode labels as annotations; those
+labels do not select an engine.
 
 1. Start the dev build on port **5174** (Chrome launched with `--remote-debugging-port=9222`).
-   - The `fillerDivergence` hook is dev/test-gated; it only appears in a dev/test build.
+   - The numbers-only `fillerDivergence` artifact requires a supported dev/test build with shadow metrics enabled. A missing artifact is not evidence.
    - For Script 2, add `honestly` to the custom filler words first.
 2. Read a script **verbatim** in the target mode; press **Stop** normally; wait for finalize.
 3. From a terminal, run the collector (read-only — it does not touch the browser):
@@ -33,8 +37,8 @@ fallback or investigating a discrepancy.
    CDP_URL=http://127.0.0.1:9222 MODE=private SCRIPT=1 GROUND_TRUTH=9 \
      node scripts/filler-known-script-collector.mjs
    ```
-   (set `MODE`/`SCRIPT`/`GROUND_TRUTH` per take). It writes a sanitized JSON to `/private/tmp/STT_RUNS/`.
-4. Repeat for each script × mode.
+   (keep `MODE=private`; set `SCRIPT` and `GROUND_TRUTH` per take). The default output is sanitized JSON under `/private/tmp/STT_RUNS/`; use `OUT` for an authorized location on another host.
+4. Repeat for each script in Private.
 
 ## Sanitized artifact schema (numbers-only — NO transcript text, NO page URL)
 ```jsonc

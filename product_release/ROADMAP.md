@@ -1,15 +1,18 @@
 **Status:** Authoritative for the bounded current work routing below; wider canonical reconciliation remains open under #1318.
 **Owner:** Product Owner (relativityE)
 **Last Reviewed:** 2026-10-28 — bounded source/component currency correction; independent review and qualification remain required.
-**Last Verified:** 2026-12-07. Source baseline `a80d30e0`; last verified served frontend `729d5fa5` ([47725026093](https://github.com/relativityE/speaksharp/actions/runs/47725026093)); last verified Edge `d6b4efe8` ([47386901157](https://github.com/relativityE/speaksharp/actions/runs/47386901157)). [#2069](https://github.com/relativityE/speaksharp/pull/2069) is merged but not deployed. Coaching fallback was enabled in configuration on 4 December (Edge config refresh v231 on the same source; Auto plan Claude Sonnet 5.5, $5 monthly cap); an automatic fallback call is not yet proven. Deployment is not launch acceptance.
+**Last Verified:** 2026-12-11 for the release references only. The audited source-routing baseline is `cd6bd564`. [RELEASE_STATUS.md](./RELEASE_STATUS.md) owns the exact verified frontend, Edge, migrations and GO/HOLD.
 **Applies To:** RWT/Alpha, MVP/Beta sequencing and explicitly deferred SpeakSharp work.
 **Class:** Open gap / risk.
 **Authority:** The source for Now / Next / Later / Declined work and implementation order.
 **Not Authoritative For:** deployed posture and GO/HOLD (→ `RELEASE_STATUS.md`); product guarantees (→ `PRODUCT_REQUIREMENTS.md`); technical contracts (→ owning canonical document); dated evidence (→ `EVIDENCE_INDEX.md`).
 **Supersedes:** the stale September active-queue narrative here; archived `BACKLOG.md` and `ROADMAP.operational.md` remain provenance.
 **Evidence Sources:** current linked owning issues, `RELEASE_STATUS.md`, and [Sam's #1318 assignment](https://github.com/relativityE/speaksharp/issues/1318#issuecomment-6234300137).
+**Release Records:** saved in Git and indexed from [`RELEASE_STATUS.md`](./RELEASE_STATUS.md), which owns release evidence and GO/HOLD.
 
 # SpeakSharp Roadmap
+
+**Current release order:** Finish and qualify the remaining source changes, then separately publish and verify the latest frontend before the unattended J1–J9 regression. The closed-tab migration is already present. Verify the nightly canary independently; its result does not replace J1–J9.
 
 ## Free-pilot priorities (2 December)
 
@@ -29,13 +32,13 @@ restate them.
    checks are deferred post-MVP in [#2040](https://github.com/relativityE/speaksharp/issues/2040); deletion completion
    stays disabled and unbound. No activation or launch.
 4. **Sam, directive #4: capacity.** Verify Gemini limits and usage or document the exact evidence gap. Claude is synthetic-test only.
-5. **Jack, directive #5: canonical ledger.** Delivered in RELEASE_STATUS; now 24/24 after J3.b's bounded hosted journey credit (3 December); keep existing exceptions until evidence changes a row.
+5. **Canonical journey ledger.** Use one verdict per J1–J9 on the selected deployed release. Earlier leg-based results are historical, not current pass credit.
 6. **Sam, directive #6: rollback and GO record.** Verify immutable targets and operator handoff. Owner GO stays unsigned.
 
 ## Receiving and acceptance ownership
 
 The [5 November source reconciliation](./RELEASE_STATUS.md#5-november-2026-source-reconciliation-and-r10-hold)
-is the dated source-currency receipt for the earlier baseline `8f9f9451` (current source baseline `a80d30e0`; scope and history are in RELEASE_STATUS). It preserves the open
+is the dated source-currency receipt for the earlier baseline `8f9f9451` (current source baseline `6fa5ae2f`; scope and history are in RELEASE_STATUS). It preserves the open
 acceptance obligations below. Historical queue assignments do not restart writers;
 current file handoffs remain in the owning issue/PR thread.
 
@@ -76,11 +79,12 @@ dated source/release receipt and does not independently verify GitHub or Product
 Routing here grants no deployment, activation or acceptance authority.
 
 <!-- CURRENCY-BLOCK
-# 2026-12-07: audited source a80d30e0 (#2094 and #2101 merged, not deployed); last verified frontend 729d5fa5 (47725026093), enforcement OFF; last verified Edge d6b4efe8 (47386901157).
+# 2026-12-11: audited source cd6bd564; last verified served frontend 3d0680d0 (readback 2026-12-11). CI is not live acceptance.
 # Fallback enabled in configuration 4 December (v231, same Edge source); automatic fallback not yet proven; no release-bound J1-J9 acceptance. Historical 24/24 credit is unchanged.
-baseline: a80d30e04a68b505f357d262fb103d2760bb5c46
-deployed-release: 729d5fa53ba22ea9bf6ecb220531a6d446c35dc7
-verified-on: 2026-12-07
+baseline: cd6bd56418042b18f1a1cf96d78347cdde9d0852
+deployed-release: 3d0680d0edba3153ff3d24445d17c4a492101381
+# verified-on dates the verified served identity, not the current source audit.
+verified-on: 2026-12-11
 release-blocker: production-journey-recovery
 retention-campaign: off-critical-path
 task-1304-1: merged

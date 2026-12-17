@@ -145,6 +145,7 @@ export function createAdapter(context: AdapterContext): ModelAdapter {
     throw new Error('candidate-browser needs a registered candidateId adapter option');
   }
   const candidate = CANDIDATES[candidateId];
+  if (candidate.engine === 'transformers-js-v4') throw Error('diagnostic_candidate_retired');
   if (!candidate.browser.ok) {
     throw new Error(`PREREQUISITE_CANDIDATE_UNAVAILABLE: ${candidate.browser.reason}`);
   }

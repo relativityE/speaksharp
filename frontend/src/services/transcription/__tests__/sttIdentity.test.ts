@@ -42,10 +42,9 @@ describe('buildSttIdentity', () => {
         expect(id.releaseStatus).toBe(PRIVATE_FALLBACK_MODEL === PRIV_STT_MODELS.DEFAULT ? 'default' : 'fallback');
     });
 
-    it('private + a self-hosted model that is neither configured nor the floor -> override, never mislabelled', () => {
-        const other = ['whisper-base.en', 'whisper-tiny.en'].find((m) => m !== PRIV_STT_MODELS.DEFAULT && m !== PRIVATE_FALLBACK_MODEL);
-        if (!other) return; // both self-hosted models are configured/floor in this build
-        const id = buildSttIdentity({ mode: 'private', privateModelKey: other, modelSelectionSource: 'default', modelOverridden: false, approxMB: 40 });
+    it('an unknown model key is never labelled self-hosted or the default', () => {
+        const id = buildSttIdentity({ mode: 'private', privateModelKey: 'test-whisper' });
+        expect(id.modelSource).not.toBe('local');
         expect(id.releaseStatus).toBe('override');
     });
 

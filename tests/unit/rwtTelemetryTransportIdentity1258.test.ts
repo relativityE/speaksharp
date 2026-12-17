@@ -98,7 +98,7 @@ describe('smoke item 2 — the HTTP outcome of the SAME request that carried eac
         page.emit('request', blind); page.emit('request', unbound);
         page.emit('requestfinished', blind); page.emit('requestfinished', unbound);
         await settle();
-        expect(tap.transportEvidence(FIRST, ['session_saved'])).toEqual({ transport_session_saved: 'none', transport_unbound_events: 1, transport_blind_requests: 1, transport_blind_outcomes: '2xx:1' });
+        expect(tap.transportEvidence(FIRST, ['session_saved'])).toEqual({ transport_session_saved: 'none', transport_unbound_events: 1, transport_blind_requests: 1, transport_blind_outcomes: '2xx:1', transport_unread_requests: 0, transport_unread_outcomes: 'none' });
         expect(tap.transportEvidence(null, ['session_saved']).transport_session_saved).toBe('take_unknown');
     });
     it('the evidence is content-free: closed outcomes and counts only', async () => {
@@ -286,5 +286,55 @@ describe('Codex P2 r4286195504 (PM 6198278021) — model_attribution_receipt is 
         const { page, tap } = tapOn();
         const r = req([receipt(SECOND, FIRST)]); page.emit('request', r); page.emit('requestfinished', r); await settle();
         expect(JSON.stringify(tap.transportEvidence(FIRST, [RECEIPT]))).not.toMatch(/journey-1|attempt-1|attempt-2/);
+    });
+});
+
+// Sam, 15 Dec (#9): every recognized capture request is tracked BEFORE decoding, so its body state and its OWN response are
+// kept even when the body is malformed, an empty array, an unrecognized envelope or not exposed at all. Request-level only.
+describe('#9 — body state and same-request outcome for capture requests that carry no readable event', () => {
+    const raw = (body: string | null, outcome?: { status?: number | null; failure?: string; response?: Promise<unknown> }) => ({
+        ...req(null, outcome), postDataBuffer: () => (body === null ? null : Buffer.from(body)),
+    });
+    it('malformed bytes, a valid empty array, an unrecognized envelope and an opaque beacon each keep their own outcome', async () => {
+        const { page, tap } = tapOn();
+        const malformed = raw('not json, not base64, not gzip {', { status: 400 });
+        const empty = raw('[]', { status: 200 });
+        const envelope = raw(JSON.stringify({ batch: [{ event: 'session_saved', properties: { journey_id: 'j', attempt_id: 'a' } }] }), { status: 503 });
+        const opaque = raw(null, { failure: 'net::ERR_ABORTED' });
+        const real = req([of(FIRST, 'session_saved')], { status: 200 });
+        for (const r of [malformed, empty, envelope, opaque, real]) page.emit('request', r);
+        for (const r of [malformed, empty, envelope, real]) page.emit('requestfinished', r);
+        page.emit('requestfailed', opaque);
+        await settle();
+        expect(tap.transports.map((t) => [t.body, t.outcome])).toEqual([
+            ['undecodable', '4xx'], ['eventless', '2xx'], ['eventless', '5xx'], ['opaque', 'aborted'], ['events', '2xx'],
+        ]);
+        expect([tap.undecodable, tap.eventlessBodies, tap.blindBeacons, tap.events.length]).toEqual([1, 2, 1, 1]);
+        const evidence = tap.transportEvidence(FIRST, ['session_saved']);
+        expect(evidence.transport_session_saved).toBe('2xx:1');
+        expect(evidence.transport_unread_requests).toBe(3);
+        expect(evidence.transport_unread_outcomes).toBe('eventless/2xx:1,eventless/5xx:1,undecodable/4xx:1');
+        expect(evidence.transport_blind_outcomes).toBe('aborted:1');
+        // Nothing inside an unread body is claimed for the take: the envelope's event is not counted as sent.
+        expect(tap.sent('session_saved')).toHaveLength(1);
+    });
+    it('a response that resolves after capture closed leaves the unread request unobservable, never its late status', async () => {
+        const { page, tap } = tapOn();
+        let resolve: (v: unknown) => void = () => undefined;
+        const late = raw('[]', { response: new Promise((r) => { resolve = r; }) });
+        page.emit('request', late);
+        page.emit('requestfinished', late);
+        tap.detachTransport();
+        resolve({ status: () => 200 });
+        await settle();
+        expect(tap.transports.map((t) => [t.body, t.outcome])).toEqual([['eventless', 'unobservable']]);
+    });
+    it('a request decoded again on a repeated attach keeps one record, and an events body is never downgraded', async () => {
+        const { page, tap } = tapOn();
+        const real = req([of(FIRST, 'session_saved')], { status: 200 });
+        page.emit('request', real); page.emit('request', real);
+        page.emit('requestfinished', real);
+        await settle();
+        expect(tap.transports.map((t) => [t.body, t.outcome, t.names.length])).toEqual([['events', '2xx', 1]]);
     });
 });

@@ -190,7 +190,8 @@ describe('authority (#1580 P1 4237980480): default branch, HEAD = dispatch SHA, 
         expect(guardAt).toBeGreaterThan(-1);
         expect(guardAt).toBeLessThan(dastAt);
         const guard = wf.slice(guardAt, dastAt);
-        expect(guard).toContain("if: ${{ github.event.inputs.diagnostic_dast_spec == 'tests/live/interrupted-run-recovery.live.spec.ts' }}");
+        // The same guard also covers the single-target nightly leg recovery, which deletes under the same acknowledgement.
+        expect(guard).toContain("if: ${{ github.event.inputs.diagnostic_dast_spec == 'tests/live/interrupted-run-recovery.live.spec.ts' || github.event.inputs.diagnostic_dast_spec == 'tests/live/nightly-leg-recovery.live.spec.ts' }}");
         expect(guard).not.toMatch(/secrets\.|SERVICE_ROLE|SUPABASE_URL/);
         expect(guard).toContain('[ "$GITHUB_REF" != "refs/heads/main" ]');
         // Code P1 4238920090: the guard refuses any re-run first, before the ref / HEAD / ack checks.
@@ -236,8 +237,8 @@ describe('selection', () => {
         // Control: the same old account beside an unrelated row stays eligible.
         expect(selectInterruptedRunAccounts([oldA, user(9, journey(9), fresh)], NOW, D).eligible.map((c) => c.id)).toEqual([uuid(1)]);
     });
-    it('the age floor is the gate-3 job timeout plus a safety margin (105 + 30 = 135 min; coupled to rc-gates.yml)', () => {
-        expect(MIN_AGE_MS).toBe(135 * 60_000);
+    it('the age floor is the gate-3 job timeout plus a safety margin (106 + 30 = 136 min; coupled to rc-gates.yml)', () => {
+        expect(MIN_AGE_MS).toBe(136 * 60_000);
         const justYoung = new Date(NOW - MIN_AGE_MS + 1_000).toISOString();
         expect(selectInterruptedRunAccounts([user(1, journey(1), justYoung)], NOW, D).counts.fresh).toBe(1);
     });
@@ -593,6 +594,41 @@ describe('#1811 runAttemptsTerminal (shared with the account deletion): both the
             answers(record, record, false),
             vi.fn(async () => { throw new Error('net'); }),
         ]) expect(await runAttemptsTerminal(binding, fetchImpl as never)).toBe(false);
+    });
+});
+
+describe('interrupted scheduled nightly recovery stays bound to one owned completed main attempt', () => {
+    const repo = 'relativityE/speaksharp';
+    const path = '.github/workflows/nightly-node.yml';
+    const binding = { repository: repo, workflow: repo + '/' + path + '@refs/heads/main',
+        runId: '38000000001', runAttempt: '1', role: 'rwt-journey' as const };
+    it('detects only the old owned account with this exact schedule binding, never a topic branch or rerun', () => {
+        for (const [key, value] of Object.entries({ GITHUB_ACTIONS: 'true', GITHUB_REPOSITORY: repo,
+            GITHUB_WORKFLOW_REF: repo + '/.github/workflows/rc-gates.yml@refs/heads/main',
+            GITHUB_RUN_ID: '38000000099', GITHUB_RUN_ATTEMPT: '1' })) vi.stubEnv(key, value);
+        try {
+            const rows = [
+                { ...user(1, journey(1, 'trial-crossing'), old), app_metadata: { ct_run: binding } },
+                { ...user(2, journey(2, 'trial-crossing'), old), app_metadata: { ct_run: { ...binding, runId: '38000000002', runAttempt: '2' } } },
+                { ...user(3, journey(3, 'trial-crossing'), old), app_metadata: { ct_run: { ...binding, runId: '38000000003',
+                    workflow: repo + '/' + path + '@refs/heads/topic' } } },
+                { ...user(4, journey(4, 'trial-crossing-copy'), old), app_metadata: { ct_run: { ...binding, runId: '38000000004' } } },
+                { ...user(5, journey(5, 'trial-crossing'), old), app_metadata: { ct_run: { ...binding, runId: '38000000006' } } },
+                { ...user(6, journey(6, 'trial-crossing', 'other.test'), old), app_metadata: { ct_run: { ...binding, runId: '38000000006' } } },
+            ];
+            expect(selectInterruptedRunAccounts(rows, NOW, D).eligible.map(x => x.id)).toEqual([uuid(1)]);
+        } finally { vi.unstubAllEnvs(); }
+    });
+    it('requires exact and latest GitHub records for the scheduled run before the cleanup guard accepts it', async () => {
+        const record = { id: 38000000001, run_attempt: 1, repository: { full_name: repo }, head_repository: { full_name: repo },
+            path, head_sha: SHA, head_branch: 'main', event: 'schedule', status: 'completed', conclusion: 'cancelled' };
+        const reply = (r: unknown) => ({ ok: true, json: async () => r }) as unknown as Response;
+        const fetchImpl = vi.fn(async () => reply(record));
+        expect(await runAttemptsTerminal(binding, fetchImpl as never)).toBe(true);
+        expect(fetchImpl).toHaveBeenCalledTimes(2);
+        const conflict = vi.fn().mockResolvedValueOnce(reply(record)).mockResolvedValueOnce(reply({ ...record, head_sha: OTHER_SHA }));
+        expect(await runAttemptsTerminal(binding, conflict as never)).toBe(false);
+        expect(await runAttemptsTerminal(binding, (async () => reply({ ...record, event: 'workflow_dispatch' })) as never)).toBe(false);
     });
 });
 

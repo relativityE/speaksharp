@@ -2,12 +2,12 @@
 
 Routine deletion is account-scoped, as confirmed in [#1643 policy6251767298](https://github.com/relativityE/speaksharp/issues/1643#issuecomment-6251767298). Page navigation or email issuance is not destructive confirmation. Verified explicit confirmation records durable pending intent for that account, prevents new admission, and allows already accepted saves, coaching and billing work to finish and reconcile. Unknown outcomes remain pending: neither elapsed timeout nor an accepted request establishes settlement or deletion. Only verified DB/storage/Auth final state supports a deleted result. Other users continue normally; routine deletion requires no global shutdown.
 
-Cancellation is distinct: preserve account/login/history and verified remaining access while stopping renewal under the actual provider outcome. Cancellation alone schedules no deletion. Existing runtime generation/configuration and operational guards remain implementation prerequisites until a reviewed replacement is integrated; this policy does not remove them or invent global worker termination. The bounded legacy direct-checkout cutover still needs its own reconciliation. Backend staging or202 pending is not a completed customer journey, and source preparation authorizes no account/provider operation.
+Cancellation is distinct: preserve account/login/history and verified remaining access while stopping renewal under the actual provider outcome. Cancellation alone schedules no deletion. Existing runtime generation/configuration and operational guards remain implementation prerequisites until a reviewed replacement is integrated; this policy does not remove them or invent global worker termination. The bounded legacy direct-checkout cutover still needs its own reconciliation. Backend staging or `202` pending is not a completed customer journey, and source preparation authorizes no account/provider operation.
 
 **Status:** Authoritative product contract
 **Owner:** Product Owner (relativityE)
 **Last Reviewed:** 2026-09-15
-**Last Verified:** 2026-09-15 — the 30-day/$10 single-product contract remains unchanged; #1475 is the sole landing-page implementation owner.
+**Last Verified:** 2026-12-07 (partial) — the expiry boundary checked against migrations `20261114170000` (#1863) and `20261205030000` (#1900) on main `8deef902`, and the 30-day window against `20260812042000`. Otherwise as of 2026-09-15: the 30-day/$10 single-product contract remains unchanged; #1475 is the sole landing-page implementation owner.
 **Applies To:** Private Practice Loop commercial launch
 **Class:** Entitlement and billing policy
 **Authority:** Product terms, commercial access, expiry permissions, Private-only customer entitlement, and activation boundaries.
@@ -60,11 +60,21 @@ SpeakSharp is one Private Practice product:
 The database is authoritative for commercial time and entitlement. Client time, copy, cached profile state,
 and raw tier labels cannot extend access.
 
-At exact expiry, an unpaid account cannot create, record, save, or analyze a new recording. It retains access
-to exact-session reads, History, Progress, PDF/export, account management/deletion, and upgrade.
+At exact expiry, an unpaid account cannot create, record, save, or analyze a new recording, and it loses access to
+its saved work: exact-session review, History, Progress and PDF/export (PO 2026-11-14, enforced in the database by
+#1863, migration `20261114170000`). Nothing is deleted, and paying restores the same saved work. Account management,
+billing management, the payment/upgrade path and account deletion stay reachable.
 
-A paid account remains active while its verified subscription snapshot is entitled. Webhook or checkout
-identity uncertainty fails closed and remains retryable. Existing paid users retain billing-management access.
+**A take that crosses expiry (PO rule, 2026-12-05; #1900, migration `20261205030000`).** One take per account, begun
+while the trial was live and at most an hour before expiry, may finish and save after the expiry instant. A new start,
+a new lease, coaching and every other guarded product read or write are refused at expiry, and the payment wall shows
+when that take ends and again at the next sign-in. Paid accounts have no such exception. The migration is installed (receipt
+in `RELEASE_STATUS.md`); its disposable-browser check is sandbox evidence, not live enforcement-ON acceptance.
+
+A paid account remains active while its verified subscription snapshot is entitled. If the server refuses access
+during a take, recording stops and the app says it was not saved. Stale cached permission cannot start another
+recording. Webhook or checkout identity uncertainty fails closed and remains retryable. Existing paid users
+retain billing-management access. This is the source behavior; deployed acceptance belongs in `RELEASE_STATUS.md`.
 
 ## Trial grant and activation
 

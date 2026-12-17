@@ -1,5 +1,9 @@
 # Paid Private canary cutover
 
+> **Historical #1288 procedure. Do not execute it as a current runbook.** The current canary has no push trigger;
+> follow [Operations and Security](../../product_release/OPERATIONS_AND_SECURITY.md#current-canary-scope) for current scope.
+> Genuine paid-customer proof still needs its own authorization.
+
 This is a coordinated operational procedure, not authorization to perform it. The production canary
 runs on every `main` push and daily at 05:00 UTC. The old head expects the current Free account while
 the corrected head expects a genuinely paid, Private-only synthetic account, so account preparation

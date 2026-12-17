@@ -14,17 +14,16 @@ on:
       operation:
         description: 'One separately authorized release operation'
         type: choice
-        options: [frontend, edge-functions, account-closure-only, enable-coaching-readiness, claude-test-grant]
+        options: [frontend, edge-functions, account-closure-only, enable-coaching-readiness, claude-test-grant, coaching-only]
         required: true
+      authorize_coaching_drain_invalidation:
+        description: 'Separately authorize invalidating account-deletion drain authority (coaching-only)'
+        type: boolean
+        default: false
       confirm:
         description: 'Type RELEASE <operation> AT <exact SHA>'
         type: string
         required: true
-      emergency_docs_waiver:
-        description: 'Emergency Edge only, normally empty: WAIVE DOCS AGE FOR edge-functions AT <exact SHA>: <incident or reason>'
-        type: string
-        required: false
-        default: ''
 
 permissions:
   contents: read
@@ -65,40 +64,19 @@ jobs:
           OPERATION: ${{ inputs.operation }}
           EXPECTED_HEAD_SHA: ${{ inputs.expected_head_sha }}
           CONFIRM: ${{ inputs.confirm }}
+          AUTHORIZE_COACHING_DRAIN: ${{ inputs.authorize_coaching_drain_invalidation }}
         run: |
           set -euo pipefail
-          case "$OPERATION" in frontend|edge-functions|account-closure-only|enable-coaching-readiness|claude-test-grant) ;; *) exit 1 ;; esac
+          case "$OPERATION" in frontend|edge-functions|account-closure-only|enable-coaching-readiness|claude-test-grant|coaching-only) ;; *) exit 1 ;; esac
           [ "$CONFIRM" = "RELEASE $OPERATION AT $EXPECTED_HEAD_SHA" ]
+          if [ "$OPERATION" = coaching-only ]; then
+            [ "$AUTHORIZE_COACHING_DRAIN" = true ] || { echo '::error::Coaching publication requires separately authorized drain invalidation'; exit 1; }
+          fi
 
-  # P8 (PO 2026-12-04): release-docs staleness blocks a code release, not a pull request. On the exact authorized SHA
-  # and full history: 1-4 commits behind warn, the 5th blocks frontend and Edge publishing. Operations that publish no
-  # code (account-closure-only, enable-coaching-readiness, claude-test-grant) never wait on it, and frontend rollback is
-  # a Vercel action outside this workflow. An emergency Edge fix may waive the age threshold only (step comment below).
-  # No environment and no credential: it only reads Git.
-  release-docs-currency:
-    needs: [production-policy, validate-release]
-    if: ${{ inputs.deploy_production == true && needs.production-policy.outputs.allowed == 'true' && (inputs.operation == 'frontend' || inputs.operation == 'edge-functions') }}
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ inputs.expected_head_sha }}
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/setup-node@v6
-        with:
-          node-version: '22'
-      # Emergency Edge only (Sam, 2026-12-04): a non-empty waiver for the exact SHA, with a reason, waives the AGE
-      # threshold alone and is recorded in the run summary; a frontend waiver and broken baseline evidence still fail.
-      - name: Require current release docs for this exact SHA
-        env:
-          EXPECTED_HEAD_SHA: ${{ inputs.expected_head_sha }}
-          OPERATION: ${{ inputs.operation }}
-          DOCS_AGE_WAIVER: ${{ inputs.emergency_docs_waiver }}
-        run: node scripts/check-docs-currency.mjs --mode=release
-
+  # Source qualification is the read-only, exact-main CI receipt checked by production-policy.
+  # The publishing routes also recheck before mutation. Human-readable docs are not release credentials.
   release-edge:
-    needs: [production-policy, validate-release, release-docs-currency]
+    needs: [production-policy, validate-release]
     if: ${{ inputs.deploy_production == true && needs.production-policy.outputs.allowed == 'true' && inputs.operation == 'edge-functions' }}
     uses: ./.github/workflows/deploy-supabase-migrations.yml
     with:
@@ -106,7 +84,6 @@ jobs:
       expected_head_sha: ${{ inputs.expected_head_sha }}
       deploy_edge_functions: true
       operation: edge-functions
-      docs_age_waiver: ${{ inputs.emergency_docs_waiver }}
     secrets: inherit
 
   # Deletion rollout step 5 (plan #1952): exactly the account-closure bundle; no other function and no authority
@@ -122,10 +99,10 @@ jobs:
       operation: account-closure-only
     secrets: inherit
 
-  # This changes one runtime setting, not a function bundle or the generic secret sync.
+  # Read-only check shared by narrow operations requiring the existing reviewed main-only environment.
   verify-coaching-readiness-release-gate:
     needs: [production-policy, validate-release]
-    if: ${{ inputs.deploy_production == true && needs.production-policy.outputs.allowed == 'true' && (inputs.operation == 'enable-coaching-readiness' || inputs.operation == 'claude-test-grant') }}
+    if: ${{ inputs.deploy_production == true && needs.production-policy.outputs.allowed == 'true' && (inputs.operation == 'enable-coaching-readiness' || inputs.operation == 'claude-test-grant' || inputs.operation == 'coaching-only') }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
@@ -140,6 +117,125 @@ jobs:
               and any(.protection_rules[]; .type == "required_reviewers" and (.reviewers | length) > 0)' >/dev/null
           gh api --paginate --slurp "repos/$REPOSITORY/environments/production-db/deployment-branch-policies" |
             jq -e '[.[].branch_policies[].name] == ["main"]' >/dev/null
+
+  # Fixed-target publication, not the ten-function reusable workflow. Existing deletion drain invalidation also applies.
+  release-coaching-only:
+    needs: [verify-coaching-readiness-release-gate]
+    if: ${{ inputs.deploy_production == true && inputs.operation == 'coaching-only' && inputs.authorize_coaching_drain_invalidation == true && needs.verify-coaching-readiness-release-gate.result == 'success' }}
+    environment: production-db
+    concurrency:
+      group: production-database-migrations
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      SUPABASE_PROJECT_ID: ${{ vars.SUPABASE_PROJECT_ID }}
+      EXPECTED_HEAD_SHA: ${{ inputs.expected_head_sha }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.expected_head_sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - uses: supabase/setup-cli@v2
+        env:
+          SUPABASE_CLI_GITHUB_TOKEN: ${{ github.token }}
+        with:
+          version: 2.101.0
+      - name: Verify the exact checkout and coaching T2 prerequisites (read-only)
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+        run: |
+          set -euo pipefail
+          [[ "$SUPABASE_PROJECT_ID" =~ ^[a-z0-9]{20}$ ]]
+          test -n "$SUPABASE_ACCESS_TOKEN"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD_SHA"
+          test -z "$(git status --porcelain=v1 --untracked-files=all -- backend/supabase)"
+          sudo apt-get install -y -qq postgresql-client
+          bash scripts/supabase-pooler-connection.sh "$RUNNER_TEMP/coaching-only-pooler.env"
+          set -a; . "$RUNNER_TEMP/coaching-only-pooler.env"; set +a
+          export PGPASSWORD="$SUPABASE_DB_PASSWORD"
+          unset DB_URL
+          bash scripts/assert-db-connectivity-tls.sh
+          REQUIRE_COACHING_CHECKS=1 node scripts/t2-migration-postflight.mjs verify edge-release
+      - name: Capture complete Edge roster and require an existing ACTIVE coaching target
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+        run: |
+          set -euo pipefail
+          supabase functions list --project-ref "$SUPABASE_PROJECT_ID" -o json |
+            jq -f scripts/edge-roster.jq > "$RUNNER_TEMP/coaching-before.json"
+          jq -e '[.[] | select(.slug == "get-ai-suggestions" and .status == "ACTIVE" and .version > 0 and .version == (.version | floor))] | length == 1' \
+            "$RUNNER_TEMP/coaching-before.json" >/dev/null
+      - name: Recheck exact green main before invalidating deletion drain authority
+        env:
+          DEPLOY_PRODUCTION: ${{ inputs.deploy_production }}
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/production-release-policy.mjs authorize
+      - name: Invalidate account-deletion drain authority (separately authorized state write)
+        env:
+          SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: node scripts/account-closure-invalidate.mjs
+      - name: Recheck exact green main immediately before coaching publication
+        env:
+          DEPLOY_PRODUCTION: ${{ inputs.deploy_production }}
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/production-release-policy.mjs authorize
+      - name: Publish only get-ai-suggestions
+        id: deploy_coaching
+        timeout-minutes: 5
+        working-directory: backend/supabase
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD_SHA"
+          test -z "$(git status --porcelain=v1 --untracked-files=all -- .)"
+          supabase functions deploy get-ai-suggestions --project-ref "$SUPABASE_PROJECT_ID" --no-verify-jwt --use-api
+      - name: Reconcile the full roster after successful or failed publication
+        if: ${{ always() && (steps.deploy_coaching.outcome == 'success' || steps.deploy_coaching.outcome == 'failure') }}
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          DEPLOY_OUTCOME: ${{ steps.deploy_coaching.outcome }}
+        run: |
+          set -euo pipefail
+          jq -n --arg outcome "$DEPLOY_OUTCOME" '{operation:"coaching-only", deployOutcome:$outcome, readback:"unconfirmed", qualified:false}' \
+            > "$RUNNER_TEMP/coaching-version-reconciliation.json"
+          supabase functions list --project-ref "$SUPABASE_PROJECT_ID" -o json |
+            jq -f scripts/edge-roster.jq > "$RUNNER_TEMP/coaching-after.json"
+          jq -n --arg outcome "$DEPLOY_OUTCOME" --slurpfile before "$RUNNER_TEMP/coaching-before.json" \
+            --slurpfile after "$RUNNER_TEMP/coaching-after.json" -f scripts/coaching-only-reconcile.jq \
+            > "$RUNNER_TEMP/coaching-reconciled.json"
+          mv "$RUNNER_TEMP/coaching-reconciled.json" "$RUNNER_TEMP/coaching-version-reconciliation.json"
+          cat "$RUNNER_TEMP/coaching-version-reconciliation.json"
+          jq -e '.qualified == true' "$RUNNER_TEMP/coaching-version-reconciliation.json" >/dev/null
+      - name: Keep the separate coaching reconciliation
+        if: ${{ always() && (steps.deploy_coaching.outcome == 'success' || steps.deploy_coaching.outcome == 'failure') }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: coaching-edge-reconciliation-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/coaching-version-reconciliation.json
+          retention-days: 14
+          if-no-files-found: error
+      - name: Read back the deployed bundle identity (not a model status probe)
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+        run: |
+          set -euo pipefail
+          export SUPABASE_SOURCE_TREE="$(git rev-parse "$EXPECTED_HEAD_SHA:backend/supabase")"
+          node scripts/coaching-edge-release-receipt.mjs "$RUNNER_TEMP/coaching-version-reconciliation.json" \
+            "$RUNNER_TEMP/coaching-edge-release-receipt.json"
+      - name: Keep the separate coaching Edge receipt
+        uses: actions/upload-artifact@v6
+        with:
+          name: coaching-edge-release-receipt-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/coaching-edge-release-receipt.json
+          retention-days: 30
+          if-no-files-found: error
 
   enable-coaching-readiness:
     needs: [verify-coaching-readiness-release-gate]
@@ -229,8 +325,8 @@ jobs:
     # rotate only that experiment's pin. Its grant, runs and spend receipts remain intact;
     # the existing grant setup still refuses to overwrite an unrelated pin.
     env:
-      CLAUDE_TEST_EXPERIMENT_ID: claude-j3b-1205
-      CLAUDE_TEST_PREVIOUS_EXPERIMENT_ID: claude-j3b-2061
+      CLAUDE_TEST_EXPERIMENT_ID: claude-mvp-proof-1207
+      CLAUDE_TEST_PREVIOUS_EXPERIMENT_ID: claude-j3b-1205
       CLAUDE_TEST_MODEL: claude-sonnet-5-5
     steps:
       - uses: actions/checkout@v6
@@ -316,7 +412,7 @@ jobs:
             jq -e '[.[].branch_policies[] | [.name, .type]] == [["main", "branch"]]' >/dev/null
 
   release-frontend:
-    needs: [production-policy, validate-release, release-docs-currency, verify-frontend-release-environment]
+    needs: [production-policy, validate-release, verify-frontend-release-environment]
     if: ${{ inputs.deploy_production == true && needs.production-policy.outputs.allowed == 'true' && inputs.operation == 'frontend' }}
     environment: production-frontend
     concurrency:

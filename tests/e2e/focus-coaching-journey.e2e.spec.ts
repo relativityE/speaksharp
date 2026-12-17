@@ -7,6 +7,7 @@ import {
   startRecording,
   stopRecording,
 } from './helpers';
+import { expectShownNextStep, persistedSessionId } from './helpers/shownNextStep';
 
 /**
  * RWT item 4 (#1258) — Focus-aware coaching as the person meets it: finish a Focus Points take and read the coaching.
@@ -73,7 +74,11 @@ test.describe('RWT item 4 — Focus-aware coaching through the rendered review',
     const pair = page.getByTestId('ai-suggestions-pair');
     await expect(pair).toBeVisible({ timeout: 30_000 });
     await expect(pair).toContainText(PAIR.what_worked);
-    await expect(pair).toContainText(PAIR.what_to_try_next);
+    // #2187 (Sam: "omit the independent AI action when a saved action exists"): this take left point 3 undetected, so its ONE
+    // next step is the saved Focus action naming that point, bound to this take, and the AI's own step is not shown.
+    const shown = await expectShownNextStep(page, pair, PAIR.what_to_try_next, await persistedSessionId(page), 'Focus take, point 3 missed');
+    expect(shown, 'a take with an undetected point shows its saved action, not the AI step').toBe('saved_action');
+    await expect(page.getByTestId('review-next-action-title')).toHaveText(/point 3/);
     await expect(page.getByTestId('ai-suggestions-retry'), 'no failure left behind').toHaveCount(0);
 
     // PO6175213749: disclose the authoritative saved Focus inputs and relevant measurements.

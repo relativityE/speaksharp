@@ -101,10 +101,12 @@ it('the required report executes the actual reuse branch and refuses missing or 
         GITHUB_RUN_ATTEMPT:'2', PR_NUMBER:'1915',PR_HEAD_SHA:SHA(2),PR_BASE_SHA:SHA(4),GITHUB_SHA:SHA(5),PR_BEFORE_SHA:SHA(1),
         SCOPE_RESULT:'success',FULL_REQUIRED:'true',DOCS_LANE:'false',QUALITY_RESULT:'skipped', UNIT_RESULT:'skipped',
         EDGE_RESULT:'skipped', BUILD_RESULT:'skipped', HEALTH_RESULT:'skipped', E2E_RESULT:'skipped', EVIDENCE_RESULT:'skipped',
+        CORE_CI_REQUIRED: 'true', DOMAIN_SCAN_REQUIRED: 'true', DOMAIN_HOSTED_REQUIRED: 'false', U3_REQUIRED: 'true',
+        SCA_RESULT: 'success', DOMAIN_SCAN_RESULT: 'success', U3_PREP_RESULT: 'success', U3_RESULT: 'success',
         BASE_ONLY_PROOF:JSON.stringify(proof) };
     const run = override=>spawnSync('bash',['-c',report],{env:{...env,...override},encoding:'utf8'});
     expect(run({}).status).toBe(0);
-    for (const bad of [{BASE_ONLY_PROOF:''},{GITHUB_RUN_ATTEMPT:'3'},{BASE_ONLY_PROOF:JSON.stringify({...proof,reviewHead:SHA(9)})},{SCOPE_RESULT:'failure'},{FULL_REQUIRED:'false'}])
+    for (const bad of [{SCA_RESULT:'skipped'},{U3_RESULT:'failure'},{BASE_ONLY_PROOF:''},{GITHUB_RUN_ATTEMPT:'3'},{BASE_ONLY_PROOF:JSON.stringify({...proof,reviewHead:SHA(9)})},{SCOPE_RESULT:'failure'},{FULL_REQUIRED:'false'}])
         expect(run(bad).status).not.toBe(0);
     // The trusted advisory consumer cannot claim fresh engineering for this run.
     const advisory = evaluateEngineeringEvidence({pr:1915, liveHeadSha:SHA(2), liveBaseSha:SHA(4),

@@ -11,6 +11,7 @@ const hash=value=>createHash('sha256').update(value).digest('hex');
 export const NATIVE_REPORTER='scripts/lib/nativeTestExecutionEvidence.mjs';
 export const PROOF_CASES_TEST='tools/cloud-test/tests/node/proof/harness-fixes-r15.offline.test.cjs';
 export const MODEL_PRIVACY_BROWSER_TEST='tests/model-dropin/errorContextPrivacy.node.test.mjs';
+export const NIGHTLY_BROWSER_TIMEOUT_TEST='tests/model-dropin/nightlyBrowserTimeout.node.test.mjs';
 export const REAL_BROWSER_TEST='tools/cloud-test/tests/node/proof/real-browser-r15.test.cjs';
 export const SQL_CONSUMER='tests/unit/accountCompletionBillingSettlement.test.ts';
 export const SQL_INPUTS=Object.freeze([
@@ -18,6 +19,15 @@ export const SQL_INPUTS=Object.freeze([
   'tests/db/account-completion-billing-full-chain-invariants.sql',
 ]);
 export const SQL_CONTRACTS=Object.freeze([
+  // J6: execute the exact migration and the read-only catalog postflight in PGlite, not a live database.
+  Object.freeze({consumer:'tests/unit/appInstanceReloadGraceMigration.test.js',
+    files:Object.freeze(['backend/supabase/migrations/20261215170000_app_instance_reload_grace_j6.sql',
+      'scripts/app-instance-reload-handoff-db-postflight.sql'])}),
+  // #2223 (J7.c): execute the exact owner-lock migration and its read-only pre/postflight in PGlite over the exact #1811 fence
+  // migration, each refusing the opposite state; the native lock races run in the full-chain proof workflow. No live database.
+  Object.freeze({consumer:'tests/unit/feedbackFenceOpenLockMigration.test.js',
+    files:Object.freeze(['backend/supabase/migrations/20261216190000_feedback_fence_open_owner_lock.sql',
+      'scripts/feedback-fence-open-lock-db-preflight.sql','scripts/feedback-fence-open-lock-db-postflight.sql'])}),
   Object.freeze({consumer:SQL_CONSUMER,files:SQL_INPUTS}),
   Object.freeze({consumer:'tests/db/account-coaching-expiry-proposal.integration.test.ts',
     files:Object.freeze(['backend/supabase/migrations/20261110173548_account_coaching_local_retirement.sql'])}),
@@ -60,6 +70,19 @@ export const SQL_CONTRACTS=Object.freeze([
   // chain's default privileges mirrored; native contention for the cap runs in coaching-fallback-realpg. No live database is involved.
   Object.freeze({consumer:'tests/db/coaching-fallback.test.ts',
     files:Object.freeze(['backend/supabase/migrations/20261204120000_coaching_fallback.sql'])}),
+  // #1900 / J1.e: the exact migration executes over the full PGlite chain; a coaching result admitted in trial is refused at the
+  // wall clock once the trial ends. The native two-session race and the full-chain replay (profile main-take-crosses-expiry-138)
+  // run in the account-closure full-chain proof workflow.
+  Object.freeze({consumer:'tests/db/coaching-persist-product-access-1900.integration.test.ts',
+    files:Object.freeze(['backend/supabase/migrations/20261205030000_take_crosses_trial_expiry_1900.sql'])}),
+  // #2079: the exact migration executes over the full PGlite chain after #1900; a take admitted in trial whose first save is
+  // Stop's at-cap create after expiry saves under its lease, and every other at-cap create after expiry is still refused.
+  Object.freeze({consumer:'tests/db/at-cap-save-keeps-take-lease-2079.integration.test.ts',
+    files:Object.freeze(['backend/supabase/migrations/20261205160000_at_cap_save_keeps_take_lease_2079.sql'])}),
+  // #2090: the exact migration executes over the full PGlite chain after #2079; the real SpeechRuntimeController Stop and Retry Save
+  // on an at-cap take report the save, the take's own completed 600 s save completes its row once, and anything else is still 40003.
+  Object.freeze({consumer:'tests/db/at-cap-stop-reports-saved-2090.integration.test.ts',
+    files:Object.freeze(['backend/supabase/migrations/20261207140000_at_cap_first_completion_2090.sql'])}),
   // Focus Points partial coverage: the integration suite executes the exact migration over the full PGlite chain, proves the
   // finalize behavior (and its negative cases) as the owning user, and writes its witness. No live database is involved.
   Object.freeze({consumer:'tests/db/objective-evidence-partial-coverage.integration.test.ts',
@@ -71,6 +94,9 @@ export const SQL_CONTRACTS=Object.freeze([
       'tests/db/account-completion-qualification-full-chain-invariants.sql'])}),
   Object.freeze({consumer:'tests/db/account-closure-terminal-email.integration.test.ts',
     files:Object.freeze(['backend/supabase/migrations/20261129233000_account_closure_terminal_email_minimization.sql'])}),
+  // The read-only retention report: executed exactly as written over the shipped closure chain and sweep in PGlite.
+  Object.freeze({consumer:'tests/db/account-closure-replay-unresolved-report.integration.test.ts',
+    files:Object.freeze(['scripts/retention/account-closure-replay-unresolved-report.sql'])}),
   // #1827 D2 repeat tip: the catalog gate test executes the exact migration over the shipped PGlite chain and writes its witness;
   // the native database runs in the account-closure full-chain proof workflow (profile main-repeat-tip-134).
   Object.freeze({consumer:'tests/db/repeatTipPostflight.integration.test.ts',
@@ -78,6 +104,14 @@ export const SQL_CONTRACTS=Object.freeze([
   // #2055: execute the exact staged SQL in a disposable PGlite schema, including compatibility and strict refusal.
   Object.freeze({consumer:'tests/unit/strictAppInstanceMigration.test.js',
     files:Object.freeze(['backend/supabase/migrations/20261203180000_strict_app_instance.sql'])}),
+  // J5.c closed-tab checkpoint: the exact-apply catalog gate executes the exact migration over the full PGlite chain, with Supabase
+  // Cron and Supabase's default function grants, and writes its witness; tests/db/closed-tab-take-checkpoint-j5c.integration.test.ts
+  // runs the same bytes on the same chain for recovery, expiry and the no-duplicate checks under enforcement OFF and ON.
+  Object.freeze({consumer:'tests/db/closedTabCheckpointPostflight.integration.test.ts',
+    files:Object.freeze(['backend/supabase/migrations/20261208010000_closed_tab_take_checkpoint_j5c.sql'])}),
+  Object.freeze({consumer:'tests/db/canaryReadinessPostflight.integration.test.js',
+    files:Object.freeze(['backend/supabase/migrations/20261209023000_canary_runtime_readiness_v1.sql',
+      'scripts/canary-readiness-db-postflight.sql'])}),
 ]);
 export const sqlContract=file=>SQL_CONTRACTS.find(item=>item.files.includes(file));
 export const NATIVE_HELPERS=Object.freeze([
@@ -121,6 +155,8 @@ export const NATIVE_HELPERS=Object.freeze([
   {file:'tests/db/save-journal-restart-runner.mjs',consumer:'tests/db/deleted-account-save-journal-cleanup-realpg.test.mjs',
     callables:['createPsqlAdmin','runTeardown','runRecovery','tampered'],
     claim:'actual runner processes (shared teardown and governed recovery entry points) against an owned disposable PostgreSQL; hosted database, GitHub and live runs NOT RUN'},
+  {file:'tests/helpers/productReplayMigrations.mjs',consumer:'tests/helpers/productReplayMigrations.test.mjs',
+    callables:['isProductReplayMigration'],claim:'exact product replay filter exercised; native database NOT RUN'},
 ]);
 const fail=message=>{throw new Error(message);};
 function regular(root,file) {
@@ -736,7 +772,53 @@ export function nativeDenoPolicy(file) {
     write:'denied',run:'denied',prompt:'denied',warmupEnvironment:'denied',
     ...(billing?{profile:BILLING_DENO_PROFILE.id,config:BILLING_DENO_PROFILE.config,lock:BILLING_DENO_PROFILE.lock}:{})};
 }
-const ALL_COACHING_PROFILES=()=>[...coachingProfiles,...coachingEfficacyProfiles,...coachingBackoffProfiles,...coachingNeverBlocksProfiles,...coachingTimeoutFallbackProfiles,...coachingFocusOmissionGuardProfiles,...coachingOneRequestProofProfiles,...coachingRecheckProfiles,...coachingAdapterProfiles,...coachingEvidenceProfiles,...coachingClaudeProfiles,...coachingTurnkeyProfiles,...coachingFallbackProfiles,...coachingPretimerProfiles,...coachingAnswerPartsProfiles,...coachingPretimerAnswerPartsProfiles,...coachingAppInstanceProfiles];
+// The retired Stress and Endurance package alias is the only change to package.json. Add the exact current
+// manifest bytes to this one application profile; keep prior profile history and every dependency/permission pin.
+const coachingWorkflowArchiveProfiles=coachingAppInstanceProfiles.map(item=>({...item,files:{...item.files,
+    'package.json':'d1e64cac697f38cb207f8710e24051595a62e96a96afe9ecf3445d4e40844427',
+}}));
+// #2137 removes only two retired STT package scripts. Admit the new exact manifest with the same
+// reviewed coaching source, approved selections, lockfile and synthetic-only permissions.
+const coachingRetiredSttScriptsProfiles = coachingAppInstanceProfiles.map(item => ({
+  ...item, files: {...item.files, 'package.json': '5d4ab27c9cfb684cd117aa39d879c58df2e9ec11a70136d1c12bcca72430fc76'},
+}));
+// Exact package manifest after both independent removals; no dependency or capability change.
+const coachingArchiveAndRetiredSttProfiles = coachingAppInstanceProfiles.map(item => ({
+  ...item, files: {...item.files, 'package.json': '1fb5e31b46548299319dfa5e869c25a82ce1f4cf7cc3b8d1bd00501ed24291e3'},
+}));
+// #2172 (R8) adds only network-boundary privacy cases to the coaching handler test. Admit those exact test bytes on the
+// current manifest layer; the reviewed handler, providers, approved selections, lockfile and synthetic-only permissions
+// (GEMINI_API_KEY only) are unchanged.
+const coachingR8PrivacyBoundaryProfiles = coachingArchiveAndRetiredSttProfiles.map(item => ({
+  ...item, files: {...item.files, [coachingTest]: 'e599364d22a530ead5b2abeec86166e99396467c86e687b9b74b394206c42820'},
+}));
+// R9 #2173 adds one handler-test case (an Auto move to Claude answers and saves the same take). Only the test bytes move: the
+// handler, closure, approved selections, manifest, lockfile and synthetic-only permissions are the exact current layer's.
+const coachingSameTakeFallbackProfiles = coachingArchiveAndRetiredSttProfiles.map(item => ({
+  ...item, files: {...item.files, [coachingTest]: 'd6daf61cca06e9ef30d74dc55566260ac3d373b0c857dcb7926312b8fffcac60'},
+}));
+// Combined R8 privacy and R9 same-take fallback cases. Admit only the integrated test bytes; keep reviewed permissions unchanged.
+const coachingPrivacyAndFallbackProfiles = coachingArchiveAndRetiredSttProfiles.map(item => ({
+  ...item, files: {...item.files, [coachingTest]: '835156fe2c44160786b643e75e17210f9f3644476b703034f9b18ec311ac3ea7'},
+}));
+// #2169 adds exact lower-bound and unavailable-filler handling. Only the reviewed handler, tests and wire fixture
+// changed. Inherit the existing selection, closure, lockfile and synthetic-only permission policy without alteration.
+const coachingFillerEvidenceProfiles = coachingPrivacyAndFallbackProfiles.map(item => ({
+  ...item, files: {...item.files,
+    'backend/supabase/functions/get-ai-suggestions/index.ts': '12ac9df73286b75585d7ad2abb692d94e27dd1ec398465860fcebe023a39428e',
+    [coachingTest]: '4504c19fa5d02bd88501f8152b1e0dafa8c27ad75d178a2690188eb30ffe3488',
+    'backend/supabase/functions/get-ai-suggestions/__golden__/coaching-wire.json': '362c2d19809892a464a269cc0008e2432016a33909afd35845b12530897eab06',
+  },
+}));
+// Vite security update: admit this exact manifest/lock pair for the otherwise identical synthetic coaching profile.
+// Keep prior profiles and every coaching import, selection and permission pin unchanged.
+const coachingViteSecurityProfiles = coachingFillerEvidenceProfiles.map(item => ({
+  ...item, files: {...item.files,
+    'package.json': 'd3eb5988b76eb431d681514dc691990e182374d0db3b6c74f3447a683f656e46',
+    'pnpm-lock.yaml': 'e3c389e0d0c66ef8a5b8cfeecf85c2338ae5e97e83b168f34a1ac28f98176cf0',
+  },
+}));
+const ALL_COACHING_PROFILES=()=>[...coachingProfiles,...coachingEfficacyProfiles,...coachingBackoffProfiles,...coachingNeverBlocksProfiles,...coachingTimeoutFallbackProfiles,...coachingFocusOmissionGuardProfiles,...coachingOneRequestProofProfiles,...coachingRecheckProfiles,...coachingAdapterProfiles,...coachingEvidenceProfiles,...coachingClaudeProfiles,...coachingTurnkeyProfiles,...coachingFallbackProfiles,...coachingPretimerProfiles,...coachingAnswerPartsProfiles,...coachingPretimerAnswerPartsProfiles,...coachingAppInstanceProfiles,...coachingWorkflowArchiveProfiles,...coachingRetiredSttScriptsProfiles,...coachingArchiveAndRetiredSttProfiles,...coachingR8PrivacyBoundaryProfiles,...coachingSameTakeFallbackProfiles,...coachingPrivacyAndFallbackProfiles,...coachingFillerEvidenceProfiles,...coachingViteSecurityProfiles];
 /**
  * The trusted qualification registry for the coaching selection line: the pair these exact selection-file bytes were
  * approved for at qualification, or null. Release-evidence checkers bind their expected model to this (turn-key).
@@ -806,7 +888,7 @@ export function nativeEnvironment(cwd,environment) {
     TMPDIR:temporary,TMP:temporary,TEMP:temporary,LANG:'C.UTF-8',LC_ALL:'C.UTF-8',TZ:'UTC',CI:'true',NODE_ENV:'test'};
 }
 export function nativeBrowserBinding(contract,environment) {
-  if(![REAL_BROWSER_TEST,MODEL_PRIVACY_BROWSER_TEST].includes(contract.testFile))return null;
+  if(![REAL_BROWSER_TEST,MODEL_PRIVACY_BROWSER_TEST,NIGHTLY_BROWSER_TIMEOUT_TEST].includes(contract.testFile))return null;
   const file=environment?.CT_CHROME;
   try {
     if(typeof file!=='string'||!path.isAbsolute(file)||fs.realpathSync(file)!==file||!fs.lstatSync(file).isFile())throw new Error();
@@ -1099,6 +1181,7 @@ export function produceNativePhase({root,cwd,contract,provenance,inputSha256,sou
   binding.command=nativeCommand(binding);
   const env={...nativeEnvironment(cwd,environment),...(proofCases?{CT_PROOF_CASES_DIR:proofCases.directory}:{}),
     ...(browser?{CT_CHROME:browser.path}:{}),
+    ...(browser&&contract.testFile===NIGHTLY_BROWSER_TIMEOUT_TEST?{CT_REQUIRE_BROWSER_TIMEOUT_PROOF:'1'}:{}),
     TEST_EFFICACY_BINDING:JSON.stringify(binding),NODE_V8_COVERAGE:contract.runner==='node-test'?coverageDirectory:''};
   let warmup;
   if(contract.runner==='deno') {

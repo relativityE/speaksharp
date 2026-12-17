@@ -16,7 +16,6 @@ const actionDoc = yaml.load(actionText);
 const steps = actionDoc.runs.steps;
 const stepByName = (name) => steps.find((s) => s.name === name);
 const ci = yaml.load(readText('.github/workflows/ci.yml'));
-const u3 = yaml.load(readText('.github/workflows/1047-u3-cross-page.yml'));
 const prefetch = readText('scripts/ci/apt-prefetch.sh');
 const offline = readText('scripts/ci/apt-install-offline.sh');
 
@@ -189,8 +188,8 @@ describe('shards consume the bundle offline (#1311)', () => {
 });
 
 describe('U3 uses the reviewed same-run dependency bundle', () => {
-  const producer = u3.jobs['deps-prep'];
-  const consumer = u3.jobs['cross-page-evidence'];
+  const producer = ci.jobs['u3-deps-prep'];
+  const consumer = ci.jobs['cross-page-evidence'];
   const reviewedRef = '${{ inputs.reviewed_sha || github.event.pull_request.head.sha }}';
 
   it('checks out the identical reviewed SHA in producer and consumer before preparing or installing', () => {
@@ -207,11 +206,13 @@ describe('U3 uses the reviewed same-run dependency bundle', () => {
   });
 
   it('blocks the consumer when preparation fails and retains both job backstops', () => {
-    expect(consumer.needs).toEqual(['deps-prep']);
+    expect(consumer.needs).toEqual(['u3-deps-prep']);
+    expect(producer.if).toContain("github.event_name == 'pull_request'");
+    expect(producer.if).toContain("github.event_name == 'workflow_dispatch'");
     expect(producer['timeout-minutes']).toBe(ci.jobs['deps-prep']['timeout-minutes']);
     expect(consumer['timeout-minutes']).toBe(30);
+    expect(consumer.if).toBeUndefined();
     for (const job of [producer, consumer]) {
-      expect(job.if).toBeUndefined();
       expect(job['continue-on-error']).toBeUndefined();
       for (const step of job.steps) expect(step['continue-on-error']).toBeUndefined();
     }

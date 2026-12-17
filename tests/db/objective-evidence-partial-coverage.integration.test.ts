@@ -2,6 +2,7 @@
  * Focus Points: a partly-made point stays "partial" when the take is reopened (migration 20261127210000).
  * Full checked-in chain in PGlite, then the guarded finalize RPC as the owning user.
  */
+import { isProductReplayMigration } from '../helpers/productReplayMigrations.mjs';
 import { describe, it, beforeAll, afterAll, expect } from 'vitest';
 import { PGlite } from '@electric-sql/pglite';
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
@@ -20,7 +21,7 @@ describe('objective evidence keeps partial coverage (20261127210000)', () => {
     beforeAll(async () => {
         db = new PGlite();
         await db.exec(BOOTSTRAP);
-        const files = readdirSync(DIR).filter(f => /^\d{8,14}_.+\.sql$/.test(f)).sort();
+        const files = readdirSync(DIR).filter(isProductReplayMigration).sort();
         if (!files.includes(CANDIDATE)) throw new Error(`${CANDIDATE} is not in the checked-in chain`);
         for (const file of files) {
             const bytes = readFileSync(resolve(DIR, file));

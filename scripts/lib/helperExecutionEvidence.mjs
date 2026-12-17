@@ -9,6 +9,14 @@ export const HELPER_CONTRACTS = Object.freeze([{
   helperFile: 'tests/evidence/normalization/officialNormalizer.ts',
   testFile: 'tests/evidence/normalization/__tests__/officialNormalizer.goldens.test.ts',
   callables: ['normalizeOfficialCore', 'normalizeOfficialTrackA', 'normalizeOfficialTrackB'],
+},{
+  helperFile:'tests/evidence/certification/arms/registry.ts',
+  testFile:'tests/evidence/certification/__tests__/registry.test.ts',
+  callables:['isRetiredArm'],
+},{
+  helperFile:'tests/evidence/certification/arms/build.ts',
+  testFile:'tests/evidence/certification/__tests__/armBuild.test.ts',
+  callables:['buildArm','expectationFor'],
 }, {
   // Run 47418828925: the Stripe teardown's own time budget, forced through a real Playwright timeout by its own test.
   helperFile:'tests/billing/user-journey/teardownBudget.ts', testFile:'tests/billing/user-journey/teardownBudget.test.ts',
@@ -66,6 +74,24 @@ export const HELPER_CONTRACTS = Object.freeze([{
   helperFile:'tests/live/helpers/rwtInterruptedRunRecovery.ts', testFile:'tests/unit/rwtInterruptedRunRecovery1258.test.ts',
   callables:['recoveryDeleteAck','deletionDomain','runOwnedDomain','ownedPrefixOf','selectInterruptedRunAccounts','recoveryAuthority',
     'listAuthUsersBounded','recoverInterruptedRuns','recoveryReportLine'],
+}, {
+  // Nightly take witness, the test's side: the parent-reserved address and the bounded handoff before the owned cleanup.
+  helperFile:'tests/live/helpers/rwtParentWitness.ts', testFile:'tests/unit/rwtParentWitness.test.ts',
+  callables:['awaitParentTakeWitness','parentReservedEmail'],
+}, {
+  // The run-owned disposable account a scenario starts from: holds before any write, and signs up the parent's reserved address.
+  helperFile:'tests/live/helpers/rwtDisposableAccount.ts', testFile:'tests/unit/rwtDisposableAccount.test.ts',
+  callables:['prepareRunOwnedAccount'],
+}, {
+  // Single-target nightly leg recovery: one pinned account, deleted only through the fail-closed cleanup and read back.
+  helperFile:'tests/live/helpers/rwtNightlyLegRecovery.ts', testFile:'tests/unit/rwtNightlyLegRecovery.test.ts',
+  callables:['nightlyLegBinding','legAccountPrefix','legAgeFloorMs','selectNightlyLegTarget','recoverNightlyLeg','legRecoveryReportLine',
+    'legRecoveryVerdict','legCredentialVerdict','readNightlyClaim'],
+}, {
+  // Read-only run-wide nightly inventory of the pinned occurrence: counts only, three outcomes, nothing written or deleted.
+  helperFile:'tests/live/helpers/rwtNightlyRunInventory.ts', testFile:'tests/unit/rwtNightlyRunInventory.test.ts',
+  callables:['countRunAccounts','runInventoryStatus','inventoryNightlyRun','readRunInventoryClaim','runInventoryCredentialVerdict',
+    'runInventoryVerdict','runInventoryReportLine','runInventoryTokenVerdict','spendRunKey'],
 }, {
   helperFile:'tests/live/helpers/rwtFillerReference.ts', testFile:'tests/unit/rwtFillerReference1258.test.ts',
   callables:['fillerAnnotationsOf','referenceKeyFor','referenceCount','alignFillers','corpusWordVerdict',
@@ -157,7 +183,7 @@ export const HELPER_CONTRACTS = Object.freeze([{
 }, {
   // J3.b (PO 2026-11-29): the bot's coaching judge — rubric verdicts, open-point questions, worker discovery, review record.
   helperFile:'tests/live/helpers/rwtCoachingJudge.ts',testFile:'tests/unit/rwtCoachingJudge.test.ts',
-  callables:['coachingRubricFor','judgeQuestions','phraseGrounding','unsupportedDetailCount','scoreWithServedMeaningModel','judgeFocusCoaching','focusCoachingJudgeRows','discoverMeaningWorkerUrl','meaningModelPins','coachingReviewRecord','writeCoachingReview','exchangeProvenance','groundingQuestions','openMicAdvisoryRows','openMicReviewRubricFor','readTakeTranscript','readReviewEvidence','evidenceRunId','canonicalPairSha256'],
+  callables:['coachingRubricFor','judgeQuestions','phraseGrounding','unsupportedDetailCount','scoreWithServedMeaningModel','judgeFocusCoaching','focusCoachingJudgeRows','discoverMeaningWorkerUrl','meaningModelPins','coachingReviewRecord','coachingReviewMode','recordNoAnswerPacket','writeCoachingReview','exchangeProvenance','groundingQuestions','openMicAdvisoryRows','openMicReviewRubricFor','readTakeTranscript','readReviewEvidence','evidenceRunId','canonicalPairSha256'],
 }, {
   helperFile:'tests/live/helpers/coachingExternal.ts',testFile:'tests/unit/rwtCoachingExternal1258.test.ts',
   callables:['provenExternalOutcome','isCoachingUnavailableHeadline','gracefulFailures','coachingParentVerdict','providerAttemptsFrom','providerAttemptsSummary','coachingAttemptsEvidence'],
@@ -192,6 +218,14 @@ export const HELPER_CONTRACTS = Object.freeze([{
   // J1.b (#1961): the coaching collector's hold-window witness, through the unit consumer that drives a real capture.
   helperFile:'tests/live/helpers/rwtCoachingCollector.ts',testFile:'tests/unit/rwtCoachingRetentionEvidence1593.test.ts',
   callables:['createCoachingTakeCapture','witnessShownTake'],
+}, {
+  // #2055 one app instance per user: the Focus journey's saved-review reads in its ONE page, bound to the take's exact card.
+  helperFile:'tests/live/helpers/rwtOnePageReview.ts',testFile:'tests/unit/rwtFocusOnePageReads2055.test.ts',
+  callables:['journeyDocument','journeyDocumentFence','openFreshSessionInJourneyDocument','readBoundReviewPairOnPage','routeInJourneyDocument','stillInJourneyDocumentOn','unchangedDocument'],
+}, {
+  // #2106 (#2055): J1's interrupted take — the in-window timing claim and the after-Stop visible claim in the admitted document.
+  helperFile:'tests/live/helpers/rwtInterruptedTakeClaims.ts',testFile:'tests/unit/rwtInterruptedTakeClaims2106.test.ts',
+  callables:['combineInterruptedClaims','interruptedTimingClaim','interruptedVisibleClaim'],
 }, {
   helperFile:'tests/live/helpers/rwtWatchdog.ts',testFile:'tests/unit/rwtCleanupExecution1812.test.ts',
   callables:['OwnedCleanup#run','OwnedCleanup#settle','finalizeOwnedCleanup'],
@@ -293,6 +327,14 @@ export const HELPER_CONTRACTS = Object.freeze([{
 }, {
   helperFile:'tests/live/helpers/rwtFocusPresentation.ts',testFile:'tests/unit/rwtFocusPresentation.test.ts',
   callables:["focusPresentationRow","focusSignInRow"],
+}, {
+  // #2187: the one shown next step (the AI's step or the take's saved action), classified once for every live reader.
+  helperFile:'tests/live/helpers/rwtShownNext.ts',testFile:'tests/unit/rwtShownNext.test.ts',
+  callables:["classifyShownNext","shownNextAgrees","shownAiStep","savedActionShownFor","renderedCoachingOf","collectShownNextInPage"],
+}, {
+  // #2187: the e2e reader of that one next step, driven on a stand-in page with strict matchers.
+  helperFile:'tests/e2e/helpers/shownNextStep.ts',testFile:'tests/unit/shownNextStep2187.test.ts',
+  callables:["expectShownNextStep","nextStepLocator","persistedSessionId"],
 }, {
   helperFile:'tests/live/helpers/rwtFocusSameTarget.ts',testFile:'tests/unit/rwtFocusSameTarget.test.ts',
   callables:["instructionHash","focusSetHash","pointHash","decidingRead","displayedTargetMatches","focusSameTargetVerdict","readTargetInPage"],

@@ -1,6 +1,7 @@
 // @vitest-environment node
 // Refs #1843: replay integrity on the installed migration chain, not an archived save body.
 // Synthetic local database only. This is not deployed-schema or payment-wall evidence.
+import { isProductReplayMigration } from '../helpers/productReplayMigrations.mjs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PGlite } from '@electric-sql/pglite';
 import { readFileSync, readdirSync } from 'node:fs';
@@ -33,7 +34,7 @@ describe('current-chain save replay integrity and causal controls', () => {
     beforeAll(async () => {
         db = new PGlite();
         await db.exec(BOOTSTRAP);
-        for (const file of readdirSync(DIR).filter(f => /^\d{8,14}_.+\.sql$/.test(f)).sort()) {
+        for (const file of readdirSync(DIR).filter(isProductReplayMigration).sort()) {
             await db.exec(readFileSync(resolve(DIR, file), 'utf8'));
         }
         original = (await db.query<{ definition: string }>(

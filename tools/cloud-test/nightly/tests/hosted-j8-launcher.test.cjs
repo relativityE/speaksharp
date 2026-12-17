@@ -1,0 +1,138 @@
+"use strict";
+const assert=require('node:assert/strict');
+const {test}=require('node:test');
+const fs=require('node:fs/promises');
+const os=require('node:os');
+const path=require('node:path');
+const {launchJ8,createJ8LaunchPort}=require('../hosted-j8-launcher.cjs');
+const {coachingPlan}=require('../hosted-coaching-plan.cjs');
+const {DISPATCHES}=require('../regression-sequence.cjs');
+const {scoreDispatch}=require('../regression-run.cjs');
+const {J8_SUITE}=require('../j8-receipt-mapping.cjs');
+const servedSha='a'.repeat(40), orchestrationSha='b'.repeat(40);
+async function fixture(t,{badDrain=false,badRelease=false,reused=false,failedCleanup=false,unsafeSummary=false,summaryEdit=x=>x}={}){
+    const home=await fs.mkdtemp(path.join(os.tmpdir(),'nightly-j8-fixture-'));
+    t.after(()=>fs.rm(home,{recursive:true,force:true}));
+    const cwd=await fs.mkdtemp(path.join(home,'checkout-'));
+    const plan=coachingPlan('J8');
+    const reservation={schema:'nightly-coaching-reservation/v1',runId:'234',attempt:1,orchestrationSha,servedSha,
+        dispatch:'J8',provider:'gemini',providerGrant:null,claudeLeg:null,requests:2,maxOwnedAccounts:1,slot:'2026-12-11T03:00:00Z'};
+    const jobEnv={PATH:'/usr/bin',RUNNER_TEMP:home,GITHUB_ACTIONS:'true',GITHUB_REPOSITORY:'relativityE/speaksharp',
+        GITHUB_WORKFLOW_REF:'relativityE/speaksharp/.github/workflows/nightly-node.yml@refs/heads/main',
+        GITHUB_REF_PROTECTED:'true',GITHUB_EVENT_NAME:'schedule',GITHUB_REF:'refs/heads/main',GITHUB_SHA:orchestrationSha,
+        GITHUB_RUN_ID:'234',GITHUB_RUN_ATTEMPT:'1',SUPABASE_URL:'https://fixture.invalid',
+        SUPABASE_SERVICE_ROLE_KEY:'fixture-service-role-not-real',LIVE_TEST_EMAIL_DOMAIN:'fixture.invalid',
+        POSTHOG_PERSONAL_API_KEY:'fixture-readback-not-real',POSTHOG_PROJECT_ID:'42',GH_TOKEN:'not-passed',RWT_CLAUDE_GRANT:'not-passed'};
+    if(reused)await fs.mkdir(path.join(cwd,'test-results'));
+    const observed=[];
+    const run=async(command,argv,options)=>{
+        observed.push({command,argv,env:options.env,timeout:options.timeout});
+        const artifact=path.join(cwd,'test-results','rwt');
+        await fs.mkdir(artifact,{recursive:true});
+        await fs.writeFile(path.join(artifact,J8_SUITE+'.receipt.json'),JSON.stringify({
+            suite:J8_SUITE,release:badRelease?orchestrationSha:servedSha,rows:[{step:'receipt content-free',verdict:'PASS'}],
+        }));
+        const status=1;
+        const summary=summaryEdit({exitCode:status,legs:{'J8.a':'FAIL','J8.b':'PASS','J8.c':'PASS'},
+            reasons:{'J8.a':['receipt-step-failed'],'J8.b':[],'J8.c':[]},
+            cleanup:failedCleanup?'incomplete':'complete',createJournal:'resolved',stepDeadline:'clear',
+            ...(unsafeSummary?{unapproved:'do-not-share'}:{})});
+        return {status,drained:!badDrain,stdout:'private line MUST NOT travel\nJ8_RUNNER_RESULT '+JSON.stringify(summary)+'\n'};
+    };
+    return {input:{plan,reservation,cwd,jobEnv,run,clock:()=>1760000000000},observed};
+}
+test('J8 reuses the existing protected parent on one exact account, preserving ordinary failures and cleanup',async t=>{
+    const f=await fixture(t);
+    const result=await launchJ8(f.input);
+    assert.equal(result.executed,true);
+    assert.equal(result.drained,true);
+    assert.equal(f.observed.length,1);
+    const call=f.observed[0];
+    assert.ok(call.argv[0].endsWith('/scripts/rwt-j8-parent-runner.cjs'));
+    assert.equal(call.argv[call.argv.indexOf('--release-sha')+1],servedSha);
+    assert.equal(call.env.GITHUB_SHA,orchestrationSha);
+    assert.equal(call.env.RWT_PRACTICE_CONSENT,'save_on_coaching_on');
+    assert.equal(call.env.GH_TOKEN,undefined);
+    assert.equal(call.env.RWT_CLAUDE_GRANT,undefined);
+    assert.equal(call.timeout,88*60_000);
+    assert.ok(![...result.files.values()].join().includes('private line'));
+    const scored=scoreDispatch(DISPATCHES.find(d=>d.id==='J8'),result.files,servedSha);
+    assert.equal(scored.stop,null);
+    assert.deepEqual([...scored.legs.values()].map(x=>x.outcome),['FAIL','PASS','PASS']);
+});
+test('wrong run or reused output never launches; wrong build, undrained browser or cleanup never earns credit',async t=>{
+    const wrong=await fixture(t);
+    wrong.input.jobEnv.GITHUB_RUN_ATTEMPT='2';
+    assert.equal((await launchJ8(wrong.input)).executed,false);
+    assert.equal(wrong.observed.length,0);
+    const reused=await fixture(t,{reused:true});
+    assert.equal((await launchJ8(reused.input)).executed,false);
+    for(const edits of [{badRelease:true},{badDrain:true},{unsafeSummary:true}]){
+        const f=await fixture(t,edits);
+        assert.equal((await launchJ8(f.input)).files,undefined);
+    }
+    const f=await fixture(t,{failedCleanup:true});
+    const r=await launchJ8(f.input);
+    const scored=scoreDispatch(DISPATCHES.find(d=>d.id==='J8'),r.files,servedSha);
+    assert.match(scored.stop,/cleanup not proven/);
+    assert.deepEqual([...scored.legs.values()].map(x=>x.outcome),['FAIL','HOLD','HOLD']);
+});
+
+test('#10: each J8 leg\'s fixed reason labels travel parent -> launcher -> disposition, and nothing else does',async t=>{
+    const J8=DISPATCHES.find(d=>d.id==='J8');
+    const held=s=>({...s,exitCode:78,legs:{'J8.a':'FAIL','J8.b':'HOLD','J8.c':'HOLD'},
+        reasons:{'J8.a':['receipt-step-failed'],'J8.b':['readback-not-final-submit'],'J8.c':['readback-budget-cut-off']}});
+    const f=await fixture(t,{summaryEdit:held});
+    f.input.run=(orig=>async(...a)=>({...(await orig(...a)),status:78}))(f.input.run);
+    const r=await launchJ8(f.input);
+    const scored=scoreDispatch(J8,r.files,servedSha);
+    assert.deepEqual([...scored.legs.values()].map(x=>x.reason),['J8 parent runner: FAIL (receipt-step-failed)',
+        'J8 parent runner: HOLD (readback-not-final-submit)','J8 parent runner: HOLD (readback-budget-cut-off)']);
+    // Unproven cleanup still STOPS, and each leg keeps its labels beside the blocker.
+    const c=await fixture(t,{failedCleanup:true,summaryEdit:held});
+    c.input.run=(orig=>async(...a)=>({...(await orig(...a)),status:78}))(c.input.run);
+    const stopped=scoreDispatch(J8,(await launchJ8(c.input)).files,servedSha);
+    assert.match(stopped.stop,/cleanup not proven/);
+    assert.match(stopped.legs.get('J8.a').reason,/^J8 parent runner: FAIL \(receipt-step-failed\); cleanup not proven/);
+    assert.match(stopped.legs.get('J8.b').reason,/^stopped: cleanup not proven.*; J8 parent runner: HOLD \(readback-not-final-submit\)$/);
+    // The scorer also reads the standalone RC artifact, which never passed the launcher: a free-text verdict beside a valid label
+    // under unproven cleanup is shown only as a normalized HOLD, never as its text; unknown labels are dropped.
+    const rcFiles=new Map((await launchJ8((await fixture(t,{failedCleanup:true})).input)).files);
+    const {J8_RUNNER_LOG}=require('../artifact-files.cjs');
+    rcFiles.set(J8_RUNNER_LOG,'J8_RUNNER_RESULT '+JSON.stringify({exitCode:78,cleanup:'incomplete',createJournal:'resolved',stepDeadline:'clear',
+        legs:{'J8.a':'HOLD','J8.b':'see a@b.example for details','J8.c':'HOLD'},
+        reasons:{'J8.a':['not-a-label'],'J8.b':['readback-missing','free text here'],'J8.c':[]}})+'\n');
+    const rc=scoreDispatch(J8,rcFiles,servedSha);
+    assert.match(rc.stop,/cleanup not proven/);
+    assert.equal(rc.legs.get('J8.b').reason,'stopped: cleanup not proven: the parent runner reported cleanup incomplete; J8 parent runner: HOLD (readback-missing)');
+    assert.equal(rc.legs.get('J8.a').reason,'stopped: cleanup not proven: the parent runner reported cleanup incomplete');
+    assert.ok(![...rc.legs.values()].some(v=>/example|free text|not-a-label/.test(v.reason)));
+    // The launcher refuses any reasons that are not exactly the closed labels, in order, none on a PASS leg and some on every other.
+    for(const [name,edit] of Object.entries({
+        'missing':s=>{const {reasons,...rest}=s;return rest;},
+        'free text':s=>({...s,reasons:{...s.reasons,'J8.a':['the account a@b.example was not deleted']}}),
+        'unknown label':s=>({...s,reasons:{...s.reasons,'J8.a':['do-not-share']}}),
+        'label on a PASS leg':s=>({...s,reasons:{...s.reasons,'J8.b':['readback-missing']}}),
+        'no label on a FAIL leg':s=>({...s,reasons:{...s.reasons,'J8.a':[]}}),
+        'out of order':s=>({...s,reasons:{...s.reasons,'J8.a':['readback-missing','receipt-step-failed']}}),
+        'duplicated':s=>({...s,reasons:{...s.reasons,'J8.a':['receipt-step-failed','receipt-step-failed']}}),
+        'extra leg':s=>({...s,reasons:{...s.reasons,'J8.d':[]}}),
+        'not a list':s=>({...s,reasons:{...s.reasons,'J8.a':'receipt-step-failed'}}),
+    })){
+        const bad=await fixture(t,{summaryEdit:edit});
+        const out=await launchJ8(bad.input);
+        assert.deepEqual({name,files:out.files,reason:out.reason},{name,files:undefined,reason:'j8-parent-summary-unverified'});
+    }
+});
+
+test('the credentialed launch port refuses before any work when interrupted recovery cannot be verified',async t=>{
+    const f=await fixture(t);
+    const {plan,reservation,...deps}=f.input;
+    const refused=await createJ8LaunchPort({...deps,verifyRecovery:async()=>false})({plan,reservation});
+    assert.equal(refused.reason,'j8-interrupted-run-recovery-not-verified');
+    assert.equal(f.observed.length,0);
+    const v=await createJ8LaunchPort({...deps,verifyRecovery:async ({workflow,reservation:r})=>
+        workflow.endsWith('/nightly-node.yml@refs/heads/main')&&r===reservation})({plan,reservation});
+    assert.equal(v.executed,true);
+    assert.equal(f.observed.length,1);
+});

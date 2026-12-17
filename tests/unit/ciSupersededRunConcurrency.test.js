@@ -16,17 +16,21 @@ const load = (name) => yaml.load(readFileSync(resolve(process.cwd(), '.github/wo
 function groupKey(group, ctx) {
     const m = group.match(/^([a-z-]+)\$\{\{ (.+) \}\}$/);
     if (!m) throw new Error(`unexpected group ${group}`);
+    const u3 = "(github.event_name == 'workflow_dispatch' && (inputs.pr != '' || inputs.reviewed_sha != '') && format('u3-{0}-{1}', inputs.pr, inputs.reviewed_sha))";
+    const expression = m[2].replace(u3, 'u3-dispatch');
     const value = (term) => {
+        if (term === 'u3-dispatch') return ctx.event_name === 'workflow_dispatch' && (ctx.reviewedSha || ctx.reviewPr)
+            ? `u3-${ctx.reviewPr ?? ''}-${ctx.reviewedSha ?? ''}` : '';
         term = term.trim().replace(/^\((.*)\)$/, '$1');
         if (term.includes(' && ')) return term.split(' && ').map(value).reduce((a, b) => (a ? b : a));
         const eq = term.match(/^github\.event_name == '([a-z_]+)'$/);
         if (eq) return ctx.event_name === eq[1];
         return { 'github.event.pull_request.number': ctx.pr, 'github.sha': ctx.sha, 'github.ref': ctx.ref }[term];
     };
-    return m[1] + m[2].split(' || ').map(value).find(Boolean);
+    return m[1] + expression.split(' || ').map(value).find(Boolean);
 }
 
-const WORKFLOWS = ['ci.yml', 'no-unaffiliated-domain.yml', 'sca.yml'];
+const WORKFLOWS = ['ci.yml'];
 const pr = (sha) => ({ event_name: 'pull_request', pr: 2082, sha, ref: 'refs/pull/2082/merge' });
 const main = (sha) => ({ event_name: 'push', sha, ref: 'refs/heads/main' });
 
@@ -49,6 +53,8 @@ describe.each(WORKFLOWS)('%s cancels superseded pull request runs and never main
     it('keeps a manual run on its branch ref', () => {
         const ctx = { event_name: 'workflow_dispatch', sha: 'aaaa', ref: 'refs/heads/topic' };
         expect(groupKey(concurrency.group, ctx)).toMatch(/refs\/heads\/topic$/);
+        expect(groupKey(concurrency.group, { ...ctx, reviewPr: 10, reviewedSha: 'a'.repeat(40) })).not.toBe(groupKey(concurrency.group, ctx));
+        expect(groupKey(concurrency.group, { ...ctx, reviewPr: 10, reviewedSha: 'a'.repeat(40) })).not.toBe(groupKey(concurrency.group, { ...ctx, reviewPr: 11, reviewedSha: 'a'.repeat(40) }));
     });
 });
 

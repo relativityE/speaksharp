@@ -13,6 +13,8 @@
  *    terminal evidence; a feedback outcome linked to a different request or to none).
  * Only digests are compared; the output is closed reason codes.
  */
+import { FALLBACK_CLAUDE_OUTCOMES, FALLBACK_OVERRIDE_OUTCOMES, FALLBACK_PATHS, coachingFallbackFields } from './coachingFallbackCodes';
+
 export type CoachingReceiptVerdict = 'PASS' | 'FAIL' | 'HOLD';
 
 export interface CoachingDiagnosticExpectation {
@@ -51,6 +53,74 @@ export interface ReceivedCoachingRow {
     /** J8 exact receipt join: the received event's journey and `feedback_trace_ref` (hashed here, never printed). */
     journeyId?: unknown;
     feedbackTraceRef?: unknown;
+    /** R9 #2173: the answering provider and the Auto fallback record (closed codes; absent on older pages). */
+    provider?: unknown;
+    fallbackMode?: unknown;
+    fallbackPath?: unknown;
+    fallbackMoved?: unknown;
+    fallbackClaude?: unknown;
+    fallbackOverride?: unknown;
+}
+
+/**
+ * R9 #2173 — whether the bound request was really moved from the selected Gemini to Claude, from its own received record.
+ *  - `moved_to_claude`: a fresh success whose record says Auto moved from the selected Gemini and ended on Claude, with a
+ *    reserved Claude attempt, answered by Claude. The ONLY class that proves the fallback.
+ *  - `moved_to_other_gemini`: moved, and another approved Gemini answered (Claude failed, was capped or had no key).
+ *  - `moved_no_answer`: moved, and nothing answered (an honest failure).
+ *  - `not_moved`: the selected Gemini answered. `override_applied`: an earlier move's override started this request on Claude.
+ *  - `override_cleared`: an override started this request on Claude and this request ended it (Claude failed, or the cap could
+ *    not fund another call); whoever answered, it is not a move from Gemini to Claude.
+ *  - `cache_replay`: a saved pair replayed, no provider call. `not_reported`: no record (switch off, a pin, Fixed, older page).
+ *  - `incoherent`: the record contradicts itself or the answer — also a `provenance_incoherent` FAIL.
+ *  - `none`: no single terminal diagnostic to classify.
+ */
+export type FallbackEvidenceClass =
+    | 'none' | 'not_reported' | 'cache_replay' | 'not_moved' | 'override_applied' | 'override_cleared'
+    | 'moved_to_claude' | 'moved_to_other_gemini' | 'moved_no_answer' | 'incoherent';
+export interface FallbackEvidence {
+    classification: FallbackEvidenceClass;
+    path: string | null; claude: string | null; override: string | null;
+    proves_claude_fallback: boolean;
+}
+const absent = (v: unknown) => v === null || v === undefined;
+export function fallbackEvidence(terminal: readonly ReceivedCoachingRow[]): FallbackEvidence {
+    const none: FallbackEvidence = { classification: 'none', path: null, claude: null, override: null, proves_claude_fallback: false };
+    if (terminal.length !== 1) return none;
+    const t = terminal[0];
+    const fields = [t.fallbackMode, t.fallbackPath, t.fallbackMoved, t.fallbackClaude, t.fallbackOverride];
+    const result = (classification: FallbackEvidenceClass): FallbackEvidence => ({
+        classification,
+        path: typeof t.fallbackPath === 'string' && FALLBACK_PATHS.includes(t.fallbackPath) ? t.fallbackPath : null,
+        claude: typeof t.fallbackClaude === 'string' && (FALLBACK_CLAUDE_OUTCOMES as readonly string[]).includes(t.fallbackClaude) ? t.fallbackClaude : null,
+        override: typeof t.fallbackOverride === 'string' && (FALLBACK_OVERRIDE_OUTCOMES as readonly string[]).includes(t.fallbackOverride) ? t.fallbackOverride : null,
+        proves_claude_fallback: classification === 'moved_to_claude',
+    });
+    if (fields.every(absent)) return result(t.source === 'cache' ? 'cache_replay' : 'not_reported');
+    // A record present at all must be whole and coherent: the page forwards all five or none.
+    // The readback may return a boolean property as the string `'true'` / `'false'`; nothing else is a boolean.
+    const moved = t.fallbackMoved === 'true' ? true : t.fallbackMoved === 'false' ? false : t.fallbackMoved;
+    const record = coachingFallbackFields({ fallback_mode: t.fallbackMode, fallback_path: t.fallbackPath,
+        fallback_moved: moved, fallback_claude: t.fallbackClaude, fallback_override: t.fallbackOverride });
+    if (record.fallback_path === undefined || t.source === 'cache') return result('incoherent');
+    const steps = record.fallback_path.split('>');
+    if (record.fallback_override === 'applied') return result(steps[0] === 'claude' && !record.fallback_moved ? 'override_applied' : 'incoherent');
+    // Codex P2 on #2180: a request a live override started on Claude ends that override when Claude fails or the cap cannot fund
+    // another call (`cleared`, or `clear_skipped` with no time to clear it). Valid, and never a move from Gemini to Claude; an
+    // answer must come from the provider of the path's last step.
+    if (steps[0] === 'claude' && (record.fallback_override === 'cleared' || record.fallback_override === 'clear_skipped')) {
+        if (t.outcome !== 'success') return result('override_cleared');
+        const answeredBy = steps[steps.length - 1] === 'claude' ? 'anthropic_claude' : 'google_gemini';
+        return result(t.source === 'fresh' && t.provider === answeredBy ? 'override_cleared' : 'incoherent');
+    }
+    if (steps[0] !== 'selected_gemini') return result('incoherent');
+    if (!record.fallback_moved) return result(t.provider === 'anthropic_claude' ? 'incoherent' : 'not_moved');
+    if (t.outcome !== 'success') return result('moved_no_answer');
+    const last = steps[steps.length - 1];
+    if (last === 'claude') {
+        return result(t.source === 'fresh' && t.provider === 'anthropic_claude' && record.fallback_claude === 'reserved' ? 'moved_to_claude' : 'incoherent');
+    }
+    return result(t.source === 'fresh' && t.provider === 'google_gemini' ? 'moved_to_other_gemini' : 'incoherent');
 }
 
 /**
@@ -147,6 +217,8 @@ export function evaluateCoachingDiagnosticReceipt(
     verdict: CoachingReceiptVerdict; reasons: CoachingReceiptReason[]; diagnosticsForRequest: number; feedbackOutcomes: number;
     /** Diagnostic only (smoke item 3): never part of the verdict. */
     terminalIdentity: TerminalIdentity;
+    /** R9 #2173: whether this request was really moved to Claude. An `incoherent` record is also a FAIL reason. */
+    fallback: FallbackEvidence;
     /** The exact binding this verdict was computed for, so finalization can refuse a result about anything else. */
     release: string; expected: CoachingDiagnosticExpectation;
 } {
@@ -193,6 +265,8 @@ export function evaluateCoachingDiagnosticReceipt(
             if (!fresh && !refusal) reasons.add('provenance_incoherent');
         }
         if (t.outcome === 'success' && !(typeof t.observedModel === 'string' && t.observedModel.length > 0)) reasons.add('observed_model_missing');
+        // R9 #2173: received fallback facts that contradict themselves or the answer are a contradiction, never proof.
+        if (fallbackEvidence(terminal).classification === 'incoherent') reasons.add('provenance_incoherent');
     }
 
     const allStored = rows.filter((r) => r.event === 'feedback_submit' && r.outcome === 'storage_ok');
@@ -224,6 +298,7 @@ export function evaluateCoachingDiagnosticReceipt(
     return {
         verdict, reasons: list, diagnosticsForRequest: forRequest.length, feedbackOutcomes: stored.length, release: releaseSha, expected: { ...expected },
         terminalIdentity: terminalIdentity(terminal),
+        fallback: fallbackEvidence(terminal),
     };
 }
 

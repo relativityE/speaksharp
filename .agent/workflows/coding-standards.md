@@ -20,7 +20,7 @@ description: Coding Standards & Commenting Rules
 2. **Lazy Initialization**: Resource-heavy modules (WASM engines) must initialize lazily upon first user interaction.
 3. **Deterministic Mocking**: `TestRegistry` must be injected before app code executes (via Playwright `addInitScript`).
 4. **Command Serialization**: `SpeechRuntimeController` must serialize lifecycle commands using a mutex.
-5. **Universal Namespace**: All test-related metadata resides under `window.__APP_TEST_ENV__`.
+5. **E2E manifest**: Initialize the supported manifest at `window.__SS_E2E__`. Use only documented readiness and evidence hooks; the model evaluator has a separate timing observer, not a global E2E namespace.
 
 ## 🛑 Error Handling Patterns
 
@@ -69,7 +69,7 @@ Remediation strategy focusing on "defense in depth" across frontend, edge functi
 - **Pattern 28: Historical adapters**: Retired Cloud/Native examples are not customer entitlements. Customer recording is Private-only; server entitlement is authoritative.
 - **Pattern 29: CI Diagnostic Logging**: Use `FORCE_COLOR=1 ... | tee log.txt` for color-safe CI output.
 - **Pattern 30: Modular Benchmarking**: Tiered hardware spec files (`benchmark-cpu`, etc.).
-- **Pattern 31: Root-Env Resolution**: Set `envDir: '../../'` in Vite config for uniform secret loading.
+- **Pattern 31: Root-Env Resolution**: Vite resolves the repository root with `envDir: path.resolve(__dirname, '..')`. This does not authorize reading, copying, or exposing secrets.
 - **Pattern 32-35: Atomic Webhooks & PDF**: Immutable Callback Proxy; Logger Mock Standardization; Atomic Webhook RPC; Concurrent PDF Parsing.
 
 ## ⚡ Non-negotiable rules

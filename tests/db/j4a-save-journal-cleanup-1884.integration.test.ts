@@ -9,6 +9,7 @@
 //      successful Auth delete is not proof the journal is clean;
 //   3. service_role cannot read the journal at all (the migration revokes it), so a service-role zero-residue read of it can never
 //      be an observed zero. CONTROL: service_role can read an ordinary granted table, so the refusal is the journal's own.
+import { isProductReplayMigration } from '../helpers/productReplayMigrations.mjs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PGlite } from '@electric-sql/pglite';
 import { readFileSync, readdirSync } from 'node:fs';
@@ -28,7 +29,7 @@ describe('#1884 J4.a save journal vs Auth deletion (real migration chain)', () =
         // Supabase's default privileges for API roles on new public tables (the chain's REVOKEs then narrow them), and its
         // service_role bypasses row-level security, so table privileges alone decide what it can read.
         await db.exec('ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO anon, authenticated, service_role; ALTER ROLE service_role BYPASSRLS;');
-        for (const file of readdirSync(DIR).filter((f) => /^\d{8,14}_.+\.sql$/.test(f)).sort()) {
+        for (const file of readdirSync(DIR).filter(isProductReplayMigration).sort()) {
             await db.exec(readFileSync(resolve(DIR, file), 'utf8'));
             migrations += 1;
         }

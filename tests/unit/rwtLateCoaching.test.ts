@@ -478,15 +478,16 @@ describe('wiring: J1 checks the save take inside the repeat\'s hold and writes t
         expect(j.slice(start, hold)).not.toMatch(/await side/);
         expect(j).toContain('closesAt: ev.repeatRecordingAt! + SAVE_MINIMUM_MS + SAVE_HOLD_BUFFER_MS');
     });
-    it('the spec runs the row in the window and flushes it with the recorded order; no second late-coaching call', () => {
+    it('#2106: the spec takes the timing claim in the window, writes ONE row from both claims, and flushes it with the recorded order', () => {
+        // #2055 refused the second tab the in-window reopen used; the visible claim now runs in the admitted document after the
+        // Stop (rwtInterruptedTakeClaims2106.test.ts). B is witnessed only from the page's own shown pair, never from the API.
         const spec = src('tests/live/rwt-open-mic-first-session.live.spec.ts');
-        expect(spec.match(/lateCoachingSavedRow\(/g)).toHaveLength(1);
-        expect(spec).toContain('lateCoachingDeps(savedSessionId ?? \'\'), { closesAt,');
-        // J1.b (run 45142628330): B is witnessed from its own reopened saved review, bounded by the same close.
-        expect(spec).toMatch(/onShown: \(shown\) => coachingCapture && savedSessionId\s*\n\s*\? witnessShownTake\(coachingCapture, savedSessionId, \{ version: 'gemini_coaching_v1', \.\.\.shown \}, closesAt\)/);
-        expect(spec.match(/witnessShownTake\(/g)).toHaveLength(1);
+        expect(spec).not.toMatch(/lateCoachingSavedRow\(|witnessShownTake\(|reopenWithinCutoff\(/);
+        expect(spec).toContain('duringRepeatHold: timingWitness });');
+        expect(spec.match(/lateCoaching\.sink\.row\(LATE_COACHING_ROW, both\.verdict,/g)).toHaveLength(1);
         expect(spec).toContain('lateCoaching.flush(answerOrder(latestAnsweredAt(aExchanges), repeatRecordingAt));');
-        expect(spec.indexOf('duringRepeatHold:')).toBeLessThan(spec.indexOf('lateCoaching.flush('));
+        expect(spec.indexOf('duringRepeatHold:')).toBeLessThan(spec.indexOf('lateCoaching.sink.row(LATE_COACHING_ROW'));
+        expect(spec.indexOf('lateCoaching.sink.row(LATE_COACHING_ROW')).toBeLessThan(spec.indexOf('lateCoaching.flush('));
     });
 });
 

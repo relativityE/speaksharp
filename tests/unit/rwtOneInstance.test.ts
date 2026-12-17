@@ -9,6 +9,7 @@ import {
     type RefusalObservation, type RpcRead, type SameBrowserObservation, LAPSE_MARGIN_MS, SLOT_DEADLINE_MS, admittedAfterCloseVerdict, enforcementOf,
     enforcementVerdict, readRpc, refusedAtBoundaryVerdict, requestInstance, revokedCodeOf, sameBrowserTabVerdict, serverSignOutVerdict, staysSignedInVerdict,
 } from '../live/helpers/rwtOneInstance';
+import { APP_INSTANCE_OCCUPIED_MESSAGE } from '../../frontend/src/services/appInstance';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const read = (rel: string) => readFileSync(path.resolve(here, '../..', rel), 'utf8');
@@ -217,7 +218,20 @@ describe('pins against the product', () => {
     const service = read('frontend/src/services/appInstance.ts');
     it('the admission screen test id and occupied wording are the component\'s own', () => {
         expect(component).toContain(`data-testid="${ADMISSION_TEST_ID}"`);
-        expect(component).toContain(`<p>${OCCUPIED_COPY}</p>`);
+        // J5.c: the occupied wording lives in appInstance.ts and the screen renders it whole.
+        expect(component).toContain('<p>{APP_INSTANCE_OCCUPIED_MESSAGE}</p>');
+        expect(APP_INSTANCE_OCCUPIED_MESSAGE).toBe(OCCUPIED_COPY);
+    });
+    it('J5.c: the occupied wording is truthful for a place still open and a tab just closed, names no place, and offers no take-over', () => {
+        expect(OCCUPIED_COPY).toMatch(/open elsewhere on your account, or was just closed/);
+        // J1.e (#2119): the first refusal keeps asking, so a just-closed tab clears with no press; a place still open needs
+        // closing there, and Try again asks at once.
+        expect(OCCUPIED_COPY).toMatch(/If it was just closed, this page opens by itself once it clears, usually within about 90 seconds\./);
+        expect(OCCUPIED_COPY).toMatch(/If it’s still open, close it there, then press Try again\.$/);
+        expect(OCCUPIED_COPY).not.toMatch(/wait about 90 seconds, then try again/);
+        expect(OCCUPIED_COPY).not.toMatch(/another device|this browser|take over|takeover/i);
+        // The wait it names covers the server's own bound: a closed tab's slot clears at its deadline.
+        expect(SLOT_DEADLINE_MS).toBe(90_000);
     });
     it('the same-browser wording is the browser tab lock\'s own', () => {
         expect(read('frontend/src/components/SingleBrowserInstance.tsx')).toContain(`<p>${SAME_BROWSER_COPY}</p>`);

@@ -1,6 +1,9 @@
 // @vitest-environment node
 /** #1826 workflow contract: where the canary's production write may happen, and where it may not. */
-import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 import { describe, it, expect } from 'vitest';
 import YAML from 'yaml';
 
@@ -19,6 +22,8 @@ const OFF = "vars.CANARY_RUN_OWNED_TRIAL != 'enabled'";
 const DELETE = 'Delete run-owned trial account (active-trial)';
 const SWEEP = 'Sweep run-owned orphans (hygiene)';
 const CEILING = 'Canary Account Ceiling (hygiene)';
+const TOOLING = 'Checkout run-owned account tooling (workflow source)';
+const toolingPaths = () => step(TOOLING).with['sparse-checkout'].trim().split('\n').map((line) => line.trim());
 /** main's active-trial steps immediately before #1826, verbatim (canary.yml at 6f675875). */
 const MAIN_LEGACY_ACTIVE_TRIAL_STEPS = "      # \u2500\u2500 Routine active-trial lane: the COMPLETE Pro product path through a genuine, server-active 30-day\n      #    trial (its effective tier is already 'pro'). Read-only sign-in; never mutates or charges. \u2500\u2500\n      - name: Provision Canary User (active-trial)\n        if: matrix.lane == 'active-trial'\n        env:\n          SUPABASE_URL: ${{ vars.SUPABASE_URL }}\n          # READ-ONLY canary: the PUBLIC anon key is the ONLY credential. No service-role key is injected \u2014\n          # the canary cannot create an account, reset a password, or grant/extend a trial. Any sign-in or\n          # verification failure fails closed.\n          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}\n          CANARY_LANE_PASSWORD: ${{ secrets.CANARY_TRIAL_PASSWORD }}\n          CANARY_EMAIL: ${{ vars.CANARY_TRIAL_EMAIL }}\n          CANARY_EXPECTED_ACCESS: active-trial\n          CANARY_MAX: '2'\n          CANARY_ENFORCE: fail\n        run: node scripts/provision-canary.mjs\n\n      - name: Run Smoke Test (active-trial product path)\n        if: matrix.lane == 'active-trial'\n        env:\n          VITE_TEST_MODE: \"true\"\n          VITE_USE_LIVE_DB: \"true\"\n          CANARY_LANE_PASSWORD: ${{ secrets.CANARY_TRIAL_PASSWORD }}\n          CANARY_EMAIL: ${{ vars.CANARY_TRIAL_EMAIL }}\n          CANARY_EXPECTED_ACCESS: active-trial\n          BASE_URL: https://speaksharp-public.vercel.app/\n          # A later main merge is not a deployment. Test the verified served release, not github.sha.\n          EXPECTED_RELEASE_SHA: ${{ needs.release-binding.outputs.release_sha }}\n        run: pnpm test:deploy:prod\n";
 const runOwned = (s) => String(s.run ?? '').includes('canary-run-owned');
@@ -37,18 +42,45 @@ describe('canary run-owned trial account wiring (#1826)', () => {
         expect(step(CREATE).if).toBe(`matrix.lane == 'active-trial' && ${ON}`);
     });
     it('the tooling comes from the WORKFLOW source while the product checkout stays on the served release (Codex P1 on 1a572919)', () => {
-        const TOOLING = 'Checkout run-owned account tooling (workflow source)';
         const product = steps.find((s) => s.name === 'Checkout code');
         expect(product.with.ref).toBe('${{ needs.migration-readiness.outputs.release_sha }}');
         const tooling = step(TOOLING);
         expect(tooling.with).toMatchObject({ ref: '${{ github.sha }}', path: '.canary-tooling', 'persist-credentials': false, 'sparse-checkout-cone-mode': false });
-        expect(tooling.with['sparse-checkout'].trim().split('\n').map((l) => l.trim())).toEqual(['scripts/canary-run-owned.ts', 'scripts/lib', 'tests/live/helpers']);
+        expect(toolingPaths()).toEqual([
+            'scripts/canary-run-owned.ts',
+            'scripts/lib',
+            'tests/live/helpers',
+            'tools/cloud-test/nightly/nightly-recovery-readback.cjs',
+            'tools/cloud-test/nightly/manual-child-claim.cjs',
+        ]);
         expect(tooling.if).toBe(`matrix.lane == 'active-trial' && ${ON}`);
         // before every step that runs the tooling, after the workspace install it resolves packages from
         expect(idx(TOOLING)).toBeGreaterThan(idx('Setup Environment'));
         expect(idx(TOOLING)).toBeLessThan(idx(CREATE));
         for (const s of steps.filter(runOwned)) expect(String(s.run)).toMatch(/^pnpm exec tsx \.canary-tooling\/scripts\/canary-run-owned\.ts (setup|cleanup|sweep)$/);
     });
+    it('loads the real account CLI from only the sparse tooling paths, without credentials', () => {
+        const workspace = mkdtempSync(join(tmpdir(), 'canary-sparse-contract-'));
+        try {
+            // Match Actions: a sparse tooling checkout inside a workspace with installed dependencies.
+            writeFileSync(join(workspace, 'package.json'), '{"type":"module"}');
+            symlinkSync(resolve('node_modules'), join(workspace, 'node_modules'), 'junction');
+            for (const path of toolingPaths()) {
+                const target = join(workspace, '.canary-tooling', path);
+                mkdirSync(dirname(target), { recursive: true });
+                cpSync(path, target, { recursive: true });
+            }
+            const result = spawnSync(process.execPath, ['--import', 'tsx', '.canary-tooling/scripts/canary-run-owned.ts', 'setup'], {
+                cwd: workspace, env: {}, encoding: 'utf8', timeout: 10_000,
+            });
+            expect(result.error).toBeUndefined();
+            expect(result.status).toBe(1);
+            // This guard runs after import resolution but before any network or account work.
+            expect(result.stderr).toContain('canary-run-owned: invalid-configuration');
+        } finally {
+            rmSync(workspace, { recursive: true, force: true });
+        }
+    }, 15_000);
     it('ACTIVATION GATE (default off): account creation, the run-owned verify and smoke run ONLY when the gate is enabled (Sam on f2d50be3)', () => {
         for (const name of [CREATE, VERIFY, SMOKE]) expect(step(name).if).toBe(`matrix.lane == 'active-trial' && ${ON}`);
         // Nothing else in the job can create: the only step running `setup` is the gated one.

@@ -155,6 +155,8 @@ describe('#1258 RWT coaching-evidence collector', () => {
         expect(JSON.parse(readFileSync(file, 'utf8')).visibility).toBe('restricted_synthetic');
         // A second write for the same run is refused, never overwritten.
         const again = coachingEvidenceOutcome({ releaseSha: RELEASE, destination: resolvePrivateEvidenceDir(dir, []), firstTake: take('1'), repeatTake: take('2') });
-        expect(again).toMatchObject({ verdict: 'FAIL', evidence: { refusal: 'artifact_write_refused' } });
+        // The fixed producer code a published nightly diagnostic keys on, beside the restricted refusal text and the exact row detail.
+        expect(again).toEqual({ verdict: 'FAIL', detail: 'the run\'s coaching evidence did not satisfy the restricted artifact contract',
+            evidence: { refusal: 'artifact_write_refused', code: 'artifact_write_refused' } });
     });
 });

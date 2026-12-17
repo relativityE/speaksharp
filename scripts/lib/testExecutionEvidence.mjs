@@ -134,16 +134,16 @@ const retentionPinsFixture = Object.freeze({
   testFile:'tests/unit/retentionCurrentContractMatrix.test.js',
   assertion:'retention pin fixture is consumed by the actual workflow resolver with failure controls',
   sha256:'e2284ebe3a3b499df71da7a5c24ab577e34affa3fe5e23c4cfa0955eaf22d95c',
-  consumerSha256:'a5284e74aae74495c7ddd747c437c1ee0dc5b2e2899c9220a31c5c90172dcbec',
-  workflowFile:'.github/workflows/retention-current-contract-matrix.yml', protocol:'retention-pins',
-  workflowSha256:'1531c95c1fa19558fba0eecf34a76e9c66073a1f5f41785d1461b7045a1d02b7',
+  consumerSha256:'27533d504979c2e888aa2de5454dc58878f47d663aa004c84f167651097751c3',
+  workflowFile:'.github/workflows/db-contract-matrix.yml', protocol:'retention-pins',
+  workflowSha256:'0dffc68a291deff34a38df4fe94c323350f2dee287e208f40fa389acebf8be2e',
   resolverSha256:'63935ffc8708aba82aa2721b224cd4da3c3a2e3d19b748477ec469d6478fdfd3',
 });
 const deployedCoachingFixture = Object.freeze({
   fixtureFile:'tests/live/helpers/deployedCoachingContract.json', testFile:'tests/unit/deployedCoachingContractExecution1812.test.ts', protocol:'deployed-coaching',
   assertion:'deployed coaching fixture drives both actual readers and rejects changed input',
   sha256:'70c3099769cf24ac4faf3b4c191e322e50a0f1b34228a3aa72199a8f06adbe1b', consumerSha256:'9ff70aa89df82c44ec1069c249d775c578a2a93b96859af336991bb1db143caa',
-  readers:[{file:'tests/live/helpers/rwtCoachingConsistency.ts',sha256:'8d88af5d8991abb0ff8637bc566ae5d45e763fa90f9f9effeb98e8bd51d15a2e'},{file:'tests/live/helpers/rwtCoachingEvidence.ts',sha256:'0961115ab7ef23f4d8836dd7eee44790d55ea1df602117776a17dcdca7d90656'}],
+  readers:[{file:'tests/live/helpers/rwtCoachingConsistency.ts',sha256:'8d88af5d8991abb0ff8637bc566ae5d45e763fa90f9f9effeb98e8bd51d15a2e'},{file:'tests/live/helpers/rwtCoachingEvidence.ts',sha256:'e7b8e4aa6507a2103ddbd7bf25015247103430d8dde4c868e26276d898b9117d'}],
 });
 // J3.b (#2039): the Practice-again repeat recording. Binary audio, so its consumer drives the checksum-verified
 // loader and the page audio swap (the two actual readers) and binds the manifest that pins its sha256.
@@ -151,7 +151,7 @@ const rwtRepeatAudioFixture = Object.freeze({
   fixtureFile:'tests/fixtures/rwt/focus_points_partial_repeat_tts.wav', testFile:'tests/unit/rwtRepeatAudioFixtureExecution2039.test.ts', protocol:'rwt-repeat-audio',
   assertion:'repeat recording drives both actual readers, serves its pinned bytes and rejects changed audio',
   sha256:'fe99dd260e5e36b8f936d6a1bf61777c259773d4a54d71563cdd102c32a14d2f', consumerSha256:'db886f51ddf44f5ed9f2d6a495fb86779332e8fedfa16008b393df6205bf50e9',
-  readers:[{file:'tests/live/helpers/rwtJourney.ts',sha256:'1b6a9c9dfb3dc6b6c72bbfd64522a381cad64c962d50184717a5ac814eb1c222'},{file:'tests/live/helpers/fixtureAudioStream.ts',sha256:'bdb43507f9761baa07d6b0447df4113a5bd3f5f57eaf6be0076ee8a228b39948'},{file:'tests/fixtures/rwt/rwt-fixtures.manifest.json',sha256:'adb90fe21f0c7d6e7f011f6709f09e5e1b426a3b6f666668b198c764276f1149'}],
+  readers:[{file:'tests/live/helpers/rwtJourney.ts',sha256:'0c1c259a3c86a733cc3ae9c40557360d3f7e9781f17fded717564deb40505ee5'},{file:'tests/live/helpers/fixtureAudioStream.ts',sha256:'bdb43507f9761baa07d6b0447df4113a5bd3f5f57eaf6be0076ee8a228b39948'},{file:'tests/fixtures/rwt/rwt-fixtures.manifest.json',sha256:'adb90fe21f0c7d6e7f011f6709f09e5e1b426a3b6f666668b198c764276f1149'}],
 });
 export const registeredFixture = file => file === workflowFixture.fixtureFile ? workflowFixture
   : file === retentionPinsFixture.fixtureFile ? retentionPinsFixture
@@ -465,13 +465,15 @@ export function dependencyPaths(root, entry, seen = new Set()) {
     throw new Error(`Unresolved contract dependency: ${entry}`);
   seen.add(entry);
   const content = fs.readFileSync(path.join(root, entry), 'utf8');
-  const imports = content.matchAll(/(?:\bfrom\s*|\bimport\s*\(?\s*)['"]([^'"]+)['"]/g);
+  const imports = content.matchAll(entry.endsWith('.cjs')
+    ? /(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)['"]([^'"]+)['"]/g
+    : /(?:\bfrom\s*|\bimport\s*\(?\s*)['"]([^'"]+)['"]/g);
   for (const [, specifier] of imports) {
     if (!specifier.startsWith('.') && !specifier.startsWith('@/')) continue;
     const lookup=specifier.replace(/\?(?:worker(?:&url)?|url|raw)$/,'');
     const stem = lookup.startsWith('@/') ? `frontend/src/${lookup.slice(2)}` : path.posix.join(path.posix.dirname(entry), lookup);
     if(path.posix.isAbsolute(stem) || stem.startsWith('../'))throw new Error(`Dependency escapes checkout: ${entry}: ${specifier}`);
-    const resolved = ['', '.ts', '.tsx', '.js', '.jsx', '.mjs', '/index.ts', '/index.tsx'].map(suffix => stem + suffix)
+    const resolved = ['', '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '/index.ts', '/index.tsx'].map(suffix => stem + suffix)
       .find(candidate => fs.lstatSync(path.join(root,candidate),{throwIfNoEntry:false})?.isFile());
     if (!resolved) throw new Error(`Unresolved contract dependency: ${entry}: ${specifier}`);
     if (/\.[cm]?[jt]sx?$/.test(resolved)) dependencyPaths(root, resolved, seen);
@@ -639,7 +641,9 @@ export function validateVitestExecution(receipt, expected, root) {
     if ((result.helperFile && (!helper || helper.testFile !== testFile))
       || (result.fixtureFile && (!fixture || fixture.testFile!==testFile || result.helperFile))
       || executionRoute(testFile,root)?.runner!=='vitest' || files.has(creditedFile)
-      || TEST_EFFICACY_CONTRACTS.some(c=>c.testFile===testFile)) throw new Error('Wrong/duplicate execution route');
+      // An efficacy-contract consumer is refused unless this entry is the exact registered helper the contract
+      // names as its source; that helper keeps its own callable proof and semantic validation still runs separately.
+      || TEST_EFFICACY_CONTRACTS.some(c=>c.testFile===testFile && !(helper && c.sourceFile===result.helperFile))) throw new Error('Wrong/duplicate execution route');
     if(sourceFiles && (helper || fixture || testFile!==SOURCE_CONSUMER || !Array.isArray(sourceFiles)
       || !sourceFiles.length || new Set(sourceFiles).size!==sourceFiles.length
       || sourceFiles.some(file=>!registeredSourceContract(file) || files.has(file)))) throw new Error('Wrong source contract route');

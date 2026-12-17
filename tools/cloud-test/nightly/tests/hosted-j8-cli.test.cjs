@@ -1,0 +1,78 @@
+"use strict";
+const assert=require('node:assert/strict');
+const {test}=require('node:test');
+const {createHash}=require('node:crypto');
+const {hostedJ8Cli}=require('../hosted-j8-cli.cjs');
+const {additionalNightlyAdmission}=require('../additional-nightly-admission.cjs');
+const {J8_SUITE}=require('../j8-receipt-mapping.cjs');
+const {J8_RUNNER_LOG}=require('../artifact-files.cjs');
+const repo='relativityE/speaksharp',workflow='.github/workflows/nightly-node.yml';
+const checkoutSha='a'.repeat(40),servedSha='b'.repeat(40);
+const occurrence={repo,workflow,name:'schedule',ref:'refs/heads/main',refProtected:true,attempt:1,runId:'129',slot:'2026-12-11T03:00:00Z',sha:checkoutSha};
+const {runId,slot}=occurrence;
+const d=b=>createHash('sha256').update(b).digest('hex');
+function fixture() {
+    const approved={schema:'nightly-additional-scope-review/v1',runId,slot,attempt:1,orchestrationSha:checkoutSha,servedSha,
+        claudeGrantDigests:{'J1.b':'c'.repeat(64),'J3.b':'d'.repeat(64)},recoveryScope:'first-attempt-exact-nightly-main',
+        trialExpiry:{maxOwnedAccounts:1,maxExpiryWrites:1,maxCoachingProbes:1},
+        sandbox:{mode:'stripe-test-mode',lanes:['conversion','account_deletion','paid_account_kept','weekly-billing'],
+            maxWeeklyCustomers:1,liveCharges:false}};
+    const claim={schema:'speaksharp-nightly-claim/v1',slot,runId,attempt:1,sourceSha:checkoutSha,servedSha,policyDigest:'e'.repeat(64)};
+    const state={admitted:true,stateCommit:'f'.repeat(40),claim};
+    const reviewBytes=Buffer.from(JSON.stringify(approved));
+    const manifest=additionalNightlyAdmission({occurrence,servedSha,state,reviewBytes,reviewDigest:d(reviewBytes)}).bytes;
+    const env={GH_TOKEN:'fixture',NIGHTLY_SERVED_SHA:servedSha,NIGHTLY_ORCHESTRATION_SHA:checkoutSha,
+        NIGHTLY_ADDITIONAL_SCOPE_SHA256:d(manifest),NIGHTLY_INTERRUPTED_RECOVERY_VERIFIED:'reviewed',GITHUB_ACTIONS:'true',
+        GITHUB_REPOSITORY:repo,GITHUB_WORKFLOW_REF:repo+'/'+workflow+'@refs/heads/main',GITHUB_EVENT_NAME:'schedule',GITHUB_REF:'refs/heads/main',
+        GITHUB_REF_PROTECTED:'true',GITHUB_RUN_ATTEMPT:'1',GITHUB_RUN_ID:runId,GITHUB_SHA:checkoutSha};
+    const calls=[];
+    const inject={
+        checkout:()=>checkoutSha,readManifest:async()=>manifest,isAncestor:async()=>true,
+        release:{
+            readGithub:async()=>({id:129,run_attempt:1,repository:{full_name:repo},head_repository:{full_name:repo},event:'schedule',
+                head_branch:'main',head_sha:checkoutSha,path:workflow,status:'in_progress',created_at:'2026-12-11T03:00:01Z'}),
+            discoverServedRelease:async()=>({allowed:true,state:'SERVED',releaseSha:servedSha}),
+            verifyServedRelease:async()=>({allowed:true,releaseSha:servedSha}),
+        },
+        reserve:async()=>{calls.push('reserve');return true;},
+        makeJ8Port:()=>async ({reservation})=>{
+            calls.push('launch');
+            const receipt={suite:J8_SUITE,release:servedSha,rows:[{step:'receipt content-free',verdict:'PASS'},
+                {step:'J8.a: feedback before a take',verdict:'FAIL'},{step:'J8.b: older take',verdict:'PASS'},
+                {step:'J8.c: prerequisites',verdict:'HOLD'}]};
+            const summary={exitCode:1,legs:{'J8.a':'FAIL','J8.b':'PASS','J8.c':'HOLD'},cleanup:'complete',createJournal:'resolved'};
+            const files=new Map([[J8_SUITE+'.receipt.json',JSON.stringify(receipt)],
+                [J8_RUNNER_LOG,'J8_RUNNER_RESULT '+JSON.stringify(summary)]]);
+            return {executed:true,drained:true,reservation,files};
+        },
+    };
+    return {env,inject,calls};
+}
+test('preflight cannot reserve or launch and the same attempt returns individual observed outcomes',async()=>{
+    const f=fixture();
+    const pre=await hostedJ8Cli({...f,preflight:true});
+    assert.deepEqual([pre.admitted,pre.executed,f.calls.length],[true,false,0]);
+    assert.equal(pre.coachingRoute,'gemini');
+    const actual=await hostedJ8Cli(f);
+    assert.deepEqual(f.calls,['reserve','launch']);
+    assert.equal(actual.stop,false);
+    assert.deepEqual(actual.executedLegs,['J8.a','J8.b']);
+    assert.deepEqual(actual.legs,{'J8.a':'FAIL','J8.b':'PASS','J8.c':'HOLD'});
+});
+test('the reusable coaching job supplies Claude grants only after exact provider preflight selects Claude',()=>{
+    const workflow=require('node:fs').readFileSync(require('node:path').resolve(__dirname,
+        '../../../../.github/workflows/nightly-ordinary-journey.yml'),'utf8');
+    const coaching=workflow.split('\n  coaching:')[1];
+    assert.match(coaching,/id: coaching-scope\s+run: \|[\s\S]*?hosted-j8-cli\.cjs --preflight/);
+    const grant=coaching.split('\n').find(line=>line.trim().startsWith('NIGHTLY_COACHING_PROVIDER_GRANT:'));
+    for(const dispatch of ['J1','J3.b']){
+        assert.ok(grant.includes("steps.coaching-scope.outputs.provider == 'claude' && inputs.coaching_dispatch == '"+dispatch+"'"));
+    }
+});
+test('missing recovery or stale served build refuses before taking a test account',async()=>{
+    const f=fixture();
+    assert.equal((await hostedJ8Cli({...f,env:{...f.env,NIGHTLY_INTERRUPTED_RECOVERY_VERIFIED:''}})).admitted,false);
+    f.inject.release.discoverServedRelease=async()=>({allowed:true,state:'SERVED',releaseSha:checkoutSha});
+    assert.equal((await hostedJ8Cli(f)).reason,'j8-served-build-unverified');
+    assert.deepEqual(f.calls,[]);
+});

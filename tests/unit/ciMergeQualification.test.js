@@ -6,6 +6,7 @@
 // anything hand-written.
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
+import { parse } from 'yaml';
 import {
   evaluateMergeQualification,
   formatPostMergeVerification,
@@ -159,16 +160,14 @@ describe('CI-GATE merge qualification', () => {
   // ---- The workflow must actually consume the decision ----
 
   it('ci.yml wires a merge-qualification job that feeds every required job into the evaluator', () => {
-    const ci = readFileSync('.github/workflows/ci.yml', 'utf8');
-    expect(ci).toContain('merge-qualification:');
-    expect(ci).toContain('scripts/ci-merge-qualification.mjs');
-    // It must depend on each required job, or `needs.<job>.result` would silently be missing —
-    // which the evaluator rejects, but the workflow should not be built to rely on that.
-    for (const job of REQUIRED_JOBS) {
-      expect(ci, `merge-qualification must need "${job}"`).toMatch(new RegExp(`needs:[^\\n]*\\n?[\\s\\S]{0,400}?${job.replace('-', '-')}`));
-    }
-    // It must run even when an upstream job failed, or a red lane would simply skip the gate.
-    expect(ci).toMatch(/merge-qualification:[\s\S]{0,400}if:\s*always\(\)/);
+    const ci = parse(readFileSync('.github/workflows/ci.yml', 'utf8'));
+    const gate = ci.jobs['merge-qualification'];
+    const evaluator = gate.steps.find(step => step.name === 'Evaluate merge qualification (fail closed)');
+    expect(evaluator.run).toContain('scripts/ci-merge-qualification.mjs');
+    expect(evaluator.env.RESULTS).toBe('${{ toJSON(needs) }}');
+    expect(gate.needs).toEqual(expect.arrayContaining(REQUIRED_JOBS));
+    // A selected lane still checks failed/skipped/cancelled upstream jobs, while no supplemental run can qualify.
+    expect(gate.if).toBe("${{ always() && (github.event_name != 'pull_request' || github.base_ref == 'main') && (github.event_name != 'workflow_dispatch' || (inputs.pr == '' && inputs.reviewed_sha == '')) }}");
   });
 
   // #1313 — the image-skew failure presented as shards dying in Setup Environment before any test ran.

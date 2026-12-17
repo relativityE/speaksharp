@@ -8,6 +8,7 @@ import { useLinkedRepeat } from '@/hooks/useLinkedRepeat';
 import { clearOpenAttemptIfMatches } from '@/services/progress/openAttempt';
 import type { ExclusionReason } from '@/services/progress/buildProgressEvaluation';
 import type { RepeatResultView } from '@/services/progress/loadSessionProgress';
+import { SessionImprovement } from './SessionImprovement';
 
 const TARGET_METRIC_LABELS: Record<StructuredTarget['metric'], string> = {
     filler_rate: 'Filler rate', pace: 'Pace', clear_delivery: 'Clear delivery',
@@ -97,7 +98,9 @@ export const ProgressPanel: React.FC<{ session: Pick<PracticeSession, 'id'>; nex
     const [reconcilingPending, setReconcilingPending] = useState(false);
     const headingRef = useRef<HTMLHeadingElement>(null);
     const retryRef = useRef<HTMLButtonElement>(null);
-    const { query, view, userId, accept, accepting, actionError, setActionError, retryBlocked, setRetryBlocked } = useLinkedRepeat(session.id);
+    const { query, view, userId, accept, accepting, actionError, setActionError, retryBlocked, setRetryBlocked } = useLinkedRepeat(session.id, { refreshOnEntry: true });
+    // The cached original predates the repeat. Don't present it as a settled comparison on entry.
+    const readingCurrentProgress = query.isLoading || (query.isFetching && !query.isFetchedAfterMount);
 
     useEffect(() => {
         if (query.isSuccess && query.data?.status !== 'error') headingRef.current?.focus();
@@ -129,11 +132,13 @@ export const ProgressPanel: React.FC<{ session: Pick<PracticeSession, 'id'>; nex
     const shell = (content: React.ReactNode) => (
         <section data-testid="progress-panel" aria-labelledby="progress-heading" className="rounded-xl border border-primary/20 bg-primary/5 p-5 space-y-4">
             <h2 id="progress-heading" ref={headingRef} tabIndex={-1} className="text-xs font-bold uppercase tracking-wide text-foreground">Your progress</h2>
+            {nextActionOwnedByReview && <SessionImprovement sessionId={session.id} ownerId={userId} historyPending={query.isPending || readingCurrentProgress}
+                history={view?.status === 'eligible' ? view.comparison : null} />}
             <div aria-live="polite" aria-atomic="true">{content}</div>
         </section>
     );
 
-    if (query.isLoading) return shell(<p data-testid="progress-loading">Loading progress…</p>);
+    if (readingCurrentProgress) return shell(<p data-testid="progress-loading">Loading progress…</p>);
     if (query.isError || view?.status === 'error' || view?.status === 'unavailable') return shell(
         <div role="alert" className="space-y-3">
             <p>{view?.status === 'error' || view?.status === 'unavailable' ? view.message : 'Progress could not be loaded.'}</p>
@@ -175,7 +180,7 @@ export const ProgressPanel: React.FC<{ session: Pick<PracticeSession, 'id'>; nex
                         <div><dt className="inline font-semibold">Recording cohort:</dt>{' '}
                             <dd className="inline" data-testid="progress-disclosure-cohort">{view.disclosure.cohortKey}</dd></div>
                         <div><dt className="inline font-semibold">Inputs:</dt>{' '}
-                            <dd className="inline" data-testid="progress-disclosure-inputs">this session {view.disclosure.currentClarityPoints} vs {view.disclosure.referenceClarityPoints} {view.disclosure.units} ({view.disclosure.deltaPoints >= 0 ? '+' : ''}{view.disclosure.deltaPoints} {view.disclosure.units}{view.disclosure.deltaPercent !== null ? `, ${view.disclosure.deltaPercent >= 0 ? '+' : ''}${(Math.round(view.disclosure.deltaPercent * 10) / 10).toFixed(1)}%` : ', no defensible percentage'})</dd></div>
+                            <dd className="inline" data-testid="progress-disclosure-inputs">this session {view.disclosure.currentClarityPoints} vs {view.disclosure.referenceClarityPoints} {view.disclosure.units} ({view.disclosure.deltaPoints >= 0 ? '+' : ''}{view.disclosure.deltaPoints} {view.disclosure.units})</dd></div>
                     </dl>
                 </details>
             )}

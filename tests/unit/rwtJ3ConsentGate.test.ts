@@ -350,7 +350,9 @@ describe('J1 later presses: the real J1 gate at each press of the shared helpers
 
 describe('J3 runner source: every capture-capable press reads back at its click', () => {
     const src = readFileSync('tests/live/helpers/rwtFocusPointsJourney.ts', 'utf8');
-    const saveConsentHook = /again = await practiceAgainEvidence\([^\n]+\n\s*\{ saveTakeMs, beforeCapture: async \(\) => \{\s*if \(cueAligned\) await resetFixtureAudioToStart\(page\);\s*if \(repeatFixture\) await swapFixtureAudio\(page, repeatFixture\.path\);\s*await captureGate\(\)\.confirm\(\);\s*\},/;
+    const saveConsentHook = /again = await practiceAgainEvidence\([^\n]+\n\s*\{ saveTakeMs, openDetail: \(route\) => routeInJourneyDocument\(page, route, journeyDoc\), beforeCapture: async \(\) => \{\s*if \(cueAligned\) await resetFixtureAudioToStart\(page\);\s*if \(repeatFixture\) await swapFixtureAudio\(page, repeatFixture\.path\);\s*await captureGate\(\)\.confirm\(\);\s*(?:\/\/[^\n]*\n\s*)*await pressFence\('a Practice-again press'\);\s*\},/;
+    // #2106 (Sam): the next Start's hook confirms, then fences to the journey's one document, last before its click.
+    const nextStartHook = /const next = await nextStartEvidence\(page, `\$\{suite\}-next`, async \(\) => \{\s*await captureGate\(\)\.confirm\(\);\s*await pressFence\('the next Start'\);\s*\}, \{ openSession: \(\) => openFreshSessionInJourneyDocument\(page, journeyDoc\) \}\);/;
     it('the cold model helper and each of the four direct Starts pass the click-time readback, and nothing confirms outside it', () => {
         for (const press of [
             'const setup = await preparePrivateModelIfPrompted(page, 900_000, atClick());',
@@ -366,7 +368,7 @@ describe('J3 runner source: every capture-capable press reads back at its click'
         expect(src.match(/captureGate\(\)\.confirm\(\)/g)).toHaveLength(3);
         expect(src).toContain('beforeClick: async () => { const t = Date.now(); try { await captureGate().confirm(); } finally { spent += Date.now() - t; } },');
         expect(src).toMatch(saveConsentHook);
-        expect(src.replace(saveConsentHook, '')).not.toMatch(/^\s*await captureGate\(\)\.confirm\(\);$/m);
+        expect(src.replace(saveConsentHook, '').replace(nextStartHook, '')).not.toMatch(/^\s*await captureGate\(\)\.confirm\(\);$/m);
         expect(src).toContain('const switchClick = atClick();');
         expect(src).toContain('const editedClick = atClick();');
     });
@@ -381,7 +383,7 @@ describe('J3 runner source: every capture-capable press reads back at its click'
     });
     it('the shared helpers\' presses get the same readback', () => {
         expect(src).toMatch(saveConsentHook);
-        expect(src).toContain('const next = await nextStartEvidence(page, `${suite}-next`, () => captureGate().confirm());');
+        expect(src).toMatch(nextStartHook);
     });
     it('the gate is built in row 8 from the settled choice, before the first take; an unsettled prompt records HOLD and stops', () => {
         const settle = src.indexOf('consent = await settlePracticeConsent({');

@@ -624,8 +624,8 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
     const reviewFillerCountClaimable = fillerCountClaimable(reviewFillerEvidence) || (!inAfter && reviewFillerSnapshot.available);
     const reviewFillerCount = reviewFillerSnapshot.available && reviewFillerCountClaimable ? reviewFillerSnapshot.total : null;
     // Every word-count surface reads the withheld value: an unknown count is omitted, never printed as 0.
-    const wordsPart = shownReviewWords === null ? null : `${shownReviewWords} words`;
-    const fillerStatsLine = [reviewFillerCount === null ? null : `${reviewFillerCount} fillers`, wordsPart]
+    const wordsPart = shownReviewWords === null ? null : `${shownReviewWords} ${shownReviewWords === 1 ? 'word' : 'words'}`;
+    const fillerStatsLine = [reviewFillerCount === null ? null : `${reviewFillerCount} ${reviewFillerCount === 1 ? 'filler' : 'fillers'}`, wordsPart]
         .filter((part): part is string => part !== null)
         .join(' · ');
 

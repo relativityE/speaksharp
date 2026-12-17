@@ -7,7 +7,6 @@
  */
 import { resolve } from 'node:path';
 import { createTransformersV2Arm } from './transformersV2Arm';
-import { createTransformersV4Arm, type V4Device } from './transformersV4Arm';
 import { createMoonshineArm } from './moonshineArm';
 import type { ArmSpec } from './registry';
 import type { ArmProvenance, DecodeArm } from '../engineArm';
@@ -36,14 +35,7 @@ export function buildArm(spec: ArmSpec, corpus: ArmProvenance['corpus']): Decode
                 corpus,
             });
         case 'v4':
-            return createTransformersV4Arm({
-                id: spec.id,
-                modelId: spec.modelId,
-                dtype: typeof spec.dtype === 'object' ? spec.dtype : {},
-                device: spec.device as V4Device,
-                variantId: spec.variantId,
-                corpus,
-            });
+            throw new Error(`arm ${spec.id} is retired and cannot execute`);
         case 'moonshine-wasm':
             // Browser-lane only: its runtime IS a browser runtime. `run-browser-matrix` constructs it
             // directly against the page, so there is no Node arm to build.

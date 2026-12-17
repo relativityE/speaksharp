@@ -1,0 +1,75 @@
+"use strict";
+const {isDeepStrictEqual}=require('node:util');
+const {bindCoachingAdmission}=require('./hosted-coaching-plan.cjs');
+const {readHostedOccurrence}=require('./hosted-occurrence.cjs');
+const {DISPATCHES}=require('./regression-sequence.cjs');
+const {scoreDispatch}=require('./regression-run.cjs');
+const {J8_REASON_CODES}=require('./j8-receipt-mapping.cjs');
+const {launchDiagnosis}=require('./launch-diagnosis.cjs');
+const {rowDiagnostics,hasDiagnostics}=require('./coaching-row-allowlist.cjs');
+const deny=reason=>({admitted:false,executed:false,reason,qualification:'nightly-only'});
+/** Binds a protected launch and scores settled receipts; there is intentionally no credential or provider default. */
+async function runHostedCoaching({env,checkoutSha,servedSha,dispatch,ports}={}) {
+    const required=['readGithub','discoverServed','isAncestor','readAuthorization','reserve','launchBrowser','launchJ8','readServedSha','settle'];
+    if(!required.every(name=>typeof ports?.[name]==='function'))return deny('coaching-hosted-ports-not-installed');
+    const attempt=await readHostedOccurrence({env,checkoutSha,readGithub:ports.readGithub});
+    if(!attempt.admitted)return deny(attempt.reason);
+    let reserved=false;
+    try {
+        const release=await ports.discoverServed();
+        if(release?.allowed!==true||release.state!=='SERVED'||release.releaseSha!==servedSha||
+            await ports.isAncestor(servedSha,checkoutSha)!==true)return deny('coaching-served-build-unverified');
+        const approval=await ports.readAuthorization(attempt.occurrence,dispatch);
+        const grant=bindCoachingAdmission({occurrence:attempt.occurrence,servedSha,dispatch,bytes:approval?.bytes,pinnedDigest:approval?.pinnedDigest});
+        if(!grant)return deny('coaching-run-grant-unverified');
+        const {plan,reservation}=grant;
+        if(await ports.readServedSha()!==servedSha)return deny('coaching-release-drift-before-reservation');
+        reserved=true; // An ambiguous reservation failure is not safe to ignore.
+        if(await ports.reserve(reservation)!==true)return deny('coaching-reservation-refused');
+        const action=plan.launcher==='j8-protected-parent'?ports.launchJ8:ports.launchBrowser;
+        const launched=await action({plan,reservation});
+        const bound=launched?.drained===true && launched.executed===true &&
+            isDeepStrictEqual(launched.reservation,reservation) && launched.files instanceof Map;
+        if(!bound)return {...deny('coaching-launched-without-exact-proof'),admitted:true,stop:true,...launchDiagnosis(launched)};
+        if(await ports.readServedSha()!==servedSha)
+            return {...deny('coaching-release-drift'),admitted:true,executed:true,stop:true};
+        const expected=DISPATCHES.find(d=>d.id===dispatch);
+        for(const suite of Object.keys(expected.suites)){
+            const raw=launched.files.get(suite+'.receipt.json');
+            if(typeof raw!=='string'||Buffer.byteLength(raw)>1024*1024)
+                return {...deny('coaching-content-free-receipt-unproven'),admitted:true,executed:true,stop:true};
+            const receipt=JSON.parse(raw);
+            if(!Array.isArray(receipt?.rows)||!receipt.rows.some(r=>r.step==='receipt content-free'&&r.verdict==='PASS'))
+                return {...deny('coaching-content-free-receipt-unproven'),admitted:true,executed:true,stop:true};
+        }
+        const settling=await ports.settle({plan,reservation,files:new Map(launched.files)});
+        const settled=settling?.files;
+        if(!isDeepStrictEqual(settling?.reservation,reservation)||!(settled instanceof Map)||
+            [...launched.files].some(([name,bytes])=>settled.get(name)!==bytes))
+            return {...deny('coaching-settlement-identity-unverified'),admitted:true,executed:true,stop:true};
+        if(await ports.readServedSha()!==servedSha)
+            return {...deny('coaching-release-drift'),admitted:true,executed:true,stop:true};
+        const score=scoreDispatch(expected,settled,servedSha);
+        const telemetryVerified=settling.telemetryVerified===true;
+        const executedLegs=plan.legs.filter(id=>score.suites.some(suite=>{
+            const covered=expected.suites[suite.suite]??[];
+            return covered.includes(id)&&(suite.assertions??[]).some(row=>
+                (row.leg===id||(covered.length===1&&row.assertion!=='receipt content-free'))&&
+                ['PASS','FAIL'].includes(row.verdict));
+        }));
+        // Diagnostics only: fixed reviewed ids for non-passing rows of this dispatch's own mapped suites
+        // (coaching-row-allowlist.cjs). They never change executedLegs, legs, stop or reason; one mapped row is not evidence
+        // that a whole leg ran.
+        const diagnostics=rowDiagnostics(score.suites,{dispatchSuites:expected.suites});
+        // #10: the J8 parent runner's fixed reason labels for each non-PASS leg (closed set only; never verdict-changing).
+        const legReasons=Object.fromEntries([...score.legs].map(([id,row])=>[id,J8_REASON_CODES.filter(c=>
+            Array.isArray(row.labels)&&row.labels.includes(c))]).filter(([,labels])=>labels.length>0));
+        return {admitted:true,executed:true,qualification:'nightly-only',stop:score.stop!==null,executedLegs,
+            ...(hasDiagnostics(diagnostics)?{diagnostics}:{}),
+            ...(Object.keys(legReasons).length?{legReasons}:{}),
+            legs:Object.fromEntries([...score.legs].map(([id,row])=>[id,row.outcome==='PASS'&&!telemetryVerified?'HOLD':row.outcome])),
+            reason:score.stop!==null?'cleanup-or-settled-receipts-unverified':
+                telemetryVerified?'scored-settled-receipts':'independent-telemetry-readback-not-proven'};
+    } catch {return {...deny('coaching-hosted-runtime-unreadable'),admitted:reserved,stop:reserved};}
+}
+module.exports={runHostedCoaching};

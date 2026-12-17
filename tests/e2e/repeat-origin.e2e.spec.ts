@@ -20,6 +20,9 @@ const savedSession = (id: string, createdAt: string, words: number, fillers: num
   id, user_id: TEST_USER_ID, created_at: createdAt,
   duration: 420, total_words: words, engine: 'private', clarity_score: 88, wpm: 142,
   status: 'completed', product: 'open_mic', transcript_state: 'available',
+  pause_metrics: id === ORIGINAL_ID
+    ? {silencePercentage: 12, transitionPauses: 3, extendedPauses: 14, longestPause: 2.4}
+    : {silencePercentage: 6, transitionPauses: 2, extendedPauses: 7, longestPause: 1.8},
   transcript: 'The price includes onboarding and support.', filler_counts: fillers ? { um: fillers } : {},
   ai_suggestions: { version: 'gemini_coaching_v1', what_worked: 'Clear opening.', what_to_try_next: 'Name the price first.' },
 });
@@ -31,6 +34,13 @@ async function seed(page: Page, attempt: Record<string, unknown>): Promise<void>
     { ...progress.evaluations[0], session_id: REPEAT_ID, filler_count: 2, word_count: 250, baseline_session_id: REFERENCE_ID, previous_comparable_session_id: ORIGINAL_ID },
     { ...progress.evaluations[0], session_id: UNRELATED_LATEST_ID, filler_count: 0, word_count: 300, baseline_session_id: REFERENCE_ID, previous_comparable_session_id: REPEAT_ID },
   );
+  // Real evaluation rows are owner-bound and carry the measured duration used to normalize pause counts.
+  for (const row of progress.evaluations) {
+    Object.assign(row, { user_id: TEST_USER_ID, duration_seconds: 420 });
+  }
+  const repeated = progress.evaluations.find(row => row.session_id === REPEAT_ID);
+  if (!repeated) throw new Error('repeat fixture missing');
+  repeated.clarity_raw = 92;
   progress.attempts = [{
     id: 'attempt-outcome4', recommendation_id: 'recommendation-u3', user_id: TEST_USER_ID,
     accepted_at: '2025-01-17T14:01:00.000Z', practice_session_id: REPEAT_ID, ...attempt,
@@ -70,6 +80,9 @@ test.describe('outcome 4: the repeat shows what it repeated', () => {
       await expect(link).toHaveAttribute('href', `/progress/${ORIGINAL_ID}`);
       await expect(page.getByTestId('repeat-origin-values'))
         .toHaveText('Filler rate: 1.6 → 0.8 percent of words (original session → this repeat).');
+      await expect(page.getByTestId('repeat-clarity-comparison')).toContainText('Progress clarity: 88% → 92%');
+      await expect(page.getByTestId('repeat-clarity-comparison')).toContainText('Your session score may count fillers differently.');
+      await expect(page.getByTestId('repeat-pause-comparison')).toHaveText('Long pauses: 2.0 → 1.0 per minute');
       await expect(page.getByTestId('repeat-origin-outcome'))
         .toHaveText('Filler rate was lower on the repeat than in the original session.');
       await expect(page.getByTestId('repeat-origin-scope'))
