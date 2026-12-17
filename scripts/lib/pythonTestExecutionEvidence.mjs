@@ -110,7 +110,15 @@ export function pythonEnvironment(environment=process.env) {
     directories:{CT_EXISTING_PDFJS_DIR:directoryManifest(environment.CT_EXISTING_PDFJS_DIR,'CT_EXISTING_PDFJS_DIR')}};
 }
 
+// The nightly suite's per-file test counts and its count reporter are read by test_nightly_suite.py, which
+// validates them; a change to only one of them must still execute that suite. Exactly this directory (flat,
+// lowercase names) and this one reporter; a deleted count file is not a required input.
+const NIGHTLY_SUITE='tools/cloud-test/tests/test_nightly_suite.py';
+const NIGHTLY_COUNT_REPORTER='tools/cloud-test/tests/nightly_test_counts.mjs';
+const NIGHTLY_COUNT_FILE=/^tools\/cloud-test\/nightly\/test-counts\/[a-z0-9][a-z0-9-]*\.count$/;
 export function pythonTestRoute(file) {
+  if(file===NIGHTLY_COUNT_REPORTER)return {runner:'python-unittest-input',consumer:NIGHTLY_SUITE,applicable:true};
+  if(NIGHTLY_COUNT_FILE.test(file))return {runner:'python-unittest-input',consumer:NIGHTLY_SUITE,applicable:true,removable:true};
   if(Object.hasOwn(FULL_REQUEST_CALLS,file))return {runner:'python-unittest-input',consumer:FULL_REQUEST_TEST,applicable:true,testMethod:FULL_REQUEST_METHOD};
   const input=PYTHON_INPUT_CONTRACTS.find(item=>item.inputFile===file);
   if(input)return {runner:'python-unittest-input',consumer:input.testFile,applicable:true};

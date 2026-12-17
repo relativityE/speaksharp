@@ -394,3 +394,37 @@ test('only the exact failed nightly method can publish a bounded failure kind',(
   for(const failureKind of ['private-code', ['node-nonzero'], null, 7])
     assert.equal(inspect(file,{...row,failureKind}).failureKind,undefined);
 });
+
+test('nightly count-only and reporter-only changes select and execute the existing nightly suite (#2227 review)',async()=>{
+  const {changedEvidencePaths}=await import('../../scripts/lib/testExecutionEvidence.mjs');
+  const suite='tools/cloud-test/tests/test_nightly_suite.py';
+  const count='tools/cloud-test/nightly/test-counts/record.count',reporter='tools/cloud-test/tests/nightly_test_counts.mjs';
+  // Selection: each input routes only to the existing nightly suite, as a consumed input.
+  assert.deepEqual(selectPythonContracts([count]),[{testFile:suite,sourceFiles:[count],batch:0}]);
+  assert.deepEqual(selectPythonContracts([reporter]),[{testFile:suite,sourceFiles:[reporter],batch:0}]);
+  // Exactly the count directory and the reporter: nothing nearby borrows the suite.
+  for(const near of ['tools/cloud-test/nightly/test-counts/nested/record.count','tools/cloud-test/nightly/test-counts/record.txt',
+    'tools/cloud-test/nightly/test-counts/Record.count','tools/cloud-test/nightly/record.count','tools/cloud-test/tests/nightly_test_counts.cjs'])
+    assert.deepEqual(selectPythonContracts([near]),[],near);
+  const f=fixture();
+  try {
+    const git=(...args)=>execFileSync('git',['-C',f.root,...args],{encoding:'utf8'}).trim();
+    git('init','-q');git('config','user.email','fixture@example.test');git('config','user.name','Fixture');
+    // The consumer reads the count file and the reporter bytes it hands to Node, as the real suite does.
+    const consumer=`import unittest\nfrom pathlib import Path\nROOT=Path(__file__).resolve().parents[3]\nclass Counts(unittest.TestCase):\n def test_reads_counts_and_reporter(self):\n  self.assertEqual((ROOT/${JSON.stringify(count)}).read_text(), '11')\n  self.assertTrue((ROOT/${JSON.stringify(reporter)}).read_bytes())\n`;
+    for(const [file,bytes] of [[count,'10'],[reporter,'export default async function* r(){}\n'],[suite,consumer]]) {
+      fs.mkdirSync(path.dirname(path.join(f.root,file)),{recursive:true});fs.writeFileSync(path.join(f.root,file),bytes);
+    }
+    git('add','.');git('commit','-qm','baseline');
+    const base=git('rev-parse','HEAD');
+    // A count-only change: the changed-evidence gate sees it and the selected suite really executes and consumes it.
+    fs.writeFileSync(path.join(f.root,count),'11');
+    assert.deepEqual(changedEvidencePaths(f.root,base),[count]);
+    const files=[count],options={root:f.root,base,provenance:f.provenance,files,environment:f.environment,runtimeOptions:realRuntimeOptions(f)};
+    const receipt=producePythonReceipt({...options,batch:0,drain:()=>({status:'drained'})});
+    assert.deepEqual([...validatePythonReceipt(receipt,options)],[count]);
+    // A deleted count file (its test file removed too) is no longer an input: it is neither required nor credited.
+    fs.rmSync(path.join(f.root,count));
+    assert.deepEqual(changedEvidencePaths(f.root,base),[]);
+  } finally {fs.rmSync(f.root,{recursive:true,force:true});}
+});

@@ -317,13 +317,17 @@ class NightlySuite(unittest.TestCase):
         with self.isolated_candidate() as (nightly, env):
             files = sorted(str(p) for p in (nightly / "tests").glob("*.test.cjs"))
             self.assertTrue(files, "no nightly test files found")
-            declared, problems = declared_test_counts(nightly, nightly / "test-counts")
+            # Read the checked-in counts and reporter bytes themselves (the offline patch never touches either), so a
+            # change to only a count file or the reporter is consumed by this exact test, not by a private copy.
+            declared, problems = declared_test_counts(nightly)
             if problems:
                 raise NightlySuiteFailure("count-declaration", "\n".join(problems))
             counts_path = nightly.parent / "nightly-test-counts.json"
+            reporter = nightly.parent / "nightly-count-reporter.mjs"
+            reporter.write_bytes(COUNT_REPORTER.read_bytes())
             try:
                 r = subprocess.run(["node", "--test", "--test-reporter=tap", "--test-reporter-destination=stdout",
-                                    f"--test-reporter={COUNT_REPORTER}", f"--test-reporter-destination={counts_path}", *files],
+                                    f"--test-reporter={reporter}", f"--test-reporter-destination={counts_path}", *files],
                                    capture_output=True, text=True, cwd=nightly, env=env, timeout=180)
             except subprocess.TimeoutExpired as error:
                 raise NightlySuiteFailure("node-timeout", "Nightly Node tests exceeded 180 seconds") from error
