@@ -1251,6 +1251,9 @@ const RUN_OWNED_START_RECOVERY=Object.freeze({name:'20261217013000_run_owned_int
 // The one J7.c recovery-pin repair: digest-pinned inventory only, like the recovery it repairs.
 const RUN_OWNED_START_RECOVERY_REPIN=Object.freeze({name:'20261217140000_repin_run_owned_start_recovery_j7c.sql',
   version:'20261217140000',sha256:'f0ab32bb50726e3a2b38af3722cac729f226cd515c5afd9377795da6cb6eed7c'});
+// Its lint forward fix (the two window constants typed): digest-pinned inventory only, like the repair.
+const RUN_OWNED_START_RECOVERY_REPIN_TYPED=Object.freeze({name:'20261217180000_repin_j7c_typed_window_constants.sql',
+  version:'20261217180000',sha256:'045c63ca154b66a0197e46b9a4007286a1ac8283f50e0cb2707d8ef211ffb360'});
 const COMMON_WITHHELD_MIGRATIONS=Object.freeze([
   PAYMENT_WALL_MIGRATION,
   ...REVIEWED_UNRELATED_MIGRATIONS,
@@ -1308,7 +1311,7 @@ export function buildMainU1ReplayPlan(rows, profile = 'main-120') {
     :profile===AT_CAP_FIRST_COMPLETION_PROFILE?[MAIN_COMPLETION_BILLING_MIGRATION,...REVIEWED_UNRELATED_MIGRATIONS,COMPLETION_QUALIFICATION_MIGRATION,TERMINAL_EMAIL_MINIMIZATION]
     :FROM_SAVE_JOURNAL.includes(profile)?[MAIN_COMPLETION_BILLING_MIGRATION,...REVIEWED_UNRELATED_MIGRATIONS,COMPLETION_QUALIFICATION_MIGRATION,TERMINAL_EMAIL_MINIMIZATION,TAKE_CROSSES_EXPIRY_MIGRATION,AT_CAP_LEASE_MIGRATION,AT_CAP_FIRST_COMPLETION_MIGRATION]
     :REVIEWED_WITHHELD_MIGRATIONS;
-  const withheldPins=[...historicalWithheldPins,STRICT_APP_INSTANCE,CLOSED_TAB_CHECKPOINT_MIGRATION,CANARY_READINESS_OBSERVER,J6_RELOAD_GRACE,FEEDBACK_FENCE_OPEN_LOCK,RUN_OWNED_START_RECOVERY,RUN_OWNED_START_RECOVERY_REPIN];
+  const withheldPins=[...historicalWithheldPins,STRICT_APP_INSTANCE,CLOSED_TAB_CHECKPOINT_MIGRATION,CANARY_READINESS_OBSERVER,J6_RELOAD_GRACE,FEEDBACK_FENCE_OPEN_LOCK,RUN_OWNED_START_RECOVERY,RUN_OWNED_START_RECOVERY_REPIN,RUN_OWNED_START_RECOVERY_REPIN_TYPED];
   const withheld=actual.filter(row=>withheldPins.some(pin=>pin.name===row.name));
   for(const row of withheld) assert.equal(row.sha256,withheldPins.find(pin=>pin.name===row.name).sha256,
     'reviewed withheld migration digest changed: '+row.name);
