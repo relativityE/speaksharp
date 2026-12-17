@@ -136,7 +136,7 @@ const retentionPinsFixture = Object.freeze({
   sha256:'e2284ebe3a3b499df71da7a5c24ab577e34affa3fe5e23c4cfa0955eaf22d95c',
   consumerSha256:'27533d504979c2e888aa2de5454dc58878f47d663aa004c84f167651097751c3',
   workflowFile:'.github/workflows/db-contract-matrix.yml', protocol:'retention-pins',
-  workflowSha256:'0dffc68a291deff34a38df4fe94c323350f2dee287e208f40fa389acebf8be2e',
+  workflowSha256:'77d99f36b882cf81a7195a7f2b298bdf812176d20a351495aafd87ecf8ce83dd',
   resolverSha256:'63935ffc8708aba82aa2721b224cd4da3c3a2e3d19b748477ec469d6478fdfd3',
 });
 const deployedCoachingFixture = Object.freeze({
