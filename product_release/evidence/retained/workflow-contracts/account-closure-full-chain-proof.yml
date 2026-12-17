@@ -34,7 +34,8 @@ on:
       - 'tests/db/run-owned-interrupted-start-recovery-realpg.test.mjs'
       - 'scripts/run-owned-start-recovery-db-postflight.sql'
       - 'scripts/lib/runOwnedStartRecoveryReport.mjs'
-      - 'tests/db/run-owned-start-recovery-auth-localstack.test.mjs'
+      - 'tests/db/run-owned-start-recovery-auth.localstack.mjs'
+      - 'tests/db/run-owned-start-recovery-auth-localstack-plan.test.mjs'
       - 'scripts/lib/feedbackFenceMigrationPostflight.mjs'
       - 'scripts/feedback-fence-migration-postflight.mjs'
       - 'tests/db/account-closure-concurrency-realpg.mjs'
@@ -271,14 +272,12 @@ jobs:
           { echo "LOCAL_SUPABASE_URL=$api_url"; echo "LOCAL_SUPABASE_SERVICE_ROLE_KEY=$service_key"; } >> "$GITHUB_ENV"
       - name: Prove the strict Auth lookup on the exact requested head
         timeout-minutes: 3
-        env:
-          RUN_OWNED_AUTH_LOCALSTACK: required
         run: |
           set -euo pipefail
           actual_head="$(git rev-parse HEAD)"
           [ "$actual_head" = "$PROOF_HEAD_SHA" ] || { echo '::error::disposable Auth proof source differs from requested head'; exit 1; }
-          node --test tests/db/run-owned-start-recovery-auth-localstack.test.mjs
+          node tests/db/run-owned-start-recovery-auth.localstack.mjs
       - name: Stop the disposable stack (always)
         if: ${{ always() }}
         timeout-minutes: 3
-        run: supabase stop --no-backup --workdir "$RUNNER_TEMP/run-owned-auth" || true
+        run: supabase stop --no-backup --workdir "$RUNNER_TEMP/run-owned-auth"
