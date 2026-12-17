@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { inspectBaseOnlyCiInputs } from './ciCarryInputIdentity.mjs';
 import { REQUIRED_RELEASE_JOBS } from '../production-release-policy.mjs';
+import { priorReadyRun, verifyReadyRunJobs } from './ciReadyReuseRun.mjs';
 
 const SHA = /^(?!0{40}$)[0-9a-f]{40}$/;
 const REPO = 'relativityE/speaksharp';
@@ -29,12 +30,16 @@ export function verifyIntegrationCheckout(root, base, head, checkout, priorHead)
 }
 
 export async function verifyBaseOnlyEngineering({ root, repository, eventName, event, checkoutHead, read, readArtifact,
-    inspect = inspectBaseOnlyCiInputs, verifyCheckout = verifyIntegrationCheckout } = {}) {
+    currentRunId, inspect = inspectBaseOnlyCiInputs, verifyCheckout = verifyIntegrationCheckout } = {}) {
     const pr = event?.pull_request?.number;
-    const oldHead = event?.before, newHead = event?.after, newBase = event?.pull_request?.base?.sha;
-    if (repository !== REPO || eventName !== 'pull_request' || event?.action !== 'synchronize'
+    const ready = event?.action === 'ready_for_review';
+    const newHead = ready ? event?.pull_request?.head?.sha : event?.after;
+    const oldHead = ready ? newHead : event?.before;
+    const newBase = event?.pull_request?.base?.sha;
+    if (repository !== REPO || eventName !== 'pull_request' || (!ready && event?.action !== 'synchronize')
         || !positive(pr) || ![oldHead,newHead,newBase,checkoutHead].every(validSha)
-        || oldHead === newHead || event.pull_request.head?.sha !== newHead || event.pull_request.base?.ref !== 'main'
+        || (ready ? !positive(currentRunId) : oldHead === newHead)
+        || event.pull_request.head?.sha !== newHead || event.pull_request.base?.ref !== 'main'
         || event.pull_request.base?.repo?.full_name !== REPO || event.pull_request.head?.repo?.full_name !== REPO
         || event.pull_request.draft !== false) return hold('not-a-bounded-same-repo-refresh');
     try {
@@ -50,21 +55,30 @@ export async function verifyBaseOnlyEngineering({ root, repository, eventName, e
             || list.workflow_runs.some(r => !positive(r.id) || !Number.isFinite(date(r.created_at)))
             || new Set(list.workflow_runs.map(r => r.id)).size !== list.workflow_runs.length) return hold('prior-run-list-incomplete');
         const candidates = list.workflow_runs.filter(r => r.head_sha === oldHead && r.event === 'pull_request');
-        const run = candidates.sort((a,b) => date(b.created_at)-date(a.created_at) || b.id-a.id)[0];
+        // Ready is the only case where this workflow may skip its own run in the list.
+        const readyResult = ready ? priorReadyRun({ history:list, repository, head:newHead, currentRunId }) : null;
+        if (ready && !readyResult.eligible) return hold(readyResult.reason);
+        const run = readyResult?.run ?? candidates.sort((a,b) => date(b.created_at)-date(a.created_at) || b.id-a.id)[0];
         if (!run || run.repository?.full_name !== REPO || run.head_repository?.full_name !== REPO
-            || run.path !== CI || !positive(run.run_attempt) || run.status !== 'completed' || run.conclusion !== 'success')
+            || run.path !== CI || !positive(run.run_attempt) || run.status !== 'completed'
+            || (!ready && run.conclusion !== 'success'))
             return hold('prior-exact-full-run-not-green');
         const detailed = await read(`${endpoint}/actions/runs/${run.id}/attempts/${run.run_attempt}`);
         if (detailed.id !== run.id || detailed.run_attempt !== run.run_attempt || detailed.head_sha !== oldHead
             || detailed.event !== 'pull_request' || detailed.path !== CI || detailed.status !== 'completed'
-            || detailed.conclusion !== 'success' || detailed.updated_at !== run.updated_at
+            || detailed.conclusion !== run.conclusion || detailed.updated_at !== run.updated_at
             || !Number.isFinite(date(detailed.run_started_at))) return hold('prior-attempt-not-exact');
         const response = await read(`${endpoint}/actions/runs/${run.id}/attempts/${run.run_attempt}/jobs?per_page=100`);
         const jobs = response?.jobs;
         if (!Array.isArray(jobs) || response.total_count !== jobs.length || jobs.length > 100
             || new Set(jobs.map(j => j.id)).size !== jobs.length || jobs.some(j => !positive(j.id)))
             return hold('prior-job-list-incomplete');
-        for (const name of REQUIRED) {
+        if (ready) {
+            const decision = verifyReadyRunJobs({ run, response });
+            if (!decision.eligible) return hold(decision.reason);
+        }
+        const requiredJobs = ready ? [...REQUIRED].filter(name => !['exact-head-review-qualification', 'merge-qualification'].includes(name)) : REQUIRED;
+        for (const name of requiredJobs) {
             const matching = jobs.filter(j=> j.name === name);
             const [job] = matching;
             if (matching.length !== 1 || job.head_sha !== oldHead || job.run_id !== run.id
@@ -88,7 +102,7 @@ export async function verifyBaseOnlyEngineering({ root, repository, eventName, e
         const observed = origin?.qualityProvenance;
         const recordedCheckout = recorded?.commit;
         const oldBase = origin?.comparisonBase;
-        if (!validSha(oldBase)) return hold('prior-origin-identity-mismatch');
+        if (!validSha(oldBase) || (ready && oldBase !== newBase)) return hold('prior-origin-identity-mismatch');
         // GitHub omits associations on some historical PR runs. If present,
         // they must agree; the independently resolved actual checkout binds the base.
         const links = run.pull_requests;
@@ -107,8 +121,10 @@ export async function verifyBaseOnlyEngineering({ root, repository, eventName, e
             || originalCheckout.tree?.sha !== observed.tree || originalCheckout.parents?.length !== 2
             || originalCheckout.parents[0].sha !== oldBase || originalCheckout.parents[1].sha !== oldHead)
             return hold('prior-integration-checkout-not-exact');
-        const inputs = inspect({root,oldBase,oldHead,newBase,newHead});
-        if (inputs.status !== 'INPUT_MATCH') return hold(inputs.reason);
+        if (!ready) {
+            const inputs = inspect({root,oldBase,oldHead,newBase,newHead});
+            if (inputs.status !== 'INPUT_MATCH') return hold(inputs.reason);
+        } // Ready separately proved the same immutable base, head and integration tree.
         // An equal PR tree is insufficient if a candidate supplied a replacement
         // workflow; compare exact GitHub-controlled Git blobs across the four refs.
         for (const file of [CI, 'scripts/production-release-policy.mjs']) {
@@ -117,10 +133,16 @@ export async function verifyBaseOnlyEngineering({ root, repository, eventName, e
         }
         const stillCurrent = await read(`${endpoint}/actions/runs/${run.id}`);
         if (stillCurrent?.id !== run.id || stillCurrent.head_sha !== oldHead || stillCurrent.run_attempt !== run.run_attempt
-            || stillCurrent.status !== 'completed' || stillCurrent.conclusion !== 'success' || stillCurrent.updated_at !== run.updated_at)
+            || stillCurrent.status !== 'completed' || stillCurrent.conclusion !== run.conclusion || stillCurrent.updated_at !== run.updated_at)
             return hold('prior-attempt-superseded');
+        if (ready) {
+            const latest = priorReadyRun({ history:await read(`${endpoint}/actions/workflows/ci.yml/runs?event=pull_request&head_sha=${oldHead}&per_page=100`),
+                repository, head:newHead, currentRunId });
+            if (!latest.eligible || latest.run.id !== run.id || latest.run.run_attempt !== run.run_attempt
+                || latest.run.updated_at !== run.updated_at) return hold('prior-attempt-superseded');
+        }
         if (!same(await read(`${endpoint}/pulls/${pr}`))) return hold('live-pr-moved');
-        return { eligible:true, kind:'verified-base-only-engineering-reuse', repository, pr,
+        return { eligible:true, kind:ready ? 'verified-ready-engineering-reuse' : 'verified-base-only-engineering-reuse', repository, pr,
             source:{head:oldHead,base:oldBase,checkoutHead:recordedCheckout,tree:observed.tree,artifactId:artifact.id,artifactDigest:artifact.digest,runId:run.id,attempt:run.run_attempt},
             target:{head:newHead,base:newBase,checkoutHead} };
     } catch {
@@ -129,17 +151,22 @@ export async function verifyBaseOnlyEngineering({ root, repository, eventName, e
 }
 
 export function acceptBaseOnlyAudit(proof, env) {
-    return proof?.eligible === true && proof.kind === 'verified-base-only-engineering-reuse'
+    const ready = proof?.kind === 'verified-ready-engineering-reuse';
+    const boundSource = ready
+        ? env.PR_ACTION === 'ready_for_review' && proof.source?.head === proof.target?.head
+            && proof.source?.base === proof.target?.base && proof.source?.runId !== Number(env.GITHUB_RUN_ID)
+        : proof?.kind === 'verified-base-only-engineering-reuse' && proof.source?.head === env.PR_BEFORE_SHA
+            && proof.source?.head !== proof.target?.head && proof.source?.base !== proof.target?.base
+            && proof.reviewHead === proof.target?.head && proof.reviewBase === proof.target?.base;
+    return proof?.eligible === true && boundSource
         && proof.repository === REPO && env.GITHUB_REPOSITORY === REPO && env.GITHUB_EVENT_NAME === 'pull_request'
         && String(proof.pr) === env.PR_NUMBER && validSha(proof.target?.head) && proof.target.head === env.PR_HEAD_SHA
         && validSha(proof.target.base) && proof.target.base === env.PR_BASE_SHA
         && validSha(proof.target.checkoutHead) && proof.target.checkoutHead === env.GITHUB_SHA
-        && validSha(proof.source?.head) && proof.source.head === env.PR_BEFORE_SHA && proof.source.head !== proof.target.head
-        && validSha(proof.source.base) && proof.source.base !== proof.target.base
+        && validSha(proof.source?.head) && validSha(proof.source.base)
         && validSha(proof.source.checkoutHead) && validSha(proof.source.tree) && positive(proof.source.artifactId)
         && typeof proof.source.artifactDigest === 'string' && ORIGIN_DIGEST.test(proof.source.artifactDigest)
         && positive(proof.source.runId) && positive(proof.source.attempt)
-        && proof.reviewHead === proof.target.head && proof.reviewBase === proof.target.base
         && proof.runId === env.GITHUB_RUN_ID && proof.runAttempt === env.GITHUB_RUN_ATTEMPT
         && /^[1-9]\d*$/.test(proof.runId ?? '') && /^[1-9]\d*$/.test(proof.runAttempt ?? '');
 }

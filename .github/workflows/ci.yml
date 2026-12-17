@@ -9,8 +9,8 @@ on:
     branches: [main]
   pull_request:
     # Domain and U3 used to run on PRs to any branch; core CI and SCA still select main below.
-    # GitHub's defaults (opened, synchronize, reopened) plus ready_for_review: marking a draft Ready starts the full
-    # merge-candidate lane by itself (the scope job reads the live draft flag), with no empty commit or draft→Ready cycle.
+    # Ready runs the full lane for an untested draft, or verifies exact prior engineering without rerunning it.
+    # Both paths still require current review and the same protected report.
     types: [opened, synchronize, reopened, ready_for_review]
   # #1501 — the merge queue tests the exact candidate tree (latest `main` + the queued PR) on this event.
   # It carries no `pull_request` object, so every step below that reads one falls back explicitly.
@@ -119,12 +119,12 @@ jobs:
 
       - name: Verify exact prior full evidence for an unchanged-tree base refresh
         id: base_only
-        if: github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.event.pull_request.draft == false && github.event.pull_request.head.repo.full_name == github.repository
+        if: github.event_name == 'pull_request' && (github.event.action == 'synchronize' || github.event.action == 'ready_for_review') && github.event.pull_request.draft == false && github.event.pull_request.head.repo.full_name == github.repository
         env:
           READ_TOKEN: ${{ github.token }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          if ! git diff --quiet HEAD "$PR_BASE_SHA" -- .github/workflows/ci.yml scripts/lib/ciBaseOnlyEvidence.mjs scripts/lib/ciCarryInputIdentity.mjs scripts/lib/releaseEvidenceEligibility.mjs scripts/production-release-policy.mjs scripts/collect-review-qualification.mjs scripts/review-qualification.mjs scripts/save-release-record.mjs scripts/lib/releaseRecordFile.mjs scripts/lib/releaseDocumentationRecord.mjs scripts/review-carry-forward.mjs scripts/ci-change-scope.mjs; then
+          if ! git diff --quiet HEAD "$PR_BASE_SHA" -- .github/workflows/ci.yml scripts/lib/ciBaseOnlyEvidence.mjs scripts/lib/ciReadyReuseRun.mjs scripts/lib/ciCarryInputIdentity.mjs scripts/lib/releaseEvidenceEligibility.mjs scripts/production-release-policy.mjs scripts/collect-review-qualification.mjs scripts/review-qualification.mjs scripts/save-release-record.mjs scripts/lib/releaseRecordFile.mjs scripts/lib/releaseDocumentationRecord.mjs scripts/review-carry-forward.mjs scripts/ci-change-scope.mjs; then
             echo 'Keep full CI: reuse verifier differs from the protected base.'
             exit 0
           fi
@@ -140,10 +140,17 @@ jobs:
             return response.json();
           };
           const result = await verifyBaseOnlyEngineering({ root:process.cwd(), repository:env.GITHUB_REPOSITORY,
-            eventName:env.GITHUB_EVENT_NAME, event:JSON.parse(readFileSync(env.GITHUB_EVENT_PATH,'utf8')), checkoutHead:env.GITHUB_SHA, read,
+            eventName:env.GITHUB_EVENT_NAME, event:JSON.parse(readFileSync(env.GITHUB_EVENT_PATH,'utf8')), checkoutHead:env.GITHUB_SHA,
+            currentRunId:Number(env.GITHUB_RUN_ID), read,
             readArtifact:({artifactId,digest})=>downloadPriorCiOrigin({artifactId,digest,token:env.READ_TOKEN}) });
           console.log(result.eligible ? 'Verified unchanged-tree prior CI evidence.' : `Keep full CI: ${result.reason}`);
-          if (result.eligible) {
+          if (result.eligible && result.kind === 'verified-ready-engineering-reuse') {
+            // Ready itself triggers review. The review job below must qualify it independently;
+            // a review still running here is not a reason to discard already tested engineering.
+            const proof = JSON.stringify({...result,runId:env.GITHUB_RUN_ID,runAttempt:env.GITHUB_RUN_ATTEMPT});
+            writeFileSync(`${env.RUNNER_TEMP}/base-only-evidence.json`, proof + '\n', {flag:'wx'});
+            appendFileSync(env.GITHUB_OUTPUT, `proof=${proof}\n`);
+          } else if (result.eligible) {
             let currentReview;
             try {
               const pull = await readPullRequest({repository:result.repository,number:result.pr,token:env.READ_TOKEN});
@@ -1587,6 +1594,7 @@ jobs:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_BEFORE_SHA: ${{ github.event.before }}
+          PR_ACTION: ${{ github.event.action }}
           FULL_REQUIRED: ${{ needs.scope.outputs.full_required }}
           DOCS_LANE: ${{ needs.scope.outputs.docs_lane }}
           DOCS_RESULT: ${{ needs.docs-evidence.result }}
@@ -1760,6 +1768,7 @@ jobs:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_BEFORE_SHA: ${{ github.event.before }}
+          PR_ACTION: ${{ github.event.action }}
           FULL_REQUIRED: ${{ needs.scope.outputs.full_required }}
           EVENT_NAME: ${{ github.event_name }}
           RESULTS: ${{ toJSON(needs) }}
