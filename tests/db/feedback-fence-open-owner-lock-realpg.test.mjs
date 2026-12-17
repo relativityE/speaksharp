@@ -54,7 +54,10 @@ test('J7.c 20261216190000: the feedback-fence open locks its Auth owner row (ful
   assert.ok(bin, 'NOT RUN: installed local PostgreSQL initdb/pg_ctl/psql toolchain unavailable');
   // Negative control: FENCE_LOCK_WITHOUT=1 replays the chain without 20261216190000 (today's Production definition); the
   // race and pin assertions must then fail.
-  const migrations = readdirSync(DIR).filter(isProductReplayMigration).filter(f => f !== LOCK || process.env.FENCE_LOCK_WITHOUT !== '1').sort();
+  // Scoped to this proof's own prefix: the chain through 20261216190000. A later reviewed migration (e.g. 20261217013000) is
+  // proven by its own suite and must not change what this one replays.
+  const migrations = readdirSync(DIR).filter(isProductReplayMigration).filter(f => f <= LOCK)
+    .filter(f => f !== LOCK || process.env.FENCE_LOCK_WITHOUT !== '1').sort();
   assert.ok(process.env.FENCE_LOCK_WITHOUT === '1' || migrations.at(-1) === LOCK, `last replayed migration is ${migrations.at(-1)}`);
   const root = mkdtempSync(join(tmpdir(), 'fence-lock-'));
   const data = join(root, 'data'), socket = join(root, 'socket'); mkdirSync(socket);
