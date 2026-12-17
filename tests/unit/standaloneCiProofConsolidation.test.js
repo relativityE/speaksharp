@@ -29,6 +29,13 @@ describe('formerly standalone PR/push evidence jobs', () => {
         }
     });
 
+    it('waits for the supplemental jobs audited on a Ready retry before qualifying a merge', () => {
+        const merge = ci.jobs['merge-qualification'];
+        for (const id of ['sca-osv', 'domain-zero-reference', 'u3-deps-prep', 'cross-page-evidence']) {
+            expect(merge.needs).toContain(id);
+        }
+    });
+
     it('keeps the SCA and domain proof steps and least privileges', () => {
         const sca = source('product_release/evidence/retained/workflow-contracts/sca.yml');
         const domain = source('product_release/evidence/retained/workflow-contracts/no-unaffiliated-domain.yml');
