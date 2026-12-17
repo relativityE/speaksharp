@@ -23,7 +23,7 @@ import { delimiter, isAbsolute, join, resolve } from 'node:path';
 import process from 'node:process';
 import { clearTimeout, setTimeout } from 'node:timers';
 import { setTimeout as delay } from 'node:timers/promises';
-import { buildRunOwnedStartRecoveryReport, runOwnedAccountDigest } from '../../scripts/lib/runOwnedStartRecoveryReport.mjs';
+import { buildRunOwnedStartRecoveryReport, collectRunOwnedStartRecovery, runOwnedAccountDigest } from '../../scripts/lib/runOwnedStartRecoveryReport.mjs';
 import { isProductReplayMigration } from '../helpers/productReplayMigrations.mjs';
 import { createRequire } from 'node:module';
 const requireCjs = createRequire(import.meta.url);
@@ -348,6 +348,37 @@ test('run-owned interrupted-Start recovery: fence, removal and receipt in one tr
       assert.deepEqual(recover(g), { status: 'NOTHING_FOUND', found: 0 });
       assert.equal(stamped(gone.key), false);
       assert.deepEqual(read(gone.key), { status: 'NOT_RECOVERED', target: gone.key, pinned: true });
+    });
+
+    await t.test('pin step (#2225 follow-up): the collector pins an unpinned target, then recovers; a refused pin recovers nothing', async () => {
+      // The real collector over real SQL: one service-role call per database function, Auth read from auth.users.
+      const calls = [];
+      const rpc = async (name, args) => {
+        calls.push(name);
+        const values = Object.values(args).map(v => `'${v}'`).join(',');
+        return JSON.parse(last(`${as(randomUUID(), 'service_role')} SELECT public.${name}(${values});`));
+      };
+      const getUserById = async id => ({ status: sql(`SELECT count(*) FROM auth.users WHERE id='${id}'`) === '0' ? 'not_found' : 'found' });
+      const collect = (a, pin = a.pin) => collectRunOwnedStartRecovery({ target: { key: a.tg.key, runId: a.tg.runId, attempt: 1, leg: 'J7.c' },
+        pin, rpc, getUserById });
+      // Unpinned J7.c shape: read (unpinned) -> register (confirmed) -> recover -> account read -> Auth not found -> CLEARED.
+      const u = stuck(target(), { pinned: false });
+      assert.deepEqual(read(u.tg.key), { status: 'NOT_RECOVERED', target: u.tg.key, pinned: false });
+      const cleared = await collect(u);
+      assert.equal(cleared.cleared, true, JSON.stringify(cleared));
+      assert.deepEqual(calls, ['read_run_owned_start_recovery_v1', 'register_run_owned_start_recovery_pin_v1',
+        'recover_run_owned_interrupted_start_v1', 'read_run_owned_start_recovery_account_v1']);
+      assert.deepEqual(state(u.uid), GONE);
+      assert.equal(JSON.stringify(cleared).includes(u.pin) || JSON.stringify(cleared).includes(u.uid), false);
+      // Another digest already pinned on the target: the register refuses, the recovery is never called, nothing changes.
+      calls.length = 0;
+      const p = stuck(target(), { pinned: false });
+      assert.deepEqual(register(p.tg.key, digest(p.tg.runId, 1, 'J7.c', randomUUID())), { pinned: true, repeated: false });
+      const before = state(p.uid);
+      assert.deepEqual(await collect(p), { cleared: false, reason: 'pin-unconfirmed' });
+      assert.deepEqual(calls, ['read_run_owned_start_recovery_v1', 'register_run_owned_start_recovery_pin_v1']);
+      assert.deepEqual(state(p.uid), before, 'a refused pin changed nothing');
+      assert.equal(stamped(p.tg.key), false);
     });
 
     await t.test('shape: a take, a second obligation, owned feedback, a feedback fence, a foreign or unbound claim change nothing', () => {
