@@ -19,7 +19,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 NIGHTLY = ROOT / "nightly"
-EXPECTED_TESTS = 1183  # +10 preserved-33 (default-off fixed pin, replay and null-digest controls, judge negatives, record never clears). Linux: the full offline packet, including the three direct module contracts. +8 run-inventory manual target (exact binding, manual key both ways, nonzero, unreadable, one active target). +3 coaching failure kinds. +1 exact manual-run cleanup writer.
+EXPECTED_TESTS = 1187  # Linux: the full offline packet, including the three direct module contracts. +8 run-inventory manual target (exact binding, manual key both ways, nonzero, unreadable, one active target). +3 coaching failure kinds. +4 ordinary readback split. +10 preserved-33 guard. +1 J7.c cleanup guard.
 REPO = ROOT.parents[1]
 OFFLINE_PATCH = ROOT / "tests" / "fixtures" / "j4a-offline-packet.patch.fixture"
 OFFLINE_PATCH_SHA256 = "c303fd09075e7241d5eba1ee5388bc458db2c87647d66a82df57b0e1a80df006"
@@ -58,6 +58,13 @@ REVIEWED_OFFLINE_TEST_SHA256 = {
     "j4a-supervised-entrypoint.test.cjs.fixture": "64a018b508377be9faa4843134d23dc42935c5b66b42a3c2c003a13780627ef8",
     "j4a-supervisor-termination.test.cjs.fixture": "4e96f432f4a5a1c217851b693df89456a5c8f8faba31be0a71d197b1cdc597c7",
 }
+
+class NightlySuiteFailure(AssertionError):
+    # The evidence reporter publishes a fixed code, never this exception's message.
+    def __init__(self, code, detail):
+        super().__init__(detail)
+        self.nightly_failure_code = code
+
 
 class NightlySuite(unittest.TestCase):
     def test_exact_j4a_fixture_bytes(self):
@@ -144,12 +151,18 @@ class NightlySuite(unittest.TestCase):
         with self.isolated_candidate() as (nightly, env):
             files = sorted(str(p) for p in (nightly / "tests").glob("*.test.cjs"))
             self.assertTrue(files, "no nightly test files found")
-            r = subprocess.run(["node", "--test", "--test-reporter=tap", *files], capture_output=True,
-                               text=True, cwd=nightly, env=env, timeout=180)
+            try:
+                r = subprocess.run(["node", "--test", "--test-reporter=tap", *files], capture_output=True,
+                                   text=True, cwd=nightly, env=env, timeout=180)
+            except subprocess.TimeoutExpired as error:
+                raise NightlySuiteFailure("node-timeout", "Nightly Node tests exceeded 180 seconds") from error
         failures = re.findall(r"(?m)^ *not ok .*\n(?:^(?! *# Subtest:| *ok | *not ok ).*\n)*", r.stdout)
-        self.assertEqual(r.returncode, 0, "\n".join(failures)[-5000:] + r.stdout[-500:] + r.stderr[-1000:])
+        if r.returncode != 0:
+            raise NightlySuiteFailure("node-nonzero", "\n".join(failures)[-5000:] + r.stdout[-500:] + r.stderr[-1000:])
         counts = {k: int(v) for k, v in re.findall(r"^# (tests|pass|fail|skipped|todo|cancelled) (\d+)$", r.stdout, re.M)}
-        self.assertEqual(counts, {"tests": EXPECTED_TESTS, "pass": EXPECTED_TESTS, "fail": 0, "skipped": 0, "todo": 0, "cancelled": 0})
+        expected = {"tests": EXPECTED_TESTS, "pass": EXPECTED_TESTS, "fail": 0, "skipped": 0, "todo": 0, "cancelled": 0}
+        if counts != expected:
+            raise NightlySuiteFailure("tap-count-mismatch", f"Observed {counts}; expected {expected}")
 
     def test_candidate_journal_breaks_fail_and_recover_in_the_isolated_packet(self):
         with self.isolated_candidate() as (nightly, env):

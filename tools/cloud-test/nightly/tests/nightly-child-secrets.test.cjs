@@ -85,7 +85,11 @@ test('the derived per-leg sets are the reviewed minimum', () => {
     assert.deepEqual(sets['coaching-j3-a'], [...coaching].sort());
     assert.deepEqual(sets['coaching-j3-b'], [...coaching, 'NIGHTLY_J3B_CLAUDE_GRANT'].sort());
     for (const leg of ['ordinary-j4-a', 'ordinary-j4-b', 'ordinary-j5-a', 'ordinary-j5-b', 'ordinary-j5-c', 'ordinary-j6',
-        'ordinary-j7-a', 'ordinary-j7-b', 'ordinary-j7-c']) assert.deepEqual(sets[leg], supabase, leg);
+        'ordinary-j7-a', 'ordinary-j7-b', 'ordinary-j7-c']) {
+        // #9: the ordinary scorer PASSes only on the independent PostHog readback, which runs in the protected parent
+        // (ordinary-readback.cjs); the browser child's own env never carries these (run-owned-browser.test.cjs).
+        assert.deepEqual(sets[leg], coaching.slice().sort(), leg);
+    }
     for (const leg of ['sandbox-deletion', 'sandbox-j2', 'sandbox-j9-a']) assert.deepEqual(sets[leg], stripe, leg);
     for (const set of Object.values(sets)) {
         assert.ok(!set.includes('GEMINI_API_KEY'), 'manual paid_value_loop key never reaches a nightly leg');
