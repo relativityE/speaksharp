@@ -6,7 +6,8 @@
 // transaction that stamped it), AND the Auth admin API reporting that same account id as not found. A migration ledger row,
 // a green postflight, NOTHING_FOUND (already absent), a HOLD, or an Auth lookup that is anything but an explicit not-found
 // never yields CLEARED. The pin (the owner's account digest) is sent only to the recovery and the account-id read; it and the
-// account id are never returned, logged or placed in a report.
+// account id are never returned, logged or placed in a report. Before the one recovery call, the pin is registered for the exact
+// target and must be confirmed (register_run_owned_start_recovery_pin_v1 answers pinned: true for this same digest).
 import { createHash } from 'node:crypto';
 
 const DIGEST = /^[0-9a-f]{64}$/;
@@ -89,6 +90,16 @@ export async function collectRunOwnedStartRecovery({ target, pin, rpc, getUserBy
         return no('receipt-unreadable');
     }
     if (receipt?.status === 'NOT_RECOVERED') {
+        // Pin first (#2225 follow-up, PO-approved): register the owner's digest for THIS exact target and require the database
+        // to confirm it is pinned with this same digest (`pinned: true`, first time or `repeated`). Any other answer — another
+        // digest already pinned, malformed, unknown target, or an error — holds with no recovery call. Write-once in SQL.
+        let pinned;
+        try {
+            pinned = await rpc('register_run_owned_start_recovery_pin_v1', { p_target: target.key, p_owner_digest: pin });
+        } catch {
+            return no('pin-unconfirmed');
+        }
+        if (pinned?.pinned !== true) return no('pin-unconfirmed');
         try {
             receipt = await rpc('recover_run_owned_interrupted_start_v1', { p_target: target.key, p_owner_digest: pin });
         } catch {

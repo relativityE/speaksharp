@@ -90,15 +90,17 @@ describe('collectRunOwnedStartRecovery', () => {
     const unrecovered = { status: 'NOT_RECOVERED', target: target.key, pinned: true };
     const ref = { status: 'CLEARED', target: target.key, runId: target.runId, attempt: 1, leg: 'J7.c', accountId: userId };
     const READ = 'read_run_owned_start_recovery_v1', RECOVER = 'recover_run_owned_interrupted_start_v1',
-        ACCOUNT = 'read_run_owned_start_recovery_account_v1';
+        ACCOUNT = 'read_run_owned_start_recovery_account_v1', REGISTER = 'register_run_owned_start_recovery_pin_v1';
+    const pinnedNow = { pinned: true, repeated: false };
 
     it('first run: reads, recovers once with the pin, reads the account id against the pin, asks Auth for it, clears', async () => {
         calls.length = 0;
         const seen = [];
         const result = await collectRunOwnedStartRecovery({ target, pin,
-            rpc: rpcWith({ [READ]: unrecovered, [RECOVER]: receipt, [ACCOUNT]: ref }), getUserById: auth('not_found', seen) });
+            rpc: rpcWith({ [READ]: unrecovered, [REGISTER]: pinnedNow, [RECOVER]: receipt, [ACCOUNT]: ref }), getUserById: auth('not_found', seen) });
         expect(result).toEqual({ cleared: true, report });
         expect(calls).toEqual([{ name: READ, args: { p_target: target.key } },
+            { name: REGISTER, args: { p_target: target.key, p_owner_digest: pin } },
             { name: RECOVER, args: { p_target: target.key, p_owner_digest: pin } },
             { name: ACCOUNT, args: { p_target: target.key, p_owner_digest: pin } }]);
         expect(seen).toEqual([userId]);
@@ -117,12 +119,12 @@ describe('collectRunOwnedStartRecovery', () => {
     it('lost recovery response: re-reads the committed receipt, never calls the recovery twice', async () => {
         calls.length = 0;
         const result = await collectRunOwnedStartRecovery({ target, pin, getUserById: auth('not_found'),
-            rpc: rpcWith({ [READ]: [unrecovered, receipt], [RECOVER]: new Error('socket hang up'), [ACCOUNT]: ref }) });
+            rpc: rpcWith({ [READ]: [unrecovered, receipt], [REGISTER]: pinnedNow, [RECOVER]: new Error('socket hang up'), [ACCOUNT]: ref }) });
         expect(result).toEqual({ cleared: true, report });
-        expect(calls.map(({ name }) => name)).toEqual([READ, RECOVER, READ, ACCOUNT]);
+        expect(calls.map(({ name }) => name)).toEqual([READ, REGISTER, RECOVER, READ, ACCOUNT]);
         calls.length = 0;
         expect(await collectRunOwnedStartRecovery({ target, pin, getUserById: auth('not_found'),
-            rpc: rpcWith({ [READ]: [unrecovered, new Error('lost')], [RECOVER]: new Error('lost') }) }))
+            rpc: rpcWith({ [READ]: [unrecovered, new Error('lost')], [REGISTER]: pinnedNow, [RECOVER]: new Error('lost') }) }))
             .toEqual({ cleared: false, reason: 'receipt-unreadable' });
         expect(await collectRunOwnedStartRecovery({ target, pin, getUserById: auth('not_found'),
             rpc: rpcWith({ [READ]: new Error('down') }) })).toEqual({ cleared: false, reason: 'receipt-unreadable' });
@@ -152,8 +154,56 @@ describe('collectRunOwnedStartRecovery', () => {
         for (const [answer, reason] of [[{ status: 'NOTHING_FOUND', found: 0 }, 'nothing-found'],
             [{ status: 'HOLD_SHAPE', reason: 'binding_not_exact' }, 'hold-shape'], [{ status: 'HOLD_IDENTITY_MISMATCH' }, 'hold-identity-mismatch']]) {
             expect(await collectRunOwnedStartRecovery({ target, pin, getUserById: auth('not_found'),
-                rpc: rpcWith({ [READ]: unrecovered, [RECOVER]: answer }) })).toEqual({ cleared: false, reason });
+                rpc: rpcWith({ [READ]: unrecovered, [REGISTER]: pinnedNow, [RECOVER]: answer }) })).toEqual({ cleared: false, reason });
         }
+    });
+
+    // PO-approved pin step (#2225 follow-up): the pin is registered in the already-authorized delete branch and must be
+    // CONFIRMED for this exact target before the one recovery call. Any refusal holds with zero recovery calls.
+    it('PIN: an unrecovered target is pinned with the same digest first; the same digest again (repeated) also proceeds', async () => {
+        for (const answer of [pinnedNow, { pinned: true, repeated: true }]) {
+            calls.length = 0;
+            expect(await collectRunOwnedStartRecovery({ target, pin, getUserById: auth('not_found'),
+                rpc: rpcWith({ [READ]: unrecovered, [REGISTER]: answer, [RECOVER]: receipt, [ACCOUNT]: ref }) })).toEqual({ cleared: true, report });
+            expect(calls.map(({ name }) => name)).toEqual([READ, REGISTER, RECOVER, ACCOUNT]);
+            expect(calls[1].args).toEqual({ p_target: target.key, p_owner_digest: pin });
+        }
+        // An unrecovered target read as not yet pinned is pinned the same way.
+        calls.length = 0;
+        expect(await collectRunOwnedStartRecovery({ target, pin, getUserById: auth('not_found'),
+            rpc: rpcWith({ [READ]: { ...unrecovered, pinned: false }, [REGISTER]: pinnedNow, [RECOVER]: receipt, [ACCOUNT]: ref }) }))
+            .toEqual({ cleared: true, report });
+        expect(calls.map(({ name }) => name)).toEqual([READ, REGISTER, RECOVER, ACCOUNT]);
+    });
+
+    it('CASUALTY: pin refusal (another digest already pinned, malformed, unknown target, unclear answer, or error) holds with ZERO recovery calls', async () => {
+        expect.hasAssertions();
+        for (const answer of [{ pinned: false, reason: 'already_pinned' }, { pinned: false, reason: 'malformed' },
+            { pinned: false, reason: 'unknown_target' }, { pinned: 'true' }, {}, null, new Error('rpc-error')]) {
+            calls.length = 0;
+            const result = await collectRunOwnedStartRecovery({ target, pin, getUserById: auth('not_found'),
+                rpc: rpcWith({ [READ]: unrecovered, [REGISTER]: answer, [RECOVER]: new Error('must not be called') }) });
+            expect({ answer, result }).toEqual({ answer, result: { cleared: false, reason: 'pin-unconfirmed' } });
+            expect(calls.map(({ name }) => name)).toEqual([READ, REGISTER]);
+            expect(JSON.stringify(result)).not.toContain(pin);
+        }
+    });
+
+    it('CASUALTY: a missing or malformed digest registers nothing and recovers nothing', async () => {
+        for (const bad of ['', undefined, null, 'A'.repeat(64), pin.slice(1)]) {
+            calls.length = 0;
+            expect(await collectRunOwnedStartRecovery({ target, pin: bad, getUserById: auth('not_found'),
+                rpc: rpcWith({ [READ]: unrecovered, [REGISTER]: pinnedNow, [RECOVER]: receipt }) }))
+                .toEqual({ cleared: false, reason: 'identity-input-invalid' });
+            expect(calls).toEqual([]);
+        }
+    });
+
+    it('a committed receipt never re-registers the pin: a restart only reads', async () => {
+        calls.length = 0;
+        expect(await collectRunOwnedStartRecovery({ target, pin, getUserById: auth('not_found'),
+            rpc: rpcWith({ [READ]: receipt, [REGISTER]: new Error('must not be called'), [ACCOUNT]: ref }) })).toEqual({ cleared: true, report });
+        expect(calls.map(({ name }) => name)).toEqual([READ, ACCOUNT]);
     });
 
     it('an Auth error or a still-present account never clears', async () => {
@@ -235,6 +285,18 @@ describe('collectRunOwnedStartRecoveryFromAdmin', () => {
         expect(await collectRunOwnedStartRecoveryFromAdmin({ admin, pin, target: T, occurrenceKey: KEY })).toEqual({ cleared: true, report });
         expect(seen).toEqual([{ name: 'read_run_owned_start_recovery_v1', args: { p_target: target.key } },
             { name: 'read_run_owned_start_recovery_account_v1', args: { p_target: target.key, p_owner_digest: pin } }, { auth: userId }]);
+    });
+
+    it('CASUALTY: a mismatched occurrence key is an unknown target: the pin is refused and recovery is never called', async () => {
+        const seen = [];
+        const unrecoveredOther = { status: 'NOT_RECOVERED', target: '2026-12-15-run-1/J7.c', pinned: false };
+        const admin = adminWith({ seen, auth: notFound, rpc: {
+            read_run_owned_start_recovery_v1: { data: unrecoveredOther, error: null },
+            register_run_owned_start_recovery_pin_v1: { data: { pinned: false, reason: 'unknown_target' }, error: null },
+            recover_run_owned_interrupted_start_v1: { data: receipt, error: null } } });
+        expect(await collectRunOwnedStartRecoveryFromAdmin({ admin, pin, target: T, occurrenceKey: '2026-12-15-run-1' }))
+            .toEqual({ cleared: false, reason: 'pin-unconfirmed' });
+        expect(seen.map((s) => s.name ?? 'auth')).toEqual(['read_run_owned_start_recovery_v1', 'register_run_owned_start_recovery_pin_v1']);
     });
 
     it('a generic 404, a present user or a database error never clears', async () => {
