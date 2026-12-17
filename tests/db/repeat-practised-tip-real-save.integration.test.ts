@@ -58,6 +58,8 @@ const AFTER_D2 = [
     // #2223: open_rwt_feedback_fence_v1 locks its Auth owner row (FOR KEY SHARE); feedback fences only. Nothing in sessions,
     // the save or retention, so the D2 oracles below run unchanged.
     '20261216190000_feedback_fence_open_owner_lock.sql',
+    // J7.c recovery: new service-role-only functions and a closed target table; nothing in sessions, the save or retention.
+    '20261217013000_run_owned_interrupted_start_recovery.sql',
 ];
 
 /** Only what Supabase provides outside the migrations (verbatim from the trial current-chain suite). */

@@ -75,6 +75,22 @@ describe('test-integrity review scope', () => {
     expect(receipt(files, { generatedAt: new Date(Date.now() - 31 * 60 * 1000).toISOString() }).reasons[0]).toMatch(/^receipt_stale:/);
   });
 
+  it('#2227: the nightly per-file count reporter and its count sidecars are test integrity, and nothing near them is', () => {
+    const python = 'tools/cloud-test/tests/test_nightly_suite.py';
+    const reporter = 'tools/cloud-test/tests/nightly_test_counts.mjs';
+    const count = 'tools/cloud-test/nightly/test-counts/nightly-offline-module-contracts.count';
+    // #2227's real change set: the suite, the reporter and its count sidecars, and nothing else.
+    expect(receipt([python, reporter, count, 'tools/cloud-test/nightly/test-counts/disposable-occurrence-store.count']))
+      .toMatchObject({ qualified: true, reviewScope: 'test_integrity', substantiveFiles: [] });
+    for (const path of [reporter, count]) expect({ path, test: isTestIntegrityFile(path) }).toEqual({ path, test: true });
+    for (const path of ['tools/cloud-test/tests/other_reporter.mjs', './' + reporter, reporter + ' ',
+      'tools/cloud-test/nightly/test-counts/nested/x.count', 'tools/cloud-test/nightly/test-counts/x.count.js',
+      'tools/cloud-test/nightly/test-counts/.count', 'tools/cloud-test/nightly/other/x.count', 'scripts/x.count']) {
+      expect({ path, test: isTestIntegrityFile(path) }).toEqual({ path, test: false });
+    }
+    expect(receipt([count, 'tests/fixtures/note.json']).reasons).toEqual(['no_substantive_implementation']);
+  });
+
   it('CASUALTY: an empty change set has no scope', () => {
     expect(receipt([]).reasons).toEqual(['no_substantive_implementation']);
   });

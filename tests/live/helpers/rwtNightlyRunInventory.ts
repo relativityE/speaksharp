@@ -111,6 +111,11 @@ export const RUN_INVENTORY_SURFACES: readonly RunInventorySurface[] = Object.fre
     { table: 'account_coaching_local_fences', class: 'intentional', why: 'terminal digest-only record of an unknown coaching outcome; read only by finish_account_coaching_local_v1 to answer a replay' },
     { table: 'account_coaching_fences', class: 'intentional', why: 'digest-only coaching fence; no caller writes it' },
     { table: 'account_coaching_expiry_fences', class: 'intentional', why: 'digest-only coaching expiry fence; no caller writes it' },
+    // Review, 12-16 (written): the protected durable receipt ledger of interrupted-Start recovery (20261217013000). Retained on
+    // purpose as the write-once proof of what recovery deleted. Every table privilege is revoked from every role; it is reached only
+    // through service-role functions that require the target key (and the registered pin to return the recovered id). This
+    // inventory never reads it and reports no count for it: not a zero, not residue.
+    { table: 'run_owned_start_recovery_targets', class: 'intentional', why: 'protected durable receipt ledger of interrupted-Start recovery: write-once pin and completion receipt per target, no table privilege for any role, read only through service-role functions keyed by target (and pin for the recovered id); never counted, never reported as zero' },
     // account_closure_attempts is here on its writer chain alone: no role can read it, and no counted source does.
     ...many([
         'account_billing_fences', 'account_checkout_operations', 'account_checkout_rejections',

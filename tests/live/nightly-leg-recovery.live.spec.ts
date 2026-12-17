@@ -11,11 +11,17 @@
  * existing fail-closed `cleanupRunOwnedAccount` and proves the same identity gone; in that mode anything short of a proven
  * clear FAILS the run, missing credentials included. Prints the mode, counts and a status only.
  * It writes nothing to GitHub: the bound recovery record is written by a protected writer, not by this run.
+ * #2225: in delete mode the J7.c removal goes through the committed-receipt route (runOwnedStartRecoveryReport.mjs): the
+ * receipt is read first and recovery runs at most once, then the account id behind the pin is checked against the real Auth
+ * admin API (strict user-not-found only). Only a CLEARED result is written, as the 8-key content-free report, to the file the
+ * protected state-writer job reads from this same run; detect mode is unchanged and read-only.
  */
 import { execFileSync } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
 import { test, expect } from '@playwright/test';
 import { createClient } from '@supabase/supabase-js';
-import { claimIsTarget } from '../../tools/cloud-test/nightly/nightly-recovery-record.cjs';
+import { NIGHTLY_LEG_RECOVERY_TARGET, claimIsTarget, targetKey } from '../../tools/cloud-test/nightly/nightly-recovery-record.cjs';
+import { collectRunOwnedStartRecoveryFromAdmin, runOwnedStartRecoveryLine } from '../../scripts/lib/runOwnedStartRecoveryReport.mjs';
 import { PROTECTED_DEFAULT_BRANCH, recoveryAuthority, runOwnedDomain } from './helpers/rwtInterruptedRunRecovery';
 import { legCredentialVerdict, legRecoveryReportLine, legRecoveryVerdict, readNightlyClaim, recoverNightlyLeg } from './helpers/rwtNightlyLegRecovery';
 
@@ -26,6 +32,8 @@ const ACK = process.env.RWT_WRITES_ACK ?? '';
 // The owner's protected pin of the one audited account (a digest, never the id). Supplied only at the protected execution
 // step; absent here, so the route is unpinned and can only hold. Never printed.
 const ACCOUNT_DIGEST = process.env.NIGHTLY_LEG_ACCOUNT_DIGEST ?? '';
+// The producer's only output: the CLEARED report for the state writer of this same run (a runner temp path from rc-gates).
+const REPORT_FILE = process.env.NIGHTLY_RECOVERY_REPORT_FILE ?? '';
 
 const checkoutHead = (): string => {
     try {
@@ -48,11 +56,19 @@ test.describe('Nightly leg recovery (single target, governed)', () => {
         if (!authority.ok) throw new Error(`HOLD: nightly leg recovery authority refused (${authority.reason}); no credential was used`);
         const claim = await readNightlyClaim();
         if (!claimIsTarget(claim)) throw new Error('HOLD: the nightly state claim is not the pinned occurrence; no credential was used');
+        if (authority.deleteAuthorized && REPORT_FILE === '') throw new Error('HOLD: no recovery report file for the state writer; no credential was used');
         // Missing credentials skip a detect-only run, and FAIL an acknowledged delete run: it must never end as a skip.
         const credentials = legCredentialVerdict({ deleteAuthorized: authority.deleteAuthorized, hasUrl: SUPABASE_URL !== '', hasServiceRole: SERVICE_ROLE !== '' });
         if (credentials.action === 'fail') throw new Error(credentials.message);
         test.skip(credentials.action !== 'run', credentials.message);
         const admin = createClient(SUPABASE_URL, SERVICE_ROLE, { auth: { autoRefreshToken: false, persistSession: false } });
+        if (authority.deleteAuthorized) {
+            const recovered = await collectRunOwnedStartRecoveryFromAdmin({ admin, pin: ACCOUNT_DIGEST, target: NIGHTLY_LEG_RECOVERY_TARGET, occurrenceKey: targetKey() });
+            console.log(runOwnedStartRecoveryLine(recovered));
+            expect(recovered.cleared, runOwnedStartRecoveryLine(recovered)).toBe(true);
+            writeFileSync(REPORT_FILE, `${JSON.stringify(recovered.report)}\n`, { flag: 'wx', mode: 0o600 });
+            return;
+        }
         const report = await recoverNightlyLeg({
             admin: admin as never, nowMs: Date.now(), ack: authority.deleteAuthorized ? ACK : '', sha, domain: runOwnedDomain(process.env), claim,
             accountDigest: ACCOUNT_DIGEST || null,

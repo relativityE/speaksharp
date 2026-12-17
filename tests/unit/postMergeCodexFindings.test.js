@@ -580,3 +580,109 @@ describe('#1438 exact-head completion — a review object, or trusted summary me
     });
   });
 });
+
+describe('process item 6 — exact-head Code + Security review via codex-review-state:v1, any trigger, no Ready event', () => {
+  const state = ({ code = {}, security = {} } = {}) => `<!-- codex-review-state:v1 ${JSON.stringify({
+    code_review: { commit_sha: HEAD, has_any_findings: false, has_unresolved_findings: false, status: 'completed', ...code },
+    security_review: { commit_sha: HEAD, has_any_findings: null, has_unresolved_findings: null, status: 'completed', ...security },
+  })} -->`;
+  const body = ({ states = [state()], trigger = 'PR opened', meta = {} } = {}) => [
+    '<!-- codex-pull-request-review-summary -->',
+    ...states,
+    `<!-- codex-security-review:v1 ${JSON.stringify({ headSha: HEAD, status: 'completed', repository: REPO, pullRequestNumber: PR, ...meta })} -->`,
+    '| Review | Status | Commit | Review trigger |',
+    '| --- | --- | --- | --- |',
+    codeRow({ trigger }),
+    securityRow({ trigger }),
+  ].join('\n');
+  // No Ready event and no branch history are read on this path.
+  const nonReady = (options = {}, author = bot) => pullRequest({ noTimeline: true, noHistory: true,
+    comments: [{ author, body: body(options), createdAt: at(25) }] });
+
+  it('CONTROL: both reviews completed at the exact full head qualify for ANY trigger, with no Ready event or branch history', () => {
+    for (const trigger of ['PR opened', 'Manual request', 'New commits pushed', 'Draft marked ready']) {
+      expect({ trigger, receipt: receiptFor(nonReady({ trigger })) }).toMatchObject({ trigger,
+        receipt: { qualified: true, reviewEvidence: 'codex_summary_metadata', reviewedSha: HEAD, findingCount: 0 } });
+    }
+  });
+
+  it('CASUALTY (Sam): Security is current but Code reviewed a different full SHA with the SAME displayed prefix — holds', () => {
+    expect(COLLIDER.slice(0, 7)).toBe(HEAD.slice(0, 7));
+    holds('code at prefix-colliding SHA', nonReady({ states: [state({ code: { commit_sha: COLLIDER } })] }));
+    // The Ready path cannot rescue it: a present review-state block alone decides, even with a Ready event and history.
+    holds('Ready path does not override a contradicting state block', pullRequest({
+      comments: [{ author: bot, body: body({ states: [state({ code: { commit_sha: COLLIDER } })], trigger: 'Draft marked ready' }), createdAt: at(25) }],
+    }));
+  });
+
+  it('CASUALTY: incomplete, stale, unresolved, ambiguous or untrusted review state holds', () => {
+    expect.hasAssertions();
+    const cases = {
+      'code running': [state({ code: { status: 'running' } })],
+      'security running': [state({ security: { status: 'running' } })],
+      'security at another head': [state({ security: { commit_sha: OTHER_HEAD } })],
+      'code at another head': [state({ code: { commit_sha: OTHER_HEAD } })],
+      'code short SHA': [state({ code: { commit_sha: HEAD.slice(0, 7) } })],
+      'unresolved code findings': [state({ code: { has_unresolved_findings: true } })],
+      'code findings unknown (null)': [state({ code: { has_unresolved_findings: null } })],
+      'unresolved security findings': [state({ security: { has_unresolved_findings: true } })],
+      'two state blocks': [state(), state()],
+      'malformed state JSON': ['<!-- codex-review-state:v1 {not json} -->'],
+      'missing security object': [`<!-- codex-review-state:v1 ${JSON.stringify({ code_review: { commit_sha: HEAD, has_unresolved_findings: false, status: 'completed' } })} -->`],
+    };
+    for (const [label, states] of Object.entries(cases)) holds(label, nonReady({ states }));
+    holds('no state block and no Ready event', nonReady({ states: [] }));
+    holds('security metadata names another head', nonReady({ meta: { headSha: OTHER_HEAD } }));
+    holds('human-authored copy', nonReady({}, human));
+  });
+
+  it('CASUALTY (Sam): a present but malformed review-state marker never falls back to the Ready path', () => {
+    expect.hasAssertions();
+    const malformed = {
+      'marker with no braces': '<!-- codex-review-state:v1 -->',
+      'marker with no closing delimiter': `<!-- codex-review-state:v1 ${JSON.stringify({ code_review: {} })}`,
+      'marker with a bare array': '<!-- codex-review-state:v1 [] -->',
+      'marker outside an HTML comment': 'codex-review-state:v1',
+    };
+    for (const [label, marker] of Object.entries(malformed)) {
+      holds(`${label}, no Ready event`, nonReady({ states: [marker] }));
+      // Valid legacy Ready evidence (Ready event, branch history, Ready triggers) must not rescue it.
+      holds(`${label}, valid legacy Ready evidence`, pullRequest({
+        comments: [{ author: bot, body: body({ states: [marker], trigger: 'Draft marked ready' }), createdAt: at(25) }],
+      }));
+    }
+    // CONTROL: the same legacy Ready evidence with NO marker still qualifies through the Ready path.
+    expect(receiptFor(pullRequest({ comments: [{ author: bot, body: body({ states: [], trigger: 'Draft marked ready' }), createdAt: at(25) }] })))
+      .toMatchObject({ qualified: true, reviewedSha: HEAD });
+  });
+
+  it('CASUALTY (Sam): Security\'s unresolved flag must be exactly null or false', () => {
+    expect.hasAssertions();
+    for (const value of [undefined, 0, '', 'false', 'null', {}, []]) {
+      const security = value === undefined ? { has_unresolved_findings: undefined } : { has_unresolved_findings: value };
+      holds(`security has_unresolved_findings=${JSON.stringify(value) ?? 'missing'}`, nonReady({ states: [state({ security })] }));
+    }
+    // CONTROL: exactly null and exactly false qualify.
+    for (const value of [null, false]) {
+      expect(receiptFor(nonReady({ states: [state({ security: { has_unresolved_findings: value } })] })))
+        .toMatchObject({ qualified: true, reviewedSha: HEAD });
+    }
+  });
+
+  it('ADAPTED RECEIPT (not a live non-Ready result): #2100\'s real provider summary at 770b540c qualifies with no Ready event read', () => {
+    const sha = '770b540cb26aad6c80019e97393c7fd1a7a771e7';
+    const real = [
+      '<!-- codex-pull-request-review-summary -->',
+      '<!-- codex-review-state:v1 {"code_review":{"commit_sha":"770b540cb26aad6c80019e97393c7fd1a7a771e7","has_any_findings":false,"has_unresolved_findings":false,"status":"completed"},"security_review":{"commit_sha":"770b540cb26aad6c80019e97393c7fd1a7a771e7","has_any_findings":null,"has_unresolved_findings":null,"status":"completed"}} -->',
+      '<!-- codex-security-review:v1 {"blockingSeverityThreshold":"P0","headSha":"770b540cb26aad6c80019e97393c7fd1a7a771e7","mergeGateEnabled":false,"pullRequestNumber":2100,"repository":"relativityE/speaksharp","status":"completed"} -->',
+      '| Review | Status | Commit | Review trigger |',
+      '| --- | --- | --- | --- |',
+      '| 📝 **Code Review** | ✅ **Completed** <relative-time datetime="2026-12-17T09:17:29.987700Z">2026-12-17T09:17:29.987700Z</relative-time> | `770b540` | Draft marked ready |',
+      '| 🔒 **Security Review** | ✅ **Completed** <relative-time datetime="2026-12-17T09:20:19.373146Z">2026-12-17T09:20:19.373146Z</relative-time> | `770b540` | Draft marked ready |',
+    ].join('\n');
+    const pr = (head) => ({ ...pullRequest({ head, noTimeline: true, noHistory: true }), number: 2100,
+      comments: { nodes: [{ author: bot, body: real, createdAt: '2026-12-17T09:20:21Z' }], pageInfo: { hasPreviousPage: false } } });
+    expect(receiptFor(pr(sha))).toMatchObject({ qualified: true, reviewEvidence: 'codex_summary_metadata', reviewedSha: sha, findingCount: 0 });
+    holds('real receipt, another expected head', pr(OTHER_HEAD));
+  });
+});

@@ -136,7 +136,7 @@ const retentionPinsFixture = Object.freeze({
   sha256:'e2284ebe3a3b499df71da7a5c24ab577e34affa3fe5e23c4cfa0955eaf22d95c',
   consumerSha256:'27533d504979c2e888aa2de5454dc58878f47d663aa004c84f167651097751c3',
   workflowFile:'.github/workflows/db-contract-matrix.yml', protocol:'retention-pins',
-  workflowSha256:'0dffc68a291deff34a38df4fe94c323350f2dee287e208f40fa389acebf8be2e',
+  workflowSha256:'e400965fce35a5543bd67c8b472fbf53d1d28b2ae511834f843fb92aaaef3dfb',
   resolverSha256:'63935ffc8708aba82aa2721b224cd4da3c3a2e3d19b748477ec469d6478fdfd3',
 });
 const deployedCoachingFixture = Object.freeze({
@@ -341,7 +341,7 @@ const J4A_SAVE_ROUTE_INPUTS=new Set([
 ]);
 const isRegisteredEvidenceInput = file => Boolean(registeredFixture(file) || registeredHelper(file)
   || registeredSourceContract(file) || nativeHelper(file) || sqlContract(file)
-  || Object.hasOwn(sqlConsumers,file) || pythonTestRoute(file)?.runner==='python-unittest-input');
+  || Object.hasOwn(sqlConsumers,file) || (pythonTestRoute(file)?.runner==='python-unittest-input' && !pythonTestRoute(file).removable));
 
 export function changedEvidencePaths(root, base) {
   // Keep both sides of a rename in the raw delta. Deleting ordinary obsolete

@@ -81,6 +81,26 @@ function buildRecoveryRecord({ claim, report, recovery, target = NIGHTLY_LEG_REC
 }
 
 const GIT = `/repos/${REPO}/git`;
+
+// #2225: used by the converge writer (nightly-recovery-converge.cjs) only. This file's single-record writer keeps its original
+// once-only semantics (Sam, #2225 review 2): an existing recovery file always refuses here.
+/** A stored recovery record clears exactly this claim's leg: the same fields the prior-cleanup gate requires, plus 1/1/0. */
+function clearsLeg(stored, claim, target) {
+    return stored !== null && typeof stored === 'object' && !Array.isArray(stored) && stored.schema === 'speaksharp-nightly-recovery/v1' &&
+        stored.slot === claim.slot && stored.runId === claim.runId && stored.attempt === claim.attempt &&
+        stored.sourceSha === claim.sourceSha && stored.servedSha === claim.servedSha && stored.leg === target.leg &&
+        stored.outcome === 'cleared' && stored.evidence?.found === 1 && stored.evidence?.deleted === 1 && stored.evidence?.remaining === 0 &&
+        // The writer's own provenance is kept as stored (an earlier dispatch may have written it), but it must be well formed.
+        RUN.test(stored.recovery?.runId ?? '') && stored.recovery.runId !== claim.runId && stored.recovery.attempt === 1 &&
+        SHA.test(stored.recovery.sha ?? '');
+}
+
+async function readJsonBlob(api, item) {
+    if (item?.type !== 'blob' || !SHA.test(item.sha ?? '')) return null;
+    const blob = await api('GET', `${GIT}/blobs/${item.sha}`);
+    if (blob?.sha !== item.sha || blob.encoding !== 'base64' || typeof blob.content !== 'string') return null;
+    return JSON.parse(Buffer.from(blob.content, 'base64').toString('utf8'));
+}
 const STATE_REF = 'refs/heads/nightly-regression-state';
 
 /**
@@ -139,4 +159,4 @@ async function writeRecoveryRecord({ claim, record, api, target = NIGHTLY_LEG_RE
     }
 }
 
-module.exports = { NIGHTLY_LEG_RECOVERY_TARGET, targetKey, claimIsTarget, legAccountDigest, buildRecoveryRecord, writeRecoveryRecord };
+module.exports = { NIGHTLY_LEG_RECOVERY_TARGET, targetKey, claimIsTarget, legAccountDigest, buildRecoveryRecord, writeRecoveryRecord, clearsLeg, readJsonBlob };

@@ -3,7 +3,7 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { buildReviewReceipt } from '../../scripts/collect-review-qualification.mjs';
+import { buildReviewReceipt, historicalReview } from '../../scripts/collect-review-qualification.mjs';
 import { guardedMerge } from '../../scripts/pre-merge-gate.mjs';
 import { collectCarryForward, historicalReviewBase, patchHash } from '../../scripts/review-carry-forward.mjs';
 
@@ -98,6 +98,37 @@ describe('generic patch-bound review', () => {
       }
       expect((await collect(pr)).qualified).toBe(false);
     });
+
+  it('item 6: a non-Ready review bound by codex-review-state:v1 carries forward; the window starts at the reviewed push', async () => {
+    const nonReady = () => {
+      const pr = fixture();
+      delete pr.timelineItems;
+      const state = `<!-- codex-review-state:v1 ${JSON.stringify({
+        code_review: { commit_sha: oldHead, has_unresolved_findings: false, status: 'completed' },
+        security_review: { commit_sha: oldHead, has_unresolved_findings: null, status: 'completed' } })} -->`;
+      pr.comments.nodes[0].body = pr.comments.nodes[0].body.replace('<!-- codex-security-review', `${state}\n<!-- codex-security-review`)
+        .replaceAll('| Draft marked ready |', '| PR opened |');
+      pr.headRefHistory.moves[0].timestamp = at(7); // reviewed head pushed after main's move at 5
+      return pr;
+    };
+    // The production path: historicalReview derives the window, collectCarryForward pins the original base.
+    const carry = async pr => {
+      const window = historicalReview(pr);
+      if (!window) return { qualified: false, window };
+      pr.reviewCarryForward = await collectCarryForward(pr, window, async () => history(),
+        () => ({ hash: 'a'.repeat(64), integrationBaseSha: base }));
+      return buildReviewReceipt({ pullRequest: pr, expectedHeadSha: head });
+    };
+    expect(historicalReview(nonReady())).toEqual({ reviewedSha: oldHead, readyAt: Date.parse(at(7)), completedAt: Date.parse(at(20)) });
+    expect(await carry(nonReady())).toMatchObject({ qualified: true, reviewedSha: oldHead, currentSha: head,
+      reviewEvidence: 'identical_patch' });
+    // Main moved after the reviewed push and before completion: the review's base is unknown, so it refuses.
+    const late = nonReady();
+    late.headRefHistory.moves[0].timestamp = at(2);
+    expect((await carry(late)).qualified).toBe(false);
+    // The older Ready path keeps its Ready-time window exactly.
+    expect(historicalReview(fixture())).toEqual({ reviewedSha: oldHead, readyAt: Date.parse(at(10)), completedAt: Date.parse(at(20)) });
+  });
 
   it('refuses a mismatching patch and requires fresh live review evidence before the mock merge', async () => {
     expect((await collect(fixture(), history(), () => null)).qualified).toBe(false);

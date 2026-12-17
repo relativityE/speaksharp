@@ -9,8 +9,8 @@ on:
     branches: [main]
   pull_request:
     # Domain and U3 used to run on PRs to any branch; core CI and SCA still select main below.
-    # GitHub's defaults (opened, synchronize, reopened) plus ready_for_review: marking a draft Ready starts the full
-    # merge-candidate lane by itself (the scope job reads the live draft flag), with no empty commit or draft→Ready cycle.
+    # Ready runs the full lane for an untested draft, or verifies exact prior engineering without rerunning it.
+    # Both paths still require current review and the same protected report.
     types: [opened, synchronize, reopened, ready_for_review]
   # #1501 — the merge queue tests the exact candidate tree (latest `main` + the queued PR) on this event.
   # It carries no `pull_request` object, so every step below that reads one falls back explicitly.
@@ -119,12 +119,12 @@ jobs:
 
       - name: Verify exact prior full evidence for an unchanged-tree base refresh
         id: base_only
-        if: github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.event.pull_request.draft == false && github.event.pull_request.head.repo.full_name == github.repository
+        if: github.event_name == 'pull_request' && (github.event.action == 'synchronize' || github.event.action == 'ready_for_review') && github.event.pull_request.draft == false && github.event.pull_request.head.repo.full_name == github.repository
         env:
           READ_TOKEN: ${{ github.token }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          if ! git diff --quiet HEAD "$PR_BASE_SHA" -- .github/workflows/ci.yml scripts/lib/ciBaseOnlyEvidence.mjs scripts/lib/ciCarryInputIdentity.mjs scripts/lib/releaseEvidenceEligibility.mjs scripts/production-release-policy.mjs scripts/collect-review-qualification.mjs scripts/review-qualification.mjs scripts/save-release-record.mjs scripts/lib/releaseRecordFile.mjs scripts/lib/releaseDocumentationRecord.mjs scripts/review-carry-forward.mjs scripts/ci-change-scope.mjs; then
+          if ! git diff --quiet HEAD "$PR_BASE_SHA" -- .github/workflows/ci.yml scripts/lib/ciBaseOnlyEvidence.mjs scripts/lib/ciReadyReuseRun.mjs scripts/lib/ciCarryInputIdentity.mjs scripts/lib/releaseEvidenceEligibility.mjs scripts/production-release-policy.mjs scripts/collect-review-qualification.mjs scripts/review-qualification.mjs scripts/save-release-record.mjs scripts/lib/releaseRecordFile.mjs scripts/lib/releaseDocumentationRecord.mjs scripts/review-carry-forward.mjs scripts/ci-change-scope.mjs; then
             echo 'Keep full CI: reuse verifier differs from the protected base.'
             exit 0
           fi
@@ -140,10 +140,17 @@ jobs:
             return response.json();
           };
           const result = await verifyBaseOnlyEngineering({ root:process.cwd(), repository:env.GITHUB_REPOSITORY,
-            eventName:env.GITHUB_EVENT_NAME, event:JSON.parse(readFileSync(env.GITHUB_EVENT_PATH,'utf8')), checkoutHead:env.GITHUB_SHA, read,
+            eventName:env.GITHUB_EVENT_NAME, event:JSON.parse(readFileSync(env.GITHUB_EVENT_PATH,'utf8')), checkoutHead:env.GITHUB_SHA,
+            currentRunId:Number(env.GITHUB_RUN_ID), read,
             readArtifact:({artifactId,digest})=>downloadPriorCiOrigin({artifactId,digest,token:env.READ_TOKEN}) });
           console.log(result.eligible ? 'Verified unchanged-tree prior CI evidence.' : `Keep full CI: ${result.reason}`);
-          if (result.eligible) {
+          if (result.eligible && result.kind === 'verified-ready-engineering-reuse') {
+            // Ready itself triggers review. The review job below must qualify it independently;
+            // a review still running here is not a reason to discard already tested engineering.
+            const proof = JSON.stringify({...result,runId:env.GITHUB_RUN_ID,runAttempt:env.GITHUB_RUN_ATTEMPT});
+            writeFileSync(`${env.RUNNER_TEMP}/base-only-evidence.json`, proof + '\n', {flag:'wx'});
+            appendFileSync(env.GITHUB_OUTPUT, `proof=${proof}\n`);
+          } else if (result.eligible) {
             let currentReview;
             try {
               const pull = await readPullRequest({repository:result.repository,number:result.pr,token:env.READ_TOKEN});
@@ -1348,6 +1355,8 @@ jobs:
     if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.pr == '' && inputs.reviewed_sha == '')) }}
     name: hosted ALLOWED_ORIGIN read-only check
     runs-on: ubuntu-latest
+    # Credential boundary: read-only, main-only environment.
+    environment: trusted-main-credentials
     timeout-minutes: 5
     env:
       VITE_SUPABASE_URL: ''
@@ -1553,6 +1562,10 @@ jobs:
   # the aggregate has already reported success.
   report:
     name: report
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
     env:
       VITE_SUPABASE_URL: ''
       VITE_SUPABASE_ANON_KEY: ''
@@ -1567,10 +1580,12 @@ jobs:
       - name: Enforce Selected Lane
         env:
           BASE_ONLY_PROOF: ${{ needs.scope.outputs.base_only_proof }}
+          EVIDENCE_READ_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_BEFORE_SHA: ${{ github.event.before }}
+          PR_ACTION: ${{ github.event.action }}
           FULL_REQUIRED: ${{ needs.scope.outputs.full_required }}
           DOCS_LANE: ${{ needs.scope.outputs.docs_lane }}
           DOCS_RESULT: ${{ needs.docs-evidence.result }}
@@ -1615,8 +1630,8 @@ jobs:
             exit 1
           fi
           if [[ -n "${BASE_ONLY_PROOF:-}" ]]; then
-            node --input-type=module -e 'import { acceptBaseOnlyAudit } from "./scripts/lib/ciBaseOnlyEvidence.mjs";
-              if (process.env.FULL_REQUIRED !== "true" || !acceptBaseOnlyAudit(JSON.parse(process.env.BASE_ONLY_PROOF), process.env)) process.exit(1);'
+            node --input-type=module -e 'import { acceptEngineeringAudit } from "./scripts/lib/ciBaseOnlyEvidence.mjs";
+              if (process.env.FULL_REQUIRED !== "true" || !await acceptEngineeringAudit(JSON.parse(process.env.BASE_ONLY_PROOF), process.env)) process.exit(1);'
             echo "Required report: verified reuse of prior green CI for identical source tree; no tests claimed for this run."
             exit 0
           fi
@@ -1728,7 +1743,13 @@ jobs:
   # CI cycle per case.
   merge-qualification:
     name: merge-qualification
-    needs: [scope, build, quality, edge-tests, unit-shard, unit-coverage-merge, e2e, health-check, full-evidence, review-qualification]
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    # Ready reuse retries audit these supplemental checks as well. Wait for their final results so
+    # review qualification cannot race a still-running supplemental retry.
+    needs: [scope, build, quality, edge-tests, unit-shard, unit-coverage-merge, e2e, health-check, sca-osv, domain-zero-reference, u3-deps-prep, cross-page-evidence, full-evidence, review-qualification]
     # always(), NOT always() && !cancelled(): a cancelled upstream job must be REPORTED as unqualified
     # rather than skipping the gate that would have caught it. U3-only dispatches and non-main PRs
     # never select the core scope; selected-core failures still report unqualified; it has no merge authorization context.
@@ -1740,10 +1761,12 @@ jobs:
       - name: Evaluate merge qualification (fail closed)
         env:
           BASE_ONLY_PROOF: ${{ needs.scope.outputs.base_only_proof }}
+          EVIDENCE_READ_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_BEFORE_SHA: ${{ github.event.before }}
+          PR_ACTION: ${{ github.event.action }}
           FULL_REQUIRED: ${{ needs.scope.outputs.full_required }}
           EVENT_NAME: ${{ github.event_name }}
           RESULTS: ${{ toJSON(needs) }}
@@ -1771,9 +1794,9 @@ jobs:
              * of a merged tree rather than a pre-merge decision. Only the required-set exclusion is gone.
              */
             if (process.env.BASE_ONLY_PROOF) {
-              const {acceptBaseOnlyAudit} = await import("./scripts/lib/ciBaseOnlyEvidence.mjs");
+              const {acceptEngineeringAudit} = await import("./scripts/lib/ciBaseOnlyEvidence.mjs");
               if (process.env.FULL_REQUIRED !== "true" || results?.scope !== "success" || results["review-qualification"] !== "success"
-                || !acceptBaseOnlyAudit(JSON.parse(process.env.BASE_ONLY_PROOF),process.env)) process.exit(1);
+                || !await acceptEngineeringAudit(JSON.parse(process.env.BASE_ONLY_PROOF),process.env)) process.exit(1);
               console.log("MERGE-QUALIFIED: verified prior engineering reuse and current independent review qualification; not fresh engineering execution.");
               process.exit(0);
             }

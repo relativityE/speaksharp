@@ -350,6 +350,9 @@ export function isTestIntegrityFile(file) {
   if (typeof file !== 'string' || file.trim() === '' || file !== file.trim()) return false;
   // This exact, already-enrolled offline unittest is executable test source. Do not admit arbitrary Python paths.
   if (file === 'tools/cloud-test/tests/test_nightly_suite.py') return true;
+  // #2227: that unittest's per-file count reporter, and one reviewed integer count per nightly test file. Exact paths only.
+  if (file === 'tools/cloud-test/tests/nightly_test_counts.mjs') return true;
+  if (/^tools\/cloud-test\/nightly\/test-counts\/[A-Za-z0-9_-][A-Za-z0-9_.-]*\.count$/.test(file)) return true;
   if (file.startsWith('docs/') || !TEST_SOURCE_EXTENSION.test(file)) return false;
   return file.startsWith('tests/')
     || /(^|\/)__tests__\//.test(file)
