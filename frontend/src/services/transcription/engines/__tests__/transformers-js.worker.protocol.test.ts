@@ -1,7 +1,19 @@
-// @vitest-environment happy-dom
+// @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CANDIDATES } from '../../candidateRegistry';
 import { buildWhisperDecodeOptions } from '../../decodeOptions';
+
+// The protocol suite executes the real worker but stubs URL assets in the isolated test checkout.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => {
+    const prefix = '/test-wasm/';
+    return {
+        TRANSFORMERS_V2_WASM_PATH_PREFIX: prefix,
+        TRANSFORMERS_V2_WASM_ASSET_URLS: Object.fromEntries(
+            ['ort-wasm.wasm', 'ort-wasm-threaded.wasm', 'ort-wasm-simd.wasm', 'ort-wasm-simd-threaded.wasm']
+                .map(name => [name, prefix + name]),
+        ),
+    };
+});
 
 type WorkerMessage = {
     id: number;
@@ -12,12 +24,9 @@ type WorkerMessage = {
 const postedMessages: WorkerMessage[] = [];
 
 function installWorkerPostMessageSpy(): void {
-    Object.defineProperty(self, 'postMessage', {
-        configurable: true,
-        value: vi.fn((message: WorkerMessage) => {
-            postedMessages.push(message);
-        }),
-    });
+    vi.stubGlobal('postMessage', vi.fn((message: WorkerMessage) => {
+        postedMessages.push(message);
+    }));
 }
 
 async function loadWorkerModule(): Promise<void> {
@@ -48,6 +57,10 @@ describe('transformers-js.worker protocol contract', () => {
         vi.resetModules();
         vi.clearAllMocks();
         vi.unstubAllGlobals();
+        // The real worker has no DOM. Keep its V8 map separate from browser asset wrappers.
+        vi.stubGlobal('self', globalThis);
+        vi.stubGlobal('onmessage', null);
+        vi.stubGlobal('location', new URL('http://localhost:3000/'));
         postedMessages.length = 0;
         installWorkerPostMessageSpy();
     });

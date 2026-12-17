@@ -23,6 +23,17 @@ import { MicCard } from '@/components/session/MicCard';
 import { publishPageModelStatus, resetPageModelStatusForTests } from '../pageModelStatus';
 
 vi.mock('../STTStrategyFactory');
+// The engine strategy is mocked; this test does not need a speech WASM asset from the host checkout.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => {
+    const prefix = '/test-wasm/';
+    return {
+        TRANSFORMERS_V2_WASM_PATH_PREFIX: prefix,
+        TRANSFORMERS_V2_WASM_ASSET_URLS: Object.fromEntries(
+            ['ort-wasm.wasm', 'ort-wasm-threaded.wasm', 'ort-wasm-simd.wasm', 'ort-wasm-simd-threaded.wasm']
+                .map(name => [name, prefix + name]),
+        ),
+    };
+});
 vi.mock('../utils/audioUtils', () => ({ createMicStream: vi.fn() }));
 vi.mock('@/lib/toast', () => ({ toast: { info: vi.fn(), success: vi.fn(), error: vi.fn(), warning: vi.fn(), dismiss: vi.fn() } }));
 

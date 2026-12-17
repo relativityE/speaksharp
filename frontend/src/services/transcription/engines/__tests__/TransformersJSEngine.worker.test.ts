@@ -9,6 +9,21 @@ vi.mock('@/config/TestFlags', () => ({
     },
 }));
 
+// This test uses a fake Worker. Stub only its URL wrapper, not the real worker module.
+vi.mock('../transformers-js.worker.ts?worker&url', () => ({ default: '/test-workers/transformers-js-v2.js' }));
+
+// The fake worker does not load WASM. Keep dependency asset URLs out of the isolated efficacy runner.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => {
+    const prefix = '/test-wasm/';
+    return {
+        TRANSFORMERS_V2_WASM_PATH_PREFIX: prefix,
+        TRANSFORMERS_V2_WASM_ASSET_URLS: Object.fromEntries(
+            ['ort-wasm.wasm', 'ort-wasm-threaded.wasm', 'ort-wasm-simd.wasm', 'ort-wasm-simd-threaded.wasm']
+                .map(name => [name, prefix + name]),
+        ),
+    };
+});
+
 vi.mock('@/lib/logger', () => ({
     default: {
         info: vi.fn(),
@@ -82,7 +97,7 @@ class FakeWorker {
     });
     terminate = vi.fn();
 
-    constructor() {
+    constructor(public readonly url: string) {
         fakeWorkerInstances.push(this);
     }
 }
@@ -119,6 +134,7 @@ describe('TransformersJSEngine worker message contract', () => {
         const result = engine.init();
         await vi.waitFor(() => expect(fakeWorkerInstances[0]?.postMessage).toHaveBeenCalled());
         const worker = fakeWorkerInstances[0]!;
+        expect(worker.url).toBe('/test-workers/transformers-js-v2.js');
         const { id } = worker.postMessage.mock.calls[0]![0];
         const checkpoint = { stage: 'requested', completed: 0, source: 'unknown' };
         const deliver = (data: Record<string, unknown>) => worker.onmessage?.({ data } as MessageEvent);
