@@ -28,6 +28,11 @@ export const SQL_CONTRACTS=Object.freeze([
   Object.freeze({consumer:'tests/unit/feedbackFenceOpenLockMigration.test.js',
     files:Object.freeze(['backend/supabase/migrations/20261216190000_feedback_fence_open_owner_lock.sql',
       'scripts/feedback-fence-open-lock-db-preflight.sql','scripts/feedback-fence-open-lock-db-postflight.sql'])}),
+  // J7.c recovery: execute the exact migration and its read-only postflight in PGlite (refusing before the apply and after the
+  // recovery); the native lock orderings and races run in the full-chain proof workflow. No live database.
+  Object.freeze({consumer:'tests/unit/runOwnedStartRecoveryMigration.test.js',
+    files:Object.freeze(['backend/supabase/migrations/20261217013000_run_owned_interrupted_start_recovery.sql',
+      'scripts/run-owned-start-recovery-db-postflight.sql'])}),
   Object.freeze({consumer:SQL_CONSUMER,files:SQL_INPUTS}),
   Object.freeze({consumer:'tests/db/account-coaching-expiry-proposal.integration.test.ts',
     files:Object.freeze(['backend/supabase/migrations/20261110173548_account_coaching_local_retirement.sql'])}),
@@ -122,6 +127,9 @@ export const NATIVE_HELPERS=Object.freeze([
   {file:'tests/db/retention-edited-take-full-chain.mjs',consumer:'tests/db/retention-edited-take-full-chain.test.mjs',
     callables:['observeEditedTakeRace','finalizeEditedTakeProof','createEditedTakePeer'],
     claim:'actual retention controller/oracle and fake-process transport controls only; native DB/Docker replay NOT RUN'},
+  // #2225: the J7.c recovery's real-Auth lookup proof; the disposable-stack run is the account_closure_run-owned-auth job.
+  {file:'tests/db/run-owned-start-recovery-auth.localstack.mjs',consumer:'tests/db/run-owned-start-recovery-auth-localstack-plan.test.mjs',
+    callables:['localStackInputs','proveRealAuthLookup'],claim:'actual proof callables against a fake GoTrue admin only; real Auth NOT RUN'},
   {file:'tests/db/content-free-retention-evidence.realpg.mjs',consumer:'tests/db/retention-owner-matrix.test.mjs',
     callables:['assertRetentionOwners','cleanupOwnedRetentionFixture','observeRetentionOwnerRace',
       'ownedRetentionProcessIds','createRetentionLocalPeer','startOwnedRetentionFixture'],

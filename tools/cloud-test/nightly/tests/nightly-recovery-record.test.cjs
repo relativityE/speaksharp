@@ -185,13 +185,58 @@ test('a failure before the ref update is a refusal; after it the write is unconf
     assert.equal(s.calls.filter(c => c.method === 'PATCH').length, 1);
 });
 
-test('offline only: no workflow or script runs the recovery writer', () => {
+test('wired only through the protected rc-gates state writer: no other workflow or script runs a recovery writer', () => {
     const root = path.join(__dirname, '../../../..');
     const walk = d => fs.readdirSync(d, { withFileTypes: true }).flatMap(e => e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)]);
     const wired = [...walk(path.join(root, '.github/workflows')), ...walk(path.join(root, 'tools/cloud-test/nightly')).filter(f => !f.includes(`${path.sep}tests${path.sep}`))]
-        .filter(f => !f.endsWith('nightly-recovery-record.cjs') && !f.endsWith('nightly-recovery-record.d.cts'))
-        .filter(f => /writeRecoveryRecord|nightly-recovery-record/.test(fs.readFileSync(f, 'utf8')));
-    assert.deepEqual(wired.map(f => path.relative(root, f)), []);
+        // #2225: the converge writer and its entry point compose this file; only rc-gates names the entry point.
+        .filter(f => !f.endsWith('nightly-recovery-record.cjs') && !f.endsWith('nightly-recovery-record.d.cts') &&
+            !f.endsWith('nightly-recovery-converge.cjs') && !f.endsWith('nightly-recovery-converge-cli.cjs'))
+        .filter(f => /writeRecoveryRecord|nightly-recovery-record|convergeRecoveryState|nightly-recovery-converge/.test(fs.readFileSync(f, 'utf8')));
+    assert.deepEqual(wired.map(f => path.relative(root, f)), ['.github/workflows/rc-gates.yml']);
+    const rc = fs.readFileSync(path.join(root, '.github/workflows/rc-gates.yml'), 'utf8');
+    // The legacy single-record writer and the converge module are never named by a workflow: only the reviewed entry point.
+    assert.doesNotMatch(rc, /writeRecoveryRecord|convergeRecoveryState|nightly-recovery-record|nightly-recovery-converge\.cjs/);
+    assert.deepEqual(rc.match(/node tools\/cloud-test\/nightly\/nightly-recovery-converge-cli\.cjs[^\n]*/g), [
+        'node tools/cloud-test/nightly/nightly-recovery-converge-cli.cjs publish "$NIGHTLY_RECOVERY_REPORT_FILE"',
+        'node tools/cloud-test/nightly/nightly-recovery-converge-cli.cjs',
+    ]);
+});
+
+test('Sam #2225: the state writer is its own job, the only write in rc-gates, with no database credential or secret', () => {
+    const root = path.join(__dirname, '../../../..');
+    const rc = fs.readFileSync(path.join(root, '.github/workflows/rc-gates.yml'), 'utf8');
+    const jobs = rc.slice(rc.indexOf('\njobs:\n')).split(/\n(?=  [a-z0-9-]+:\n)/).slice(1);
+    const named = (n) => jobs.filter(j => j.startsWith(`  ${n}:\n`));
+    const [writer] = named('nightly-recovery-state-writer');
+    assert.ok(writer, 'the writer job exists');
+    // The only contents: write in the workflow, and the workflow default stays read.
+    assert.equal(rc.match(/contents:\s*write/g).length, 1);
+    assert.match(rc, /\npermissions:\n {2}contents: read\n/);
+    assert.match(writer, /\n {4}permissions:\n {6}contents: write\n {4}steps:/);
+    // No database credential, environment, secret or other credential-bearing input reaches it.
+    for (const banned of [/secrets\./, /SUPABASE/, /SERVICE_ROLE/, /NIGHTLY_LEG_ACCOUNT_DIGEST/, /trusted-main-credentials/])
+        assert.doesNotMatch(writer, banned, String(banned));
+    // Sam, 12-16: only the existing nightly-parent-admission environment, for the two baseline variables; no other vars.
+    assert.deepEqual(writer.match(/^ {4}environment: .*$/gm), ['    environment: nightly-parent-admission']);
+    assert.deepEqual([...writer.matchAll(/\bvars\.([A-Z_]+)/g)].map(m => m[1]).sort(), ['NIGHTLY_CLEANUP_BASELINE_COMMIT', 'NIGHTLY_CLEANUP_BASELINE_DATE']);
+    assert.match(writer, /persist-credentials: false/);
+    assert.match(writer, /GH_TOKEN: \$\{\{ github\.token \}\}/);
+    // It runs only after this run's successful gate-3 producer, mirrors its authority, and takes the report as job data.
+    assert.match(writer, /\n {4}needs: gate-3-dast\n/);
+    for (const cond of ["needs.gate-3-dast.result == 'success'", "github.event.inputs.diagnostic_dast_spec == 'tests/live/nightly-leg-recovery.live.spec.ts'",
+        "github.ref == 'refs/heads/main'", "github.run_attempt == '1'",
+        "github.event.inputs.rwt_writes_ack == format('RWT-INTERRUPTED-RUN-RECOVERY-DELETE@{0}', github.sha)"])
+        assert.ok(writer.split('\n').find(l => l.trimStart().startsWith('if:')).includes(cond), cond);
+    assert.match(writer, /NIGHTLY_RECOVERY_REPORT: \$\{\{ needs\.gate-3-dast\.outputs\.recovery_report \}\}/);
+    assert.match(writer, /NIGHTLY_CLEANUP_BASELINE_COMMIT: \$\{\{ vars\.NIGHTLY_CLEANUP_BASELINE_COMMIT \}\}/);
+    // The producer stays read-only: gate 3 gets no write, and its hand-off step is credential-free.
+    const [gate3] = named('gate-3-dast');
+    assert.doesNotMatch(gate3, /contents:\s*write/);
+    const publish = gate3.slice(gate3.indexOf('- name: Publish nightly leg recovery report'));
+    const step = publish.slice(0, publish.indexOf('\n      - ', 10));
+    assert.doesNotMatch(step, /secrets\.|SUPABASE|GH_TOKEN/);
+    assert.match(step, /leg_recovery_spec == 'true'/);
 });
 
 test('a manual run\'s recovery is written beside its own run-keyed claim, never onto the date record of another run', async () => {

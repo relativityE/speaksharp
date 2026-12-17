@@ -159,6 +159,12 @@ jobs:
     # run-owned cleanup run inside it). Configured envelope only: Playwright start/teardown and runner loss/cancellation are
     # not bounded here. Coupled to rwtInterruptedRunRecovery GATE3_JOB_TIMEOUT_MS. Guarded by tests/unit/rcGatesTimeBudget.test.ts.
     timeout-minutes: 106
+    # #2225: the leg recovery's content-free report and the run it came from, for the separate state-writer job only.
+    outputs:
+      recovery_report: ${{ steps.recovery_report.outputs.report }}
+      recovery_run_id: ${{ steps.recovery_report.outputs.run_id }}
+      recovery_run_attempt: ${{ steps.recovery_report.outputs.run_attempt }}
+      recovery_sha: ${{ steps.recovery_report.outputs.sha }}
     steps:
       - uses: actions/checkout@v6
         timeout-minutes: 3
@@ -365,10 +371,11 @@ jobs:
       # credential and runs before the credential-bearing step below: a feature-ref dispatch, a checkout that is not the
       # dispatched commit, or a recovery delete acknowledgement bound to any other commit fails HERE, before listing or cleanup.
       # The single-target nightly leg recovery (nightly-leg-recovery.live.spec.ts) deletes under the same acknowledgement, so it
-      # passes the same guard. Neither spec gets any GitHub write permission from this workflow.
+      # passes the same guard. Neither spec gets any GitHub write permission: #2225's state writer is a separate job.
       - name: Interrupted-run recovery authority (default branch, exact SHA; credential-free)
         id: recovery_authority
-        timeout-minutes: 3
+        # #2225: 2 (was 3) keeps the job budget unchanged with the 1-minute report hand-off below; this step runs in seconds.
+        timeout-minutes: 2
         if: ${{ github.event.inputs.diagnostic_dast_spec == 'tests/live/interrupted-run-recovery.live.spec.ts' || github.event.inputs.diagnostic_dast_spec == 'tests/live/nightly-leg-recovery.live.spec.ts' }}
         env:
           RECOVERY_ACK: ${{ github.event.inputs.rwt_writes_ack }}
@@ -464,6 +471,8 @@ jobs:
           # case-sensitively by the credential-free authority step above; every other diagnostic spec gets an empty
           # value. Unset = the route holds before any delete.
           NIGHTLY_LEG_ACCOUNT_DIGEST: ${{ steps.recovery_authority.outputs.leg_recovery_spec == 'true' && secrets.NIGHTLY_LEG_ACCOUNT_DIGEST || '' }}
+          # #2225: where the delete-mode recovery writes its CLEARED 8-key report for the state writer of this same run.
+          NIGHTLY_RECOVERY_REPORT_FILE: ${{ steps.recovery_authority.outputs.leg_recovery_spec == 'true' && format('{0}/nightly-recovery-report-{1}-{2}.json', runner.temp, github.run_id, github.run_attempt) || '' }}
           RWT_J1D_LEG: ${{ github.event.inputs.rwt_j1d_leg }}
         run: |
           echo "DIAGNOSTIC_SINGLE_SPEC=true"
@@ -529,6 +538,15 @@ jobs:
       # RECEIVED, not just sent: each canary journey an RWT suite recorded (post-claim) is read back from PostHog against
       # the stages that suite declares. Pre-claim signup events are user traffic, listed separately and never read back
       # as canary. Bounded wait for ingestion; any HOLD fails this step and names the journey.
+      # #2225: the producer's only hand-off. Credential-free; runs only for the exact leg-recovery spec after it succeeded, and
+      # publishes only the exact CLEARED 8-key report with this run, attempt and commit, as job outputs for the writer job.
+      - name: Publish nightly leg recovery report (credential-free)
+        id: recovery_report
+        timeout-minutes: 1
+        if: ${{ success() && steps.recovery_authority.outputs.leg_recovery_spec == 'true' && github.event.inputs.rwt_writes_ack == format('RWT-INTERRUPTED-RUN-RECOVERY-DELETE@{0}', github.sha) }}
+        env:
+          NIGHTLY_RECOVERY_REPORT_FILE: ${{ format('{0}/nightly-recovery-report-{1}-{2}.json', runner.temp, github.run_id, github.run_attempt) }}
+        run: node tools/cloud-test/nightly/nightly-recovery-converge-cli.cjs publish "$NIGHTLY_RECOVERY_REPORT_FILE"
       - name: RWT telemetry readback (PostHog, per journey)
         timeout-minutes: 25
         if: ${{ always() && startsWith(github.event.inputs.diagnostic_dast_spec, 'tests/live/rwt-') }}
@@ -729,6 +747,40 @@ jobs:
   # The entry owns the one run-owned account end to end: it records the create attempt before the signup, runs exactly the J8 test once,
   # reads each journey back from PostHog, settles the receipt with the reviewed finalizer, and always deletes the account on the scoped
   # path and reads every store at zero. Exit 0 only when every row PASSes and cleanup is complete; 1 a row FAILed; 78 HOLD or refused.
+  # #2225 (Sam, 12-16): the protected nightly recovery STATE WRITER. A separate job, never a step of gate 3 or preflight: the
+  # only job in this workflow that may write repository contents, and it holds no database credential, environment or secret (GH_TOKEN is
+  # this job's own token). It takes the report only from this run's successful gate-3 producer, mirrors the producer's
+  # authority, reads from the real configured cleanup baseline (fails closed without it), writes both Dec 16 records in one
+  # compare-and-swap commit, and reports separately whether the re-read snapshot holds the exact J7.c records and whether
+  # the unchanged gate admits the next nightly (exit 0 both; 2 records confirmed but another night still holds; 78 else).
+  nightly-recovery-state-writer:
+    name: Nightly recovery state writer (J7.c, Dec 16)
+    needs: gate-3-dast
+    if: ${{ needs.gate-3-dast.result == 'success' && github.event.inputs.diagnostic_dast_spec == 'tests/live/nightly-leg-recovery.live.spec.ts' && github.ref == 'refs/heads/main' && github.run_attempt == '1' && github.event.inputs.rwt_writes_ack == format('RWT-INTERRUPTED-RUN-RECOVERY-DELETE@{0}', github.sha) && needs.gate-3-dast.outputs.recovery_report != '' }}
+    runs-on: ubuntu-24.04
+    # Sam, 12-16: the canonical cleanup baseline lives in the existing nightly-parent-admission environment (nightly-node.yml);
+    # reuse it here for the two non-secret baseline variables only. No secret, no database credential, no new environment.
+    environment: nightly-parent-admission
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        timeout-minutes: 2
+        with:
+          persist-credentials: false
+      - name: Write and verify the Dec 16 recovery state
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NIGHTLY_RECOVERY_ACK: ${{ github.event.inputs.rwt_writes_ack }}
+          NIGHTLY_RECOVERY_SPEC: ${{ github.event.inputs.diagnostic_dast_spec }}
+          NIGHTLY_RECOVERY_REPORT: ${{ needs.gate-3-dast.outputs.recovery_report }}
+          NIGHTLY_RECOVERY_PRODUCER: ${{ format('{{"runId":"{0}","attempt":{1},"sha":"{2}","conclusion":"{3}"}}', needs.gate-3-dast.outputs.recovery_run_id, needs.gate-3-dast.outputs.recovery_run_attempt, needs.gate-3-dast.outputs.recovery_sha, needs.gate-3-dast.result) }}
+          NIGHTLY_CLEANUP_BASELINE_COMMIT: ${{ vars.NIGHTLY_CLEANUP_BASELINE_COMMIT }}
+          NIGHTLY_CLEANUP_BASELINE_DATE: ${{ vars.NIGHTLY_CLEANUP_BASELINE_DATE }}
+        run: node tools/cloud-test/nightly/nightly-recovery-converge-cli.cjs
+
   j8-runner:
     environment: trusted-main-credentials
     name: J8 - Parent runner (one run-owned account)
