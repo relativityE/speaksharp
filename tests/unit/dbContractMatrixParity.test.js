@@ -43,7 +43,8 @@ const jobMap = {
     },
     "account_closure": {
         "proof": "account_closure_proof",
-        "save-journal-cleanup": "account_closure_save-journal-cleanup"
+        "save-journal-cleanup": "account_closure_save-journal-cleanup",
+        "run-owned-auth": "account_closure_run-owned-auth"
     },
     "partial_apply": {
         "proof": "partial_apply"

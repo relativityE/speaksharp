@@ -47,7 +47,8 @@ test('J7.c: a fenced run cannot leave an unbound ownerless synthetic report (ful
     } catch { /* Only a complete installed toolchain is eligible. */ }
   }
   assert.ok(bin, 'NOT RUN: installed local PostgreSQL initdb/pg_ctl/psql toolchain unavailable');
-  const migrations = readdirSync(DIR).filter(isProductReplayMigration).sort();
+  // Scoped to this proof's own prefix (through 20261216190000); later reviewed migrations have their own suites.
+  const migrations = readdirSync(DIR).filter(isProductReplayMigration).filter(f => f <= LOCK).sort();
   assert.equal(migrations.at(-1), LOCK, `last replayed migration is ${migrations.at(-1)}`);
   const root = mkdtempSync(join(tmpdir(), 'fence-teardown-'));
   const data = join(root, 'data'), socket = join(root, 'socket'); mkdirSync(socket);

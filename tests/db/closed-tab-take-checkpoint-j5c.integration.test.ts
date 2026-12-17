@@ -1534,9 +1534,14 @@ describe.each(MODES)('J5.c: a take whose tab closed mid-recording is recovered, 
                     sessionGrantsSame: JSON.stringify(now.sessionGrants) === JSON.stringify(before.sessionGrants),
                 };
             };
-            // Only these later RPC changes follow J5.c: J6's app-instance RPCs, and the feedback fence open (owner row lock, #2223).
+            // Only these later RPC changes follow J5.c: J6's app-instance RPCs, the feedback fence open (owner row lock, #2223), and
+            // the J7.c run-owned start recovery's four new service-role-only functions.
             // For a changed one, compare the immediate post-J5.c snapshot to prove J5.c did not change it.
             expect(laterFunctions).toEqual(['handoff_app_instance(p_from_instance_id uuid, p_to_instance_id uuid)',
+                'read_run_owned_start_recovery_account_v1(p_target text, p_owner_digest text)',
+                'read_run_owned_start_recovery_v1(p_target text)',
+                'recover_run_owned_interrupted_start_v1(p_target text, p_owner_digest text)',
+                'register_run_owned_start_recovery_pin_v1(p_target text, p_owner_digest text)',
                 'release_app_instance(p_instance_id uuid)']);
             expect(laterChangedFunctions).toEqual(['open_rwt_feedback_fence_v1(p_owner uuid, p_binding jsonb, p_case text, p_key_cap integer)',
                 'renew_app_instance(p_instance_id uuid)']);
