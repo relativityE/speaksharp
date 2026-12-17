@@ -11,14 +11,15 @@
  *     pass covers any combination of changed files. Exits 1 and lists each miss if any test would be skipped.
  *
  * Ground truth is what the tests did on this checkout. A test that reads a file only on some branch of its code
- * that this run did not take is not covered, so rerun the trace after test changes that add new reads.
+ * that this run did not take is not covered. Each trace records a fingerprint of what it observed; `trace` retraces
+ * any test whose fingerprint no longer matches, and `check` refuses to pass while any trace is stale.
  */
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join, normalize, relative, resolve } from 'node:path';
 import { classifyChanges } from './ci-change-scope.mjs';
-import { buildTestIndex, selectAffectedTests } from './lib/affectedTestSelection.mjs';
+import { buildTestIndex, selectAffectedTests, staleTraces, traceFingerprint } from './lib/affectedTestSelection.mjs';
 
 const root = process.cwd();
 const [command, dirArg, ...rest] = process.argv.slice(2);
@@ -29,6 +30,11 @@ if (!['trace', 'check'].includes(command) || !dirArg) {
 const dir = resolve(dirArg);
 mkdirSync(dir, { recursive: true });
 const local = (path) => relative(root, path).split('\\').join('/');
+// Source identity for trace fingerprints: file bytes (a directory reads as a fixed marker), or null if absent.
+const io = {
+    readBytes: (path) => { try { return statSync(join(root, path)).isFile() ? readFileSync(join(root, path)) : Buffer.from('<directory>'); } catch { return null; } },
+    listDir: (path) => { try { return readdirSync(join(root, path)).sort(); } catch { return null; } },
+};
 const inRepo = (path) => path && !path.startsWith('..') && !path.startsWith('/') && !path.split('/').includes('node_modules') && !path.startsWith('.git/');
 
 async function withVitest(fn) {
@@ -61,8 +67,10 @@ function summarise(traceText, test) {
 async function trace() {
     const jobs = Number(rest[rest.indexOf('--jobs') + 1]) || 3;
     const tests = await withVitest(async (vitest) => (await vitest.specifications.globTestSpecifications()).map((spec) => local(spec.moduleId)));
-    const pending = tests.filter((test) => !existsSync(join(dir, `${createHash('sha1').update(test).digest('hex').slice(0, 16)}.json`)));
-    console.log(`${tests.length} test files, ${pending.length} to trace, ${jobs} at a time.`);
+    const saved = (test) => join(dir, `${createHash('sha1').update(test).digest('hex').slice(0, 16)}.json`);
+    const current = (test) => existsSync(saved(test)) && staleTraces([JSON.parse(readFileSync(saved(test), 'utf8'))], io).length === 0;
+    const pending = tests.filter((test) => !current(test));
+    console.log(`${tests.length} test files, ${pending.length} to trace (missing or stale), ${jobs} at a time.`);
     let done = 0;
     const runOne = (test) => new Promise((resolveRun) => {
         const id = createHash('sha1').update(test).digest('hex').slice(0, 16);
@@ -71,7 +79,8 @@ async function trace() {
             process.execPath, 'node_modules/vitest/vitest.mjs', 'run', '--config', 'frontend/vitest.config.mjs', '--coverage.enabled=false', test],
         { cwd: root, stdio: 'ignore', env: { ...process.env, NODE_OPTIONS: '' } });
         child.on('close', (code) => {
-            const summary = { ...summarise(readFileSync(raw, 'utf8'), test), exitCode: code };
+            const traced = summarise(readFileSync(raw, 'utf8'), test);
+            const summary = { ...traced, exitCode: code, fingerprint: traceFingerprint(traced, io) };
             writeFileSync(join(dir, `${id}.json`), JSON.stringify(summary));
             rmSync(raw, { force: true });
             if (++done % 25 === 0 || done === pending.length) console.log(`  traced ${done}/${pending.length}`);
@@ -98,6 +107,7 @@ async function check() {
         }
         return { specs: out, triggers: wholeSuite };
     });
+    const stale = staleTraces(traces, io);
     const traced = new Set(traces.map((t) => t.test));
     const untraced = specs.filter(({ file }) => !traced.has(file)).map(({ file }) => file);
     // Paths nearly every run probes are Vitest resolving and globbing, not one test's dependency.
@@ -126,8 +136,9 @@ async function check() {
     }
     console.log(`Traced ${traces.length} of ${specs.length} test files (${traces.filter((t) => t.exitCode !== 0).length} exited non-zero).`);
     if (untraced.length) console.log(`Not traced: ${untraced.length} (${untraced.slice(0, 5).join(', ')}${untraced.length > 5 ? ', ...' : ''}).`);
+    if (stale.length) console.log(`Stale (sources changed since tracing; rerun trace): ${stale.length} (${stale.slice(0, 5).join(', ')}${stale.length > 5 ? ', ...' : ''}).`);
     console.log(`Checked ${eligible} tracked files a draft-lane change can touch; ${wholeSuite} select the whole suite.`);
-    if (misses.length || untraced.length) {
+    if (misses.length || untraced.length || stale.length) {
         for (const { file, missed } of misses.slice(0, 50)) console.log(`MISS ${file}: ${missed.join(', ')}`);
         console.log(`${misses.length} file(s) with a test the selector would skip.`);
         process.exit(1);

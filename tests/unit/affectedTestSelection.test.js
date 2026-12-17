@@ -151,3 +151,33 @@ describe('draft-lane affected-test selection', () => {
         expect(readFileSync(out, 'utf8')).toBe('FULL\n');
     });
 });
+
+describe('proof traces are only reused while their sources are unchanged', () => {
+    const files = { 'tests/a.test.js': 'test body', 'src/dep.ts': 'v1', 'fixtures/data.json': '{}', 'fixtures/one.json': '1' };
+    const io = {
+        readBytes: (path) => (path in files ? Buffer.from(files[path]) : null),
+        listDir: (dir) => Object.keys(files).filter((f) => f.startsWith(`${dir}/`)).map((f) => f.slice(dir.length + 1)).sort(),
+    };
+    const summary = { test: 'tests/a.test.js', reads: ['src/dep.ts', 'tests/a.test.js'], execs: [], probes: ['fixtures/data.json', 'fixtures/missing.json'], lists: ['fixtures'] };
+    const load = () => import('../../scripts/lib/affectedTestSelection.mjs');
+
+    it('flags a trace whose test, read dependency, probed path existence or listed directory changed, or that has no fingerprint', async () => {
+        const { traceFingerprint, staleTraces } = await load();
+        const recorded = { ...summary, fingerprint: traceFingerprint(summary, io) };
+        const expectStale = (mutate, undo) => { mutate(); expect(staleTraces([recorded], io)).toEqual(['tests/a.test.js']); undo(); };
+        expectStale(() => { files['src/dep.ts'] = 'v2'; }, () => { files['src/dep.ts'] = 'v1'; });
+        expectStale(() => { files['tests/a.test.js'] = 'test body + a new runtime read'; }, () => { files['tests/a.test.js'] = 'test body'; });
+        expectStale(() => { files['fixtures/missing.json'] = 'now exists'; }, () => { delete files['fixtures/missing.json']; });
+        expectStale(() => { files['fixtures/two.json'] = '2'; }, () => { delete files['fixtures/two.json']; });
+        expect(staleTraces([{ ...summary }], io)).toEqual(['tests/a.test.js']);
+    });
+
+    it('negative control: an unchanged trace stays current, and a content-only change to a probed (not read) file does not invalidate it', async () => {
+        const { traceFingerprint, staleTraces } = await load();
+        const recorded = { ...summary, fingerprint: traceFingerprint(summary, io) };
+        expect(staleTraces([recorded], io)).toEqual([]);
+        files['fixtures/data.json'] = '{"changed":true}';
+        expect(staleTraces([recorded], io)).toEqual([]);
+        files['fixtures/data.json'] = '{}';
+    });
+});

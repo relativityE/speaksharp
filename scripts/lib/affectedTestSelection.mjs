@@ -15,6 +15,7 @@
  * A change to anything every test loads (the setup files and what they import) selects the whole suite.
  * The CLI also selects the whole suite on any error. Over-selection is safe; under-selection is the failure.
  */
+import { createHash } from 'node:crypto';
 import { posix } from 'node:path';
 
 /** Documentation contracts: they read every doc and check each linked path, so any file can change their result. */
@@ -214,4 +215,24 @@ export function selectAffectedTests({ changed, index, wholeSuiteTriggers = new S
         }
     }
     return { full: false, selected };
+}
+
+/**
+ * Identity of the sources one proof trace observed, so a saved trace is reused only while they are unchanged.
+ * Read and executed files count by content (the test file always does), probed paths by existence (a probe that
+ * starts to find its file can add a read), and listed directories by their entry names (a new file can join a glob).
+ * `io.readBytes(path)` returns a Buffer or null; `io.listDir(dir)` returns entry names or null.
+ */
+export function traceFingerprint(summary, io) {
+    const hash = createHash('sha256');
+    const add = (tag, path, value) => hash.update(`${tag}\0${path}\0`).update(value ?? '\u0000missing').update('\0');
+    for (const path of [...new Set([summary.test, ...(summary.reads || []), ...(summary.execs || [])])].sort()) add('content', path, io.readBytes(path));
+    for (const path of [...(summary.probes || [])].sort()) add('exists', path, io.readBytes(path) === null ? '0' : '1');
+    for (const dir of [...(summary.lists || [])].sort()) add('entries', dir, JSON.stringify(io.listDir(dir)));
+    return hash.digest('hex');
+}
+
+/** Tests whose saved trace has no fingerprint or no longer matches the files it observed. */
+export function staleTraces(traces, io) {
+    return traces.filter((trace) => trace.fingerprint !== traceFingerprint(trace, io)).map((trace) => trace.test).sort();
 }
