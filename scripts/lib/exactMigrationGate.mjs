@@ -181,6 +181,16 @@ export const RUN_OWNED_START_RECOVERY_MIGRATION = Object.freeze({
     afterRuntimeReadinessContract: true,
 });
 
+// The one J7.c recovery-pin repair: one service-role-only function that replaces the wrong pin of that target once, by checked
+// compare-and-set (the selected account and its original claim in the J7.c job window). Placed and gated exactly like J6.
+export const RUN_OWNED_START_RECOVERY_REPIN_MIGRATION = Object.freeze({
+    version: '20261217140000',
+    file: '20261217140000_repin_run_owned_start_recovery_j7c.sql',
+    sha256: 'f0ab32bb50726e3a2b38af3722cac729f226cd515c5afd9377795da6cb6eed7c',
+    classification: 'staged',
+    afterRuntimeReadinessContract: true,
+});
+
 export const EXACT_MIGRATION_ALLOWLIST = Object.freeze([
     Object.freeze({
         version: '20260811143000',
@@ -519,6 +529,8 @@ export const EXACT_MIGRATION_ALLOWLIST = Object.freeze([
     FEEDBACK_FENCE_OPEN_LOCK_MIGRATION,
     // J7.c recovery: after the fence owner lock, on the same terms (requires it and everything it requires).
     RUN_OWNED_START_RECOVERY_MIGRATION,
+    // The one J7.c recovery-pin repair: after the recovery, on the same terms.
+    RUN_OWNED_START_RECOVERY_REPIN_MIGRATION,
     Object.freeze({
         version: '20260812042000',
         file: '20260812042000_trial_activation_stamp_1282.sql',
@@ -605,7 +617,8 @@ export function resolveExactMigrationConfig(env = process.env) {
         // J5.c requires everything #2062 requires plus #2062 itself and the #1900/#2079/#2090 trio, and leaves billing 129
         // and the privacy entries as they are.
         const afterAppInstance = target === CLOSED_TAB_CHECKPOINT_MIGRATION || target === APP_INSTANCE_RELOAD_HANDOFF_MIGRATION
-            || target === FEEDBACK_FENCE_OPEN_LOCK_MIGRATION || target === RUN_OWNED_START_RECOVERY_MIGRATION;
+            || target === FEEDBACK_FENCE_OPEN_LOCK_MIGRATION || target === RUN_OWNED_START_RECOVERY_MIGRATION
+            || target === RUN_OWNED_START_RECOVERY_REPIN_MIGRATION;
         const chainBefore = new Set(COACHING_CHAIN.slice(0, Math.max(chainIndex, 0)).map(({ version }) => version));
         const chainVersions = new Set(COACHING_CHAIN.map(({ version }) => version));
         // The fallback is allowlisted after the privacy entries but independent of them: it neither requires them nor
@@ -648,7 +661,8 @@ export function resolveExactMigrationConfig(env = process.env) {
                         && (!privacyVersions.has(version) || inPrivacyRollout)
                         && ((version !== STRICT_APP_INSTANCE_MIGRATION.version && version !== CLOSED_TAB_CHECKPOINT_MIGRATION.version
                             && version !== APP_INSTANCE_RELOAD_HANDOFF_MIGRATION.version && version !== FEEDBACK_FENCE_OPEN_LOCK_MIGRATION.version
-                            && version !== RUN_OWNED_START_RECOVERY_MIGRATION.version)
+                            && version !== RUN_OWNED_START_RECOVERY_MIGRATION.version
+                            && version !== RUN_OWNED_START_RECOVERY_REPIN_MIGRATION.version)
                             || target.classification !== 'commercial-activation')),
             ],
             excludedMigrations: uniqueExclusions([
@@ -667,7 +681,8 @@ export function resolveExactMigrationConfig(env = process.env) {
                     : []), ABANDONMENT_WITHHELD_REFUND, ...((independentOfPrivacy || inAppInstanceRollout) ? [] : [COMPLETION_QUALIFICATION_WITHHELD])] : []),
                 ...(target.classification === 'commercial-activation'
                     ? [...COACHING_CHAIN, TAKE_CROSSES_EXPIRY_MIGRATION, AT_CAP_LEASE_MIGRATION, AT_CAP_FIRST_COMPLETION_MIGRATION, ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION, ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION, STRICT_APP_INSTANCE_MIGRATION, CLOSED_TAB_CHECKPOINT_MIGRATION, CANARY_READINESS_OBSERVER_MIGRATION,
-                        APP_INSTANCE_RELOAD_HANDOFF_MIGRATION, FEEDBACK_FENCE_OPEN_LOCK_MIGRATION, RUN_OWNED_START_RECOVERY_MIGRATION]
+                        APP_INSTANCE_RELOAD_HANDOFF_MIGRATION, FEEDBACK_FENCE_OPEN_LOCK_MIGRATION, RUN_OWNED_START_RECOVERY_MIGRATION,
+                        RUN_OWNED_START_RECOVERY_REPIN_MIGRATION]
                         .map(({ version, file }) => ({ version, file })) : []),
             ]),
             allowlisted: true,
@@ -1079,6 +1094,8 @@ export const TARGET_POSTFLIGHT_GATES = Object.freeze([
     // J7.c: open_rwt_feedback_fence_v1 holds the owner lock, its shape and service-role-only EXECUTE (read-only).
     Object.freeze({ id: 'postflight_20261216190000', targetFile: '20261216190000_feedback_fence_open_owner_lock' }),
     Object.freeze({ id: 'postflight_20261217013000', targetFile: '20261217013000_run_owned_interrupted_start_recovery' }),
+    // The one J7.c recovery-pin repair: its function exact and service-role-only, the target pinned and unrecovered (read-only).
+    Object.freeze({ id: 'postflight_20261217140000', targetFile: '20261217140000_repin_run_owned_start_recovery_j7c' }),
 ]);
 
 /**

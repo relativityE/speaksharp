@@ -332,6 +332,18 @@ export function legCredentialVerdict(p: { deleteAuthorized: boolean; hasUrl: boo
 }
 
 /**
+ * The one J7.c pin repair (20261217140000): an acknowledged delete sends the shared leg pin ONLY as the repair's `from` (the
+ * known wrong pin); the database derives the corrected pin itself, so the shared value is never the delete-mode pin. A missing
+ * or malformed `from` refuses before any client or collector call. Values are never echoed.
+ */
+export function j7cRepairInput(p: { shared: unknown }): { ok: true; repinFrom: string } | { ok: false; message: string } {
+    if (typeof p.shared !== 'string' || !/^[0-9a-f]{64}$/.test(p.shared)) {
+        return { ok: false, message: 'NOT RECOVERED: the delete was acknowledged but the J7.c repair input (the known wrong pin) is not configured; nothing was read or removed' };
+    }
+    return { ok: true, repinFrom: p.shared };
+}
+
+/**
  * The one content-safe line a run prints. `residue_reason` is one of RESIDUE_REASONS, `not_applicable` when the cleanup check
  * was readable or never reached, and `invalid` for anything else: a value outside the fixed list is never echoed.
  */

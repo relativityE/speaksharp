@@ -15,7 +15,7 @@ import { join, resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { MIN_AGE_MS, RWT_JOURNEY_LABELS, recoveryDeleteAck, selectInterruptedRunAccounts, type AuthUserLike } from '../live/helpers/rwtInterruptedRunRecovery';
 import {
-    RESIDUE_REASONS, legAgeFloorMs, legCredentialVerdict, legRecoveryReportLine, legRecoveryVerdict,
+    RESIDUE_REASONS, j7cRepairInput, legAgeFloorMs, legCredentialVerdict, legRecoveryReportLine, legRecoveryVerdict,
     type LegRecoveryAdmin, type LegRecoveryReport, type ResidueReason,
 } from '../live/helpers/rwtNightlyLegRecovery';
 import * as legs from '../live/helpers/rwtNightlyLegRecovery';
@@ -573,6 +573,18 @@ describe('the state-ref claim read and the entry point', () => {
         const f = fakeAdmin([TARGET_ACCOUNT]);
         expect((await recover({ admin: f.admin, cleanup: f.cleanup as never, claim: await readNightlyClaim((async () => file({ ...CLAIM, runId: '1' })) as never) })).status).toBe('HOLD_CLAIM_MISMATCH');
     });
+    it('the J7.c repair input: the shared value only as `from`; missing or malformed refuses with no value', () => {
+        const OLD = 'a'.repeat(64);
+        expect(j7cRepairInput({ shared: OLD })).toEqual({ ok: true, repinFrom: OLD });
+        for (const shared of ['', undefined, null, 1, 'A'.repeat(64), OLD.slice(1), `${OLD} `]) {
+            const verdict = j7cRepairInput({ shared });
+            expect({ shared, ok: verdict.ok }).toEqual({ shared, ok: false });
+            // A refusal carries no value at all, and never a pin field.
+            expect(Object.keys(verdict).sort()).toEqual(['message', 'ok']);
+            expect(JSON.stringify(verdict)).not.toMatch(/[aA]{63}/);
+            expect((verdict as { message: string }).message).toMatch(/^NOT RECOVERED: .*nothing was read or removed$/);
+        }
+    });
     it('the spec checks authority and the claim BEFORE the service-role client exists, takes no selector, and writes nothing to GitHub', () => {
         const spec = readFileSync(resolve(__dirname, '../live/nightly-leg-recovery.live.spec.ts'), 'utf8');
         const client = spec.indexOf('createClient(SUPABASE_URL, SERVICE_ROLE');
@@ -596,12 +608,24 @@ describe('the state-ref claim read and the entry point', () => {
         expect(spec).toContain('expect(recovered.cleared, runOwnedStartRecoveryLine(recovered)).toBe(true);\n            writeFileSync(REPORT_FILE,');
         expect(spec.match(/expect\(/g)?.length).toBe(2);
         // The only environment it reads: the Supabase pair, the acknowledgement, and GitHub's own run facts.
-        expect([...new Set([...spec.matchAll(/process\.env\.([A-Z_]+)/g)].map((m) => m[1]))].sort())
+        expect([...new Set([...spec.matchAll(/process\.env\.([A-Z0-9_]+)/g)].map((m) => m[1]))].sort())
             .toEqual(['GITHUB_REF', 'GITHUB_RUN_ATTEMPT', 'GITHUB_SHA', 'NIGHTLY_LEG_ACCOUNT_DIGEST', 'NIGHTLY_RECOVERY_REPORT_FILE', 'RWT_WRITES_ACK', 'SUPABASE_SERVICE_ROLE_KEY', 'SUPABASE_URL']);
         // The pin is passed to the route and nowhere else: never printed, and no pin in the workflow or the spec's source.
         expect(spec.match(/ACCOUNT_DIGEST/g)?.length).toBe(4);
         expect(spec).toContain('accountDigest: ACCOUNT_DIGEST || null,');
-        expect(spec).toContain('pin: ACCOUNT_DIGEST, target: NIGHTLY_LEG_RECOVERY_TARGET');
+        // The one J7.c pin repair (20261217140000): in an acknowledged delete the shared value is only the repair's `from`, a
+        // missing one refuses before the client and the collector, and the collector is given no pin (the database derives it).
+        const repinCheck = 'const repair = j7cRepairInput({ shared: ACCOUNT_DIGEST });\n'
+            + '        if (authority.deleteAuthorized && !repair.ok) throw new Error(repair.message);';
+        expect(spec).toContain(repinCheck);
+        expect(spec.indexOf(repinCheck)).toBeGreaterThan(spec.indexOf('if (!claimIsTarget(claim)) throw new Error('));
+        expect(spec.indexOf(repinCheck)).toBeLessThan(spec.indexOf(credentialCheck));
+        expect(spec.indexOf(repinCheck)).toBeLessThan(client);
+        const collect = '{ admin, repinFrom: repair.repinFrom, target: NIGHTLY_LEG_RECOVERY_TARGET, occurrenceKey: targetKey() })';
+        expect(spec.match(/collectRunOwnedStartRecoveryFromAdmin\(/g)?.length).toBe(1);
+        expect(spec).toContain(`if (!repair.ok) throw new Error(repair.message);\n            const recovered = await collectRunOwnedStartRecoveryFromAdmin(${collect}`);
+        // The shared value is never the delete-mode pin, and there is no separate J7.c secret to supply.
+        expect(spec).not.toMatch(/recoveryPin|\bpin: |J7C_ACCOUNT_DIGEST|NIGHTLY_J7C/);
         expect(spec.match(/console\.log\(/g)?.length).toBe(2);
         expect(spec).toContain('console.log(legRecoveryReportLine(report));');
         expect(spec).toContain('console.log(runOwnedStartRecoveryLine(recovered));');
@@ -617,6 +641,8 @@ describe('the state-ref claim read and the entry point', () => {
         // One non-comment mention in the whole workflow: this exact gated secret reference. No other step or job, no input, no literal.
         expect(wf.split('\n').filter((line) => line.includes('NIGHTLY_LEG_ACCOUNT_DIGEST') && !line.trim().startsWith('#'))).toEqual([PIN_LINE]);
         expect(wf.match(/secrets\.NIGHTLY_LEG_ACCOUNT_DIGEST/g)?.length).toBe(1);
+        // No separate J7.c secret exists: the database derives the corrected pin.
+        expect(wf).not.toContain('NIGHTLY_J7C');
         expect(wf).not.toMatch(/inputs\.[a-z_]*(digest|account_pin)/i);
         const pinAt = wf.indexOf(PIN_LINE);
         const stepAt = wf.lastIndexOf('\n      - name: ', pinAt) + 1;

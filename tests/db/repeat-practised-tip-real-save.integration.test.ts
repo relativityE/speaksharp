@@ -60,6 +60,8 @@ const AFTER_D2 = [
     '20261216190000_feedback_fence_open_owner_lock.sql',
     // J7.c recovery: new service-role-only functions and a closed target table; nothing in sessions, the save or retention.
     '20261217013000_run_owned_interrupted_start_recovery.sql',
+    // The one J7.c recovery-pin repair: one new service-role-only function; nothing in sessions, the save or retention.
+    '20261217140000_repin_run_owned_start_recovery_j7c.sql',
 ];
 
 /** Only what Supabase provides outside the migrations (verbatim from the trial current-chain suite). */
