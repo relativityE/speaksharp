@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 
 const read = (path) => parse(readFileSync(path, 'utf8'));
 const active = read('.github/workflows/ops-health.yml');
-const original = read('product_release/archive/workflows/observability-api-smoke.yml');
+const original = read('product_release/evidence/retained/workflow-contracts/observability-api-smoke.yml');
 
 describe('on-demand observability ingest proofs within Ops Health', () => {
     it('keeps the original three provider proof stages inaccessible to the schedule', () => {

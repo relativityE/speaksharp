@@ -4,14 +4,19 @@
 // section-level extraction record without leaving superseded sources in the active root.
 import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const DOCS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../product_release');
 const read = (rel: string) => fs.readFileSync(path.join(DOCS, rel), 'utf8');
+const HISTORICAL_FIXTURES = path.join(DOCS, 'evidence/retained/documentation-contract-fixtures');
+const ARCHIVE_LEDGER = 'archive/superseded-docs-2026-08-29/DOC_MIGRATION_LEDGER.md';
+const readFixture = (originalPath: string) => fs.readFileSync(path.join(HISTORICAL_FIXTURES, originalPath + '.txt'), 'utf8');
+const readMappedSource = (originalPath: string) => originalPath.startsWith('archive/') ? readFixture(originalPath) : read(originalPath);
 
 const README = read('README.md');
-const LEDGER = read('archive/superseded-docs-2026-08-29/DOC_MIGRATION_LEDGER.md');
+const LEDGER = readFixture(ARCHIVE_LEDGER);
 const STATUS = read('RELEASE_STATUS.md');
 const PRODUCT_REQUIREMENTS = read('PRODUCT_REQUIREMENTS.md'); // canonical #2 (#1038)
 const ARCHITECTURE = read('ARCHITECTURE.md'); // canonical #4 (#1039)
@@ -174,6 +179,18 @@ function tableDataRows(section: string): string[][] {
 }
 
 describe('documentation contract — product_release/', () => {
+  it('reads exact pinned historical inputs outside the disposable archive', () => {
+    const manifest = JSON.parse(fs.readFileSync(path.join(HISTORICAL_FIXTURES, 'archive-sha256.json'), 'utf8'));
+    const historical = [ARCHIVE_LEDGER, ...SOURCES.map(s => s.path).filter(p => p.startsWith('archive/'))].sort();
+    expect(manifest.sourceCommit).toBe('9c4e52be8f5b0e7a5ded7037495fdce13aaddf23');
+    expect(Object.keys(manifest.sha256).sort()).toEqual(historical);
+    for (const originalPath of historical) {
+      const bytes = fs.readFileSync(path.join(HISTORICAL_FIXTURES, originalPath + '.txt'));
+      expect({ path: originalPath, digest: createHash('sha256').update(bytes).digest('hex') })
+        .toEqual({ path: originalPath, digest: manifest.sha256[originalPath] });
+    }
+  });
+
   it('README §2 declares exactly the approved 14 canonical documents', () => {
     const sec = LEDGER; // names also checked in ledger §1; README parsed here
     const readmeSec = README.slice(README.indexOf('## 2. The 14 canonical documents'));
@@ -202,7 +219,7 @@ describe('documentation contract — product_release/', () => {
     const failures: string[] = [];
     for (const src of SOURCES) {
       const subRaw = ledgerSubsection(src.key);
-      for (const h of h2Headings(read(src.path))) {
+      for (const h of h2Headings(readMappedSource(src.path))) {
         if (allowReason(src.label, h)) continue; // heading-level allowlist (provenance)
         if (!covered(h, subRaw)) failures.push(`${src.label} :: ${h}`);
       }
@@ -214,7 +231,7 @@ describe('documentation contract — product_release/', () => {
     const failures: string[] = [];
     for (const src of SOURCES) {
       const subRaw = ledgerSubsection(src.key);
-      const ordered = orderedHeadings(read(src.path));
+      const ordered = orderedHeadings(readMappedSource(src.path));
       const r = h3Coverage(ordered, subRaw, (h) => allowReason(src.label, h) !== null);
       r.failures.forEach(f => failures.push(`${src.label} :: ### ${f}`));
     }

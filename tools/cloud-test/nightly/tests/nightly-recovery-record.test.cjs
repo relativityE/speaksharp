@@ -8,7 +8,14 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
-const { NIGHTLY_LEG_RECOVERY_TARGET: TARGET, claimIsTarget, legAccountDigest, buildRecoveryRecord, writeRecoveryRecord } = require('../nightly-recovery-record.cjs');
+const record = require('../nightly-recovery-record.cjs');
+// Written for the Dec 12 J7.a target and kept bound to it (frozen); the active target is covered by
+// nightly-leg-recovery-target.test.cjs. Each function defaults to the frozen target, never the active one.
+const TARGET = require('./historical-dec12-leg-recovery-target.cjs');
+const claimIsTarget = (claim, target = TARGET) => record.claimIsTarget(claim, target);
+const legAccountDigest = (id, target = TARGET) => record.legAccountDigest(id, target);
+const buildRecoveryRecord = (input = {}) => record.buildRecoveryRecord({ target: TARGET, ...input });
+const writeRecoveryRecord = (input = {}) => record.writeRecoveryRecord({ target: TARGET, ...input });
 const { priorCleanupAdmission, UNREADABLE } = require('../prior-cleanup-gate.cjs');
 const { REQUIRED } = require('../schedule-node-contract.cjs');
 const { DISPATCHES } = require('../regression-sequence.cjs');
@@ -185,4 +192,22 @@ test('offline only: no workflow or script runs the recovery writer', () => {
         .filter(f => !f.endsWith('nightly-recovery-record.cjs') && !f.endsWith('nightly-recovery-record.d.cts'))
         .filter(f => /writeRecoveryRecord|nightly-recovery-record/.test(fs.readFileSync(f, 'utf8')));
     assert.deepEqual(wired.map(f => path.relative(root, f)), []);
+});
+
+test('a manual run\'s recovery is written beside its own run-keyed claim, never onto the date record of another run', async () => {
+    const date = claim.slot.slice(0, 10);
+    // The run is manual: its key comes from the target, not from whichever claim file the tree happens to hold.
+    const manual = Object.freeze({ ...TARGET, manual: true });
+    // The date key holds another run's claim; its blob is never read because the target names this run's own key.
+    const s = stateApi({ treeEntries: [{ path: `occurrence/${date}.json`, type: 'blob', sha: '6'.repeat(40) },
+        { path: `occurrence/${date}-run-${claim.runId}.json`, type: 'blob', sha: '5'.repeat(40) }] });
+    assert.deepEqual(await writeRecoveryRecord({ claim, record: build(), api: s.api, target: manual }), { written: true, stateCommit: s.NEW });
+    assert.deepEqual(s.calls.filter(c => c.method === 'POST')[0].body.tree.map(t => t.path), [`recovery/${date}-run-${claim.runId}/J7.a.json`]);
+    // Another run's run-keyed claim is not this claim.
+    const other = stateApi({ treeEntries: [{ path: `occurrence/${date}-run-1.json`, type: 'blob', sha: '5'.repeat(40) }] });
+    assert.equal((await writeRecoveryRecord({ claim, record: build(), api: other.api, target: manual })).reason, 'nightly-recovery-claim-missing');
+    // Only the date key holds a claim: a manual target never falls back to it.
+    const dateOnly = stateApi({ treeEntries: [{ path: `occurrence/${date}.json`, type: 'blob', sha: '5'.repeat(40) }] });
+    assert.equal((await writeRecoveryRecord({ claim, record: build(), api: dateOnly.api, target: manual })).reason, 'nightly-recovery-claim-missing');
+    assert.equal(dateOnly.calls.some(c => c.method !== 'GET'), false);
 });

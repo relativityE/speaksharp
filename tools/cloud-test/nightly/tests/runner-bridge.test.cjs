@@ -115,7 +115,7 @@ function fakeIo(scenario, wire) {
                     if (g.unwritableEvidence) fs.chmodSync(scenario.evidenceDir, 0o700);
                 }
             }
-            else if (leg === 'J4.a') {
+            else if (['J4.a', 'J4.b'].includes(leg)) {
                 const created = await nightly.createAccount(leg, `acct-unit-${c.id}`, async () => ({ outcome: 'created', accountRef: 'unit-owner' }));
                 assert.equal(created.answered, true);
             }
@@ -147,7 +147,7 @@ function fakeIo(scenario, wire) {
                     left: scenario.leftFor?.[c.id] ?? (j6 ? scenario.left : undefined) ?? [],
                     ...(scenario.claimNothingCreated ? { verification: { kind: 'nothing-created' } }
                         : scenario.emptyQueriesFor === c.id ? { verification: { kind: 'zero-residue', queries: [] } }
-                            : query.sent ? { verification: { kind: 'zero-residue', queries: (leg === 'J4.a' ? J4A_STORES.map((x) => [x.table === 'sessions' ? 'session' : x.table === 'active_recording_lease' ? 'lease' : 'account', x.id]) : [['account', undefined]]).map(([kind, store]) => ({ kind, ...(store ? { store } : {}), scope: leg === 'J4.a' ? `acct-unit-${c.id}` : `unit-run:${c.id}`, count: query.value })) } } : {}),
+                            : query.sent ? { verification: { kind: 'zero-residue', queries: (['J4.a', 'J4.b'].includes(leg) ? J4A_STORES.map((x) => [x.table === 'sessions' ? 'session' : x.table === 'active_recording_lease' ? 'lease' : 'account', x.id]) : [['account', undefined]]).map(([kind, store]) => ({ kind, ...(store ? { store } : {}), scope: scenario.scopeFor?.[c.id] ?? (['J4.a', 'J4.b'].includes(leg) ? `acct-unit-${c.id}` : `unit-run:${c.id}`), count: query.value })) } } : {}),
                 },
             };
         },
@@ -779,5 +779,50 @@ describe('nightly runner bridge: recovering a lost guarded signup through the co
         assert.equal((await recoverUnansweredSignup({ evidenceDir: s.d.evidenceDir, runId, attemptId: 'J6-999', listUsers: counting,
             domain: 'example.com', configuredDomain: 'example.com', runOwnedPrefix: 'rwt-journey-' })).state, 'blocked');
         assert.equal(listed, 0);
+    });
+});
+
+// Sam, 15 Dec: one run-bound create record and one residue audit PER supervised J4 leg (J4.a/AHT-05, J4.b/AHT-06), never one shared
+// J4 record; exactly-once inside each leg; no cross-leg cleanup credit. Every other journey keeps one create per journey.
+describe('nightly runner bridge: a create slot and residue audit per supervised J4 leg', () => {
+    const ev = require('../cleanup-evidence.cjs');
+    const claims = (d, runId) => fs.readdirSync(d.evidenceDir).filter((n) => n.startsWith(`${runId}.create-claim.`)).sort();
+    it('a same-run J4.a + J4.b each create once under their own record and each pass their own audit', async () => {
+        const d = dirs();
+        const run = await nightlyRun(d, 'r1', { legs: ['J4.a', 'J4.b'] });
+        assert.deepEqual(claims(d, 'r1'), ['r1.create-claim.J4.a.json', 'r1.create-claim.J4.b.json']);
+        for (const leg of ['J4.a', 'J4.b']) {
+            const rec = ev.journeyCreateRecord(d.evidenceDir, 'r1', leg);
+            assert.equal(rec?.sent.leg, leg, leg);
+            assert.equal(rec.answered?.result?.outcome, 'created', leg);
+        }
+        assert.equal(ev.journeyCreateRecord(d.evidenceDir, 'r1', 'J4'), null, 'no shared J4 record');
+        assert.equal(run.outcome.cleanup.result, 'complete', JSON.stringify(run.outcome.cleanup.reasons));
+    });
+    it('CONTROL: a second create inside either J4 leg is refused from the durable record, under any reference', async () => {
+        const d = dirs();
+        await nightlyRun(d, 'r2', { legs: ['J4.a', 'J4.b'] });
+        for (const leg of ['J4.a', 'J4.b'])
+            for (const lookupRef of [`acct-unit-${leg === 'J4.a' ? 'AHT-05' : 'AHT-06'}`, 'acct-unit-other'])
+                assert.throws(() => ev.recordCreateAttempt(d.evidenceDir, 'r2', { attemptId: `${leg}-again-${lookupRef.length}`, leg, lookupRef, transportDeadlineMs: 1000 }),
+                    new RegExp(`${leg.replace('.', '\\.')} already sent its one account create`), leg);
+        assert.equal(claims(d, 'r2').length, 2);
+    });
+    it('CONTROL: neither J4 leg can take cleanup credit from the other leg\'s account, in either direction', async () => {
+        for (const scopeFor of [{ 'AHT-06': 'acct-unit-AHT-05' }, { 'AHT-05': 'acct-unit-AHT-06' }]) {
+            const [crossed] = Object.keys(scopeFor);
+            const run = await nightlyRun(dirs(), 'r3', { legs: ['J4.a', 'J4.b'], scopeFor });
+            assert.equal(run.outcome.cleanup.result, 'incomplete', crossed);
+            const reasons = run.outcome.cleanup.reasons.J4;
+            assert.ok(reasons.some((r) => r.startsWith(`${crossed}: `) && /confirmed account scope/.test(r)), `${crossed}: ${reasons}`);
+            assert.ok(reasons.every((r) => r.startsWith(`${crossed}: `)), `only the crossed case is unproven: ${reasons}`);
+        }
+    });
+    it('CONTROL: every other journey still has one create slot (J3.a then J3.b refused)', async () => {
+        const d = dirs();
+        await nightlyRun(d, 'r4', { legs: ['J4.a'] });
+        ev.recordCreateAttempt(d.evidenceDir, 'r4', { attemptId: 'J3.a-1', leg: 'J3.a', lookupRef: 'acct-unit-j3a', transportDeadlineMs: 1000 });
+        assert.throws(() => ev.recordCreateAttempt(d.evidenceDir, 'r4', { attemptId: 'J3.b-1', leg: 'J3.b', lookupRef: 'acct-unit-j3b', transportDeadlineMs: 1000 }),
+            /J3 already (sent|claimed) its one account create/);
     });
 });

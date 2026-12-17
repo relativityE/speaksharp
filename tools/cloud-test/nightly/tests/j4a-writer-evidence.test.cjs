@@ -3,7 +3,9 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { decideJ4aWriters, verifyJ4aStoppedWriters, readJ4aStoppedWriters } = require('../j4a-writer-evidence.cjs');
 const [binding, droppedSave, sentSave, coaching] = ['a', 'b', 'c', 'd'].map(c => c.repeat(64));
-const completed = (attempt, kind) => ({ attempt, kind, decision: 'forwarded', upstreamStarted: true, terminal: { attempt, backendConfirmed: true } });
+// The guard's real terminals: a save's own complete 2xx answer awaits the parent's takes read; other writers carry their contract's.
+const completed = (attempt, kind) => ({ attempt, kind, decision: 'forwarded', upstreamStarted: true, terminal: kind === 'save'
+    ? { attempt, status: 200, settledBy: 'durable-oracle', backendConfirmed: false } : { attempt, backendConfirmed: true } });
 function fixture() {
     return [{ binding, droppedSave, fault: 'request-lost' },
         { binding, exited: true, ownedPagesClosed: true, descendantCount: 0, interrupted: false, guardTransportDrained: true },
@@ -82,3 +84,21 @@ for (const [name, reason, mutate] of [
         assert.deepEqual(decideJ4aWriters(...input), { verdict: 'HOLD', reason });
     });
 }
+
+// Sam, 15 Dec: an ended save answer proves the request ended, never that the take was saved, and only a complete 2xx ends it.
+for (const [name, mutate] of [
+    ['a save whose answer never completed', (t) => null],
+    ['a save answered with a non-2xx status', (t) => ({ ...t, status: 409 })],
+    ['a save that claims backend confirmation from its own answer', (t) => ({ ...t, backendConfirmed: true })],
+    ['a save terminal with no settlement contract', (t) => { const { settledBy, ...rest } = t; return rest; }],
+    ['a save terminal for another attempt', (t) => ({ ...t, attempt: droppedSave })],
+]) {
+    test(`a save is not a stopped writer: ${name}`, () => {
+        const [expected, supervisor, journal] = fixture();
+        journal.attempts[1] = { ...journal.attempts[1], terminal: mutate(journal.attempts[1].terminal) };
+        assert.deepEqual(decideJ4aWriters(expected, supervisor, journal), { verdict: 'HOLD', reason: 'backend-write-unresolved' });
+    });
+}
+test('CONTROL: a save whose own answer ended with a 2xx is a stopped writer (its take is settled later by the takes read)', () => {
+    assert.deepEqual(decideJ4aWriters(...fixture()), { verdict: 'STOPPED', reason: null });
+});

@@ -17,7 +17,10 @@ type Row = { id: string; leg: string };
 type Allowlist = Map<string, Map<string, Row>>;
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const nightly = (f: string) => createRequire(import.meta.url)(path.join(ROOT, 'tools/cloud-test/nightly', f));
-const { ROW_ALLOWLIST, ORDINARY_ROW_ALLOWLIST } = nightly('coaching-row-allowlist.cjs') as { ROW_ALLOWLIST: Allowlist; ORDINARY_ROW_ALLOWLIST: Allowlist };
+const { ROW_ALLOWLIST, ORDINARY_ROW_ALLOWLIST, HARNESS_STEPS } = nightly('coaching-row-allowlist.cjs') as {
+    ROW_ALLOWLIST: Allowlist; ORDINARY_ROW_ALLOWLIST: Allowlist;
+    HARNESS_STEPS: { all: readonly string[]; ordinary: readonly string[]; focus: readonly string[] };
+};
 const { DISPATCHES } = nightly('regression-sequence.cjs') as { DISPATCHES: { id: string; suites: Record<string, string[]> }[] };
 
 /** The suites this guard owns: J3.a, J3.b and every ordinary dispatch. J1's map predates it and has its own source guard. */
@@ -27,11 +30,38 @@ const reviewed = (suite: string): string[] | null => {
     const rows = requiredAutomatedRows(suite);
     return rows ? [...new Set([...rows.required, ...rows.product])] : null;
 };
-/** Both directions for one suite: reviewed rows with no id, and mapped steps the suite no longer records. */
+const ANY_HARNESS = [...HARNESS_STEPS.all, ...HARNESS_STEPS.ordinary, ...HARNESS_STEPS.focus];
+/** Both directions for one suite: reviewed rows with no id, and mapped steps the suite no longer records. A harness row is
+ * recorded by the shared harness, not the acceptance list, so its own guard below keeps it current instead. */
 const drift = (mapped: Iterable<string>, rows: readonly string[]) => {
     const have = new Set(mapped);
-    return { unnamed: rows.filter((r) => !have.has(r)), stale: [...have].filter((s) => !rows.includes(s)) };
+    return { unnamed: rows.filter((r) => !have.has(r)), stale: [...have].filter((s) => !rows.includes(s) && !ANY_HARNESS.includes(s)) };
 };
+/** Every literal row step a source records: `.row('…'` on any receipt or sink. */
+const literalRows = (source: string): string[] =>
+    [...source.matchAll(/\.row\(\s*'((?:[^'\\]|\\.)+)'/g)].map((m) => m[1].replace(/\\'/g, "'"));
+/** The shared writers every J3–J7 journey runs: each literal row they record is a harness row or excluded for a reason. */
+const HARNESS_WRITERS = ['tests/live/helpers/rwtWatchdog.ts', 'tests/live/helpers/rwtHarnessParity.ts'];
+const HARNESS_EXCLUDED: Readonly<Record<string, string>> = {};
+const unmappedHarness = (sources: readonly string[]) =>
+    [...new Set(sources.flatMap(literalRows))].filter((s) => !ANY_HARNESS.includes(s) && !Object.hasOwn(HARNESS_EXCLUDED, s));
+const read = (f: string) => readFileSync(path.join(ROOT, f), 'utf8');
+/** The journey sources per kind: the Focus journey (J3), and the ordinary specs and their shared adverse writer (J4–J7). */
+const FOCUS_SOURCES = ['tests/live/helpers/rwtFocusPointsJourney.ts'];
+const ORDINARY_SOURCES = ['tests/live/rwt-save-retry-recovery.live.spec.ts', 'tests/live/rwt-pending-start-navigation.live.spec.ts',
+    'tests/live/rwt-abandon-and-two-tabs.live.spec.ts', 'tests/live/helpers/rwtAdverseJourney.ts'];
+const LIVE_SOURCES = [...HARNESS_WRITERS, 'tests/live/helpers/rwtJourney.ts', 'tests/live/helpers/feedbackFence.ts',
+    ...FOCUS_SOURCES, ...ORDINARY_SOURCES].map(read);
+/** What a journey source records for a kind-scoped harness row: its literal row, or a call to the shared writer that records it. */
+const KIND_WRITERS: Readonly<Record<string, RegExp>> = {
+    'scenario execution': /row\(\s*'scenario execution'/,
+    'probe saves isolated': /probeSaveIsolationRow\(|row\(\s*'probe saves isolated'/,
+    'saved and displayed comparison numbers match': /numericComparisonRow\(/,
+    analytics: /row\(\s*'analytics'/,
+    'feedback fence open': /FeedbackFence|feedbackFence/,
+    'feedback fence close': /FeedbackFence|feedbackFence/,
+};
+const emits = (sources: readonly string[], step: string) => sources.some((s) => KIND_WRITERS[step].test(s));
 /** The rows the J6 strict test records itself: every `receipt.row('…'` literal inside that one test. */
 const strictWriterRows = (source: string): string[] => {
     const start = source.indexOf("test('one account, one open app: a second tab and another device are refused until the first is closed'");
@@ -84,5 +114,37 @@ describe('nightly failing-step ids stay in step with the reviewed acceptance row
         expect(SPEC.split(anchor).length).toBe(2);
         const grown = SPEC.replace(anchor, `receipt.row('a new strict row', 'PASS', '');\n            ${anchor}`);
         expect(strictWriterRows(grown).filter((r) => !map.has(r))).toEqual(['a new strict row']);
+    });
+
+    it('every literal row the shared harness writers record is named, and each suite admits only rows its own writer emits', () => {
+        const writers = HARNESS_WRITERS.map(read);
+        expect(writers.flatMap(literalRows).length).toBeGreaterThanOrEqual(5);
+        expect(unmappedHarness(writers)).toEqual([]);
+        const focus = FOCUS_SOURCES.map(read), ordinary = ORDINARY_SOURCES.map(read);
+        // The kind split is the writers' own: J3 alone emits the Focus rows, the ordinary specs alone emit the scenario row.
+        for (const step of HARNESS_STEPS.focus) expect({ step, focus: emits(focus, step), ordinary: emits(ordinary, step) }).toEqual({ step, focus: true, ordinary: false });
+        for (const step of HARNESS_STEPS.ordinary) expect({ step, focus: emits(focus, step), ordinary: ORDINARY_SOURCES.every((f) => emits([read(f)], step)) })
+            .toEqual({ step, focus: false, ordinary: true });
+        for (const id of GUARDED) {
+            const [suite] = Object.keys(DISPATCHES.find((d) => d.id === id)!.suites);
+            const map = mapOf(suite)!;
+            const own = id.startsWith('J3') ? HARNESS_STEPS.focus : HARNESS_STEPS.ordinary;
+            const foreign = id.startsWith('J3') ? HARNESS_STEPS.ordinary : HARNESS_STEPS.focus;
+            expect({ suite, missing: [...HARNESS_STEPS.all, ...own].filter((s) => !map.has(s)), foreign: foreign.filter((s) => map.has(s)) })
+                .toEqual({ suite, missing: [], foreign: [] });
+        }
+        // Each harness step is still a row some journey source records, so no id outlives its writer.
+        const recorded = new Set(LIVE_SOURCES.flatMap(literalRows));
+        expect(ANY_HARNESS.filter((s) => !recorded.has(s))).toEqual([]);
+    });
+
+    it('negative control: a new literal harness row with no id, and a harness id with no writer, are both reported', () => {
+        const [watchdog, parity] = HARNESS_WRITERS.map(read);
+        const grown = watchdog.replace("receipt.row('journey finalization'", "receipt.row('a new watchdog row', 'HOLD', '');\n        receipt.row('journey finalization'");
+        expect(grown).not.toBe(watchdog);
+        expect(unmappedHarness([grown, parity])).toEqual(['a new watchdog row']);
+        const gone = LIVE_SOURCES.map((s) => s.split("row('probe saves isolated'").join("row('renamed probe row'"));
+        const recorded = new Set(gone.flatMap(literalRows));
+        expect(ANY_HARNESS.filter((s) => !recorded.has(s))).toEqual(['probe saves isolated']);
     });
 });

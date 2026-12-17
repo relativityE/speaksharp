@@ -3,6 +3,7 @@
 // Offline precursor to the supervised J4.a capability. This only binds identity.
 // It authorizes no browser, signup, cleanup, or network operation.
 const { createHash, randomBytes } = require('node:crypto');
+const { J4_CASES } = require('./j4-cases.cjs');
 
 const BINDING = 'speaksharp.cloud-test.j4a-binding.v1';
 const OFFER = 'speaksharp.cloud-test.j4a-offer.v1';
@@ -19,7 +20,7 @@ const exact = (obj, keys) => obj !== null && typeof obj === 'object' && !Array.i
 
 function bindingDigest(identity) {
     if (!exact(identity, FIELDS) || !matches(IDENTITY, identity.campaignId) || !matches(IDENTITY, identity.runId)
-        || identity.caseId !== 'AHT-05' || identity.attempt !== 1
+        || typeof identity.caseId !== 'string' || !Object.hasOwn(J4_CASES, identity.caseId) || identity.attempt !== 1
         || !['requestSha256', 'planSha256', 'configSha256'].every((k) => matches(SHA256, identity[k]))
         || !['sourceSha', 'servedSha'].every((k) => matches(SHA, identity[k])))
         throw new Error('J4A_BINDING_INVALID');

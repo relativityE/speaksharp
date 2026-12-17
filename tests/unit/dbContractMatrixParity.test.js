@@ -88,7 +88,7 @@ describe('all seventeen disposable database suites in one workflow', () => {
         for (const [id, name] of Object.entries(names)) {
             const originalPath = name + '.yml';
             expect(existsSync('.github/workflows/' + originalPath)).toBe(false);
-            const original = read('product_release/archive/workflows/' + originalPath);
+            const original = read('product_release/evidence/retained/workflow-contracts/' + originalPath);
             expect(original.permissions).toEqual(consolidated.permissions);
             expect(Object.keys(original.jobs)).toEqual(Object.keys(jobMap[id]));
             for (const [jobId, source] of Object.entries(original.jobs)) {
@@ -108,7 +108,7 @@ describe('all seventeen disposable database suites in one workflow', () => {
         const dispatch = [];
         for (const [id, name] of Object.entries(names)) {
             const path = name + '.yml';
-            const original = read('product_release/archive/workflows/' + path);
+            const original = read('product_release/evidence/retained/workflow-contracts/' + path);
             expect(SUITE_PATHS[id]).toEqual(original.on.pull_request.paths.filter((value) => value !== '.github/workflows/' + path));
             if (Object.hasOwn(original.on, 'workflow_dispatch')) dispatch.push(id);
         }

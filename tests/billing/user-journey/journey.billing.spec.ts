@@ -30,7 +30,7 @@ const test = withStripeTeardown(base);
 import { SESSION_FACT_COLUMNS, sessionFactsFromRows, type SessionRowFacts } from '../../live/helpers/rwtNavigationRows';
 import { assertTakeReadable, assertMemberIsRunAccount, assertHistoryWalled, assertHistoryRestored, assertSingleCharge, firstInvoiceCharge,
   portalPlanVerdict, assertPortalSubscription, portalPlanSplit, portalPlanSplitCheckpoint, visiblePlanSample, planSampleChains, portalPlanObserver, PLAN_PROBE_ARGS, type PortalPlanMiss,
-  currentSubscriptionSection, sectionArgs, type SectionRead,
+  currentSubscriptionSection, sectionArgs, portalCaptionDiagnostic, type SectionRead,
   type PlanSample } from './restoreAccess';
 import { selectBenchmarkMode, preparePrivateModelIfPrompted, startBenchmarkRecording,
   expectBenchmarkRecordingStarted, expectBenchmarkTranscriptOutput } from '../../live/helpers/benchmark-utils';
@@ -242,20 +242,35 @@ class SandboxJourney {
    * the portal is kept or uploaded (Akin, 2026-11-25).
    */
   async awaitPortalPlan(page: Page): Promise<void> {
-    const product = await this.planProduct();
+    const { product, subscription } = await this.planProduct();
     let miss: PortalPlanMiss | null = 'unreadable';
     let sample: unknown = null;
     let section: SectionRead | null = null;
     await this.poll(async () => {
       sample = await this.planSample(page).catch(() => null);
-      section = await page.getByText(/\$\s?10\.00/).evaluateAll(currentSubscriptionSection, sectionArgs(product)).catch(() => null);
+      section = await page.getByText(/\$\s?10\.00/).evaluateAll(currentSubscriptionSection, sectionArgs(product, false,
+        useLocalStack && this.journey === 'paid_account_kept' ? this.subscription : undefined)).catch(() => null);
       return (miss = portalPlanVerdict(sample, section));
-    }, (m) => m === null, 'portal_plan_not_shown').catch(() => {
+    }, (m) => m === null, 'portal_plan_not_shown').catch(async () => {
       // Diagnostic only, after the verdict is already a miss: which of no_plan_block's two causes the last read shows (fixed words).
       if (miss === 'no_plan_block') this.checkpoint(portalPlanSplitCheckpoint(portalPlanSplit(planSampleChains(sample))));
       // Local-only observer, from the same sample that judged the miss: no second read, never throws, same failure code below.
       if (miss === 'no_plan_block') this.portalPlanProbe(sample);
       if (miss === 'no_plan_block') this.checkpoint(`portal_plan_section_${(section as SectionRead | null)?.miss ?? 'unreadable'}`);
+      if (this.journey === 'paid_account_kept' && miss === 'no_plan_block') {
+        const diagnostic = await page.locator('body').evaluate(portalCaptionDiagnostic, product, { timeout: 2000 }).catch(() => null);
+        const captions = ['canonical', 'alternate', 'split', 'control', 'hidden', 'absent'];
+        const productStates = ['visible', 'absent'];
+        this.checkpoint(`portal_layout_caption_${diagnostic && captions.includes(diagnostic.caption) ? diagnostic.caption : 'unreadable'}`);
+        this.checkpoint(`portal_layout_product_${diagnostic && productStates.includes(diagnostic.product) ? diagnostic.product : 'unreadable'}`);
+        // Reuse the independently fetched Stripe subscription. No additional request on timeout.
+        let binding = 'fail';
+        try {
+          assertPortalSubscription(subscription, { subscription: this.subscription, customer: this.customer, price: env.BILLING_SANDBOX_PRICE_ID });
+          binding = 'pass';
+        } catch { /* the original UI failure remains authoritative */ }
+        this.checkpoint(`portal_layout_stripe_binding_${binding}`);
+      }
       throw new Error(`BILLING_JOURNEY:portal_plan_not_shown_${miss ?? 'unreadable'}`);
     });
     // Option 1: the plan the portal shows is still this run's current $10.00 monthly test subscription in Stripe's own record.
@@ -264,14 +279,14 @@ class SandboxJourney {
   }
 
   /** The name of this run's own test product, from Stripe's test-mode record, for the section rule (never logged). */
-  async planProduct(): Promise<string> {
+  async planProduct(): Promise<{ product: string; subscription: unknown }> {
     const sub = await this.stripe(`subscriptions/${this.subscription}`) as { items?: { data?: Array<{ price?: { product?: unknown } } | null> } };
     const id = sub.items?.data?.[0]?.price?.product;
     requireFact(typeof id === 'string' && id.startsWith('prod_'), 'portal_product_unreadable');
     const product = await this.stripe(`products/${id}`) as { name?: unknown; livemode?: unknown };
     requireFact(product.livemode === false && typeof product.name === 'string' && product.name.trim().length > 0
       && product.name.length <= 80, 'portal_product_unreadable');
-    return product.name;
+    return { product: product.name, subscription: sub };
   }
 
   /**

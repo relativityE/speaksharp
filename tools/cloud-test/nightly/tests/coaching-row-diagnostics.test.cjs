@@ -103,6 +103,29 @@ test('diagnostics never change which legs ran: J1.a, J1.b and J1.c keep the exis
     assert.deepEqual((await runHostedCoaching(bound.args)).executedLegs.filter((l) => l !== 'J1.d'), ['J1.c']);
 });
 
+test('explicit J1 product observations credit execution without converting failures to passes', async () => {
+    const x = fixture('J1', { 'open-mic-first-session': [
+        { step: 'filler "uh" vs corpus', verdict: 'FAIL', evidence: { leg: 'J1.a' } },
+        { step: 'coaching differs between takes', verdict: 'FAIL', evidence: { leg: 'J1.b' } },
+        { step: 'short-stop-no-save', verdict: 'HOLD', evidence: { leg: 'J1.c' } },
+    ] });
+    const v = await runHostedCoaching(x.args);
+    assert.deepEqual(v.executedLegs.filter(leg => leg !== 'J1.d'), ['J1.a', 'J1.b']);
+    assert.equal(v.legs['J1.a'], 'FAIL');
+    assert.equal(v.legs['J1.b'], 'FAIL');
+});
+
+test('shared, misbound or duplicate assertions cannot grant J1 execution credit', async () => {
+    const x = fixture('J1', { 'open-mic-first-session': [
+        { step: 'telemetry sent', verdict: 'PASS', evidence: { leg: 'J1.a' } },
+        { step: 'filler "um" vs corpus', verdict: 'PASS', evidence: { leg: 'J1.b' } },
+        { step: 'coaching differs between takes', verdict: 'FAIL', evidence: { leg: 'J1.b' } },
+        { step: 'coaching differs between takes', verdict: 'PASS', evidence: { leg: 'J1.b' } },
+    ] });
+    const v = await runHostedCoaching(x.args);
+    assert.deepEqual(v.executedLegs.filter(leg => leg !== 'J1.d'), []);
+});
+
 test('diagnostics never change a leg outcome', async () => {
     const x = fixture('J1', { 'open-mic-first-session': [
         { step: 'next Start', verdict: 'PASS' }, { step: 'signup', verdict: 'FAIL' },
@@ -111,6 +134,61 @@ test('diagnostics never change a leg outcome', async () => {
     assert.equal(v.legs['J1.b'], 'FAIL', 'the suite verdict still governs the leg outcome');
     const held = fixture('J1', { 'open-mic-first-session': [{ step: 'next Start', verdict: 'PASS' }] }, { telemetryVerified: false });
     assert.equal((await runHostedCoaching(held.args)).legs['J1.b'], 'HOLD');
+});
+
+test('publishes only fixed telemetry and marker failure kinds from observed rows', async () => {
+    const bind = ['focus-points-session', 'J3.a'];
+    const run = rows => runHostedCoaching(fixture(bind[1], { [bind[0]]: rows }).args);
+    for (const [events, undecodable, blindBeacons, kind, eventlessBodies] of [
+        [1, 2, 0, 'telemetry-undecodable-body'], [0, 0, 2, 'telemetry-no-readable-bodies'], [0, 0, 0, 'telemetry-no-events'],
+        // Sam, 15 Dec (#9): request-level eventless count; undecodable still wins, and an eventless body beats a blind beacon.
+        [0, 0, 2, 'telemetry-eventless-body', 1], [0, 0, 0, 'telemetry-eventless-body', 3], [0, 1, 0, 'telemetry-undecodable-body', 3],
+    ]) {
+        const v = await run([{ step: 'telemetry decodable', verdict: 'FAIL', detail: PLANTED[0], evidence: { events, undecodable, blindBeacons, private: PLANTED[1], ...(eventlessBodies === undefined ? {} : { eventlessBodies }) } }]);
+        assert.deepEqual(v.diagnostics.byOwner['J3.a'].notPassing, [{ id: 'telemetry-decodable', verdict: 'FAIL', kind }]);
+        assert.equal(v.legs['J3.a'], 'FAIL');
+        assert.doesNotMatch(JSON.stringify(v), /PLANTED|"events":|"blindBeacons":|"eventlessBodies":/);
+    }
+    const bounds = 'ok@12.345..12.678,late@23.450..24.000';
+    const one = await run([{ step: 'marker timing vs audio', verdict: 'FAIL', evidence: { perPoint: bounds } }]);
+    assert.deepEqual(one.diagnostics.byOwner['J3.a'].notPassing, [{ id: 'marker-timing-vs-audio', verdict: 'FAIL', kind: 'marker-late' }]);
+    assert.ok(!JSON.stringify(one).includes('23.450'));
+    // Exercise the real receipt-to-uploaded-disposition path. Keep only a named relationship, never timestamps, text or counts.
+    const focusEvidence = { perPoint: bounds, focusControllerArrivalSamples: 2, focusControllerArrivalFirstMs: 21979,
+        focusControllerArrivalLastMs: 23691, focusControllerArrivalTruncated: false, focusPoint3ObservedMs: 23027,
+        focusPoint3ControllerArrivalsBeforeObservation: 1, private: PLANTED[1] };
+    for (const verdict of ['FAIL', 'HOLD']) {
+        const evidence = { ...focusEvidence };
+        const d = await run([{ step: 'marker timing vs audio', verdict, detail: PLANTED[0], evidence }]);
+        assert.deepEqual(d.diagnostics.byOwner['J3.a'].notPassing, [{ id: 'marker-timing-vs-audio', verdict,
+            ...(verdict === 'FAIL' ? { kind: 'marker-late' } : {}), focusArrival: 'focus-controller-arrival-before-observation' }]);
+        assert.doesNotMatch(JSON.stringify(d), /PLANTED|21979|23691|23027|focusControllerArrivalSamples/);
+    }
+    for (const [extra, expected] of [
+        [{ focusControllerArrivalSamples: 0, focusControllerArrivalFirstMs: null, focusControllerArrivalLastMs: null,
+            focusPoint3ControllerArrivalsBeforeObservation: 0 }, 'focus-controller-no-arrival-samples'],
+        [{ focusPoint3ObservedMs: null, focusPoint3ControllerArrivalsBeforeObservation: null }, 'focus-controller-arrivals-marker-unobserved'],
+        [{ focusPoint3ObservedMs: 20000, focusPoint3ControllerArrivalsBeforeObservation: 0 }, 'focus-controller-arrivals-after-observation'],
+        [{ focusControllerArrivalSamples: 32, focusControllerArrivalTruncated: true }, 'focus-arrival-samples-truncated'],
+    ]) {
+        const d = await run([{ step: 'marker timing vs audio', verdict: 'FAIL', evidence: { ...focusEvidence, ...extra } }]);
+        assert.equal(d.diagnostics.byOwner['J3.a'].notPassing[0].focusArrival, expected);
+    }
+    const duplicated = await run([1, 2].map(() => ({ step: 'marker timing vs audio', verdict: 'FAIL', evidence: focusEvidence })));
+    assert.ok(duplicated.diagnostics.byOwner['J3.a'].notPassing.every(r => !('focusArrival' in r)));
+    const inconsistent = await run([{ step: 'marker timing vs audio', verdict: 'FAIL',
+        evidence: { ...focusEvidence, focusPoint3ControllerArrivalsBeforeObservation: 0 } }]);
+    assert.deepEqual(inconsistent.diagnostics.byOwner['J3.a'].notPassing,
+        [{ id: 'marker-timing-vs-audio', verdict: 'FAIL', kind: 'marker-late' }]);
+    const many = await run([{ step: 'marker timing vs audio', verdict: 'FAIL', evidence: { perPoint: bounds + ',no-live-change' } }]);
+    assert.equal(many.diagnostics.byOwner['J3.a'].notPassing[0].kind, 'marker-multiple-violations');
+    const forged = rowDiagnostics([{ suite: bind[0], assertions: [
+        { assertion: 'marker timing vs audio', verdict: 'FAIL', failureKind: 'telemetry-no-events', focusArrival: PLANTED[2] },
+        { assertion: 'telemetry decodable', verdict: 'FAIL', failureKind: PLANTED[0] },
+    ] }], { dispatchSuites: { [bind[0]]: [bind[1]] } });
+    assert.deepEqual(forged.byOwner[bind[1]].notPassing, [
+        { id: 'marker-timing-vs-audio', verdict: 'FAIL' }, { id: 'telemetry-decodable', verdict: 'FAIL' },
+    ]);
 });
 
 test('J8 reporting is unchanged: no diagnostics key', async () => {
@@ -233,4 +311,126 @@ test('a lone mapped PASS row with verified telemetry never reports a leg as an e
     const v = await runHostedCoaching(x.args);
     assert.equal(v.legs['J1.b'], 'PASS', 'precondition: the suite verdict is PASS');
     assert.ok(!v.executedLegs.includes('J1.b'), 'one row must not make J1.b an executed PASS');
+});
+
+// Sam, 15 Dec (#9): a malformed request-level count is never classified (no kind is published).
+test('a malformed eventless count publishes no telemetry kind', async () => {
+    for (const eventlessBodies of [-1, 1.5, '2', null]) {
+        const v = await runHostedCoaching(fixture('J3.a', { 'focus-points-session': [{ step: 'telemetry decodable', verdict: 'FAIL', evidence: { events: 0, undecodable: 0, blindBeacons: 0, eventlessBodies } }] }).args);
+        assert.deepEqual(v.diagnostics.byOwner['J3.a'].notPassing, [{ id: 'telemetry-decodable', verdict: 'FAIL' }], String(eventlessBodies));
+    }
+});
+
+// 16 Dec: J1.b, J3.a and J3.b all FAILed `coaching prompt binding` and the differs row in 49570277411 with no published cause.
+// Name the enumerated cause only: a fixed kind from the receipt's own fixed reasons or fixed sentences, never a value.
+test('publishes only fixed coaching binding and differs failure kinds from observed rows', async () => {
+    const run = (dispatch, suite, rows) => runHostedCoaching(fixture(dispatch, { [suite]: rows }).args);
+    const GEN = 'a take\'s generation does not match its saved prompt inputs or binding';
+    const SAVED = 'a saved take changed or does not match its run-owned identity';
+    const REFUSED = 'the run\'s coaching evidence did not satisfy the restricted artifact contract';
+    const bindingRow = (detail, evidence) => ({ step: 'coaching prompt binding', verdict: 'FAIL', detail, evidence: { ...evidence, private: PLANTED[1] } });
+    const KINDS = [
+        [GEN, { firstBinding: 'PASS', firstReason: 'recomputed_from_bound_saved_prompt_inputs', repeatBinding: 'FAIL', repeatReason: 'server_prompt_digest_mismatch' }, 'binding-prompt-digest-mismatch'],
+        [GEN, { firstBinding: 'FAIL', firstReason: 'generation_request_or_session_binding_mismatch', repeatBinding: 'PASS', repeatReason: 'recomputed_from_bound_saved_prompt_inputs' }, 'binding-generation-mismatch'],
+        [GEN, { firstBinding: 'FAIL', firstReason: 'generation_request_or_session_binding_mismatch', repeatBinding: 'FAIL', repeatReason: 'server_prompt_digest_mismatch' }, 'binding-multiple-violations'],
+        [GEN, { firstBinding: 'FAIL', firstReason: 'server_prompt_digest_mismatch', repeatBinding: 'FAIL', repeatReason: 'server_prompt_digest_mismatch' }, 'binding-prompt-digest-mismatch'],
+        [SAVED, { reason: 'saved_identity_mismatch' }, 'binding-saved-take-changed'],
+        [SAVED, { reason: 'saved_evidence_changed' }, 'binding-saved-take-changed'],
+        [REFUSED, { refusal: 'firstTake.promptBinding: refused by the artifact contract', code: 'artifact_write_refused' }, 'binding-artifact-refused'],
+        [REFUSED, { refusal: 'artifact_write_refused', code: 'artifact_write_refused' }, 'binding-artifact-refused'],
+    ];
+    // The correct journeys: J3.a (Focus) and J1.b (Open Mic) both own this row.
+    for (const [dispatch, suite, owner] of [['J3.a', 'focus-points-session', 'J3.a'], ['J1', 'open-mic-first-session', 'J1.b']]) {
+        for (const [detail, evidence, kind] of KINDS) {
+            const v = await run(dispatch, suite, [bindingRow(detail, evidence)]);
+            assert.deepEqual(v.diagnostics.byOwner[owner].notPassing, [{ id: 'coaching-prompt-binding', verdict: 'FAIL', kind }], owner + ' ' + kind);
+            assert.doesNotMatch(JSON.stringify(v), /PLANTED|planted|recomputed_from|_mismatch|refused by|artifact_write/);
+        }
+    }
+    // Negatives, each publishing the row id alone: an unlisted reason, a planted nonempty refusal or reason under the right
+    // sentence, a reason under the wrong sentence, a planted sentence, a non-string refusal, and no evidence at all.
+    for (const [detail, evidence] of [
+        [GEN, { firstBinding: 'FAIL', firstReason: 'some_new_reason' }],
+        [REFUSED, { refusal: PLANTED[0] }], [REFUSED, { refusal: PLANTED[2] }], [REFUSED, { refusal: 42 }],
+        // Sam, 16 Dec: a well-shaped but unrelated refusal sentence, or the code value carried only as text, names no cause.
+        [REFUSED, { refusal: 'firstTake.promptBinding: an unrelated message' }], [REFUSED, { refusal: 'artifact_write_refused' }],
+        [REFUSED, { code: PLANTED[0] }], [REFUSED, { code: 'artifact_write_refused_x' }], [GEN, { code: 'artifact_write_refused' }],
+        [SAVED, { reason: PLANTED[0] }], [SAVED, { reason: 'saved_identity_mismatch_extra' }],
+        [REFUSED, { reason: 'saved_identity_mismatch' }], [GEN, { refusal: 'artifact_write_refused' }], [SAVED, { firstBinding: 'FAIL', firstReason: 'server_prompt_digest_mismatch' }],
+        [PLANTED[0], { firstBinding: 'FAIL', firstReason: 'server_prompt_digest_mismatch' }], [GEN, {}],
+    ]) {
+        const v = await run('J3.a', 'focus-points-session', [bindingRow(detail, evidence)]);
+        assert.deepEqual(v.diagnostics.byOwner['J3.a'].notPassing, [{ id: 'coaching-prompt-binding', verdict: 'FAIL' }], JSON.stringify(evidence));
+    }
+    const SENTENCES = [
+        ['a saved take changed or does not match its run-owned identity', 'differs-saved-take-changed'],
+        ['a captured take failed its saved-input generation binding', 'differs-binding-fail'],
+        ['captured coaching failed the saved-pair or take-identity contract', 'differs-artifact-refused'],
+        ['two takes with different saved evidence received the identical coaching pair', 'differs-identical-coaching'],
+    ];
+    for (const [detail, kind] of SENTENCES) {
+        const focus = await run('J3.a', 'focus-points-session', [{ step: 'Focus coaching differs between takes', verdict: 'FAIL', detail,
+            evidence: { firstWitness: 'take', repeatWitness: 'take', private: PLANTED[1] } }]);
+        assert.deepEqual(focus.diagnostics.byOwner['J3.a'].notPassing, [{ id: 'focus-coaching-differs-between-takes', verdict: 'FAIL', kind }]);
+        const open = await run('J1', 'open-mic-first-session', [{ step: 'coaching differs between takes', verdict: 'FAIL', detail,
+            evidence: { leg: 'J1.b', bothPairsSaved: true, evidenceDiffers: true } }]);
+        assert.deepEqual(open.diagnostics.byOwner['J1.b'].notPassing, [{ id: 'coaching-differs-between-takes', verdict: 'FAIL', kind }]);
+        assert.doesNotMatch(JSON.stringify(focus) + JSON.stringify(open), /PLANTED|planted|run-owned identity|identical coaching pair/);
+    }
+    // A HOLD, an unknown sentence, or a sentence with extra text names no kind.
+    for (const [verdict, detail] of [['HOLD', SENTENCES[3][0]], ['FAIL', PLANTED[0]], ['FAIL', SENTENCES[3][0] + ' ' + PLANTED[0]]]) {
+        const d = await run('J3.a', 'focus-points-session', [{ step: 'Focus coaching differs between takes', verdict, detail }]);
+        assert.deepEqual(d.diagnostics.byOwner['J3.a'].notPassing, [{ id: 'focus-coaching-differs-between-takes', verdict }]);
+    }
+    // Wrong rows: a binding sentence and evidence on a differs row, a differs sentence on the binding row, and either on another
+    // mapped row, name no kind.
+    const wrong = await run('J3.a', 'focus-points-session', [
+        { step: 'Focus coaching differs between takes', verdict: 'FAIL', detail: GEN, evidence: KINDS[0][1] },
+        { step: 'coaching prompt binding', verdict: 'FAIL', detail: SENTENCES[3][0], evidence: { firstWitness: 'take' } },
+        { step: 'telemetry decodable', verdict: 'FAIL', detail: SENTENCES[3][0], evidence: KINDS[0][1] },
+    ]);
+    assert.deepEqual(wrong.diagnostics.byOwner['J3.a'].notPassing, [
+        { id: 'focus-coaching-differs-between-takes', verdict: 'FAIL' }, { id: 'coaching-prompt-binding', verdict: 'FAIL' },
+        { id: 'telemetry-decodable', verdict: 'FAIL' },
+    ]);
+    // A forged kind on an assertion is never published: only the allowlist's own kinds for that id.
+    const forged = rowDiagnostics([{ suite: 'focus-points-session', assertions: [
+        { assertion: 'coaching prompt binding', verdict: 'FAIL', failureKind: 'differs-identical-coaching' },
+        { assertion: 'Focus coaching differs between takes', verdict: 'FAIL', failureKind: 'binding-prompt-digest-mismatch' },
+        { assertion: 'coaching prompt binding', verdict: 'FAIL', failureKind: PLANTED[0] },
+    ] }], { dispatchSuites: { 'focus-points-session': ['J3.a'] } });
+    assert.deepEqual(forged.byOwner['J3.a'].notPassing, [
+        { id: 'coaching-prompt-binding', verdict: 'FAIL' }, { id: 'focus-coaching-differs-between-takes', verdict: 'FAIL' },
+        { id: 'coaching-prompt-binding', verdict: 'FAIL' },
+    ]);
+});
+
+test('a published coaching kind changes nothing else: legs, cleanup, reason and next-leg decision are identical', async () => {
+    const pairs = [
+        ['J3.a', 'focus-points-session', { step: 'coaching prompt binding', verdict: 'FAIL', detail: 'a take\'s generation does not match its saved prompt inputs or binding' },
+            { firstBinding: 'FAIL', firstReason: 'server_prompt_digest_mismatch', repeatBinding: 'PASS', repeatReason: 'recomputed_from_bound_saved_prompt_inputs' }],
+        ['J1', 'open-mic-first-session', { step: 'coaching differs between takes', verdict: 'FAIL', detail: 'two takes with different saved evidence received the identical coaching pair' },
+            { leg: 'J1.b', bothPairsSaved: true, evidenceDiffers: true }],
+    ];
+    for (const [dispatch, suite, row, evidence] of pairs) {
+        const named = await runHostedCoaching(fixture(dispatch, { [suite]: [{ ...row, evidence }] }).args);
+        const bare = await runHostedCoaching(fixture(dispatch, { [suite]: [{ ...row, detail: PLANTED[0], evidence }] }).args);
+        assert.ok(JSON.stringify(named.diagnostics).includes('"kind"'), 'the named run publishes a kind');
+        assert.ok(!JSON.stringify(bare.diagnostics).includes('"kind"'), 'the bare run publishes none');
+        const strip = (v) => JSON.parse(JSON.stringify({ ...v, diagnostics: undefined }));
+        assert.deepEqual(strip(named), strip(bare), dispatch + ': only diagnostics differ');
+    }
+});
+
+test('drift guard: every mapped coaching sentence and reason is still authored verbatim by the live helpers', () => {
+    const root = path.resolve(__dirname, '../../../..');
+    const live = ['rwtCoachingCollector.ts', 'rwtCoachingConsistency.ts', 'rwtCoachingEvidence.ts']
+        .map(f => fs.readFileSync(path.join(root, 'tests/live/helpers', f), 'utf8')).join('\n');
+    for (const text of ['a saved take changed or does not match its run-owned identity', 'a captured take failed its saved-input generation binding',
+        'captured coaching failed the saved-pair or take-identity contract', 'two takes with different saved evidence received the identical coaching pair',
+        "'generation_request_or_session_binding_mismatch'", "'server_prompt_digest_mismatch'", "'saved_identity_mismatch'", "'saved_evidence_changed'",
+        "the run\\'s coaching evidence did not satisfy the restricted artifact contract", "a take\\'s generation does not match its saved prompt inputs or binding",
+        "code: 'artifact_write_refused'"])
+        assert.ok(live.includes(text), text);
+    assert.ok(!live.includes('PLANTED-DETAIL-7f3a'), 'negative control: an unauthored text is absent');
 });

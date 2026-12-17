@@ -15,6 +15,7 @@ function coachingReadback({cwd,env={},inject={}}={}){
         const output=new Map(files);
         let telemetryVerified=!!env.POSTHOG_PERSONAL_API_KEY&&!!env.POSTHOG_PROJECT_ID;
         if(!telemetryVerified||!path.isAbsolute(env.RUNNER_TEMP??''))return {reservation,files:output,telemetryVerified:false};
+        let hasSettledJourney=false;
         const baseEnv=Object.fromEntries(allowed.filter(k=>typeof env[k]==='string').map(k=>[k,env[k]]));
         const observer=inject.observer??j8LiveAdapters({repoRoot:cwd,baseEnv,run:spawnRunner({stderr:'ignore'})});
         const workDir=await fs.mkdtemp(path.join(env.RUNNER_TEMP,'nightly-coaching-evaluation-'));
@@ -25,7 +26,7 @@ function coachingReadback({cwd,env={},inject={}}={}){
                 if(receipt.release!==reservation.servedSha||name!==receipt.suite+'.receipt.json')return null;
                 if(UNFINALIZED_SUITES.includes(receipt.suite))continue;
                 const bindings=receipt?.readback?.journeys;
-                if(!Array.isArray(bindings)||bindings.length>16){telemetryVerified=false;continue;}
+                if(!Array.isArray(bindings)||bindings.length===0||bindings.length>16){telemetryVerified=false;continue;}
                 const readback={suite:receipt.suite,release:receipt.release,journeys:[],missingBindings:receipt.readback.missingBindings??[]};
                 if(readback.missingBindings.length)telemetryVerified=false;
                 for(const j of bindings){
@@ -49,10 +50,11 @@ function coachingReadback({cwd,env={},inject={}}={}){
                 const evaluation=await (inject.evaluate??finalizerEvaluate)(receipt,readback,{workDir,repoRoot:cwd,baseEnv});
                 if(evaluation?.suite!==receipt.suite||evaluation.release!==receipt.release||!Array.isArray(evaluation.rows)||
                     evaluation.errors?.length!==0){telemetryVerified=false;continue;}
+                hasSettledJourney ||= readback.journeys.length>0;
                 output.set(receipt.suite+'.readback-verdicts.json',text);
                 output.set(receipt.suite+'.automated.json',JSON.stringify({...evaluation,receiptSha256:digest(raw),readbackSha256:digest(text)}));
             }
-            return {reservation,files:output,telemetryVerified};
+            return {reservation,files:output,telemetryVerified:telemetryVerified&&hasSettledJourney};
         }finally{await fs.rm(workDir,{recursive:true,force:true});}
     };
 }

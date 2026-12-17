@@ -16,7 +16,7 @@ import { dirname, join } from 'node:path';
 import yaml from 'js-yaml';
 
 const workflowPath = (file) => file === 'stress-endurance.yml'
-    ? join(process.cwd(), 'product_release', 'archive', 'workflows', file)
+    ? join(process.cwd(), 'product_release', 'evidence', 'retained', 'workflow-contracts', file)
     : join(process.cwd(), '.github', 'workflows', file);
 
 function findStep(file, namePrefix, jobId) {

@@ -213,6 +213,37 @@ describe('trial service payment wall', () => {
         expect(screen.queryByText('PRIVATE SAVED WORK')).not.toBeInTheDocument();
     });
 
+    it('J1.e: expiry learned just after the exact trial take saves still shows the notice before the wall', () => {
+        state.query.data = { ...permit, trial_active: true, trial_seconds_remaining: 300 };
+        state.attemptId = 'attempt-held';
+        state.take = { ...state.take, runtimeState: 'RECORDING' };
+        const view = render(sessionTree());
+        saved('held-session', 'attempt-held');
+        endTake(view, 'held-session');
+        expect(state.refetch).toHaveBeenCalledOnce();
+        state.query = { ...state.query, data: { can_start: false, error: 'trial_expired' }, dataUpdatedAt: 2 };
+        view.rerender(sessionTree());
+        expect(screen.getByTestId('trial-coaching-subscribe-notice')).toHaveTextContent(NOTICE_COPY);
+        expect(screen.queryByTestId('trial-payment-wall')).not.toBeInTheDocument();
+        expect(screen.queryByText('PRIVATE SAVED WORK')).not.toBeInTheDocument();
+    });
+
+    it('J1.e control: a fresh permit after save prevents a later expiry from borrowing that take', () => {
+        const activeTrial = { ...permit, trial_active: true, trial_seconds_remaining: 300 };
+        state.query.data = activeTrial;
+        state.attemptId = 'attempt-held';
+        state.take = { ...state.take, runtimeState: 'RECORDING' };
+        const view = render(sessionTree());
+        saved('held-session', 'attempt-held');
+        endTake(view, 'held-session');
+        state.query = { ...state.query, data: activeTrial, dataUpdatedAt: 2 };
+        view.rerender(sessionTree());
+        state.query = { ...state.query, data: { can_start: false, error: 'trial_expired' }, dataUpdatedAt: 3 };
+        view.rerender(sessionTree());
+        expect(screen.queryByTestId('trial-coaching-subscribe-notice')).not.toBeInTheDocument();
+        expect(screen.getByTestId('trial-payment-wall')).toBeInTheDocument();
+    });
+
     it('J1.e control: a session id that predates the held take is not its save', () => {
         state.take = { ...state.take, completedSessionId: 'earlier-session' };
         saved('earlier-session', 'attempt-earlier');

@@ -37,7 +37,7 @@ test('an ended manual attempt is recoverable only with its exact authoritative s
         if(url.includes('/actions/runs/'))return {ok:true,json:async()=>row};
         if(url.endsWith('/git/ref/heads/nightly-regression-state'))return {ok:true,
             json:async()=>({ref:'refs/heads/nightly-regression-state',object:{type:'commit',sha:stateCommit}})};
-        if(url.endsWith('/contents/occurrence/'+date+'.json?ref='+stateCommit)){
+        if(url.endsWith('/contents/occurrence/'+date+'-run-'+binding.runId+'.json?ref='+stateCommit)){
             const bytes=Buffer.from(JSON.stringify(grant));
             return {ok:true,json:async()=>({type:'file',encoding:'base64',size:bytes.length,content:bytes.toString('base64')})};
         }
@@ -46,4 +46,24 @@ test('an ended manual attempt is recoverable only with its exact authoritative s
     assert.equal(await nightlyAttemptIsTerminal(binding,adapter(manual,claim)),true);
     assert.equal(await nightlyAttemptIsTerminal(binding,adapter(manual,{...claim,runId:'130'})),false);
     assert.equal(await nightlyAttemptIsTerminal(binding,adapter({...manual,status:'in_progress'},claim)),false);
+});
+
+test('a manual run claimed before run-keyed records is still recovered from its date key, exactly; never another run\'s', async()=>{
+    const actor={id:69}, stateCommit='b'.repeat(40), date='2026-12-11',servedSha='c'.repeat(40);
+    const manual={...ended,event:'workflow_dispatch',created_at:date+'T15:00:00Z',actor,triggering_actor:actor};
+    const claim={schema:'speaksharp-nightly-claim/v1',runId:binding.runId,attempt:1,slot:date+'T03:00:00Z',
+        sourceSha:ended.head_sha,servedSha,policyDigest:'d'.repeat(64)};
+    const adapter=(key,grant)=>async(url)=>{
+        if(url.includes('/actions/runs/'))return {ok:true,json:async()=>manual};
+        if(url.endsWith('/git/ref/heads/nightly-regression-state'))return {ok:true,
+            json:async()=>({ref:'refs/heads/nightly-regression-state',object:{type:'commit',sha:stateCommit}})};
+        if(url.endsWith('/contents/occurrence/'+key+'.json?ref='+stateCommit)){
+            const bytes=Buffer.from(JSON.stringify(grant));
+            return {ok:true,json:async()=>({type:'file',encoding:'base64',size:bytes.length,content:bytes.toString('base64')})};
+        }
+        return {ok:false};
+    };
+    assert.equal(await nightlyAttemptIsTerminal(binding,adapter(date,claim)),true,'the pre-change date key');
+    assert.equal(await nightlyAttemptIsTerminal(binding,adapter(date,{...claim,runId:'130'})),false,'the date key holds another run');
+    assert.equal(await nightlyAttemptIsTerminal(binding,adapter(date+'-run-130',{...claim,runId:'130'})),false,'another run\'s own key');
 });

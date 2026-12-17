@@ -972,7 +972,7 @@ test.describe('RWT — Open Mic first session @live', () => {
                 }
                 for (const row of corpusRows(corpus, transcript, fillerAnnotationsOf(fixture.entry), fixture.entry.kind)) {
                     receipt.row(`filler "${row.word}" vs corpus`, row.verdict, row.detail,
-                        { ...row.evidence, hesitationTotalExpected: totals.expected, hesitationTotalTranscript: totals.transcript });
+                        { ...row.evidence, leg: 'J1.a', hesitationTotalExpected: totals.expected, hesitationTotalTranscript: totals.transcript });
                 }
                 // The independent reference and the product counter must agree on this transcript; a disagreement is drift.
                 for (const [key, c] of Object.entries(crossCheckCounts(transcript, productFillerCount))) {
@@ -1183,7 +1183,7 @@ test.describe('RWT — Open Mic first session @live', () => {
                     : { verdict: 'HOLD' as const, detail: 'the coaching step did not settle' };
                 receipt.row('coaching differs between takes', oneCoachingRequest ? 'HOLD' : differRow.verdict,
                     oneCoachingRequest ? 'later provider sends were withheld; distinct saved replies are checked in controlled CI' : differRow.detail,
-                    { bothPairsSaved: 'take' in firstCaptured && 'take' in repeatCaptured,
+                    { leg: 'J1.b', bothPairsSaved: 'take' in firstCaptured && 'take' in repeatCaptured,
                         evidenceDiffers: 'take' in firstCaptured && 'take' in repeatCaptured && firstCaptured.totalWords !== null && repeatCaptured.totalWords !== null
                             ? firstCaptured.totalWords !== repeatCaptured.totalWords : null });
                 // #1258 / #1537: every session this journey saved (its take + the Practice-again take) is marked Open Mic.

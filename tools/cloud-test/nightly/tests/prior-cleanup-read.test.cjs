@@ -136,3 +136,16 @@ test('the claim is pinned to the state head the cleanup decision read; a moved r
     assert.deepEqual(writes, []);
     assert.throws(() => pinStateHead(base(TIP), ''), /unpinned/);
 });
+
+test('a manual run keyed by its run id is read and reaches the gate; an unproven one blocks (PO, 12-15)', async () => {
+    const manual = { ...claim, slot: '2026-12-15T03:00:00Z', runId: '601' };
+    const api = fakeApi({ entries: [
+        { path: 'occurrence/2026-12-15-run-601.json', type: 'blob', sha: blobSha(1) },
+        { path: 'occurrence/2026-12-09-run-5.json', type: 'blob', sha: blobSha(2) },
+        { path: 'occurrence/2026-12-15-run-0.json', type: 'blob', sha: blobSha(3) },
+    ], blobs: { [blobSha(1)]: enc(manual) } });
+    const r = await readPriorCleanupFiles(args(api));
+    assert.deepEqual(Object.keys(r.files), ['occurrence/2026-12-15-run-601.json']);
+    assert.deepEqual(priorCleanupAdmission({ baselineDate: '2026-12-10', files: r.files }),
+        { admitted: false, reason: 'nightly-prior-cleanup-record-missing', slot: '2026-12-15-run-601' });
+});

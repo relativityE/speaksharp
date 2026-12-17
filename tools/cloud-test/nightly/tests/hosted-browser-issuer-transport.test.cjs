@@ -92,7 +92,7 @@ test('verified manual occurrence reserves the slot through the real GitHub trans
     assert.equal(result.stateCommit,nextCommit);
     assert.equal(calls.length,requests.length);
     assert.equal(calls[1][2],undefined);
-    assert.equal(calls[4][2].tree[0].path,'occurrence/2026-12-12.json');
+    assert.equal(calls[4][2].tree[0].path,'occurrence/2026-12-12-run-400.json');
     assert.deepEqual(calls[6][2],{sha:nextCommit,force:false});
 });
 

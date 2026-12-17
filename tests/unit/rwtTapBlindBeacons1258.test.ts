@@ -37,6 +37,26 @@ describe('AnalyticsTap — a PostHog body the browser hides is counted, never si
         expect({ events: tap.events.map((e) => e.event), blind: tap.blindBeacons, undecodable: tap.undecodable })
             .toEqual({ events: ['session_saved'], blind: 2, undecodable: 0 });
     });
+    it('does not confuse SDK flag POSTs or lookalike domains with event payloads', () => {
+        const { page, fire } = fakePage();
+        const tap = new AnalyticsTap();
+        tap.attach(page as never);
+        fire(request('https://us.i.posthog.com/flags/?v=2', 'POST', null));
+        fire(request('https://us.i.posthog.com/flags/?v=2&config=true', 'POST', 'opaque non-event control body'));
+        fire(request('https://notposthog.com/e/', 'POST', null));
+        fire(request('https://posthog.com.example.com/e/', 'POST', batch('untrusted')));
+        expect(tap.blindBeacons).toBe(0);
+        expect(tap.undecodable).toBe(0);
+        expect(tap.events).toHaveLength(0);
+        expect(tap.lastPosthogRequestAt).toBe(0);
+
+        fire(request('https://us.i.posthog.com/e/', 'POST', 'malformed event body'));
+        fire(request('https://us.i.posthog.com/e/', 'POST', null));
+        fire(request('https://us.i.posthog.com/e/', 'POST', batch('session_saved')));
+        expect(tap.undecodable).toBe(1);
+        expect(tap.blindBeacons).toBe(1);
+        expect(tap.events.map((e) => e.event)).toEqual(['session_saved']);
+    });
     it('a GET to PostHog (flags/config) is not a blind beacon, and non-PostHog hosts are ignored', () => {
         const { page, fire } = fakePage();
         const tap = new AnalyticsTap();
@@ -154,5 +174,21 @@ describe('SOURCE CONTRACT: no live journey grades a "… sent" row FAIL without 
         const unscoped = files.flatMap((f) => [...readFileSync(f, 'utf8').matchAll(/sentVerdict\(([^()]*)\)/g)]
             .filter((m) => m[1].split(',').length < 3).map((m) => `${f.split('/tests/')[1]}: sentVerdict(${m[1]})`));
         expect(unscoped).toEqual([]);
+    });
+
+    // Sam, 15 Dec (#9): request-level counts for opaque batches. A body that decodes but holds no named event is counted
+    // once per request, never as an event and never as undecodable.
+    it('counts a decoded body with no event record once per request, apart from undecodable and blind requests', () => {
+        const { page, fire } = fakePage();
+        const tap = new AnalyticsTap();
+        tap.attach(page as never);
+        fire(request('https://us.i.posthog.com/e/', 'POST', JSON.stringify({ batch: [{ event: 'session_saved' }] })));
+        fire(request('https://us.i.posthog.com/e/', 'POST', JSON.stringify([{ properties: { traffic_type: 'canary' } }])));
+        expect([tap.eventlessBodies, tap.undecodable, tap.blindBeacons, tap.events.length]).toEqual([2, 0, 0, 0]);
+        fire(request('https://us.i.posthog.com/e/', 'POST', 'malformed event body'));
+        fire(request('https://us.i.posthog.com/e/', 'POST', null));
+        fire(request('https://us.i.posthog.com/e/', 'POST', batch('session_saved', 'session_saved')));
+        fire(request('https://us.i.posthog.com/flags/?v=2', 'POST', JSON.stringify({ config: true })));
+        expect([tap.eventlessBodies, tap.undecodable, tap.blindBeacons, tap.events.length]).toEqual([2, 1, 1, 2]);
     });
 });

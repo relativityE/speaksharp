@@ -275,10 +275,17 @@ const { resolveUnansweredCreate } = require('./account-reservation.cjs');
 
 /** The journey a leg belongs to (`J8.b` -> `J8`, `J6` -> `J6`): a journey reserves one account. */
 const journeyOf = (leg) => String(leg).split('.')[0];
-/** The journey's one create slot in a run: written once, never overwritten, so concurrent workers cannot both claim it. */
-const createClaimFile = (dir, runId, journey) => path.join(dir, `${runId}.create-claim.${journey}.json`);
-/** The account-create attempts already recorded for a journey in a run (durable, so this survives a restart). */
-function journeyAttempts(dir, runId, journey) {
+/**
+ * The scope that owns one account create in a run. Sam, 15 Dec: each supervised J4 leg (j4-cases.cjs: J4.a/AHT-05, J4.b/AHT-06)
+ * reserves its OWN account under its own run-bound record, so a same-run J4.a + J4.b each create exactly once and neither can take
+ * the other's slot or cleanup credit. Every other leg's scope is its journey (one account per journey, as before).
+ */
+const { J4_LEGS } = require('./j4-cases.cjs');
+const createScopeOf = (leg) => (J4_LEGS.includes(leg) ? leg : journeyOf(leg));
+/** The scope's one create slot in a run: written once, never overwritten, so concurrent workers cannot both claim it. */
+const createClaimFile = (dir, runId, scope) => path.join(dir, `${runId}.create-claim.${scope}.json`);
+/** The account-create attempts already recorded for a create scope in a run (durable, so this survives a restart). */
+function journeyAttempts(dir, runId, scope) {
     let names;
     try {
         names = fs.readdirSync(dir);
@@ -290,7 +297,7 @@ function journeyAttempts(dir, runId, journey) {
     const docs = mine.map((n) => readAttempt(path.join(dir, n)));
     if (docs.some((d) => d === null))
         return null;
-    return docs.filter((d) => journeyOf(d.leg) === journey);
+    return docs.filter((d) => createScopeOf(d.leg) === scope);
 }
 /**
  * Records an account-create attempt before it is sent. Throws (and the caller sends nothing) if it can't be recorded. Sam, 16 Nov:
@@ -314,22 +321,23 @@ function recordCreateAttempt(dir, runId, { attemptId, leg, lookupRef, transportD
         throw new Error('an account-create attempt\'s email domain must be a plain lower-case domain');
     if (!fs.existsSync(runFile(dir, runId, 'started')))
         throw new Error(`run ${runId} was never admitted; nothing may be sent`);
-    const earlier = journeyAttempts(dir, runId, journeyOf(leg));
+    const scope = createScopeOf(leg);
+    const earlier = journeyAttempts(dir, runId, scope);
     if (earlier === null)
         throw new Error('the earlier account-create attempts could not be read, so a second create cannot be ruled out');
     if (earlier.length > 0)
-        throw new Error(`journey ${journeyOf(leg)} already sent its one account create in run ${runId}; another could land after that account is deleted`);
+        throw new Error(`${scope} already sent its one account create in run ${runId}; another could land after that account is deleted`);
     // Codex P2 on 9474d231: two workers can both read no earlier attempt before either writes one. The journey's create slot
     // is therefore claimed atomically (a hard link that never overwrites): exactly one claim per journey per run succeeds,
     // and the loser is refused before anything is sent. A claim whose attempt write then fails leaves the journey unable to
     // create again in this run (fail-closed; nothing was sent).
     const journey = journeyOf(leg);
     try {
-        durableWrite(createClaimFile(dir, runId, journey), { runId, journey, attemptId, leg, claimedAt: at });
+        durableWrite(createClaimFile(dir, runId, scope), { runId, journey, scope, attemptId, leg, claimedAt: at });
     }
     catch (e) {
         if (/already exists/.test(e.message))
-            throw new Error(`journey ${journey} already claimed its one account create in run ${runId}; another could land after that account is deleted`);
+            throw new Error(`${scope} already claimed its one account create in run ${runId}; another could land after that account is deleted`);
         throw e;
     }
     durableWrite(attemptFile(dir, runId, attemptId, 'sent'), { runId, attemptId, leg, kind: 'account', lookupRef, ...(emailDomain === undefined ? {} : { emailDomain }), transportDeadlineMs, recordedAt: at });
@@ -486,7 +494,7 @@ function recordAttemptLanded(dir, runId, attemptId, found, at = new Date().toISO
     const sent = readAttempt(attemptFile(dir, runId, attemptId, 'sent'));
     if (!sent)
         throw new Error(`attempt ${attemptId} of run ${runId} was never recorded`);
-    const sentForJourney = journeyAttempts(dir, runId, journeyOf(sent.leg));
+    const sentForJourney = journeyAttempts(dir, runId, createScopeOf(sent.leg));
     const fault = landedFault(sent, found, sentForJourney === null ? Number.NaN : sentForJourney.length);
     if (fault)
         throw new Error(`attempt ${attemptId}: the account is not established: ${fault}`);

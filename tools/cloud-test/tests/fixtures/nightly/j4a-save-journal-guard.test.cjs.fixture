@@ -1,0 +1,232 @@
+'use strict';
+// The J4 parent save journal as the REAL guard writes it (harness/bundle/harness/save-journal.cjs inside guard-proxy.cjs), read back
+// by the parent's own reader (j4a-save-witness.cjs). Offline: a loopback TLS test upstream with a throwaway certificate, fake browser
+// request/response objects, test-only policy. No account, network beyond loopback, or production.
+//   - a reservation is fsynced before anything is forwarded; the result follows it;
+//   - only the exact endpoint contract earns a backend-confirmed terminal (a complete PostgREST 2xx without tx=rollback);
+//   - a rollback-shaped 4xx, a 5xx/504, an incomplete or cancelled request, a save answered without the durable oracle, an Edge call
+//     not yet traced, and an unmapped writer all stay unresolved, and the parent holds;
+//   - a guard killed mid-request leaves a reservation with no result, and the parent holds.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const tls = require('node:tls');
+const crypto = require('node:crypto');
+const { PassThrough } = require('node:stream');
+const { execFileSync, spawnSync } = require('node:child_process');
+const { Guard } = require('../../harness/bundle/harness/guard-proxy.cjs');
+const { openSaveJournal, classify, asksRollback, terminalFor } = require('../../harness/bundle/harness/save-journal.cjs');
+const { SCHEMA, parseJournal, decideSavePath } = require('../j4a-save-witness.cjs');
+
+const HOST = 'backend.test';
+const sha = (v) => crypto.createHash('sha256').update(v).digest('hex');
+const BINDING = 'b'.repeat(64);
+const RUN = '41325698722';
+const SESSION = '11111111-0000-4000-8000-000000000001';
+
+function temp(t) {
+    const d = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'j4-journal-guard-')));
+    fs.chmodSync(d, 0o700);
+    t.after(() => fs.rmSync(d, { recursive: true, force: true }));
+    return d;
+}
+function arm(dir) {
+    const token = crypto.randomBytes(32).toString('hex');
+    const file = path.join(dir, 'journal.jsonl');
+    fs.writeFileSync(file, `${JSON.stringify({ schema: SCHEMA, token })}\n`, { flag: 'wx', mode: 0o600 });
+    return { file, token };
+}
+function certificate(dir) {
+    const key = path.join(dir, 'k.pem');
+    const cert = path.join(dir, 'c.pem');
+    execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', key, '-out', cert, '-days', '1', '-subj', `/CN=${HOST}`,
+        '-addext', `subjectAltName=DNS:${HOST}`], { stdio: 'ignore' });
+    return { key: fs.readFileSync(key), cert: fs.readFileSync(cert), caFile: cert };
+}
+/** A loopback TLS upstream answering each path with a scripted raw HTTP response (or never, for `hang`). */
+async function upstream(t, dir, script) {
+    const c = certificate(dir);
+    const sockets = new Set();
+    const server = tls.createServer({ key: c.key, cert: c.cert, ALPNProtocols: ['http/1.1'] }, (s) => {
+        sockets.add(s);
+        let buf = '';
+        s.on('data', (d) => {
+            buf += d.toString('latin1');
+            const end = buf.indexOf('\r\n\r\n');
+            if (end < 0) return;
+            const len = Number((/content-length:\s*(\d+)/i.exec(buf.slice(0, end)) || [0, 0])[1]);
+            if (buf.length < end + 4 + len) return;
+            const p = buf.split(' ')[1];
+            const reply = script[p];
+            if (reply === 'hang') return;
+            s.end(reply);
+        });
+        s.on('error', () => {});
+    });
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    t.after(() => { for (const s of sockets) s.destroy(); server.close(); });
+    return { port: server.address().port, caFile: c.caFile };
+}
+const http = (status, body, extra = '') => `HTTP/1.1 ${status} X\r\ncontent-type: application/json\r\ncontent-length: ${Buffer.byteLength(body)}\r\nconnection: close\r\n${extra}\r\n${body}`;
+
+function guardWith(t, dir, up, journal) {
+    const policy = { version: 1, sourceSha: 'a'.repeat(40), testOnly: true,
+        hosts: { [HOST]: { port: 443, rules: [{ id: 'rpc', methods: ['POST'], path: '^/(rest/v1/rpc/[a-z0-9_]+|functions/v1/[a-z0-9-]+)$', cap: 'api', reviewedSourceSha: 'a'.repeat(40) }] } },
+        caps: { total: 50, navigations: 5, api: 50 }, maxInFlight: 4, queueWaitMs: 100, requestTimeoutMs: 3000,
+        deadlineAt: new Date(Date.now() + 60_000).toISOString(), upstream: { mode: 'override', override: { [HOST]: `127.0.0.1:${up.port}` }, caFile: up.caFile } };
+    const g = new Guard(policy, { runDir: dir, ledgerFile: path.join(dir, 'ledger.json'), logFile: path.join(dir, 'guard.log'), saveJournal: journal });
+    t.after(() => g.close('test-end'));
+    return g;
+}
+/** One browser request through the real guard; resolves when the guard has recorded the request's outcome. */
+function send(g, pathname, { body = '{}', headers = {} } = {}) {
+    const req = new PassThrough();
+    Object.assign(req, { socket: { ssHost: HOST }, url: pathname, method: 'POST', headers: { host: HOST, 'content-type': 'application/json', 'content-length': String(Buffer.byteLength(body)), ...headers },
+        rawHeaders: ['host', HOST, 'content-type', 'application/json', 'content-length', String(Buffer.byteLength(body)), ...Object.entries(headers).flat()] });
+    const res = new PassThrough();
+    Object.assign(res, { headersSent: false, writeHead(code) { this.code = code; this.headersSent = true; return this; } });
+    res.resume();
+    req.end(body);
+    const before = g.c.attempted;
+    const done = g.onRequest(req, res);
+    return { res, settled: async () => { await done; for (let i = 0; i < 300 && g.inFlight.size > 0; i += 1) await new Promise((r) => setTimeout(r, 10)); assert.ok(g.c.attempted > before); } };
+}
+const read = (j) => fs.readFileSync(j.file);
+
+test('classification is by exact endpoint: writers, reviewed reads, and an unknown writer', () => {
+    assert.deepEqual({ ...classify('POST', '/rest/v1/rpc/complete_session_v2') }, { kind: 'save', contract: 'durable-oracle' });
+    assert.deepEqual({ ...classify('POST', '/rest/v1/rpc/create_session_and_update_usage') }, { kind: 'start', contract: 'postgrest-commit' });
+    assert.deepEqual({ ...classify('POST', '/rest/v1/rpc/renew_app_instance') }, { kind: 'lease', contract: 'postgrest-commit' });
+    assert.deepEqual({ ...classify('POST', '/functions/v1/get-ai-suggestions') }, { kind: 'coaching', contract: 'untraced-edge' });
+    assert.equal(classify('POST', '/rest/v1/rpc/get_practice_streak'), null);
+    assert.equal(classify('GET', '/rest/v1/sessions'), null);
+    assert.deepEqual({ ...classify('POST', '/rest/v1/rpc/some_new_writer') }, { kind: 'unmapped', contract: null });
+    assert.deepEqual({ ...classify('PATCH', '/rest/v1/sessions') }, { kind: 'unmapped', contract: null });
+    assert.equal(asksRollback({ Prefer: 'return=minimal, tx=rollback' }), true);
+    assert.equal(asksRollback({ prefer: 'return=minimal' }), false);
+});
+
+test('the journal opens only on the parent\'s untouched armed header', (t) => {
+    const dir = temp(t);
+    const j = arm(dir);
+    const id = { file: j.file, token: j.token, binding: BINDING, runId: RUN, host: HOST };
+    assert.throws(() => openSaveJournal({ ...id, token: 'c'.repeat(64) }), /not armed by this parent/);
+    assert.throws(() => openSaveJournal({ ...id, file: path.join(dir, 'missing') }), /not armed/);
+    const w = openSaveJournal(id);
+    w.reserve(HOST, 'POST', '/rest/v1/rpc/heartbeat_session');
+    w.close();
+    assert.throws(() => openSaveJournal(id), /already written/);
+});
+
+test('real guard: a complete PostgREST 2xx is confirmed; a rollback-shaped 4xx, tx=rollback, 504, an oracle-less save, an untraced Edge call and an unmapped writer stay unresolved', async (t) => {
+    const dir = temp(t);
+    const up = await upstream(t, dir, {
+        '/rest/v1/rpc/heartbeat_session': http(200, 'true'),
+        '/rest/v1/rpc/create_session_and_update_usage': http(400, JSON.stringify({ code: 'P0001', message: 'rolled back', details: null, hint: null })),
+        '/rest/v1/rpc/set_user_timezone': http(200, 'null'),
+        '/rest/v1/rpc/checkpoint_session': http(504, '{}'),
+        '/rest/v1/rpc/complete_session_v2': http(200, '{"ok":true}'),
+        '/functions/v1/get-ai-suggestions': http(200, '{"ok":true}'),
+        '/rest/v1/rpc/some_new_writer': http(200, 'null'),
+        '/rest/v1/rpc/get_practice_streak': http(200, '3'),
+    });
+    const j = arm(dir);
+    const g = guardWith(t, dir, up, openSaveJournal({ file: j.file, token: j.token, binding: BINDING, runId: RUN, host: HOST }));
+    const order = [
+        ['/rest/v1/rpc/heartbeat_session'],
+        ['/rest/v1/rpc/create_session_and_update_usage'],
+        ['/rest/v1/rpc/set_user_timezone', { headers: { prefer: 'tx=rollback' } }],
+        ['/rest/v1/rpc/checkpoint_session'],
+        ['/rest/v1/rpc/complete_session_v2', { body: JSON.stringify({ p_session_id: SESSION, p_status: 'completed' }) }],
+        ['/functions/v1/get-ai-suggestions'],
+        ['/rest/v1/rpc/some_new_writer'],
+        ['/rest/v1/rpc/get_practice_streak'],
+    ];
+    for (const [p, o] of order) await send(g, p, o).settled();
+    const parsed = parseJournal(read(j), j.token);
+    assert.equal(parsed.hold, undefined);
+    const byKind = parsed.entries.map((e) => [e.kind, e.decision, e.terminal?.backendConfirmed === true, e.session]);
+    assert.deepEqual(byKind, [
+        ['lease', 'forwarded', true, null],
+        ['start', 'forwarded', false, null],
+        ['account', 'forwarded', false, null],
+        ['lease', 'forwarded', false, null],
+        ['save', 'forwarded', false, sha(SESSION)],
+        ['coaching', 'forwarded', false, null],
+        ['unmapped', 'forwarded', false, null],
+    ], 'one entry per writer in reservation order; the read is not journaled; only the complete 2xx is confirmed');
+    // The raw lines: every reservation precedes its result.
+    const lines = read(j).toString().trim().split('\n').slice(1).map((l) => JSON.parse(l));
+    for (const r of lines.filter((l) => l.phase === 'terminal')) {
+        const at = lines.findIndex((l) => l.phase === 'reserved' && l.attempt === r.attempt);
+        assert.ok(at >= 0 && at < lines.indexOf(r));
+    }
+    assert.equal(parsed.unresolved, 0, 'every reservation got a result line, even the unconfirmed ones');
+    // The save's complete 2xx ended the request and nothing more: the parent's takes read settles it (Sam, 15 Dec).
+    const save = parsed.entries.find((e) => e.kind === 'save');
+    assert.deepEqual(save.terminal, { attempt: save.attempt, backendConfirmed: false, settledBy: 'durable-oracle', status: 200 });
+});
+
+test('a save answer ends the request only when complete, 2xx and not rollback-shaped; it is never backend-confirmed', () => {
+    const a = 'a'.repeat(64), base = { outcome: 'completed', status: 200, complete: true, forwarded: true, rollback: false };
+    assert.deepEqual(terminalFor(a, 'durable-oracle', base).terminal, { attempt: a, backendConfirmed: false, settledBy: 'durable-oracle', status: 200 });
+    for (const [name, over] of [['non-2xx', { status: 500 }], ['incomplete', { complete: false }], ['rollback-shaped', { rollback: true }],
+        ['upstream error', { outcome: 'upstream-error' }]]) {
+        assert.deepEqual(terminalFor(a, 'durable-oracle', { ...base, ...over }), { decision: 'forwarded', upstreamStarted: true, terminal: null }, name);
+    }
+    assert.equal(terminalFor(a, 'untraced-edge', base).terminal, null, 'an untraced Edge answer is never an ended writer');
+});
+
+test('real guard: a request cancelled while upstream is pending gets an unconfirmed result, and the parent holds', async (t) => {
+    const dir = temp(t);
+    const up = await upstream(t, dir, { '/rest/v1/rpc/heartbeat_session': 'hang' });
+    const j = arm(dir);
+    const g = guardWith(t, dir, up, openSaveJournal({ file: j.file, token: j.token, binding: BINDING, runId: RUN, host: HOST }));
+    const s = send(g, '/rest/v1/rpc/heartbeat_session');
+    for (let i = 0; i < 300 && !read(j).toString().includes('"reserved"'); i += 1) await new Promise((r) => setTimeout(r, 10));
+    assert.match(read(j).toString(), /"phase":"reserved"/, 'the reservation is on disk before any answer');
+    await g.close('cancel');
+    await s.settled();
+    const parsed = parseJournal(read(j), j.token);
+    assert.deepEqual(parsed.entries.map((e) => [e.kind, e.decision, e.terminal]), [['lease', 'forwarded', null]]);
+    assert.match(decideSavePath(parsed.entries, { binding: BINDING, runId: RUN, fault: 'request-lost' }).reason, /expected exactly one lost save, saw 0/);
+});
+
+test('a guard killed mid-request leaves a reservation with no result; the parent folds it unresolved and holds', (t) => {
+    const dir = temp(t);
+    const j = arm(dir);
+    const child = `
+        const { openSaveJournal } = require(${JSON.stringify(path.resolve(__dirname, '../../harness/bundle/harness/save-journal.cjs'))});
+        const w = openSaveJournal({ file: ${JSON.stringify(j.file)}, token: ${JSON.stringify(j.token)}, binding: '${BINDING}', runId: '${RUN}', host: '${HOST}' });
+        w.reserve('${HOST}', 'POST', '/rest/v1/rpc/complete_session_v2', '${SESSION}');
+        process.kill(process.pid, 'SIGKILL');`;
+    const r = spawnSync(process.execPath, ['-e', child], { stdio: 'ignore' });
+    assert.equal(r.signal, 'SIGKILL');
+    const parsed = parseJournal(read(j), j.token);
+    assert.equal(parsed.unresolved, 1);
+    assert.deepEqual(parsed.entries.map((e) => [e.kind, e.decision, e.upstreamStarted, e.terminal, e.session]), [['save', 'unresolved', null, null, sha(SESSION)]]);
+    const v = decideSavePath(parsed.entries, { binding: BINDING, runId: RUN, fault: 'request-lost' });
+    assert.equal(v.verdict, 'HOLD');
+});
+
+test('the parent refuses a result with no reservation, a second result, and a torn line', (t) => {
+    const dir = temp(t);
+    const j = arm(dir);
+    const w = openSaveJournal({ file: j.file, token: j.token, binding: BINDING, runId: RUN, host: HOST });
+    const h = w.reserve(HOST, 'POST', '/rest/v1/rpc/heartbeat_session');
+    w.settle(h, { outcome: 'completed', status: 200, complete: true, forwarded: true, rollback: false });
+    assert.throws(() => w.settle(h, { outcome: 'completed', status: 200, complete: true, forwarded: true, rollback: false }), /without reservation/);
+    w.close();
+    const lines = read(j).toString().trim().split('\n');
+    const header = lines[0];
+    const terminal = JSON.parse(lines[2]);
+    // A result for an attempt that was never reserved, correctly chained.
+    const orphan = JSON.stringify({ ...terminal, attempt: 'd'.repeat(64), seq: 1, prev: sha(header) });
+    assert.match(parseJournal(Buffer.from(`${header}\n${orphan}\n`), j.token).hold, /no open reservation/);
+    // The same result appended twice, correctly chained.
+    const again = JSON.stringify({ ...terminal, seq: 3, prev: sha(lines[2]) });
+    assert.match(parseJournal(Buffer.from(`${lines.join('\n')}\n${again}\n`), j.token).hold, /no open reservation/);
+    assert.match(parseJournal(Buffer.from(`${lines.join('\n')}`), j.token).hold, /empty or torn/);
+});

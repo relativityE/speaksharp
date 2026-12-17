@@ -47,25 +47,25 @@ This section defines the canonical location for every type of documentation.
     *   **Content**: Map of all docs, cross-links, and this content strategy.
     *   **Best fit for**: Index of documentation, navigation guide.
 
-*   **[`PRD.md`](./PRD.md)**
+*   **[`PRD.md`](https://github.com/relativityE/speaksharp/blob/9c4e52be8f5b0e7a5ded7037495fdce13aaddf23/product_release/archive/legacy-docs/d31102a8/PRD.md)**
     *   **Content**: Vision, goals, success metrics, requirements, user stories, product-level revision history.
     *   **Best fit for**:
         *   **Testing strategy** (from a *product quality requirement* perspective).
         *   Any product constraints or acceptance criteria related to testing.
 
-*   **[`ARCHITECTURE.md`](./ARCHITECTURE.md)**
+*   **[`ARCHITECTURE.md`](https://github.com/relativityE/speaksharp/blob/9c4e52be8f5b0e7a5ded7037495fdce13aaddf23/product_release/archive/legacy-docs/d31102a8/ARCHITECTURE.md)**
     *   **Content**: Current system design snapshot.
     *   **Best fit for**:
         *   **Testing framework/tools in use** (technical implementation details, not strategy).
         *   Integration points for QA/test automation in the system.
 
-*   **[`ROADMAP.md`](./ROADMAP.md)**
+*   **[`ROADMAP.md`](https://github.com/relativityE/speaksharp/blob/9c4e52be8f5b0e7a5ded7037495fdce13aaddf23/product_release/archive/legacy-docs/d31102a8/ROADMAP.md)**
     *   **Content**: Forward-looking milestones, phases, features in pipeline.
     *   **Best fit for**:
         *   Planned **testing improvements** (e.g., “Expand coverage to 90% in upcoming sprints”).
         *   Planned **tech debt paydowns** tied to roadmap deliverables.
 
-*   **[`CHANGELOG.md`](./CHANGELOG.md)**
+*   **[`CHANGELOG.md`](https://github.com/relativityE/speaksharp/blob/9c4e52be8f5b0e7a5ded7037495fdce13aaddf23/product_release/archive/legacy-docs/d31102a8/CHANGELOG.md)**
     *   **Content**: Rolling history of major changes.
     *   **Best fit for**:
         *   Timestamped note when **tech debt items are closed**.

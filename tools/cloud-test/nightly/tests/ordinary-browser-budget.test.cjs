@@ -182,8 +182,8 @@ test('the full timeout stack holds for every launchable ordinary leg, re-derived
     assert.deepEqual(m.legs.map(l=>l.id),['J4.a','J4.b','J5.a','J5.b','J5.c','J6','J7.a','J7.b','J7.c']);
     assert.deepEqual(budgetGaps(m),[]);
     // The values the PR description states.
-    assert.deepEqual(Object.fromEntries(m.legs.map(l=>[l.id,m.budget(l.id)])),{'J4.a':3_075_000,'J4.b':3_075_000,
-        'J5.a':3_435_000,'J5.b':4_006_500,'J5.c':4_006_500,'J6':4_006_500,'J7.a':3_135_000,'J7.b':3_135_000,'J7.c':3_135_000});
+    assert.deepEqual(Object.fromEntries(m.legs.map(l=>[l.id,m.budget(l.id)])),{'J4.a':3_120_000,'J4.b':3_120_000,
+        'J5.a':3_435_000,'J5.b':4_006_500,'J5.c':4_006_500,'J6':4_006_500,'J7.a':3_191_000,'J7.b':3_191_000,'J7.c':3_191_000});
     assert.equal(m.jobTimeoutMs,75*60_000);
 });
 
@@ -251,6 +251,16 @@ const hostedEnv={GITHUB_ACTIONS:'true',GITHUB_REPOSITORY:REPO,GITHUB_WORKFLOW_RE
     GITHUB_RUN_ID:'501',GITHUB_SHA:sha,PATH:'/usr/bin',LIVE_TEST_EMAIL_DOMAIN:domain,
     SUPABASE_URL:'https://'+require('../../harness/draft-adapters/durable-save-oracle.cjs').readbackContract.host,
     SUPABASE_SERVICE_ROLE_KEY:'fixture-key-not-a-secret'};
+// Hosted J7.b/c launch only with a take-witness port (hosted-ordinary-entry.cjs, Sam 15 Dec). This fake browser never asks the
+// parent to look, so the port's admin is never read.
+const {BLOCKED_PHASE_LEGS:WITNESS_PORT_LEGS}=require('../ordinary-take-witness.cjs');
+async function witnessPortFor(t,id){
+    if(!WITNESS_PORT_LEGS.includes(id))return {};
+    const dir=await require('node:fs/promises').mkdtemp(require('node:path').join(require('node:os').tmpdir(),'witness-port-'));
+    t.after(()=>require('node:fs/promises').rm(dir,{recursive:true,force:true}));
+    return {takeWitness:{stamp:'1765800000000',dir,admin:{from(){throw new Error('the fake browser never asks for a look');}},
+        pause:()=>new Promise(r=>setImmediate(r))}};
+}
 async function input(t,id,launch){
     const cwd=await fsp.mkdtemp(path.join(os.tmpdir(),'ordinary-browser-budget-'));
     t.after(()=>fsp.rm(cwd,{recursive:true,force:true}));
@@ -260,7 +270,7 @@ async function input(t,id,launch){
         discoverServed:async()=>({allowed:true,state:'SERVED',releaseSha:servedSha}),
         isAncestor:async(r,c)=>r===servedSha&&c===sha,readServedSha:async()=>servedSha,
         readAdmission:async identity=>({...identity,domain,allowedWrites:'run-owned-account-only',coachProvider:'none',maxCreates:1}),
-        reserve:async()=>true,launch,settle:async args=>args,
+        reserve:async()=>true,launch,settle:async args=>args,...await witnessPortFor(t,id),
     }};
 }
 const recordTimeout=seen=>async({timeout})=>{seen.push(timeout);return {code:1,drained:true,spawned:true,timedOut:false,outputClass:'test-failed'};};

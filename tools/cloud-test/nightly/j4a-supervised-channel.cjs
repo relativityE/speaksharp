@@ -19,7 +19,7 @@
 // Every request id is used once; a replayed id is refused and recorded as a violation. Content-free: kinds, counts, refs.
 const { acknowledgeBinding, beginBinding } = require('./j4a-supervised-binding.cjs');
 
-const LEG = 'J4.a';
+const { J4_CASES, j4Case } = require('./j4-cases.cjs');
 const OPS = Object.freeze(['send', 'cleanup', 'createAccount', 'created', 'reportCleanup', 'confirmOwner']);
 const KINDS = Object.freeze(['starts', 'coaching']);
 const ID = /^[a-z0-9-]{1,40}$/;
@@ -46,6 +46,8 @@ const STORE_KIND = Object.freeze({ sessions: 'session', active_recording_lease: 
  */
 function attachParentChannel({ port, identity, nightly, confirmOwner }) {
     const binding = beginBinding(identity);
+    // The leg every reservation is made under comes from the bound case alone (j4-cases.cjs), never from the child's messages.
+    const LEG = j4Case(identity.caseId).leg;
     const state = { digest: null, refused: null, ended: false, report: null, violations: [], seen: new Set(), pending: new Map(),
         confirmedAccount: null, confirmedOwner: null, ownerAsked: false };
     const reply = (msg) => { if (!state.ended) try { port.send(msg); } catch { /* the child is gone */ } };
@@ -244,7 +246,7 @@ function connectChildChannel({ port, identity, timeoutMs = 10_000 }) {
 const RUNTIME_START_SCHEMA = 'speaksharp.cloud-test.runtime-start-consumption.v1';
 function childIdentity({ runtimeStartBytes, runtimeStartSha256, campaignId, caseConfig, caseConfigSha256 }) {
     const refuse = (why) => { const e = new Error(`J4A_BINDING_REFUSED: ${why}`); e.code = 'J4A_BINDING_REFUSED'; throw e; };
-    if (!caseConfig || caseConfig.caseId !== 'AHT-05') refuse('not the J4.a case');
+    if (!caseConfig || typeof caseConfig.caseId !== 'string' || !Object.hasOwn(J4_CASES, caseConfig.caseId)) refuse('not a supervised J4 case');
     if (!Buffer.isBuffer(runtimeStartBytes) || !/^[a-f0-9]{64}$/.test(runtimeStartSha256 || '')) refuse('runtime-start receipt unbound');
     if (require('node:crypto').createHash('sha256').update(runtimeStartBytes).digest('hex') !== runtimeStartSha256) refuse('runtime-start receipt changed');
     let rs; try { rs = JSON.parse(runtimeStartBytes); } catch { refuse('runtime-start receipt unreadable'); }

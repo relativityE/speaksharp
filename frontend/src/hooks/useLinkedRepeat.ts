@@ -31,7 +31,7 @@ import logger from '@/lib/logger';
  *     the person closes it with Progress's "Close pending repeat", whose refetch of this shared query restores `linked`.
  */
 export type LinkState = 'pending' | 'error' | 'blocked' | 'linked' | 'direct';
-export function useLinkedRepeat(sessionId: string) {
+export function useLinkedRepeat(sessionId: string, options: { refreshOnEntry?: boolean } = {}) {
     const { user, signedOutByUser } = useAuthProvider();
     const userId = user?.id ?? null;
     const [accepting, setAccepting] = useState(false);
@@ -42,6 +42,7 @@ export function useLinkedRepeat(sessionId: string) {
         queryFn: () => loadSessionProgress(sessionId),
         enabled: !!sessionId,
         staleTime: 60 * 1000,
+        refetchOnMount: options.refreshOnEntry ? 'always' : true,
     });
     const view = query.data;
     const recommendationId = view?.status === 'eligible' ? view.recommendationId : null;
