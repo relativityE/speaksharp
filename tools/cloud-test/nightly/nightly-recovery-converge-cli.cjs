@@ -78,10 +78,14 @@ async function run(env = process.env, { api, target = NIGHTLY_LEG_RECOVERY_TARGE
  * The producer job's credential-free publish step: the report file the recovery spec wrote, as one compact JSON line for
  * the job output, only when it is exactly the CLEARED 8-key report. Anything else publishes nothing.
  */
-function publishableReport(text) {
+function publishableReport(text, target = NIGHTLY_LEG_RECOVERY_TARGET) {
     const report = parse(text);
-    if (report === null || typeof report !== 'object' || Array.isArray(report) || Object.keys(report).sort().join() !== REPORT_KEYS ||
-        report.mode !== 'delete' || report.status !== 'CLEARED' || report.found !== 1 || report.deleted !== 1 || report.remaining !== 0)
+    if (report === null || typeof report !== 'object' || Array.isArray(report) || Object.keys(report).sort().join() !== REPORT_KEYS)
+        return null;
+    // Sam, #2225 review: every field a scalar of the exact expected type and value, bound to the pinned target, before it
+    // is published (the writer also refuses a mismatch; this keeps anything else out of the job outputs).
+    if (report.mode !== 'delete' || report.status !== 'CLEARED' || report.found !== 1 || report.deleted !== 1 || report.remaining !== 0 ||
+        report.runId !== target.runId || report.attempt !== target.attempt || report.leg !== target.leg)
         return null;
     return JSON.stringify(report);
 }

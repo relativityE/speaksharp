@@ -146,6 +146,10 @@ test('Sam #2225 review 4: a readback cleanup record that differs from the pinned
 test('the producer publishes only the exact CLEARED 8-key report, compact, and nothing else', () => {
     assert.equal(publishableReport(`${JSON.stringify(report)}\n`), JSON.stringify(report));
     for (const bad of ['', 'nope', 'null', '[]', JSON.stringify({ ...report, accountId: 'x' }), JSON.stringify({ ...report, status: 'HOLD' }),
-        JSON.stringify({ ...report, remaining: 1 }), JSON.stringify({ ...report, mode: 'detect' }), JSON.stringify({ ...report, deleted: 0 })])
+        JSON.stringify({ ...report, remaining: 1 }), JSON.stringify({ ...report, mode: 'detect' }), JSON.stringify({ ...report, deleted: 0 }),
+        // Sam #2225 review: exact target binding and scalar types.
+        JSON.stringify({ ...report, runId: '49809044925' }), JSON.stringify({ ...report, runId: 49809044924 }), JSON.stringify({ ...report, attempt: 2 }),
+        JSON.stringify({ ...report, attempt: '1' }), JSON.stringify({ ...report, leg: 'J7.b' }), JSON.stringify({ ...report, leg: ['J7.c'] }),
+        JSON.stringify({ ...report, found: '1' }), JSON.stringify({ ...report, status: { s: 'CLEARED' } })])
         assert.equal(publishableReport(bad), null, bad);
 });
