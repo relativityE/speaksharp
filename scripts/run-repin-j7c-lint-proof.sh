@@ -36,10 +36,14 @@ FN='public.repin_run_owned_start_recovery_j7c_v1(text)'
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/pglintrepin.XXXXXX")
 PORT=${PORT:-55816}
 initdb -D "$WORK/data" -A trust -U postgres >/dev/null
-pg_ctl -D "$WORK/data" -o "-p $PORT -k $WORK -c listen_addresses=127.0.0.1" -l "$WORK/log" -w start >/dev/null
+# The pinned CLI (2.101.0, as in Production) insists on TLS and does not honour sslmode=disable, so the throwaway cluster
+# serves TLS with a throwaway self-signed certificate (never trusted, never reused; deleted with the cluster).
+openssl req -new -x509 -nodes -days 1 -subj "/CN=127.0.0.1" -keyout "$WORK/data/server.key" -out "$WORK/data/server.crt" >/dev/null 2>&1
+chmod 600 "$WORK/data/server.key"
+pg_ctl -D "$WORK/data" -o "-p $PORT -k $WORK -c listen_addresses=127.0.0.1 -c ssl=on" -l "$WORK/log" -w start >/dev/null
 export PGHOST=$WORK PGPORT=$PORT PGUSER=postgres PGDATABASE=postgres
 unset PGPASSWORD
-DB_URL="postgresql://postgres@127.0.0.1:$PORT/postgres?sslmode=disable"
+DB_URL="postgresql://postgres@127.0.0.1:$PORT/postgres?sslmode=require"
 cleanup() { pg_ctl -D "$WORK/data" -m immediate stop >/dev/null 2>&1 || true; rm -rf "$WORK"; }
 trap cleanup EXIT
 FAILS=0
