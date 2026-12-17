@@ -11,6 +11,7 @@
 const fs = require('node:fs/promises');
 const { constants } = require('node:fs');
 const path = require('node:path');
+const { parseOccurrencePath } = require('./occurrence-key.cjs');
 const { DISPATCHES } = require('./regression-sequence.cjs');
 const { buildCleanupRecord, writeCleanupRecord } = require('./nightly-cleanup-record.cjs');
 
@@ -81,13 +82,32 @@ async function readOwnClaim({ api, stateCommit, runId }) {
     if (listed?.sha !== commit.tree.sha || listed.truncated !== false || !Array.isArray(listed.tree)) return null;
     const own = [];
     for (const item of listed.tree) {
-        if (!/^occurrence\/\d{4}-\d{2}-\d{2}\.json$/.test(item?.path ?? '') || item.type !== 'blob' || !SHA.test(item.sha ?? ''))
+        const parsed = parseOccurrencePath(item?.path);
+        if (!parsed || (parsed.runId !== null && parsed.runId !== runId)) continue;
+        // A manual run-specific key explicitly claims this run. An unreadable or mismatched copy is not ignorable.
+        const addressed = parsed.runId === runId;
+        if (item.type !== 'blob' || !SHA.test(item.sha ?? '')) {
+            if (addressed) return null;
             continue;
+        }
         const blob = await api('GET', `${git}/blobs/${item.sha}`);
+        let v;
         try {
-            const v = JSON.parse(Buffer.from(blob?.content ?? '', 'base64').toString('utf8'));
-            if (blob?.sha === item.sha && v?.runId === runId) own.push(v);
-        } catch { /* an unreadable claim is not this run's */ }
+            if (blob?.sha !== item.sha || blob.encoding !== 'base64' || typeof blob.content !== 'string') {
+                if (addressed) return null;
+                continue;
+            }
+            v = JSON.parse(Buffer.from(blob.content, 'base64').toString('utf8'));
+        } catch {
+            if (addressed) return null;
+            continue;
+        }
+        if (v?.runId !== runId) {
+            if (addressed) return null;
+            continue;
+        }
+        if (v.slot !== `${parsed.date}T03:00:00Z` || v.attempt !== 1) return null;
+        own.push(v);
     }
     return own.length === 1 ? own[0] : null;
 }

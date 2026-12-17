@@ -15,16 +15,30 @@ import { join, resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { MIN_AGE_MS, RWT_JOURNEY_LABELS, recoveryDeleteAck, selectInterruptedRunAccounts, type AuthUserLike } from '../live/helpers/rwtInterruptedRunRecovery';
 import {
-    RESIDUE_REASONS, legAccountPrefix, legAgeFloorMs, legCredentialVerdict, legRecoveryReportLine, legRecoveryVerdict, nightlyLegBinding, readNightlyClaim, recoverNightlyLeg, selectNightlyLegTarget,
+    RESIDUE_REASONS, legAgeFloorMs, legCredentialVerdict, legRecoveryReportLine, legRecoveryVerdict,
     type LegRecoveryAdmin, type LegRecoveryReport, type ResidueReason,
 } from '../live/helpers/rwtNightlyLegRecovery';
+import * as legs from '../live/helpers/rwtNightlyLegRecovery';
 
-const nightly = createRequire(import.meta.url)(resolve(__dirname, '../../tools/cloud-test/nightly/nightly-recovery-record.cjs')) as {
-    NIGHTLY_LEG_RECOVERY_TARGET: { slot: string; runId: string; attempt: number; leg: string; sourceSha: string; servedSha: string; accountLabel: string };
+type LegTarget = { slot: string; runId: string; attempt: number; leg: string; sourceSha: string; servedSha: string; accountLabel: string };
+const requireCjs = createRequire(import.meta.url);
+const record = requireCjs(resolve(__dirname, '../../tools/cloud-test/nightly/nightly-recovery-record.cjs')) as {
     legAccountDigest: (accountId: unknown, target?: unknown) => string | null;
-    buildRecoveryRecord: (i: { claim: unknown; report: unknown; recovery: { runId: string; attempt: number; sha: string } }) => Record<string, unknown> | null;
+    buildRecoveryRecord: (i: { claim: unknown; report: unknown; recovery: { runId: string; attempt: number; sha: string }; target?: unknown }) => Record<string, unknown> | null;
 };
-const TARGET = nightly.NIGHTLY_LEG_RECOVERY_TARGET;
+// These assertions were written for the Dec 12 J7.a target and stay bound to it (frozen); the active target is covered by
+// tests/unit/rwtNightlyLegRecoveryTarget.test.ts. Every helper below defaults to the frozen target, never the active one.
+const TARGET = requireCjs(resolve(__dirname, '../../tools/cloud-test/nightly/tests/historical-dec12-leg-recovery-target.cjs')) as LegTarget;
+const nightly = {
+    legAccountDigest: (accountId: unknown, target: unknown = TARGET) => record.legAccountDigest(accountId, target),
+    buildRecoveryRecord: (i: { claim: unknown; report: unknown; recovery: { runId: string; attempt: number; sha: string } }) => record.buildRecoveryRecord({ target: TARGET, ...i }),
+};
+const nightlyLegBinding = (target: LegTarget = TARGET) => legs.nightlyLegBinding(target);
+const legAccountPrefix = (target: LegTarget = TARGET) => legs.legAccountPrefix(target);
+const selectNightlyLegTarget = (users: Parameters<typeof legs.selectNightlyLegTarget>[0], p: Parameters<typeof legs.selectNightlyLegTarget>[1]) =>
+    legs.selectNightlyLegTarget(users, { target: TARGET, ...p });
+const recoverNightlyLeg = (p: Parameters<typeof legs.recoverNightlyLeg>[0]) => legs.recoverNightlyLeg({ target: TARGET, ...p });
+const readNightlyClaim = (fetchImpl?: typeof fetch, target: LegTarget = TARGET) => legs.readNightlyClaim(fetchImpl, target);
 const NOW = Date.parse('2026-12-13T20:00:00Z');
 const old = new Date(NOW - MIN_AGE_MS - 60_000).toISOString();
 const fresh = new Date(NOW - 10 * 60_000).toISOString();
@@ -86,8 +100,10 @@ const fakeAdmin = (initial: AuthUserLike[], opts: { fences?: unknown; fencesAfte
     return { admin, cleanup, users, getUserById, rpc };
 };
 const terminal = async () => 'terminal' as const;
+// The settlement gate is covered in rwtNightlyLegRecoveryTarget.test.ts; these Dec 12 assertions inject proof so they test what follows it.
+const settled = async () => 'settled' as const;
 const recover = (p: Partial<Parameters<typeof recoverNightlyLeg>[0]> & { admin: LegRecoveryAdmin }) =>
-    recoverNightlyLeg({ nowMs: NOW, ack: ACK, sha: SHA, domain: D, claim: CLAIM, runState: terminal, accountDigest: PIN, ...p });
+    recoverNightlyLeg({ nowMs: NOW, ack: ACK, sha: SHA, domain: D, claim: CLAIM, runState: terminal, accountDigest: PIN, writerSettlement: settled, ...p });
 const RECOVERY_RUN = { runId: '49200000001', attempt: 1, sha: SHA };
 const missing = { data: null, error: { code: 'PGRST202' } };
 const inventory = (runs: Array<{ binding: unknown; claims: number; recent: number }>, live = 0) =>
