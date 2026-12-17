@@ -20,6 +20,25 @@ export function runOwnedAccountDigest({ runId, attempt, leg, userId }) {
         .digest('hex');
 }
 
+/**
+ * The Auth admin `getUserById` answer ({ data, error }) for the one account id, as { status }. Only the documented GoTrue
+ * not-found shape proves the id is gone: HTTP 404 AND a not-found code or message (the same rule as
+ * tests/live/helpers/proofAuthority.ts isNotFoundError). The same user back is `found`. A null user without an error, another
+ * user, a 500 carrying not-found text, or any other error is `error`, which never clears.
+ */
+export function authLookupStatus(answer, id) {
+    if (answer === null || typeof answer !== 'object') return { status: 'error' };
+    const { data, error } = answer;
+    if (error) {
+        const text = `${error.code ?? ''} ${error.message ?? ''}`;
+        return error.status === 404 && /user_not_found|not[_\s-]?found|does not exist|no user/i.test(text)
+            ? { status: 'not_found' } : { status: 'error' };
+    }
+    const user = data?.user;
+    return user && typeof user.id === 'string' && typeof id === 'string' && user.id.toLowerCase() === id.toLowerCase()
+        ? { status: 'found' } : { status: 'error' };
+}
+
 function validTarget(target) {
     return target !== null && typeof target === 'object' && typeof target.key === 'string' && target.key.length > 0
         && RUN.test(target.runId ?? '') && Number.isInteger(target.attempt) && target.attempt >= 1

@@ -81,13 +81,33 @@ function buildRecoveryRecord({ claim, report, recovery, target = NIGHTLY_LEG_REC
 }
 
 const GIT = `/repos/${REPO}/git`;
+
+/** A stored recovery record clears exactly this claim's leg: the same fields the prior-cleanup gate requires, plus 1/1/0. */
+function clearsLeg(stored, claim, target) {
+    return stored !== null && typeof stored === 'object' && !Array.isArray(stored) && stored.schema === 'speaksharp-nightly-recovery/v1' &&
+        stored.slot === claim.slot && stored.runId === claim.runId && stored.attempt === claim.attempt &&
+        stored.sourceSha === claim.sourceSha && stored.servedSha === claim.servedSha && stored.leg === target.leg &&
+        stored.outcome === 'cleared' && stored.evidence?.found === 1 && stored.evidence?.deleted === 1 && stored.evidence?.remaining === 0 &&
+        // The writer's own provenance is kept as stored (an earlier dispatch may have written it), but it must be well formed.
+        RUN.test(stored.recovery?.runId ?? '') && stored.recovery.runId !== claim.runId && stored.recovery.attempt === 1 &&
+        SHA.test(stored.recovery.sha ?? '');
+}
+
+async function readJsonBlob(api, item) {
+    if (item?.type !== 'blob' || !SHA.test(item.sha ?? '')) return null;
+    const blob = await api('GET', `${GIT}/blobs/${item.sha}`);
+    if (blob?.sha !== item.sha || blob.encoding !== 'base64' || typeof blob.content !== 'string') return null;
+    return JSON.parse(Buffer.from(blob.content, 'base64').toString('utf8'));
+}
 const STATE_REF = 'refs/heads/nightly-regression-state';
 
 /**
  * Writes the record once on the nightly state ref, beside the claim it clears. Same rules as the cleanup record: the
- * claim file must already be there and match exactly (it is read, never rewritten), the recovery file must not exist, one
- * non-forced fast-forward commit, and a readback. Any doubt before the ref update refuses; any doubt after it is
- * 'unconfirmed', never retried or overwritten.
+ * claim file must already be there and match exactly (it is read, never rewritten), one non-forced fast-forward commit,
+ * and a readback. Any doubt before the ref update refuses; any doubt after it is 'unconfirmed', never retried or overwritten.
+ * Re-run after a crash (#2225): if the recovery file already exists and is itself a clearing record for this exact claim
+ * and leg (whichever recovery run wrote it), the leg is already recovered: `written: 'existing'`, nothing is written. Any
+ * other existing file, or one that cannot be read, is never overwritten and refuses as before.
  */
 async function writeRecoveryRecord({ claim, record, api, target = NIGHTLY_LEG_RECOVERY_TARGET } = {}) {
     const no = (reason) => ({ written: false, reason });
@@ -113,7 +133,11 @@ async function writeRecoveryRecord({ claim, record, api, target = NIGHTLY_LEG_RE
         const key = targetKey(target);
         if (key === null) return no('nightly-recovery-claim-key-invalid');
         const file = `recovery/${key}/${target.leg}.json`;
-        if (listed.tree.some(item => item.path === file)) return no('nightly-recovery-record-already-written');
+        const existing = listed.tree.find(item => item.path === file);
+        if (existing) {
+            const stored = await readJsonBlob(api, existing).catch(() => null);
+            return clearsLeg(stored, claim, target) ? { written: 'existing', stateCommit: old } : no('nightly-recovery-record-already-written');
+        }
         const claimItem = listed.tree.find(item => item.path === `occurrence/${key}.json` && item.type === 'blob');
         if (!SHA.test(claimItem?.sha ?? '')) return no('nightly-recovery-claim-missing');
         const blob = await api('GET', `${GIT}/blobs/${claimItem.sha}`);
@@ -139,4 +163,4 @@ async function writeRecoveryRecord({ claim, record, api, target = NIGHTLY_LEG_RE
     }
 }
 
-module.exports = { NIGHTLY_LEG_RECOVERY_TARGET, targetKey, claimIsTarget, legAccountDigest, buildRecoveryRecord, writeRecoveryRecord };
+module.exports = { NIGHTLY_LEG_RECOVERY_TARGET, targetKey, claimIsTarget, legAccountDigest, buildRecoveryRecord, writeRecoveryRecord, clearsLeg, readJsonBlob };

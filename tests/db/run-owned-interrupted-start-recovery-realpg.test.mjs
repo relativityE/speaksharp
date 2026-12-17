@@ -25,6 +25,12 @@ import { clearTimeout, setTimeout } from 'node:timers';
 import { setTimeout as delay } from 'node:timers/promises';
 import { buildRunOwnedStartRecoveryReport, runOwnedAccountDigest } from '../../scripts/lib/runOwnedStartRecoveryReport.mjs';
 import { isProductReplayMigration } from '../helpers/productReplayMigrations.mjs';
+import { createRequire } from 'node:module';
+const requireCjs = createRequire(import.meta.url);
+const { buildRecoveryRecord } = requireCjs('../../tools/cloud-test/nightly/nightly-recovery-record.cjs');
+const { convergeRecoveryState } = requireCjs('../../tools/cloud-test/nightly/nightly-recovery-converge.cjs');
+const { priorCleanupAdmission } = requireCjs('../../tools/cloud-test/nightly/prior-cleanup-gate.cjs');
+const { gitStore } = requireCjs('../../tools/cloud-test/nightly/tests/git-store.cjs');
 
 const DIR = 'backend/supabase/migrations';
 const CANDIDATE = '20261217013000_run_owned_interrupted_start_recovery.sql';
@@ -466,6 +472,83 @@ test('run-owned interrupted-Start recovery: fence, removal and receipt in one tr
         }
         if (status === 'CLEARED') assert.deepEqual(s, GONE, name); else assert.equal(s.users, 1, name);
       }
+    });
+
+    // #2225 (PO 12-16; Sam's finish line): the complete J7.c recovery on the REAL pinned target. Runner A commits the
+    // database recovery and is SIGKILLed before any state write. Fresh dispatch B, holding only the key and the pin, reads
+    // the committed receipt (never re-runs it), proves Auth not-found, and writes BOTH Dec 16 state records in one
+    // compare-and-swap commit; the unchanged nightly gate admits. Dispatch C after B's write makes zero writes and keeps
+    // B's provenance. Last on purpose: it consumes the seeded target that the postflight requires unused.
+    await t.test('complete J7.c recovery: killed runner, fresh dispatch writes both state records, the unchanged gate admits', async () => {
+      const tg = { key: J7C_KEY, runId: '49809044924', leg: 'J7.c', binding: J7C_BINDING };
+      const a = stuck(tg);
+      const psqlEnv = { ...env, RECOVERY_PSQL: bin.psql, RECOVERY_PSQL_ARGS: JSON.stringify(args) };
+      const crash = join(root, 'crash-after-commit-real.mjs');
+      writeFileSync(crash, `import { execFileSync } from 'node:child_process';
+        execFileSync(process.env.RECOVERY_PSQL, [...JSON.parse(process.env.RECOVERY_PSQL_ARGS), '-c',
+          "SET ROLE service_role; SELECT public.recover_run_owned_interrupted_start_v1('" + process.env.KEY + "','" + process.env.PIN + "')"],
+          { stdio: 'ignore' });
+        setInterval(() => {}, 60_000);`);
+      const first = spawn(process.execPath, [crash], { env: { ...psqlEnv, KEY: tg.key, PIN: a.pin }, stdio: ['ignore', 'pipe', 'pipe'] });
+      const firstGone = new Promise(ok => first.on('close', (code, signal) => ok(signal)));
+      await waitFor(() => stamped(tg.key), 20_000, 'runner A never committed the recovery');
+      first.kill('SIGKILL');
+      assert.equal(await within(firstGone, 10_000, 'runner A did not die'), 'SIGKILL');
+      assert.deepEqual(state(a.uid), GONE);
+
+      // The state ref as runner A left it: the Dec 16 claim only (that night died before its cleanup writer).
+      const claim = { schema: 'speaksharp-nightly-claim/v1', slot: '2026-12-16T03:00:00Z', runId: '49809044924', attempt: 1,
+        sourceSha: '1bfc0c4c5d794974c28d45bb3d009d4d33dbd7e0', servedSha: '1bfc0c4c5d794974c28d45bb3d009d4d33dbd7e0',
+        policyDigest: 'd'.repeat(64) };
+      const store = gitStore({ 'occurrence/2026-12-16-run-49809044924.json': `${JSON.stringify(claim)}\n` });
+      const gate = () => priorCleanupAdmission({ baselineDate: '2026-12-16', files: store.files() });
+      assert.deepEqual(gate(), { admitted: false, reason: 'nightly-prior-cleanup-record-missing', slot: '2026-12-16-run-49809044924' });
+
+      // A fresh process per dispatch: the adapter with only the key and the pin, and the real Auth-shaped answer for the id.
+      const fresh = join(root, 'fresh-dispatch.mjs');
+      writeFileSync(fresh, `import { execFileSync } from 'node:child_process';
+        import { authLookupStatus, collectRunOwnedStartRecovery } from ${JSON.stringify(resolve('scripts/lib/runOwnedStartRecoveryReport.mjs'))};
+        const psql = text => execFileSync(process.env.RECOVERY_PSQL, [...JSON.parse(process.env.RECOVERY_PSQL_ARGS), '-c', text],
+          { encoding: 'utf8' }).trim().split('\\n').at(-1);
+        const calls = [];
+        const rpc = async (name, a) => {
+          calls.push(name);
+          const list = Object.values(a).map(v => "'" + v + "'").join(',');
+          return JSON.parse(psql('SET ROLE service_role; SELECT public.' + name + '(' + list + ')'));
+        };
+        // GoTrue's admin answer for a missing id is HTTP 404 user_not_found; a present id returns the user.
+        const getUserById = async id => authLookupStatus(psql("SELECT count(*) FROM auth.users WHERE id = '" + id + "'") === '0'
+          ? { data: { user: null }, error: { status: 404, code: 'user_not_found', message: 'User not found' } }
+          : { data: { user: { id } }, error: null }, id);
+        const result = await collectRunOwnedStartRecovery({ target: JSON.parse(process.env.TARGET), pin: process.env.PIN, rpc, getUserById });
+        process.stdout.write(JSON.stringify({ result, calls }));`);
+      const dispatchReport = () => JSON.parse(execFileSync(process.execPath, [fresh], { encoding: 'utf8', timeout: 30_000,
+        env: { ...psqlEnv, TARGET: JSON.stringify({ key: tg.key, runId: tg.runId, attempt: 1, leg: 'J7.c' }), PIN: a.pin } }));
+      const recordFor = (report, runId) => buildRecoveryRecord({ claim, report, recovery: { runId, attempt: 1, sha: 'c'.repeat(40) } });
+
+      const b = dispatchReport();
+      assert.deepEqual(b.calls, ['read_run_owned_start_recovery_v1', 'read_run_owned_start_recovery_account_v1'], 'B only read');
+      assert.equal(b.result.cleared, true, JSON.stringify(b.result));
+      const written = await convergeRecoveryState({ claim, record: recordFor(b.result.report, '49950000002'), api: store.api });
+      assert.equal(written.written, true);
+      assert.deepEqual(written.paths, ['cleanup/2026-12-16-run-49809044924.json', 'recovery/2026-12-16-run-49809044924/J7.c.json']);
+      assert.deepEqual(gate(), { admitted: true, checked: 1 });
+
+      // Dispatch C (B died after its state write, before reporting): reads only, writes nothing, keeps B's provenance.
+      const writes = store.writes(), kept = store.text('recovery/2026-12-16-run-49809044924/J7.c.json');
+      const c = dispatchReport();
+      assert.deepEqual(c.calls, ['read_run_owned_start_recovery_v1', 'read_run_owned_start_recovery_account_v1'], 'C only read');
+      const again = await convergeRecoveryState({ claim, record: recordFor(c.result.report, '49950000003'), api: store.api });
+      assert.equal(again.written, 'existing');
+      assert.equal(store.writes(), writes, 'zero new state writes');
+      assert.equal(store.text('recovery/2026-12-16-run-49809044924/J7.c.json'), kept);
+      assert.equal(JSON.parse(kept).recovery.runId, '49950000002');
+      assert.deepEqual(gate(), { admitted: true, checked: 1 });
+
+      // Negative: if Auth still reports the account, no dispatch clears and nothing is written.
+      sql(`INSERT INTO auth.users(id,email) VALUES('${a.uid}','${a.email}')`);
+      assert.deepEqual(dispatchReport().result, { cleared: false, reason: 'account-still-present' });
+      sql(`DELETE FROM auth.users WHERE id='${a.uid}'`);
     });
   } finally {
     for (const c of clients) if (c.child.exitCode === null) c.child.kill('SIGKILL');

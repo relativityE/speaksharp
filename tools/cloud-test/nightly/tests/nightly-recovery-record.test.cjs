@@ -112,7 +112,7 @@ test('no false clear: an empty lookup, a HOLD, an unproven readback or anything 
     assert.equal(build().outcome, 'cleared');
 });
 
-function stateApi({ treeEntries, claimBytes = claim, readbackSha, calls = [] } = {}) {
+function stateApi({ treeEntries, claimBytes = claim, readbackSha, calls = [], blobs = {} } = {}) {
     const HEAD = '1'.repeat(40), TREE0 = '2'.repeat(40), TREE1 = '3'.repeat(40), NEW = '4'.repeat(40), CLAIMBLOB = '5'.repeat(40);
     const tree = treeEntries ?? [{ path: 'occurrence/2026-12-12.json', type: 'blob', sha: CLAIMBLOB }];
     let patched = false;
@@ -122,6 +122,9 @@ function stateApi({ treeEntries, claimBytes = claim, readbackSha, calls = [] } =
             return { ref: 'refs/heads/nightly-regression-state', object: { type: 'commit', sha: patched ? (readbackSha ?? NEW) : HEAD } };
         if (endpoint.endsWith(`/git/commits/${HEAD}`)) return { sha: HEAD, tree: { sha: TREE0 } };
         if (endpoint.includes(`/git/trees/${TREE0}`)) return { sha: TREE0, truncated: false, tree };
+        for (const [sha, bytes] of Object.entries(blobs))
+            if (endpoint.endsWith(`/git/blobs/${sha}`))
+                return { sha, encoding: 'base64', content: Buffer.from(typeof bytes === 'string' ? bytes : `${JSON.stringify(bytes)}\n`).toString('base64') };
         if (endpoint.endsWith(`/git/blobs/${CLAIMBLOB}`))
             return { sha: CLAIMBLOB, encoding: 'base64', content: Buffer.from(JSON.stringify(claimBytes)).toString('base64') };
         if (method === 'POST' && endpoint.endsWith('/git/trees')) return { sha: TREE1 };
@@ -145,7 +148,8 @@ test('writes one file beside the untouched claim, non-forced, and reads it back'
 
 test('never overwrites, never writes without the exact claim, never writes an unbound or uncleared record', async () => {
     const claimEntry = { path: 'occurrence/2026-12-12.json', type: 'blob', sha: '5'.repeat(40) };
-    const exists = stateApi({ treeEntries: [claimEntry, { path: 'recovery/2026-12-12/J7.a.json', type: 'blob', sha: '6'.repeat(40) }] });
+    const exists = stateApi({ treeEntries: [claimEntry, { path: 'recovery/2026-12-12/J7.a.json', type: 'blob', sha: '6'.repeat(40) }],
+        blobs: { ['6'.repeat(40)]: { ...build(), outcome: 'held' } } });
     assert.equal((await writeRecoveryRecord({ claim, record: build(), api: exists.api })).reason, 'nightly-recovery-record-already-written');
     const noClaim = stateApi({ treeEntries: [] });
     assert.equal((await writeRecoveryRecord({ claim, record: build(), api: noClaim.api })).reason, 'nightly-recovery-claim-missing');
@@ -165,6 +169,38 @@ test('never overwrites, never writes without the exact claim, never writes an un
     }
     assert.equal(untouched.calls.length, 0);
     assert.equal((await writeRecoveryRecord({ claim, record: build() })).reason, 'nightly-recovery-record-unbound');
+});
+
+test('re-run after a crash: an existing record that clears the same claim and leg is accepted as is, never rewritten (#2225)', async () => {
+    const claimEntry = { path: 'occurrence/2026-12-12.json', type: 'blob', sha: '5'.repeat(40) };
+    const at = (bytes) => stateApi({ treeEntries: [claimEntry, { path: 'recovery/2026-12-12/J7.a.json', type: 'blob', sha: '6'.repeat(40) }],
+        blobs: { ['6'.repeat(40)]: bytes } });
+    // Written by an earlier recovery run that died before reporting: a later run (other provenance) finds it and accepts it.
+    const earlier = build({ recovery: { runId: '49200000009', attempt: 1, sha: 'e'.repeat(40) } });
+    const same = at(earlier);
+    assert.deepEqual(await writeRecoveryRecord({ claim, record: build(), api: same.api }), { written: 'existing', stateCommit: '1'.repeat(40) });
+    assert.ok(same.calls.every(c => c.method === 'GET'), 'nothing was written');
+    // ...and the gate admits the leg on exactly that stored record.
+    const files = { 'occurrence/2026-12-12.json': claim, 'recovery/2026-12-12/J7.a.json': earlier,
+        'cleanup/2026-12-12.json': { schema: 'speaksharp-nightly-cleanup/v1', slot: claim.slot, runId: claim.runId, attempt: 1,
+            sourceSha: claim.sourceSha, servedSha: claim.servedSha,
+            legs: Object.fromEntries(REQUIRED.map(l => [l, l === 'J7.a' ? { mayHaveLaunched: true, cleanup: 'unproven' } : { mayHaveLaunched: false, cleanup: 'no-effects' }])) } };
+    assert.equal(priorCleanupAdmission({ baselineDate: '2026-12-12', files }).admitted, true);
+    // Anything that is not the same clearing record stays a refusal, with nothing written.
+    for (const bytes of [{ ...earlier, outcome: 'held' }, { ...earlier, leg: 'J7.b' }, { ...earlier, runId: '101' }, { ...earlier, servedSha: 'b'.repeat(40) },
+        { ...earlier, schema: 'speaksharp-nightly-recovery/v2' }, { ...earlier, evidence: { found: 1, deleted: 0, remaining: 1 } }, 'not json', null,
+        // The earlier writer's provenance is preserved, never rebuilt, but a malformed or self-referential one is not accepted.
+        { ...earlier, recovery: undefined }, { ...earlier, recovery: { ...earlier.recovery, runId: TARGET.runId } },
+        { ...earlier, recovery: { ...earlier.recovery, attempt: 2 } }, { ...earlier, recovery: { ...earlier.recovery, sha: 'main' } }]) {
+        const other = at(bytes);
+        assert.deepEqual(await writeRecoveryRecord({ claim, record: build(), api: other.api }),
+            { written: false, reason: 'nightly-recovery-record-already-written' }, JSON.stringify(bytes));
+        assert.ok(other.calls.every(c => c.method === 'GET'));
+    }
+    // An existing file whose blob cannot be read is not accepted either.
+    const unreadable = stateApi({ treeEntries: [claimEntry, { path: 'recovery/2026-12-12/J7.a.json', type: 'blob', sha: '6'.repeat(40) }] });
+    assert.deepEqual(await writeRecoveryRecord({ claim, record: build(), api: unreadable.api }),
+        { written: false, reason: 'nightly-recovery-record-already-written' });
 });
 
 test('a failure before the ref update is a refusal; after it the write is unconfirmed and never retried', async () => {
@@ -189,8 +225,10 @@ test('offline only: no workflow or script runs the recovery writer', () => {
     const root = path.join(__dirname, '../../../..');
     const walk = d => fs.readdirSync(d, { withFileTypes: true }).flatMap(e => e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)]);
     const wired = [...walk(path.join(root, '.github/workflows')), ...walk(path.join(root, 'tools/cloud-test/nightly')).filter(f => !f.includes(`${path.sep}tests${path.sep}`))]
-        .filter(f => !f.endsWith('nightly-recovery-record.cjs') && !f.endsWith('nightly-recovery-record.d.cts'))
-        .filter(f => /writeRecoveryRecord|nightly-recovery-record/.test(fs.readFileSync(f, 'utf8')));
+        // #2225: the converge module composes the writer and is itself offline until its protected writer job is reviewed.
+        .filter(f => !f.endsWith('nightly-recovery-record.cjs') && !f.endsWith('nightly-recovery-record.d.cts') &&
+            !f.endsWith('nightly-recovery-converge.cjs'))
+        .filter(f => /writeRecoveryRecord|nightly-recovery-record|convergeRecoveryState|nightly-recovery-converge/.test(fs.readFileSync(f, 'utf8')));
     assert.deepEqual(wired.map(f => path.relative(root, f)), []);
 });
 
