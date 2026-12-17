@@ -38,6 +38,11 @@ export const SQL_CONTRACTS=Object.freeze([
   Object.freeze({consumer:'tests/db/run-owned-start-recovery-repin-j7c.integration.test.ts',
     files:Object.freeze(['backend/supabase/migrations/20261217140000_repin_run_owned_start_recovery_j7c.sql',
       'scripts/run-owned-start-recovery-repin-db-postflight.sql'])}),
+  // The J7.c repair's lint forward fix: the exact migration and its read-only postflight run in PGlite on the full shipped
+  // chain (the reviewed repair cases re-run on the typed body). The plpgsql_check RED/GREEN runs in repin-j7c-lint-proof.yml.
+  Object.freeze({consumer:'tests/db/run-owned-start-recovery-repin-typed-j7c.integration.test.ts',
+    files:Object.freeze(['backend/supabase/migrations/20261217180000_repin_j7c_typed_window_constants.sql',
+      'scripts/run-owned-start-recovery-repin-typed-db-postflight.sql'])}),
   Object.freeze({consumer:SQL_CONSUMER,files:SQL_INPUTS}),
   Object.freeze({consumer:'tests/db/account-coaching-expiry-proposal.integration.test.ts',
     files:Object.freeze(['backend/supabase/migrations/20261110173548_account_coaching_local_retirement.sql'])}),

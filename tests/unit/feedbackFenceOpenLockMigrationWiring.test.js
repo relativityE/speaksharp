@@ -22,6 +22,8 @@ const J6 = '20261215170000';
 const RECOVERY = '20261217013000';
 // The one J7.c recovery-pin repair sits right after the recovery and requires it (and everything it requires).
 const REPIN = '20261217140000';
+// Its lint forward fix sits right after it, on the same terms.
+const TYPED = '20261217180000';
 const FENCE = '20261114100000';
 const CLOSED_TAB = '20261208010000';
 const CANARY_OBSERVER = '20261209023000';
@@ -66,9 +68,9 @@ describe('J7.c fence-open lock migration in the exact allowlist', () => {
         for (const extra of [[], [QUALIFICATION], [QUALIFICATION, RETENTION]]) {
             const before = ledger(new Set([...productionInstalled(), ...extra]));
             const left = [QUALIFICATION, RETENTION].filter(version => !extra.includes(version));
-            expect(assertBeforeApply(before, config).pending).toEqual([...left, LOCK, RECOVERY, REPIN, REFUND]);
+            expect(assertBeforeApply(before, config).pending).toEqual([...left, LOCK, RECOVERY, REPIN, TYPED, REFUND]);
             const after = applied(before, LOCK);
-            expect(assertAfterApply(before, after, config)).toEqual({ pending: [...left, RECOVERY, REPIN, REFUND], appliedDelta: `${LOCK}:pending->applied` });
+            expect(assertAfterApply(before, after, config)).toEqual({ pending: [...left, RECOVERY, REPIN, TYPED, REFUND], appliedDelta: `${LOCK}:pending->applied` });
             expect(() => assertAfterApply(before, before, config)).toThrow();
         }
         expect(assertExactDryRun(`Would push these migrations:\n • ${LOCK_FILE}`, config)).toEqual({ files: [LOCK_FILE] });
@@ -88,7 +90,7 @@ describe('J7.c fence-open lock migration in the exact allowlist', () => {
     });
 
     it('no other target requires it, and none holds it pending', () => {
-        for (const target of EXACT_MIGRATION_ALLOWLIST.filter(row => row.version !== LOCK && row.version !== RECOVERY && row.version !== REPIN)) {
+        for (const target of EXACT_MIGRATION_ALLOWLIST.filter(row => row.version !== LOCK && row.version !== RECOVERY && row.version !== REPIN && row.version !== TYPED)) {
             const other = resolveExactMigrationConfig({ SELECTED_TARGET_VERSION: target.version });
             expect(other.requiredAppliedVersions).not.toContain(LOCK);
             expect(other.excludedMigrations.filter(row => row.version === LOCK && row.mustRemainPending === true)).toEqual([]);

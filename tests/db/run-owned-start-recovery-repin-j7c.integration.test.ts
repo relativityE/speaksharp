@@ -24,7 +24,10 @@ import { runOwnedAccountDigest } from '../../scripts/lib/runOwnedStartRecoveryRe
 const DIR = resolve(process.cwd(), 'backend', 'supabase', 'migrations');
 const CANDIDATE = '20261217140000_repin_run_owned_start_recovery_j7c.sql';
 const WITHOUT = process.env.REPIN_WITHOUT === '1';
-const CHAIN = readdirSync(DIR).filter(isProductReplayMigration).filter((f) => !WITHOUT || f !== CANDIDATE).sort();
+// Scoped to this proof's own prefix (through 20261217140000): its lint forward fix 20261217180000 replaces the function and is
+// proven by run-owned-start-recovery-repin-typed-j7c.integration.test.ts, so it must not change what this one replays.
+const CHAIN = readdirSync(DIR).filter(isProductReplayMigration).filter((f) => f <= CANDIDATE)
+    .filter((f) => !WITHOUT || f !== CANDIDATE).sort();
 const KEY = '2026-12-16-run-49809044924/J7.c';
 const BINDING = { role: 'rwt-journey', runId: '49809044924', runAttempt: '1', repository: 'relativityE/speaksharp',
     workflow: 'relativityE/speaksharp/.github/workflows/nightly-node.yml@refs/heads/main' };
